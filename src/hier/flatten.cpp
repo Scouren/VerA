@@ -2286,7 +2286,9 @@ void Flattener::params(uint32_t scope, uint32_t group) {
       bool drawn = false;   // a random draw (a paramset statement's $arandom, $rdist_*): the elaborator's value
       for (uint32_t t = a; t <= b && !drawn; ++t)
         drawn = ts.kind(t) == TK::SystemIdentifier && (el.tokText(t) == "$arandom" || el.tokText(t).starts_with("$rdist_"));
-      if (drawn && prm.source != elab::Param::Default) {
+      // A defparam reached after its target (12.8.1 b) gives the value it had then: the
+      // value's own parameters may be declared after the target in the flat module.
+      if ((drawn && prm.source != elab::Param::Default) || prm.presetDefparam) {
         if (prm.isReal) realLit(prm.real, nameTok);
         else intLit(static_cast<int64_t>(lv::toReal(prm.value, prm.isSigned)), nameTok);
       } else {
@@ -2869,6 +2871,8 @@ void addTestbenchOverrides(Compilation& c) {
   std::unordered_set<std::string> instantiated;
   for (uint32_t i = 1; i < ast.size(); ++i)
     if (ast.kind(NodeId(i)) == NodeKind::Instance) instantiated.insert(std::string(text(ast.mainToken(NodeId(i)))));
+    else if (ast.kind(NodeId(i)) == NodeKind::Paramset && !ast.list(NodeId(i)).empty())   // the module a paramset leads to is no top
+      instantiated.insert(std::string(text(ast.mainToken(NodeId(ast.list(NodeId(i))[0])))));
   uint32_t top = 0;
   for (uint32_t child : ast.list(NodeId(0))) {
     NodeId n(child);
@@ -2986,16 +2990,32 @@ void flatten(Compilation& c) {
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, values);
   resolveSpiceNames(c, spice, values);
   if (c.diags.hasErrors()) return;
-  DiagSink sink(&c.options.diag);
+  std::unique_ptr<DiagSink> sinkOwner;
   TokenStream flat;
   std::vector<TokenPatch> patches;
   {
     elab::Options eo{c.options.top};
     eo.analogMath = c.language != Language::Verilog;
-    HierElab el(c.ast, c.tokens, c.sm, c.strings, values, eo, sink);
-    el.spiceNames = spice.spice;
-    el.collectParamsets();
-    el.elaborate();
+    // A defparam whose target was elaborated before it was reached (IEEE 1364 12.8.1 b):
+    // the hierarchy is elaborated again with its value known from the start, until no such
+    // defparam is new (a chain of them settles in a few rounds).
+    std::unique_ptr<HierElab> elOwner;
+    std::unordered_map<std::string, elab::Elaborator::PresetDefparam> presets;
+    for (int round = 0;; ++round) {
+      sinkOwner = std::make_unique<DiagSink>(&c.options.diag);
+      elOwner = std::make_unique<HierElab>(c.ast, c.tokens, c.sm, c.strings, values, eo, *sinkOwner);
+      elOwner->spiceNames = spice.spice;
+      elOwner->presetDefparams = presets;
+      elOwner->collectLateDefparams = round < 16;
+      elOwner->collectParamsets();
+      elOwner->elaborate();
+      bool again = false;
+      for (auto& [name, pd] : elOwner->lateDefparams)
+        if (!presets.count(name)) presets[name] = pd, again = true;
+      if (!again) break;
+    }
+    DiagSink& sink = *sinkOwner;
+    HierElab& el = *elOwner;
     if (!el.built || sink.hasErrors()) {
       for (const Diagnostic& dg : sink.all())
         if (dg.severity >= Severity::Error) c.diags.append({dg});

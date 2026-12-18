@@ -823,3 +823,19 @@ compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for
   paramset variable of that name hides it from outside (6.4.3).
 * Paramset statements may read the module's output variables as `.name` (6.4.1; parser
   `inParamset_`, flattener `psModule_`); they run after the module's behaviour.
+
+## Defparams reached after their targets; defparams through aliases; paramset tops
+
+* IEEE 1364 12.8.1 b): a defparam whose target was elaborated before the defparam was
+  reached (an instance written before the one holding the defparam, the defparam's own
+  ancestors) no longer "names no parameter": with `Elaborator::collectLateDefparams` the
+  elaboration records its value (`lateDefparams`, evaluated where it is written), and
+  `hier::flatten` elaborates again with them as `presetDefparams` (the target takes the
+  value from the start, `Param::presetDefparam`; the flat module states it as a literal), up
+  to 16 rounds. Digital elaboration is unchanged (the flag is off).
+* `defparam dpc_mid.k = 3` names an enclosing instance by its module's name (12.5).
+* A defparam through a parameter alias (`defparam u.alias = v`, LRM 3.4.7) sets its target,
+  in a module (elaborate.cpp) and in a paramset, before selection (paramset.cpp); a parameter
+  overridden by its name and by its alias, by an instance's `#()` and a defparam, is VA0812.
+* `addTestbenchOverrides`: the module a paramset leads to is not a top (`//! param` reaches
+  the real top, so selection sees the testbench's value).

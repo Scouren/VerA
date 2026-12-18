@@ -122,6 +122,7 @@ struct Param {
   uint32_t scope = 0;
   bool isLocal = false, isReal = false, isSigned = false, isString = false;
   bool hasRange = false, typed = false, resolved = false, specparam = false;
+  bool presetDefparam = false;   // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
   Dim range;
   LogicVec value;            // when !isReal
   double real = 0.0;         // when isReal

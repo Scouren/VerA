@@ -441,10 +441,27 @@ bool Elaborator::elaborate() {
     err(DiagId::DigParamRule, ast.lhs(NodeId(d.assign))).arg(pathText(d.scope, ast.lhs(NodeId(d.assign))))
         .arg("the defparam was resolved to `" + d.full + "` before the generate blocks were elaborated, and would resolve differently once the hierarchy is complete: to `" + now + "` (IEEE 1364-2005 12.8.2)");
   }
+  for (const auto& [pi, path] : presetScopes)   // a preset defparam's value is read in its scope
+    for (uint32_t s = 0; s < scopes.size(); ++s)
+      if (scopes[s].path == path) {
+        params[pi].valueScope = s;
+        break;
+      }
   if (!movedDefparam)
-    for (const auto& [name, where] : paramOverrides)
-      if (where.second != 0)
-        err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+    for (auto& [name, where] : paramOverrides) {
+      if (where.second == 0 || presetDefparams.count(name)) continue;
+      // A target elaborated before the defparam was reached: its value for the next
+      // elaboration (12.8.1 b). A target that is no parameter stays an error.
+      bool exists = false;
+      for (const Param& p : params)
+        if (!p.isLocal && !p.specparam && scopes[p.scope].kind == ScopeKind::Module && scopes[p.scope].path + "." + std::string(symText(p.name)) == name) exists = true;
+      Value v;
+      if (collectLateDefparams && exists && constValue(where.first, ast.rhs(NodeId(where.second)), v)) {
+        lateDefparams[name] = PresetDefparam{scopes[where.first].path, where.second, v};
+        continue;
+      }
+      err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+    }
   // 19.8: it is an error if some modules have a `timescale and others do not.
   {
     uint32_t with = kNone32, without = kNone32;
@@ -572,6 +589,19 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
           named.first = target;
         }
     }
+  // A defparam through a parameter alias (`defparam u.alias = v`, Verilog-AMS 3.4.7) sets its target.
+  for (uint32_t child : items) {
+    uint32_t u = unwrap(child);
+    if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+    auto a = paramOverrides.find(scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
+    if (a == paramOverrides.end() || a->second.second == 0) continue;
+    std::string target = scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
+    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.second != 0)
+      err(DiagId::DigParamRule, a->second.second).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+    else
+      paramOverrides[target] = a->second;
+    a->second.second = 0;
+  }
   registerDefparams(scope, items);
   // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
   for (uint32_t child : items)
@@ -618,6 +648,11 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
       found = true;   // a scope declared here (an instance, a generate block): the path leads down
     } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
       base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
+      found = true;
+    } else if (scopes[s].kind == ScopeKind::Module && scopes[s].moduleName == first && comps.size() > 1) {
+      // 12.5: an enclosing instance named by its module's name (`defparam dpc_mid.k = 3`)
+      base = scopes[s].path;
+      path = path.substr(path.find('.') + 1);
       found = true;
     }
   }
@@ -1166,7 +1201,15 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       }
     }
     std::string full = scopes[scope].path + "." + std::string(symText(p.name));
-    if (auto it = paramOverrides.find(full); it != paramOverrides.end() && it->second.second != 0) {
+    const PresetDefparam* preset = nullptr;
+    if (auto pr = presetDefparams.find(full); pr != presetDefparams.end() && overridable && (paramOverrides.find(full) == paramOverrides.end() || paramOverrides[full].second == 0)) {
+      preset = &pr->second;
+      valueNode = ast.rhs(NodeId(preset->assign));
+      valueScope = kNone32;   // the defparam's scope, once it exists (presetScopes)
+      p.source = Param::Defparam;
+      p.presetDefparam = true;
+      presetScopes.push_back({static_cast<uint32_t>(params.size()), preset->scopePath});
+    } else if (auto it = paramOverrides.find(full); it != paramOverrides.end() && it->second.second != 0) {
       if (isLocal || spec) {
         err(DiagId::DigParamRule, it->second.second).arg(symText(p.name)).arg(std::string("a ") + (isLocal ? "localparam" : "specparam") + " cannot be overridden (IEEE 1364-2005 4.10.2)");
       } else {
@@ -1188,7 +1231,10 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     }
     Value v;
     bool ok = true, valueSigned = false, valueString = false;
-    if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
+    if (preset) {
+      v = preset->value;
+      valueSigned = true;
+    } else if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
     } else if (kind(unwrap(valueNode)) == NodeKind::AssignPattern || kind(unwrap(valueNode)) == NodeKind::PatternRepeat) {
       // An array parameter of an analog module (LRM 3.4.4): its elements are the analog

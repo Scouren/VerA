@@ -66,6 +66,19 @@ struct Elaborator {
   // the Items to report its own).
   bool elaborate();
   bool built = false;
+  // A defparam whose target was elaborated before the defparam was reached (IEEE 1364
+  // 12.8.1 b: "any defparam statement whose target can be resolved within the hierarchy
+  // elaborated so far must have its target resolved and its value applied"): its value, and
+  // where it stands. `lateDefparams` is what an elaboration found (by the target's full
+  // name); a client elaborates again with them as `presetDefparams`, which give those
+  // targets their values from the start (hier/flatten.cpp).
+  struct PresetDefparam {
+    std::string scopePath;
+    uint32_t assign = 0;
+    Value value;
+  };
+  std::unordered_map<std::string, PresetDefparam> presetDefparams, lateDefparams;
+  bool collectLateDefparams = false;   // else such a defparam is an error ("names no parameter")
 
   Design design;
   const Ast& ast;
@@ -225,6 +238,7 @@ struct Elaborator {
   };
   std::unordered_map<uint32_t, OverrideSet> overrideSets;                          // module scope -> overrides given by its instance
   std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> paramOverrides;   // full name -> (scope, DefparamAssign) from defparam
+  std::vector<std::pair<uint32_t, std::string>> presetScopes;                      // a parameter set by a preset defparam -> the defparam's scope path
   std::vector<uint32_t> instanceStack;                                             // module nodes being instantiated (recursion check)
   std::vector<int64_t> genvarVals;                                                 // genvar id -> value while its loop is evaluated
   std::vector<uint8_t> genvarLive;

@@ -895,3 +895,36 @@ compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for
   Open: an `analog initial` `$fopen(..., "w")` runs again at every iterate until the first
   accepted point, so what earlier iterates wrote is truncated
   (`fdebug_writes_in_rejected_iterations.va` still fails).
+
+## Arrays of paramset instances (M56)
+
+`ps #(...) u[1:0](...)` (IEEE 1364 7.1.5 with LRM 6.4): each element `u[i]` selects its own
+paramset under its own defparams (`defparam u[0].w = ...`), as an element of an array of
+module instances (arrayIndex/arrayCount/arrayPos, `HierElab::externalInstance`). Open: a
+connect module for one element of such an array (connect.cpp rewrites whole instances):
+`paramset_outer_defparam_connect_array.va`.
+
+## `$clog2` of a sized expression (IEEE 1364 5.4, M57)
+
+The argument of `$clog2` is self-determined: when it is an operation with an operand that is
+not a 32-bit signed integer (a sized literal, a ranged parameter, a Long), sema evaluates it
+from the AST with IEEE 1364's bit lengths (`selfShape`, `sized`): operands extended to the
+context width (sign-extended only in a signed context), context-determined operations at
+that width, self-determined ones (shift count, exponent, comparison and logical operands,
+a condition) at their own, comparisons of 64-bit unsigned operands with the sign bits
+flipped; the result is the unsigned value of the expression's width. Elsewhere integer
+expressions keep their 32-bit evaluation (open: `clog2_inferred_parameter_width.va`, a
+parameter whose width comes from a 64-bit instance override).
+
+## `idt(x)` without an initial condition (LRM 4.5.4, M58)
+
+In an analog block, `idt(x)` with no initial condition is the potential of an internal net
+`idt$k` (electrical, or the first continuous discipline) with the contribution
+`I(idt$k) <+ ddt(V(idt$k)) - x;` placed before the statement holding the call
+(`Analyzer::pendingStmts_`, `stmt` wraps them in a block): in DC the net's equation forces
+x = 0 and the value is what the surrounding feedback loop gives it ("generally the DC
+value", Table 4-18); in time dV/dt = x; in a small-signal analysis 1/(j w). Plain HIR, so the
+interpreter, the compiled kernels and OSDI agree (no new operation). An `idt(x)` that no loop
+constrains leaves that unknown undetermined in DC (as the LRM says it must be in a loop); a
+run without `//! solve` holds it at 0, as the old 0 answer did. tests/run/ac_sweep.out.golden
+gained the unknown.

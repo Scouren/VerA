@@ -3012,6 +3012,137 @@ class Analyzer {
 
   // $clog2(n) (LRM 9.14, 1364 17.11.1): the argument is an unsigned number of its own
   // width (`$clog2(4'shf)` is 4); a Long one is reduced to its bit length exactly.
+  // ---- IEEE 1364 5.4: expression bit lengths in a self-determined context ($clog2) ----------
+  // Read from the AST (the HIR of an operation already has its 32-bit or real form); the
+  // operands that are no operation (names, literals, calls) are analysed once (`sizedLeaf_`).
+  std::unordered_map<uint32_t, HExprId> sizedLeaf_;
+  enum class SizedOp : uint8_t { None, Arith, Unary, Shift, Pow, Compare, Logical, LogNot, Ternary };
+  SizedOp sizedOp(NodeId an) const {
+    NodeKind k = ast_.kind(an);
+    TK t = c_.ts.kind(ast_.mainToken(an));
+    if (k == NodeKind::Ternary) return SizedOp::Ternary;
+    if (k == NodeKind::Unary) return t == TK::Minus || t == TK::Plus || t == TK::Tilde ? SizedOp::Unary : t == TK::Bang ? SizedOp::LogNot : SizedOp::None;
+    if (k != NodeKind::Binary) return SizedOp::None;
+    switch (t) {
+      case TK::Plus: case TK::Minus: case TK::Star: case TK::Slash: case TK::Percent: case TK::Amp: case TK::Pipe: case TK::Caret: return SizedOp::Arith;
+      case TK::Shl: case TK::Shr: case TK::AShl: case TK::AShr: return SizedOp::Shift;
+      case TK::StarStar: return SizedOp::Pow;
+      case TK::EqEq: case TK::NotEq: case TK::Lt: case TK::Le: case TK::Gt: case TK::Ge: return SizedOp::Compare;
+      case TK::AndAnd: case TK::OrOr: return SizedOp::Logical;
+      default: return SizedOp::None;
+    }
+  }
+  HExprId sizedLeaf(NodeId an, Ctx& c) {
+    auto it = sizedLeaf_.find(an.v);
+    if (it != sizedLeaf_.end()) return it->second;
+    HExprId e = literalAsInt(expr(an, c));
+    sizedLeaf_[an.v] = e;
+    return e;
+  }
+  // Whether the AST expression can be sized: integer operands throughout.
+  bool sizable(NodeId an, Ctx& c, int depth = 0) {
+    an = unwrap(an);
+    if (depth > 200) return false;
+    switch (sizedOp(an)) {
+      case SizedOp::None: {
+        HExprId e = sizedLeaf(an, c);
+        return !isError(e) && (m_.type(e) == Type::Integer || m_.type(e) == Type::Long);
+      }
+      case SizedOp::Unary: case SizedOp::LogNot: return sizable(ast_.lhsNode(an), c, depth + 1);
+      case SizedOp::Ternary: return sizable(ast_.lhsNode(an), c, depth + 1) && sizable(ast_.pairFirst(ast_.rhs(an)), c, depth + 1) && sizable(ast_.pairSecond(ast_.rhs(an)), c, depth + 1);
+      default: return sizable(ast_.lhsNode(an), c, depth + 1) && sizable(ast_.rhsNode(an), c, depth + 1);
+    }
+  }
+  // Its self-determined shape (width | kSignedShape), Table 5-22.
+  uint32_t selfShape(NodeId an, Ctx& c, int depth = 0) {
+    an = unwrap(an);
+    auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & kSignedShape); };
+    switch (sizedOp(an)) {
+      case SizedOp::None: {
+        uint32_t s = shapeOf(sizedLeaf(an, c));
+        return (s & kUnsizedShape) ? (std::max<uint32_t>(32, s & 0xffff) | kSignedShape) : (s & (0xffff | kSignedShape));
+      }
+      case SizedOp::Arith: return combine(selfShape(ast_.lhsNode(an), c, depth + 1), selfShape(ast_.rhsNode(an), c, depth + 1));
+      case SizedOp::Unary: case SizedOp::Shift: case SizedOp::Pow: return selfShape(ast_.lhsNode(an), c, depth + 1);
+      case SizedOp::Ternary: return combine(selfShape(ast_.pairFirst(ast_.rhs(an)), c, depth + 1), selfShape(ast_.pairSecond(ast_.rhs(an)), c, depth + 1));
+      default: return 1;   // comparison, logical: one unsigned bit
+    }
+  }
+  // Its value in a context of `shape` (IEEE 1364 5.4.2, 5.5.2): operands extended to the
+  // context width (sign-extended only when the context is signed), context-determined
+  // operations at that width; a shift count, an exponent, a comparison's and a logical
+  // operation's operands and a condition at their own. A Long normalized to the shape.
+  HExprId sized(NodeId an, uint32_t shape, Ctx& c, int depth = 0) {
+    an = unwrap(an);
+    const uint32_t W = shape & 0xffff;
+    const bool S = (shape & kSignedShape) != 0;
+    auto nm = [&](HExprId x) { return norm(x, shape); };
+    auto self = [&](NodeId x) { return sized(x, selfShape(x, c, depth + 1), c, depth + 1); };
+    auto zero = [&] { return longConst(0, 64 | kSignedShape, an); };
+    auto truth = [&](NodeId x) { return fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, self(x).v, zero().v, an).v, 0, an)); };
+    auto bit = [&](HExprId i) { return nm(fold(add(HOp::Cvt, Type::Long, i.v, 0, an))); };
+    TK t = c_.ts.kind(ast_.mainToken(an));
+    switch (sizedOp(an)) {
+      case SizedOp::None: {   // an operand: its own bits, extended by the context's signedness
+        HExprId e = sizedLeaf(an, c);
+        uint32_t own = selfShape(an, c, depth + 1);
+        HExprId x = m_.type(e) == Type::Long ? e : fold(add(HOp::Cvt, Type::Long, e.v, 0, an));
+        return nm(norm(x, (own & 0xffff) | (S ? (own & kSignedShape) : 0)));
+      }
+      case SizedOp::Arith: {
+        static constexpr std::pair<TK, HOp> kOps[] = {{TK::Plus, HOp::Add}, {TK::Minus, HOp::Sub}, {TK::Star, HOp::Mul}, {TK::Slash, HOp::Div}, {TK::Percent, HOp::Mod},
+                                                      {TK::Amp, HOp::BitAnd}, {TK::Pipe, HOp::BitOr}, {TK::Caret, HOp::BitXor}};
+        HOp op = HOp::Add;
+        for (const auto& [k, o] : kOps)
+          if (k == t) op = o;
+        return nm(fold(add(op, Type::Long, sized(ast_.lhsNode(an), shape, c, depth + 1).v, sized(ast_.rhsNode(an), shape, c, depth + 1).v, an)));
+      }
+      case SizedOp::Unary: {
+        HExprId v = sized(ast_.lhsNode(an), shape, c, depth + 1);
+        if (t == TK::Minus) return nm(fold(add(HOp::Sub, Type::Long, zero().v, v.v, an)));
+        if (t == TK::Tilde) return nm(fold(add(HOp::BitXor, Type::Long, v.v, longConst(-1, 64 | kSignedShape, an).v, an)));
+        return v;
+      }
+      case SizedOp::Shift: {
+        NodeId cn = ast_.rhsNode(an);
+        HExprId count = norm(self(cn), selfShape(cn, c, depth + 1) & 0xffff);   // the count is unsigned
+        HExprId v = sized(ast_.lhsNode(an), shape, c, depth + 1);
+        if (t == TK::Shl || t == TK::AShl) return nm(fold(add(HOp::Shl, Type::Long, v.v, count.v, an)));
+        if (t == TK::AShr && S) return nm(fold(add(HOp::AShr, Type::Long, v.v, count.v, an)));
+        return nm(fold(add(HOp::Shr, Type::Long, norm(v, W).v, count.v, an)));   // logical: of the W-bit pattern
+      }
+      case SizedOp::Pow: {
+        auto real = [&](HExprId x) { return fold(add(HOp::Cvt, Type::Real, x.v, 0, an)); };
+        HExprId base = sized(ast_.lhsNode(an), shape, c, depth + 1), ex = self(ast_.rhsNode(an));
+        return nm(fold(add(HOp::Cvt, Type::Long, add(HOp::Pow, Type::Real, real(base).v, real(ex).v, an).v, 0, an)));
+      }
+      case SizedOp::Compare: {
+        static constexpr std::pair<TK, HOp> kOps[] = {{TK::EqEq, HOp::CmpEq}, {TK::NotEq, HOp::CmpNe}, {TK::Lt, HOp::CmpLt}, {TK::Le, HOp::CmpLe}, {TK::Gt, HOp::CmpGt}, {TK::Ge, HOp::CmpGe}};
+        HOp op = HOp::CmpEq;
+        for (const auto& [k, o] : kOps)
+          if (k == t) op = o;
+        uint32_t sa = selfShape(ast_.lhsNode(an), c, depth + 1), sb = selfShape(ast_.rhsNode(an), c, depth + 1);
+        uint32_t cs = std::max(sa & 0xffff, sb & 0xffff) | (sa & sb & kSignedShape);
+        HExprId x = sized(ast_.lhsNode(an), cs, c, depth + 1), y = sized(ast_.rhsNode(an), cs, c, depth + 1);
+        if (!(cs & kSignedShape) && (cs & 0xffff) >= 64) {   // unsigned 64-bit ordering: flip the sign bits
+          HExprId flip = longConst(INT64_MIN, 64 | kSignedShape, an);
+          x = fold(add(HOp::BitXor, Type::Long, x.v, flip.v, an));
+          y = fold(add(HOp::BitXor, Type::Long, y.v, flip.v, an));
+        }
+        return bit(fold(add(HOp::Cvt, Type::Integer, add(op, Type::Long, x.v, y.v, an).v, 0, an)));
+      }
+      case SizedOp::Logical:
+        return bit(fold(add(t == TK::AndAnd ? HOp::LogAnd : HOp::LogOr, Type::Integer, truth(ast_.lhsNode(an)).v, truth(ast_.rhsNode(an)).v, an)));
+      case SizedOp::LogNot:
+        return bit(fold(add(HOp::CmpEq, Type::Integer, truth(ast_.lhsNode(an)).v, intImm(0, an).v, an)));
+      case SizedOp::Ternary: {
+        HExprId a = sized(ast_.pairFirst(ast_.rhs(an)), shape, c, depth + 1), b = sized(ast_.pairSecond(ast_.rhs(an)), shape, c, depth + 1);
+        return fold(select(truth(ast_.lhsNode(an)), a, b, Type::Long, an));
+      }
+    }
+    return nm(longConst(0, 64 | kSignedShape, an));
+  }
+
   HExprId clog2Call(NodeId n, Ctx& c) {
     NodeId an(ast_.list(n)[0]);
     HExprId e = literalAsInt(expr(an, c));
@@ -3021,6 +3152,24 @@ class Analyzer {
       c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg("a real").label("argument 1 of `$clog2` is an integer");
       return errorExpr(n);
     }
+    // The argument is self-determined (IEEE 1364 5.4.1): sized operands keep their widths
+    // through the expression, and the result is its unsigned value of that width.
+    if (sizedOp(unwrap(an)) != SizedOp::None && sizable(an, c)) {
+      uint32_t s = selfShape(an, c);
+      bool narrowOrWide = false;   // a 32-bit signed expression is what the ordinary analysis computes
+      std::function<void(NodeId)> scan = [&](NodeId x) {
+        x = unwrap(x);
+        if (sizedOp(x) == SizedOp::None) {
+          uint32_t sh = selfShape(x, c);
+          narrowOrWide = narrowOrWide || (sh & 0xffff) != 32 || !(sh & kSignedShape);
+          return;
+        }
+        ast_.forEachChild(x, [&](NodeId ch) { scan(ch); });
+      };
+      scan(an);
+      if (narrowOrWide && (s & 0xffff) <= 64) e = norm(sized(an, s, c), s & 0xffff);
+    }
+    sizedLeaf_.clear();
     uint32_t shape = shapeOf(e), w = shape & 0xffff;
     if (m_.type(e) == Type::Integer) {
       if (w < 32) e = fold(add(HOp::BitAnd, Type::Integer, e.v, intImm(static_cast<int32_t>((1u << w) - 1), n).v, n));
@@ -3046,7 +3195,39 @@ class Analyzer {
     return fold(select(negative, intImm(static_cast<int32_t>(w), n), bits, Type::Integer, n));
   }
 
+  // LRM 4.5.4: `idt(x)` without an initial condition is, in DC, "contained within a negative
+  // feedback loop that forces its argument to zero", its value "generally the DC value":
+  // an unknown y of the module's equations, `I(idt$k) <+ ddt(V(idt$k)) - x` on an internal
+  // net (in DC x = 0 with y free; in time dy/dt = x), and the call is V(idt$k). The
+  // contribution is placed before the statement that holds the call (pendingStmts_).
+  std::vector<uint32_t> pendingStmts_;
+  uint32_t idtNets_ = 0;
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    HExprId r = builtinCallInner(n, b, c);
+    if (b != Builtin::Idt || isError(r) || m_.op(r) != HOp::Call || m_.extra[m_.b(r)] != 1 || c.mode != Ctx::Analog || c.function != kNone32 || c.initialTok != 0 || c.dead)
+      return r;
+    InternId disc;
+    if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern("electrical")); d && c_.pool.discipline(d->id).continuous) disc = d->id;
+    for (const HGlobals::Decl& d : g_.disciplines)
+      if (!disc.valid() && c_.pool.discipline(d.id).continuous && c_.pool.discipline(d.id).potential.valid() && c_.pool.discipline(d.id).flow.valid()) disc = d.id;
+    if (!disc.valid()) return r;
+    HExprId x = HExprId(m_.extra[m_.b(r) + 1]);
+    HNet net;
+    net.name = c_.strings.intern("idt$" + std::to_string(idtNets_++));
+    net.kind = NetKind::Analog;
+    net.discipline = disc;
+    net.node = n;
+    uint32_t y = static_cast<uint32_t>(m_.nets.size());
+    m_.nets.push_back(net);
+    HExprId vy = add(HOp::Potential, Type::Real, y, kNone32, n);
+    HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
+    HExprId value = add(HOp::Sub, Type::Real, call1(Builtin::Ddt, add(HOp::Potential, Type::Real, y, kNone32, n), Type::Real, n).v, x.v, n);
+    directPairs_.push_back(BranchUse{y, kNone32, n});
+    targetExprs_.insert(target.v);
+    pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
+    return vy;
+  }
+  HExprId builtinCallInner(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::Limit && ast_.list(n).size() >= 2)
       if (NodeId fn = unwrap(NodeId(ast_.list(n)[1])); ast_.kind(fn) == NodeKind::Ident)
         if (const Entity* e = scope_.find(sym(ast_.mainToken(fn))); e && e->kind == Entity::Function) return limitUserFunction(n, e->index, c);
@@ -3459,7 +3640,16 @@ class Analyzer {
 
   // ---- statements -------------------------------------------------------------------------
   // EXTEND(syntax): checking rules for a new statement node go here.
-  HStmtId stmt(NodeId n, Ctx& c) {
+  HStmtId stmt(NodeId n, Ctx& c) {   // with the statements its expressions need before it (pendingStmts_)
+    size_t mark = pendingStmts_.size();
+    HStmtId s = stmtInner(n, c);
+    if (pendingStmts_.size() == mark) return s;
+    std::vector<uint32_t> ids(pendingStmts_.begin() + static_cast<std::ptrdiff_t>(mark), pendingStmts_.end());
+    pendingStmts_.resize(mark);
+    ids.push_back(s.v);
+    return blockOf(ids, unwrap(n));
+  }
+  HStmtId stmtInner(NodeId n, Ctx& c) {
     n = unwrap(n);
     switch (ast_.kind(n)) {
       case NodeKind::Block: {

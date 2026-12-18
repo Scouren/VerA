@@ -2394,7 +2394,15 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
       }
       return;
     case NodeKind::VarDecl:
-    case NodeKind::BranchDecl:
+    case NodeKind::BranchDecl:   // `branch (p, n) a, b;` is one item per name: the first copies the whole list
+      if (pass == Pass::Decls && ts.kind(ast.mainToken(n) - 1) != TK::Comma) {
+        repl_.clear();
+        collect(node, scope);
+        for (uint32_t t = ast.mainToken(n) + 2; t < itemEnd(node) && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma; t += 2) resolveIdent(scope, t);
+        emitRange(itemStart(node), itemEnd(node));
+        repl_.clear();
+      }
+      return;
     case NodeKind::FunctionDecl:
     case NodeKind::TaskDecl:
     case NodeKind::EventDecl:

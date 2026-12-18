@@ -569,3 +569,12 @@ drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).
   (unsigned unless `signed`; `HParam::longShape` holds the shape for an Integer too), its
   value reduced to that width; wider than 32 bits it is a Long. EXTEND: more than 64 bits;
   a card value is not reduced to the range's width yet.
+
+## Branch lists
+
+`branch (a, b) x, y;` (A.2.1.3): the parser makes one BranchDecl per name, each with
+terminal nodes of its own (the terminals are parsed again from the same tokens); all but the
+last are pushed into the enclosing item list directly. The flattener copies the whole
+declaration once, from the first item, renaming every name in it. EXTEND: branch arrays
+(`branch (p, n) b[0:1];`), vector branches; a branch list as the only item of a generate
+arm without begin/end; the mixed splitter's copy of a list (src/mixed/split.cpp).

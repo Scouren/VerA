@@ -545,6 +545,7 @@ uint32_t Parser::parseBranchDecl() {
     if (at(TK::Identifier) && peek(1) == TK::LBracket) return parsePostfix(addNode(NodeKind::Ident, advance()));
     return identNode();
   };
+  uint32_t first = pos_;
   uint32_t p = terminal(), n = 0;
   if (eat(TK::Comma)) n = terminal();
   expect(TK::RParen, open);
@@ -552,7 +553,20 @@ uint32_t Parser::parseBranchDecl() {
     expect(TK::Identifier);
     return errorNodeAndSync(t);
   }
+  // `branch (p, n) a, b;` (LRM 3.12, A.2.1.3: list_of_branch_identifiers): one BranchDecl per
+  // name over the same terminals; all but the last are pushed into the enclosing item list
+  // here, the last is returned (the caller pushes it), so they keep their order.
   uint32_t name = advance();
+  while (at(TK::Comma) && peek(1) == TK::Identifier) {
+    push(addNode(NodeKind::BranchDecl, name, p, n));
+    advance();
+    name = advance();
+    uint32_t resume = pos_;   // the next name's terminals: the same tokens, nodes of its own
+    pos_ = first;
+    p = terminal(), n = 0;
+    if (eat(TK::Comma)) n = terminal();
+    pos_ = resume;
+  }
   expectSemi();
   return addNode(NodeKind::BranchDecl, name, p, n);
 }

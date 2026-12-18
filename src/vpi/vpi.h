@@ -17,6 +17,8 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -156,6 +158,7 @@ class Vpi {
   bool loaded_ = false, startup_ = false;
   Host* host_ = nullptr;
   std::deque<Obj> objs_;
+  std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
   std::vector<Obj*> free_;
   std::vector<std::unique_ptr<Callback>> cbs_;
   std::vector<Systf> systfs_;

@@ -93,6 +93,15 @@ void Vpi::writeStdout(const std::string& text) {
 }
 
 Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
+  if (type != vpiIterator) {
+    auto key = std::make_tuple(type, a, b, c);
+    auto it = interned_.find(key);
+    if (it != interned_.end() && !it->second->freed) return it->second;
+    Obj* o = &objs_.emplace_back();
+    o->type = type, o->a = a, o->b = b, o->c = c;
+    interned_[key] = o;
+    return o;
+  }
   Obj* o;
   if (!free_.empty()) {
     o = free_.back();

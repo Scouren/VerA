@@ -11,8 +11,8 @@
 // The client owns what an event means. `run(client)` calls
 //   client.beginSlot(time)      before the first event of a time slot
 //   client.execute(event)       for every event, in order
-//   client.readWrite()          (optional) when Active, Inactive and Nba are empty; true
-//                               if it ran something that may have scheduled events
+//   client.readWrite()          (optional) when Active and Inactive are empty, before the
+//                               Nba updates; true if it ran something (it may schedule)
 //   client.endOfSlot()          when the slot is empty ($monitor runs here); it may
 //                               schedule more events at the same time
 // and returns when no event is left or stop() was called. A process is resumed by an
@@ -72,14 +72,15 @@ class Scheduler {
           slot.active.swap(slot.inactive);
           continue;
         }
+        // A client with read-write synchronisation (the VPI's cbReadWriteSynch, IEEE
+        // 1364-2005 27.33, Verilog-AMS 8.5.1): an inactive event, so once Active and
+        // Inactive are empty and before the non-blocking updates.
+        if constexpr (requires { client.readWrite(); }) {
+          if (client.readWrite()) continue;
+        }
         if (!slot.nba.empty()) {
           slot.active.swap(slot.nba);
           continue;
-        }
-        // A client with a read-write region (the VPI's cbReadWriteSynch, IEEE 1364-2005
-        // 27.33): after the updates of the slot, before its postponed events.
-        if constexpr (requires { client.readWrite(); }) {
-          if (client.readWrite()) continue;
         }
         if (!slot.postponed.empty()) {
           std::deque<Event> postponed;

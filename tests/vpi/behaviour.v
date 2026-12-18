@@ -27,4 +27,6 @@ module behaviour;
     end
   end
   always @(a) b = a;
+  reg [3:0] q;
+  initial q = repeat (2) @(posedge w or negedge w) a;
 endmodule

@@ -368,6 +368,10 @@ bool Sim::step(Thread& th, uint32_t tid) {
   const Instr in = codes[th.code].ins[th.pc];   // a copy: compiling a function on demand can move the tables
   curScope = in.scope;
   ++statements;
+  if (vpiStmtWatching) {
+    vpiStatement(th.code, th.pc, in.scope);
+    curScope = in.scope;
+  }
   auto noTiming = [&](const char* what) {
     runTimeError(in.node, std::string(what) + " in a function");
     th.state = ThreadState::Done;

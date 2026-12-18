@@ -9,6 +9,7 @@
 #include "vams/backend/rtlil.h"
 #include "vams/base/thread_pool.h"
 #include "vams/driver/options.h"
+#include "vams/hier/flatten.h"
 #include "vams/lower/lower.h"
 #include "vams/items/item_tree.h"
 #include "vams/parser/parser.h"
@@ -36,6 +37,7 @@ struct Compilation {
   Ast ast;
   ItemTree items;
   TokenValues tokenValues;
+  std::vector<hier::TokenPatch> tokenPatches;   // a flattened hierarchy (hier/flatten.h): the tokens whose meaning changed
   Hir hir;
   Elaboration elab;
   Amir amir;

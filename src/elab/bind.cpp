@@ -340,7 +340,9 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     for (size_t i = 1; i < comps.size(); ++i) simple = simple && comps[i].isIndex;
     if (simple && used <= 1) {
       if (implicitNetsAllowed && !constant) {
-        ent = Entity{Entity::Object, implicitNet(scope, comps[0].tok)};
+        uint32_t id = implicitNet(scope, comps[0].tok);
+        if (id == kNone32) return errorExpr(node);
+        ent = Entity{Entity::Object, id};
         used = 1;
       } else {
         errTok(DiagId::SemaUnknownName, comps[0].tok).arg("name").arg(nameText).label("not declared");
@@ -365,6 +367,21 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       if (constant) {
         err(DiagId::ConstNotConstant, node).arg("`" + nameText + "`").label("a net or a variable has no value at compile time");
         return errorExpr(node);
+      }
+      if (o.kind == ObjKind::Event) {
+        if (!eventContext && !sysTaskArgs) {
+          err(DiagId::DigNotAllowed, node).arg("the named event `" + nameText + "` as a value").arg("(IEEE 1364-2005 9.7.3: a named event holds no data; it can only be triggered and waited on)");
+          return errorExpr(node);
+        }
+        if (o.declTok > ast.firstToken(NodeId(node)) && found != kNone32 && scopes[found].module == scopes[scope].module && comps.size() - (comps.size() - used) == 1)
+          err(DiagId::DigDeclRule, node).arg(nameText).arg("a named event is declared before it is used (IEEE 1364-2005 9.7.3)");
+        for (size_t i = used; i < comps.size() && i < used + o.dims.size(); ++i) {
+          uint32_t ix = bindSelf(scope, comps[i].node, false);
+          if (exprs[ix].isReal()) {
+            err(DiagId::DigBadSelect, comps[i].node).arg(nameText).arg("an event array index is integral, not a real (IEEE 1364-2005 9.7.3)");
+            return errorExpr(node);
+          }
+        }
       }
       size_t nIdx = comps.size() - used;
       Expr e;
@@ -403,6 +420,12 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     }
     case Entity::Param: {
       const Param p = params[ent.id];
+      if (p.specparam && paramContext) {
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a parameter's value cannot use a specify parameter (IEEE 1364-2005 4.10.3)");
+        return errorExpr(node);
+      }
+      if (p.specparam && ast.mainToken(NodeId(p.node)) > ast.firstToken(NodeId(node)) && scopes[found].kind == ScopeKind::Module)
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a specify parameter is declared before it is referenced (IEEE 1364-2005 4.10.3)");
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));

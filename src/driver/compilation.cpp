@@ -112,6 +112,9 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (o.passes.verifyEach)
       if (auto ok = verifyAst(c.ast, c.tokens.size()); !ok) c.diags.report(DiagId::IrVerifyFailed).arg("the syntax tree").arg("parse").arg(ok.error());
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
+    // An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h);
+    // `--dump=elab` shows the hierarchy itself.
+    if (!c.diags.hasErrors() && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
   }
   // Later stages assume a well-formed tree: stop here if the source had syntax errors.
   if (!wants(Stage::Items) || c.diags.hasErrors()) return;
@@ -129,6 +132,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     StageTimer t(c, Stage::Sema);
     // Serial part: names and literals become ids, natures and disciplines are declared.
     resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+    hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
     SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
     analyzeGlobals(ctx, c.hir.globals);
     // Parallel part: one task per module. A task reads the shared tables and writes

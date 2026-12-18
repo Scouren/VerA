@@ -28,6 +28,34 @@ void Elaborator::strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) con
   one(ast.rhs(NodeId(strengthNode)));
 }
 
+// A drive strength (7.9): one strength for 0 and one for 1, not both high impedance;
+// `single`: a pull gate may name only its own one. A charge strength is not a drive
+// strength. Reports and returns false when the rule is broken.
+bool Elaborator::checkDriveStrength(uint32_t node, bool single) {
+  uint32_t a = ast.lhs(NodeId(node)), b = ast.rhs(NodeId(node));
+  auto level = [&](TK k) { return k == TK::KwSupply0 || k == TK::KwStrong0 || k == TK::KwPull0 || k == TK::KwWeak0 || k == TK::KwHighz0 ? 0
+                                  : k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1 ? 1 : -1; };
+  TK ka = tokKind(a), kb = tokKind(b);
+  if (ka == TK::KwSmall || ka == TK::KwMedium || ka == TK::KwLarge) {
+    err(DiagId::DigNotAllowed, node).arg("a charge strength").arg("here: only a trireg declaration has one (IEEE 1364-2005 4.4.1)");
+    return false;
+  }
+  if (a == b) {
+    if (single) return true;
+    err(DiagId::DigNotAllowed, node).arg("a single strength").arg("here: a drive strength names one for 0 and one for 1 (IEEE 1364-2005 7.9)");
+    return false;
+  }
+  if (level(ka) < 0 || level(kb) < 0 || level(ka) == level(kb)) {
+    err(DiagId::DigNotAllowed, node).arg("this drive strength").arg("here: a drive strength pairs one 0-strength with one 1-strength (IEEE 1364-2005 7.9)");
+    return false;
+  }
+  if ((ka == TK::KwHighz0 || ka == TK::KwHighz1) && (kb == TK::KwHighz0 || kb == TK::KwHighz1)) {
+    err(DiagId::DigNotAllowed, node).arg("(highz1, highz0)").arg("as a drive strength: both drive strengths cannot be high impedance (IEEE 1364-2005 7.9)");
+    return false;
+  }
+  return true;
+}
+
 // 4.5: an implicit scalar net of the default net type (19.2), in the scope of the
 // reference. kNone32 (and an error) under `default_nettype none.
 uint32_t Elaborator::implicitNet(uint32_t scope, uint32_t nameTok) {

@@ -283,6 +283,18 @@ bool Elaborator::elaborate() {
   for (const auto& [name, where] : paramOverrides)
     if (where.second != 0)
       err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+  // 19.8: it is an error if some modules have a `timescale and others do not.
+  {
+    uint32_t with = kNone32, without = kNone32;
+    for (uint32_t s = 0; s < scopes.size(); ++s) {
+      if (scopes[s].kind != ScopeKind::Module || scopes[s].parent == kNone32) continue;
+      (scopes[s].hasTimescale ? with : without) = s;
+    }
+    if (with != kNone32 && without != kNone32)
+      errTok(DiagId::DigInstanceRule, ast.mainToken(NodeId(scopes[without].defNode)))
+          .arg(symText(scopes[without].moduleName))
+          .arg("its module has no `timescale while module `" + std::string(symText(scopes[with].moduleName)) + "` has one (IEEE 1364-2005 19.8)");
+  }
   if (diags.hasErrors()) return false;
   built = true;
   for (uint32_t s = 0; s < scopes.size(); ++s)
@@ -297,6 +309,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
   s.timeUnit = 0;
   s.timePrec = 0;
   s.hasTimescale = false;
+  s.unconnectedDrive = 0;
   uint32_t tok = ast.mainToken(NodeId(moduleNode));
   for (const TokenStream::Mark& m : ts.marks) {
     if (m.token > tok) break;
@@ -307,6 +320,11 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
     } else if (m.kind == TokenStream::Mark::Resetall) {
       s.timeUnit = s.timePrec = 0;
       s.hasTimescale = false;
+      s.unconnectedDrive = 0;
+    } else if (m.kind == TokenStream::Mark::UnconnectedDrive) {
+      s.unconnectedDrive = static_cast<TK>(m.a) == TK::KwPull0 ? 1 : 2;
+    } else if (m.kind == TokenStream::Mark::NoUnconnectedDrive) {
+      s.unconnectedDrive = 0;
     }
   }
   if (s.hasTimescale) {
@@ -451,6 +469,9 @@ void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
         break;
       }
       case NodeKind::NamedPort: {
+        for (const PortInfo& q : ports)
+          if (q.name == tokSym(ast.mainToken(NodeId(p))))
+            errTok(DiagId::DigPortRule, ast.mainToken(NodeId(p))).arg(tokText(ast.mainToken(NodeId(p)))).arg("the port name is defined twice (IEEE 1364-2005 12.3.2)");
         uint32_t e = ast.lhs(NodeId(p));
         if (e) namesIn(namesIn, e);
         ports.push_back(PortInfo{tokSym(ast.mainToken(NodeId(p))), kNone32, e, p});
@@ -516,6 +537,10 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
       elabInstance(scope, node);
       break;
     case NodeKind::GenerateRegion:
+      if (inGenerate) {
+        err(DiagId::DigGenerateRule, node).arg("a generate region cannot be inside another generate region (IEEE 1364-2005 12.4)");
+        break;
+      }
       registerDefparams(scope, ast.list(NodeId(node)));
       elabModuleItems(scope, ast.list(NodeId(node)), true);
       break;
@@ -609,8 +634,26 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
     typeGiven = true;
     proto.kind = ObjKind::Event;
   }
-  uint32_t strengthNode = 0;
-  bool rangeGiven = false;
+  uint32_t strengthNode = 0, vectoredNode = 0;
+  bool rangeGiven = false, anyInit = false;
+  // Names declared here may not appear in the declaration's own ranges (they are not
+  // constants, and in a function or task a port shadows what is outside it).
+  std::vector<Symbol> declaring;
+  for (uint32_t c : ast.list(NodeId(node)))
+    if (kind(c) == NodeKind::Ident || kind(c) == NodeKind::Declarator) declaring.push_back(tokSym(ast.mainToken(NodeId(c))));
+  auto rangeUsesDeclared = [&](uint32_t rangeNode) {
+    if (scopes[scope].routine == kNone32) return false;
+    bool found = false;
+    std::vector<uint32_t> stack{rangeNode};
+    while (!stack.empty() && !found) {
+      uint32_t n = stack.back();
+      stack.pop_back();
+      if (kind(n) == NodeKind::Ident && std::find(declaring.begin(), declaring.end(), tokSym(ast.mainToken(NodeId(n)))) != declaring.end()) found = true;
+      ast.forEachChild(NodeId(n), [&](NodeId ch) { stack.push_back(ch.v); });
+    }
+    if (found) err(DiagId::ConstNotConstant, rangeNode).arg("the range").label("it names what is being declared: a constant expression is required here");
+    return found;
+  };
   for (uint32_t c : ast.list(NodeId(node))) {
     switch (kind(c)) {
       case NodeKind::Modifier: {
@@ -618,6 +661,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         if (m == TK::KwSigned) proto.isSigned = true;
         else if (m == TK::KwUnsigned) proto.isSigned = false;
         else if (m == TK::KwVectored || m == TK::KwScalared) {
+          vectoredNode = c;
         } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
           bool sgn = proto.isSigned;
           setVarType(proto, m);
@@ -637,6 +681,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("an integer, time or real variable takes no vector range (IEEE 1364-2005 4.2.2, 4.8)");
           break;
         }
+        if (rangeUsesDeclared(c)) break;
         if (evalRange(scope, c, proto.range)) {
           proto.hasRange = true;
           proto.width = proto.range.size();
@@ -649,6 +694,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         if (s == TK::KwSmall) proto.chargeStrength = 1;
         else if (s == TK::KwMedium) proto.chargeStrength = 2;
         else if (s == TK::KwLarge) proto.chargeStrength = 4;
+        if (proto.chargeStrength) {
+          if (proto.net != NetType::Trireg) err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("a charge strength belongs to a trireg net only (IEEE 1364-2005 4.4.1)");
+        } else {
+          checkDriveStrength(c, false);
+        }
         break;
       }
       case NodeKind::Delay:
@@ -675,9 +725,14 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
               }
             } else {
               init = d;
+              anyInit = true;
             }
           }
         (void)rangeGiven;
+        if (init && scopes[scope].routine != kNone32) {
+          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("a variable of a task or function has no declaration assignment (IEEE 1364-2005 6.2.1)");
+          break;
+        }
         uint32_t nameTok = ast.mainToken(NodeId(c));
         uint32_t id = declareObject(scope, nameTok, o, typeGiven, portDecl, ansiPort);
         if (id == kNone32 || init == 0) break;
@@ -687,7 +742,15 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           break;
         }
         obj.initialised = true;
-        // A net: a continuous assignment (6.1.1). A variable: assigned as by an initial construct (6.2.1).
+        // A net: a continuous assignment (6.1.1). A variable: assigned as by an initial
+        // construct (6.2.1), with a constant expression.
+        if (obj.kind != ObjKind::Net) {
+          Value cv;
+          if (!constValue(scope, init, cv, true)) {
+            err(DiagId::ConstNotConstant, init).arg("the declaration assignment of a variable").label("a constant expression is required here (IEEE 1364-2005 6.2.1)");
+            break;
+          }
+        }
         addItem(obj.kind == ObjKind::Net ? Item::NetInit : Item::VarInit, scope, c, id, strengthNode);
         break;
       }
@@ -695,6 +758,12 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         break;
     }
   }
+  // A drive strength comes with a declaration assignment (4.4.2, 6.1.2); vectored and
+  // scalared with a range (4.3.2).
+  if (strengthNode && !anyInit && proto.chargeStrength == 0 && k == NodeKind::WireDecl)
+    err(DiagId::DigDeclRule, strengthNode).arg(tokText(ast.mainToken(NodeId(node)))).arg("a drive strength is given only with a declaration assignment (IEEE 1364-2005 6.1.2)");
+  if (vectoredNode && !rangeGiven)
+    err(DiagId::DigDeclRule, vectoredNode).arg(tokText(ast.mainToken(NodeId(vectoredNode)))).arg("vectored and scalared need a range (IEEE 1364-2005 4.3.2)");
 }
 
 // Declares one name, or completes a port that has only its direction or only its type so
@@ -721,6 +790,9 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       o.dir = proto.dir;
       o.portDecl = true;
       o.isPort = true;
+      bool fixed = o.typeDecl && (o.kind == ObjKind::Real || (o.kind == ObjKind::Var && o.var != VarType::Reg));
+      if (o.typeDecl && !routinePort && ((o.hasRange != proto.hasRange && !fixed) || (fixed && proto.hasRange)))
+        errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the port declaration differs from its net or variable declaration's range (IEEE 1364-2005 12.3.3)");
       if (proto.hasRange || !o.typeDecl) {
         if (o.typeDecl && o.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right))
           errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the range of the port declaration differs from the range of its net or variable declaration (IEEE 1364-2005 12.3.3)");
@@ -744,8 +816,9 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
     if (!portDecl && typeGiven && o.isPort && !o.typeDecl) {
       // The net or variable type of a port.
       bool fixedType = proto.kind == ObjKind::Real || (proto.kind == ObjKind::Var && proto.var != VarType::Reg);
-      if (o.portDecl && o.hasRange && proto.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right))
-        errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the range of the net or variable declaration differs from the range of the port declaration (IEEE 1364-2005 12.3.3)");
+      if (o.portDecl && ((o.hasRange && proto.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right)) ||
+                         (o.hasRange != proto.hasRange && !fixedType) || (fixedType && o.hasRange)))
+        errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the net or variable declaration differs from its port declaration's range (IEEE 1364-2005 12.3.3)");
       o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
       if (proto.hasRange || fixedType) o.range = proto.range, o.hasRange = proto.hasRange, o.width = proto.width;
       o.isSigned = o.isSigned || proto.isSigned;
@@ -753,6 +826,7 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       o.node = proto.node;
       o.chargeStrength = proto.chargeStrength;
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
       if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
       return it->second.id;
     }
@@ -782,9 +856,14 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
 
 // ---- parameters (4.10, 12.2) -----------------------------------------------------------------------------
 void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) {
-  (void)inPortList;
   TK kw = tokKind(ast.mainToken(NodeId(group)));
   bool isLocal = kw == TK::KwLocalparam, spec = kw == TK::KwSpecparam;
+  // With a module_parameter_port_list, a `parameter` of the body is a local parameter
+  // (4.10.1).
+  if (!inPortList && !isLocal && !spec && scopes[scope].kind == ScopeKind::Module) {
+    for (uint32_t c : ast.list(NodeId(scopes[scope].defNode)))
+      if (kind(c) == NodeKind::ParamPortList && !ast.list(NodeId(c)).empty()) isLocal = true;
+  }
   TK type = TK::Eof;
   bool isSigned = false, hasRange = false;
   Dim range;
@@ -814,13 +893,13 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (overridable) {
       if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
         OverrideSet& os = it->second;
-        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope;
+        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope, p.source = Param::Ordered;
         ++os.nextOrdered;
         for (size_t i = 0; i < os.named.size(); ++i)
           if (os.named[i].first == p.name) {
             os.namedUsed[i] = 1;
             uint32_t v = ast.lhs(NodeId(os.named[i].second));
-            if (v != 0) valueNode = v, valueScope = os.scope;   // `.P()` keeps the default
+            if (v != 0) valueNode = v, valueScope = os.scope, p.source = Param::Named;   // `.P()` keeps the default
           }
       }
     }
@@ -831,6 +910,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       } else {
         valueNode = ast.rhs(NodeId(it->second.second));
         valueScope = it->second.first;
+        p.source = Param::Defparam;
       }
       it->second.second = 0;   // used
     } else if (!overridable && !isLocal && !spec) {
@@ -849,7 +929,10 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
     } else {
+      bool savedCtx = paramContext;
+      paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)
       ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString);   // the sign and string-ness of the final value (4.10.1)
+      paramContext = savedCtx;
     }
     if (!ok) v = Value{LogicVec::filled(32, Bit::X), 0.0, false};
     if (type == TK::KwReal || type == TK::KwRealtime) {
@@ -881,6 +964,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;
+    p.valueNode = valueNode;
+    p.valueScope = valueScope;
     uint32_t id = static_cast<uint32_t>(params.size());
     params.push_back(std::move(p));
     declare(scope, params[id].name, Entity{Entity::Param, id}, nameTok, "parameter");
@@ -1072,6 +1157,10 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
   uint32_t modTok = ast.mainToken(NodeId(node));
   Symbol modName = tokSym(modTok);
   uint32_t overrides = ast.lhs(NodeId(node));
+  if (overrides != 0 && kind(overrides) == NodeKind::Delay && moduleDefs.count(tokSym(modTok).v)) {
+    err(DiagId::DigInstanceRule, overrides).arg(symText(tokSym(modTok))).arg("a module instance takes parameter values, not a delay (IEEE 1364-2005 12.1.2)");
+    return;
+  }
   uint32_t body = ast.rhs(NodeId(node));
   std::vector<uint32_t> bodies;
   if (kind(body) == NodeKind::InstanceBodies) {

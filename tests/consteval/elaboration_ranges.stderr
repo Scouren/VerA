@@ -1,0 +1,22 @@
+error[VA0403]: value 0 of parameter `s1.r1.r` is outside its declared range (0:inf)
+  --> tests/consteval/elaboration_ranges.vams:15:12
+   |
+ 8 |   parameter real r = 1k from (0:inf);
+   |                         ----------- range declared here
+  ...
+15 |   res #(.r(load - 1k)) r1 (a, b);     //~ ERROR VA0403
+   |            ^^^^^^^^^ this default is outside the range
+   |
+   = note: `(` and `)` exclude the bound, `[` and `]` include it
+
+error[VA0403]: value 0 of parameter `r4.r` is outside its declared range (0:inf)
+  --> tests/consteval/elaboration_ranges.vams:20:12
+   |
+ 8 |   parameter real r = 1k from (0:inf);
+   |                         ----------- range declared here
+  ...
+20 |   res #(.r(0)) r4 (a, b);             //~ ERROR VA0403
+   |            ^ this default is outside the range
+   |
+   = note: `(` and `)` exclude the bound, `[` and `]` include it
+

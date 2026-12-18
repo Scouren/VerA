@@ -113,6 +113,8 @@ struct DeviceResult {
   // $limit: an argument was limited at this evaluation, so this iterate is not a solution
   // even if the Newton update is within tolerance.
   bool limited = false;
+  // $discontinuity with a negative degree: this iterate is not a solution either.
+  bool vetoed = false;
   std::string failure;                // not empty: the evaluation could not be completed, and why
 };
 

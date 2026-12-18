@@ -158,6 +158,7 @@ struct Scope {
   bool automatic = false;
   int8_t timeUnit = 0, timePrec = 0;   // powers of ten, in seconds: `timescale 1ns/10ps -> -9, -11
   bool hasTimescale = false;
+  uint8_t unconnectedDrive = 0;   // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
   std::unordered_map<uint32_t, Entity> names;   // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name

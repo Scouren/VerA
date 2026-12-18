@@ -1,0 +1,1666 @@
+// Flattening an analog hierarchy into one module per top-level instance (hier/flatten.h).
+#include "vams/hier/flatten.h"
+
+#include <cmath>
+#include <format>
+#include <functional>
+#include <map>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "vams/ast/ast_views.h"
+#include "vams/driver/compilation.h"
+#include "vams/elab/elaborator.h"
+#include "vams/sim/testbench.h"
+
+namespace vams::hier {
+namespace {
+
+using TK = TokenKind;
+
+uint32_t el_unwrap(const Ast& ast, uint32_t n) {
+  while (ast.kind(NodeId(n)) == NodeKind::Attributed) n = ast.rhs(NodeId(n));
+  return n;
+}
+
+
+// A discipline as written in the source: what compatibility (LRM 3.11) needs.
+struct DiscInfo {
+  Symbol potential, flow;   // base natures (derived natures followed to their root)
+  bool discrete = false;
+  bool known = false;
+};
+
+class Flattener {
+ public:
+  Flattener(Compilation& comp, elab::Elaborator& elaborator, DiagSink& sink)
+      : c(comp), el(elaborator), ast(elaborator.ast), ts(elaborator.ts), d(elaborator.design), diags(sink) {}
+
+  bool run(TokenStream& out, std::vector<TokenPatch>& patches);
+
+ private:
+  Compilation& c;
+  elab::Elaborator& el;
+  const Ast& ast;
+  const TokenStream& ts;
+  elab::Design& d;
+  DiagSink& diags;
+
+  TokenStream* out_ = nullptr;
+  std::vector<TokenPatch>* patches_ = nullptr;
+  uint32_t top_ = 0;
+  std::string topPath_;
+
+  // Port binding: a child's port net is the net its parent connects to it.
+  struct Alias {
+    uint32_t obj = kNone32;   // kNone32: the object is a net of its own
+    int64_t index = -1;       // an element of a vector net (declared index), or -1 for all of it
+  };
+  std::vector<Alias> alias_;
+  std::unordered_map<uint32_t, Symbol> classDisc_;   // representative net -> discipline of the class
+  std::unordered_map<uint32_t, DiscInfo> discs_;     // discipline Symbol -> what it binds
+  std::unordered_map<uint32_t, uint32_t> natureParent_;   // nature Symbol -> parent nature Symbol
+  std::unordered_set<uint32_t> flowAccess_;          // access functions of natures bound as a flow
+  std::unordered_set<uint32_t> potentialAccess_;     // ... as a potential
+  // Contributions, for the rules that span instances.
+  struct Source {
+    std::string branch, a, b;   // flat names; b empty: ground
+    bool potential, hier, named;
+    uint32_t owner, node;
+  };
+  std::vector<Source> sources_;
+  bool recordSources_ = false;
+  std::unordered_map<uint32_t, uint32_t> accessOf_;   // nature Symbol -> access function Symbol
+  std::vector<std::pair<Symbol, uint32_t>> pendingDerived_;   // `nature n : disc.flow`: resolved once disciplines are read
+  std::unordered_map<uint64_t, std::vector<uint32_t>> byDef_, byInst_;
+  std::vector<double> mfactor_;                       // per scope: the product of $mfactor down to it
+
+  // Replacements of token ranges while one item is copied (outermost first per token).
+  struct Repl {
+    uint32_t end;
+    std::function<void(size_t level)> emit;
+  };
+  std::unordered_map<uint32_t, std::vector<Repl>> repl_;
+
+  enum class Pass { Params, Nets, Decls, Behaviour };
+  bool quietDiags_ = false;   // the second walk of the behaviour: its diagnostics were reported by the first
+  DiagSink scratch_;
+  DiagSink& sink() { return quietDiags_ ? scratch_ : diags; }
+  bool inAnalog_ = false;     // copying analog behaviour: nets need a discipline of their own
+  bool inParamValue_ = false; // copying a parameter's default: no hierarchical names
+  bool failed_ = false;
+  void rule(uint32_t node, std::string msg) {
+    sink().report(DiagId::HierRule, el.span(node)).arg(std::move(msg));
+    failed_ = true;
+  }
+
+  // ---- tokens out ----
+  uint32_t push(TK k, uint32_t locTok) {
+    out_->toks.push(k, ts.loc(std::min(locTok, ts.size() - 1)).raw);
+    return out_->size() - 1;
+  }
+  void copy(uint32_t t) { out_->toks.push(ts.kind(t), ts.loc(t).raw); }
+  void name(std::string_view s, uint32_t locTok) {
+    uint32_t t = push(TK::Identifier, locTok);
+    patches_->push_back(TokenPatch{t, c.strings.intern(s).v});
+  }
+  void intLit(int64_t v, uint32_t locTok) {
+    if (v < 0) {
+      push(TK::LParen, locTok);
+      push(TK::Minus, locTok);
+    }
+    uint32_t t = push(TK::IntLiteral, locTok);
+    patches_->push_back(TokenPatch{t, c.pool.getInt(v < 0 ? -v : v).v});
+    if (v < 0) push(TK::RParen, locTok);
+  }
+  void stringLit(const std::string& v, uint32_t locTok) {
+    uint32_t t = push(TK::StringLiteral, locTok);
+    patches_->push_back(TokenPatch{t, c.pool.getString(c.strings.intern(v)).v});
+  }
+  void realLit(double v, uint32_t locTok) {
+    if (v < 0 || std::signbit(v)) {
+      push(TK::LParen, locTok);
+      push(TK::Minus, locTok);
+    }
+    uint32_t t = push(TK::RealLiteral, locTok);
+    patches_->push_back(TokenPatch{t, c.pool.getReal(std::fabs(v)).v});
+    if (v < 0 || std::signbit(v)) push(TK::RParen, locTok);
+  }
+
+  // Copies tokens [a, b], applying the replacements (skipping the first `skip` at a).
+  void emitRange(uint32_t a, uint32_t b, size_t skip = 0) {
+    for (uint32_t t = a; t <= b;) {
+      auto it = repl_.find(t);
+      size_t k = t == a ? skip : 0;
+      if (it != repl_.end() && k < it->second.size()) {
+        const Repl r = it->second[k];
+        r.emit(k);
+        t = r.end + 1;
+        continue;
+      }
+      copy(t);
+      ++t;
+    }
+  }
+
+  // ---- token extents ----
+  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen; }
+  static bool closes(TK k) { return k == TK::RParen || k == TK::RBracket || k == TK::RBrace || k == TK::AttrClose; }
+  uint32_t nextSemi(uint32_t t) const {
+    while (t + 1 < ts.size() && ts.kind(t) != TK::Semi) ++t;
+    return t;
+  }
+  uint32_t forward(uint32_t t, TK k) const {
+    while (t + 1 < ts.size() && ts.kind(t) != k) ++t;
+    return t;
+  }
+  uint32_t backward(uint32_t t, TK k) const {
+    while (t > 0 && ts.kind(t) != k) --t;
+    return t;
+  }
+  uint32_t matching(uint32_t t, TK open, TK close) const {   // t is at `open`
+    int depth = 0;
+    for (; t + 1 < ts.size(); ++t) {
+      if (ts.kind(t) == open) ++depth;
+      else if (ts.kind(t) == close && --depth == 0) return t;
+    }
+    return t;
+  }
+  uint32_t matchingEnd(uint32_t t) const {   // from a `begin` to its `end`
+    t = forward(t, TK::KwBegin);
+    return matching(t, TK::KwBegin, TK::KwEnd);
+  }
+  uint32_t matchingEndcase(uint32_t t) const {
+    int depth = 0;
+    for (; t + 1 < ts.size(); ++t) {
+      TK k = ts.kind(t);
+      if (k == TK::KwCase || k == TK::KwCasex || k == TK::KwCasez) ++depth;
+      else if (k == TK::KwEndcase && --depth == 0) return t;
+    }
+    return t;
+  }
+  // The exact token extent of an expression: the subtree's tokens widened to balanced brackets.
+  std::pair<uint32_t, uint32_t> exprExtent(uint32_t node) const {
+    uint32_t a = ast.firstToken(NodeId(node)), b = ast.lastToken(NodeId(node));
+    int depth = 0, low = 0;
+    for (uint32_t t = a; t <= b; ++t) {
+      if (opens(ts.kind(t))) ++depth;
+      else if (closes(ts.kind(t))) low = std::min(low, --depth);
+    }
+    for (int need = -low; need > 0 && a > 0;) {
+      --a;
+      if (opens(ts.kind(a))) --need;
+      else if (closes(ts.kind(a))) ++need;
+    }
+    depth -= low;   // opens left after balancing the front
+    while (depth > 0 && b + 1 < ts.size()) {
+      ++b;
+      if (opens(ts.kind(b))) ++depth;
+      else if (closes(ts.kind(b))) --depth;
+    }
+    return {a, b};
+  }
+  uint32_t stmtEnd(uint32_t node) const {
+    if (node == 0) return 0;
+    NodeId n(node);
+    switch (ast.kind(n)) {
+      case NodeKind::Block:
+      case NodeKind::ParBlock: {
+        uint32_t m = ast.mainToken(n);
+        if (ts.kind(m) == TK::Semi) return m;
+        if (ast.kind(n) == NodeKind::ParBlock) return forward(m, TK::KwJoin);
+        return matchingEnd(m);
+      }
+      case NodeKind::If: return stmtEnd(ast.rhs(n));
+      case NodeKind::IfElse: return stmtEnd(ast.pairSecond(ast.rhs(n)).v);
+      case NodeKind::Case: return matchingEndcase(ast.mainToken(n));
+      case NodeKind::For: return stmtEnd(ast.list(n).back());
+      case NodeKind::While:
+      case NodeKind::Repeat:
+      case NodeKind::DelayStmt:
+      case NodeKind::Wait:
+      case NodeKind::EventStmt:
+      case NodeKind::Attributed:
+        if (ast.rhs(n) == 0) return nextSemi(ast.lastToken(n));
+        return stmtEnd(ast.rhs(n));
+      case NodeKind::Forever: return stmtEnd(ast.lhs(n));
+      default: return nextSemi(ast.lastToken(n));
+    }
+  }
+  // The last token of a module item (declarations end in `;`, blocks in their keyword).
+  uint32_t itemEnd(uint32_t node) const {
+    NodeId n(node);
+    switch (ast.kind(n)) {
+      case NodeKind::Attributed: return itemEnd(ast.rhs(n));
+      case NodeKind::FunctionDecl: return forward(ast.mainToken(n), TK::KwEndfunction);
+      case NodeKind::TaskDecl: return forward(ast.mainToken(n), TK::KwEndtask);
+      case NodeKind::AnalogBlock:
+      case NodeKind::InitialBlock: return stmtEnd(ast.lhs(n));
+      case NodeKind::AlwaysBlock: return stmtEnd(ast.rhs(n));
+      case NodeKind::GenerateRegion: return forward(ast.lastToken(n), TK::KwEndgenerate);
+      case NodeKind::GenBlock: {
+        uint32_t m = ast.mainToken(n);
+        if (ts.kind(m) == TK::Semi) return m;
+        return matchingEnd(m);
+      }
+      case NodeKind::GenFor: return itemEnd(ast.list(n).back());
+      case NodeKind::GenIf: {
+        uint32_t e = ast.pairSecond(ast.rhs(n)).v;
+        return itemEnd(e ? e : ast.pairFirst(ast.rhs(n)).v);
+      }
+      case NodeKind::GenCase: return matchingEndcase(ast.mainToken(n));
+      default: return nextSemi(ast.lastToken(n));
+    }
+  }
+  // The first token of a module item that is not an Attributed wrapper.
+  uint32_t itemStart(uint32_t node) const {
+    NodeId n(node);
+    uint32_t first = ast.firstToken(n);
+    switch (ast.kind(n)) {
+      case NodeKind::BranchDecl: return backward(first, TK::KwBranch);
+      case NodeKind::FunctionDecl: {
+        uint32_t f = backward(first, TK::KwFunction);
+        return f > 0 && ts.kind(f - 1) == TK::KwAnalog ? f - 1 : f;
+      }
+      case NodeKind::AnalogBlock: return backward(first, TK::KwAnalog);
+      case NodeKind::InitialBlock: return backward(first, TK::KwInitial);
+      case NodeKind::AlwaysBlock: return backward(first, TK::KwAlways);
+      case NodeKind::ContinuousAssign:
+      case NodeKind::AssignGroup: return backward(first, TK::KwAssign);
+      default: return std::min(first, ast.mainToken(n));
+    }
+  }
+
+  // ---- names ----
+  std::string relPath(uint32_t scope) const {
+    const std::string& p = d.scopes[scope].path;
+    if (p.size() <= topPath_.size()) return std::string();
+    return p.substr(topPath_.size() + 1);
+  }
+  std::string flatName(uint32_t scope, Symbol s) const {
+    std::string r = relPath(scope);
+    std::string n(c.strings.str(s));
+    if (r.empty()) return n;
+    // A name that is itself an escaped identifier with a period (`\x.y `) must not
+    // become the path of a net of a child named x: it keeps its escape.
+    if (n.find_first_of(".\\ ") != std::string::npos) n = "\\" + n + " ";
+    return r + "." + n;
+  }
+  bool inRoutine(uint32_t scope) const {
+    elab::ScopeKind k = d.scopes[scope].kind;
+    return k == elab::ScopeKind::Function || k == elab::ScopeKind::Task;
+  }
+  Alias netTarget(uint32_t obj) const {
+    Alias r{obj, -1};
+    for (int guard = 0; guard < 4096 && alias_[r.obj].obj != kNone32; ++guard) {
+      const Alias& a = alias_[r.obj];
+      if (r.index < 0) r.index = a.index;
+      r.obj = a.obj;
+    }
+    return r;
+  }
+  std::string netName(uint32_t obj) const { return flatName(d.objects[obj].scope, d.objects[obj].name); }
+
+  // What a simple name means where it is read: a function that emits its replacement, or none.
+  std::function<void(uint32_t)> entityEmitter(elab::Entity e, uint32_t found, Symbol orig) {
+    auto nameEmitter = [this, orig](std::string s) -> std::function<void(uint32_t)> {
+      if (c.strings.intern(s) == orig) return nullptr;
+      return [this, s](uint32_t loc) { name(s, loc); };
+    };
+    switch (e.kind) {
+      case elab::Entity::Object: {
+        const elab::Decl& o = d.objects[e.id];
+        if (found != kNone32 && inRoutine(found)) {
+          uint32_t r = d.scopes[found].routine;
+          if (r != kNone32 && d.routines[r].result == e.id) return nameEmitter(flatName(d.scopes[d.routines[r].scope].parent, d.routines[r].name));
+          return nullptr;   // a formal or a local of a function keeps its name
+        }
+        if (o.kind == elab::ObjKind::Net) {
+          Alias t = netTarget(e.id);
+          std::string s = netName(t.obj);
+          if (t.index < 0) return nameEmitter(s);
+          int64_t index = t.index;
+          return [this, s, index](uint32_t loc) {
+            name(s, loc);
+            push(TK::LBracket, loc);
+            intLit(index, loc);
+            push(TK::RBracket, loc);
+          };
+        }
+        return nameEmitter(flatName(o.scope, o.name));
+      }
+      case elab::Entity::Param: return nameEmitter(flatName(d.params[e.id].scope, d.params[e.id].name));
+      case elab::Entity::GenvarValue: {
+        int64_t v = d.scopes[e.id].genvarValue;
+        return [this, v](uint32_t loc) { intLit(v, loc); };
+      }
+      case elab::Entity::Branch: return nameEmitter(flatName(d.branches[e.id].scope, d.branches[e.id].name));
+      case elab::Entity::Function:
+      case elab::Entity::Task: {
+        const elab::Routine& r = d.routines[e.id];
+        return nameEmitter(flatName(d.scopes[r.scope].parent, r.name));
+      }
+      default: return nullptr;
+    }
+  }
+  void replaceToken(uint32_t tok, std::function<void(uint32_t)> f) {
+    if (!f) return;
+    repl_[tok].push_back(Repl{tok, [f, tok](size_t) { f(tok); }});
+  }
+  void resolveIdent(uint32_t scope, uint32_t tok) {
+    uint32_t found = kNone32;
+    Symbol s = el.tokSym(tok);
+    elab::Entity e = d.lookupLexical(scope, s, &found);
+    checkBehaviouralNet(e, tok);
+    replaceToken(tok, entityEmitter(e, found, s));
+  }
+  // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
+  // connection on) cannot be used in analog behaviour, whatever it is connected to.
+  void checkBehaviouralNet(elab::Entity e, uint32_t tok) {
+    if (!inAnalog_ || e.kind != elab::Entity::Object) return;
+    const elab::Decl& o = d.objects[e.id];
+    if (o.kind != elab::ObjKind::Net || o.discipline.valid()) return;
+    if (!reportedNoDisc_.insert(e.id).second) return;
+    sink().report(DiagId::SemaNetNoDiscipline, DiagSpan::token(tok)).arg(c.strings.str(o.name)).label("used in analog behaviour here")
+        .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
+    failed_ = true;
+  }
+  std::unordered_set<uint32_t> reportedNoDisc_;
+
+  // Collects the replacements of a subtree read in `scope`.
+  void collect(uint32_t node, uint32_t scope) {
+    if (node == 0) return;
+    NodeId n(node);
+    NodeKind k = ast.kind(n);
+    switch (k) {
+      case NodeKind::Ident:
+        if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
+        return;
+      case NodeKind::Member: {
+        std::vector<elab::Elaborator::PathComp> comps;
+        el.flattenPath(node, comps);
+        size_t used = 0;
+        uint32_t found = kNone32;
+        ++el.quiet;
+        elab::Entity e = el.resolvePath(scope, comps, used, &found);
+        --el.quiet;
+        if (e.kind == elab::Entity::None || e.kind == elab::Entity::Scope || used != comps.size()) {
+          ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
+          return;
+        }
+        if (!pathRules(node, scope, comps, e)) return;
+        checkBehaviouralNet(e, ast.mainToken(n));
+        auto f = entityEmitter(e, found, Symbol());
+        if (!f) return;
+        uint32_t a = ast.firstToken(n), b = ast.lastToken(n);
+        repl_[a].push_back(Repl{b, [f, a](size_t) { f(a); }});
+        return;
+      }
+      case NodeKind::Call: {
+        uint32_t tok = ast.mainToken(n);
+        if (ts.kind(tok) == TK::Identifier) {
+          uint32_t found = kNone32;
+          Symbol s = el.tokSym(tok);
+          elab::Entity e = d.lookupLexical(scope, s, &found);
+          if (e.kind == elab::Entity::Function) replaceToken(tok, entityEmitter(e, found, s));
+          else if (e.kind == elab::Entity::None && (potentialAccess_.count(s.v) || flowAccess_.count(s.v)) && accessCall(node, scope, nullptr)) return;
+        } else if (ts.kind(tok) == TK::SystemIdentifier && systemCall(node, scope)) {
+          return;
+        }
+        for (uint32_t a : ast.list(n)) collect(a, scope);
+        return;
+      }
+      case NodeKind::Declarator:
+      case NodeKind::ParamDecl:
+      case NodeKind::BranchDecl:
+        resolveIdent(scope, ast.mainToken(n));
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
+        return;
+      case NodeKind::FunctionDecl:
+      case NodeKind::TaskDecl: {
+        uint32_t found = kNone32;
+        Symbol s = el.tokSym(ast.mainToken(n));
+        elab::Entity e = d.lookupLexical(scope, s, &found);
+        replaceToken(ast.mainToken(n), entityEmitter(e, found, s));
+        uint32_t inner = scope;
+        if (e.kind == elab::Entity::Function || e.kind == elab::Entity::Task) inner = d.routines[e.id].scope;
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, inner); });
+        return;
+      }
+      case NodeKind::Block:
+      case NodeKind::ParBlock: {
+        std::span<const uint32_t> items = ast.list(n);
+        if (!items.empty() && ast.kind(NodeId(items[0])) == NodeKind::Label) {   // a named block: renamed per instance
+          uint32_t tok = ast.mainToken(NodeId(items[0]));
+          std::string s = flatName(scope, el.tokSym(tok));
+          if (c.strings.intern(s) != el.tokSym(tok)) replaceToken(tok, [this, s](uint32_t loc) { name(s, loc); });
+        }
+        for (uint32_t ch : items) collect(ch, scope);
+        return;
+      }
+      case NodeKind::Contribution:
+        contribution(node, scope);
+        return;
+      case NodeKind::AttrSpec:
+      case NodeKind::NatureAttr:
+      case NodeKind::PortConn:
+      case NodeKind::ParamAssign:
+        if (ast.lhs(n) != 0) collect(ast.lhs(n), scope);
+        return;
+      case NodeKind::StringLit: {
+        uint32_t module = d.scopes[scope].module;
+        if (module == top_) return;
+        uint32_t tok = ast.mainToken(n);
+        std::string_view t = el.tokText(tok);
+        if (t.find("%m") == std::string_view::npos && t.find("%M") == std::string_view::npos) return;
+        std::string v = el.unescape(t.substr(1, t.size() >= 2 ? t.size() - 2 : 0)), r;
+        std::string path = d.scopes[module].path;
+        for (size_t i = 0; i < v.size(); ++i) {
+          if (v[i] == '%' && i + 1 < v.size() && v[i + 1] == '%') {
+            r += "%%";
+            ++i;
+          } else if (v[i] == '%' && i + 1 < v.size() && (v[i + 1] == 'm' || v[i + 1] == 'M')) {
+            r += path;
+            ++i;
+          } else {
+            r += v[i];
+          }
+        }
+        replaceToken(tok, [this, r](uint32_t loc) { stringLit(r, loc); });
+        return;
+      }
+      default:
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
+        return;
+    }
+  }
+
+  // The rules of LRM 6.7.1 and 6.6.3 for an out-of-module reference that resolved.
+  bool pathRules(uint32_t node, uint32_t scope, const std::vector<elab::Elaborator::PathComp>& comps, elab::Entity e) {
+    std::string text = el.pathText(scope, node);
+    if (inParamValue_) {
+      rule(node, "a parameter's value cannot use the hierarchical name `" + text + "` (LRM 6.7.1)");
+      return false;
+    }
+    if (e.kind == elab::Entity::Object && d.objects[e.id].kind != elab::ObjKind::Net) {
+      rule(node, "the variable `" + text + "` cannot be referenced from outside its module (LRM 6.7.1)");
+      return false;
+    }
+    if (e.kind == elab::Entity::Function || e.kind == elab::Entity::Task) {
+      rule(node, "the function `" + text + "` cannot be called from outside its module (LRM 6.7.1)");
+      return false;
+    }
+    // Upward references name an instance, not a module (LRM 6.7.1).
+    Symbol first = el.tokSym(comps[0].tok);
+    if (d.lookupLexical(scope, first).kind == elab::Entity::None) {
+      uint32_t up = d.upwardScope(scope, first);
+      if (up != kNone32 && d.scopes[up].name != first) {
+        rule(node, "`" + std::string(c.strings.str(first)) + "` is the name of a module; an upward reference names an instance (LRM 6.7.1)");
+        return false;
+      }
+    }
+    // An unnamed generate block has no name that can be used from outside it (LRM 6.6.3).
+    uint32_t cur = kNone32;
+    for (size_t i = 0; i < comps.size(); ++i) {
+      if (comps[i].isIndex) continue;
+      Symbol nm = el.tokSym(comps[i].tok);
+      elab::Entity x = cur == kNone32 ? d.lookupLexical(scope, nm) : d.member(cur, nm);
+      if (x.kind == elab::Entity::None && cur == kNone32) {
+        uint32_t up = d.upwardScope(scope, nm);
+        if (up != kNone32) x = elab::Entity{elab::Entity::Scope, up};
+      }
+      if (x.kind != elab::Entity::Scope) break;
+      const elab::Scope& sc = d.scopes[x.id];
+      if (sc.kind == elab::ScopeKind::GenBlock) {
+        NodeId def(sc.defNode);
+        bool named = ast.kind(def) == NodeKind::GenBlock && !ast.list(def).empty() && ast.kind(NodeId(ast.list(def)[0])) == NodeKind::Label;
+        if (!named) {
+          rule(node, "`" + std::string(c.strings.str(nm)) + "` is the implicit name of an unnamed generate block, which cannot be referenced (LRM 6.6.3)");
+          return false;
+        }
+      }
+      cur = x.id;
+    }
+    return true;
+  }
+
+  double mOf(uint32_t scope) const {
+    uint32_t s = d.scopes[scope].module;
+    return s < mfactor_.size() ? mfactor_[s] : 1.0;
+  }
+  // `I(a,b) <+ e` in an instance with $mfactor m: the contribution is m copies of it (6.3.6).
+  void contribution(uint32_t node, uint32_t scope) {
+    NodeId n(node);
+    uint32_t target = ast.lhs(n), value = ast.rhs(n);
+    double m = mOf(scope);
+    if (m != 1.0 && isFlowAccess(target)) {
+      auto [a, b] = exprExtent(value);
+      repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
+                                push(TK::LParen, a);
+                                realLit(m, a);
+                                push(TK::RParen, a);
+                                push(TK::Star, a);
+                                push(TK::LParen, a);
+                                emitRange(a, b, level + 1);
+                                push(TK::RParen, a);
+                              }});
+    }
+    collectTarget(target, scope);
+    collect(value, scope);
+  }
+  void collectTarget(uint32_t target, uint32_t scope) {
+    NodeId t(target);
+    if (ast.kind(t) == NodeKind::Call && ts.kind(ast.mainToken(t)) == TK::Identifier) {   // the access function itself is not a probe
+      Symbol s = el.tokSym(ast.mainToken(t));
+      bool potential = potentialAccess_.count(s.v) != 0;
+      Source src;
+      src.potential = potential;
+      src.owner = d.scopes[scope].module;
+      src.node = target;
+      if ((potential || flowAccess_.count(s.v)) && accessCall(target, scope, &src)) {
+        if (recordSources_) sources_.push_back(src);
+        return;
+      }
+      if (recordSources_ && (potential || flowAccess_.count(s.v))) recordPlain(target, scope, src);
+      for (uint32_t a : ast.list(t)) collect(a, scope);
+      return;
+    }
+    collect(target, scope);
+  }
+  // A contribution to a named branch or to an unnamed branch of the top's own nets.
+  void recordPlain(uint32_t target, uint32_t scope, Source src) {
+    std::span<const uint32_t> args = ast.list(NodeId(target));
+    if (args.size() == 1 && (ast.kind(NodeId(args[0])) == NodeKind::Ident || ast.kind(NodeId(args[0])) == NodeKind::Member)) {
+      std::vector<elab::Elaborator::PathComp> comps;
+      el.flattenPath(args[0], comps);
+      size_t used = 0;
+      uint32_t found = kNone32;
+      ++el.quiet;
+      elab::Entity e = el.resolvePath(scope, comps, used, &found);
+      --el.quiet;
+      if (e.kind == elab::Entity::Branch && used == comps.size()) {
+        src.branch = flatName(d.branches[e.id].scope, d.branches[e.id].name);
+        src.named = true;
+        src.hier = ast.kind(NodeId(args[0])) == NodeKind::Member;
+        sources_.push_back(src);
+        return;
+      }
+    }
+    std::string nets[2];
+    for (size_t i = 0; i < args.size() && i < 2; ++i) {
+      NodeId an(args[i]);
+      if (ast.kind(an) != NodeKind::Ident) return;
+      elab::Entity e = d.lookupLexical(scope, el.tokSym(ast.mainToken(an)));
+      if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return;
+      Alias t = netTarget(e.id);
+      nets[i] = netName(t.obj) + (t.index >= 0 ? "[" + std::to_string(t.index) + "]" : "");
+    }
+    src.a = nets[0];
+    src.b = nets[1];
+    src.branch = "branch(" + src.a + (src.b.empty() ? "" : "," + src.b) + ")";
+    src.named = false;
+    src.hier = false;
+    sources_.push_back(src);
+  }
+
+  // `F(a, b)` / `F(a)` on nets, or `F(inst.branch(a, b))`: in an instance other than the
+  // top, or with a net named hierarchically, the branch is a named branch of the flat
+  // module that belongs to the instance that writes it (or that the path names).
+  bool accessCall(uint32_t node, uint32_t scope, Source* src) {
+    NodeId n(node);
+    std::span<const uint32_t> args = ast.list(n);
+    if (args.empty() || args.size() > 2) return false;
+    uint32_t owner = d.scopes[scope].module, netScope = scope;
+    bool hier = false;
+    std::vector<uint32_t> netNodes(args.begin(), args.end());
+    if (args.size() == 1 && ast.kind(NodeId(args[0])) == NodeKind::HierCall) {   // inst.branch(a, b)
+      std::span<const uint32_t> hc = ast.list(NodeId(args[0]));
+      if (hc.size() < 2 || hc.size() > 3 || ast.kind(NodeId(hc[0])) != NodeKind::Member || el.tokText(ast.mainToken(NodeId(hc[0]))) != "branch") return false;
+      std::vector<elab::Elaborator::PathComp> comps;
+      el.flattenPath(ast.lhs(NodeId(hc[0])), comps);
+      size_t used = 0;
+      uint32_t found = kNone32;
+      ++el.quiet;
+      elab::Entity e = el.resolvePath(scope, comps, used, &found);
+      --el.quiet;
+      if (e.kind != elab::Entity::Scope || used != comps.size()) return false;
+      netScope = e.id;
+      owner = d.scopes[e.id].module;
+      netNodes.assign(hc.begin() + 1, hc.end());
+      hier = true;
+    }
+    std::vector<std::function<void(uint32_t)>> emit;
+    std::vector<std::string> spelled, flat;
+    for (uint32_t an : netNodes) {
+      NodeId a(an);
+      NodeKind k = ast.kind(a);
+      if (k != NodeKind::Ident && k != NodeKind::Member && k != NodeKind::Index) return false;
+      std::vector<elab::Elaborator::PathComp> comps;
+      el.flattenPath(an, comps);
+      size_t used = 0;
+      uint32_t found = kNone32;
+      ++el.quiet;
+      elab::Entity e = el.resolvePath(netScope, comps, used, &found);
+      --el.quiet;
+      if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return false;
+      int64_t index = -1;
+      if (used + 1 == comps.size() && comps.back().isIndex) {
+        if (!el.constInt(netScope, comps.back().node, index, "an index")) return false;
+      } else if (used != comps.size()) {
+        return false;
+      }
+      if (k == NodeKind::Member || (k == NodeKind::Index && ast.kind(ast.lhsNode(a)) == NodeKind::Member)) {
+        if (!pathRules(an, netScope, comps, e)) return true;
+        hier = true;
+      }
+      checkBehaviouralNet(e, ast.mainToken(a));
+      Alias t = netTarget(e.id);
+      if (index >= 0) {
+        if (t.index >= 0) return false;
+        t.index = index;
+      }
+      std::string nm = netName(t.obj);
+      int64_t ix = t.index;
+      flat.push_back(nm + (ix >= 0 ? "[" + std::to_string(ix) + "]" : ""));
+      emit.push_back([this, nm, ix](uint32_t loc) {
+        name(nm, loc);
+        if (ix >= 0) {
+          push(TK::LBracket, loc);
+          intLit(ix, loc);
+          push(TK::RBracket, loc);
+        }
+      });
+      auto [x, y] = exprExtent(an);
+      std::string sp;
+      for (uint32_t t2 = x; t2 <= y; ++t2) sp += el.tokText(t2);
+      spelled.push_back(sp);
+    }
+    if (owner == top_ && !hier) return false;
+    std::string rp = relPath(owner);
+    std::string bname = (rp.empty() ? std::string() : rp + ".") + "branch(" + spelled[0] + (spelled.size() > 1 ? "," + spelled[1] : "") + ")";
+    if (hier && !(args.size() == 1 && ast.kind(NodeId(args[0])) == NodeKind::HierCall)) {
+      // A branch the writer creates between nets it names hierarchically (LRM 5.6.8.1).
+      std::string wp = relPath(d.scopes[scope].module);
+      bname = (wp.empty() ? std::string() : wp + ".") + "branch(" + spelled[0] + (spelled.size() > 1 ? "," + spelled[1] : "") + ")";
+    }
+    // Lowering keys an unnamed branch by its two nets, so the access is written on the
+    // flat nets; `bname` names the branch only for the rules across instances.
+    // EXTEND(hierarchy): a branch of its own per instance once lowering keys branches by
+    // declaration (see docs/notes/analog-hier.md).
+    auto ea = emit[0];
+    auto eb = emit.size() > 1 ? emit[1] : nullptr;
+    if (src) {
+      src->branch = bname;
+      src->a = flat[0];
+      src->b = flat.size() > 1 ? flat[1] : std::string();
+      src->hier = hier;
+      src->named = false;
+      src->owner = d.scopes[scope].module;
+    }
+    uint32_t callee = ast.mainToken(n);
+    auto [a, b] = exprExtent(node);
+    repl_[a].push_back(Repl{b, [this, callee, ea, eb](size_t) {
+                              copy(callee);
+                              push(TK::LParen, callee);
+                              ea(callee);
+                              if (eb) {
+                                push(TK::Comma, callee);
+                                eb(callee);
+                              }
+                              push(TK::RParen, callee);
+                            }});
+    return true;
+  }
+  bool isFlowAccess(uint32_t node) const {
+    NodeId n(node);
+    return ast.kind(n) == NodeKind::Call && ts.kind(ast.mainToken(n)) == TK::Identifier && flowAccess_.count(el.tokSym(ast.mainToken(n)).v);
+  }
+  // System functions whose value the hierarchy fixes. True: the whole call was replaced.
+  bool systemCall(uint32_t node, uint32_t scope) {
+    NodeId n(node);
+    uint32_t tok = ast.mainToken(n);
+    std::string_view s = el.tokText(tok);
+    uint32_t module = d.scopes[scope].module;
+    bool isTop = module == top_;
+    if (s == "$mfactor" && !isTop) {
+      double m = mOf(scope);
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, m, a](size_t) { realLit(m, a); }});
+      return true;
+    }
+    if (s == "$simparam$str" && !isTop && ast.list(n).size() == 1 && ast.kind(NodeId(ast.list(n)[0])) == NodeKind::StringLit) {
+      std::string_view what = el.tokText(ast.mainToken(NodeId(ast.list(n)[0])));
+      std::string value;
+      if (what == "\"module\"") value = c.strings.str(d.scopes[module].moduleName);
+      else if (what == "\"instance\"") value = d.scopes[module].path;
+      else return false;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, value, a](size_t) { stringLit(value, a); }});
+      return true;
+    }
+    if (s == "$param_given" && !isTop && ast.list(n).size() == 1) {
+      uint32_t arg = ast.list(n)[0];
+      if (ast.kind(NodeId(arg)) != NodeKind::Ident) return false;
+      elab::Entity e = d.lookupLexical(scope, el.tokSym(ast.mainToken(NodeId(arg))));
+      if (e.kind != elab::Entity::Param) return false;   // sema reports what is wrong with the argument
+      int64_t given = d.params[e.id].source != elab::Param::Default;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, given, a](size_t) { intLit(given, a); }});
+      return true;
+    }
+    if (s == "$port_connected" && !isTop && ast.list(n).size() == 1) {
+      uint32_t arg = ast.list(n)[0];
+      if (ast.kind(NodeId(arg)) != NodeKind::Ident) return false;
+      elab::Entity e = d.lookupLexical(scope, el.tokSym(ast.mainToken(NodeId(arg))));
+      if (e.kind != elab::Entity::Object || !d.objects[e.id].isPort) return false;
+      int64_t connected = 0;
+      const std::vector<elab::PortInfo>& ports = d.modulePorts[module];
+      for (const elab::PortBinding& pb : d.scopes[module].bindings)
+        if (pb.port < ports.size() && ports[pb.port].obj == e.id && pb.actual != 0) connected = 1;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, connected, a](size_t) { intLit(connected, a); }});
+      return true;
+    }
+    return false;
+  }
+
+  // Copies [a, b] of a subtree read in `scope`.
+  void copyNode(uint32_t node, uint32_t scope, uint32_t a, uint32_t b) {
+    repl_.clear();
+    collect(node, scope);
+    emitRange(a, b);
+    repl_.clear();
+  }
+
+  // ---- the walk ----
+  void walkModule(uint32_t scope, Pass pass);
+  void walkItems(uint32_t scope, std::span<const uint32_t> items, Pass pass, bool isTopScope);
+  void walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopScope);
+  void walkGenerate(uint32_t scope, uint32_t node, Pass pass);
+  void walkGenArm(uint32_t scope, uint32_t arm, Pass pass);
+  void params(uint32_t scope, uint32_t group);
+  void netDecl(uint32_t obj, uint32_t locTok);
+  void netsOfScope(uint32_t scope);
+  void topHeader(uint32_t moduleNode);
+
+  // ---- setup ----
+  void crossInstanceRules();
+  void generateRules();
+  void generateItems(std::span<const uint32_t> items, bool inRegion, std::unordered_map<uint32_t, uint32_t>& labels);
+  void readDisciplines();
+  bool bindPorts();
+  bool compatible(Symbol a, Symbol b) const;
+  int strength(Symbol disc) const;
+  Symbol baseNature(Symbol n) const {
+    for (int guard = 0; guard < 64; ++guard) {
+      auto it = natureParent_.find(n.v);
+      if (it == natureParent_.end()) return n;
+      n = Symbol(it->second);
+    }
+    return n;
+  }
+};
+
+void Flattener::readDisciplines() {
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+    if (ast.kind(n) == NodeKind::NatureDecl) {
+      Symbol name = el.tokSym(ast.mainToken(n));
+      for (uint32_t a : ast.list(n)) {
+        NodeId attr(a);
+        if (ast.kind(attr) != NodeKind::NatureAttr) continue;
+        uint32_t tok = ast.mainToken(attr);
+        NodeId value = ast.lhsNode(attr);
+        if (ts.kind(tok) == TK::Colon && value.v != 0) {   // derived nature
+          if (ast.kind(value) == NodeKind::Ident) natureParent_[name.v] = el.tokSym(ast.mainToken(value)).v;
+          else if (ast.kind(value) == NodeKind::Member) {   // discipline.potential / .flow: resolved below
+            natureParent_[name.v] = 0;
+            pendingDerived_.push_back({name, value.v});
+          }
+        }
+        if (ts.kind(tok) == TK::KwAccess && value.v != 0 && ast.kind(value) == NodeKind::Ident) accessOf_[name.v] = el.tokSym(ast.mainToken(value)).v;
+      }
+    } else if (ast.kind(n) == NodeKind::DisciplineDecl) {
+      DiscInfo di;
+      di.known = true;
+      for (uint32_t a : ast.list(n)) {
+        NodeId item(a);
+        if (ast.kind(item) != NodeKind::DisciplineItem) continue;
+        TK k = ts.kind(ast.mainToken(item));
+        uint32_t v = ast.lhs(item);
+        if (k == TK::KwPotential) di.potential = el.tokSym(v);
+        else if (k == TK::KwFlow) di.flow = el.tokSym(v);
+        else if (k == TK::KwDomain) di.discrete = ts.kind(v) == TK::KwDiscrete;
+      }
+      discs_[el.tokSym(ast.mainToken(n)).v] = di;
+    }
+  }
+  for (auto& [nature, member] : pendingDerived_) {
+    NodeId m(member);
+    Symbol disc = el.tokSym(ast.mainToken(ast.lhsNode(m)));
+    auto it = discs_.find(disc.v);
+    if (it == discs_.end()) {
+      natureParent_.erase(nature.v);
+      continue;
+    }
+    bool pot = ts.kind(ast.mainToken(m)) == TK::KwPotential || el.tokText(ast.mainToken(m)) == "potential";
+    Symbol parent = pot ? it->second.potential : it->second.flow;
+    if (parent.valid()) natureParent_[nature.v] = parent.v;
+    else natureParent_.erase(nature.v);
+  }
+  for (auto& [name, di] : discs_) {
+    if (di.potential.valid())
+      if (auto it = accessOf_.find(di.potential.v); it != accessOf_.end()) potentialAccess_.insert(it->second);
+    if (di.flow.valid())
+      if (auto it = accessOf_.find(di.flow.v); it != accessOf_.end()) flowAccess_.insert(it->second);
+    di.potential = di.potential.valid() ? baseNature(di.potential) : di.potential;
+    di.flow = di.flow.valid() ? baseNature(di.flow) : di.flow;
+  }
+}
+
+// Contributions that meet across instances (LRM 5.6.8.1).
+void Flattener::crossInstanceRules() {
+  // A branch with potential contributions from one instance and flow contributions from
+  // another would be a switch branch across the hierarchy.
+  std::unordered_map<std::string, std::vector<const Source*>> byBranch;
+  for (const Source& src : sources_) byBranch[src.branch].push_back(&src);
+  for (auto& [branch, list] : byBranch) {
+    for (const Source* x : list)
+      for (const Source* y : list)
+        if (x->potential && !y->potential && x->owner != y->owner && (x->hier || y->hier)) {
+          const Source* h = y->hier ? y : x;
+          const Source* o = h == y ? x : y;
+          rule(h->node, "this " + std::string(h->potential ? "potential" : "flow") + " contribution and the " + (o->potential ? "potential" : "flow") + " contribution of `" +
+                            (relPath(o->owner).empty() ? std::string(c.strings.str(d.scopes[o->owner].name)) : relPath(o->owner)) +
+                            "` would make the branch a switch branch across the hierarchy (LRM 5.6.8.1)");
+          return;
+        }
+  }
+  // A potential source the writer creates between nets of another instance must not close
+  // a loop of potential sources.
+  std::unordered_map<std::string, std::string> parent;
+  std::function<std::string(const std::string&)> find = [&](const std::string& x) -> std::string {
+    auto it = parent.find(x);
+    if (it == parent.end() || it->second == x) return x;
+    return it->second = find(it->second);
+  };
+  std::unordered_map<std::string, uint32_t> ownerOf;   // a component -> an instance with a source in it
+  std::unordered_set<std::string> seenBranch;
+  for (const Source& src : sources_) {
+    if (!src.potential || src.named || src.hier) continue;
+    if (!seenBranch.insert(src.branch).second) continue;
+    std::string a = find(src.a), b = find(src.b);
+    parent[a] = b;
+    if (!ownerOf.count(b)) ownerOf[b] = src.owner;
+  }
+  for (const Source& src : sources_) {
+    if (!src.potential || src.named || !src.hier) continue;
+    std::string a = find(src.a), b = find(src.b);
+    if (a == b) {
+      auto it = ownerOf.find(a);
+      uint32_t other = it != ownerOf.end() ? it->second : src.owner;
+      std::string who = relPath(other).empty() ? std::string(c.strings.str(d.scopes[other].name)) : relPath(other);
+      rule(src.node, "this potential contribution closes a loop of potential sources with a contribution from `" + who + "` (LRM 5.6.8.1)");
+      return;
+    }
+    parent[a] = b;
+  }
+}
+
+// Rules of LRM 6.6 that hold for every module, whether or not a construct is selected.
+void Flattener::generateRules() {
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId m(el.unwrap(child));
+    if (ast.kind(m) != NodeKind::Module) continue;
+    std::unordered_map<uint32_t, uint32_t> labels;
+    generateItems(ast.list(m), false, labels);
+  }
+}
+
+void Flattener::generateItems(std::span<const uint32_t> items, bool inRegion, std::unordered_map<uint32_t, uint32_t>& labels) {
+  auto labelOf = [&](uint32_t arm) -> uint32_t {
+    uint32_t b = el.unwrap(arm);
+    if (b && ast.kind(NodeId(b)) == NodeKind::GenBlock && !ast.list(NodeId(b)).empty() && ast.kind(NodeId(ast.list(NodeId(b))[0])) == NodeKind::Label)
+      return ast.mainToken(NodeId(ast.list(NodeId(b))[0]));
+    return 0;
+  };
+  // The arms of one construct may share a name (only one exists); two constructs may not.
+  std::function<void(uint32_t, std::vector<uint32_t>&)> arms = [&](uint32_t node, std::vector<uint32_t>& out) {
+    uint32_t n = el.unwrap(node);
+    if (!n) return;
+    switch (ast.kind(NodeId(n))) {
+      case NodeKind::GenIf:
+        arms(ast.pairFirst(ast.rhs(NodeId(n))).v, out);
+        arms(ast.pairSecond(ast.rhs(NodeId(n))).v, out);
+        return;
+      case NodeKind::GenCase:
+        for (uint32_t it : ast.list(NodeId(n))) {
+          if (ast.kind(NodeId(it)) == NodeKind::CaseItem) arms(ast.list(NodeId(it)).back(), out);
+          else if (ast.kind(NodeId(it)) == NodeKind::CaseDefault) arms(ast.lhs(NodeId(it)), out);
+        }
+        return;
+      default:
+        out.push_back(n);
+        return;
+    }
+  };
+  auto body = [&](uint32_t arm) {
+    uint32_t b = el.unwrap(arm);
+    if (!b) return;
+    std::unordered_map<uint32_t, uint32_t> inner;
+    if (ast.kind(NodeId(b)) == NodeKind::GenBlock) {
+      for (uint32_t it : ast.list(NodeId(b))) {
+        uint32_t x = el.unwrap(it);
+        if (ast.kind(NodeId(x)) == NodeKind::ParamGroup && ts.kind(ast.mainToken(NodeId(x))) == TK::KwParameter)
+          rule(x, "a generate block can declare a `localparam`, not a `parameter` (LRM 6.6)");
+      }
+      generateItems(ast.list(NodeId(b)), true, inner);
+    } else {
+      generateItems(std::span<const uint32_t>(&b, 1), true, inner);
+    }
+  };
+  for (uint32_t item : items) {
+    uint32_t n = el.unwrap(item);
+    switch (ast.kind(NodeId(n))) {
+      case NodeKind::GenerateRegion:
+        if (inRegion) rule(n, "a generate region cannot contain another generate region (LRM 6.6)");
+        generateItems(ast.list(NodeId(n)), true, labels);
+        break;
+      case NodeKind::GenBlock:
+        rule(n, "a generate block must be the body of a loop or conditional generate construct (LRM 6.6)");
+        break;
+      case NodeKind::GenIf:
+      case NodeKind::GenCase:
+      case NodeKind::GenFor: {
+        std::vector<uint32_t> list;
+        if (ast.kind(NodeId(n)) == NodeKind::GenFor) {
+          std::span<const uint32_t> parts = ast.list(NodeId(n));
+          if (parts.size() == 4) list.push_back(el.unwrap(parts[3]));
+        } else {
+          arms(n, list);
+        }
+        std::unordered_set<uint32_t> mine;
+        for (uint32_t a : list) {
+          uint32_t tok = labelOf(a);
+          if (tok) {
+            Symbol s = el.tokSym(tok);
+            if (!mine.count(s.v)) {
+              if (auto it = labels.find(s.v); it != labels.end()) {
+                sink().report(DiagId::SemaRedefinition, DiagSpan::token(tok)).arg("generate block").arg(c.strings.str(s)).label("another generate construct of this scope has this name")
+                    .secondary(DiagSpan::token(it->second), "first used here");
+                failed_ = true;
+              } else {
+                labels.emplace(s.v, tok);
+              }
+              mine.insert(s.v);
+            }
+          }
+          body(a);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+int Flattener::strength(Symbol disc) const {
+  auto it = discs_.find(disc.v);
+  if (it == discs_.end()) return 1;
+  return it->second.potential.valid() || it->second.flow.valid() ? 2 : 1;
+}
+
+bool Flattener::compatible(Symbol a, Symbol b) const {
+  if (a == b || !a.valid() || !b.valid()) return true;
+  auto ia = discs_.find(a.v), ib = discs_.find(b.v);
+  if (ia == discs_.end() || ib == discs_.end()) return true;   // sema reports an unknown discipline
+  const DiscInfo &x = ia->second, &y = ib->second;
+  if (x.discrete != y.discrete) return false;
+  if (x.potential.valid() && y.potential.valid() && x.potential != y.potential) return false;
+  if (x.flow.valid() && y.flow.valid() && x.flow != y.flow) return false;
+  return true;
+}
+
+// Port binding (LRM 6.5): every port of a child instance becomes the net its parent
+// connects to it, so the two are one node of the flat module.
+bool Flattener::bindPorts() {
+  bool ok = true;
+  alias_.assign(d.objects.size(), Alias{});
+  for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+    const elab::Scope& sc = d.scopes[s];
+    if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0) continue;
+    uint32_t parent = sc.parent;
+    const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
+    std::string inst(c.strings.str(sc.name));
+    for (const elab::PortBinding& pb : sc.bindings) {
+      if (pb.port >= ports.size() || pb.actual == 0) continue;
+      const elab::PortInfo& pi = ports[pb.port];
+      std::string portName(c.strings.str(pi.name));
+      uint32_t actual = el.unwrap(pb.actual);
+      if (pi.obj == kNone32) {
+        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a port declared by a port expression (port `" + portName + "` of module `" + std::string(c.strings.str(sc.moduleName)) + "`)");
+        ok = false;
+        continue;
+      }
+      NodeKind k = ast.kind(NodeId(actual));
+      if (k != NodeKind::Ident && k != NodeKind::Member && k != NodeKind::Index) {
+        sink().report(DiagId::HierUnsupported, el.span(actual)).arg(k == NodeKind::RangeSelect || k == NodeKind::Concat ? "a part-select or concatenation as a port connection" : "an expression as a port connection");
+        ok = false;
+        continue;
+      }
+      std::vector<elab::Elaborator::PathComp> comps;
+      el.flattenPath(actual, comps);
+      size_t used = 0;
+      uint32_t found = kNone32;
+      ++el.quiet;
+      elab::Entity e = el.resolvePath(parent, comps, used, &found);
+      --el.quiet;
+      if (e.kind != elab::Entity::Object) {
+        sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("it must be connected to a net");
+        ok = false;
+        continue;
+      }
+      const elab::Decl& net = d.objects[e.id];
+      if (net.kind != elab::ObjKind::Net) {
+        sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("it is connected to the variable `" + std::string(c.strings.str(net.name)) + "`, not to a net (LRM 6.5.4)");
+        ok = false;
+        continue;
+      }
+      const elab::Decl& port = d.objects[pi.obj];
+      int64_t index = -1;
+      if (used + 1 == comps.size() && comps.back().isIndex) {
+        int64_t v = 0;
+        if (!el.constInt(parent, comps.back().node, v, "a port connection index")) {
+          ok = false;
+          continue;
+        }
+        if (!net.hasRange || net.range.offset(v) < 0) {
+          sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg(net.hasRange ? "the index " + std::to_string(v) + " is outside the range of `" + std::string(c.strings.str(net.name)) + "`"
+                                                                                                         : "`" + std::string(c.strings.str(net.name)) + "` is a scalar net and cannot be indexed");
+          ok = false;
+          continue;
+        }
+        index = v;
+      } else if (used != comps.size()) {
+        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("this port connection");
+        ok = false;
+        continue;
+      }
+      uint32_t width = index >= 0 ? 1 : net.width;
+      if (width != port.width) {
+        sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("the port is " + std::to_string(port.width) + " bit(s) wide, the net connected to it " + std::to_string(width));
+        ok = false;
+        continue;
+      }
+      if (index < 0 && port.hasRange && (port.range.left != net.range.left || port.range.right != net.range.right) && port.width > 1) {
+        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a vector port connected to a vector net with another range");
+        ok = false;
+        continue;
+      }
+      if (!compatible(port.discipline, net.discipline)) {
+        sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(port.discipline)).arg(c.strings.str(net.discipline))
+            .secondary(el.span(port.node), "the port's discipline");
+        ok = false;
+        continue;
+      }
+      alias_[pi.obj] = Alias{e.id, index};
+    }
+  }
+  if (!ok) return false;
+  // The discipline of each net class: the representative's own, else one of its members'.
+  for (uint32_t o = 0; o < d.objects.size(); ++o) {
+    const elab::Decl& decl = d.objects[o];
+    if (decl.kind != elab::ObjKind::Net || !decl.discipline.valid()) continue;
+    Alias t = netTarget(o);
+    auto [it, fresh] = classDisc_.emplace(t.obj, decl.discipline);
+    if (!fresh && !compatible(it->second, decl.discipline)) {
+      sink().report(DiagId::HierPortDiscipline, el.span(decl.node)).arg(c.strings.str(decl.name)).arg(c.strings.str(d.scopes[d.scopes[decl.scope].module].name))
+          .arg(c.strings.str(decl.discipline)).arg(c.strings.str(it->second));
+      ok = false;
+    }
+    // The class takes the most specific discipline: one that binds natures wins over a
+    // natureless or domainless one (LRM 3.11, 7.x discipline resolution); else the
+    // representative's own.
+    if (strength(decl.discipline) > strength(it->second) || (t.obj == o && strength(decl.discipline) == strength(it->second))) it->second = decl.discipline;
+  }
+  return ok;
+}
+
+// ---- declarations ----------------------------------------------------------------------------------
+void Flattener::netDecl(uint32_t obj, uint32_t locTok) {
+  const elab::Decl& o = d.objects[obj];
+  Symbol disc = o.discipline;
+  if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+  if (disc.valid()) name(c.strings.str(disc), locTok);
+  else if (c.language == Language::VerilogA) return;   // no discipline anywhere: sema reports the uses
+  else push(TK::KwWire, locTok);
+  if (o.hasRange) {
+    push(TK::LBracket, locTok);
+    intLit(o.range.left, locTok);
+    push(TK::Colon, locTok);
+    intLit(o.range.right, locTok);
+    push(TK::RBracket, locTok);
+  }
+  name(netName(obj), locTok);
+  for (const elab::Dim& dim : o.dims) {
+    push(TK::LBracket, locTok);
+    intLit(dim.left, locTok);
+    push(TK::Colon, locTok);
+    intLit(dim.right, locTok);
+    push(TK::RBracket, locTok);
+  }
+  push(TK::Semi, locTok);
+}
+
+// The nets a scope declares that are nets of their own (not a child's port).
+void Flattener::netsOfScope(uint32_t scope) {
+  bool topModule = scope == top_;
+  for (uint32_t o = 0; o < d.objects.size(); ++o) {
+    const elab::Decl& decl = d.objects[o];
+    if (decl.scope != scope || decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32) continue;
+    uint32_t loc = decl.declTok ? decl.declTok : ast.mainToken(NodeId(decl.node));
+    if (topModule) {
+      // The top's declarations are copied as written; add the discipline a port
+      // connection gives a net that was declared without one.
+      if (decl.discipline.valid() || decl.typeDecl) continue;
+      auto it = classDisc_.find(o);
+      if (it == classDisc_.end() && !decl.implicit) continue;
+      if (it == classDisc_.end() && c.language == Language::VerilogA) continue;
+      netDecl(o, loc);
+      continue;
+    }
+    netDecl(o, loc);
+  }
+}
+
+void Flattener::params(uint32_t scope, uint32_t group) {
+  NodeId g(group);
+  std::span<const uint32_t> parts = ast.list(g);
+  uint32_t firstDecl = 0;
+  for (uint32_t p : parts)
+    if (ast.kind(NodeId(p)) == NodeKind::ParamDecl) {
+      firstDecl = p;
+      break;
+    }
+  if (!firstDecl) return;
+  uint32_t headA = ast.mainToken(g), headB = ast.mainToken(NodeId(firstDecl)) - 1;
+  for (uint32_t p : parts) {
+    NodeId pd(p);
+    if (ast.kind(pd) != NodeKind::ParamDecl) continue;
+    uint32_t nameTok = ast.mainToken(pd);
+    elab::Entity e = d.member(scope, el.tokSym(nameTok));
+    if (e.kind != elab::Entity::Param) continue;   // the elaborator reported it
+    const elab::Param& prm = d.params[e.id];
+    // The header: `parameter real [range]`.
+    repl_.clear();
+    for (uint32_t h : parts)
+      if (ast.kind(NodeId(h)) != NodeKind::ParamDecl) collect(h, scope);
+    emitRange(headA, headB);
+    repl_.clear();
+    name(flatName(scope, prm.name), nameTok);
+    // The value: the expression of the final value, read where it was written.
+    uint32_t valueNode = prm.source == elab::Param::Default ? ast.lhs(pd) : prm.valueNode;
+    uint32_t valueScope = prm.source == elab::Param::Default ? scope : prm.valueScope;
+    if (valueNode != 0) {
+      push(TK::Assign, nameTok);
+      auto [a, b] = exprExtent(valueNode);
+      inParamValue_ = prm.source == elab::Param::Default || prm.source == elab::Param::Defparam;
+      copyNode(valueNode, valueScope, a, b);
+      inParamValue_ = false;
+    }
+    // The range of allowed values, as written in the declaration: from the first `from`
+    // or `exclude` at depth 0 after the name to the `,` or `;` that ends the declaration.
+    {
+      uint32_t t = nameTok + 1, rangeStart = 0;
+      int depth = 0;
+      for (; t < ts.size(); ++t) {
+        TK k = ts.kind(t);
+        if (opens(k)) ++depth;
+        else if (closes(k)) --depth;
+        else if (depth == 0 && (k == TK::Comma || k == TK::Semi)) break;
+        else if (depth == 0 && !rangeStart && (k == TK::KwFrom || k == TK::KwExclude)) rangeStart = t;
+      }
+      if (rangeStart) copyNode(p, scope, rangeStart, t - 1);
+    }
+    push(TK::Semi, nameTok);
+  }
+}
+
+void Flattener::topHeader(uint32_t moduleNode) {
+  NodeId m(moduleNode);
+  uint32_t nameTok = ast.mainToken(m);
+  push(TK::KwModule, nameTok);
+  copy(nameTok);
+  uint32_t t = nameTok + 1;
+  if (ts.kind(t) == TK::Hash) t = matching(t + 1, TK::LParen, TK::RParen) + 1;   // parameters: declared in the body
+  if (ts.kind(t) == TK::LParen) {
+    uint32_t close = matching(t, TK::LParen, TK::RParen);
+    // ANSI port declarations carry their own parameters' names; read in the top's scope.
+    ModuleView mv{ast, m};
+    repl_.clear();
+    if (mv.portList().valid()) collect(mv.portList().v, top_);
+    emitRange(t, close);
+    repl_.clear();
+  }
+  push(TK::Semi, nameTok);
+}
+
+void Flattener::walkModule(uint32_t scope, Pass pass) {
+  const elab::Scope& sc = d.scopes[scope];
+  ModuleView mv{ast, NodeId(sc.defNode)};
+  if (pass == Pass::Nets) netsOfScope(scope);
+  walkItems(scope, mv.children(), pass, scope == top_);
+}
+
+void Flattener::walkItems(uint32_t scope, std::span<const uint32_t> items, Pass pass, bool isTopScope) {
+  for (uint32_t item : items) walkItem(scope, item, pass, isTopScope);
+}
+
+void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopScope) {
+  uint32_t node = el.unwrap(item);
+  NodeId n(node);
+  switch (ast.kind(n)) {
+    case NodeKind::ParamPortList:
+      if (pass == Pass::Params)
+        for (uint32_t g : ast.list(n))
+          if (ast.kind(NodeId(g)) == NodeKind::ParamGroup) params(scope, g);
+      return;
+    case NodeKind::ParamGroup:
+      if (pass == Pass::Params) params(scope, node);
+      return;
+    case NodeKind::PortDecl:
+      if (pass == Pass::Nets && isTopScope) copyNode(node, scope, itemStart(node), itemEnd(node));
+      return;
+    case NodeKind::NetDecl:
+      if (pass == Pass::Nets && isTopScope) {
+        // The discipline the class resolved to, when every net of the declaration has it.
+        uint32_t discTok = ast.mainToken(n);
+        Symbol declared = el.tokSym(discTok), resolved;
+        bool same = true;
+        for (uint32_t id : ast.list(n)) {
+          NodeId x(id);
+          if (ast.kind(x) != NodeKind::Ident && ast.kind(x) != NodeKind::Declarator) continue;
+          elab::Entity e = d.member(scope, el.tokSym(ast.mainToken(x)));
+          if (e.kind != elab::Entity::Object) continue;
+          auto it = classDisc_.find(e.id);
+          Symbol r = it != classDisc_.end() ? it->second : declared;
+          if (!resolved.valid()) resolved = r;
+          same = same && r == resolved;
+        }
+        repl_.clear();
+        collect(node, scope);
+        if (same && resolved.valid() && resolved != declared) {
+          std::string nm(c.strings.str(resolved));
+          repl_[discTok].insert(repl_[discTok].begin(), Repl{discTok, [this, nm, discTok](size_t) { name(nm, discTok); }});
+        }
+        emitRange(itemStart(node), itemEnd(node));
+        repl_.clear();
+      }
+      return;
+    case NodeKind::WireDecl:
+      if (ts.kind(ast.mainToken(n)) == TK::KwReg) {
+        if (pass == Pass::Decls) copyNode(node, scope, itemStart(node), itemEnd(node));
+      } else if (pass == Pass::Nets && isTopScope) {
+        copyNode(node, scope, itemStart(node), itemEnd(node));
+      }
+      return;
+    case NodeKind::VarDecl:
+    case NodeKind::BranchDecl:
+    case NodeKind::FunctionDecl:
+    case NodeKind::TaskDecl:
+    case NodeKind::EventDecl:
+      if (pass == Pass::Decls) copyNode(node, scope, itemStart(node), itemEnd(node));
+      return;
+    case NodeKind::Instance: {
+      if (d.udpDefs.count(el.tokSym(ast.mainToken(n)).v)) {   // a UDP instance: digital behaviour, for sema
+        if (pass == Pass::Behaviour) copyNode(node, scope, itemStart(node), itemEnd(node));
+        return;
+      }
+      uint32_t body = ast.rhs(n);
+      std::vector<uint32_t> bodies;
+      if (ast.kind(NodeId(body)) == NodeKind::InstanceBodies)
+        for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
+      else bodies.push_back(body);
+      for (uint32_t b : bodies) {
+        auto it = byInst_.find((uint64_t(scope) << 32) | b);
+        if (it == byInst_.end()) continue;
+        for (uint32_t child : it->second) walkModule(child, pass);
+      }
+      return;
+    }
+    case NodeKind::GenerateRegion:
+      walkItems(scope, ast.list(n), pass, isTopScope);
+      return;
+    case NodeKind::GenFor:
+    case NodeKind::GenIf:
+    case NodeKind::GenCase:
+    case NodeKind::GenBlock:
+      walkGenerate(scope, node, pass);
+      return;
+    case NodeKind::PortList:
+    case NodeKind::Label:
+    case NodeKind::Error:
+    case NodeKind::Defparam:
+    case NodeKind::GenvarDecl:
+      return;
+    default:   // behaviour: analog blocks, processes, and what sema reports
+      if (pass == Pass::Behaviour) {
+        inAnalog_ = ast.kind(n) == NodeKind::AnalogBlock;
+        copyNode(node, scope, itemStart(node), itemEnd(node));
+        inAnalog_ = false;
+      }
+      return;
+  }
+}
+
+void Flattener::walkGenArm(uint32_t scope, uint32_t arm, Pass pass) {
+  if (arm == 0) return;
+  uint32_t b = el.unwrap(arm);
+  NodeKind k = ast.kind(NodeId(b));
+  if (k == NodeKind::GenIf || k == NodeKind::GenCase) {   // `else if`: evaluated in place
+    walkGenerate(scope, b, pass);
+    return;
+  }
+  auto it = byDef_.find((uint64_t(scope) << 32) | b);
+  if (it == byDef_.end()) return;
+  for (uint32_t inner : it->second) {
+    if (pass == Pass::Nets) netsOfScope(inner);
+    if (k == NodeKind::GenBlock) walkItems(inner, ast.list(NodeId(b)), pass, false);
+    else walkItem(inner, b, pass, false);
+  }
+}
+
+void Flattener::walkGenerate(uint32_t scope, uint32_t node, Pass pass) {
+  NodeId n(node);
+  switch (ast.kind(n)) {
+    case NodeKind::GenBlock: {
+      std::span<const uint32_t> items = ast.list(n);
+      bool named = !items.empty() && ast.kind(NodeId(items[0])) == NodeKind::Label;
+      if (named) walkGenArm(scope, node, pass);
+      else walkItems(scope, items, pass, scope == top_);
+      return;
+    }
+    case NodeKind::GenIf:
+      walkGenArm(scope, ast.pairFirst(ast.rhs(n)).v, pass);
+      walkGenArm(scope, ast.pairSecond(ast.rhs(n)).v, pass);
+      return;
+    case NodeKind::GenCase:
+      for (uint32_t it : ast.list(n)) {
+        NodeId ci(it);
+        if (ast.kind(ci) == NodeKind::CaseItem) walkGenArm(scope, ast.list(ci).back(), pass);
+        else if (ast.kind(ci) == NodeKind::CaseDefault) walkGenArm(scope, ast.lhs(ci), pass);
+      }
+      return;
+    case NodeKind::GenFor: {
+      std::span<const uint32_t> parts = ast.list(n);
+      if (parts.size() == 4) walkGenArm(scope, parts[3], pass);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
+  out_ = &out;
+  patches_ = &patches;
+  readDisciplines();
+  for (uint32_t s = 1; s < d.scopes.size(); ++s) {
+    const elab::Scope& sc = d.scopes[s];
+    if (sc.parent == kNone32) continue;
+    if (sc.kind == elab::ScopeKind::GenBlock) byDef_[(uint64_t(sc.parent) << 32) | sc.defNode].push_back(s);
+    if (sc.kind == elab::ScopeKind::Module && sc.instNode) byInst_[(uint64_t(sc.parent) << 32) | sc.instNode].push_back(s);
+  }
+  mfactor_.assign(d.scopes.size(), 1.0);
+  if (!bindPorts()) return false;
+  generateRules();
+  // A module with a parameter port list: the `parameter`s of its body are local (LRM 3.4.5).
+  for (const elab::Param& prm : d.params) {
+    if (prm.source != elab::Param::Named && prm.source != elab::Param::Ordered) continue;
+    const elab::Scope& sc = d.scopes[prm.scope];
+    if (sc.kind != elab::ScopeKind::Module) continue;
+    std::span<const uint32_t> items = ast.list(NodeId(sc.defNode));
+    bool header = !items.empty() && ast.kind(NodeId(items[0])) == NodeKind::ParamPortList && !ast.list(NodeId(items[0])).empty();
+    bool inHeader = false;
+    if (header)
+      for (uint32_t g : ast.list(NodeId(items[0]))) inHeader = inHeader || g == prm.group;
+    if (header && !inHeader)
+      rule(prm.valueNode, "`" + std::string(c.strings.str(prm.name)) + "` is declared in the body of module `" + std::string(c.strings.str(sc.moduleName)) +
+                              "`, which has a parameter port list: it is local and cannot be overridden (LRM 3.4.5)");
+  }
+  if (failed_) return false;
+
+  out.files = ts.files;
+  // Natures and disciplines, as written.
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(el.unwrap(child));
+    if (ast.kind(n) == NodeKind::NatureDecl) emitRange(backward(ast.mainToken(n), TK::KwNature), forward(ast.mainToken(n), TK::KwEndnature));
+    else if (ast.kind(n) == NodeKind::DisciplineDecl) emitRange(backward(ast.mainToken(n), TK::KwDiscipline), forward(ast.mainToken(n), TK::KwEnddiscipline));
+  }
+  for (uint32_t top : d.topScopes) {
+    top_ = top;
+    topPath_ = d.scopes[top].path;
+    uint32_t moduleNode = d.scopes[top].defNode;
+    // A first walk of the behaviour collects the contributions for the rules across
+    // instances; its tokens are thrown away, and the second walk reports nothing again.
+    {
+      TokenStream scratch;
+      std::vector<TokenPatch> scratchPatches;
+      out_ = &scratch;
+      patches_ = &scratchPatches;
+      sources_.clear();
+      recordSources_ = true;
+      walkModule(top, Pass::Behaviour);
+      recordSources_ = false;
+      out_ = &out;
+      patches_ = &patches;
+      crossInstanceRules();
+    }
+    topHeader(moduleNode);
+    for (Pass p : {Pass::Params, Pass::Nets, Pass::Decls}) walkModule(top, p);
+    quietDiags_ = true;
+    walkModule(top, Pass::Behaviour);
+    quietDiags_ = false;
+    push(TK::KwEndmodule, forward(ast.lastToken(NodeId(moduleNode)), TK::KwEndmodule));
+  }
+  out.toks.push(TK::Eof, ts.loc(ts.size() - 1).raw);
+  return !failed_;
+}
+
+// `--dump=flat`: the flat design as source text, one item per line where the source had one.
+void dumpFlat(Compilation& c) {
+  std::unordered_map<uint32_t, uint32_t> patched;
+  for (const TokenPatch& p : c.tokenPatches) patched[p.tok] = p.value;
+  std::string line;
+  int depth = 0;
+  auto flush = [&] {
+    if (!line.empty()) c.output += std::string(size_t(std::max(depth, 0)) * 2, ' ') + line + "\n";
+    line.clear();
+  };
+  for (uint32_t t = 0; t + 1 < c.tokens.size(); ++t) {
+    TK k = c.tokens.kind(t);
+    std::string text;
+    if (auto it = patched.find(t); it != patched.end()) {
+      if (k == TK::Identifier) {
+        std::string_view s = c.strings.str(Symbol(it->second));
+        bool plain = !s.empty() && (std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_');
+        for (char ch : s) plain = plain && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$');
+        text = plain ? std::string(s) : "\\" + std::string(s) + " ";
+      } else {
+        text = formatConst(c.pool.value(InternId(it->second)), c.strings);
+      }
+    } else if (!info(k).spelling.empty()) {
+      text = std::string(info(k).spelling);
+    } else {
+      text = std::string(tokenText(c.tokens, c.sm, t));
+    }
+    if (k == TK::KwEnd || k == TK::KwEndmodule || k == TK::KwEndnature || k == TK::KwEnddiscipline || k == TK::KwEndfunction || k == TK::KwEndcase) {
+      flush();
+      --depth;
+    }
+    if (!line.empty() && k != TK::Semi && k != TK::Comma && k != TK::RParen && k != TK::RBracket && line.back() != '(' && line.back() != '[') line += ' ';
+    line += text;
+    if (k == TK::Semi || k == TK::KwBegin || k == TK::KwEnd || k == TK::KwEndmodule || k == TK::KwEndnature || k == TK::KwEnddiscipline || k == TK::KwEndfunction) {
+      flush();
+    }
+    if (k == TK::KwBegin || k == TK::KwModule || k == TK::KwNature || k == TK::KwDiscipline || k == TK::KwFunction || k == TK::KwCase) ++depth;
+  }
+  flush();
+}
+
+}  // namespace
+
+bool needsFlattening(const Compilation& c) {
+  if (c.language == Language::Verilog) return false;
+  const Ast& ast = c.ast;
+  for (uint32_t i = 1; i < ast.size(); ++i) {
+    switch (ast.kind(NodeId(i))) {
+      case NodeKind::Instance:
+      case NodeKind::GenerateRegion:
+      case NodeKind::GenFor:
+      case NodeKind::GenIf:
+      case NodeKind::GenCase:
+      case NodeKind::GenvarDecl:
+      case NodeKind::Defparam:
+        return true;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+namespace {
+// `vamsc --run`: a value the testbench (`//! param`) or `--param` gives a parameter of the
+// top module is that parameter's value at elaboration, so a generate construct or an
+// instance that depends on it is the one the run sees (LRM 6.3.3: a top-level parameter
+// is set by the simulator). It enters as a defparam of a module of its own.
+void addTestbenchOverrides(Compilation& c) {
+  if (!c.options.run || !c.root.valid()) return;
+  std::vector<std::pair<std::string, double>> values;
+  if (auto tb = parseTestbench(c.sm.text(c.root)))
+    for (const TbParam& p : tb->params)
+      if (!p.values.empty()) values.emplace_back(p.name, p.values[0]);
+  for (const auto& pv : c.options.runParams) values.push_back(pv);
+  if (values.empty()) return;
+  const Ast& ast = c.ast;
+  auto text = [&](uint32_t tok) { return identName(tokenText(c.tokens, c.sm, tok)); };
+  std::unordered_set<std::string> instantiated;
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (ast.kind(NodeId(i)) == NodeKind::Instance) instantiated.insert(std::string(text(ast.mainToken(NodeId(i)))));
+  uint32_t top = 0;
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+    if (ast.kind(n) != NodeKind::Module) continue;
+    std::string name(text(ast.mainToken(n)));
+    if (!c.options.top.empty() ? name == c.options.top : !instantiated.count(name)) top = n.v;
+  }
+  if (!top) return;
+  // The default of each parameter the testbench sets: replaced by the value (a token
+  // range of the root stream -> a literal lexed from a file of its own).
+  std::map<uint32_t, std::pair<uint32_t, std::string>> replace;   // first token -> (last token, text)
+  std::function<void(NodeId)> scan = [&](NodeId n) {
+    NodeKind k = ast.kind(n);
+    if (k == NodeKind::ParamPortList)
+      for (uint32_t g : ast.list(n)) scan(NodeId(g));
+    if (k != NodeKind::ParamGroup || c.tokens.kind(ast.mainToken(n)) != TK::KwParameter) return;
+    for (uint32_t p : ast.list(n)) {
+      NodeId pd(p);
+      if (ast.kind(pd) != NodeKind::ParamDecl || ast.lhs(pd) == 0) continue;
+      std::string name(text(ast.mainToken(pd)));
+      for (const auto& [want, v] : values)
+        if (want == name) {
+          // The default runs from after `=` to the `from`, `exclude`, `,` or `;` at depth 0.
+          uint32_t a = ast.mainToken(pd) + 2, b = a;
+          int depth = 0;
+          for (; b + 1 < c.tokens.size(); ++b) {
+            TK tk = c.tokens.kind(b);
+            if (tk == TK::LParen || tk == TK::LBracket || tk == TK::LBrace) ++depth;
+            else if (tk == TK::RParen || tk == TK::RBracket || tk == TK::RBrace) --depth;
+            else if (depth == 0 && (tk == TK::Comma || tk == TK::Semi || tk == TK::KwFrom || tk == TK::KwExclude)) break;
+          }
+          if (b > a) replace[a] = {b - 1, std::format("({:.17g})", v)};
+        }
+    }
+  };
+  for (uint32_t item : ast.list(NodeId(top))) scan(NodeId(el_unwrap(ast, item)));
+  if (replace.empty()) return;
+  std::string src;
+  for (auto& [first, r] : replace) src += r.second + "\n";
+  FileId f = c.sm.addVirtualFile("<testbench parameters>", src);
+  RawTokens raw;
+  lex(c.sm, f, LexOptions{}, c.diags, raw);
+  PpOptions pp;
+  pp.language = c.language;
+  PpHost host;
+  host.tokens = [&](FileId) -> const RawTokens& { return raw; };
+  host.openFile = [](const std::string&) { return FileId(); };
+  TokenStream extra;
+  preprocess(c.sm, f, pp, host, c.diags, extra);
+  TokenStream joined;
+  joined.files = c.tokens.files;
+  uint32_t x = 0;   // next token of `extra`: the literals, in order, each `( value )`
+  for (uint32_t t = 0; t < c.tokens.size(); ++t) {
+    auto it = replace.find(t);
+    if (it == replace.end()) {
+      joined.toks.push(c.tokens.kind(t), c.tokens.loc(t).raw);
+      continue;
+    }
+    int depth = 0;
+    for (; x + 1 < extra.size(); ++x) {
+      TK tk = extra.kind(x);
+      joined.toks.push(tk, extra.loc(x).raw);
+      if (tk == TK::LParen) ++depth;
+      else if (tk == TK::RParen && --depth == 0) {
+        ++x;
+        break;
+      }
+    }
+    t = it->second.first;
+  }
+  c.tokens = std::move(joined);   // the marks (`timescale) index tokens: a value is short, keep them
+  c.ast = Ast();
+  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+}
+}  // namespace
+
+void flatten(Compilation& c) {
+  addTestbenchOverrides(c);
+  if (c.diags.hasErrors()) return;
+  TokenValues values;
+  resolveTokens(c.tokens, c.sm, c.strings, c.pool, values);
+  DiagSink sink(&c.options.diag);
+  TokenStream flat;
+  std::vector<TokenPatch> patches;
+  {
+    elab::Elaborator el(c.ast, c.tokens, c.sm, c.strings, values, elab::Options{c.options.top}, sink);
+    el.elaborate();
+    if (!el.built || sink.hasErrors()) {
+      for (const Diagnostic& dg : sink.all())
+        if (dg.severity >= Severity::Error) c.diags.append({dg});
+      return;
+    }
+    Flattener f(c, el, sink);
+    if (!f.run(flat, patches) || sink.hasErrors()) {
+      for (const Diagnostic& dg : sink.all())
+        if (dg.severity >= Severity::Error) c.diags.append({dg});
+      return;
+    }
+  }
+  c.tokens = std::move(flat);
+  c.tokenPatches = std::move(patches);
+  if (c.options.dump == "flat") dumpFlat(c);
+  c.ast = Ast();
+  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+}
+
+void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values) {
+  for (const TokenPatch& p : patches)
+    if (p.tok < values.value.size()) values.value[p.tok] = p.value;
+}
+
+}  // namespace vams::hier

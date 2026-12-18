@@ -83,7 +83,7 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
     case Builtin::Ln: dx = 1.0 / x; break;
     case Builtin::Log: dx = 1.0 / (x * std::log(10.0)); break;
     case Builtin::Sqrt: dx = 0.5 / v; break;
-    case Builtin::Abs: dx = x < 0.0 ? -1.0 : 1.0; break;
+    case Builtin::Abs: dx = x > 0.0 ? 1.0 : -1.0; break;   // abs(x) = x > 0 ? x : -x: the -x arm at zero
     case Builtin::Pow:
       dx = y * std::pow(x, y - 1.0);
       dy = x > 0.0 ? v * std::log(x) : 0.0;
@@ -108,8 +108,8 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
       dx = v != 0.0 ? x / v : 0.0;
       dy = v != 0.0 ? y / v : 0.0;
       break;
-    case Builtin::Asinh: dx = 1.0 / std::sqrt(x * x + 1.0); break;
-    case Builtin::Acosh: dx = 1.0 / std::sqrt(x * x - 1.0); break;
+    case Builtin::Asinh: dx = 1.0 / std::hypot(x, 1.0); break;   // no overflow of x * x
+    case Builtin::Acosh: dx = 1.0 / (std::sqrt(x - 1.0) * std::sqrt(x + 1.0)); break;
     case Builtin::Atanh: dx = 1.0 / (1.0 - x * x); break;
     case Builtin::Ln1p: dx = 1.0 / (1.0 + x); break;
     case Builtin::Expm1: dx = v + 1.0; break;
@@ -156,10 +156,10 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::Rewind:
     case Builtin::ScanItem: return ArgKind::Integer;
     case Builtin::Random:
-    case Builtin::Arandom: return ArgKind::Any;
+    case Builtin::Arandom: return index == 0 ? ArgKind::Seed : ArgKind::Any;
     case Builtin::RdistUniform:
     case Builtin::RdistNormal:
-    case Builtin::RdistExponential: return index == 0 ? ArgKind::Any : ArgKind::Real;
+    case Builtin::RdistExponential: return index == 0 ? ArgKind::Seed : ArgKind::Real;
     case Builtin::PortConnected: return ArgKind::Port;
     default: return ArgKind::Real;
   }

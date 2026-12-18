@@ -34,6 +34,8 @@
 #include "vams/sim/logic_format.h"
 #include "vams/sim/readmem.h"
 #include "vams/sim/net.h"
+#include "vams/sim/pla.h"
+#include "vams/sim/queue.h"
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
@@ -189,12 +191,44 @@ struct Gate {
   bool pending = false;
   uint64_t generation = 0;
   Bit state = Bit::X;              // the last scheduled output
-  Bit udpState = Bit::X;           // a UDP: its output as the table computes it (a sequential UDP's current state)
+  Bit udpState = Bit::X;
+  uint8_t outStrength = 0xFF;      // a MOS switch: the packed strength range it drives (0xFF: its drive strengths)
+  uint8_t lastStrength = 0xFF;           // a UDP: its output as the table computes it (a sequential UDP's current state)
   std::vector<Bit> lastInputs;     // a UDP: the input values it last saw (edge detection)
   bool hasLast = false;
   Symbol name;
 };
 
+struct Terminal {        // one bit of a net
+  uint32_t obj = 0, elem = 0;
+  int64_t lo = 0;
+};
+struct SwitchRt {        // a bidirectional pass switch (7.6, 7.7), one bit of an instance
+  Terminal a, b;
+  uint32_t ctl = kNone32;          // tranif: the control (one bit)
+  bool enable = false, activeHigh = true, resistive = false;
+  uint8_t state = 2;               // 0 off, 1 on, 2 unknown (control x or z); tran: always on
+  uint8_t pendingState = 2;
+  bool hasPending = false;
+  uint32_t delay[3] = {kNone32, kNone32, kNone32};
+  uint8_t delays = 0;
+  uint64_t generation = 0;
+  uint32_t scope = 0, node = 0;
+};
+struct OverrideRt {      // an active assign or force (9.3), one part of its target
+  uint32_t obj = 0, elem = 0;
+  int64_t lo = 0;
+  uint32_t width = 1;
+  uint32_t expr = 0, offset = 0, scope = 0;   // offset: where the part's bits are in the expression's value
+  bool force = false, net = false, isReal = false, live = false, pending = false;
+  LogicVec value;
+  double real = 0.0;
+};
+struct PlaRt {           // an asynchronous logic array (17.5)
+  uint32_t mem = 0, inputs = 0, outputs = 0, scope = 0;
+  sim::PlaGate gate = sim::PlaGate::And;
+  bool plane = false, pending = false;
+};
 struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
   bool nondeterministic = false;   // == or !=: an x signal enables the check
@@ -279,7 +313,7 @@ struct Waiter {
 };
 
 struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing } kind;
+  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override } kind;
   uint32_t id;
   uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
 };
@@ -296,6 +330,10 @@ struct Event {
     Strobe,       // a = system task id; b = extra -> its arguments; lo = scope; width = syntax node
     Finish,
     TimingTimer,  // a = timing check; gen
+    SwitchState,  // a = switch; b = its new conduction state; gen
+    PlaEval,      // a = asynchronous logic array
+    OverrideEval, // a = procedural continuous assignment or force
+    NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -421,6 +459,8 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void aliasNets(uint32_t from, uint32_t to);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);
+  bool checkContinuousTarget(uint32_t lval, bool force, uint32_t node);
+  bool readsAutomatic(uint32_t expr) const;
   void compileBlock(uint32_t scope, uint32_t node, Code& code);
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
@@ -461,12 +501,15 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void registerWait(uint32_t tid, uint32_t eventControl);
   void registerCondWait(uint32_t tid, uint32_t cond);
   void notify(uint32_t obj);
+  void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
   void execute(Event& ev);
   void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
+  sim::SRange exprStrength(uint32_t expr);
+  uint8_t mosStrength(const Gate& g, Bit out);
   void disableScope(uint32_t scope, uint32_t byThread);
   uint64_t delayTicks(double amount, uint32_t scope) const;
   uint64_t delayOf(uint32_t expr, uint32_t scope);
@@ -514,6 +557,47 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all);
+
+  // Net delays (7.14): a net's resolved value reaches the net after its delay.
+  struct NetDelayRt {
+    uint32_t delay[3] = {kNone32, kNone32, kNone32};
+    uint8_t n = 0;
+    uint32_t scope = 0;
+  };
+  struct NetPending {
+    uint64_t gen = 0;
+    LogicVec target;
+    bool active = false;
+  };
+  std::unordered_map<uint32_t, NetDelayRt> netDelays;
+  std::unordered_map<uint64_t, NetPending> netPending;
+  bool delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv);
+
+  // ---- digital_force.cpp ----
+  std::vector<OverrideRt> overrides;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> objOverrides;   // object -> its overrides
+  bool overrideWriting = false;
+  bool variableHeld(uint32_t obj, uint32_t elem) const;
+  void startOverride(const Instr& in, bool force);
+  void applyOverride(uint32_t id);
+  void endOverride(const Instr& in, bool force);
+  void applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value);
+
+  // ---- digital_pla.cpp ----
+  std::vector<PlaRt> plas;
+  sim::QueueSet queues;
+  void plaTask(const Instr& in);
+  void plaEvaluate(PlaRt& p);
+  void queueTask(const Instr& in);
+
+  // ---- digital_switch.cpp ----
+  std::vector<SwitchRt> switches;
+  std::vector<std::vector<uint32_t>> objSwitches;   // per object
+  void bindSwitch(uint32_t scope, uint32_t node, TK kw);
+  void switchControl(uint32_t id);
+  void applySwitchState(uint32_t id, uint8_t state);
+  void solveSwitchGroup(uint32_t obj, uint32_t elem);
+  std::vector<sim::SRange> ownRanges(uint32_t obj, uint32_t elem);   // a net's bits from its own drivers and type
 
   // ---- digital_specify.cpp ----
   std::vector<TimingCheckRt> timingChecks;

@@ -13,6 +13,7 @@ static PLI_INT32 on_initial(p_cb_data d) {
   (void)d;
   ++initial;
   CHECK(vpi_get_analog_time() == 0.0 && vpi_get_analog_delta() == 0.0);
+  CHECK(vpi_get_real(vpiEndTime, NULL) == 3e-3 && vpi_get_real(vpiStartTime, NULL) == 0.0);
   return 0;
 }
 static PLI_INT32 on_point(p_cb_data d) {
@@ -50,7 +51,8 @@ static PLI_INT32 end_of_compile(p_cb_data d) {
   CHECK(top && strcmp(vpi_get_str(vpiName, top), "ramp") == 0);
   out = vpi_handle_by_name((PLI_BYTE8 *)"ramp.out", NULL);
   CHECK(out != NULL);
-  CHECK(vpi_get_real(vpiEndTime, NULL) == 3e-3 && vpi_get_real(vpiStartTime, NULL) == 0.0);
+  CHECK(vpi_get_real(vpiEndTime, NULL) == (double)vpiUndefined);   /* 12.18: no analysis runs at cbEndOfCompile */
+  ERROR();
   cb.reason = acbInitialStep;
   cb.cb_rtn = on_initial;
   CHECK(vpi_register_cb(&cb) != NULL);
@@ -68,7 +70,7 @@ static PLI_INT32 end_of_compile(p_cb_data d) {
 }
 static PLI_INT32 end(p_cb_data d) {
   (void)d;
-  CHECK(initial == 1 && final_ == 1 && forced == 1 && accepted == 5);
+  CHECK(initial == 1 && final_ == 1 && forced == 1 && accepted == 4);
   done("analog");
   return 0;
 }

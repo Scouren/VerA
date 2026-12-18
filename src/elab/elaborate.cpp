@@ -446,18 +446,22 @@ bool Elaborator::elaborate() {
           .arg(symText(scopes[without].moduleName))
           .arg("its module has no `timescale while module `" + std::string(symText(scopes[with].moduleName)) + "` has one (IEEE 1364-2005 19.8)");
   }
-  // 3.8: an attribute value is a constant expression, in the module that holds it.
+  // 3.8: an attribute value is a constant expression, in the scope that holds it (a
+  // generate block's genvar is a constant there).
   for (uint32_t i = 1; i < ast.size(); ++i) {
     if (kind(i) != NodeKind::AttrSpec || ast.lhs(NodeId(i)) == 0) continue;
     uint32_t tok = ast.mainToken(NodeId(i));
+    uint32_t inner = kNone32, span = UINT32_MAX;   // the innermost module or generate scope around it
     for (uint32_t s = 0; s < scopes.size(); ++s) {
-      if (scopes[s].kind != ScopeKind::Module || !scopes[s].defNode) continue;
-      if (tok < ast.firstToken(NodeId(scopes[s].defNode)) || tok > ast.lastToken(NodeId(scopes[s].defNode))) continue;
-      Value v;
-      if (!constValue(s, ast.lhs(NodeId(i)), v, true))
-        err(DiagId::DigNotAllowed, ast.lhs(NodeId(i))).arg("this attribute value").arg("here: an attribute value is a constant expression (IEEE 1364-2005 3.8)");
-      break;
+      if ((scopes[s].kind != ScopeKind::Module && scopes[s].kind != ScopeKind::GenBlock) || !scopes[s].defNode) continue;
+      uint32_t first = ast.firstToken(NodeId(scopes[s].defNode)), last = ast.lastToken(NodeId(scopes[s].defNode));
+      if (tok < first || tok > last) continue;
+      if (last - first < span) inner = s, span = last - first;
     }
+    if (inner == kNone32) continue;
+    Value v;
+    if (!constValue(inner, ast.lhs(NodeId(i)), v, true))
+      err(DiagId::DigNotAllowed, ast.lhs(NodeId(i))).arg("this attribute value").arg("here: an attribute value is a constant expression (IEEE 1364-2005 3.8)");
   }
   if (diags.hasErrors()) return false;
   built = true;

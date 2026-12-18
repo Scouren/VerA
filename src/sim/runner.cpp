@@ -317,6 +317,12 @@ struct Runner {
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult r;
     if (!solvePoint(pi, r)) return false;
+    // VPI hook: an application may reject the solution (back up) or ask for it again.
+    if (options.observer && !std::isfinite(r.retryAt) && depth < 16) {
+      int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
+      if (verdict == 2) return advance(pi, tPrev, before, depth + 1);
+      if (verdict == 1 && pi.dt > 0.0) r.retryAt = tPrev + 0.5 * (pi.time - tPrev);
+    }
     if (pi.dt > 0.0 && std::isfinite(r.retryAt)) {
       double at = r.retryAt;
       if (!(at > tPrev && at < pi.time) || depth == 16) {

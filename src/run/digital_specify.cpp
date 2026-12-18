@@ -245,6 +245,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     return;
   }
   p.delayNode = delayNode;
+  p.node = node;   // VPI hook (src/run/digital_vpi.cpp: module path objects)
+  p.condNode = cond;
   {   // the delay values as constant expressions, their parameter reads recorded (SDF LABEL, 16.2.4)
     uint32_t errorsBefore = sink().errorCount();
     bool saved = constantContext;

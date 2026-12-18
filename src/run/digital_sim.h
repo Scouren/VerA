@@ -165,6 +165,9 @@ struct Sim : elab::Elaborator, Kernel {
   void vpiReadOnly() override;
   void vpiExecute(const Event& ev) override;
   void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) override;
+  void vpiOverride(const Instr& in) override;
+  void vpiDisabled(const Instr& in) override;
+  void vpiTchkViolation(uint32_t id) override;
 };
 
 }  // namespace vams::dig

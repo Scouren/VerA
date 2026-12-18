@@ -248,6 +248,7 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
   uint32_t delayNode = 0;            // where they came from
+  uint32_t node = 0, condNode = 0;   // the PathDecl and its `if` condition (the VPI's view of the path)
   std::vector<uint32_t> delayExprs;  // the delay values as constant expressions (an SDF LABEL re-evaluates them, 16.2.4)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
@@ -744,6 +745,9 @@ struct Kernel : elab::ExprEval {
   virtual void vpiReadOnly() {}
   virtual void vpiExecute(const Event&) {}
   virtual void vpiStatement(uint32_t, uint32_t, uint32_t) {}
+  virtual void vpiOverride(const Instr&) {}       // after a procedural assign/force/deassign/release (cbAssign, cbForce, ...)
+  virtual void vpiDisabled(const Instr&) {}       // after a disable (cbDisable)
+  virtual void vpiTchkViolation(uint32_t) {}      // a timing violation (cbTchkViolation)
   virtual void vpiStartOfSimulation() {}
   virtual void vpiEndOfSimulation() {}
 };

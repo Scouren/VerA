@@ -343,6 +343,7 @@ struct Splitter {
         declareList(m, n, d);
         break;
       case NodeKind::BranchDecl:
+      case NodeKind::BranchArray:
         d.kind = DeclInfo::Branch;
         declare(m, mainTok(n), d);
         break;

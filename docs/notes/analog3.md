@@ -575,9 +575,25 @@ drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).
 `branch (a, b) x, y;` (A.2.1.3): the parser makes one BranchDecl per name, each with
 terminal nodes of its own (the terminals are parsed again from the same tokens); all but the
 last are pushed into the enclosing item list directly. The flattener copies the whole
-declaration once, from the first item, renaming every name in it. EXTEND: branch arrays
-(`branch (p, n) b[0:1];`), vector branches; a branch list as the only item of a generate
-arm without begin/end; the mixed splitter's copy of a list (src/mixed/split.cpp).
+declaration once, from the first item, renaming every name in it. EXTEND: a branch list as the
+only item of a generate arm without begin/end; the mixed splitter's copy of a list
+(src/mixed/split.cpp); a list whose names carry ranges in a child module (the flattener
+renames the names after the first only when they follow a comma directly).
+
+## Branch arrays and vector branches (LRM 3.12, A.2.1.3, A.2.3)
+
+* Parser: `branch (p, n) b[l:r];` is a `BranchArray` node (main = name, lhs = the
+  BranchDecl, rhs = Range); the elaborator, flattener and splitter treat it as the
+  BranchDecl (the flattener copies the range text, renaming parameters in it).
+* Sema (`branchDecl`): a terminal that is a whole vector net or a part of one (`a[2:1]`,
+  `a[0 +: 2]`, `a[3 -: 2]`, read in the vector's declared direction, IEEE 1364 5.2.1) makes
+  a vector branch: one element per terminal element, a scalar other end shared, two
+  vectors of one size (VA0628); indexed from 0, or by the range when one is given (its
+  size must match). A range over scalar terminals is that many branches over one pair.
+  The name is an `Entity::Branch` with `kBranchArrayBit`; `V(b[i])` (a constant index in
+  the range, VA0628) makes the element, an HBranch named `b[i]`, on first use
+  (`branchElement`), so 65537 elements cost nothing until named. `V(b)` of a whole array
+  is VA0304. Elements over a shared pair are keyed branches like any named branches.
 
 ## Driver access functions, `driver_update`, receiver segregation (LRM 9.22, 9.23)
 

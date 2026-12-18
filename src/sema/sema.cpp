@@ -2998,6 +2998,19 @@ class Analyzer {
         portFlow = true;
         continue;
       }
+      if (ast_.kind(a) == NodeKind::Index && args.size() == 1 && ast_.kind(unwrap(ast_.lhsNode(a))) != NodeKind::Index) {   // V(br[i]): an element of a branch array
+        NodeId base = unwrap(ast_.lhsNode(a));
+        const Entity* be = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+        if (be && be->kind == Entity::Branch && (be->index & kBranchArrayBit)) {
+          uint32_t br = branchElement(a, be->index & ~kBranchArrayBit);
+          if (br == kNone32) return errorExpr(n);
+          pos = m_.branches[br].pos.v;
+          neg = m_.branches[br].neg.v;
+          namedBranch = br;
+          portFlow = m_.branches[br].port;
+          continue;
+        }
+      }
       if (ast_.kind(a) == NodeKind::Index) {   // V(b[i]): an element of a vector net
         uint32_t net = netElement(a);
         if (net == kNone32) return errorExpr(n);
@@ -3016,6 +3029,10 @@ class Analyzer {
       }
       if (buses_.count(sym(atok).v)) {
         c_.diags.report(DiagId::SemaBadAccessArgs, span(a)).arg(text(tok)).label("a vector net: name one element, `" + std::string(text(atok)) + "[i]`");
+        return errorExpr(n);
+      }
+      if (e->kind == Entity::Branch && (e->index & kBranchArrayBit)) {
+        c_.diags.report(DiagId::SemaBadAccessArgs, span(a)).arg(text(tok)).label("a branch array: name one element, `" + std::string(text(atok)) + "[i]`");
         return errorExpr(n);
       }
       if (e->kind == Entity::Branch && args.size() == 1) {
@@ -4194,6 +4211,198 @@ class Analyzer {
     }
     return bus.nets[static_cast<size_t>(cell)];
   }
+
+  // ---- branch declarations (LRM 3.12, A.2.1.3, A.2.3) ----
+  // A branch over a vector terminal (a vector net or a part of one) is a vector branch, one
+  // scalar branch per element, indexed from 0 unless a range is given (3.12); with a scalar
+  // terminal the scalar end is shared. A branch array `b[l:r]` over scalar terminals is
+  // r-l+1 branches over the one pair. The elements are made when they are first named
+  // (`V(b[i])`), as branches `b[i]`.
+  static constexpr uint32_t kBranchArrayBit = 0x8000'0000u;
+  struct BranchArr {
+    Symbol name;
+    int64_t left = 0, right = 0;
+    std::vector<uint32_t> pos, neg;   // per element (k from `left`); neg kNone32: ground
+    bool port = false;
+    NodeId node;
+    std::unordered_map<int64_t, uint32_t> made;   // index -> branch
+  };
+  std::vector<BranchArr> branchArrays_;
+  // The nets a vector terminal names, in declaration order; false: not a vector terminal.
+  bool vectorTerminal(NodeId end, std::vector<uint32_t>& out, bool& bad) {
+    if (end.v == 0) return false;
+    if (ast_.kind(end) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(end)).v)) {
+      out = buses_[sym(ast_.mainToken(end)).v].nets;
+      return true;
+    }
+    if (ast_.kind(end) != NodeKind::RangeSelect) return false;
+    NodeId base = unwrap(ast_.lhsNode(end));
+    auto bus = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
+    if (bus == buses_.end()) {
+      c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("only a vector net has a part");
+      bad = true;
+      return true;
+    }
+    const HDim& d = bus->second.dim;
+    TK how = c_.ts.kind(ast_.mainToken(end));
+    int64_t a, b;
+    if (!genvarValue(ast_.pairFirst(ast_.rhs(end)), a) || !genvarValue(ast_.pairSecond(ast_.rhs(end)), b)) {
+      bad = true;
+      return true;
+    }
+    int64_t l = a, r = b;   // the part's left and right indices, in the vector's direction
+    if (how == TK::PlusColon || how == TK::MinusColon) {   // IEEE 1364 5.2.1: [base +: w], [base -: w]
+      if (b <= 0) {
+        c_.diags.report(DiagId::SemaArrayValue, span(end)).arg("the width of an indexed part-select is positive").label("not a width");
+        bad = true;
+        return true;
+      }
+      int64_t lo = how == TK::PlusColon ? a : a - b + 1, hi = how == TK::PlusColon ? a + b - 1 : a;
+      l = d.descending() ? hi : lo;
+      r = d.descending() ? lo : hi;
+    }
+    if (d.cell(l) < 0 || d.cell(r) < 0 || (l != r && (l > r) != d.descending())) {
+      c_.diags.report(DiagId::SemaArrayValue, span(end)).arg("[" + std::to_string(l) + ":" + std::to_string(r) + "] is not a part of vector net `" + str(sym(ast_.mainToken(base))) + "` [" +
+                                                               std::to_string(d.left) + ":" + std::to_string(d.right) + "]").label("not a part of the vector");
+      bad = true;
+      return true;
+    }
+    for (int64_t k = d.cell(l); k <= d.cell(r); ++k) out.push_back(bus->second.nets[static_cast<size_t>(k)]);
+    return true;
+  }
+  void branchDecl(NodeId n, NodeId range) {
+    uint32_t mainTok = ast_.mainToken(n);
+    HBranch b;
+    b.name = sym(mainTok);
+    b.node = n;
+    bool ok = true;
+    std::vector<uint32_t> vec[2];
+    bool isVec[2] = {false, false};
+    for (int side = 0; side < 2; ++side) {
+      NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
+      if (end.v != 0 && ast_.kind(end) == NodeKind::PortBranch) {   // branch (<p>) b;  (LRM 5.4.3)
+        uint32_t net = portBranchNet(end);
+        if (net == kNone32 || side) {
+          if (net != kNone32) c_.diags.report(DiagId::SemaPortBranch, span(end)).arg(text(ast_.mainToken(end))).arg("a port branch is the only terminal of its branch").label("not allowed here");
+          ok = false;
+          continue;
+        }
+        b.pos = NetId(net);
+        b.port = true;
+        continue;
+      }
+      bool bad = false;
+      if (vectorTerminal(end, vec[side], bad)) {
+        isVec[side] = true;
+        if (bad) ok = false;
+        continue;
+      }
+      if (end.v != 0 && ast_.kind(end) != NodeKind::Ident && ast_.kind(end) != NodeKind::Index && ast_.kind(end) != NodeKind::Error) {
+        c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("a branch connects nets");
+        ok = false;
+        continue;
+      }
+      if (end.v != 0 && ast_.kind(end) == NodeKind::Index) {
+        uint32_t net = netElement(end);
+        if (net == kNone32) {
+          ok = false;
+          continue;
+        }
+        (side ? b.neg : b.pos) = NetId(net);
+        continue;
+      }
+      if (end.v == 0 || ast_.kind(end) != NodeKind::Ident) continue;
+      const Entity* e = scope_.find(sym(ast_.mainToken(end)));
+      if (!e || e->kind != Entity::Net) {
+        if (!e) unknownName("net", ast_.mainToken(end));
+        else c_.diags.report(DiagId::SemaNotAValue, span(end)).arg(kindName(e->kind)).arg(text(ast_.mainToken(end))).label("a branch connects nets");
+        ok = false;
+        continue;
+      }
+      (side ? b.neg : b.pos) = NetId(e->index);
+    }
+    if (ok && isVec[0] && isVec[1] && vec[0].size() != vec[1].size()) {   // 3.12: a vector of the same size
+      c_.diags.report(DiagId::SemaArrayValue, span(n)).arg("the vector nets of branch `" + str(b.name) + "` have different sizes").label("one element of each per branch");
+      ok = false;
+    }
+    if (!ok) return;
+    size_t count = isVec[0] ? vec[0].size() : isVec[1] ? vec[1].size() : 1;
+    auto posAt = [&](size_t k) { return isVec[0] ? vec[0][k] : b.pos.v; };
+    auto negAt = [&](size_t k) { return isVec[1] ? vec[1][k] : b.neg.valid() ? b.neg.v : kNone32; };
+    // LRM 3.11.1: the two nets of each element have one discipline.
+    for (size_t k = 0; k < count; ++k) {
+      uint32_t p = posAt(k), q = negAt(k);
+      if (p == kNone32 || q == kNone32) continue;
+      const HNet &a = m_.nets[p], &z = m_.nets[q];
+      if (a.discipline.valid() && z.discipline.valid() && !compatibleDisciplines(a.discipline, z.discipline)) {
+        c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(a.name)).arg(str(z.name)).arg(str(c_.pool.discipline(a.discipline).name))
+            .arg(str(c_.pool.discipline(z.discipline).name)).label("a branch connects nets of one discipline");
+        return;
+      }
+      if (!isVec[0] && !isVec[1]) break;
+    }
+    if (posAt(0) == kNone32) return;
+    if (range.v == 0 && !isVec[0] && !isVec[1]) {
+      if (declare(b.name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), mainTok}, "branch")) m_.branches.push_back(b);
+      return;
+    }
+    BranchArr arr;
+    arr.name = b.name;
+    arr.port = b.port;
+    arr.node = n;
+    arr.left = 0;
+    arr.right = static_cast<int64_t>(count) - 1;
+    if (range.v != 0) {
+      if (!genvarValue(ast_.lhsNode(range), arr.left) || !genvarValue(ast_.rhsNode(range), arr.right)) return;
+      uint64_t size = static_cast<uint64_t>(arr.left > arr.right ? arr.left - arr.right : arr.right - arr.left) + 1;
+      if ((isVec[0] || isVec[1]) && size != count) {
+        c_.diags.report(DiagId::SemaArrayValue, span(range)).arg("the range of branch `" + str(b.name) + "` has " + std::to_string(size) + " elements, its vector terminals " + std::to_string(count))
+            .label("one element per terminal element");
+        return;
+      }
+      count = static_cast<size_t>(size);
+    }
+    if (isVec[0] || isVec[1])
+      for (size_t k = 0; k < count; ++k) {
+        arr.pos.push_back(posAt(k));
+        arr.neg.push_back(negAt(k));
+      }
+    else
+      arr.pos.push_back(posAt(0)), arr.neg.push_back(negAt(0));   // one pair for every element
+    if (declare(b.name, Entity{Entity::Branch, kBranchArrayBit | static_cast<uint32_t>(branchArrays_.size()), mainTok}, "branch")) branchArrays_.push_back(std::move(arr));
+  }
+  // Element `ix` (an Index node) of a branch array: its branch, made on first use; kNone32
+  // after an error.
+  uint32_t branchElement(NodeId ix, uint32_t arrIdx) {
+    BranchArr& arr = branchArrays_[arrIdx];
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    if (ast_.kind(unwrap(ast_.lhsNode(ix))) != NodeKind::Ident) {
+      c_.diags.report(DiagId::SemaBadAccessArgs, span(ix)).arg(str(arr.name)).label("a branch array has one dimension");
+      return kNone32;
+    }
+    HExprId e = toInt(expr(ast_.rhsNode(ix), cc));
+    ConstValue v;
+    if (!constValue(e, v)) return kNone32;
+    int64_t k = arr.left <= arr.right ? v.i - arr.left : arr.left - v.i;
+    int64_t size = (arr.left > arr.right ? arr.left - arr.right : arr.right - arr.left) + 1;
+    if (k < 0 || k >= size) {
+      c_.diags.report(DiagId::SemaArrayValue, span(ast_.rhsNode(ix))).arg("index " + std::to_string(v.i) + " is outside branch array `" + str(arr.name) + "` [" + std::to_string(arr.left) + ":" +
+                                                                         std::to_string(arr.right) + "]").label("outside the array");
+      return kNone32;
+    }
+    if (auto it = arr.made.find(v.i); it != arr.made.end()) return it->second;
+    size_t at = arr.pos.size() == 1 ? 0 : static_cast<size_t>(k);
+    HBranch b;
+    b.name = c_.strings.intern(str(arr.name) + "[" + std::to_string(v.i) + "]");
+    b.pos = NetId(arr.pos[at]);
+    if (arr.neg[at] != kNone32) b.neg = NetId(arr.neg[at]);
+    b.port = arr.port;
+    b.node = arr.node;
+    m_.branches.push_back(b);
+    return arr.made[v.i] = static_cast<uint32_t>(m_.branches.size() - 1);
+  }
+
   // Vector nets (LRM 3.6.3): `electrical [3:0] b;` is the nets b[3] ... b[0]. The name
   // keeps the entity of its first element; this table has all of them.
   struct Bus {
@@ -5048,93 +5257,12 @@ class Analyzer {
             if (declare(sym(tok), Entity{Entity::Genvar, static_cast<uint32_t>(genvars_.size()), tok}, "genvar")) genvars_.push_back(Genvar{sym(tok), false, 0});
           }
           break;
-        case NodeKind::BranchDecl: {
-          HBranch b;
-          b.name = sym(mainTok);
-          b.node = n;
-          bool ok = true;
-          for (int side = 0; side < 2; ++side) {
-            NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
-            if (end.v != 0 && ast_.kind(end) == NodeKind::PortBranch) {   // branch (<p>) b;  (LRM 5.4.3)
-              uint32_t net = portBranchNet(end);
-              if (net == kNone32 || side) {
-                if (net != kNone32) c_.diags.report(DiagId::SemaPortBranch, span(end)).arg(text(ast_.mainToken(end))).arg("a port branch is the only terminal of its branch").label("not allowed here");
-                ok = false;
-                continue;
-              }
-              b.pos = NetId(net);
-              b.port = true;
-              continue;
-            }
-            if (end.v != 0 && ast_.kind(end) == NodeKind::RangeSelect) {   // branch (a[1:0], ...): a vector branch
-              NodeId base = unwrap(ast_.lhsNode(end));
-              auto bus = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
-              if (bus == buses_.end()) {
-                c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("only a vector net has a part");
-              } else if (c_.ts.kind(ast_.mainToken(end)) == TK::Colon) {
-                int64_t l, r;
-                if (genvarValue(ast_.pairFirst(ast_.rhs(end)), l) && genvarValue(ast_.pairSecond(ast_.rhs(end)), r)) {
-                  const HDim& d = bus->second.dim;
-                  if (d.cell(l) < 0 || d.cell(r) < 0 || (l != r && (l > r) != d.descending()))
-                    c_.diags.report(DiagId::SemaArrayValue, span(end)).arg("[" + std::to_string(l) + ":" + std::to_string(r) + "] is not a part of vector net `" + str(sym(ast_.mainToken(base))) + "` [" +
-                                                                             std::to_string(d.left) + ":" + std::to_string(d.right) + "]").label("not a part of the vector");
-                  else
-                    unimplemented(end);   // EXTEND: vector branches
-                }
-              } else {
-                unimplemented(end);
-              }
-              ok = false;
-              continue;
-            }
-            if (end.v != 0 && ast_.kind(end) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(end)).v)) {   // a whole vector net
-              const Bus& bus = buses_[sym(ast_.mainToken(end)).v];
-              NodeId other = side ? ast_.lhsNode(n) : ast_.rhsNode(n);
-              if (other.v != 0 && ast_.kind(other) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(other)).v) &&
-                  buses_[sym(ast_.mainToken(other)).v].dim.count() != bus.dim.count()) {
-                if (side == 0)
-                  c_.diags.report(DiagId::SemaArrayValue, span(n)).arg("the vector nets of branch `" + str(b.name) + "` have different sizes").label("one element of each per branch");
-              } else if (side == 0) {
-                unimplemented(end);   // EXTEND: vector branches
-              }
-              ok = false;
-              continue;
-            }
-            if (end.v != 0 && ast_.kind(end) != NodeKind::Ident && ast_.kind(end) != NodeKind::Index && ast_.kind(end) != NodeKind::Error) {
-              c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("a branch connects nets");
-              ok = false;
-              continue;
-            }
-            if (end.v != 0 && ast_.kind(end) == NodeKind::Index) {
-              uint32_t net = netElement(end);
-              if (net == kNone32) {
-                ok = false;
-                continue;
-              }
-              (side ? b.neg : b.pos) = NetId(net);
-              continue;
-            }
-            if (end.v == 0 || ast_.kind(end) != NodeKind::Ident) continue;
-            const Entity* e = scope_.find(sym(ast_.mainToken(end)));
-            if (!e || e->kind != Entity::Net) {
-              if (!e) unknownName("net", ast_.mainToken(end));
-              else c_.diags.report(DiagId::SemaNotAValue, span(end)).arg(kindName(e->kind)).arg(text(ast_.mainToken(end))).label("a branch connects nets");
-              ok = false;
-              continue;
-            }
-            (side ? b.neg : b.pos) = NetId(e->index);
-          }
-          if (ok && b.pos.valid() && b.neg.valid()) {   // LRM 3.11.1: the two nets have one discipline
-            const HNet &a = m_.nets[b.pos.v], &z = m_.nets[b.neg.v];
-            if (a.discipline.valid() && z.discipline.valid() && !compatibleDisciplines(a.discipline, z.discipline)) {
-              c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(a.name)).arg(str(z.name)).arg(str(c_.pool.discipline(a.discipline).name))
-                  .arg(str(c_.pool.discipline(z.discipline).name)).label("a branch connects nets of one discipline");
-              ok = false;
-            }
-          }
-          if (ok && b.pos.valid() && declare(b.name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), mainTok}, "branch")) m_.branches.push_back(b);
+        case NodeKind::BranchDecl:
+          branchDecl(n, NodeId(0));
           break;
-        }
+        case NodeKind::BranchArray:   // branch (p, n) b[l:r];  (A.2.3)
+          branchDecl(ast_.lhsNode(n), ast_.rhsNode(n));
+          break;
         case NodeKind::Instance:
           instanceDecl(n);
           break;

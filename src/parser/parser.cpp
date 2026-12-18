@@ -557,8 +557,20 @@ uint32_t Parser::parseBranchDecl() {
   // name over the same terminals; all but the last are pushed into the enclosing item list
   // here, the last is returned (the caller pushes it), so they keep their order.
   uint32_t name = advance();
-  while (at(TK::Comma) && peek(1) == TK::Identifier) {
-    push(addNode(NodeKind::BranchDecl, name, p, n));
+  // `name [l:r]` (A.2.3 list_of_branch_identifiers): a branch array wraps the declaration.
+  auto decl = [&](uint32_t nm) {
+    uint32_t d = addNode(NodeKind::BranchDecl, nm, p, n);
+    if (!at(TK::LBracket)) return d;
+    uint32_t range = parseRange();
+    return addNode(NodeKind::BranchArray, nm, d, range);
+  };
+  while (true) {
+    uint32_t d = decl(name);
+    if (!(at(TK::Comma) && peek(1) == TK::Identifier)) {
+      expectSemi();
+      return d;
+    }
+    push(d);
     advance();
     name = advance();
     uint32_t resume = pos_;   // the next name's terminals: the same tokens, nodes of its own
@@ -567,8 +579,6 @@ uint32_t Parser::parseBranchDecl() {
     if (eat(TK::Comma)) n = terminal();
     pos_ = resume;
   }
-  expectSemi();
-  return addNode(NodeKind::BranchDecl, name, p, n);
 }
 
 // discipline a, b ;

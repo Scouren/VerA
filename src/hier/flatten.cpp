@@ -311,7 +311,8 @@ class Flattener {
     NodeId n(node);
     uint32_t first = ast.firstToken(n);
     switch (ast.kind(n)) {
-      case NodeKind::BranchDecl: return backward(first, TK::KwBranch);
+      case NodeKind::BranchDecl:
+      case NodeKind::BranchArray: return backward(first, TK::KwBranch);
       case NodeKind::FunctionDecl: {
         if (ts.kind(first) == TK::KwAnalog || ts.kind(first) == TK::KwFunction) return first;
         uint32_t f = backward(first, TK::KwFunction);
@@ -677,6 +678,7 @@ class Flattener {
       case NodeKind::Declarator:
       case NodeKind::ParamDecl:
       case NodeKind::BranchDecl:
+      case NodeKind::BranchArray:
         resolveIdent(scope, ast.mainToken(n));
         ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
         return;
@@ -2395,6 +2397,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
       return;
     case NodeKind::VarDecl:
     case NodeKind::BranchDecl:   // `branch (p, n) a, b;` is one item per name: the first copies the whole list
+    case NodeKind::BranchArray:
       if (pass == Pass::Decls && ts.kind(ast.mainToken(n) - 1) != TK::Comma) {
         repl_.clear();
         collect(node, scope);

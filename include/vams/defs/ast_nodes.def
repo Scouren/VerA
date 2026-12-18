@@ -36,6 +36,7 @@ NODE(ParamRange,        "range",      P,  U,  false, lang::Analog)   // main = f
 NODE(VarDecl,           "var",        RB, RE, true,  lang::All)      // main = integer|real|time|realtime; children = (Ident | Declarator)...
 NODE(AliasParam,        "aliasparam", N,  X,  true,  lang::Analog)   // aliasparam name = target; (LRM 3.4.7): main = name; lhs = target (Ident, or Call of a system parameter)
 NODE(BranchDecl,        "branch",     N,  N,  true,  lang::Analog)   // main = name; lhs = positive net; rhs = negative net
+NODE(BranchArray,       "branch-array", N, N,  true,  lang::Analog)   // `branch (p, n) b[l:r];` (A.2.3): main = name; lhs = the BranchDecl; rhs = Range
 NODE(Instance,          "instance",   N,  N,  true,  lang::All)      // main = module name; lhs = ParamAssigns | Delay | 0; rhs = InstanceBody | InstanceBodies
 NODE(ParamAssigns,      "overrides",  RB, RE, false, lang::All)      // #( ... ): children = ParamAssign (named) or expressions (ordered)
 NODE(ParamAssign,       "override",   N,  X,  true,  lang::All)      // main = parameter name; lhs = value (0 = none)

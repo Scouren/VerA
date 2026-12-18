@@ -1,0 +1,24 @@
+error[VA0628]: invalid array value: the range of branch `vb` has 3 elements, its vector terminals 4
+  --> tests/sema/branch_arrays.va:12:19
+   |
+12 |   branch (a, n) vb[1:3];        //~ ERROR VA0628
+   |                   ^^^^ one element per terminal element
+
+error[VA0628]: invalid array value: [1:2] is not a part of vector net `a` [3:0]
+  --> tests/sema/branch_arrays.va:13:11
+   |
+13 |   branch (a[1:2], n) rev;       //~ ERROR VA0628
+   |           ^^^^^ not a part of the vector
+
+error[VA0628]: invalid array value: index 2 is outside branch array `pair` [0:1]
+  --> tests/sema/branch_arrays.va:15:12
+   |
+15 |     I(pair[2]) <+ V(p);         //~ ERROR VA0628
+   |            ^ outside the array
+
+error[VA0304]: access function `I` takes one branch, or one or two nets
+  --> tests/sema/branch_arrays.va:16:7
+   |
+16 |     I(pair) <+ V(p);            //~ ERROR VA0304
+   |       ^^^^ a branch array: name one element, `pair[i]`
+

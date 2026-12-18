@@ -804,8 +804,10 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
     case NodeKind::NetDecl:   // Verilog-AMS: nets of a discipline
       declareData(scope, node);
       break;
-    case NodeKind::BranchDecl: {
+    case NodeKind::BranchDecl:
+    case NodeKind::BranchArray: {   // `branch (p, n) b[0:1];`: the name of the whole array
       uint32_t id = static_cast<uint32_t>(design.branches.size());
+      if (kind(node) == NodeKind::BranchArray) node = ast.lhs(NodeId(node));
       design.branches.push_back(Branch{tokSym(ast.mainToken(NodeId(node))), scope, node});
       declare(scope, design.branches.back().name, Entity{Entity::Branch, id}, ast.mainToken(NodeId(node)), "branch");
       break;

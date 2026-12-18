@@ -283,6 +283,18 @@ bool Elaborator::elaborate() {
   for (const auto& [name, where] : paramOverrides)
     if (where.second != 0)
       err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+  // 19.8: it is an error if some modules have a `timescale and others do not.
+  {
+    uint32_t with = kNone32, without = kNone32;
+    for (uint32_t s = 0; s < scopes.size(); ++s) {
+      if (scopes[s].kind != ScopeKind::Module || scopes[s].parent == kNone32) continue;
+      (scopes[s].hasTimescale ? with : without) = s;
+    }
+    if (with != kNone32 && without != kNone32)
+      errTok(DiagId::DigInstanceRule, ast.mainToken(NodeId(scopes[without].defNode)))
+          .arg(symText(scopes[without].moduleName))
+          .arg("its module has no `timescale while module `" + std::string(symText(scopes[with].moduleName)) + "` has one (IEEE 1364-2005 19.8)");
+  }
   if (diags.hasErrors()) return false;
   built = true;
   for (uint32_t s = 0; s < scopes.size(); ++s)
@@ -297,6 +309,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
   s.timeUnit = 0;
   s.timePrec = 0;
   s.hasTimescale = false;
+  s.unconnectedDrive = 0;
   uint32_t tok = ast.mainToken(NodeId(moduleNode));
   for (const TokenStream::Mark& m : ts.marks) {
     if (m.token > tok) break;
@@ -307,6 +320,11 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
     } else if (m.kind == TokenStream::Mark::Resetall) {
       s.timeUnit = s.timePrec = 0;
       s.hasTimescale = false;
+      s.unconnectedDrive = 0;
+    } else if (m.kind == TokenStream::Mark::UnconnectedDrive) {
+      s.unconnectedDrive = static_cast<TK>(m.a) == TK::KwPull0 ? 1 : 2;
+    } else if (m.kind == TokenStream::Mark::NoUnconnectedDrive) {
+      s.unconnectedDrive = 0;
     }
   }
   if (s.hasTimescale) {

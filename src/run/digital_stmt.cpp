@@ -761,7 +761,22 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
     if (pb.port < actual.size()) actual[pb.port] = pb.actual;
   uint32_t arrayIndex = scopes[child].arrayPos, arrayCount = scopes[child].arrayCount;
   for (size_t i = 0; i < ports.size(); ++i) {
-    if (actual[i] == 0) continue;   // left unconnected
+    if (actual[i] == 0) {
+      // Left unconnected. Under `unconnected_drive an input port is pulled (19.9).
+      const PortInfo& port = ports[i];
+      uint8_t pull = scopes[child].unconnectedDrive;
+      if (pull && port.obj != kNone32 && objects[port.obj].dir == PortDir::Input && objects[port.obj].kind == ObjKind::Net) {
+        LVal lv;
+        lv.op = LOp::Whole;
+        lv.obj = port.obj;
+        lv.width = objects[port.obj].width;
+        lv.node = port.node;
+        lvals.push_back(lv);
+        uint32_t e = addConst(LogicVec::filled(lv.width, pull == 1 ? Bit::Zero : Bit::One), false, port.node);
+        makeContAssign(child, static_cast<uint32_t>(lvals.size() - 1), e, port.node, 5, 5);
+      }
+      continue;
+    }
     const PortInfo& port = ports[i];
     // The port as seen from inside: an object, or an expression of the module.
     PortDir dir = PortDir::None;

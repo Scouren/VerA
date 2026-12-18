@@ -340,7 +340,9 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     for (size_t i = 1; i < comps.size(); ++i) simple = simple && comps[i].isIndex;
     if (simple && used <= 1) {
       if (implicitNetsAllowed && !constant) {
-        ent = Entity{Entity::Object, implicitNet(scope, comps[0].tok)};
+        uint32_t id = implicitNet(scope, comps[0].tok);
+        if (id == kNone32) return errorExpr(node);
+        ent = Entity{Entity::Object, id};
         used = 1;
       } else {
         errTok(DiagId::SemaUnknownName, comps[0].tok).arg("name").arg(nameText).label("not declared");

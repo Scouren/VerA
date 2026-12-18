@@ -55,6 +55,9 @@ uint32_t Parser::parseParamset() {
       case TK::KwInteger:
         rest.push_back(withAttributes(attrs, parseVarDecl()));
         break;
+      case TK::KwAliasparam:   // a paramset's own parameter alias (LRM 6.4.1, 3.4.7)
+        rest.push_back(withAttributes(attrs, parseModuleItemNoAttrs()));
+        break;
       default:
         rest.push_back(withAttributes(attrs, parseStatement()));
         break;

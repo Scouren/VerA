@@ -58,7 +58,7 @@ void HierElab::collectParamsets() {
     for (size_t i = 2; i < items.size(); ++i) {
       uint32_t it = unwrap(items[i]);
       NodeKind k = kind(it);
-      if (k == NodeKind::ParamGroup || k == NodeKind::VarDecl) {
+      if (k == NodeKind::ParamGroup || k == NodeKind::VarDecl || k == NodeKind::AliasParam) {   // A.1.9 paramset_item_declaration
         anyDecl = true;
         continue;
       }
@@ -199,15 +199,29 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
           ++count;
         }
     }
+    // The paramset's own aliases (LRM 3.4.7): an override through one sets its parameter;
+    // an alias of a system parameter (`aliasparam m = $mfactor;`) names the instance's own.
+    std::vector<std::pair<Symbol, uint32_t>> cnamed = named;
+    for (uint32_t it : items) {
+      uint32_t u = unwrap(it);
+      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+      Symbol alias = tokSym(ast.mainToken(NodeId(u))), tgt = tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))));
+      bool direct = std::ranges::any_of(cnamed, [&](const auto& nn) { return nn.first == tgt; });
+      for (auto& nn : cnamed)
+        if (nn.first == alias && ast.lhs(NodeId(nn.second)) != 0) {   // `.a()` overrides nothing
+          if (direct) err(DiagId::DigParamRule, nn.second).arg(symText(alias)).arg("parameter `" + std::string(symText(tgt)) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+          nn.first = tgt;
+        }
+    }
     bool fits = ordered.size() <= count;
-    for (const auto& [n, node] : named) fits = fits && own.count(n.v);
+    for (const auto& [n, node] : cnamed) fits = fits && own.count(n.v);
     if (!fits) continue;
     // A defparam of `inst.p` (LRM 6.4.3) overrides the paramset's parameter p.
     uint32_t defparams = 0;
     for (uint32_t pn : own)
       if (auto d = paramOverrides.find(instPath + "." + std::string(symText(Symbol(pn)))); d != paramOverrides.end() && d->second.second != 0) {
         bool byInstance = false;
-        for (const auto& [n, node] : named) byInstance = byInstance || n.v == pn;
+        for (const auto& [n, node] : cnamed) byInstance = byInstance || n.v == pn;
         defparams += !byInstance;
       }
     // Rule 3: the ports connected by name.
@@ -226,9 +240,9 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       OverrideSet os;
       os.scope = ovScope;
       os.node = ovNode;
-      os.named = named;
+      os.named = cnamed;
       os.ordered = ordered;
-      os.namedUsed.assign(named.size(), 0);
+      os.namedUsed.assign(cnamed.size(), 0);
       overrideSets[scope] = std::move(os);
     }
     auto saved = paramOverrides;   // a candidate that is not selected uses no defparam

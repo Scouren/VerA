@@ -2363,7 +2363,7 @@ void Flattener::walkParamset(uint32_t scope, Pass pass) {
       if (pass == Pass::Params) params(scope, n);
     } else if (k == NodeKind::VarDecl) {
       if (pass == Pass::Decls) copyNode(n, scope, itemStart(n), itemEnd(n));
-    } else if (k != NodeKind::Error) {
+    } else if (k != NodeKind::Error && k != NodeKind::AliasParam) {   // an alias was applied by the elaborator
       stmts.push_back(n);
     }
   }

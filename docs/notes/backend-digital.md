@@ -39,15 +39,26 @@ Storage: one `LogicVec` cell per element of every static vector declaration (`va
 one double per real element (`reals`), at slots the compiler assigns in elaboration order
 (an instance's declarations next to each other); automatic declarations live in frames.
 
-Compiled: jumps, conditional jumps, `case`/`casez`/`casex`, blocking assignments (a
-whole static variable of at most 64 bits is written by the code itself: compare, store,
-`vd_changed`), continuous assignments, event-control expressions; expressions of at most
-64 bits on two 64-bit planes with every operator of clause 5 as `lv::` defines it
-(four-state; a value without x/z takes the same instructions plus one test). The kernel
-(`vd_step` = `Sim::step`, `vd_eval` = `ExprEval`) takes the other instructions (timing
-controls, task calls, system tasks, fork, disable, non-blocking assignments, force) and
-the other expressions (wider than 64 bits, reals, calls, system functions, memories,
-automatic variables): one implementation with `vamsc --run`.
+Compiled (state machine code, no kernel call): jumps, conditional jumps,
+`case`/`casez`/`casex`, blocking assignments (a whole static variable of at most 64 bits
+is written by the code: compare, store, `vd_changed`), delays (the value compiled,
+`vd_delay` schedules), non-blocking assignments without a timing control (the value
+compiled, `vd_nba_bits` schedules), continuous assignments and event-control expressions
+(one function each, `vd_program::exprs`). Expressions: of at most 64 bits on two 64-bit
+planes, every operator of clause 5 as `lv::` defines it (four-state; a value with no x
+or z bit takes the same instructions plus one test), part and indexed part selects with
+x outside the vector, memory element reads, `$time`, `$stime`, `$realtime`, `$signed`,
+`$unsigned`; reals (`+ - * /`, conversions, comparisons, `?:`). The kernel (`vd_step` =
+`Sim::step`, `vd_eval` = `ExprEval`) takes the rest: event controls, `wait`, task calls,
+system tasks, fork/join, disable, assign/force, intra-assignment timing; expressions
+wider than 64 bits, function calls, system functions, automatic variables. Over the
+suite's Verilog fixtures (`VAMSC_DIG_STATS=1` prints the counts per build): 1341 bodies,
+6340 instructions compiled and 6845 left to the kernel (3001 of them system tasks, 1105
+thread ends, 1763 counted delays in function bodies' error path), 1088 expression
+functions, 313 expressions left to the kernel.
+
+A loop of 3 million iterations of 32-bit xorshift arithmetic plus 200 000 clock edges
+(/tmp benchmark, `--run` 1.30 s, the program 0.12 s): about 10x the interpreter.
 
 `--cycle-model` keeps the old two-state cycle model of DMIR (`--emit=exe` with inputs per
 step on the command line): `tools/rtlil_check.py` co-simulates RTLIL against it, since

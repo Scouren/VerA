@@ -14,6 +14,8 @@
 // z bit costs one test more than two-state code. What is not compiled (wider values, reals,
 // function calls and system functions, memories, automatic variables) is evaluated by the
 // kernel (`vd_eval`): the reference simulator's ExprEval over the same storage.
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 
@@ -51,9 +53,12 @@ struct Gen {
   LLVMValueRef h = nullptr, th = nullptr;   // the current function's parameters
   LLVMValueRef fn = nullptr;
   std::vector<int8_t> ok;   // per expression: compiled natively (1), not (0), unknown (-1)
+  LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, nbaBitsTy, nbaRealTy;
+  LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, nbaBitsFn, nbaRealFn;
   LLVMTypeRef stepTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
   LLVMValueRef stepFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
-  uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0;
+  uint32_t steppedOps[32] = {};
+  uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
 
   Gen(Unit& u, const vd::Image& i) : x(u), img(i), ok(i.exprs.size(), -1) {
     auto decl = [&](const char* name, LLVMTypeRef ret, std::initializer_list<LLVMTypeRef> params, LLVMTypeRef& ty) {
@@ -74,6 +79,12 @@ struct Gen {
     changedFn = decl("vd_changed", x.voidTy, {x.ptr, x.i32}, changedTy);
     overridesFn = decl("vd_overrides", x.i32, {x.ptr}, overridesTy);
     caseFn = decl("vd_case_match", x.i32, {x.i64, x.i64, x.i64, x.i64, x.i32}, caseTy);
+    fromRealFn = decl("vd_from_real", x.voidTy, {x.f64, x.i32, x.ptr}, fromRealTy);
+    timeFn = decl("vd_time", x.i64, {x.ptr}, timeTy);
+    realtimeFn = decl("vd_realtime", x.f64, {x.ptr}, realtimeTy);
+    delayFn = decl("vd_delay", x.voidTy, {x.ptr, x.ptr, x.f64, x.i32, x.i32}, delayTy);
+    nbaBitsFn = decl("vd_nba_bits", x.voidTy, {x.ptr, x.i32, x.i64, x.i64, x.i32, x.i32}, nbaBitsTy);
+    nbaRealFn = decl("vd_nba_real", x.voidTy, {x.ptr, x.i32, x.f64}, nbaRealTy);
   }
 
   LLVMBuilderRef B() const { return x.b; }
@@ -132,8 +143,9 @@ struct Gen {
       case EOp::Ne:
       case EOp::CaseEq:
       case EOp::CaseNe:
-        return e.c != 2 && e.width == 1 && compiled(e.a) && compiled(e.b) && img.exprs[e.a].width == img.exprs[e.b].width;
-      case EOp::LogNot:
+        if (e.c == 2) return e.width == 1 && e.op != EOp::CaseEq && e.op != EOp::CaseNe && realCompiled(e.a) && realCompiled(e.b);
+        return e.width == 1 && compiled(e.a) && compiled(e.b) && img.exprs[e.a].width == img.exprs[e.b].width;
+      case EOp::LogNot: return e.width == 1 && condCompiled(e.a);
       case EOp::RedAnd:
       case EOp::RedNand:
       case EOp::RedOr:
@@ -141,17 +153,36 @@ struct Gen {
       case EOp::RedXor:
       case EOp::RedXnor: return e.width == 1 && compiled(e.a);
       case EOp::LogAnd:
-      case EOp::LogOr: return e.width == 1 && compiled(e.a) && compiled(e.b);
-      case EOp::Cond: return compiled(e.a) && same(e.b) && same(e.c);
+      case EOp::LogOr: return e.width == 1 && condCompiled(e.a) && condCompiled(e.b);
+      case EOp::Cond: return condCompiled(e.a) && same(e.b) && same(e.c);
+      case EOp::ReadElem: {
+        uint32_t o = rep(e.a);
+        const vd::Decl& d = img.objects[o];
+        if (d.isAuto || d.kind == vd::ObjKind::Real || img.slot[o] == vd::kNone || d.width != e.width) return false;
+        uint32_t n = img.extra[e.b];
+        if (n != d.dims.size()) return false;
+        for (uint32_t k = 0; k < n; ++k)
+          if (!indexCompiled(img.extra[e.b + 1 + k])) return false;
+        return true;
+      }
+      case EOp::IdxPartSel: return compiled(e.a) && indexCompiled(e.b);
+      case EOp::ToVec: return realCompiled(e.a);
+      case EOp::SysCall: {
+        auto sys = static_cast<vd::Sys>(e.a);
+        uint32_t n = img.extra[e.b];
+        if (sys == vd::Sys::Time) return e.width == 64 && !e.isSigned();
+        if (sys == vd::Sys::Stime) return e.width == 32 && !e.isSigned();
+        if ((sys == vd::Sys::Signed || sys == vd::Sys::Unsigned) && n == 1) {
+          uint32_t a = img.extra[e.b + 1];
+          return img.exprs[a].op != EOp::Empty && compiled(a);
+        }
+        return false;
+      }
       case EOp::Shl:
       case EOp::Shr:
       case EOp::AShl:
       case EOp::AShr: return same(e.a) && compiled(e.b);
-      case EOp::PartSel: {
-        if (!compiled(e.a)) return false;
-        int64_t lo = static_cast<int32_t>(e.b);
-        return lo >= 0 && lo + int64_t(e.width) <= int64_t(img.exprs[e.a].width);
-      }
+      case EOp::PartSel: return compiled(e.a);
       case EOp::BitSel: {
         if (e.width != 1 || !compiled(e.a) || !compiled(e.b)) return false;
         const Expr& i = img.exprs[e.b];
@@ -169,6 +200,43 @@ struct Gen {
       case EOp::Repl: return compiled(e.b) && uint64_t(img.exprs[e.b].width) * e.a == e.width;
       default: return false;
     }
+  }
+
+  // An index (evalInt / evalIndex): a compiled vector whose value fits a signed 64-bit integer.
+  bool indexCompiled(uint32_t id) {
+    if (!narrow(id) || !compiled(id)) return false;
+    const Expr& i = img.exprs[id];
+    return i.isSigned() || i.width < 64;
+  }
+  // A condition (evalCond): a compiled vector or real.
+  bool condCompiled(uint32_t id) { return img.exprs[id].isReal() ? realCompiled(id) : compiled(id); }
+  std::vector<int8_t> rok;
+  bool realCompiled(uint32_t id) {
+    if (rok.empty()) rok.assign(img.exprs.size(), -1);
+    if (rok[id] >= 0) return rok[id];
+    rok[id] = 0;
+    const Expr& e = img.exprs[id];
+    bool r = false;
+    if (e.isReal()) switch (e.op) {
+        case EOp::RealConst: r = true; break;
+        case EOp::Read: {
+          uint32_t o = rep(e.a);
+          const vd::Decl& d = img.objects[o];
+          r = !d.isAuto && d.kind == vd::ObjKind::Real && img.slot[o] != vd::kNone;
+          break;
+        }
+        case EOp::ToReal: r = narrow(e.a) && compiled(e.a); break;
+        case EOp::Neg: r = realCompiled(e.a); break;
+        case EOp::Add:
+        case EOp::Sub:
+        case EOp::Mul:
+        case EOp::Div: r = realCompiled(e.a) && realCompiled(e.b); break;
+        case EOp::Cond: r = condCompiled(e.a) && realCompiled(e.b) && realCompiled(e.c); break;
+        case EOp::SysCall: r = static_cast<vd::Sys>(e.a) == vd::Sys::Realtime; break;
+        default: break;
+      }
+    rok[id] = r;
+    return r;
   }
 
   // ---- values ----
@@ -201,6 +269,66 @@ struct Gen {
   void truth(Val v, LLVMValueRef& one, LLVMValueRef& zero) {
     one = ne0(And(v.a, Not(v.b)));
     zero = eq0(Or(v.a, v.b));
+  }
+  // The truth of a vector or real operand (ExprEval::evalCond): (is one, is zero).
+  void truthOf(uint32_t id, LLVMValueRef& one, LLVMValueRef& zero) {
+    if (img.exprs[id].isReal()) {
+      one = LLVMBuildFCmp(B(), LLVMRealUNE, rex(id), LLVMConstReal(x.f64, 0.0), "");
+      zero = Not(one);
+      return;
+    }
+    truth(ex(id), one, zero);
+  }
+  // lv::toReal of a value of width w.
+  LLVMValueRef toReal(Val v, uint32_t w, bool sgn) {
+    LLVMValueRef known = And(v.a, Not(v.b));
+    if (!sgn) return LLVMBuildUIToFP(B(), known, x.f64, "");
+    LLVMValueRef neg = ne0(And(known, c64(uint64_t(1) << (w - 1))));
+    LLVMValueRef mag = sel(neg, And(LLVMBuildNeg(B(), known, ""), c64(maskOf(w))), known);
+    LLVMValueRef r = LLVMBuildUIToFP(B(), mag, x.f64, "");
+    return sel(neg, LLVMBuildFNeg(B(), r, ""), r);
+  }
+  // lv::select(v, off, w) of a value of width wb: bits outside it are x.
+  Val select(Val v, LLVMValueRef off, uint32_t w, uint32_t wb) {
+    LLVMValueRef m = c64(maskOf(w));
+    auto dynMask = [&](LLVMValueRef n) {   // the n low bits, n in [0, 64]
+      LLVMValueRef big = LLVMBuildICmp(B(), LLVMIntUGE, n, c64(64), "");
+      LLVMValueRef sh = LLVMBuildShl(B(), c64(1), sel(big, c64(0), n), "");
+      return sel(big, c64(~uint64_t(0)), LLVMBuildSub(B(), sh, c64(1), ""));
+    };
+    auto clamp = [&](LLVMValueRef n) {   // into [0, 64]
+      LLVMValueRef lo = sel(LLVMBuildICmp(B(), LLVMIntSLT, n, c64(0), ""), c64(0), n);
+      return sel(LLVMBuildICmp(B(), LLVMIntSGT, lo, c64(64), ""), c64(64), lo);
+    };
+    LLVMValueRef neg = LLVMBuildICmp(B(), LLVMIntSLT, off, c64(0), "");
+    LLVMValueRef negOff = LLVMBuildNeg(B(), off, "");
+    LLVMValueRef hiIn = clamp(LLVMBuildSub(B(), c64(wb), off, ""));   // result bits below wb - off come from v ...
+    LLVMValueRef loOut = clamp(negOff);                                // ... and not those below -off
+    LLVMValueRef inside = And(And(dynMask(hiIn), Not(dynMask(loOut))), m);
+    auto shift = [&](LLVMValueRef p) {
+      LLVMValueRef right = sel(LLVMBuildICmp(B(), LLVMIntUGE, off, c64(64), ""), c64(0), LLVMBuildLShr(B(), p, And(off, c64(63)), ""));
+      LLVMValueRef left = sel(LLVMBuildICmp(B(), LLVMIntUGE, negOff, c64(64), ""), c64(0), LLVMBuildShl(B(), p, And(negOff, c64(63)), ""));
+      return sel(neg, left, right);
+    };
+    LLVMValueRef outside = And(Not(inside), m);
+    return Val{Or(And(shift(v.a), inside), outside), Or(And(shift(v.b), inside), outside)};
+  }
+  // An index as ExprEval::evalInt reads it: its value, and whether it is known.
+  LLVMValueRef index(uint32_t id, LLVMValueRef& known) {
+    Val v = ex(id);
+    known = eq0(v.b);
+    const Expr& e = img.exprs[id];
+    return e.isSigned() ? sext(v.a, e.width) : v.a;
+  }
+  LLVMValueRef alloca2() {   // two words in the entry block
+    LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(fn);
+    LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);
+    LLVMValueRef first = LLVMGetFirstInstruction(entry);
+    if (first) LLVMPositionBuilderBefore(eb, first);
+    else LLVMPositionBuilderAtEnd(eb, entry);
+    LLVMValueRef buf = LLVMBuildAlloca(eb, LLVMArrayType2(x.i64, 2), "planes");
+    LLVMDisposeBuilder(eb);
+    return buf;
   }
   Val allX(uint32_t w) { return Val{c64(maskOf(w)), c64(maskOf(w))}; }
   Val arith(LLVMValueRef unk, LLVMValueRef r, uint32_t w) {
@@ -263,6 +391,11 @@ struct Gen {
       case EOp::Le:
       case EOp::Gt:
       case EOp::Ge: {
+        if (e.c == 2) {
+          LLVMValueRef p = rex(e.a), q = rex(e.b);
+          LLVMRealPredicate pred = e.op == EOp::Lt ? LLVMRealOLT : e.op == EOp::Le ? LLVMRealOLE : e.op == EOp::Gt ? LLVMRealOGT : LLVMRealOGE;
+          return Val{zext(LLVMBuildFCmp(B(), pred, p, q, "")), c64(0)};
+        }
         Val p = ex(e.a), q = ex(e.b);
         uint32_t wo = img.exprs[e.a].width;
         bool sgn = e.c == 1;
@@ -276,6 +409,10 @@ struct Gen {
       }
       case EOp::Eq:
       case EOp::Ne: {
+        if (e.c == 2) {
+          LLVMValueRef r = LLVMBuildFCmp(B(), e.op == EOp::Eq ? LLVMRealOEQ : LLVMRealUNE, rex(e.a), rex(e.b), "");
+          return Val{zext(r), c64(0)};
+        }
         Val p = ex(e.a), q = ex(e.b);
         LLVMValueRef unk = Or(p.b, q.b);
         LLVMValueRef differ = ne0(And(Xor(p.a, q.a), Not(unk)));
@@ -297,14 +434,14 @@ struct Gen {
       }
       case EOp::LogNot: {
         LLVMValueRef one, zero;
-        truth(ex(e.a), one, zero);
+        truthOf(e.a, one, zero);
         return bit3(zero, one);
       }
       case EOp::LogAnd:
       case EOp::LogOr: {
         LLVMValueRef p1, p0, q1, q0;
-        truth(ex(e.a), p1, p0);
-        truth(ex(e.b), q1, q0);
+        truthOf(e.a, p1, p0);
+        truthOf(e.b, q1, q0);
         if (e.op == EOp::LogAnd) return bit3(And(p1, q1), Or(p0, q0));
         return bit3(Or(p1, q1), And(p0, q0));
       }
@@ -337,7 +474,7 @@ struct Gen {
       }
       case EOp::Cond: {
         LLVMValueRef c1, c0;
-        truth(ex(e.a), c1, c0);
+        truthOf(e.a, c1, c0);
         Val t = ex(e.b), f = ex(e.c);
         LLVMValueRef unk = And(Or(Or(t.b, f.b), Xor(t.a, f.a)), m);
         Val merged{Or(t.a, unk), unk};
@@ -363,8 +500,71 @@ struct Gen {
       }
       case EOp::PartSel: {
         Val v = ex(e.a);
-        LLVMValueRef s = c64(static_cast<uint64_t>(static_cast<int32_t>(e.b)));
-        return Val{And(LLVMBuildLShr(B(), v.a, s, ""), m), And(LLVMBuildLShr(B(), v.b, s, ""), m)};
+        int64_t lo = static_cast<int32_t>(e.b);
+        uint32_t wb = img.exprs[e.a].width;
+        if (lo >= 0 && lo + int64_t(w) <= int64_t(wb)) {
+          LLVMValueRef s = c64(static_cast<uint64_t>(lo));
+          return Val{And(LLVMBuildLShr(B(), v.a, s, ""), m), And(LLVMBuildLShr(B(), v.b, s, ""), m)};
+        }
+        return select(v, c64(static_cast<uint64_t>(lo)), w, wb);
+      }
+      case EOp::IdxPartSel: {
+        Val v = ex(e.a);
+        LLVMValueRef known;
+        LLVMValueRef i = index(e.b, known);
+        elab::Dim d = elab::dimAt(img.extra, e.c);
+        bool down = img.extra[e.c + 4] != 0;
+        LLVMValueRef low = down ? LLVMBuildSub(B(), i, c64(w - 1), "") : i;
+        LLVMValueRef off = d.left >= d.right ? LLVMBuildSub(B(), low, c64(static_cast<uint64_t>(d.right)), "")
+                                             : LLVMBuildSub(B(), c64(static_cast<uint64_t>(d.right)), LLVMBuildAdd(B(), low, c64(w - 1), ""), "");
+        Val r = select(v, off, w, img.exprs[e.a].width);
+        return Val{sel(known, r.a, m), sel(known, r.b, m)};
+      }
+      case EOp::ReadElem: {
+        uint32_t o = rep(e.a);
+        const vd::Decl& d = img.objects[o];
+        uint32_t n = img.extra[e.b];
+        LLVMValueRef elem = c64(0), good = LLVMConstInt(x.i1, 1, 0);
+        for (uint32_t k = 0; k < n; ++k) {
+          LLVMValueRef known;
+          LLVMValueRef i = index(img.extra[e.b + 1 + k], known);
+          const elab::Dim& dim = d.dims[k];
+          int64_t lo = std::min(dim.left, dim.right), hi = std::max(dim.left, dim.right);
+          LLVMValueRef in = And(LLVMBuildICmp(B(), LLVMIntSGE, i, c64(static_cast<uint64_t>(lo)), ""), LLVMBuildICmp(B(), LLVMIntSLE, i, c64(static_cast<uint64_t>(hi)), ""));
+          good = And(good, And(known, in));
+          // Elements in declaration order: the left bound first (ExprEval::elemIndex).
+          LLVMValueRef pos = dim.left >= dim.right ? LLVMBuildSub(B(), c64(static_cast<uint64_t>(dim.left)), i, "") : LLVMBuildSub(B(), i, c64(static_cast<uint64_t>(dim.left)), "");
+          elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, c64(dim.size()), ""), pos, "");
+        }
+        elem = sel(good, elem, c64(0));
+        LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(vd::vd_hot, vals)), "vals");
+        LLVMValueRef base = at(vals, size_t(img.slot[o]) * sizeof(LogicVec) + planeOffset());
+        LLVMValueRef byte = LLVMBuildMul(B(), elem, c64(sizeof(LogicVec)), "");
+        LLVMValueRef cell = LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
+        LLVMValueRef ca = LLVMBuildLoad2(B(), x.i64, cell, ""), cb = LLVMBuildLoad2(B(), x.i64, at(cell, 8), "");
+        return Val{sel(good, ca, m), sel(good, cb, m)};
+      }
+      case EOp::ToVec: {
+        LLVMValueRef r = rex(e.a);
+        LLVMValueRef buf = alloca2();
+        LLVMValueRef args[] = {r, x.ci32(w), buf};
+        LLVMBuildCall2(B(), fromRealTy, fromRealFn, args, 3, "");
+        return Val{LLVMBuildLoad2(B(), x.i64, buf, ""), LLVMBuildLoad2(B(), x.i64, at(buf, 8), "")};
+      }
+      case EOp::SysCall: {
+        auto sys = static_cast<vd::Sys>(e.a);
+        if (sys == vd::Sys::Time || sys == vd::Sys::Stime) {
+          LLVMValueRef args[] = {h};
+          LLVMValueRef t = LLVMBuildCall2(B(), timeTy, timeFn, args, 1, "");
+          return Val{And(t, m), c64(0)};
+        }
+        // $signed / $unsigned: the operand's bits, sized as the call (ExprEval::evalVec).
+        uint32_t a = img.extra[e.b + 1];
+        Val v = ex(a);
+        uint32_t wo = img.exprs[a].width;
+        if (w <= wo) return Val{And(v.a, m), And(v.b, m)};
+        if (e.isSigned()) return Val{And(sext(v.a, wo), m), And(sext(v.b, wo), m)};
+        return v;
       }
       case EOp::BitSel: {
         Val v = ex(e.a), i = ex(e.b);
@@ -413,15 +613,43 @@ struct Gen {
     }
   }
 
+  // A real expression: compiled, or the kernel's ExprEval::evalReal.
+  LLVMValueRef rex(uint32_t id) {
+    const Expr& e = img.exprs[id];
+    if (!realCompiled(id)) {
+      LLVMValueRef args[] = {h, x.ci32(id)};
+      ++evaluatedExprs;
+      return LLVMBuildCall2(B(), evalRealTy, evalRealFn, args, 2, "");
+    }
+    switch (e.op) {
+      case EOp::RealConst: return LLVMConstReal(x.f64, img.realConsts[e.a]);
+      case EOp::Read: {
+        LLVMValueRef reals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(vd::vd_hot, reals)), "reals");
+        return LLVMBuildLoad2(B(), x.f64, at(reals, size_t(img.slot[rep(e.a)]) * 8), "");
+      }
+      case EOp::ToReal: return toReal(ex(e.a), img.exprs[e.a].width, img.exprs[e.a].isSigned());
+      case EOp::Neg: return LLVMBuildFNeg(B(), rex(e.a), "");
+      case EOp::Add: return LLVMBuildFAdd(B(), rex(e.a), rex(e.b), "");
+      case EOp::Sub: return LLVMBuildFSub(B(), rex(e.a), rex(e.b), "");
+      case EOp::Mul: return LLVMBuildFMul(B(), rex(e.a), rex(e.b), "");
+      case EOp::Div: return LLVMBuildFDiv(B(), rex(e.a), rex(e.b), "");
+      case EOp::Cond: {
+        LLVMValueRef c1, c0;
+        truthOf(e.a, c1, c0);
+        LLVMValueRef t = rex(e.b), f = rex(e.c);
+        return sel(c1, t, sel(c0, f, LLVMConstReal(x.f64, 0.0)));
+      }
+      default: {   // $realtime
+        LLVMValueRef args[] = {h};
+        return LLVMBuildCall2(B(), realtimeTy, realtimeFn, args, 1, "");
+      }
+    }
+  }
+
   // The kernel evaluates it (ExprEval over the same storage).
   Val fallback(uint32_t id) {
-    LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(fn);
-    LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);
-    LLVMValueRef first = LLVMGetFirstInstruction(entry);
-    if (first) LLVMPositionBuilderBefore(eb, first);
-    else LLVMPositionBuilderAtEnd(eb, entry);
-    LLVMValueRef buf = LLVMBuildAlloca(eb, LLVMArrayType2(x.i64, 2), "planes");
-    LLVMDisposeBuilder(eb);
+    ++evaluatedExprs;
+    LLVMValueRef buf = alloca2();
     LLVMValueRef args[] = {h, x.ci32(id), buf};
     LLVMBuildCall2(B(), evalTy, evalFn, args, 3, "");
     return Val{LLVMBuildLoad2(B(), x.i64, buf, "a"), LLVMBuildLoad2(B(), x.i64, at(buf, 8), "b")};
@@ -429,9 +657,9 @@ struct Gen {
 
   // The truth of a condition (9.4): known nonzero.
   LLVMValueRef cond(uint32_t id) {
-    if (narrow(id) && compiled(id)) {
+    if (condCompiled(id)) {
       LLVMValueRef one, zero;
-      truth(ex(id), one, zero);
+      truthOf(id, one, zero);
       return one;
     }
     LLVMValueRef args[] = {h, x.ci32(id)};
@@ -529,10 +757,77 @@ struct Gen {
     LLVMBuildCall2(B(), doneTy, doneFn, dargs, 2, "");
     ret(0);
 
+    // The kernel's interpreter takes the instruction at pc i (Sim::step).
+    auto stepAt = [&](uint32_t i, bool counted = true) {
+      if (counted) {
+        ++steppedInstrs;
+        ++steppedOps[static_cast<size_t>(code.ins[i].op)];
+      }
+      storePc(i);
+      LLVMValueRef args[] = {h, th};
+      LLVMValueRef r = LLVMBuildCall2(B(), stepTy, stepFn, args, 2, "");
+      LLVMBasicBlockRef stopped = block("stopped"), went = block("went"), spent = block("spent"), same = block("same"), other = block("other");
+      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, r, x.ci32(0), ""), stopped, went);
+      LLVMPositionBuilderAtEnd(B(), stopped);
+      ret(0);
+      LLVMPositionBuilderAtEnd(B(), went);
+      LLVMBuildCondBr(B(), overBudget(), spent, same);
+      LLVMPositionBuilderAtEnd(B(), spent);
+      ret(2);
+      LLVMPositionBuilderAtEnd(B(), same);
+      LLVMValueRef codeNow = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(vd::Thread, code)), "");
+      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, codeNow, x.ci32(k), ""), dispatch, other);
+      LLVMPositionBuilderAtEnd(B(), other);
+      ret(1);
+    };
     for (uint32_t i = 0; i < n; ++i) {
       const vd::Instr& in = code.ins[i];
       LLVMPositionBuilderAtEnd(B(), bb[i]);
       switch (in.op) {
+        case vd::SOp::Delay: {
+          const Expr& d = img.exprs[in.b];
+          bool real = d.isReal() && realCompiled(in.b), vec = !d.isReal() && narrow(in.b) && compiled(in.b);
+          if (!real && !vec) break;
+          // A delay in a function body is an error the kernel reports.
+          LLVMBasicBlockRef inFn = block("infunction"), go = block("delay");
+          LLVMValueRef tid = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(vd::Thread, tid)), "");
+          LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, tid, x.ci32(vd::kNone), ""), inFn, go);
+          LLVMPositionBuilderAtEnd(B(), inFn);
+          stepAt(i, false);
+          LLVMPositionBuilderAtEnd(B(), go);
+          count();
+          setScope(in.scope);
+          LLVMValueRef amount;
+          if (real) {
+            amount = rex(in.b);
+          } else {   // Rt::delayOf: an unknown delay is no delay
+            Val v = ex(in.b);
+            amount = sel(ne0(v.b), LLVMConstReal(x.f64, -1.0), LLVMBuildUIToFP(B(), v.a, x.f64, ""));
+          }
+          LLVMValueRef args[] = {h, th, amount, x.ci32(in.scope), x.ci32(i + 1)};
+          LLVMBuildCall2(B(), delayTy, delayFn, args, 5, "");
+          ret(0);
+          ++compiledInstrs;
+          continue;
+        }
+        case vd::SOp::AssignNB: {
+          if (in.c != vd::kNone) break;
+          const Expr& v = img.exprs[in.b];
+          if (v.isReal() ? !realCompiled(in.b) : !(narrow(in.b) && compiled(in.b))) break;
+          count();
+          setScope(in.scope);
+          if (v.isReal()) {
+            LLVMValueRef args[] = {h, x.ci32(in.a), rex(in.b)};
+            LLVMBuildCall2(B(), nbaRealTy, nbaRealFn, args, 3, "");
+          } else {
+            Val val = ex(in.b);
+            LLVMValueRef args[] = {h, x.ci32(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0)};
+            LLVMBuildCall2(B(), nbaBitsTy, nbaBitsFn, args, 6, "");
+          }
+          cont(i + 1, target(i + 1), false);
+          ++compiledInstrs;
+          continue;
+        }
         case vd::SOp::Jump:
           if (in.flags & 1) break;
           count();
@@ -602,24 +897,7 @@ struct Gen {
         }
         default: break;
       }
-      // The kernel's interpreter takes the instruction.
-      ++steppedInstrs;
-      storePc(i);
-      LLVMValueRef args[] = {h, th};
-      LLVMValueRef r = LLVMBuildCall2(B(), stepTy, stepFn, args, 2, "");
-      LLVMBasicBlockRef stopped = block("stopped"), went = block("went"), spent = block("spent"), same = block("same"), other = block("other");
-      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, r, x.ci32(0), ""), stopped, went);
-      LLVMPositionBuilderAtEnd(B(), stopped);
-      ret(0);
-      LLVMPositionBuilderAtEnd(B(), went);
-      LLVMBuildCondBr(B(), overBudget(), spent, same);
-      LLVMPositionBuilderAtEnd(B(), spent);
-      ret(2);
-      LLVMPositionBuilderAtEnd(B(), same);
-      LLVMValueRef codeNow = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(vd::Thread, code)), "");
-      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, codeNow, x.ci32(k), ""), dispatch, other);
-      LLVMPositionBuilderAtEnd(B(), other);
-      ret(1);
+      stepAt(i);
     }
     ++compiledCodes;
     return fn;
@@ -680,6 +958,12 @@ ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& o
   LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, mainFn, "entry"));
   LLVMValueRef args[] = {prog, LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
   LLVMBuildRet(x.b, LLVMBuildCall2(x.b, runTy, runFn, args, 3, ""));
+  if (std::getenv("VAMSC_DIG_STATS"))
+    std::fprintf(stderr, "vamsc digital: %u bodies, %u instructions compiled, %u taken by the kernel; %u expression functions; %u expressions left to the kernel\n",
+                 g.compiledCodes, g.compiledInstrs, g.steppedInstrs, g.compiledExprs, g.evaluatedExprs);
+  if (std::getenv("VAMSC_DIG_STATS"))
+    for (int op = 0; op < 32; ++op)
+      if (g.steppedOps[op]) std::fprintf(stderr, "vamsc digital op %d: %u\n", op, g.steppedOps[op]);
   return finish(x, dump, true);
 }
 

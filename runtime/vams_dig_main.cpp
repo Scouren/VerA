@@ -3,6 +3,7 @@
 // src/backend/digital_codegen.cpp, `Helpers`).
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 
 #include "vams_dig.h"
@@ -165,6 +166,44 @@ void vd_assign_expr(vd_hot* h, uint32_t lval, uint32_t expr) {
 void vd_changed(vd_hot* h, uint32_t obj) { h->rt->changed(obj); }
 // Writes the generated code may not do itself: a variable held by assign/force exists.
 uint32_t vd_overrides(vd_hot* h) { return h->rt->objOverrides.empty() ? 0 : 1; }
+
+// lv::fromReal of at most 64 bits.
+void vd_from_real(double r, uint32_t width, uint64_t* out) {
+  LogicVec v = lv::fromReal(r, width);
+  out[0] = v.a()[0];
+  out[1] = v.b()[0];
+}
+// $time and $realtime in the unit of the executing statement's scope.
+uint64_t vd_time(vd_hot* h) { return static_cast<uint64_t>(std::llround(h->rt->scaledTime(h->curScope))); }
+double vd_realtime(vd_hot* h) { return h->rt->scaledTime(h->curScope); }
+// #amount (Sim::step, SOp::Delay): the thread waits; it resumes at nextPc.
+void vd_delay(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_t nextPc) {
+  Rt& rt = *h->rt;
+  uint64_t ticks = rt.delayTicks(amount, scope);
+  th->pc = nextPc;
+  th->state = ThreadState::Waiting;
+  ++th->gen;
+  Event ev;
+  ev.kind = Event::Resume;
+  ev.a = th->tid;
+  ev.gen = th->gen;
+  rt.schedule(rt.now + ticks, std::move(ev), ticks == 0 ? 1 : 0);
+}
+// lval <= value (Sim::step, SOp::AssignNB without a timing control).
+static void nba(Rt& rt, uint32_t lval, const LogicVec& bits, double real) {
+  std::vector<Rt::ResolvedLval> resolved;
+  rt.resolveLval(lval, resolved);
+  std::vector<Thread::NbaPart> parts;
+  for (const Rt::ResolvedLval& r : resolved) parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+  rt.scheduleNba(parts, bits, real, rt.now);
+}
+void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn) {
+  LogicVec v(width);
+  v.a()[0] = a;
+  v.b()[0] = b;
+  nba(*h->rt, lval, v, lv::toReal(v, sgn != 0));
+}
+void vd_nba_real(vd_hot* h, uint32_t lval, double r) { nba(*h->rt, lval, lv::fromReal(r, h->rt->lvals[lval].width), r); }
 
 // casez (flags 1) / casex (2) of two values of at most 64 bits (lv::caseMatch).
 uint32_t vd_case_match(uint64_t xa, uint64_t xb, uint64_t ya, uint64_t yb, uint32_t flags) {

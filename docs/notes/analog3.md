@@ -683,3 +683,14 @@ multi-dimensional event arrays (one counter for the whole array).
 * The elaborator (constant expressions of a hierarchy, Verilog-AMS) knows `abs`, `min`,
   `max` (as conditional expressions), `ln1p`, `expm1` besides the math functions of M21.
 * An analog array may hold up to 2^24 elements (was 2^20).
+
+## min:typ:max, specparams, digital variable ports and reg initializers in mixed designs
+
+* `a : b : c` is the typical value `b` in a constant expression (IEEE 1364 5.3); in an
+  analog expression it is VA0318 (LRM A.8.4).
+* Verilog-AMS: a `specparam` is a constant of the module, read like a localparam (IEEE 1364
+  4.10.3); Verilog-A keeps refusing it.
+* The splitter's analog program declares `output integer o;` / `output reg [3:0] r;` of
+  variables the digital half assigns as plain port nets (`output o;`); a `reg r = v;`
+  declaration counts as a digital assignment (IEEE 1364 6.2.1), so the analog half reads
+  `r` through its cell.

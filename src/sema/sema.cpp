@@ -1008,6 +1008,12 @@ class Analyzer {
       }
       case NodeKind::Call:
         return callExpr(n, c);
+      case NodeKind::MinTypMax:   // min : typ : max: the typical value (IEEE 1364 5.3; LRM 4.1)
+        if (c.mode != Ctx::Constant) {   // A.8.4: a constant primary only; an analog primary is ( analog_expression )
+          c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a min:typ:max expression").arg("an analog expression").label("constant expressions only (LRM A.8.4)");
+          return errorExpr(n);
+        }
+        return expr(ast_.pairFirst(ast_.rhs(n)), c);
       case NodeKind::BasedLit:
       case NodeKind::SizedLit: {
         // 'hFF, 8'b1010_1010, 'sd5: an integer of up to 32 bits without x or z digits.
@@ -5351,7 +5357,7 @@ class Analyzer {
           break;
         case NodeKind::ParamGroup: {
           // parameter and localparam alike; a type qualifier applies to every name of the group.
-          if (c_.ts.kind(mainTok) == TK::KwSpecparam) {
+          if (c_.ts.kind(mainTok) == TK::KwSpecparam && c_.language != Language::VerilogAMS) {
             unimplemented(n);
             break;
           }
@@ -5361,7 +5367,7 @@ class Analyzer {
           for (uint32_t pc : ast_.list(n)) {
             NodeId pn(pc);
             if (ast_.kind(pn) == NodeKind::ParamDecl) {
-              localGroup_ = c_.ts.kind(mainTok) == TK::KwLocalparam;
+              localGroup_ = c_.ts.kind(mainTok) == TK::KwLocalparam || c_.ts.kind(mainTok) == TK::KwSpecparam;   // a specparam is a constant of the module (IEEE 1364 4.10.3)
               paramInit_ = true;
               paramDecl(pn, typeTok);
               localGroup_ = paramInit_ = false;

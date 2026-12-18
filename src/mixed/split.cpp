@@ -274,6 +274,7 @@ struct Splitter {
     e.port = e.port || d.port;
     e.vector = e.vector || d.vector;
     e.array = e.array || d.array;
+    e.assignedD = e.assignedD || d.assignedD;
     if (d.kind == DeclInfo::Net && e.kind == DeclInfo::Net && d.type != TK::KwWire) e.type = d.type;
   }
   void declareList(ModuleInfo& m, uint32_t n, DeclInfo proto) {
@@ -292,6 +293,7 @@ struct Splitter {
         DeclInfo d = proto;
         for (uint32_t g : list(ch))
           if (kind(g) == NodeKind::Range) d.array = true;
+          else if (proto.kind == DeclInfo::Var && proto.type == TK::KwReg) d.assignedD = true;   // `reg r = v;`: assigned by the digital half (IEEE 1364 6.2.1)
         declare(m, mainTok(ch), d);
       }
     }
@@ -1237,6 +1239,31 @@ struct Splitter {
         }
         if (k == NodeKind::ParamGroup && ts.kind(mainTok(u)) == TK::KwSpecparam) {
           rw.drop(a, b);
+          continue;
+        }
+        if (k == NodeKind::PortDecl) {
+          // `output integer o;`, `output reg [3:0] r;` of variables the digital half assigns:
+          // for the analog program a port net (what it reads goes through the cells).
+          bool variable = false, digitalOnly = true;
+          for (uint32_t ch : list(u)) {
+            if (kind(ch) == NodeKind::Modifier) {
+              TK mk = ts.kind(mainTok(ch));
+              if (mk == TK::KwReg || mk == TK::KwInteger || mk == TK::KwTime || mk == TK::KwReal || mk == TK::KwRealtime) variable = true;
+            } else if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) {
+              auto d = m.decls.find(text(mainTok(ch)));
+              if (d == m.decls.end() || !d->second.assignedD) digitalOnly = false;
+            }
+          }
+          if (variable && digitalOnly) {
+            std::vector<Rewriter::Tok> plain{rw.kw(ts.kind(mainTok(u)))};
+            for (uint32_t ch : list(u))
+              if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) {
+                if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
+                plain.push_back(rw.orig(mainTok(ch)));
+              }
+            plain.push_back(rw.punct(TK::Semi));
+            rw.replace(a, b, plain);
+          }
           continue;
         }
         if (k == NodeKind::VarDecl || (k == NodeKind::WireDecl && ts.kind(mainTok(u)) == TK::KwReg)) {

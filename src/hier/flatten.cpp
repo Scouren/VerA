@@ -102,6 +102,10 @@ class Flattener {
   std::vector<std::pair<Symbol, uint32_t>> pendingDerived_;   // `nature n : disc.flow`: resolved once disciplines are read
   std::unordered_map<uint64_t, std::vector<uint32_t>> byDef_, byInst_;
   std::vector<double> mfactor_;                       // per scope: the product of $mfactor down to it
+  struct SysParams {
+    double m = 1, x = 0, y = 0, angle = 0, hflip = 1, vflip = 1;
+  };
+  std::vector<SysParams> sys_;                         // per module scope: Table 9-29's values
 
   // Replacements of token ranges while one item is copied (outermost first per token).
   struct Repl {
@@ -817,6 +821,13 @@ class Flattener {
     std::string_view s = el.tokText(tok);
     uint32_t module = d.scopes[scope].module;
     bool isTop = module == top_;
+    if ((s == "$xposition" || s == "$yposition" || s == "$angle" || s == "$hflip" || s == "$vflip") && !isTop && module < sys_.size()) {
+      const SysParams& sp = sys_[module];
+      double v = s == "$xposition" ? sp.x : s == "$yposition" ? sp.y : s == "$angle" ? sp.angle : s == "$hflip" ? sp.hflip : sp.vflip;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, v, a](size_t) { realLit(v, a); }});
+      return true;
+    }
     if (s == "$mfactor" && !isTop) {
       double m = mOf(scope);
       auto [a, b] = exprExtent(node);
@@ -910,6 +921,22 @@ class Flattener {
   void readDisciplines();
   bool bindPorts();
   bool compatible(Symbol a, Symbol b) const;
+  // `default_nettype none in force: the preprocessor does not record the directive yet
+  // (it warns VA0110), so the text of the files is read; the last such directive wins.
+  // EXTEND(directive): TokenStream::Mark::DefaultNettype once the preprocessor sets it.
+  bool nettypeNone() const {
+    if (nettype_ >= 0) return nettype_ == 1;
+    nettype_ = 0;
+    for (FileId f : ts.files) {
+      std::string_view t = c.sm.text(f);
+      for (size_t at = t.find("`default_nettype"); at != std::string_view::npos; at = t.find("`default_nettype", at + 1)) {
+        size_t v = t.find_first_not_of(" \t", at + 16);
+        if (v != std::string_view::npos) nettype_ = t.substr(v, 4) == "none" ? 1 : 0;
+      }
+    }
+    return nettype_ == 1;
+  }
+  mutable int nettype_ = -1;
   int strength(Symbol disc) const;
   Symbol baseNature(Symbol n) const {
     for (int guard = 0; guard < 64; ++guard) {
@@ -1026,34 +1053,63 @@ void Flattener::primitiveAttributes() {
 // `.$mfactor = m;` in a paramset. The multiplicity of an instance is the product down
 // the hierarchy.
 void Flattener::computeSystemParams() {
+  // Table 9-29: an override is relative to the parent's value: positions add, angles add
+  // modulo 360, flips and the multiplicity multiply.
   auto apply = [&](uint32_t scope, uint32_t assigns, uint32_t valueScope) {
     if (!assigns || ast.kind(NodeId(assigns)) != NodeKind::ParamAssigns) return;
     for (uint32_t o : ast.list(NodeId(assigns))) {
       NodeId on(el.unwrap(o));
       if (ast.kind(on) != NodeKind::ParamAssign || ts.kind(ast.mainToken(on)) != TK::SystemIdentifier) continue;
-      std::string_view nm = el.tokText(ast.mainToken(on));
-      if (nm != "$mfactor") {
-        if (nm != "$xposition" && nm != "$yposition" && nm != "$angle" && nm != "$hflip" && nm != "$vflip")
-          rule(on.v, "`" + std::string(nm) + "` is not a system parameter of an instance (LRM 6.3.6)");
+      std::string nm(el.tokText(ast.mainToken(on)));
+      static const char* kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+      int which = -1;
+      for (int k = 0; k < 6; ++k)
+        if (nm == kNames[k]) which = k;
+      if (which < 0) {
+        rule(on.v, "`" + nm + "` is not a system parameter of an instance (LRM 6.3.6, Table 9-29)");
         continue;
       }
+      if (ast.lhs(on) == 0) continue;   // `.$xposition()`: the inherited value
       elab::Value v;
-      if (ast.lhs(on) == 0 || !el.constValue(valueScope, ast.lhs(on), v)) continue;
-      double m = v.isReal ? v.r : lv::toReal(v.v, true);
-      mfactor_[scope] *= m;
+      ++el.quiet;
+      bool ok = el.constValue(valueScope, ast.lhs(on), v, true);
+      --el.quiet;
+      if (!ok) {
+        rule(ast.lhs(on), "the value of `" + nm + "` is a constant expression (LRM 6.3.6)");
+        continue;
+      }
+      double x = v.isReal ? v.r : lv::toReal(v.v, true);
+      SysParams& sp = sys_[scope];
+      switch (which) {
+        case 0:
+          if (!(x > 0)) rule(ast.lhs(on), "Table 9-29 allows only $mfactor > 0");
+          sp.m *= x;
+          break;
+        case 1: sp.x += x; break;
+        case 2: sp.y += x; break;
+        case 3:
+          if (x < 0 || x >= 360) rule(ast.lhs(on), "Table 9-29 allows only 0 <= $angle < 360");
+          sp.angle = std::fmod(sp.angle + x, 360.0);
+          break;
+        default:
+          if (x != 1 && x != -1) rule(ast.lhs(on), "Table 9-29 allows only +1 and -1 for `" + nm + "`");
+          (which == 4 ? sp.hflip : sp.vflip) *= x;
+          break;
+      }
     }
   };
+  sys_.assign(d.scopes.size(), SysParams{});
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
     if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0) continue;
-    uint32_t parentModule = d.scopes[sc.parent].module;
-    mfactor_[s] = mfactor_[parentModule];
+    sys_[s] = sys_[d.scopes[sc.parent].module];
     uint32_t inst = sc.instanceOf;
     if (inst && ast.kind(NodeId(inst)) == NodeKind::Instance) apply(s, ast.lhs(NodeId(inst)), sc.parent);
     if (auto pc = el.paramsetChain.find(s); pc != el.paramsetChain.end())
       for (uint32_t ps : pc->second)
         if (auto so = el.sysOverrides.find(ps); so != el.sysOverrides.end())
           for (const HierElab::Overrides& o : so->second) apply(s, o.node, o.scope);
+    mfactor_[s] = sys_[s].m;
   }
 }
 
@@ -1340,6 +1396,11 @@ bool Flattener::bindPorts() {
         continue;
       }
       const elab::Decl& net = d.objects[e.id];
+      if (net.implicit && nettypeNone()) {
+        sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("`" + std::string(c.strings.str(net.name)) + "` is not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");
+        ok = false;
+        continue;
+      }
       if (net.kind != elab::ObjKind::Net) {
         sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("it is connected to the variable `" + std::string(c.strings.str(net.name)) + "`, not to a net (LRM 6.5.4)");
         ok = false;
@@ -1760,7 +1821,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
   for (uint32_t o = 0; o < d.objects.size(); ++o)
     if (d.objects[o].kind != elab::ObjKind::Net && !inRoutine(d.objects[o].scope)) declByTok_[(uint64_t(d.objects[o].scope) << 32) | d.objects[o].declTok] = o;
   computeSystemParams();
-  if (!bindPorts()) return false;
+  if (!bindPorts()) failed_ = true;   // the other rules are still checked
   generateRules();
   // A module with a parameter port list: the `parameter`s of its body are local (LRM 3.4.5).
   for (const elab::Param& prm : d.params) {
@@ -1776,8 +1837,17 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       rule(prm.valueNode, "`" + std::string(c.strings.str(prm.name)) + "` is declared in the body of module `" + std::string(c.strings.str(sc.moduleName)) +
                               "`, which has a parameter port list: it is local and cannot be overridden (LRM 3.4.5)");
   }
-  if (failed_) return false;
 
+  // Every instance is a copy of its module's tokens: refuse a design whose flat form
+  // would not fit (an instance tree that doubles at every level, a huge generate loop).
+  uint64_t total = 0;
+  for (const elab::Scope& sc : d.scopes)
+    if (sc.kind == elab::ScopeKind::Module && sc.defNode && ast.kind(NodeId(sc.defNode)) == NodeKind::Module)
+      total += ast.lastToken(NodeId(sc.defNode)) - ast.firstToken(NodeId(sc.defNode)) + 1;
+  if (total > (uint64_t(1) << 24)) {
+    sink().report(DiagId::HierUnsupported, DiagSpan()).arg("a design of " + std::to_string(total) + " tokens once flattened (more than 16777216)");
+    return false;
+  }
   out.files = ts.files;
   // Natures and disciplines, as written.
   for (uint32_t child : ast.list(NodeId(0))) {

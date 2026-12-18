@@ -111,7 +111,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
     // An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h);
     // `--dump=elab` shows the hierarchy itself.
-    if (!c.diags.hasErrors() && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
+    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
   }
   // Later stages assume a well-formed tree: stop here if the source had syntax errors.
   if (!wants(Stage::Items) || c.diags.hasErrors()) return;

@@ -27,6 +27,12 @@ uint32_t Parser::parseParamset() {
   expectSemi();
   std::vector<uint32_t> assigns, rest;
   while (!at(TK::KwEndparamset) && !at(TK::Eof) && !kItemStart.has(peek())) {
+    uint32_t before = pos_;
+    if (at(TK::KwEnd) || at(TK::KwEndmodule)) {   // not a paramset item: report and move on
+      error(DiagId::ParseExpectedItem, pos_).arg(describe(pos_)).label("not a paramset item");
+      advance();
+      continue;
+    }
     uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
     if (at(TK::Dot) && (peek(1) == TK::Identifier || peek(1) == TK::SystemIdentifier)) {
       advance();
@@ -53,6 +59,7 @@ uint32_t Parser::parseParamset() {
         rest.push_back(withAttributes(attrs, parseStatement()));
         break;
     }
+    if (pos_ == before) advance();   // always make progress
   }
   expect(TK::KwEndparamset, kw);
   size_t ma = mark();

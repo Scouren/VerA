@@ -448,12 +448,86 @@ struct Sim::VpiHost final : vpi::Host {
     }
     return r;
   }
+  // An expression of the syntax tree, bound once per (scope, node): one handle each.
+  std::unordered_map<uint64_t, uint32_t> boundExpr;
   Obj* nodeExpr(uint32_t scope, uint32_t node) {
     if (!node) return nullptr;
-    s.quiet++;
-    uint32_t e = s.bindSelf(scope, node, false);
-    s.quiet--;
-    return exprHandle(e, scope);
+    node = s.unwrap(node);
+    uint64_t key = (uint64_t(scope) << 32) | node;
+    auto it = boundExpr.find(key);
+    if (it == boundExpr.end()) {
+      s.quiet++;
+      uint32_t e = s.bindSelf(scope, node, false);
+      s.quiet--;
+      it = boundExpr.emplace(key, e).first;
+    }
+    return exprHandle(it->second, scope);
+  }
+  // 26.6.25 vpiUse: the statements and expressions of the object's module that name it
+  // directly (a name that is a statement's own operand is a use by the statement), and
+  // the right-hand sides of continuous assignments that name it.
+  static bool isStmtKind(NodeKind k) {
+    switch (k) {
+      case NodeKind::Assign: case NodeKind::NonBlockingAssign: case NodeKind::If: case NodeKind::IfElse: case NodeKind::Case:
+      case NodeKind::For: case NodeKind::While: case NodeKind::Repeat: case NodeKind::Forever: case NodeKind::DelayStmt:
+      case NodeKind::EventStmt: case NodeKind::Wait: case NodeKind::EventTrigger: case NodeKind::ProcAssign: case NodeKind::Force:
+      case NodeKind::Release: case NodeKind::Deassign: case NodeKind::TaskEnable:
+        return true;
+      default: return false;
+    }
+  }
+  void usesOf(uint32_t id, std::vector<Obj*>& out) {
+    uint32_t mod = moduleOf(s.objects[id].scope);
+    uint32_t key = s.rep(id);
+    auto names = [&](uint32_t sc, uint32_t n) {
+      if (s.kind(n) != NodeKind::Ident) return false;
+      Obj* o = nameFrom(sc, std::string(s.tokText(s.ast.mainToken(NodeId(n)))));
+      return o && isObjType(o->type) && !isExprHandle(o) && s.rep(static_cast<uint32_t>(o->a)) == key;
+    };
+    auto add = [&](Obj* o) {
+      if (o && std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+    };
+    // Continuous assignments: their right-hand side, or an expression inside it.
+    std::unordered_set<uint32_t> assignNodes;
+    for (uint32_t i = 0; i < s.assigns.size(); ++i) {
+      const auto& a = s.assigns[i];
+      if (a.isPort || moduleOf(a.scope) != mod) continue;
+      assignNodes.insert(a.node);
+      uint32_t root = s.exprs[a.expr].node;
+      if (!root) continue;
+      auto walk = [&](auto&& self, uint32_t n) -> void {
+        s.ast.forEachChild(NodeId(n), [&](NodeId c) {
+          if (names(a.scope, s.unwrap(c.v))) add(n == root ? exprHandle(a.expr, a.scope) : nodeExpr(a.scope, n));
+          else self(self, c.v);
+        });
+      };
+      if (names(a.scope, s.unwrap(root))) continue;   // the whole right-hand side is the name: the object itself
+      walk(walk, root);
+    }
+    // Procedural statements of the module's processes, tasks and functions.
+    auto walk = [&](auto&& self, uint32_t n, uint32_t sc) -> void {
+      uint32_t u = s.unwrap(n);
+      NodeKind k = s.kind(u);
+      if (k == NodeKind::Block || k == NodeKind::ParBlock) {
+        uint32_t inner = blockScope(u, sc);
+        if (inner != kNone32) sc = inner;
+      }
+      s.ast.forEachChild(NodeId(u), [&](NodeId c) {
+        uint32_t cu = s.unwrap(c.v);
+        if (names(sc, cu)) {
+          if (isStmtKind(k)) add(stmtHandle(u, sc));
+          else if (k != NodeKind::Block && k != NodeKind::ParBlock && !isStmtKind(k) && s.kind(u) != NodeKind::Label) add(nodeExpr(sc, u));
+        } else {
+          self(self, c.v, sc);
+        }
+      });
+    };
+    for (const auto& it : s.design.items) {
+      if (it.scope >= s.scopes.size() || moduleOf(it.scope) != mod) continue;
+      NodeKind k = s.kind(it.node);
+      if (k != NodeKind::InitialBlock && k != NodeKind::AlwaysBlock) continue;
+      walk(walk, it.node, it.scope);
+    }
   }
   // The condition of an event control: the expression, an edge operation (c = 9, on the
   // EventExpr node), or an event-or operation (c = 10, on the EventControl node).
@@ -1559,6 +1633,10 @@ struct Sim::VpiHost final : vpi::Host {
         }
         return fail("VPI-REL", "vpi_iterate: an array has no relationship " + std::to_string(type));
       }
+      if (type == vpiUse && isWholeObj(ref)) {
+        usesOf(id, out);
+        return true;
+      }
       if (type == vpiIndex) {   // 26.6.7-26.6.11: from the select's own index outward; none outside an array
         if (ref->b) {
           int64_t off = static_cast<int64_t>(ref->b) - 1;
@@ -1821,10 +1899,11 @@ struct Sim::VpiHost final : vpi::Host {
         }
         return true;
       case vpiContAssign:
-        for (uint32_t i = 0; i < s.assigns.size(); ++i)
-          if (s.assigns[i].scope == sc && !s.assigns[i].isPort && s.assigns[i].srcObj == kNone32 && s.assigns[i].node &&
-              (s.kind(s.assigns[i].node) == NodeKind::ContinuousAssign))
-            out.push_back(make(vpiContAssign, i));
+        // The assign statements, then the net declaration assignments (26.6.24; VerA's order).
+        for (NodeKind k : {NodeKind::ContinuousAssign, NodeKind::Declarator})
+          for (uint32_t i = 0; i < s.assigns.size(); ++i)
+            if (s.assigns[i].scope == sc && !s.assigns[i].isPort && s.assigns[i].srcObj == kNone32 && s.assigns[i].node && s.kind(s.assigns[i].node) == k)
+              out.push_back(make(vpiContAssign, i));
         return true;
       case vpiProcess:
       case vpiInitial:
@@ -2602,6 +2681,17 @@ struct Sim::VpiHost final : vpi::Host {
         if (f.funcType() == vpiIntFunc) kind = 1;
         if (f.funcType() == vpiTimeFunc) kind = 2;
       }
+      return true;
+    }
+    if (o->type == vpiContAssign) {   // 26.6.24: the value it drives (its right-hand side at the target's size)
+      const ContAssign& a = s.assigns[o->a];
+      uint32_t saved = s.curScope;
+      s.curScope = a.scope;
+      v = s.eval(a.expr);
+      s.curScope = saved;
+      isSigned = s.exprs[a.expr].isSigned();
+      if (!v.isReal) v.v = lv::resize(v.v, s.lvals[a.lval].width, isSigned);
+      kind = v.isReal ? 3 : 0;
       return true;
     }
     if (o->type == vpiSysTaskCall) return fail("VPI-VALUE", "vpi_get_value: a system task call has no value");

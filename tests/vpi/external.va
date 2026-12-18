@@ -1,0 +1,16 @@
+//@ check: vpi
+//@ run: external.c
+//@ args: --vpi-testbench={here}/external.c
+// `*! external` points (VerA's harness form): nothing is solved; every analog system
+// task and function call is called once per point at its time, step and frequency, and
+// a quantity reads as no solution (12.10).
+`include "disciplines.vams"
+module external;
+  electrical a, gnd;
+  ground gnd;
+  real e;
+  analog begin
+    e = $probe(V(a, gnd), 3.0);
+    V(a, gnd) <+ e;
+  end
+endmodule

@@ -1,0 +1,12 @@
+//@ check: vpi
+//@ run: analyses.c
+//@ args: --vpi-testbench={here}/analyses.c
+// Several `*! analysis` lines run one after the other with one host: cbEndOfCompile and
+// cbStartOfSimulation come once, before the first, cbEndOfSimulation once, after the
+// last; an acbAbsTime set from the first analysis's final step fires in the second.
+`include "disciplines.vams"
+module analyses;
+  electrical out, gnd;
+  ground gnd;
+  analog V(out, gnd) <+ 1000.0 * $abstime;
+endmodule

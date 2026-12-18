@@ -98,8 +98,8 @@ bool TimingCheck::refEvent(uint64_t t) {
       uint64_t second = spec_.kind == K::Setuphold ? spec_.limit2 : spec_.limit;  // hold or recovery
       if (first > 0) {
         prune(datas_, t, first);
-        for (uint64_t s : datas_) v = v || (s + first > t && s <= t);
-      } else if (second > 0 && haveData_ && lastData_ == t) {
+        for (uint64_t s : datas_) v = v || (s + first > t && (spec_.openAtReference ? s < t : s <= t));
+      } else if (second > 0 && haveData_ && lastData_ == t && !spec_.openAtReference) {
         v = true;
       }
       refs_.push_back(t);
@@ -158,8 +158,8 @@ bool TimingCheck::dataEvent(uint64_t t) {
       uint64_t second = spec_.kind == K::Setuphold ? spec_.limit2 : spec_.limit;
       if (second > 0) {
         prune(refs_, t, second);
-        for (uint64_t s : refs_) v = v || (s <= t && t < s + second);
-      } else if (first > 0 && haveRef_ && lastRef_ == t) {
+        for (uint64_t s : refs_) v = v || ((spec_.openAtReference ? s < t : s <= t) && t < s + second);
+      } else if (first > 0 && haveRef_ && lastRef_ == t && !spec_.openAtReference) {
         v = true;   // simultaneous, the data event second
       }
       datas_.push_back(t);

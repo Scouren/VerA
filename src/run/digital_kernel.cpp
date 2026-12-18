@@ -1255,6 +1255,9 @@ void Sim::execute(Event& ev) {
       changed(ev.a);
       return;
     }
+    case Event::TimingDelayed:
+      timingTransition(ev.a, ev.b != 0, static_cast<Bit>(ev.lo / 4), static_cast<Bit>(ev.lo % 4), ev.width != 0);
+      return;
     case Event::NetDecay: {
       auto it = decays.find((uint64_t(ev.a) << 32) | ev.b);
       if (it == decays.end() || it->second.gen != ev.gen || !it->second.storing) return;

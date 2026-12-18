@@ -81,6 +81,21 @@ META = {"lrm", "inherited", "lrm-reject", "inherited-reject", "neighbour",
 
 # The `//@` lines conform.c knows. Only `files` has a vamsc equivalent.
 AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timing"}
+# `//@` keys that become vamsc options (at_options); the others are reported unmapped.
+AT_MAPPED = {"negative-timing"}
+
+
+def at_options(path):
+    """The vamsc options a fixture's `//@` lines ask for."""
+    opts = []
+    for line in (read_text(path) or "").split("\n"):
+        at = directive(line, "//@")
+        if at is None:
+            continue
+        parts = at.split(None, 1)
+        if parts and parts[0] == "negative-timing":
+            opts.append("--negative-timing")
+    return opts
 
 # Suite language (the directory under tests/) -> vamsc's -x.  Annex E
 # (tests/spice) is Verilog-AMS's SPICE compatibility and is judged in a
@@ -183,6 +198,8 @@ def parse_spec(path):
             rest = parts[1] if len(parts) > 1 else ""
             if kw == "files":
                 sp.files += rest.split()
+            elif kw in AT_MAPPED:
+                pass
             elif kw in AT_KNOWN:
                 sp.unmapped.append(kw)
             else:
@@ -570,7 +587,7 @@ class Runner:
             # A Verilog design is elaborated by `vamsc --run` (src/run/digital_*), not by
             # sema: --stop-after=elab runs every compile-time check and simulates nothing.
             return ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", d,
-                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab", path]
+                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + at_options(path) + [path]
                     + [os.path.join(d, f) for f in files])
         return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
@@ -711,7 +728,8 @@ class Runner:
                     except OSError:
                         pass
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
-                 "--color=never", "-j", "1", "--run", path] + [os.path.join(d, f) for f in files])
+                 "--color=never", "-j", "1", "--run"] + (at_options(path) if lang == "verilog" else []) + [path]
+                + [os.path.join(d, f) for f in files])
         if self.via == "exe" and lang != "verilog":
             # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a
             # source with `//!` lines builds a program that runs it (runtime/vams_tb.cpp) and

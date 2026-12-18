@@ -65,6 +65,7 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   DigitalRunOptions ro;
   ro.top = options.top;
   ro.plusargs = options.plusargs;
+  ro.negativeTiming = options.negativeTiming;
   ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
   {
     std::error_code ec;

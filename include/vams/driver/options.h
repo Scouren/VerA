@@ -64,6 +64,7 @@ struct Options {
   bool run = false;             // --run: execute the `//!` testbench on the reference interpreter
   std::vector<std::pair<std::string, double>> runParams;   // --param name=value
   std::vector<std::string> plusargs;   // +name, +name=value: what $test$plusargs and $value$plusargs see (--run of a Verilog design)
+  bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
   CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
   std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)

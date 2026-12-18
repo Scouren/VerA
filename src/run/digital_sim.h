@@ -266,6 +266,12 @@ struct TimingCheckRt {   // a system timing check (clause 15) and what the simul
   LogicVec lastRef, lastData;
   bool seenRef = false, seenData = false;
   uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
+  // Negative timing checks (15.5): the limits as written (ticks, signed), the signals
+  // they constrain, and the delays of the delayed signals the check then reads.
+  bool hasSigned = false;
+  int64_t rawLimit = 0, rawLimit2 = 0;
+  uint32_t refSig = kNone32, dataSig = kNone32;
+  uint64_t refDelay = 0, dataDelay = 0;
 };
 
 // ---- run time ------------------------------------------------------------------------------------------
@@ -358,6 +364,7 @@ struct Event {
     OverrideEval, // a = procedural continuous assignment or force
     NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
     NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
+    TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -659,7 +666,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     bool onDetect = false, showCancelled = false;   // 14.6.4
   };
   std::unordered_map<uint32_t, PulseStyle> pulseStyles;   // output port object -> its style
-  void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);   // when a change of `port` reaches the outside
+  void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
+  void negativeTimingDelays(size_t firstCheck);
+  void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);   // when a change of `port` reaches the outside
   std::vector<PathRt> paths;
   std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them

@@ -31,6 +31,7 @@ std::string usageText() {
       "                         reference simulator instead (docs/notes/lang-digital.md)\n"
       "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number)\n"
       "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
+      "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
       "  -j <n>                 worker threads (0 = one per core)\n"
       "  --watch                recompile incrementally whenever an input changes\n"
       "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
@@ -160,6 +161,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--top", v)) o.top = v;
     else if (value(nullptr, "--eval", v)) o.evalPoint = v;
     else if (a == "--run") o.run = true;
+    else if (a == "--negative-timing") o.negativeTiming = true;
     else if (value(nullptr, "--param", v)) {
       // The value is a plain number: a scale factor such as `4k` is source syntax (LRM 2.6.2).
       size_t eq = v.find('=');

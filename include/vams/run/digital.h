@@ -23,6 +23,7 @@ struct TokenValues;
 struct DigitalRunOptions {
   std::string top;                      // --top: the module to simulate (default: every module nobody instantiates)
   std::vector<std::string> plusargs;    // +name, +name=value (for $test$plusargs / $value$plusargs)
+  bool negativeTiming = false;          // --negative-timing: negative $setuphold / $recrem limits delay the checked signals (15.5)
   bool elaborateOnly = false;           // stop after elaboration (every compile-time check has run)
   uint64_t eventBudget = 50'000'000;    // statements a run may execute in one time step before it is ended as a runaway
   std::string workDir;                  // where relative file names of $fopen / $readmem are looked up ("" = the current directory)

@@ -241,3 +241,12 @@ processes are not covered (the digital elaborator's rule).
 `runDce` pins (`ir::kPinned`) `mod`, `pow` and the domain-checked math calls before
 removing dead code, so an unused `11 % d` with `d == 0` fails the compiled program as it
 fails `--run` (LRM 4.2.4); tests/amir/dce_may_fail.va.
+
+## Rejected steps (VPI acbConvergenceTest / vpiRejectTransientStep)
+
+tests/vpi/reject_state.va: in the analog runner (`--run`), a rejected solution leaves no
+trace: a `$sformat`-held string, an event's counter, the first `$table_model` call's
+capture (9.21.1) and a `$fscanf` read position are the last accepted point's at the retry
+(the accept model: `Device::accept`, `vams_ctx_begin/accept`). The mixed runner
+(src/mixed/run.cpp) has no VPI observer yet, so no application can reject a step of a
+mixed design (reject_step_cross_event, reject_step_absdelta_events).

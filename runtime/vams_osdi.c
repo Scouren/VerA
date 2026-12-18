@@ -49,8 +49,8 @@ VAMS_EXPORT osdi_log_ptr osdi_log = NULL;
 
 /* Defined by the generated registry only when a module uses $limit with a function the
  * simulator may provide (UNCONFIRMED, U3). */
-extern vams_osdi_lim_function OSDI_LIM_TABLE[] VAMS_WEAK_HIDDEN;
-extern const uint32_t OSDI_LIM_TABLE_LEN VAMS_WEAK_HIDDEN;
+extern vams_osdi_lim_function* vams_osdi_lim_table VAMS_WEAK_HIDDEN;   /* = OSDI_LIM_TABLE */
+extern const uint32_t vams_osdi_lim_table_len VAMS_WEAK_HIDDEN;
 
 typedef union vams_slot {
   double real;
@@ -115,10 +115,10 @@ static void out_of_range(OsdiInitInfo* res, uint32_t id) {
 static void* lim_fns[VAMS_LIM_KINDS];
 static void find_lim_fns(void) {
   static const char* const names[VAMS_LIM_KINDS] = {"pnjlim", "fetlim", "limvds", "limitlog"};
-  if (!OSDI_LIM_TABLE || !&OSDI_LIM_TABLE_LEN) return;
-  for (uint32_t k = 0; k < OSDI_LIM_TABLE_LEN; ++k)
+  if (!&vams_osdi_lim_table || !&vams_osdi_lim_table_len || !vams_osdi_lim_table) return;
+  for (uint32_t k = 0; k < vams_osdi_lim_table_len; ++k)
     for (uint32_t j = 0; j < VAMS_LIM_KINDS; ++j)
-      if (OSDI_LIM_TABLE[k].name && strcmp(OSDI_LIM_TABLE[k].name, names[j]) == 0) lim_fns[j] = OSDI_LIM_TABLE[k].func_ptr;
+      if (vams_osdi_lim_table[k].name && strcmp(vams_osdi_lim_table[k].name, names[j]) == 0) lim_fns[j] = vams_osdi_lim_table[k].func_ptr;
 }
 
 static void* card_of(const vams_osdi_module* mod, void* model) { return AT(char, model, mod->layout.model_card); }

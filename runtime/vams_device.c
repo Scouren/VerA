@@ -706,3 +706,45 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
   if (env && env->lim_next) env->lim_next[site] = v;
   return v;
 }
+
+/* A kernel that needs the run-time library and is called with env == NULL (vams_model.h
+ * allows it for callers that only want numbers) uses this one: a static DC point at
+ * t = 0, no accepted history, a context of its own, fresh operator states. One per
+ * thread, kept for the thread's life. */
+vams_env* vams_dev_scratch_env(uint32_t num_op_sites) {
+  static _Thread_local vams_env env;
+  static _Thread_local vams_step step;
+  static _Thread_local vams_op_state* acc;
+  static _Thread_local vams_op_state* next;
+  static _Thread_local uint32_t cap;
+  if (num_op_sites > cap) {
+    vams_op_state* a = (vams_op_state*)realloc(acc, sizeof(vams_op_state) * num_op_sites);
+    vams_op_state* n = a ? (vams_op_state*)realloc(next, sizeof(vams_op_state) * num_op_sites) : NULL;
+    if (a) acc = a;
+    if (n) next = n;
+    if (a && n) {
+      memset(acc + cap, 0, sizeof(vams_op_state) * (num_op_sites - cap));
+      memset(next + cap, 0, sizeof(vams_op_state) * (num_op_sites - cap));
+      cap = num_op_sites;
+    }
+  }
+  for (uint32_t k = 0; k < cap; ++k) {
+    vams_op_state_free(&acc[k]);
+    vams_op_state_free(&next[k]);
+    memset(&acc[k], 0, sizeof acc[k]);
+    memset(&next[k], 0, sizeof next[k]);
+  }
+  memset(&step, 0, sizeof step);
+  step.temperature = 300.15;
+  step.analysis = VAMS_ANALYSIS_DC;
+  step.initial_step = 1;
+  step.iteration = 1;
+  vams_ctx* ctx = env.ctx ? env.ctx : vams_ctx_new();
+  if (ctx) vams_ctx_reset(ctx);
+  memset(&env, 0, sizeof env);
+  env.step = &step;
+  env.ctx = ctx;
+  env.op_acc = acc;
+  env.op_next = next;
+  return &env;
+}

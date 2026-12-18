@@ -356,8 +356,17 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
       std::array<LLVMValueRef, 3> v{x.cstring(kNames[k]), x.ci32(kArgs[k]), null};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
     }
-    exported(LLVMConstArray2(limTy, e.data(), e.size()), "OSDI_LIM_TABLE", false);
+    LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(limTy, e.size()), "OSDI_LIM_TABLE");
+    LLVMSetInitializer(table, LLVMConstArray2(limTy, e.data(), e.size()));
     exported(x.ci32(e.size()), "OSDI_LIM_TABLE_LEN", true);
+    // How libvamsosdi finds it: hidden names (a hidden reference to OSDI_LIM_TABLE itself
+    // would hide the exported symbol).
+    LLVMValueRef ref = LLVMAddGlobal(x.mod, x.ptr, "vams_osdi_lim_table");
+    LLVMSetInitializer(ref, table);
+    LLVMSetVisibility(ref, LLVMHiddenVisibility);
+    LLVMValueRef count = LLVMAddGlobal(x.mod, x.i32, "vams_osdi_lim_table_len");
+    LLVMSetInitializer(count, x.ci32(e.size()));
+    LLVMSetVisibility(count, LLVMHiddenVisibility);
   }
   return finish(x, IrDump::None, true);
 }

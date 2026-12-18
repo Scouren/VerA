@@ -29,6 +29,14 @@
  *     --terminals N     how many terminals are connected (default: all)
  *     --flags N         OsdiSimInfo.flags of the eval (default: every CALC_* flag, DC)
  *     --no-fd           skip the finite-difference check (a point on a kink)
+ *     --limit N         then N Newton iterates of the device alone with limiting: INIT_LIM
+ *                       first, ENABLE_LIM after it; the library's OSDI_LIM_TABLE gets this
+ *                       host's own pnjlim (which counts its calls); prints the limited
+ *                       residuals and the limiting right-hand sides, and checks that
+ *                       load_spice_rhs_dc is J x - I + lim_rhs
+ *     --noise F         then the noise densities load_noise gives at F Hz
+ * After a successful eval (not --raw) the host also prints the collapsed pairs and the
+ * op-vars (read through access()), when the device has them.
  *
  * Exit status: 0 fine, 1 a check failed, 2 usage or load error, 3 a setup call
  * reported an error (what it reported is printed), 4 eval reported a fatal error.
@@ -222,6 +230,36 @@ typedef struct Setting {
   int instance, used;
 } Setting;
 
+/* The simulator's pnjlim (SPICE3's DEVpnjlim; the seed at INIT_LIM is vcrit), handed to
+ * the library through OSDI_LIM_TABLE. */
+static int pnjlim_calls;
+static double host_pnjlim(bool init, bool* check, double vnew, double vold, double vt, double vcrit) {
+  ++pnjlim_calls;
+  if (init) {
+    *check = true;
+    return vcrit;
+  }
+  *check = false;
+  if (vnew > vcrit && fabs(vnew - vold) > vt + vt) {
+    if (vold > 0) {
+      double arg = 1 + (vnew - vold) / vt;
+      vnew = arg > 0 ? vold + vt * log(arg) : vcrit;
+    } else {
+      vnew = vt * log(vnew / vt);
+    }
+    *check = true;
+  }
+  return vnew;
+}
+typedef struct {
+  char* name;
+  uint32_t num_args;
+  void* func_ptr;
+} host_lim_function;
+
+static int limit_iterates, want_noise;
+static double noise_freq;
+
 int main(int argc, char** argv) {
   const char* path = NULL;
   const char* device = NULL;
@@ -236,6 +274,8 @@ int main(int argc, char** argv) {
     if (strcmp(arg, "--raw") == 0) raw = 1;
     else if (strcmp(arg, "--describe") == 0) describe_only = 1;
     else if (strcmp(arg, "--no-fd") == 0) fd = 0;
+    else if (strcmp(arg, "--limit") == 0 && a + 1 < argc) limit_iterates = atoi(argv[++a]);
+    else if (strcmp(arg, "--noise") == 0 && a + 1 < argc) noise_freq = strtod(argv[++a], NULL), want_noise = 1;
     else if (strcmp(arg, "--device") == 0 && a + 1 < argc) device = argv[++a];
     else if (strcmp(arg, "--temperature") == 0 && a + 1 < argc) temperature = strtod(argv[++a], NULL);
     else if (strcmp(arg, "--terminals") == 0 && a + 1 < argc) terminals = strtol(argv[++a], NULL, 0);
@@ -618,6 +658,72 @@ int main(int argc, char** argv) {
     d->eval(&handle, inst, model, &info); /* back at the point */
     if (finite) check(ok, "the Jacobian equals central differences of the residuals (relative 1e-4)");
     if (finite && !ok) fprintf(raw ? stderr : stdout, "finite differences: largest relative deviation %.2g\n", worst);
+  }
+  /* collapsing and op-vars, as the simulator would read them */
+  if (!raw) {
+    const bool* collapsed = (const bool*)((char*)inst + d->collapsed_offset);
+    for (uint32_t k = 0; k < d->num_collapsible; ++k)
+      printf("collapsible (%s, %s): %s\n", d->nodes[d->collapsible[k].node_1].name, d->collapsible[k].node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->collapsible[k].node_2].name,
+             collapsed[k] ? "collapsed" : "kept");
+    for (uint32_t k = 0; k < d->num_opvars; ++k) {
+      const double* v = (const double*)d->access(inst, model, d->num_params + k, 0);
+      check(v != NULL, "access() gives every op-var");
+      if (v) printf("op-var %s = %.9g\n", d->param_opvar[d->num_params + k].name[0], *v);
+    }
+  }
+  /* noise */
+  if (want_noise) {
+    double* dens = xcalloc((size_t)d->num_noise_src + 1, sizeof(double));
+    d->load_noise(inst, model, noise_freq, dens);
+    for (uint32_t k = 0; k < d->num_noise_src; ++k)
+      printf("noise %s (%s, %s) at %.9g Hz: %.9g\n", d->noise_sources[k].name, d->nodes[d->noise_sources[k].nodes.node_1].name,
+             d->noise_sources[k].nodes.node_2 == OSDI_NO_OFFSET ? "gnd" : d->nodes[d->noise_sources[k].nodes.node_2].name, noise_freq, dens[k]);
+  }
+  /* limiting: the simulator's pnjlim through OSDI_LIM_TABLE, INIT_LIM then ENABLE_LIM */
+  if (limit_iterates > 0) {
+    host_lim_function* table = (host_lim_function*)dlsym(lib, "OSDI_LIM_TABLE");
+    const uint32_t* len = (const uint32_t*)dlsym(lib, "OSDI_LIM_TABLE_LEN");
+    check(table && len, "a library whose devices limit exports OSDI_LIM_TABLE and OSDI_LIM_TABLE_LEN");
+    for (uint32_t k = 0; table && len && k < *len; ++k) {
+      printf("OSDI_LIM_TABLE[%u] = %s, %u arguments\n", k, table[k].name, table[k].num_args);
+      if (strcmp(table[k].name, "pnjlim") == 0) {
+        double (*f)(bool, bool*, double, double, double, double) = host_pnjlim;
+        memcpy(&table[k].func_ptr, &f, sizeof f);
+      }
+    }
+    /* the library reads the table at setup_model */
+    OsdiInitInfo r;
+    d->setup_model(&handle, model, &paras, &r);
+    d->setup_instance(&handle, inst, model, temperature, connected, &paras, &r);
+    double* lim = xcalloc(2 * U, sizeof(double));
+    double* rhs = xcalloc(U, sizeof(double));
+    double* I2 = xcalloc(U, sizeof(double));
+    for (int it = 0; it < limit_iterates; ++it) {
+      memcpy(prev_state, next_state, ((size_t)d->num_states + 3) * sizeof(double));
+      info.flags = calc_all | analysis_dc | (it == 0 ? INIT_LIM : ENABLE_LIM);
+      int calls = pnjlim_calls;
+      uint32_t st = d->eval(&handle, inst, model, &info);
+      memset(lim, 0, 2 * U * sizeof(double)), memset(rhs, 0, U * sizeof(double)), memset(I2, 0, U * sizeof(double));
+      memset(G, 0, U * U * sizeof(double));
+      d->load_residual_resist(inst, model, I2);
+      d->load_jacobian_resist(inst, model);
+      d->load_limit_rhs_resist(inst, model, lim);
+      d->load_limit_rhs_react(inst, model, lim + U);
+      d->load_spice_rhs_dc(inst, model, rhs, solution);
+      printf("limit iterate %d (%s): returned %u, pnjlim called %d time(s)\n", it + 1, it == 0 ? "INIT_LIM" : "ENABLE_LIM", st, pnjlim_calls - calls);
+      for (uint32_t i = 0; i < N; ++i) printf("  node %s: I = %.9g, -lim_rhs = %.9g, %.9g\n", d->nodes[i].name, I2[i + 1], lim[i + 1], lim[U + i + 1]);
+      for (uint32_t k = 0; k < d->num_states; ++k) printf("  state %u = %.9g\n", k, next_state[k + 3]);
+      /* load_spice_rhs_dc = J x - I + lim_rhs, x the simulator's point */
+      int ok = 1;
+      double norm = 0;
+      for (size_t i = 0; i < U; ++i) norm = fmax(norm, fabs(I2[i]) + fabs(lim[i]));
+      for (size_t row = 1; row < U; ++row) {
+        double want = -I2[row] - lim[row];
+        for (size_t col = 1; col < U; ++col) want += G[row * U + col] * solution[col];
+        ok = ok && close_to(rhs[row], want, norm, 1e-9);
+      }
+      check(ok, "with limiting, load_spice_rhs_dc is J x - I + lim_rhs");
+    }
   }
   if (!raw) printf("checks: %d passed, %d failed\n", checks - failures, failures);
   dlclose(lib);

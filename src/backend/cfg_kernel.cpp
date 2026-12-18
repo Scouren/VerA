@@ -855,7 +855,21 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(b, entry);
     computeSpills();
     allocate();
-    if (needsEnv_) {   // the fields of vams_env, read once
+    if (needsEnv_) {   // the fields of vams_env, read once; a null env: libvamsdev's scratch one
+      LLVMValueRef given0 = env;
+      LLVMValueRef scratch = nullptr;
+      {
+        LLVMBasicBlockRef from = LLVMGetInsertBlock(b), make = block("scratch_env"), have = block("env");
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, given0, LLVMConstNull(x.ptr), ""), make, have);
+        LLVMPositionBuilderAtEnd(b, make);
+        scratch = runtime("vams_dev_scratch_env", x.ptr, {x.ci32(static_cast<uint32_t>(m.numStates))});
+        LLVMBasicBlockRef madeEnd = LLVMGetInsertBlock(b);
+        LLVMBuildBr(b, have);
+        LLVMPositionBuilderAtEnd(b, have);
+        env = LLVMBuildPhi(b, x.ptr, "env");
+        LLVMAddIncoming(env, &given0, &from, 1);
+        LLVMAddIncoming(env, &scratch, &madeEnd, 1);
+      }
       step = loadField(env, offsetof(vams_env, step), x.ptr);
       ctx = loadField(env, offsetof(vams_env, ctx), x.ptr);
       opAcc = loadField(env, offsetof(vams_env, op_acc), x.ptr);

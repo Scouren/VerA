@@ -145,6 +145,9 @@ extern const vams_contract vams_dev_contract;
  * vams_lim_kind; args are the arguments after the access. */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
 
+/* The environment a kernel that needs one uses when it is called with env == NULL. */
+vams_env* vams_dev_scratch_env(uint32_t num_op_sites);
+
 /* The OSDI signature of a limiting function (ngspice's osdi_pnjlim etc.; UNCONFIRMED, U3):
  * init: return the seed; *check set when the value was changed. */
 typedef double vams_dev_pnjlim_fn(bool init, bool* check, double vnew, double vold, double vt, double vcrit);

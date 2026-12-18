@@ -1,0 +1,2 @@
+roots 3 1 1, hierarchical 3
+abstol 2e-06 units V maxval 12.5 flow abstol 1e-12

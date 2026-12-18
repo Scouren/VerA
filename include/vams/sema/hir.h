@@ -68,6 +68,8 @@ struct HNet {
   bool isPort = false;
   bool reported = false;   // a "no discipline" error was already issued
   bool ground = false;     // `ground n;` (LRM 3.6.4): the global reference node; accesses read it as ground
+  bool hasNodeset = false; // `electrical n = 1.5;` (LRM 3.6.3.2): where Newton's method starts for this net
+  double nodeset = 0.0;
   NodeId node;
 };
 struct HRange {

@@ -85,3 +85,25 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   spline (`C` end clamped S' = 0, else natural); extrapolation `C` the end value, `L`
   linear with the interpolant's end slope. Columns: one per control sub-string (`I`
   included), or N without sub-strings; the dependent is that count plus the selector.
+
+## Nature attributes of nets, nodesets, out-of-context declarations
+
+* `net.potential.attr` / `net.flow.attr` (LRM 3.6.1.3; parser: a Member whose main token
+  is `potential`/`flow`, then the attribute): `abstol` and `units` from the nature the
+  discipline binds (with the discipline's overrides), a user attribute from the
+  discipline's `potential.attr = v` override, else the nature's (or its parent's)
+  declaration, evaluated as a constant. `access`, `ddt_nature`, `idt_nature` are names,
+  not values: VA0317.
+* Nodesets (LRM 3.6.3.2): the parser makes `electrical n = v;` a Declarator child of the
+  NetDecl (an assignment pattern for a bus; a blank pattern element is an EmptyArg, VA0628
+  anywhere else). Sema stores `HNet::hasNodeset/nodeset` (a constant; per bus element);
+  `AmirDevice` gives the unknown `hasNodeset`, the runners start Newton there. Rules: a
+  list mixing names with and without nodesets, a nodeset on a discrete discipline
+  (VA0318), a non-constant value (VA0401). The elaborator ignores a NetDecl's nodeset (no
+  continuous assignment).
+* Out-of-context declarations (LRM 3.10, F.2): `electrical inst.net [= v];` (parser: a
+  Member chain, in a Declarator with a value). The flattener (`readOutOfContext`) gives
+  the instance's net that discipline (it decides the net class, over its own declaration;
+  two different ones on a net: VA1303); a value is a hierarchical nodeset: the one written
+  highest in the hierarchy wins, over the net's own. Such declarations are not copied into
+  the flat module. Not done for connect-module insertion (`src/mixed/connect.cpp`).

@@ -932,6 +932,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         break;
       case NodeKind::Ident:
       case NodeKind::Declarator: {
+        if (kind(c) == NodeKind::Declarator && !ast.list(NodeId(c)).empty() && kind(ast.list(NodeId(c))[0]) == NodeKind::Member) break;   // Verilog-AMS `electrical inst.net = v;`: out of context (src/hier)
         Decl o = proto;
         uint32_t init = 0;
         if (kind(c) == NodeKind::Declarator)
@@ -961,6 +962,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         uint32_t nameTok = ast.mainToken(NodeId(c));
         uint32_t id = declareObject(scope, nameTok, o, typeGiven, portDecl, ansiPort);
         if (id == kNone32 || init == 0) break;
+        if (k == NodeKind::NetDecl) break;   // Verilog-AMS: a nodeset (3.6.3.2), read by sema; no continuous assignment
         Decl& obj = objects[id];
         if (!obj.dims.empty()) {
           err(DiagId::DigDeclRule, c).arg(tokText(nameTok)).arg("an array cannot have a declaration assignment (IEEE 1364-2005 4.9, 6.2.1)");

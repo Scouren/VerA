@@ -555,7 +555,28 @@ uint32_t Parser::parseDisciplineNetDecl() {
       ok = expect(TK::Identifier);
       break;
     }
-    push(addNode(NodeKind::Ident, advance()));
+    uint32_t nameTok = advance();
+    uint32_t name = addNode(NodeKind::Ident, nameTok);
+    // An out-of-context declaration (LRM 3.10, Annex F): `electrical inst.net;`, a Member chain.
+    while (analogLang() && at(TK::Dot) && peek(1) == TK::Identifier) {
+      advance();
+      name = addNode(NodeKind::Member, advance(), name);
+    }
+    // A nodeset (LRM 3.6.3.2): `electrical n = 1.5;`, `electrical [0:2] b = '{1, , 0};`:
+    // a Declarator whose child is the value.
+    if (analogLang() && at(TK::Assign) && ast_.kind(NodeId(name)) == NodeKind::Ident) {
+      advance();
+      size_t dm = mark();
+      push(parseExpr());
+      name = addList(NodeKind::Declarator, nameTok, dm);
+    } else if (analogLang() && at(TK::Assign)) {   // inst.net = value
+      advance();
+      size_t dm = mark();
+      push(name);
+      push(parseExpr());
+      name = addList(NodeKind::Declarator, nameTok, dm);
+    }
+    push(name);
   } while (eat(TK::Comma));
   if (ok) expectSemi();
   else syncStatement();   // one error for one mistake

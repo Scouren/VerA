@@ -154,7 +154,9 @@ uint32_t Parser::parseAssignPattern() {
   }
   size_t m = mark();
   push(first);
-  while (eat(TK::Comma)) push(parseExpr());
+  // A blank element (`'{2.75, , 0}`) is an EmptyArg: a nodeset of a bus leaves that net
+  // alone (LRM 3.6.3.2); sema refuses it anywhere else.
+  while (eat(TK::Comma)) push(at(TK::Comma) || at(TK::RBrace) ? addNode(NodeKind::EmptyArg, pos_) : parseExpr());
   expect(TK::RBrace, open);
   return addList(NodeKind::AssignPattern, open, m);
 }
@@ -174,6 +176,18 @@ void Parser::parseCallArgs(uint32_t open) {
 uint32_t Parser::parsePostfix(uint32_t base) {
   for (;;) {
     if (at(TK::Dot) && peek(1) == TK::Identifier) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
+    // A nature attribute of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units.
+    if (analogLang() && at(TK::Dot) && (peek(1) == TK::KwPotential || peek(1) == TK::KwFlow) && peek(2) == TK::Dot) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
+    if (analogLang() && at(TK::Dot) && (peek(1) == TK::KwAbstol || peek(1) == TK::KwUnits || peek(1) == TK::KwAccess || peek(1) == TK::KwDdtNature || peek(1) == TK::KwIdtNature) &&
+        ast_.kind(NodeId(base)) == NodeKind::Member) {
       advance();
       base = addNode(NodeKind::Member, advance(), base);
       continue;

@@ -876,11 +876,104 @@ class Analyzer {
       case NodeKind::Replicate:
         if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
         return concatExpr(n, c);
+      case NodeKind::Member:
+        if (HExprId e; natureAttribute(n, c, e)) return e;
+        break;
+      case NodeKind::EmptyArg:   // `'{1.0, , 3.0}`: only a nodeset of a bus may leave an element blank
+        arrayError(n, "an element of an assignment pattern is blank", "a value is missing here");
+        return errorExpr(n);
       default:
         break;
     }
     unimplemented(n);
     return errorExpr(n);
+  }
+
+  // ---- nature attributes of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units -----
+  // False if `n` is no such reference (another member access). The value is the attribute
+  // of the nature the net's discipline binds, as the discipline overrides it (3.6.2.5,
+  // 3.6.2.7), else as the nature (or the nature it derives from) declares it.
+  bool natureAttribute(NodeId n, Ctx& c, HExprId& out) {
+    NodeId mid = ast_.lhsNode(n);
+    if (ast_.kind(mid) != NodeKind::Member) return false;
+    TK which = c_.ts.kind(ast_.mainToken(mid));
+    if (which != TK::KwPotential && which != TK::KwFlow) return false;
+    NodeId base = ast_.lhsNode(mid);
+    uint32_t attrTok = ast_.mainToken(n);
+    std::string attr(text(attrTok));
+    out = errorExpr(n);
+    const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+    if (!e || e->kind != Entity::Net) {
+      if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("net", ast_.mainToken(base));
+      else c_.diags.report(DiagId::SemaBadNatureAttribute, span(n)).arg(attr).arg("the nature attribute of a net: `net.potential." + attr + "`");
+      return true;
+    }
+    const HNet& net = m_.nets[e->index];
+    if (!net.discipline.valid()) {
+      c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
+      return true;
+    }
+    InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
+    InternId nat = which == TK::KwPotential ? dk.potential : dk.flow;
+    if (!nat.valid()) {
+      c_.diags.report(DiagId::SemaBadNatureAttribute, span(mid)).arg(std::string(text(ast_.mainToken(mid)))).arg("a nature the discipline `" + str(dk.name) + "` binds");
+      return true;
+    }
+    InternPool::NatureKey nk = c_.pool.nature(nat);
+    if (attr == "access" || attr == "ddt_nature" || attr == "idt_nature") {   // names, not values
+      c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok)).arg(attr).arg("a value: `" + attr + "` names a function or a nature");
+      return true;
+    }
+    if (attr == "abstol" && nk.abstol.valid()) {
+      out = add(HOp::Const, Type::Real, nk.abstol.v, 0, n);
+      return true;
+    }
+    if (attr == "units") {
+      out = add(HOp::Const, Type::String, c_.pool.getString(nk.units).v, 0, n);
+      return true;
+    }
+    // A user-defined attribute: the discipline's override, else the nature's chain.
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    if (const HGlobals::Decl* d = g_.findDiscipline(dk.name))
+      for (uint32_t ch : ast_.list(d->node)) {
+        NodeId a(ch);
+        uint32_t t = ast_.mainToken(a);
+        if (ast_.kind(a) == NodeKind::NatureAttr && text(t) == attr && t >= 2 && c_.ts.kind(t - 2) == which) {
+          out = expr(ast_.lhsNode(a), cc);
+          return true;
+        }
+      }
+    Symbol name = nk.name;
+    for (int depth = 0; depth < 64; ++depth) {
+      const HGlobals::Decl* nd = g_.findNature(name);
+      if (!nd) break;
+      Symbol parent;
+      for (uint32_t ch : ast_.list(nd->node)) {
+        NodeId a(ch);
+        if (ast_.kind(a) != NodeKind::NatureAttr) continue;
+        uint32_t t = ast_.mainToken(a);
+        if (c_.ts.kind(t) == TK::Colon) {   // derived: `nature N : parent;` (a nature, or discipline.potential / .flow)
+          NodeId p = ast_.lhsNode(a);
+          if (ast_.kind(p) == NodeKind::Ident) parent = sym(ast_.mainToken(p));
+          else if (ast_.kind(p) == NodeKind::Member)
+            if (const HGlobals::Decl* pd = g_.findDiscipline(sym(ast_.mainToken(ast_.lhsNode(p))))) {
+              InternPool::DisciplineKey pk = c_.pool.discipline(pd->id);
+              InternId pn = c_.ts.kind(ast_.mainToken(p)) == TK::KwFlow ? pk.flow : pk.potential;
+              if (pn.valid()) parent = c_.pool.nature(pn).name;
+            }
+          continue;
+        }
+        if (text(t) == attr) {
+          out = expr(ast_.lhsNode(a), cc);
+          return true;
+        }
+      }
+      if (!parent.valid()) break;
+      name = parent;
+    }
+    c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok)).arg(attr).arg("an attribute of nature `" + str(nk.name) + "`");
+    return true;
   }
 
   // ---- concatenation and replication (LRM 4.2.12, 4.2.13; 1364 5.1.14) ---------------------
@@ -3203,6 +3296,50 @@ class Analyzer {
     ++initialBlocks_;
   }
 
+  // Nodesets (LRM 3.6.3.2): a constant per net, or an assignment pattern per bus element
+  // (a blank element sets nothing). Applied once the nets have their final shape.
+  struct PendingNodeset {
+    Symbol name;
+    NodeId value;
+  };
+  std::vector<PendingNodeset> pendingNodesets_;
+  void applyNodesets() {
+    for (const PendingNodeset& p : pendingNodesets_) {
+      const Entity* e = scope_.find(p.name);
+      if (!e || e->kind != Entity::Net) continue;
+      std::vector<uint32_t> nets{e->index};
+      if (auto bus = buses_.find(p.name.v); bus != buses_.end()) nets = bus->second.nets;
+      NodeId v = unwrap(p.value);
+      std::vector<NodeId> values;
+      if (ast_.kind(v) == NodeKind::AssignPattern) {
+        for (uint32_t ch : ast_.list(v)) values.push_back(unwrap(NodeId(ch)));
+        if (values.size() != nets.size()) {
+          arrayError(v, "the nodeset of `" + str(p.name) + "` has " + std::to_string(values.size()) + " element(s), the bus " + std::to_string(nets.size()), "one value per net");
+          continue;
+        }
+      } else if (nets.size() == 1) {
+        values.push_back(v);
+      } else {
+        arrayError(v, "the nodeset of the bus `" + str(p.name) + "` is an assignment pattern", "one value per net");
+        continue;
+      }
+      for (size_t k = 0; k < nets.size(); ++k) {
+        if (ast_.kind(values[k]) == NodeKind::EmptyArg) continue;
+        Ctx cc;
+        cc.mode = Ctx::Constant;
+        HExprId x = expr(values[k], cc);
+        if (isError(x)) continue;
+        auto cv = quietConst(x);
+        if (!cv || !cv->isNumeric()) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(values[k])).arg("a constant number").arg(aType(m_.type(x))).label("a nodeset is a number");
+          continue;
+        }
+        m_.nets[nets[k]].hasNodeset = true;
+        m_.nets[nets[k]].nodeset = cv->asReal();
+      }
+    }
+  }
+
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
@@ -3274,16 +3411,38 @@ class Analyzer {
             else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
           }
           std::optional<HDim> range;
+          {   // A.2.1.3: names with nodesets and bare names are two kinds of list, not one
+            bool assigned = false, bare = false;
+            for (uint32_t id : ast_.list(n)) {
+              NodeKind k = ast_.kind(NodeId(id));
+              if (k == NodeKind::Declarator) assigned = true;
+              if (k == NodeKind::Ident || k == NodeKind::Member) bare = true;
+            }
+            if (assigned && bare)
+              c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a net declaration that mixes names with nodesets and bare names").arg("one list (LRM A.2.1.3)")
+                  .help("declare the nets with nodesets in a declaration of their own");
+            if (assigned && d && !c_.pool.discipline(d->id).continuous)
+              c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a nodeset").arg("a net of the discrete discipline `" + std::string(text(mainTok)) + "` (LRM 3.6.3.2)");
+          }
           for (uint32_t id : ast_.list(n)) {
             if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // electrical [3:0] b;
               HDim dim;
               if (constDim(NodeId(id), dim)) range = dim;
               continue;
             }
-            if (!plainName(NodeId(id))) continue;
+            if (ast_.kind(NodeId(id)) == NodeKind::Member ||
+                (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty() && ast_.kind(NodeId(ast_.list(NodeId(id))[0])) == NodeKind::Member)) {
+              c_.diags.report(DiagId::SemaUnknownName, span(NodeId(id))).arg("instance net").arg(std::string(text(ast_.firstToken(NodeId(id)))) + "...")
+                  .label("an out-of-context declaration names a net of an instance of this module (LRM 3.10)");
+              continue;
+            }
+            NodeId nodesetValue;
+            if (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty()) nodesetValue = NodeId(ast_.list(NodeId(id)).back());
+            else if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "net");
             if (net == kNone32) continue;
             Symbol nm = sym(ast_.mainToken(NodeId(id)));
+            if (nodesetValue.valid()) pendingNodesets_.push_back({nm, nodesetValue});
             bool rangeBad = false;
             for (PortRange& pr : portRanges_)   // `inout [3:0] b; electrical b;`
               if (pr.name == nm && !pr.used) {
@@ -3513,6 +3672,7 @@ class Analyzer {
       }
     }
 
+    applyNodesets();
     // End-of-module checks.
     checkAttributes(node);
     for (HNet& net : m_.nets) {

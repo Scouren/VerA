@@ -654,8 +654,14 @@ class Analyzer {
       else if (k == TK::KwString) rtype = Type::String;   // LRM A.2.6 analog_function_type
       else if (k != TK::KwReal) unimplemented(cn);
     }
-    if (!analog) {   // a digital function: the digital half's (Verilog-AMS; an analog block cannot call it, mixed::check)
-      if (c_.language != Language::VerilogAMS) unimplemented(n);
+    if (!analog) {   // a digital function: the digital half's (an analog block cannot call it, mixed::check)
+      // IEEE 1364 10.4.1, LRM A.2.6: a function's formals are inputs.
+      for (uint32_t ch : children) {
+        NodeId cn = unwrap(NodeId(ch));
+        if (ast_.kind(cn) == NodeKind::PortDecl && c_.ts.kind(ast_.mainToken(cn)) != TK::KwInput)
+          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(cn))).arg("an `" + std::string(text(ast_.mainToken(cn))) + "` formal").arg("a function")
+              .label("a function's formals are inputs (IEEE 1364-2005 10.4.1, LRM A.2.6)");
+      }
       return;
     }
     uint32_t fi = static_cast<uint32_t>(m_.functions.size());
@@ -1129,6 +1135,12 @@ class Analyzer {
         HOp op = kUnaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
         if (op == HOp::Error) {   // a reduction operator: operators.def has no HIR operation for it
           if (c.mode == Ctx::Constant) return reductionExpr(n, c);   // a parameter's value (LRM 4.2.10: not inside an analog block)
+          if (c.mode == Ctx::Analog) {
+            expr(ast_.lhsNode(n), c);
+            c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a reduction operator (`" + std::string(text(ast_.mainToken(n))) + "`)").arg("an analog block")
+                .label("LRM 4.2.10: reduction operators are not part of analog expressions");
+            return errorExpr(n);
+          }
           unimplemented(n);
           return errorExpr(n);
         }
@@ -5655,6 +5667,13 @@ class Analyzer {
             if (ast_.lhs(p)) portExpr(ast_.lhsNode(p));
             return;
           case NodeKind::EmptyArg: return;
+          case NodeKind::IntLit:
+          case NodeKind::SizedLit:
+          case NodeKind::BasedLit:
+          case NodeKind::RealLit:
+          case NodeKind::StringLit:   // A.1.3 port_reference: a port expression names nets
+            c_.diags.report(DiagId::SemaWrongContext, span(p)).arg("a literal").arg("a port expression").label("a port expression is made of port references: names of nets, or selects of them (IEEE 1364-2005 12.3.1, LRM A.1.3)");
+            return;
           default: unimplemented(p); return;
         }
       };

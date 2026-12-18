@@ -658,6 +658,23 @@ class Flattener {
               return;
             }
           }
+        // A name whose first component names nothing here or upward (IEEE 1364 12.5): an
+        // unselected generate block's name, say (LRM 6.6.3) is no scope of the design.
+        if (e.kind == elab::Entity::None && used == 0 && inAnalog_ && comps.size() >= 2 && !comps[0].isIndex && ts.kind(comps[0].tok) == TK::Identifier &&
+            ts.kind(comps[1].tok) != TK::KwPotential && ts.kind(comps[1].tok) != TK::KwFlow && d.lookupLexical(scope, el.tokSym(comps[0].tok)).kind == elab::Entity::None &&
+            d.upwardScope(scope, el.tokSym(comps[0].tok)) == kNone32) {
+          sink().report(DiagId::DigHierName, el.span(node)).arg(el.pathText(scope, node)).arg("`" + std::string(el.tokText(comps[0].tok)) + "` is not declared there or above (IEEE 1364-2005 12.5)");
+          failed_ = true;
+          return;
+        }
+        // `gb.k` whose `gb` the upward search finds but whose next component the scope does
+        // not declare (a generate block the scheme deselected has no members, LRM 6.6.2).
+        if (e.kind == elab::Entity::None && used >= 1 && used < comps.size() && inAnalog_ && !comps[used].isIndex && ts.kind(comps[used].tok) == TK::Identifier &&
+            ts.kind(comps[0].tok) == TK::Identifier && ts.kind(comps[1].tok) != TK::KwPotential && ts.kind(comps[1].tok) != TK::KwFlow) {
+          sink().report(DiagId::DigHierName, el.span(node)).arg(el.pathText(scope, node)).arg("`" + std::string(el.tokText(comps[used].tok)) + "` is not declared there");
+          failed_ = true;
+          return;
+        }
         if (e.kind == elab::Entity::None || e.kind == elab::Entity::Scope || used != comps.size()) {
           ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
           return;

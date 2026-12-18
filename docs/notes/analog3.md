@@ -928,3 +928,11 @@ interpreter, the compiled kernels and OSDI agree (no new operation). An `idt(x)`
 constrains leaves that unknown undetermined in DC (as the LRM says it must be in a loop); a
 run without `//! solve` holds it at 0, as the old 0 answer did. tests/run/ac_sweep.out.golden
 gained the unknown.
+
+## M59: not-implemented refusals become rule diagnostics
+
+Seven VA fixtures that were refused with VA0902 now get the rule's own error: zero-size
+sized literal (VA0004), reduction operator in analog (VA0318), analog `generate` statement
+and `branch` declaration in a block (VA0205), non-input digital/analog function formal
+(VA0318), literal in a port expression (VA0318), and a hierarchical name whose next
+component a found scope does not declare, e.g. a deselected generate block (VA0810).

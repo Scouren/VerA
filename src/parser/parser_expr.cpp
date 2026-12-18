@@ -105,7 +105,9 @@ uint32_t Parser::parseNumber() {
       if (at(TK::BasedLiteral)) {
         uint32_t based = advance();
         checkBased(based);
-        if (std::string_view size = text(t); size.size() > 1 && size[0] == '0')   // size ::= non_zero_unsigned_number (1364 A.8.7)
+        if (std::string_view size = text(t); size.find_first_not_of("0_") == std::string_view::npos)   // size ::= non_zero_unsigned_number (1364 A.8.7)
+          error(DiagId::LexBadNumber, t).arg(std::string(size) + std::string(text(based))).label("the size of a sized number is not zero (IEEE 1364-2005 3.5.1, A.8.7)");
+        else if (std::string_view size = text(t); size.size() > 1 && size[0] == '0')   // size ::= non_zero_unsigned_number (1364 A.8.7)
           error(DiagId::LexBadNumber, t).arg(std::string(size) + std::string(text(based))).label("the size of a sized number starts with a non-zero digit")
               .help("write `" + std::string(size.substr(size.find_first_not_of("0_") == std::string_view::npos ? size.size() - 1 : size.find_first_not_of("0_"))) + std::string(text(based)) + "`");
         return addNode(NodeKind::SizedLit, based, t);

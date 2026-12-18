@@ -1,50 +1,6 @@
-error[VA0319]: continuous assignment to `q`, which is a reg
-  --> tests/sema/mixed_signal.vams:11:10
-   |
- 3 | module mixed(clk, a, w, q);
-   |                         - declared here
-  ...
-11 |   assign q = clk;                     //~ ERROR VA0319
-   |          ^ `assign` drives wires
-
-error[VA0319]: procedural assignment to `w`, which is a wire
-  --> tests/sema/mixed_signal.vams:13:5
-   |
- 3 | module mixed(clk, a, w, q);
-   |                      - declared here
-  ...
-13 |     w <= 1;                           //~ ERROR VA0319
-   |     ^ assigned inside a process
-   |
-   = help: declare it with `reg w;`
-
-error[VA0318]: analog operator `ddt` is not allowed in a digital process
-  --> tests/sema/mixed_signal.vams:14:10
-   |
-14 |     q <= ddt(x);                      //~ ERROR VA0318
-   |          ^^^^^ only meaningful in an `analog` block
-
-error[VA0318]: a contribution statement (`<+`) is not allowed in a digital process
-  --> tests/sema/mixed_signal.vams:15:10
-   |
-15 |     I(a) <+ 1.0;                      //~ ERROR VA0318
-   |          ^^ contributions belong in an `analog` block
-
-error[VA0318]: a branch access is not allowed in a digital process
-  --> tests/sema/mixed_signal.vams:16:10
-   |
-16 |     q <= V(a);                        //~ ERROR VA0318
-   |          ^^^ only meaningful in an `analog` block
-
-error[VA0318]: net `a` is not allowed in an event list
-  --> tests/sema/mixed_signal.vams:18:20
-   |
-18 |   always @(posedge a) q <= 0;         //~ ERROR VA0318
-   |                    ^ only digital signals can trigger a process
-
 error[VA0318]: a non-blocking assignment (`<=`) is not allowed in an analog block
-  --> tests/sema/mixed_signal.vams:20:7
+  --> tests/sema/mixed_signal.vams:13:7
    |
-20 |     x <= 1.0;                         //~ ERROR VA0318
+13 |     x <= 1.0;                         //~ ERROR VA0318
    |       ^^ analog code assigns with `=`
 

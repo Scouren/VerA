@@ -1,0 +1,110 @@
+# mixed: Verilog-AMS mixed-signal designs (LRM chapters 7 and 8)
+
+Branch `mixed` owns `src/mixed/`, `include/vams/mixed/`, `src/sim/mixed_runner.cpp`,
+`include/vams/sim/mixed.h`, `tests/mixed/`, diagnostics VA1400-VA1499 and this note.
+
+## Design: split the design in two, run the halves side by side
+
+A Verilog-AMS design with digital behaviour (processes, continuous assignments,
+primitives, `wire`/`reg` declarations, connect modules or connect rules) is split right
+after parsing (`mixed::split`, `src/mixed/split.cpp`) into two programs, both token
+streams with the source locations of the original:
+
+    parse -> mixed::split -> analog program  -> hier::flatten -> items -> sema -> AMIR ...
+                          -> digital program -> the digital elaborator (compile-time checks)
+                                                and, with --run, the digital simulator
+
+* **The analog program** is the design without its digital behaviour: processes,
+  continuous assignments, primitives, tasks, digital functions, named events, the
+  declarations of discrete variables, and the modules (and their instances) that have
+  nothing analog. Everything after parsing sees an ordinary analog design.
+* **The digital program** is the design without its analog blocks (and without natures,
+  disciplines, connect rules and paramsets at the top). The digital reference simulator
+  (`src/run/digital_*`) elaborates it unchanged: its compile-time checks are the digital
+  half's, and its diagnostics are rebased onto the source (`appendRebased`).
+* **The links** between the two are variables of both programs, by naming convention
+  (all names contain `$`, which no user identifier of these files uses in practice):
+
+  | analog program | digital program | what |
+  |---|---|---|
+  | `d$mxd` (read for `d`) | `d` | D2A value: an analog block reads a discrete variable or net |
+  | `mx$f<k>` in `if (mx$f<k>) s` (for `@(posedge d) s`) | `mx$n<k>` and `always @(posedge d) mx$n<k> = mx$n<k> + 1;` | D2A event |
+  | `v` (made a memory variable by `v = v;` first) | `v` | A2D value: a digital process reads an analog variable |
+  | `mx$p<k> = V(a);` | `mx$v<k>` (a `real`) in place of `V(a)` | A2D probe |
+  | `@(cross(...)) mx$c<k> = mx$c<k> + 1;` | `mx$a<k>` (an `event`) in place of `cross(...)` | A2D event |
+
+  New tokens get real text in a source file of their own (`<mixed>`, `Rewriter` in
+  `src/mixed/mixed_impl.h`), so every later stage reads them like source tokens. The
+  analog cells are memory variables of AMIR (variables read before they are assigned
+  keep their value from point to point), which the runner reads and writes through
+  `AmirMachine::acceptedMemory` / `evaluatedMemory`.
+* A digital `cross`/`above` without a time tolerance gets 1 ps (5.10.3.1 leaves it to
+  the tool), so the crossing is located before it is delivered.
+
+`VAMS_MIXED_DUMP=1 vamsc x.vams` prints both programs as text (a debugging aid).
+
+## The mixed-signal runner (`src/sim/mixed_runner.cpp`, part of `vamssim`)
+
+`runMixed(Device&, AnalogCells&, MixedLinks, Testbench, MixedOptions)` knows the analog
+half as a `Device` (sim/device.h) plus its memory cells, and the digital half as a
+`DigitalHalf` (time slots, reads, writes, named events). `src/mixed/run.cpp` adapts the
+AMIR interpreter and `dig::Sim`; a compiled testbench can adapt its own halves.
+
+Semantics (VerA's, `research/interfaces.md` 5.1; LRM 7.3.6, 8.4, 8.5):
+
+* A solution is tentative until the analog time moves on: digital activity at the same
+  time solves the point again from the same accepted state. It becomes final (printed,
+  accepted, its A2D values written into the digital half at its tick) when the next
+  solve is at a later time, and at the end.
+* Points: the declared `//! time`s, plus a point at every digital time at which a value
+  the analog block reads changed (an implicit D2A point, 8.4.7). Digital activity at or
+  before the first time settles into the DC point (8.4.2). A `wave` is piecewise linear
+  between the declared times.
+* When the digital half reads analog values (probes, analog variables, analog events),
+  the analog half also solves at every digital event time before the digital half runs
+  it (Figure 8-7's conservative half), and at device breakpoints.
+* A2D events (a digital `cross`): an analog counter above the last final solution's is
+  delivered as a named event at the tick nearest the solution, never before the digital
+  time, once per step. A located crossing (`retryAt`) cuts the step (16 cuts at most).
+* D2A events (`@(posedge d)` in an analog block): the flag is 1 for the solution(s) at the
+  first time after the event, else 0.
+* A `psweep` point is an analysis of its own with a fresh digital half; `//! sweep` is
+  refused (77).
+
+## Legality rules (VA14xx, `Splitter::checkModule`)
+
+VA1401 a variable assigned in both contexts. VA1400: a contribution, an analog operator
+(`ddt`, ...), an analog function or an analog-only system task in a digital process; a
+digital event control that waits on a continuous net, a continuous variable or a probe;
+a contribution under a digital event in an analog block; a discrete bit grouping wider
+than 31 bits read by an analog block; a continuous assignment to a continuous net; a
+primitive terminal on a continuous net; an expression as the actual of a continuous
+port; a number with a scale factor in a digital delay; a source with only connect
+modules. Three IEEE 1364 rules the digital elaborator does not check yet are checked
+here until it does (`checkPullStrength`, `checkSpecify`: pullup strength side, parallel
+path with several terminals, a path delay of 4, 5, 7.. values).
+
+## Hooks in other tracks' files
+
+| File | Hook |
+|---|---|
+| `defs/tokens.def` | keywords `connect`, `resolveto`, `merged`, `split` |
+| `defs/ast_nodes.def` | `ConnectRules`, `ConnectInsert`, `ConnectPort`, `ConnectResolve` |
+| `defs/diagnostics.def` | VA1400-VA1404 (docs in `docs/diag/VA14xx.md`) |
+| `src/parser/parser.cpp`, `parser_impl.h` | `connectmodule` parsed as a module; `connectrules` -> `parseConnectRules` (in `src/mixed/parse_connect.cpp`) |
+| `src/driver/compilation.cpp` | `mixed::wantsSplit` / `mixed::split` after parsing; `mixed::digitalOnly`; the emit refusal `mixed::digitalHalfDropped` |
+| `include/vams/driver/compilation.h` | `Compilation::mixed`, `Compilation::mixedWhole` |
+| `src/run/run.cpp` | `runTestbench` hands a split design to `mixed::runMixedDesign` |
+| `include/vams/ir/amir_machine.h` | `acceptedMemory()`, `evaluatedMemory()` |
+| `include/vams/sim/scheduler.h` | `nextTime`, `runUntil` (`run` is `runUntil(UINT64_MAX)`) |
+| `src/run/digital_kernel.cpp`, `digital_sim.h` | `Sim::start()` split out of `Sim::run()` |
+
+The compiled path keeps a design whole when an IR dump or `--emit` is asked for and the
+whole design gets through it (`wantsSplit` probes it); otherwise the back end refuses the
+digital half with VA0902.
+
+## Tests
+
+`tests/mixed/` (rules, a sampler run). `tests/sema/parsed_not_analyzed` became a `.v`
+file (the compiled path's "not implemented" list is Verilog's now), and the digital half
+of `tests/sema/mixed_signal.vams` moved to `tests/mixed/rules.vams`.

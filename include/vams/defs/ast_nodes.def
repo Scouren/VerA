@@ -21,6 +21,11 @@ NODE(NatureAttr,        "attr",       N,  X,  true,  lang::Analog)   // main = a
 NODE(DisciplineDecl,    "discipline", RB, RE, true,  lang::Analog)   // main = name
 NODE(DisciplineItem,    "bind",       T,  X,  true,  lang::Analog)   // main = potential|flow|domain; lhs = value token
 NODE(Paramset,          "paramset",   RB, RE, true,  lang::Analog)   // main = name; children = Ident (module or paramset), ParamAssigns (the `.name = value;` statements, ParamAssign each), declarations (ParamGroup, VarDecl, Attributed), statements
+// Connect rules (LRM 7.7, A.1.8; parsed by src/mixed/parse_connect.cpp, docs/notes/mixed.md).
+NODE(ConnectRules,      "connectrules", RB, RE, true, lang::AMS)     // main = name; children = ConnectInsert | ConnectResolve
+NODE(ConnectInsert,     "connect",    RB, RE, true,  lang::AMS)      // main = `connect`; children = Ident (connect module), [Modifier merged|split], [ParamAssigns], [ConnectPort ConnectPort]
+NODE(ConnectPort,       "cport",      U,  X,  true,  lang::AMS)      // main = discipline name; lhs = direction: 0 none, 1 input, 2 output, 3 inout
+NODE(ConnectResolve,    "resolveto",  RB, RE, true,  lang::AMS)      // main = the result discipline or `exclude`; children = Ident per discipline
 NODE(Module,            "module",     RB, RE, true,  lang::All)      // main = name; children = [ParamPortList] [PortList] items...
 NODE(PortList,          "ports",      RB, RE, false, lang::All)      // children = Ident | PortDecl (ANSI style) | NamedPort | EmptyArg | port expression
 NODE(PortDecl,          "port",       RB, RE, true,  lang::All)      // main = input|output|inout; children = [Modifier...] [Range] (Ident | Declarator)...

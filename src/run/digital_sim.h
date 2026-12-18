@@ -516,6 +516,7 @@ struct Sim : elab::Elaborator, elab::ExprEval {
 
   // ---- digital_kernel.cpp ----
   int run();
+  void start();   // run() is start() and the scheduler until no event is left
   void schedule(uint64_t time, Event ev, int region = 0);   // 0 active, 1 inactive, 2 nba, 3 postponed
   uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
   void runThread(uint32_t t);

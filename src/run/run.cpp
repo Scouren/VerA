@@ -3,6 +3,7 @@
 
 #include "vams/run/amir_device.h"
 #include "vams/run/runner.h"
+#include "vams/mixed/mixed.h"
 
 namespace vams {
 
@@ -13,6 +14,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     err += c.options.inputs[0] + ":" + std::to_string(tb.error().line) + ": error: " + tb.error().message + "\n";
     return kRunUsage;
   }
+  if (c.mixed) return mixed::runMixedDesign(c, options, out, err);   // a split mixed-signal design (src/mixed)
   if (c.language == Language::Verilog) {   // EXTEND: the digital simulator takes over here
     err += "vamsc: --run: the reference runner executes analog modules; a Verilog design needs the digital simulator\n";
     return kRunUnsupported;

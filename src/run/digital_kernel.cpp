@@ -1157,6 +1157,31 @@ void Sim::execute(Event& ev) {
 }
 
 int Sim::run() {
+  start();
+  struct Client {
+    Sim& s;
+    void beginSlot(uint64_t t) {
+      s.now = t;
+      s.statements = 0;
+      s.stepBudget = s.options.eventBudget;
+    }
+    void execute(Event& ev) {
+      s.execute(ev);
+      if (s.finished) s.sched.stop();
+    }
+    void endOfSlot() { s.checkMonitors(); }
+  } client{*this};
+  if (!finished) sched.run(client);
+  // $finish ends the time step: what $monitor and the dump would have seen at its end
+  // is still shown (17.1.3, 18.1).
+  if (finished) checkMonitors();
+  flushFiles();
+  return exitCode;
+}
+
+// The state before time 0 and the events of time 0. A mixed-signal run (src/mixed) calls
+// this and then runs the scheduler itself, one time slot at a time.
+void Sim::start() {
   elaborating = false;
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
@@ -1221,26 +1246,6 @@ int Sim::run() {
     ev.gen = threads[t].gen;
     schedule(0, std::move(ev), 0);
   }
-
-  struct Client {
-    Sim& s;
-    void beginSlot(uint64_t t) {
-      s.now = t;
-      s.statements = 0;
-      s.stepBudget = s.options.eventBudget;
-    }
-    void execute(Event& ev) {
-      s.execute(ev);
-      if (s.finished) s.sched.stop();
-    }
-    void endOfSlot() { s.checkMonitors(); }
-  } client{*this};
-  if (!finished) sched.run(client);
-  // $finish ends the time step: what $monitor and the dump would have seen at its end
-  // is still shown (17.1.3, 18.1).
-  if (finished) checkMonitors();
-  flushFiles();
-  return exitCode;
 }
 
 }  // namespace vams::dig

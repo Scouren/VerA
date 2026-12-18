@@ -137,6 +137,8 @@ void Parser::run() {
       case TK::KwPrimitive: push(withAttributes(attrs, parsePrimitive())); break;
       case TK::KwConfig: push(withAttributes(attrs, parseConfig())); break;
       case TK::KwParamset: push(withAttributes(attrs, parseParamset())); break;
+      case TK::KwConnectmodule: push(withAttributes(attrs, parseModule())); break;   // LRM 7.6: a module_declaration
+      case TK::KwConnectrules: push(withAttributes(attrs, parseConnectRules())); break;   // src/mixed/parse_connect.cpp
       default: {
         uint32_t t = pos_;
         if (!otherLanguageKeyword(t)) error(DiagId::ParseExpectedItem, t).arg(describe(t)).label("not the start of a declaration");
@@ -258,7 +260,7 @@ uint32_t Parser::parseDiscipline() {
 // ---- modules ------------------------------------------------------------------------------------
 // module name [#(parameter ...)] [(ports)] ; items endmodule       (IEEE 1364-2005 A.1.2)
 uint32_t Parser::parseModule() {
-  uint32_t kw = advance();   // module | macromodule
+  uint32_t kw = advance();   // module | macromodule | connectmodule
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     skipUntil(TokenSet{TK::KwEndmodule, TK::KwNature, TK::KwDiscipline});

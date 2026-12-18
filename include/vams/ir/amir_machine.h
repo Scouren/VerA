@@ -81,6 +81,13 @@ class AmirMachine {
   // files, the random sequence, the simulation parameters ($simparam: vams_ctx_set_simparam).
   vams_ctx& context() { return ctx_; }
 
+  // Memory variables (AmirModule::memory), by cell: as the last accepted point left them,
+  // and as the last evaluation left them. The mixed-signal runner (src/mixed) sets the
+  // discrete inputs of the analog block in the accepted cells before an evaluation, and
+  // reads what the block assigned for the digital half.
+  std::span<double> acceptedMemory() { return memAccepted_; }
+  std::span<const double> evaluatedMemory() const { return mem_; }
+
   void eval(const MachinePoint& p, MachineResult& r);
   // The last evaluated point is a solution of the system: commit the analog operators' state.
   void accept();

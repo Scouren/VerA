@@ -32,7 +32,7 @@ module m(p, n);
     $discontinuity(1, 2);               //~ ERROR VA0309
     $bound_step();                      //~ ERROR VA0309
     $bound_step("a");                   //~ ERROR VA0308
-    $strobe("%d", 40'h1);               //~ ERROR VA0902
+    $strobe("%d", 40'h12345);           //~ ERROR VA0902
     $strobe("%d", 8'bxx);               //~ ERROR VA0902
     x = k + 8'hFF + 'sd3;
     I(p, n) <+ V(p, n) * x;

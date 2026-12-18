@@ -69,6 +69,7 @@ inline RuntimeFn runtimeFn(Builtin b) {
     case Builtin::RdistExponential: return {"vams_sys_rdist_exponential", vams_sys_rdist_exponential, nullptr};
     case Builtin::Simparam: return {"vams_sys_simparam", vams_sys_simparam, nullptr};
     case Builtin::SimparamStr: return {"vams_sys_simparam_str", nullptr, vams_sys_simparam_str};
+    case Builtin::StrRepeat: return {"vams_sys_str_repeat", nullptr, vams_sys_str_repeat};
     default: return {};
   }
 }

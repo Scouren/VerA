@@ -804,13 +804,17 @@ class Analyzer {
           ++at;
         }
         uint64_t value = 0;
+        bool wide = false;
         bool ok = base != 0 && at < lit.size();
         for (; ok && at < lit.size(); ++at) {
           char ch = lit[at];
           if (ch == '_' || ch == ' ' || ch == '\t') continue;
           int d = ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : 99;
-          if (d >= base || value > (uint64_t(1) << 40)) ok = false;   // x, z, ?: four-state values are the digital track's
-          else value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+          if (d >= base) ok = false;   // x, z, ?: four-state values are the digital track's
+          else {
+            if (value > (uint64_t(1) << 56)) wide = true;   // more than 64 bits of digits: the low ones are kept (1364 3.5.1)
+            value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+          }
         }
         uint32_t bits = 32;
         if (ok && ast_.kind(n) == NodeKind::SizedLit) {
@@ -819,11 +823,16 @@ class Analyzer {
           for (char ch : size)
             if (ch >= '0' && ch <= '9' && bits < 1000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
         }
-        if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {   // EXTEND: wider literals, four-state digits, digital vectors
+        // Wider than 32 bits: only a small value keeps its meaning in the 32-bit
+        // integers of the analog context. EXTEND: wider literals, four-state digits, digital vectors
+        if (bits < 64) value &= (uint64_t(1) << bits) - 1;
+        if (bits > 32 && (wide || value >= (uint64_t(1) << 16))) ok = false;   // small values only: wide arithmetic is not modelled
+        if (!ok || bits == 0 || c.mode == Ctx::Digital) {
           unimplemented(n);
           return errorExpr(n);
         }
-        if (bits < 32) value &= (uint64_t(1) << bits) - 1;
+        if (bits > 32) bits = 32;
+        if (isSigned && bits < 32 && (value >> (bits - 1)) & 1) value |= ~((uint64_t(1) << bits) - 1);   // sign-extended
         return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(value), bits | (isSigned ? 0x100u : 0u), n);
       }
       case NodeKind::Index: {   // an element of an array variable or an array parameter
@@ -861,10 +870,194 @@ class Analyzer {
       case NodeKind::PatternRepeat:
         arrayError(n, "an assignment pattern is only allowed where an array is expected", "not an array context");
         return errorExpr(n);
+      case NodeKind::Concat:
+      case NodeKind::Replicate:
+        if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
+        return concatExpr(n, c);
       default:
-        unimplemented(n);
-        return errorExpr(n);
+        break;
     }
+    unimplemented(n);
+    return errorExpr(n);
+  }
+
+  // ---- concatenation and replication (LRM 4.2.12, 4.2.13; 1364 5.1.14) ---------------------
+  // `{a, b}` and `{n{a, b}}` of strings are a string; of sized integers (and string literals,
+  // 8 bits per character) an integer whose bits are the operands' side by side, the first
+  // operand the most significant. A replication count is a constant (a real one rounds) not
+  // below 0; only a string replication may take a count known at run time.
+  struct CatItem {
+    HExprId e;
+    NodeId node;
+    bool runtimeRepeat = false;   // e is already `$str$repeat(...)`
+  };
+  void concatError(NodeId n, const std::string& what, const char* label) { c_.diags.report(DiagId::SemaConcat, span(n)).arg(what).label(label); }
+  bool catItems(NodeId n, Ctx& c, std::vector<CatItem>& out) {
+    n = unwrap(n);
+    if (ast_.kind(n) == NodeKind::Concat) {
+      bool ok = true;
+      for (uint32_t ch : ast_.list(n)) {
+        NodeId cn = unwrap(NodeId(ch));
+        if (ast_.kind(cn) == NodeKind::Concat || ast_.kind(cn) == NodeKind::Replicate) {
+          ok = catItems(cn, c, out) && ok;
+          continue;
+        }
+        HExprId e = expr(cn, c);
+        if (isError(e)) ok = false;
+        else out.push_back(CatItem{e, cn});
+      }
+      return ok;
+    }
+    // Replicate: lhs = count, rhs = Concat
+    HExprId count = expr(ast_.lhsNode(n), c);
+    std::vector<CatItem> inner;
+    bool ok = catItems(ast_.rhsNode(n), c, inner);
+    if (isError(count) || !ok) return false;
+    if (!numeric(count)) return false;
+    if (auto v = quietConst(count); v && v->isNumeric() && !usesParam(count)) {
+      double r = v->asReal();
+      int64_t k = static_cast<int64_t>(r < 0 ? -std::floor(-r + 0.5) : std::floor(r + 0.5));   // rounds half away from zero
+      if (k < 0) {
+        concatError(ast_.lhsNode(n), "a replication count is not negative (it is " + std::to_string(k) + ")", "the count");
+        return false;
+      }
+      if (k > 1'000'000 || static_cast<size_t>(k) * inner.size() > 1'000'000) {
+        concatError(ast_.lhsNode(n), "a replication of more than 1000000 operands", "the count");
+        return false;
+      }
+      for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
+      if (k == 0) out.push_back(CatItem{HExprId(), n});   // a zero replication: no bits, but it was written
+      return true;
+    }
+    // A count known only at run time (or set by a parameter): strings only.
+    if (m_.type(count) != Type::Integer) {
+      concatError(ast_.lhsNode(n), "a replication count known only during simulation is an integer", "a real count here");
+      return false;
+    }
+    for (const CatItem& it : inner)
+      if (it.e.valid() && m_.type(it.e) != Type::String) {
+        concatError(n, "the count of an integer replication is a constant", "known only during simulation");
+        return false;
+      }
+    HExprId s = stringCat(inner, n);
+    if (isError(s)) return false;
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(2);
+    m_.extra.push_back(s.v);
+    m_.extra.push_back(count.v);
+    out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n, true});
+    return true;
+  }
+  // The string of string items: folded when every item is a literal, else `$sformat("%s%s..", ...)`.
+  HExprId stringCat(const std::vector<CatItem>& items, NodeId n) {
+    std::vector<HExprId> parts;
+    bool constant = true;
+    for (const CatItem& it : items) {
+      if (!it.e.valid()) continue;
+      if (m_.type(it.e) != Type::String) {
+        concatError(it.node, "a string concatenation has only string operands", "not a string");
+        return errorExpr(n);
+      }
+      parts.push_back(it.e);
+      if (!isStringLiteral(it.e)) constant = false;
+    }
+    if (constant) {
+      std::string text;
+      for (HExprId p : parts) text += c_.strings.str(c_.pool.value(InternId(m_.a(p))).s);
+      return add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(text)).v, 0, n);
+    }
+    std::string fmt;
+    for (size_t k = 0; k < parts.size(); ++k) fmt += "%s";
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(parts.size() + 1));
+    m_.extra.push_back(add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(fmt)).v, 0, n).v);
+    for (HExprId p : parts) m_.extra.push_back(p.v);
+    return add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::SFormat), x, n);
+  }
+  HExprId concatExpr(NodeId n, Ctx& c) {
+    std::vector<CatItem> items;
+    if (!catItems(n, c, items)) return errorExpr(n);
+    bool anyString = false, anyInteger = false, anyBits = false;
+    for (const CatItem& it : items) {
+      if (!it.e.valid()) continue;
+      anyBits = true;
+      if (m_.type(it.e) == Type::String && !isStringLiteral(it.e)) anyString = true;
+      else if (m_.type(it.e) != Type::String) anyInteger = true;
+    }
+    if (!anyBits) {
+      concatError(n, "a concatenation of nothing but zero replications has no bits", "size zero");
+      return errorExpr(n);
+    }
+    if (anyString || !anyInteger) {   // a string (string literals alone fold to one literal)
+      if (!anyString) {   // literals alone: an empty literal is one zero byte in the bits (1364 3.6)
+        std::string text;
+        size_t count = 0;
+        for (const CatItem& it : items)
+          if (it.e.valid()) ++count;
+        for (const CatItem& it : items) {
+          if (!it.e.valid()) continue;
+          std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(it.e))).s);
+          text += t.empty() && count > 1 ? std::string_view("\0", 1) : t;
+        }
+        return add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern(text)).v, 0, n);
+      }
+      return stringCat(items, n);
+    }
+    // Integer bits.
+    struct Bits {
+      HExprId e;
+      uint32_t width;
+    };
+    std::vector<Bits> bits;
+    bool constant = true;
+    for (const CatItem& it : items) {
+      if (!it.e.valid()) continue;
+      HExprId e = it.e;
+      NodeKind k = ast_.kind(it.node);
+      if (m_.type(e) == Type::Real) {
+        concatError(it.node, "a real value is not an operand of a concatenation", "a real");
+        return errorExpr(n);
+      }
+      if (m_.type(e) == Type::String) {
+        if (!isStringLiteral(e)) {
+          concatError(it.node, "a string variable is not an operand of an integer concatenation", "a string");
+          return errorExpr(n);
+        }
+        size_t len = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s).size();
+        bits.push_back(Bits{literalAsInt(e), static_cast<uint32_t>(8 * std::max<size_t>(len, 1))});
+        continue;
+      }
+      uint32_t width = 32;
+      if (m_.op(e) == HOp::IntImm && (m_.b(e) & 0xff) != 0) width = m_.b(e) & 0xff;
+      else if (k == NodeKind::IntLit || k == NodeKind::BasedLit || (m_.op(e) == HOp::Const && m_.type(e) == Type::Integer) || m_.op(e) == HOp::IntImm) {
+        concatError(it.node, "an unsized constant is not an operand of a concatenation", "give it a size, as in 8'd1");
+        return errorExpr(n);
+      }
+      if (!isConstant(e) || usesParam(e)) constant = false;
+      bits.push_back(Bits{e, width});
+    }
+    uint64_t total = 0;
+    for (const Bits& b : bits) total += b.width;
+    if (constant) {
+      uint64_t acc = 0;
+      for (const Bits& b : bits) {
+        auto v = quietConst(b.e);
+        if (!v || !v->isNumeric()) return errorExpr(n);
+        uint64_t x = static_cast<uint64_t>(v->i);
+        acc = b.width >= 64 ? x : (acc << b.width) | (x & ((uint64_t(1) << b.width) - 1));
+      }
+      uint32_t w = static_cast<uint32_t>(std::min<uint64_t>(total, 32));
+      uint32_t value = static_cast<uint32_t>(w < 32 ? acc & ((uint64_t(1) << w) - 1) : acc);
+      return add(HOp::IntImm, Type::Integer, value, w, n);
+    }
+    HExprId acc;
+    for (const Bits& b : bits) {
+      HExprId x = toInt(b.e);
+      if (b.width < 32) x = add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>((uint32_t(1) << b.width) - 1), n).v, n);
+      if (!acc.valid() || b.width >= 32) acc = x;
+      else acc = add(HOp::BitOr, Type::Integer, add(HOp::Mul, Type::Integer, acc.v, intImm(static_cast<int32_t>(uint32_t(1) << b.width), n).v, n).v, x.v, n);
+    }
+    return acc;
   }
 
   HExprId requireInt(HExprId e) {

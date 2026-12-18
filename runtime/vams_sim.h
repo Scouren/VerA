@@ -225,6 +225,7 @@ vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
 vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */
 vams_sys_fn vams_sys_simparam;          /* args = (name [, default]); no such parameter and no default: a failure */
 vams_sys_str_fn vams_sys_simparam_str;  /* args = (name) */
+vams_sys_str_fn vams_sys_str_repeat;    /* args = (string, count): the string count times, "" if count <= 0 ({n{s}}, LRM 4.2.13) */
 
 /* Item `index` of what the last scan ($sscanf, $fscanf, $fgets, $ferror) read, converted
  * to the type of the variable it is assigned to. Out of range: 0 / "". */

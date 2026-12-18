@@ -21,3 +21,22 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   initial block; the mixed runner writes the analog variables a digital process reads
   right after the first (tentative) DC solution, so digital initial blocks see what the
   analog initial blocks assigned (8.4.1).
+
+## Concatenation and replication (LRM 4.2.12, 4.2.13), sized literals
+
+* `{a, b}` / `{n{a, b}}` in analog code (`Analyzer::concatExpr`): with a string operand
+  that is not a literal, a string (`$sformat("%s%s..", ...)`); of literals only, a folded
+  string literal (an empty literal is one zero byte when it is not alone, so
+  `integer x = {"H", ""}` is 0x4800); otherwise an integer of the operands' bits
+  (sized literals keep their width, integers are 32 bits, string literals 8 bits per
+  character), folded when constant, else `(acc * 2^w) | (x & mask)`. Rules: VA0633
+  (unsized constant, real operand, negative count, zero width, a run-time count of an
+  integer replication or a real run-time count). A count that reads a parameter is a
+  run-time count (the card can change it); a string replication with one is the internal
+  `$str$repeat(s, n)` (Impure, `vams_sys_str_repeat`).
+* Sized literals: digits beyond 64 bits wrap (the low bits are kept); a signed literal
+  narrower than 32 bits is sign-extended; a literal wider than 32 bits is accepted only
+  when its value is below 2^16 (wide arithmetic is not modelled: VA0902 otherwise).
+* Not done: concatenations as assignment targets, bit/part selects of integers, 64-bit
+  integer parameters (`integer_parameter_precision*`), a zero replication's operand
+  evaluated once.

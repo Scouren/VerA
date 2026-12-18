@@ -344,6 +344,16 @@ vams_str vams_sys_sformat(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   return ctx->intern(out);
 }
 
+vams_str vams_sys_str_repeat(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::string out;
+  if (nargs >= 2 && args[0].kind == VAMS_ARG_STRING) {
+    int64_t n = args[1].kind == VAMS_ARG_INTEGER ? args[1].integer : static_cast<int64_t>(args[1].real);
+    std::string_view s(args[0].string.ptr, args[0].string.len);
+    for (int64_t k = 0; k < n && out.size() < (size_t(1) << 28); ++k) out += s;
+  }
+  return ctx->intern(out);
+}
+
 vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::vector<FormatArg> fa = formatArgs(args, nargs);
   std::vector<FormatIssue> issues;

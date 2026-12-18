@@ -1,0 +1,24 @@
+//@ args: --run
+// absdelta (LRM 5.10.3.4) in a digital process: an event at initialization, on an enable
+// that turns non-zero, every `delta` of change (located by interpolation inside a step,
+// so the ramp's events land at 2.5 ns and 5 ns), and on a reversal larger than expr_tol.
+//! analysis tran
+//! time 0, 4n, 6n, 8n
+//! wave V(p) = 0.0, 0.4, 0.6, 0.3
+//! print none
+`timescale 1ns/1fs
+`include "disciplines.vams"
+module absdelta_events(p);
+  inout p; electrical p;
+  integer en, n, m;
+  initial begin en = 0; n = 0; m = 0; #1 en = 1; end
+  always @(absdelta(V(p), 0.25, 1p, 1u)) begin
+    n = n + 1;
+    $display("event %0d at %0.4f ns, V(p) = %0.4f", n, $realtime, V(p));
+  end
+  always @(absdelta(V(p), 10.0, 1p, 1u, en)) m = m + 1;
+  analog begin
+    @(final_step) $strobe("n = %0d, m = %0d", n, m);
+    I(p) <+ 0.0;
+  end
+endmodule

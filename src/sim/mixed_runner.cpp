@@ -457,12 +457,12 @@ struct Mixed {
 
   // A2D events of the tentative solution: an analog counter above what the last final
   // solution had (and not delivered yet) is an event at the tick nearest the solution.
-  void deliverEvents() {
+  void deliverEvents(bool sameTime = false) {
     std::span<const double> now = cells.evaluated();
     std::span<double> base = cells.accepted();
     for (size_t k = 0; k < links.events.size(); ++k) {
       const MixedLinks::Link& l = links.events[k];
-      if (l.cell >= now.size()) continue;
+      if (l.cell >= now.size() || (sameTime && !l.sameTime)) continue;
       double count = now[l.cell] - std::max(base[l.cell], delivered[k]);
       if (!(count > 0)) continue;
       delivered[k] = now[l.cell];
@@ -481,8 +481,10 @@ struct Mixed {
         stopRun = true;
         break;
       }
-      if (digitalChanged() && acc)
+      if (digitalChanged() && acc) {
         if (!solve(*acc)) return false;
+        deliverEvents(true);   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
+      }
     }
     return true;
   }

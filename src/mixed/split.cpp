@@ -11,6 +11,8 @@
 // `mx$a<k>`, triggered by the count in `mx$c<k>`; a digital event in an analog event
 // control is counted by `mx$n<k>` in the digital program and seen as the flag `mx$f<k>`.
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 
@@ -1061,6 +1063,19 @@ struct Splitter {
   void copyRange(Rewriter& rw, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
     for (uint32_t t = a; t <= b; ++t) to.push_back(rw.orig(t));
   }
+  // The same, for an expression the analog program evaluates for the digital one: a
+  // discrete value it reads becomes its D2A cell `name$mxd`.
+  void copyRangeD2A(Rewriter& rw, ModuleInfo& m, std::unordered_set<std::string>& inputs, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
+    for (uint32_t t = a; t <= b; ++t) {
+      DeclInfo* d = ts.kind(t) == TK::Identifier && ts.kind(t + 1) != TK::LParen ? find(m, t) : nullptr;
+      if (d && discreteRead(*d)) {
+        inputs.insert(text(t));
+        to.push_back(rw.ident(text(t) + "$mxd"));
+      } else {
+        to.push_back(rw.orig(t));
+      }
+    }
+  }
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
     if (isWreal(d)) return TK::KwReal;
@@ -1641,7 +1656,7 @@ struct Splitter {
         if (!ex || kind(ex) != NodeKind::Call || !isAnalogEventFn(text(mainTok(ex)))) return;
         int id = ++e.counter;
         eventIds.emplace_back(n, id);
-        std::string cnt = "mx$c" + std::to_string(id);
+        std::string cnt = (text(mainTok(ex)) == "absdelta" ? "mx$e" : "mx$c") + std::to_string(id);
         addDecl(rw, e.declsA, TK::KwInteger, cnt);
         e.postA.push_back(rw.punct(TK::At));
         e.postA.push_back(rw.punct(TK::LParen));
@@ -1651,7 +1666,7 @@ struct Splitter {
         size_t nargs = list(ex).size();
         uint32_t close = exprEnd(ex);
         if ((fn == "cross" && nargs < 3) || (fn == "above" && nargs < 2)) {
-          copyRange(rw, e.postA, mainTok(ex), close - 1);
+          copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex), close - 1);
           if (fn == "cross" && nargs < 2) {
             e.postA.push_back(rw.punct(TK::Comma));
             e.postA.push_back(rw.intLit(0));
@@ -1659,8 +1674,30 @@ struct Splitter {
           e.postA.push_back(rw.punct(TK::Comma));
           e.postA.push_back(rw.tok(TK::RealLiteral, "1.0e-12"));
           e.postA.push_back(rw.orig(close));
+        } else if (fn == "absdelta") {   // allowed in the analog program only under this name (sema: LRM 5.10.3.4)
+          e.postA.push_back(rw.ident("absdelta$a2d"));
+          // A time_tol below the time precision is the precision (5.10.3.4:1002).
+          std::span<const uint32_t> args = list(ex);
+          double precision = 0.0;
+          for (const TokenStream::Mark& mk : ts.marks)
+            if (mk.kind == TokenStream::Mark::Timescale && mk.token <= mainTok(ex)) precision = std::pow(10.0, mk.b);
+          if (args.size() >= 3 && precision > 0.0) {
+            uint32_t a2 = exprStart(args[2]), e2 = exprEnd(args[2]);
+            copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex) + 1, a2 - 1);
+            e.postA.push_back(rw.ident("max"));
+            e.postA.push_back(rw.punct(TK::LParen));
+            copyRangeD2A(rw, m, inputs, e.postA, a2, e2);
+            e.postA.push_back(rw.punct(TK::Comma));
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%.17g", precision);
+            e.postA.push_back(rw.tok(TK::RealLiteral, buf));
+            e.postA.push_back(rw.punct(TK::RParen));
+            copyRangeD2A(rw, m, inputs, e.postA, e2 + 1, close);
+          } else {
+            copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex) + 1, close);
+          }
         } else {
-          copyRange(rw, e.postA, mainTok(ex), close);
+          copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex), close);
         }
         e.postA.push_back(rw.punct(TK::RParen));
         e.postA.push_back(rw.ident(cnt));
@@ -1671,7 +1708,6 @@ struct Splitter {
         e.postA.push_back(rw.punct(TK::Semi));
       }
     };
-    (void)inputs;
     (void)analogSide;
     walkDigitalItem(m, item, &visit);
   }

@@ -176,6 +176,7 @@ struct ContAssign {
   LogicVec last;                      // the value last scheduled or driven
   bool hasLast = false;
   bool isPort = false;                // a port connection: passes strengths through
+  bool collapsed = false;             // an input port collapsed onto its actual (12.3.10): never evaluated, drives nothing
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
   bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks

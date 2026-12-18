@@ -149,6 +149,30 @@ from a file, points sorted, densities times coeff^2).
   `VAMSC_CFG_LANES_LOOPS=0` is the old rule.
 * `vamsc-bench --source ladder:N | lfsr:N:CYCLES` prints the sources of these measurements.
 
+## M4: input ports collapsed onto their actuals (IEEE 1364-2005 12.3.10)
+
+An input port connected to a whole net or vector variable of its own width is one object
+with it (`Sim::collapseInputPorts`, src/run/digital_stmt.cpp, after binding): no
+continuous assignment between the two, so a change reaches the module's processes in the
+event that made it (an assignment per port cost an event, an evaluation and a net
+resolution per change). Output and inout ports on whole nets were already collapsed. The
+port stays an assignment (`ContAssign::collapsed` false) where it must stay a net of its
+own: other drivers on it (port coercion), a pass switch, force/assign on either side, a
+port type other than wire/tri, a net delay, specify paths in the module, `$sdf_annotate`
+(PORT/INTERCONNECT delays) or `$dumpports` (drivers inside vs outside, 18.4.3.2) in the
+design, a VPI application. `VAMSC_PORT_COLLAPSE=0` turns it off (measurement switch).
+
+Event order: a process woken by the actual's change now runs in the same pass of the
+active region as the module's own reaction to it (11.4.2 leaves that order open); two
+goldens of tests/backend lost a duplicate `$strobe` line (same values, one wake-up less).
+Verilog suite: `--via=run` and `--via=exe`, collapse on vs off: 0 verdicts changed,
+`--compare-via` 0 differ (1274 fixtures, 1141 pass; 781 run again via exe); verilog-ams/
+the same (648, 446 pass; 0 changed, 0 differ).
+
+LFSR (`vamsc-bench --source lfsr:512:2000`, dev build, `./program` user time, best of 3,
+load 1.9): 0.434 s -> 0.318 s (1.36x). callgrind, 200 cycles: 412.8 M -> 340.4 M
+instructions.
+
 ## Limits / not done
 
 * Digital: one compiled body per module shared by its instances, instance state in

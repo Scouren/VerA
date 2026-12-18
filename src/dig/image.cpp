@@ -108,7 +108,7 @@ template <class A, class Fn> void fields(A&, Driver& d, Fn&& f) { F(d.obj, d.ele
 template <class A, class Fn>
 void fields(A&, ContAssign& c, Fn&& f) {
   F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.pending, c.isReal, c.generation);
-  F(c.last, c.hasLast, c.isPort, c.srcObj, c.pathOut, c.sdfDelay, c.sdfTicks[0], c.sdfTicks[1], c.sdfTicks[2], c.pendActive, c.pendAt, c.pendSrc);
+  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.sdfTicks[0], c.sdfTicks[1], c.sdfTicks[2], c.pendActive, c.pendAt, c.pendSrc);
   F(c.driven, c.hasDriven);
 }
 template <class A, class Fn>

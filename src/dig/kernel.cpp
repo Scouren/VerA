@@ -1041,7 +1041,7 @@ void Kernel::buildFastAssigns() {
   if (!program) return;
   for (uint32_t id = 0; id < assigns.size(); ++id) {
     const ContAssign& a = assigns[id];
-    if (a.delays != 0 || a.sdfDelay || a.pathOut != kNone32 || a.isReal || a.drivers.size() != 1) continue;
+    if (a.collapsed || a.delays != 0 || a.sdfDelay || a.pathOut != kNone32 || a.isReal || a.drivers.size() != 1) continue;
     if (a.expr >= program->numExprs || !program->exprs[a.expr]) continue;
     const Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32 || dr.lo != 0 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty()) continue;
@@ -1601,6 +1601,7 @@ void Kernel::start() {
   // in source order.
   assignPending_.assign(assigns.size(), 0);
   for (uint32_t i = 0; i < assigns.size(); ++i) {
+    if (assigns[i].collapsed) continue;   // an input port collapsed onto its actual (Sim::collapseInputPorts)
     assignPending_[i] = 1;
     Event ev;
     ev.kind = Event::EvalAssign;

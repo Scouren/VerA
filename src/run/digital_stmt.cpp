@@ -66,7 +66,8 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
       break;
     }
     case NodeKind::SpecifyBlock:
-      break;   // path delays and timing checks: see docs/notes/lang-digital.md
+      bindSpecify(scope, node);
+      break;
     default:
       break;
   }
@@ -573,6 +574,12 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
         emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);   // flags 1: pop the temporary
         return;
       }
+      static constexpr std::string_view kTimingChecks[] = {"$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange"};
+      for (std::string_view t : kTimingChecks)
+        if (name == t) {
+          errTok(DiagId::DigNotAllowed, nameTok).arg("the timing check `" + std::string(name) + "`").arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+          return;
+        }
       errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`");
       return;
     }
@@ -584,6 +591,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
       bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
     }
     sysTaskArgs = saved;
+    checkSystemCall(call, id, bound);
     emit(code, SOp::SysTask, scope, node, id, addExtra(bound), call);
     return;
   }
@@ -673,10 +681,7 @@ uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0,
         break;
       case LOp::IdxPart:
         if (evalInt(l.a, i)) {
-          bool descending = o.range.left >= o.range.right;
-          int64_t lowIndex = l.b ? i - int64_t(l.width) + 1 : i;        // the numerically lowest index of the part
-          int64_t highIndex = lowIndex + int64_t(l.width) - 1;
-          d.lo = static_cast<int32_t>(descending ? lowIndex - o.range.right : int64_t(o.range.right) - highIndex);
+          d.lo = static_cast<int32_t>(std::clamp<int64_t>(o.range.indexedLow(i, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
         } else {
           d.obj = kNone32;
         }

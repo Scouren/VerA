@@ -112,7 +112,7 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     case EOp::BitSel: {
       int64_t i = 0;
       if (!evalInt(e.b, i)) return bit(Bit::X);
-      Dim r{static_cast<int32_t>(d_.extra[e.c]), static_cast<int32_t>(d_.extra[e.c + 1])};
+      Dim r = dimAt(d_.extra, e.c);
       int64_t off = r.offset(i);
       if (off < 0) return bit(Bit::X);
       return bit(evalVec(e.a).bit(static_cast<uint32_t>(off)));
@@ -122,11 +122,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     case EOp::IdxPartSel: {
       int64_t i = 0;
       if (!evalInt(e.b, i)) return LogicVec::filled(e.width, Bit::X);
-      int32_t left = static_cast<int32_t>(d_.extra[e.c]), right = static_cast<int32_t>(d_.extra[e.c + 1]);
-      bool down = d_.extra[e.c + 2] != 0, descending = left >= right;
-      int64_t lowIndex = down ? i - int64_t(e.width) + 1 : i, highIndex = lowIndex + int64_t(e.width) - 1;
-      int64_t lo = descending ? lowIndex - right : int64_t(right) - highIndex;
-      return lv::select(evalVec(e.a), lo, e.width);
+      Dim r = dimAt(d_.extra, e.c);
+      return lv::select(evalVec(e.a), r.indexedLow(i, e.width, d_.extra[e.c + 4] != 0), e.width);
     }
     case EOp::Concat: {
       std::vector<LogicVec> parts;

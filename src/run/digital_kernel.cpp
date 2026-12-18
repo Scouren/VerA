@@ -233,6 +233,9 @@ void Sim::notify(uint32_t obj) {
       case Watch::Monitor:
         monitorDirty = true;
         break;
+      case Watch::Timing:
+        timingEvent(w.id);
+        break;
     }
   }
   if (stale) {
@@ -976,6 +979,9 @@ void Sim::execute(Event& ev) {
     case Event::Finish:
       finished = true;
       return;
+    case Event::TimingTimer:
+      timingTimer(ev.a, ev.gen);
+      return;
   }
 }
 
@@ -1048,6 +1054,9 @@ int Sim::run() {
     void endOfSlot() { s.checkMonitors(); }
   } client{*this};
   if (!finished) sched.run(client);
+  // $finish ends the time step: what $monitor and the dump would have seen at its end
+  // is still shown (17.1.3, 18.1).
+  if (finished) checkMonitors();
   flushFiles();
   return exitCode;
 }

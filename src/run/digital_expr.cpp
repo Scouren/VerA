@@ -140,8 +140,8 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
       return bad();
     }
     l.op = LOp::Part;
-    l.a = static_cast<uint32_t>(static_cast<int32_t>(descending ? lsb - o.range.right : int64_t(o.range.right) - lsb));
-    l.width = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(msb > lsb ? msb - lsb : lsb - msb) + 1, 1u << 26));
+    l.a = static_cast<uint32_t>(static_cast<int32_t>(std::clamp<int64_t>(o.range.partLow(lsb), INT32_MIN / 2, INT32_MAX / 2)));
+    l.width = static_cast<uint32_t>(std::min<elab::I128>((msb > lsb ? (elab::I128)msb - lsb : (elab::I128)lsb - msb) + 1, 1 << 26));
     lvals.push_back(l);
     return static_cast<uint32_t>(lvals.size() - 1);
   }

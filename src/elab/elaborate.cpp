@@ -932,7 +932,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         break;
       case NodeKind::Ident:
       case NodeKind::Declarator: {
-        if (kind(c) == NodeKind::Declarator && !ast.list(NodeId(c)).empty() && kind(ast.list(NodeId(c))[0]) == NodeKind::Member) break;   // Verilog-AMS `electrical inst.net = v;`: out of context (src/hier)
+        if (k == NodeKind::NetDecl && kind(c) == NodeKind::Declarator && ast.list(NodeId(c)).size() == 2 && kind(ast.list(NodeId(c))[0]) == NodeKind::Member) break;   // Verilog-AMS `electrical inst.net = v;`: out of context (src/hier)
         Decl o = proto;
         uint32_t init = 0;
         if (kind(c) == NodeKind::Declarator)

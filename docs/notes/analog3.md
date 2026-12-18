@@ -107,3 +107,16 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   two different ones on a net: VA1303); a value is a hierarchical nodeset: the one written
   highest in the hierarchy wins, over the net's own. Such declarations are not copied into
   the flat module. Not done for connect-module insertion (`src/mixed/connect.cpp`).
+
+## Indirect branch assignments (LRM 5.6.7)
+
+* Parser: `target : f == g;` is a Contribution whose main token is the `:` (its rhs the
+  `==` expression). Sema (`indirectStmt`): HIR `Contribute` with c = 1 and value `f - g`.
+  Rules: the target is `V(...)`/`I(...)` (VA0306); the left side of the equation is a
+  branch probe or ddt/idt of one, the right side any expression (VA0318); not under an
+  event control, a loop, a run-time condition or a condition that calls analysis()
+  (VA0625); a branch assigned indirectly takes no direct contribution (VA0306).
+* Lowering: the branch gets a flow unknown (as for a potential source) and
+  `contrib_indirect pos, neg, value`; the interpreter makes `value` the equation of that
+  unknown (BranchSum mode 3), its flow entering the node equations. The back end refuses
+  the op (cfgKernelGap: "an indirect branch assignment").

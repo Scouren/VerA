@@ -47,6 +47,7 @@ struct Ctx {
   bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
   uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
+  uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
 
 class Analyzer {
@@ -2257,11 +2258,13 @@ class Analyzer {
           ++inner.condDepth;
           inner.condTok = ast_.mainToken(n);
         }
+        if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
         HStmtId thenS = stmt(v.thenStmt(), inner);
         uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), inner).v : kNone32;
         return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
       }
       case NodeKind::Contribution: {
+        if (c_.ts.kind(ast_.mainToken(n)) == TK::Colon) return indirectStmt(n, c);
         if (c.mode != Ctx::Analog) {
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
@@ -2310,6 +2313,7 @@ class Analyzer {
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        if (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) directPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }
       case NodeKind::Assign:
@@ -2323,6 +2327,93 @@ class Analyzer {
         unimplemented(n);
         return addStmt(HStmtKind::Error, 0, 0, 0, n);
     }
+  }
+
+  // ---- indirect branch assignments (LRM 5.6.7): `V(out) : V(in) == 0;` --------------------
+  struct BranchUse {
+    uint32_t pos, neg;
+    NodeId node;
+  };
+  std::vector<BranchUse> directPairs_, indirectPairs_;
+  bool callsAnalysis(HExprId e) const {
+    if (!e.valid() || isError(e)) return false;
+    if (m_.op(e) == HOp::Call) {
+      if (static_cast<Builtin>(m_.a(e)) == Builtin::Analysis) return true;
+      uint32_t x = m_.b(e);
+      for (uint32_t i = 0; i < m_.extra[x]; ++i)
+        if (callsAnalysis(HExprId(m_.extra[x + 1 + i]))) return true;
+      return false;
+    }
+    if (m_.op(e) == HOp::Select)
+      return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.extra[m_.b(e)])) || callsAnalysis(HExprId(m_.extra[m_.b(e) + 1]));
+    switch (info(m_.op(e)).shape) {
+      case HShape::Unary: return callsAnalysis(HExprId(m_.a(e)));
+      case HShape::Binary: return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.b(e)));
+      default: return false;
+    }
+  }
+  bool isProbe(HExprId e) const {
+    HOp op = m_.op(e);
+    if (op == HOp::Potential || op == HOp::Flow || op == HOp::PortFlow) return true;
+    if (op == HOp::IntToReal || op == HOp::Neg) return isProbe(HExprId(m_.a(e)));
+    if (op == HOp::Call) {
+      Builtin b = static_cast<Builtin>(m_.a(e));
+      uint32_t x = m_.b(e);
+      return (b == Builtin::Ddt || b == Builtin::Idt || b == Builtin::Idtmod) && m_.extra[x] >= 1 && isProbe(HExprId(m_.extra[x + 1]));
+    }
+    return false;
+  }
+  HStmtId indirectStmt(NodeId n, Ctx& c) {
+    uint32_t colon = ast_.mainToken(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (inAnalogInitial(c, DiagSpan::token(colon), "an indirect branch assignment")) return err();
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(colon)).arg("an indirect branch assignment").arg("a digital process");
+      return err();
+    }
+    if (c.eventTok != 0 || c.loopTok != 0 || c.condDepth > 0 || c.analysisTok != 0) {   // LRM 5.6.7: not conditional, not under analysis()
+      uint32_t why = c.eventTok ? c.eventTok : c.loopTok ? c.loopTok : c.condDepth > 0 ? c.condTok : c.analysisTok;
+      c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(colon)).arg("an indirect branch assignment")
+          .arg(c.eventTok ? "an event-controlled statement" : c.analysisTok && !c.condDepth ? "a statement conditional on analysis()" : "a conditionally executed statement")
+          .secondary(DiagSpan::token(why), "here").note("an indirect branch assignment is an equation of the system: it holds at every point (LRM 5.6.7)");
+      return err();
+    }
+    NodeId targetNode = ast_.lhsNode(n);
+    HExprId target = errorExpr(targetNode);
+    if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32) target = accessExpr(targetNode, c);
+    else c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access");
+    if (!isError(target) && m_.op(target) != HOp::Potential && m_.op(target) != HOp::Flow) {
+      c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("an indirect assignment names a branch: `V(a, b)` or `I(a, b)`");
+      target = errorExpr(targetNode);
+    }
+    NodeId eq = unwrap(ast_.rhsNode(n));
+    if (ast_.kind(eq) != NodeKind::Binary || c_.ts.kind(ast_.mainToken(eq)) != TK::EqEq) {
+      c_.diags.report(DiagId::SemaWrongContext, span(eq)).arg("this expression").arg("an indirect branch assignment, which takes an equation `f == g` (LRM 5.6.7)");
+      return err();
+    }
+    HExprId l = expr(ast_.lhsNode(eq), c), r = expr(ast_.rhsNode(eq), c);
+    if (isError(l) || isError(r) || isError(target)) return err();
+    if (!isProbe(l)) {
+      c_.diags.report(DiagId::SemaWrongContext, span(ast_.lhsNode(eq))).arg("this expression").arg("the left side of an indirect assignment's equation (LRM 5.6.7)")
+          .label("not a branch probe").help("write a probe such as `V(in)`, or `ddt(V(in))`, on the left of `==`");
+      return err();
+    }
+    l = toReal(l);
+    r = toReal(r);
+    if (isError(l) || isError(r)) return err();
+    HExprId value = add(HOp::Sub, Type::Real, l.v, r.v, n);
+    indirectPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
+    return addStmt(HStmtKind::Contribute, target.v, value.v, 1, n);
+  }
+  void checkIndirect() {   // LRM 5.6.7.2: a branch assigned indirectly has no direct contribution
+    auto same = [](const BranchUse& a, const BranchUse& b) { return (a.pos == b.pos && a.neg == b.neg) || (a.pos == b.neg && a.neg == b.pos); };
+    for (const BranchUse& d : directPairs_)
+      for (const BranchUse& i : indirectPairs_)
+        if (same(d, i)) {
+          c_.diags.report(DiagId::SemaContribTarget, span(d.node)).label("this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)")
+              .secondary(span(i.node), "the indirect assignment");
+          return;
+        }
   }
 
   // Loops and case statements of an analog block (LRM 5.8.3, 5.9).
@@ -3431,7 +3522,7 @@ class Analyzer {
               continue;
             }
             if (ast_.kind(NodeId(id)) == NodeKind::Member ||
-                (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty() && ast_.kind(NodeId(ast_.list(NodeId(id))[0])) == NodeKind::Member)) {
+                (ast_.kind(NodeId(id)) == NodeKind::Declarator && ast_.list(NodeId(id)).size() == 2 && ast_.kind(NodeId(ast_.list(NodeId(id))[0])) == NodeKind::Member)) {
               c_.diags.report(DiagId::SemaUnknownName, span(NodeId(id))).arg("instance net").arg(std::string(text(ast_.firstToken(NodeId(id)))) + "...")
                   .label("an out-of-context declaration names a net of an instance of this module (LRM 3.10)");
               continue;
@@ -3673,6 +3764,7 @@ class Analyzer {
     }
 
     applyNodesets();
+    checkIndirect();
     // End-of-module checks.
     checkAttributes(node);
     for (HNet& net : m_.nets) {

@@ -98,7 +98,7 @@ NODE(ConfigUse,         "use",        N,  U,  false, lang::Digital)  // lhs = ce
 NODE(Block,             "block",      RB, RE, false, lang::All)      // begin [Label] [declarations] statements end; a lone `;` is an empty block
 NODE(If,                "if",         N,  N,  false, lang::All)      // lhs = condition; rhs = then
 NODE(IfElse,            "if-else",    N,  P,  false, lang::All)      // lhs = condition; rhs = (then, else)
-NODE(Contribution,      "contrib",    N,  N,  false, lang::Analog)   // lhs = target; rhs = value
+NODE(Contribution,      "contrib",    N,  N,  false, lang::Analog)   // lhs = target; rhs = value (main `:`: an indirect assignment, rhs the `==` expression)
 NODE(Assign,            "assign",     N,  N,  false, lang::All)      // blocking `=`; rhs may be an IntraAssign
 NODE(NonBlockingAssign, "nb-assign",  N,  N,  false, lang::Digital)  // `<=`; rhs may be an IntraAssign
 NODE(ParBlock,          "fork",       RB, RE, false, lang::Digital)  // fork [Label] [declarations] statements join

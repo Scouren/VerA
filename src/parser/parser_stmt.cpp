@@ -294,6 +294,9 @@ uint32_t Parser::parseAssignOrCall() {
   uint32_t op = pos_;
   NodeKind kind;
   if (at(TK::Contrib)) kind = NodeKind::Contribution;
+  // An indirect branch assignment (LRM 5.6.7): `V(out) : V(in) == 0;` is a Contribution
+  // whose main token is the `:` and whose value is the `==` expression.
+  else if (analogLang() && at(TK::Colon) && (ast_.kind(NodeId(target)) == NodeKind::Call || ast_.kind(NodeId(target)) == NodeKind::HierCall)) kind = NodeKind::Contribution;
   else if (at(TK::Assign)) kind = NodeKind::Assign;
   else if (at(TK::Le)) kind = NodeKind::NonBlockingAssign;
   else if (at(TK::Semi) && ast_.kind(NodeId(target)) != NodeKind::Concat) {   // task_name; or task_name(arguments);

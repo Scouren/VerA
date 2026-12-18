@@ -745,7 +745,8 @@ struct Lowering {
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
       if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
       HExprId target(h.stmts.at<HModule::SA>(s));
-      (h.op(target) == HOp::Flow ? use(target).flow : use(target).potential) = true;
+      bool indirect = h.stmts.at<HModule::SC>(s) == 1;   // its flow is an unknown, like a potential source's
+      (h.op(target) == HOp::Flow && !indirect ? use(target).flow : use(target).potential) = true;
     }
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
       if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
@@ -928,6 +929,10 @@ struct Lowering {
         HExprId target(a);
         uint32_t value = expr(HExprId(bb));
         double sign = 1.0;
+        if (c == 1) {   // indirect (LRM 5.6.7): the equation of the branch's flow unknown
+          b.effect(AOp::ContribIndirect, h.a(target), h.b(target), value, origin);
+          break;
+        }
         if (uint32_t key = keyOf(target, sign); key != kNone32) {
           if (sign < 0) value = b.value(AOp::Neg, Type::Real, value, kNone32, kNone32, origin);
           b.effect(AOp::ContribKeyed, key, h.op(target) == HOp::Flow ? 1u : 0u, value, origin);

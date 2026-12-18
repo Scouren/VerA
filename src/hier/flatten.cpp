@@ -991,7 +991,7 @@ class Flattener {
   }
   static bool oocName(const Ast& a, NodeId x) {
     if (a.kind(x) == NodeKind::Member) return true;
-    return a.kind(x) == NodeKind::Declarator && !a.list(x).empty() && a.kind(NodeId(a.list(x)[0])) == NodeKind::Member;
+    return a.kind(x) == NodeKind::Declarator && a.list(x).size() == 2 && a.kind(NodeId(a.list(x)[0])) == NodeKind::Member;
   }
   void readOutOfContext() {
     for (uint32_t s = 0; s < d.scopes.size(); ++s) {

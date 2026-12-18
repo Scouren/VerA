@@ -20,6 +20,7 @@ std::string amirKernelGap(const AmirModule& m) {
       case AOp::CallOp: return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
       case AOp::Load:
       case AOp::Store: return "a variable that keeps its value from one point to the next";
+      case AOp::ContribIndirect: return "an indirect branch assignment (LRM 5.6.7)";
       case AOp::FlowUnknown: return "a branch flow that is an unknown (a potential contribution or a current probe)";
       case AOp::FlowProbe: return "reading the flow of a branch (`I(a,b)` on the right-hand side)";
       case AOp::ContribKeyed:
@@ -390,6 +391,9 @@ struct AmirMachine::Impl {
           case AOp::ContribPotential:
             contribute(i, inst, op == AOp::ContribFlow);
             break;
+          case AOp::ContribIndirect:
+            contributeIndirect(i, inst);
+            break;
           case AOp::JacResist:
           case AOp::JacReact:
             if (self.trace) r.jacInsts.push_back(MachineResult::JacInst{inst.a, inst.b, op == AOp::JacReact, val[inst.c]});
@@ -727,6 +731,26 @@ struct AmirMachine::Impl {
     }
   }
 
+  // An indirect branch assignment (LRM 5.6.7): `value` (f - g) is the equation of the
+  // branch's flow unknown (mode 3); the flow enters the node equations like any other.
+  void contributeIndirect(uint32_t i, const ir::Inst& inst) {
+    double v = self.val_[inst.c];
+    if (self.trace) r.contributions.push_back(MachineResult::Contribution{i, false, inst.a, inst.b, v});
+    const double* t = tangents ? T(inst.c) : nullptr;
+    double sign = 1.0;
+    uint32_t k = flowOf(inst.a, inst.b, sign);
+    if (k == kNone32) return;   // lowering gives every indirectly assigned branch a flow unknown
+    BranchSum& bs = branch[k];
+    if (bs.mode != 3) {
+      bs.mode = 3;
+      bs.value = 0.0;
+      bs.tangent.assign(tangents ? nU : 0, 0.0);
+    }
+    bs.value += v;
+    if (t)
+      for (size_t u = 0; u < nU; ++u) bs.tangent[u] += t[u];
+  }
+
   // A contribution to a keyed branch: its branch equation if its flow is an unknown,
   // else the node equations of its nets and its own probe.
   void contributeKeyed(uint32_t i, const ir::Inst& inst) {
@@ -791,6 +815,12 @@ struct AmirMachine::Impl {
       if (tangents) unit[row] = 1.0;
       stamp(f.pos, f.neg, flow, tangents ? unit.data() : nullptr);
       bool potentialEquation = bs.mode == 2 || (bs.mode == 0 && f.probeOnly);
+      if (bs.mode == 3) {   // indirect: f - g = 0
+        r.residual[row] = bs.value;
+        if (tangents && bs.tangent.size() == nU)
+          for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] += bs.tangent[u];
+        continue;
+      }
       if (potentialEquation) {
         r.residual[row] = potential(f.pos) - potential(f.neg) - bs.value;
         if (tangents) {

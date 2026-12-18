@@ -146,6 +146,7 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
         break;
       case AOp::ContribKeyed:
       case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
+      case AOp::ContribIndirect: return "an indirect branch assignment (LRM 5.6.7)";
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -577,6 +578,7 @@ struct CfgDeps {
       case AOp::ParamCheck:
       case AOp::ContribKeyed:     // refused by cfgKernelGap
       case AOp::FlowProbeKeyed:
+      case AOp::ContribIndirect:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1859,6 +1861,7 @@ class CfgFn {
       }
       case AOp::ContribKeyed:     // refused by cfgKernelGap
       case AOp::FlowProbeKeyed: return fail("several branches over one pair of nets");
+      case AOp::ContribIndirect: return fail("an indirect branch assignment");   // refused by cfgKernelGap
       case AOp::Count_:
       case AOp::None_: return;
     }

@@ -207,7 +207,7 @@ enum class HStmtKind : uint8_t {
   SignalAssignNB,  // a = NetId, b = value            (non-blocking `<=`)
   AssignIndex,     // a = VarId (an array), b = value, c = index expr
   While,           // a = condition, b = body          (for, while and repeat all become this)
-  SysTask,         // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument); c = 1 in an analog initial block
+  SysTask,         // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument); c = 1 in an analog initial block, 2 the end-of-evaluation check of an armed $monitor
   Event,           // a = condition (event functions joined by `or`), b = the controlled statement
 };
 

@@ -70,6 +70,9 @@ constexpr uint16_t kTangent = 2;
 // kInitialTask (AMIR `systask`): the task is in an analog initial block (LRM 5.2.1), so a
 // report names initialization in place of the time (LRM 9.7.1, 9.7.3).
 constexpr uint16_t kInitialTask = 4;
+// kMonitorEmit (AMIR `systask` of $monitor / $fmonitor): the check at the end of the body
+// that reports a changed argument list (LRM 9.4.1); the statement itself only arms it.
+constexpr uint16_t kMonitorEmit = 8;
 
 // The control-flow core: the first four ops of every dialect, in this order.
 constexpr uint8_t kOpPhi = 0, kOpBr = 1, kOpCondBr = 2, kOpRet = 3;

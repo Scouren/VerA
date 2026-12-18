@@ -184,6 +184,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
+  ctx->initialStop = ctx->initialError = false;
   ctx->files = ctx->filesAccepted;
   ctx->text.clear();
   ctx->strobeText.clear();
@@ -196,6 +197,11 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
 }
 
 void vams_ctx_end(vams_ctx* ctx) {
+  // LRM 9.7.1, 9.7.3: after $finish, $stop, $fatal or $error in an analog initial block no
+  // simulation follows: the analog block's strobes of this evaluation are dropped, and an
+  // $error ends the run as a failure.
+  if (ctx->initialStop || ctx->initialError) ctx->strobeText.clear();
+  if (ctx->initialError && !ctx->finish && !ctx->stop) ctx->fatal = true;
   ctx->text += ctx->strobeText;
   ctx->strobeText.clear();
 }
@@ -264,7 +270,34 @@ vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index) { return index < 
 // $display, $write, $strobe, $monitor, $debug (LRM 9.4). $display prints when it is
 // executed, $strobe at the end of the evaluation, $write adds no newline; $debug output
 // is kept apart because it is wanted for every iteration, not only the accepted one.
+// A $monitor check (a site number in `what`): true if the arguments other than times
+// differ from what the site reported last; that is then remembered (LRM 9.4.1).
+static bool monitorChanged(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs, uint32_t first) {
+  uint32_t site = what >> 16;
+  if ((what & 0xff) != VAMS_MONITOR || site == 0) return true;
+  std::string key;
+  for (uint32_t k = first; k < nargs; ++k) {
+    const vams_arg& a = args[k];
+    if (a.flags & VAMS_ARG_TIME) continue;
+    char buf[64];
+    if (a.kind == VAMS_ARG_STRING) key.append(a.string.ptr, a.string.len);
+    else if (a.kind == VAMS_ARG_INTEGER) key += std::to_string(a.integer);
+    else if (a.kind == VAMS_ARG_REAL) key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", a.real)));
+    key += '\x1f';
+  }
+  for (auto& [s, last] : ctx->files.monitors)
+    if (s == site) {
+      if (last == key) return false;
+      last = key;
+      return true;
+    }
+  ctx->files.monitors.emplace_back(site, key);
+  return true;
+}
+
 void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (!monitorChanged(ctx, what, args, nargs, 0)) return;
+  if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0) what = (what & 0xff00) | VAMS_STROBE;   // reported with the strobes
   uint32_t variant = what & 0xff;
   std::vector<FormatArg> fa = formatArgs(args, nargs);
   std::vector<FormatIssue> issues;
@@ -279,6 +312,7 @@ void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32
 
 // $fdisplay, $fwrite, $fstrobe, $fmonitor, $fdebug: the same text, to the file(s) the descriptor names (LRM 9.5.2).
 void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (!monitorChanged(ctx, what, args, nargs, 1)) return;
   uint32_t variant = what & 0xff;
   std::vector<FormatArg> fa = formatArgs(args, nargs, 1);
   std::vector<FormatIssue> issues;
@@ -287,6 +321,37 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   if (variant != VAMS_WRITE) line += '\n';
   if (nargs > 0) fileWrite(ctx, descriptor(args, nargs), line, variant == VAMS_STROBE);
   reportIssues(ctx, displayName(what, true), issues);
+}
+
+void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  std::string at = std::move(ctx->reportAt);
+  ctx->reportAt = "initialization";
+  uint32_t errors = ctx->errors;
+  fn(ctx, what, args, nargs);
+  ctx->reportAt = std::move(at);
+  if (ctx->finish || ctx->stop || ctx->fatal) ctx->initialStop = true;
+  if (ctx->errors != errors) ctx->initialError = true;
+}
+
+int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
+  if (std::isnan(x) || std::isnan(y)) return 0;
+  const char* bad = nullptr;
+  switch (fn) {
+    case VAMS_DOMAIN_SQRT: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;
+    case VAMS_DOMAIN_LN:
+    case VAMS_DOMAIN_LOG: bad = x <= 0.0 ? "the logarithm of a number that is not positive" : nullptr; break;
+    case VAMS_DOMAIN_LN1P: bad = x <= -1.0 ? "ln1p of a number at or below -1" : nullptr; break;
+    case VAMS_DOMAIN_POW: bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0) ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)" : nullptr; break;
+    case VAMS_DOMAIN_ASIN:
+    case VAMS_DOMAIN_ACOS: bad = std::fabs(x) > 1.0 ? "asin or acos of a number outside [-1, 1]" : nullptr; break;
+    case VAMS_DOMAIN_ACOSH: bad = x < 1.0 ? "acosh of a number below 1" : nullptr; break;
+    case VAMS_DOMAIN_ATANH: bad = std::fabs(x) >= 1.0 ? "atanh of a number outside (-1, 1)" : nullptr; break;
+    case VAMS_DOMAIN_MOD: bad = y == 0.0 ? "a modulus by zero" : nullptr; break;
+    default: break;
+  }
+  if (!bad) return 0;
+  if (ctx->failure.empty()) ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
+  return 1;
 }
 
 // $info, $warning, $error, $fatal (LRM 9.7.3): a line with the severity, the message and where the run is.

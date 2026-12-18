@@ -44,7 +44,8 @@ typedef struct vams_str {
 enum vams_arg_kind { VAMS_ARG_REAL = 0, VAMS_ARG_INTEGER = 1, VAMS_ARG_STRING = 2, VAMS_ARG_NULL = 3 /* an omitted argument: `$display(a, , b)` */ };
 enum {
   VAMS_ARG_SIGNED = 1, /* integer: signed (an `integer` variable, 'sd5); unset for 8'hFF */
-  VAMS_ARG_LITERAL = 2 /* string: written as a literal, so a display task reads it as a format */
+  VAMS_ARG_LITERAL = 2, /* string: written as a literal, so a display task reads it as a format */
+  VAMS_ARG_TIME = 4     /* $abstime / $realtime: a $monitor does not report a change of it alone (LRM 9.4.1) */
 };
 
 /* One argument of a system task or function. */
@@ -191,6 +192,10 @@ typedef void vams_sys_task_fn(vams_ctx* ctx, uint32_t what, const vams_arg* args
 
 /* what = variant | radix << 8, radix one of 'd' 'b' 'o' 'h' (0 is 'd'): $displayb is VAMS_DISPLAY | 'b' << 8. */
 enum vams_display_variant { VAMS_DISPLAY = 0, VAMS_WRITE = 1, VAMS_STROBE = 2, VAMS_MONITOR = 3, VAMS_DEBUG = 4 };
+/* VAMS_MONITOR with a site number in bits 16..31 of `what` (nonzero): the monitor's check at the
+ * end of an evaluation. It prints only when an argument other than a time (VAMS_ARG_TIME)
+ * differs from what this site printed last (accepted points only); $monitor's text comes
+ * with the strobes. Without a site number, $monitor prints like $display. */
 vams_sys_task_fn vams_sys_display;  /* $display $write $strobe $monitor $debug and their b/o/h forms (LRM 9.4) */
 vams_sys_task_fn vams_sys_fdisplay; /* $fdisplay $fwrite $fstrobe $fmonitor $fdebug: args[0] is the descriptor (LRM 9.5.2) */
 enum vams_severity { VAMS_INFO = 0, VAMS_WARNING = 1, VAMS_ERROR = 2, VAMS_FATAL = 3 };
@@ -201,6 +206,21 @@ enum vams_file_control { VAMS_FCLOSE = 0, VAMS_FFLUSH = 1 };
 vams_sys_task_fn vams_sys_file;     /* what = vams_file_control; args[0] is the descriptor */
 enum vams_solver { VAMS_DISCONTINUITY = 0, VAMS_BOUND_STEP = 1 };
 vams_sys_task_fn vams_sys_solver;   /* what = vams_solver (LRM 9.17.1, 9.17.2) */
+
+/* Domain errors (LRM 4.2.4, 4.3.2): a math function outside its domain or a modulus by
+ * zero. Returns 1 (and sets the context's failure, which ends the run) if (x, y) is outside
+ * the domain of `fn`, else 0. Called before the operation by every evaluation a runner
+ * makes (`vamsc --run`, an emitted testbench executable); not by OSDI or device-library
+ * evaluations, which compute values there. */
+/* A system task of an analog initial block (LRM 5.2.1, 9.7.1, 9.7.3): calls fn with the
+ * report naming "initialization" in place of the time; a $finish, $stop or $fatal, or an
+ * $error, it makes is recorded, and vams_ctx_end then drops the evaluation's strobes (no
+ * simulation follows) and makes an $error a failure (fatal). */
+void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs);
+
+enum vams_domain_fn { VAMS_DOMAIN_SQRT = 0, VAMS_DOMAIN_LN, VAMS_DOMAIN_LOG, VAMS_DOMAIN_LN1P, VAMS_DOMAIN_POW, VAMS_DOMAIN_ASIN,
+                      VAMS_DOMAIN_ACOS, VAMS_DOMAIN_ACOSH, VAMS_DOMAIN_ATANH, VAMS_DOMAIN_MOD };
+int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y);
 
 /* $table_model (LRM 9.21): args = (N, mode, M, the N inputs, then mode 0: the file name;
  * mode 1: M arrays, each as its length and elements; last: the control string, "" if

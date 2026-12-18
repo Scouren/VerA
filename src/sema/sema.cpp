@@ -2508,6 +2508,7 @@ class Analyzer {
       if (isError(f)) return errorExpr(n);
       if (m_.type(f) != Type::String || (!isStringLiteral(f) && m_.op(f) != HOp::ParamRef)) return bad(a0, "must be an array or a file name (a string literal or string parameter)");
       file = true;
+      elems.push_back(f);
     }
     if (!file) {
       if (elems.size() < 2 || elems.size() % 2 != 0) return bad(a0, "must hold (frequency, power) pairs");
@@ -2524,16 +2525,24 @@ class Analyzer {
           freqs.push_back(fq);
         }
     }
+    HExprId name = add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern("")).v, 0, n);
     if (args.size() == 2) {
       HExprId nm = expr(NodeId(args[1]), c);
       if (!isError(nm) && m_.type(nm) != Type::String) return bad(NodeId(args[1]), "name must be a string");
+      if (!isError(nm)) name = nm;
     }
     if (c.mode != Ctx::Analog) {
       c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`" + std::string(fname) + "`").arg("this context");
       return errorExpr(n);
     }
     if (inAnalogInitial(c, span(n), "the small-signal function `" + std::string(fname) + "`")) return errorExpr(n);
-    return realImm(0.0, n);   // no small-signal analysis evaluates the table
+    // 0 in every large-signal analysis; the call (name, then the file name or the
+    // (frequency, power) elements) is a noise generator of the module (AmirDevice::noise).
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(elems.size() + 1));
+    m_.extra.push_back(name.v);
+    for (HExprId e : elems) m_.extra.push_back((file ? e : toReal(e)).v);
+    return add(HOp::Call, Type::Real, static_cast<uint32_t>(b), x, n);
   }
 
   // LRM 9.13.2: the constant arguments of a distribution. A count (degrees of freedom,

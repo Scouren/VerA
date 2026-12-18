@@ -502,3 +502,25 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
 * Fixtures that pin a VerA limit are listed in docs/conformance/README.md; vamsc accepts them.
 * The lexer reports each vertical tab (U+000B) as VA0001 (IEEE 1364 3.2, LRM A.9.4): a
   memchr before the SIMD stage, which still classifies it as white space.
+
+## Noise generators (`//! noise`, VerA's export claims)
+
+* `Device::noise(point, gens, why)` (include/vams/sim/device.h, `NoiseGen`): the generators
+  at a point. `AmirDevice::noise`: structure from the AMIR (each contribution, in body
+  order, names the noise calls its value depends on, left to right, through arguments,
+  selects, phis and memory variables; a (branch, call) pair is a generator, a call is a
+  source numbered by first appearance); values by probing (`AmirMachine::noiseProbe`: that
+  call is 1, the others 0; the change of each branch's contributions is the coefficient).
+  white = coeff^2 pwr, flicker = coeff^2 pwr (ef its exponent), a table's points times
+  coeff^2 (sorted; a file is read as (f, p) pairs, `#` comments). A flow contribution's
+  generator is (pos, neg) (`gnd` for ground); a potential one's is its flow unknown
+  `flow(pos,neg)`, row == col; names Z-escaped (`(` is Z28).
+* `noise_table` / `noise_table_log` are now calls (name, file | f0, p0, ...) of class Noise,
+  0 in every large-signal analysis (src/backend/cfg_kernel.cpp: `cfgCallN`, value 0).
+* An instance with `$mfactor` m divides each noise call by sqrt(m) (flattener): m times the
+  power of a flow source (the contribution is scaled by m), 1/m of a potential source's.
+* The runner (`noiseChecks`) prints one `ok=` line for the generator count, then per claim
+  one for `kind(row,col)#source` and one per attribute (name, white, flicker, ef, interp,
+  points, psd, each corr=k:v; rtol= is the tolerance, default 1e-9). A correlation is the
+  sign of the two coefficients' product within one source, 0 across sources. Compiled
+  devices do not implement `Device::noise` (exit 77; known_via_*.txt).

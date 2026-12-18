@@ -3,7 +3,7 @@
 // A directive that asserts something the runner cannot check yet ends the run with
 // status 77 ("cannot express this testbench"), which no harness counts as a pass.
 //! bias V(p) = 1
-//! noise none
+//! qsite 0
 `include "disciplines.vams"
 module unsupported_directive(p, n);
   inout p, n;

@@ -195,8 +195,10 @@ TEST(testbench_rejects_what_it_cannot_mean) {
   CHECK(!parseTestbench("//! bias V(a,b) = 1\n").has_value());          // a branch potential is not an unknown
   CHECK(!parseTestbench("//! time 0, 2, 1\n").has_value());             // the grid must increase
   CHECK(!parseTestbench("//! bias V(p) = 4q\n").has_value());
-  auto later = parseTestbench("//! noise none\n");
+  auto later = parseTestbench("//! qsite 0\n");
   CHECK(later.has_value() && later->unsupported.size() == 1);           // known, but the runner cannot check it yet
+  auto noise = parseTestbench("//! noise none\n");
+  CHECK(noise.has_value() && noise->unsupported.empty() && noise->noise.size() == 1);   // checked against Device::noise
   double v = 0;
   CHECK(parseTbNumber("100n", v) && v == 100e-9);
   CHECK(parseTbNumber("-2.5e-3", v) && v == -2.5e-3);

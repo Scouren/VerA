@@ -8,3 +8,4 @@ osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no w
 osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens
 tests/run/ac_sweep.va            the compiled device adapters (runtime/vams_tb.cpp) have no small-signal evaluation yet (DevicePoint::smallSignal, docs/notes/lang-analog.md "For the back end")
 tests/run/wide_integers.va  a 64-bit integer value (Type::Long) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+tests/run/noise_export.va        the compiled device adapters (runtime/vams_tb.cpp, vams_tb_lib.cpp) do not export noise generators (Device::noise; analog3)

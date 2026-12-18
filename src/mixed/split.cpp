@@ -699,6 +699,7 @@ struct Splitter {
     ast.forEachChild(NodeId(n), [&](NodeId ch) { checkAnalogEventBody(m, ch.v); });
   }
   int underEvent = 0;
+  bool inInitial = false;   // in an analog initial block
   void checkAnalog(ModuleInfo& m, uint32_t n) {
     if (!n) return;
     NodeKind k = kind(n);
@@ -739,6 +740,8 @@ struct Splitter {
     }
     if (k == NodeKind::Ident) {
       DeclInfo* d = find(m, mainTok(n));
+      if (d && discreteRead(*d) && inInitial)
+        rule(n, "an analog initial block reads `" + text(mainTok(n)) + "`, a digital value (LRM 5.2.1: digital values cannot be accessed from the analog initial block)");
       if (d && discreteRead(*d) && d->vector && vectorWidth(*d) > 31)
         rule(n, "the analog context reads `" + text(mainTok(n)) + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
     }
@@ -935,7 +938,9 @@ struct Splitter {
     for (uint32_t u : m.items) {
       NodeKind k = kind(u);
       if (k == NodeKind::AnalogBlock) {
+        inInitial = ts.kind(mainTok(u) + 1) == TK::KwInitial;
         checkAnalog(m, lhs(u));
+        inInitial = false;
       } else if (k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup) {
         std::vector<uint32_t> assigns;
         if (k == NodeKind::ContinuousAssign) assigns.push_back(u);
@@ -1142,7 +1147,7 @@ struct Splitter {
           continue;
         }
         if (k == NodeKind::AnalogBlock) {
-          if (firstAnalog == kNone32) firstAnalog = static_cast<uint32_t>(i);
+          if (firstAnalog == kNone32 && ts.kind(mainTok(u) + 1) != TK::KwInitial) firstAnalog = static_cast<uint32_t>(i);   // not an analog initial block
           rewriteAnalog(rw, m, e, u, inputs);
         }
       }

@@ -583,7 +583,7 @@ struct AmirMachine::Impl {
         val[i] = self.portConnected.empty() || (index < self.portConnected.size() && self.portConnected[index]) ? 1.0 : 0.0;
         return;
       }
-      case Builtin::Mfactor:
+      case Builtin::Mfactor: val[i] = self.mfactor; return;
       case Builtin::Hflip:
       case Builtin::Vflip: val[i] = 1.0; return;
       case Builtin::Xposition:

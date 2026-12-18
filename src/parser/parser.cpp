@@ -410,6 +410,19 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       return parseEventDecl();
     case TK::KwGenvar:
       return parseGenvarDecl();
+    case TK::KwAliasparam: {   // aliasparam name = parameter;  (LRM 3.4.7)
+      uint32_t kw = advance();
+      requireLang(NodeKind::AliasParam, kw, "a parameter alias (`aliasparam`)");
+      if (!at(TK::Identifier)) {
+        expect(TK::Identifier);
+        return errorNodeAndSync(kw);
+      }
+      uint32_t name = advance();
+      if (!expect(TK::Assign)) return errorNodeAndSync(kw);
+      uint32_t target = parsePrimary();
+      expectSemi();
+      return addNode(NodeKind::AliasParam, name, target);
+    }
     case TK::KwGround:   // ground [discipline] a, b;  (LRM 3.6.4): a NetDecl whose main token is `ground`
       return parseDisciplineNetDecl();
     case TK::KwBranch:

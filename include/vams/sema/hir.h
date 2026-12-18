@@ -150,6 +150,14 @@ struct HFunction {
   HStmtId body;
   NodeId node;
 };
+// `aliasparam name = target;` (LRM 3.4.7): a second name for a parameter (or for a
+// system parameter such as $mfactor), by which the card or an instance sets it.
+struct HAlias {
+  Symbol name;
+  uint32_t param = kNone32;   // index into params, or kNone32 for a system parameter
+  Symbol system;              // the system parameter (`$mfactor`) when param is kNone32
+  NodeId node;
+};
 struct HBranch {
   Symbol name;
   NetId pos, neg;
@@ -204,6 +212,7 @@ struct HModule {
   std::vector<HInstance> instances;
   std::vector<HProcess> processes;
   std::vector<HFunction> functions;
+  std::vector<HAlias> aliases;
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;

@@ -122,12 +122,19 @@ struct Runner {
   // Parameter values: defaults, then `//! param`, then the current psweep values, then --param.
   bool card(const std::vector<std::pair<std::string, double>>& psweep) {
     std::vector<ParamSetting> settings;
+    std::vector<std::pair<std::string, std::string>> setNames;   // (parameter, as written)
     auto set = [&](const std::string& name, double v) -> bool {
       for (const DeviceParam& dp : device.params())
         if (dp.name == name) {
           ParamSetting ps;
-          ps.name = name;
+          ps.name = dp.aliasOf.empty() ? name : dp.aliasOf;   // an alias sets its parameter (LRM 3.4.7)
           ps.value = v;
+          for (const auto& [param, written] : setNames)
+            if (param == ps.name && written != name) {
+              err += "vamsc: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" + written + "` and as `" + name + "`\n";
+              return false;
+            }
+          setNames.emplace_back(ps.name, name);
           settings.push_back(std::move(ps));
           return true;
         }

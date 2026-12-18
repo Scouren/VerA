@@ -3286,8 +3286,8 @@ class Analyzer {
         break;
       }
       if (!more) break;
-      if (iterations == 4096) {
-        c_.diags.report(DiagId::SemaGenvar, span(n)).arg(str(gv.name)).arg("its loop runs more than 4096 times").label("too many iterations");
+      if (iterations == 65536) {
+        c_.diags.report(DiagId::SemaGenvar, span(n)).arg(str(gv.name)).arg("its loop runs more than 65536 times").label("too many iterations");
         ok = false;
         break;
       }

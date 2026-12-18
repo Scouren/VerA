@@ -297,6 +297,7 @@ class Flattener {
         return f > 0 && ts.kind(f - 1) == TK::KwAnalog ? f - 1 : f;
       }
       case NodeKind::AnalogBlock: return backward(first, TK::KwAnalog);
+      case NodeKind::AliasParam: return backward(first, TK::KwAliasparam);
       case NodeKind::InitialBlock: return backward(first, TK::KwInitial);
       case NodeKind::AlwaysBlock: return backward(first, TK::KwAlways);
       case NodeKind::ContinuousAssign:
@@ -761,7 +762,10 @@ class Flattener {
       if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return false;
       int64_t index = -1;
       if (used + 1 == comps.size() && comps.back().isIndex) {
-        if (!el.constInt(netScope, comps.back().node, index, "an index")) return false;
+        ++el.quiet;   // an index that is no constant (an analog genvar loop's): left to sema
+        bool known = el.constInt(netScope, comps.back().node, index, "an index");
+        --el.quiet;
+        if (!known) return false;
       } else if (used != comps.size()) {
         return false;
       }
@@ -2014,7 +2018,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         for (uint32_t g : ast.list(n)) {
           Symbol gs = el.tokSym(ast.mainToken(NodeId(g)));
           if (!usedGenvars_.count({scope, gs.v})) continue;
-          push(TK::KwInteger, ast.mainToken(NodeId(g)));
+          push(TK::KwGenvar, ast.mainToken(NodeId(g)));   // sema unrolls the analog loops it indexes (LRM 5.9.3)
           name(flatName(scope, gs), ast.mainToken(NodeId(g)));
           push(TK::Semi, ast.mainToken(NodeId(g)));
         }
@@ -2023,6 +2027,9 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
     case NodeKind::Label:
     case NodeKind::Error:
     case NodeKind::Defparam:
+      return;
+    case NodeKind::AliasParam:   // the top's aliases name card parameters; an instance's were applied by the elaborator
+      if (pass == Pass::Params && isTopScope) copyNode(node, scope, itemStart(node), itemEnd(node));
       return;
     default:   // behaviour: analog blocks, processes, and what sema reports
       if (pass == Pass::Behaviour) {

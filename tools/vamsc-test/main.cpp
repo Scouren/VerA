@@ -557,9 +557,10 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     build.emit = EmitKind::Executable;
     build.top = name;
     build.output = (dir / "model").string();
+    build.codegen.branchForm = true;   // this test also compares the per-contribution kernels with the interpreter's trace
     std::string out, err;
     if (runCompiler(build, out, err) != 0) return fail("    cannot build the executable:\n" + err);
-    std::string pointArgs = " --ddt 0.25";
+    std::string pointArgs = " --branch --ddt 0.25";
     for (const std::string& w : splitWords(t.eval)) pointArgs += " '" + w + "'";
 
     std::vector<double> scalarOut, batchOut;

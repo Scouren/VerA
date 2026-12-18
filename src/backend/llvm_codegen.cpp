@@ -1209,10 +1209,6 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   k.packs = planPacks(k.m, k.bt, po);
   if (auto ok = verifyPackPlan(k.m, k.packs); !ok) k.error = "pack plan: " + ok.error();
   k.nodes = planNodeForm(k.m, k.bt);
-  if (!o.nodeForm && k.nodes.ok) {
-    k.nodes.ok = false;
-    k.nodes.why = "the node form of a module compiled with --no-node-form";
-  }
   return k;
 }
 
@@ -1246,7 +1242,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       KernelFn setup(x, k, L, Kernel::Setup, name + "_setup");
       setup.emit();
       analog.setup = setup.fn;
-      if (!osdi) {   // the per-contribution kernels: not part of the OSDI interface
+      // The per-contribution kernels: on request, and for a module that has no node
+      // form yet (so that it still has kernels at all). Never part of the OSDI interface.
+      if (!osdi && (o.branchForm || !k.nodes.ok)) {
         KernelFn eval(x, k, L, Kernel::Eval, name + "_eval"), batch(x, k, L, Kernel::Batch, name + "_eval_batch");
         eval.emit();
         batch.emit();

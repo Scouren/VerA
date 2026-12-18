@@ -468,6 +468,49 @@ Goldens re-blessed after the merge, each diff read: `kernel_plan.{profitable,all
 pack), `node_form_ladder` and `node_form_refused` (the optimizer's `x * -1 -> neg x` and
 renumbering; `node_form_ladder` then lost its `div` pack).
 
+## Phase 2, step 0: the node form is the form
+
+Decided by the coordinator after the first hand-over: the node form is what VerA's
+contract, OSDI and the testbench runner consume, so it is what a library has.
+
+* Always emitted for an analog module: `setup`, `eval_nodes`, `eval_nodes_resist`,
+  `eval_nodes_batch` (the last one not in an OSDI library).
+* `--branch-form` adds `eval` and `eval_batch`, the per-contribution kernels (`C[]`, dense
+  `JR`/`JQ`, `DDT` in, `Q` out). They are kept for the tests that compare
+  per-contribution values with the interpreter's trace. A module that has no node form
+  yet (a potential contribution, a `ddt` that is not linear) still gets them without the
+  flag, so that it has kernels at all; that exception goes away with branch-flow
+  unknowns. `--no-node-form` is gone.
+* `runtime/vams_main.c`: evaluating, `--batch N` and `--bench N` use the node kernels;
+  `--branch` selects the branch form (exit status 4 if the program has none), `--ddt X`
+  belongs to it. `--nodes` insists on the node form (exit 4 if the model has none).
+* `check: backend` builds its executable with `--branch-form` and compares both forms
+  with the interpreter, scalar and batch; `tests/backend/node_form_run.va` pins what a
+  default build prints. The LLVM IR tests name the node kernels.
+
+Measured (CPU time of `vamsc many.va --emit=lib -j 1`, 150 diode-like modules, best of
+3; the machine's load average was about 2.5 on 2 cores):
+
+| | node form only (default now) | `--branch-form` (the previous default: all six kernels) |
+|---|---|---|
+| `-O0` | 0.32 s | 0.42 s |
+| `-O2` | 1.55 s | 2.50 s |
+| library size | 624 kB | 936 kB |
+
+The diode kernels (one `exp`, a conditional, a charge; 256 instances; `./model --bench
+3000000`, one executable built with `--branch-form`, both forms alternating, best of 10,
+same load), nanoseconds per instance:
+
+| | scalar | batch, 8 lanes |
+|---|---|---|
+| branch form (`eval`, `eval_batch`) | 7.90 | 1.60 |
+| node form (`eval_nodes`, `eval_nodes_batch`) | 8.77 | 1.73 |
+
+The node kernels measured about 10 % slower than the branch ones on this model (they
+fold two Jacobian instructions into four entries and write twelve values instead of
+eleven); with this load that is at the edge of what the measurement resolves. `./check.sh`
+after the change: 141 unit tests, 215 data-driven tests, all pass.
+
 ## Changes outside the back end
 
 * `include/vams/driver/compilation.h`: one member, `Compilation::osdiModels` (what the

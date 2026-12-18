@@ -50,7 +50,8 @@ std::string usageText() {
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
       "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
-      "  --no-node-form         do not generate the node-form kernels (eval_nodes, ...): about half the code to compile\n"
+      "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
+      "                         node-form ones: about twice the code to compile\n"
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    LLVM modules compiled in parallel (default 16)\n"
@@ -170,7 +171,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
     else if (a == "--fast-math") o.codegen.fastMath = true;
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
-    else if (a == "--no-node-form") o.codegen.nodeForm = false;
+    else if (a == "--branch-form") o.codegen.branchForm = true;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;
     else if (value(nullptr, "--vector-width", v)) o.codegen.vectorWidth = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));

@@ -1,0 +1,21 @@
+//@ check: run
+//@ run: a=0.6 c=0.05
+// What an executable does by default: it has the node-form kernels only (no
+// --branch-form), and evaluating it prints the current and the charge flowing into the
+// device at every node and the sparse Jacobian, with when each entry is first known.
+// The program also checks eval_nodes_resist against eval_nodes, and (run a second time
+// by the test, with --batch 37) every instance of eval_nodes_batch against eval_nodes.
+`include "disciplines.vams"
+module pn(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real g = 1u from [0:inf);
+  parameter real cj = 2p from [0:inf);
+  real vd;
+  analog begin
+    vd = V(a, c);
+    I(a, c) <+ is * (exp(vd / $vt) - 1.0) + g * vd;
+    I(a, c) <+ ddt(cj * vd);
+  end
+endmodule

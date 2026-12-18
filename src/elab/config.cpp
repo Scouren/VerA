@@ -40,6 +40,13 @@ void Elaborator::collectConfig(uint32_t node) {
   Symbol work = strings.intern("work");
   bool sawDefault = false;
   auto libOk = [&](Symbol lib, uint32_t at) {
+    if (elabOptions.libraryMap) {
+      if (lib.v != 0 && !libraryDeclared(lib)) {
+        err(DiagId::DigInstanceRule, at).arg(symText(lib)).arg("the library map declares no library of this name (IEEE 1364-2005 13.2.1)");
+        return false;
+      }
+      return true;
+    }
     if (lib.v != 0 && lib != work) {
       err(DiagId::DigInstanceRule, at).arg(symText(lib)).arg("no library map declares this library: without one every cell is in library `work` (IEEE 1364-2005 13.2.1)");
       return false;
@@ -53,6 +60,7 @@ void Elaborator::collectConfig(uint32_t node) {
         cellRef(*this, d, lib, cell);
         libOk(lib, d);
         c.design.push_back(cell);
+        c.designLibs.push_back(lib);
         c.designNodes.push_back(d);
       }
       continue;
@@ -73,7 +81,10 @@ void Elaborator::collectConfig(uint32_t node) {
       uint32_t p = parts[at];
       if (kind(p) == NodeKind::ConfigLiblist) {
         r.liblist = true;
-        for (uint32_t l : ast.list(NodeId(p))) libOk(tokSym(ast.mainToken(NodeId(l))), l);
+        for (uint32_t l : ast.list(NodeId(p))) {
+          libOk(tokSym(ast.mainToken(NodeId(l))), l);
+          r.libs.push_back(tokSym(ast.mainToken(NodeId(l))));
+        }
       } else if (kind(p) == NodeKind::ConfigUse) {
         if (r.kind == 0) {
           err(DiagId::DigInstanceRule, p).arg(symText(c.name)).arg("a default clause pairs with `liblist`, not with `use` (IEEE 1364-2005 13.3.1.2)");
@@ -109,8 +120,23 @@ uint32_t Elaborator::findConfig(Symbol name) const {
   return kNone32;
 }
 
+uint32_t Elaborator::designCell(const ConfigDef& c, size_t i) const {
+  if (elabOptions.libraryMap) {
+    if (c.designLibs[i].v != 0) {
+      auto it = libCells.find((uint64_t(c.designLibs[i].v) << 32) | c.design[i].v);
+      return it == libCells.end() ? 0 : it->second;
+    }
+    return searchLibraries(searchOrder(), c.design[i]);
+  }
+  auto md = moduleDefs.find(c.design[i].v);
+  return md == moduleDefs.end() ? 0 : md->second;
+}
+
 // The module an instance of `modName` named `instName` in `parent` binds to, and the
-// configuration and configuration path of the new instance.
+// configuration and configuration path of the new instance. With a library map the
+// cell is searched in a library list (13.3.1.5): the instance clause's (inherited by the
+// instances below it), else the cell clause's, else the default one; with none, or an
+// empty one, the library of the parent cell.
 uint32_t Elaborator::bindCell(uint32_t parent, Symbol modName, Symbol instName, uint32_t at, uint32_t& config, std::string& configPath) {
   config = scopes[parent].config;
   configPath.clear();
@@ -134,15 +160,37 @@ uint32_t Elaborator::bindCell(uint32_t parent, Symbol modName, Symbol instName, 
       return 0;
     }
     config = sub;
-    cell = configs[sub].design[0];
-    configPath = std::string(symText(cell));
-  } else if (use) {
+    configPath = std::string(symText(configs[sub].design[0]));
+    return designCell(configs[sub], 0);
+  }
+  if (use) {
     auto md = moduleDefs.find(cell.v);
     if (md == moduleDefs.end() && findConfig(cell) != kNone32)
       err(DiagId::DigInstanceRule, at).arg(symText(instName)).arg("`" + std::string(symText(cell)) + "` is a configuration: binding to one is written `use " + std::string(symText(cell)) + ":config` (IEEE 1364-2005 13.3.1.6)");
   }
-  auto md = moduleDefs.find(cell.v);
-  return md == moduleDefs.end() ? 0 : md->second;
+  if (!elabOptions.libraryMap) {
+    auto md = moduleDefs.find(cell.v);
+    return md == moduleDefs.end() ? 0 : md->second;
+  }
+  if (use && use->useLib.v != 0) {
+    auto it = libCells.find((uint64_t(use->useLib.v) << 32) | cell.v);
+    return it == libCells.end() ? 0 : it->second;
+  }
+  // The library list.
+  const ConfigRule* list = nullptr;
+  size_t longest = 0;
+  for (const ConfigRule& r : c.rules)
+    if (r.kind == 1 && r.liblist && (r.path == configPath || configPath.compare(0, r.path.size() + 1, r.path + ".") == 0) && r.path.size() >= longest)
+      list = &r, longest = r.path.size();
+  if (!list)
+    for (const ConfigRule& r : c.rules)
+      if (r.kind == 2 && r.liblist && r.cell == modName) list = &r;
+  if (!list)
+    for (const ConfigRule& r : c.rules)
+      if (r.kind == 0) list = &r;
+  std::vector<Symbol> libs = list ? list->libs : std::vector<Symbol>{};
+  if (libs.empty()) libs.push_back(scopes[scopes[parent].module].library);
+  return searchLibraries(libs, cell);
 }
 
 }  // namespace vams::elab

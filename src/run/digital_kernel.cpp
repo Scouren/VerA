@@ -37,6 +37,8 @@ uint64_t Sim::delayOf(uint32_t expr, uint32_t scope) {
   if (exprs[expr].isReal()) return delayTicks(evalReal(expr), scope);
   LogicVec v = evalVec(expr);
   if (v.hasUnknown()) return 0;   // an unknown delay is no delay (9.7.1)
+  // 9.7.1: a negative delay is read as a two's complement unsigned time (64 bits).
+  if (exprs[expr].isSigned() && v.width() > 0 && v.msb() == Bit::One) v = lv::resize(v, std::max<uint32_t>(64, v.width()), true);
   return delayTicks(lv::toReal(v, false), scope);
 }
 
@@ -167,6 +169,12 @@ void Sim::registerCondWait(uint32_t tid, uint32_t cond) {
 // An object a waiter depends on changed: does its event occur (9.7.2, Table 9-2)?
 void Sim::checkWaiter(uint32_t wid) {
   Waiter& w = waiters[wid];
+  if (notifyFrame) {   // an automatic variable changed: in this waiter's activation?
+    Frame* mine = nullptr;
+    for (size_t i = w.frames.size(); i-- > 0 && !mine;)
+      if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
+    if (mine != notifyFrame) return;
+  }
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &w.frames;
   bool fire = false;
@@ -504,7 +512,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       if (o.kind != ObjKind::Event) return true;
       LogicVec& count = objVal(r[0].obj, r[0].elem);
       count = lv::add(count, LogicVec(32, 1));
-      notify(r[0].obj);
+      changedIn(r[0].obj);
       return true;
     }
     case SOp::CallTask: {
@@ -541,7 +549,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
         for (uint32_t oid : r.autoObjects) {
           const Object& o = objects[oid];
           if (o.kind != ObjKind::Real)
-            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, Bit::X);
+            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
         }
         th.frames.push_back(std::move(f));
       }
@@ -778,6 +786,28 @@ bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
   return true;
 }
 
+// 7.14.2: a trireg's third delay is its charge decay time: stored charge turns to x that
+// long after the net stopped being driven, unless a driver returns first.
+void Sim::chargeState(uint32_t obj, uint32_t elem, bool storing) {
+  auto nd = netDelays.find(obj);
+  if (nd == netDelays.end() || nd->second.n < 3 || nd->second.delay[2] == kNone32 || elaborating) return;
+  DecayState& st = decays[(uint64_t(obj) << 32) | elem];
+  if (storing == st.storing) return;
+  st.storing = storing;
+  ++st.gen;
+  if (!storing) return;
+  uint32_t savedScope = curScope;
+  curScope = nd->second.scope;
+  uint64_t t = delayOf(nd->second.delay[2], nd->second.scope);
+  curScope = savedScope;
+  Event ev;
+  ev.kind = Event::NetDecay;
+  ev.a = obj;
+  ev.b = elem;
+  ev.gen = st.gen;
+  schedule(now + t, std::move(ev), 0);
+}
+
 void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
   const Object& o = objects[obj];
@@ -819,15 +849,20 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
     std::vector<sim::SRange> own = ownRanges(obj, elem);
     const LogicVec& old = objVal(obj, elem);
     std::vector<uint8_t> packed(o.width);
+    bool storing = false;
     for (uint32_t i = 0; i < o.width; ++i) {
       sim::SRange r = own[i];
-      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
+      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) {
+        r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
+        storing = true;
+      }
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }
     auto it = netStrength.find(key);
     strengthOnly = it == netStrength.end() || it->second != packed;
     netStrength[key] = std::move(packed);
+    if (o.net == NetType::Trireg) chargeState(obj, elem, storing);
   }
   if (!objOverrides.empty()) applyNetForces(obj, elem, nv);
   if (!netDelays.empty() && delayNetUpdate(obj, elem, nv)) return;
@@ -877,16 +912,73 @@ void Sim::evalAssign(uint32_t id) {
     LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
     uint64_t at = now;
     if (a.hasLast && a.last == v) return;
-    if (pathDelay(a.pathOut, from, v, at) && at > now) {
+    uint32_t chosen = kNone32;
+    uint64_t pd = 0;
+    if (pathDelay(a.pathOut, from, v, at, &chosen, &pd) && at > now) {
+      auto emit = [&](uint64_t when, LogicVec value) {
+        Event ev;
+        ev.kind = Event::DriveAssign;
+        ev.a = id;
+        ev.gen = a.generation;
+        ev.value = std::move(value);
+        schedule(when, std::move(ev), 0);
+      };
+      // 14.6: a transition that arrives while the previous one is still in flight makes a
+      // pulse: shorter than the reject limit it vanishes, shorter than the error limit the
+      // output shows x (from the leading edge's time, or at once under pulsestyle_ondetect),
+      // else both pass. A trailing edge scheduled no later than the leading one cancels it.
+      if (a.pendActive && a.pendAt > now) {
+        PulseStyle ps;
+        if (auto it = pulseStyles.find(a.pathOut); it != pulseStyles.end()) ps = it->second;
+        uint64_t width = now - a.pendSrc;
+        uint64_t reject = pd, error = pd;
+        if (chosen != kNone32 && paths[chosen].hasLimits) reject = paths[chosen].reject, error = paths[chosen].error;
+        LogicVec xs = LogicVec::filled(v.width(), Bit::X);
+        bool cancelled = at <= a.pendAt;
+        if (cancelled && !ps.showCancelled) {
+          ++a.generation;   // both edges vanish
+          a.pendActive = false;
+          a.last = v;
+          a.hasLast = true;
+          if (!(a.hasDriven && a.driven == v)) {
+            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+            emit(at, v);
+          }
+          return;
+        }
+        if (cancelled || (width >= reject && width < error)) {
+          ++a.generation;
+          a.last = v;
+          a.hasLast = true;
+          if (ps.onDetect || cancelled) driveAssign(id, xs);
+          else emit(a.pendAt, xs);
+          a.pendActive = true, a.pendAt = std::max(at, a.pendAt), a.pendSrc = now;
+          emit(a.pendAt, v);
+          return;
+        }
+        if (width < reject) {
+          ++a.generation;
+          a.last = v;
+          a.hasLast = true;
+          a.pendActive = false;
+          if (!(a.hasDriven && a.driven == v)) {
+            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+            emit(at, v);
+          }
+          return;
+        }
+        // Wide enough: the earlier edge stays scheduled.
+        a.last = v;
+        a.hasLast = true;
+        a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+        emit(at, v);
+        return;
+      }
       a.last = v;
       a.hasLast = true;
       ++a.generation;
-      Event ev;
-      ev.kind = Event::DriveAssign;
-      ev.a = id;
-      ev.gen = a.generation;
-      ev.value = std::move(v);
-      schedule(at, std::move(ev), 0);
+      a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+      emit(at, std::move(v));
       return;
     }
     a.last = v;
@@ -914,7 +1006,12 @@ void Sim::evalAssign(uint32_t id) {
 }
 
 void Sim::driveAssign(uint32_t id, const LogicVec& v) {
-  const ContAssign& a = assigns[id];
+  ContAssign& a = assigns[id];
+  if (a.pathOut != kNone32) {
+    a.driven = v;
+    a.hasDriven = true;
+    if (a.pendActive && a.pendAt <= now) a.pendActive = false;
+  }
   int64_t pos = lvals[a.lval].width;
   // Collect the nets first: resolving one can re-enter through notifications.
   std::vector<std::pair<uint32_t, uint32_t>> touched;
@@ -1061,6 +1158,17 @@ void Sim::evalGate(uint32_t id) {
   bool mos = g.kind == GateKind::Nmos || g.kind == GateKind::Pmos || g.kind == GateKind::Cmos || g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos ||
              g.kind == GateKind::Rcmos;
   if (mos) g.outStrength = mosStrength(g, v);
+  bool triState = g.kind == GateKind::Bufif0 || g.kind == GateKind::Bufif1 || g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1;
+  if (triState) {
+    // 7.10.2 (Table 7-?): an unknown control with a known data value drives L or H, a range
+    // from the gate's strength down to high impedance on one side only.
+    g.outStrength = 0xFF;
+    Bit data = evalVec(g.inputs[0]).bit(0), ctl = evalVec(g.inputs[1]).bit(0);
+    if (g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1) data = lv::invert(data);
+    if (v == Bit::X && (ctl == Bit::X || ctl == Bit::Z) && (data == Bit::Zero || data == Bit::One))
+      g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)} : sim::SRange{static_cast<int8_t>(-int(g.str0)), 0});
+    mos = true;   // the strength is part of what changes
+  }
   if (g.delays == 0) {
     driveGate(id, v);
     return;
@@ -1090,6 +1198,9 @@ void Sim::driveGate(uint32_t id, Bit v) {
     if (g.outStrength != 0xFF) {
       strengthChanged = dr.strength.size() != 1 || dr.strength[0] != g.outStrength;
       dr.strength.assign(1, g.outStrength);
+    } else if (!dr.strength.empty()) {   // back to the gate's own drive strengths
+      dr.strength.clear();
+      strengthChanged = true;
     }
     if (nv == dr.value && !strengthChanged) continue;
     dr.value = std::move(nv);
@@ -1141,6 +1252,22 @@ void Sim::execute(Event& ev) {
       LogicVec& cur = objVal(ev.a, ev.b);
       if (cur == ev.value) return;
       cur = ev.value;
+      changed(ev.a);
+      return;
+    }
+    case Event::TimingDelayed:
+      timingTransition(ev.a, ev.b != 0, static_cast<Bit>(ev.lo / 4), static_cast<Bit>(ev.lo % 4), ev.width != 0);
+      return;
+    case Event::NetDecay: {
+      auto it = decays.find((uint64_t(ev.a) << 32) | ev.b);
+      if (it == decays.end() || it->second.gen != ev.gen || !it->second.storing) return;
+      std::vector<sim::SRange> own = ownRanges(ev.a, ev.b);
+      LogicVec nv = objVal(ev.a, ev.b);
+      for (uint32_t i = 0; i < nv.width() && i < own.size(); ++i)
+        if (own[i].lo == 0 && own[i].hi == 0) nv.setBit(i, Bit::X);
+      LogicVec& cur = objVal(ev.a, ev.b);
+      if (cur == nv) return;
+      cur = std::move(nv);
       changed(ev.a);
       return;
     }

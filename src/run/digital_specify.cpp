@@ -36,18 +36,91 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
     err(DiagId::DigNotAllowed, node).arg("a specify block").arg("inside a generate block (IEEE 1364-2005 14.1)");
     return;
   }
-  size_t firstPath = paths.size();
+  size_t firstPath = paths.size(), firstCheck = timingChecks.size();
   for (uint32_t child : ast.list(NodeId(node))) {
     uint32_t c = unwrap(child);
     if (kind(c) == NodeKind::TimingCheck) bindTimingCheck(scope, c);
     else if (kind(c) == NodeKind::PathDecl) bindPath(scope, c, 0, false);
     else if (kind(c) == NodeKind::PathCond) bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
   }
+  pathPulseLimits(scope, node, firstPath);
+  if (options.negativeTiming) negativeTimingDelays(firstCheck);
   // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
   for (size_t i = firstPath; i < paths.size(); ++i)
     for (size_t k = firstPath; k < paths.size(); ++k)
       if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].srcs == paths[k].srcs)
         err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
+}
+
+// 14.6.1: PATHPULSE$ = (reject [, error]) for every path of the module,
+// PATHPULSE$in$out for one; 14.6.4: pulsestyle_onevent / _ondetect, (no)showcancelled.
+void Sim::pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath) {
+  struct Limit {
+    std::string in, out;
+    uint64_t reject = 0, error = 0;
+  };
+  std::vector<Limit> limits;
+  auto scan = [&](uint32_t group) {
+    for (uint32_t c : ast.list(NodeId(group))) {
+      if (kind(c) != NodeKind::ParamDecl) continue;
+      std::string name(identName(tokText(ast.mainToken(NodeId(c)))));
+      uint32_t value = unwrap(ast.lhs(NodeId(c)));
+      if (name.compare(0, 10, "PATHPULSE$") != 0 || kind(value) != NodeKind::Delay) continue;
+      std::span<const uint32_t> vals = ast.list(NodeId(value));
+      if (vals.empty()) continue;
+      auto ticks = [&](uint32_t n) -> uint64_t {
+        Value v;
+        if (!constValue(scope, n, v, true)) return 0;
+        return delayTicks(v.isReal ? v.r : lv::toReal(v.v, false), scope);
+      };
+      Limit l;
+      l.reject = ticks(vals[0]);
+      l.error = vals.size() > 1 ? ticks(vals[1]) : l.reject;
+      std::string rest = name.substr(10);
+      size_t d = rest.find('$');
+      if (!rest.empty()) {
+        l.in = rest.substr(0, d);
+        l.out = d == std::string::npos ? std::string() : rest.substr(d + 1);
+      }
+      limits.push_back(std::move(l));
+    }
+  };
+  for (uint32_t child : ast.list(NodeId(specifyNode))) {
+    uint32_t c = unwrap(child);
+    if (kind(c) == NodeKind::ParamGroup) scan(c);
+    if (kind(c) == NodeKind::PulseControl) {
+      TK k = tokKind(ast.mainToken(NodeId(c)));
+      for (uint32_t t : ast.list(NodeId(c))) {
+        uint32_t n = unwrap(t);
+        if (kind(n) != NodeKind::Ident) continue;
+        auto it = scopes[scope].names.find(tokSym(ast.mainToken(NodeId(n))).v);
+        if (it == scopes[scope].names.end() || it->second.kind != Entity::Object) continue;
+        PulseStyle& ps = pulseStyles[it->second.id];
+        if (k == TK::KwPulsestyleOnevent) ps.onDetect = false;
+        else if (k == TK::KwPulsestyleOndetect) ps.onDetect = true;
+        else if (k == TK::KwShowcancelled) ps.showCancelled = true;
+        else if (k == TK::KwNoshowcancelled) ps.showCancelled = false;
+      }
+    }
+  }
+  for (uint32_t child : ast.list(NodeId(scopes[scope].defNode))) {
+    uint32_t c = unwrap(child);
+    if (kind(c) == NodeKind::ParamGroup && tokKind(ast.mainToken(NodeId(c))) == TK::KwSpecparam) scan(c);
+  }
+  for (size_t i = firstPath; i < paths.size(); ++i) {
+    PathRt& p = paths[i];
+    const Limit* best = nullptr;
+    for (const Limit& l : limits) {
+      if (l.in.empty()) {
+        if (!best) best = &l;
+        continue;
+      }
+      bool inMatch = false;
+      for (uint32_t s : p.srcs) inMatch = inMatch || symText(objects[s].name) == l.in;
+      if (inMatch && symText(objects[p.dst].name) == l.out) best = &l;
+    }
+    if (best) p.hasLimits = true, p.reject = best->reject, p.error = std::max(best->reject, best->error);
+  }
 }
 
 // Table 14-1: the operators of a state-dependent path condition.
@@ -245,7 +318,7 @@ void Sim::pathSourceChanged(uint32_t id) {
 // only when no conditional path does) and whose source changed most recently; of them
 // the smallest delay for this transition is taken. The change reaches the outside at
 // the later of now and (that source change + the delay) (14.4).
-bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at) {
+bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen, uint64_t* delay) {
   auto it = portPaths.find(port);
   if (it == portPaths.end()) return false;
   auto idx = [](Bit b) { return b == Bit::Zero ? 0 : b == Bit::One ? 1 : b == Bit::Z ? 2 : 3; };
@@ -290,9 +363,11 @@ bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uin
   for (uint32_t id : active) {
     const PathRt& p = paths[id];
     if (seen && (!p.srcSeen || p.srcTime != latest)) continue;
+    if (p.delay[slot] < best && chosen) *chosen = id;
     best = std::min(best, p.delay[slot]);
   }
   if (best == UINT64_MAX) return false;
+  if (delay) *delay = best;
   if (!seen) base = now;
   at = std::max(now, base + best);
   return true;
@@ -436,6 +511,7 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
     return;
   }
   // The limits: constant expressions in the module's time unit.
+  int64_t lastSigned = 0;
   auto limit = [&](uint32_t n, uint64_t& out, bool allowNegative, const char* what) -> bool {
     uint32_t v = unwrap(n);
     if (kind(v) == NodeKind::EmptyArg) {
@@ -464,6 +540,7 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
       }
       d = static_cast<double>(i);
     }
+    lastSigned = d < 0 ? -static_cast<int64_t>(delayTicks(-d, scope)) : static_cast<int64_t>(delayTicks(d, scope));
     if (d < 0) {
       if (!allowNegative) {
         err(DiagId::DigBadCall, n).arg(name).arg(std::string(what) + " cannot be negative (IEEE 1364-2005 15.2)");
@@ -495,11 +572,14 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
     at += 2;
   } else {
     if (!limit(args[at], spec.limit, form->signedLimits, form->limits == 2 ? "the first limit" : "the limit")) return;
+    rt.rawLimit = lastSigned;
     ++at;
     if (form->limits == 2) {
       if (!limit(args[at], spec.limit2, form->signedLimits, "the second limit")) return;
+      rt.rawLimit2 = lastSigned;
       ++at;
     }
+    rt.hasSigned = form->signedLimits && form->limits == 2;
   }
   // The notifier: a variable (15.5).
   if (at < args.size() && kind(unwrap(args[at])) != NodeKind::EmptyArg) {
@@ -548,6 +628,8 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   std::vector<uint32_t> refObjs, dataObjs;
   collectReads(rt.refExpr, refObjs);
   if (rt.dataExpr != kNone32) collectReads(rt.dataExpr, dataObjs);
+  if (!refObjs.empty()) rt.refSig = refObjs[0];
+  if (!dataObjs.empty()) rt.dataSig = dataObjs[0];
   timingChecks.push_back(std::move(rt));
   for (uint32_t o : refObjs) watch(o, Watch{Watch::Timing, id, 0});
   for (uint32_t o : dataObjs) watch(o, Watch{Watch::Timing, id, 1});
@@ -579,17 +661,81 @@ void Sim::timingEvent(uint32_t id) {
   bool violation = false;
   Bit from, to;
   // The reference and the data signal may be the same ($width, $period): both see it.
+  // A negative timing check reads delayed copies of its signals (15.5.1): their
+  // transitions reach it later.
+  auto later = [&](bool data, Bit f, Bit to2, bool c, uint64_t d) {
+    Event ev;
+    ev.kind = Event::TimingDelayed;
+    ev.a = id;
+    ev.b = data ? 1 : 0;
+    ev.lo = static_cast<int64_t>(static_cast<uint32_t>(f) * 4 + static_cast<uint32_t>(to2));
+    ev.width = c ? 1 : 0;
+    schedule(now + d, std::move(ev), 0);
+  };
   if (transition(t.refExpr, t.lastRef, t.seenRef, from, to)) {
     bool c = cond(t.refCond) && cond(t.checkCond);
-    violation = t.check.reference(now, from, to, c) || violation;
+    if (t.refDelay) later(false, from, to, c, t.refDelay);
+    else violation = t.check.reference(now, from, to, c) || violation;
   }
   if (t.dataExpr != kNone32 && transition(t.dataExpr, t.lastData, t.seenData, from, to)) {
     bool c = cond(t.dataCond) && cond(t.stampCond);
-    violation = t.check.data(now, from, to, c) || violation;
+    if (t.dataDelay) later(true, from, to, c, t.dataDelay);
+    else violation = t.check.data(now, from, to, c) || violation;
   }
   if (violation) timingViolation(id);
   armTimingTimer(id);
   curScope = savedScope;
+}
+
+void Sim::timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond) {
+  TimingCheckRt& t = timingChecks[id];
+  uint32_t savedScope = curScope;
+  curScope = t.scope;
+  bool violation = data ? t.check.data(now, from, to, cond) : t.check.reference(now, from, to, cond);
+  if (violation) timingViolation(id);
+  armTimingTimer(id);
+  curScope = savedScope;
+}
+
+// 15.5.1: with negative limits, each signal of the module's $setuphold and $recrem checks
+// gets one delayed copy, delayed so that every check's limits, adjusted by the delays,
+// are not negative. The window around the reference (setup or removal before it, hold or
+// recovery after it) is unchanged; only the moment the check sees it moves.
+void Sim::negativeTimingDelays(size_t firstCheck) {
+  bool any = false;
+  for (size_t i = firstCheck; i < timingChecks.size(); ++i)
+    any = any || (timingChecks[i].hasSigned && (timingChecks[i].rawLimit < 0 || timingChecks[i].rawLimit2 < 0));
+  if (!any) return;
+  std::unordered_map<uint32_t, int64_t> delay;
+  auto before = [](const TimingCheckRt& t) { return t.check.spec().kind == sim::TimingCheckKind::Setuphold ? t.rawLimit : t.rawLimit2; };
+  auto after = [](const TimingCheckRt& t) { return t.check.spec().kind == sim::TimingCheckKind::Setuphold ? t.rawLimit2 : t.rawLimit; };
+  for (int round = 0; round < 64; ++round) {
+    bool changed = false;
+    for (size_t i = firstCheck; i < timingChecks.size(); ++i) {
+      const TimingCheckRt& t = timingChecks[i];
+      if (!t.hasSigned || t.refSig == kNone32 || t.dataSig == kNone32) continue;
+      int64_t& dr = delay[t.refSig];
+      int64_t& dd = delay[t.dataSig];
+      if (before(t) + dr - dd < 0) dr = dd - before(t), changed = true;
+      if (after(t) - dr + dd < 0) dd = dr - after(t), changed = true;
+    }
+    if (!changed) break;
+  }
+  for (size_t i = firstCheck; i < timingChecks.size(); ++i) {
+    TimingCheckRt& t = timingChecks[i];
+    if (!t.hasSigned || t.refSig == kNone32 || t.dataSig == kNone32) continue;
+    int64_t dr = delay[t.refSig], dd = delay[t.dataSig];
+    int64_t b = before(t) + dr - dd, a = after(t) - dr + dd;
+    if (b < 0 || a < 0) continue;   // no consistent delays: the limits stay as clamped
+    sim::TimingCheckSpec spec = t.check.spec();
+    bool setuphold = spec.kind == sim::TimingCheckKind::Setuphold;
+    (setuphold ? spec.limit : spec.limit2) = static_cast<uint64_t>(b);
+    (setuphold ? spec.limit2 : spec.limit) = static_cast<uint64_t>(a);
+    spec.openAtReference = (b == 0 || a == 0) && (dr != 0 || dd != 0);
+    t.check = sim::TimingCheck(spec);
+    t.refDelay = static_cast<uint64_t>(std::max<int64_t>(dr, 0));
+    t.dataDelay = static_cast<uint64_t>(std::max<int64_t>(dd, 0));
+  }
 }
 
 void Sim::armTimingTimer(uint32_t id) {

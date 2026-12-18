@@ -14,6 +14,7 @@ static PLI_INT32 compile_show(PLI_BYTE8 *ud) {
   vpiHandle call = vpi_handle(vpiSysTfCall, NULL);
   CHECK(ud == cookie);
   CHECK(call != NULL && vpi_get(vpiType, call) == vpiSysTaskCall);
+  CHECK(vpi_get_userdata(call) == NULL && vpi_put_userdata(call, &compiles) == 1 && vpi_get_userdata(call) == &compiles);
   ++compiles;
   return 0;
 }

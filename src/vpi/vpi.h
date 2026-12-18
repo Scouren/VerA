@@ -153,6 +153,7 @@ class Vpi {
   std::string errMessage_, errCode_, errFile_;
   std::unordered_map<std::string, void*> userdata;   // vpi_put_userdata, by the identity of the object
   std::vector<std::vector<char>> saved;              // vpi_put_data / vpi_get_data
+  bool inSave = false, inRestart = false;            // inside a save / restart callback (never: no save or restart)
 
  private:
   bool loaded_ = false, startup_ = false;

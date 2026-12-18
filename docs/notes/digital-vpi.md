@@ -63,7 +63,7 @@ an analog run's transcript goes to standard error (the application owns standard
 | Layer | File | What |
 |---|---|---|
 | header | `include/vams/vpi/vpi_user.h` | Annex G: every constant (441, the numbers checked against the suite's `b_G_vpi_user.c` table), the structures, every routine; Verilog-AMS: `s_vpi_analog_value`, `s_vpi_analog_systf_data`, `s_vpi_stf_partials` (`derivative_wrt` and `derivative_to`), `acb*` reasons, `vpiAnalogTime`, `vpiExpStrVal`, the analog object types. Numbers Verilog-AMS leaves open are in the 700s and equal VerA's, so the suite's `p03_vpi_analog.h` redefinitions are identical |
-| core | `src/vpi/vpi.h`, `vpi.cpp` | the C entry points (exported from `vamsc` and `vamsc-test` with `--dynamic-list=src/vpi/vpi.dynlist`), `dlopen` of the applications, handles (`vpi::Obj`: a type and three numbers the host gives meaning to), the error status of `vpi_chk_error` (reset by every routine but itself; state `vpiPLI`, a code and a message; `cbPLIError`), the separate string buffers of 27.12/27.14, callback and system task registration, iterators, mcd and printing, user data |
+| core | `src/vpi/vpi.h`, `vpi.cpp` | the C entry points (exported from `vamsc` and `vamsc-test` with `--dynamic-list=src/vpi/vpi.dynlist`), `dlopen` of the applications, handles (`vpi::Obj`: a type and three numbers the host gives meaning to), the error status of `vpi_chk_error` (reset by every routine but itself; state `vpiPLI`, a code and a message; `cbPLIError`), the separate string buffers of 27.12/27.14, callback and system task registration, iterators, mcd and printing, user data (of system task and function calls only, 27.13/27.31); `vpi_put_data`/`vpi_get_data` refuse outside save/restart callbacks, which never happen |
 | digital host | `src/run/digital_vpi.cpp` | `Sim::VpiHost`: the object model of 26.6 over the elaborated design, values, scheduled puts, the simulator's callbacks |
 | analog host | `src/vpi/analog_host.cpp` | the reference runner seen through `RunObserver` (`include/vams/sim/run_observer.h`): nets and branch flows, `vpi_get_analog_value`, the analog time routines, `vpi_get_real(vpiStartTime ...)`, `acbInitialStep`, `acbAcceptedPoint`, `acbFinalStep`, `acbAbsTime`/`acbElapsedTime` (they insert a point into the time grid) |
 | tests | `tests/vpi/` | `check: vpi`: `//@ run: app.c` names the applications; vamsc-test builds each with `cc -shared`, runs the `vamsc` binary in a scratch directory and compares standard output (then `--- stderr ---` and standard error) with `<name>.out.golden`. `check.h` is their self-check |
@@ -100,7 +100,9 @@ an analog run's transcript goes to standard error (the application owns standard
   only when read (26.6.19); `vpi_put_value` on a function call sets its value;
   `vpiUserSystf` leads to the registration. compiletf runs once per call site before
   `cbEndOfCompile`; sizetf once per function; a user name takes precedence over a built-in
-  (20.4); a task used as a function is an elaboration error (20.3).
+  (20.4); a task used as a function is an elaboration error (20.3). Built-in system task
+  enables are statements of type `vpiSysTaskCall` (with `vpiArgument`), iterated per scope;
+  `vpi_handle(vpiActiveTimeFormat, NULL)` is the last `$timeformat` run.
 
 Values (27.14, 27.32): every format (`vpiObjTypeVal` picks int, time, scalar, real or
 vector); x/z read as 0 in `vpiIntVal`/`vpiRealVal`; a real to an integer rounds away from

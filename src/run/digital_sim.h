@@ -458,6 +458,7 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   int32_t timeFormatPrecision = 0;
   std::string timeFormatSuffix;
   int32_t timeFormatWidth = 20;
+  std::pair<uint32_t, uint32_t> activeTimeformat{kNone32, 0};   // (scope, statement) of the last $timeformat run
   uint32_t callDepth = 0;
   bool elaborating = true;
   bool settleFirst = true;   // continuous assignments settle at time 0 before processes start

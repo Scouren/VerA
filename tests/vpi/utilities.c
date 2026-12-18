@@ -48,7 +48,10 @@ static PLI_INT32 at_one(p_cb_data d) {
   vpi_mcd_printf(a | b, (PLI_BYTE8 *)"both\n");
   CHECK(vpi_mcd_printf(hm, (PLI_BYTE8 *)"hdl\n") == 4);
   CHECK(vpi_mcd_printf(1, (PLI_BYTE8 *)"mcd %d\n", 1) == 6);
-  CHECK(vpi_mcd_printf(hf, (PLI_BYTE8 *)"no\n") == 0); /* an fd is no mcd */
+  CHECK(vpi_mcd_printf(hf, (PLI_BYTE8 *)"no\n") == EOF); /* an fd is no mcd */
+  ERROR();
+  CHECK(vpi_mcd_flush(1u << 29) != 0); /* never opened */
+  ERROR();
   CHECK(is_str(vpi_mcd_name(a), "a.log"));
   CHECK(is_str(vpi_mcd_name(hf), "fd.log"));
   CHECK(vpi_mcd_name(a | b) == NULL);
@@ -64,11 +67,15 @@ static PLI_INT32 at_one(p_cb_data d) {
   CHECK(vpi_get_vlog_info(&info) == 1 && info.argc >= 2 && info.product != NULL);
   for (i = 0; i < info.argc; ++i) plus += strcmp(info.argv[i], "+mode=fast") == 0;
   CHECK(plus == 1);
-  /* user data, saved data */
-  CHECK(vpi_put_userdata(vpi_handle_by_name((PLI_BYTE8 *)"utilities.hm", NULL), (void *)buf) == 1);
-  CHECK(vpi_get_userdata(vpi_handle_by_name((PLI_BYTE8 *)"utilities.hm", NULL)) == (void *)buf);
-  CHECK(vpi_put_data(1, (PLI_BYTE8 *)"abc", 3) == 3);
-  CHECK(vpi_get_data(1, buf, 3) == 3 && memcmp(buf, "abc", 3) == 0);
+  /* user data belongs to system task and function calls; saved data to save and restart */
+  CHECK(vpi_put_userdata(vpi_handle_by_name((PLI_BYTE8 *)"utilities.hm", NULL), (void *)buf) == 0);
+  ERROR();
+  CHECK(vpi_get_userdata(vpi_handle_by_name((PLI_BYTE8 *)"utilities.hm", NULL)) == NULL);
+  CHECK(vpi_put_data(1, (PLI_BYTE8 *)"abc", 3) == 0);
+  ERROR();
+  CHECK(vpi_get_data(1, buf, 3) == 0);
+  CHECK(vpi_control(9999) == 0);
+  ERROR();
   /* vpi_chk_error leaves the status alone; the next routine resets it */
   vpi_handle_by_name((PLI_BYTE8 *)"no.such", NULL);
   {

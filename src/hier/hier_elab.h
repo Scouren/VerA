@@ -22,12 +22,6 @@ class HierElab : public elab::Elaborator {
   // Paramset and that has no instNode; its parameters and variables are flattened under
   // `<instance>$ps<k>`.
   std::unordered_map<uint32_t, std::vector<uint32_t>> paramsetChain;
-  // The `.name = value;` statements that gave each module or paramset scope its overrides:
-  // the ParamAssigns node and the scope its values are read in (for system parameters).
-  struct Overrides {
-    uint32_t node = 0, scope = 0;
-  };
-  std::unordered_map<uint32_t, std::vector<Overrides>> sysOverrides;
 
   // A paramset scope's own path (`top.u$ps0`): its Scope::path is the instance's, so that
   // a defparam names the paramset's parameters (LRM 6.4.3).

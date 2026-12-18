@@ -171,12 +171,6 @@ struct Runner {
   // The simulation parameters of LRM 9.15, table 9-27, as this runner has them. The
   // iteration and the analysis are the point's.
   void publishSimParams() {
-    auto number = [](std::string name, double value) {
-      SimParam sp;
-      sp.name = std::move(name);
-      sp.value = value;
-      return sp;
-    };
     auto text = [](std::string name, std::string value) {
       SimParam sp;
       sp.name = std::move(name);
@@ -184,11 +178,7 @@ struct Runner {
       sp.text = std::move(value);
       return sp;
     };
-    std::vector<SimParam> table = {number("gdev", 0.0),   number("gmin", 1e-12),  number("imax", 1.0),   number("imelt", 1.0),
-                                   number("scale", 1.0),  number("shrink", 0.0),  number("reltol", 1e-3), number("simulatorSubversion", 0.0),
-                                   number("simulatorVersion", 0.1), number("sourceScaleFactor", 1.0), number("tnom", 27.0),
-                                   number("timeUnit", options.timeUnit), number("timePrecision", options.timePrecision),
-                                   text("cwd", std::filesystem::current_path().string()), text("module", module), text("instance", module), text("path", module)};
+    std::vector<SimParam> table = publishedSimParams(options.timeUnit, options.timePrecision, module);
     std::string plus;   // $test$plusargs, $value$plusargs (LRM 9.12): one per line
     for (const std::string& p : tb.plusargs) plus += (plus.empty() ? "" : "\n") + p;
     table.push_back(text("$plusargs", plus));

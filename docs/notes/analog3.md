@@ -982,3 +982,31 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
 - A module alone (no flattening) run with `//! param` values for parameters that an array
   dimension names: those values become the defaults at elaboration (as flatten() does for
   hierarchies); the rest are bound with the card, whose range check stays at run time.
+
+## M63: geometry system parameters as defparam/paramset targets; one `$simparam` list
+
+- `defparam u.$angle = 90;` (LRM 6.3.6): the parser takes a system identifier after the last
+  dot of a defparam target (Analog languages only). The elaborator records per module or
+  paramset scope what each instance level gives the six system parameters
+  (`Elaborator::sysAssigns`, `systemAssigns`): the instance's `#(.$x(v))` or a paramset's
+  `.$x = v;`, directly or through an alias the target declares (`aliasparam px =
+  $xposition;`), and the defparams of that path, which win (6.3). Two spellings of one
+  system parameter across `#()` and defparam (or two defparams) are VA0812 (3.4.7); an
+  unknown system name in a `#()` is VA0812.
+- Paramset levels: level 0 takes the instance's `#()` and defparams, level k the
+  statements of level k-1, the module the last level's statements; each level's own reads
+  (`.seen = $angle;`) see the composition down to it (the elaborator's constant value for
+  range checks, `bind.cpp`; the flattener's expression in the flat module).
+- Flattener (`computeSystemParams`, `emitGeo`): Table 9-29 per scope as a constant plus
+  terms; a value that reads a parameter stays an expression, so a card or a psweep point
+  recomputes it (`(c + t1 + ...)`, the angle `s - 360*floor(s/360)`, flips and `$mfactor`
+  products; a dynamic `$mfactor` also scales flows and noise as an expression).
+- The top-level module's geometry: an alias of `$xposition` (`$yposition`, `$angle`,
+  `$hflip`, `$vflip`) declares a real parameter named `$xposition` (Table 9-29's range), which
+  the module's reads of the system function read (sema `geometryParam`), so a card sets it
+  in every output; its children's values add to it. `$mfactor` keeps vams_env.mfactor.
+- `$simparam`: `kPublishedSimParams` (include/vams/sim/device.h) is the one list of the
+  names the runners publish (`publishedSimParams`, sim/testbench.cpp builds both runners'
+  tables) and that sema consults for a constant `$simparam("name", default)`.
+- sema `callExpr` takes an identifier's name from its symbol (a name the flattener wrote has
+  the text of another token at its location); an escaped identifier keeps its spelling.

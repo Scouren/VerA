@@ -73,6 +73,41 @@ struct SimParam {
   std::string text;
 };
 
+// The names the runners publish to $simparam / $simparam$str, with their values: the one
+// list both runners build their tables from (publishedSimParams, sim/testbench.h) and sema
+// consults, where `$simparam("name", default)` of a name not in it is the default, a
+// constant (LRM 9.15). "iteration" is the step's own (sys_tasks.cpp), not an option.
+struct PublishedSimParam {
+  enum Kind : uint8_t { Number, TimeUnit, TimePrecision, Cwd, ModuleName };
+  std::string_view name;
+  Kind kind = Number;
+  double value = 0.0;   // Number
+};
+inline constexpr PublishedSimParam kPublishedSimParams[] = {
+    {"gdev", PublishedSimParam::Number, 0.0},
+    {"gmin", PublishedSimParam::Number, 1e-12},
+    {"imax", PublishedSimParam::Number, 1.0},
+    {"imelt", PublishedSimParam::Number, 1.0},
+    {"scale", PublishedSimParam::Number, 1.0},
+    {"shrink", PublishedSimParam::Number, 0.0},
+    {"reltol", PublishedSimParam::Number, 1e-3},
+    {"simulatorSubversion", PublishedSimParam::Number, 0.0},
+    {"simulatorVersion", PublishedSimParam::Number, 0.1},
+    {"sourceScaleFactor", PublishedSimParam::Number, 1.0},
+    {"tnom", PublishedSimParam::Number, 27.0},
+    {"timeUnit", PublishedSimParam::TimeUnit, 0.0},
+    {"timePrecision", PublishedSimParam::TimePrecision, 0.0},
+    {"cwd", PublishedSimParam::Cwd, 0.0},
+    {"module", PublishedSimParam::ModuleName, 0.0},
+    {"instance", PublishedSimParam::ModuleName, 0.0},
+    {"path", PublishedSimParam::ModuleName, 0.0},
+};
+constexpr bool isPublishedSimParam(std::string_view name) {
+  for (const PublishedSimParam& p : kPublishedSimParams)
+    if (p.name == name) return true;
+  return false;
+}
+
 // Where the instance is evaluated.
 struct DevicePoint {
   std::span<const double> x;          // one value per unknown, in the order of Device::unknowns()

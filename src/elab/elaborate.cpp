@@ -615,6 +615,12 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
       paramOverrides[target] = a->second;
     a->second.second = 0;
   }
+  // The system parameters (Verilog-AMS 6.3.6) of an instance of a module: its `#(...)` or
+  // the statements of the paramset that selected it, and its defparams.
+  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+    systemAssigns(scope, items, it->second.named, it->second.scope, scopes[scope].path, true, &it->second.namedUsed);
+  else if (instNode)
+    systemAssigns(scope, items, {}, scope, scopes[scope].path, true, nullptr);
   registerDefparams(scope, items);
   // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
   for (uint32_t child : items)
@@ -631,7 +637,7 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
     OverrideSet& os = it->second;
     for (size_t i = 0; i < os.named.size(); ++i)
-      if (!os.namedUsed[i] && tokKind(ast.mainToken(NodeId(os.named[i].second))) != TK::SystemIdentifier)   // `.$mfactor(2)`: a system parameter (Verilog-AMS 6.3.6), the client's
+      if (!os.namedUsed[i])   // a system parameter (`.$mfactor(2)`, Verilog-AMS 6.3.6) is marked by systemAssigns
         err(DiagId::ElabUnknownParam, os.named[i].second).arg(symText(scopes[scope].moduleName)).arg(symText(os.named[i].first));
     if (os.nextOrdered < os.ordered.size())
       err(DiagId::DigWarning, os.ordered[os.nextOrdered])
@@ -639,6 +645,88 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   }
   instanceStack.pop_back();
   return scope;
+}
+
+namespace {
+constexpr std::string_view kSysNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+}
+
+int Elaborator::systemParamIndex(std::string_view name) {
+  static constexpr std::string_view kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+  for (int k = 0; k < 6; ++k)
+    if (name == kNames[k]) return k;
+  return -1;
+}
+
+void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope, const std::string& path,
+                               bool defparams, std::vector<uint8_t>* used) {
+  // The aliases of system parameters the target declares: alias -> which.
+  std::vector<std::pair<Symbol, int>> aliases;
+  for (uint32_t child : items) {
+    uint32_t u = unwrap(child);
+    if (kind(u) != NodeKind::AliasParam) continue;
+    NodeId t(ast.lhs(NodeId(u)));
+    if (kind(t.v) != NodeKind::Call || tokKind(ast.mainToken(t)) != TK::SystemIdentifier || !ast.list(t).empty()) continue;
+    if (int w = systemParamIndex(tokText(ast.mainToken(t))); w >= 0) aliases.emplace_back(tokSym(ast.mainToken(NodeId(u))), w);
+  }
+  auto aliasOf = [&](Symbol s) {
+    for (const auto& [a, w] : aliases)
+      if (a == s) return w;
+    return -1;
+  };
+  std::string names[6];
+  std::vector<SysAssign> out;
+  for (size_t i = 0; i < named.size(); ++i) {
+    uint32_t node = named[i].second;
+    uint32_t tok = ast.mainToken(NodeId(node));
+    bool direct = tokKind(tok) == TK::SystemIdentifier;
+    int w = direct ? systemParamIndex(tokText(tok)) : aliasOf(tokSym(tok));
+    if (w < 0) {
+      if (direct) {
+        if (used) (*used)[i] = 1;
+        err(DiagId::DigParamRule, node).arg(tokText(tok)).arg("`" + std::string(tokText(tok)) + "` is not a system parameter of an instance (Verilog-AMS 6.3.6, Table 9-29)");
+      }
+      continue;
+    }
+    if (used) (*used)[i] = 1;
+    if (!names[w].empty() && names[w] != tokText(tok))
+      err(DiagId::DigParamRule, node).arg(tokText(tok)).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+    names[w] = std::string(tokText(tok));
+    if (ast.lhs(NodeId(node)) == 0) continue;   // `.$angle()`: the inherited value
+    std::erase_if(out, [&](const SysAssign& a) { return a.which == w; });
+    out.push_back(SysAssign{static_cast<uint8_t>(w), ast.lhs(NodeId(node)), valueScope});
+  }
+  if (defparams)
+    for (int w = 0; w < 6; ++w) {
+      // The defparams of this instance's system parameter, by its name or an alias (3.4.7:
+      // one spelling across the mechanisms; a defparam takes precedence over the instance, 6.3).
+      std::vector<std::string> spellings{std::string(kSysNames[w])};
+      for (const auto& [a, aw] : aliases)
+        if (aw == w) spellings.emplace_back(symText(a));
+      const std::pair<uint32_t, uint32_t>* found = nullptr;
+      std::string foundName;
+      for (const std::string& sp : spellings) {
+        auto d = paramOverrides.find(path + "." + sp);
+        if (d == paramOverrides.end() || d->second.second == 0) continue;
+        if (found)
+          err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+        else if (!names[w].empty() && names[w] != sp)
+          err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" + names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
+        else {
+          found = &d->second;
+          foundName = sp;
+        }
+      }
+      for (const std::string& sp : spellings)
+        if (auto d = paramOverrides.find(path + "." + sp); d != paramOverrides.end() && d->second.second != 0) {
+          if (found && &d->second == found) {
+            std::erase_if(out, [&](const SysAssign& a) { return a.which == w; });
+            out.push_back(SysAssign{static_cast<uint8_t>(w), ast.rhs(NodeId(d->second.second)), d->second.first});
+          }
+          d->second.second = 0;   // used
+        }
+    }
+  if (!out.empty()) sysAssigns[scope] = std::move(out);
 }
 
 std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {

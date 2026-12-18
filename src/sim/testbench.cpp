@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <algorithm>
 
 namespace vams {
@@ -382,6 +383,23 @@ bool publishedChecks(const Device& device, const Testbench& tb, std::string& out
 
 // `//! param NAME__ = v` (VerA's testbench form): the simulator option NAME of LRM 9.15's
 // table 9-27, as `$simparam("NAME")` reads it, not a parameter of the module.
+std::vector<SimParam> publishedSimParams(double timeUnit, double timePrecision, const std::string& module) {
+  std::vector<SimParam> table;
+  for (const PublishedSimParam& p : kPublishedSimParams) {
+    SimParam sp;
+    sp.name = std::string(p.name);
+    switch (p.kind) {
+      case PublishedSimParam::Number: sp.value = p.value; break;
+      case PublishedSimParam::TimeUnit: sp.value = timeUnit; break;
+      case PublishedSimParam::TimePrecision: sp.value = timePrecision; break;
+      case PublishedSimParam::Cwd: sp.isString = true, sp.text = std::filesystem::current_path().string(); break;
+      case PublishedSimParam::ModuleName: sp.isString = true, sp.text = module; break;
+    }
+    table.push_back(std::move(sp));
+  }
+  return table;
+}
+
 void applySimParamOverrides(const Testbench& tb, std::vector<SimParam>& table) {
   for (const TbParam& p : tb.params) {
     if (p.name.size() <= 2 || !p.name.ends_with("__") || p.values.empty()) continue;

@@ -185,6 +185,12 @@ uint32_t Parser::parsePostfix(uint32_t base) {
       base = addNode(NodeKind::Member, advance(), base);
       continue;
     }
+    // A hierarchical system parameter in a defparam (LRM 6.3.6): `defparam u.$angle = 90;`.
+    if (inDefparamTarget_ && at(TK::Dot) && peek(1) == TK::SystemIdentifier && peek(2) == TK::Assign) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
     // A nature attribute of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units.
     if (analogLang() && at(TK::Dot) && (peek(1) == TK::KwPotential || peek(1) == TK::KwFlow) && peek(2) == TK::Dot) {
       advance();

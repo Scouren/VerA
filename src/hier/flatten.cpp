@@ -124,11 +124,77 @@ class Flattener {
   std::unordered_map<uint32_t, std::string> unitsOf_;   // nature Symbol -> its `units` (as written)
   std::vector<std::pair<Symbol, uint32_t>> pendingDerived_;   // `nature n : disc.flow`: resolved once disciplines are read
   std::unordered_map<uint64_t, std::vector<uint32_t>> byDef_, byInst_;
-  std::vector<double> mfactor_;                       // per scope: the product of $mfactor down to it
-  struct SysParams {
-    double m = 1, x = 0, y = 0, angle = 0, hflip = 1, vflip = 1;
+  // Table 9-29's values of one system parameter at a scope: the constant part `c` and the
+  // terms that depend on parameters (a card or a psweep may change them, so they are
+  // written out as expressions): positions add (c + terms), the angle adds modulo 360,
+  // flips and $mfactor multiply (c * terms). A term is a value expression read in its
+  // scope, or (value 0) the top-level module's own `$xposition` (`$angle`, ...), which a
+  // card sets through an alias.
+  struct GeoTerm {
+    uint32_t value = 0, scope = 0;
   };
-  std::vector<SysParams> sys_;                         // per module scope: Table 9-29's values
+  struct Geo {
+    double c = 0;
+    std::vector<GeoTerm> terms;
+  };
+  using GeoSet = std::array<Geo, 6>;   // $mfactor, $xposition, $yposition, $angle, $hflip, $vflip
+  static GeoSet identityGeo() {
+    GeoSet g;
+    g[0].c = g[4].c = g[5].c = 1;
+    return g;
+  }
+  std::vector<GeoSet> sys_;   // per module or paramset scope
+  const Geo* geoOf(uint32_t scope, int which) const {
+    uint32_t s = d.scopes[scope].module;
+    return s < sys_.size() ? &sys_[s][which] : nullptr;
+  }
+  // Writes a value of Table 9-29 as an expression.
+  void emitGeo(const Geo& g, int which, uint32_t loc) {
+    if (g.terms.empty()) {
+      realLit(g.c, loc);
+      return;
+    }
+    static constexpr std::string_view kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+    bool product = which == 0 || which >= 4;
+    auto body = [&] {
+      push(TK::LParen, loc);
+      realLit(g.c, loc);
+      for (const GeoTerm& t : g.terms) {
+        push(product ? TK::Star : TK::Plus, loc);
+        push(TK::LParen, loc);
+        if (t.value == 0) {
+          uint32_t k = push(TK::SystemIdentifier, loc);
+          patches_->push_back(TokenPatch{k, c.strings.intern(kNames[which]).v});
+        } else {
+          auto saved = std::move(repl_);   // inside another item's replacement: keep its own
+          repl_.clear();
+          auto [a, b] = exprExtent(t.value);
+          collect(t.value, t.scope);
+          emitRange(a, b);
+          repl_ = std::move(saved);
+        }
+        push(TK::RParen, loc);
+      }
+      push(TK::RParen, loc);
+    };
+    if (which != 3) {
+      body();
+      return;
+    }
+    // (s - 360 * floor(s / 360)): the sum modulo 360 (Table 9-29)
+    push(TK::LParen, loc);
+    body();
+    push(TK::Minus, loc);
+    realLit(360.0, loc);
+    push(TK::Star, loc);
+    name("floor", loc);
+    push(TK::LParen, loc);
+    body();
+    push(TK::Slash, loc);
+    realLit(360.0, loc);
+    push(TK::RParen, loc);
+    push(TK::RParen, loc);
+  }
 
   // Replacements of token ranges while one item is copied (outermost first per token).
   struct Repl {
@@ -694,14 +760,20 @@ class Flattener {
         // contribution is scaled by m (contribution()), a potential one is not: both come out
         // right when the source itself is divided by sqrt(m) (its value is 0 at every
         // large-signal point).
-        if (double m = mOf(scope); m != 1.0 && ts.kind(tok) == TK::Identifier && !d.lookupLexical(scope, el.tokSym(tok)).kind)
+        if (const Geo* m = mOf(scope); m && ts.kind(tok) == TK::Identifier && !d.lookupLexical(scope, el.tokSym(tok)).kind)
           if (std::string_view fn = el.tokText(tok); fn == "white_noise" || fn == "flicker_noise" || fn == "noise_table" || fn == "noise_table_log") {
             auto [a, b] = exprExtent(node);
             repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
                                       push(TK::LParen, a);
                                       emitRange(a, b, level + 1);
                                       push(TK::Slash, a);
-                                      realLit(std::sqrt(m), a);
+                                      if (m->terms.empty()) realLit(std::sqrt(m->c), a);
+                                      else {
+                                        name("sqrt", a);
+                                        push(TK::LParen, a);
+                                        emitGeo(*m, 0, a);
+                                        push(TK::RParen, a);
+                                      }
                                       push(TK::RParen, a);
                                     }});
           }
@@ -712,13 +784,13 @@ class Flattener {
           if (e.kind == elab::Entity::Function) replaceToken(tok, entityEmitter(e, found, s));
           else if (e.kind == elab::Entity::None && (potentialAccess_.count(s.v) || flowAccess_.count(s.v))) {
             // A flow probe in an instance with $mfactor m reads one copy's flow: 1/m of it (LRM 6.3.6).
-            if (double m = mOf(scope); m != 1.0 && flowAccess_.count(s.v)) {
+            if (const Geo* m = mOf(scope); m && flowAccess_.count(s.v)) {
               auto [a, b] = exprExtent(node);
               repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
                                         push(TK::LParen, a);
                                         emitRange(a, b, level + 1);
                                         push(TK::Slash, a);
-                                        realLit(m, a);
+                                        emitGeo(*m, 0, a);
                                         push(TK::RParen, a);
                                       }});
             }
@@ -882,20 +954,21 @@ class Flattener {
     return true;
   }
 
-  double mOf(uint32_t scope) const {
-    uint32_t s = d.scopes[scope].module;
-    return s < mfactor_.size() ? mfactor_[s] : 1.0;
+  // The instance's multiplicity, when it is not 1 (null: 1).
+  const Geo* mOf(uint32_t scope) const {
+    const Geo* g = geoOf(scope, 0);
+    return g && (g->c != 1.0 || !g->terms.empty()) ? g : nullptr;
   }
   // `I(a,b) <+ e` in an instance with $mfactor m: the contribution is m copies of it (6.3.6).
   void contribution(uint32_t node, uint32_t scope) {
     NodeId n(node);
     uint32_t target = ast.lhs(n), value = ast.rhs(n);
-    double m = mOf(scope);
-    if (m != 1.0 && isFlowAccess(target)) {
+    const Geo* m = mOf(scope);
+    if (m && isFlowAccess(target)) {
       auto [a, b] = exprExtent(value);
       repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
                                 push(TK::LParen, a);
-                                realLit(m, a);
+                                emitGeo(*m, 0, a);
                                 push(TK::RParen, a);
                                 push(TK::Star, a);
                                 push(TK::LParen, a);
@@ -1200,17 +1273,10 @@ class Flattener {
     std::string_view s = el.tokText(tok);
     uint32_t module = d.scopes[scope].module;
     bool isTop = module == top_;
-    if ((s == "$xposition" || s == "$yposition" || s == "$angle" || s == "$hflip" || s == "$vflip") && !isTop && module < sys_.size()) {
-      const SysParams& sp = sys_[module];
-      double v = s == "$xposition" ? sp.x : s == "$yposition" ? sp.y : s == "$angle" ? sp.angle : s == "$hflip" ? sp.hflip : sp.vflip;
+    if (int which = elab::Elaborator::systemParamIndex(s); which >= 0 && !isTop && ast.list(n).empty() && module < sys_.size()) {
+      const Geo* g = geoOf(scope, which);
       auto [a, b] = exprExtent(node);
-      repl_[a].push_back(Repl{b, [this, v, a](size_t) { realLit(v, a); }});
-      return true;
-    }
-    if (s == "$mfactor" && !isTop) {
-      double m = mOf(scope);
-      auto [a, b] = exprExtent(node);
-      repl_[a].push_back(Repl{b, [this, m, a](size_t) { realLit(m, a); }});
+      repl_[a].push_back(Repl{b, [this, g, which, a](size_t) { emitGeo(*g, which, a); }});
       return true;
     }
     if (s == "$simparam$str" && ast.list(n).size() == 1 && ast.kind(NodeId(ast.list(n)[0])) == NodeKind::StringLit) {
@@ -1757,61 +1823,78 @@ void Flattener::primitiveAttributes() {
 void Flattener::computeSystemParams() {
   // Table 9-29: an override is relative to the parent's value: positions add, angles add
   // modulo 360, flips and the multiplicity multiply.
-  auto apply = [&](uint32_t scope, uint32_t assigns, uint32_t valueScope) {
-    if (!assigns || ast.kind(NodeId(assigns)) != NodeKind::ParamAssigns) return;
-    for (uint32_t o : ast.list(NodeId(assigns))) {
-      NodeId on(el.unwrap(o));
-      if (ast.kind(on) != NodeKind::ParamAssign || ts.kind(ast.mainToken(on)) != TK::SystemIdentifier) continue;
-      std::string nm(el.tokText(ast.mainToken(on)));
-      static const char* kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
-      int which = -1;
-      for (int k = 0; k < 6; ++k)
-        if (nm == kNames[k]) which = k;
-      if (which < 0) {
-        rule(on.v, "`" + nm + "` is not a system parameter of an instance (LRM 6.3.6, Table 9-29)");
-        continue;
-      }
-      if (ast.lhs(on) == 0) continue;   // `.$xposition()`: the inherited value
+  static constexpr std::string_view kNames[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+  auto apply = [&](GeoSet& g, uint32_t scope) {
+    auto sa = el.sysAssigns.find(scope);
+    if (sa == el.sysAssigns.end()) return;
+    for (const elab::Elaborator::SysAssign& as : sa->second) {
+      std::string nm(kNames[as.which]);
       elab::Value v;
       ++el.quiet;
-      bool ok = el.constValue(valueScope, ast.lhs(on), v, true);
+      bool ok = el.constValue(as.scope, as.value, v, true);
       --el.quiet;
       if (!ok) {
-        rule(ast.lhs(on), "the value of `" + nm + "` is a constant expression (LRM 6.3.6)");
+        rule(as.value, "the value of `" + nm + "` is a constant expression (LRM 6.3.6)");
         continue;
       }
       double x = v.isReal ? v.r : lv::toReal(v.v, true);
-      SysParams& sp = sys_[scope];
-      switch (which) {
+      // A value that reads a parameter is written out as an expression: a card or a
+      // psweep point may give the parameter another value.
+      bool dynamic = false;
+      std::function<void(uint32_t)> scan = [&](uint32_t node) {
+        if (dynamic || node == 0) return;
+        NodeKind k = ast.kind(NodeId(node));
+        if (k == NodeKind::Ident || k == NodeKind::Member) {
+          dynamic = true;
+          return;
+        }
+        ast.forEachChild(NodeId(node), [&](NodeId ch) { scan(ch.v); });
+      };
+      scan(as.value);
+      Geo& t = g[as.which];
+      switch (as.which) {
         case 0:
-          if (!(x > 0)) rule(ast.lhs(on), "Table 9-29 allows only $mfactor > 0");
-          sp.m *= x;
+          if (!(x > 0)) rule(as.value, "Table 9-29 allows only $mfactor > 0");
           break;
-        case 1: sp.x += x; break;
-        case 2: sp.y += x; break;
         case 3:
-          if (x < 0 || x >= 360) rule(ast.lhs(on), "Table 9-29 allows only 0 <= $angle < 360");
-          sp.angle = std::fmod(sp.angle + x, 360.0);
+          if (x < 0 || x >= 360) rule(as.value, "Table 9-29 allows only 0 <= $angle < 360");
           break;
-        default:
-          if (x != 1 && x != -1) rule(ast.lhs(on), "Table 9-29 allows only +1 and -1 for `" + nm + "`");
-          (which == 4 ? sp.hflip : sp.vflip) *= x;
+        case 4:
+        case 5:
+          if (x != 1 && x != -1) rule(as.value, "Table 9-29 allows only +1 and -1 for `" + nm + "`");
           break;
+        default: break;
       }
+      bool product = as.which == 0 || as.which >= 4;
+      if (dynamic) t.terms.push_back(GeoTerm{as.value, as.scope});
+      else if (product) t.c *= x;
+      else if (as.which == 3) t.c = std::fmod(t.c + x, 360.0);
+      else t.c += x;
     }
   };
-  sys_.assign(d.scopes.size(), SysParams{});
+  sys_.assign(d.scopes.size(), identityGeo());
+  // The top-level module's own values: a card sets them through an alias (`aliasparam rot
+  // = $angle;`, LRM 3.4.7), else Table 9-29's defaults.
+  for (uint32_t top : d.topScopes)
+    for (uint32_t item : d.scopes[top].defNode ? ast.list(NodeId(d.scopes[top].defNode)) : std::span<const uint32_t>()) {
+      uint32_t u = el.unwrap(item);
+      if (ast.kind(NodeId(u)) != NodeKind::AliasParam) continue;
+      NodeId t(ast.lhs(NodeId(u)));
+      if (ast.kind(t) != NodeKind::Call || ts.kind(ast.mainToken(t)) != TK::SystemIdentifier) continue;
+      int w = elab::Elaborator::systemParamIndex(el.tokText(ast.mainToken(t)));
+      if (w > 0 && sys_[top][w].terms.empty()) sys_[top][w].terms.push_back(GeoTerm{0, top});
+    }
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
     if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0) continue;
-    sys_[s] = sys_[d.scopes[sc.parent].module];
-    uint32_t inst = sc.instanceOf;
-    if (inst && ast.kind(NodeId(inst)) == NodeKind::Instance) apply(s, ast.lhs(NodeId(inst)), sc.parent);
+    GeoSet g = sys_[d.scopes[sc.parent].module];
     if (auto pc = el.paramsetChain.find(s); pc != el.paramsetChain.end())
-      for (uint32_t ps : pc->second)
-        if (auto so = el.sysOverrides.find(ps); so != el.sysOverrides.end())
-          for (const HierElab::Overrides& o : so->second) apply(s, o.node, o.scope);
-    mfactor_[s] = sys_[s].m;
+      for (uint32_t ps : pc->second) {   // each paramset level reads the values its own level gives
+        apply(g, ps);
+        sys_[ps] = g;
+      }
+    apply(g, s);
+    sys_[s] = g;
   }
 }
 
@@ -2817,7 +2900,6 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     if (sc.kind == elab::ScopeKind::GenBlock) byDef_[(uint64_t(sc.parent) << 32) | sc.defNode].push_back(s);
     if (sc.kind == elab::ScopeKind::Module && sc.instNode) byInst_[(uint64_t(sc.parent) << 32) | sc.instNode].push_back(s);
   }
-  mfactor_.assign(d.scopes.size(), 1.0);
   primitiveAttributes();
   for (uint32_t o = 0; o < d.objects.size(); ++o)
     if (d.objects[o].kind != elab::ObjKind::Net && !inRoutine(d.objects[o].scope)) declByTok_[(uint64_t(d.objects[o].scope) << 32) | d.objects[o].declTok] = o;

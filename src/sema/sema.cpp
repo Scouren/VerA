@@ -17,6 +17,7 @@
 #include "vams/base/int_semantics.h"
 #include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
+#include "vams/sim/device.h"   // kPublishedSimParams: the names $simparam publishes
 #include "vams/sim/format.h"
 #include "../vpi/analog_systf.h"   // VPI hook: calls of analog system tasks and functions an application registered
 
@@ -2259,6 +2260,9 @@ class Analyzer {
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
+    // A name the flattener wrote (`floor` in a geometry value, LRM 9.18) has its symbol, not
+    // the text at its location; an escaped identifier keeps its spelling.
+    if (c_.ts.kind(tok) == TK::Identifier && !name.starts_with('\\')) name = c_.strings.str(sym(tok));
     if (const Entity* fe = scope_.find(sym(tok)); fe && c_.ts.kind(tok) == TK::Identifier) {
       if (fe->kind == Entity::Function) return userCall(n, fe->index, c);
       if (fe->kind == Entity::Var && c.function != kNone32 && fe->index == m_.functions[c.function].result) {   // LRM 4.7.1: no recursion
@@ -3250,6 +3254,8 @@ class Analyzer {
     if (b == Builtin::TableModel) return tableModelCall(n, c);
     if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
     if (b == Builtin::Clog2 && ast_.list(n).size() == 1 && c.mode != Ctx::Digital) return clog2Call(n, c);
+    if ((b == Builtin::Xposition || b == Builtin::Yposition || b == Builtin::Angle || b == Builtin::Hflip || b == Builtin::Vflip) && ast_.list(n).empty())
+      if (uint32_t gp = geometryParam(info(b).spelling); gp != kNone32) return add(HOp::ParamRef, Type::Real, gp, 0, n);   // set by a card through an alias
     const BuiltinInfo& bi = info(b);
     uint32_t tok = ast_.mainToken(n);
     std::span<const uint32_t> args = ast_.list(n);
@@ -3331,14 +3337,12 @@ class Analyzer {
       return errorExpr(n);
     }
     // `parameter real minr = $simparam("minr", 1.0e-3)` (HICUM/L2): a name this simulator
-    // does not publish (src/sim/runner.cpp) yields its default, a constant (LRM 9.15); a
+    // does not publish (kPublishedSimParams, sim/device.h) yields its default, a constant (LRM 9.15); a
     // published one is a simulator option, known only when the simulation runs.
     if (b == Builtin::Simparam && c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
       std::string_view lit = text(ast_.mainToken(unwrap(NodeId(args[0]))));
       std::string_view nm = lit.size() >= 2 ? lit.substr(1, lit.size() - 2) : lit;
-      static constexpr std::string_view kPublished[] = {"gdev", "gmin", "imax", "imelt", "scale", "shrink", "reltol", "simulatorSubversion", "simulatorVersion",
-                                                        "sourceScaleFactor", "tnom", "timeUnit", "timePrecision", "cwd", "module", "instance", "path"};
-      if (std::find(std::begin(kPublished), std::end(kPublished), nm) == std::end(kPublished)) return expr(unwrap(NodeId(args[1])), c);
+      if (!isPublishedSimParam(nm)) return expr(unwrap(NodeId(args[1])), c);
     }
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
@@ -5091,6 +5095,37 @@ class Analyzer {
     buses_[name.v] = bus;
   }
 
+  // The parameter that holds a geometry system parameter of this module (`$xposition`,
+  // `$yposition`, `$angle`, `$hflip`, `$vflip`), declared by an alias of it; else kNone32.
+  uint32_t geometryParam(std::string_view name) const {
+    for (uint32_t i = 0; i < m_.params.size(); ++i)
+      if (str(m_.params[i].name) == name) return i;
+    return kNone32;
+  }
+  uint32_t declareGeometryParam(std::string_view name, NodeId where) {
+    HParam p;
+    p.name = c_.strings.intern(name);
+    p.type = Type::Real;
+    p.node = where;
+    p.rangeNode = where;
+    bool flip = name == "$hflip" || name == "$vflip";
+    double v = flip ? 1.0 : 0.0;
+    p.init = add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, where);
+    p.value = ConstValue::real(v);
+    p.values.push_back(p.value);
+    // Table 9-29: 0 <= $angle < 360; a flip is +1 or -1.
+    if (name == "$angle") p.ranges.push_back(HValueRange{false, HRange{true, 0.0, 360.0, true, false}});
+    if (flip) {
+      p.ranges.push_back(HValueRange{false, HRange{true, -1.0, 1.0, true, true}});
+      p.ranges.push_back(HValueRange{true, HRange{true, -1.0, 1.0, false, false}});
+    }
+    if (!p.ranges.empty()) p.range = p.ranges[0].r;
+    uint32_t index = static_cast<uint32_t>(m_.params.size());
+    m_.params.push_back(p);
+    paramValues_.push_back(p.value);
+    return index;
+  }
+
   // aliasparam name = target;  (LRM 3.4.7)
   void aliasDecl(NodeId n) {
     uint32_t tok = ast_.mainToken(n);
@@ -5106,6 +5141,16 @@ class Analyzer {
         return;
       }
       al.system = sym(ttok);
+      // The geometry of a module a card can set through the alias (LRM 3.4.7, 9.18): a
+      // parameter `$xposition` (`$angle`, ...) of the module, which the reads of the system
+      // function read, so every output (interpreter, compiled models, OSDI) takes it as a
+      // parameter. `$mfactor` stays the instance's multiplicity (vams_env.mfactor).
+      if (text(ttok) != "$mfactor") {
+        uint32_t gp = geometryParam(text(ttok));
+        if (gp == kNone32) gp = declareGeometryParam(text(ttok), target);
+        al.param = gp;
+        al.system = Symbol();
+      }
     } else if (ast_.kind(target) == NodeKind::Ident) {
       const Entity* e = scope_.find(sym(ttok));
       if (!e) {

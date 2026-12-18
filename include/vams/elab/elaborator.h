@@ -238,6 +238,22 @@ struct Elaborator {
   };
   std::unordered_map<uint32_t, OverrideSet> overrideSets;                          // module scope -> overrides given by its instance
   std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> paramOverrides;   // full name -> (scope, DefparamAssign) from defparam
+  // The system parameters of an instance (Verilog-AMS 6.3.6, 9.18): per module or paramset
+  // scope, the values its instance (`#(.$angle(90))`), a defparam (`defparam u.$angle = 90`,
+  // over the instance's) or the paramset statements above it (`.$angle = 90;`) give,
+  // directly or through an alias (`aliasparam rot = $angle;`). which: 0 $mfactor,
+  // 1 $xposition, 2 $yposition, 3 $angle, 4 $hflip, 5 $vflip.
+  struct SysAssign {
+    uint8_t which = 0;
+    uint32_t value = 0, scope = 0;   // the value expression and the scope it is read in
+  };
+  std::unordered_map<uint32_t, std::vector<SysAssign>> sysAssigns;
+  static int systemParamIndex(std::string_view name);
+  // Records sysAssigns[scope] from `named` (marking in `used` the entries it takes), the
+  // aliases of system parameters `items` declares, and the defparams of `path` (if
+  // `defparams`, consumed).
+  void systemAssigns(uint32_t scope, std::span<const uint32_t> items, const std::vector<std::pair<Symbol, uint32_t>>& named, uint32_t valueScope, const std::string& path,
+                     bool defparams, std::vector<uint8_t>* used);
   std::vector<std::pair<uint32_t, std::string>> presetScopes;                      // a parameter set by a preset defparam -> the defparam's scope path
   std::vector<uint32_t> instanceStack;                                             // module nodes being instantiated (recursion check)
   std::vector<int64_t> genvarVals;                                                 // genvar id -> value while its loop is evaluated

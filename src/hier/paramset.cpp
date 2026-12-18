@@ -188,7 +188,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     return kNone32;
   }
   // The overrides: by name only (LRM 6.4.2 selects by the names of the overridden parameters).
-  std::vector<std::pair<Symbol, uint32_t>> named;
+  std::vector<std::pair<Symbol, uint32_t>> named, allNamed;   // allNamed: with the system parameters
   std::vector<uint32_t> ordered;
   if (ovNode && kind(ovNode) == NodeKind::ParamAssigns)
     for (uint32_t o : ast.list(NodeId(ovNode))) {
@@ -197,7 +197,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
         ordered.push_back(on);
         continue;
       }
-      if (tokKind(ast.mainToken(NodeId(on))) == TK::SystemIdentifier) continue;   // $mfactor, ...: the instance's own
+      allNamed.emplace_back(tokSym(ast.mainToken(NodeId(on))), on);
+      if (tokKind(ast.mainToken(NodeId(on))) == TK::SystemIdentifier) continue;   // $mfactor, ...: the instance's own (systemAssigns)
       named.emplace_back(tokSym(ast.mainToken(NodeId(on))), on);
     }
   if (!named.empty() && !ordered.empty()) {
@@ -233,6 +234,12 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     // The paramset's own aliases (LRM 3.4.7): an override through one sets its parameter;
     // an alias of a system parameter (`aliasparam m = $mfactor;`) names the instance's own.
     std::vector<std::pair<Symbol, uint32_t>> cnamed = named;
+    for (uint32_t it : items) {   // an alias of a system parameter: the instance's own (systemAssigns)
+      uint32_t u = unwrap(it);
+      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Call) continue;
+      Symbol alias = tokSym(ast.mainToken(NodeId(u)));
+      std::erase_if(cnamed, [&](const auto& nn) { return nn.first == alias; });
+    }
     for (uint32_t it : items) {
       uint32_t u = unwrap(it);
       if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
@@ -380,10 +387,12 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     uint32_t v = unwrap(it);
     if (kind(v) == NodeKind::VarDecl) declareData(c.scope, v);
   }
+  // The system parameters this level gives (LRM 6.3.6): the instance's `#(...)` and its
+  // defparams (the first level), or the statements of the paramset above.
+  systemAssigns(c.scope, items, allNamed, ovScope, instPath, depth == 0, nullptr);
   chain.push_back(c.scope);
   uint32_t assigns = items.size() > 1 ? items[1] : 0;
   Symbol target = tokSym(ast.mainToken(NodeId(items[0])));
-  sysOverrides[c.scope].push_back(Overrides{assigns, c.scope});
   if (auto md = moduleDefs.find(target.v); md != moduleDefs.end()) {
     // The `.name = value;` statements, without the system parameters, override the module.
     uint32_t child = instantiateModule(md->second, instName, parent, body, assigns && !ast.list(NodeId(assigns)).empty() ? assigns : 0, c.scope);

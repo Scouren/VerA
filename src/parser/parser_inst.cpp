@@ -226,7 +226,9 @@ uint32_t Parser::parseContinuousAssign() {
   }
   uint32_t count = 0;
   do {
+    inDefparamTarget_ = analogLang();
     uint32_t target = parseLvalue();
+    inDefparamTarget_ = false;
     uint32_t eq = pos_;
     expect(TK::Assign);
     uint32_t value = parseExpr();
@@ -247,7 +249,9 @@ uint32_t Parser::parseDefparam() {
   uint32_t kw = advance();
   size_t m = mark();
   do {
+    inDefparamTarget_ = analogLang();
     uint32_t target = parseLvalue();
+    inDefparamTarget_ = false;
     uint32_t eq = pos_;
     expect(TK::Assign);
     uint32_t value = parseMinTypMax();

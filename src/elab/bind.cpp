@@ -659,6 +659,25 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     userCallSite(scope, node, u->index, id);
     return id;
   }
+  // Verilog-AMS 6.3.6, 9.18: a system parameter of the instance read in a constant (a
+  // paramset statement `.seen = $angle;`): Table 9-29's composition down to this scope, as
+  // the elaborator knows it (the flattener writes the final expression).
+  if (int which = elabOptions.analogMath && ast.list(NodeId(node)).empty() ? systemParamIndex(name) : -1; which >= 0) {
+    std::vector<uint32_t> path;
+    for (uint32_t s = scope; s != kNone32 && s < scopes.size(); s = scopes[s].parent)
+      if (sysAssigns.count(s)) path.push_back(s);
+    double v = which == 0 || which >= 4 ? 1.0 : 0.0;
+    for (size_t k = path.size(); k-- > 0;)
+      for (const SysAssign& as : sysAssigns[path[k]]) {
+        Value x;
+        if (as.which != which || !constValue(as.scope, as.value, x, true)) continue;
+        double d = x.isReal ? x.r : lv::toReal(x.v, true);
+        if (which == 0 || which >= 4) v *= d;
+        else if (which == 3) v = std::fmod(v + d, 360.0);
+        else v += d;
+      }
+    return addRealConst(v, node);
+  }
   // Verilog-AMS 9.13: $arandom and $rdist_* with a constant seed (a paramset statement, a
   // parameter value): the first draw of the call's own seed; the type string ("global",
   // "instance") selects no other stream for one trial (LRM 9.13.1, 9.13.2).

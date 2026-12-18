@@ -106,6 +106,8 @@ bool parseTbNumber(std::string_view text, double& out);
 bool publishedChecks(const Device& device, const Testbench& tb, std::string& out, std::string& why);
 
 // `//! param NAME__ = v` sets simulation parameter NAME (LRM 9.15) in `table`.
+// The table of kPublishedSimParams (sim/device.h) for a run of `module`.
+std::vector<SimParam> publishedSimParams(double timeUnit, double timePrecision, const std::string& module);
 void applySimParamOverrides(const Testbench& tb, std::vector<SimParam>& table);
 inline bool isSimParamOverride(const std::string& name) { return name.size() > 2 && name.ends_with("__"); }
 

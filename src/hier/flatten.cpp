@@ -2113,9 +2113,17 @@ void Flattener::params(uint32_t scope, uint32_t group) {
     if (valueNode != 0) {
       push(TK::Assign, nameTok);
       auto [a, b] = exprExtent(valueNode);
-      inParamValue_ = prm.source == elab::Param::Default || prm.source == elab::Param::Defparam;
-      copyNode(valueNode, valueScope, a, b);
-      inParamValue_ = false;
+      bool drawn = false;   // a random draw (a paramset statement's $arandom, $rdist_*): the elaborator's value
+      for (uint32_t t = a; t <= b && !drawn; ++t)
+        drawn = ts.kind(t) == TK::SystemIdentifier && (el.tokText(t) == "$arandom" || el.tokText(t).starts_with("$rdist_"));
+      if (drawn && prm.source != elab::Param::Default) {
+        if (prm.isReal) realLit(prm.real, nameTok);
+        else intLit(static_cast<int64_t>(lv::toReal(prm.value, prm.isSigned)), nameTok);
+      } else {
+        inParamValue_ = prm.source == elab::Param::Default || prm.source == elab::Param::Defparam;
+        copyNode(valueNode, valueScope, a, b);
+        inParamValue_ = false;
+      }
     }
     // The range of allowed values, as written in the declaration: from the first `from`
     // or `exclude` at depth 0 after the name to the `,` or `;` that ends the declaration.
@@ -2734,7 +2742,9 @@ void flatten(Compilation& c) {
   TokenStream flat;
   std::vector<TokenPatch> patches;
   {
-    HierElab el(c.ast, c.tokens, c.sm, c.strings, values, elab::Options{c.options.top}, sink);
+    elab::Options eo{c.options.top};
+    eo.analogMath = c.language != Language::Verilog;
+    HierElab el(c.ast, c.tokens, c.sm, c.strings, values, eo, sink);
     el.spiceNames = spice.spice;
     el.collectParamsets();
     el.elaborate();

@@ -408,3 +408,17 @@ integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.
   formals not separated by commas or escaped, a sized number whose size starts with 0, a
   unary operator applied to a unary expression (also in Verilog-A/AMS, A.8.3): errors.
 * The child access-function check skips SPICE primitives (their body serves any discipline).
+
+## Analog math and random functions in digital and paramset expressions
+
+* `elab::Options::analogMath` (set for Verilog-A/AMS by the flattener, connect-module
+  insertion, the mixed split's digital check and the mixed runner; `DigitalRunOptions::
+  analogMath`): `pow`, `sqrt`, `exp`, `ln`, `log`, `floor`, `ceil`, the trigonometric and
+  hyperbolic functions, `atan2`, `hypot` in a digital expression are the IEEE 1364 system
+  functions of the same meaning (`$pow`, ..., `log` is `$log10`). EXTEND: `abs`, `min`, `max`;
+  the compiled mixed program (src/backend/digital_exe.cpp) does not set the option.
+* `$arandom(seed [, type])` and `$rdist_*(seed, ... [, type])` with a constant seed, where the
+  elaborator evaluates (paramset statements, parameter values): the first draw of the seed
+  (vams::dist), "global"/"instance" select no other stream for one trial; a fractional count
+  or a mean that is not positive is VA0622. The flattener emits such a parameter's elaborated
+  value as a literal.

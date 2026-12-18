@@ -428,9 +428,12 @@ Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
 flows and one of them reads the flow back (`I(p, n)` inside the instance): each contributor
 but one gets its own branch (LRM 5.4.2: the unnamed branch is the module's), so its probe
 reads its own flow; `I(inst.branch(p, n))` from above reads that instance's. A flow read only
-from outside (the top's `I(p, n)` over parallel instances) still reads the sum. Open: a port
-branch `I(<a>)` inside an instance still reads the whole node's port flow
-(port_access_own_port_inside_instance).
+from outside (the top's `I(p, n)` over parallel instances) still reads the sum.
+
+An instance whose port flow is read, `I(<a>)` inside it or `I(u1.branch(<a>))` from above
+(LRM 5.4.3, 5.5.5), keeps port `a` as a net of its own (`portFlowIso_`, bindPorts), joined to
+the net outside by `V(outside, u1.a) <+ 0`; the read becomes `I(outside, u1.a)`, the flow
+of that source: what flows into the instance through the port.
 
 ## `aliasparam` in a paramset (LRM 3.4.7, 6.4, A.1.9)
 

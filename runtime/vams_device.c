@@ -268,6 +268,7 @@ static void init_state(void* inst) {
     if (m->opvars[k].cell < m->num_state) AT(double, inst, l.inst_opvars)[k] = prev[m->opvars[k].cell];
   d->has_accepted = 0;
   d->t_accepted = d->t_eval = 0.0;
+  d->env.analog_initial = 1;   /* the analog initial blocks run until the first accepted point (LRM 5.2.1) */
   d->reject = 0;
   d->retry_at = NAN;
   d->breakpoint = INFINITY;
@@ -550,6 +551,7 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
         if (m->opvars[k].cell < m->num_state) AT(double, inst, l.inst_opvars)[k] = prev[m->opvars[k].cell];
       d->t_accepted = d->t_eval;
       d->has_accepted = 1;
+      d->env.analog_initial = 0;
       d->reject = 0;
       return 0;
     }
@@ -879,6 +881,15 @@ double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint3
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
   if (!cells) return NAN;
   double r = fn(ctx, cells, n);
+  if (cells != local) free(cells);
+  return r;
+}
+double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, const vams_op_state* acc, vams_op_state* next, const vams_arg* tmpl, uint32_t n,
+                      const double* num, const vams_str* str, double* partials) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return NAN;
+  double r = fn(ctx, step, acc, next, cells, n, partials);
   if (cells != local) free(cells);
   return r;
 }

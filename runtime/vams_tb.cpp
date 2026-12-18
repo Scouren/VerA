@@ -51,6 +51,7 @@ class CompiledDevice final : public Device {
         if (f.neg >= 0) u.neg = m->net_names[f.neg];
       }
       u.abstol = tb->abstol ? tb->abstol[i] : 0.0;
+      if (tb->unknown_names) u.name = tb->unknown_names[3 * i], u.pos = tb->unknown_names[3 * i + 1], u.neg = tb->unknown_names[3 * i + 2];
       unknowns_.push_back(std::move(u));
     }
     for (uint32_t i = 0; i < m->num_params; ++i) {
@@ -60,6 +61,14 @@ class CompiledDevice final : public Device {
       p.type = (f & VAMS_PARAM_STRING) ? DeviceParam::String : (f & VAMS_PARAM_INTEGER) ? DeviceParam::Integer : DeviceParam::Real;
       p.defaultValue = p.value = m->param_defaults[i];
       if (m->param_text_defaults && m->param_text_defaults[i]) p.defaultText = p.text = m->param_text_defaults[i];
+      params_.push_back(std::move(p));
+    }
+    for (uint32_t i = 0; i < tb->num_aliases; ++i) {   // after the parameters, as AmirDevice lists them
+      DeviceParam p;
+      p.name = tb->alias_names[i];
+      p.aliasOf = tb->alias_targets[i];
+      for (const DeviceParam& q : params_)
+        if (q.name == p.aliasOf) p.type = q.type, p.defaultValue = p.value = q.defaultValue;
       params_.push_back(std::move(p));
     }
     P_.assign(m->param_defaults, m->param_defaults + m->num_params);
@@ -104,6 +113,9 @@ class CompiledDevice final : public Device {
     std::vector<double> values(m_->param_defaults, m_->param_defaults + n);
     std::vector<std::string> texts(n);
     std::vector<uint8_t> given(n + 1, 0);
+    env_.mfactor = 1.0;
+    for (const ParamSetting& s : settings)
+      if (s.name == "$mfactor") env_.mfactor = s.value;   // through `aliasparam m = $mfactor` (AmirDevice::bind)
     for (const ParamSetting& s : settings)
       for (uint32_t i = 0; i < n; ++i) {
         if (s.name != m_->param_names[i]) continue;
@@ -166,6 +178,7 @@ class CompiledDevice final : public Device {
     }
     P_ = values;
     given_ = given;
+    env_.analog_initial = 1;   // a new card runs the analog initial blocks again (LRM 5.2.1; AmirDevice::bind)
     text_ = outText;
     textPtr_.assign(n, nullptr);
     for (uint32_t i = 0; i < n; ++i) textPtr_[i] = text_[i].c_str();
@@ -239,6 +252,7 @@ class CompiledDevice final : public Device {
   }
 
   void accept() override {
+    env_.analog_initial = 0;
     prev_ = next_;
     for (size_t k = 0; k < acc_.size(); ++k) vams_op_state_copy(&acc_[k], &nextOps_[k]);
     vams_ctx_accept(ctx_);
@@ -252,6 +266,7 @@ class CompiledDevice final : public Device {
   std::span<const double> evaluated(uint32_t n) const { return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size())); }
 
   void reset() override {
+    env_.analog_initial = 1;
     std::fill(prev_.begin(), prev_.end(), 0.0);
     if (m_->state_init) std::copy_n(m_->state_init, m_->point_num_state, prev_.begin());
     next_ = prev_;

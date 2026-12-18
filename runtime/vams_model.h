@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 6u
+#define VAMS_ABI_VERSION 7u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.6.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.7.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -218,6 +218,9 @@ typedef struct vams_env {
   double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
   double index_value;                    /* out: and that index */
+  /* ABI 7 */
+  uint32_t analog_initial;               /* in: 1 while `analog initial` blocks are to run (LRM 5.2.1): from a new card or a reset
+                                          * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
 } vams_env;
 
 #define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */
@@ -521,6 +524,10 @@ typedef struct vams_testbench {
   const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
   const vams_mixed* mixed;  /* null, or the digital half of a split mixed-signal design */
+  uint32_t num_aliases, reserved2;
+  const char* const* alias_names;    /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
+  const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
+  const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

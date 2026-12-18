@@ -411,22 +411,29 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   for (const HModule& m : c.hir.modules)
     if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
   AmirDevice device(c, module);
-  for (const DeviceUnknown& u : device.unknowns()) tb.abstol.push_back(u.abstol);
+  for (const DeviceUnknown& u : device.unknowns()) {
+    tb.abstol.push_back(u.abstol);
+    tb.unknownNames.push_back({u.name, u.pos, u.neg});   // as the runner finds them (`I(<p>)` by "<p>")
+  }
+  for (const DeviceParam& p : device.params())
+    if (!p.aliasOf.empty()) tb.aliases.emplace_back(p.name, p.aliasOf);
   // The cards the runner will ask for without --param (`//! param`, then each combination
   // of the `//! psweep` values), bound here where dependent defaults can be evaluated.
   if (auto parsed = parseTestbench(text)) {
-    auto isParam = [&](const std::string& name) {
+    // An alias sets its parameter (LRM 3.4.7): the runner names the parameter in the card.
+    auto paramName = [&](const std::string& name) -> std::string {
       for (const DeviceParam& p : device.params())
-        if (p.name == name) return true;
-      return false;
+        if (p.name == name) return p.aliasOf.empty() ? name : p.aliasOf;
+      return {};
     };
     size_t combinations = 1;
     for (const TbParam& p : parsed->psweeps) combinations *= std::max<size_t>(1, p.values.size());
     for (size_t k = 0; k < combinations && k < 256; ++k) {
       TestbenchEmbed::Card card;
       std::vector<ParamSetting> settings;
-      auto set = [&](const std::string& name, double v) {
-        if (!isParam(name)) return;
+      auto set = [&](const std::string& written, double v) {
+        std::string name = paramName(written);
+        if (name.empty()) return;
         card.settings.emplace_back(name, v);
         ParamSetting ps;
         ps.name = name;
@@ -446,7 +453,8 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
         if (!parsed->psweeps[col].values.empty()) set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
       std::string report;
       if (!device.bind(settings, report)) continue;
-      for (const DeviceParam& p : device.params()) card.values.push_back(p.value);
+      for (const DeviceParam& p : device.params())
+        if (p.aliasOf.empty()) card.values.push_back(p.value);   // the parameters; aliases follow them in params()
       tb.cards.push_back(std::move(card));
     }
   }

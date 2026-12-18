@@ -90,7 +90,8 @@ bool cfgCallN(Builtin b) {
     case Builtin::Simparam:
     case Builtin::SimparamStr:
     case Builtin::ParamGiven:
-    case Builtin::PortConnected: return true;
+    case Builtin::PortConnected:
+    case Builtin::AnalogInitial: return true;
     default: return false;
   }
 }
@@ -105,7 +106,8 @@ bool callNNeedsEnv(Builtin b) {
     case Builtin::Simparam:
     case Builtin::SimparamStr:
     case Builtin::ParamGiven:
-    case Builtin::PortConnected: return true;
+    case Builtin::PortConnected:
+    case Builtin::AnalogInitial: return true;
     default: return false;
   }
 }
@@ -113,7 +115,7 @@ bool callNNeedsEnv(Builtin b) {
 // initial/final step test, ddx along a known unknown, a function with an effect.
 bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
   Builtin b = static_cast<Builtin>(in.a);
-  if (b == Builtin::InitialStep || b == Builtin::FinalStep) return true;
+  if (b == Builtin::InitialStep || b == Builtin::FinalStep || b == Builtin::TableModel) return true;
   if (b == Builtin::Ddx) {   // argument 1: the index of the unknown, a constant
     uint32_t second = in.b == kNone32 ? kNone32 : m.body.insts[in.b].b;
     if (second == kNone32) return false;
@@ -129,9 +131,10 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 
 }  // namespace
 
-std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
-  for (const AmirModule::FlowBranch& f : m.flows)
-    if (f.port) return "a port branch flow `I(<p>)`";
+std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm) {
+  if (!pointForm)   // the point form has them; the node tables do not yet
+    for (const AmirModule::FlowBranch& f : m.flows)
+      if (f.port) return "a port branch flow `I(<p>)`";
   for (const ir::Inst& inst : m.body.insts) {
     AOp op = static_cast<AOp>(inst.op);
     switch (op) {
@@ -145,7 +148,9 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
       case AOp::ContribKeyed:
-      case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
+      case AOp::FlowProbeKeyed:
+        if (!pointForm) return "several branches over one pair of nets (LRM 3.12)";
+        break;
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -295,6 +300,9 @@ struct CfgDeps {
   std::vector<Set> dep;                // per instruction
   std::vector<Set> memDep;             // per memory variable: what its stores can depend on
   std::vector<std::pair<uint32_t, uint32_t>> flowList, probes;   // (pos, neg) of each flow unknown / probed flow source
+  std::vector<uint8_t> flowIsPort;     // per flow unknown: I(<p>), no branch between nets (LRM 5.4.3)
+  std::vector<uint32_t> probeKey;      // per probe: the keyed branch it reads (AmirModule::keyed), or kNone32
+  std::vector<uint32_t> keyedFlow;     // per keyed branch: its flow unknown, or kNone32
   std::vector<Set> probeDep;           // per probe: what the contributions to the branch depend on
   std::vector<Set> branchDep;          // per flow unknown: what its branch equation's contributions depend on
   std::vector<Set> chargeDep;          // per implicit unknown: what the quantity under the ddt depends on
@@ -402,11 +410,17 @@ struct CfgDeps {
     const auto& insts = m.body.insts;
     nets = static_cast<uint32_t>(m.nets.size());
     flows = static_cast<uint32_t>(m.flows.size());
-    for (const AmirModule::FlowBranch& f : m.flows) flowList.emplace_back(f.pos, f.neg);
-    for (const ir::Inst& in : insts)   // the probed branches, in the interpreter's order
+    for (const AmirModule::FlowBranch& f : m.flows) {
+      flowList.emplace_back(f.pos, f.neg);
+      flowIsPort.push_back(f.port);
+    }
+    for (const AmirModule::KeyedBranch& kb : m.keyed) keyedFlow.push_back(kb.flow);
+    for (const ir::Inst& in : insts)   // the probed branches, in the interpreter's order (AmirMachine's constructor)
       if (static_cast<AOp>(in.op) == AOp::FlowProbe) {
         bool reversed = false;
-        if (findBranch(probes, in.a, in.b, &reversed) == kNone32) probes.emplace_back(in.a, in.b);
+        if (probeOf(in.a, in.b, &reversed) == kNone32) probes.emplace_back(in.a, in.b), probeKey.push_back(kNone32);
+      } else if (static_cast<AOp>(in.op) == AOp::FlowProbeKeyed) {
+        if (probeOfKey(in.a) == kNone32) probes.emplace_back(m.keyed[in.a].pos, m.keyed[in.a].neg), probeKey.push_back(in.a);
       }
     implicitOf.assign(m.numStates, kNone32);
     classifyDdt(m);
@@ -442,8 +456,29 @@ struct CfgDeps {
     }
   }
 
-  uint32_t flowOf(uint32_t pos, uint32_t neg, bool* reversed) const { return findBranch(flowList, pos, neg, reversed); }
-  uint32_t probeOf(uint32_t pos, uint32_t neg, bool* reversed) const { return findBranch(probes, pos, neg, reversed); }
+  // The interpreter's lookups (amir_eval.cpp): a port flow is no branch between nets, a keyed
+  // probe is found by its key only.
+  uint32_t flowOf(uint32_t pos, uint32_t neg, bool* reversed) const {
+    for (uint32_t k = 0; k < flowList.size(); ++k) {
+      if (flowIsPort[k]) continue;
+      if (flowList[k].first == pos && flowList[k].second == neg) return *reversed = false, k;
+      if (flowList[k].first == neg && flowList[k].second == pos) return *reversed = true, k;
+    }
+    return kNone32;
+  }
+  uint32_t probeOf(uint32_t pos, uint32_t neg, bool* reversed) const {
+    for (uint32_t k = 0; k < probes.size(); ++k) {
+      if (probeKey[k] != kNone32) continue;
+      if (probes[k].first == pos && probes[k].second == neg) return *reversed = false, k;
+      if (probes[k].first == neg && probes[k].second == pos) return *reversed = true, k;
+    }
+    return kNone32;
+  }
+  uint32_t probeOfKey(uint32_t key) const {
+    for (uint32_t k = 0; k < probes.size(); ++k)
+      if (probeKey[k] == key) return k;
+    return kNone32;
+  }
 
   bool rule(const AmirModule& m, uint32_t i) {
     const ir::Inst& in = m.body.insts[i];
@@ -526,7 +561,7 @@ struct CfgDeps {
           for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
           return changed;
         }
-        if (!runtimeOp(static_cast<Builtin>(in.a)).fn) return false;
+        if (!runtimeOp(static_cast<Builtin>(in.a)).fn && static_cast<Builtin>(in.a) != Builtin::TableModel) return false;
         bool changed = false;
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
         return changed;
@@ -537,6 +572,16 @@ struct CfgDeps {
         bool reversed = false;
         uint32_t k = probeOf(in.a, in.b, &reversed);
         return k == kNone32 ? false : unite(d, probeDep[k]);
+      }
+      case AOp::FlowProbeKeyed: {
+        uint32_t k = probeOfKey(in.a);
+        return k == kNone32 ? false : unite(d, probeDep[k]);
+      }
+      case AOp::ContribKeyed: {   // its branch equation if its flow is an unknown, else its nets and its own probe
+        if (uint32_t k = keyedFlow[in.a]; k != kNone32) return unite(branchDep[k], dep[in.c]);
+        if (in.b == 0) return false;
+        uint32_t k = probeOfKey(in.a);
+        return k == kNone32 ? false : unite(probeDep[k], dep[in.c]);
       }
       case AOp::Load: return unite(d, memDep[in.a]);
       case AOp::Store: return unite(memDep[in.a], dep[in.c]);
@@ -575,8 +620,6 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
-      case AOp::ContribKeyed:     // refused by cfgKernelGap
-      case AOp::FlowProbeKeyed:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1576,8 +1619,8 @@ class CfgFn {
   }
 
   // The cell a load or a store addresses. Without an index: known here. With one: the
-  // index is checked as the interpreter checks it; outside the variable the status says
-  // so, a load yields 0 and a store does nothing.
+  // index is checked as the interpreter checks it; outside the variable a load yields the
+  // element type's default and a store does nothing (lang-analog2: no error).
   struct Cell {
     uint64_t fixed = 0;                                       // the variable's first cell
     LLVMValueRef dynamic = nullptr, inBounds = nullptr;       // the cell (index within the variable), or null
@@ -1590,19 +1633,6 @@ class CfgFn {
     LLVMValueRef index = value(i, in.b);
     cell.inBounds = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOGE, index, zero, ""), less(index, c(static_cast<double>(mv.count))), "");
     cell.dynamic = LLVMBuildFPToUI(b, select(cell.inBounds, index, zero), x.i64, "");
-    LLVMValueRef s = LLVMBuildLoad2(b, x.i32, status, "");
-    store(select(cell.inBounds, s, LLVMBuildOr(b, s, x.ci32(VAMS_STATUS_INDEX), "")), status);
-    // which variable and index, for the message ("index 5 is outside array `x`"): the last one wins, as in the interpreter
-    if (env && !setup()) {
-      LLVMBasicBlockRef from = LLVMGetInsertBlock(b), tell = block("index_error"), on = block("index_ok");
-      (void)from;
-      LLVMBuildCondBr(b, LLVMBuildOr(b, cell.inBounds, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), ""), on, tell);
-      LLVMPositionBuilderAtEnd(b, tell);
-      storeField(x.cstring(std::string(strings_ ? strings_->str(mv.name) : std::string_view())), env, offsetof(vams_env, index_name), 8);
-      storeField(index, env, offsetof(vams_env, index_value), 8);
-      LLVMBuildBr(b, on);
-      LLVMPositionBuilderAtEnd(b, on);
-    }
     return cell;
   }
   // A string variable's cell: pointer bits in the memory cell, the length in its length cell.
@@ -1691,9 +1721,10 @@ class CfgFn {
         val_[i] = loadAt(X, D.nets + in.a);
         tangents(i, [&](uint32_t) { return one; });   // its dependence set is the flow itself
         return;
+      case AOp::FlowProbeKeyed:
       case AOp::FlowProbe: {   // what the previous pass contributed to the branch
         bool reversed = false;
-        uint32_t k = D.probeOf(in.a, in.b, &reversed);
+        uint32_t k = op == AOp::FlowProbeKeyed ? D.probeOfKey(in.a) : D.probeOf(in.a, in.b, &reversed);
         if (k == kNone32) {
           val_[i] = zero;
           return;
@@ -1757,6 +1788,7 @@ class CfgFn {
       }
       case AOp::ContribFlow:
       case AOp::ContribPotential: return contribute(in, op == AOp::ContribFlow);
+      case AOp::ContribKeyed: return contributeKeyed(in);
       case AOp::JacResist:
       case AOp::JacReact: return;   // the autodiff pass's view of the derivative; this kernel has its own
       // ---- arithmetic: evalArith for the value, the interpreter's rule for the derivative ------
@@ -1857,8 +1889,6 @@ class CfgFn {
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
-      case AOp::ContribKeyed:     // refused by cfgKernelGap
-      case AOp::FlowProbeKeyed: return fail("several branches over one pair of nets");
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -2066,6 +2096,7 @@ class CfgFn {
   void callOp(uint32_t i, const ir::Inst& in) {
     Builtin bi = static_cast<Builtin>(in.a);
     std::vector<uint32_t> cells = cellsOf(in);
+    if (bi == Builtin::TableModel) return tableModel(i, in, cells);
     if (info(bi).cls == BuiltinClass::Impure) return callImpure(i, in, cells);
     switch (bi) {
       case Builtin::InitialStep:
@@ -2143,6 +2174,18 @@ class CfgFn {
     val_[i] = lim;
     store(fsub(lim, access), delta_[a.index]);
     tangents(i, [&](uint32_t u) { return u == col ? one : cells.empty() ? zero : tangent(cells[0], u); });
+  }
+
+  // $table_model: the run-time library's (vams_op_table_model) through vams_dev_table, with
+  // the call site's state (the data it captured) and the partials along its arguments.
+  void tableModel(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+    ArgList a = argCells(i, cells);
+    const uint32_t n = static_cast<uint32_t>(cells.size());
+    LLVMValueRef partials = buffer(BufPartials, x.f64, std::max(n, 1u), "partials");
+    for (uint32_t k = 0; k < n; ++k) storeAt(zero, partials, k);
+    LLVMValueRef acc = opState(opAcc, in.c), nxt = opState(opNext, in.c);
+    val_[i] = runtime("vams_dev_table", x.f64, {functionAddress("vams_op_table_model"), ctx, step, acc, nxt, a.tmpl, x.ci32(a.n), a.nums, a.strs, partials});
+    chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
   }
 
   // A function with an effect or a string result, or one that asks the simulator.
@@ -2296,6 +2339,11 @@ class CfgFn {
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
       case Builtin::Realtime: val_[i] = abstime; break;
+      case Builtin::AnalogInitial: {   // `$analog_initial$`: the host's vams_env.analog_initial (LRM 5.2.1)
+        LLVMValueRef ai = loadField(env, offsetof(vams_env, analog_initial), x.i32);
+        val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, ai, x.ci32(0), ""));
+        break;
+      }
       case Builtin::Mfactor: {   // the instance's (vams_env.mfactor; 0 or no env: 1)
         LLVMValueRef mf = loadField(env, offsetof(vams_env, mfactor), x.f64);
         val_[i] = select(LLVMBuildFCmp(b, LLVMRealOEQ, mf, zero, ""), one, mf);
@@ -2430,9 +2478,22 @@ class CfgFn {
   }
 
   void contribute(const ir::Inst& in, bool flow) {
-    LLVMValueRef v = value(kNone32, in.c);
     bool reversed = false;
-    if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) {
+    uint32_t k = D.flowOf(in.a, in.b, &reversed), probe = k != kNone32 || !flow ? kNone32 : D.probeOf(in.a, in.b, &reversed);
+    contributeTo(in.a, in.b, in.c, flow, k, probe, reversed);
+  }
+  // A contribution to a keyed branch (LRM 3.12): its branch equation if its flow is an
+  // unknown, else the node equations of its nets and its own probe.
+  void contributeKeyed(const ir::Inst& in) {
+    const AmirModule::KeyedBranch& kb = m.keyed[in.a];
+    uint32_t k = D.keyedFlow[in.a];
+    contributeTo(kb.pos, kb.neg, in.c, in.b != 0, k, k == kNone32 && in.b != 0 ? D.probeOfKey(in.a) : kNone32, false);
+  }
+  // Value `vi` contributed to branch (pos, neg): into the equation of its flow unknown k,
+  // or (a flow) into the node equations and probe `probe`, `reversed` as the branch reads it.
+  void contributeTo(uint32_t pos, uint32_t neg, uint32_t vi, bool flow, uint32_t k, uint32_t probe, bool reversed) {
+    LLVMValueRef v = value(kNone32, vi);
+    if (k != kNone32) {
       // The branch has its flow as an unknown: the contribution goes into its branch
       // equation. Contributions of one kind add up; one of the other kind discards them.
       Sum& s = branch_[k];
@@ -2443,16 +2504,16 @@ class CfgFn {
       for (LLVMValueRef t : s.tangent) store(select(same, load(t), zero), t);
       add(s.value, v, reversed);
       const Set& own = D.branchDep[k];
-      for (uint32_t u : deps(in.c)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(in.c, u), reversed);
+      for (uint32_t u : deps(vi)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(vi, u), reversed);
       return;
     }
     if (!flow) return;   // lowering gives every potential-contributed branch a flow unknown
-    stamp(in.a, in.b, v, in.c);
-    if (uint32_t k = D.probeOf(in.a, in.b, &reversed); k != kNone32) {
-      Sum& s = sum_[k];
+    stamp(pos, neg, v, vi);
+    if (probe != kNone32) {
+      Sum& s = sum_[probe];
       add(s.value, v, reversed);
-      const Set& own = D.probeDep[k];
-      for (uint32_t u : deps(in.c)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(in.c, u), reversed);
+      const Set& own = D.probeDep[probe];
+      for (uint32_t u : deps(vi)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(vi, u), reversed);
     }
   }
 
@@ -2470,6 +2531,7 @@ class CfgFn {
     }
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
+      if (f.port) continue;   // after every other flow is in the node equations
       const uint32_t row = D.nets + k;
       LLVMValueRef flow = loadAt(X, row);
       for (int side = 0; side < 2; ++side) {
@@ -2491,6 +2553,17 @@ class CfgFn {
       addJacobian(row, row, select(potential, zero, one), false);
       const Set& own = D.branchDep[k];
       for (size_t u = 0; u < own.size(); ++u) addJacobian(row, own[u], load(s.tangent[u]), true);
+    }
+    // Port branches (LRM 5.4.3; point form only, cfgKernelGap): the flow into the module
+    // through port p is what the module sends out of p, the node equation of p:
+    // flow - RES[p] = 0, its derivative the flow's column minus p's row.
+    for (uint32_t k = 0; k < D.flows && point(); ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      const uint32_t row = D.nets + k;
+      if (!f.port || f.pos >= U) continue;
+      storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
+      for (uint32_t u = 0; u < U; ++u) store(fneg(load(at(JR, uint64_t(f.pos) * U + u))), at(JR, uint64_t(row) * U + u));
+      add(at(JR, uint64_t(row) * U + row), one, false);
     }
     if (!point())
       for (uint32_t s = 0; s < D.implicit; ++s) {   // d/dt(x_s) - y_s = 0
@@ -2651,37 +2724,54 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, i, n, ""), body, done);
   LLVMPositionBuilderAtEnd(b, body);
-  auto soa = [&](LLVMValueRef base, uint32_t k) {   // &X[k * stride + i]
-    LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, x.ci64(k), stride, ""), i, "");
+  auto soaAt = [&](LLVMValueRef base, LLVMValueRef k) {   // &X[k * stride + i]
+    LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, k, stride, ""), i, "");
     return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
   };
-  auto local = [&](LLVMValueRef base, uint32_t k) {
-    LLVMValueRef index = x.ci64(k);
-    return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
-  };
+  auto localAt = [&](LLVMValueRef base, LLVMValueRef k) { return LLVMBuildGEP2(b, x.f64, base, &k, 1, ""); };
+  auto soa = [&](LLVMValueRef base, uint32_t k) { return soaAt(base, x.ci64(k)); };
+  auto local = [&](LLVMValueRef base, uint32_t k) { return localAt(base, x.ci64(k)); };
   auto move = [&](LLVMValueRef toPtr, LLVMValueRef fromPtr) {
     LLVMValueRef value = LLVMBuildLoad2(b, x.f64, fromPtr, "");
     LLVMSetAlignment(value, 8);
     LLVMSetAlignment(LLVMBuildStore(b, value, toPtr), 8);
   };
-  for (uint32_t k = 0; k < N; ++k) move(local(v, k), soa(V, k));
-  for (uint32_t k = 0; k < numParams; ++k) move(local(p, k), soa(P, k));
-  for (uint32_t k = 0; k < S; ++k) move(local(sp, k), soa(prev, k));
+  // Every column k < count between a lane's local buffer and the struct of arrays: one
+  // move per column, or a loop when there are many (memory variables: arrays of thousands
+  // of cells would make the function, and LLVM's time on it, grow with them).
+  auto columns = [&](uint32_t count, LLVMValueRef localBase, LLVMValueRef soaBase, bool toSoa) {
+    if (count <= 16) {
+      for (uint32_t k = 0; k < count; ++k) toSoa ? move(soa(soaBase, k), local(localBase, k)) : move(local(localBase, k), soa(soaBase, k));
+      return;
+    }
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), loop = LLVMAppendBasicBlockInContext(x.c, fn, "columns"), after = LLVMAppendBasicBlockInContext(x.c, fn, "columns.done");
+    LLVMBuildBr(b, loop);
+    LLVMPositionBuilderAtEnd(b, loop);
+    LLVMValueRef k = LLVMBuildPhi(b, x.i64, "k");
+    toSoa ? move(soaAt(soaBase, k), localAt(localBase, k)) : move(localAt(localBase, k), soaAt(soaBase, k));
+    LLVMValueRef k1 = LLVMBuildAdd(b, k, x.ci64(1), "");
+    LLVMValueRef zero = x.ci64(0);
+    LLVMAddIncoming(k, &zero, &from, 1);
+    LLVMAddIncoming(k, &k1, &loop, 1);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, k1, x.ci64(count), ""), loop, after);
+    LLVMPositionBuilderAtEnd(b, after);
+  };
+  columns(N, v, V, false);
+  columns(numParams, p, P, false);
+  columns(S, sp, prev, false);
   // envs[i], or null without an array
   LLVMValueRef envOffset = LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "");
   LLVMValueRef envI = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, envs, LLVMConstNull(x.ptr), ""), LLVMConstNull(x.ptr), LLVMBuildGEP2(b, x.i8, envs, &envOffset, 1, ""), "");
   std::array<LLVMValueRef, 12> args{v, p, LLVMConstNull(x.ptr), temperature, abstime, res, chg, jr, jq, sp, sn, envI};
   std::array<LLVMTypeRef, 12> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 12, 0), scalar, args.data(), 12, "");
-  for (uint32_t k = 0; k < N; ++k) {
-    move(soa(RES, k), local(res, k));
-    move(soa(CHG, k), local(chg, k));
-  }
+  columns(N, res, RES, true);
+  columns(N, chg, CHG, true);
   for (uint32_t k = 0; k < E; ++k) {
     if (t.entries[k].resist) move(soa(JR, k), local(jr, k));
     if (t.entries[k].react) move(soa(JQ, k), local(jq, k));
   }
-  for (uint32_t k = 0; k < S; ++k) move(soa(next, k), local(sn, k));
+  columns(S, sn, next, true);
   LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(1), ""), nextStatus = LLVMBuildOr(b, status, one, "");
   LLVMBasicBlockRef last = LLVMGetInsertBlock(b);
   LLVMBuildBr(b, header);

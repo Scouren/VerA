@@ -483,6 +483,8 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     return false;
   }
   void aliasNets(uint32_t from, uint32_t to);
+  std::vector<Terminal> lvalBits(uint32_t lval);
+  void joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a, const std::vector<Terminal>& b);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);
   bool checkContinuousTarget(uint32_t lval, bool force, uint32_t node);

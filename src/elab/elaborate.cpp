@@ -586,9 +586,7 @@ void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
     switch (kind(p)) {
       case NodeKind::Ident: {
         uint32_t tok = ast.mainToken(NodeId(p));
-        bool dup = false;
-        for (const PortInfo& q : ports) dup = dup || (q.name == tokSym(tok) && q.name.v != 0);
-        if (dup) errTok(DiagId::DigPortRule, tok).arg(tokText(tok)).arg("the name appears twice in the port list (IEEE 1364-2005 12.3.2)");
+        // 12.3.2: an implicit port may name the same net twice (`module m(a, a)`).
         ports.push_back(PortInfo{tokSym(tok), placeholder(tok), 0, p});
         break;
       }

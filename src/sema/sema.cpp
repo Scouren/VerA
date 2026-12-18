@@ -1298,6 +1298,17 @@ class Analyzer {
     // A string literal next to a number, or two literals, are integers; a literal next to
     // a string expression is a string.
     bool ls = m_.type(l) == Type::String, rs = m_.type(r) == Type::String;
+    if ((op == HOp::CmpEq || op == HOp::CmpNe) && isStringLiteral(l) && isStringLiteral(r)) {
+      // Two literals are numbers of 8 bits per character, of their full width (IEEE 1364
+      // 3.6): equal when the texts are, up to leading NUL characters.
+      auto digits = [&](HExprId e) {
+        std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
+        while (!t.empty() && t.front() == '\0') t.remove_prefix(1);
+        return t;
+      };
+      bool same = digits(l) == digits(r);
+      return intImm((op == HOp::CmpEq) == same ? 1 : 0, n);
+    }
     if ((isStringLiteral(l) && (!rs || isStringLiteral(r))) || (isStringLiteral(r) && !ls)) {
       l = literalAsInt(l);
       r = literalAsInt(r);
@@ -1663,6 +1674,7 @@ class Analyzer {
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
     if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
+    if (c_.ts.kind(tok) == TK::KwPotential || c_.ts.kind(tok) == TK::KwFlow) return accessExpr(n, c);   // generic access (LRM 5.4.1)
     if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
       auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
       d.arg(name).label("no built-in or access function has this name");
@@ -2732,6 +2744,13 @@ class Analyzer {
     InternPool::DisciplineKey dk = c_.pool.discipline(disc);
     Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
     Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
+    if (c_.ts.kind(tok) == TK::KwPotential || c_.ts.kind(tok) == TK::KwFlow) {   // potential(b), flow(a, b): the discipline's own (LRM 5.4.1)
+      callee = c_.ts.kind(tok) == TK::KwPotential ? potAccess : flowAccess;
+      if (!callee.valid()) {
+        c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("this discipline has no " + std::string(text(tok)) + " nature");
+        return errorExpr(n);
+      }
+    }
     if (portFlow) {
       if (callee != flowAccess) {
         c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("a port branch is read with the flow access function")
@@ -4378,9 +4397,27 @@ class Analyzer {
     m_.name = sym(mv.nameToken());
     m_.node = node;
     m_.stableId = stableId;
-    if (mv.portList().valid())
-      for (uint32_t p : ast_.list(mv.portList()))
-        if (plainName(NodeId(p))) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
+    if (mv.portList().valid()) {
+      // A port is a name, or a port expression: `{a, b}`, `.ext(inner)`, `.ext()`, or blank
+      // (LRM 6.5.1, A.1.3): the nets it names are ports.
+      std::unordered_set<uint32_t> declared;
+      std::function<void(NodeId)> portExpr = [&](NodeId p) {
+        switch (ast_.kind(p)) {
+          case NodeKind::Ident:
+            if (declared.insert(sym(ast_.mainToken(p)).v).second) declareNet(ast_.mainToken(p), p, true);
+            return;
+          case NodeKind::Concat:
+            for (uint32_t ch : ast_.list(p)) portExpr(NodeId(ch));
+            return;
+          case NodeKind::NamedPort:
+            if (ast_.lhs(p)) portExpr(ast_.lhsNode(p));
+            return;
+          case NodeKind::EmptyArg: return;
+          default: unimplemented(p); return;
+        }
+      };
+      for (uint32_t p : ast_.list(mv.portList())) portExpr(NodeId(p));
+    }
 
     bool analogOnly = false, digital = false;   // analog blocks and no digital process
     for (uint32_t child : mv.children()) {

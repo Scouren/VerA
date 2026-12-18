@@ -151,6 +151,10 @@ uint32_t Parser::parseStatementNoAttrs() {
     }
     case TK::LBrace:
       return parseAssignOrCall();
+    case TK::KwPotential:
+    case TK::KwFlow:   // `potential(b) <+ ...` (LRM 5.4.1)
+      if (analogLang() && peek(1) == TK::LParen) return parseAssignOrCall();
+      [[fallthrough]];
     default: {
       if (isKeyword(peek()) && !kStmtStop.has(peek()))
         error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")

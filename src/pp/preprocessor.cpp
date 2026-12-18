@@ -540,6 +540,10 @@ class Preprocessor {
         uint32_t off = sm_.offsetOf(SourceLoc{s.loc(i + 3)}) + static_cast<uint32_t>(level.size());
         for (uint32_t p = off; p < text.size() && text[p] != '\n'; ++p)
           if (text[p] != ' ' && text[p] != '\t' && text[p] != '\r') return fail("nothing follows the level on the line, not even a comment (IEEE 1364-2005 19.7)");
+        // The lines after it are numbered from `num`, in the file named (`__LINE__, `__FILE__).
+        std::string_view fname = textAt(s.loc(i + 2), s.kinds[i + 2]);
+        if (fname.size() >= 2) fname = fname.substr(1, fname.size() - 2);
+        lineRemaps_[sm_.fileOf(SourceLoc{dirLoc}).v].push_back(LineRemap{sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname)});
         return eol;
       }
       case Directive::DefaultDiscipline: {
@@ -670,6 +674,30 @@ class Preprocessor {
     uint32_t tick = s.loc(i);
     std::string name(textAt(tick, TokenKind::TickIdentifier).substr(1));
     auto it = macros_.find(name);
+    if ((name == "__LINE__" || name == "__FILE__") && (it == macros_.end() || it->second.predefined)) {
+      // LRM 10.7: the current line and file of the source (as `line renumbered them; the
+      // file as it was opened), defined afresh at each use.
+      SourceLoc at{tick};
+      FileId file = sm_.fileOf(at);
+      uint64_t line = sm_.lineCol(at).line;
+      std::string path = sm_.path(file);
+      if (auto r = lineRemaps_.find(file.v); r != lineRemaps_.end())
+        for (const LineRemap& m : r->second)
+          if (m.directiveLine < line) line = m.number + (line - m.directiveLine - 1), path = m.file;
+      std::string body;
+      if (name == "__LINE__") {
+        body = std::to_string(line);
+      } else {
+        body = "\"";
+        for (char ch : path) body += ch == '\\' || ch == '"' ? std::string("\\") + ch : std::string(1, ch);
+        body += "\"";
+      }
+      macros_.erase(name);
+      FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " " + body + "\n");
+      processFile(f, 0);
+      it = macros_.find(name);
+      if (it != macros_.end()) it->second.predefined = true;
+    }
     if (it == macros_.end() && vamsEnable_ && name == "__VAMS_ENABLE__") {   // used as text: 1
       FileId f = sm_.addVirtualFile("<predefined>", "`define __VAMS_ENABLE__ 1\n");
       processFile(f, 0);
@@ -806,6 +834,12 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
+  struct LineRemap {
+    uint32_t directiveLine;   // the physical line of the `line directive
+    uint64_t number;          // the number of the line after it
+    std::string file;
+  };
+  std::unordered_map<uint32_t, std::vector<LineRemap>> lineRemaps_;   // FileId -> `line directives, in order
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)
   std::vector<uint8_t> langStack_;
   // The keywords an earlier 1364 version did not have are identifiers under its

@@ -353,3 +353,45 @@ does for a located event: the event happens at its time, and a step rejected aft
 * For the VPI host (src/vpi/analog_host.cpp, not this branch's): the banner's `ac fstart fstop
   points` can emit `//! frequencies ...` and implement `smallSignal` for
   vpi_get_analog_freq()/the imaginary half of vpi_get_analog_value().
+
+## Port connections bit by bit, port expressions (LRM 6.5.1, 6.5.7)
+
+* An actual that is a part-select (`[a:b]`, `[b +: w]`, `[b -: w]`), a concatenation, or a
+  whole vector of another range than the port's connects the port bit by bit
+  (`Flattener::actualBits`: the bits most significant first; `elems_`: per port bit, by its
+  offset from the LSB, the net bit it is). `elemTarget(obj, index)` follows whole aliases,
+  scalar-to-bit aliases and `elems_`; `netTarget` is its whole-object case. A bit `o[k]` of
+  such a port (constant k) is emitted as its target (`collect`, `accessCall`); the port is
+  not declared in the flat module; each bit's net class takes the port's discipline. Using
+  such a port whole in analog behaviour is VA1300. Rules (VA1302): width mismatch, bounds
+  outside the net, a select against the net's direction, a select of a scalar.
+* Port expressions in a module header (`module m({a, b}, .x(n), , c)`): sema declares the
+  nets they name as ports; the flattener binds a child's port expression bit by bit to the
+  actual (VA1300 for a bit of a vector inside one); a null port or `.x()` connects nothing;
+  a top module's port list lists the nets.
+* The access function a child applies to its port is checked against the discipline the
+  child declares (VA0303), unless an out-of-context declaration decides the class
+  (`ownAccess` accepts the accesses of derived natures' roots).
+
+## Generic access functions (LRM 5.4.1); `__LINE__`, `__FILE__` (LRM 10.7)
+
+* `potential(...)`, `flow(...)` in expressions and as contribution targets (parser: an
+  Ident/Call whose token is the keyword); sema maps them to the net discipline's access.
+  The flattener's branch bookkeeping (isolateBranches) does not see them in a child yet.
+* Preprocessor: `line directives are recorded per file (`lineRemaps_`); `__LINE__ and
+  `__FILE__ (unless the user defined them) are defined afresh at each use: the physical line
+  renumbered by the last `line before it, the path the file was opened by (or the `line
+  file name).
+* Two string literals compared with ==/!= are compared at their full width (IEEE 1364 3.6),
+  i.e. as texts up to leading NULs, no longer by their low 32 bits.
+
+## VPI: ac analysis
+
+`*! analysis ac <fstart> <fstop> <points>` emits `//! frequencies` (points evenly spaced);
+`AnalogHost::smallSignal` fires acbAcceptedPoint per frequency with vpi_get_analog_freq() the
+frequency and vpi_get_analog_value() real and imaginary parts (tests/vpi/ac.c). EXTEND: the
+flow of a branch that is no unknown reads 0 in a small-signal point.
+
+Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
+`DigitalHalf::trigger` (src/dig, back end) and in the split's `$mxe` links; wide (64-bit)
+integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.

@@ -31,6 +31,7 @@ struct vams_files {
   std::vector<std::string> truncated;                         // paths a "w" open emptied in this evaluation
   int64_t nextFd = 3, nextChannel = 1;
   int lastError = 0;                                          // of the last $fopen that failed (for $ferror(0, ...))
+  std::vector<std::pair<uint32_t, std::string>> monitors;     // $monitor site -> what it reported last (its non-time arguments)
   uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
 
@@ -45,6 +46,7 @@ struct vams_ctx {
   std::string text, strobeText, debugText;
   std::vector<std::string> messages;
   bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
+  bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (vams_sys_initial_task)
   uint32_t errors = 0;
   double boundStep = INFINITY;
   std::string failure;

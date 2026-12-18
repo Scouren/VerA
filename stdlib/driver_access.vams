@@ -1,0 +1,17 @@
+// Driver types for the driver access functions: LRM VAMS-2023 Annex D.3 (driver_access.vams).
+`ifdef DRIVER_ACCESS_VAMS
+`else
+`define DRIVER_ACCESS_VAMS 1
+`define DRIVER_UNKNOWN     32'b00000000000
+`define DRIVER_DELAYED     32'b00000000001
+`define DRIVER_GATE        32'b00000000010
+`define DRIVER_UDP         32'b00000000100
+`define DRIVER_ASSIGN      32'b00000001000
+`define DRIVER_BEHAVIORAL  32'b00000010000
+`define DRIVER_SDF         32'b00000100000
+`define DRIVER_NODELETE    32'b00001000000
+`define DRIVER_NOPREEMPT   32'b00010000000
+`define DRIVER_KERNEL      32'b00100000000
+`define DRIVER_WOR         32'b01000000000
+`define DRIVER_WAND        32'b10000000000
+`endif

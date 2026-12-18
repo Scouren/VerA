@@ -3,9 +3,9 @@ error[VA0301]: redefinition of nature `Voltage`
    |
  3 | nature Voltage;                       //~ ERROR VA0301
    |        ^^^^^^^ already declared
-  ::: stdlib/disciplines.vams:11:8
+  ::: stdlib/disciplines.vams:39:8
    |
-11 | nature Voltage;
+39 | nature Voltage;
    |        ------- previous declaration, as a nature
 
 error[VA0302]: cannot find nature `Voltag` in this scope

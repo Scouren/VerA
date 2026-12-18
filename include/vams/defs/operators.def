@@ -14,7 +14,7 @@
 // operator associates left to right (5.1.2); only ?: associates right to left, and the
 // parser handles it apart. `Error` in the HIR column: the operator is parsed for all
 // three languages, but the compiled (HIR) path has no operation for it yet; sema reports
-// VA0902 there. The digital simulator maps tokens itself (src/run/digital_elab_expr.cpp).
+// VA0902 there. The digital simulator maps tokens itself (src/elab/bind.cpp).
 BINOP(OrOr,       1,  false, LogOr)
 BINOP(AndAnd,     2,  false, LogAnd)
 BINOP(AndAndAnd,  2,  false, Error)    // `a &&& b` outside a timing check is `a && (&b)`: the parser splits it

@@ -1,0 +1,184 @@
+// Port bindings (IEEE 1364-2005 12.3.5, 12.3.6) and implicit nets (4.5).
+#include "vams/elab/elaborator.h"
+#include "vams/lex/lexer.h"
+#include "vams/sema/sema.h"
+
+namespace vams::elab {
+
+using TK = TokenKind;
+
+// (strong0, weak1) -> 6, 3: the strength levels of 7.9 (supply 7 ... highz 0).
+void Elaborator::strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) const {
+  auto one = [&](uint32_t tok) {
+    switch (tokKind(tok)) {
+      case TK::KwSupply0: s0 = 7; break;
+      case TK::KwStrong0: s0 = 6; break;
+      case TK::KwPull0: s0 = 5; break;
+      case TK::KwWeak0: s0 = 3; break;
+      case TK::KwHighz0: s0 = 0; break;
+      case TK::KwSupply1: s1 = 7; break;
+      case TK::KwStrong1: s1 = 6; break;
+      case TK::KwPull1: s1 = 5; break;
+      case TK::KwWeak1: s1 = 3; break;
+      case TK::KwHighz1: s1 = 0; break;
+      default: break;
+    }
+  };
+  one(ast.lhs(NodeId(strengthNode)));
+  one(ast.rhs(NodeId(strengthNode)));
+}
+
+// 4.5: an implicit scalar net of the default net type (19.2), in the scope of the
+// reference. kNone32 (and an error) under `default_nettype none.
+uint32_t Elaborator::implicitNet(uint32_t scope, uint32_t nameTok) {
+  NetType type = NetType::Wire;
+  for (const TokenStream::Mark& m : ts.marks) {
+    if (m.token > nameTok) break;
+    if (m.kind == TokenStream::Mark::Resetall) type = NetType::Wire;
+    if (m.kind != TokenStream::Mark::DefaultNettype) continue;
+    switch (static_cast<TK>(m.a)) {
+      case TK::KwWire: type = NetType::Wire; break;
+      case TK::KwTri: type = NetType::Tri; break;
+      case TK::KwTri0: type = NetType::Tri0; break;
+      case TK::KwTri1: type = NetType::Tri1; break;
+      case TK::KwWand: type = NetType::Wand; break;
+      case TK::KwTriand: type = NetType::Triand; break;
+      case TK::KwWor: type = NetType::Wor; break;
+      case TK::KwTrior: type = NetType::Trior; break;
+      case TK::KwTrireg: type = NetType::Trireg; break;
+      case TK::KwUwire: type = NetType::Uwire; break;
+      default: type = NetType::None; break;   // `default_nettype none
+    }
+  }
+  if (type == NetType::None) {
+    errTok(DiagId::SemaUnknownName, nameTok).arg("net").arg(identName(tokText(nameTok))).label("not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");
+    return kNone32;
+  }
+  uint32_t s = scope;
+  while (scopes[s].kind != ScopeKind::Module && scopes[s].kind != ScopeKind::GenBlock && scopes[s].parent != kNone32) s = scopes[s].parent;
+  Decl o;
+  o.name = tokSym(nameTok);
+  o.scope = s;
+  o.kind = ObjKind::Net;
+  o.net = type;
+  o.implicit = true;
+  o.typeDecl = true;
+  o.declTok = nameTok;
+  uint32_t id = static_cast<uint32_t>(objects.size());
+  objects.push_back(o);
+  scopes[s].names.emplace(o.name.v, Entity{Entity::Object, id});
+  return id;
+}
+
+// The names of an expression in a terminal list or on the left of a continuous assignment
+// that are not declared become implicit nets.
+void Elaborator::implicitNetsIn(uint32_t scope, uint32_t node) {
+  if (node == 0) return;
+  node = unwrap(node);
+  switch (kind(node)) {
+    case NodeKind::Ident: {
+      uint32_t tok = ast.mainToken(NodeId(node));
+      if (lookupLexical(scope, tokSym(tok), nullptr).kind == Entity::None && design.upwardScope(scope, tokSym(tok)) == kNone32) implicitNet(scope, tok);
+      return;
+    }
+    case NodeKind::Concat:
+      for (uint32_t c : ast.list(NodeId(node))) implicitNetsIn(scope, c);
+      return;
+    case NodeKind::Index:
+    case NodeKind::RangeSelect: {
+      // A select of an undeclared name is an error the binder reports, not a declaration.
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+void Elaborator::declareImplicitNets() {
+  for (size_t i = 0; i < design.items.size(); ++i) {
+    Item it = design.items[i];
+    switch (it.kind) {
+      case Item::Assign: {
+        uint32_t n = unwrap(it.node);
+        if (kind(n) == NodeKind::ContinuousAssign) {
+          implicitNetsIn(it.scope, ast.lhs(NodeId(n)));
+        } else {
+          for (uint32_t c : ast.list(NodeId(n)))
+            if (kind(unwrap(c)) == NodeKind::ContinuousAssign) implicitNetsIn(it.scope, ast.lhs(NodeId(unwrap(c))));
+        }
+        break;
+      }
+      case Item::Gate:
+        for (uint32_t c : ast.list(NodeId(it.node)))
+          if (kind(c) == NodeKind::InstanceBody)
+            for (uint32_t t : ast.list(NodeId(c))) implicitNetsIn(it.scope, t);
+        break;
+      case Item::UdpInstance: {
+        uint32_t body = ast.rhs(NodeId(it.node));
+        std::vector<uint32_t> bodies;
+        if (kind(body) == NodeKind::InstanceBodies)
+          for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
+        else
+          bodies.push_back(body);
+        for (uint32_t b : bodies)
+          if (kind(b) == NodeKind::InstanceBody)
+            for (uint32_t t : ast.list(NodeId(b))) implicitNetsIn(it.scope, t);
+        break;
+      }
+      case Item::ModuleInstance:
+        for (const PortBinding& pb : scopes[it.aux].bindings) implicitNetsIn(it.scope, pb.actual);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+// Pairs every port of a module instance with its connection: by name or by position.
+void Elaborator::bindPorts(uint32_t child) {
+  Scope& sc = scopes[child];
+  const std::vector<PortInfo>& ports = modulePorts[child];
+  uint32_t body = sc.instNode;
+  std::vector<uint32_t> conns;
+  for (uint32_t c : ast.list(NodeId(body)))
+    if (kind(c) != NodeKind::Range) conns.push_back(c);
+  std::string instName(symText(sc.name));
+  std::vector<uint32_t> actual(ports.size(), 0);
+  std::vector<uint8_t> connected(ports.size(), 0);
+  // `m u ();` connects nothing: one blank by position is no connection at all.
+  if (conns.size() == 1 && kind(conns[0]) == NodeKind::EmptyArg && ports.size() != 1) conns.clear();
+  bool named = !conns.empty() && kind(conns[0]) == NodeKind::PortConn;
+  for (size_t i = 0; i < conns.size(); ++i) {
+    bool isNamed = kind(conns[i]) == NodeKind::PortConn;
+    if (isNamed != named) {
+      err(DiagId::DigInstanceRule, conns[i]).arg(instName).arg("connections by name and by position cannot be mixed (IEEE 1364-2005 12.3.6)");
+      return;
+    }
+    if (named) {
+      Symbol pn = tokSym(ast.mainToken(NodeId(conns[i])));
+      size_t at = ports.size();
+      for (size_t k = 0; k < ports.size(); ++k)
+        if (ports[k].name == pn && pn.v != 0) at = k;
+      if (at == ports.size()) {
+        err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("module `" + std::string(symText(sc.moduleName)) + "` has no port with this name (IEEE 1364-2005 12.3.6)");
+        continue;
+      }
+      if (connected[at]) {
+        err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("the port is connected twice (IEEE 1364-2005 12.3.6)");
+        continue;
+      }
+      connected[at] = 1;
+      actual[at] = ast.lhs(NodeId(conns[i]));
+    } else {
+      if (i >= ports.size()) {
+        err(DiagId::ElabPortCount, body).arg(instName).arg(static_cast<long long>(conns.size())).arg(symText(sc.moduleName)).arg(static_cast<long long>(ports.size()));
+        return;
+      }
+      connected[i] = 1;
+      actual[i] = kind(conns[i]) == NodeKind::EmptyArg ? 0 : conns[i];
+    }
+  }
+  for (uint32_t i = 0; i < ports.size(); ++i) sc.bindings.push_back(PortBinding{i, actual[i]});
+}
+
+}  // namespace vams::elab

@@ -19,7 +19,7 @@
 //
 // Every operator of clause 5 is here; unittests/test_logic.cpp checks each against the
 // standard's truth tables. Operands of a binary operator must already have the same
-// width: sizing (5.4) is the caller's job, see src/run/digital_elab_expr.cpp.
+// width: sizing (5.4) is the caller's job, see src/elab/bind.cpp.
 #pragma once
 #include <string>
 #include <string_view>

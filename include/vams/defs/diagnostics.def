@@ -86,6 +86,12 @@ DIAG(SemaCaseDefault,           "VA0615", Error,   "sema",  "", "a case statemen
 DIAG(SemaArrayBounds,           "VA0616", Error,   "sema",  "", "invalid bounds for array `{0}`: {1}")
 DIAG(SemaNameArgument,          "VA0620", Error,   "sema",  "", "`{0}` takes the name of {1}")
 DIAG(SemaAccessArgument,        "VA0621", Error,   "sema",  "", "argument {1} of `{0}` must be an access function such as `V(a)` or `I(a,b)`")
+DIAG(SemaOperatorArgValue,      "VA0622", Error,   "sema",  "", "argument `{1}` of `{0}` {2}")
+DIAG(SemaOperatorArgConstant,   "VA0623", Error,   "sema",  "", "argument `{1}` of `{0}` must be a constant expression")
+DIAG(SemaOperatorArgMissing,    "VA0624", Error,   "sema",  "", "argument `{1}` of `{0}` cannot be omitted{2}")
+DIAG(SemaStatementContext,      "VA0625", Error,   "sema",  "", "{0} cannot be inside {1}")
+DIAG(SemaMathDomain,            "VA0626", Error,   "sema",  "", "{0} is outside the domain of `{1}`: {2}")
+DIAG(SemaNatureMissing,         "VA0627", Error,   "sema",  "", "base nature `{0}` has no `{1}` attribute")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")
@@ -103,6 +109,7 @@ DIAG(DigParamRule,              "VA0812", Error,   "elab",  "", "parameter `{0}`
 DIAG(DigInstanceRule,           "VA0813", Error,   "elab",  "", "instance `{0}`: {1}")
 DIAG(DigDeclRule,               "VA0814", Error,   "elab",  "", "invalid declaration of `{0}`: {1}")
 DIAG(DigWarning,                "VA0815", Warning, "elab",  "digital", "{0}")
+DIAG(DigUdpRule,                "VA0816", Error,   "elab",  "", "user-defined primitive `{0}`: {1}")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

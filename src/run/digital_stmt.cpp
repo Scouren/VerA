@@ -810,6 +810,13 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
   from = rep(from);
   to = rep(to);
   if (from == to) return;
+  // 12.3.10.2: the collapsed net takes the type that dominates: a wire or tri gives way to
+  // the other net's type.
+  if (objects[to].kind == ObjKind::Net && objects[from].kind == ObjKind::Net && (objects[to].net == NetType::Wire || objects[to].net == NetType::Tri) &&
+      objects[from].net != NetType::Wire && objects[from].net != NetType::Tri && objects[from].net != NetType::None) {
+    objects[to].net = objects[from].net;
+    if (objects[from].chargeStrength) objects[to].chargeStrength = objects[from].chargeStrength;
+  }
   ort(from).alias = to;
   if (watchers.size() < objects.size()) watchers.resize(objects.size());
   if (objDrivers.size() < objects.size()) objDrivers.resize(objects.size());
@@ -935,6 +942,14 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
     } else if (dir == PortDir::Output) {
       // Like `assign actual = port` (12.3.9.2): the actual is a net lvalue.
       uint32_t l = bindLval(parent, actualNode, true, false);
+      // A net port on a whole net of its width collapses into one net (12.3.10), so drivers
+      // keep their strengths across the port; not when specify paths delay the port.
+      if (port.obj != kNone32 && objects[port.obj].kind == ObjKind::Net && arrayCount <= 1 && lvals[l].op == LOp::Whole && lvals[l].obj != kNone32 &&
+          objects[lvals[l].obj].kind == ObjKind::Net && objects[lvals[l].obj].dims.empty() && lvals[l].width == width && !hasSpecify(child)) {
+        aliasNets(port.obj, lvals[l].obj);
+        implicitNetsAllowed = savedImplicit;
+        continue;
+      }
       uint32_t src;
       if (port.obj != kNone32) src = readExpr(port.obj, actualNode);
       else src = bindSelf(child, port.exprNode, false);

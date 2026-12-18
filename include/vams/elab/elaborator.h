@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/ast/ast.h"
@@ -202,7 +203,10 @@ struct Elaborator {
   std::vector<uint8_t> genvarLive;
   std::unordered_map<uint64_t, uint32_t> genConstructOf;   // (scope, block name) -> the generate construct naming it (12.4.2)
   bool nestedConditional = false;
-  uint32_t pendingArrayCount = 0;                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case
+  uint32_t pendingArrayCount = 0;
+  bool strictTop = false;        // no top-level module is an error (a simulation needs one), not a warning
+  bool hideUnnamedGen = false;   // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself leaves it off
+  std::unordered_set<uint32_t> pendingTops;                 // the names of the top-level modules (12.2.1 defparam paths)                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case
   std::unordered_map<uint32_t, uint32_t> genblkCounter;                            // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;                              // (parent scope, node) -> scope
 

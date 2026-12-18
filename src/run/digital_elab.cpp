@@ -11,6 +11,8 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
   fio.toStdout = [this](std::string_view text) { out += text; };
   fio.workDir = o.workDir;
   fio.sourceDir = o.sourceDir;
+  strictTop = true;
+  hideUnnamedGen = true;   // 12.4.2: names in an unnamed generate block are not reachable from outside it
 }
 
 bool Sim::elaborate() {

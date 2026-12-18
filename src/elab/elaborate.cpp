@@ -125,7 +125,7 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
   // 12.4.2: an unnamed generate block is a scope, but names inside it are reachable by a
   // hierarchical name only from within it.
   auto hidden = [&](Entity e) {
-    if (e.kind != Entity::Scope || !scopes[e.id].unnamedGen) return false;
+    if (!hideUnnamedGen || e.kind != Entity::Scope || !scopes[e.id].unnamedGen) return false;
     for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
       if (s == e.id) return false;
     return true;
@@ -317,10 +317,40 @@ bool Elaborator::elaborate() {
     }
   }
   if (tops.empty()) {
+    if (!strictTop) {   // an analog design may be all paramset targets and testbench cells
+      sink().report(DiagId::ElabNoTop);
+      return !diags.hasErrors();
+    }
     if (!diags.hasErrors())
       sink().report(DiagId::DigInstanceRule).arg("<design>").arg(elabOptions.top.empty() ? "no module is a top-level module: every module is instantiated (IEEE 1364-2005 12.1.1)"
                                                                                            : "no module or configuration is named `" + elabOptions.top + "`");
     return false;
+  }
+  // A top-level module whose defparams name another top-level module goes first, so that
+  // its overrides are known when that module is elaborated (12.2.1).
+  for (uint32_t n : tops) pendingTops.insert(tokSym(ast.mainToken(NodeId(n))).v);
+  {
+    auto namesOtherTop = [&](uint32_t n) {
+      for (uint32_t child : ast.list(NodeId(n))) {
+        uint32_t d = unwrap(child);
+        if (kind(d) != NodeKind::Defparam) continue;
+        for (uint32_t a : ast.list(NodeId(d))) {
+          std::vector<PathComp> comps;
+          flattenPath(ast.lhs(NodeId(a)), comps);
+          if (comps.size() > 1 && tokSym(comps[0].tok) != tokSym(ast.mainToken(NodeId(n))) && pendingTops.count(tokSym(comps[0].tok).v)) return true;
+        }
+      }
+      return false;
+    };
+    std::vector<size_t> order;
+    for (size_t i = 0; i < tops.size(); ++i)
+      if (namesOtherTop(tops[i])) order.push_back(i);
+    for (size_t i = 0; i < tops.size(); ++i)
+      if (!namesOtherTop(tops[i])) order.push_back(i);
+    std::vector<uint32_t> t2, c2;
+    for (size_t i : order) t2.push_back(tops[i]), c2.push_back(topConfigs[i]);
+    tops = std::move(t2);
+    topConfigs = std::move(c2);
   }
   for (size_t i = 0; i < tops.size(); ++i) {
     uint32_t n = tops[i];
@@ -477,15 +507,23 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
       flattenPath(target, comps);
       if (comps.empty()) continue;
       std::string path = pathText(scope, target);
-      // The first component names this instance, one above it, or a top-level module:
-      // then the path starts there. Otherwise it leads down from this scope.
+      // 12.5: the first component is looked up from this scope upward: a name declared in a
+      // scope (a generate block, an instance) or the name of a scope on the way up; failing
+      // that, a top-level module. Otherwise the path leads down from this scope.
       Symbol first = tokSym(comps[0].tok);
+      Symbol firstIndexed = strings.intern(path.substr(0, path.find('.')));
       std::string base = scopes[scope].path;
-      for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
-        if (scopes[s].name == first) {
+      bool found = false;
+      for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
+        if (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v))) {
+          base = scopes[s].path;
+          found = true;
+        } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
           base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
-          break;
+          found = true;
         }
+      }
+      if (!found && pendingTops.count(first.v)) base.clear();
       std::string full = base.empty() ? path : base + "." + path;
       // 12.2.1: a defparam in or under a generate block or an element of an array of
       // instances changes parameters inside that hierarchy only.

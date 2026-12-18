@@ -151,6 +151,14 @@ uint32_t Parser::parsePostfix(uint32_t base) {
       base = addNode(NodeKind::Member, advance(), base);
       continue;
     }
+    // A hierarchical unnamed branch reference (LRM 5.5.5): inst.branch(a [, b]) or
+    // inst.branch(<p>); the Member's main token is the keyword `branch`, and the call
+    // that follows is a HierCall like any other.
+    if (analogLang() && at(TK::Dot) && peek(1) == TK::KwBranch && peek(2) == TK::LParen) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
     if (at(TK::LBracket)) {
       uint32_t open = advance();
       uint32_t a = parseExpr();
@@ -204,6 +212,15 @@ uint32_t Parser::parsePrimary() {
       return addList(NodeKind::Call, name, m);   // without parentheses: $time, $temperature
     }
     case TK::LBrace: return parseConcat();
+    case TK::Lt:   // a port branch, `<p>` (LRM 5.4.3): only as an access function's argument
+      if (analogLang() && peek(1) == TK::Identifier && peek(2) == TK::Gt) {
+        advance();
+        uint32_t name = advance();
+        advance();
+        return addNode(NodeKind::PortBranch, name);
+      }
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+      return addNode(NodeKind::Error, pos_);
     case TK::LParen: {
       uint32_t open = advance();
       uint32_t e = parseMinTypMax();

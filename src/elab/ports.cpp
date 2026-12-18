@@ -60,23 +60,18 @@ bool Elaborator::checkDriveStrength(uint32_t node, bool single) {
 // reference. kNone32 (and an error) under `default_nettype none.
 uint32_t Elaborator::implicitNet(uint32_t scope, uint32_t nameTok) {
   NetType type = NetType::Wire;
-  for (const TokenStream::Mark& m : ts.marks) {
-    if (m.token > nameTok) break;
-    if (m.kind == TokenStream::Mark::Resetall) type = NetType::Wire;
-    if (m.kind != TokenStream::Mark::DefaultNettype) continue;
-    switch (static_cast<TK>(m.a)) {
-      case TK::KwWire: type = NetType::Wire; break;
-      case TK::KwTri: type = NetType::Tri; break;
-      case TK::KwTri0: type = NetType::Tri0; break;
-      case TK::KwTri1: type = NetType::Tri1; break;
-      case TK::KwWand: type = NetType::Wand; break;
-      case TK::KwTriand: type = NetType::Triand; break;
-      case TK::KwWor: type = NetType::Wor; break;
-      case TK::KwTrior: type = NetType::Trior; break;
-      case TK::KwTrireg: type = NetType::Trireg; break;
-      case TK::KwUwire: type = NetType::Uwire; break;
-      default: type = NetType::None; break;   // `default_nettype none
-    }
+  switch (ts.defaultNettype(nameTok)) {
+    case TK::KwWire: type = NetType::Wire; break;
+    case TK::KwTri: type = NetType::Tri; break;
+    case TK::KwTri0: type = NetType::Tri0; break;
+    case TK::KwTri1: type = NetType::Tri1; break;
+    case TK::KwWand: type = NetType::Wand; break;
+    case TK::KwTriand: type = NetType::Triand; break;
+    case TK::KwWor: type = NetType::Wor; break;
+    case TK::KwTrior: type = NetType::Trior; break;
+    case TK::KwTrireg: type = NetType::Trireg; break;
+    case TK::KwUwire: type = NetType::Uwire; break;
+    default: type = NetType::None; break;   // `default_nettype none
   }
   if (type == NetType::None) {
     errTok(DiagId::SemaUnknownName, nameTok).arg("net").arg(identName(tokText(nameTok))).label("not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");

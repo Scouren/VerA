@@ -134,4 +134,5 @@ NODE(RangeSelect,       "select",     N,  P,  true,  lang::All)      // lhs[a : 
 NODE(Member,            "member",     N,  X,  true,  lang::All)      // lhs.name: a hierarchical name; main = name
 NODE(HierCall,          "hier-call",  RB, RE, false, lang::All)      // children = callee (a Member), arguments...
 NODE(MinTypMax,         "min-typ-max",N,  P,  false, lang::All)      // lhs : a : b
+NODE(PortBranch,        "port-branch",X,  X,  true,  lang::Analog)   // `<p>` in an access function or `inst.branch(<p>)` (LRM 5.4.3, 5.5.5): main = the port name
 #undef NODE

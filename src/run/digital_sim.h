@@ -475,6 +475,11 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     if (watchers.size() <= obj) watchers.resize(objects.size());
     watchers[obj].push_back(w);
   }
+  bool hasSpecify(uint32_t scope) const {
+    for (const elab::Item& it : design.items)
+      if (it.kind == elab::Item::Specify && it.scope == scope) return true;
+    return false;
+  }
   void aliasNets(uint32_t from, uint32_t to);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);

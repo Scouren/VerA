@@ -911,6 +911,14 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
     case TK::KwRpmos: gk = GateKind::Rpmos; break;
     case TK::KwCmos: gk = GateKind::Cmos; break;
     case TK::KwRcmos: gk = GateKind::Rcmos; break;
+    case TK::KwTran:
+    case TK::KwRtran:
+    case TK::KwTranif0:
+    case TK::KwTranif1:
+    case TK::KwRtranif0:
+    case TK::KwRtranif1:
+      bindSwitch(scope, node, kw);
+      return;
     default:
       err(DiagId::DigUnsupported, node).arg("the switch primitive `" + std::string(tokText(ast.mainToken(NodeId(node)))) + "`");
       return;

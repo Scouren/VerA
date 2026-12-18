@@ -182,6 +182,13 @@ so a rejected iteration or step needs no explicit revert.
 | `param_set P, v` (set-up only) | P takes v; a later `param P` (set-up or main body) reads it | the parameter vector | written once per card | `AmirMachine::params` / `paramText` |
 | `param_check P, ok` (set-up only) | ok == 0: the card is refused, P is outside its declared range | - | - | `AmirMachine::paramRangeFailures`; the device reports `error[VA0403]: value V of parameter `P` is outside its declared range R` |
 
+| `calln $analog_initial$` (analog3) | the guard of `analog initial` (LRM 5.2.1): 1 until the first accepted point after `reset()` or after a new card (`Device::bind`), else 0. Sema wraps each analog initial block as `if ($analog_initial$) body` and puts these blocks, in source order, before every analog block | `AmirMachine::analogInitialPending` (set by `reset()` and `AmirDevice::bind`, cleared by `accept()`) | - | interpreter (`AmirMachine::Impl`, `Builtin::AnalogInitial`) |
+| `systask` with `ir::kInitialTask` in `flags` (analog3) | a task inside an analog initial block: `$finish`, `$stop` and the severity tasks report `(at initialization)` in place of the time (LRM 9.7.1, 9.7.3) | - | - | the interpreter sets `vams_ctx::reportAt = "initialization"` around the call |
+
+| `callop $str$repeat, (s, n), S` (Impure, analog3) | `{n{s}}` with a run-time count: s repeated n times, "" for n <= 0 | the `vams_ctx` (the result is interned) | - | `vams_sys_str_repeat` (table `runtimeFn`) |
+
+| `callop absdelta, args, S` (Event, analog3) | a digital process's `absdelta` run by the analog half (sema accepts it only as `absdelta$a2d`, which the splitter writes): see docs/notes/analog3.md | a, b, hist[0..3] | as every operator site | `vams_op_absdelta` (src/sim/analog_ops.cpp) |
+
 ### Parameter set-up code
 
 `AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,

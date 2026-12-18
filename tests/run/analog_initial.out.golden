@@ -1,0 +1,13 @@
+=== analog_initial ===
+--- point 0 ---
+  x[p] = 0.000000e0
+info: seeded (at initialization)
+x=3 seeded=10
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 3.000000e0
+--- point 1 ---
+  x[p] = 0.000000e0
+info: seeded (at initialization)
+x=3 seeded=20
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 3.000000e0

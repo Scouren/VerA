@@ -507,6 +507,13 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     runPipeline(*units[i], n == 1 ? pool.get() : nullptr);
   };
   // `--run` of a Verilog design does not go through sema and AMIR (see below).
+  // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
+  // (src/backend/digital_exe.cpp, backend-digital hook).
+  if (options.emit == EmitKind::Executable && !options.run && !options.codegen.cycleModel && languageFor(options, options.inputs[0]) == Language::Verilog)
+    return buildDigitalExecutable(options, out, err, stderrIsTerminal);
+  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run && !options.codegen.cycleModel &&
+      languageFor(options, options.inputs[0]) == Language::Verilog)
+    return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
   if (digitalRun) {
   } else if (pool && n > 1) pool->parallelFor(n, compileUnit);
@@ -573,6 +580,9 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
         if (top.empty() && node.parent == kNone32 && std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
           top = c.strings.str(node.moduleName);
     }
+    // A split Verilog-AMS design without analog modules: the digital half is the program
+    // (src/backend/digital_exe.cpp, backend-digital hook).
+    if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalOnly(*units[0], options, err, err);
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
     // and that is the executable's top unless --top says otherwise.
     if (options.emit == EmitKind::Executable && options.top.empty() && !units.empty() && units[0]->root.valid()) {
@@ -600,6 +610,8 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       // as the interpreter's device has them, and what the compiler printed.
       std::optional<TestbenchEmbed> tb;
       if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, err);
+      // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
+      if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, *tb, objects, err)) return 1;
       registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr);
     }
     if (!registry.error.empty()) {

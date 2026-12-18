@@ -77,6 +77,7 @@ void AmirMachine::reset() {
   for (vams_op_state& s : opsNext_) vams_op_state_free(&s);
   tAccepted_ = 0.0;
   hasAccepted_ = false;
+  analogInitialPending = true;
   vams_ctx_reset(&ctx_);
   strs_ = m_.strings;
   if (strs_.empty()) strs_.emplace_back();   // handle 0 is the empty string
@@ -93,6 +94,7 @@ void AmirMachine::accept() {
   for (size_t k = 0; k < ops_.size(); ++k) vams_op_state_copy(&ops_[k], &opsNext_[k]);
   tAccepted_ = tEval_;
   hasAccepted_ = true;
+  analogInitialPending = false;
   vams_ctx_accept(&ctx_);
 }
 
@@ -113,6 +115,7 @@ struct AmirMachine::Impl {
   };
   std::vector<BranchSum> branch;
   std::vector<Probe> probeSums;   // per probes_ entry: the flow contributed in this pass
+  bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (see sysTask)
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
   // reads it (a branch may be written in either direction). kNone32 if it has none.
@@ -210,7 +213,20 @@ struct AmirMachine::Impl {
     collectArgs(inst.b, cells);
     std::vector<vams_arg> args = argsOf(cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(inst.a));
-    if (task.fn) task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
+    if (!task.fn) return;
+    if (inst.flags & ir::kInitialTask) {   // in an analog initial block: the report names the phase
+      std::string at = std::move(self.ctx_.reportAt);
+      self.ctx_.reportAt = "initialization";
+      uint32_t errors = self.ctx_.errors;
+      task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
+      self.ctx_.reportAt = std::move(at);
+      // LRM 9.7.1, 9.7.3: $finish, $stop, $fatal or $error in an analog initial block: no
+      // simulation follows the initialization ($error lets the initialization finish).
+      if (self.ctx_.finish || self.ctx_.stop || self.ctx_.fatal) initialStop = true;
+      if (self.ctx_.errors != errors) initialError = true;
+      return;
+    }
+    task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
   }
 
   void run() {
@@ -584,6 +600,7 @@ struct AmirMachine::Impl {
         return;
       }
       case Builtin::Mfactor: val[i] = self.mfactor; return;
+      case Builtin::AnalogInitial: val[i] = self.analogInitialPending ? 1.0 : 0.0; return;
       case Builtin::Hflip:
       case Builtin::Vflip: val[i] = 1.0; return;
       case Builtin::Xposition:
@@ -788,6 +805,8 @@ struct AmirMachine::Impl {
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;
+    if (initialStop || initialError) ctx.strobeText.clear();   // the analog block's strobes belong to a simulation that does not happen
+    if (initialError && !ctx.finish && !ctx.stop) ctx.fatal = true;
     vams_ctx_end(&ctx);
     r.text = ctx.text;
     r.debugText = ctx.debugText;

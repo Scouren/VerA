@@ -1,0 +1,18 @@
+//@ args: --run
+// Concatenation and replication (LRM 4.2.12, 4.2.13): strings, sized integers, string
+// literals as bytes, run-time string replication, signed and long sized literals.
+`include "disciplines.vams"
+module concat(p);
+  inout p;
+  electrical p;
+  string a, b;
+  integer i, k;
+  analog begin
+    a = "ab";
+    i = 3;
+    b = {a, "-", {i{a}}, {2{"x"}}};
+    k = {4'b1010, {2{2'b01}}, 2'd3, i};
+    $strobe("%s %0d %0d %0d %0d", b, k, {"A", 8'h42}, 8'shff, 8'h123456789abcdef);
+    I(p) <+ V(p);
+  end
+endmodule

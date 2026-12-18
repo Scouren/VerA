@@ -40,7 +40,7 @@ NODE(Instance,          "instance",   N,  N,  true,  lang::All)      // main = m
 NODE(ParamAssigns,      "overrides",  RB, RE, false, lang::All)      // #( ... ): children = ParamAssign (named) or expressions (ordered)
 NODE(ParamAssign,       "override",   N,  X,  true,  lang::All)      // main = parameter name; lhs = value (0 = none)
 NODE(InstanceBody,      "inst",       RB, RE, true,  lang::All)      // main = instance name (`(` when a gate or UDP instance has none); children = [Range] connections: expression | PortConn | EmptyArg
-NODE(AnalogBlock,       "analog",     N,  X,  false, lang::Analog)
+NODE(AnalogBlock,       "analog",     N,  X,  false, lang::Analog)   // `analog [initial] statement`: an analog initial block when the token after main is `initial`
 NODE(ContinuousAssign,  "cont-assign",N,  N,  false, lang::Digital)  // lhs = target; rhs = value
 NODE(AlwaysBlock,       "always",     N,  N,  false, lang::Digital)  // lhs = EventControl when the statement starts with one, else 0; rhs = statement
 NODE(InitialBlock,      "initial",    N,  X,  false, lang::Digital)

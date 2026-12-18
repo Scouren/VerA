@@ -958,7 +958,7 @@ def cosimulate(vamsc, source, modules, tmp, stimuli_for, reference=None):
     compiled model does not evaluate, is checked against a flat description of itself.
     Returns (sequences run, failure or None)."""
     exe = os.path.join(tmp, "model")
-    built = subprocess.run([vamsc, reference or source, "--emit=exe", "-o", exe], capture_output=True, text=True)
+    built = subprocess.run([vamsc, reference or source, "--emit=exe", "--cycle-model", "-o", exe], capture_output=True, text=True)
     if built.returncode != 0:
         return 0, f"{reference or source}: `vamsc --emit=exe` failed:\n{built.stderr}"
     first = subprocess.run([exe], capture_output=True, text=True).stdout.split("\n")[0]

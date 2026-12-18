@@ -1,4 +1,4 @@
-/* vamsc-contract-host: a C host of the device contract (runtime/vams_model.h, ABI 5).
+/* vamsc-contract-host: a C host of the device contract (runtime/vams_model.h, ABI 6).
  *
  * It loads a library built by `vamsc --emit=shared` with dlopen, finds a model in
  * `vams_models`, and drives it through vams_model.contract as a simulator would. It uses
@@ -28,6 +28,14 @@
  *   acdyn W           the frequency-dependent terms (absdelay) at angular frequency W
  *   collapse          which node each node merges into
  *   static            an `analog initial` static point, committed
+ * A model with an event-driven digital part (vams_digital: `vamsc --emit=shared design.v`)
+ * takes these actions instead:
+ *   ports             the top module's ports
+ *   set NAME BITS     the port takes BITS (MSB first, 0 1 x z) now; set NAME BITS@T: at time T
+ *   run T             every time slot at times <= T
+ *   next              the earliest pending time
+ *   get NAME          the port's value
+ *   transcript        what the design printed so far; diagnostics: its run-time diagnostics
  * Prints with %.9g. Exit status: 0, 1 a check failed, 2 usage, 3 the card or the instance
  * was refused (the report is printed).
  */
@@ -338,6 +346,72 @@ static int setting(char* word, int* connected) {
   return 1;
 }
 
+/* ---- the event-driven digital model (ABI 6) ---- */
+static int digital_port(const vams_digital* d, const char* name) {
+  for (uint32_t i = 0; i < d->num_ports; ++i)
+    if (strcmp(d->port_names[i], name) == 0) return (int)i;
+  fprintf(stderr, "no port `%s`\n", name);
+  return -1;
+}
+static int digital_main(const vams_model* m, int argc, char** argv, int a) {
+  const vams_digital* d = m->digital;
+  void* inst = d->create(d);
+  if (!inst) return fprintf(stderr, "`%s`: cannot create an instance\n", m->name), 2;
+  uint64_t A[64], B[64];
+  for (; a < argc; ++a) {
+    const char* act = argv[a];
+    if (strcmp(act, "ports") == 0) {
+      printf("model %s: %u ports, tick %.9g s\n", m->name, d->num_ports, d->tick);
+      for (uint32_t i = 0; i < d->num_ports; ++i) printf("  %s [%u] %s\n", d->port_names[i], d->port_width[i], d->port_dir[i] == 1 ? "input" : d->port_dir[i] == 2 ? "output" : "inout");
+    } else if (strcmp(act, "set") == 0 && a + 2 < argc) {
+      int p = digital_port(d, argv[++a]);
+      const char* bits = argv[++a];
+      if (p < 0) return 2;
+      uint64_t at = d->now(inst);
+      const char* t = strchr(bits, '@');
+      size_t n = t ? (size_t)(t - bits) : strlen(bits);
+      if (t) at = strtoull(t + 1, NULL, 10);
+      memset(A, 0, sizeof A), memset(B, 0, sizeof B);
+      uint32_t w = d->port_width[p];
+      for (size_t k = 0; k < n && k < w; ++k) {   /* the last character is bit 0 */
+        size_t bit = n - 1 - k;
+        char c = bits[k];
+        if (bit >= 64 * 64) continue;
+        if (c == '1' || c == 'x' || c == 'X') A[bit / 64] |= 1ull << (bit % 64);
+        if (c == 'z' || c == 'Z' || c == 'x' || c == 'X') B[bit / 64] |= 1ull << (bit % 64);
+      }
+      d->set(inst, (uint32_t)p, A, B, at);
+    } else if (strcmp(act, "run") == 0 && a + 1 < argc) {
+      d->run_until(inst, strtoull(argv[++a], NULL, 10));
+      printf("run: now %llu%s\n", (unsigned long long)d->now(inst), d->finished(inst) ? " (finished)" : "");
+    } else if (strcmp(act, "next") == 0) {
+      uint64_t t = 0;
+      if (d->next_time(inst, &t)) printf("next: %llu\n", (unsigned long long)t);
+      else printf("next: none\n");
+    } else if (strcmp(act, "get") == 0 && a + 1 < argc) {
+      int p = digital_port(d, argv[++a]);
+      if (p < 0) return 2;
+      memset(A, 0, sizeof A), memset(B, 0, sizeof B);
+      d->get(inst, (uint32_t)p, A, B);
+      printf("%s=", d->port_names[p]);
+      for (uint32_t k = d->port_width[p]; k-- > 0;) {
+        int va = (int)(A[k / 64] >> (k % 64) & 1), vb = (int)(B[k / 64] >> (k % 64) & 1);
+        putchar(vb ? (va ? 'x' : 'z') : (va ? '1' : '0'));
+      }
+      putchar('\n');
+    } else if (strcmp(act, "transcript") == 0) {
+      printf("transcript:\n%s", d->transcript(inst));
+    } else if (strcmp(act, "diagnostics") == 0) {
+      printf("diagnostics:\n%s", d->diagnostics(inst));
+    } else {
+      fprintf(stderr, "unknown action `%s`\n", act);
+      return 2;
+    }
+  }
+  d->destroy(inst);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     fprintf(stderr, "usage: vamsc-contract-host LIB [--model NAME] [SETTING...] [ACTION...]\n");
@@ -354,6 +428,7 @@ int main(int argc, char** argv) {
   for (uint32_t k = 0; k < *count && !M; ++k)
     if (!want || strcmp(models[k]->name, want) == 0) M = models[k];
   if (!M) return fprintf(stderr, "no model `%s`\n", want ? want : ""), 2;
+  if (M->abi_version == VAMS_ABI_VERSION && vams_contract_compatible(M) && M->digital) return digital_main(M, argc, argv, a);
   if (M->abi_version != VAMS_ABI_VERSION || !vams_contract_compatible(M) || !M->contract)
     return fprintf(stderr, "`%s`: contract %s, this host expects %s\n", M->name, M->abi_version >= 5 ? M->version : "(none)", VAMS_CONTRACT_VERSION), 2;
   C = M->contract;

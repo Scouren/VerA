@@ -55,11 +55,11 @@ case "$(uname -m)" in
 esac
 
 # 3. the library
-for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
+for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort) runtime/vams_dig_image.cpp; do
   obj="$out/obj/$(echo "$src" | tr '/' '_').o"
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
     echo "  $src"
-    $CXX $FLAGS $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
+    $CXX $FLAGS -Iruntime $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
   fi
   objs="$objs $obj"
 done
@@ -81,6 +81,15 @@ rm -f "$out/libvamssim.a" "$out/libvamstb.a"
 ar rcs "$out/libvamssim.a" $simobjs
 $CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
 ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o"
+# the run time of compiled digital Verilog (runtime/vams_dig.h)
+digobjs=""
+for src in runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp; do
+  obj="$out/obj/dig_$(basename "$src" .cpp).o"
+  $CXX $FLAGS -Iruntime -fPIC -c "$src" -o "$obj"
+  digobjs="$digobjs $obj"
+done
+rm -f "$out/libvamsdig.a"
+ar rcs "$out/libvamsdig.a" $digobjs
 
 # 4b. the OSDI callbacks linked into `--emit=osdi` libraries, and the test host for them
 $CC -std=c11 -O2 -fPIC -fvisibility=hidden -c runtime/vams_osdi.c -o "$out/obj/vams_osdi.o"

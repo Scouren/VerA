@@ -1,0 +1,16 @@
+//@ stage: sema
+// What an analog initial block shall not contain (LRM 5.2.1, 9.7.2).
+`include "disciplines.vams"
+module analog_initial_rules(p);
+  inout p;
+  electrical p;
+  real x;
+  analog initial begin
+    x = V(p);                           //~ ERROR VA0318
+    I(p) <+ 1.0;                        //~ ERROR VA0318
+    x = transition(1.0, 0, 1n);         //~ ERROR VA0318
+    @(initial_step) x = 1;              //~ ERROR VA0318
+    $stop;                              //~ ERROR VA0318
+  end
+  analog I(p) <+ V(p) * x;
+endmodule

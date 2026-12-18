@@ -1,0 +1,12 @@
+run: now 0
+q=xxxx
+next: 1
+run: now 5
+q=0010
+wrapped=0
+run: now 6
+q=1111
+wrapped=1
+transcript:
+wrapped at 6
+diagnostics:

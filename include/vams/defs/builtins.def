@@ -102,12 +102,14 @@ BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
+BUILTIN(AnalogInitial,"$analog_initial$", 0, 0, SysFunc, lang::Analog)   // internal: 1 until the first accepted point after a reset or a new card (the guard of `analog initial`)
 // ---- LRM 9.5, 9.13: functions with an effect (files, the random sequence) or that fill
 // variables named as arguments. Executed in order, never merged, never removed.
 BUILTIN(SFormat,     "$sformat",     2, 255, Impure, lang::Analog)   // as a task: $sformat(target, format, args...)
 BUILTIN(SWrite,      "$swrite",      1, 255, Impure, lang::Analog)   // as a task: $swrite(target, args...)
 BUILTIN(SScanf,      "$sscanf",      2, 255, Impure, lang::Analog)
 BUILTIN(ScanItem,    "$scan$item",   1, 1, Impure,   lang::Analog)   // internal: item k of the last scan or read
+BUILTIN(StrRepeat,   "$str$repeat",  2, 2, Impure,   lang::Analog)   // internal: (string, count) -> the string count times ({n{s}} with a run-time n)
 BUILTIN(Fopen,       "$fopen",       1, 2, Impure,   lang::Analog)
 BUILTIN(Fgets,       "$fgets",       2, 2, Impure,   lang::Analog)
 BUILTIN(Fscanf,      "$fscanf",      2, 255, Impure, lang::Analog)

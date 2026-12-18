@@ -75,6 +75,7 @@ struct MixedLinks {
     uint32_t sig = 0;    // digital handle
     uint8_t plane = 0;   // Input: 0 the value; 1, 2 the a and b planes of a four-state value (LRM 7.3.2)
     int64_t first = -1, last = -1;   // Input: a constant select [first:last] of a vector (declared indices); -1: the whole value
+    bool sameTime = false;   // Event: also delivered from a solution again at the same time (absdelta's enable, LRM 5.10.3.4)
   };
   std::vector<Link> inputs, flags, outputs, probes, events;
 };

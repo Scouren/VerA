@@ -117,7 +117,7 @@ vams_op_fn vams_op_limit;         /* $limit(access, ...): the access itself; lim
 vams_op_fn vams_op_cross;         /* cross(x [, dir [, time_tol [, expr_tol [, enable]]]])  state: a = x */
 vams_op_fn vams_op_above;         /* above(x [, time_tol [, expr_tol [, enable]]])          state: a = x */
 vams_op_fn vams_op_timer;         /* timer(start [, period [, time_tol [, enable]]])        no state: reads step */
-vams_op_fn vams_op_absdelta;      /* absdelta(...): never occurs in an analog-only run */
+vams_op_fn vams_op_absdelta;      /* absdelta(x, delta [, time_tol [, expr_tol [, enable]]]): a digital process's event, run by the analog half (src/sim/analog_ops.cpp) */
 /* Laplace filters (LRM 4.5.11) and Z filters (4.5.12): x, then the two vectors, each as its
  * length followed by its elements (a null vector: length 0), then laplace: eps; zi: T [, tau
  * [, t0]]. zp: zeros, poles as (re, im) pairs; zd: zeros, denominator; np: numerator, poles;
@@ -225,6 +225,7 @@ vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
 vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */
 vams_sys_fn vams_sys_simparam;          /* args = (name [, default]); no such parameter and no default: a failure */
 vams_sys_str_fn vams_sys_simparam_str;  /* args = (name) */
+vams_sys_str_fn vams_sys_str_repeat;    /* args = (string, count): the string count times, "" if count <= 0 ({n{s}}, LRM 4.2.13) */
 
 /* Item `index` of what the last scan ($sscanf, $fscanf, $fgets, $ferror) read, converted
  * to the type of the variable it is assigned to. Out of range: 0 / "". */

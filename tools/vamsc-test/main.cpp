@@ -47,6 +47,7 @@
 #include <sstream>
 
 #include "../../runtime/vams_model.h"
+#include "../../runtime/vams_sim.h"
 #include "vams/run/digital_run.h"
 #include "vams/driver/session.h"
 #include "vams/ir/amir_machine.h"
@@ -567,14 +568,63 @@ bool solveDense(std::vector<double> A, std::vector<double>& B, size_t n, size_t 
   return true;
 }
 
+// The run-time library's view of one instance (vams_env), kept as the machine keeps its
+// own: a context, two states per operator site, the step.
+struct KernelEnv {
+  vams_env env{};
+  vams_step step{};
+  vams_ctx* ctx = nullptr;
+  std::vector<vams_op_state> acc, next;
+  explicit KernelEnv(const vams_model* m, std::string_view module) : acc(m->num_op_sites), next(m->num_op_sites) {
+    std::memset(acc.data(), 0, acc.size() * sizeof(vams_op_state));
+    std::memset(next.data(), 0, next.size() * sizeof(vams_op_state));
+    ctx = vams_ctx_new();
+    std::string cell = "work." + std::string(module);
+    vams_ctx_set_names(ctx, vams_str{module.data(), module.size()}, vams_str{cell.data(), cell.size()});
+    env.step = &step;
+    env.ctx = ctx;
+    env.op_acc = acc.data();
+    env.op_next = next.data();
+  }
+  ~KernelEnv() {
+    for (auto* v : {&acc, &next})
+      for (vams_op_state& st : *v) vams_op_state_free(&st);
+    vams_ctx_free(ctx);
+  }
+  KernelEnv(const KernelEnv&) = delete;
+  vams_env* at(double temperature, double abstime, double dt, AnalysisKind analysis) {
+    step.abstime = abstime;
+    step.dt = dt;
+    step.temperature = temperature;
+    step.analysis = static_cast<uint8_t>(analysis);
+    step.iteration = 0;   // as MachinePoint's default
+    env.retry_at = NAN;   // what a kernel that calls no operator leaves
+    env.breakpoint = INFINITY;
+    return &env;
+  }
+  void accept() {
+    for (size_t k = 0; k < acc.size(); ++k) vams_op_state_copy(&acc[k], &next[k]);
+    vams_ctx_accept(ctx);
+    step.t_accepted = step.abstime;
+    step.has_accepted = 1;
+  }
+  std::string text() const {
+    vams_str t = vams_ctx_text(ctx);
+    return std::string(t.ptr, t.len);
+  }
+};
+
 // One instance of a module's node form, driven like the machine (see above).
 struct NodeInstance {
   const vams_model* model;
   uint32_t U, N, Y;   // unknowns of the machine (nets + flows), nodes, implicit ones
   std::vector<double> P, prev, next, accCHG, RES, CHG, JR, JQ;
-  bool accepted = false;
-  NodeInstance(const vams_model* m, uint32_t unknowns, std::vector<double> params) : model(m), U(unknowns), N(m->num_nodes), Y(m->num_nodes - unknowns), P(std::move(params)) {
+  KernelEnv kenv;
+  AnalysisKind analysis = AnalysisKind::Dc;
+  NodeInstance(const vams_model* m, uint32_t unknowns, std::vector<double> params, std::string_view module)
+      : model(m), U(unknowns), N(m->num_nodes), Y(m->num_nodes - unknowns), P(std::move(params)), kenv(m, module) {
     prev.assign(m->num_state, 0.0);
+    if (m->state_init) std::copy_n(m->state_init, m->num_state, prev.begin());
     next = prev;
     accCHG.assign(N, 0.0);
   }
@@ -585,11 +635,13 @@ struct NodeInstance {
     JQ.assign(model->num_jac_entries, 0.0);
     std::vector<double> cache(model->num_cache + 1, 0.0);
     if (model->setup) model->setup(P.data(), temperature, cache.data());
-    return model->eval_nodes(v.data(), P.data(), cache.data(), temperature, abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data());
+    return model->eval_nodes(v.data(), P.data(), cache.data(), temperature, abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(),
+                             kenv.at(temperature, abstime, dtNow, analysis));
   }
   // The machine's residual and Jacobian at x for this dt; `failure` if it cannot be formed.
   uint32_t eval(const std::vector<double>& x, double temperature, double abstime, double dt, std::vector<double>& r, std::vector<double>& J, std::vector<double>& rScale,
                 std::vector<double>& jScale, std::string& failure) {
+    dtNow = dt;
     std::vector<double> v(N, 0.0);
     std::copy(x.begin(), x.end(), v.begin());
     uint32_t status = 0;
@@ -653,7 +705,9 @@ struct NodeInstance {
   void accept() {
     prev = next;
     accCHG = CHG;
+    kenv.accept();
   }
+  double dtNow = 0.0;
 };
 
 // `evalText`: the test's operating point ("a=1 b=0 r=2k"), may be empty.
@@ -757,9 +811,12 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
 
     AmirMachine machine(m, c.strings);
     machine.params = params;
-    std::vector<double> prev(model->point_num_state + 1, 0.0), next = prev, residual(U), jacobian(size_t(U) * U);
+    std::vector<double> prev(model->point_num_state + 1, 0.0), next, residual(U), jacobian(size_t(U) * U);
+    if (model->state_init) std::copy_n(model->state_init, model->point_num_state, prev.begin());
+    next = prev;
     std::optional<NodeInstance> nodes;
-    if (model->eval_nodes) nodes.emplace(model, U, params);
+    if (model->eval_nodes) nodes.emplace(model, U, params, name);
+    KernelEnv pointEnv(model, name);
     ++out.modules;
     out.nodeModules += nodes.has_value();
     for (size_t s = 0; s < std::size(steps) && out.failure.empty(); ++s) {
@@ -775,9 +832,12 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       machine.eval(p, r);
       std::fill(residual.begin(), residual.end(), 7.0);
       std::fill(jacobian.begin(), jacobian.end(), 7.0);
-      uint32_t status = model->eval_point(x.data(), params.data(), temperature, step.abstime, step.dt, 0, prev.data(), next.data(), residual.data(), jacobian.data());
+      vams_env* env = pointEnv.at(temperature, step.abstime, step.dt, p.analysis);
+      uint32_t status = model->eval_point(x.data(), params.data(), temperature, step.abstime, step.dt, 0, prev.data(), next.data(), residual.data(), jacobian.data(), env);
+      if (nodes) nodes->analysis = p.analysis;
       auto where = [&](const char* form) { return std::format("    module `{}`, {}, point {} (t = {}, dt = {}): ", name, form, s, step.abstime, step.dt); };
-      bool failed = (status & VAMS_STATUS_INDEX) != 0, machineFailed = !r.failure.empty();
+      vams_str ctxFailure = vams_ctx_failure(pointEnv.ctx);
+      bool failed = (status & VAMS_STATUS_INDEX) != 0 || ctxFailure.len != 0, machineFailed = !r.failure.empty();
       if (failed || machineFailed) {
         if (failed != machineFailed) out.failure = where("eval_point") + std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
         break;   // both stopped at an index outside its array: nothing more to compare
@@ -796,6 +856,10 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
         }
         out.failure = where("eval_point") + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
       }
+      if (out.failure.empty() && !options.codegen.skipSysTasks && pointEnv.text() != r.text)
+        out.failure = where("eval_point") + std::format("printed\n{}\nthe interpreter printed\n{}\n", pointEnv.text(), r.text);
+      if (out.failure.empty() && (std::isnan(env->retry_at) != std::isnan(r.retryAt) || (!std::isnan(r.retryAt) && env->retry_at != r.retryAt) || env->breakpoint != r.breakpoint))
+        out.failure = where("eval_point") + std::format("retry at {}, breakpoint {}; the interpreter: {}, {}\n", env->retry_at, env->breakpoint, r.retryAt, r.breakpoint);
       out.values += U + size_t(U) * U;
       if (nodes && out.failure.empty()) {
         std::vector<double> nr, nj, rScale, jScale;
@@ -822,6 +886,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       if (step.accept) {
         machine.accept();
         prev = next;
+        pointEnv.accept();
         if (nodes) nodes->accept();
       }
     }
@@ -871,7 +936,7 @@ std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeForm
         if (name == m->param_names[i]) P[i] = value;
     }
   if (m->setup) m->setup(P.data(), temperature, cache.data());
-  m->eval_nodes(V.data(), P.data(), cache.data(), temperature, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data());
+  m->eval_nodes(V.data(), P.data(), cache.data(), temperature, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data(), nullptr);
   std::vector<std::pair<std::string, double>> out;
   for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("R {}", i), RES[i] * mfactor);
   for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("Q {}", i), CHG[i] * mfactor);
@@ -1012,6 +1077,27 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     for (const std::string& gap : cmp.gaps) return fail("    the CFG kernels cannot compile " + gap + "\n");
     if (cmp.modules == 0) return fail("    no module was compared with the interpreter\n");
     any = any || pointOnly;
+  }
+  // A source with a testbench (`//!` lines): the executable runs it and prints what
+  // `vamsc --run` prints, byte for byte, with the same exit status.
+  if (readFile(path).find("//!") != std::string::npos) {
+    std::vector<std::string> runArgs = {"-I", "stdlib", "--color=never", "--run", path.string()};
+    auto run = parseArgs(runArgs);
+    if (!run) return fail("    " + run.error() + "\n");
+    std::string runOut, runErr;
+    int runStatus = runCompiler(*run, runOut, runErr);
+    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-tb-{}", getpid());
+    fs::create_directories(dir);
+    std::vector<std::string> buildArgs = {"-I", "stdlib", "--color=never", "--emit=exe", "-o", (dir / "model").string(), path.string()};
+    auto build = parseArgs(buildArgs);
+    std::string out, err;
+    if (!build || runCompiler(*build, out, err) != 0) return fail("    cannot build the testbench executable:\n" + err);
+    int status = exitStatus(std::system(std::format("cd '{0}' && ./model > out.txt 2> err.txt", dir.string()).c_str()));
+    std::string exeOut = readFile(dir / "out.txt"), exeErr = readFile(dir / "err.txt");
+    fs::remove_all(dir);
+    if (status != runStatus || exeOut != runOut || exeErr != runErr)
+      return fail(std::format("    the testbench executable (status {}) differs from `vamsc --run` (status {}):\n--- executable\n{}{}--- --run\n{}{}", status, runStatus,
+                              exeOut, exeErr, runOut, runErr));
   }
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
 }
@@ -1219,7 +1305,7 @@ bool isTestSource(const fs::path& p) {
 //   DIFF ...                                                        none: the file has no module with contributions
 // Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
 int kernelVsMachineMain(std::vector<std::string> args) {
-  args.insert(args.begin(), {"--verify-each", "--color=never"});
+  args.insert(args.begin(), "--color=never");   // no --verify-each: lowering can leave uses its verifier rejects, which the interpreter and the kernels both run
   auto options = parseArgs(args);
   if (!options) {
     std::cerr << "vamsc-test: " << options.error() << "\n";

@@ -54,15 +54,22 @@
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
 #include <cmath>
+#include <map>
+
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 
 #include "../../runtime/vams_model.h"
+#include "../../runtime/vams_sim.h"
 #include "llvm_unit.h"
+#include "vams/ir/runtime_calls.h"
 
 namespace vams {
 
 namespace {
 
-// A calln the kernels compute from its arguments and the point alone.
+// A calln the kernels compute: pure, or from the point and the run-time library.
 bool cfgCallN(Builtin b) {
   if (isPureMath(b)) return true;
   switch (b) {
@@ -78,27 +85,95 @@ bool cfgCallN(Builtin b) {
     case Builtin::Angle:
     case Builtin::AcStim:
     case Builtin::WhiteNoise:
-    case Builtin::FlickerNoise: return true;
+    case Builtin::FlickerNoise:
+    case Builtin::Analysis:
+    case Builtin::Simparam:
+    case Builtin::SimparamStr:
+    case Builtin::ParamGiven:
+    case Builtin::PortConnected: return true;
     default: return false;
   }
+}
+// ... and which of those need the run-time library.
+bool callNNeedsEnv(Builtin b) {
+  switch (b) {
+    case Builtin::AcStim:
+    case Builtin::WhiteNoise:
+    case Builtin::FlickerNoise:
+    case Builtin::Analysis:
+    case Builtin::Simparam:
+    case Builtin::SimparamStr:
+    case Builtin::ParamGiven:
+    case Builtin::PortConnected: return true;
+    default: return false;
+  }
+}
+// A callop the kernels compile: an operator or event of the run-time library, an
+// initial/final step test, ddx along a known unknown, a function with an effect.
+bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
+  Builtin b = static_cast<Builtin>(in.a);
+  if (b == Builtin::InitialStep || b == Builtin::FinalStep) return true;
+  if (b == Builtin::Ddx) {   // argument 1: the index of the unknown, a constant
+    uint32_t second = in.b == kNone32 ? kNone32 : m.body.insts[in.b].b;
+    if (second == kNone32) return false;
+    uint32_t v = m.body.insts[second].a;
+    return v != kNone32 && static_cast<AOp>(m.body.insts[v].op) == AOp::Const;
+  }
+  if (info(b).cls == BuiltinClass::Impure) {
+    RuntimeFn fn = runtimeFn(b);
+    return b == Builtin::ScanItem || fn.fn || fn.strFn;
+  }
+  return runtimeOp(b).fn != nullptr;
 }
 
 }  // namespace
 
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
   for (const ir::Inst& inst : m.body.insts) {
-    switch (static_cast<AOp>(inst.op)) {
+    AOp op = static_cast<AOp>(inst.op);
+    switch (op) {
       case AOp::SysTask:
-        if (!skipSysTasks) return "system task `" + std::string(kSysTasks[inst.a].spelling) + "`";
+        if (!skipSysTasks && !runtimeTask(static_cast<SysTask>(inst.a)).fn) return "system task `" + std::string(kSysTasks[inst.a].spelling) + "`";
         break;
-      case AOp::CallOp: return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
+      case AOp::CallOp:
+        if (!cfgCallOp(m, inst)) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
+        break;
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
+        break;
+      case AOp::Load:
+      case AOp::Store:
+        if (m.memory[inst.a].type == Type::String) return "a string variable that keeps its value from one point to the next";
+        break;
+      case AOp::Param:
+        if (inst.type == Type::String) return "a string parameter";
+        break;
+      default:
+        // Strings are compiled as (pointer, length) values where they come from a
+        // constant or the run-time library and go to it, are chosen or compared.
+        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi) return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
+        break;
+    }
+  }
+  return {};
+}
+
+bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks) {
+  for (const ir::Inst& inst : m.body.insts) {
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::SysTask:
+        if (!skipSysTasks) return true;
+        break;
+      case AOp::CallOp:
+        if (static_cast<Builtin>(inst.a) != Builtin::Ddx) return true;
+        break;
+      case AOp::CallN:
+        if (callNNeedsEnv(static_cast<Builtin>(inst.a))) return true;
         break;
       default: break;
     }
   }
-  return {};
+  return false;
 }
 
 namespace be {
@@ -162,7 +237,9 @@ struct CfgDeps {
     // which carry what is stored or contributed anywhere in the body to every read.
     for (bool changed = true; changed;) {
       changed = false;
-      for (uint32_t i = 0; i < insts.size(); ++i) changed |= rule(m, i);
+      for (uint32_t i = 0; i < insts.size(); ++i) {
+        changed |= rule(m, i);
+      }
     }
   }
 
@@ -227,6 +304,12 @@ struct CfgDeps {
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
         return changed;
       }
+      case AOp::CallOp: {   // an operator: sum of partials times the arguments' tangents
+        if (!runtimeOp(static_cast<Builtin>(in.a)).fn) return false;
+        bool changed = false;
+        for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
+        return changed;
+      }
       case AOp::Arg: return in.a == kNone32 ? false : from(in.a);
       case AOp::FlowUnknown: return unite(d, Set{nets + in.a});
       case AOp::FlowProbe: {
@@ -267,7 +350,6 @@ struct CfgDeps {
       case AOp::BitXor:
       case AOp::JacResist:
       case AOp::JacReact:
-      case AOp::CallOp:
       case AOp::SysTask:
       case AOp::Count_:
       case AOp::None_: return false;
@@ -359,9 +441,9 @@ class CfgFn {
   CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name)
       : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(module.memoryCells()) {
     std::vector<LLVMTypeRef> params;
-    if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr};
-    else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
-    else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
+    if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
     x.exported(fn);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
@@ -379,6 +461,7 @@ class CfgFn {
       next = LLVMGetParam(fn, p++);
       RES = LLVMGetParam(fn, p++);
       JR = LLVMGetParam(fn, p++);
+      env = LLVMGetParam(fn, p++);
     } else {
       X = LLVMGetParam(fn, p++);
       P = LLVMGetParam(fn, p++);
@@ -391,8 +474,18 @@ class CfgFn {
       if (reactive()) JQ = LLVMGetParam(fn, p++);
       prev = LLVMGetParam(fn, p++);
       next = LLVMGetParam(fn, p++);
+      env = LLVMGetParam(fn, p++);
     }
     zero = LLVMConstReal(x.f64, 0.0);
+    std::array<LLVMTypeRef, 2> str{x.ptr, x.i64};
+    strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
+    for (const ir::Inst& in : body.insts) {
+      AOp op = static_cast<AOp>(in.op);
+      if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && !std::ranges::contains(opSites_, in.c)) opSites_.push_back(in.c);
+      usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
+                 (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
+    }
+    needsEnv_ = cfgNeedsEnv(m, x.opt.skipSysTasks);
     one = LLVMConstReal(x.f64, 1.0);
   }
 
@@ -402,7 +495,16 @@ class CfgFn {
     tan_.assign(n, {});
     LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
     LLVMPositionBuilderAtEnd(b, entry);
+    computeSpills();
     allocate();
+    if (needsEnv_) {   // the fields of vams_env, read once
+      step = loadField(env, offsetof(vams_env, step), x.ptr);
+      ctx = loadField(env, offsetof(vams_env, ctx), x.ptr);
+      opAcc = loadField(env, offsetof(vams_env, op_acc), x.ptr);
+      opNext = loadField(env, offsetof(vams_env, op_next), x.ptr);
+      given = loadField(env, offsetof(vams_env, param_given), x.ptr);
+      ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
+    }
     // What every evaluation starts from, once.
     store(LLVMConstInt(x.i32, 0, 0), status);
     for (uint32_t k = 0; k < D.probes.size(); ++k) {
@@ -433,6 +535,21 @@ class CfgFn {
       store(zero, s.value);
       for (LLVMValueRef t : s.tangent) store(zero, t);
     }
+    if (needsEnv_) {
+      // Every operator site starts from the accepted point; requests are per evaluation.
+      for (uint32_t site : opSites_) {
+        runtime("vams_op_state_copy", x.voidTy, {opState(opNext, site), opState(opAcc, site)});
+        LLVMSetAlignment(LLVMBuildStore(b, LLVMConstInt(x.i8, 0, 0), bytes(opState(opNext, site), offsetof(vams_op_state, flags))), 1);
+      }
+      store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
+      store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
+      if (usesCtx_) runtime("vams_ctx_begin", x.voidTy, {ctx, step});
+    }
+    for (uint32_t i = 0; i < valSlot_.size(); ++i) {   // the interpreter's cells start at zero every pass
+      if (!valSlot_[i]) continue;
+      LLVMSetAlignment(LLVMBuildStore(b, valueType(i) == strTy ? stringConstant("") : zero, valSlot_[i]), 8);
+      for (LLVMValueRef t : tanSlot_[i]) store(zero, t);
+    }
     std::vector<LLVMBasicBlockRef> first(body.blocks.size());
     for (size_t k = 0; k < body.blocks.size(); ++k) first[k] = block("b");
     finish_ = block("finish");
@@ -443,32 +560,46 @@ class CfgFn {
       const ir::Block& blk = body.blocks[k];
       LLVMPositionBuilderAtEnd(b, first[k]);
       bool terminated = false;
+      uint32_t phiEnd = blk.first;
+      while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
       for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
         const ir::Inst& in = body.insts[i];
+        if (i == phiEnd)
+          for (uint32_t p = blk.first; p < phiEnd; ++p) spillStore(p);   // after the group of phis
         switch (static_cast<AOp>(in.op)) {
           case AOp::Phi:
-            val_[i] = LLVMBuildPhi(b, x.f64, "");
+            val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
             for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
             break;
           case AOp::Br:
+            phiInputs(k, in.a);
             last_[k] = LLVMGetInsertBlock(b);
             LLVMBuildBr(b, first[in.a]);
             terminated = true;
             break;
-          case AOp::CondBr:
+          case AOp::CondBr: {
+            LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
+            phiInputs(k, in.b);
+            if (in.c != in.b) phiInputs(k, in.c);
             last_[k] = LLVMGetInsertBlock(b);
-            if (in.b == in.c) LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
-            else LLVMBuildCondBr(b, truth(i, in.a), first[in.b], first[in.c]);
+            if (!cond) LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
+            else LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
             terminated = true;
             break;
+          }
           case AOp::Ret:
             last_[k] = LLVMGetInsertBlock(b);
             LLVMBuildBr(b, finish_);
             terminated = true;
             break;
-          default: inst(i, in); break;
+          default:
+            inst(i, in);
+            spillStore(i);
+            break;
         }
       }
+      if (phiEnd == blk.first + blk.count && !terminated)
+        for (uint32_t p = blk.first; p < phiEnd; ++p) spillStore(p);
       if (!terminated) {   // a block that runs off its end ends the evaluation
         last_[k] = LLVMGetInsertBlock(b);
         LLVMBuildBr(b, finish_);
@@ -487,10 +618,11 @@ class CfgFn {
             fail(std::format("block {} has predecessor {}, which was not emitted", k, pred));
             continue;
           }
-          LLVMValueRef v = value(i, source);
+          auto pre = phiIn_.find({i, side});
+          LLVMValueRef v = pre != phiIn_.end() ? pre->second[0] : value(i, source);
           LLVMAddIncoming(val_[i], &v, &from, 1);
           for (size_t u = 0; u < D.dep[i].size(); ++u) {
-            LLVMValueRef t = tangent(source, D.dep[i][u]);
+            LLVMValueRef t = pre != phiIn_.end() ? pre->second[1 + u] : tangent(source, D.dep[i][u]);
             LLVMAddIncoming(tan_[i][u], &t, &from, 1);
           }
         }
@@ -548,6 +680,13 @@ class CfgFn {
     LLVMValueRef tangents = nullptr;   // [count][deps]
   };
   void allocate() {
+    valSlot_.assign(body.insts.size(), nullptr);
+    tanSlot_.assign(body.insts.size(), {});
+    for (uint32_t i = 0; i < body.insts.size(); ++i) {
+      if (!spilled_[i]) continue;
+      valSlot_[i] = LLVMBuildAlloca(b, valueType(i), "spill");
+      for (size_t k = 0; k < D.dep[i].size(); ++k) tanSlot_[i].push_back(slot());
+    }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
     if (M != 0) memory = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, M), "memory");
@@ -605,6 +744,7 @@ class CfgFn {
 
   // ---- values and tangents ----------------------------------------------------------------------
   LLVMValueRef value(uint32_t user, uint32_t id) {
+    if (id < spilled_.size() && spilled_[id]) return LLVMBuildLoad2(b, valueType(id), valSlot_[id], "");
     if (id >= val_.size() || !val_[id]) {
       fail(std::format("%{} uses %{} before it is defined in layout order", user, id));
       return zero;
@@ -619,7 +759,76 @@ class CfgFn {
     auto it = std::ranges::lower_bound(d, u);
     if (it == d.end() || *it != u) return zero;
     size_t k = static_cast<size_t>(it - d.begin());
+    if (spilled_[id]) return load(tanSlot_[id][k]);
     return k < tan_[id].size() && tan_[id][k] ? tan_[id][k] : zero;
+  }
+  LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
+
+  // ---- values whose definition does not dominate a use ----------------------------------------
+  // The interpreter keeps one cell per instruction (zero at the start of a pass) and reads
+  // what the last execution left, so lowering may read a value where its definition does
+  // not dominate the read (a short-circuit operand, a value of a loop's previous turn). Such
+  // a value lives in a stack slot, written where it is defined and read where it is used.
+  void computeSpills() {
+    const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = static_cast<uint32_t>(body.insts.size());
+    std::vector<uint32_t> blockOf(n, 0);
+    for (uint32_t k = 0; k < nb; ++k)
+      for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
+    // dom[k][j]: block j dominates block k (iterative, entry = block 0)
+    std::vector<std::vector<uint8_t>> dom(nb, std::vector<uint8_t>(nb, 1));
+    if (nb) dom[0].assign(nb, 0), dom[0][0] = 1;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t k = 1; k < nb; ++k) {
+        std::vector<uint8_t> d(nb, 1);
+        bool anyPred = false;
+        for (uint32_t p : body.blocks[k].pred)
+          if (p != kNone32 && p < nb) {
+            anyPred = true;
+            for (uint32_t j = 0; j < nb; ++j) d[j] = d[j] && dom[p][j];
+          }
+        if (!anyPred) d.assign(nb, 0);   // unreachable
+        d[k] = 1;
+        if (d != dom[k]) dom[k] = std::move(d), changed = true;
+      }
+    }
+    spilled_.assign(n, 0);
+    auto use = [&](uint32_t def, uint32_t useBlock, uint32_t user) {
+      if (def >= n || static_cast<AOp>(body.insts[def].op) == AOp::Const) return;
+      uint32_t db = blockOf[def];
+      if (!dom[useBlock][db] || (db == useBlock && user != kNone32 && def >= user)) spilled_[def] = 1;
+    };
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      if (in.op == ir::kOpPhi) {
+        const ir::Block& blk = body.blocks[blockOf[i]];
+        if (blk.pred[0] != kNone32) use(in.a, blk.pred[0], kNone32);
+        if (blk.pred[1] != kNone32) use(in.b, blk.pred[1], kNone32);
+        continue;
+      }
+      auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+      if (isValue(oi.a) && in.a != kNone32) use(in.a, blockOf[i], i);
+      if (isValue(oi.b) && in.b != kNone32) use(in.b, blockOf[i], i);
+      if (isValue(oi.c) && in.c != kNone32) use(in.c, blockOf[i], i);
+    }
+  }
+  void spillStore(uint32_t i) {
+    if (!spilled_[i] || !val_[i]) return;
+    LLVMSetAlignment(LLVMBuildStore(b, val_[i], valSlot_[i]), 8);
+    for (size_t k = 0; k < tanSlot_[i].size(); ++k) store(k < tan_[i].size() && tan_[i][k] ? tan_[i][k] : zero, tanSlot_[i][k]);
+  }
+  // Before the terminator of block `from`: the spilled inputs its successors' phis take from it.
+  void phiInputs(uint32_t from, uint32_t to) {
+    const ir::Block& blk = body.blocks[to];
+    for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i)
+      for (int side = 0; side < 2; ++side) {
+        uint32_t source = side == 0 ? body.insts[i].a : body.insts[i].b;
+        if (blk.pred[side] != from || source >= spilled_.size() || !spilled_[source]) continue;
+        std::vector<LLVMValueRef> v{value(i, source)};
+        for (uint32_t u : D.dep[i]) v.push_back(tangent(source, u));
+        phiIn_[{i, side}] = std::move(v);
+      }
   }
   const Set& deps(uint32_t i) const { return D.dep[i]; }
   // Sets the tangents of `i`, one per unknown of its dependence set.
@@ -792,7 +1001,13 @@ class CfgFn {
       case AOp::Br:
       case AOp::CondBr:
       case AOp::Ret: return;   // emit()
-      case AOp::Const: val_[i] = c(m.consts[in.a]); return;
+      case AOp::Const:
+        if (in.type == Type::String) {
+          val_[i] = stringConstant(m.strings[static_cast<size_t>(m.consts[in.a])]);
+          return;
+        }
+        val_[i] = c(m.consts[in.a]);
+        return;
       case AOp::Param: val_[i] = loadAt(P, in.a); return;
       case AOp::Potential: {   // V(pos) - V(neg); ground is 0
         LLVMValueRef pos = in.a == kNone32 ? zero : loadAt(X, in.a), neg = in.b == kNone32 ? zero : loadAt(X, in.b);
@@ -932,8 +1147,12 @@ class CfgFn {
       case AOp::CmpLe: return compare(i, in, LLVMRealOLE);
       case AOp::CmpGt: return compare(i, in, LLVMRealOGT);
       case AOp::CmpGe: return compare(i, in, LLVMRealOGE);
-      case AOp::CmpEq: return compare(i, in, LLVMRealOEQ);
-      case AOp::CmpNe: return compare(i, in, LLVMRealUNE);
+      case AOp::CmpEq:
+        if (body.insts[in.a].type == Type::String) return stringsEqual(i, in, false);
+        return compare(i, in, LLVMRealOEQ);
+      case AOp::CmpNe:
+        if (body.insts[in.a].type == Type::String) return stringsEqual(i, in, true);
+        return compare(i, in, LLVMRealUNE);
       case AOp::LogAnd: val_[i] = number(LLVMBuildAnd(b, truth(i, in.a), truth(i, in.b), "")); return;
       case AOp::LogOr: val_[i] = number(LLVMBuildOr(b, truth(i, in.a), truth(i, in.b), "")); return;
       case AOp::BitAnd: val_[i] = LLVMBuildSIToFP(b, LLVMBuildAnd(b, bits(value(i, in.a)), bits(value(i, in.b)), ""), x.f64, ""); return;
@@ -941,11 +1160,190 @@ class CfgFn {
       case AOp::BitXor: val_[i] = LLVMBuildSIToFP(b, LLVMBuildXor(b, bits(value(i, in.a)), bits(value(i, in.b)), ""), x.f64, ""); return;
       // What needs the run-time library: cfgKernelGap keeps such a module out. A system
       // task that got here was let in on purpose (CodegenOptions::skipSysTasks).
-      case AOp::CallOp: val_[i] = zero; return;
+      case AOp::CallOp: return callOp(i, in);
       case AOp::SysTask:
+        if (!x.opt.skipSysTasks) sysTask(in);
+        return;
       case AOp::Count_:
       case AOp::None_: return;
     }
+  }
+
+  // ---- the run-time library (runtime/vams_sim.h) ---------------------------------------------
+  LLVMValueRef bytes(LLVMValueRef base, size_t offset) {
+    LLVMValueRef at = x.ci64(offset);
+    return LLVMBuildGEP2(b, x.i8, base, &at, 1, "");
+  }
+  LLVMValueRef loadField(LLVMValueRef base, size_t offset, LLVMTypeRef ty) {
+    LLVMValueRef v = LLVMBuildLoad2(b, ty, bytes(base, offset), "");
+    LLVMSetAlignment(v, 8);
+    return v;
+  }
+  void storeField(LLVMValueRef v, LLVMValueRef base, size_t offset, unsigned align) { LLVMSetAlignment(LLVMBuildStore(b, v, bytes(base, offset)), align); }
+  LLVMValueRef opState(LLVMValueRef array, uint32_t site) { return bytes(array, size_t(site) * sizeof(vams_op_state)); }
+  // A call of a C function of the library; declared on first use with the arguments' types.
+  LLVMValueRef runtime(const char* name, LLVMTypeRef result, std::initializer_list<LLVMValueRef> args) {
+    std::vector<LLVMTypeRef> types;
+    for (LLVMValueRef a : args) types.push_back(LLVMTypeOf(a));
+    LLVMTypeRef fnTy = LLVMFunctionType(result, types.data(), static_cast<unsigned>(types.size()), 0);
+    LLVMValueRef f = LLVMGetNamedFunction(x.mod, name);
+    if (!f) {
+      f = LLVMAddFunction(x.mod, name, fnTy);
+      x.attr(f, LLVMAttributeFunctionIndex, "nounwind");
+    }
+    std::vector<LLVMValueRef> v(args);
+    return LLVMBuildCall2(b, fnTy, f, v.data(), static_cast<unsigned>(v.size()), "");
+  }
+  // A string: (pointer, length), as vams_str.
+  LLVMValueRef stringConstant(std::string_view text) {
+    std::array<LLVMValueRef, 2> v{x.cstring(text), x.ci64(text.size())};
+    return LLVMConstStructInContext(x.c, v.data(), 2, 0);
+  }
+  void stringsEqual(uint32_t i, const ir::Inst& in, bool negate) {
+    LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
+    LLVMValueRef la = LLVMBuildExtractValue(b, sa, 1, ""), lb = LLVMBuildExtractValue(b, sb, 1, "");
+    LLVMValueRef sameLength = LLVMBuildICmp(b, LLVMIntEQ, la, lb, "");
+    LLVMBasicBlockRef cmp = block("memcmp"), join = block("compared"), from = LLVMGetInsertBlock(b);
+    LLVMBuildCondBr(b, sameLength, cmp, join);
+    LLVMPositionBuilderAtEnd(b, cmp);
+    LLVMValueRef r = runtime("memcmp", x.i32, {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sb, 0, ""), la});
+    LLVMValueRef eq = LLVMBuildICmp(b, LLVMIntEQ, r, x.ci32(0), "");
+    LLVMBasicBlockRef cmpEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, x.i1, "");
+    LLVMValueRef no = LLVMConstInt(x.i1, 0, 0);
+    LLVMAddIncoming(phi, &no, &from, 1);
+    LLVMAddIncoming(phi, &eq, &cmpEnd, 1);
+    val_[i] = number(negate ? LLVMBuildNot(b, phi, "") : phi);
+  }
+  // The strings of an argument list as an array of vams_str, and its length.
+  std::pair<LLVMValueRef, uint32_t> stringArray(uint32_t i, const std::vector<uint32_t>& cells) {
+    if (cells.empty()) return {LLVMConstNull(x.ptr), 0};
+    LLVMValueRef array = LLVMBuildAlloca(b, LLVMArrayType2(strTy, cells.size()), "names");
+    for (uint32_t k = 0; k < cells.size(); ++k) {
+      LLVMValueRef v = value(i, cells[k]);
+      if (LLVMTypeOf(v) != strTy) v = stringConstant("");
+      LLVMValueRef index = x.ci64(k);
+      LLVMSetAlignment(LLVMBuildStore(b, v, LLVMBuildGEP2(b, strTy, array, &index, 1, "")), 8);
+    }
+    return {array, static_cast<uint32_t>(cells.size())};
+  }
+  // An argument list as vams_arg cells (the interpreter's argOf).
+  std::pair<LLVMValueRef, uint32_t> argCells(uint32_t i, const std::vector<uint32_t>& cells) {
+    if (cells.empty()) return {LLVMConstNull(x.ptr), 0};
+    LLVMValueRef array = LLVMBuildAlloca(b, LLVMArrayType2(x.i64, cells.size() * sizeof(vams_arg) / 8), "args");
+    LLVMBuildMemSet(b, array, LLVMConstInt(x.i8, 0, 0), x.ci64(cells.size() * sizeof(vams_arg)), 8);
+    for (uint32_t k = 0; k < cells.size(); ++k) {
+      const ir::Inst& a = body.insts[cells[k]];
+      LLVMValueRef cell = bytes(array, size_t(k) * sizeof(vams_arg));
+      uint32_t cls = a.c == kNone32 ? 0 : a.c;
+      auto kind = [&](unsigned v) { storeField(LLVMConstInt(x.i8, v, 0), cell, offsetof(vams_arg, kind), 1); };
+      if ((cls & argclass::kNull) || a.a == kNone32) {
+        kind(VAMS_ARG_NULL);
+        continue;
+      }
+      LLVMValueRef v = value(i, cells[k]);
+      if (a.type == Type::String) {
+        kind(VAMS_ARG_STRING);
+        if (cls & argclass::kLiteral) storeField(LLVMConstInt(x.i8, VAMS_ARG_LITERAL, 0), cell, offsetof(vams_arg, flags), 1);
+        if (LLVMTypeOf(v) == strTy) storeField(v, cell, offsetof(vams_arg, string), 8);
+      } else if (a.type == Type::Integer) {
+        uint32_t width = cls & argclass::kBitsMask;
+        kind(VAMS_ARG_INTEGER);
+        if (width == 0 || (cls & argclass::kSigned)) storeField(LLVMConstInt(x.i8, VAMS_ARG_SIGNED, 0), cell, offsetof(vams_arg, flags), 1);
+        storeField(LLVMConstInt(LLVMInt16TypeInContext(x.c), width ? width : 32, 0), cell, offsetof(vams_arg, bits), 2);
+        LLVMValueRef finite = LLVMBuildFCmp(b, LLVMRealOLT, intrinsic("llvm.fabs", v), c(INFINITY), "");
+        storeField(select(finite, bits(v), x.ci64(0)), cell, offsetof(vams_arg, integer), 8);
+        storeField(v, cell, offsetof(vams_arg, real), 8);
+      } else {
+        kind(VAMS_ARG_REAL);
+        storeField(v, cell, offsetof(vams_arg, real), 8);
+      }
+    }
+    return {array, static_cast<uint32_t>(cells.size())};
+  }
+  std::vector<uint32_t> cellsOf(const ir::Inst& in) const {
+    std::vector<uint32_t> cells;
+    for (uint32_t cell = in.b; cell != kNone32; cell = body.insts[cell].b) cells.push_back(cell);
+    return cells;
+  }
+  // sum over k of partials[k] * d(cells[k]): the interpreter's accumulation, a zero partial skipped.
+  template <class Partial>
+  void chain(uint32_t i, const std::vector<uint32_t>& cells, Partial&& partial) {
+    tangents(i, [&](uint32_t u) {
+      LLVMValueRef t = zero;
+      for (size_t k = 0; k < cells.size(); ++k) {
+        LLVMValueRef p = partial(k);
+        if (!p) continue;
+        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, p, zero, ""), t, fadd(t, fmul(p, tangent(cells[k], u))));
+      }
+      return t;
+    });
+  }
+
+  void callOp(uint32_t i, const ir::Inst& in) {
+    Builtin bi = static_cast<Builtin>(in.a);
+    std::vector<uint32_t> cells = cellsOf(in);
+    if (info(bi).cls == BuiltinClass::Impure) return callImpure(i, in, cells);
+    switch (bi) {
+      case Builtin::InitialStep:
+      case Builtin::FinalStep: {
+        auto [names, n] = stringArray(i, cells);
+        LLVMValueRef r = runtime(bi == Builtin::InitialStep ? "vams_op_initial_step" : "vams_op_final_step", x.i32, {step, names, x.ci32(n)});
+        val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, r, x.ci32(0), ""));
+        return;
+      }
+      case Builtin::Ddx: {   // the tangent of argument 0 along the unknown argument 1 names; itself constant
+        uint32_t index = static_cast<uint32_t>(m.consts[body.insts[body.insts[cells[1]].a].a]);
+        val_[i] = index < U ? tangent(cells[0], index) : zero;
+        return;
+      }
+      default: break;
+    }
+    RuntimeOp op = runtimeOp(bi);
+    const uint32_t n = static_cast<uint32_t>(cells.size());
+    LLVMValueRef args = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(n, 1u)), "args"), partials = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(n, 1u)), "partials");
+    for (uint32_t k = 0; k < n; ++k) {   // numeric arguments in source order; an omitted one (or a string) is NaN
+      const ir::Inst& a = body.insts[cells[k]];
+      bool omitted = a.a == kNone32 || (a.c != kNone32 && (a.c & argclass::kNull)) || a.type == Type::String;
+      storeAt(omitted ? c(std::nan("")) : value(i, cells[k]), args, k);
+      storeAt(zero, partials, k);
+    }
+    LLVMValueRef acc = opState(opAcc, in.c), nxt = opState(opNext, in.c);
+    storeField(LLVMConstInt(x.i8, 0, 0), nxt, offsetof(vams_op_state, flags), 1);
+    val_[i] = runtime(op.symbol, x.f64, {step, acc, nxt, args, x.ci32(n), partials});
+    // The site's requests: the earliest of the evaluation wins.
+    LLVMValueRef flags = LLVMBuildLoad2(b, x.i8, bytes(nxt, offsetof(vams_op_state, flags)), "");
+    auto has = [&](unsigned bit) { return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, flags, LLVMConstInt(x.i8, bit, 0), ""), LLVMConstInt(x.i8, 0, 0), ""); };
+    LLVMValueRef retry = loadField(nxt, offsetof(vams_op_state, retry_at), x.f64), was = loadField(env, offsetof(vams_env, retry_at), x.f64);
+    LLVMValueRef earlier = select(LLVMBuildFCmp(b, LLVMRealUNO, was, was, ""), retry, select(less(retry, was), retry, was));
+    storeField(select(has(VAMS_OP_RETRY), earlier, was), env, offsetof(vams_env, retry_at), 8);
+    LLVMValueRef bp = loadField(nxt, offsetof(vams_op_state, breakpoint), x.f64), bpWas = loadField(env, offsetof(vams_env, breakpoint), x.f64);
+    storeField(select(has(VAMS_OP_BREAKPOINT), select(less(bp, bpWas), bp, bpWas), bpWas), env, offsetof(vams_env, breakpoint), 8);
+    chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
+  }
+
+  // A function with an effect or a string result, or one that asks the simulator.
+  void callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
+    Builtin bi = static_cast<Builtin>(in.a);
+    if (bi == Builtin::ScanItem) {   // item k of the last scan, as the type of the variable it goes to
+      LLVMValueRef k = LLVMBuildFPToUI(b, cells.empty() ? zero : value(i, cells[0]), x.i32, "");
+      if (in.type == Type::String) val_[i] = runtime("vams_sys_scan_string", strTy, {ctx, k});
+      else if (in.type == Type::Integer) val_[i] = LLVMBuildSIToFP(b, runtime("vams_sys_scan_integer", x.i64, {ctx, k}), x.f64, "");
+      else val_[i] = runtime("vams_sys_scan_real", x.f64, {ctx, k});
+      return;
+    }
+    RuntimeFn fn = runtimeFn(bi);
+    auto [args, n] = argCells(i, cells);
+    val_[i] = runtime(fn.symbol, fn.strFn ? strTy : x.f64, {ctx, args, x.ci32(n)});
+  }
+
+  void sysTask(const ir::Inst& in) {
+    std::vector<uint32_t> cells = cellsOf(in);
+    RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
+    auto [args, n] = argCells(kNone32, cells);
+    runtime(task.symbol, x.voidTy, {ctx, x.ci32(task.what), args, x.ci32(n)});
   }
 
   void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) { val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), "")); }
@@ -1003,6 +1401,38 @@ class CfgFn {
       return;
     }
     switch (bi) {
+      case Builtin::Analysis: {
+        auto [names, n] = stringArray(i, cells);
+        val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, runtime("vams_sys_analysis", x.i32, {step, names, x.ci32(n)}), x.ci32(0), ""));
+        return;
+      }
+      case Builtin::Simparam:
+      case Builtin::SimparamStr: return callImpure(i, in, cells);
+      case Builtin::ParamGiven:
+      case Builtin::PortConnected: {   // a flag of the instance, by index; no table: none given / all connected
+        LLVMValueRef table = bi == Builtin::ParamGiven ? given : ports;
+        LLVMValueRef index = LLVMBuildFPToUI(b, arg(0), x.i64, "");
+        LLVMBasicBlockRef read = block("flag"), join = block("flagged"), from = LLVMGetInsertBlock(b);
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, read);
+        LLVMPositionBuilderAtEnd(b, read);
+        LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, table, &index, 1, ""), "");
+        LLVMValueRef set = number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
+        LLVMBuildBr(b, join);
+        LLVMPositionBuilderAtEnd(b, join);
+        LLVMValueRef phi = LLVMBuildPhi(b, x.f64, "");
+        LLVMValueRef absent = bi == Builtin::ParamGiven ? zero : one;
+        LLVMAddIncoming(phi, &absent, &from, 1);
+        LLVMAddIncoming(phi, &set, &read, 1);
+        val_[i] = phi;
+        return;
+      }
+      case Builtin::AcStim:
+      case Builtin::WhiteNoise:
+      case Builtin::FlickerNoise: {
+        const char* name = bi == Builtin::AcStim ? "vams_op_ac_stim" : bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise";
+        val_[i] = runtime(name, x.f64, {step, LLVMConstNull(x.ptr), x.ci32(0)});
+        return;
+      }
       case Builtin::Vt: val_[i] = fdiv(fmul(c(kBoltzmann), cells.empty() ? temperature : arg(0)), c(kCharge)); break;
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
@@ -1089,6 +1519,7 @@ class CfgFn {
         addJacobian(row, row, c(-1.0), false);
       }
     if (M != 0) copy(next, 0, memory, 0, M);
+    if (usesCtx_) runtime("vams_ctx_end", x.voidTy, {ctx});
     if (!D.probes.empty()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
       // relative, the derivatives exactly, as the interpreter decides it.
@@ -1136,6 +1567,14 @@ class CfgFn {
   LLVMBasicBlockRef finish_ = nullptr;
   std::vector<MemVar> mem_;
   std::vector<Sum> branch_, probe_, sum_;
+  std::vector<uint32_t> opSites_;   // state slots of the operator call sites
+  std::vector<uint8_t> spilled_;    // per instruction: lives in a stack slot (computeSpills)
+  std::vector<LLVMValueRef> valSlot_;
+  std::vector<std::vector<LLVMValueRef>> tanSlot_;
+  std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
+  bool usesCtx_ = false, needsEnv_ = false;
+  LLVMTypeRef strTy = nullptr;
+  LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   LLVMValueRef X = nullptr, P = nullptr, temperature = nullptr, abstime = nullptr, dt = nullptr, prev = nullptr, next = nullptr, RES = nullptr, CHG = nullptr,
                JR = nullptr, JQ = nullptr, zero = nullptr, one = nullptr, status = nullptr, passes = nullptr, memory = nullptr;
 };
@@ -1145,13 +1584,13 @@ class CfgFn {
 // outputs (only the Jacobian parts that exist), ORs the statuses.
 LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name) {
   LLVMBuilderRef b = x.b;
-  std::array<LLVMTypeRef, 13> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
   x.exported(fn);
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1), V = LLVMGetParam(fn, 2), P = LLVMGetParam(fn, 3), temperature = LLVMGetParam(fn, 5),
                abstime = LLVMGetParam(fn, 6), RES = LLVMGetParam(fn, 7), CHG = LLVMGetParam(fn, 8), JR = LLVMGetParam(fn, 9), JQ = LLVMGetParam(fn, 10),
-               prev = LLVMGetParam(fn, 11), next = LLVMGetParam(fn, 12);
+               prev = LLVMGetParam(fn, 11), next = LLVMGetParam(fn, 12), envs = LLVMGetParam(fn, 13);
   const uint32_t N = t.size(), E = static_cast<uint32_t>(t.entries.size()), S = t.state;
   LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), header = LLVMAppendBasicBlockInContext(x.c, fn, "lane"),
                     body = LLVMAppendBasicBlockInContext(x.c, fn, "instance"), done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
@@ -1180,9 +1619,12 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   for (uint32_t k = 0; k < N; ++k) move(local(v, k), soa(V, k));
   for (uint32_t k = 0; k < numParams; ++k) move(local(p, k), soa(P, k));
   for (uint32_t k = 0; k < S; ++k) move(local(sp, k), soa(prev, k));
-  std::array<LLVMValueRef, 11> args{v, p, LLVMConstNull(x.ptr), temperature, abstime, res, chg, jr, jq, sp, sn};
-  std::array<LLVMTypeRef, 11> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 11, 0), scalar, args.data(), 11, "");
+  // envs[i], or null without an array
+  LLVMValueRef envOffset = LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "");
+  LLVMValueRef envI = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, envs, LLVMConstNull(x.ptr), ""), LLVMConstNull(x.ptr), LLVMBuildGEP2(b, x.i8, envs, &envOffset, 1, ""), "");
+  std::array<LLVMValueRef, 12> args{v, p, LLVMConstNull(x.ptr), temperature, abstime, res, chg, jr, jq, sp, sn, envI};
+  std::array<LLVMTypeRef, 12> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 12, 0), scalar, args.data(), 12, "");
   for (uint32_t k = 0; k < N; ++k) {
     move(soa(RES, k), local(res, k));
     move(soa(CHG, k), local(chg, k));

@@ -548,7 +548,8 @@ class Outcome:
 
 
 class Runner:
-    def __init__(self, vamsc, stdlib, tests_root, timeout, mem_mib, emit, scratch):
+    def __init__(self, vamsc, stdlib, tests_root, timeout, mem_mib, emit, scratch, via="run"):
+        self.via = via
         self.vamsc = vamsc
         self.stdlib = stdlib
         self.tests_root = tests_root
@@ -711,7 +712,21 @@ class Runner:
                         pass
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--color=never", "-j", "1", "--run", path] + [os.path.join(d, f) for f in files])
-        status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
+        if self.via == "exe" and lang != "verilog":
+            # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a
+            # source with `//!` lines builds a program that runs it (runtime/vams_tb.cpp) and
+            # prints what --run prints; it is judged exactly as the --run transcript is. A
+            # source the back end cannot compile is judged by the build's own output.
+            model = os.path.join(work, "model")
+            build = argv[:argv.index("--run")] + ["--emit=exe", "-o", model] + argv[argv.index("--run") + 1:]
+            status, out, err = self.spawn(build, work, merge=lang in MERGED_STREAMS)
+            if status == 0:
+                argv = [model]
+                status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
+            else:
+                argv = build
+        else:
+            status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
         ro = RunOutcome(status, out, err, argv)
         if vcd_out:
             # Read through a link only if the run replaced it: a file the suite
@@ -999,7 +1014,7 @@ def run_suite(args):
     specs = {name: parse_spec(path) for name, path, _ in fixtures}
 
     scratch = tempfile.mkdtemp(prefix="vamsc-conformance.")
-    runner = Runner(vamsc, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch)
+    runner = Runner(vamsc, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch, args.via)
     outcomes = {}
     done = [0]
     progress_lock = threading.Lock()
@@ -1177,6 +1192,9 @@ def main():
     ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vamsc>/../stdlib)")
     ap.add_argument("--no-emit", action="store_true", help="skip the --emit=lib step on accepted input (check only)")
     ap.add_argument("--no-run", action="store_true", help="do not execute fixtures with `vamsc --run` (compile only)")
+    ap.add_argument("--via", choices=("run", "exe"), default="run",
+                    help="how an analog run fixture is executed: run = `vamsc --run` (the interpreter); "
+                         "exe = `vamsc --emit=exe` and the program it builds (the compiled code)")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     args = ap.parse_args()
     args.jobs = max(1, args.jobs)

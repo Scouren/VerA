@@ -350,8 +350,8 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
           }
         }
       std::vector<double> RES(nets, 9.0), CHG(nets, 9.0), JR(entries, 0.0), JQ(entries, 0.0), RES2(nets, 9.0), JR2(entries, 0.0);
-      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
-      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr);
+      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
+      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr, nullptr);
       std::vector<double> gotG(nets * nets, 0.0), gotC(nets * nets, 0.0);
       for (size_t k = 0; k < entries; ++k) {
         const vams_jacobian_entry& e = m->jac_entries[k];
@@ -621,7 +621,7 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     for (uint32_t i = 0; i < m->num_nets; ++i)
       if (std::string(m->net_names[i]) == "out") V[outNode = i] = 2.5;
     m->setup(P.data(), 300.15, cache.data());
-    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
+    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
     CHECK(close(RES[outNode], 0.05));
     CHECK_EQ(m->num_jac_entries, 1u);
     CHECK(m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));

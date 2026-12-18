@@ -630,9 +630,18 @@ as it does under `--run`), the input name, the title, the unknowns' `abstol` (fr
 driven by vamssim's `runDevice`, the runner `vamsc --run` uses. Other arguments (a point,
 `--nodes`, ...) give the old behaviour of `vams_main.c`.
 
-Not like `--run`: a parameter default that depends on another parameter keeps the value
-it has on the default card when that other parameter is overridden (the descriptor holds
-constants; see "Needs from the front end"); an index outside an array fails with "an
+Cards: the compiler binds, with the interpreter's device (`AmirDevice::bind`, which
+evaluates dependent defaults), every card the runner will ask for without `--param`
+(`//! param`, then each combination of `//! psweep`, at most 256) and embeds them; the
+program uses a card whose settings are exactly those. Without `--top`, the testbench's module (the last elaborated
+root, as for `--run`) is the executable's top. An executable is also built for an
+analog block without contributions that prints or opens files (its testbench runs it).
+Output: stdout then stderr through stdio as `vamsc` writes them, so a merged stream
+interleaves the same way.
+
+Not like `--run`: with `--param` (a card the compiler did not see), a parameter default
+that depends on another parameter keeps the value it has on the default card (see "Needs
+from the front end"); an index outside an array fails with "an
 array index is outside its variable" instead of naming the index and the array; string
 parameters are not supported (VA0902).
 
@@ -647,7 +656,14 @@ parameters are not supported (VA0902).
 | `tests/backend/point_{flows,memory,probe,calln}.va`, `cfg_operators.va` | branch flows and switch branches, memory with derivatives, probes read before the contributions, MathN built-ins inside and outside their domains, idt/cross/transition/initial_step/analysis/$strobe with a testbench |
 | `osdi_branch_flows.va`, `osdi_nonlinear_ddt.va` | flow nodes (`is_flow`), implicit nodes, states through `prev_state`/`next_state`: what the OSDI host loads against `eval_nodes` of a shared library |
 
-**Interpreter vs. kernel, two known differences** (both in `AmirMachine`, not changed here):
+**Values whose definition does not dominate a use.** Lowering can produce them (the
+operands of a short-circuit `&&`, found by `run.py`'s `--emit=lib` step as VA0903 on
+`short_circuit_*.va`; `--verify-each` rejects that AMIR, VA0901). The interpreter reads
+what the last execution left (zero at the start of a pass); the CFG kernels do the same
+for exactly those values (`computeSpills`: a stack slot written at the definition, read at
+each use, zeroed at the start of each pass).
+
+**Interpreter vs. kernel, three known differences** (both in `AmirMachine`, not changed here):
 1. *NaN in unrelated columns*: the interpreter carries a tangent for every unknown and
    multiplies a slope by each, so a NaN or infinite slope (`asin(1.6)`, `sqrt` at 0) times
    a zero tangent puts NaN into columns the value does not depend on, and into every sum
@@ -661,6 +677,11 @@ parameters are not supported (VA0902).
    `combined/loop_case_system_message.va`, `exhaustive/loop_two_units.va`,
    `ch11_vpi/{assignment_loop_objects,process_statement_objects}.va`. Until it is fixed the
    compiled transcript of these differs in the printed Jacobian.
+3. *A `calln` that can fail is Pure* (`amir_ops.def`): `$simparam$str("unknown")` assigned
+   to a variable nobody reads is removed by DCE in the optimised AMIR the back end
+   compiles, while `--run` interprets the unoptimised AMIR and fails
+   (`ch09_system_tasks/simparam_str_unknown_name_rejected.va`). `$simparam` and
+   `$simparam$str` need the flag `Value` (or a `callop`), not `Pure`.
 
 ### Needs from the front end
 
@@ -691,3 +712,25 @@ parameters are not supported (VA0902).
 `src/driver/options.cpp` (`--point-kernel`, `--skip-systasks`), `CMakeLists.txt` and
 `build.sh` (`libvamstb.a`; `build.sh` also archives `libvamssim.a`; the `build.sh` path was
 not run), `tools/conformance/kernels.py` (new).
+
+### Scores (main da68536 merged; `run.py --filter <lang>/ --via=run|exe`)
+
+| | interpreter (`--via=run`) | compiled (`--via=exe`) |
+|---|---|---|
+| Verilog-A (2065) | 869 pass | 855 pass at the run before the last fix (top = the testbench's module); 854 + 1 after it |
+| Verilog-AMS (570) | 46 pass | 47 pass |
+
+Passing on the interpreter and not compiled (Verilog-A, after the last fix: 14):
+string variables that keep their value (12: `ch03_data_types/string_variables.va`,
+`ch05_analog_behavior/string_written_in_event_body_is_held.va`,
+`ch09_system_tasks/{feof,fgets,file_read_scan,fopen_multichannel_descriptor,fscanf_failed_match_leaves_input,ftell,long_record_is_not_truncated,rewind,sscanf_conversion_rules,write_mode_path_65_opens}.va`),
+a string parameter (`ch03_data_types/parameter_types.va`), and
+`ch09_system_tasks/simparam_str_unknown_name_rejected.va` (the Pure `calln`, above).
+Compiled and not interpreted: `ch03_data_types/localparam_override_rejected.va`,
+`verilog-ams/ch03_data_types/discrete_domain_with_natures.va` (not examined).
+Both runs report the same 6 crashes: VA0901 from lowering (uses not dominated by their
+definition), not from the back end.
+
+`kernels.py --systasks` over the 714 run fixtures the baseline interpreter passes: 689
+same, 13 gap (the string cases), 7 diff (the loop-tangent bug of the interpreter, above),
+5 without contributions.

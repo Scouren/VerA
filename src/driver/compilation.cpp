@@ -548,6 +548,15 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
         if (top.empty() && node.parent == kNone32 && std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
           top = c.strings.str(node.moduleName);
     }
+    // A source with a testbench: its module is the last elaborated root (as for `--run`),
+    // and that is the executable's top unless --top says otherwise.
+    if (options.emit == EmitKind::Executable && options.top.empty() && !units.empty() && units[0]->root.valid()) {
+      const Compilation& c = *units[0];
+      std::string_view text = c.sm.text(c.root);
+      if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos)
+        for (const InstanceNode& node : c.elab.nodes)
+          if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+    }
     const TargetInfo& target = units[0]->target;
     if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {
       err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";

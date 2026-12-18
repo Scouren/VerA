@@ -540,3 +540,12 @@ A string literal keeps its `\0` bytes as an argument of a display or format task
 them, `%h` shows them, `$fwrite` writes them); as a string value, stored in a variable or
 compared, it is the text without them (`storedString` in lowering). `$sformat` and `$swrite`
 drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).
+
+## Array parameters in a hierarchy; `$mfactor` as a constant
+
+* The elaborator does not evaluate an assignment-pattern value of a parameter (an analog
+  array parameter, LRM 3.4.4; src/elab/elaborate.cpp `declareParams`); the flattener copies
+  the pattern of the final value and the parameter's declared dimensions, so an override
+  `#(.c('{4.0, 5.0, 6.0}))` reaches sema, which checks the element count.
+* `$mfactor` counts as a constant in a condition (sema `isConstant`): the card fixes it, so
+  an analog operator may sit under `if (... && $mfactor > 0.0)` (LRM 5.8.1, 6.3.6).

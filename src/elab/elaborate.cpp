@@ -1177,6 +1177,11 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     bool ok = true, valueSigned = false, valueString = false;
     if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
       v.v = LogicVec(32, 0);
+    } else if (kind(unwrap(valueNode)) == NodeKind::AssignPattern || kind(unwrap(valueNode)) == NodeKind::PatternRepeat) {
+      // An array parameter of an analog module (LRM 3.4.4): its elements are the analog
+      // front end's (the flattener copies the pattern); here it has no single value.
+      v.isReal = type == TK::KwReal || type == TK::KwRealtime;
+      v.v = LogicVec(32, 0);
     } else {
       bool savedCtx = paramContext;
       paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)

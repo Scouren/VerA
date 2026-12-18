@@ -2211,6 +2211,16 @@ void Flattener::params(uint32_t scope, uint32_t group) {
     emitRange(headA, headB);
     repl_.clear();
     name(flatName(scope, prm.name), nameTok);
+    // An array parameter's dimensions (LRM 3.4.4), as declared: `[l:r]...` after the name.
+    for (uint32_t t = nameTok + 1; t < ts.size() && ts.kind(t) == TK::LBracket;) {
+      uint32_t end = t;
+      for (int depth = 0; end < ts.size(); ++end) {
+        if (opens(ts.kind(end))) ++depth;
+        else if (closes(ts.kind(end)) && --depth == 0) break;
+      }
+      copyNode(p, scope, t, end);
+      t = end + 1;
+    }
     // The value: the expression of the final value, read where it was written.
     uint32_t valueNode = prm.source == elab::Param::Default ? ast.lhs(pd) : prm.valueNode;
     uint32_t valueScope = prm.source == elab::Param::Default ? scope : prm.valueScope;

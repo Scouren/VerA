@@ -1,0 +1,41 @@
+# run.py --compare-via --via=osdi --known tools/conformance/known_via_osdi.txt: fixtures whose verdict
+# differs between `vamsc --run` and the program running its testbench through the OSDI library.
+# Rules: docs/notes/backend-lib.md ("What OSDI cannot show").
+verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/ac_stim_label_inactive_in_large_signal.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/ac_stim_noise_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/modulo_integer_display_zero.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/modulo_integer_unused_zero.va  the % nobody reads is dead code in the optimised AMIR (the executable too)
+verilog-a/ch04_expressions/modulo_real_dynamic_zero.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_ln1p_domain_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_ln_domain_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_log_domain_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_pow_constant_exponent_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_pow_domain_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/runtime_sqrt_domain_rejected.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch04_expressions/small_signal_linearization.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/transcendental_domain_runtime_error.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
+verilog-a/ch05_analog_behavior/cross_tolerances_are_not_the_enable.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry)
+verilog-a/ch05_analog_behavior/cross_under_genvar_condition.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry)
+verilog-a/ch05_analog_behavior/event_bounds_cross_legal.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry)
+verilog-a/ch05_analog_behavior/final_step.va  OSDI does not say which point is the last: @(final_step) never happens
+verilog-a/ch05_analog_behavior/final_step_on_finish.va  OSDI does not say which point is the last: @(final_step) never happens
+verilog-a/ch05_analog_behavior/initial_step_unknown_analysis.va  no analysis name in OsdiSimInfo: $simparam$str("analysis_name") is the analysis kind
+verilog-a/ch09_system_tasks/bound_step_below_minimum_uses_minimum.va  OSDI does not say which point is the last: @(final_step) never happens
+verilog-a/ch09_system_tasks/finish_default_level_reports_swept_value.va  no (at ...) for $finish and the severity tasks: OsdiSimInfo does not say where the simulator is
+verilog-a/ch09_system_tasks/finish_in_dc_sweep_reports_swept_value.va  no (at ...) for $finish and the severity tasks: OsdiSimInfo does not say where the simulator is
+verilog-a/ch09_system_tasks/info_in_dc_sweep_reports_swept_value.va  no (at ...) for $finish and the severity tasks: OsdiSimInfo does not say where the simulator is
+verilog-a/ch09_system_tasks/info_in_transient_reports_time.va  no (at ...) for $finish and the severity tasks: OsdiSimInfo does not say where the simulator is
+verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va  no analysis name in OsdiSimInfo: $simparam$str("analysis_name") is the analysis kind
+verilog-a/ch09_system_tasks/simparam_str_cwd_and_analysis_name.va  no analysis name in OsdiSimInfo: $simparam$str("analysis_name") is the analysis kind
+verilog-a/ch09_system_tasks/simparam_str_unknown_name_rejected.va  no analysis name in OsdiSimInfo: $simparam$str("analysis_name") is the analysis kind
+verilog-ams/annex_a_syntax/connectrules_declaration.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/annex_a_syntax/drive_strength_unsupported.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/annex_a_syntax/net_delay_unsupported.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/ch07_mixed_signal/connect_mode_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/ch07_mixed_signal/connect_parameter_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/ch07_mixed_signal/connect_supply_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/ch07_mixed_signal/connectmodule_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/ch07_mixed_signal/connectrules_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
+verilog-ams/digital/std_1364_ams_keywords_are_identifiers.v  --emit=osdi of a Verilog-AMS design without analog modules: VA0902

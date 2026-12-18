@@ -550,6 +550,26 @@ int main(int argc, char** argv) {
       for (uint32_t k = 0; k < M->num_ac_dyn; ++k)
         printf("ac_dyn (%s, %s) site %u at w=%.9g: %.9g %+.9gj\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site, w, re[k], im[k]);
       free(re), free(im);
+    } else if (strcmp(act, "rebind") == 0 && a + 1 < argc) {
+      /* ABI 8: a new value on the card, the instance keeps its state (a parameter sweep) */
+      int unused = connected;
+      if (setting(argv[++a], &unused) != 1) return 2;
+      char why[2048] = "";
+      uint32_t r = C->card_prepare(card, why, sizeof why);
+      if (r == VAMS_CARD_OK) r = C->instance_rebind(inst, card, why, sizeof why);
+      printf("rebind %s: %u%s%s", argv[a], r, why[0] ? " " : "", why[0] ? why : "\n");
+    } else if (strcmp(act, "where") == 0 && a + 2 < argc) {
+      C->set_where(inst, argv[a + 1], argv[a + 2]);   /* ABI 8: what $finish and the severity tasks name; analysis_name */
+      a += 2;
+    } else if (strcmp(act, "texts") == 0) {
+      /* ABI 8: what the last eval said beyond its numbers */
+      uint32_t len = 0;
+      const char* t = C->eval_text(inst, VAMS_TEXT_FAILURE, 0, &len);
+      printf("failure: %s%.*s\n", t ? "" : "(none)", (int)len, t ? t : "");
+      t = C->eval_text(inst, VAMS_TEXT_DEBUG, 0, &len);
+      printf("debug: %.*s%s", (int)len, t ? t : "", len && t[len - 1] == '\n' ? "" : "\n");
+      for (uint32_t k = 0; (t = C->eval_text(inst, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) printf("message %u: %.*s\n", k, (int)len, t);
+      printf("retry_at: %.9g\n", C->retry_at(inst));
     } else if (strcmp(act, "collapse") == 0) {
       uint32_t* target = calloc(N + 1, 4);
       C->collapse(inst, target);

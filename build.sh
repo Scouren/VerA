@@ -82,7 +82,8 @@ done
 rm -f "$out/libvamssim.a" "$out/libvamstb.a"
 ar rcs "$out/libvamssim.a" $simobjs
 $CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
-ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o"
+$CXX $FLAGS -Iruntime -c runtime/vams_tb_lib.cpp -o "$out/obj/vams_tb_lib.o"
+ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o" "$out/obj/vams_tb_lib.o"
 # the digital kernel (vams/dig/kernel.h: the one `vamsc --run` runs) and the entries of
 # compiled digital programs (runtime/vams_dig.h), position-independent
 digobjs=""

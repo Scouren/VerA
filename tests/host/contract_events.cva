@@ -11,6 +11,7 @@
 //@ host[integer]: mode=1.5 eval
 //@ host-exit[integer]: 3
 //@ host[fatal]: x.p=0.7 mode=0 static eval
+//@ host[rebind]: x.p=0.7 tran 1e-3 2 rebind g=0.004 eval texts rebind mode=0 where t=7 tran eval texts rebind g=-1
 `include "disciplines.vams"
 module ev(p, n, q);
   inout p, n, q;

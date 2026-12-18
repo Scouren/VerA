@@ -124,6 +124,7 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
     if (auto ok = library("libvamssim.a"); !ok) return std::unexpected(ok.error());
     args.insert(args.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
   }
+  if (kind == EmitKind::Executable) args.insert(args.end(), {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});   // --device=lib|osdi: dlopen
   if (kind != EmitKind::StaticLib) {
     if (target.libmvec) args.push_back("-lmvec");   // the vector math the kernels call
     args.push_back("-lm");

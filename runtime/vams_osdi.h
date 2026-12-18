@@ -59,6 +59,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator: where each $limit keeps its last value */
   uint32_t inst_collapsed;    /* bool[max(num_collapsible, 1)]: written by setup_instance (collapsed_offset) */
   uint32_t inst_status;       /* uint32_t: VAMS_OSDI_READY once setup_instance succeeded, VAMS_OSDI_EVALUATED after an eval */
+  uint32_t inst_flags;        /* uint32_t: OsdiSimInfo.flags of the last eval, without CALC_OP */
   uint32_t inst_t_eval;       /* double: abstime of the last eval */
   uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
   uint32_t inst_size;
@@ -66,6 +67,7 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
 #define VAMS_OSDI_READY 1u
 #define VAMS_OSDI_EVALUATED 2u
+#define VAMS_OSDI_OP_COMMITS 4u /* the simulator marks its accepted points with CALC_OP: commit only there */
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
@@ -96,6 +98,7 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
   VAMS_OSDI_AT(inst_status, 4u, 4u);
+  VAMS_OSDI_AT(inst_flags, 4u, 4u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
 #undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;

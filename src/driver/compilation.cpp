@@ -267,7 +267,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       ModelInput in;
       // An executable takes every analog module, with contributions or not: its testbench
       // runs the module as `vamsc --run` does, whatever the module does.
-      if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable)) in.analog = &c.amir.modules[i];
+      if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
       if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them

@@ -3046,13 +3046,14 @@ namespace {
 // is set by the simulator). It enters as a defparam of a module of its own.
 // An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
 // testbench, so it is elaborated with the same values (backend-digital hook).
-void addTestbenchOverrides(Compilation& c) {
+void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only = nullptr) {
   if (!(c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice) || !c.root.valid()) return;
   std::vector<std::pair<std::string, double>> values;
   if (auto tb = parseTestbench(c.sm.text(c.root)))
     for (const TbParam& p : tb->params)
       if (!p.values.empty()) values.emplace_back(p.name, p.values[0]);
   for (const auto& pv : c.options.runParams) values.push_back(pv);
+  if (only) std::erase_if(values, [&](const auto& pv) { return !only->count(pv.first); });
   if (values.empty()) return;
   const Ast& ast = c.ast;
   auto text = [&](uint32_t tok) { return identName(tokenText(c.tokens, c.sm, tok)); };
@@ -3167,6 +3168,23 @@ void resolveSpiceNames(Compilation& c, const SpiceNames& names, TokenValues& val
 }
 
 }  // namespace
+
+void applyTestbenchOverrides(Compilation& c) {
+  if (c.language == Language::Verilog) return;
+  // Only the parameters an array dimension names: the rest the run sets when it binds the
+  // card, which also checks the declared ranges.
+  std::unordered_set<std::string> dims;
+  const Ast& ast = c.ast;
+  std::function<void(NodeId)> names = [&](NodeId n) {
+    if (ast.kind(n) == NodeKind::Ident) dims.insert(std::string(identName(tokenText(c.tokens, c.sm, ast.mainToken(n)))));
+    ast.forEachChild(n, names);
+  };
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (ast.kind(NodeId(i)) == NodeKind::Declarator)
+      for (uint32_t ch : ast.list(NodeId(i)))
+        if (ast.kind(NodeId(ch)) == NodeKind::Range) names(NodeId(ch));
+  if (!dims.empty()) addTestbenchOverrides(c, &dims);
+}
 
 void flatten(Compilation& c) {
   addTestbenchOverrides(c);

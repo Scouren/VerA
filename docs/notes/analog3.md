@@ -969,3 +969,16 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   range bounds of literals, + - * and parameters nothing overrides.
 - A runtime index into a one-dimensional reg array read by an analog block: the cell array
   `name$mxd[dims]`, one link per element (DigitalHalf::readElement).
+
+## M62: intra-assignment `@*`, wreal declaration values, `$simparam` defaults, card-sized arrays
+
+- `x = @* a + b;`, `y = repeat (2) @(*) b;` (IEEE 1364 9.7.5): the implicit list is what the
+  assignment reads (src/run/digital_stmt.cpp, a minimal edit of a digital file).
+- `wreal w = 2.5;` in the digital program: the declaration value goes through `$realtobits`.
+- `$simparam("minr", 1e-3)` in a constant expression (a parameter default, HICUM/L2): a name
+  the runner does not publish yields its default; a published one (gmin, tnom, ...) stays
+  VA0401, a simulator option. A testbench that publishes such a name (`NAME__`) does not
+  reach a parameter default.
+- A module alone (no flattening) run with `//! param` values for parameters that an array
+  dimension names: those values become the defaults at elaboration (as flatten() does for
+  hierarchies); the rest are bound with the card, whose range check stays at run time.

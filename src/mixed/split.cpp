@@ -2044,6 +2044,12 @@ struct Splitter {
         // every read; undriven, it reads 0.0).
         if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
           rw.replace(mainTok(u), mainTok(u), {rw.kw(TK::KwWire), rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+          for (uint32_t g : list(u))   // `wreal w = 2.5;`: a net declaration assignment of the real's bits
+            if (kind(g) == NodeKind::Declarator && !list(g).empty() && kind(list(g).back()) != NodeKind::Range) {
+              uint32_t v = list(g).back();
+              rw.insertBefore(ast.firstToken(NodeId(v)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+              rw.insertBefore(exprEnd(v) + 1, {rw.punct(TK::RParen)});
+            }
           continue;
         }
         if (kind(u) == NodeKind::PortDecl) wrealPortRange(rw, m, u);

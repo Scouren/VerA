@@ -3330,6 +3330,16 @@ class Analyzer {
           .help("write `exp(...)` in a constant expression");
       return errorExpr(n);
     }
+    // `parameter real minr = $simparam("minr", 1.0e-3)` (HICUM/L2): a name this simulator
+    // does not publish (src/sim/runner.cpp) yields its default, a constant (LRM 9.15); a
+    // published one is a simulator option, known only when the simulation runs.
+    if (b == Builtin::Simparam && c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
+      std::string_view lit = text(ast_.mainToken(unwrap(NodeId(args[0]))));
+      std::string_view nm = lit.size() >= 2 ? lit.substr(1, lit.size() - 2) : lit;
+      static constexpr std::string_view kPublished[] = {"gdev", "gmin", "imax", "imelt", "scale", "shrink", "reltol", "simulatorSubversion", "simulatorVersion",
+                                                        "sourceScaleFactor", "tnom", "timeUnit", "timePrecision", "cwd", "module", "instance", "path"};
+      if (std::find(std::begin(kPublished), std::end(kPublished), nm) == std::end(kPublished)) return expr(unwrap(NodeId(args[1])), c);
+    }
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
                          : bi.cls == BuiltinClass::Noise ? "small-signal function `" : "system function `";

@@ -443,8 +443,15 @@ class Preprocessor {
         if (!hasOperand) return directiveError(dirLoc, dirName, "a pragma name follows (IEEE 1364-2005 19.10)", i);
         std::string_view name = textAt(s.loc(i + 1), s.kinds[i + 1]);
         if (name == "protect") {
-          for (uint32_t t = i + 2; t <= eol; ++t)
-            if (textAt(s.loc(t), s.kinds[t]) == "begin_protected") return skipProtected(raw, text, s, eol);
+          // Envelopes (28.1) are encrypted or to be encrypted: this tool does neither, and
+          // an envelope's text is not source it may compile in clear.
+          for (uint32_t t = i + 2; t <= eol; ++t) {
+            std::string_view w = textAt(s.loc(t), s.kinds[t]);
+            if (w == "begin_protected" || w == "begin") {
+              diags_.report(DiagId::DigUnsupported, spanOf(s.loc(t), s.kinds[t])).arg("a protected envelope (IEEE 1364-2005 clause 28)");
+              return w == "begin_protected" ? skipProtected(raw, text, s, eol) : eol;
+            }
+          }
         }
         return eol;
       }

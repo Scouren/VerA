@@ -392,10 +392,6 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 2;
   }
 
-  // A Verilog design runs on the digital reference simulator, which elaborates the syntax
-  // tree itself (src/run/digital_run.cpp); the analog testbench runner below needs AMIR.
-  if (options.run && languageFor(options, options.inputs[0]) == Language::Verilog) return runDigital(options, out, err, stderrIsTerminal);
-
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
 
@@ -410,11 +406,17 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     units[i] = std::make_unique<Compilation>(one);
     runPipeline(*units[i], n == 1 ? pool.get() : nullptr);
   };
-  if (pool && n > 1) pool->parallelFor(n, compileUnit);
+  // `--run` of a Verilog design does not go through sema and AMIR (see below).
+  bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
+  if (digitalRun) {
+  } else if (pool && n > 1) pool->parallelFor(n, compileUnit);
   else
     for (size_t i = 0; i < n; ++i) compileUnit(i);
 
   if (options.run) {
+    // A Verilog design runs on the digital reference simulator, which elaborates the syntax
+    // tree itself (src/run/digital_run.cpp); the analog testbench runner below needs AMIR.
+    if (digitalRun) return runDigital(options, out, err, stderrIsTerminal);
     // The testbench of the first input; further inputs are compiled (they may be what it instantiates).
     bool failed = false;
     for (size_t i = 0; i < n; ++i) {

@@ -468,8 +468,10 @@ struct Lowering {
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
       if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
       if (h.vars[v].isArray) inMemory[v] = 1;
+      if (h.vars[v].output) inMemory[v] = 1;   // an output variable: observable after the evaluation
       if (!persistent[v] && !inMemory[v]) continue;
       memoryOf[v] = addMemory(v);
+      if (h.vars[v].output) out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
     }
   }
 

@@ -61,6 +61,13 @@ struct AmirModule {
     uint32_t flow = kNone32;                 // index into flows if its flow is an unknown
   };
   std::vector<KeyedBranch> keyed;
+  // Output variables (LRM 3.2.1: a module-level variable with a desc or units attribute):
+  // kept in memory, so the value an evaluation leaves is in memory[memory] (all cells).
+  struct OutputVar {
+    Symbol name, desc, units;
+    uint32_t memory = kNone32;
+  };
+  std::vector<OutputVar> outputs;
   // Memory variables (M operands): what `load` reads and `store` writes. A variable of
   // the source is kept in memory, instead of being an SSA value, when its value can be
   // read before the evaluation has assigned it: then it is what the last accepted point
@@ -96,6 +103,7 @@ struct AmirModule {
     numStates = from.numStates;
     flows = from.flows;
     keyed = from.keyed;
+    outputs = from.outputs;
     memory = from.memory;
     strings = from.strings;
     setup = from.setup;

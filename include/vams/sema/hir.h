@@ -112,6 +112,10 @@ struct HParam {
   std::vector<HDim> dims;
   std::vector<HExprId> elems;
   std::vector<ConstValue> values;
+  // Attributes (LRM 3.4.1, 3.2.1): desc, units, and type = "instance" (an instance
+  // parameter; else a model parameter).
+  Symbol desc, units;
+  bool instance = false;
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
   // True if v satisfies every value-range clause: inside one `from` (if there is any) and
@@ -132,6 +136,10 @@ struct HVar {
   uint32_t count = 1;
   std::vector<HDim> dims;           // the declared dimensions of an array (one or more)
   ConstValue init;                  // `real x = 1.0;`: the value before the first assignment (type Error = none)
+  // (* desc = "...", units = "..." *) on a module-level variable makes it an output
+  // variable (LRM 3.2.1): its value after an evaluation is observable (AmirModule::outputs).
+  Symbol desc, units;
+  bool output = false;
   std::vector<ConstValue> inits;    // `real x[0:1] = '{1, 2};`: per cell (empty: `init` for every cell)
   uint32_t function = kNone32;      // the analog function that owns it (formals, locals, the result), else kNone32
 };

@@ -2397,6 +2397,36 @@ class Analyzer {
     if (declare(al.name, Entity{Entity::Alias, static_cast<uint32_t>(m_.aliases.size()), tok}, "parameter alias")) m_.aliases.push_back(al);
   }
 
+  // The standard attributes of a declaration (LRM 3.2.1, 3.4.1): desc, units and
+  // type = "instance" go to the parameters and variables the item declared (from index
+  // `params` / `vars` on); a module-level variable with desc or units is an output variable.
+  void keepAttributes(NodeId item, size_t params, size_t vars) {
+    Symbol desc, units;
+    bool instance = false, any = false;
+    for (NodeId n = item; ast_.kind(n) == NodeKind::Attributed; n = ast_.rhsNode(n))
+      for (uint32_t spec : ast_.list(ast_.lhsNode(n))) {
+        NodeId s(spec);
+        if (ast_.kind(s) != NodeKind::AttrSpec || ast_.lhs(s) == 0 || ast_.kind(ast_.lhsNode(s)) != NodeKind::StringLit) continue;
+        std::string_view name = text(ast_.mainToken(s)), v = text(ast_.mainToken(ast_.lhsNode(s)));
+        if (v.size() >= 2) v = v.substr(1, v.size() - 2);
+        if (name == "desc") desc = c_.strings.intern(v), any = true;
+        else if (name == "units") units = c_.strings.intern(v), any = true;
+        else if (name == "type" && v == "instance") instance = true, any = true;
+      }
+    if (!any) return;
+    for (size_t i = params; i < m_.params.size(); ++i) {
+      m_.params[i].desc = desc;
+      m_.params[i].units = units;
+      m_.params[i].instance = instance;
+    }
+    for (size_t i = vars; i < m_.vars.size(); ++i) {
+      if (m_.vars[i].function != kNone32) continue;
+      m_.vars[i].desc = desc;
+      m_.vars[i].units = units;
+      m_.vars[i].output = desc.v != 0 || units.v != 0;
+    }
+  }
+
   // ---- genvar loops (LRM 3.5, 5.9.3) ---------------------------------------------------------
   struct Genvar {
     Symbol name;
@@ -2767,6 +2797,13 @@ class Analyzer {
 
     for (uint32_t child : mv.children()) {
       NodeId n = unwrap(NodeId(child));
+      size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
+      struct AttrsAfter {   // desc / units / type of the declarations of this item
+        Analyzer& a;
+        NodeId item;
+        size_t params, vars;
+        ~AttrsAfter() { a.keepAttributes(item, params, vars); }
+      } attrsAfter{*this, NodeId(child), paramsBefore, varsBefore};
       uint32_t mainTok = ast_.mainToken(n);
       switch (ast_.kind(n)) {
         case NodeKind::PortList:

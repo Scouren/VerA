@@ -132,6 +132,31 @@ then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
 | `flow_probe_keyed K` | the flow of keyed flow source K: what was contributed to it (the same fixed point as `flow_probe`) | interpreter; refused by `cfgKernelGap` |
 | `FlowBranch::port` | unknown `nets + k` is the flow into the module through port `pos`; it is not stamped into any node row; its row is `x[k] - residual[pos]` (the node row of `pos` after every other contribution and flow), Jacobian `e_k - J[pos,:]` | interpreter (`finishRun`); refused by `cfgKernelGap` |
 
+## Parameters: aliases, attributes, output variables; genvar loops (lang-analog2)
+
+* `aliasparam alias = p;` / `= $mfactor;` (LRM 3.4.7): `HModule::aliases`; the alias is
+  declared in scope as Entity::Alias, so reading it is VA0631 (also: target not a
+  parameter, a system parameter other than $mfactor/$xposition/.../$vflip). The device
+  lists each alias as a `DeviceParam` with `aliasOf` set; the runner's card maps it to its
+  parameter and refuses the parameter given twice under two names; `$mfactor` given
+  through an alias sets `AmirMachine::mfactor`, which `$mfactor` returns.
+  Not done (other owners): an instance override through an alias (`#(.alias(v))`) needs
+  the elaborator; the flattener drops the `aliasparam` keyword when it re-emits a module
+  (any module that uses `$mfactor` is flattened); paramset bodies refuse `aliasparam`.
+* Attributes kept in HIR (LRM 3.2.1, 3.4.1): `HParam::desc/units/instance`
+  (`type = "instance"`), `HVar::desc/units/output`. A module-level variable with desc or
+  units is an output variable: lowering keeps it in memory and lists it in
+  `AmirModule::outputs` (name, desc, units, memory index); after an evaluation its value
+  is `AmirMachine::evaluatedMemory()[memory[m].first ...]`. Parser: `units` (a keyword) is
+  accepted as an attribute name in analog languages.
+* Genvar loops (LRM 3.5, 5.9.3): `for (g = a; cond; g = step)` with a genvar `g` is
+  unrolled by sema (at most 4096 iterations), the body analysed once per value with `g`
+  an integer constant, so analog operators, contributions and `V(b[g])` are allowed in
+  it; VA0632 for a genvar assigned or read outside its loop, a loop nested on the same
+  genvar, a step that does not assign it, a bound that is not constant. Note for the
+  flattener: it turns `genvar g;` into `integer g;` when it re-emits a module (any module
+  with a genvar is flattened), which turns these loops back into run-time loops.
+
 ## For the back end
 
 AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a

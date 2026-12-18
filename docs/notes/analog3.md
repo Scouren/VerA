@@ -293,3 +293,20 @@ does for a located event: the event happens at its time, and a step rejected aft
   "Breakpoints in transient grids" — without it a grid's points are the testbench's alone.
 * Not done: `pow` and the other analog math functions in digital expressions (the digital
   elaborator, src/elab/bind.cpp, does not know the source language).
+
+## `default_discipline, $limit with a function
+
+* `default_discipline [discipline [qualifier [scope]]] (Verilog-AMS 10.2): the
+  preprocessor records a `DefaultDiscipline` mark (names in `TokenStream::markTexts`; a
+  qualifier that is no net type or integer/real/reg/wreal is VA1100); sema gives a net
+  declared without a discipline (undeclared, or `wire`) the default in force at its
+  declaration (`defaultDiscipline`: the `wire`-qualified one for a wire, else the
+  unqualified one); the bare directive and `resetall clear every default. Not done: the
+  flattener's flat module (hierarchies) and the mixed split's discrete/continuous choice
+  do not apply defaults; `wire`/`tri` declarations in .va files stay VA0207.
+* `$limit(access, fn, args...)` with an analog function (LRM 9.17.3): checked (an input
+  for vnew, vold and each further argument), then the access itself, as for "pnjlim"
+  (the reference runner does not limit).
+* Not done: analog event arrays (`-> ev[k]`, `@(ev[k])`): the split counts every
+  trigger of an array in one `ev$mxe` and the mixed runner triggers element 0; per-element
+  triggers need an element index in `MixedLinks` and `DigitalHalf::trigger`.

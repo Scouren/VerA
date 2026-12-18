@@ -368,12 +368,12 @@ uint32_t Parser::parseFunction(uint32_t analogTok) {
     uint32_t open = advance();
     if (!at(TK::RParen)) {
       do {
-        if (at(TK::AttrOpen)) skipAttributes();
+        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
         if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
           expected("`input`");
           break;
         }
-        push(parsePortDecl(true));
+        push(sideAttributes(attrs, parsePortDecl(true)));
       } while (eat(TK::Comma));
     }
     expect(TK::RParen, open);
@@ -412,12 +412,12 @@ uint32_t Parser::parseTask() {
     uint32_t open = advance();
     if (!at(TK::RParen)) {
       do {
-        if (at(TK::AttrOpen)) skipAttributes();
+        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
         if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
           expected("`input`, `output` or `inout`");
           break;
         }
-        push(parsePortDecl(true));
+        push(sideAttributes(attrs, parsePortDecl(true)));
       } while (eat(TK::Comma));
     }
     expect(TK::RParen, open);

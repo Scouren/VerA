@@ -542,6 +542,40 @@ class Preprocessor {
           if (text[p] != ' ' && text[p] != '\t' && text[p] != '\r') return fail("nothing follows the level on the line, not even a comment (IEEE 1364-2005 19.7)");
         return eol;
       }
+      case Directive::DefaultDiscipline: {
+        // `default_discipline [discipline [qualifier [scope]]] (Verilog-AMS 10.2): the
+        // discipline of nets declared without one from here on (with a qualifier, only
+        // those of that net type); the bare directive clears every default. The operands
+        // are read from the text of the line; sema applies the defaults.
+        uint32_t off = sm_.offsetOf(SourceLoc{dirLoc}) + static_cast<uint32_t>(dirName.size()) + 1;
+        size_t end = text.find('\n', off);
+        std::string_view rest = text.substr(off, end == std::string_view::npos ? std::string_view::npos : end - off);
+        if (size_t c = rest.find("//"); c != std::string_view::npos) rest = rest.substr(0, c);
+        std::vector<std::string> words;
+        for (size_t p = 0; p < rest.size();) {
+          while (p < rest.size() && (rest[p] == ' ' || rest[p] == '\t' || rest[p] == '\r')) ++p;
+          size_t b = p;
+          while (p < rest.size() && rest[p] != ' ' && rest[p] != '\t' && rest[p] != '\r') ++p;
+          if (p > b) words.emplace_back(rest.substr(b, p - b));
+        }
+        if (words.size() > 3) return directiveError(dirLoc, dirName, "a discipline, a qualifier and a scope at most (Verilog-AMS 10.2)", eol);
+        int32_t disc = -1, qual = -1;
+        if (!words.empty()) {
+          std::string d = words[0][0] == '\\' ? words[0].substr(1) : words[0];
+          out_.markTexts.push_back(d);
+          disc = static_cast<int32_t>(out_.markTexts.size() - 1);
+        }
+        if (words.size() > 1) {
+          static constexpr std::string_view kQualifiers[] = {"integer", "real", "reg", "wreal", "wire", "tri", "tri0", "tri1", "supply0", "supply1",
+                                                             "wand", "triand", "wor", "trior", "trireg", "uwire"};
+          if (std::find(std::begin(kQualifiers), std::end(kQualifiers), words[1]) == std::end(kQualifiers))
+            return directiveError(dirLoc, dirName, "the qualifier `" + words[1] + "` is not a net type or `integer`, `real`, `reg`, `wreal` (Verilog-AMS 10.2)", eol);
+          out_.markTexts.push_back(words[1]);
+          qual = static_cast<int32_t>(out_.markTexts.size() - 1);
+        }
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DefaultDiscipline, out_.toks.size(), disc, qual});
+        return eol;
+      }
       default:
         // EXTEND(directive): recognised in tokens.def but marked not implemented.
         diags_.report(DiagId::PpUnsupportedDirective, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("ignored");

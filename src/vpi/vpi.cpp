@@ -145,7 +145,7 @@ void Vpi::error(int32_t level, const std::string& code, const std::string& messa
   }
 }
 
-void Vpi::runError(int32_t level, const std::string& code, const std::string& message, const std::string& file, int32_t line) {
+int Vpi::runError(int32_t level, const std::string& code, const std::string& message, const std::string& file, int32_t line) {
   errCode_ = code;
   errMessage_ = message;
   errFile_ = file;
@@ -157,7 +157,7 @@ void Vpi::runError(int32_t level, const std::string& code, const std::string& me
   err_.product = const_cast<PLI_BYTE8*>("vamsc");
   err_.file = errFile_.empty() ? nullptr : errFile_.data();
   err_.line = line;
-  if (level >= vpiError) fireReason(cbError);
+  return level >= vpiError ? fireReason(cbError) : 0;
 }
 
 void Vpi::clearError() { err_ = s_vpi_error_info{}; }

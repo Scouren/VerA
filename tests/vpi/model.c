@@ -173,6 +173,14 @@ static PLI_INT32 compiled(p_cb_data d) {
     vpi_put_value(at, &av, NULL, vpiNoDelay);
     ERROR();
     CHECK(vpi_iterate(vpiAttribute, vpi_handle_by_name("model.en", NULL)) == NULL);
+    /* a port: its declaration's attributes and its connection's */
+    n = sum = 0;
+    it = vpi_iterate(vpiAttribute, vpi_handle_by_name("model.u.a", NULL));
+    while (it && (at = vpi_scan(it)) != NULL) {
+      n++;
+      sum += int_of(at);
+    }
+    CHECK(n == 2 && sum == 6);
     NO_ERROR();
   }
   /* time callbacks */

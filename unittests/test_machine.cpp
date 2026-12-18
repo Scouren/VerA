@@ -7,7 +7,7 @@
 
 #include "helpers.h"
 #include "vams/ir/amir_machine.h"
-#include "vams/run/testbench.h"
+#include "vams/sim/testbench.h"
 
 using namespace vams;
 

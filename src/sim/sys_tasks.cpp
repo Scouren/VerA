@@ -1,0 +1,512 @@
+// The system tasks and the system functions with an effect of runtime/vams_sim.h, and
+// the context they act on (vams/sim/context.h): the text a model prints, its files, its
+// random sequence, what it asks of the simulator.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "vams/sim/context.h"
+#include "vams/sim/format.h"
+
+using vams::FormatArg;
+using vams::FormatIssue;
+using vams::FormatOptions;
+using vams::ScanItem;
+using vams::view;
+
+vams_str vams_ctx::intern(std::string_view text) {
+  for (const std::string& s : strings)
+    if (s == text) return vams_str{s.data(), s.size()};
+  strings.emplace_back(text);
+  return vams_str{strings.back().data(), strings.back().size()};
+}
+
+namespace {
+
+constexpr int64_t kStdout = static_cast<int32_t>(0x80000001u), kStderr = static_cast<int32_t>(0x80000002u);
+
+FormatArg formatArg(const vams_arg& a) {
+  switch (static_cast<vams_arg_kind>(a.kind)) {
+    case VAMS_ARG_NULL: return FormatArg::null();
+    case VAMS_ARG_STRING: return FormatArg::string(view(a.string), (a.flags & VAMS_ARG_LITERAL) != 0);
+    case VAMS_ARG_INTEGER: return FormatArg::integer(a.integer, static_cast<uint16_t>(a.bits ? a.bits : 32), (a.flags & VAMS_ARG_SIGNED) != 0);
+    case VAMS_ARG_REAL: break;
+  }
+  return FormatArg::real(a.real);
+}
+
+std::vector<FormatArg> formatArgs(const vams_arg* args, uint32_t nargs, uint32_t from = 0) {
+  std::vector<FormatArg> out;
+  for (uint32_t k = from; k < nargs; ++k) out.push_back(formatArg(args[k]));
+  return out;
+}
+
+double number(const vams_arg* args, uint32_t nargs, uint32_t k, double fallback) {
+  if (k >= nargs) return fallback;
+  switch (static_cast<vams_arg_kind>(args[k].kind)) {
+    case VAMS_ARG_REAL: return args[k].real;
+    case VAMS_ARG_INTEGER: return static_cast<double>(args[k].integer);
+    case VAMS_ARG_STRING:
+    case VAMS_ARG_NULL: break;
+  }
+  return fallback;
+}
+std::string_view text(const vams_arg* args, uint32_t nargs, uint32_t k) {
+  return k < nargs && args[k].kind == VAMS_ARG_STRING ? view(args[k].string) : std::string_view();
+}
+
+FormatOptions options(const vams_ctx* ctx, char radix = 'd') {
+  FormatOptions fo;
+  fo.radix = radix ? radix : 'd';
+  fo.hierName = ctx->hierName;
+  fo.libraryCell = ctx->libraryCell;
+  return fo;
+}
+
+void reportIssues(vams_ctx* ctx, std::string_view task, const std::vector<FormatIssue>& issues) {
+  for (const FormatIssue& fi : issues) {
+    std::string what;
+    switch (fi.kind) {
+      case FormatIssue::MissingArgument: what = std::string("conversion `%") + fi.conversion + "` has no argument"; break;
+      case FormatIssue::ExtraArgument: what = "more arguments than the format string has conversions"; break;
+      case FormatIssue::UnknownConversion: what = std::string("`%") + fi.conversion + "` is not a conversion"; break;
+      case FormatIssue::TypeMismatch: what = std::string("conversion `%") + fi.conversion + "` does not match the type of its argument"; break;
+    }
+    ctx->messages.push_back(std::string(task) + ": " + what);
+  }
+}
+
+// "$displayb", "$fstrobe": the task a display call is, for messages.
+std::string displayName(uint32_t what, bool file) {
+  static constexpr std::string_view kVariants[] = {"display", "write", "strobe", "monitor", "debug"};
+  uint32_t variant = what & 0xff;
+  char radix = static_cast<char>(what >> 8 & 0xff);
+  std::string name = file ? "$f" : "$";
+  name += variant < std::size(kVariants) ? kVariants[variant] : kVariants[0];
+  if (radix && radix != 'd') name += radix;
+  return name;
+}
+
+std::string where(const vams_ctx* ctx) { return ctx->reportAt.empty() ? std::string() : " (at " + ctx->reportAt + ")"; }
+
+// ---- files ---------------------------------------------------------------------------------------
+std::string* fileContent(vams_ctx* ctx, const std::string& path, bool create) {
+  for (auto& [name, bytes] : ctx->files.content)
+    if (name == path) return &bytes;
+  std::string bytes;
+  bool onDisk = false;
+  if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+    char buf[4096];
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) bytes.append(buf, n);
+    std::fclose(f);
+    onDisk = true;
+  }
+  if (!onDisk && !create) return nullptr;
+  ctx->files.content.emplace_back(path, std::move(bytes));
+  return &ctx->files.content.back().second;
+}
+
+// A descriptor is a 32-bit pattern: 32'h8000_0003 and the negative integer it is as an `integer` are the same file.
+int64_t descriptor(int64_t fd) { return fd > INT32_MAX && fd <= UINT32_MAX ? static_cast<int32_t>(static_cast<uint32_t>(fd)) : fd; }
+int64_t descriptor(const vams_arg* args, uint32_t nargs) { return descriptor(static_cast<int64_t>(number(args, nargs, 0, 0.0))); }
+
+vams_files::Open* openFile(vams_ctx* ctx, int64_t fd) {
+  fd = descriptor(fd);
+  for (auto& [key, o] : ctx->files.open)
+    if (key == fd) return &o;
+  return nullptr;
+}
+
+void markDirty(vams_ctx* ctx, const std::string& path) {
+  for (const std::string& d : ctx->files.dirty)
+    if (d == path) return;
+  ctx->files.dirty.push_back(path);
+}
+
+// A multichannel descriptor (no bit 31) names every channel whose bit is set; bit 0 is the transcript.
+void fileWrite(vams_ctx* ctx, int64_t fd, const std::string& line, bool atEnd) {
+  auto one = [&](int64_t key) {
+    if (key == kStdout || key == kStderr || key == 1) {
+      (atEnd ? ctx->strobeText : ctx->text) += line;
+      return;
+    }
+    vams_files::Open* o = openFile(ctx, key);
+    if (!o || !o->write) return;
+    std::string* bytes = fileContent(ctx, o->path, true);
+    if (o->pos > bytes->size()) o->pos = bytes->size();
+    bytes->replace(o->pos, std::min(line.size(), bytes->size() - o->pos), line);
+    o->pos += line.size();
+    markDirty(ctx, o->path);
+  };
+  fd = descriptor(fd);
+  if (fd < 0) return one(fd);
+  for (int bit = 0; bit < 31; ++bit)
+    if (fd >> bit & 1) one(int64_t(1) << bit);
+}
+
+uint32_t nextRandom(vams_ctx* ctx) {
+  uint64_t& x = ctx->files.randomState;
+  x ^= x << 13;
+  x ^= x >> 7;
+  x ^= x << 17;
+  return static_cast<uint32_t>(x >> 16);
+}
+
+const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) { return index < ctx->scanned.size() ? &ctx->scanned[index] : nullptr; }
+
+}  // namespace
+
+extern "C" {
+
+// ---- the context -------------------------------------------------------------------------------------
+vams_ctx* vams_ctx_new(void) { return new vams_ctx(); }
+void vams_ctx_free(vams_ctx* ctx) { delete ctx; }
+
+void vams_ctx_reset(vams_ctx* ctx) {
+  ctx->filesAccepted = vams_files{};
+  ctx->files = vams_files{};
+  ctx->scanned.clear();
+  ctx->text.clear();
+  ctx->strobeText.clear();
+  ctx->debugText.clear();
+  ctx->messages.clear();
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->errors = 0;
+  ctx->boundStep = INFINITY;
+  ctx->failure.clear();
+}
+
+void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
+  ctx->step = *step;
+  ctx->files = ctx->filesAccepted;
+  ctx->text.clear();
+  ctx->strobeText.clear();
+  ctx->debugText.clear();
+  ctx->messages.clear();
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->errors = 0;
+  ctx->boundStep = INFINITY;
+  ctx->failure.clear();
+}
+
+void vams_ctx_end(vams_ctx* ctx) {
+  ctx->text += ctx->strobeText;
+  ctx->strobeText.clear();
+}
+
+void vams_ctx_accept(vams_ctx* ctx) {
+  for (const std::string& path : ctx->files.dirty)
+    for (const auto& [name, bytes] : ctx->files.content)
+      if (name == path)
+        if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
+          std::fwrite(bytes.data(), 1, bytes.size(), f);
+          std::fclose(f);
+        }
+  ctx->files.dirty.clear();
+  ctx->filesAccepted = ctx->files;
+}
+
+void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell) {
+  ctx->hierName = view(hier_name);
+  ctx->libraryCell = view(library_cell);
+}
+void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) { ctx->reportAt = view(at); }
+void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) { ctx->analysisName = view(name); }
+void vams_ctx_clear_simparams(vams_ctx* ctx) {
+  ctx->simparams.clear();
+  ctx->simparamStrings.clear();
+}
+void vams_ctx_set_simparam(vams_ctx* ctx, vams_str name, double value) {
+  for (auto& [key, v] : ctx->simparams)
+    if (key == view(name)) {
+      v = value;
+      return;
+    }
+  ctx->simparams.emplace_back(std::string(view(name)), value);
+}
+void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value) {
+  for (auto& [key, v] : ctx->simparamStrings)
+    if (key == view(name)) {
+      v = view(value);
+      return;
+    }
+  ctx->simparamStrings.emplace_back(std::string(view(name)), std::string(view(value)));
+}
+
+vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
+  vams_outcome o{};
+  o.finish = ctx->finish;
+  o.stop = ctx->stop;
+  o.fatal = ctx->fatal;
+  o.discontinuity = ctx->discontinuity;
+  o.errors = ctx->errors;
+  o.bound_step = ctx->boundStep;
+  return o;
+}
+vams_str vams_ctx_text(const vams_ctx* ctx) { return vams::str(ctx->text); }
+vams_str vams_ctx_debug_text(const vams_ctx* ctx) { return vams::str(ctx->debugText); }
+vams_str vams_ctx_failure(const vams_ctx* ctx) { return vams::str(ctx->failure); }
+uint32_t vams_ctx_message_count(const vams_ctx* ctx) { return static_cast<uint32_t>(ctx->messages.size()); }
+vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index) { return index < ctx->messages.size() ? vams::str(ctx->messages[index]) : vams_str{nullptr, 0}; }
+
+// ---- tasks ----------------------------------------------------------------------------------------------
+
+// $display, $write, $strobe, $monitor, $debug (LRM 9.4). $display prints when it is
+// executed, $strobe at the end of the evaluation, $write adds no newline; $debug output
+// is kept apart because it is wanted for every iteration, not only the accepted one.
+void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  uint32_t variant = what & 0xff;
+  std::vector<FormatArg> fa = formatArgs(args, nargs);
+  std::vector<FormatIssue> issues;
+  std::string line;
+  vams::formatDisplay(fa, options(ctx, static_cast<char>(what >> 8 & 0xff)), line, &issues);
+  if (variant != VAMS_WRITE) line += '\n';
+  if (variant == VAMS_DEBUG) ctx->debugText += line;
+  else if (variant == VAMS_STROBE) ctx->strobeText += line;
+  else ctx->text += line;
+  reportIssues(ctx, displayName(what, false), issues);
+}
+
+// $fdisplay, $fwrite, $fstrobe, $fmonitor, $fdebug: the same text, to the file(s) the descriptor names (LRM 9.5.2).
+void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  uint32_t variant = what & 0xff;
+  std::vector<FormatArg> fa = formatArgs(args, nargs, 1);
+  std::vector<FormatIssue> issues;
+  std::string line;
+  vams::formatDisplay(fa, options(ctx, static_cast<char>(what >> 8 & 0xff)), line, &issues);
+  if (variant != VAMS_WRITE) line += '\n';
+  if (nargs > 0) fileWrite(ctx, descriptor(args, nargs), line, variant == VAMS_STROBE);
+  reportIssues(ctx, displayName(what, true), issues);
+}
+
+// $info, $warning, $error, $fatal (LRM 9.7.3): a line with the severity, the message and where the run is.
+void vams_sys_severity(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  static constexpr std::string_view kNames[] = {"info", "warning", "error", "fatal"};
+  std::string_view name = kNames[what < std::size(kNames) ? what : 0];
+  // $fatal's first argument is its finish number, not part of the message.
+  std::vector<FormatArg> fa = formatArgs(args, nargs, what == VAMS_FATAL && nargs > 0 ? 1 : 0);
+  std::vector<FormatIssue> issues;
+  std::string line = std::string(name) + ": ";
+  vams::formatDisplay(fa, options(ctx), line, &issues);
+  ctx->text += line + where(ctx) + "\n";
+  if (what == VAMS_FATAL) ctx->fatal = true;
+  if (what == VAMS_ERROR) ++ctx->errors;
+  reportIssues(ctx, "$" + std::string(name), issues);
+}
+
+// $finish, $stop (LRM 9.7.1, 9.7.2). The argument is what to print (table 9-25): 0
+// nothing, 1 (the default) the time and the location, 2 statistics as well.
+void vams_sys_control(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  (what == VAMS_STOP ? ctx->stop : ctx->finish) = true;
+  double level = number(args, nargs, 0, 1.0);
+  if (level >= 1.0) ctx->text += std::string(what == VAMS_STOP ? "$stop" : "$finish") + " called in `" + ctx->hierName + "`" + where(ctx) + "\n";
+}
+
+// $fclose, $fflush (LRM 9.5.1, 9.5.6). Content reaches the disk when the point is accepted, so a flush has nothing to do.
+void vams_sys_file(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (what != VAMS_FCLOSE || nargs == 0) return;
+  int64_t fd = descriptor(args, nargs);
+  std::erase_if(ctx->files.open, [&](const auto& o) { return o.first == fd; });
+}
+
+// $discontinuity, $bound_step (LRM 9.17.1, 9.17.2): advice to a solver that chooses its
+// own step. It is recorded for the caller; the reference runner has a fixed grid.
+void vams_sys_solver(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (what == VAMS_DISCONTINUITY) {
+    ctx->discontinuity = true;
+  } else if (what == VAMS_BOUND_STEP) {
+    double bound = number(args, nargs, 0, INFINITY);
+    if (bound > 0.0 && bound < ctx->boundStep) ctx->boundStep = bound;
+  }
+}
+
+// ---- functions --------------------------------------------------------------------------------------------
+
+// $sformat(target, format, operands...) is called with (format, operands...): only the
+// first argument is a format (LRM 9.5.3).
+vams_str vams_sys_sformat(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::vector<FormatArg> fa = formatArgs(args, nargs);
+  std::vector<FormatIssue> issues;
+  std::string out;
+  if (!fa.empty()) vams::formatString(fa[0].s, std::span<const FormatArg>(fa).subspan(1), options(ctx), out, &issues);
+  reportIssues(ctx, "$sformat", issues);
+  return ctx->intern(out);
+}
+
+vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::vector<FormatArg> fa = formatArgs(args, nargs);
+  std::vector<FormatIssue> issues;
+  std::string out;
+  vams::formatDisplay(fa, options(ctx), out, &issues);
+  reportIssues(ctx, "$swrite", issues);
+  return ctx->intern(out);
+}
+
+double vams_sys_sscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1));
+  return static_cast<double>(ctx->scanned.size());
+}
+
+// $fopen(name) opens a multichannel descriptor for writing; $fopen(name, mode) a file
+// descriptor (bit 31 set) with C's modes (LRM 9.5.1).
+double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  bool hasMode = nargs > 1;
+  std::string path(text(args, nargs, 0));
+  std::string_view mode = hasMode ? text(args, nargs, 1) : std::string_view("w");
+  vams_files::Open o;
+  o.path = path;
+  bool plus = mode.find('+') != std::string_view::npos;
+  char kind = mode.empty() ? 'x' : mode[0];
+  if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
+  std::string* bytes = fileContent(ctx, path, kind != 'r');
+  if (!bytes) return 0.0;   // "r" of a file that does not exist
+  if (kind == 'w') {
+    bytes->clear();
+    markDirty(ctx, path);
+  }
+  o.read = kind == 'r' || plus;
+  o.write = kind != 'r' || plus;
+  o.pos = kind == 'a' ? bytes->size() : 0;
+  int64_t fd;
+  if (hasMode) fd = static_cast<int32_t>(0x80000000u | static_cast<uint32_t>(ctx->files.nextFd++));
+  else fd = int64_t(1) << ctx->files.nextChannel++;
+  ctx->files.open.emplace_back(fd, o);
+  return static_cast<double>(fd);
+}
+
+// $fgets(str, fd): one line, its newline included; 0 at the end of the file (LRM 9.5.4.1).
+double vams_sys_fgets(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  ctx->scanned.clear();
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
+  if (!bytes || o->pos >= bytes->size()) {
+    if (o) o->eof = true;
+    return 0.0;
+  }
+  size_t nl = bytes->find('\n', o->pos);
+  size_t end = nl == std::string::npos ? bytes->size() : nl + 1;
+  ScanItem line;
+  line.kind = ScanItem::String;
+  line.s = bytes->substr(o->pos, end - o->pos);
+  o->pos = end;
+  if (nl == std::string::npos) o->eof = true;   // the read ran into the end of the file (C's fgets)
+  double count = static_cast<double>(line.s.size());
+  ctx->scanned.push_back(std::move(line));
+  return count;
+}
+
+double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  ctx->scanned.clear();
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
+  if (!bytes) return -1.0;
+  size_t used = 0;
+  ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used);
+  bool atEnd = o->pos >= bytes->size();
+  o->pos += used;
+  if (o->pos >= bytes->size()) o->eof = true;
+  return ctx->scanned.empty() && atEnd ? -1.0 : static_cast<double>(ctx->scanned.size());
+}
+
+double vams_sys_feof(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  return !o || o->eof ? 1.0 : 0.0;
+}
+
+double vams_sys_ftell(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  return o ? static_cast<double>(o->pos) : -1.0;
+}
+
+double vams_sys_fseek(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  std::string* bytes = o ? fileContent(ctx, o->path, false) : nullptr;
+  if (!bytes) return -1.0;
+  double offset = number(args, nargs, 1, 0.0), whence = number(args, nargs, 2, 0.0);
+  double target = whence == 0.0 ? offset : whence == 1.0 ? static_cast<double>(o->pos) + offset : static_cast<double>(bytes->size()) + offset;
+  if (target < 0.0 || (whence != 0.0 && whence != 1.0 && whence != 2.0)) return -1.0;
+  o->pos = static_cast<size_t>(target);
+  o->eof = false;
+  return 0.0;
+}
+
+double vams_sys_rewind(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) { return vams_sys_fseek(ctx, args, std::min<uint32_t>(nargs, 1)); }
+
+double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  ctx->scanned.clear();
+  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  ScanItem message;
+  message.kind = ScanItem::String;
+  message.s = o ? "" : "invalid file descriptor";
+  ctx->scanned.push_back(std::move(message));
+  return o ? 0.0 : 1.0;
+}
+
+// The random functions draw from one sequence per context (xorshift64), restarted by
+// vams_ctx_reset; the seed argument is not used yet.
+double vams_sys_random(vams_ctx* ctx, const vams_arg*, uint32_t) { return static_cast<double>(static_cast<int32_t>(nextRandom(ctx))); }
+
+double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  double lo = number(args, nargs, 1, 0.0), hi = number(args, nargs, 2, 1.0);
+  return lo + (hi - lo) * (nextRandom(ctx) / 4294967296.0);
+}
+
+double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {   // Box-Muller on the same sequence
+  double u1 = (nextRandom(ctx) + 1.0) / 4294967297.0, u2 = nextRandom(ctx) / 4294967296.0;
+  return number(args, nargs, 1, 0.0) + number(args, nargs, 2, 1.0) * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+}
+
+double vams_sys_rdist_exponential(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  double u = (nextRandom(ctx) + 1.0) / 4294967297.0;
+  return -number(args, nargs, 1, 1.0) * std::log(u);
+}
+
+// $simparam("name" [, default]) (LRM 9.15). "iteration" is the step's.
+double vams_sys_simparam(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::string_view name = text(args, nargs, 0);
+  if (name == "iteration") return static_cast<double>(ctx->step.iteration);
+  for (const auto& [key, value] : ctx->simparams)
+    if (key == name) return value;
+  if (nargs > 1) return number(args, nargs, 1, 0.0);
+  ctx->failure = "$simparam: the simulator has no parameter \"" + std::string(name) + "\" and the call gives no default";
+  return 0.0;
+}
+
+// $simparam$str("name"). "analysis_type" is the step's; "analysis_name" the name the
+// simulator gave the analysis, or its type.
+vams_str vams_sys_simparam_str(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  static constexpr std::string_view kKinds[] = {"static", "ic", "nodeset", "dc", "tran", "ac", "noise"};
+  std::string_view name = text(args, nargs, 0);
+  std::string_view kind = kKinds[ctx->step.analysis < std::size(kKinds) ? ctx->step.analysis : 0];
+  if (name == "analysis_type") return ctx->intern(kind);
+  if (name == "analysis_name") return ctx->intern(ctx->analysisName.empty() ? kind : std::string_view(ctx->analysisName));
+  for (const auto& [key, value] : ctx->simparamStrings)
+    if (key == name) return ctx->intern(value);
+  ctx->failure = "$simparam$str: the simulator has no string parameter \"" + std::string(name) + "\"";
+  return ctx->intern("");
+}
+
+// ---- scan items ---------------------------------------------------------------------------------------------
+double vams_sys_scan_real(vams_ctx* ctx, uint32_t index) {
+  const ScanItem* it = scanned(ctx, index);
+  if (!it) return 0.0;
+  return it->kind == ScanItem::Real ? it->r : it->kind == ScanItem::Integer ? static_cast<double>(it->i) : 0.0;
+}
+
+int64_t vams_sys_scan_integer(vams_ctx* ctx, uint32_t index) {
+  const ScanItem* it = scanned(ctx, index);
+  if (!it) return 0;
+  return it->kind == ScanItem::Real ? static_cast<int64_t>(std::llround(it->r)) : it->kind == ScanItem::Integer ? it->i : 0;
+}
+
+vams_str vams_sys_scan_string(vams_ctx* ctx, uint32_t index) {
+  const ScanItem* it = scanned(ctx, index);
+  if (!it) return ctx->intern("");
+  return ctx->intern(it->kind == ScanItem::String ? it->s : it->kind == ScanItem::Real ? std::to_string(it->r) : std::to_string(it->i));
+}
+
+}  // extern "C"

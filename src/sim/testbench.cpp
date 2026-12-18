@@ -1,4 +1,4 @@
-#include "vams/run/testbench.h"
+#include "vams/sim/testbench.h"
 
 #include <cctype>
 #include <charconv>

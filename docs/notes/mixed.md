@@ -70,6 +70,16 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
    Instances in generate blocks are refused (VA1402) for now.
 
+## Real-valued nets (`wreal`, LRM 3.7, 6.5.3)
+
+`wreal` is no discipline of the design: such a net is a 64-bit net of the digital
+program (`wire [63:0]`, a port declaration takes the range too) that carries the bits of
+the real: every continuous assignment to it gets `$realtobits(...)`, every digital read
+becomes `((^w) === 1'bx ? 0.0 : $bitstoreal(w))` (undriven: 0.0). The analog program
+drops its declaration and reads it through a real cell (`MixedDesign::wreals`: the
+runner reads the bits as a double). Not done: `wreal x = 2.5;` (the parser), a `wire`
+or `tri` joined to a `wreal` taking it over (3.7:1001).
+
 ## The mixed-signal runner (`src/sim/mixed_runner.cpp`, part of `vamssim`)
 
 `runMixed(Device&, AnalogCells&, MixedLinks, Testbench, MixedOptions)` knows the analog

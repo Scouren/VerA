@@ -559,6 +559,8 @@ struct Splitter {
     return m.endTok - 1;
   }
 
+  // A real-valued net (LRM 3.7): `wreal` is no discipline of the design.
+  bool isWreal(const DeclInfo& d) const { return d.kind == DeclInfo::Net && d.discipline == "wreal" && !disciplines.count("wreal"); }
   Domain netDomain(const DeclInfo& d) const { return d.discipline.empty() ? Domain::None : domainOf(d.discipline); }
   // A variable that a digital process assigns, or a net that is not continuous: what an
   // analog block reads of it is a digital value.
@@ -994,6 +996,7 @@ struct Splitter {
   }
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
+    if (isWreal(d)) return TK::KwReal;
     return TK::KwInteger;
   }
 
@@ -1034,6 +1037,10 @@ struct Splitter {
             continue;
           }
           blankDigitalConnections(rw, m, u);
+          continue;
+        }
+        if (k == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
+          rw.drop(a, b);   // a real-valued net: the analog half reads it through its cell
           continue;
         }
         if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
@@ -1078,7 +1085,10 @@ struct Splitter {
       // Digital probes and analog events of digital processes: evaluated by the analog program.
       for (uint32_t u : m.items)
         if (isDigitalBehaviour(kind(u))) linkDigitalItem(rw, m, e, u, inputs, true);
-      for (const std::string& name : inputs) addDecl(rw, e.declsA, varTypeFor(m.decls[name]), name + "$mxd");
+      for (const std::string& name : inputs) {
+        addDecl(rw, e.declsA, varTypeFor(m.decls[name]), name + "$mxd");
+        if (isWreal(m.decls[name])) md->wreals.insert(m.name + "." + name);
+      }
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
         if (d.kind == DeclInfo::Var && d.assignedA && d.readD && !d.array && d.type != TK::KwString) {
@@ -1360,6 +1370,24 @@ struct Splitter {
     walkDigitalItem(m, item, &visit);
   }
 
+  // `input a; wreal a;`: the port declaration takes the 64 bits of the net.
+  void wrealPortRange(Rewriter& rw, ModuleInfo& m, uint32_t pd) {
+    bool any = false, all = true;
+    for (uint32_t ch : list(pd)) {
+      if (kind(ch) == NodeKind::Range) return;
+      if (kind(ch) != NodeKind::Ident && kind(ch) != NodeKind::Declarator) continue;
+      auto d = m.decls.find(text(mainTok(ch)));
+      bool w = d != m.decls.end() && isWreal(d->second);
+      any = any || w;
+      all = all && w;
+    }
+    if (!any || !all) return;
+    // `input wreal a`: the discipline goes (the net declaration says it), the range comes
+    uint32_t at = mainTok(pd) + 1;
+    for (uint32_t ch : list(pd))
+      if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::Identifier) rw.drop(mainTok(ch), mainTok(ch));
+    rw.insertBefore(at, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+  }
   void buildDigital(Rewriter& rw) {
     for (uint32_t it : rootItems) {
       NodeKind k = kind(unwrap(it));
@@ -1367,6 +1395,10 @@ struct Splitter {
     }
     std::unordered_map<uint32_t, int> probe(probeIds.begin(), probeIds.end()), event(eventIds.begin(), eventIds.end());
     for (ModuleInfo& m : modules) {
+      for (uint32_t ch : list(m.node))
+        if (kind(unwrap(ch)) == NodeKind::PortList)
+          for (uint32_t p : list(unwrap(ch)))
+            if (kind(unwrap(p)) == NodeKind::PortDecl) wrealPortRange(rw, m, unwrap(p));
       ModuleEdits e;
       std::vector<Rewriter::Tok> decls;
       std::unordered_set<std::string> signals;   // names a reg, wire or variable declaration declares
@@ -1378,12 +1410,44 @@ struct Splitter {
         uint32_t u = m.items[i];
         uint32_t a = ast.firstToken(NodeId(m.rawItems[i])), b = itemEnd(m, i);
         if (kind(u) == NodeKind::AnalogBlock) rw.drop(a, b);
+        // A real-valued net is a 64-bit net of the digital program: its value is the
+        // real's bits ($realtobits on every continuous assignment to it, $bitstoreal on
+        // every read; undriven, it reads 0.0).
+        if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
+          rw.replace(mainTok(u), mainTok(u), {rw.kw(TK::KwWire), rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+          continue;
+        }
+        if (kind(u) == NodeKind::PortDecl) wrealPortRange(rw, m, u);
         // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }
       for (uint32_t u : m.items) {
         if (!isDigitalBehaviour(kind(u))) continue;
+        // continuous assignments to a real-valued net
+        std::vector<uint32_t> assigns;
+        if (kind(u) == NodeKind::ContinuousAssign) assigns.push_back(u);
+        if (kind(u) == NodeKind::AssignGroup)
+          for (uint32_t ch : list(u))
+            if (kind(ch) == NodeKind::ContinuousAssign) assigns.push_back(ch);
+        for (uint32_t ca : assigns) {
+          uint32_t t = lvalueName(lhs(ca));
+          DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
+          if (!d || !isWreal(*d)) continue;
+          rw.insertBefore(ast.firstToken(NodeId(rhs(ca))), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+          rw.insertBefore(exprEnd(rhs(ca)) + 1, {rw.punct(TK::RParen)});
+        }
         Visit visit = [&](uint32_t n) {
+          if (kind(n) == NodeKind::Ident && !rw.covered(mainTok(n))) {
+            DeclInfo* d = find(m, mainTok(n));
+            if (d && isWreal(*d)) {
+              Rewriter::Tok w = rw.orig(mainTok(n));
+              rw.replace(mainTok(n), mainTok(n),
+                         {rw.punct(TK::LParen), rw.punct(TK::LParen), rw.punct(TK::Caret), w, rw.punct(TK::RParen), rw.punct(TK::CaseEq), rw.tok(TK::IntLiteral, "1"),
+                          rw.tok(TK::BasedLiteral, "'bx"), rw.punct(TK::Question), rw.tok(TK::RealLiteral, "0.0"), rw.punct(TK::Colon), rw.tok(TK::SystemIdentifier, "$bitstoreal"),
+                          rw.punct(TK::LParen), w, rw.punct(TK::RParen), rw.punct(TK::RParen)});
+            }
+            return;
+          }
           if (auto p = probe.find(n); p != probe.end()) {
             std::string v = "mx$v" + std::to_string(p->second);
             addDecl(rw, decls, TK::KwReal, v);

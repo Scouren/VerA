@@ -5,6 +5,7 @@
 // The cells the halves exchange are found by name: the analog program is flattened, so
 // a variable of an instance is `path.name` there (the top's own names are unchanged),
 // and the digital simulator finds the same object as `name` in the scope `top.path`.
+#include <bit>
 #include <cmath>
 #include <filesystem>
 
@@ -34,7 +35,17 @@ class DigitalAdapter final : public DigitalHalf {
     ok_ = sim_->elaborate() && !diags.hasErrors();
     if (!ok_) return;
     for (const elab::Scope& s : sim_->design.scopes) scopeByPath_[s.path] = static_cast<uint32_t>(&s - sim_->design.scopes.data());
-    for (const auto& [scope, name] : sigs) handles_.push_back(lookup(scope, name));
+    for (const auto& [scope, name] : sigs) {
+      uint32_t h = lookup(scope, name);
+      handles_.push_back(h);
+      bool real = false;
+      if (h != kNone32) {
+        uint32_t sc = sim_->objects[h].scope;
+        while (sc != kNone32 && sim_->design.scopes[sc].kind != elab::ScopeKind::Module) sc = sim_->design.scopes[sc].parent;
+        if (sc != kNone32) real = md.wreals.count(std::string(sim_->strings.str(sim_->design.scopes[sc].moduleName)) + "." + name) != 0;
+      }
+      wreal_.push_back(real);
+    }
     sim_->start();
   }
   bool ok() const { return ok_; }
@@ -72,9 +83,10 @@ class DigitalAdapter final : public DigitalHalf {
     const elab::Decl& o = sim_->objects[obj];
     if (o.kind == elab::ObjKind::Real) return sim_->objReal(sim_->rep(obj), 0);
     const LogicVec& v = sim_->objVal(sim_->rep(obj), 0);
-    if (v.hasUnknown()) return 0.0;   // EXTEND: x and z (LRM 7.3.2, Table 7-1)
+    if (v.hasUnknown()) return 0.0;   // EXTEND: x and z (LRM 7.3.2, Table 7-1); an undriven wreal is 0.0
     uint64_t u = 0;
     if (!lv::toUint64(v, u)) return 0.0;
+    if (sig < wreal_.size() && wreal_[sig]) return std::bit_cast<double>(u);
     if (o.isSigned && v.width() < 64 && v.width() > 0 && (u >> (v.width() - 1)) & 1) return static_cast<double>(static_cast<int64_t>(u | (~uint64_t(0) << v.width())));
     return static_cast<double>(u);
   }
@@ -140,6 +152,7 @@ class DigitalAdapter final : public DigitalHalf {
   bool ok_ = false;
   std::unordered_map<std::string, uint32_t> scopeByPath_;
   std::vector<uint32_t> handles_;
+  std::vector<uint8_t> wreal_;   // per handle: a real-valued net (64 bits of a real)
   std::unordered_map<uint32_t, uint64_t> nextCount_;
 };
 
@@ -160,11 +173,13 @@ bool startsWith(std::string_view s, std::string_view p) { return s.substr(0, p.s
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   const MixedDesign& md = *c.mixed;
   auto tb = parseTestbench(c.sm.text(c.root));
-  if (!tb) {
+  // A design without analog modules runs on the digital half alone: as for a Verilog
+  // design, its `//!` lines say nothing to the run.
+  if (!tb && md.analogModules) {
     err += c.options.inputs[0] + ":" + std::to_string(tb.error().line) + ": error: " + tb.error().message + "\n";
     return kRunUsage;
   }
-  std::erase(tb->unsupported, std::string("discipline-resolution"));
+  if (tb) std::erase(tb->unsupported, std::string("discipline-resolution"));
   RenderOptions render;
   render.format = c.options.errorFormat;
   DiagSink runDiags(&c.options.diag);

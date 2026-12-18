@@ -1,0 +1,44 @@
+t=0 reject=0 retry=nan query=0 bound=0.0002 breakpoint=0.001
+  display: t=0 count=          1 gmin=1e-12
+  opvar count = 1
+  opvar last = -1
+status 0
+t=0.001 reject=0 retry=nan query=0 bound=0.0002 breakpoint=0.002
+  display: t=0.001 count=          2 gmin=1e-12
+  opvar count = 2
+  opvar last = -1
+status 0
+t=0.002 reject=0 retry=nan query=0 bound=0.0002 breakpoint=0.003
+  display: t=0.002 count=          3 gmin=1e-12
+  opvar count = 3
+  opvar last = -1
+status 0
+rebind g: 0
+eval
+status 0
+  RES p 0.002804  CHG 0
+  RES n -0.002804  CHG 0
+  RES q 0  CHG 0
+  J (p, p) G 0.004
+  J (p, n) G -0.004
+  J (n, p) G -0.004
+  J (n, n) G 0.004
+  J (q, q) G 0.004
+failure: (none)
+debug: 
+retry_at: nan
+rebind mode: 0
+eval
+status fatal
+  RES p 0.002804  CHG 0
+  RES n -0.002804  CHG 0
+  RES q 0  CHG 0
+  J (p, p) G 0.004
+  J (p, n) G -0.004
+  J (n, p) G -0.004
+  J (n, n) G 0.004
+  J (q, q) G 0.004
+failure: (none)
+debug: 
+retry_at: nan
+rebind g: 2 `ev`: parameter `g` = -1 is outside its range (0:inf)

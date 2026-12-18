@@ -3166,6 +3166,7 @@ LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& n
 // run-time library (env), and no outputs besides the contract's arrays (limits, noise,
 // AC stimuli, absdelay terms, branch flows go through env).
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
+  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: the old lane loop
   if (m.body.insts.size() > kLargeBody || cfgNeedsEnv(m, skipSysTasks) || !D.probes.empty() || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;

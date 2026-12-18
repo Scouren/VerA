@@ -793,8 +793,9 @@ class Runner:
             if status == 0:
                 argv = run_argv
                 status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
-                if len(argv) > 1 and "has no OSDI route" in (out or "") + (err or ""):
-                    na = "a split mixed-signal design: no OSDI route"
+                said = (out or "") + (err or "")
+                if len(argv) > 1 and ("has no OSDI route" in said or "a Verilog design through a library device" in said):
+                    na = "a split mixed-signal design: no OSDI route" if "has no OSDI route" in said else "a Verilog design: no library route"
                     argv = [model]
                     status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
             else:

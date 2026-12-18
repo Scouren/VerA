@@ -1435,7 +1435,9 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     // of a module flattened from a hierarchy of 1000 instances it took most of a minute.
     // Kernels vectorise across instances themselves (batch kernels), so a unit with a
     // block that large goes without it.
-    if (largestBlock(x.mod) > kSlpBlockLimit) LLVMPassBuilderOptionsSetSLPVectorization(pbo, 0);
+    size_t slpLimit = kSlpBlockLimit;
+    if (const char* v = std::getenv("VAMSC_SLP_BLOCK_LIMIT")) slpLimit = std::strtoull(v, nullptr, 10);   // measurement switch
+    if (largestBlock(x.mod) > slpLimit) LLVMPassBuilderOptionsSetSLPVectorization(pbo, 0);
     std::string pipeline = std::format("default<O{}>", std::min(x.opt.optLevel, 3));
     if (LLVMErrorRef err = LLVMRunPasses(x.mod, pipeline.c_str(), tm, pbo)) {
       char* text = LLVMGetErrorMessage(err);

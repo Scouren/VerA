@@ -315,6 +315,7 @@ std::unique_ptr<Half> elaborateHalf(Compilation& c, DiagSink& sink) {
   fs::path p = fs::absolute(c.options.inputs[0], ec);
   if (!ec) h->ro.sourceDir = p.parent_path().string();
   h->eo.top = h->ro.top;
+  h->eo.analogMath = true;   // a mixed design is Verilog-AMS (src/mixed/run.cpp DigitalAdapter)
   h->sim = std::make_unique<Sim>(md.ast, md.tokens, c.sm, c.strings, md.values, h->ro, sink, h->transcript, h->eo);
   if (!h->sim->elaborate() || sink.hasErrors()) return nullptr;
   return h;

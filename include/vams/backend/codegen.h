@@ -143,8 +143,21 @@ enum class IrDump : uint8_t { None, Emitted, Optimized };
 // Compiles one codegen unit. Thread-safe: every call uses its own LLVMContext.
 ObjectCode compileModels(std::span<const ModelInput> models, const StringInterner& strings, const CodegenOptions& options,
                          const TargetInfo& target, IrDump dump, bool wantObject);
-// The table of all models (vams_models, vams_model_count) and, for executables, vams_top.
-ObjectCode compileRegistry(std::span<const std::string> modelNames, const std::string& top, const CodegenOptions& options, const TargetInfo& target);
+// What an executable embeds to run the testbench of its source (vams_testbench,
+// runtime/vams_model.h): the driver fills it from the compilation.
+struct TestbenchEmbed {
+  std::string text, input, title, unsupported, diagnostics;
+  std::vector<double> abstol;   // per unknown of the top model: nets, then branch flows
+  struct Card {
+    std::vector<std::pair<std::string, double>> settings;
+    std::vector<double> values;   // every parameter
+  };
+  std::vector<Card> cards;
+};
+// The table of all models (vams_models, vams_model_count) and, for executables, vams_top
+// and, with a testbench, vams_top_testbench.
+ObjectCode compileRegistry(std::span<const std::string> modelNames, const std::string& top, const CodegenOptions& options, const TargetInfo& target,
+                           const TestbenchEmbed* testbench = nullptr);
 // The same for an OSDI library: OSDI_DESCRIPTORS and the other exported OSDI symbols.
 ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenOptions& options, const TargetInfo& target);
 
@@ -163,6 +176,8 @@ uint32_t contributionCount(const AmirModule& m);
 // operator, a function that depends on the simulator's context, a system task unless
 // `skipSysTasks`), or empty.
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks);
+// Do the CFG kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
+bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
 // --dump=kernel for one analog module: the plan (planned kernels) or the CFG kernels' node
 // table, and which batch kernel the module gets. Returns what cannot be compiled, or empty.
 std::string printKernelDump(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target, const StringInterner& strings, std::string& out);

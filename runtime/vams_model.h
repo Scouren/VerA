@@ -47,6 +47,8 @@
  *   JR[num_jac_entries]  out  d RES[row] / d V[col] for entry k = jac_entries[k]
  *   JQ[num_jac_entries]  out  d CHG[row] / d V[col]
  *   prev[num_state] in   the instance state the last accepted point left (zero after a reset)
+ *   env             in/out  the run-time library's view (vams_env below); may be null
+ *                        unless flags has VAMS_FLAG_NEEDS_ENV
  *   next[num_state] out  the state this evaluation leaves; copy it to prev to accept the point
  *   returns              0, or VAMS_STATUS_* bits
  * State: the variables of the module that keep their value from one point to the next.
@@ -114,6 +116,7 @@ extern "C" {
 
 #define VAMS_ABI_VERSION 4u
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
+#define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_SIGNAL_REG 1u    /* signal_flags: declared `reg` */
 #define VAMS_SIGNAL_INPUT 2u  /* an input port: the caller writes it */
 #define VAMS_SIGNAL_OUTPUT 4u /* an output port */
@@ -167,6 +170,26 @@ typedef struct vams_flow {
   uint32_t flags;   /* VAMS_FLOW_* */
 } vams_flow;
 
+/* What a kernel of a module with analog operators, events or system tasks needs from its
+ * caller besides the numbers (VAMS_FLAG_NEEDS_ENV): the run-time library's view of the
+ * evaluation (runtime/vams_sim.h). The operators read op_acc[site] and write
+ * op_next[site] (the kernel copies acc to next at the start of the evaluation); to accept
+ * the point the caller copies op_next to op_acc with vams_op_state_copy, and calls
+ * vams_ctx_accept. retry_at and breakpoint are written by the kernel. */
+struct vams_ctx;
+struct vams_op_state;
+struct vams_step;
+typedef struct vams_env {
+  const struct vams_step* step;          /* where the evaluation is (time, dt, analysis, initial/final step) */
+  struct vams_ctx* ctx;                  /* text, files, random sequence, $simparam; the kernel calls vams_ctx_begin / _end */
+  const struct vams_op_state* op_acc;    /* [num_op_sites] each operator call site at the last accepted point */
+  struct vams_op_state* op_next;         /* [num_op_sites] what this evaluation leaves */
+  const uint8_t* param_given;            /* [num_params] $param_given; null: none was given */
+  const uint8_t* port_connected;         /* [num_terminals] $port_connected; null: every port is */
+  double retry_at;                       /* out: NaN, or an event lies inside the step: accept a point at this time first */
+  double breakpoint;                     /* out: +inf, or the next time at which an operator changes course */
+} vams_env;
+
 #define VAMS_STATUS_INDEX 1u     /* an array index was outside its variable (the evaluation went on with 0) */
 #define VAMS_STATUS_UNSETTLED 4u /* a branch flow that is read depends on itself and did not settle in 8 passes */
 
@@ -198,24 +221,49 @@ typedef struct vams_model {
   const vams_param_info* param_info;      /* [num_params] */
   const char* node_form_missing;          /* null, or why eval_nodes is null */
   uint32_t (*eval_nodes)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                         double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next);
+                         double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next, vams_env* env);
   uint32_t (*eval_nodes_resist)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                                double* RES, double* JR, const double* prev, double* next);
+                                double* RES, double* JR, const double* prev, double* next, vams_env* env);
   uint32_t (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature,
-                               double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next);
+                               double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
+                               vams_env* envs /* [n], or null */);
   /* ABI 4: nodes beyond the nets, instance state, the point form (see above) */
   uint32_t num_nodes, num_flows, num_implicit, num_state;
   const char* const* node_names;         /* [num_nodes] */
   const vams_flow* flows;                /* [num_flows] */
-  uint32_t point_num_state, point_reserved;
+  uint32_t point_num_state, num_op_sites;  /* num_op_sites: length of vams_env.op_acc / op_next */
   const char* point_form_missing;        /* null, or why eval_point is null */
   uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags,
-                         const double* prev, double* next, double* residual, double* jacobian);
+                         const double* prev, double* next, double* residual, double* jacobian, vams_env* env);
+  const double* state_init; /* [point_num_state] (its first num_state cells: the node form's) what prev holds after a reset; null: zeros */
 } vams_model;
+
+/* An executable built from a source with a testbench (`//!` lines) runs it on its top
+ * model, as `vamsc --run` does (runtime/vams_tb.cpp, libvamstb.a). */
+typedef struct vams_testbench {
+  const char* text;        /* the root source: its `//!` lines are the testbench */
+  const char* input;       /* the input as named on the compiler's command line (for messages) */
+  const char* title;       /* heads the transcript: the file stem */
+  const char* unsupported; /* null, or what the reference runner cannot run (exit status 77) */
+  const char* diagnostics; /* what the compiler printed about the source (warnings), printed after the transcript */
+  const double* abstol;    /* [num_nets + num_flows] of the top model: each unknown's nature's abstol */
+  /* Cards the compiler bound (dependent defaults evaluated): for the testbench's own
+   * `//! param` and `//! psweep` settings. Card k: card_settings[k] settings (names and
+   * values, in the runner's order, flattened over the cards) and the resulting values of
+   * every parameter (card_values[k * num_params ...]). */
+  uint32_t num_cards, reserved;
+  const uint32_t* card_settings;
+  const char* const* card_setting_names;
+  const double* card_setting_values;
+  const double* card_values;
+  int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
+} vams_testbench;
+int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;
 extern const vams_model* const vams_top;      /* executables only: the model `main` runs */
+extern const vams_testbench vams_top_testbench; /* executables with a testbench only (declared weak by the runtime) */
 
 #ifdef __cplusplus
 }

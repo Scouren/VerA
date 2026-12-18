@@ -140,6 +140,12 @@ set_target_properties(vamsrt PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY $
 target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
 target_compile_definitions(vams PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
 add_dependencies(vams vamsrt)
+# The testbench of an executable built from a source with `//!` lines (C++: the reference
+# runner of vamssim over the compiled model).
+add_library(vamstb STATIC runtime/vams_tb.cpp)
+target_include_directories(vamstb PRIVATE include runtime)
+set_target_properties(vamstb PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+add_dependencies(vams vamstb vamssim)
 
 # --- the OSDI callbacks linked into every `--emit=osdi` library (position-independent; --
 # --- nothing but OSDI's own symbols is visible outside the library) -------------------------

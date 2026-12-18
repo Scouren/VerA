@@ -14,8 +14,8 @@ which builds every analog module of the fixture into a shared library and compar
 its compiled kernels with the interpreter at a sequence of static and transient
 points (tools/vamsc-test/main.cpp, kernelVsMachine): eval_point bit for bit,
 eval_nodes through backward Euler and the elimination of its implicit unknowns.
-System tasks are left out of the compiled code (--skip-systasks): this compares
-the numbers a model computes, not what it prints.
+System tasks are left out of the compiled code (--skip-systasks) unless --systasks
+is given; with it, what every evaluation prints is compared too.
 
 Each fixture ends up as one of
     same     every module's kernels agree with the interpreter
@@ -62,6 +62,7 @@ def main():
     ap.add_argument("--out", help="write one line per fixture here")
     ap.add_argument("--stdlib", help="directory holding disciplines.vams (default: <vamsc-test>/../stdlib)")
     ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--systasks", action="store_true", help="compile the system tasks too and compare what they print")
     args = ap.parse_args()
 
     tool = os.path.abspath(args.vamsc_test)
@@ -77,7 +78,7 @@ def main():
     def one(item):
         path, lang = item
         full = os.path.join(tests_root, path)
-        argv = [tool, "--kernel-vs-machine", "--skip-systasks", "-x", XLANG[lang], "-I", include, "-I", os.path.dirname(full), "-I", stdlib, full]
+        argv = [tool, "--kernel-vs-machine"] + ([] if args.systasks else ["--skip-systasks"]) + ["-x", XLANG[lang], "-I", include, "-I", os.path.dirname(full), "-I", stdlib, full]
         try:
             p = subprocess.run(argv, capture_output=True, text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
             return path, classify(p.returncode, p.stdout, p.stderr)

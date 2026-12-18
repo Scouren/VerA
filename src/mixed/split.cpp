@@ -98,6 +98,8 @@ struct DeclInfo {
   std::string discipline;
   bool port = false;
   bool assignedA = false, assignedD = false, readA = false, readD = false;
+  bool assignedAFree = false;    // assigned by an analog block outside any analog event statement
+  bool digitalEvent = false;     // a digital event control waits on it (7.3.6.1: an A2D event per assignment)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
 };
@@ -390,6 +392,7 @@ struct Splitter {
     if (t != kNone32) out.push_back(t);
   }
 
+  int eventDepth = 0;   // inside an event statement (walk)
   // Analog context (`ctx` 'A') or digital ('D'): records reads and writes.
   using Visit = std::function<void(uint32_t node)>;
   void walk(ModuleInfo& m, uint32_t n, char ctx, const Visit* onExpr = nullptr) {
@@ -426,7 +429,11 @@ struct Splitter {
         std::vector<uint32_t> targets;
         lvalues(lhs(n), targets);
         for (uint32_t t : targets)
-          if (DeclInfo* d = find(m, t)) (ctx == 'A' ? d->assignedA : d->assignedD) = true;
+          if (DeclInfo* d = find(m, t)) {
+            (ctx == 'A' ? d->assignedA : d->assignedD) = true;
+            if (ctx == 'A' && eventDepth == 0) d->assignedAFree = true;
+            if (onExpr && ctx == 'A') (*onExpr)(n);
+          }
         // indices of the target are reads
         walkLvalueIndices(m, lhs(n), ctx, onExpr);
         walk(m, rhs(n), ctx, onExpr);
@@ -458,6 +465,12 @@ struct Splitter {
       case NodeKind::Case:
         if (onExpr) (*onExpr)(n);
         break;
+      case NodeKind::EventStmt:
+        walk(m, lhs(n), ctx, onExpr);
+        ++eventDepth;
+        walk(m, rhs(n), ctx, onExpr);
+        --eventDepth;
+        return;
       default:
         break;
     }
@@ -631,8 +644,9 @@ struct Splitter {
       case NodeKind::Ident:
         if (inEvent) {
           DeclInfo* d = find(m, mainTok(n));
-          if (d && d->kind == DeclInfo::Var && d->assignedA)
-            rule(n, "a digital event control cannot wait on `" + text(mainTok(n)) + "`, a variable of the continuous context (LRM 7.3.5): use an analog event such as `cross` or `above`");
+          if (d && d->kind == DeclInfo::Var && d->assignedA && !d->assignedAFree) d->digitalEvent = true;
+          if (d && d->kind == DeclInfo::Var && d->assignedA && d->assignedAFree)
+            rule(n, "a digital event control cannot wait on `" + text(mainTok(n)) + "`, a variable the analog block assigns outside an analog event statement (LRM 7.3.6.1, 8.5.1): use an analog event such as `cross` or `above`");
           else if (d && d->kind == DeclInfo::Net && netDomain(*d) == Domain::Continuous)
             rule(n, "a digital event control cannot wait on `" + text(mainTok(n)) + "`, a net of a continuous discipline (LRM 7.3.5): use an analog event such as `cross` or `above`");
         }
@@ -1273,6 +1287,20 @@ struct Splitter {
         rw.replace(mainTok(n), mainTok(n), {rw.ident(name + "$mxd")});
         return;
       }
+      if (k == NodeKind::Assign) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
+        uint32_t t = lvalueName(lhs(n));
+        DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
+        if (d && d->digitalEvent) {
+          std::string cnt = text(t) + "$ev$mxe";
+          if (events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
+          uint32_t semi = exprEnd(rhs(n)) + 1;
+          if (ts.kind(semi) == TK::Semi) {
+            rw.insertBefore(exprStart(lhs(n)), {rw.kw(TK::KwBegin)});
+            rw.insertBefore(semi + 1, {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1), rw.punct(TK::Semi), rw.kw(TK::KwEnd)});
+          }
+        }
+        return;
+      }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
       if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n, planeCells);
       if (k == NodeKind::Case) rewriteFourStateCase(rw, m, n, planeCells);
@@ -1668,6 +1696,7 @@ struct Splitter {
             if (kind(unwrap(p)) == NodeKind::PortDecl) wrealPortRange(rw, m, unwrap(p));
       ModuleEdits e;
       std::vector<Rewriter::Tok> decls;
+      std::unordered_set<std::string> evDecls;
       std::unordered_set<std::string> signals;   // names a reg, wire or variable declaration declares
       for (uint32_t u : m.items)
         if (kind(u) == NodeKind::WireDecl || kind(u) == NodeKind::VarDecl)
@@ -1716,6 +1745,19 @@ struct Splitter {
           rw.insertBefore(exprEnd(rhs(ca)) + 1, {rw.punct(TK::RParen)});
         }
         Visit visit = [&](uint32_t n) {
+          if (kind(n) == NodeKind::EventExpr && lhs(n) && kind(lhs(n)) == NodeKind::Ident && ts.kind(mainTok(n)) != TK::KwPosedge && ts.kind(mainTok(n)) != TK::KwNegedge) {
+            DeclInfo* d = find(m, mainTok(lhs(n)));
+            if (d && d->digitalEvent) {
+              std::string ev = text(mainTok(lhs(n))) + "$ev";
+              if (evDecls.insert(ev).second) {
+                decls.push_back(rw.kw(TK::KwEvent));
+                decls.push_back(rw.ident(ev));
+                decls.push_back(rw.punct(TK::Semi));
+              }
+              rw.replace(mainTok(lhs(n)), mainTok(lhs(n)), {rw.ident(ev)});
+            }
+            return;
+          }
           if (kind(n) == NodeKind::Ident && !rw.covered(mainTok(n))) {
             DeclInfo* d = find(m, mainTok(n));
             if (d && isWreal(*d)) {

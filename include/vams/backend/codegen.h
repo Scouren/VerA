@@ -54,6 +54,8 @@ struct CodegenOptions {
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
+  bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
+  bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
 };
 
@@ -126,6 +128,7 @@ struct OsdiModel {
   std::string name;
   uint32_t numNodes = 0, numTerminals = 0, numEntries = 0, numResistEntries = 0, numReactEntries = 0;
   uint32_t numParams = 0;   // parameters of the module (the OSDI table has 2 * numParams + 1 records)
+  uint32_t numStates = 0;   // doubles of state (OsdiSimInfo prev_state / next_state)
   uint32_t nodeMappingOffset = 0, jacobianPtrResistOffset = 0, stateIdxOffset = 0, collapsedOffset = 0, instanceSize = 0, modelSize = 0;
 };
 
@@ -154,5 +157,14 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 
 uint32_t contributionCount(const AmirModule& m);
+
+// What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)
+// cannot compile in `m`: the first op that needs the run-time library (an analog
+// operator, a function that depends on the simulator's context, a system task unless
+// `skipSysTasks`), or empty.
+std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks);
+// --dump=kernel for one analog module: the plan (planned kernels) or the CFG kernels' node
+// table, and which batch kernel the module gets. Returns what cannot be compiled, or empty.
+std::string printKernelDump(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target, const StringInterner& strings, std::string& out);
 
 }  // namespace vams

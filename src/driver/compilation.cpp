@@ -252,13 +252,8 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (kernelDump) {
       for (const ModelInput& in : models)
         if (in.analog) {
-          if (std::string gap = amirKernelGap(*in.analog); !gap.empty()) {   // the kernels do not compile this module
-            c.diags.report(DiagId::Unimplemented).arg("code generation for " + gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
-            continue;
-          }
-          KernelPlan k = prepareKernel(*in.analog, codegen, c.target);
-          printKernelPlan(k.m, k.bt, k.packs, c.strings, c.output);
-          printNodeForm(k, c.strings, c.output);
+          if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+            c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
         }
       return;
     }

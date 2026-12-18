@@ -28,7 +28,7 @@ endmodule
 // CHECK: = fadd double %[[#]], %[[#]]
 // CHECK-NEXT: = fadd contract double %[[#]], %[[#]]
 // CHECK: ret void
-// CHECK: define void @fma_eval_nodes(
+// CHECK: define i32 @fma_eval_nodes(
 // CHECK: = fmul double %[[#]], %[[#]]
 // CHECK: = fmul contract double %[[#]], %[[#]]
-// CHECK: ret void
+// CHECK: ret i32 0

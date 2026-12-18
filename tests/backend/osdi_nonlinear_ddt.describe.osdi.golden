@@ -1,0 +1,21 @@
+OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+device nonlinear
+  nodes: 3, of which terminals: 2
+    0 a  units V  residual A  terminal
+    1 b  units V  residual A  terminal
+    2 ddt0  units   residual   internal  charge
+  Jacobian entries: 9 (7 resistive, 2 reactive)
+    (a, a)  resist  flags 4
+    (a, b)  resist  flags 4
+    (a, ddt0)  resist  flags 4
+    (b, a)  resist  flags 4
+    (b, b)  resist  flags 4
+    (b, ddt0)  resist  flags 4
+    (ddt0, a)  react  flags 8
+    (ddt0, b)  react  flags 8
+    (ddt0, ddt0)  resist  flags 4
+  parameters: 1, of which instance parameters: 1; op-vars: 0
+    0 $mfactor  real  instance  multiplicity
+  collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
+  instance: 464 bytes, model: 16 bytes
+checks: 103 passed, 0 failed

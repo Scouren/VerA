@@ -1,0 +1,44 @@
+// AmirDevice: one instance of a lowered module, executed by the AMIR interpreter
+// (ir/amir_machine.h), as a device of the reference runner (sim/device.h).
+//
+// This is the compiler's side of the device interface: it knows HIR (parameter
+// declarations, ranges, natures) and AMIR; the runner on the other side knows neither.
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vams/driver/compilation.h"
+#include "vams/ir/amir_machine.h"
+#include "vams/sim/device.h"
+
+namespace vams {
+
+class AmirDevice final : public Device {
+ public:
+  // `module` indexes c.hir.modules and c.amir.modules. `c` must outlive the device.
+  AmirDevice(const Compilation& c, size_t module);
+
+  std::string_view moduleName() const override { return name_; }
+  std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
+  std::span<const DeviceParam> params() const override { return params_; }
+  bool bind(std::span<const ParamSetting> settings, std::string& report) override;
+  void setSimParams(std::span<const SimParam> table) override;
+  void eval(const DevicePoint& point, DeviceResult& result) override;
+  void accept() override { machine_.accept(); }
+  void reset() override { machine_.reset(); }
+
+  AmirMachine& machine() { return machine_; }
+
+ private:
+  const Compilation& c_;
+  const HModule& hir_;
+  const AmirModule& amir_;
+  AmirMachine machine_;
+  std::string name_;
+  std::vector<DeviceUnknown> unknowns_;
+  std::vector<DeviceParam> params_;
+  MachineResult scratch_;
+};
+
+}  // namespace vams

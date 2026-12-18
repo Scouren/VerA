@@ -1,0 +1,10 @@
+descriptor 32'h8000_0001 is the standard output: 7
+and so is multichannel descriptor 1
+text=00001000 back=1000 nread=1 line=[v=         12 g=0.5]
+equal=1 unequal=0
+scan: nread=3 k=7 x=2.5 word=volts
+a scan stops at the first mismatch: nread=1 k=12 back=1000
+radices: nread=3 255 15 5
+sized: 255 10 5   7|1|  15
+as bits: 0101 abc 17
+a file that cannot be opened: fd=0

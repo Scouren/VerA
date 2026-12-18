@@ -39,6 +39,9 @@ HOP(LogOr,     "or",        Binary,  LogOr,     LogOr)
 HOP(BitAnd,    "bitand",    Binary,  BitAnd,    BitAnd)
 HOP(BitOr,     "bitor",     Binary,  BitOr,     BitOr)
 HOP(BitXor,    "bitxor",    Binary,  BitXor,    BitXor)
+HOP(IntImm,    "int",       Leaf,    None_,     None_)     // a = the value (two's complement): an integer the compiler made, without a literal token
+HOP(VarIndex,  "index",     Special, None_,     None_)     // a = VarId of an array, b = index expression
+HOP(UserCall,  "user-call", Special, None_,     None_)     // a = index into HModule::functions, b = extra -> [n, args...]
 HOP(Select,    "select",    Special, None_,     None_)     // a = condition, b = extra -> (then, else)
 HOP(Call,      "call",      Special, None_,     None_)     // a = BuiltinId, b = extra -> [n, args...]
 #undef HOP

@@ -350,8 +350,8 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
           }
         }
       std::vector<double> RES(nets, 9.0), CHG(nets, 9.0), JR(entries, 0.0), JQ(entries, 0.0), RES2(nets, 9.0), JR2(entries, 0.0);
-      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data());
-      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data());
+      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
+      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr);
       std::vector<double> gotG(nets * nets, 0.0), gotC(nets * nets, 0.0);
       for (size_t k = 0; k < entries; ++k) {
         const vams_jacobian_entry& e = m->jac_entries[k];
@@ -489,14 +489,21 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
     }
     dlclose(handle);
   }
-  // A potential contribution has no node form: refused for OSDI, still fine as an ordinary library.
+  // A potential contribution: its branch current is a node of the device (is_flow).
   {
     std::ofstream f(src);
     f << kPrelude << "module vsrc(a, b);\n  inout a, b;\n  electrical a, b;\n  analog V(a, b) <+ 1.5;\nendmodule\n";
   }
   out.clear(), err.clear();
-  CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "-o", lib, src}).value(), out, err), 1);
-  CHECK(err.find("VA0902") != std::string::npos && err.find("potential contribution") != std::string::npos);
+  std::string flowLib = (dir / "flows.osdi").string();   // another file: dlopen may keep the first one
+  CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "-o", flowLib, src}).value(), out, err), 0);
+  if (void* handle = dlopen(flowLib.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+    const OsdiDescriptor* d = static_cast<const OsdiDescriptor*>(dlsym(handle, "OSDI_DESCRIPTORS"));
+    CHECK(d && d->num_nodes == 3 && d->num_terminals == 2 && d->nodes[2].is_flow && std::string(d->nodes[2].name) == "I(a,b)" && !d->nodes[0].is_flow);
+    dlclose(handle);
+  } else {
+    CHECK(false);
+  }
   err.clear();
   CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=lib", "-o", (dir / "libv.a").string(), src}).value(), out, err), 0);
   // Parameters come from the netlist, so they cannot be frozen into an OSDI library.
@@ -614,7 +621,7 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     for (uint32_t i = 0; i < m->num_nets; ++i)
       if (std::string(m->net_names[i]) == "out") V[outNode = i] = 2.5;
     m->setup(P.data(), 300.15, cache.data());
-    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data());
+    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
     CHECK(close(RES[outNode], 0.05));
     CHECK_EQ(m->num_jac_entries, 1u);
     CHECK(m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));

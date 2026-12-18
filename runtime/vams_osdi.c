@@ -19,7 +19,7 @@
  *
  * Not modelled yet, because the front end has no construct that needs them: $limit
  * (lim_rhs is zero and eval never returns EVAL_RET_FLAG_LIM), noise sources, node
- * collapsing, $simparam (the simulator's parameter list is not read), op-vars, states.
+ * collapsing, $simparam (the simulator's parameter list is not read), op-vars.
  */
 #include "vams_osdi.h"
 
@@ -132,7 +132,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
                               OsdiSimParas* sim_params, OsdiInitInfo* res) {
   const vams_model* m = mod->model;
   const vams_osdi_layout* l = &mod->layout;
-  uint32_t n = m->num_params, nodes = m->num_nets, jac = m->num_jac_entries;
+  uint32_t n = m->num_params, nodes = m->num_nodes, jac = m->num_jac_entries;
   (void)sim_params;
   res->flags = 0;
   res->num_errors = 0;
@@ -173,7 +173,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   memset(AT(double, inst, l->inst_jac), 0, 8u * jac);
   memset(AT(double, inst, l->inst_jac_q), 0, 8u * jac);
   if (res->flags & EVAL_RET_FLAG_FATAL) return; /* not set up: eval refuses the instance */
-  m->setup(row, temperature, AT(double, inst, l->inst_cache));
+  if (m->setup) m->setup(row, temperature, AT(double, inst, l->inst_cache)); /* a module compiled from its control-flow graph has none */
   *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY;
 }
 
@@ -190,7 +190,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
 uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, void* model, OsdiSimInfo* info) {
   const vams_model* m = mod->model;
   const vams_osdi_layout* l = &mod->layout;
-  uint32_t nodes = m->num_nets, jac = m->num_jac_entries;
+  uint32_t nodes = m->num_nodes, jac = m->num_jac_entries, states = m->num_state;
   (void)model;
   if (!inst || !info || !info->prev_solve || !(*AT(uint32_t, inst, l->inst_status) & VAMS_OSDI_READY)) {
     log_message(handle, LOG_LVL_FATAL, "eval: the instance was not set up (setup_instance failed or was not called)\n");
@@ -208,8 +208,28 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   double* jq = AT(double, inst, l->inst_jac_q);
   uint32_t calc = info->flags & (VAMS_CALC_RESIST | VAMS_CALC_REACT);
   int reactive = calc == 0 || (calc & VAMS_CALC_REACT) != 0 || (mod->options & VAMS_OSDI_CALC_ALL) != 0;
-  if (reactive) m->eval_nodes(x, row, cache, temperature, info->abstime, res, q, jr, jq);
-  else m->eval_nodes_resist(x, row, cache, temperature, info->abstime, res, jr);
+  /* States: the variables that keep their value. The simulator keeps two vectors and
+   * makes next the new prev when it accepts a point; state_idx says where ours are. */
+  const uint32_t* state_idx = AT(uint32_t, inst, l->inst_state_idx);
+  double* prev = AT(double, inst, l->inst_state_prev);
+  double* next = AT(double, inst, l->inst_state_next);
+  for (uint32_t k = 0; k < states; ++k) prev[k] = info->prev_state ? info->prev_state[state_idx[k]] : 0.0;
+  uint32_t status;
+  if (reactive) status = m->eval_nodes(x, row, cache, temperature, info->abstime, res, q, jr, jq, prev, next);
+  else status = m->eval_nodes_resist(x, row, cache, temperature, info->abstime, res, jr, prev, next);
+  if (info->next_state)
+    for (uint32_t k = 0; k < states; ++k) info->next_state[state_idx[k]] = next[k];
+  if (status & VAMS_STATUS_INDEX) {
+    char text[200];
+    snprintf(text, sizeof text, "instance of `%s`: an array index is outside its variable\n", m->name);
+    log_message(handle, LOG_LVL_FATAL, text);
+    return EVAL_RET_FLAG_FATAL;
+  }
+  if (status & VAMS_STATUS_UNSETTLED) {
+    char text[200];
+    snprintf(text, sizeof text, "instance of `%s`: a branch flow that is read depends on itself and did not settle\n", m->name);
+    log_message(handle, LOG_LVL_WARN, text);
+  }
   if (mfactor != 1.0) { /* $mfactor: that many devices in parallel */
     for (uint32_t i = 0; i < nodes; ++i) res[i] *= mfactor;
     for (uint32_t k = 0; k < jac; ++k) jr[k] *= mfactor; /* an element without a resistive part stays zero */
@@ -228,7 +248,7 @@ void vams_osdi_load_noise(const vams_osdi_module* mod, void* inst, void* model, 
 static void add_per_node(const vams_osdi_module* mod, void* inst, uint32_t offset, double* dst, double sign) {
   const uint32_t* node_mapping = AT(uint32_t, inst, mod->layout.inst_node_mapping);
   const double* values = AT(double, inst, offset);
-  for (uint32_t i = 0; i < mod->model->num_nets; ++i) dst[node_mapping[i]] += sign * values[i];
+  for (uint32_t i = 0; i < mod->model->num_nodes; ++i) dst[node_mapping[i]] += sign * values[i];
 }
 void vams_osdi_load_residual_resist(const vams_osdi_module* mod, void* inst, void* model, double* dst) {
   (void)model;
@@ -264,7 +284,7 @@ static void spice_rhs(const vams_osdi_module* mod, void* inst, double* dst, doub
     if (alpha != 0.0 && (e->flags & VAMS_JAC_REACT)) g += alpha * jq[k];
     dst[node_mapping[e->row]] += g * x[e->col];
   }
-  for (uint32_t i = 0; i < m->num_nets; ++i) dst[node_mapping[i]] -= res[i];
+  for (uint32_t i = 0; i < m->num_nodes; ++i) dst[node_mapping[i]] -= res[i];
 }
 void vams_osdi_load_spice_rhs_dc(const vams_osdi_module* mod, void* inst, void* model, double* dst, double* prev_solve) {
   (void)model, (void)prev_solve;

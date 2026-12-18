@@ -127,3 +127,52 @@ TEST(format_unescape_string_literal) {
   // LRM 2.7 / 1364 3.6.2.
   CHECK_EQ(unescapeString("a\\tb\\n\\\\\\\"\\101\\x41"), std::string("a\tb\n\\\"AA"));
 }
+
+TEST(scan_reads_items_as_the_format_says) {
+  // LRM 9.5.4.2 / IEEE 1364-2005 17.2.4.3: white space in the format skips any white
+  // space, a conversion reads one item, anything else must match.
+  size_t used = 0;
+  std::vector<ScanItem> items = scanFormat("  42 -7 2.5e3 volts!", "%d %d %g %s", &used);
+  CHECK_EQ(items.size(), size_t{4});
+  CHECK(items[0].kind == ScanItem::Integer);
+  CHECK_EQ(items[0].i, int64_t{42});
+  CHECK_EQ(items[1].i, int64_t{-7});
+  CHECK(items[2].kind == ScanItem::Real);
+  CHECK_EQ(items[2].r, 2500.0);
+  CHECK(items[3].kind == ScanItem::String);
+  CHECK_EQ(items[3].s, std::string("volts!"));
+  CHECK_EQ(used, size_t{20});
+}
+
+TEST(scan_radices_and_literal_text) {
+  std::vector<ScanItem> items = scanFormat("x=ff y=17 z=101", "x=%h y=%o z=%b");
+  CHECK_EQ(items.size(), size_t{3});
+  CHECK_EQ(items[0].i, int64_t{255});
+  CHECK_EQ(items[1].i, int64_t{15});
+  CHECK_EQ(items[2].i, int64_t{5});
+}
+
+TEST(scan_stops_at_the_first_mismatch) {
+  size_t used = 0;
+  std::vector<ScanItem> items = scanFormat("12 oops 3", "%d %d %d", &used);
+  CHECK_EQ(items.size(), size_t{1});
+  CHECK_EQ(items[0].i, int64_t{12});
+  items = scanFormat("a=1", "b=%d");
+  CHECK_EQ(items.size(), size_t{0});
+  items = scanFormat("", "%d");
+  CHECK_EQ(items.size(), size_t{0});
+}
+
+TEST(scan_skips_a_suppressed_item_and_reads_characters) {
+  std::vector<ScanItem> items = scanFormat("1 2 Q", "%*d %d %c");
+  CHECK_EQ(items.size(), size_t{2});
+  CHECK_EQ(items[0].i, int64_t{2});
+  CHECK_EQ(items[1].i, int64_t{'Q'});
+}
+
+TEST(scan_reads_engineering_notation) {
+  std::vector<ScanItem> items = scanFormat("1.5k 2m", "%r %r");
+  CHECK_EQ(items.size(), size_t{2});
+  CHECK_EQ(items[0].r, 1500.0);
+  CHECK_EQ(items[1].r, 2e-3);
+}

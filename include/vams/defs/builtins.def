@@ -12,6 +12,7 @@
 //   SysFunc   simulator query; analog only, not a constant
 //   Event     event function (LRM 5.10): only in the event expression of `@(...)`
 //   Noise     small-signal source (LRM 4.6.4): zero in every large-signal analysis
+//   Impure    has an effect or fills variables named as arguments (LRM 9.5, 9.13)
 //
 // Adding a Math row makes the build fail in three exhaustive switches until you supply:
 //   its value        src/sema/builtins.cpp       evalBuiltin()
@@ -91,4 +92,23 @@ BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
+// ---- LRM 9.5, 9.13: functions with an effect (files, the random sequence) or that fill
+// variables named as arguments. Executed in order, never merged, never removed.
+BUILTIN(SFormat,     "$sformat",     2, 255, Impure, lang::Analog)   // as a task: $sformat(target, format, args...)
+BUILTIN(SWrite,      "$swrite",      1, 255, Impure, lang::Analog)   // as a task: $swrite(target, args...)
+BUILTIN(SScanf,      "$sscanf",      2, 255, Impure, lang::Analog)
+BUILTIN(ScanItem,    "$scan$item",   1, 1, Impure,   lang::Analog)   // internal: item k of the last scan or read
+BUILTIN(Fopen,       "$fopen",       1, 2, Impure,   lang::Analog)
+BUILTIN(Fgets,       "$fgets",       2, 2, Impure,   lang::Analog)
+BUILTIN(Fscanf,      "$fscanf",      2, 255, Impure, lang::Analog)
+BUILTIN(Feof,        "$feof",        1, 1, Impure,   lang::Analog)
+BUILTIN(Ftell,       "$ftell",       1, 1, Impure,   lang::Analog)
+BUILTIN(Fseek,       "$fseek",       3, 3, Impure,   lang::Analog)
+BUILTIN(Rewind,      "$rewind",      1, 1, Impure,   lang::Analog)
+BUILTIN(Ferror,      "$ferror",      2, 2, Impure,   lang::Analog)
+BUILTIN(Random,      "$random",      0, 1, Impure,   lang::Analog)
+BUILTIN(Arandom,     "$arandom",     0, 2, Impure,   lang::Analog)
+BUILTIN(RdistUniform,"$rdist_uniform", 3, 4, Impure, lang::Analog)
+BUILTIN(RdistNormal, "$rdist_normal", 3, 4, Impure,  lang::Analog)
+BUILTIN(RdistExponential, "$rdist_exponential", 2, 3, Impure, lang::Analog)
 #undef BUILTIN

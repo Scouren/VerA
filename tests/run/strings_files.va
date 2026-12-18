@@ -1,0 +1,40 @@
+//@ args: --run
+// String variables and the tasks that write or read text (LRM 9.4.1 $sformat and $swrite,
+// 9.5 files, 9.5.4 scans), sized integer literals, and the solver hints that print
+// nothing ($discontinuity 9.17.1, $bound_step 9.17.2).
+//! bias V(p) = 0.5
+//! print none
+`include "disciplines.vams"
+module strings_files(p, n);
+  inout p, n;
+  electrical p, n;
+  string text, line, word;
+  integer back, nread, fd, k;
+  real x;
+  analog begin
+    $sformat(text, "%h", 4096);
+    nread = $sscanf(text, "%d", back);
+    $swrite(line, "v=", 12, " g=%g", V(p, n));
+    $strobe("text=%s back=%0d nread=%0d line=[%s]", text, back, nread, line);
+    $strobe("equal=%d unequal=%d", text == "00001000", text != "00001000");
+
+    nread = $sscanf("7 2.5 volts", "%d %g %s", k, x, word);
+    $strobe("scan: nread=%0d k=%0d x=%g word=%s", nread, k, x, word);
+    nread = $sscanf("12 oops", "%d %d", k, back);
+    $strobe("a scan stops at the first mismatch: nread=%0d k=%0d back=%0d", nread, k, back);
+    nread = $sscanf("ff 17 101", "%h %o %b", k, back, fd);
+    $strobe("radices: nread=%0d %0d %0d %0d", nread, k, back, fd);
+
+    $strobe("sized: %0d %0d %0d %d|%d|%d", 8'hFF, 4'b1010, 'sd5, 8'd7, 1'b1, 12'o17);
+    $strobe("as bits: %b %h %o", 4'b0101, 12'hABC, 6'o17);
+
+    fd = $fopen("tests/run/no_such_directory/absent.txt", "r");
+    $strobe("a file that cannot be opened: fd=%0d", fd);
+    $fdisplay(32'h8000_0001, "descriptor 32'h8000_0001 is the standard output: %0d", 7);
+    $fwrite(1, "and so is multichannel descriptor 1\n");
+
+    $discontinuity(0);
+    $bound_step(1e-9);
+    I(p, n) <+ V(p, n);
+  end
+endmodule

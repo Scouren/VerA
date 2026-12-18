@@ -91,6 +91,28 @@ struct HVar {
   Type type = Type::Real;
   NodeId node;
   bool read = false;
+  // An array `real x[left:right]` has `count` elements; element i is cell
+  // (descending ? left - i : i - left). A scalar has count 1.
+  bool isArray = false, descending = false;
+  int64_t left = 0;
+  uint32_t count = 1;
+  ConstValue init;                  // `real x = 1.0;`: the value before the first assignment (type Error = none)
+  uint32_t function = kNone32;      // the analog function that owns it (formals, locals, the result), else kNone32
+};
+// An analog function (LRM 4.7). Its variables are entries of HModule::vars; a call is
+// inlined by the lowering, with fresh storage for each call.
+struct HFunction {
+  Symbol name;
+  Type type = Type::Real;
+  uint32_t result = kNone32;        // VarId of the variable named like the function
+  struct Arg {
+    uint32_t var;
+    PortDir dir;
+  };
+  std::vector<Arg> args;            // in declaration order
+  uint32_t firstVar = 0, numVars = 0;   // its entries of HModule::vars
+  HStmtId body;
+  NodeId node;
 };
 struct HBranch {
   Symbol name;
@@ -128,6 +150,8 @@ enum class HStmtKind : uint8_t {
   Assign,          // a = VarId, b = value
   SignalAssign,    // a = NetId, b = value            (blocking `=`)
   SignalAssignNB,  // a = NetId, b = value            (non-blocking `<=`)
+  AssignIndex,     // a = VarId (an array), b = value, c = index expr
+  While,           // a = condition, b = body          (for, while and repeat all become this)
   SysTask,         // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument)
   Event,           // a = condition (event functions joined by `or`), b = the controlled statement
 };
@@ -142,6 +166,7 @@ struct HModule {
   std::vector<HBranch> branches;
   std::vector<HInstance> instances;
   std::vector<HProcess> processes;
+  std::vector<HFunction> functions;
 
   // Expressions and statements are SoA tables; the last column of each is the source
   // map (the AST node it came from), read only when a diagnostic needs a location.

@@ -328,7 +328,7 @@ ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
         else out += formatReal(m.consts[v]);
         break;
       case Operand::T: out += std::string(kSysTasks[v].spelling); break;
-      case Operand::M: out += "$" + std::string(strings->str(m.memory[v].name)); break;
+      case Operand::M: out += m.memory[v].name.valid() ? "$" + std::string(strings->str(m.memory[v].name)) : "$tmp" + std::to_string(v); break;
       case Operand::F: {
         auto net = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[n])); };
         out += "I(" + net(m.flows[v].pos) + ", " + net(m.flows[v].neg) + ")";

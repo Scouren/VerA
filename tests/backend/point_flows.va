@@ -1,0 +1,29 @@
+//@ check: backend
+//@ revisions: closed open
+//@[closed] eval: a=1.2 b=0.3 c=0.9 d=-0.2
+//@[open] eval: a=1.2 b=0.3 c=0.1 d=-0.2
+// Branch flows as unknowns, compiled from the control-flow graph (eval_point bit for bit, eval_nodes
+// through backward Euler) and compared with the reference interpreter (residual and Jacobian at five points, static and transient):
+//   a potential contribution (the branch equation V(a,b) - ... = 0, here with the
+//   branch's own flow on the right-hand side: a source with a series resistance and an
+//   inductance);
+//   a branch that is only read for its flow (a short circuit: V(c,d) = 0);
+//   a branch that is a potential source or a flow source depending on a condition (an
+//   ideal switch): a contribution of one kind discards those of the other.
+`include "disciplines.vams"
+module flows(a, b, c, d);
+  inout a, b, c, d;
+  electrical a, b, c, d;
+  parameter real vdc = 0.5;
+  parameter real rs = 20.0 from (0:inf);
+  parameter real ind = 2m from [0:inf);
+  analog begin
+    V(a, b) <+ vdc + rs * I(a, b) + ind * ddt(I(a, b));
+    I(a) <+ 1m * I(c, d) + 2.0 * I(b, a);
+    if (V(c) > 0.5)
+      V(b, d) <+ 0.0;
+    else
+      I(b, d) <+ 1n * V(b, d);
+    I(c) <+ tanh(I(b, d)) * 1u;
+  end
+endmodule

@@ -1,0 +1,45 @@
+=== cross_located ===
+--- point 0 ---
+  x[p] = 0.000000e0
+  x[n] = 0.000000e0
+t=0 V=0 hits=0
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 1.000000e0
+    d res[p]/d x[n] = -1.000000e0
+  res[n] = 0.000000e0
+    d res[n]/d x[p] = -1.000000e0
+    d res[n]/d x[n] = 1.000000e0
+--- point 1: crossing located at 2.505000e-1 ---
+--- point 1 ---
+  x[p] = 2.505000e-1
+  x[n] = 0.000000e0
+  t = 2.505000e-1  dt = 2.505000e-1
+t=0.2505 V=0.2505 hits=1
+  res[p] = 2.505000e-1
+    d res[p]/d x[p] = 1.000000e0
+    d res[p]/d x[n] = -1.000000e0
+  res[n] = -2.505000e-1
+    d res[n]/d x[p] = -1.000000e0
+    d res[n]/d x[n] = 1.000000e0
+--- point 2 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+  t = 1.000000e0  dt = 7.495000e-1
+t=1 V=1 hits=1
+  res[p] = 1.000000e0
+    d res[p]/d x[p] = 1.000000e0
+    d res[p]/d x[n] = -1.000000e0
+  res[n] = -1.000000e0
+    d res[n]/d x[p] = -1.000000e0
+    d res[n]/d x[n] = 1.000000e0
+--- point 3 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+  t = 2.000000e0  dt = 1.000000e0
+t=2 V=1 hits=1
+  res[p] = 1.000000e0
+    d res[p]/d x[p] = 1.000000e0
+    d res[p]/d x[n] = -1.000000e0
+  res[n] = -1.000000e0
+    d res[n]/d x[p] = -1.000000e0
+    d res[n]/d x[n] = 1.000000e0

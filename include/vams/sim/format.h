@@ -101,6 +101,19 @@ std::vector<FormatSpec> parseFormat(std::string_view format);
 // escapes \n \t \\ \" \v \f \a, \ddd (octal) and \xhh (1364 3.6.2, LRM 2.7).
 std::string unescapeString(std::string_view literal);
 
+// One item read by a scan ($sscanf, $fscanf: LRM 9.5.4.2, IEEE 1364-2005 17.2.4.3).
+struct ScanItem {
+  enum Kind : uint8_t { Integer, Real, String } kind = Integer;
+  int64_t i = 0;
+  double r = 0.0;
+  std::string s;
+};
+// Reads `input` as `format` says: white space in the format skips white space, a
+// conversion (%d %h %o %b %f %e %g %r %s %c, `%*` to skip one) reads one item, any other
+// character must be matched. Stops at the first thing that does not match. Returns the
+// items that were assigned, in order; `consumed` is how much of the input was read.
+std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr);
+
 // "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r).
 std::string formatEngineering(double value, const FormatSpec* spec = nullptr);
 

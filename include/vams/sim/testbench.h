@@ -5,13 +5,16 @@
 // A directive is a line that, after trimming blanks, starts with `//!`. Lines are read
 // from the raw text of the root source file, before preprocessing. The first word is
 // the keyword; an unknown keyword is an error, so a typo cannot silently test nothing.
+//
+// Part of `vamssim`: the standard library only. The parsed Testbench is plain data, so a
+// program that carries its testbench in another form can fill one in directly.
 #pragma once
 #include <expected>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "vams/ir/amir_machine.h"
+#include "vams/sim/device.h"
 
 namespace vams {
 

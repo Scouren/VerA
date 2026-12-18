@@ -7,10 +7,17 @@
  * Evaluation is split by when a value is first known:
  *   compile time  constants and everything computed from them: folded by vamsc
  *   setup()       everything that depends only on parameters and temperature: computed
- *                 once per instance (and again when the temperature changes) into `cache`
- *   eval()        everything that depends on the potentials: called every iteration
+ *                 once per instance (and again when the temperature changes) into `cache`.
+ *                 Null for a module whose kernels come from its control-flow graph
+ *                 (VAMS_NODES_ONE_BY_ONE): those compute everything at every call
+ *   eval_nodes()  everything that depends on the unknowns: called every iteration (the
+ *                 node form, below; always present for an analog module that compiles)
+ *   eval_point()  the same evaluation as the reference interpreter defines it, for a
+ *                 runner that integrates in time itself (below; executables, or with
+ *                 --point-kernel)
  *
- * Arrays of eval():
+ * Branch form (eval, eval_batch): null unless the library was built with --branch-form
+ * (and only for a module the plan compiles). One value per contribution, dense tables:
  *   V[num_nets]     in   potential of each net
  *   P[num_params]   in   parameter values
  *   cache[num_cache] in  filled by setup()
@@ -20,15 +27,29 @@
  *   JR[num_contribs * num_nets]  out  d C[i] / d V[n], resistive part, at [i * num_nets + n]
  *   JQ[num_contribs * num_nets]  out  ... reactive part (through ddt)
  *
- * Node form (eval_nodes): the same model as a circuit simulator stamps it. A node is a
- * net; the first num_terminals nets are the module's ports, in port-list order.
- *   RES[num_nets]  out  resistive residual of each node: the current that flows out of
- *                       the node into the device. `I(p, n) <+ i` adds +i to RES[p], -i to RES[n]
- *   CHG[num_nets]  out  reactive residual: the charge behind each node's ddt() terms, with
- *                       the same signs. The simulator differentiates it: the current out
- *                       of node k is RES[k] + d/dt CHG[k]. No DDT is passed in
+ * Node form (eval_nodes): the same model as a circuit simulator stamps it.
+ *   nodes   the unknowns: the nets first (the first num_terminals of them are the
+ *           module's ports, in port-list order), then num_flows branch flows
+ *           (VAMS_NODE_FLOW: a branch with a potential contribution, or whose current is
+ *           probed without a contribution: flows[k] names it), then num_implicit implicit
+ *           unknowns (VAMS_NODE_IMPLICIT: one per ddt() state of a module compiled from its
+ *           control-flow graph; the unknown is the time derivative itself)
+ *   V[num_nodes]    in   the unknowns: potentials, flows, derivatives
+ *   RES[num_nodes]  out  resistive residual of each row. A net's row: the current that
+ *                        flows out of the node into the device (`I(p, n) <+ i` adds +i to
+ *                        RES[p], -i to RES[n]). A flow's row: its branch equation,
+ *                        V(pos) - V(neg) - v for `V(pos, neg) <+ v`, I - i for a flow
+ *                        source, V(pos) - V(neg) for a probe. An implicit row: -V[row]
+ *   CHG[num_nodes]  out  reactive residual: the charge behind each row's ddt() terms, with
+ *                        the same signs. The simulator differentiates it: row k is
+ *                        RES[k] + d/dt CHG[k] = 0 (an implicit row: d/dt(x) - y = 0, with
+ *                        CHG the quantity x under the ddt()). No DDT is passed in
  *   JR[num_jac_entries]  out  d RES[row] / d V[col] for entry k = jac_entries[k]
  *   JQ[num_jac_entries]  out  d CHG[row] / d V[col]
+ *   prev[num_state] in   the instance state the last accepted point left (zero after a reset)
+ *   next[num_state] out  the state this evaluation leaves; copy it to prev to accept the point
+ *   returns              0, or VAMS_STATUS_* bits
+ * State: the variables of the module that keep their value from one point to the next.
  * jac_entries lists the (row, col) pairs that can be non-zero, sorted by row, then col.
  * JR[k] is written only if entry k has VAMS_JAC_RESIST and JQ[k] only if it has
  * VAMS_JAC_REACT; the other elements are never touched (zero them once). Each part also
@@ -39,11 +60,23 @@
  * JQ need: what a DC iteration asks for.
  * eval_nodes_batch() is eval_nodes for n instances at once, with the struct-of-arrays
  * layout and the stride rule of eval_batch (below): element k of instance i of every
- * array, RES, CHG, JR and JQ included, is X[k * stride + i].
- * The node form needs every ddt() to be an additive term of a flow contribution, scaled
- * at most by parameters; a module with a potential contribution (`V(a,b) <+`) or with a
- * ddt() used in another way has no node form yet: eval_nodes is null and
- * node_form_missing says why (eval/eval_batch still work).
+ * array, RES, CHG, JR, JQ, prev and next included, is X[k * stride + i]. It returns the
+ * OR of the instances' statuses. With VAMS_NODES_ONE_BY_ONE it evaluates one instance
+ * after the other (the module has control flow that if-conversion could not remove,
+ * memory or branch flows), otherwise one per SIMD lane.
+ *
+ * Point form (eval_point): one evaluation of one instance with the meaning the
+ * reference interpreter gives it (`vamsc --run`), for a runner that integrates in time
+ * itself. Unknowns: the nets, then the branch flows (num_nets + num_flows of them; no
+ * implicit ones).
+ *   x[]           in   the unknowns
+ *   dt            in   step from the last accepted point; 0 is a static solve
+ *   prev, next    the instance state as above, point_num_state doubles: the variables,
+ *                 then the quantity under each ddt() at the last point and a flag
+ *   residual[]    out  per row as RES above, with every ddt() a backward-Euler difference
+ *                      against the accepted point (and 0 when dt is 0)
+ *   jacobian[]    out  dense, row-major: d residual[row] / d x[col], for this dt
+ *   returns       0, or VAMS_STATUS_* bits
  *
  * eval_batch() evaluates n instances at once with SIMD, one instance per vector lane.
  * Every array is a struct of arrays: element k of instance i is X[k * stride + i].
@@ -79,7 +112,7 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 3u
+#define VAMS_ABI_VERSION 4u
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_SIGNAL_REG 1u    /* signal_flags: declared `reg` */
 #define VAMS_SIGNAL_INPUT 2u  /* an input port: the caller writes it */
@@ -104,9 +137,12 @@ typedef struct vams_contribution {
 #define VAMS_NODE_TERMINAL 1u /* node_flags: a port of the module */
 #define VAMS_NODE_RESIST 2u   /* some contribution adds a current to this node's residual */
 #define VAMS_NODE_REACT 4u    /* some contribution adds a charge */
+#define VAMS_NODE_FLOW 8u     /* a branch flow (num_nets <= node < num_nets + num_flows) */
+#define VAMS_NODE_IMPLICIT 16u /* the time derivative of a ddt() operand (the last num_implicit nodes) */
 
 #define VAMS_NODES_CONST_RESIST 1u /* node_form_flags: no JR entry is VAMS_TIME_BIAS (a linear conductance matrix) */
 #define VAMS_NODES_CONST_REACT 2u  /* no JQ entry is VAMS_TIME_BIAS (linear capacitances) */
+#define VAMS_NODES_ONE_BY_ONE 4u   /* eval_nodes_batch evaluates one instance after the other (no SIMD) */
 
 #define VAMS_PARAM_INTEGER 1u       /* param_info[i].flags: declared `integer` (P[i] still holds it as a double) */
 #define VAMS_PARAM_RANGE 2u         /* declared with a `from` range: lo, hi */
@@ -123,6 +159,16 @@ typedef struct vams_param_info {
   uint32_t flags; /* VAMS_PARAM_* */
   uint32_t reserved;
 } vams_param_info;
+
+#define VAMS_FLOW_PROBE_ONLY 1u /* flows[k].flags: nothing is contributed to the branch: a short circuit whose current is read */
+
+typedef struct vams_flow {
+  int32_t pos, neg; /* the branch: net indices, -1 is ground */
+  uint32_t flags;   /* VAMS_FLOW_* */
+} vams_flow;
+
+#define VAMS_STATUS_INDEX 1u     /* an array index was outside its variable (the evaluation went on with 0) */
+#define VAMS_STATUS_UNSETTLED 4u /* a branch flow that is read depends on itself and did not settle in 8 passes */
 
 typedef struct vams_model {
   uint32_t abi_version;
@@ -145,18 +191,26 @@ typedef struct vams_model {
   void (*digital_init)(uint8_t* state);
   void (*digital_eval)(uint8_t* state);
   void (*digital_eval_batch)(uint64_t n, uint64_t stride, uint8_t* state);
-  /* node form (see above); nodes are nets */
+  /* node form (see above) */
   uint32_t num_terminals, num_jac_entries, node_form_flags, node_reserved;
-  const uint8_t* node_flags;              /* [num_nets] VAMS_NODE_* */
+  const uint8_t* node_flags;              /* [num_nodes] VAMS_NODE_* */
   const vams_jacobian_entry* jac_entries; /* [num_jac_entries] */
   const vams_param_info* param_info;      /* [num_params] */
   const char* node_form_missing;          /* null, or why eval_nodes is null */
-  void (*eval_nodes)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                     double* RES, double* CHG, double* JR, double* JQ);
-  void (*eval_nodes_resist)(const double* V, const double* P, const double* cache, double temperature, double abstime,
-                            double* RES, double* JR);
-  void (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature,
-                           double abstime, double* RES, double* CHG, double* JR, double* JQ);
+  uint32_t (*eval_nodes)(const double* V, const double* P, const double* cache, double temperature, double abstime,
+                         double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next);
+  uint32_t (*eval_nodes_resist)(const double* V, const double* P, const double* cache, double temperature, double abstime,
+                                double* RES, double* JR, const double* prev, double* next);
+  uint32_t (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature,
+                               double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next);
+  /* ABI 4: nodes beyond the nets, instance state, the point form (see above) */
+  uint32_t num_nodes, num_flows, num_implicit, num_state;
+  const char* const* node_names;         /* [num_nodes] */
+  const vams_flow* flows;                /* [num_flows] */
+  uint32_t point_num_state, point_reserved;
+  const char* point_form_missing;        /* null, or why eval_point is null */
+  uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags,
+                         const double* prev, double* next, double* residual, double* jacobian);
 } vams_model;
 
 extern const vams_model* const vams_models[]; /* every model in this library or program */

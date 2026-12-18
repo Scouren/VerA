@@ -141,6 +141,25 @@ as it arrives.
   tests/mixed, tests/vpi also through `--device=lib` and `--device=osdi`;
   `tests/exe_vs_run.known` lists known differences as `lib:<source>` / `osdi:<source>`.
 
+### Scores
+
+`run.py --compare-via --via=lib|osdi --no-emit` (build of 0ab0dac + the OSDI and parameter
+fixes of c611418; Verilog-A and Verilog-AMS; pass counts of the fixtures run again):
+
+| | `--via=run` | rerun through the library | pass there | no library route | differ | all listed in |
+|---|---|---|---|---|---|---|
+| Verilog-A, lib | 1506 / 2065 | 1181 | 1084 | 0 | 4 | `tools/conformance/known_via_lib.txt` |
+| Verilog-AMS, lib | 415 / 648 | 336 | 303 | 237 | 0 | |
+| Verilog-A, osdi | 1506 / 2065 | 1181 | 1059 | 0 | 29 | `tools/conformance/known_via_osdi.txt` |
+| Verilog-AMS, osdi | 415 / 648 | 336 | 294 | 229 | 9 | same |
+
+Every difference is a rule above: the contract library differs only by `ac_stim` (3) and
+the dead `%` shared with the executable (1); OSDI adds domain errors (12), event location
+(3), `$final_step` (3), the analysis name (4), the `(at ...)` of `$finish` and the
+severity tasks (4), and VA0902 for modules with digital nets (8, one `.v`). Before this
+branch a library could not be compared at all. `vamsc-test --exe-vs-run`: 118 same, 3
+known (all OSDI rules), 0 differ.
+
 ## M3: `--vpi` with `--emit=exe`: not supported (why)
 
 `vamsc --emit=exe --vpi=app.so` is refused ("a compiled program cannot load one"). The VPI
@@ -165,6 +184,18 @@ over vams_model tables (names, unknowns) instead of AMIR, and the program export
 `vpi_*` entry points (`--dynamic-list`, as vamsc does). That is src/vpi and
 digital_vpi.cpp (vpi2's) plus the image (here); not done.
 
+## M4: build.sh, Clang, sanitizers
+
+* `build.sh` compiled an object again only when its `.cpp` was newer: a changed header
+  (a new member of `dig::Sim`) left stale objects and an undefined reference at link time.
+  It now recompiles the library when any header is newer than its last complete build
+  (`build-plain/stamp`).
+* Clang 18: `-Werror=return-type` includes `-Wreturn-type-c-linkage`, which refused the C++
+  helpers inside `extern "C"` in src/sim/sys_tasks.cpp; CMakeLists.txt turns that one off
+  for Clang.
+* `VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh`: another compiler without
+  disturbing `build/`.
+
 ## Changes outside the files of this branch's ownership
 
 | File | Change |
@@ -172,5 +203,5 @@ digital_vpi.cpp (vpi2's) plus the image (here); not done.
 | `src/driver/options.cpp`, `include/vams/backend/codegen.h` | `--testbench-device` (`CodegenOptions::testbenchDevice`) |
 | `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--testbench-device` |
 | `src/driver/compilation.cpp` | `--testbench-device` takes every analog module |
-| `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb |
+| `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb; Clang: `-Wno-return-type-c-linkage`; build.sh: headers make objects stale |
 | `check.sh` | `VAMS_BUILD_DIR` (another compiler in a build directory of its own); the exe-vs-run step names the libraries |

@@ -14,6 +14,9 @@ option(VAMS_FUZZ "Build libFuzzer targets (requires clang)" OFF)
 # -Werror=switch is load-bearing: exhaustive switches over the enums generated from the
 # .def tables are how the compiler tells you every place a new table row must be handled.
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type)
+# Clang puts -Wreturn-type-c-linkage under -Wreturn-type: a C++ helper inside an extern "C"
+# block (src/sim/sys_tasks.cpp) is not an error.
+add_compile_options($<$<CXX_COMPILER_ID:Clang>:-Wno-return-type-c-linkage>)
 if(VAMS_SANITIZE)
   # C++ only: the runtime library (C) is linked into generated programs by a plain `cc`.
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined> -fno-omit-frame-pointer -g)

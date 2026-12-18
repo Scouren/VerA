@@ -515,6 +515,11 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     default:
       if (languageReported_) {
         // already diagnosed as belonging to another language mode
+      } else if (at(TK::KwCell) || at(TK::KwConfig) || at(TK::KwDesign) || at(TK::KwEndconfig) || at(TK::KwIncdir) || at(TK::KwInclude) || at(TK::KwInstance) ||
+                 at(TK::KwLiblist) || at(TK::KwLibrary) || at(TK::KwUse)) {
+        // A configuration keyword (IEEE 1364 13, LRM Annex B) is no module item, and as a
+        // keyword it names no module to instantiate.
+        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("a configuration keyword (Annex B): not a module item, and not a module name");
       } else if (isKeyword(peek()) && !kStmtStop.has(peek()))
         error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")
             .note("see README.md, \"Where to change what\", for the checklist to add a construct");

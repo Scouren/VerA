@@ -133,7 +133,10 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     } else if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab")) {
       mixed::check(c);   // a Verilog-AMS design kept whole: the mixed-signal rules still apply
     }
-    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
+    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab")) {
+      if (hier::needsFlattening(c)) hier::flatten(c);
+      else if (!c.mixed) hier::applyTestbenchOverrides(c);
+    }
   }
   // Later stages assume a well-formed tree: stop here if the source had syntax errors.
   if (!wants(Stage::Items) || c.diags.hasErrors()) return;

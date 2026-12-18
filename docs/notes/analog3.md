@@ -955,3 +955,30 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   later enable never fires an event the step passed.
 - Open: explicit D2A region 1b (explicit_d2a_*): the event statement would have to read
   the digital values after region 1 while a region 3b solve at the same time re-runs it.
+
+## M61: the last "not implemented" refusals of the AMS and spice suites
+
+- `output real r` of a module: VA1400 (output_variable_type is integer or time, A.2.2.1).
+- `reg r;` (any net, reg or event declaration) in an analog function: VA0614 (A.2.6, A.2.8).
+- A user task declaration in an analog-only module is accepted (A.2.7); its enable in an
+  analog block is VA0318 (A.6.4 has system task enables only).
+- A configuration keyword (`cell`, `config`, `library`, ...) at a module item: VA0204, not
+  "reserved but not implemented".
+- A reg no process assigns is still a variable of the digital half: the analog block reads
+  it through its cell (x reads 0). The 31-bit rule of an analog read (LRM 7.3.2) evaluates
+  range bounds of literals, + - * and parameters nothing overrides.
+- A runtime index into a one-dimensional reg array read by an analog block: the cell array
+  `name$mxd[dims]`, one link per element (DigitalHalf::readElement).
+
+## M62: intra-assignment `@*`, wreal declaration values, `$simparam` defaults, card-sized arrays
+
+- `x = @* a + b;`, `y = repeat (2) @(*) b;` (IEEE 1364 9.7.5): the implicit list is what the
+  assignment reads (src/run/digital_stmt.cpp, a minimal edit of a digital file).
+- `wreal w = 2.5;` in the digital program: the declaration value goes through `$realtobits`.
+- `$simparam("minr", 1e-3)` in a constant expression (a parameter default, HICUM/L2): a name
+  the runner does not publish yields its default; a published one (gmin, tnom, ...) stays
+  VA0401, a simulator option. A testbench that publishes such a name (`NAME__`) does not
+  reach a parameter default.
+- A module alone (no flattening) run with `//! param` values for parameters that an array
+  dimension names: those values become the defaults at elaboration (as flatten() does for
+  hierarchies); the rest are bound with the card, whose range check stays at run time.

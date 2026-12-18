@@ -709,7 +709,8 @@ struct Splitter {
   // A variable that a digital process assigns, or a net that is not continuous: what an
   // analog block reads of it is a digital value.
   bool discreteRead(const DeclInfo& d) const {
-    if (d.kind == DeclInfo::Var) return d.assignedD;
+    // A reg is a variable of the digital half also where no process assigns it (x, read 0).
+    if (d.kind == DeclInfo::Var) return d.assignedD || (d.type == TK::KwReg && !d.assignedA);
     if (d.kind == DeclInfo::Net) return netDomain(d) != Domain::Continuous;
     return false;
   }
@@ -873,7 +874,7 @@ struct Splitter {
       DeclInfo* d = find(m, mainTok(n));
       if (d && discreteRead(*d) && inInitial)
         rule(n, "an analog initial block reads `" + text(mainTok(n)) + "`, a digital value (LRM 5.2.1: digital values cannot be accessed from the analog initial block)");
-      if (d && discreteRead(*d) && d->vector && vectorWidth(*d) > 31)
+      if (d && discreteRead(*d) && d->vector && vectorWidth(*d, &m) > 31)
         rule(n, "the analog context reads `" + text(mainTok(n)) + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
     }
     if (k == NodeKind::Index && kind(lhs(n)) == NodeKind::Ident) {
@@ -932,13 +933,53 @@ struct Splitter {
     v = std::strtoll(t.c_str(), nullptr, 10);
     return true;
   }
-  int64_t vectorWidth(const DeclInfo& d) const {
-    // the declaration's first Range with two literal bounds
+  // A bound of literals, + - * and parameters of `m` that nothing can override (no instance
+  // of the module sets parameters, and the design has no defparam): their defaults.
+  bool paramsFixed(const ModuleInfo& m) const {
+    for (uint32_t i = 1; i < ast.size(); ++i) {
+      NodeKind k = kind(i);
+      if (k == NodeKind::Defparam) return false;
+      if (k == NodeKind::Instance && text(mainTok(i)) == m.name && lhs(i) && kind(lhs(i)) == NodeKind::ParamAssigns) return false;
+    }
+    return true;
+  }
+  bool boundValue(const ModuleInfo* m, uint32_t n, int64_t& v, int depth = 0) const {
+    if (!n || depth > 32) return false;
+    if (constInt(n, v)) return true;
+    switch (kind(n)) {
+      case NodeKind::Unary:
+        if (ts.kind(mainTok(n)) != TK::Minus || !boundValue(m, lhs(n), v, depth + 1)) return false;
+        v = -v;
+        return true;
+      case NodeKind::Binary: {
+        int64_t a = 0, b = 0;
+        if (!boundValue(m, lhs(n), a, depth + 1) || !boundValue(m, rhs(n), b, depth + 1)) return false;
+        TK op = ts.kind(mainTok(n));
+        if (op == TK::Plus) v = a + b;
+        else if (op == TK::Minus) v = a - b;
+        else if (op == TK::Star) v = a * b;
+        else return false;
+        return true;
+      }
+      case NodeKind::Ident: {
+        if (!m) return false;
+        auto it = m->decls.find(text(mainTok(n)));
+        if (it == m->decls.end() || it->second.kind != DeclInfo::Param || !it->second.node || !paramsFixed(*m)) return false;
+        for (uint32_t ch : list(it->second.node))
+          if (kind(ch) == NodeKind::ParamDecl && text(mainTok(ch)) == text(mainTok(n))) return boundValue(m, lhs(ch), v, depth + 1);
+        return false;
+      }
+      default:
+        return false;
+    }
+  }
+  int64_t vectorWidth(const DeclInfo& d, const ModuleInfo* m = nullptr) const {
+    // the declaration's first Range with two constant bounds
     if (!d.node) return 0;
     for (uint32_t ch : list(d.node))
       if (kind(ch) == NodeKind::Range) {
         int64_t a = 0, b = 0;
-        if (constInt(lhs(ch), a) && constInt(rhs(ch), b)) return (a > b ? a - b : b - a) + 1;
+        if (boundValue(m, lhs(ch), a) && boundValue(m, rhs(ch), b)) return (a > b ? a - b : b - a) + 1;
         return 0;
       }
     return d.type == TK::KwInteger ? 32 : 0;
@@ -1049,7 +1090,12 @@ struct Splitter {
   }
   void checkPortTypes(uint32_t pd) {
     TK dir = ts.kind(mainTok(pd));
-    if (dir == TK::KwOutput) return;
+    if (dir == TK::KwOutput) {   // output_variable_type ::= integer | time (A.2.2.1): not real
+      for (uint32_t ch : list(pd))
+        if (kind(ch) == NodeKind::Modifier && (ts.kind(mainTok(ch)) == TK::KwReal || ts.kind(mainTok(ch)) == TK::KwRealtime))
+          c.diags.report(DiagId::MixedRule, DiagSpan::token(mainTok(ch))).arg("an output port variable is an `integer` or a `time`, not a `" + text(mainTok(ch)) + "` (IEEE 1364-2005 A.2.2.1, LRM A.2.2.1)");
+      return;
+    }
     for (uint32_t ch : list(pd))
       if (kind(ch) == NodeKind::Modifier) {
         TK mk = ts.kind(mainTok(ch));
@@ -1356,7 +1402,17 @@ struct Splitter {
         addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb");
       }
       for (const std::string& name : inputs) {
-        addDecl(rw, e.declsA, varTypeFor(m.decls[name]), name + "$mxd");
+        // A one-dimensional array: the cell array `name$mxd` with the array's dimension.
+        const DeclInfo& di = m.decls[name];
+        uint32_t dimOpen = di.array && di.tok ? di.tok + 1 : 0;
+        if (dimOpen && ts.kind(dimOpen) == TK::LBracket && ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
+          e.declsA.push_back(rw.kw(varTypeFor(di)));
+          e.declsA.push_back(rw.ident(name + "$mxd"));
+          copyRange(rw, e.declsA, dimOpen, matching(dimOpen));
+          e.declsA.push_back(rw.punct(TK::Semi));
+        } else {
+          addDecl(rw, e.declsA, varTypeFor(di), name + "$mxd");
+        }
         if (isWreal(m.decls[name])) md->wreals.insert(m.name + "." + name);
       }
       // Analog variables read by the digital half are made to keep their value (cells).
@@ -1519,7 +1575,7 @@ struct Splitter {
         // `r[7:4]`, `r[3]` of a discrete vector: the cell `r$mxs7_4` holds those bits (LRM 7.3.2)
         DeclInfo* d = find(m, mainTok(lhs(n)));
         int64_t a = 0, b = 0;
-        bool ok = d && discreteRead(*d);
+        bool ok = d && discreteRead(*d) && !d->array;   // an array element: `name$mxd[i]` (buildAnalog)
         if (ok && k == NodeKind::Index) ok = constInt(rhs(n), a), b = a;
         if (ok && k == NodeKind::RangeSelect) ok = ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, a) && constInt(ast.pairSecond(rhs(n)).v, b);
         if (ok && a >= 0 && b >= 0) {
@@ -1988,6 +2044,12 @@ struct Splitter {
         // every read; undriven, it reads 0.0).
         if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
           rw.replace(mainTok(u), mainTok(u), {rw.kw(TK::KwWire), rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+          for (uint32_t g : list(u))   // `wreal w = 2.5;`: a net declaration assignment of the real's bits
+            if (kind(g) == NodeKind::Declarator && !list(g).empty() && kind(list(g).back()) != NodeKind::Range) {
+              uint32_t v = list(g).back();
+              rw.insertBefore(ast.firstToken(NodeId(v)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+              rw.insertBefore(exprEnd(v) + 1, {rw.punct(TK::RParen)});
+            }
           continue;
         }
         if (kind(u) == NodeKind::PortDecl) wrealPortRange(rw, m, u);

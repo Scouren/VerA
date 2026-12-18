@@ -56,6 +56,8 @@ class DigitalHalf {
   virtual double readPlane(uint32_t sig, int plane) { return plane == 1 ? read(sig) : 0.0; }
   // The bits [first:last] (declared indices, first the most significant) as an unsigned value.
   virtual double readSelect(uint32_t sig, int64_t first, int64_t last) { (void)first, (void)last; return read(sig); }
+  // Element `elem` (from the left bound) of an array, as read() reads a whole object.
+  virtual double readElement(uint32_t sig, uint32_t elem) { return elem == 0 ? read(sig) : 0.0; }
   virtual void write(uint32_t sig, double v, uint64_t at) = 0; // assign at time `at` (>= now()), as an event
   virtual void writeNow(uint32_t sig, double v) = 0;           // assign at once, waking what waits on it
   virtual void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) = 0;         // a named event at time `at` (>= now())

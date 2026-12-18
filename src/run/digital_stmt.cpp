@@ -608,6 +608,20 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
     default:
       return;
   }
+  // `x = @* a + b;`, `y = repeat (2) @(*) b;`: the implicit list is what the assignment
+  // reads, the right-hand side and the indices of the left (IEEE 1364-2005 9.7.5).
+  if (uint32_t ec = kind(timing) == NodeKind::RepeatEvent ? ast.rhs(NodeId(timing)) : timing; (tk == 2 || tk == 3) && ast.list(NodeId(ec)).empty()) {
+    std::vector<uint32_t> objs;
+    collectReads(e, objs);
+    collectLvalReads(l, objs);
+    std::sort(objs.begin(), objs.end());
+    objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+    EventControl& c = eventControls[a];
+    for (uint32_t o : objs) {
+      c.items.push_back(EventItem{readExpr(o, node), 4});
+      c.deps.push_back({o});
+    }
+  }
   if (nb) {
     emit(code, SOp::AssignNB, scope, node, l, e, addExtra({tk, a, b}));
     return;

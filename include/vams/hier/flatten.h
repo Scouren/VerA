@@ -68,6 +68,10 @@ bool needsFlattening(const Compilation& c);
 // and c.tokenPatches holds the patches. On an elaboration error the diagnostics are in
 // c.diags and nothing is replaced.
 void flatten(Compilation& c);
+// `vamsc --run` / a testbench executable: the testbench's `//! param` values as the top
+// module's parameter defaults (flatten() applies them itself; this, for a module alone,
+// whose array dimensions may depend on them).
+void applyTestbenchOverrides(Compilation& c);
 
 void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values);
 

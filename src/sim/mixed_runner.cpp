@@ -336,6 +336,7 @@ struct Mixed {
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
     if (l.first >= 0) return dig->readSelect(l.sig, l.first, l.last);
+    if (l.plane == 3) return dig->readElement(l.sig, l.elem);   // an element of an array (src/mixed/run.cpp)
     return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
   }
   void setInputs() {

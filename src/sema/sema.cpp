@@ -715,6 +715,8 @@ class Analyzer {
       NodeId cn = unwrap(NodeId(children[i]));
       if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
       else if (ast_.kind(cn) == NodeKind::ParamGroup) localParamGroup(cn, mark, Symbol{});
+      else if (ast_.kind(cn) == NodeKind::WireDecl || ast_.kind(cn) == NodeKind::NetDecl || ast_.kind(cn) == NodeKind::EventDecl)   // A.2.6: integer, real, string, parameter only
+        c_.diags.report(DiagId::SemaFunctionScope, span(cn)).arg("a declaration of kind").arg(text(ast_.mainToken(cn))).label("an analog function declares integer, real, string and parameter items only (LRM A.2.6, A.2.8)");
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
     if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
@@ -3328,6 +3330,16 @@ class Analyzer {
           .help("write `exp(...)` in a constant expression");
       return errorExpr(n);
     }
+    // `parameter real minr = $simparam("minr", 1.0e-3)` (HICUM/L2): a name this simulator
+    // does not publish (src/sim/runner.cpp) yields its default, a constant (LRM 9.15); a
+    // published one is a simulator option, known only when the simulation runs.
+    if (b == Builtin::Simparam && c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
+      std::string_view lit = text(ast_.mainToken(unwrap(NodeId(args[0]))));
+      std::string_view nm = lit.size() >= 2 ? lit.substr(1, lit.size() - 2) : lit;
+      static constexpr std::string_view kPublished[] = {"gdev", "gmin", "imax", "imelt", "scale", "shrink", "reltol", "simulatorSubversion", "simulatorVersion",
+                                                        "sourceScaleFactor", "tnom", "timeUnit", "timePrecision", "cwd", "module", "instance", "path"};
+      if (std::find(std::begin(kPublished), std::end(kPublished), nm) == std::end(kPublished)) return expr(unwrap(NodeId(args[1])), c);
+    }
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
                          : bi.cls == BuiltinClass::Noise ? "small-signal function `" : "system function `";
@@ -4445,6 +4457,12 @@ class Analyzer {
       uint32_t x = static_cast<uint32_t>(m_.extra.size());
       m_.extra.push_back(0);
       return addStmt(HStmtKind::Block, x, 0, 0, n);   // nothing runs
+    }
+    if (found == kNone32 && c_.ts.kind(tok) == TK::Identifier && c.mode == Ctx::Analog) {   // A.6.4: analog statements enable system tasks only
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("an enable of the user task `" + std::string(name) + "`").arg("an analog block")
+          .label("an analog statement enables only system tasks (LRM A.6.4, A.6.9)");
+      for (uint32_t a : argNodes) expr(NodeId(a), c);
+      return err();
     }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
@@ -5918,6 +5936,8 @@ class Analyzer {
           break;
         case NodeKind::FunctionDecl:
           functionDecl(n);
+          break;
+        case NodeKind::TaskDecl:   // a digital task (A.2.7): nothing of the analog program; an analog enable of it is refused
           break;
         case NodeKind::AliasParam:
           aliasDecl(n);

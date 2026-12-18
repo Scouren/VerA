@@ -31,6 +31,7 @@ class KernelHalf : public DigitalHalf {
   double read(uint32_t sig) override;
   double readPlane(uint32_t sig, int plane) override;
   double readSelect(uint32_t sig, int64_t first, int64_t last) override;
+  double readElement(uint32_t sig, uint32_t elem) override;
   void write(uint32_t sig, double v, uint64_t at) override;
   void writeNow(uint32_t sig, double v) override;
   void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) override;

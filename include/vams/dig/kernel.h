@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -466,6 +467,8 @@ struct Kernel : elab::ExprEval {
   // ---- run options ----
   uint64_t eventBudget = 50'000'000;    // statements a run may execute in one time step before it is ended as a runaway
   std::vector<std::string> plusargs;    // +name, +name=value
+  bool vamsFormats = false;             // Verilog-AMS: `%r` (9.4.7) in the format strings
+  std::function<bool()> macroProcess;   // a mixed-signal run: region 3b of each slot (Verilog-AMS 8.5.1; DigitalHalf::setMacroProcess)
 
   // ---- what the binder (src/run) adds to the design ----
   std::vector<ObjRt> objRt;            // per declaration

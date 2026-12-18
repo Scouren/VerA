@@ -375,10 +375,20 @@ struct Mixed {
     double t = static_cast<double>(k) * tick;
     return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
   }
-  void publishProbes() {
+  // LRM 8.4.3.2: a probe a digital process reads that changed at a solution: the monitor
+  // events of that time see it, also where nothing digital happens (an empty slot).
+  void publishProbes(double t) {
     std::span<const double> mem = cells.evaluated();
-    for (const MixedLinks::Link& l : links.probes)
-      if (l.cell < mem.size()) dig->writeNow(l.sig, mem[l.cell]);
+    bool moved = false;
+    lastProbe.resize(links.probes.size(), NAN);
+    for (size_t k = 0; k < links.probes.size(); ++k) {
+      const MixedLinks::Link& l = links.probes[k];
+      if (l.cell >= mem.size()) continue;
+      dig->writeNow(l.sig, mem[l.cell]);
+      if (!(mem[l.cell] == lastProbe[k])) moved = true;
+      lastProbe[k] = mem[l.cell];
+    }
+    if (moved) dig->touch(tickAtOrBefore(t));
   }
 
   // A tentative solution at t, from the last final one.
@@ -417,7 +427,7 @@ struct Mixed {
     xAcc = x;
     accInfo = pi;
     acc = t;
-    publishProbes();
+    publishProbes(t);
     if (first) {   // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
       std::span<const double> mem = cells.evaluated();
       for (size_t k = 0; k < links.outputs.size(); ++k)
@@ -460,6 +470,7 @@ struct Mixed {
     for (size_t k = 0; k < links.events.size(); ++k) delivered[k] = std::min(delivered[k], mem[links.events[k].cell]);
     return true;
   }
+  std::vector<double> lastProbe;
 
   bool accept(double t) {
     if (acc && *acc != t && !finish()) return false;
@@ -488,7 +499,10 @@ struct Mixed {
   bool runDigital(uint64_t horizon) {
     uint64_t k;
     while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      macroAtAcc = true;
       dig->runUntil(k);
+      macroAtAcc = false;
+      if (macroFailed) return false;
       if (dig->finished()) {
         stopRun = true;
         break;
@@ -521,8 +535,26 @@ struct Mixed {
   }
 
   // ---- one analysis ---------------------------------------------------------------------------
+  // LRM 8.5.1: the analog macro-process of a slot (3b) comes after its active, inactive and
+  // non-blocking update events and before its monitor events (4), so a $strobe or
+  // $monitor of that slot sees the solution. Only where the slot is at the analog time.
+  bool macroAtAcc = false, macroFailed = false;
+  bool macroProcess() {
+    if (!macroAtAcc || stopRun || !acc || macroFailed) return false;
+    if (!digitalChanged()) return false;
+    if (!solve(*acc)) {
+      macroFailed = true;
+      return false;
+    }
+    deliverEvents(true);
+    return true;
+  }
+
   bool analysisRun() {
     dig = options.makeDigital();
+    macroFailed = false;
+    lastProbe.clear();
+    dig->setMacroProcess([this] { return macroProcess(); });
     tick = dig->tick();
     if (!(tick > 0)) tick = 1e-9;
     publishSimParams();
@@ -556,7 +588,10 @@ struct Mixed {
         if (sync && !solve(target)) return false;
         uint64_t k;
         while (!stopRun && dig->nextTime(k) && k <= horizon) {
+          macroAtAcc = true;
           dig->runUntil(k);
+          macroAtAcc = false;
+          if (macroFailed) return false;
           if (dig->finished()) stopRun = true;
           if (digitalChanged() && acc && !solve(*acc)) return false;
         }

@@ -1,5 +1,6 @@
 // Display formatting of four-state values (see sim/logic_format.h).
 #include "vams/sim/logic_format.h"
+#include "vams/sim/format.h"
 
 #include <cmath>
 #include <cstdio>
@@ -257,7 +258,7 @@ struct Formatter {
         continue;
       }
       bool known = lower == 'd' || lower == 'b' || lower == 'o' || lower == 'h' || lower == 'x' || lower == 'c' || lower == 's' || lower == 'e' || lower == 'f' ||
-                   lower == 'g' || lower == 't' || lower == 'v' || lower == 'u' || lower == 'z';
+                   lower == 'g' || lower == 't' || lower == 'v' || lower == 'u' || lower == 'z' || (lower == 'r' && ctx.engineering);
       if (!known) {
         issue("unknown conversion `" + std::string(fmt.substr(start, i - start + 1)) + "` in a format string");
         out += fmt.substr(start, i - start + 1);
@@ -305,6 +306,11 @@ struct Formatter {
         case 't':
           time(a, s);
           break;
+        case 'r': {   // Verilog-AMS 9.4.7: engineering notation, the scale factors of 2.6.2
+          double r = a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, a.isSigned) : 0.0;
+          pad(out, formatEngineering(r), s.hasWidth ? s.width : 0, s.minus);
+          break;
+        }
         case 'v':
           strength(a);
           break;

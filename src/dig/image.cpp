@@ -249,7 +249,7 @@ void image(A& a, Kernel& k, ProgramInfo& info) {
   f(d.precision, d.anyTimescale, d.exprs, d.extra, d.consts, d.realConsts);
   f(k.objRt, k.routineRt, k.lvals, k.codes, k.eventControls, k.assigns, k.drivers, k.gates, k.messages, k.processes, k.processIsAlways);
   f(k.watchers, k.objDrivers, k.settleFirst, k.switches, k.objSwitches, k.timingChecks, k.paths, k.portPaths, k.pulseStyles, k.netDelays, k.paramConsts);
-  f(k.fio.sourceDir, k.plusargs, k.eventBudget);
+  f(k.fio.sourceDir, k.plusargs, k.eventBudget, k.vamsFormats);
   f(k.connectScope, k.driverUpdates, k.segregated);   // Verilog-AMS 9.22 (driver_access.cpp)
   // storage: the slots' sizes, and the values of the declarations elaboration initialised
   uint64_t nv = k.vals.size(), nr = k.reals.size();

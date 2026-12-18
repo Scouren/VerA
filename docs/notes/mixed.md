@@ -138,6 +138,14 @@ Semantics (VerA's, `research/interfaces.md` 5.1; LRM 7.3.6, 8.4, 8.5):
   first time after the event, else 0.
 * A `psweep` point is an analysis of its own with a fresh digital half; `//! sweep` is
   refused (77).
+* Region 3b (8.5.1, analog3): the solve a slot's digital activity causes runs inside the
+  slot, after its active, inactive and non-blocking update events and before its
+  `$strobe`s and `$monitor`s (`DigitalHalf::setMacroProcess`, `Kernel::macroProcess`,
+  called by `EventQueue::runUntil`), so they see that solution. A solution whose probes
+  (a digital read of `V(...)`) changed makes an empty slot at its time
+  (`DigitalHalf::touch`), so `$monitor` also reports at analog-only solutions (8.4.3.2).
+* `%r` (9.4.7) is a conversion of the digital formats of a Verilog-AMS design
+  (`LogicFormatContext::engineering`, `Kernel::vamsFormats`).
 
 A design is split only when it has digital content (processes, continuous assignments,
 primitives, `wire`/`reg`, named events, connect modules or rules). An analog hierarchy

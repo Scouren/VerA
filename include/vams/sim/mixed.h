@@ -59,6 +59,13 @@ class DigitalHalf {
   virtual void write(uint32_t sig, double v, uint64_t at) = 0; // assign at time `at` (>= now()), as an event
   virtual void writeNow(uint32_t sig, double v) = 0;           // assign at once, waking what waits on it
   virtual void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) = 0;         // a named event at time `at` (>= now())
+  // LRM 8.5.1 region 3b: called in every time slot once the active, inactive and
+  // non-blocking update events are done and before the monitor events ($strobe,
+  // $monitor); true when it may have scheduled events of this slot.
+  virtual void setMacroProcess(std::function<bool()> fn) { (void)fn; }
+  // A time slot at `at` (>= now()) with nothing in it: its monitor events see what the
+  // analog half published (LRM 8.4.3.2: $monitor at an analog-only solution).
+  virtual void touch(uint64_t at) { (void)at; }
 };
 
 // The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).

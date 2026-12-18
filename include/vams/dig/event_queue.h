@@ -91,6 +91,9 @@ class EventQueue {
           s.active.take(s.nba);
           continue;
         }
+        if constexpr (requires { client.macroProcess(); }) {   // Verilog-AMS 8.5.1 region 3b
+          if (client.macroProcess()) continue;
+        }
         if (!slots_[id].postponed.done()) {
           std::vector<Event> postponed;
           postponed.swap(slots_[id].postponed.items);

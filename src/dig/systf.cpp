@@ -187,6 +187,7 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
   uint32_t ms = scopes[scope].module;
   std::string libCell = ms < scopes.size() ? std::string(symText(scopes[ms].library)) + "." + std::string(symText(scopes[ms].moduleName)) : std::string();
   ctx.libraryCell = libCell;
+  ctx.engineering = vamsFormats;
   ctx.timeUnit = scopes[scope].timeUnit;
   ctx.precision = precision;
   ctx.timeFormatSet = timeFormatUnit != 127;

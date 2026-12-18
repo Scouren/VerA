@@ -56,6 +56,7 @@ struct LogicFormatContext {
   char radix = 'd';                // an operand with no conversion: d, b, o or h ($display, $displayb, ...)
   std::string_view hierName;       // %m
   std::string_view libraryCell;    // %l
+  bool engineering = false;        // %r: a real in engineering notation (Verilog-AMS 9.4.7; not IEEE 1364)
   // %t (17.3.2): the operand is a time in the caller's unit; with no $timeformat it is
   // shown in steps of the simulation precision, at least 20 characters wide.
   int timeUnit = 0;                // of the calling scope, a power of ten (seconds)

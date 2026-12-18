@@ -9,6 +9,7 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
          std::string& output, const elab::Options& eo)
     : elab::Elaborator(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
   eventBudget = o.eventBudget;
+  vamsFormats = eo.analogMath;   // Verilog-AMS
   plusargs = o.plusargs;
   fio.workDir = o.workDir;
   fio.sourceDir = o.sourceDir;

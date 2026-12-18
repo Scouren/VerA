@@ -1718,7 +1718,7 @@ class CfgFn {
         return;
       }
       case AOp::Call: {
-        domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
+        if (!(in.flags & ir::kTangent)) domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
         Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real);
         val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
         if (!real) return;
@@ -1823,8 +1823,9 @@ class CfgFn {
       case AOp::Mod:
       case AOp::Pow: {
         LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
-        if (op == AOp::Mod) domainCall(VAMS_DOMAIN_MOD, a, y);
-        if (op == AOp::Pow) domain(Builtin::Pow, a, y);
+        if (op == AOp::Mod && !(in.flags & ir::kTangent)) domainCall(VAMS_DOMAIN_MOD, a, y);   // not what autodiff added for a derivative:
+        if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);        // the interpreter never runs that
+
         const bool integer = in.type == Type::Integer;   // 32-bit two's complement (evalArith, base/int_semantics.h)
         switch (op) {
           case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
@@ -2072,6 +2073,7 @@ class CfgFn {
           if (w == 0 || (cls & argclass::kSigned)) flags = VAMS_ARG_SIGNED;
           width = static_cast<uint16_t>(w ? w : 32);
         }
+        if (a.c != kNone32 && (cls & argclass::kTime)) flags |= VAMS_ARG_TIME;   // a $monitor ignores a change of it alone (AmirMachine::argOf)
         if (constant) {
           real = m.consts[v->a];
           integer = std::isfinite(real) ? (std::isnan(real) ? 0 : real >= 9.2233720368547758e18 ? INT64_MAX : real <= -9.2233720368547758e18 ? INT64_MIN : static_cast<int64_t>(real)) : 0;
@@ -2258,6 +2260,7 @@ class CfgFn {
   }
   static bool domainChecked(const ir::Inst& in) {
     uint32_t fn;
+    if (in.flags & ir::kTangent) return false;
     switch (static_cast<AOp>(in.op)) {
       case AOp::Mod:
       case AOp::Pow: return true;
@@ -2339,7 +2342,7 @@ class CfgFn {
     auto arg = [&](size_t k) { return k < cells.size() ? value(i, cells[k]) : zero; };
     const bool real = in.type == Type::Real;
     if (isPureMath(bi)) {
-      domain(bi, arg(0), arg(1));
+      if (!(in.flags & ir::kTangent)) domain(bi, arg(0), arg(1));
       Math r = math(bi, arg(0), arg(1), real);
       val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
       if (!real) return;

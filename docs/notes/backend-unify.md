@@ -70,3 +70,56 @@ compiled path fell behind (`run.py --via=exe`: Verilog 1100 vs 1142 on main b60a
 | a loop past 200 000 000 instructions ends the evaluation ("evaluation did not finish ...", `VAMS_STATUS_RUNAWAY`) | cfg_kernel.cpp `backEdge` |
 | an executable takes every analog module, contributions or not (VA0904 only for libraries) | src/driver/compilation.cpp |
 | the batch lane loop copies its columns in a loop (a module with 8 876 memory cells took minutes in GVN) | cfg_kernel.cpp `emitLaneLoop` |
+
+## M3: the interpreter's remaining rules through vamssim (analog3 M12)
+
+| | where |
+|---|---|
+| domain errors (`sqrt`, `ln`, `log`, `ln1p`, `pow`, `asin`, `acos`, `acosh`, `atanh` outside their domain, `%` by 0): `vams_sys_domain_error` before the operation, in the point form, when `vams_env.domain_errors` is set (libvamstb sets it; OSDI and the contract do not) | cfg_kernel.cpp `domain`, `domainCall` |
+| a task of an analog initial block: `vams_sys_initial_task` (through `vams_dev_task_wrapped`) | cfg_kernel.cpp `sysTask` |
+| `$monitor` / `$fmonitor` end-of-body checks: the site in `what` bits 16..31, as AmirMachine::sysTask numbers it | cfg_kernel.cpp `sysTask` |
+| an effect keeps its flags when a pass rebuilds the body (`kInitialTask`, `kMonitorEmit` reached only the interpreter, which runs the unoptimised AMIR) | src/ir/amir_rebuild.h |
+
+## Scores
+
+`run.py --compare-via` (all fixtures through `--run`, every accepted one again through
+`--emit=exe` and its program; pass counts with the program's verdict where it ran):
+
+| | b60afb0 (before) | f609e86 (M1) | final (main 9a0bea5 merged) |
+|---|---|---|---|
+| Verilog | run 1142, exe 1100 | 1142 / 1142, 0 differ | 1142 / 1142, 0 differ |
+| Verilog-A | run 1369, exe 1340 | 1396 / 1340, 64 differ | 1506 / 1505, 1 differs (below) |
+| Verilog-AMS | run 385, exe 313 | 385 / 373, 14 differ | 415 / 415, 0 differ |
+| SPICE | 66 / 66 | | 68 / 68, 0 differ |
+
+(The final Verilog-A row is the snapshot run, 1506 / 1503 with 3 differing, plus the two
+fixes made after it, checked fixture by fixture: `pow_negative_base_runtime_exponent.va`
+and `monitor_ignores_abstime.va`.)
+
+The one fixture that differs: `verilog-a/ch04_expressions/modulo_integer_unused_zero.va`.
+An integer `%` by zero whose result nobody reads: `--run` interprets the AMIR as lowering
+produced it and fails the run (vams_sys_domain_error); the back end compiles the
+optimised AMIR, where DCE removed the `%` (it is `Pure`). The fix belongs to the AMIR
+passes: an op that can fail at run time (`%`, the domain-checked math functions, as the
+abi-osdi note says of `$simparam`) must not be removed as dead.
+
+## Limits
+
+* Node form (OSDI, the device contract library): port branch flows, keyed branches and
+  indirect branch assignments are still refused there (`cfgKernelGap(m, skip, false)`);
+  only executables (`eval_point`) have them.
+* A compiled program cannot load a VPI application (`--vpi` with `--emit=exe` is refused).
+* `build.sh` was updated for the new library layout but not run.
+
+## Changes outside the files of this branch's ownership
+
+| File | Change |
+|---|---|
+| `src/elab/design.cpp`, `include/vams/elab/design.h`, `src/elab/bind.cpp` | `collectReads` moved to `Design` (the kernel needs it without the elaborator) |
+| `include/vams/elab/systf.h`, `elaborator.h` | `kUserSys` at namespace scope |
+| `include/vams/elab/elaborator.h`, `src/elab/bind.cpp` | `paramConstsOut`: the binder records the parameter reads it folds (SDF LABEL) |
+| `src/mixed/run.cpp`, `mixed_impl.h` | `DigitalAdapter` over `dig::KernelHalf`; `mixedLinkPlan`, `mixedLinks`, `keepDigitalOutputs` shared with the back end |
+| `src/driver/compilation.cpp` | testbench embed: aliases, unknown names, nodesets; executables take every analog module |
+| `src/ir/amir_rebuild.h` | effects keep their flags |
+| `CMakeLists.txt`, `build.sh`, `check.sh` | `vamsdig` (with the SIMD hash kernels), `--exe-vs-run` step |
+| `tools/vamsc-test/main.cpp`, `tools/conformance/run.py` | `--exe-vs-run`; `--compare-via` |

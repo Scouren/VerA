@@ -915,15 +915,27 @@ struct Sim::VpiHost final : vpi::Host {
   bool attrsBuilt = false;
   void buildAttrs() {
     attrsBuilt = true;
+    auto specsOf = [&](uint32_t attrs, std::vector<uint32_t>& specs) {
+      for (uint32_t sp : s.ast.list(NodeId(attrs)))
+        if (s.kind(sp) == NodeKind::AttrSpec) specs.push_back(sp);
+    };
+    std::vector<std::pair<uint32_t, std::vector<uint32_t>>> found;
     for (uint32_t n = 1; n < s.ast.size(); ++n) {
       if (s.kind(n) != NodeKind::Attributed) continue;
       std::vector<uint32_t> specs;
       uint32_t t = n;
       while (s.kind(t) == NodeKind::Attributed) {   // (* a *) (* b *) item: a's, then b's
-        for (uint32_t sp : s.ast.list(NodeId(s.ast.lhs(NodeId(t)))))
-          if (s.kind(sp) == NodeKind::AttrSpec) specs.push_back(sp);
+        specsOf(s.ast.lhs(NodeId(t)), specs);
         t = s.ast.rhs(NodeId(t));
       }
+      found.emplace_back(t, std::move(specs));
+    }
+    for (auto [node, attrs] : s.ast.sideAttributes) {   // those the tree has no place for (parser)
+      std::vector<uint32_t> specs;
+      specsOf(attrs, specs);
+      found.emplace_back(node, std::move(specs));
+    }
+    for (auto& [t, specs] : found) {
       std::vector<uint32_t>& own = attrsOwn[t];
       if (specs.size() > own.size()) own = specs;   // the outermost wrapper holds them all
       // A declaration or assignment list: the attributes are each member's (3.8).
@@ -972,7 +984,24 @@ struct Sim::VpiHost final : vpi::Host {
       r.push_back({ob.node, ob.scope, false});
     } else {
       switch (o->type) {
-        case vpiPort: r.push_back({s.modulePorts[static_cast<uint32_t>(o->a)][o->b].node, static_cast<uint32_t>(o->a), false}); break;
+        case vpiPort: {
+        uint32_t sc = static_cast<uint32_t>(o->a);
+        const PortInfo& p = s.modulePorts[sc][o->b];
+        r.push_back({p.node, sc, false});
+        // The connection of the instance: `.name(...)` of the port, or the one in its position.
+        if (uint32_t inst = s.scopes[sc].instNode) {
+          uint32_t k = 0;
+          for (uint32_t c : s.ast.list(NodeId(inst))) {
+            uint32_t u = s.unwrap(c);
+            if (s.kind(u) == NodeKind::Range) continue;
+            bool named = s.kind(u) == NodeKind::PortConn;
+            if ((named && p.name.v && s.tokText(s.ast.mainToken(NodeId(u))) == s.symText(p.name)) || (!named && k == o->b))
+              r.push_back({u, s.scopes[sc].parent, false});
+            ++k;
+          }
+        }
+        break;
+      }
         case vpiContAssign: r.push_back({s.assigns[o->a].node, s.assigns[o->a].scope, false}); break;
         case vpiInitial:
         case vpiAlways: r.push_back({s.design.items[o->a].node, s.design.items[o->a].scope, false}); break;
@@ -3954,7 +3983,7 @@ void Sim::vpiRunError(uint32_t node, const std::string& what) {
   std::string file;
   int32_t line = 0;
   if (node) vpi->where(ast.firstToken(NodeId(node)), file, line);
-  Vpi::get().runError(vpiError, "RUN", what, file, line);
+  if (Vpi::get().runError(vpiError, "RUN", what, file, line) > 0) errorTaken = true;   // the application took it
 }
 
 void Sim::vpiStartOfSimulation() {

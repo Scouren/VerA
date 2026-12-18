@@ -49,6 +49,11 @@ struct Ast {
   enum : size_t { Kind, MainToken, Lhs, Rhs };
   MultiArray<NodeKind, uint32_t, uint32_t, uint32_t> nodes;
   std::vector<uint32_t> extra;
+  // Attribute instances where the tree has no Attributed node for them (an ANSI port
+  // declaration, a port connection, after a unary operator, a `?` or a function name):
+  // (the node they belong to, its Attributes). Read by the VPI (26.6.42); the rest of the
+  // compiler sees them as before (not at all).
+  std::vector<std::pair<uint32_t, uint32_t>> sideAttributes;
 
   uint32_t size() const { return nodes.size(); }
   NodeKind kind(NodeId n) const { return nodes.at<Kind>(n.v); }

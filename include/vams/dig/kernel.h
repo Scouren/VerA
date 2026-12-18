@@ -348,6 +348,7 @@ struct Waiter {
   bool isReal = false;
   uint32_t serial = 0;
   LogicVec last;
+  LogicVec lastIndex;     // @(arr[i]) of a named event array: the element waited on (9.7.3)
   double lastReal = 0.0;
   std::vector<std::shared_ptr<Frame>> frames;   // the frames the expression reads (automatic variables)
 };
@@ -589,6 +590,7 @@ struct Kernel : elab::ExprEval {
   void driveGate(uint32_t id, Bit v);
   void resolveNet(uint32_t obj, uint32_t elem);
   void runTimeError(uint32_t node, const std::string& what);
+  LogicVec eventIndex(uint32_t expr);   // the element indices of @(arr[i]) of a named event array
   void runTimeWarning(uint32_t node, const std::string& what);
   bool compiledVec(uint32_t expr, LogicVec& out);   // through the program's function for the expression, if any
   LogicVec evalNarrow(uint32_t expr);               // compiledVec, else evalVec
@@ -735,6 +737,7 @@ struct Kernel : elab::ExprEval {
 
   // ---- the VPI (src/vpi; Sim implements these) ----
   bool vpiOn = false;                             // an application is loaded
+  bool errorTaken = false;                        // report(): a VPI application's cbError took the error
   bool vpiWatching = false;                       // some value-change callback is registered
   bool vpiStmtWatching = false;                   // some cbStmt callback is registered
   virtual Value vpiCallFunction(const Expr& e);

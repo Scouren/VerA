@@ -215,8 +215,8 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   double* next = AT(double, inst, l->inst_state_next);
   for (uint32_t k = 0; k < states; ++k) prev[k] = info->prev_state ? info->prev_state[state_idx[k]] : 0.0;
   uint32_t status;
-  if (reactive) status = m->eval_nodes(x, row, cache, temperature, info->abstime, res, q, jr, jq, prev, next);
-  else status = m->eval_nodes_resist(x, row, cache, temperature, info->abstime, res, jr, prev, next);
+  if (reactive) status = m->eval_nodes(x, row, cache, temperature, info->abstime, res, q, jr, jq, prev, next, NULL);
+  else status = m->eval_nodes_resist(x, row, cache, temperature, info->abstime, res, jr, prev, next, NULL);
   if (info->next_state)
     for (uint32_t k = 0; k < states; ++k) info->next_state[state_idx[k]] = next[k];
   if (status & VAMS_STATUS_INDEX) {

@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <filesystem>
 #include <fstream>
+#include <optional>
 #include <thread>
 
 #include "vams/driver/session.h"
+#include "vams/run/amir_device.h"
 #include "vams/run/digital_run.h"
 #include "vams/run/runner.h"
 #include "vams/simd/kernels.h"
@@ -349,6 +352,37 @@ std::string statsReport(const Compilation& c) {
   return s;
 }
 
+namespace {
+// The testbench of the source an executable is built from (see compileRegistry), if the
+// source has one and its module is the executable's top. `vamsc --run` decides the same
+// things in runTestbench (src/run/run.cpp).
+std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<Compilation>>& units, const std::string& top, const Options& options, const std::string& diagnostics) {
+  if (units.empty()) return std::nullopt;
+  const Compilation& c = *units[0];
+  if (!c.root.valid() || c.language == Language::Verilog || options.inputs.empty()) return std::nullopt;
+  std::string_view text = c.sm.text(c.root);
+  auto parsed = parseTestbench(text);
+  if (parsed && !parsed->any) return std::nullopt;
+  size_t module = SIZE_MAX;   // the testbench's module: the last elaborated root
+  for (const InstanceNode& node : c.elab.nodes) {
+    if (node.parent != kNone32) continue;
+    for (size_t i = 0; i < c.hir.modules.size(); ++i)
+      if (c.hir.modules[i].name == node.moduleName) module = i;
+  }
+  if (module == SIZE_MAX || c.strings.str(c.hir.modules[module].name) != top) return std::nullopt;
+  TestbenchEmbed tb;
+  tb.text = std::string(text);
+  tb.input = options.inputs[0];
+  tb.title = std::filesystem::path(options.inputs[0]).stem().string();
+  tb.diagnostics = diagnostics;
+  for (const HModule& m : c.hir.modules)
+    if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
+  AmirDevice device(c, module);
+  for (const DeviceUnknown& u : device.unknowns()) tb.abstol.push_back(u.abstol);
+  return tb;
+}
+}  // namespace
+
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   if (options.help) {
     out += usageText();
@@ -481,7 +515,12 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       for (size_t i = 0; i < n; ++i) osdi.insert(osdi.end(), units[i]->osdiModels.begin(), units[i]->osdiModels.end());
       registry = compileOsdiRegistry(osdi, codegen, target);
     } else {
-      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target);
+      // An executable from a source with `//!` lines runs that testbench (runtime/vams_tb.cpp)
+      // and prints what `vamsc --run` prints: the testbench text, the unknowns' tolerances
+      // as the interpreter's device has them, and what the compiler printed.
+      std::optional<TestbenchEmbed> tb;
+      if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, err);
+      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr);
     }
     if (!registry.error.empty()) {
       err += "vamsc: " + registry.error + "\n";

@@ -1,0 +1,242 @@
+// libvamstb: the testbench of an executable built by `vamsc --emit=exe` from a source
+// with `//!` lines. The program runs that testbench on its compiled top model with the
+// reference runner of the run-time library (vams/sim/runner.h, part of vamssim), so it
+// prints what `vamsc --run` prints: the same runner, a compiled device instead of the
+// interpreter.
+//
+// CompiledDevice is the device interface (vams/sim/device.h) over a vams_model's point
+// form (eval_point, runtime/vams_model.h) and the run-time library's environment
+// (vams_env): one context, two states per operator site, the instance state.
+//
+// Only the standard library, vamssim and the two runtime headers: no compiler code.
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "vams/sim/device.h"
+#include "vams/sim/runner.h"
+#include "vams/sim/testbench.h"
+#include "vams_model.h"
+#include "vams_sim.h"
+
+namespace {
+
+using namespace vams;
+
+std::string shortest(double v) { return formatShortest(v); }
+vams_str view(const std::string& s) { return vams_str{s.data(), s.size()}; }
+std::string text(vams_str s) { return std::string(s.ptr ? s.ptr : "", s.len); }
+
+class CompiledDevice final : public Device {
+ public:
+  CompiledDevice(const vams_model* m, const vams_testbench* tb) : m_(m), U_(m->num_nets + m->num_flows) {
+    for (uint32_t i = 0; i < U_; ++i) {
+      DeviceUnknown u;
+      if (i < m->num_nets) {
+        u.kind = DeviceUnknown::Potential;
+        u.name = u.pos = m->net_names[i];
+      } else {
+        const vams_flow& f = m->flows[i - m->num_nets];
+        u.kind = DeviceUnknown::Flow;
+        u.name = m->node_names ? m->node_names[i] : "";
+        if (f.pos >= 0) u.pos = m->net_names[f.pos];
+        if (f.neg >= 0) u.neg = m->net_names[f.neg];
+      }
+      u.abstol = tb->abstol ? tb->abstol[i] : 0.0;
+      unknowns_.push_back(std::move(u));
+    }
+    for (uint32_t i = 0; i < m->num_params; ++i) {
+      DeviceParam p;
+      p.name = m->param_names[i];
+      p.type = m->param_info && (m->param_info[i].flags & VAMS_PARAM_INTEGER) ? DeviceParam::Integer : DeviceParam::Real;
+      p.defaultValue = p.value = m->param_defaults[i];
+      params_.push_back(std::move(p));
+    }
+    P_.assign(m->param_defaults, m->param_defaults + m->num_params);
+    given_.assign(m->num_params + 1, 0);
+    prev_.assign(m->point_num_state + 1, 0.0);
+    if (m->state_init) std::copy_n(m->state_init, m->point_num_state, prev_.begin());
+    next_ = prev_;
+    acc_.assign(m->num_op_sites, vams_op_state{});
+    nextOps_.assign(m->num_op_sites, vams_op_state{});
+    ctx_ = vams_ctx_new();
+    std::string cell = std::string("work.") + m->name;
+    vams_ctx_set_names(ctx_, vams_str{m->name, std::strlen(m->name)}, view(cell));
+    env_.step = &step_;
+    env_.ctx = ctx_;
+    env_.op_acc = acc_.data();
+    env_.op_next = nextOps_.data();
+    env_.param_given = given_.data();
+  }
+  ~CompiledDevice() override {
+    for (auto* v : {&acc_, &nextOps_})
+      for (vams_op_state& s : *v) vams_op_state_free(&s);
+    vams_ctx_free(ctx_);
+  }
+
+  std::string_view moduleName() const override { return m_->name; }
+  std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
+  std::span<const DeviceParam> params() const override { return params_; }
+
+  // The card: the defaults, then the settings. A default that depends on another parameter
+  // keeps the value it has with the defaults (the descriptor holds constants only).
+  bool bind(std::span<const ParamSetting> settings, std::string& report) override {
+    std::vector<double> values(m_->param_defaults, m_->param_defaults + m_->num_params);
+    std::vector<uint8_t> given(m_->num_params + 1, 0);
+    for (const ParamSetting& s : settings)
+      for (uint32_t i = 0; i < m_->num_params; ++i) {
+        if (s.name != m_->param_names[i]) continue;
+        if (s.isString) {
+          report += "error: parameter `" + s.name + "` takes a number\n";
+          return false;
+        }
+        values[i] = params_[i].type == DeviceParam::Integer ? static_cast<double>(std::llround(s.value)) : s.value;
+        given[i] = 1;
+      }
+    bool ok = true;
+    for (uint32_t i = 0; i < m_->num_params; ++i) {
+      if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE)) continue;
+      const vams_param_info& r = m_->param_info[i];
+      double v = values[i];
+      bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo, hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
+      if (lo && hi) continue;
+      std::string shown = params_[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : shortest(v);
+      report += "error[VA0403]: value " + shown + " of parameter `" + params_[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
+                shortest(r.lo) + ":" + shortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
+      ok = false;
+    }
+    if (!ok) return false;
+    P_ = values;
+    given_ = given;
+    env_.param_given = given_.data();
+    for (uint32_t i = 0; i < m_->num_params; ++i) {
+      params_[i].value = values[i];
+      params_[i].given = given[i] != 0;
+    }
+    return true;
+  }
+
+  void setSimParams(std::span<const SimParam> table) override {
+    vams_ctx_clear_simparams(ctx_);
+    for (const SimParam& sp : table) {
+      if (sp.isString) vams_ctx_set_simparam_str(ctx_, view(sp.name), view(sp.text));
+      else vams_ctx_set_simparam(ctx_, view(sp.name), sp.value);
+    }
+  }
+
+  void eval(const DevicePoint& p, DeviceResult& r) override {
+    step_.abstime = p.abstime;
+    step_.dt = p.dt;
+    step_.t_accepted = tAccepted_;
+    step_.temperature = p.temperature;
+    step_.has_accepted = hasAccepted_;
+    step_.initial_step = p.initialStep;
+    step_.final_step = p.finalStep;
+    step_.analysis = static_cast<uint8_t>(p.analysis);
+    step_.iteration = p.iteration;
+    std::string where(p.reportAt), name(p.analysisName);
+    vams_ctx_set_report_at(ctx_, view(where));
+    vams_ctx_set_analysis_name(ctx_, view(name));
+    r.residual.assign(U_, 0.0);
+    r.jacobian.assign(size_t(U_) * U_, 0.0);
+    std::vector<double> x(p.x.begin(), p.x.end());
+    x.resize(U_, 0.0);
+    uint32_t status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+    if (!p.tangents) r.jacobian.clear();
+    vams_outcome o = vams_ctx_outcome(ctx_);
+    r.text = text(vams_ctx_text(ctx_));
+    r.debugText = text(vams_ctx_debug_text(ctx_));
+    r.messages.clear();
+    for (uint32_t k = 0; k < vams_ctx_message_count(ctx_); ++k) r.messages.push_back(text(vams_ctx_message(ctx_, k)));
+    if (status & VAMS_STATUS_UNSETTLED) r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in 8 passes");
+    r.finish = o.finish;
+    r.stop = o.stop;
+    r.fatal = o.fatal;
+    r.discontinuity = o.discontinuity;
+    r.errors = o.errors;
+    r.boundStep = o.bound_step;
+    r.retryAt = env_.retry_at;
+    r.breakpoint = env_.breakpoint;
+    r.limited = false;
+    r.failure = text(vams_ctx_failure(ctx_));
+    if ((status & VAMS_STATUS_INDEX) && r.failure.empty()) r.failure = "an array index is outside its variable";
+    tEval_ = p.abstime;
+  }
+
+  void accept() override {
+    prev_ = next_;
+    for (size_t k = 0; k < acc_.size(); ++k) vams_op_state_copy(&acc_[k], &nextOps_[k]);
+    vams_ctx_accept(ctx_);
+    tAccepted_ = tEval_;
+    hasAccepted_ = true;
+  }
+
+  void reset() override {
+    std::fill(prev_.begin(), prev_.end(), 0.0);
+    if (m_->state_init) std::copy_n(m_->state_init, m_->point_num_state, prev_.begin());
+    next_ = prev_;
+    for (auto* v : {&acc_, &nextOps_})
+      for (vams_op_state& s : *v) {
+        vams_op_state_free(&s);
+        s = vams_op_state{};
+      }
+    vams_ctx_reset(ctx_);
+    tAccepted_ = tEval_ = 0.0;
+    hasAccepted_ = false;
+  }
+
+ private:
+  const vams_model* m_;
+  uint32_t U_;
+  std::vector<DeviceUnknown> unknowns_;
+  std::vector<DeviceParam> params_;
+  std::vector<double> P_, prev_, next_;
+  std::vector<uint8_t> given_;
+  std::vector<vams_op_state> acc_, nextOps_;
+  vams_ctx* ctx_ = nullptr;
+  vams_env env_{};
+  vams_step step_{};
+  double tAccepted_ = 0.0, tEval_ = 0.0;
+  bool hasAccepted_ = false;
+};
+
+}  // namespace
+
+// `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
+extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
+  std::string out, err;
+  int status = 0;
+  RunOptions ro;
+  ro.title = tb->title;
+  for (int a = 1; a < argc; ++a) {
+    std::string arg = argv[a];
+    if (arg == "--param" && a + 1 < argc) arg = "--param=" + std::string(argv[++a]);
+    size_t eq = arg.find('=', 8);
+    if (!arg.starts_with("--param=") || eq == std::string::npos) {
+      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]...\n", argv[0]);
+      return kRunUsage;
+    }
+    ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));
+  }
+  auto parsed = parseTestbench(tb->text);
+  if (!parsed) {
+    err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
+    status = kRunUsage;
+  } else if (!parsed->unsupported.empty()) {
+    status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
+  } else if (tb->unsupported) {
+    status = runUnsupported(err, tb->unsupported);
+  } else {
+    CompiledDevice device(m, tb);
+    status = runDevice(device, *parsed, ro, out, err);
+  }
+  std::fwrite(out.data(), 1, out.size(), stdout);
+  std::fflush(stdout);
+  if (tb->diagnostics) std::fputs(tb->diagnostics, stderr);
+  std::fwrite(err.data(), 1, err.size(), stderr);
+  return status;
+}

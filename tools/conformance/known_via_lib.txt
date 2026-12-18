@@ -1,16 +1,3 @@
 # run.py --compare-via --via=lib --known tools/conformance/known_via_lib.txt: fixtures whose verdict
 # differs between `vamsc --run` and the program running its testbench through the contract library.
 # Rules: docs/notes/backend-lib.md ("What both libraries do differently from the runner").
-verilog-a/annex_c_analog_subset/analog_context_system_functions.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision_conditional.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision_host.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision_override.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/wide_unsigned_compare_extends_each_operand.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch09_system_tasks/clog2_unsigned_width.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch09_system_tasks/conversion_functions.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch09_system_tasks/numeric_string_local_width.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch09_system_tasks/numeric_string_width.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch09_system_tasks/realtobits.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch03_data_types/integer_parameter_precision_derive.va  the library route does not compute local parameters that depend on the card (`//! param word`, `realbase`) again: they keep their compile-time defaults (analog3)

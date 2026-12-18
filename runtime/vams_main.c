@@ -485,7 +485,13 @@ int main(int argc, char** argv) {
         if (strlen(name) == len && strncmp(name, arg, len) == 0) V[i] = value, found = 1;
       }
       for (uint32_t i = 0; i < params; ++i)
-        if (strlen(m->param_names[i]) == len && strncmp(m->param_names[i], arg, len) == 0) P[i] = value, found = 1;
+        if (strlen(m->param_names[i]) == len && strncmp(m->param_names[i], arg, len) == 0) {
+          P[i] = value, found = 1;
+          if (m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG)) { /* a 64-bit integer: its bits (VAMS_PARAM_LONG) */
+            long long k = strtoll(eq + 1, NULL, 0);
+            memcpy(&P[i], &k, sizeof k);
+          }
+        }
       if (len == 12 && strncmp(arg, "$temperature", len) == 0) temperature = value, found = 1;
       if (len == 8 && strncmp(arg, "$abstime", len) == 0) abstime = value, found = 1;
       if (!found) {

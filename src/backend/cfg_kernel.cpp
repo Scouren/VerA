@@ -51,6 +51,7 @@
 // EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <numbers>
@@ -133,6 +134,19 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 
 }  // namespace
 
+// The ops a value of Type::Long (a 64-bit integer, its bits in the double slot) may come
+// from in the CFG kernels: the arithmetic, comparison, logic and bitwise ops (CfgFn::
+// longArith), and what only moves the slot.
+bool cfgLongOp(AOp op) {
+  switch (op) {
+    case AOp::Const: case AOp::Param: case AOp::ParamIn: case AOp::Select: case AOp::Phi: case AOp::Arg: case AOp::Load:
+    case AOp::Neg: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
+    case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
+    case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt: case AOp::Bitcast: return true;
+    default: return false;
+  }
+}
+
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm) {
   (void)pointForm;   // the point form and the node form compile the same modules
   for (const ir::Inst& inst : m.body.insts) {
@@ -147,13 +161,13 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
-      case AOp::Shl:       // Type::Long (analog3; lang-analog.md "For the back end")
+      case AOp::Shl:       // Type::Long (analog3; lang-analog.md "For the back end"): CfgFn::longArith
       case AOp::LShr:
       case AOp::AShr:
       case AOp::Cvt:
-      case AOp::Bitcast: return "a 64-bit integer value";
+      case AOp::Bitcast: break;
       default:
-        if (inst.type == Type::Long) return "a 64-bit integer value";
+        if (inst.type == Type::Long && !cfgLongOp(op)) return "a 64-bit integer value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
         if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn && op != AOp::Load)
@@ -664,7 +678,7 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
-      case AOp::Shl:       // Type::Long (analog3): refused by cfgKernelGap
+      case AOp::Shl:       // Type::Long: integers, no derivative
       case AOp::LShr:
       case AOp::AShr:
       case AOp::Cvt:
@@ -1632,7 +1646,15 @@ class CfgFn {
     tan_[i].clear();
     for (uint32_t u : D.dep[i]) tan_[i].push_back(make(u));
   }
-  LLVMValueRef truth(uint32_t user, uint32_t id) { return LLVMBuildFCmp(b, LLVMRealUNE, value(user, id), zero, ""); }   // C's `v != 0.0`
+  LLVMValueRef truth(uint32_t user, uint32_t id) {   // C's `v != 0.0`; a 64-bit integer's bits not all 0
+    if (isLong(id)) return LLVMBuildICmp(b, LLVMIntNE, longOf(value(user, id)), x.ci64(0), "");
+    return LLVMBuildFCmp(b, LLVMRealUNE, value(user, id), zero, "");
+  }
+  // Type::Long: the 64 bits of a two's complement integer in the double slot (base/int_semantics.h).
+  bool isLong(uint32_t id) const { return id < body.insts.size() && body.insts[id].type == Type::Long; }
+  LLVMValueRef longOf(LLVMValueRef slot) { return LLVMBuildBitCast(b, slot, x.i64, ""); }
+  LLVMValueRef longSlot(LLVMValueRef v) { return LLVMBuildBitCast(b, v, x.f64, ""); }
+  LLVMValueRef longFlag(LLVMValueRef flag) { return longSlot(LLVMBuildZExt(b, flag, x.i64, "")); }
   LLVMValueRef number(LLVMValueRef flag) { return LLVMBuildUIToFP(b, flag, x.f64, ""); }                                // a C comparison as 0.0 / 1.0
   // d(out)/dx = ka * d(a)/dx [+ kb * d(c)/dx]: the interpreter's `lin`.
   void lin(uint32_t i, uint32_t a, LLVMValueRef ka, uint32_t c = kNone32, LLVMValueRef kb = nullptr) {
@@ -1720,6 +1742,113 @@ class CfgFn {
     LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), types, 2);
     LLVMTypeRef param = x.f64;
     return LLVMBuildCall2(b, LLVMFunctionType(x.i64, &param, 1, 0), f, &v, 1, "");
+  }
+
+  // realToInt32: rounded half away from zero, saturating, NaN 0 (as a double).
+  LLVMValueRef realToInt32(LLVMValueRef v) {
+    LLVMValueRef r = intrinsic("llvm.round", v);
+    r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
+    return select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
+  }
+  // realToInt64 (i64): rounded half away from zero, saturating, NaN 0 (llvm.fptosi.sat).
+  LLVMValueRef realToInt64(LLVMValueRef v) { return bits(intrinsic("llvm.round", v)); }
+
+  // Type::Long arithmetic, comparison, logic (evalLong, base/int_semantics.h): i64 operations
+  // on the bits of the slots, wrapping; a comparison or logic op gives Long 0 or 1. False:
+  // not such an op (it moves the slot: const, param, select, phi, arg, load).
+  bool longArith(uint32_t i, const ir::Inst& in) {
+    const AOp op = static_cast<AOp>(in.op);
+    auto A = [&] { return longOf(value(i, in.a)); };
+    auto Y = [&] { return longOf(value(i, in.b)); };
+    auto cmp = [&](LLVMIntPredicate p) { return longFlag(LLVMBuildICmp(b, p, A(), Y(), "")); };
+    LLVMValueRef zero64 = x.ci64(0), one64 = x.ci64(1), r = nullptr;
+    switch (op) {
+      case AOp::Neg: r = LLVMBuildSub(b, zero64, A(), ""); break;
+      case AOp::LogNot: return val_[i] = longFlag(LLVMBuildICmp(b, LLVMIntEQ, A(), zero64, "")), true;
+      case AOp::BitNot: r = LLVMBuildNot(b, A(), ""); break;
+      case AOp::Add: r = LLVMBuildAdd(b, A(), Y(), ""); break;
+      case AOp::Sub: r = LLVMBuildSub(b, A(), Y(), ""); break;
+      case AOp::Mul: r = LLVMBuildMul(b, A(), Y(), ""); break;
+      case AOp::Div:
+      case AOp::Mod: {   // by 0: 0; by -1: 0 - x (div), 0 (mod); no trap
+        LLVMValueRef a = A(), y = Y();
+        LLVMValueRef special = LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, y, zero64, ""), LLVMBuildICmp(b, LLVMIntEQ, y, x.ci64(~uint64_t(0)), ""), "");
+        LLVMValueRef safe = LLVMBuildSelect(b, special, one64, y, "");
+        LLVMValueRef q = op == AOp::Div ? LLVMBuildSDiv(b, a, safe, "") : LLVMBuildSRem(b, a, safe, "");
+        LLVMValueRef alt = op == AOp::Div ? LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, y, zero64, ""), zero64, LLVMBuildSub(b, zero64, a, ""), "") : zero64;
+        r = LLVMBuildSelect(b, special, alt, q, "");
+        break;
+      }
+      case AOp::Pow: r = LLVMBuildCall2(b, powInt64Type(), powInt64(), std::array<LLVMValueRef, 2>{A(), Y()}.data(), 2, ""); break;
+      case AOp::CmpLt: return val_[i] = cmp(LLVMIntSLT), true;
+      case AOp::CmpLe: return val_[i] = cmp(LLVMIntSLE), true;
+      case AOp::CmpGt: return val_[i] = cmp(LLVMIntSGT), true;
+      case AOp::CmpGe: return val_[i] = cmp(LLVMIntSGE), true;
+      case AOp::CmpEq: return val_[i] = cmp(LLVMIntEQ), true;
+      case AOp::CmpNe: return val_[i] = cmp(LLVMIntNE), true;
+      case AOp::LogAnd: return val_[i] = longFlag(LLVMBuildAnd(b, truth(i, in.a), truth(i, in.b), "")), true;
+      case AOp::LogOr: return val_[i] = longFlag(LLVMBuildOr(b, truth(i, in.a), truth(i, in.b), "")), true;
+      case AOp::BitAnd: r = LLVMBuildAnd(b, A(), Y(), ""); break;
+      case AOp::BitOr: r = LLVMBuildOr(b, A(), Y(), ""); break;
+      case AOp::BitXor: r = LLVMBuildXor(b, A(), Y(), ""); break;
+      case AOp::Shl:
+      case AOp::LShr:
+      case AOp::AShr: {   // the count unsigned; 64 or more vacates every bit (ashr: the sign)
+        LLVMValueRef a = A(), n = Y();
+        LLVMValueRef wide = LLVMBuildICmp(b, LLVMIntUGE, n, x.ci64(64), "");
+        LLVMValueRef k = LLVMBuildAnd(b, n, x.ci64(63), "");
+        LLVMValueRef s = op == AOp::Shl ? LLVMBuildShl(b, a, k, "") : op == AOp::LShr ? LLVMBuildLShr(b, a, k, "") : LLVMBuildAShr(b, a, k, "");
+        LLVMValueRef vacated = op == AOp::AShr ? LLVMBuildAShr(b, a, x.ci64(63), "") : zero64;
+        r = LLVMBuildSelect(b, wide, vacated, s, "");
+        break;
+      }
+      default: return false;
+    }
+    val_[i] = longSlot(r);
+    return true;
+  }
+  // powInt64 (base/int_semantics.h) as a function of the unit: square and multiply.
+  LLVMTypeRef powInt64Type() {
+    std::array<LLVMTypeRef, 2> p{x.i64, x.i64};
+    return LLVMFunctionType(x.i64, p.data(), 2, 0);
+  }
+  LLVMValueRef powInt64() {
+    if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vamsc_pow_i64")) return f;
+    LLVMValueRef f = LLVMAddFunction(x.mod, "vamsc_pow_i64", powInt64Type());
+    LLVMSetLinkage(f, LLVMInternalLinkage);
+    x.attr(f, LLVMAttributeFunctionIndex, "nounwind");
+    LLVMBuilderRef fb = LLVMCreateBuilderInContext(x.c);
+    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, f, "entry"), neg = LLVMAppendBasicBlockInContext(x.c, f, "negative"),
+                      loop = LLVMAppendBasicBlockInContext(x.c, f, "loop"), done = LLVMAppendBasicBlockInContext(x.c, f, "done");
+    LLVMValueRef X = LLVMGetParam(f, 0), Y = LLVMGetParam(f, 1), zero64 = x.ci64(0), one64 = x.ci64(1);
+    LLVMPositionBuilderAtEnd(fb, entry);
+    LLVMBuildCondBr(fb, LLVMBuildICmp(fb, LLVMIntSLT, Y, zero64, ""), neg, loop);
+    LLVMPositionBuilderAtEnd(fb, neg);   // 1 ** y = 1; -1 ** y = +-1; else 0
+    LLVMValueRef odd = LLVMBuildICmp(fb, LLVMIntNE, LLVMBuildAnd(fb, Y, one64, ""), zero64, "");
+    LLVMValueRef minus = LLVMBuildSelect(fb, odd, x.ci64(~uint64_t(0)), one64, "");
+    LLVMBuildRet(fb, LLVMBuildSelect(fb, LLVMBuildICmp(fb, LLVMIntEQ, X, one64, ""), one64,
+                                     LLVMBuildSelect(fb, LLVMBuildICmp(fb, LLVMIntEQ, X, x.ci64(~uint64_t(0)), ""), minus, zero64, ""), ""));
+    LLVMPositionBuilderAtEnd(fb, loop);
+    LLVMValueRef result = LLVMBuildPhi(fb, x.i64, "result"), base = LLVMBuildPhi(fb, x.i64, "base"), e = LLVMBuildPhi(fb, x.i64, "e");
+    LLVMValueRef more = LLVMBuildICmp(fb, LLVMIntNE, e, zero64, "");
+    LLVMValueRef bit = LLVMBuildICmp(fb, LLVMIntNE, LLVMBuildAnd(fb, e, one64, ""), zero64, "");
+    LLVMValueRef nextResult = LLVMBuildSelect(fb, bit, LLVMBuildMul(fb, result, base, ""), result, "");
+    LLVMValueRef nextBase = LLVMBuildMul(fb, base, base, ""), nextE = LLVMBuildLShr(fb, e, one64, "");
+    LLVMValueRef r0 = one64;
+    LLVMAddIncoming(result, &r0, &entry, 1);
+    LLVMAddIncoming(result, &nextResult, &loop, 1);
+    LLVMAddIncoming(base, &X, &entry, 1);
+    LLVMAddIncoming(base, &nextBase, &loop, 1);
+    LLVMAddIncoming(e, &Y, &entry, 1);
+    LLVMAddIncoming(e, &nextE, &loop, 1);
+    LLVMBuildCondBr(fb, LLVMBuildICmp(fb, LLVMIntNE, nextE, zero64, ""), loop, done);
+    LLVMPositionBuilderAtEnd(fb, done);
+    LLVMValueRef out = LLVMBuildPhi(fb, x.i64, "pow");
+    LLVMAddIncoming(out, &nextResult, &loop, 1);
+    (void)more;
+    LLVMBuildRet(fb, out);
+    LLVMDisposeBuilder(fb);
+    return f;
   }
 
   // The value of a pure built-in (evalBuiltin, evalBuiltinN) and its partial derivatives
@@ -1852,6 +1981,7 @@ class CfgFn {
   void inst(uint32_t i, const ir::Inst& in) {
     const AOp op = static_cast<AOp>(in.op);
     const bool real = in.type == Type::Real;
+    if (in.type == Type::Long && longArith(i, in)) return;
     switch (op) {
       case AOp::Phi:
       case AOp::Br:
@@ -1860,6 +1990,10 @@ class CfgFn {
       case AOp::Const:
         if (in.type == Type::String) {
           val_[i] = stringConstant(m.strings[static_cast<size_t>(m.consts[in.a])]);
+          return;
+        }
+        if (in.type == Type::Long) {   // the bits, exactly (a NaN pattern stays itself)
+          val_[i] = LLVMConstBitCast(LLVMConstInt(x.i64, std::bit_cast<uint64_t>(m.consts[in.a]), 0), x.f64);
           return;
         }
         val_[i] = c(m.consts[in.a]);
@@ -2032,15 +2166,9 @@ class CfgFn {
       // ---- piecewise constant: no derivative ---------------------------------------------------
       case AOp::LogNot: val_[i] = number(LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.a), zero, "")); return;
       case AOp::BitNot: val_[i] = LLVMBuildSIToFP(b, LLVMBuildNot(b, bits(value(i, in.a)), ""), x.f64, ""); return;
-      case AOp::RealToInt: {   // integer: rounded, saturating, NaN 0 (realToInt32)
-        LLVMValueRef r = intrinsic("llvm.round", value(i, in.a));
-        if (in.type == Type::Integer) {
-          r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
-          r = select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
-        }
-        val_[i] = r;
+      case AOp::RealToInt:   // integer: rounded, saturating, NaN 0 (realToInt32)
+        val_[i] = in.type == Type::Integer ? realToInt32(value(i, in.a)) : intrinsic("llvm.round", value(i, in.a));
         return;
-      }
       case AOp::CmpLt: return compare(i, in, LLVMRealOLT);
       case AOp::CmpLe: return compare(i, in, LLVMRealOLE);
       case AOp::CmpGt: return compare(i, in, LLVMRealOGT);
@@ -2080,16 +2208,26 @@ class CfgFn {
         return;
       case AOp::ParamCheck: {
         if (!setup()) return fail("a parameter set-up op in a main body");
-        LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.b), zero, ""), x.i8, "");
+        LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildNot(b, truth(i, in.b), ""), x.i8, "");
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
       case AOp::ContribIndirect: return contributeIndirect(in);
-      case AOp::Shl:       // Type::Long (analog3): refused by cfgKernelGap
+      case AOp::Shl:   // of Type::Long only: longArith
       case AOp::LShr:
-      case AOp::AShr:
-      case AOp::Cvt:
-      case AOp::Bitcast: return fail("a 64-bit integer value");
+      case AOp::AShr: return fail("a shift of a value that is no 64-bit integer");
+      case AOp::Cvt: {   // evalConvert
+        const Type from = body.insts[in.a].type;
+        LLVMValueRef v = value(i, in.a);
+        if (from == in.type) val_[i] = v;
+        else if (in.type == Type::Long) val_[i] = longSlot(from == Type::Real ? realToInt64(v) : LLVMBuildFPToSI(b, wrap32(v), x.i64, ""));
+        else if (in.type == Type::Integer && from == Type::Long) val_[i] = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, longOf(v), x.i32, ""), x.f64, "");
+        else if (in.type == Type::Integer) val_[i] = realToInt32(v);
+        else if (in.type == Type::Real && from == Type::Long) val_[i] = LLVMBuildSIToFP(b, longOf(v), x.f64, "");
+        else val_[i] = v;
+        return;
+      }
+      case AOp::Bitcast: val_[i] = value(i, in.a); return;   // Real <-> Long: the same 64 bits
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -2245,6 +2383,20 @@ class CfgFn {
             if (!strs) strs = buffer(BufStrs, strTy, cells.size(), "strs");
             LLVMSetAlignment(LLVMBuildStore(b, sv, LLVMBuildGEP2(b, strTy, strs, &index, 1, "")), 8);
           }
+        }
+      } else if (a.type == Type::Long) {   // the 64 bits as the integer (AmirMachine::argOf); a wider value is them sign-extended
+        uint32_t w = cls & argclass::kBitsMask;
+        kind = VAMS_ARG_INTEGER;
+        if (w == 0 || (cls & argclass::kSigned)) flags = VAMS_ARG_SIGNED;
+        width = static_cast<uint16_t>(w ? w : 64);
+        if (a.c != kNone32 && (cls & argclass::kTime)) flags |= VAMS_ARG_TIME;
+        if (constant) {
+          integer = std::bit_cast<int64_t>(m.consts[v->a]);
+          real = static_cast<double>(integer);
+        } else {
+          dynamic = 3;   // runtime/vams_device.c assemble: num[k] holds the bits
+          if (!nums) nums = buffer(BufNums, x.f64, cells.size(), "nums");
+          storeAt(value(i, cells[k]), nums, k);
         }
       } else {
         if (a.type == Type::Integer) {

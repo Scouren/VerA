@@ -46,6 +46,7 @@ bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std:
         return false;
       }
       if (s.isString) card.texts[i] = s.text;
+      else if (isLongParam(m, i)) card.values[i] = s.value;   // the number (the adapters take its bits: longBits)
       else if (params[i].type == DeviceParam::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
         card.values[i] = s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
                          : std::isnan(s.value)                                     ? 0.0
@@ -96,8 +97,8 @@ class CompiledDevice final : public Device {
       DeviceParam p;
       p.name = m->param_names[i];
       uint32_t f = m->param_info ? m->param_info[i].flags : 0u;
-      p.type = (f & VAMS_PARAM_STRING) ? DeviceParam::String : (f & VAMS_PARAM_INTEGER) ? DeviceParam::Integer : DeviceParam::Real;
-      p.defaultValue = p.value = m->param_defaults[i];
+      p.type = (f & VAMS_PARAM_STRING) ? DeviceParam::String : (f & (VAMS_PARAM_INTEGER | VAMS_PARAM_LONG)) ? DeviceParam::Integer : DeviceParam::Real;
+      p.defaultValue = p.value = (f & VAMS_PARAM_LONG) ? tb::longNumber(m->param_defaults[i]) : m->param_defaults[i];
       if (m->param_text_defaults && m->param_text_defaults[i]) p.defaultText = p.text = m->param_text_defaults[i];
       params_.push_back(std::move(p));
     }
@@ -155,6 +156,8 @@ class CompiledDevice final : public Device {
     std::vector<double> values = std::move(card.values);
     std::vector<std::string> texts = std::move(card.texts);
     std::vector<uint8_t> given = std::move(card.given);
+    for (uint32_t i = 0; i < n; ++i)
+      if (given[i] && tb::isLongParam(m_, i)) values[i] = tb::longBits(values[i]);
     env_.mfactor = card.mfactor;
     std::vector<std::string> outText(n);
     if (m_->param_setup) {
@@ -172,7 +175,7 @@ class CompiledDevice final : public Device {
       bool ok = true;
       for (uint32_t i = 0; i < n; ++i) {
         if (!refused[i]) continue;
-        report += rangeError(i, result[i]);
+        report += rangeError(i, tb::isLongParam(m_, i) ? tb::longNumber(result[i]) : result[i]);
         ok = false;
       }
       if (!ok) return false;
@@ -187,13 +190,17 @@ class CompiledDevice final : public Device {
           same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] && settings[j].value == tb_->card_setting_values[at + j];
         if (same) bound = tb_->card_values + size_t(k) * n;
       }
-      if (bound) values.assign(bound, bound + n);
+      if (bound) {
+        values.assign(bound, bound + n);   // numbers, as the interpreter's device reports them
+        for (uint32_t i = 0; i < n; ++i)
+          if (tb::isLongParam(m_, i)) values[i] = tb::longBits(values[i]);
+      }
       bool ok = true;
       for (uint32_t i = 0; i < n; ++i) {
         outText[i] = given[i] ? texts[i] : m_->param_text_defaults && m_->param_text_defaults[i] ? m_->param_text_defaults[i] : "";
         if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE) || params_[i].type == DeviceParam::String) continue;
         const vams_param_info& r = m_->param_info[i];
-        double v = values[i];
+        double v = tb::isLongParam(m_, i) ? tb::longNumber(values[i]) : values[i];
         bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo, hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
         if (lo && hi) continue;
         report += rangeError(i, v);
@@ -211,7 +218,7 @@ class CompiledDevice final : public Device {
     env_.param_given = given_.data();
     env_.param_text = textPtr_.data();
     for (uint32_t i = 0; i < n; ++i) {
-      params_[i].value = values[i];
+      params_[i].value = tb::isLongParam(m_, i) ? tb::longNumber(values[i]) : values[i];
       params_[i].text = text_[i];
       params_[i].given = given[i] != 0;
     }

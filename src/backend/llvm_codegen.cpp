@@ -1018,6 +1018,7 @@ ParamInfo paramInfo_(const HModule* h, uint32_t i) {
   if (!h || i >= h->params.size()) return p;
   const HParam& hp = h->params[i];
   if (hp.type == Type::Integer) p.flags |= VAMS_PARAM_INTEGER;
+  if (hp.type == Type::Long) p.flags |= VAMS_PARAM_LONG;
   if (hp.type == Type::String) p.flags |= VAMS_PARAM_STRING;
   if (hp.range.present) {
     p.flags |= 2u | (hp.range.loInclusive ? 4u : 0u) | (hp.range.hiInclusive ? 8u : 0u);

@@ -2,6 +2,9 @@
 // compiled point form; vams_tb_lib.cpp: a library loaded at run time, through the device
 // contract or through OSDI 0.4). Not installed; no compiler code.
 #pragma once
+#include <bit>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -22,6 +25,14 @@ struct CardValues {
   std::vector<uint8_t> given;   // [num_params + 1]
   double mfactor = 1.0;
 };
+// A 64-bit integer parameter (VAMS_PARAM_LONG): cards and P hold the bits of its value,
+// the runner gives and shows the number (realToInt64: rounded, saturating, NaN 0).
+inline bool isLongParam(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG); }
+inline double longBits(double v) {
+  int64_t k = v != v ? 0 : std::round(v) >= 9223372036854775807.0 ? INT64_MAX : std::round(v) <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(std::round(v));
+  return std::bit_cast<double>(k);
+}
+inline double longNumber(double slot) { return static_cast<double>(std::bit_cast<int64_t>(slot)); }
 bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report);
 // "error[VA0403]: value V of parameter `p` is outside its declared range [lo:hi]", as the compiler words it.
 std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v);

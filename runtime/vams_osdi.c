@@ -199,7 +199,7 @@ void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* mode
   C->card_init(m, card);
   for (uint32_t i = 0; i < m->num_params; ++i) {
     if (!given[i]) {
-      slot_put(m, i, &slots[i], m->param_defaults[i]); /* the simulator reads defaults back through access() */
+      slot_put(m, i, &slots[i], C->card_get(card, i)); /* the simulator reads defaults back through access() (a 64-bit integer as its number) */
       continue;
     }
     if (is_string(m, i)) C->card_set_text(card, i, slots[i].str ? slots[i].str : "");

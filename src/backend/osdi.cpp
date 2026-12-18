@@ -188,7 +188,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     };
     auto type = [&](uint32_t i) {
       if (!hir || i >= hir->params.size()) return PARA_TY_REAL;
-      return hir->params[i].type == Type::Integer ? PARA_TY_INT : hir->params[i].type == Type::String ? PARA_TY_STR : PARA_TY_REAL;
+      return hir->params[i].type == Type::Integer ? PARA_TY_INT : hir->params[i].type == Type::String ? PARA_TY_STR : PARA_TY_REAL;   // a 64-bit integer: real (OSDI's integers have 32 bits)
     };
     std::vector<LLVMValueRef> e;
     for (uint32_t i = 0; i < params; ++i) e.push_back(record(nameOf[i], empty, type(i) | PARA_KIND_INST));

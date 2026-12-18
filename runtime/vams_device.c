@@ -40,6 +40,21 @@ static void say(char* report, uint32_t size, const char* text) {
 
 static int is_string(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_STRING); }
 static int is_integer(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_INTEGER); }
+/* A 64-bit integer parameter (VAMS_PARAM_LONG): the cards hold the bits of its value, the
+ * host gives and reads the number (realToInt64 of base/int_semantics.h: rounded half away
+ * from zero, saturating, NaN 0). */
+static int is_long(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_LONG); }
+static double long_bits(double v) {
+  int64_t k = isnan(v) ? 0 : round(v) >= 9223372036854775807.0 ? INT64_MAX : round(v) <= -9223372036854775808.0 ? INT64_MIN : (int64_t)round(v);
+  double slot;
+  memcpy(&slot, &k, sizeof slot);
+  return slot;
+}
+static double long_number(double slot) {
+  int64_t k;
+  memcpy(&k, &slot, sizeof k);
+  return (double)k;
+}
 static int in_range(const vams_model* m, uint32_t i, double v) {
   if (!m->param_info || !(m->param_info[i].flags & VAMS_PARAM_RANGE)) return 1;
   const vams_param_info* p = &m->param_info[i];
@@ -115,7 +130,8 @@ static void card_set_host(void* card, uint32_t field, double v) {
 static double card_get(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
   if (i >= c->m->num_params) return NAN;
-  return CAT(double, card, layout_of(c->m).card_out)[i];
+  double v = CAT(double, card, layout_of(c->m).card_out)[i];
+  return is_long(c->m, i) ? long_number(v) : v;
 }
 static const char* card_get_text(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
@@ -133,6 +149,7 @@ static int card_given(const void* card, uint32_t i) {
 static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given, char* report, uint32_t size) {
   char text[400];
   if (is_string(m, i)) return VAMS_CARD_OK;
+  if (is_long(m, i) && !given) v = long_number(v); /* the default card's bits */
   if (given && m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE) && !(v == m->param_defaults[i])) {
     snprintf(text, sizeof text, "`%s`: parameter `%s` = %.17g: the compiled model does not read it (its value %.17g was used at compile time)\n", m->name, m->param_names[i], v,
              m->param_defaults[i]);
@@ -159,7 +176,7 @@ static uint32_t compute_card(const vams_model* m, const double* in, const char* 
                              uint32_t size) {
   uint32_t n = m->num_params;
   if (!m->param_setup) {
-    for (uint32_t i = 0; i < n; ++i) out[i] = in[i], out_text[i] = in_text[i];
+    for (uint32_t i = 0; i < n; ++i) out[i] = is_long(m, i) && given[i] ? long_bits(in[i]) : in[i], out_text[i] = in_text[i];
     return VAMS_CARD_OK;
   }
   double* reduced = (double*)calloc(n ? n : 1, sizeof(double));
@@ -175,6 +192,7 @@ static uint32_t compute_card(const vams_model* m, const double* in, const char* 
       if (v == trunc(v) && fabs(v) < 9.2e18) v = (double)(int32_t)(uint32_t)(uint64_t)(int64_t)v;
       else v = isnan(v) ? 0.0 : round(v) >= 2147483647.0 ? 2147483647.0 : round(v) <= -2147483648.0 ? -2147483648.0 : round(v);
     }
+    if (is_long(m, i) && given[i]) v = long_bits(v);
     reduced[i] = v;
     out[i] = m->param_defaults[i];
     out_text[i] = m->param_text_defaults ? m->param_text_defaults[i] : NULL;
@@ -189,7 +207,7 @@ static uint32_t compute_card(const vams_model* m, const double* in, const char* 
   }
   for (uint32_t i = 0; i < n; ++i)
     if (refused[i]) {
-      range_report(m, i, out[i], report, size);
+      range_report(m, i, is_long(m, i) ? long_number(out[i]) : out[i], report, size);
       result = VAMS_CARD_RANGE;
     }
   free(reduced), free(refused);
@@ -1070,7 +1088,8 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
 
 /* System tasks and functions with an effect, called by the kernels (cfg_kernel.cpp
  * argCells): the cells of the call are a constant template; a template cell's `reserved`
- * says where its value is computed: 1 a number in num[k], 2 a string in str[k]. */
+ * says where its value is computed: 1 a number in num[k], 2 a string in str[k], 3 the bits of a
+ * 64-bit integer in num[k]. */
 static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
   vams_arg* cells = n <= room ? local : (vams_arg*)malloc(sizeof(vams_arg) * n);
   if (!cells) return NULL;
@@ -1081,6 +1100,9 @@ static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, 
       cells[k].real = v;
       if (cells[k].kind == VAMS_ARG_INTEGER) /* finite: the saturating conversion of fptosi.sat; else 0 */
         cells[k].integer = !isfinite(v) ? 0 : v >= 9.2233720368547758e18 ? INT64_MAX : v <= -9.2233720368547758e18 ? INT64_MIN : (int64_t)v;
+    } else if (tmpl[k].reserved == 3) { /* a 64-bit integer: num[k] holds its bits */
+      memcpy(&cells[k].integer, &num[k], sizeof(int64_t));
+      cells[k].real = (double)cells[k].integer;
     } else if (tmpl[k].reserved == 2) {
       cells[k].string = str[k];
     }

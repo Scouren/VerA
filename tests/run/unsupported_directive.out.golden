@@ -1,2 +1,2 @@
 --- diagnostics ---
-vamsc: --run: directive `//! noise` is not supported by the reference runner yet
+vamsc: --run: directive `//! qsite` is not supported by the reference runner yet

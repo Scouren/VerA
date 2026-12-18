@@ -94,7 +94,9 @@ bool cfgCallN(Builtin b) {
     case Builtin::PortConnected:
     case Builtin::AnalogInitial:
     case Builtin::AnalogNodeAlias:   // what the flattener did not resolve: 0 (the interpreter's callN)
-    case Builtin::AnalogPortAlias: return true;
+    case Builtin::AnalogPortAlias:
+    case Builtin::NoiseTable:        // 0 in every large-signal analysis (analog3: a generator for AmirDevice::noise)
+    case Builtin::NoiseTableLog: return true;
     default: return false;
   }
 }
@@ -2788,6 +2790,8 @@ class CfgFn {
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
       case Builtin::Realtime: val_[i] = abstime; break;
+      case Builtin::NoiseTable:        // 0 in every large-signal analysis (analog3)
+      case Builtin::NoiseTableLog:
       case Builtin::AnalogNodeAlias:
       case Builtin::AnalogPortAlias:   // resolved by the flattener; 0 where it is not (AmirMachine's callN)
         val_[i] = zero;

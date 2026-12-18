@@ -271,6 +271,147 @@ struct Runner {
 
   // `//! acdyn` and `//! acstim` at the last accepted point: two `ok=` lines per acdyn row
   // (real and imaginary part), one per acstim source.
+  // `//! noise` (VerA's export claims): the generators the device has at the accepted point,
+  // one `ok=` line for their count, then per claim one for its topology `kind(row,col)#source`
+  // and one per attribute (name, white, flicker, ef, each corr=k:v; rtol= is the tolerance).
+  // A generator's correlation with another is the sign of their product for one source, else 0.
+  static std::vector<std::string_view> splitList(std::string_view t) {
+    std::vector<std::string_view> parts;
+    while (!t.empty()) {
+      size_t c = t.find(',');
+      parts.push_back(t.substr(0, c));
+      if (c == std::string_view::npos) break;
+      t.remove_prefix(c + 1);
+    }
+    return parts;
+  }
+  // The density of a generator at frequency f: a table interpolated (held at its ends), else
+  // white + flicker / f^ef.
+  static double density(const NoiseGen& g, double f) {
+    if (g.kind != "table") return g.white + (g.flicker != 0.0 && f > 0.0 ? g.flicker / std::pow(f, g.ef) : 0.0);
+    const auto& pts = g.points;
+    if (pts.empty()) return 0.0;
+    if (f <= pts.front().first) return pts.front().second;
+    if (f >= pts.back().first) return pts.back().second;
+    size_t k = 1;
+    while (k < pts.size() && pts[k].first < f) ++k;
+    auto [f0, p0] = pts[k - 1];
+    auto [f1, p1] = pts[k];
+    if (g.logTable && f0 > 0 && p0 > 0 && p1 > 0) return std::exp(std::log(p0) + (std::log(p1) - std::log(p0)) * (std::log(f) - std::log(f0)) / (std::log(f1) - std::log(f0)));
+    return p0 + (p1 - p0) * (f - f0) / (f1 - f0);
+  }
+  bool noiseChecks(double time) {
+    if (tb.noise.empty()) return true;
+    DevicePoint p;
+    p.x = x;
+    p.temperature = tb.temperature;
+    p.abstime = time;
+    p.analysis = tb.analysisSet ? tb.analysis : AnalysisKind::Dc;
+    p.analysisName = tb.analysisName;
+    p.tangents = true;
+    p.iteration = 1;
+    auto trim = [](std::string_view t) {
+      while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+      while (!t.empty() && (t.back() == ' ' || t.back() == '\t' || t.back() == '\r')) t.remove_suffix(1);
+      return t;
+    };
+    std::vector<NoiseGen> gens;
+    std::string why;
+    if (!device.noise(p, gens, why)) return status = runUnsupported(err, why + " of module `" + module + "` (`//! noise`)"), false;
+    std::vector<const TbNoise*> claims;
+    for (const TbNoise& n : tb.noise)
+      if (n.text != "none") claims.push_back(&n);
+    auto line = [&](const std::string& what, const std::string& got, const std::string& want, bool ok) {
+      out += "noise " + what + " got=" + got + " want=" + want + " ok=" + (ok ? "1" : "0") + "\n";
+    };
+    line("generators", std::to_string(gens.size()), std::to_string(claims.size()), gens.size() == claims.size());
+    auto corr = [&](size_t i, size_t j) {
+      if (i >= gens.size() || j >= gens.size()) return std::nan("");
+      if (gens[i].source != gens[j].source) return 0.0;
+      return gens[i].coeff * gens[j].coeff < 0 ? -1.0 : 1.0;
+    };
+    for (size_t i = 0; i < claims.size(); ++i) {
+      std::string_view text = claims[i]->text;
+      size_t sp = text.find_first_of(" \t");
+      std::string head(text.substr(0, sp));
+      std::string tag = "[" + std::to_string(i) + "]";
+      const NoiseGen* g = i < gens.size() ? &gens[i] : nullptr;
+      std::string got = g ? g->kind + "(" + g->row + "," + g->col + ")#" + std::to_string(g->source) : std::string("none");
+      line(tag, got, head, got == head);
+      double rtol = 1e-9;
+      std::vector<std::pair<std::string, std::string>> attrs;
+      for (std::string_view rest = sp == std::string_view::npos ? std::string_view() : text.substr(sp); !trim(rest).empty();) {
+        rest = trim(rest);
+        size_t e = rest.find_first_of(" \t");
+        std::string_view word = rest.substr(0, e);
+        rest = e == std::string_view::npos ? std::string_view() : rest.substr(e);
+        size_t eq = word.find('=');
+        if (eq == std::string_view::npos) return status = usage("line " + std::to_string(claims[i]->line) + ": `noise`: `" + std::string(word) + "` is not key=value"), false;
+        std::string key(word.substr(0, eq)), value(word.substr(eq + 1));
+        if (key == "rtol") {
+          if (!parseTbNumber(value, rtol)) return status = usage("line " + std::to_string(claims[i]->line) + ": `noise`: bad rtol"), false;
+        } else {
+          attrs.emplace_back(key, value);
+        }
+      }
+      auto close = [&](double a, double b) { return a == b || std::fabs(a - b) <= rtol * std::max(std::fabs(b), 1e-300); };
+      for (const auto& [key, value] : attrs) {
+        if (key == "name") {
+          line(tag + " name", g ? g->name : "", value, g && g->name == value);
+          continue;
+        }
+        if (key == "corr") {
+          size_t colon = value.find(':');
+          double want = 0.0;
+          size_t j = 0;
+          bool parsed = colon != std::string::npos && parseTbNumber(value.substr(colon + 1), want);
+          if (parsed) j = static_cast<size_t>(std::strtoul(value.substr(0, colon).c_str(), nullptr, 10));
+          double c = parsed ? corr(i, j) : std::nan("");
+          line(tag + " corr " + value.substr(0, colon), formatShortest(c), parsed ? formatShortest(want) : value, parsed && close(c, want));
+          continue;
+        }
+        if (key == "interp") {
+          std::string got = !g ? "" : g->kind != "table" ? "none" : g->logTable ? "log" : "linear";
+          line(tag + " interp", got, value, got == value);
+          continue;
+        }
+        if (key == "points" || key == "psd") {   // f:v,f:v,...: the table's points, or the density at each f
+          std::vector<std::pair<double, double>> want;
+          bool parsed = true;
+          for (std::string_view item : splitList(value)) {
+            size_t colon = item.find(':');
+            double f = 0.0, v = 0.0;
+            parsed = parsed && colon != std::string_view::npos && parseTbNumber(item.substr(0, colon), f) && parseTbNumber(item.substr(colon + 1), v);
+            want.emplace_back(f, v);
+          }
+          bool good = parsed && g;
+          std::string got;
+          if (g && key == "points") {
+            good = good && g->points.size() == want.size();
+            for (size_t k = 0; k < g->points.size(); ++k) {
+              got += (k ? "," : "") + formatShortest(g->points[k].first) + ":" + formatShortest(g->points[k].second);
+              if (good) good = close(g->points[k].first, want[k].first) && close(g->points[k].second, want[k].second);
+            }
+          } else if (g) {
+            for (size_t k = 0; k < want.size(); ++k) {
+              double d = density(*g, want[k].first);
+              got += (k ? "," : "") + formatShortest(want[k].first) + ":" + formatShortest(d);
+              if (good) good = close(d, want[k].second);
+            }
+          }
+          line(tag + " " + key, got, value, good);
+          continue;
+        }
+        double want = 0.0;
+        bool parsed = parseTbNumber(value, want);
+        double gotv = !g ? std::nan("") : key == "white" ? g->white : key == "flicker" ? g->flicker : key == "ef" ? g->ef : std::nan("");
+        if (!(key == "white" || key == "flicker" || key == "ef")) return status = runUnsupported(err, "`//! noise` attribute `" + key + "`"), false;
+        line(tag + " " + key, formatShortest(gotv), value, parsed && g && close(gotv, want));
+      }
+    }
+    return true;
+  }
+
   bool acChecks(double time) {
     if (tb.acdyn.empty() && tb.acstim.empty()) return true;
     const size_t N = x.size(), W = N + 1;
@@ -603,6 +744,7 @@ struct Runner {
       }
     }
     if (!acChecks(lastTime)) return status;
+    if (!noiseChecks(lastTime)) return status;
     return status;
   }
 };

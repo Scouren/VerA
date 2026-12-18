@@ -1,0 +1,19 @@
+noise generators got=4 want=4 ok=1
+noise [0] got=thermal(a,b)#0 want=thermal(a,b)#0 ok=1
+noise [0] name got=shared want=shared ok=1
+noise [0] white got=4e-18 want=4e-18 ok=1
+noise [0] corr 3 got=-1 want=-1 ok=1
+noise [0] corr 1 got=0 want=0 ok=1
+noise [1] got=flicker(a,b)#1 want=flicker(a,b)#1 ok=1
+noise [1] name got=fl want=fl ok=1
+noise [1] flicker got=1e-20 want=1e-20 ok=1
+noise [1] ef got=1.5 want=1.5 ok=1
+noise [2] got=table(a,b)#2 want=table(a,b)#2 ok=1
+noise [2] name got=tbl want=tbl ok=1
+noise [2] interp got=linear want=linear ok=1
+noise [2] points got=1:1e-18,100:1e-20 want=1.0:1e-18,100.0:1e-20 ok=1
+noise [2] psd got=0.5:1e-18,50.5:5.05e-19,1000:1e-20 want=0.5:1e-18,50.5:5.05e-19,1000.0:1e-20 ok=1
+noise [3] got=thermal(flowZ28cZ2cdZ29,flowZ28cZ2cdZ29)#0 want=thermal(flowZ28cZ2cdZ29,flowZ28cZ2cdZ29)#0 ok=1
+noise [3] name got=shared want=shared ok=1
+noise [3] white got=9.000000000000001e-18 want=9e-18 ok=1
+noise [3] corr 0 got=-1 want=-1 ok=1

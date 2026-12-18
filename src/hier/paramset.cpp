@@ -107,15 +107,46 @@ bool HierElab::boundValue(uint32_t scope, uint32_t node, double& out) {
 }
 
 bool HierElab::inRange(uint32_t scope, const elab::Param& p) {
-  uint32_t range = ast.rhs(NodeId(p.node));
-  if (range == 0 || kind(range) != NodeKind::ParamRange) return true;
-  double lo = 0, hi = 0;
-  if (!boundValue(scope, ast.pairFirst(ast.lhs(NodeId(range))).v, lo) || !boundValue(scope, ast.pairSecond(ast.lhs(NodeId(range))).v, hi)) return true;
+  // The value-range clauses (LRM 3.4.2): inside one `from` (interval or string set), if
+  // any, and inside no `exclude`.
+  uint32_t spec = ast.rhs(NodeId(p.node));
+  if (spec == 0) return true;
+  std::vector<uint32_t> clauses;
+  if (kind(spec) == NodeKind::ParamSpec) clauses.assign(ast.list(NodeId(spec)).begin(), ast.list(NodeId(spec)).end());
+  else clauses.push_back(spec);
+  auto strip = [](std::string t) {
+    t.erase(0, t.find_first_not_of('\0') == std::string::npos ? t.size() : t.find_first_not_of('\0'));
+    return t;
+  };
   double v = p.isReal ? p.real : lv::toReal(p.value, p.isSigned);
-  uint32_t flags = ast.rhs(NodeId(range));
-  bool loOk = (flags & 1) ? v >= lo : v > lo;
-  bool hiOk = (flags & 2) ? v <= hi : v < hi;
-  return loOk && hiOk;
+  bool anyFrom = false, inFrom = false, excluded = false;
+  for (uint32_t cl : clauses) {
+    bool exclude = tokKind(ast.mainToken(NodeId(cl))) == TK::KwExclude;
+    if (kind(cl) == NodeKind::ParamRange) {
+      double lo = 0, hi = 0;
+      if (!boundValue(scope, ast.pairFirst(ast.lhs(NodeId(cl))).v, lo) || !boundValue(scope, ast.pairSecond(ast.lhs(NodeId(cl))).v, hi)) continue;
+      uint32_t flags = ast.rhs(NodeId(cl));
+      bool in = ((flags & 1) ? v >= lo : v > lo) && ((flags & 2) ? v <= hi : v < hi);
+      if (exclude) excluded = excluded || in;
+      else anyFrom = true, inFrom = inFrom || in;
+      continue;
+    }
+    if (kind(cl) != NodeKind::ParamValueSet) continue;
+    uint32_t what = unwrap(ast.lhs(NodeId(cl)));
+    std::vector<uint32_t> values;
+    if (kind(what) == NodeKind::AssignPattern) values.assign(ast.list(NodeId(what)).begin(), ast.list(NodeId(what)).end());
+    else values.push_back(what);
+    bool in = false;
+    for (uint32_t e : values) {
+      elab::Value ev;
+      if (!constValue(scope, unwrap(e), ev, true)) continue;
+      if (p.isString) in = in || (!ev.isReal && strip(lv::toChars(ev.v)) == strip(lv::toChars(p.value)));
+      else in = in || (ev.isReal ? ev.r : lv::toReal(ev.v, true)) == v;
+    }
+    if (exclude) excluded = excluded || in;
+    else anyFrom = true, inFrom = inFrom || in;
+  }
+  return (!anyFrom || inFrom) && !excluded;
 }
 
 uint32_t HierElab::moduleOf(Symbol name, int depth) {

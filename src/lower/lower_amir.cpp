@@ -7,6 +7,8 @@
 // constant, a parameter or a variable has nothing to evaluate, so with such operands
 // the plain instruction is the same thing and is used instead.
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <unordered_map>
 
 #include "vams/base/int_semantics.h"
@@ -1011,6 +1013,49 @@ struct Lowering {
 
 void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main);
 
+namespace {
+// The value of a real computed from constants by + - * / and negation (variables are SSA
+// values here, so a variable assigned a constant is that constant), else nullopt.
+std::optional<double> constReal(const AmirModule& m, uint32_t v, int depth = 32) {
+  if (v == kNone32 || v >= m.body.insts.size() || depth <= 0) return std::nullopt;
+  const ir::Inst& i = m.body.insts[v];
+  if (i.type != Type::Real && i.type != Type::Integer) return std::nullopt;
+  switch (static_cast<AOp>(i.op)) {
+    case AOp::Const: return m.consts[i.a];
+    case AOp::Neg:
+    case AOp::IntToReal:
+      if (auto x = constReal(m, i.a, depth - 1)) return evalArith(static_cast<AOp>(i.op), i.type, *x, 0.0);
+      return std::nullopt;
+    case AOp::Add:
+    case AOp::Sub:
+    case AOp::Mul:
+    case AOp::Div:
+      if (auto x = constReal(m, i.a, depth - 1))
+        if (auto y = constReal(m, i.b, depth - 1)) return evalArith(static_cast<AOp>(i.op), i.type, *x, *y);
+      return std::nullopt;
+    default: return std::nullopt;
+  }
+}
+// Is a real value infinite or NaN at every point (LRM 7.3.2.1)? An infinity or NaN
+// operand of + - * absorbs the other operand, as does the numerator of a quotient.
+bool alwaysNonFinite(const AmirModule& m, uint32_t v, int depth = 32) {
+  if (v == kNone32 || v >= m.body.insts.size() || depth <= 0) return false;
+  const ir::Inst& i = m.body.insts[v];
+  if (i.type != Type::Real) return false;
+  if (auto x = constReal(m, v)) return !std::isfinite(*x);
+  switch (static_cast<AOp>(i.op)) {
+    case AOp::Neg: return alwaysNonFinite(m, i.a, depth - 1);
+    case AOp::Add:
+    case AOp::Sub:
+    case AOp::Mul: return alwaysNonFinite(m, i.a, depth - 1) || alwaysNonFinite(m, i.b, depth - 1);
+    case AOp::Div: return alwaysNonFinite(m, i.a, depth - 1);
+    case AOp::Select: return alwaysNonFinite(m, i.b, depth - 1) && alwaysNonFinite(m, i.c, depth - 1);
+    case AOp::Phi: return alwaysNonFinite(m, i.a, depth - 1) && alwaysNonFinite(m, i.b, depth - 1);
+    default: return false;
+  }
+}
+}  // namespace
+
 void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
                        AmirModule& out) {
   out = AmirModule();
@@ -1034,6 +1079,53 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
+  // LRM 7.3.2.1: a contribution shall not be infinite or NaN; one that is at every point is
+  // refused here (a constant, or a variable assigned one, through + - * /).
+  // Only a contribution every evaluation makes: one in a block on every path from the
+  // entry to the return (a guarded one may never be taken where it would be infinite).
+  const auto& blocks = out.body.blocks;
+  std::vector<uint8_t> always(blocks.size(), 0);
+  {
+    auto succs = [&](uint32_t bk, auto&& f) {
+      const ir::Inst& t = out.body.insts[blocks[bk].first + blocks[bk].count - 1];
+      switch (static_cast<AOp>(t.op)) {
+        case AOp::Br: f(t.a); break;
+        case AOp::CondBr: f(t.b), f(t.c); break;
+        default: break;
+      }
+    };
+    auto reachesRet = [&](uint32_t skip) {   // can the return be reached from the entry without block `skip`?
+      std::vector<uint8_t> seen(blocks.size(), 0);
+      std::vector<uint32_t> work{0};
+      if (skip == 0) return false;
+      seen[0] = 1;
+      while (!work.empty()) {
+        uint32_t bk = work.back();
+        work.pop_back();
+        if (blocks[bk].count == 0) continue;
+        const ir::Inst& t = out.body.insts[blocks[bk].first + blocks[bk].count - 1];
+        if (static_cast<AOp>(t.op) == AOp::Ret) return true;
+        succs(bk, [&](uint32_t nx) {
+          if (nx < blocks.size() && nx != skip && !seen[nx]) seen[nx] = 1, work.push_back(nx);
+        });
+      }
+      return false;
+    };
+    if (blocks.size() <= 256)
+      for (uint32_t bk = 0; bk < blocks.size(); ++bk) always[bk] = !reachesRet(bk);
+  }
+  for (uint32_t bk = 0; bk < blocks.size(); ++bk)
+  for (uint32_t i = blocks[bk].first; i < blocks[bk].first + blocks[bk].count; ++i) {
+    if (!always[bk]) break;
+    const ir::Inst& in = out.body.insts[i];
+    AOp op = static_cast<AOp>(in.op);
+    if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed) continue;
+    if (!alwaysNonFinite(out, in.c)) continue;
+    uint32_t origin = i < out.body.origin.size() ? out.body.origin[i] : 0;
+    std::optional<double> x = constReal(out, in.c);
+    diags.report(DiagId::ContribNotFinite, origin ? tokenSpan(ast, NodeId(origin)) : DiagSpan()).arg(x && std::isnan(*x) ? "NaN" : x ? "infinite" : "infinite or NaN")
+        .label("the value contributed").note("a contribution must be a finite number (LRM 7.3.2.1)");
+  }
   lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 

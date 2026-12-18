@@ -428,9 +428,12 @@ Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
 flows and one of them reads the flow back (`I(p, n)` inside the instance): each contributor
 but one gets its own branch (LRM 5.4.2: the unnamed branch is the module's), so its probe
 reads its own flow; `I(inst.branch(p, n))` from above reads that instance's. A flow read only
-from outside (the top's `I(p, n)` over parallel instances) still reads the sum. Open: a port
-branch `I(<a>)` inside an instance still reads the whole node's port flow
-(port_access_own_port_inside_instance).
+from outside (the top's `I(p, n)` over parallel instances) still reads the sum.
+
+An instance whose port flow is read, `I(<a>)` inside it or `I(u1.branch(<a>))` from above
+(LRM 5.4.3, 5.5.5), keeps port `a` as a net of its own (`portFlowIso_`, bindPorts), joined to
+the net outside by `V(outside, u1.a) <+ 0`; the read becomes `I(outside, u1.a)`, the flow
+of that source: what flows into the instance through the port.
 
 ## `aliasparam` in a paramset (LRM 3.4.7, 6.4, A.1.9)
 
@@ -468,11 +471,56 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
   Constant Long expressions without parameters fold (`fold`).
 * `$realtobits(r)` (64 bits, unsigned), `$bitstoreal(i)` (LRM 9.11); `$clog2` takes its
   argument as an unsigned number of its own width (`$clog2(4'shf)` is 4; a Long one by a
-  binary search of its bit length). `%s` of a Long is refused unless its width is known
-  where it is written (a sized literal, a localparam of one, a choice of two of one width:
-  the suite's E0819 fixtures), and `$clog2` of Long arithmetic is VA0902 (E0893).
+  binary search of its bit length). `%s` of a Long shows the bytes of its width.
 * Parameter defaults: a real converted to an integer parameter is rounded and keeps its
   low 32 bits (constant: folded; dependent on parameters: `cvt` through Long at set-up).
 * The back end refuses Long (known_via_*.txt, tests/exe_vs_run.known).
 * Open: four-state digits (`4'hx`), sub-32-bit widths in arithmetic (`4'hf + 4'h1`
   outside `$clog2`), IEEE context propagation into operands, unsigned 64-bit division.
+
+## `unconnected_drive in an analog hierarchy; contributions that are never finite
+
+* The flattener holds an input port of an instance left unconnected, of a module declared
+  under `` `unconnected_drive pull1 `` / `pull0` (IEEE 1364 19.9, `elab::Scope::
+  unconnectedDrive`), at 1 / 0 of its potential nature: `analog V(<u.a>) <+ 1.0;` is
+  emitted into the flat module (scalar input ports with a discipline; inouts are not pulled).
+* VA0405 (lowering, `lowerModuleToAmir`): a contribution that every evaluation makes (its
+  block is on every path from the entry to the return) whose value is infinite or NaN at
+  every point: a non-finite constant (variables are SSA values, so `bad = 1.0/0.0` is
+  traced) reaching it through + - * negation or the numerator of / (LRM 7.3.2.1).
+
+## Unsigned 32-bit comparisons; paramset string ranges; vertical tab
+
+* A comparison of Integer operands of which one is unsigned (a sized literal without `s`,
+  a comparison result, a sum with one, IEEE 1364 5.5.1) compares the unsigned numbers:
+  each operand as a real, 2^w added when negative (w: a literal's or variable's own
+  width, else the comparison's: an operation is context-determined). Analog code only.
+* Paramset selection (src/hier/paramset.cpp `inRange`) checks every value-range clause of
+  a candidate's parameter: intervals, `exclude`, and string sets `from '{"a"}`.
+* The digital elaborator gives a part-select whose constant bounds do not fit 64 bits
+  (outside every declared range) the value x in each bit (IEEE 1364 5.2.1).
+* Fixtures that pin a VerA limit are listed in docs/conformance/README.md; vamsc accepts them.
+* The lexer reports each vertical tab (U+000B) as VA0001 (IEEE 1364 3.2, LRM A.9.4): a
+  memchr before the SIMD stage, which still classifies it as white space.
+
+## Noise generators (`//! noise`, VerA's export claims)
+
+* `Device::noise(point, gens, why)` (include/vams/sim/device.h, `NoiseGen`): the generators
+  at a point. `AmirDevice::noise`: structure from the AMIR (each contribution, in body
+  order, names the noise calls its value depends on, left to right, through arguments,
+  selects, phis and memory variables; a (branch, call) pair is a generator, a call is a
+  source numbered by first appearance); values by probing (`AmirMachine::noiseProbe`: that
+  call is 1, the others 0; the change of each branch's contributions is the coefficient).
+  white = coeff^2 pwr, flicker = coeff^2 pwr (ef its exponent), a table's points times
+  coeff^2 (sorted; a file is read as (f, p) pairs, `#` comments). A flow contribution's
+  generator is (pos, neg) (`gnd` for ground); a potential one's is its flow unknown
+  `flow(pos,neg)`, row == col; names Z-escaped (`(` is Z28).
+* `noise_table` / `noise_table_log` are now calls (name, file | f0, p0, ...) of class Noise,
+  0 in every large-signal analysis (src/backend/cfg_kernel.cpp: `cfgCallN`, value 0).
+* An instance with `$mfactor` m divides each noise call by sqrt(m) (flattener): m times the
+  power of a flow source (the contribution is scaled by m), 1/m of a potential source's.
+* The runner (`noiseChecks`) prints one `ok=` line for the generator count, then per claim
+  one for `kind(row,col)#source` and one per attribute (name, white, flicker, ef, interp,
+  points, psd, each corr=k:v; rtol= is the tolerance, default 1e-9). A correlation is the
+  sign of the two coefficients' product within one source, 0 across sources. Compiled
+  devices do not implement `Device::noise` (exit 77; known_via_*.txt).

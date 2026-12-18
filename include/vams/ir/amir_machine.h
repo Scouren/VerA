@@ -79,6 +79,15 @@ class AmirMachine {
   bool analogInitialPending = true;
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult
+  // A noise call (calln white_noise, flicker_noise, noise_table) whose value is 1 in the
+  // next evaluations, every other one 0: what each contribution then changes by is its
+  // coefficient (AmirDevice::noise).
+  uint32_t noiseProbe = 0xffffffffu;
+  // The text of a string value (an index into the machine's strings).
+  std::string_view stringValue(double handle) const {
+    size_t k = static_cast<size_t>(handle);
+    return handle >= 0 && k < strs_.size() ? std::string_view(strs_[k]) : std::string_view();
+  }
   // LRM 4.2.4, 4.3.2: a math function outside its domain or a modulus by zero fails the
   // evaluation (the `--run` runners set it; the kernel comparisons compare values there).
   bool domainErrors = false;

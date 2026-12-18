@@ -129,6 +129,24 @@ struct DeviceResult {
   std::string failure;                // not empty: the evaluation could not be completed, and why
 };
 
+// One noise generator of the device at an operating point (VerA's export form): a source
+// (a noise call site, numbered in source order) feeding one branch with coefficient `coeff`.
+// A flow contribution's generator is on (pos, neg); a potential contribution's on the
+// branch's flow unknown ("flow(pos,neg)", row == col). Densities are coeff^2 times the
+// source's: white = coeff^2 pwr, flicker = coeff^2 pwr / f^ef.
+struct NoiseGen {
+  std::string kind;        // thermal (white_noise), flicker (flicker_noise), table (noise_table)
+  std::string row, col;
+  uint32_t source = 0;
+  std::string name;
+  double coeff = 0.0, white = 0.0, flicker = 0.0, ef = 0.0;
+  // kind table: the (frequency, density) points, sorted, times coeff^2; interpolated
+  // linearly (noise_table) or as log density over log frequency (noise_table_log), and held
+  // at the end values outside them.
+  std::vector<std::pair<double, double>> points;
+  bool logTable = false;
+};
+
 class Device {
  public:
   virtual ~Device() = default;
@@ -151,6 +169,13 @@ class Device {
   virtual void accept() = 0;
   // Forget all state: the instance as it is before the first point of an analysis.
   virtual void reset() = 0;
+  // The noise generators at the point (no state is committed). False with `why` if the
+  // device cannot say (the runner then cannot check `//! noise`).
+  virtual bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) {
+    (void)point, (void)out;
+    why = "noise generators of this device";
+    return false;
+  }
 };
 
 }  // namespace vams

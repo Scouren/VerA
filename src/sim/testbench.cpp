@@ -136,7 +136,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "noise", "qsite", "seed", "meta", "abstol", "limit"};
+  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "qsite", "seed", "meta", "abstol", "limit"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -275,6 +275,8 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       } else {
         tb.acstim.push_back(std::move(a));
       }
+    } else if (kw == "noise") {
+      tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
     } else if (kw == "breakpoints") {
       tb.breakpoints = true;
     } else if (kw == "solve") {

@@ -641,6 +641,10 @@ struct AmirMachine::Impl {
 
   void callN(uint32_t i, const ir::Inst& inst) {
     Builtin b = static_cast<Builtin>(inst.a);
+    if (i == self.noiseProbe) {
+      self.val_[i] = 1.0;
+      return;
+    }
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;

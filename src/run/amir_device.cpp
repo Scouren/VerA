@@ -1,10 +1,16 @@
 // The AMIR interpreter as a device (see run/amir_device.h).
 #include "vams/run/amir_device.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <functional>
+#include <optional>
 
 #include "vams/base/int_semantics.h"
 #include "vams/sema/const_eval.h"
+#include "vams/sim/testbench.h"
 
 namespace vams {
 
@@ -153,6 +159,216 @@ void AmirDevice::eval(const DevicePoint& point, DeviceResult& result) {
   static_cast<DeviceResult&>(scratch_) = std::move(result);   // reuse the caller's buffers
   machine_.eval(p, scratch_);
   result = std::move(static_cast<DeviceResult&>(scratch_));
+}
+
+// The noise generators at a point (VerA's export form). Structure: each contribution, in
+// body order, names the noise calls its value depends on, left to right; a (branch, call)
+// pair is a generator, and a call is a source numbered by its first appearance. Values:
+// each call is given the value 1 while the others are 0, and what each branch's
+// contributions change by is its coefficient (exact: a contribution is linear in a
+// small-signal source); the call's own arguments are read from the same evaluation.
+bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) {
+  const AmirModule& m = amir_;
+  const auto& insts = m.body.insts;
+  auto isNoise = [&](uint32_t i) {
+    if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
+    Builtin b = static_cast<Builtin>(insts[i].a);
+    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable || b == Builtin::NoiseTableLog;
+  };
+  struct Key {
+    bool flow;
+    uint32_t pos, neg;
+    bool operator==(const Key&) const = default;
+  };
+  auto keyOf = [&](const ir::Inst& in) -> std::optional<Key> {
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::ContribFlow: return Key{true, in.a, in.b};
+      case AOp::ContribPotential: return Key{false, in.a, in.b};
+      case AOp::ContribKeyed: return Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
+      default: return std::nullopt;
+    }
+  };
+  // The structure.
+  struct Pair {
+    Key key;
+    uint32_t site;
+  };
+  std::vector<Pair> pairs;
+  std::vector<uint32_t> sources;   // site instruction per source number
+  std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
+  for (uint32_t i = 0; i < insts.size(); ++i)
+    if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
+  for (uint32_t i = 0; i < insts.size(); ++i) {
+    std::optional<Key> key = keyOf(insts[i]);
+    if (!key) continue;
+    std::vector<uint8_t> seen(insts.size(), 0);
+    std::function<void(uint32_t)> walk = [&](uint32_t v) {
+      if (v == kNone32 || v >= insts.size() || seen[v]) return;
+      seen[v] = 1;
+      if (isNoise(v)) {
+        if (!std::ranges::contains(sources, v)) sources.push_back(v);
+        if (!std::ranges::any_of(pairs, [&](const Pair& p) { return p.key == *key && p.site == v; })) pairs.push_back(Pair{*key, v});
+        return;
+      }
+      const ir::Inst& in = insts[v];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      if (static_cast<AOp>(in.op) == AOp::Load) {   // a memory variable: what any store writes to it
+        for (uint32_t st : storesOf[in.a]) walk(insts[st].c);
+        return;
+      }
+      if (static_cast<AOp>(in.op) == AOp::Arg) {   // a cell: its value, then the rest of the list
+        walk(in.a);
+        walk(in.b);
+        return;
+      }
+      if (oi.a == ir::Operand::V) walk(in.a);
+      if (oi.b == ir::Operand::V || oi.b == ir::Operand::O) walk(in.b);
+      if (oi.c == ir::Operand::V) walk(in.c);
+    };
+    walk(insts[i].c);
+  }
+  auto escape = [](std::string_view t) {   // VerA's unknown names: Z and two hex digits for anything but [A-Za-z0-9_]
+    std::string r;
+    for (unsigned char ch : t) {
+      if (std::isalnum(ch) || ch == '_') {
+        r += static_cast<char>(ch);
+      } else {
+        char buf[4];
+        std::snprintf(buf, sizeof buf, "Z%02x", ch);
+        r += buf;
+      }
+    }
+    return r;
+  };
+  auto netName = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(c_.strings.str(m.nets[n])); };
+  // The values.
+  MachinePoint p;
+  static_cast<DevicePoint&>(p) = point;
+  bool savedTrace = machine_.trace;
+  machine_.trace = true;
+  auto run = [&](uint32_t probe, MachineResult& r) {
+    machine_.noiseProbe = probe;
+    machine_.eval(p, r);
+    machine_.noiseProbe = kNone32;
+    return r.failure.empty();
+  };
+  auto sums = [&](const MachineResult& r) {
+    std::vector<std::pair<Key, double>> list;
+    for (const MachineResult::Contribution& c : r.contributions) {
+      std::optional<Key> k = keyOf(insts[c.inst]);
+      if (!k) continue;
+      auto it = std::ranges::find_if(list, [&](const auto& e) { return e.first == *k; });
+      if (it == list.end()) list.emplace_back(*k, c.value);
+      else it->second += c.value;
+    }
+    return list;
+  };
+  auto sumAt = [](const std::vector<std::pair<Key, double>>& list, const Key& k) {
+    for (const auto& [key, v] : list)
+      if (key == k) return v;
+    return 0.0;
+  };
+  MachineResult base;
+  bool ok = run(kNone32, base);
+  std::vector<std::pair<Key, double>> zero = sums(base);
+  std::vector<std::vector<std::pair<Key, double>>> probed(sources.size());
+  std::vector<MachineResult> results(sources.size());
+  for (size_t k = 0; ok && k < sources.size(); ++k) {
+    ok = run(sources[k], results[k]);
+    if (ok) probed[k] = sums(results[k]);
+  }
+  machine_.trace = savedTrace;
+  if (!ok) {
+    why = "an evaluation at the operating point";
+    return false;
+  }
+  for (const Pair& pr : pairs) {
+    size_t k = static_cast<size_t>(std::ranges::find(sources, pr.site) - sources.begin());
+    const MachineResult& r = results[k];
+    const ir::Inst& site = insts[pr.site];
+    std::vector<uint32_t> cells;
+    for (uint32_t cl = site.b; cl != kNone32 && cl < insts.size(); cl = insts[cl].b) cells.push_back(cl);
+    auto num = [&](size_t a) { return a < cells.size() && cells[a] < r.values.size() ? r.values[cells[a]] : 0.0; };
+    auto text = [&](size_t a) { return a < cells.size() && cells[a] < r.values.size() ? std::string(machine_.stringValue(r.values[cells[a]])) : std::string(); };
+    Builtin b = static_cast<Builtin>(site.a);
+    NoiseGen g;
+    g.coeff = sumAt(probed[k], pr.key) - sumAt(zero, pr.key);
+    double c2 = g.coeff * g.coeff;
+    if (pr.key.flow) {
+      g.row = escape(netName(pr.key.pos));
+      g.col = escape(netName(pr.key.neg));
+    } else {
+      g.row = g.col = escape("flow(" + netName(pr.key.pos) + (pr.key.neg == kNone32 ? std::string() : "," + netName(pr.key.neg)) + ")");
+    }
+    g.source = static_cast<uint32_t>(k);
+    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) {   // (name, file | f0, p0, f1, p1, ...)
+      g.kind = "table";
+      g.name = text(0);
+      g.logTable = b == Builtin::NoiseTableLog;
+      std::vector<std::pair<double, double>> points;
+      if (cells.size() == 2 && insts[cells[1]].type == Type::String) {
+        if (!readNoiseTable(text(1), points, why)) return false;
+      } else {
+        for (size_t a = 1; a + 1 < cells.size(); a += 2) points.emplace_back(num(a), num(a + 1));
+      }
+      std::ranges::sort(points, {}, &std::pair<double, double>::first);
+      for (auto& pt : points) pt.second *= c2;
+      g.points = std::move(points);
+    } else if (b == Builtin::FlickerNoise) {   // (power, exponent [, name])
+      g.kind = "flicker";
+      g.flicker = c2 * num(0);
+      g.ef = num(1);
+      g.name = cells.size() > 2 ? text(2) : std::string();
+    } else {   // (power [, name])
+      g.kind = "thermal";
+      g.white = c2 * num(0);
+      g.name = cells.size() > 1 ? text(1) : std::string();
+    }
+    out.push_back(std::move(g));
+  }
+  return true;
+}
+
+// A noise_table file (LRM 4.6.4.3): (frequency, power) pairs as numbers separated by white
+// space; `#` starts a comment to the end of the line.
+bool AmirDevice::readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why) {
+  FILE* f = std::fopen(file.c_str(), "r");
+  if (!f) {
+    why = "the noise_table file `" + file + "` (it cannot be opened)";
+    return false;
+  }
+  std::string text;
+  char buf[4096];
+  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+  std::fclose(f);
+  std::vector<double> nums;
+  size_t at = 0;
+  while (at < text.size()) {
+    char ch = text[at];
+    if (ch == '#') {
+      while (at < text.size() && text[at] != '\n') ++at;
+      continue;
+    }
+    if (std::isspace(static_cast<unsigned char>(ch)) || ch == ',') {
+      ++at;
+      continue;
+    }
+    size_t end = at;
+    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' && text[end] != ',') ++end;
+    double v = 0.0;
+    if (!parseTbNumber(std::string_view(text).substr(at, end - at), v)) {
+      why = "the noise_table file `" + file + "` (`" + text.substr(at, end - at) + "` is not a number)";
+      return false;
+    }
+    nums.push_back(v);
+    at = end;
+  }
+  if (nums.size() % 2) {
+    why = "the noise_table file `" + file + "` (an odd count of numbers)";
+    return false;
+  }
+  for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
+  return true;
 }
 
 }  // namespace vams

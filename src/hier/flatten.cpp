@@ -198,7 +198,7 @@ class Flattener {
   }
 
   // ---- token extents ----
-  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen; }
+  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AposBrace || k == TK::AttrOpen; }
   static bool closes(TK k) { return k == TK::RParen || k == TK::RBracket || k == TK::RBrace || k == TK::AttrClose; }
   uint32_t nextSemi(uint32_t t) const {
     while (t + 1 < ts.size() && ts.kind(t) != TK::Semi) ++t;
@@ -432,6 +432,11 @@ class Flattener {
     }
     return true;
   }
+  // Ports of an instance that reads its own port flow `I(<p>)` inside (LRM 5.4.3): such a
+  // port is a net of its own, joined to the net outside (the value) by a 0 V source.
+  std::unordered_map<uint32_t, Alias> portFlowIso_;
+  void findPortFlowReads();
+  uint32_t branchPortOf(uint32_t hierCall, uint32_t scope);
   std::unordered_map<uint32_t, std::vector<Alias>> elems_;   // vector port -> per bit (offset from the LSB) the net bit it is
   std::string netName(uint32_t obj) const { return flatName(d.objects[obj].scope, d.objects[obj].name); }
 
@@ -556,8 +561,38 @@ class Flattener {
         }
         ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
         return;
+      case NodeKind::HierCall:   // `inst.branch(<p>)`: the instance's own port flow (see PortBranch below)
+        if (uint32_t obj = branchPortOf(node, scope); obj != kNone32)
+          if (auto it = portFlowIso_.find(obj); it != portFlowIso_.end() && it->second.obj != kNone32) {
+            std::string outside = netName(netTarget(it->second.obj).obj), inside = netName(obj);
+            auto [a, z] = exprExtent(node);
+            repl_[a].push_back(Repl{z, [this, a, outside, inside](size_t) {
+                                  name(outside, a);
+                                  push(TK::Comma, a);
+                                  name(inside, a);
+                                }});
+            return;
+          }
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
+        return;
       case NodeKind::PortBranch:   // `I(<p>)`: p as the flat module names it (a port of the top, or a net aliased to one, LRM 9.20)
-        if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
+        if (ts.kind(ast.mainToken(n)) == TK::Identifier) {
+          uint32_t tok = ast.mainToken(n);
+          elab::Entity e = d.lookupLexical(scope, el.tokSym(tok));
+          if (e.kind == elab::Entity::Object)
+            if (auto it = portFlowIso_.find(e.id); it != portFlowIso_.end() && it->second.obj != kNone32 && tok > 0 && ts.kind(tok - 1) == TK::Lt && ts.kind(tok + 1) == TK::Gt) {
+              // An instance's own port flow (LRM 5.4.3): the flow of the 0 V source between
+              // the net outside and the instance's own copy of the port (see bindPorts).
+              std::string outside = netName(netTarget(it->second.obj).obj), inside = netName(e.id);
+              repl_[tok - 1].push_back(Repl{tok + 1, [this, tok, outside, inside](size_t) {
+                                            name(outside, tok);
+                                            push(TK::Comma, tok);
+                                            name(inside, tok);
+                                          }});
+              return;
+            }
+          resolveIdent(scope, tok);
+        }
         return;
       case NodeKind::Member: {
         std::vector<elab::Elaborator::PathComp> comps;
@@ -581,6 +616,22 @@ class Flattener {
       }
       case NodeKind::Call: {
         uint32_t tok = ast.mainToken(n);
+        // A noise source in an instance with $mfactor m is m uncorrelated copies (LRM 6.3.6):
+        // its power is m times a flow source's and 1/m a potential source's. A flow
+        // contribution is scaled by m (contribution()), a potential one is not: both come out
+        // right when the source itself is divided by sqrt(m) (its value is 0 at every
+        // large-signal point).
+        if (double m = mOf(scope); m != 1.0 && ts.kind(tok) == TK::Identifier && !d.lookupLexical(scope, el.tokSym(tok)).kind)
+          if (std::string_view fn = el.tokText(tok); fn == "white_noise" || fn == "flicker_noise" || fn == "noise_table" || fn == "noise_table_log") {
+            auto [a, b] = exprExtent(node);
+            repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
+                                      push(TK::LParen, a);
+                                      emitRange(a, b, level + 1);
+                                      push(TK::Slash, a);
+                                      realLit(std::sqrt(m), a);
+                                      push(TK::RParen, a);
+                                    }});
+          }
         if (ts.kind(tok) == TK::Identifier) {
           uint32_t found = kNone32;
           Symbol s = el.tokSym(tok);
@@ -1836,9 +1887,51 @@ bool Flattener::compatible(Symbol a, Symbol b) const {
 
 // Port binding (LRM 6.5): every port of a child instance becomes the net its parent
 // connects to it, so the two are one node of the flat module.
+// `inst.branch(<x>)` read in `scope`: the port object x of instance inst, or kNone32.
+uint32_t Flattener::branchPortOf(uint32_t hierCall, uint32_t scope) {
+  std::span<const uint32_t> hc = ast.list(NodeId(hierCall));
+  if (hc.size() != 2 || ast.kind(NodeId(hc[0])) != NodeKind::Member || el.tokText(ast.mainToken(NodeId(hc[0]))) != "branch" || ast.kind(NodeId(hc[1])) != NodeKind::PortBranch ||
+      ts.kind(ast.mainToken(NodeId(hc[1]))) != TK::Identifier)
+    return kNone32;
+  std::vector<elab::Elaborator::PathComp> comps;
+  el.flattenPath(ast.lhs(NodeId(hc[0])), comps);
+  size_t used = 0;
+  uint32_t found = kNone32;
+  ++el.quiet;
+  elab::Entity e = el.resolvePath(scope, comps, used, &found);
+  --el.quiet;
+  if (e.kind != elab::Entity::Scope || used != comps.size()) return kNone32;
+  elab::Entity p = d.lookupLexical(e.id, el.tokSym(ast.mainToken(NodeId(hc[1]))));
+  if (p.kind != elab::Entity::Object || !d.objects[p.id].isPort || d.objects[p.id].scope != e.id || d.objects[p.id].hasRange) return kNone32;
+  return p.id;
+}
+
+void Flattener::findPortFlowReads() {
+  portFlowIso_.clear();
+  for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
+    const elab::Scope& scope = d.scopes[sc];
+    if (scope.kind != elab::ScopeKind::Module || !scope.defNode || ast.kind(NodeId(scope.defNode)) != NodeKind::Module) continue;
+    std::function<void(NodeId)> walk = [&](NodeId n) {
+      if (ast.kind(n) == NodeKind::HierCall)
+        if (uint32_t obj = branchPortOf(n.v, sc); obj != kNone32 && d.scopes[d.objects[obj].scope].instNode != 0) {
+          portFlowIso_.emplace(obj, Alias{});
+          return;
+        }
+      if (ast.kind(n) == NodeKind::PortBranch && ts.kind(ast.mainToken(n)) == TK::Identifier) {
+        elab::Entity e = d.lookupLexical(sc, el.tokSym(ast.mainToken(n)));
+        if (scope.instNode != 0 && e.kind == elab::Entity::Object && d.objects[e.id].isPort && d.objects[e.id].scope == sc && !d.objects[e.id].hasRange) portFlowIso_.emplace(e.id, Alias{});
+        return;
+      }
+      ast.forEachChild(n, walk);
+    };
+    walk(NodeId(scope.defNode));
+  }
+}
+
 bool Flattener::bindPorts() {
   bool ok = true;
   alias_.assign(d.objects.size(), Alias{});
+  findPortFlowReads();
   readOutOfContext();
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
@@ -1979,6 +2072,10 @@ bool Flattener::bindPorts() {
         std::string why;
         actualBits(parent, actual, bits, why);
         elems_[pi.obj].assign(bits.rbegin(), bits.rend());
+        continue;
+      }
+      if (auto it = portFlowIso_.find(pi.obj); it != portFlowIso_.end() && index < 0 && !port.hasRange) {
+        it->second = Alias{e.id, -1};
         continue;
       }
       alias_[pi.obj] = Alias{e.id, index};
@@ -2513,6 +2610,51 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     quietDiags_ = true;
     walkModule(top, Pass::Behaviour);
     quietDiags_ = false;
+    // `unconnected_drive (1364 19.9): an input port of an instance left unconnected, of a
+    // module declared under pull0 / pull1, is held at 0 / 1 (a potential source to ground).
+    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+      const elab::Scope& sc = d.scopes[s];
+      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0 || !sc.path.starts_with(topPath_ + ".")) continue;
+      const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
+      std::vector<uint8_t> bound(ports.size(), 0);
+      for (const elab::PortBinding& pb : sc.bindings)
+        if (pb.port < ports.size() && pb.actual != 0) bound[pb.port] = 1;
+      for (size_t k = 0; k < ports.size(); ++k) {
+        uint32_t obj = ports[k].obj;
+        if (bound[k] || obj == kNone32 || d.objects[obj].dir != elab::PortDir::Input || d.objects[obj].hasRange) continue;
+        Symbol disc = declDisc(obj);
+        if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+        auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
+        if (di == discs_.end() || !di->second.potentialAccess.valid()) continue;
+        uint32_t loc = ast.mainToken(NodeId(sc.instNode));
+        push(TK::KwAnalog, loc);
+        name(c.strings.str(di->second.potentialAccess), loc);
+        push(TK::LParen, loc);
+        name(netName(obj), loc);
+        push(TK::RParen, loc);
+        push(TK::Contrib, loc);
+        realLit(sc.unconnectedDrive == 2 ? 1.0 : 0.0, loc);
+        push(TK::Semi, loc);
+      }
+    }
+    for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
+      if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;
+      Symbol disc = declDisc(obj);
+      if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+      auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
+      Symbol pot = di != discs_.end() && di->second.potentialAccess.valid() ? di->second.potentialAccess : c.strings.intern("V");
+      uint32_t loc = ast.mainToken(NodeId(d.scopes[d.objects[obj].scope].instNode));
+      push(TK::KwAnalog, loc);
+      name(c.strings.str(pot), loc);
+      push(TK::LParen, loc);
+      name(netName(netTarget(outside.obj).obj), loc);
+      push(TK::Comma, loc);
+      name(netName(obj), loc);
+      push(TK::RParen, loc);
+      push(TK::Contrib, loc);
+      realLit(0.0, loc);
+      push(TK::Semi, loc);
+    }
     for (const auto& [key, iso] : iso_) {   // the instance's net is the net it stands for: a 0 V source
       Symbol pot = c.strings.intern("V");
       if (auto di = discs_.find(iso.disc.v); di != discs_.end() && di->second.potentialAccess.valid()) pot = di->second.potentialAccess;

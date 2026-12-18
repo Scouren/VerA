@@ -786,6 +786,28 @@ bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
   return true;
 }
 
+// 7.14.2: a trireg's third delay is its charge decay time: stored charge turns to x that
+// long after the net stopped being driven, unless a driver returns first.
+void Sim::chargeState(uint32_t obj, uint32_t elem, bool storing) {
+  auto nd = netDelays.find(obj);
+  if (nd == netDelays.end() || nd->second.n < 3 || nd->second.delay[2] == kNone32 || elaborating) return;
+  DecayState& st = decays[(uint64_t(obj) << 32) | elem];
+  if (storing == st.storing) return;
+  st.storing = storing;
+  ++st.gen;
+  if (!storing) return;
+  uint32_t savedScope = curScope;
+  curScope = nd->second.scope;
+  uint64_t t = delayOf(nd->second.delay[2], nd->second.scope);
+  curScope = savedScope;
+  Event ev;
+  ev.kind = Event::NetDecay;
+  ev.a = obj;
+  ev.b = elem;
+  ev.gen = st.gen;
+  schedule(now + t, std::move(ev), 0);
+}
+
 void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
   const Object& o = objects[obj];
@@ -827,15 +849,20 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
     std::vector<sim::SRange> own = ownRanges(obj, elem);
     const LogicVec& old = objVal(obj, elem);
     std::vector<uint8_t> packed(o.width);
+    bool storing = false;
     for (uint32_t i = 0; i < o.width; ++i) {
       sim::SRange r = own[i];
-      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
+      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) {
+        r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
+        storing = true;
+      }
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }
     auto it = netStrength.find(key);
     strengthOnly = it == netStrength.end() || it->second != packed;
     netStrength[key] = std::move(packed);
+    if (o.net == NetType::Trireg) chargeState(obj, elem, storing);
   }
   if (!objOverrides.empty()) applyNetForces(obj, elem, nv);
   if (!netDelays.empty() && delayNetUpdate(obj, elem, nv)) return;
@@ -1069,6 +1096,17 @@ void Sim::evalGate(uint32_t id) {
   bool mos = g.kind == GateKind::Nmos || g.kind == GateKind::Pmos || g.kind == GateKind::Cmos || g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos ||
              g.kind == GateKind::Rcmos;
   if (mos) g.outStrength = mosStrength(g, v);
+  bool triState = g.kind == GateKind::Bufif0 || g.kind == GateKind::Bufif1 || g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1;
+  if (triState) {
+    // 7.10.2 (Table 7-?): an unknown control with a known data value drives L or H, a range
+    // from the gate's strength down to high impedance on one side only.
+    g.outStrength = 0xFF;
+    Bit data = evalVec(g.inputs[0]).bit(0), ctl = evalVec(g.inputs[1]).bit(0);
+    if (g.kind == GateKind::Notif0 || g.kind == GateKind::Notif1) data = lv::invert(data);
+    if (v == Bit::X && (ctl == Bit::X || ctl == Bit::Z) && (data == Bit::Zero || data == Bit::One))
+      g.outStrength = sim::packRange(data == Bit::One ? sim::SRange{0, static_cast<int8_t>(g.str1)} : sim::SRange{static_cast<int8_t>(-int(g.str0)), 0});
+    mos = true;   // the strength is part of what changes
+  }
   if (g.delays == 0) {
     driveGate(id, v);
     return;
@@ -1098,6 +1136,9 @@ void Sim::driveGate(uint32_t id, Bit v) {
     if (g.outStrength != 0xFF) {
       strengthChanged = dr.strength.size() != 1 || dr.strength[0] != g.outStrength;
       dr.strength.assign(1, g.outStrength);
+    } else if (!dr.strength.empty()) {   // back to the gate's own drive strengths
+      dr.strength.clear();
+      strengthChanged = true;
     }
     if (nv == dr.value && !strengthChanged) continue;
     dr.value = std::move(nv);
@@ -1149,6 +1190,19 @@ void Sim::execute(Event& ev) {
       LogicVec& cur = objVal(ev.a, ev.b);
       if (cur == ev.value) return;
       cur = ev.value;
+      changed(ev.a);
+      return;
+    }
+    case Event::NetDecay: {
+      auto it = decays.find((uint64_t(ev.a) << 32) | ev.b);
+      if (it == decays.end() || it->second.gen != ev.gen || !it->second.storing) return;
+      std::vector<sim::SRange> own = ownRanges(ev.a, ev.b);
+      LogicVec nv = objVal(ev.a, ev.b);
+      for (uint32_t i = 0; i < nv.width() && i < own.size(); ++i)
+        if (own[i].lo == 0 && own[i].hi == 0) nv.setBit(i, Bit::X);
+      LogicVec& cur = objVal(ev.a, ev.b);
+      if (cur == nv) return;
+      cur = std::move(nv);
       changed(ev.a);
       return;
     }

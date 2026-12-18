@@ -212,7 +212,11 @@ void Sim::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     v.own = ownRanges(v.obj, v.elem);
     v.val = v.own;
   }
-  // Relaxation: a value through a conducting switch joins the other side's.
+  // Relaxation: a value through a conducting switch joins the other side's. A second pass
+  // shares the charge of trireg nets among the bits no driver reaches (7.13.2): only those
+  // bits change in it.
+  std::vector<std::vector<uint8_t>> floating(vecs.size());
+  auto relax = [&](bool chargePass) {
   for (int round = 0; round < 64; ++round) {
     bool changed = false;
     for (uint32_t s : sws) {
@@ -226,11 +230,29 @@ void Sim::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
       sim::SRange fa = vecs[ia].val[pa], fb = vecs[ib].val[pb];
       sim::SRange nb = sim::combine(vecs[ib].val[pb], passThrough(fa, sw.resistive, maybe), sim::NetKind::Wire);
       sim::SRange na = sim::combine(vecs[ia].val[pa], passThrough(fb, sw.resistive, maybe), sim::NetKind::Wire);
-      if (!(nb == vecs[ib].val[pb])) vecs[ib].val[pb] = nb, changed = true;
-      if (!(na == vecs[ia].val[pa])) vecs[ia].val[pa] = na, changed = true;
+      bool mayB = !chargePass || floating[ib][pb], mayA = !chargePass || floating[ia][pa];
+      if (mayB && !(nb == vecs[ib].val[pb])) vecs[ib].val[pb] = nb, changed = true;
+      if (mayA && !(na == vecs[ia].val[pa])) vecs[ia].val[pa] = na, changed = true;
     }
     if (!changed) break;
   }
+  };
+  relax(false);
+  bool anyCharge = false;
+  for (size_t k = 0; k < vecs.size(); ++k) {
+    const Object& o = objects[vecs[k].obj];
+    floating[k].assign(vecs[k].val.size(), 0);
+    const LogicVec& old = objVal(vecs[k].obj, vecs[k].elem);
+    for (size_t i = 0; i < vecs[k].val.size(); ++i) {
+      if (vecs[k].val[i].lo != 0 || vecs[k].val[i].hi != 0) continue;
+      floating[k][i] = 1;
+      if (o.net == NetType::Trireg && i < old.width()) {
+        vecs[k].val[i] = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(static_cast<uint32_t>(i)), o.chargeStrength);
+        anyCharge = true;
+      }
+    }
+  }
+  if (anyCharge) relax(true);
   for (Vec& v : vecs) {
     const Object& o = objects[v.obj];
     LogicVec nv = LogicVec::filled(o.width, Bit::Z);

@@ -350,6 +350,7 @@ struct Event {
     PlaEval,      // a = asynchronous logic array
     OverrideEval, // a = procedural continuous assignment or force
     NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
+    NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -603,6 +604,13 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::unordered_map<uint32_t, NetDelayRt> netDelays;
   std::unordered_map<uint64_t, NetPending> netPending;
   bool delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv);
+  // A trireg in charge storage: when it started storing (the decay is cancelled when a driver returns).
+  struct DecayState {
+    uint64_t gen = 0;
+    bool storing = false;
+  };
+  std::unordered_map<uint64_t, DecayState> decays;
+  void chargeState(uint32_t obj, uint32_t elem, bool storing);
 
   // ---- digital_force.cpp ----
   std::vector<OverrideRt> overrides;

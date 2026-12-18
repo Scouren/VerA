@@ -187,6 +187,8 @@ uint32_t Parser::parseCase() {
     push(parseStatement());
     push(addList(NodeKind::CaseItem, t, im));
   }
+  if (lang_ == Language::Verilog && mark() == m + 1 && at(TK::KwEndcase))   // A.6.7: case_item { case_item }
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case statement needs at least one case item (IEEE 1364-2005 A.6.7)");
   expect(TK::KwEndcase, kw);
   return addList(NodeKind::Case, kw, m);
 }
@@ -230,6 +232,12 @@ uint32_t Parser::parseEventControl() {
   if (at(TK::Identifier)) {   // @event_name, possibly hierarchical or indexed
     uint32_t first = pos_;
     uint32_t e = parseLvalue();
+    if (lang_ == Language::Verilog)   // A.6.5: `@ hierarchical_event_identifier` has no select
+      for (uint32_t i = first; i < pos_; ++i)
+        if (k_[i] == TK::LBracket) {
+          error(DiagId::ParseExpectedToken, i).arg("`(` around an event expression with a select").arg(describe(i)).label("`@name` takes a plain event name: write `@(name[i])` (IEEE 1364-2005 A.6.5)");
+          break;
+        }
     push(addNode(NodeKind::EventExpr, first, e));
     return addList(NodeKind::EventControl, atTok, m);
   }

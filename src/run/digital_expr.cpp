@@ -110,7 +110,13 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     std::vector<uint32_t> idx;
     for (size_t i = 0; i < dims; ++i) {
       uint32_t ix = bindExpr(scope, comps[used + i].node, 0, net);
-      if (exprs[ix].isReal()) ix = toVecExpr(ix, 32, true);
+      if (exprs[ix].isReal()) {
+        if (o.kind == ObjKind::Event) {
+          err(DiagId::DigBadSelect, comps[used + i].node).arg(nameText).arg("an event array index must be integral, not a real (IEEE 1364-2005 9.7.3)");
+          return bad();
+        }
+        ix = toVecExpr(ix, 32, true);
+      }
       idx.push_back(ix);
     }
     l.index = addExtra(idx);

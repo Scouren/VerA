@@ -138,4 +138,5 @@ NODE(AssignPattern,     "pattern",    RB, RE, true,  lang::Analog)   // '{a, b, 
 NODE(PatternRepeat,     "pattern-repeat", N, N, true, lang::Analog)   // '{n{a, b}}: main = `'{`; lhs = count; rhs = AssignPattern of the repeated elements
 NODE(ParamSpec,         "param-spec", RB, RE, false, lang::Analog)   // what follows a parameter name besides its default, when more than one `from` range: children = Range (array dimensions)... ParamRange... ParamValueSet...
 NODE(ParamValueSet,     "value-set",  N,  X,  true,  lang::Analog)   // `from '{...}`, `exclude '{...}`, `exclude value`: main = from|exclude; lhs = AssignPattern or expression
+NODE(PortBranch,        "port-branch",X,  X,  true,  lang::Analog)   // `<p>` in an access function or `inst.branch(<p>)` (LRM 5.4.3, 5.5.5): main = the port name
 #undef NODE

@@ -861,3 +861,37 @@ compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for
   declaration counts); a child's own untyped port stays refused (6.5.2.1). An out-of-context
   declaration that gives a net declared with a discipline an incompatible one is VA1303
   (3.6.2:4, 3.11.1).
+
+## Defaults, segments and connect modules (M54)
+
+* `default_discipline` per net type (Verilog-AMS 10.2): `defaultDisciplineAt(ts, tok,
+  netType)` (include/vams/lex/token_stream.h) gives the default qualified by the net's
+  declaration keyword (`wire`, `tri`, ...), else the unqualified one; sema (also `tri` and
+  the other net types when a default covers them) and the mixed split (`netDomain`; a `wire`
+  that a continuous default makes analog is no digital content) use it.
+* A child's access function on a port segment of a compatible discipline other than the flat
+  net's (`V(port)` of an electrical port on a net of another discipline): renamed to the flat
+  net's discipline's access function (flattener `accessCall`).
+* Annex E.3.2.2: an attribute on a positional connection (`(* port_discipline = "..." *)
+  net`, kept beside the tree in `Ast::sideAttributes`) sets that port's discipline; an
+  instance's own copy of a primitive's port whose flow it reads takes the outside net's
+  discipline (`netClassDisc`), and an undeclared net only primitives reach is electrical.
+* The run's module (`testbenchModule`, src/run/run.cpp; the executable's testbench uses the
+  same): among the roots with analog behaviour, the last one that has every net the testbench
+  biases, sweeps or waves; a connect module is never one (also in the mixed runner). An
+  access function with a hierarchical name in a connect module no rule inserts is 0 (the
+  module is no part of the elaborated design, LRM 7.6).
+
+## M55: whole vectors aliased to a node; `$limit` seeds; named-block shadowing in a split
+
+* `$analog_node_alias(bus, "top.a")` with a local vector and a scalar node: every bit of the
+  vector joins the node (`elems_` of the local net); a vector target stays 0.
+* `$limit(access, "pnjlim", vt, vcrit, sign, seed)` / `"fetlim", vto, sign, seed`: a seed that
+  reads the solution (a probe, an analog operator, or a variable assigned from one so far,
+  `Analyzer::readsSolution`/`solutionVars_`) is VA0622.
+* The mixed split's analog legality walk (`checkAnalog`) sees a named block's own
+  declarations: `integer value;` in the block hides the module's `reg value`.
+* $fdebug: its text also goes into the accepted files (it survives a rejected iterate).
+  Open: an `analog initial` `$fopen(..., "w")` runs again at every iterate until the first
+  accepted point, so what earlier iterates wrote is truncated
+  (`fdebug_writes_in_rejected_iterations.va` still fails).

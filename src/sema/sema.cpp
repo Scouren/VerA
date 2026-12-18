@@ -69,7 +69,41 @@ class Analyzer {
   DiagSpan span(NodeId n) const { return tokenSpan(ast_, n); }
   HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n) { return HExprId(m_.exprs.push(op, t, a, b, n.v)); }
   HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
-  HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) { return HStmtId(m_.stmts.push(k, a, b, c, n.v)); }
+  HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) {
+    if ((k == HStmtKind::Assign || k == HStmtKind::AssignIndex) && HExprId(b).valid() && readsSolution(HExprId(b))) solutionVars_.insert(a);
+    return HStmtId(m_.stmts.push(k, a, b, c, n.v));
+  }
+  // Whether an expression reads the solution: a probe, an analog operator, or a variable
+  // assigned from one (so far).
+  std::unordered_set<uint32_t> solutionVars_;
+  bool readsSolution(HExprId e, int depth = 0) const {
+    if (!e.valid() || depth > 256) return false;
+    switch (m_.op(e)) {
+      case HOp::Potential:
+      case HOp::Flow:
+      case HOp::PortFlow: return true;
+      case HOp::VarRef:
+      case HOp::VarIndex: return solutionVars_.count(m_.a(e)) != 0 || (m_.op(e) == HOp::VarIndex && readsSolution(HExprId(m_.b(e)), depth + 1));
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = m_.b(e);
+        if (x >= m_.extra.size()) return false;
+        for (uint32_t k = 0; k < m_.extra[x]; ++k)
+          if (readsSolution(HExprId(m_.extra[x + 1 + k]), depth + 1)) return true;
+        return false;
+      }
+      case HOp::Select: {   // a = condition, b = extra -> (then, else)
+        uint32_t x = m_.b(e);
+        return readsSolution(HExprId(m_.a(e)), depth + 1) || (x + 1 < m_.extra.size() && (readsSolution(HExprId(m_.extra[x]), depth + 1) || readsSolution(HExprId(m_.extra[x + 1]), depth + 1)));
+      }
+      default:
+        break;
+    }
+    HShape s = info(m_.op(e)).shape;
+    if (s == HShape::Unary) return readsSolution(HExprId(m_.a(e)), depth + 1);
+    if (s == HShape::Binary) return readsSolution(HExprId(m_.a(e)), depth + 1) || readsSolution(HExprId(m_.b(e)), depth + 1);
+    return false;
+  }
   bool isError(HExprId e) const { return m_.type(e) == Type::Error; }
   // Syntax the parser accepts for all three languages but this (compiled) path has no
   // meaning for yet. Reported once, at the node; the result is poisoned like any error.
@@ -1951,22 +1985,18 @@ class Analyzer {
   bool defaultDiscipline(HNet& net) {
     if (net.discipline.valid() || (net.kind != NetKind::Unknown && net.kind != NetKind::Wire) || !net.node.valid()) return false;
     uint32_t tok = ast_.mainToken(net.node);
-    std::string unqualified, wire;
-    bool any = false;
-    for (const TokenStream::Mark& mk : c_.ts.marks) {
-      if (mk.token > tok) break;
-      if (mk.kind == TokenStream::Mark::Resetall || (mk.kind == TokenStream::Mark::DefaultDiscipline && mk.a < 0)) {
-        unqualified.clear(), wire.clear();
-      } else if (mk.kind == TokenStream::Mark::DefaultDiscipline && static_cast<size_t>(mk.a) < c_.ts.markTexts.size() &&
-                 (mk.b < 0 || static_cast<size_t>(mk.b) < c_.ts.markTexts.size())) {
-        const std::string& d = c_.ts.markTexts[static_cast<size_t>(mk.a)];
-        if (mk.b < 0) unqualified = d;
-        else if (c_.ts.markTexts[static_cast<size_t>(mk.b)] == "wire") wire = d;
-        any = true;
+    std::string_view netType;   // the net type keyword of its declaration (`tri q;`), if any
+    if (net.kind == NetKind::Wire && m_.node.valid())
+      for (uint32_t item : ast_.list(m_.node)) {
+        NodeId w = unwrap(NodeId(item));
+        if (ast_.kind(w) != NodeKind::WireDecl || !isKeyword(c_.ts.kind(ast_.mainToken(w)))) continue;
+        for (uint32_t x : ast_.list(w))
+          if ((ast_.kind(NodeId(x)) == NodeKind::Ident || ast_.kind(NodeId(x)) == NodeKind::Declarator) && sym(ast_.mainToken(NodeId(x))) == net.name) {
+            netType = kTokenInfo[idx(c_.ts.kind(ast_.mainToken(w)))].spelling;
+            tok = ast_.mainToken(w);
+          }
       }
-    }
-    if (!any) return false;
-    const std::string& name = net.kind == NetKind::Wire ? (wire.empty() ? unqualified : wire) : (unqualified.empty() ? wire : unqualified);
+    std::string name = defaultDisciplineAt(c_.ts, tok, net.kind == NetKind::Wire ? (netType.empty() ? std::string_view("wire") : netType) : std::string_view());
     if (name.empty()) return false;
     const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(name));
     if (!d) return false;
@@ -2419,6 +2449,13 @@ class Analyzer {
           size_t want = *f == "pnjlim" ? 4 : *f == "fetlim" ? 3 : 0;
           if (want && ids.size() < want) {
             c_.diags.report(DiagId::SemaArgCount, span(call)).arg(std::string(fname) + "(..., \"" + std::string(*f) + "\", ...)").arg(std::to_string(want)).arg(static_cast<long long>(ids.size()));
+            return false;
+          }
+          // After the function's own arguments: a sign, then the seed, the value the branch
+          // starts from before the first iterate (SPICE's initial junction voltage): no
+          // solution exists yet, so the seed cannot read one.
+          if (want && ids.size() > want + 1 && HExprId(ids[want + 1]).valid() && readsSolution(HExprId(ids[want + 1]))) {
+            c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(nodes[want + 1]))).arg(fname).arg("seed").arg("cannot depend on the solution: it is the value the branch starts from, before the first iterate (LRM 9.17.3)");
             return false;
           }
         }
@@ -3329,6 +3366,12 @@ class Analyzer {
             continue;
           }
         }
+      }
+      // A hierarchical name in a connect module no rule inserted (LRM 7.6): the module is no
+      // part of the elaborated design, so the name names nothing and the access is never
+      // evaluated (0).
+      if (ast_.kind(a) == NodeKind::Member && m_.node.valid() && ast_.mainToken(m_.node) > 0 && c_.ts.kind(ast_.mainToken(m_.node) - 1) == TK::KwConnectmodule) {
+        return add(HOp::Const, Type::Real, c_.pool.getReal(0.0).v, 0, n);
       }
       if (ast_.kind(a) != NodeKind::Ident) {
         ok = false;
@@ -5598,7 +5641,9 @@ class Analyzer {
           break;
         }
         case NodeKind::WireDecl:
-          if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire) {   // tri, wand, supply0, ...
+          if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire &&
+              (c_.language != Language::VerilogAMS || !isKeyword(c_.ts.kind(mainTok)) ||
+               defaultDisciplineAt(c_.ts, mainTok, kTokenInfo[idx(c_.ts.kind(mainTok))].spelling).empty())) {   // tri, wand, supply0, ... without a `default_discipline for them
             unimplemented(n);
             break;
           }

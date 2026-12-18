@@ -20,6 +20,45 @@ bool loadVpiApplications(const Options& options, std::string& err) {
   return v.load(options.vpi, err);
 }
 
+size_t testbenchModule(const Compilation& c, const Testbench* tb) {
+  // The testbench module is a root of the elaborated hierarchy. With several roots it is
+  // the last one that has analog behaviour (a testbench file lists what it uses first; a
+  // root without an analog block has nothing to run), else the last one.
+  // Among those, one that has every net the testbench's `bias`, `sweep` and `wave` name
+  // is preferred (a module the design defines but uses only through a SPICE name, E.2.1).
+  auto namesFit = [&](const HModule& m) {
+    auto has = [&](const std::string& n) {
+      if (n.empty() || n == "gnd" || (n.front() == '<' && n.back() == '>')) return true;
+      for (const HNet& net : m.nets)
+        if (c.strings.str(net.name) == n) return true;
+      return false;
+    };
+    if (!tb) return true;
+    for (const auto* list : {&tb->biases, &tb->sweeps, &tb->waves})
+      for (const TbBinding& b : *list)
+        if (b.unknown.kind != TbUnknown::PortFlow && (!has(b.unknown.a) || !has(b.unknown.b))) return false;
+    return true;
+  };
+  size_t top = SIZE_MAX, topAnalog = SIZE_MAX, topFit = SIZE_MAX;
+  for (const InstanceNode& node : c.elab.nodes) {
+    if (node.parent != kNone32) continue;
+    for (size_t i = 0; i < c.hir.modules.size(); ++i)
+      if (c.hir.modules[i].name == node.moduleName) {
+        // a connect module is placed by insertion, never run on its own (LRM 7.6)
+        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 && c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule) continue;
+        top = i;
+        for (const HProcess& p : c.hir.modules[i].processes)
+          if (p.kind == ProcessKind::Analog) {
+            topAnalog = i;
+            if (namesFit(c.hir.modules[i])) topFit = i;
+          }
+      }
+  }
+  if (topFit != SIZE_MAX) top = topFit;
+  else if (topAnalog != SIZE_MAX) top = topAnalog;
+  return top;
+}
+
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
   // A VPI application may carry the testbench: its ` *! ` lines (--vpi-testbench).
@@ -65,20 +104,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   }
   if (!tb->unsupported.empty()) return runUnsupported(err, "directive `//! " + tb->unsupported[0] + "`");
 
-  // The testbench module is a root of the elaborated hierarchy. With several roots it is
-  // the last one that has analog behaviour (a testbench file lists what it uses first; a
-  // root without an analog block has nothing to run), else the last one.
-  size_t top = SIZE_MAX, topAnalog = SIZE_MAX;
-  for (const InstanceNode& node : c.elab.nodes) {
-    if (node.parent != kNone32) continue;
-    for (size_t i = 0; i < c.hir.modules.size(); ++i)
-      if (c.hir.modules[i].name == node.moduleName) {
-        top = i;
-        for (const HProcess& p : c.hir.modules[i].processes)
-          if (p.kind == ProcessKind::Analog) topAnalog = i;
-      }
-  }
-  if (topAnalog != SIZE_MAX) top = topAnalog;
+  size_t top = testbenchModule(c, &*tb);
   if (top == SIZE_MAX) {
     err += "vamsc: --run: the input has no module to run\n";
     return kRunUsage;

@@ -1132,10 +1132,30 @@ class Flattener {
       elab::Entity e0 = el.resolvePath(netScope, comps, used, nullptr);
       --el.quiet;
       if (e0.kind == elab::Entity::Object)
-        if (auto cd = classDisc_.find(netTarget(e0.id).obj); cd != classDisc_.end())
-          if (auto di = discs_.find(cd->second.v); di != discs_.end()) {
+        if (Symbol cdisc = netClassDisc(e0.id); cdisc.valid())
+          if (auto di = discs_.find(cdisc.v); di != discs_.end()) {
             bool pot = potentialAccess_.count(el.tokSym(callee).v) != 0;
             access = pot ? di->second.potentialAccess : di->second.flowAccess;
+          }
+    } else if (!netNodes.empty()) {
+      // A segment of a compatible discipline other than the flat net's (7.2.3): its own
+      // access functions name the flat net's (`V(port)` of an electrical port on a net of
+      // another discipline with units V and A).
+      std::vector<elab::Elaborator::PathComp> comps;
+      el.flattenPath(netNodes[0], comps);
+      size_t used = 0;
+      ++el.quiet;
+      elab::Entity e0 = el.resolvePath(netScope, comps, used, nullptr);
+      --el.quiet;
+      if (e0.kind == elab::Entity::Object && d.objects[e0.id].kind == elab::ObjKind::Net)
+        if (Symbol seg = declDisc(e0.id); seg.valid())
+          if (auto cd = classDisc_.find(netTarget(e0.id).obj); cd != classDisc_.end() && cd->second != seg) {
+            auto ds = discs_.find(seg.v), dc = discs_.find(cd->second.v);
+            Symbol called = el.tokSym(callee);
+            if (ds != discs_.end() && dc != discs_.end()) {
+              if (called == ds->second.potentialAccess && dc->second.potentialAccess.valid()) access = dc->second.potentialAccess;
+              else if (called == ds->second.flowAccess && dc->second.flowAccess.valid()) access = dc->second.flowAccess;
+            }
           }
     }
     auto [a, b] = exprExtent(node);
@@ -1451,8 +1471,8 @@ class Flattener {
         int64_t result = 0;
         uint32_t a0 = el.unwrap(args[0]), a1 = el.unwrap(args[1]);
         elab::Entity local = ast.kind(NodeId(a0)) == NodeKind::Ident ? d.member(scope, el.tokSym(ast.mainToken(NodeId(a0)))) : elab::Entity{};
-        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && !d.objects[local.id].hasRange &&
-            ast.kind(NodeId(a1)) == NodeKind::StringLit) {
+        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && d.objects[local.id].dims.empty() &&
+            !elems_.count(local.id) && ast.kind(NodeId(a1)) == NodeKind::StringLit) {
           std::string path(el.tokText(ast.mainToken(NodeId(a1))));
           path = path.size() >= 2 ? path.substr(1, path.size() - 2) : std::string();
           if (path.starts_with("$root.")) path = path.substr(6);
@@ -1494,6 +1514,7 @@ class Flattener {
             Symbol dl = declDisc(local.id), dt = declDisc(obj);
             if (ok && dl.valid() && dt.valid() && !compatible(dl, dt)) ok = false;
             if (ok && netTarget(obj).obj == netTarget(local.id).obj) ok = false;
+            if (ok && d.objects[local.id].hasRange && index >= 0) ok = false;   // a whole local vector joins a scalar node only
           }
           if (ok) {
             result = 1;
@@ -1518,8 +1539,22 @@ class Flattener {
     }
     std::unordered_map<uint32_t, Alias> last;
     for (const auto& [local, target] : joins) last[local] = target;
-    for (const auto& [local, target] : last)
+    for (const auto& [local, target] : last) {
+      if (d.objects[local].hasRange) {   // a whole vector: every bit joins the node (LRM 9.20)
+        elems_[local].assign(static_cast<size_t>(d.objects[local].range.size()), target);
+        continue;
+      }
       if (alias_[local].obj == kNone32) alias_[local] = target;
+    }
+  }
+  // The discipline of the flat net `obj` stands for: its class's; an instance's own copy of a
+  // primitive's port whose flow it reads, without an attribute, is a segment of the net
+  // outside and takes that net's (E.3.2.2).
+  Symbol netClassDisc(uint32_t obj) const {
+    if (auto pf = portFlowIso_.find(obj); pf != portFlowIso_.end() && pf->second.obj != kNone32 && !declDisc(obj).valid())
+      if (auto it = classDisc_.find(netTarget(pf->second.obj).obj); it != classDisc_.end()) return it->second;
+    auto it = classDisc_.find(netTarget(obj).obj);
+    return it != classDisc_.end() ? it->second : Symbol();
   }
   Symbol declDisc(uint32_t obj) const {
     if (auto it = oocDisc_.find(obj); it != oocDisc_.end()) return it->second;
@@ -1630,9 +1665,10 @@ void Flattener::readDisciplines() {
 // `(* port_discipline = "name" *)` on an instance of a SPICE primitive (LRM E.3.2.1): the
 // discipline of its ports. On any other instance the attribute means nothing.
 void Flattener::primitiveAttributes() {
-  std::unordered_map<uint32_t, uint32_t> attrsOf;   // Instance -> its Attributes
+  std::unordered_map<uint32_t, uint32_t> attrsOf;   // Instance (or a connection's expression) -> its Attributes
   for (uint32_t i = 1; i < ast.size(); ++i)
-    if (ast.kind(NodeId(i)) == NodeKind::Attributed && ast.kind(ast.rhsNode(NodeId(i))) == NodeKind::Instance) attrsOf[ast.rhs(NodeId(i))] = ast.lhs(NodeId(i));
+    if (ast.kind(NodeId(i)) == NodeKind::Attributed && ast.rhs(NodeId(i)) != 0) attrsOf[ast.rhs(NodeId(i))] = ast.lhs(NodeId(i));
+  for (const auto& [node, attrs] : ast.sideAttributes) attrsOf.emplace(node, attrs);   // a connection's: `(* ... *) net` (kept beside the tree)
   auto read = [&](uint32_t attrs) -> Symbol {
     Symbol out;
     for (uint32_t spec : ast.list(NodeId(attrs))) {
@@ -1660,13 +1696,18 @@ void Flattener::primitiveAttributes() {
   };
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     if (!isPrimitive(s) || !d.scopes[s].instanceOf) continue;
-    if (auto a = attrsOf.find(d.scopes[s].instanceOf); a != attrsOf.end())
+    if (auto a = attrsOf.find(d.scopes[s].instanceOf); a != attrsOf.end() && ast.kind(NodeId(d.scopes[s].instanceOf)) == NodeKind::Instance)
       if (Symbol disc = read(a->second); disc.valid()) primAttr_[s] = disc;
     // ... or on one connection: `(* port_discipline = "..." *) net` (E.3.2.1).
     const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
     for (const elab::PortBinding& pb : d.scopes[s].bindings)
-      if (pb.actual && ast.kind(NodeId(pb.actual)) == NodeKind::Attributed && pb.port < ports.size() && ports[pb.port].obj != kNone32)
-        if (Symbol disc = read(ast.lhs(NodeId(pb.actual))); disc.valid()) primPortAttr_[ports[pb.port].obj] = disc;
+      if (pb.actual && pb.port < ports.size() && ports[pb.port].obj != kNone32) {
+        uint32_t attrs = ast.kind(NodeId(pb.actual)) == NodeKind::Attributed ? ast.lhs(NodeId(pb.actual)) : 0;
+        if (!attrs)
+          if (auto a = attrsOf.find(pb.actual); a != attrsOf.end()) attrs = a->second;
+        if (attrs)
+          if (Symbol disc = read(attrs); disc.valid()) primPortAttr_[ports[pb.port].obj] = disc;
+      }
   }
 }
 
@@ -2252,6 +2293,8 @@ bool Flattener::bindPorts() {
   for (auto& [rep, v] : segDisc_)
     if (auto it = classDisc_.find(rep); it != classDisc_.end() && std::find(v.begin(), v.end(), it->second) == v.end()) v.push_back(it->second);
   resolveOocNodesets();
+  for (const auto& [obj, outside] : portFlowIso_)   // the net outside a primitive's own copy of a port is a segment of it too
+    if (outside.obj != kNone32 && primitiveClass.count(netTarget(obj).obj)) primitiveClass.insert(netTarget(outside.obj).obj);
   for (uint32_t rep : primitiveClass) classDisc_.emplace(rep, c.strings.intern("electrical"));
   return ok;
 }
@@ -2260,7 +2303,7 @@ bool Flattener::bindPorts() {
 void Flattener::netDecl(uint32_t obj, uint32_t locTok) {
   const elab::Decl& o = d.objects[obj];
   Symbol disc = o.discipline;
-  if (auto it = classDisc_.find(netTarget(obj).obj); it != classDisc_.end()) disc = it->second;
+  if (Symbol cd = netClassDisc(obj); cd.valid()) disc = cd;
   if (disc.valid()) name(c.strings.str(disc), locTok);
   else if (c.language == Language::VerilogA) return;   // no discipline anywhere: sema reports the uses
   else push(TK::KwWire, locTok);
@@ -2775,6 +2818,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
   }
   for (uint32_t top : d.topScopes) {
     if (el.spiceNames.count(std::string(c.strings.str(d.scopes[top].moduleName)))) continue;   // a SPICE definition nobody uses
+    if (uint32_t mt = ast.mainToken(NodeId(d.scopes[top].defNode)); mt > 0 && ts.kind(mt - 1) == TK::KwConnectmodule) continue;   // a connect module no rule inserted (7.8): no part of the design
     top_ = top;
     topPath_ = d.scopes[top].path;
     uint32_t moduleNode = d.scopes[top].defNode;
@@ -2845,7 +2889,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
       if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;
       Symbol disc = declDisc(obj);
-      if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+      if (Symbol cd = netClassDisc(obj); cd.valid()) disc = cd;
       auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
       Symbol pot = di != discs_.end() && di->second.potentialAccess.valid() ? di->second.potentialAccess : c.strings.intern("V");
       uint32_t loc = ast.mainToken(NodeId(d.scopes[d.objects[obj].scope].instNode));

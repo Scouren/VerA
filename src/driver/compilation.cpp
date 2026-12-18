@@ -435,12 +435,8 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   // Any `//!` line makes the source a testbench (`--run` runs a source without directives
   // as one point at t = 0 too; a source with only harness lines like `//! lrm` is run so).
   if (!text.starts_with("//!") && text.find("\n//!") == std::string_view::npos) return std::nullopt;
-  size_t module = SIZE_MAX;   // the testbench's module: the last elaborated root
-  for (const InstanceNode& node : c.elab.nodes) {
-    if (node.parent != kNone32) continue;
-    for (size_t i = 0; i < c.hir.modules.size(); ++i)
-      if (c.hir.modules[i].name == node.moduleName) module = i;
-  }
+  auto parsedTb = parseTestbench(text);
+  size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);   // as `vamsc --run` picks it
   if (module == SIZE_MAX || c.strings.str(c.hir.modules[module].name) != top) return std::nullopt;
   TestbenchEmbed tb;
   tb.text = std::string(text);
@@ -643,9 +639,14 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() && units[0]->root.valid()) {
       const Compilation& c = *units[0];
       std::string_view text = c.sm.text(c.root);
-      if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos)
-        for (const InstanceNode& node : c.elab.nodes)
-          if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+      if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos) {
+        auto parsedTb = parseTestbench(text);
+        size_t module = testbenchModule(c, parsedTb ? &*parsedTb : nullptr);   // as `vamsc --run` picks it
+        if (module != SIZE_MAX && std::ranges::contains(names, std::string(c.strings.str(c.hir.modules[module].name)))) top = c.strings.str(c.hir.modules[module].name);
+        else
+          for (const InstanceNode& node : c.elab.nodes)
+            if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+      }
     }
     const TargetInfo& target = units[0]->target;
     if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {

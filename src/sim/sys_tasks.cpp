@@ -324,6 +324,13 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   std::string line;
   vams::formatDisplay(fa, options(ctx, static_cast<char>(what >> 8 & 0xff)), line, &issues);
   if (variant != VAMS_WRITE) line += '\n';
+  if (nargs > 0 && variant == VAMS_DEBUG) {
+    // $fdebug writes at every iteration (LRM 9.5.9, 9.4.6): its text survives a rejected
+    // iterate, so it goes into the accepted files too (they are what the next evaluation starts from).
+    std::swap(ctx->files, ctx->filesAccepted);
+    fileWrite(ctx, descriptor(args, nargs), line, false);
+    std::swap(ctx->files, ctx->filesAccepted);
+  }
   if (nargs > 0) fileWrite(ctx, descriptor(args, nargs), line, variant == VAMS_STROBE);
   reportIssues(ctx, displayName(what, true), issues);
 }

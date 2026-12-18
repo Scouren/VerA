@@ -260,6 +260,19 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     c.target = *target;
     CodegenOptions codegen = o.codegen;
     codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
+    // The small-signal kernels (eval_small_signal, backend-lib hook): what a testbench's ac
+    // or noise analysis asks of the device. Its `//!` lines name one.
+    if ((o.emit == EmitKind::Executable || o.codegen.testbenchDevice) && c.root.valid()) {
+      std::string_view text = c.sm.text(c.root);
+      for (size_t at = 0; at < text.size() && !codegen.smallSignal;) {
+        size_t end = std::min(text.find('\n', at), text.size());
+        std::string_view line = text.substr(at, end - at);
+        at = end + 1;
+        if (!line.starts_with("//!")) continue;
+        for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim"})
+          if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
+      }
+    }
     // A model is a module with something to compute: analog contributions, digital
     // processes, or both. Both parts of a module go into the same descriptor.
     std::vector<ModelInput> models;

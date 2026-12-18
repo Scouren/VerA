@@ -289,8 +289,41 @@ std::vector<uint32_t> stringCellOf(const AmirModule& m) {
 }
 
 // ---- which unknowns each value can depend on ---------------------------------------------------
+// The operator of a call whose small-signal transfer is not its large-signal partial
+// (vams_op_ac_gain, runtime/vams_sim.h), or VAMS_AC_NONE.
+uint32_t acOpOf(Builtin b) {
+  switch (b) {
+    case Builtin::Idt:
+    case Builtin::Idtmod: return VAMS_AC_IDT;
+    case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
+    case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
+    case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;
+    case Builtin::LaplaceNp: return VAMS_AC_LAPLACE_NP;
+    case Builtin::LaplaceNd: return VAMS_AC_LAPLACE_ND;
+    case Builtin::ZiZp: return VAMS_AC_ZI_ZP;
+    case Builtin::ZiZd: return VAMS_AC_ZI_ZD;
+    case Builtin::ZiNp: return VAMS_AC_ZI_NP;
+    case Builtin::ZiNd: return VAMS_AC_ZI_ND;
+    default: return VAMS_AC_NONE;
+  }
+}
+
 struct CfgDeps {
   bool nodes = false;                  // node form: a ddt reads its implicit unknown
+  // Small signal (point form, eval_small_signal): the tangent columns are the real parts of
+  // d/d x[u] (column u) and of d/d stimulus (column unknowns), then their imaginary parts
+  // (column W + u, W = unknowns + 1), as the interpreter's complex tangents (amir_eval.cpp).
+  bool ss = false;
+  uint32_t W = 0;
+  // S and the partner column (real <-> imaginary part) of each of its columns: what a
+  // complex gain can reach.
+  Set spread(const Set& from) const {
+    Set s = from;
+    for (uint32_t c : from) s.push_back(c < W ? c + W : c - W);
+    std::ranges::sort(s);
+    s.erase(std::unique(s.begin(), s.end()), s.end());
+    return s;
+  }
   uint32_t nets = 0, flows = 0, implicit = 0, unknowns = 0;
   std::vector<uint32_t> implicitOf;    // per state slot: its implicit unknown (index among the implicit ones), or kNone32
   std::vector<Set> dep;                // per instruction
@@ -402,7 +435,7 @@ struct CfgDeps {
   }
   const AuxCol& auxCol(uint32_t u) const { return aux[u - unknowns]; }
 
-  CfgDeps(const AmirModule& m, bool nodeForm) : nodes(nodeForm) {
+  CfgDeps(const AmirModule& m, bool nodeForm, bool smallSignal = false) : nodes(nodeForm), ss(smallSignal) {
     const auto& insts = m.body.insts;
     nets = static_cast<uint32_t>(m.nets.size());
     flows = static_cast<uint32_t>(m.flows.size());
@@ -424,6 +457,7 @@ struct CfgDeps {
       for (const ir::Inst& in : insts)
         if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < implicitOf.size() && implicitOf[in.b] == kNone32 && !folded[in.b]) implicitOf[in.b] = implicit++;
     unknowns = nets + flows + implicit;
+    W = unknowns + 1;
     auxOf.assign(insts.size(), kNone32);
     if (nodes)
       for (uint32_t i = 0; i < insts.size(); ++i) {
@@ -513,6 +547,7 @@ struct CfgDeps {
           }
           return changed;
         }
+        if (ss) return unite(d, spread(dep[in.a]));   // j omega times the operand
         return from(in.a);
       case AOp::Neg:
       case AOp::IntToReal: return from(in.a);
@@ -539,6 +574,7 @@ struct CfgDeps {
         }
       case AOp::CallN: {
         if (auxOf[i] != kNone32) return unite(d, Set{auxOf[i]});   // a small-signal source: 0, with a unit tangent along its column
+        if (ss && static_cast<Builtin>(in.a) == Builtin::AcStim) return unite(d, Set{unknowns, W + unknowns});   // its phasor, in the stimulus column
         if (static_cast<Builtin>(in.a) == Builtin::AcStim)        // point form: mag cos(phase), along mag
           return in.b != kNone32 && m.body.insts[in.b].b != kNone32 ? from(m.body.insts[in.b].b) : false;
         if (!real || !isPureMath(static_cast<Builtin>(in.a))) return false;
@@ -559,6 +595,7 @@ struct CfgDeps {
         }
         if (!runtimeOp(static_cast<Builtin>(in.a)).fn && static_cast<Builtin>(in.a) != Builtin::TableModel) return false;
         bool changed = false;
+        if (ss && acOpOf(static_cast<Builtin>(in.a)) != VAMS_AC_NONE && in.b != kNone32) changed |= unite(d, spread(dep[in.b]));   // a complex gain on argument 0
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
         return changed;
       }
@@ -1025,7 +1062,10 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   return t;
 }
 
-enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup };
+// SmallSignal: the point form's evaluation as a small-signal one (eval_small_signal): the
+// Jacobian has 2 (U + 1) columns (CfgDeps::ss), the `dt` parameter is omega (2 pi f) and the
+// `flags` parameter the mode (1: the admittance at omega; 2: its static part only).
+enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup, SmallSignal };
 
 class CfgFn {
  public:
@@ -1068,7 +1108,7 @@ class CfgFn {
       temperature = LLVMGetParam(fn, p++);
       abstime = LLVMGetParam(fn, p++);
       dt = LLVMGetParam(fn, p++);
-      ++p;   // flags: none defined yet
+      mode_ = LLVMGetParam(fn, p++);   // flags: none defined yet; the small-signal mode
       prev = LLVMGetParam(fn, p++);
       next = LLVMGetParam(fn, p++);
       RES = LLVMGetParam(fn, p++);
@@ -1147,7 +1187,7 @@ class CfgFn {
     }
     store(x.ci32(0), passes);
     LLVMBuildStore(b, x.ci64(0), steps_);
-    if (point() && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
+    if (point() && !ss() && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
       copy(next, H_, prev, H_, m.numStates);
       storeAt(one, next, H_ + m.numStates);   // "a point was accepted": true once this one is
     }
@@ -1273,7 +1313,9 @@ class CfgFn {
   std::string error;   // a shape of AMIR this emitter does not expect (a compiler bug upstream)
 
  private:
-  bool point() const { return v_ == Variant::Point; }
+  bool point() const { return v_ == Variant::Point || v_ == Variant::SmallSignal; }
+  bool ss() const { return v_ == Variant::SmallSignal; }
+  uint32_t cols() const { return ss() ? 2 * (U + 1) : U; }   // point form: Jacobian columns
   bool setup() const { return v_ == Variant::Setup; }
   bool reactive() const { return v_ == Variant::Nodes; }
   void fail(const std::string& why) {
@@ -1446,7 +1488,7 @@ class CfgFn {
     if (dynSite_) clear(dynSite_, 0, 2 * D.numDyn);
     if (dynDx_) clear(dynDx_, 0, T_->dyn.size());
     if (point()) {
-      clear(JR, 0, uint64_t(U) * U);
+      clear(JR, 0, uint64_t(U) * cols());
       return;
     }
     if (reactive()) clear(CHG, 0, U);
@@ -1456,7 +1498,7 @@ class CfgFn {
     }
   }
   LLVMValueRef jacobian(uint32_t row, uint32_t col) {
-    if (point()) return at(JR, uint64_t(row) * U + col);
+    if (point()) return at(JR, uint64_t(row) * cols() + col);
     uint32_t k = entryOf(row, col);
     if (k == kNone32 || !T_->entries[k].resist) {
       fail(std::format("no resistive Jacobian entry ({}, {}) in the pattern", row, col));
@@ -2218,6 +2260,18 @@ class CfgFn {
     });
   }
 
+  // Small signal: d(out) = (re + j im) d(a), the interpreter's acGain (columns u < W are
+  // real parts, W + u imaginary ones).
+  LLVMValueRef gainColumn(uint32_t a, uint32_t u, LLVMValueRef re, LLVMValueRef im) {
+    const uint32_t W = D.W;
+    auto term = [&](LLVMValueRef k, LLVMValueRef t) { return select(LLVMBuildFCmp(b, LLVMRealUNE, t, zero, ""), fmul(k, t), zero); };
+    if (u < W) return fsub(term(re, tangent(a, u)), term(im, tangent(a, u + W)));
+    return fadd(term(re, tangent(a, u)), term(im, tangent(a, u - W)));
+  }
+  void acGain(uint32_t i, uint32_t a, LLVMValueRef re, LLVMValueRef im) {
+    tangents(i, [&](uint32_t u) { return gainColumn(a, u, re, im); });
+  }
+
   void callOp(uint32_t i, const ir::Inst& in) {
     Builtin bi = static_cast<Builtin>(in.a);
     std::vector<uint32_t> cells = cellsOf(in);
@@ -2262,6 +2316,15 @@ class CfgFn {
     LLVMValueRef bp = loadField(nxt, offsetof(vams_op_state, breakpoint), x.f64), bpWas = loadField(env, offsetof(vams_env, breakpoint), x.f64);
     storeField(select(has(VAMS_OP_BREAKPOINT), select(less(bp, bpWas), bp, bpWas), bpWas), env, offsetof(vams_env, breakpoint), 8);
     chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
+    if (ss() && !cells.empty() && acOpOf(bi) != VAMS_AC_NONE) {   // a frequency response (vamssim) where it has one
+      LLVMValueRef parts = buffer(BufNums, x.f64, 2, "gain");
+      LLVMValueRef omega = select(LLVMBuildICmp(b, LLVMIntEQ, mode_, x.ci32(1), ""), dt, c(-1.0));
+      LLVMValueRef has = runtime("vams_op_ac_gain", x.i32, {step, x.ci32(acOpOf(bi)), acc, args, x.ci32(n), omega, at(parts, 0), at(parts, 1)});
+      LLVMValueRef ok = LLVMBuildICmp(b, LLVMIntNE, has, x.ci32(0), "");
+      LLVMValueRef re = loadAt(parts, 0), im = loadAt(parts, 1);
+      const Set& d = D.dep[i];
+      for (size_t k = 0; k < d.size(); ++k) tan_[i][k] = select(ok, gainColumn(cells[0], d[k], re, im), tan_[i][k]);
+    }
     if (!point() && D.auxOf[i] != kNone32 && D.auxCol(D.auxOf[i]).kind == CfgDeps::Aux::Dyn) {
       // absdelay(x, td): in a small-signal analysis x e^{-j w td} where the large-signal
       // Jacobian has partial * dx. Kept: td, the partial, dx per column of the table.
@@ -2429,6 +2492,11 @@ class CfgFn {
       }
       return;
     }
+    if (ss()) {   // j omega times the operand (nothing in the static part): no value, no history
+      val_[i] = zero;
+      acGain(i, in.a, zero, select(LLVMBuildICmp(b, LLVMIntEQ, mode_, x.ci32(1), ""), dt, zero));
+      return;
+    }
     // Backward Euler from the last accepted point; nothing in a static solve.
     LLVMValueRef q = value(i, in.a);
     storeAt(q, next, H_ + in.b);
@@ -2504,6 +2572,17 @@ class CfgFn {
           storeAt(phase, args, 1);
           // a vams_str by value is two integer registers: pass it as (pointer, length)
           val_[i] = runtime("vams_op_ac_stim", x.f64, {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2)});
+          if (ss()) {   // the phasor mag e^(j phase) in the stimulus column
+            LLVMValueRef parts = buffer(BufNums, x.f64, 2, "phasor");
+            storeAt(zero, parts, 0);
+            storeAt(zero, parts, 1);
+            LLVMValueRef has = runtime("vams_op_ac_phasor", x.i32, {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2),
+                                                                   at(parts, 0), at(parts, 1)});
+            LLVMValueRef ok = LLVMBuildICmp(b, LLVMIntNE, has, x.ci32(0), "");
+            LLVMValueRef re = loadAt(parts, 0), im = loadAt(parts, 1);
+            tangents(i, [&](uint32_t u) { return u == U ? select(ok, re, zero) : u == D.W + U ? select(ok, im, zero) : zero; });
+            return;
+          }
           if (cells.size() > 1) {   // d/d mag = cos(phase) where the source is on (the interpreter's rule)
             LLVMValueRef on = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
             LLVMValueRef k = libm("cos", cells.size() > 2 ? phase : zero);
@@ -2768,8 +2847,8 @@ class CfgFn {
       if (!f.port || f.pos >= D.nets) continue;
       storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
       if (point()) {
-        for (uint32_t u = 0; u < U; ++u) store(fneg(load(at(JR, uint64_t(f.pos) * U + u))), at(JR, uint64_t(row) * U + u));
-        add(at(JR, uint64_t(row) * U + row), one, false);
+        for (uint32_t u = 0; u < cols(); ++u) store(fneg(load(at(JR, uint64_t(f.pos) * cols() + u))), at(JR, uint64_t(row) * cols() + u));
+        add(at(JR, uint64_t(row) * cols() + row), one, false);
         continue;
       }
       // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
@@ -2918,6 +2997,7 @@ class CfgFn {
   bool usesCtx_ = false, needsEnv_ = false;
   bool lanes_ = false;
   LLVMValueRef lane_ = nullptr, stride_ = nullptr;
+  LLVMValueRef mode_ = nullptr;   // point form: the flags parameter (small signal: the mode)
   LLVMTypeRef strTy = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
@@ -3178,6 +3258,18 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   if (!point.error.empty()) return std::unexpected(point.error);
   if (m.body.insts.size() > kLargeBody) unoptimised(x, point.fn);
   return point.fn;
+}
+
+std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                                  const StringInterner& strings) {
+  CfgDeps deps(m, false, true);
+  CfgFn ss(x, m, deps, nullptr, Variant::SmallSignal, name + "_eval_small_signal");
+  ss.textDefaults = textDefaults;
+  ss.strings_ = &strings;
+  ss.emit();
+  if (!ss.error.empty()) return std::unexpected(ss.error);
+  if (m.body.insts.size() > kLargeBody) unoptimised(x, ss.fn);
+  return ss.fn;
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name) {

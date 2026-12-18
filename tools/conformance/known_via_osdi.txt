@@ -2,6 +2,7 @@
 # differs between `vamsc --run` and the program running its testbench through the OSDI library.
 # Rules: docs/notes/backend-lib.md ("What OSDI cannot show").
 verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/ac_stim_ac_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/ac_stim_label_inactive_in_large_signal.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/ac_stim_noise_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/modulo_integer_display_zero.va  no domain errors through OSDI (no host field): NaN as a SPICE device gives it
@@ -39,10 +40,10 @@ verilog-ams/ch07_mixed_signal/connect_supply_accepted.va  an OSDI device has ana
 verilog-ams/ch07_mixed_signal/connectmodule_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
 verilog-ams/ch07_mixed_signal/connectrules_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
 verilog-ams/digital/std_1364_ams_keywords_are_identifiers.v  --emit=osdi of a Verilog-AMS design without analog modules: VA0902
-verilog-a/ch04_expressions/absdelay_ac_phase.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/ac_stim_long_node_names.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/ac_stim_quadrature.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/laplace_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
-verilog-a/ch04_expressions/zi_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/absdelay_ac_phase.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/ac_stim_long_node_names.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/ac_stim_quadrature.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/laplace_ac_response.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
+verilog-a/ch04_expressions/zi_ac_response.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0

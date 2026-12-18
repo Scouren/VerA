@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 9u
+#define VAMS_ABI_VERSION 10u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.9.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.10.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -396,6 +396,13 @@ typedef struct vams_contract {
    * evaluation left. A host may write cells of 0 between evaluations: the digital half of a
    * split mixed-signal design drives the analog half through them (vams_mixed). */
   double* (*state)(void* inst, uint32_t which);
+  /* ABI 10: an ac analysis around x (num_nets + num_flows unknowns: the node form's nets and
+   * branch flows, no implicit ones) at frequency freq (hertz): residual[U] and jac[U][2 (U + 1)]
+   * as vams_model.eval_small_signal gives them (with $mfactor, as every row of the contract);
+   * mode 1 the admittance, 2 its static part. The instance's state is not changed; the
+   * evaluated state (state(inst, 1)) is undefined until the next eval. VAMS_STATUS_*;
+   * VAMS_STATUS_FATAL when the model has no small-signal evaluation. */
+  uint32_t (*small_signal)(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac);
 } vams_contract;
 
 typedef struct vams_model {
@@ -469,6 +476,18 @@ typedef struct vams_model {
   const vams_ac_dyn* ac_dyn;              /* [num_ac_dyn] */
   /* ABI 6 */
   const struct vams_digital* digital;     /* null, or the event-driven digital model (below) */
+  /* ABI 10: the small-signal evaluation of an ac analysis around x (the point form's unknowns:
+   * nets, then branch flows; U of them), as the reference interpreter has it: residual[U] (that
+   * of the point, in the ac analysis env->step names) and jacobian[U][2 (U + 1)]: per row the
+   * real parts of d residual / d x[0..U) and of d residual / d stimulus (column U: the ac_stim
+   * phasors mag e^(j phase)), then their imaginary parts in the same order. ddt is j omega,
+   * idt 1/(j omega), absdelay e^(-j omega td), laplace_* H(j omega), zi_* H(e^(j omega T)).
+   * mode 1: the admittance at angular frequency omega; mode 2: its static part only (each of
+   * those operators 0). prev and env as for eval_point (the memory variables, then the string
+   * lengths; no ddt history is read or written); next receives what eval_point would leave in
+   * the memory cells. Null without a point form, or in an OSDI library. */
+  uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega, uint32_t mode, const double* prev,
+                                double* next, double* residual, double* jacobian, vams_env* env);
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

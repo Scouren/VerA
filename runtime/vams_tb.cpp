@@ -240,15 +240,29 @@ class CompiledDevice final : public Device {
     std::string where(p.reportAt), name(p.analysisName);
     vams_ctx_set_report_at(ctx_, view(where));
     vams_ctx_set_analysis_name(ctx_, view(name));
+    const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
     r.residual.assign(U_, 0.0);
-    r.jacobian.assign(size_t(U_) * U_, 0.0);
+    r.jacobian.assign(size_t(U_) * (ss ? 2 * (U_ + 1) : U_), 0.0);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     env_.index_name = nullptr;
     env_.retry_at = NAN;          // a kernel without operators leaves them as they are
     env_.breakpoint = INFINITY;
-    uint32_t status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
-    if (!p.tangents) r.jacobian.clear();
+    uint32_t status;
+    if (ss) {   // the state is read, not changed: the operator sites and the memory cells to scratch copies
+      std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});
+      for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
+      std::vector<double> scratch(next_.size() + 1, 0.0);
+      status = m_->eval_small_signal(x.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(), r.residual.data(),
+                                     r.jacobian.data(), &env_);
+      for (size_t k = 0; k < keep.size(); ++k) {
+        vams_op_state_copy(&nextOps_[k], &keep[k]);
+        vams_op_state_free(&keep[k]);
+      }
+    } else {
+      status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+    }
+    if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
     vams_outcome o = vams_ctx_outcome(ctx_);
     r.text = text(vams_ctx_text(ctx_));
     r.debugText = text(vams_ctx_debug_text(ctx_));
@@ -270,7 +284,7 @@ class CompiledDevice final : public Device {
     if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");
-    tEval_ = p.abstime;
+    if (!ss) tEval_ = p.abstime;
   }
 
   void accept() override {

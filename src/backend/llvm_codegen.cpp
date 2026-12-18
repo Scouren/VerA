@@ -1028,7 +1028,7 @@ struct AnalogPart {
   const HModule* hir = nullptr;
   const AmirModule* source = nullptr;   // the module as lowered: names, counts, defaults
   const NodeTable* nodeTable = nullptr; // the node form, from the plan or from the CFG kernels; null without one
-  LLVMValueRef point = nullptr;
+  LLVMValueRef point = nullptr, smallSignal = nullptr;   // eval_point, eval_small_signal
   uint32_t pointState = 0;
   bool needsEnv = false;   // the CFG kernels call the run-time library
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
@@ -1374,7 +1374,9 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(numAcDynSites),
       acDyn,
       // ABI 6
-      eventModel ? eventModel : null};
+      eventModel ? eventModel : null,
+      // ABI 10
+      fnOrNull(a.smallSignal)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1710,6 +1712,13 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.pointState = cfgPointState(*in.analog);
       } else {
         analog.pointMissing = !pointGap.empty() ? "the point form of a module with " + pointGap : osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
+      }
+      // The small-signal evaluation (an ac analysis: complex tangents), for executables and
+      // the contract library (vams_contract.small_signal).
+      if (pointGap.empty() && !osdi && o.smallSignal) {
+        auto ss = emitCfgSmallSignalKernel(x, *in.analog, name, textDefaults, strings);
+        if (!ss) return failed("the small-signal kernel: " + ss.error());
+        analog.smallSignal = *ss;
       }
     }
     DigitalPart digital;

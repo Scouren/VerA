@@ -122,12 +122,13 @@ as it arrives.
 | a `$discontinuity(-1)` veto | `EVAL_RET_FLAG_LIM` (not converged); without limiting the adapter reads it as the veto |
 | an OSDI device needs its ports as its first nets, and analog disciplines on every net | VA0902 at `--emit=osdi` (a net declared between two ports; a digital net in a mixed module) |
 | `ac_stim` and the noise sources are small-signal sources | as in the contract library (below) |
+| an ac analysis sees G + j omega C only: no stimulus, and absdelay, laplace, zi and idt keep their large-signal partials | OSDI's small-signal interface is the reactive Jacobian (M6) |
 
 ### What both libraries do differently from the runner (rules of `--device=lib` too)
 
 | Rule | Why |
 |---|---|
-| `ac_stim(...)` is 0 in every large-signal evaluation, also in an `//! analysis ac` run | in a library it is a small-signal source (`ac_stim()` of the contract, an auxiliary column of the node form); the reference runner, which has no small-signal analysis, evaluates it as a value |
+| `ac_stim(...)` is 0 in every large-signal evaluation (OSDI); in the contract library the bias point of an `analysis ac`/`noise` run takes its residual and text from the small-signal evaluation (M6), but its Jacobian has no derivative along ac_stim's magnitude | in a library it is a small-signal source (`ac_stim()` of the contract, an auxiliary column of the node form); the reference runner evaluates it as a value in a small-signal analysis |
 | an integer `%` by zero whose result nobody reads is not an error | the optimised AMIR has dropped it (dead code); the same for the executable (`modulo_integer_unused_zero.va`): the AMIR passes must keep an operation that can fail |
 
 ### Comparing
@@ -213,6 +214,17 @@ Result (snapshot of this branch at the M4 commit, `./check.sh --sanitize`): all 
 passed: 158 unit tests, 316 suite tests, exe/lib/osdi vs `--run` 129 same, 0 differ, 3
 known; RTLIL, fuzz smoke, benchmark.
 
+### Clang 18
+
+`VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh` (Release, a snapshot of commit
+896e7ce): all checks passed (158 unit tests, 316 suite tests, exe/lib/osdi vs `--run` 129
+same, 0 differ, 3 known). Clang's warnings: `-Wduplicate-decl-specifier` in
+runtime/vams_device.c (`CAT(const char*, ...)`; fixed with a typedef) and, in other
+branches' files, `-Wunused-private-field` (include/vams/sim/fileio.h `stdinError_`,
+include/vams/ir/amir_machine.h `names_`), `-Wmissing-field-initializers`
+(src/lower/lower_amir.cpp, src/mixed/connect.cpp), `-Wunused-parameter` and
+`-Wdangling-else` (src/sema/sema.cpp).
+
 ## M5: Verilog-AMS through the contract library (ABI 9)
 
 A split Verilog-AMS design (src/mixed) now has a library route: `--via=lib` runs every
@@ -249,6 +261,39 @@ there, 0 differ, 1 with no route (a `.v` fixture). `--via=osdi`: 350 run again, 
 0 differ beyond the 9 of `known_via_osdi.txt`, 230 with no OSDI route.
 `vamsc-test --exe-vs-run` now runs tests/mixed through `--device=lib` too: 129 same, 3 known (OSDI rules), 0 differ.
 
+## M6: the small-signal mode of the compiled devices (ac analysis, ABI 10)
+
+vamssim's runner solves an ac analysis (`//! frequencies`, `//! acdyn`, `//! acstim`; analog3
+M18) by asking the device for its small-signal admittance (`DevicePoint::smallSignal`). The
+compiled devices now answer it.
+
+| Device | How |
+|---|---|
+| executable (`CompiledDevice`) | `<m>_eval_small_signal` (cfg_kernel.cpp, `Variant::SmallSignal`): the point form's evaluation with the interpreter's complex tangents. The tangent columns are the real parts of d/dx[u] and of d/d stimulus, then their imaginary parts (`CfgDeps::ss`: an operator with a complex gain spreads a value's columns to their partners); ddt is j omega, ac_stim puts `vams_op_ac_phasor` in the stimulus column, idt/idtmod/absdelay/laplace_*/zi_* their `vams_op_ac_gain` where it has one (else their large-signal partials), mode 2 the static part. The same operations in the same order as amir_eval.cpp, so the numbers are the interpreter's. The state is read only (the memory cells go to a scratch copy, the operator sites are restored) |
+| contract library (`ContractDevice`) | `vams_contract.small_signal(inst, x, sim, freq, mode, residual, jac)` runs the model's `eval_small_signal` (emitted in every library but OSDI) on the instance's card, state and context, `$mfactor` applied as to every row. The bias point of an `analysis ac` (or noise) run without frequencies takes its residual and text from a small-signal evaluation in mode 2, where ac_stim has its value (the node form's ac_stim is a source of its own, 0) |
+| OSDI (`OsdiDevice`) | what OSDI has: Y = JR + j omega JQ from `load_jacobian_resist` / `_react` at the point, implicit unknowns eliminated (complex Schur complement), no stimulus. OSDI rule: no small-signal sources and no frequency response but a charge's (absdelay, laplace, zi, idt keep their large-signal partials, ac_stim is 0) |
+
+ABI 10 (`vamsc-contract-0.10.0`): `vams_model.eval_small_signal` (eval_point's signature:
+`dt` is the angular frequency, `flags` the mode), `vams_contract.small_signal`.
+
+The kernel is about as large as the node kernels together (complex tangents: 2 (U + 1)
+columns): generating it for every model doubled the back end's time on vamsc-bench (O2: 2.3
+s to 4.3 s). It is generated when asked for (`--small-signal`, CodegenOptions::smallSignal)
+and for an executable or a `--testbench-device` library whose `//!` lines have an ac or
+noise analysis, `frequencies`, `acdyn` or `acstim` (src/driver/compilation.cpp); without it
+`small_signal` returns VAMS_STATUS_FATAL and the testbench devices fall back to what the
+node form has (G + j omega C, as for OSDI).
+
+`run.py --compare-via --no-emit` (dev build): Verilog-A via exe 1252 run again, 0 differ;
+via lib 1252, 0 differ (`known_via_lib.txt` now empty: the dead-`%` entry agreed again
+after the merge of main); via osdi 0 differ beyond `known_via_osdi.txt` (one more ac_stim
+entry, `ac_stim_ac_analysis.va`). `vamsc-test --exe-vs-run`: 135 same, 4 known, 0 differ.
+
+Known lists: `known_via_exe.txt` is empty; `known_via_lib.txt` keeps
+`ac_stim_dynamic_magnitude.va` (the bias point's Jacobian has no derivative along ac_stim's
+magnitude) and the dead `%`; the 7 small-signal fixtures in `known_via_osdi.txt` carry the
+OSDI rule. tests/run/ac_sweep.va: exe and lib equal to `--run`, osdi listed.
+
 ## Changes outside the files of this branch's ownership
 
 | File | Change |
@@ -262,3 +307,6 @@ there, 0 differ, 1 with no route (a `.v` fixture). `--via=osdi`: 350 run again, 
 | `src/driver/compilation.cpp` | `--emit=shared` of a split design: `buildMixedDigitalLibrary` (no analog modules), `addMixedDigital` + `vams_library_mixed` (with) |
 | `include/vams/dig/image.h` | `ProgramInfo::elaborationDiags` |
 | `CMakeLists.txt` | `VAMS_SANITIZE_LINK` on src/backend/link.cpp in a sanitizer build |
+| `src/driver/options.cpp`, `include/vams/backend/codegen.h` | `--small-signal` (`CodegenOptions::smallSignal`) |
+| `src/driver/compilation.cpp` | the small-signal kernels for a testbench with an ac analysis |
+| `include/vams/backend/llvm_c.h` | LLVM C declarations: call-site attributes, loop metadata, pass-builder SLP option, IR iteration |

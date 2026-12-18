@@ -231,6 +231,10 @@ struct CfgNodeKernels {
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
+// <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
+// mode (vams_model.h eval_small_signal).
+std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                                  const StringInterner& strings);
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
                                                             const StringInterner& strings);
 uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a length cell in the state

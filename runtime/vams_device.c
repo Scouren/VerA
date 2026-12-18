@@ -24,6 +24,7 @@
 
 #define AT(type, base, offset) ((type*)((char*)(base) + (offset)))
 #define CAT(type, base, offset) ((const type*)((const char*)(base) + (offset)))
+typedef const char* text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
 
 static vams_dev_layout layout_of(const vams_model* m) {
   vams_dev_counts c = vams_dev_counts_of(m);
@@ -119,7 +120,7 @@ static double card_get(const void* card, uint32_t i) {
 static const char* card_get_text(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
   if (i >= c->m->num_params) return NULL;
-  return CAT(const char*, card, layout_of(c->m).card_out_text)[i];
+  return CAT(text_ptr, card, layout_of(c->m).card_out_text)[i];
 }
 static int card_given(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
@@ -360,7 +361,7 @@ static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, 
     return VAMS_CARD_PORTS;
   }
   const double* card_values = CAT(double, card, l.card_values);
-  const char* const* card_text = CAT(const char*, card, l.card_text);
+  const char* const* card_text = CAT(text_ptr, card, l.card_text);
   const uint8_t* card_given = CAT(uint8_t, card, l.card_given);
   double* row = AT(double, inst, l.inst_row);
   const char** row_text = AT(const char*, inst, l.inst_text);
@@ -583,6 +584,61 @@ static uint32_t eval(void* inst, const double* x, vams_sim_state sim, uint32_t f
   return run((vams_dev_instance*)inst, x, sim, flags, RES, CHG, JR, JQ);
 }
 
+/* An ac analysis around x (vams_model.eval_small_signal through the instance's card, state
+ * and context): the state is read, never committed; the memory cells go to a scratch copy. */
+static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac) {
+  vams_dev_instance* d = (vams_dev_instance*)inst;
+  const vams_model* m = d->m;
+  if (!d->ready || !m->eval_small_signal) return VAMS_STATUS_FATAL;
+  vams_dev_layout l = inst_layout(d);
+  vams_step* s = &d->step;
+  s->abstime = sim.t;
+  s->dt = 0.0;
+  s->t_accepted = d->t_accepted;
+  s->temperature = d->temperature;
+  s->has_accepted = (uint8_t)d->has_accepted;
+  s->initial_step = sim.initial_step;
+  s->final_step = sim.final_step;
+  s->analysis = sim.kind;
+  s->iteration = (int32_t)sim.iteration;
+  vams_env* e = d->ctx ? &d->env : NULL;   /* a model without the run-time library: none (domain checks: the scratch env) */
+  if (d->ctx) {
+    vams_str at = {d->report_at, strlen(d->report_at)}, name = {d->analysis_name, strlen(d->analysis_name)};
+    vams_ctx_set_report_at(d->ctx, at);
+    vams_ctx_set_analysis_name(d->ctx, name);
+    e->index_name = NULL;
+    e->retry_at = NAN;
+    e->breakpoint = INFINITY;
+  }
+  d->failure[0] = 0;
+  const uint32_t U = m->num_nets + m->num_flows, cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
+  double* next = (double*)calloc(cells, sizeof(double));
+  if (!next) return VAMS_STATUS_FATAL;
+  const double* row = AT(double, d, l.inst_row);
+  const double* prev = AT(double, d, l.inst_prev);
+  uint32_t status = m->eval_small_signal(x, row, d->temperature, sim.t, 2.0 * 3.14159265358979323846 * freq, mode, prev, next, residual, jac, e);
+  free(next);
+  if (d->mfactor != 1.0) {
+    for (uint32_t i = 0; i < U; ++i) residual[i] *= d->mfactor;
+    for (size_t k = 0; k < (size_t)U * 2u * (U + 1u); ++k) jac[k] *= d->mfactor;
+  }
+  if (status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) status |= VAMS_STATUS_FATAL;
+  vams_str why = d->ctx ? vams_ctx_failure(d->ctx) : (vams_str){"", 0};
+  if (why.len) snprintf(d->failure, sizeof d->failure, "%.*s", (int)why.len, why.ptr);
+  else if (status & VAMS_STATUS_RUNAWAY) snprintf(d->failure, sizeof d->failure, "evaluation did not finish within 200000000 instructions (a loop that never ends?)");
+  else if ((status & VAMS_STATUS_INDEX) && d->env.index_name) snprintf(d->failure, sizeof d->failure, "index %lld is outside array `%s`", (long long)d->env.index_value, d->env.index_name);
+  else if (status & VAMS_STATUS_INDEX) snprintf(d->failure, sizeof d->failure, "an array index is outside its variable");
+  if (d->ctx) {
+    vams_outcome o = vams_ctx_outcome(d->ctx);
+    if (o.fatal || vams_ctx_failure(d->ctx).len) status |= VAMS_STATUS_FATAL;
+    if (o.errors) status |= VAMS_STATUS_ERROR;
+    if (o.finish) status |= VAMS_STATUS_FINISH;
+    if (o.stop) status |= VAMS_STATUS_STOP;
+  }
+  d->last_status = status;
+  return status;
+}
+
 static void limit_rhs(const void* inst, double* resist, double* react) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   if (resist) memcpy(resist, d->env.lim_rhs, 8u * d->m->num_nodes);
@@ -757,6 +813,7 @@ const vams_contract vams_dev_contract = {
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
     instance_rebind, set_where,  eval_text,       retry_at,          state,
+    small_signal,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

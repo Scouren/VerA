@@ -57,6 +57,10 @@ struct CodegenOptions {
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
   bool cycleModel = false;       // --cycle-model: `--emit=exe/shared/lib` of Verilog build the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
+  // --small-signal: also generate eval_small_signal (vams_contract.small_signal: an ac
+  // analysis with every operator's frequency response); the driver sets it for an executable
+  // or a --testbench-device library whose testbench has a small-signal analysis.
+  bool smallSignal = false;
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
   bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`

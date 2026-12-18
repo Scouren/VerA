@@ -263,6 +263,9 @@ void Sim::notify(uint32_t obj) {
           schedule(now, std::move(ev), 0);
         }
         break;
+      case Watch::PathSource:
+        pathSourceChanged(w.id);
+        break;
       case Watch::Pla:
         if (!plas[w.id].pending) {
           plas[w.id].pending = true;
@@ -869,6 +872,29 @@ void Sim::evalAssign(uint32_t id) {
   LogicVec v = evalVec(a.expr);
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
+  if (a.pathOut != kNone32 && a.delays == 0 && !portPaths.empty()) {
+    // A module path delays what leaves through its output port (14).
+    LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
+    uint64_t at = now;
+    if (a.hasLast && a.last == v) return;
+    if (pathDelay(a.pathOut, from, v, at) && at > now) {
+      a.last = v;
+      a.hasLast = true;
+      ++a.generation;
+      Event ev;
+      ev.kind = Event::DriveAssign;
+      ev.a = id;
+      ev.gen = a.generation;
+      ev.value = std::move(v);
+      schedule(at, std::move(ev), 0);
+      return;
+    }
+    a.last = v;
+    a.hasLast = true;
+    ++a.generation;
+    driveAssign(id, v);
+    return;
+  }
   if (a.delays == 0) {
     driveAssign(id, v);
     return;
@@ -1177,6 +1203,15 @@ int Sim::run() {
   }
   for (uint32_t i = 0; i < switches.size(); ++i)
     if (switches[i].ctl != kNone32) switchControl(i);
+  // The continuous assignments and primitives settle at time 0 before the processes start
+  // (the order of the two is the simulator's, 11.4.1).
+  struct Settle {
+    Sim& s;
+    void beginSlot(uint64_t t) { s.now = t; }
+    void execute(Event& ev) { s.execute(ev); }
+    void endOfSlot() {}
+  } settle{*this};
+  if (settleFirst) sched.run(settle, 0);
   for (auto& [code, scope] : processes) {
     uint32_t t = spawnThread(code, 0, scope);
     ++threads[t].gen;

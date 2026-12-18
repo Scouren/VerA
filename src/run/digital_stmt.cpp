@@ -937,6 +937,7 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       else e = fixWidth(src, std::max(lvals[l].width, exprs[src].width), exprs[src].isSigned());
       makeContAssign(parent, l, e, actualNode);
       assigns.back().isPort = true;
+      if (port.obj != kNone32) assigns.back().pathOut = port.obj;
     } else if (dir == PortDir::Inout) {
       // Both sides are one net (12.3.9.3): the port is collapsed onto the actual.
       uint32_t l = bindLval(parent, actualNode, true, false);

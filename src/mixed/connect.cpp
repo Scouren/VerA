@@ -1,0 +1,817 @@
+// Discipline resolution and connect module insertion (Verilog-AMS LRM 7.4, 7.7, 7.8,
+// Annex F), as a rewrite of the source before the split (src/mixed/split.cpp):
+//
+//   1. the connect rules are read and checked (VA1404);
+//   2. the hierarchy is elaborated (the language-neutral elaborator, with paramsets);
+//   3. every net without a discipline gets one from what its lower connections have
+//      (basic mode: a continuous discipline wins; several disciplines of a domain need a
+//      `resolveto` rule, exact list first, then a list that contains them), or, in
+//      detail mode, also from above;
+//   4. every port whose lower and upper connections are of different domains gets a
+//      connect module, chosen by the connect statements (disciplines, directions),
+//      merged (one per net and module) or split (one per port), named as 7.8.5 says;
+//   5. the source is rewritten: resolved disciplines become declarations, each connect
+//      module an instance in the module that holds the port's instance, on a new net
+//      `<instance>$n` that takes the port's place.
+#include <algorithm>
+#include <functional>
+#include <map>
+
+#include "../hier/hier_elab.h"
+#include "mixed_impl.h"
+#include "vams/driver/compilation.h"
+
+namespace vams::mixed {
+namespace {
+
+enum class Dom : uint8_t { None, Cont, Disc };
+enum Dir : int { DNone = 0, DIn = 1, DOut = 2, DInout = 3 };
+
+struct DiscInfo {
+  Dom dom = Dom::None;
+  std::string pot, flow;
+};
+struct CmPort {
+  std::string name;
+  int dir = DNone;
+  std::string disc;
+};
+struct ConnectModule {
+  uint32_t node = 0;
+  std::vector<CmPort> ports;
+  std::unordered_set<std::string> params;
+};
+struct Rule {   // a connect_insertion, effective
+  uint32_t node = 0;
+  std::string module;
+  bool split = false;
+  uint32_t params = 0;          // ParamAssigns node (original tokens) or 0
+  CmPort cont, disc;            // the module's continuous and discrete sides, directions and disciplines as the statement makes them
+  bool ok = false;
+};
+struct Resolution {
+  uint32_t node = 0;
+  std::vector<std::string> discs;
+  std::string result;
+  bool exclude = false;
+};
+
+struct Inserter {
+  Compilation& c;
+  const Ast& ast;
+  const TokenStream& ts;
+  explicit Inserter(Compilation& comp) : c(comp), ast(comp.ast), ts(comp.tokens) {}
+
+  std::unordered_map<std::string, DiscInfo> discs;
+  std::unordered_map<std::string, std::pair<std::string, std::string>> natures;   // name -> (units, parent)
+  std::string unitsOf(const std::string& nature, int depth = 0) const {
+    auto it = natures.find(nature);
+    if (it == natures.end() || depth > 16) return std::string();
+    if (!it->second.first.empty()) return it->second.first;
+    return unitsOf(it->second.second, depth + 1);
+  }
+  std::unordered_map<std::string, ConnectModule> cms;
+  std::unordered_set<std::string> modules;   // ordinary modules
+  std::vector<Rule> rules;
+  std::vector<Resolution> resolutions;
+  bool detail = false;
+  bool any = false;   // connect rules or a hierarchy: worth elaborating
+
+  // A name: an escaped identifier is the same name as the plain one (`\logic` is `logic`).
+  std::string text(uint32_t tok) const {
+    std::string_view t = tokenText(ts, c.sm, tok);
+    if (t.size() > 1 && t[0] == '\\') t.remove_prefix(1);
+    return std::string(t);
+  }
+  std::unordered_map<std::string, std::string> spelled;   // a discipline as its declaration spells it
+  std::string spell(const std::string& disc) const {
+    auto it = spelled.find(disc);
+    return it == spelled.end() ? disc : it->second;
+  }
+  NodeKind kind(uint32_t n) const { return ast.kind(NodeId(n)); }
+  uint32_t mainTok(uint32_t n) const { return ast.mainToken(NodeId(n)); }
+  uint32_t lhs(uint32_t n) const { return ast.lhs(NodeId(n)); }
+  std::span<const uint32_t> list(uint32_t n) const { return ast.list(NodeId(n)); }
+  uint32_t unwrap(uint32_t n) const {
+    while (n && kind(n) == NodeKind::Attributed) n = ast.rhs(NodeId(n));
+    return n;
+  }
+  void error(uint32_t node, const std::string& msg) { c.diags.report(DiagId::ConnectRule, tokenSpan(ast, NodeId(node))).arg(msg); }
+  void errorTok(uint32_t tok, const std::string& msg) { c.diags.report(DiagId::ConnectRule, DiagSpan::token(tok)).arg(msg); }
+  Dom dom(const std::string& d) const {
+    auto it = discs.find(d);
+    return it == discs.end() ? Dom::None : it->second.dom;
+  }
+  static const char* dirName(int d) { return d == DIn ? "input" : d == DOut ? "output" : d == DInout ? "inout" : "no direction"; }
+
+  // ---- reading the globals ----
+  void readGlobals() {
+    for (uint32_t it : list(0)) {
+      uint32_t n = unwrap(it);
+      switch (kind(n)) {
+        case NodeKind::NatureDecl: {
+          std::string units, parent;
+          uint32_t nameTok = mainTok(n);
+          if (nameTok + 2 < ts.size() && ts.kind(nameTok + 1) == TK::Colon) parent = text(nameTok + 2);
+          for (uint32_t a : list(n))
+            if (kind(a) == NodeKind::NatureAttr && text(mainTok(a)) == "units" && lhs(a)) {
+              std::string u = text(mainTok(lhs(a)));
+              if (u.size() >= 2 && u.front() == '"') u = u.substr(1, u.size() - 2);
+              units = u;
+            }
+          natures[text(nameTok)] = {units, parent};
+          break;
+        }
+        case NodeKind::DisciplineDecl: {
+          DiscInfo d;
+          bool natures = false;
+          for (uint32_t a : list(n)) {
+            if (kind(a) != NodeKind::DisciplineItem) continue;
+            TK k = ts.kind(mainTok(a));
+            if (k == TK::KwDomain) d.dom = ts.kind(lhs(a)) == TK::KwDiscrete ? Dom::Disc : Dom::Cont;
+            else if (k == TK::KwPotential) d.pot = text(lhs(a)), natures = true;
+            else if (k == TK::KwFlow) d.flow = text(lhs(a)), natures = true;
+          }
+          if (d.dom == Dom::None && natures) d.dom = Dom::Cont;
+          discs[text(mainTok(n))] = d;
+          spelled[text(mainTok(n))] = std::string(tokenText(ts, c.sm, mainTok(n)));
+          break;
+        }
+        case NodeKind::Module: {
+          bool connect = mainTok(n) > 0 && ts.kind(mainTok(n) - 1) == TK::KwConnectmodule;
+          if (!connect) {
+            modules.insert(text(mainTok(n)));
+            for (uint32_t ch : list(n))
+              if (kind(unwrap(ch)) == NodeKind::Instance) any = true;
+            break;
+          }
+          readConnectModule(n);
+          break;
+        }
+        case NodeKind::ConnectRules:
+          any = true;
+          break;
+        default:
+          break;
+      }
+    }
+    for (uint32_t it : list(0)) {
+      uint32_t n = unwrap(it);
+      if (kind(n) != NodeKind::ConnectRules) continue;
+      for (uint32_t item : list(n)) {
+        if (kind(item) == NodeKind::ConnectInsert) readInsert(item);
+        else if (kind(item) == NodeKind::ConnectResolve) readResolve(item);
+      }
+    }
+    checkResolutions();
+  }
+  void readConnectModule(uint32_t n) {
+    ConnectModule cm;
+    cm.node = n;
+    std::vector<std::string> order;
+    std::unordered_map<std::string, CmPort> info;
+    auto note = [&](const std::string& name) -> CmPort& {
+      CmPort& p = info[name];
+      p.name = name;
+      return p;
+    };
+    auto readPortDecl = [&](uint32_t d) {
+      TK k = ts.kind(mainTok(d));
+      int dir = k == TK::KwInput ? DIn : k == TK::KwOutput ? DOut : DInout;
+      std::string disc;
+      for (uint32_t ch : list(d))
+        if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::Identifier) disc = text(mainTok(ch));
+      for (uint32_t ch : list(d))
+        if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) {
+          CmPort& p = note(text(mainTok(ch)));
+          p.dir = dir;
+          if (!disc.empty()) p.disc = disc;
+        }
+    };
+    for (uint32_t ch0 : list(n)) {
+      uint32_t ch = unwrap(ch0);
+      switch (kind(ch)) {
+        case NodeKind::PortList:
+          for (uint32_t p : list(ch)) {
+            uint32_t pu = unwrap(p);
+            if (kind(pu) == NodeKind::PortDecl) {
+              readPortDecl(pu);
+              for (uint32_t g : list(pu))
+                if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) order.push_back(text(mainTok(g)));
+            } else if (kind(pu) == NodeKind::Ident) {
+              order.push_back(text(mainTok(pu)));
+            }
+          }
+          break;
+        case NodeKind::PortDecl:
+          readPortDecl(ch);
+          break;
+        case NodeKind::NetDecl:
+          for (uint32_t g : list(ch))
+            if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && info.count(text(mainTok(g)))) info[text(mainTok(g))].disc = text(mainTok(ch));
+          break;
+        case NodeKind::ParamGroup:
+        case NodeKind::ParamPortList:
+          for (uint32_t g : list(ch)) {
+            uint32_t gu = unwrap(g);
+            if (kind(gu) == NodeKind::ParamDecl) cm.params.insert(text(mainTok(gu)));
+            if (kind(gu) == NodeKind::ParamGroup)
+              for (uint32_t pd : list(gu))
+                if (kind(pd) == NodeKind::ParamDecl) cm.params.insert(text(mainTok(pd)));
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    for (const std::string& p : order) cm.ports.push_back(info[p]);
+    cms[text(mainTok(n))] = std::move(cm);
+  }
+
+  static bool tableDirs(int a, int b) { return (a == DIn && b == DOut) || (a == DOut && b == DIn) || (a == DInout && b == DInout); }
+
+  void readInsert(uint32_t item) {
+    Rule r;
+    r.node = item;
+    std::vector<uint32_t> ports;
+    uint32_t nameTok = 0;
+    for (uint32_t ch : list(item)) {
+      switch (kind(ch)) {
+        case NodeKind::Ident:
+          nameTok = mainTok(ch);
+          break;
+        case NodeKind::Modifier:
+          r.split = ts.kind(mainTok(ch)) == TK::KwSplit;
+          break;
+        case NodeKind::ParamAssigns:
+          r.params = ch;
+          break;
+        case NodeKind::ConnectPort:
+          ports.push_back(ch);
+          break;
+        default:
+          break;
+      }
+    }
+    r.module = text(nameTok);
+    auto it = cms.find(r.module);
+    if (it == cms.end()) {
+      if (modules.count(r.module)) errorTok(nameTok, "the connect statement names `" + r.module + "`, an ordinary module: a connect statement inserts a `connectmodule` (LRM 7.7.1)");
+      else errorTok(nameTok, "the connect statement names `" + r.module + "`, which is no connect module of the design (LRM 7.7.1)");
+      return;
+    }
+    const ConnectModule& cm = it->second;
+    if (cm.ports.size() != 2) {
+      errorTok(nameTok, "connect module `" + r.module + "` has " + std::to_string(cm.ports.size()) + " ports; a connect module has two (LRM 7.6)");
+      return;
+    }
+    const CmPort* contP = nullptr;
+    const CmPort* discP = nullptr;
+    for (const CmPort& p : cm.ports) {
+      if (dom(p.disc) == Dom::Cont) contP = &p;
+      else if (dom(p.disc) == Dom::Disc) discP = &p;
+    }
+    if ((contP && discP && contP == discP) || (cm.ports[0].disc == cm.ports[1].disc && !cm.ports[0].disc.empty())) {
+      errorTok(nameTok, "connect module `" + r.module + "` needs one port of a continuous and one of a discrete discipline (LRM 7.6)");
+      return;
+    }
+    // A port without a discipline is the other side (the statement may name its discipline).
+    if (!contP && discP) contP = &cm.ports[&cm.ports[0] == discP ? 1 : 0];
+    if (!discP && contP) discP = &cm.ports[&cm.ports[0] == contP ? 1 : 0];
+    if (!contP || !discP) return;   // no disciplines: a statement that never matches
+    r.cont = *contP;
+    r.disc = *discP;
+    if (ports.size() == 2) {
+      for (uint32_t pn : ports) {
+        std::string d = text(mainTok(pn));
+        int dir = static_cast<int>(lhs(pn));
+        if (!discs.count(d)) {
+          errorTok(mainTok(pn), "`" + d + "` in the connect statement is no discipline (LRM 7.7.1)");
+          return;
+        }
+        CmPort& side = dom(d) == Dom::Cont ? r.cont : r.disc;
+        const CmPort& own = dom(d) == Dom::Cont ? *contP : *discP;
+        if (dom(d) == Dom::None || (!own.disc.empty() && !compatible(d, own.disc))) {
+          errorTok(mainTok(pn), "discipline `" + d + "` in the connect statement is not compatible with discipline `" + own.disc + "` of port `" + own.name + "` of connect module `" + r.module + "` (LRM 7.7.1)");
+          return;
+        }
+        side.disc = d;
+        if (dir != DNone) side.dir = dir;
+      }
+      if (dom(text(mainTok(ports[0]))) == dom(text(mainTok(ports[1])))) {
+        errorTok(mainTok(ports[1]), "the two disciplines of a connect statement are one discrete and one continuous (LRM 7.8)");
+        return;
+      }
+    }
+    if (!tableDirs(r.cont.dir, r.disc.dir)) {
+      errorTok(nameTok, std::string("connect module `") + r.module + "` has the port directions " + dirName(r.cont.dir) + " and " + dirName(r.disc.dir) +
+                            ": Table 7-2 allows input/output, output/input and inout/inout (LRM 7.6)");
+      return;
+    }
+    if (r.params)
+      for (uint32_t pa : list(r.params))
+        if (kind(pa) == NodeKind::ParamAssign && !cm.params.count(text(mainTok(pa)))) {
+          errorTok(mainTok(pa), "`" + text(mainTok(pa)) + "` is not a parameter of connect module `" + r.module + "` (LRM 7.7.3)");
+          return;
+        }
+    r.ok = !r.cont.disc.empty() && !r.disc.disc.empty() && dom(r.cont.disc) == Dom::Cont && dom(r.disc.disc) == Dom::Disc;
+    rules.push_back(r);
+  }
+  void readResolve(uint32_t item) {
+    Resolution r;
+    r.node = item;
+    for (uint32_t ch : list(item)) {
+      std::string d = text(mainTok(ch));
+      if (!discs.count(d)) {
+        errorTok(mainTok(ch), "`" + d + "` in the connect statement is no discipline (LRM 7.7.2)");
+        return;
+      }
+      r.discs.push_back(d);
+    }
+    if (ts.kind(mainTok(item)) == TK::KwExclude) {
+      r.exclude = true;
+    } else {
+      r.result = text(mainTok(item));
+      if (!discs.count(r.result)) {
+        errorTok(mainTok(item), "`" + r.result + "` (the result of resolveto) is no discipline (LRM 7.7.2)");
+        return;
+      }
+    }
+    std::sort(r.discs.begin(), r.discs.end());
+    r.discs.erase(std::unique(r.discs.begin(), r.discs.end()), r.discs.end());
+    resolutions.push_back(r);
+  }
+  void checkResolutions() {
+    for (size_t i = 0; i < resolutions.size(); ++i)
+      for (size_t j = 0; j < i; ++j)
+        if (resolutions[i].discs == resolutions[j].discs)
+          c.diags.report(DiagId::MixedWarning, tokenSpan(ast, NodeId(resolutions[i].node)))
+              .arg("a second `resolveto` rule for the same disciplines; the first one decides (LRM 7.7.2)");
+  }
+
+  // LRM 3.11.1: disciplines of one domain; continuous ones with the same natures (or none).
+  bool compatible(const std::string& a, const std::string& b) const {
+    if (a == b) return true;
+    auto ia = discs.find(a), ib = discs.find(b);
+    if (ia == discs.end() || ib == discs.end()) return false;
+    if (ia->second.dom != ib->second.dom) return ia->second.dom == Dom::None || ib->second.dom == Dom::None;
+    if (ia->second.dom == Dom::Disc) return true;
+    // continuous: the Units Value Rule, for the natures both bind
+    auto same = [&](const std::string& x, const std::string& y) { return x.empty() || y.empty() || x == y || unitsOf(x) == unitsOf(y); };
+    return same(ia->second.pot, ib->second.pot) && same(ia->second.flow, ib->second.flow);
+  }
+
+  // ---- the elaborated hierarchy ----
+  struct Seg {
+    std::string disc;    // declared or resolved
+    bool declared = false;
+    bool resolved = false;
+  };
+  std::unordered_map<uint32_t, Seg> segs;   // object id -> segment
+  struct Edge {
+    uint32_t lower, upper;   // object ids
+    uint32_t inst;           // the instance's scope
+    uint32_t actual;         // the actual's node
+    std::string port;
+    int dir;
+  };
+  std::vector<Edge> edges;
+  std::unordered_map<uint32_t, std::vector<size_t>> lowerOf;   // upper object -> edges
+
+  // Resolve a set of disciplines of one domain: one, or a resolveto rule (exact, then one
+  // that contains them all). `why` gets the reason when there is none.
+  bool resolveSet(std::vector<std::string> set, std::string& out, std::string& why, bool& excluded) {
+    excluded = false;
+    std::sort(set.begin(), set.end());
+    set.erase(std::unique(set.begin(), set.end()), set.end());
+    if (set.size() == 1) return out = set[0], true;
+    for (const Resolution& r : resolutions)
+      if (r.discs == set) {
+        if (r.exclude) return excluded = true, false;
+        return out = r.result, true;
+      }
+    for (const Resolution& r : resolutions)
+      if (std::includes(r.discs.begin(), r.discs.end(), set.begin(), set.end())) {
+        if (r.exclude) return excluded = true, false;
+        return out = r.result, true;
+      }
+    if (dom(set[0]) == Dom::Disc) return out = set[0], true;   // discrete disciplines join without a rule
+    why = "";
+    for (const std::string& d : set) why += (why.empty() ? "`" : ", `") + d + "`";
+    return false;
+  }
+
+  void resolveScope(hier::HierElab& el, uint32_t scope) {
+    for (uint32_t ch : el.design.scopes[scope].children) resolveScope(el, ch);
+    for (uint32_t obj = 0; obj < el.design.objects.size(); ++obj) {
+      const elab::Decl& d = el.design.objects[obj];
+      if (d.scope != scope) continue;
+      auto it = segs.find(obj);
+      if (it == segs.end() || it->second.declared) continue;
+      auto lo = lowerOf.find(obj);
+      if (lo == lowerOf.end()) continue;
+      std::vector<std::string> cont, disc;
+      for (size_t e : lo->second) {
+        const Seg& l = segs[edges[e].lower];
+        if (l.disc.empty()) continue;
+        (dom(l.disc) == Dom::Cont ? cont : disc).push_back(l.disc);
+      }
+      std::vector<std::string>& set = !cont.empty() ? cont : disc;
+      if (set.empty()) continue;
+      std::string out, why;
+      bool excluded;
+      if (resolveSet(set, out, why, excluded)) {
+        it->second.disc = out;
+        it->second.resolved = true;
+      } else if (excluded) {
+        errorTok(d.declTok, "net `" + std::string(el.symText(d.name)) + "` connects disciplines that a `resolveto exclude` rule keeps apart (LRM 7.7.2)");
+      } else {
+        errorTok(d.declTok, "the disciplines of net `" + std::string(el.symText(d.name)) + "` cannot be resolved: it connects " + why + " and no `resolveto` rule names them (LRM 7.4, 7.7.2)");
+      }
+    }
+  }
+
+  // The rules that bridge a port of discipline `low` (direction `dir`) on a net of `up`.
+  std::vector<const Rule*> candidates(const std::string& low, int dir, const std::string& up, bool exact) {
+    std::vector<const Rule*> out;
+    for (const Rule& r : rules) {
+      if (!r.ok) continue;
+      const CmPort& lowSide = dom(low) == Dom::Cont ? r.cont : r.disc;
+      const CmPort& upSide = dom(low) == Dom::Cont ? r.disc : r.cont;
+      bool discOk = exact ? (lowSide.disc == low && upSide.disc == up) : (compatible(lowSide.disc, low) && compatible(upSide.disc, up));
+      if (!discOk) continue;
+      // An output port drives the connect module: its side of the module is an input.
+      int want = dir == DOut ? DIn : dir == DIn ? DOut : DInout;
+      if (lowSide.dir != want && !(lowSide.dir == DInout && upSide.dir == DInout)) continue;
+      out.push_back(&r);
+    }
+    return out;
+  }
+};
+
+}  // namespace
+
+void insertConnectModules(Compilation& c) {
+  if (c.language != Language::VerilogAMS) return;
+  Inserter ins(c);
+  ins.readGlobals();
+  if (c.diags.hasErrors()) return;
+  {
+    std::string_view src = c.sm.text(c.root);
+    for (size_t at = src.find("discipline-resolution"); at != std::string_view::npos; at = src.find("discipline-resolution", at + 1)) {
+      size_t line = src.rfind('\n', at);
+      std::string_view head = src.substr(line == std::string_view::npos ? 0 : line + 1, at - (line == std::string_view::npos ? 0 : line + 1));
+      if (head.find("//!") == std::string_view::npos) continue;
+      if (src.substr(at, 40).find("detail") != std::string_view::npos) ins.detail = true;
+    }
+  }
+  if (!ins.any) return;
+
+  // A stream the elaborator takes: `ddiscrete q; reg q;` declares q once (the discipline
+  // is kept aside), connect rules go.
+  std::string synth;
+  std::unordered_map<std::string, std::unordered_map<std::string, std::string>> varDisc;   // module -> name -> discipline
+  Rewriter clean(c.tokens, c.sm, synth);
+  {
+    const Ast& ast = c.ast;
+    auto kind = [&](uint32_t n) { return ast.kind(NodeId(n)); };
+    auto text = [&](uint32_t t) { return ins.text(t); };
+    std::vector<uint32_t> root(ast.list(NodeId(0)).begin(), ast.list(NodeId(0)).end());
+    for (size_t i = 0; i < root.size(); ++i) {
+      uint32_t n = ins.unwrap(root[i]);
+      if (kind(n) == NodeKind::ConnectRules) {
+        uint32_t a = ast.firstToken(NodeId(root[i]));
+        if (a > 0 && c.tokens.kind(a - 1) == TK::KwConnectrules) --a;
+        uint32_t b = a;
+        while (b + 1 < c.tokens.size() && c.tokens.kind(b) != TK::KwEndconnectrules) ++b;
+        clean.drop(a, b);
+        continue;
+      }
+      if (kind(n) != NodeKind::Module) continue;
+      std::string mod = text(ast.mainToken(NodeId(n)));
+      // defparams may name the instances this inserts (7.8.5): they do not shape the hierarchy here
+      for (uint32_t ch : ast.list(NodeId(n))) {
+        uint32_t u = ins.unwrap(ch);
+        if (kind(u) != NodeKind::Defparam) continue;
+        uint32_t a = ast.firstToken(NodeId(ch));
+        while (a > 0 && c.tokens.kind(a) != TK::KwDefparam) --a;
+        uint32_t b = a;
+        while (b + 1 < c.tokens.size() && c.tokens.kind(b) != TK::Semi) ++b;
+        clean.drop(a, b);
+      }
+      std::unordered_set<std::string> signals;
+      for (uint32_t ch : ast.list(NodeId(n))) {
+        uint32_t u = ins.unwrap(ch);
+        if (kind(u) == NodeKind::WireDecl || kind(u) == NodeKind::VarDecl)
+          for (uint32_t g : ast.list(NodeId(u)))
+            if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) signals.insert(text(ast.mainToken(NodeId(g))));
+      }
+      for (uint32_t ch : ast.list(NodeId(n))) {
+        uint32_t u = ins.unwrap(ch);
+        if (kind(u) != NodeKind::NetDecl) continue;
+        std::string disc = text(ast.mainToken(NodeId(u)));
+        std::vector<uint32_t> names;
+        for (uint32_t g : ast.list(NodeId(u)))
+          if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) names.push_back(g);
+        bool all = true;
+        for (uint32_t g : names) {
+          std::string nm = text(ast.mainToken(NodeId(g)));
+          if (signals.count(nm)) varDisc[mod][nm] = disc;
+          else all = false;
+        }
+        if (all && !names.empty()) {
+          uint32_t a = ast.mainToken(NodeId(u)), b = a;
+          while (b + 1 < c.tokens.size() && c.tokens.kind(b) != TK::Semi) ++b;
+          clean.drop(a, b);
+        } else {
+          for (uint32_t g : names)
+            if (signals.count(text(ast.mainToken(NodeId(g))))) {
+              // drop the name and the comma beside it
+              uint32_t t = ast.mainToken(NodeId(g));
+              if (c.tokens.kind(t + 1) == TK::Comma) clean.drop(t, t + 1);
+              else if (c.tokens.kind(t - 1) == TK::Comma) clean.drop(t - 1, t);
+            }
+        }
+      }
+    }
+  }
+  std::vector<uint32_t> origin;
+  TokenStream t1 = clean.build("<mixed>", &origin);
+  Ast a1;
+  DiagSink quiet(&c.options.diag);
+  parse(t1, c.sm, c.language, quiet, a1);
+  if (quiet.hasErrors()) return;
+  TokenValues values;
+  resolveTokens(t1, c.sm, c.strings, c.pool, values);
+  hier::HierElab el(a1, t1, c.sm, c.strings, values, elab::Options{c.options.top}, quiet);
+  el.collectParamsets();
+  el.elaborate();
+  if (!el.built || quiet.hasErrors()) return;   // the flattener reports what is wrong
+  const elab::Design& d = el.design;
+
+  auto moduleOf = [&](uint32_t scope) -> std::string {
+    while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
+    return scope == kNone32 ? std::string() : std::string(el.symText(d.scopes[scope].moduleName));
+  };
+  // Segments: every net (and every variable a discipline is declared for).
+  for (uint32_t obj = 0; obj < d.objects.size(); ++obj) {
+    const elab::Decl& o = d.objects[obj];
+    Inserter::Seg s;
+    if (o.discipline.valid()) {
+      s.disc = std::string(el.symText(o.discipline));
+      if (s.disc.size() > 1 && s.disc[0] == '\\') s.disc.erase(0, 1);
+    }
+    else if (o.kind != elab::ObjKind::Net) {
+      auto m = varDisc.find(moduleOf(o.scope));
+      if (m == varDisc.end()) continue;
+      auto v = m->second.find(std::string(el.symText(o.name)));
+      if (v == m->second.end()) continue;
+      s.disc = v->second;
+    }
+    if (o.kind != elab::ObjKind::Net && s.disc.empty()) continue;
+    if (!s.disc.empty() && !ins.discs.count(s.disc)) s.disc.clear();   // `wreal` and the like
+    s.declared = !s.disc.empty();
+    ins.segs[obj] = s;
+  }
+  // Edges: port connections whose actual is a net by name.
+  for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
+    const elab::Scope& s = d.scopes[sc];
+    if (s.kind != elab::ScopeKind::Module || !s.instNode) continue;
+    auto ports = d.modulePorts.find(sc);
+    if (ports == d.modulePorts.end()) continue;
+    for (const elab::PortBinding& b : s.bindings) {
+      if (!b.actual || b.port >= ports->second.size()) continue;
+      const elab::PortInfo& pi = ports->second[b.port];
+      if (pi.obj == kNone32 || a1.kind(NodeId(b.actual)) != NodeKind::Ident) continue;
+      uint32_t found = 0;
+      elab::Entity e = d.lookupLexical(s.parent, el.tokSym(a1.mainToken(NodeId(b.actual))), &found);
+      if (e.kind != elab::Entity::Object) continue;
+      if (!ins.segs.count(pi.obj) || !ins.segs.count(e.id)) continue;
+      const elab::Decl& po = d.objects[pi.obj];
+      int dir = po.dir == elab::PortDir::Input ? DIn : po.dir == elab::PortDir::Output ? DOut : DInout;
+      ins.lowerOf[e.id].push_back(ins.edges.size());
+      ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir});
+    }
+  }
+  for (uint32_t top : d.topScopes) ins.resolveScope(el, top);
+  if (c.diags.hasErrors()) return;
+  // Detail mode (7.4.4.2): a continuous discipline goes down again into the undeclared
+  // nets below, where they are not driven by a declared discrete port.
+  if (ins.detail) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Inserter::Edge& e : ins.edges) {
+        Inserter::Seg& up = ins.segs[e.upper];
+        Inserter::Seg& low = ins.segs[e.lower];
+        if (low.declared || up.disc.empty() || ins.dom(up.disc) != Dom::Cont || low.disc == up.disc) continue;
+        if (!low.disc.empty() && ins.dom(low.disc) == Dom::Cont) continue;
+        low.disc = up.disc;
+        low.resolved = true;
+        changed = true;
+      }
+    }
+  }
+
+  // ---- insertion ----
+  struct Insert {
+    const Rule* rule;
+    std::string name, lowDisc;
+    uint32_t parentScope, upper;
+    std::vector<size_t> edges;
+  };
+  std::vector<Insert> inserts;
+  std::map<std::tuple<uint32_t, uint32_t, const Rule*>, size_t> merged;
+  for (size_t ei = 0; ei < ins.edges.size(); ++ei) {
+    const Inserter::Edge& e = ins.edges[ei];
+    const Inserter::Seg& low = ins.segs[e.lower];
+    const Inserter::Seg& up = ins.segs[e.upper];
+    if (low.disc.empty() || up.disc.empty()) continue;
+    Dom dl = ins.dom(low.disc), du = ins.dom(up.disc);
+    if (dl == Dom::None || du == Dom::None || dl == du) continue;
+    std::vector<const Rule*> cand = ins.candidates(low.disc, e.dir, up.disc, true);
+    if (cand.empty()) cand = ins.candidates(low.disc, e.dir, up.disc, false);
+    std::string inst(el.symText(d.scopes[e.inst].name));
+    uint32_t actualTok = origin[t1.size() > a1.mainToken(NodeId(e.actual)) ? a1.mainToken(NodeId(e.actual)) : 0];
+    if (cand.empty()) {
+      ins.errorTok(actualTok, std::string("port `") + e.port + "` of instance `" + inst + "` (" + Inserter::dirName(e.dir) + ", discipline `" + low.disc + "`) is on net `" +
+                                  std::string(el.symText(d.objects[e.upper].name)) + "` of discipline `" + up.disc + "`: no connect statement names a connect module for them (LRM 7.8.4)");
+      continue;
+    }
+    if (cand.size() > 1) {
+      ins.errorTok(actualTok, "port `" + e.port + "` of instance `" + inst + "`: the connect statements of `" + cand[0]->module + "` and `" + cand[1]->module +
+                                  "` both match it; the choice is ambiguous (LRM 7.8.4)");
+      continue;
+    }
+    const Rule* r = cand[0];
+    uint32_t parent = d.scopes[e.inst].parent;
+    std::string sig(el.symText(d.objects[e.upper].name));
+    if (r->split) {
+      inserts.push_back(Insert{r, sig + "__" + inst + "__" + e.port, low.disc, parent, e.upper, {ei}});
+      continue;
+    }
+    auto key = std::make_tuple(parent, e.upper, r);
+    auto it = merged.find(key);
+    if (it != merged.end()) {
+      if (inserts[it->second].lowDisc == low.disc) {
+        inserts[it->second].edges.push_back(ei);
+        continue;
+      }
+    }
+    merged[key] = inserts.size();
+    inserts.push_back(Insert{r, sig + "__" + r->module + "__" + low.disc, low.disc, parent, e.upper, {ei}});
+  }
+  if (c.diags.hasErrors()) return;
+
+  // Resolved disciplines of nets that had none: declarations, per module definition.
+  struct ModEdits {
+    std::vector<std::string> decls;     // text after the header
+    std::vector<std::string> items;     // text before endmodule
+  };
+  std::map<uint32_t, ModEdits> byModule;   // original Module node -> edits
+  std::map<uint32_t, std::string> actualRepl;   // original token of an actual -> new net
+  bool unsupported = false;
+  auto defNodeOf = [&](uint32_t scope) -> uint32_t {
+    while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
+    return scope == kNone32 ? 0 : d.scopes[scope].defNode;
+  };
+  // A1 module node -> original module node: by name.
+  std::unordered_map<std::string, uint32_t> origModule;
+  for (uint32_t it : c.ast.list(NodeId(0))) {
+    uint32_t n = ins.unwrap(it);
+    if (c.ast.kind(NodeId(n)) == NodeKind::Module) origModule[ins.text(c.ast.mainToken(NodeId(n)))] = n;
+  }
+  auto origOf = [&](uint32_t a1Module) -> uint32_t {
+    auto it = origModule.find(std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(a1Module)))));
+    return it == origModule.end() ? 0 : it->second;
+  };
+  std::set<std::pair<uint32_t, std::string>> declared;   // (module, name)
+  for (auto& [obj, s] : ins.segs) {
+    if (!s.resolved) continue;
+    const elab::Decl& o = d.objects[obj];
+    uint32_t mod = origOf(defNodeOf(o.scope));
+    if (!mod) continue;
+    std::string name(el.symText(o.name));
+    if (!declared.insert({mod, name}).second) continue;
+    byModule[mod].decls.push_back(ins.spell(s.disc) + " " + name + ";");
+  }
+  for (const Insert& in : inserts) {
+    if (d.scopes[in.parentScope].kind != elab::ScopeKind::Module) {
+      unsupported = true;   // EXTEND: an instance inside a generate block
+      continue;
+    }
+    uint32_t mod = origOf(d.scopes[in.parentScope].defNode);
+    if (!mod) continue;
+    std::string net = in.name + "$n";
+    std::string sig(el.symText(d.objects[in.upper].name));
+    if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
+    ModEdits& me = byModule[mod];
+    me.decls.push_back(ins.spell(in.lowDisc) + " " + net + ";");
+    const Rule& r = *in.rule;
+    // Which side of the connect module is on the port's side: the one of its domain.
+    bool lowCont = ins.dom(in.lowDisc) == Dom::Cont;
+    const CmPort& lowSide = lowCont ? r.cont : r.disc;
+    const CmPort& upSide = lowCont ? r.disc : r.cont;
+    std::string params;
+    if (r.params) {
+      uint32_t open = c.ast.firstToken(NodeId(r.params));
+      while (open > 0 && c.tokens.kind(open) != TK::Hash) --open;
+      int depth = 0;
+      for (uint32_t t = open; t < c.tokens.size(); ++t) {
+        params += std::string(tokenText(c.tokens, c.sm, t)) + " ";
+        if (c.tokens.kind(t) == TK::LParen) ++depth;
+        else if (c.tokens.kind(t) == TK::RParen && --depth == 0) break;
+      }
+    }
+    me.items.push_back(r.module + " " + params + in.name + " (." + lowSide.name + "(" + net + "), ." + upSide.name + "(" + sig + "));");
+    for (size_t ei : in.edges) {
+      uint32_t tok = origin[a1.mainToken(NodeId(ins.edges[ei].actual))];
+      if (tok != kNone32) actualRepl[tok] = net;
+    }
+  }
+  if (unsupported) c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(0)).arg("connect module insertion for a port of an instance in a generate block");
+  if (byModule.empty() && actualRepl.empty()) return;
+
+  // ---- the rewrite ----
+  std::string synth2;
+  Rewriter rw(c.tokens, c.sm, synth2);
+  auto lexAll = [&](const std::string& textIn) {   // a few tokens of plain text
+    std::vector<Rewriter::Tok> out;
+    size_t i = 0;
+    while (i < textIn.size()) {
+      char ch = textIn[i];
+      if (ch == ' ') {
+        ++i;
+        continue;
+      }
+      size_t j = i;
+      if (ch == '\\') {   // escaped identifier: up to white space
+        while (j < textIn.size() && textIn[j] != ' ') ++j;
+        out.push_back(rw.ident(textIn.substr(i, j - i)));
+      } else if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_') {
+        while (j < textIn.size() && (std::isalnum(static_cast<unsigned char>(textIn[j])) || textIn[j] == '_' || textIn[j] == '$')) ++j;
+        std::string w = textIn.substr(i, j - i);
+        out.push_back(rw.ident(w));
+      } else if (std::isdigit(static_cast<unsigned char>(ch)) || ch == '"') {
+        // parameter values: copied as the original text, re-lexed by kind
+        if (ch == '"') {
+          ++j;
+          while (j < textIn.size() && textIn[j] != '"') ++j;
+          ++j;
+          out.push_back(rw.tok(TK::StringLiteral, textIn.substr(i, j - i)));
+        } else {
+          bool real = false;
+          while (j < textIn.size() && (std::isalnum(static_cast<unsigned char>(textIn[j])) || textIn[j] == '.' ||
+                                       ((textIn[j] == '-' || textIn[j] == '+') && (textIn[j - 1] == 'e' || textIn[j - 1] == 'E')))) {
+            if (!std::isdigit(static_cast<unsigned char>(textIn[j]))) real = true;
+            ++j;
+          }
+          out.push_back(rw.tok(real ? TK::RealLiteral : TK::IntLiteral, textIn.substr(i, j - i)));
+        }
+      } else {
+        TK k = ch == '(' ? TK::LParen : ch == ')' ? TK::RParen : ch == ';' ? TK::Semi : ch == ',' ? TK::Comma : ch == '.' ? TK::Dot : ch == '#' ? TK::Hash : ch == '-' ? TK::Minus : TK::Plus;
+        out.push_back(rw.punct(k));
+        j = i + 1;
+      }
+      i = j;
+    }
+    return out;
+  };
+  (void)lexAll;
+  for (auto& [mod, me] : byModule) {
+    // header `;` and `endmodule` of the original module
+    uint32_t t = c.ast.mainToken(NodeId(mod));
+    int depth = 0;
+    for (; t + 1 < c.tokens.size(); ++t) {
+      TK k = c.tokens.kind(t);
+      if (k == TK::LParen || k == TK::LBracket) ++depth;
+      else if (k == TK::RParen || k == TK::RBracket) --depth;
+      else if (k == TK::Semi && depth == 0) break;
+    }
+    uint32_t endTok = t;
+    while (endTok + 1 < c.tokens.size() && c.tokens.kind(endTok) != TK::KwEndmodule) ++endTok;
+    // the endmodule that closes this module: the first after its last item
+    uint32_t last = c.ast.lastToken(NodeId(mod));
+    if (last > endTok) {
+      endTok = last;
+      while (endTok + 1 < c.tokens.size() && c.tokens.kind(endTok) != TK::KwEndmodule) ++endTok;
+    }
+    std::vector<Rewriter::Tok> decls, items;
+    for (const std::string& s : me.decls) {
+      auto v = lexAll(s);
+      decls.insert(decls.end(), v.begin(), v.end());
+    }
+    for (const std::string& s : me.items) {
+      // parameter tokens: copy the original ones instead of re-lexing them
+      auto v = lexAll(s);
+      items.insert(items.end(), v.begin(), v.end());
+    }
+    rw.insertBefore(t + 1, decls);
+    rw.insertBefore(endTok, items);
+  }
+  for (auto& [tok, net] : actualRepl) rw.replace(tok, tok, {rw.ident(net)});
+  c.tokens = rw.build("<mixed>");
+  c.ast = Ast();
+  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+}
+
+}  // namespace vams::mixed

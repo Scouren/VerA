@@ -71,7 +71,8 @@ class Rewriter {
     --it;
     return t >= it->first && t <= it->second.end;
   }
-  TokenStream build(const std::string& name);
+  // `origin`, if given, gets for each output token the input token it copies (kNone32: new).
+  TokenStream build(const std::string& name, std::vector<uint32_t>* origin = nullptr);
 
  private:
   struct Repl {
@@ -84,6 +85,12 @@ class Rewriter {
   std::map<uint32_t, Repl> repl_;
   std::map<uint32_t, std::vector<Tok>> ins_;
 };
+
+// Discipline resolution and connect module insertion (LRM 7.4, 7.7, 7.8, Annex F;
+// src/mixed/connect.cpp): checks the connect rules, resolves the disciplines of the
+// nets of the elaborated hierarchy and rewrites c.tokens / c.ast with the inserted
+// connect modules and the resolved disciplines as declarations.
+void insertConnectModules(Compilation& c);
 
 // Diagnostics reported against `ts` (the digital program), with their spans turned into
 // source ranges, so they render against any token stream.

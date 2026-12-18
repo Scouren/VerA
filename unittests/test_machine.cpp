@@ -1,6 +1,9 @@
 // The reference interpreter (ir/amir_machine.h) and the reference runner's testbench
 // reader (run/testbench.h).
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 
 #include "helpers.h"
 #include "vams/ir/amir_machine.h"
@@ -134,6 +137,34 @@ TEST(machine_potential_source_gets_a_branch_equation) {
   CHECK_EQ(r.jacobian[2 * 3 + 0], 1.0);
   CHECK_EQ(r.jacobian[2 * 3 + 1], -1.0);
   CHECK_EQ(r.jacobian[0 * 3 + 2], 1.0);
+}
+
+TEST(machine_files_are_written_when_the_step_is_accepted) {
+  // LRM 9.5: what a model writes belongs to the step. An evaluation that is not accepted
+  // (a Newton iteration) leaves no trace; the accepted one reaches the disk, and the
+  // model can read back what it wrote.
+  namespace fs = std::filesystem;
+  fs::path path = fs::temp_directory_path() / std::format("vamsc_ut_{}.txt", static_cast<long long>(::getpid()));
+  fs::remove(path);
+  std::string src = std::string(kPrelude) +
+      "module f(p);\n  inout p;\n  electrical p;\n  integer fd, n, a;\n  real b;\n  string line;\n  analog begin\n"
+      "    fd = $fopen(\"" + path.string() + "\", \"w\");\n    $fdisplay(fd, \"%0d %g\", 42, V(p));\n    $fwrite(fd, \"second\");\n    $fclose(fd);\n"
+      "    fd = $fopen(\"" + path.string() + "\", \"r\");\n    n = $fscanf(fd, \"%d %g\", a, b);\n    n = n + 10 * $fgets(line, fd);\n    n = n + 100 * $fgets(line, fd);\n"
+      "    $strobe(\"n=%0d a=%0d b=%g line=%s eof=%0d\", n, a, b, line, $feof(fd));\n    $fclose(fd);\n    I(p) <+ V(p);\n  end\nendmodule\n";
+  auto c = compileText(src, {"--stop-after=lower"});
+  CHECK(!c->diags.hasErrors());
+  AmirMachine machine(c->amir.modules[0], c->strings);
+  MachineResult r = evalAt(machine, {1.5});
+  // "42 1.5\n" then "second": $fscanf reads two items, the first $fgets the rest of line
+  // one (the newline: 1 character), the second the 6 characters of line two.
+  CHECK_EQ(r.text, std::string("n=612 a=42 b=1.5 line=second eof=1\n"));
+  CHECK(!fs::exists(path));
+  machine.accept();
+  CHECK(fs::exists(path));
+  std::ifstream in(path);
+  std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  CHECK_EQ(content, std::string("42 1.5\nsecond"));
+  fs::remove(path);
 }
 
 TEST(testbench_directives_are_parsed) {

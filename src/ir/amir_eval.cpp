@@ -65,7 +65,10 @@ void AmirMachine::reset() {
   opsNext_ = ops_;
   tAccepted_ = 0.0;
   hasAccepted_ = false;
+  filesAccepted_ = Files{};
+  files_ = Files{};
   strs_ = m_.strings;
+  if (strs_.empty()) strs_.emplace_back();   // handle 0 is the empty string
   for (Probe& pr : probes_) {
     pr.value = 0.0;
     pr.tangent.clear();
@@ -79,6 +82,15 @@ void AmirMachine::accept() {
   ops_ = opsNext_;
   tAccepted_ = tEval_;
   hasAccepted_ = true;
+  for (const std::string& path : files_.dirty)
+    for (const auto& [name, bytes] : files_.content)
+      if (name == path)
+        if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
+          std::fwrite(bytes.data(), 1, bytes.size(), f);
+          std::fclose(f);
+        }
+  files_.dirty.clear();
+  filesAccepted_ = files_;
 }
 
 struct AmirMachine::Impl {
@@ -156,6 +168,225 @@ struct AmirMachine::Impl {
     }
   }
 
+  // ---- files -------------------------------------------------------------------------------
+  static constexpr int64_t kStdout = static_cast<int32_t>(0x80000001u), kStderr = static_cast<int32_t>(0x80000002u);
+  std::string* fileContent(const std::string& path, bool create) {
+    for (auto& [name, bytes] : self.files_.content)
+      if (name == path) return &bytes;
+    std::string bytes;
+    bool onDisk = false;
+    if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+      char buf[4096];
+      for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) bytes.append(buf, n);
+      std::fclose(f);
+      onDisk = true;
+    }
+    if (!onDisk && !create) return nullptr;
+    self.files_.content.emplace_back(path, std::move(bytes));
+    return &self.files_.content.back().second;
+  }
+  // A descriptor is a 32-bit pattern: 32'h8000_0003 and the negative integer it is as an `integer` are the same file.
+  static int64_t descriptor(int64_t fd) { return fd > INT32_MAX && fd <= UINT32_MAX ? static_cast<int32_t>(static_cast<uint32_t>(fd)) : fd; }
+  Files::Open* openFile(int64_t fd) {
+    fd = descriptor(fd);
+    for (auto& [key, o] : self.files_.open)
+      if (key == fd) return &o;
+    return nullptr;
+  }
+  void markDirty(const std::string& path) {
+    for (const std::string& d : self.files_.dirty)
+      if (d == path) return;
+    self.files_.dirty.push_back(path);
+  }
+  // A multichannel descriptor (no bit 31) names every channel whose bit is set; bit 0 is the transcript.
+  void fileWrite(int64_t fd, const std::string& text, bool atEnd) {
+    auto one = [&](int64_t key) {
+      if (key == kStdout || key == kStderr || key == 1) {
+        (atEnd ? strobeText : r.text) += text;
+        return;
+      }
+      Files::Open* o = openFile(key);
+      if (!o || !o->write) return;
+      std::string* bytes = fileContent(o->path, true);
+      if (o->pos > bytes->size()) o->pos = bytes->size();
+      bytes->replace(o->pos, std::min(text.size(), bytes->size() - o->pos), text);
+      o->pos += text.size();
+      markDirty(o->path);
+    };
+    fd = descriptor(fd);
+    if (fd < 0) return one(fd);
+    for (int bit = 0; bit < 31; ++bit)
+      if (fd >> bit & 1) one(int64_t(1) << bit);
+  }
+  double fileOpen(std::string_view name, std::string_view mode, bool hasMode) {
+    std::string path(name);
+    Files::Open o;
+    o.path = path;
+    if (!hasMode) mode = "w";
+    bool plus = mode.find('+') != std::string_view::npos;
+    char kind = mode.empty() ? 'x' : mode[0];
+    if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
+    std::string* bytes = fileContent(path, kind != 'r');
+    if (!bytes) return 0.0;   // "r" of a file that does not exist
+    if (kind == 'w') {
+      bytes->clear();
+      markDirty(path);
+    }
+    o.read = kind == 'r' || plus;
+    o.write = kind != 'r' || plus;
+    o.pos = kind == 'a' ? bytes->size() : 0;
+    int64_t fd;
+    if (hasMode) fd = static_cast<int32_t>(0x80000000u | static_cast<uint32_t>(self.files_.nextFd++));
+    else fd = int64_t(1) << self.files_.nextChannel++;
+    self.files_.open.emplace_back(fd, o);
+    return static_cast<double>(fd);
+  }
+  uint32_t nextRandom() {
+    uint64_t& x = self.files_.randomState;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    return static_cast<uint32_t>(x >> 16);
+  }
+
+  // EXTEND(builtin): a function with an effect, or one that fills variables ($scan$item
+  // hands them out one by one, in the order of the arguments).
+  void callImpure(uint32_t i, const ir::Inst& inst, const std::vector<uint32_t>& cells) {
+    Builtin b = static_cast<Builtin>(inst.a);
+    std::vector<double>& val = self.val_;
+    auto num = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
+    auto str = [&](size_t k) { return k < cells.size() ? stringOf(cells[k]) : std::string_view(); };
+    FormatOptions fo;
+    fo.hierName = self.hierName;
+    std::string library = "work." + std::string(self.names_.str(m.name));
+    fo.libraryCell = library;
+    std::vector<FormatIssue> issues;
+    switch (b) {
+      case Builtin::SFormat:
+      case Builtin::SWrite: {
+        std::vector<FormatArg> args;
+        for (uint32_t c : cells) args.push_back(formatArg(c));
+        std::string text;
+        if (b == Builtin::SFormat && !args.empty()) formatString(args[0].s, std::span<const FormatArg>(args).subspan(1), fo, text, &issues);
+        else formatDisplay(args, fo, text, &issues);
+        for (const FormatIssue& fi : issues)
+          r.messages.push_back(std::string(info(b).spelling) + (fi.kind == FormatIssue::MissingArgument ? ": a conversion has no argument" : fi.kind == FormatIssue::ExtraArgument ? ": more arguments than conversions" : ": a conversion does not fit its argument"));
+        val[i] = static_cast<double>(internString(text));
+        return;
+      }
+      case Builtin::SScanf:
+        self.scanned_ = scanFormat(str(0), str(1));
+        val[i] = static_cast<double>(self.scanned_.size());
+        return;
+      case Builtin::ScanItem: {
+        size_t k = static_cast<size_t>(num(0, 0.0));
+        if (k >= self.scanned_.size()) return;
+        const ScanItem& it = self.scanned_[k];
+        if (inst.type == Type::String) val[i] = static_cast<double>(internString(it.kind == ScanItem::String ? it.s : it.kind == ScanItem::Real ? std::to_string(it.r) : std::to_string(it.i)));
+        else if (inst.type == Type::Integer) val[i] = it.kind == ScanItem::Real ? static_cast<double>(std::llround(it.r)) : static_cast<double>(it.i);
+        else val[i] = it.kind == ScanItem::Real ? it.r : static_cast<double>(it.i);
+        return;
+      }
+      case Builtin::Fopen:
+        val[i] = fileOpen(str(0), str(1), cells.size() > 1);
+        return;
+      case Builtin::Fgets: {   // one line, its newline included; 0 at the end of the file
+        self.scanned_.clear();
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        std::string* bytes = o && o->read ? fileContent(o->path, false) : nullptr;
+        if (!bytes || o->pos >= bytes->size()) {
+          if (o) o->eof = true;
+          return;
+        }
+        size_t nl = bytes->find('\n', o->pos);
+        size_t end = nl == std::string::npos ? bytes->size() : nl + 1;
+        ScanItem line;
+        line.kind = ScanItem::String;
+        line.s = bytes->substr(o->pos, end - o->pos);
+        o->pos = end;
+        if (nl == std::string::npos) o->eof = true;   // the read ran into the end of the file (C's fgets)
+        val[i] = static_cast<double>(line.s.size());
+        self.scanned_.push_back(std::move(line));
+        return;
+      }
+      case Builtin::Fscanf: {
+        self.scanned_.clear();
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        std::string* bytes = o && o->read ? fileContent(o->path, false) : nullptr;
+        if (!bytes) {
+          val[i] = -1.0;
+          return;
+        }
+        size_t used = 0;
+        self.scanned_ = scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), str(1), &used);
+        bool atEnd = o->pos >= bytes->size();
+        o->pos += used;
+        if (o->pos >= bytes->size()) o->eof = true;
+        val[i] = self.scanned_.empty() && atEnd ? -1.0 : static_cast<double>(self.scanned_.size());
+        return;
+      }
+      case Builtin::Feof: {
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        val[i] = !o || o->eof ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Ftell: {
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        val[i] = o ? static_cast<double>(o->pos) : -1.0;
+        return;
+      }
+      case Builtin::Fseek:
+      case Builtin::Rewind: {
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        std::string* bytes = o ? fileContent(o->path, false) : nullptr;
+        if (!bytes) {
+          val[i] = -1.0;
+          return;
+        }
+        double offset = b == Builtin::Rewind ? 0.0 : num(1, 0.0), whence = b == Builtin::Rewind ? 0.0 : num(2, 0.0);
+        double target = whence == 0.0 ? offset : whence == 1.0 ? static_cast<double>(o->pos) + offset : static_cast<double>(bytes->size()) + offset;
+        if (target < 0.0 || (whence != 0.0 && whence != 1.0 && whence != 2.0)) {
+          val[i] = -1.0;
+          return;
+        }
+        o->pos = static_cast<size_t>(target);
+        o->eof = false;
+        return;
+      }
+      case Builtin::Ferror: {
+        self.scanned_.clear();
+        Files::Open* o = openFile(static_cast<int64_t>(num(0, 0.0)));
+        ScanItem message;
+        message.kind = ScanItem::String;
+        message.s = o ? "" : "invalid file descriptor";
+        val[i] = o ? 0.0 : 1.0;
+        self.scanned_.push_back(std::move(message));
+        return;
+      }
+      case Builtin::Random:
+      case Builtin::Arandom:
+        val[i] = static_cast<double>(static_cast<int32_t>(nextRandom()));
+        return;
+      case Builtin::RdistUniform: {
+        double lo = num(1, 0.0), hi = num(2, 1.0);
+        val[i] = lo + (hi - lo) * (nextRandom() / 4294967296.0);
+        return;
+      }
+      case Builtin::RdistNormal: {   // Box-Muller on the same sequence
+        double u1 = (nextRandom() + 1.0) / 4294967297.0, u2 = nextRandom() / 4294967296.0;
+        val[i] = num(1, 0.0) + num(2, 1.0) * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+        return;
+      }
+      case Builtin::RdistExponential: {
+        double u = (nextRandom() + 1.0) / 4294967297.0;
+        val[i] = -num(1, 1.0) * std::log(u);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
   std::string where() const { return p.reportAt.empty() ? std::string() : " (at " + std::string(p.reportAt) + ")"; }
 
   // EXTEND(systask): what a new system task does in the analog reference interpreter.
@@ -195,6 +426,21 @@ struct AmirMachine::Impl {
         if (task == SysTask::Error) ++r.errors;
         break;
       }
+      case SysTaskKind::Solver:   // $discontinuity, $bound_step: advice to a solver with a variable step; this one has none
+        break;
+      case SysTaskKind::FileDisplay: {
+        std::string line;
+        formatDisplay(std::span<const FormatArg>(args).subspan(args.empty() ? 0 : 1), fo, line, &issues);
+        if (task != SysTask::Fwrite) line += '\n';
+        if (!cells.empty()) fileWrite(static_cast<int64_t>(self.val_[cells[0]]), line, task == SysTask::Fstrobe);
+        break;
+      }
+      case SysTaskKind::FileControl:
+        if (task == SysTask::Fclose && !cells.empty()) {
+          int64_t fd = descriptor(static_cast<int64_t>(self.val_[cells[0]]));
+          std::erase_if(self.files_.open, [&](const auto& o) { return o.first == fd; });
+        }
+        break;
       case SysTaskKind::Control: {
         // The argument is what to print (LRM 9.7.1, table 9-25): 0 nothing, 1 (the
         // default) the time and the location, 2 statistics as well.
@@ -230,6 +476,7 @@ struct AmirMachine::Impl {
     self.mem_ = self.memAccepted_;
     self.memTan_.assign(tangents ? self.mem_.size() * nU : 0, 0.0);
     self.opsNext_ = self.ops_;
+    self.files_ = self.filesAccepted_;
     self.tEval_ = p.abstime;
     branch.assign(m.flows.size(), BranchSum{});
     probeSums = self.probes_;
@@ -574,6 +821,7 @@ struct AmirMachine::Impl {
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
     auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
+    if (info(b).cls == BuiltinClass::Impure) return callImpure(i, inst, cells);
     const OpState& acc = self.ops_[inst.c];
     OpState& st = self.opsNext_[inst.c];
     st.valid = true;

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "vams/ir/amir.h"
+#include "vams/sim/format.h"
 
 namespace vams {
 
@@ -119,6 +120,25 @@ class AmirMachine {
   std::vector<OpState> ops_, opsNext_;
   double tAccepted_ = 0.0, tEval_ = 0.0;
   bool hasAccepted_ = false;
+  // Files (LRM 9.5). An evaluation may be repeated or discarded (a Newton iteration), so
+  // what the model does to files is part of the instance's state like everything else:
+  // the content of every file it touched and its open descriptors, as of the last
+  // accepted point and as of the evaluation in progress. `accept` writes what changed to disk.
+  struct Files {
+    struct Open {
+      std::string path;
+      size_t pos = 0;
+      bool read = false, write = false, eof = false;
+      int error = 0;
+    };
+    std::vector<std::pair<std::string, std::string>> content;   // path -> bytes
+    std::vector<std::pair<int64_t, Open>> open;                 // descriptor -> state
+    std::vector<std::string> dirty;                             // paths to write on accept
+    int64_t nextFd = 3, nextChannel = 1;
+    uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
+  };
+  Files filesAccepted_, files_;
+  std::vector<ScanItem> scanned_;            // what the last $sscanf / $fscanf / $fgets read ($scan$item)
   // Flow sources that are read with flow_probe: (pos, neg) -> the flow contributed in the
   // previous pass over the body, and its derivative (see eval).
   struct Probe {

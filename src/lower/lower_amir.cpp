@@ -107,7 +107,8 @@ struct Lowering {
         return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
       case HOp::VarRef:
         return readVar(h.a(e), kNone32, origin);
-      case HOp::IntImm:
+      case HOp::IntImm:   // a sized literal without `s` is unsigned
+        if (h.b(e) != 0 && !(h.b(e) & 0x100)) return b.constant(static_cast<double>(h.a(e)), Type::Integer);
         return b.constant(static_cast<double>(static_cast<int32_t>(h.a(e))), Type::Integer);
       case HOp::VarIndex:
         return readVar(h.a(e), cellIndex(h.a(e), expr(HExprId(h.b(e))), origin), origin);
@@ -172,6 +173,24 @@ struct Lowering {
           case BuiltinClass::Event: {
             uint32_t list = callArgs(e);
             return b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), list, out.numStates++, origin);
+          }
+          case BuiltinClass::Impure: {
+            // The call itself, then one `$scan$item` per variable it fills: item k of what
+            // the call read, assigned only if the call produced that many items.
+            uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), out.numStates++, origin);
+            uint32_t k = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+              HExprId a(h.extra[x + 1 + i]);
+              if (!a.valid() || !isOutput(builtinArgKind(bi, i))) continue;
+              uint32_t which = b.constant(static_cast<double>(k++), Type::Integer);
+              uint32_t item = b.value(AOp::CallOp, h.type(a), static_cast<uint32_t>(Builtin::ScanItem), b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
+                                      out.numStates++, origin);
+              uint32_t index = h.op(a) == HOp::VarIndex ? cellIndex(h.a(a), expr(HExprId(h.b(a))), origin) : kNone32;
+              uint32_t has = b.value(AOp::CmpGt, Type::Integer, count, which, kNone32, origin);
+              uint32_t old = readVar(h.a(a), index, origin);
+              writeVar(h.a(a), index, b.value(AOp::Select, h.type(a), has, item, old, origin), origin);
+            }
+            return count;
           }
           case BuiltinClass::SysFunc:
             if (n == 0 && (bi == Builtin::Temperature || bi == Builtin::Vt || bi == Builtin::Abstime))
@@ -323,6 +342,7 @@ struct Lowering {
     return static_cast<uint32_t>(out.memory.size() - 1);
   }
   uint32_t internString(std::string_view text) {
+    if (out.strings.empty()) out.strings.emplace_back();   // entry 0 is "": what a string variable holds before it is assigned
     for (uint32_t i = 0; i < out.strings.size(); ++i)
       if (out.strings[i] == text) return i;
     out.strings.emplace_back(text);
@@ -429,6 +449,11 @@ struct Lowering {
     for (uint32_t i = 0; i < n; ++i) {
       HExprId a(h.extra[x + 1 + i]);
       ArgKind kind = builtinArgKind(bi, i);
+      if (isOutput(kind)) continue;   // filled after the call (see the Impure case)
+      if (!a.valid()) {                        // a null argument of $swrite
+        values.emplace_back(b.zero(), HExprId(kNone32 - 1));
+        continue;
+      }
       if (kind == ArgKind::Param && h.op(a) == HOp::ParamRef) {   // $param_given(p): which parameter, not its value
         values.emplace_back(b.constant(static_cast<double>(h.a(a)), Type::Integer), HExprId());
         continue;
@@ -438,6 +463,10 @@ struct Lowering {
     uint32_t list = kNone32;
     for (size_t i = values.size(); i-- > 0;) {
       HExprId e = values[i].second;
+      if (e.v == kNone32 - 1) {
+        list = b.value(AOp::Arg, Type::Void, values[i].first, list, argclass::kNull, h.nodeOf(call).v);
+        continue;
+      }
       Type t = e.valid() ? h.type(e) : Type::Integer;
       list = b.value(AOp::Arg, t, values[i].first, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
     }
@@ -522,6 +551,9 @@ struct Lowering {
           case HOp::LogAnd:
           case HOp::LogOr:
           case HOp::LogNot: return 1;
+          case HOp::IntImm:   // a based literal keeps its own width and signedness
+            if (h.b(e) != 0) return (h.b(e) & 0xff) | ((h.b(e) & 0x100) ? argclass::kSigned : 0);
+            return argclass::kInteger;
           case HOp::Select: {   // the wider of the two alternatives (1364 5.4.1)
             uint32_t x = argClass(HExprId(h.extra[h.b(e)])), y = argClass(HExprId(h.extra[h.b(e) + 1]));
             return (x & argclass::kBitsMask) >= (y & argclass::kBitsMask) ? x : y;

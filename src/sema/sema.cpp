@@ -9,6 +9,12 @@
 
 namespace vams {
 namespace {
+// "an integer", "a real": a type with its article, for messages.
+std::string aType(Type t) {
+  std::string_view name = typeName(t);
+  bool vowel = !name.empty() && std::string_view("aeiou").find(name[0]) != std::string_view::npos;
+  return std::string(vowel ? "an " : "a ") + std::string(name);
+}
 
 using TK = TokenKind;
 
@@ -330,7 +336,7 @@ class Analyzer {
   bool numeric(HExprId e) {
     Type t = m_.type(e);
     if (t == Type::Real || t == Type::Integer) return true;
-    if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(std::string("a ") + typeName(t)).label("this is not numeric");
+    if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(aType(t)).label("this is not numeric");
     return false;
   }
   HExprId toReal(HExprId e) {
@@ -347,7 +353,7 @@ class Analyzer {
     if (t == Type::Real) return toReal(e);
     if (t == Type::Integer) return toInt(e);
     if (m_.type(e) == t || isError(e)) return e;
-    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(std::string("a ") + typeName(t)).arg(std::string("a ") + typeName(m_.type(e)));
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(aType(t)).arg(aType(m_.type(e)));
     return errorExpr(m_.nodeOf(e));
   }
 
@@ -423,6 +429,43 @@ class Analyzer {
       }
       case NodeKind::Call:
         return callExpr(n, c);
+      case NodeKind::BasedLit:
+      case NodeKind::SizedLit: {
+        // 'hFF, 8'b1010_1010, 'sd5: an integer of up to 32 bits without x or z digits.
+        // The value is kept with its width and signedness (they size a display field).
+        std::string_view lit = text(ast_.mainToken(n));
+        size_t at = lit.find('\'') + 1;
+        bool isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
+        if (isSigned) ++at;
+        int base = 0;
+        if (at < lit.size()) {
+          char bc = static_cast<char>(lit[at] | 0x20);
+          base = bc == 'h' ? 16 : bc == 'd' ? 10 : bc == 'o' ? 8 : bc == 'b' ? 2 : 0;
+          ++at;
+        }
+        uint64_t value = 0;
+        bool ok = base != 0 && at < lit.size();
+        for (; ok && at < lit.size(); ++at) {
+          char ch = lit[at];
+          if (ch == '_' || ch == ' ' || ch == '\t') continue;
+          int d = ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : 99;
+          if (d >= base || value > (uint64_t(1) << 40)) ok = false;   // x, z, ?: four-state values are the digital track's
+          else value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+        }
+        uint32_t bits = 32;
+        if (ok && ast_.kind(n) == NodeKind::SizedLit) {
+          std::string_view size = text(ast_.lhs(n));
+          bits = 0;
+          for (char ch : size)
+            if (ch >= '0' && ch <= '9' && bits < 1000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
+        }
+        if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {   // EXTEND: wider literals, four-state digits, digital vectors
+          unimplemented(n);
+          return errorExpr(n);
+        }
+        if (bits < 32) value &= (uint64_t(1) << bits) - 1;
+        return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(value), bits | (isSigned ? 0x100u : 0u), n);
+      }
       case NodeKind::Index: {   // an element of an array variable
         NodeId base = unwrap(ast_.lhsNode(n));
         const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
@@ -448,7 +491,7 @@ class Analyzer {
 
   HExprId requireInt(HExprId e) {
     if (m_.type(e) == Type::Integer || isError(e)) return e;
-    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(std::string("a ") + typeName(m_.type(e))).label("bitwise operators need integer operands");
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(aType(m_.type(e))).label("bitwise operators need integer operands");
     return errorExpr(m_.nodeOf(e));
   }
 
@@ -583,7 +626,7 @@ class Analyzer {
       case ArgKind::String: {
         HExprId e = expr(an, c);
         if (isError(e) || m_.type(e) == Type::String) return e;
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string").arg(std::string("a ") + typeName(m_.type(e)))
+        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string").arg(aType(m_.type(e)))
             .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) + "` is a string");
         return errorExpr(an);
       }
@@ -597,6 +640,22 @@ class Analyzer {
           c_.diags.report(DiagId::SemaNameArgument, span(an)).arg(bi.spelling).arg(wantParam ? "a parameter" : "a port")
               .label(wantParam ? "not the name of a parameter of this module" : "not the name of a port of this module");
         return errorExpr(an);
+      }
+      case ArgKind::Output:
+      case ArgKind::OutputString: {   // a variable the call assigns (LRM 9.5.3, 9.5.4)
+        HExprId e = expr(an, c);
+        if (isError(e)) return e;
+        if (m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {
+          c_.diags.report(DiagId::SemaAssignTarget, span(an)).arg("expression").arg(text(ast_.mainToken(an)))
+              .label(std::string("`") + std::string(bi.spelling) + "` stores a value here: it must be a variable");
+          return errorExpr(an);
+        }
+        if (builtinArgKind(b, index) == ArgKind::OutputString && m_.type(e) != Type::String) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string variable").arg(aType(m_.type(e)) + " variable")
+              .label(std::string("`") + std::string(bi.spelling) + "` stores text here");
+          return errorExpr(an);
+        }
+        return e;
       }
       case ArgKind::Access: {
         if (ast_.kind(an) == NodeKind::Call && findBuiltin(text(ast_.mainToken(an))) == kNone32 && c_.ts.kind(ast_.mainToken(an)) != TK::SystemIdentifier) return accessExpr(an, c);
@@ -650,7 +709,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what).arg("a digital process").label("only meaningful in an `analog` block");
         return errorExpr(n);
       }
-      if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc) {   // LRM 4.7.1, 4.5.15
+      if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc && bi.cls != BuiltinClass::Impure) {   // LRM 4.7.1, 4.5.15
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function").arg(bi.spelling)
             .label("not allowed in the body of an analog function");
         return errorExpr(n);
@@ -902,7 +961,7 @@ class Analyzer {
     if (isError(a) || isError(b)) return errorExpr(n);
     if (m_.type(a) == Type::String || m_.type(b) == Type::String) {
       if (m_.type(a) != m_.type(b)) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(b))).arg(std::string("a ") + typeName(m_.type(a))).arg(std::string("a ") + typeName(m_.type(b)));
+        c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(b))).arg(aType(m_.type(a))).arg(aType(m_.type(b)));
         return errorExpr(n);
       }
       return add(HOp::CmpEq, Type::Integer, a.v, b.v, n);
@@ -1043,6 +1102,49 @@ class Analyzer {
     std::string_view name = text(tok);
     std::span<const uint32_t> argNodes = ast_.list(call);
     uint32_t found = c_.ts.kind(tok) == TK::SystemIdentifier ? findSysTask(name) : kNone32;
+    if (uint32_t fn = found == kNone32 ? findBuiltin(name) : kNone32; fn != kNone32 && kBuiltins[fn].cls == BuiltinClass::Impure && (kBuiltins[fn].langs & langBit(c_.language))) {
+      Builtin b = static_cast<Builtin>(fn);
+      if (b != Builtin::SFormat && b != Builtin::SWrite) {   // a function called for its effect: the result is dropped
+        HExprId value = builtinCall(call, b, c);
+        if (isError(value)) return err();
+        return addStmt(HStmtKind::Assign, hiddenVar(m_.type(value), n, c.function), value.v, 0, n);
+      }
+      // $sformat(target, format, args...) / $swrite(target, args...): the text a display
+      // task would print is assigned to the string variable `target` (LRM 9.5.3).
+      if (argNodes.empty()) {
+        c_.diags.report(DiagId::SemaArgCount, span(call)).arg(name).arg("at least 1").arg(0LL).label("the string variable to write is missing");
+        return err();
+      }
+      NodeId targetNode = unwrap(NodeId(argNodes[0]));
+      HExprId target = expr(targetNode, c);
+      if (!isError(target) && m_.op(target) != HOp::VarRef) {
+        c_.diags.report(DiagId::SemaAssignTarget, span(targetNode)).arg("expression").arg(text(ast_.mainToken(targetNode)))
+            .label(std::string("`") + std::string(name) + "` writes into a string variable");
+        target = errorExpr(targetNode);
+      } else if (!isError(target) && m_.type(target) != Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(targetNode)).arg("a string variable").arg(aType(m_.type(target)) + " variable")
+            .label(std::string("`") + std::string(name) + "` writes text here");
+        target = errorExpr(targetNode);
+      }
+      std::vector<uint32_t> ids;
+      bool bad = isError(target);
+      for (size_t i = 1; i < argNodes.size(); ++i) {
+        NodeId an = unwrap(NodeId(argNodes[i]));
+        HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : expr(an, c);
+        bad = bad || (e.valid() && isError(e));
+        ids.push_back(e.v);
+      }
+      if (b == Builtin::SFormat && (ids.empty() || !HExprId(ids[0]).valid() || (!bad && m_.type(HExprId(ids[0])) != Type::String))) {
+        if (!bad) c_.diags.report(DiagId::SemaTypeMismatch, span(call)).arg("a format string").arg("something else").label("the second argument of `$sformat` is its format string");
+        bad = true;
+      }
+      if (bad || !checkDisplayArgs(ids, b == Builtin::SFormat)) return err();
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+      m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+      HExprId text = add(HOp::Call, Type::String, fn, x, n);
+      return addStmt(HStmtKind::Assign, m_.a(target), text.v, 0, n);
+    }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");
@@ -1069,8 +1171,9 @@ class Analyzer {
     std::vector<uint32_t> ids;
     bool bad = false;
     for (uint32_t a : argNodes) {
-      HExprId e = expr(NodeId(a), c);
-      bad = bad || isError(e);
+      NodeId an = unwrap(NodeId(a));
+      HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : expr(an, c);   // `,,`: a null argument
+      bad = bad || (e.valid() && isError(e));
       ids.push_back(e.v);
     }
     if (argNodes.size() < ti.minArgs || argNodes.size() > ti.maxArgs) {
@@ -1080,13 +1183,14 @@ class Analyzer {
       return err();
     }
     if (bad) return err();
-    if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity) {
-      // $fatal's first argument is its finish number, not something it prints.
-      size_t first = task == SysTask::Fatal && !ids.empty() && m_.type(HExprId(ids[0])) != Type::String ? 1 : 0;
+    if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity || ti.kind == SysTaskKind::FileDisplay) {
+      // $fatal's first argument is its finish number and a file task's its descriptor: not something printed.
+      size_t first = (task == SysTask::Fatal && !ids.empty() && HExprId(ids[0]).valid() && m_.type(HExprId(ids[0])) != Type::String) || ti.kind == SysTaskKind::FileDisplay ? 1 : 0;
+      if (ti.kind == SysTaskKind::FileDisplay && (!HExprId(ids[0]).valid() || !numeric(HExprId(ids[0])))) return err();
       if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return err();
     } else {
       for (uint32_t id : ids)
-        if (!numeric(HExprId(id))) return err();
+        if (!HExprId(id).valid() || !numeric(HExprId(id))) return err();
     }
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
@@ -1132,7 +1236,7 @@ class Analyzer {
         else if (spec.conversion == 'c' && t == Type::String) need = "an integer character code";
         else if (spec.conversion == 's' && t == Type::Real) need = "a string";
         if (need) {   // LRM 9.4.3
-          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(std::string("a ") + typeName(t))
+          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(aType(t))
               .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string");
           ok = false;
         }

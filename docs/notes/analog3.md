@@ -524,3 +524,12 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
   points, psd, each corr=k:v; rtol= is the tolerance, default 1e-9). A correlation is the
   sign of the two coefficients' product within one source, 0 across sources. Compiled
   devices do not implement `Device::noise` (exit 77; known_via_*.txt).
+
+## Nesting depth
+
+The LRM states no nesting depth. `vamsc` runs the compiler on a thread with a 512 MiB stack
+(tools/vamsc/main.cpp, as `runDigital` does for the digital simulator), and the parser's
+limit follows the stack of the thread that parses (`Parser::maxDepth`): 16000 levels on
+256 MiB or more, else 1000 (in-process callers such as vamsc-test keep the old limit and
+tests/parser/deep_nesting.va). Later stages run on the pool's default stacks; 16000 levels
+of a sum or of parentheses were checked to compile and run.

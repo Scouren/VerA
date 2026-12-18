@@ -6,7 +6,24 @@
  */
 #include "check.h"
 
-static int points;
+static int points, rejected;
+/* 12.31.3: a non-zero return of acbConvergenceTest rejects the solution, and the run
+ * backs up (solves halfway into the step first); 12.36 vpiRejectTransientStep does the
+ * same from inside the callback. */
+static PLI_INT32 on_converge(p_cb_data d) {
+  double t = vpi_get_analog_time();
+  (void)d;
+  printf("converged t=%g\n", t);
+  if (t > 0.0004 && rejected == 0) {
+    ++rejected;
+    return 1;
+  }
+  if (t > 0.0004 && rejected == 1) {
+    ++rejected;
+    CHECK(vpi_sim_control(vpiRejectTransientStep, 0.0) == 1);
+  }
+  return 0;
+}
 static PLI_INT32 on_point(p_cb_data d) {
   s_vpi_analog_value v;
   vpiHandle out = vpi_handle_by_name("ramp.out", NULL);
@@ -36,6 +53,11 @@ static PLI_INT32 on_compiled(p_cb_data d) {
   cb.reason = acbAcceptedPoint;
   cb.cb_rtn = on_point;
   CHECK(vpi_register_cb(&cb) != NULL);
+  cb.reason = acbConvergenceTest;
+  cb.cb_rtn = on_converge;
+  CHECK(vpi_register_cb(&cb) != NULL);
+  CHECK(vpi_sim_control(vpiRejectTransientStep, 0.0) == 0);   /* no solution awaits acceptance */
+  ERROR();
   return 0;
 }
 static void startup(void) {

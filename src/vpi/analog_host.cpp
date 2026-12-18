@@ -51,7 +51,9 @@ class AnalogHost final : public Host, public RunObserver {
     Vpi& v = Vpi::get();
     v.attach(this);
     compileAnalogSites();
+    building_ = true;   // 12.18: no analysis runs yet
     v.fireReason(cbEndOfCompile);
+    building_ = false;
     v.fireReason(cbStartOfSimulation);
   }
   void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) override {
@@ -59,10 +61,7 @@ class AnalogHost final : public Host, public RunObserver {
     dt_ = dt;
     analysis_ = analysis;
     x_ = x;
-    contributions_.clear();
-    if (device_)
-      for (const MachineResult::Contribution& k : device_->lastResult().contributions)
-        contributions_.emplace_back(k.flow, k.pos, k.neg, k.value, k.inst < contribInst_.size() ? contribInst_[k.inst] : 0u);
+    readContributions();
     inPoint_ = true;
     if (initialStep) fireAll(acbInitialStep);
     // 12.31.3: the accepted points of a transient follow its initial step (the operating
@@ -80,6 +79,32 @@ class AnalogHost final : public Host, public RunObserver {
     }
     if (finalStep) fireAll(acbFinalStep);
     inPoint_ = false;
+  }
+  int converged(double time, double dt, AnalysisKind analysis, const std::vector<double>& x) override {
+    // 12.31.3 acbConvergenceTest: a callback that returns non-zero rejects the solution
+    // (the suite's fixtures fix this polarity); 12.36 vpiRejectTransientStep and
+    // vpiTransientFailConverge from inside the callback do the same by vpi_sim_control.
+    double t0 = time_, dt0 = dt_;
+    AnalysisKind a0 = analysis_;
+    std::vector<double> x0 = x_;
+    auto c0 = contributions_;
+    time_ = time, dt_ = dt, analysis_ = analysis, x_ = x;
+    readContributions();
+    verdict_ = 0;
+    inConvergence_ = true;
+    Vpi& v = Vpi::get();
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed || cb->data.reason != acbConvergenceTest) continue;
+      s_vpi_time t{};
+      t.type = vpiAnalogTime;
+      t.real = time;
+      if (v.fire(*cb, nullptr, &t, nullptr) != 0 && verdict_ == 0) verdict_ = 1;
+    }
+    inConvergence_ = false;
+    int verdict = verdict_;
+    if (verdict) time_ = t0, dt_ = dt0, analysis_ = a0, x_ = std::move(x0), contributions_ = std::move(c0);   // the rejected solve leaves no trace
+    return verdict;
   }
   bool stopRequested() override { return stop_; }
   void end() override {
@@ -244,6 +269,10 @@ class AnalogHost final : public Host, public RunObserver {
       fail("VPI-PROP", "vpi_get_real: the analysis properties are asked of NULL (12.18)");
       return vpiUndefined;
     }
+    if (building_ || !times_) {
+      fail("VPI-PROP", "vpi_get_real: no analysis is running yet (12.18)");
+      return vpiUndefined;
+    }
     const std::vector<double>& t = *times_;
     switch (prop) {
       case vpiStartTime: return t.empty() ? 0.0 : t.front();
@@ -312,10 +341,15 @@ class AnalogHost final : public Host, public RunObserver {
       case acbInitialStep:
       case acbFinalStep:
       case acbAcceptedPoint:
-        return true;   // found by reason when a point is accepted
+      case acbConvergenceTest:
+        return true;   // found by reason when a point is solved or accepted
       case acbAbsTime:
       case acbElapsedTime: {
         if (!cb.hasTime) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime and acbElapsedTime need a time");
+        if (cb.time.type == vpiSimTime)
+          return fail("VPI-TIME", "vpi_register_cb: an analog time callback takes a time in seconds (vpiScaledRealTime or vpiAnalogTime), not a tick count (12.31.3)");
+        if (!std::isfinite(cb.time.real) || (cb.data.reason == acbElapsedTime && cb.time.real < 0))
+          return fail("VPI-TIME", "vpi_register_cb: the time of an analog time callback is a finite number of seconds (12.31.3)");
         double at = cb.time.real + (cb.data.reason == acbElapsedTime ? time_ : 0.0);
         if (at < time_) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime for a time that has passed");
         timed_.emplace_back(at, cb.id);
@@ -329,6 +363,15 @@ class AnalogHost final : public Host, public RunObserver {
   int32_t control(int32_t op, va_list) override {
     if (op == vpiFinish || op == vpiStop) {
       stop_ = true;
+      return 1;
+    }
+    if (op == vpiRejectTransientStep || op == vpiTransientFailConverge) {
+      if (!inConvergence_) {
+        fail("VPI-CONTROL", std::string("vpi_sim_control: ") + (op == vpiRejectTransientStep ? "vpiRejectTransientStep" : "vpiTransientFailConverge") +
+                                " acts on a solution awaiting acceptance: call it from acbConvergenceTest (12.36)");
+        return 0;
+      }
+      verdict_ = op == vpiRejectTransientStep ? 1 : 2;
       return 1;
     }
     fail("VPI-CONTROL", "vpi_control: operation " + std::to_string(op) + " is not supported in an analog run");
@@ -390,24 +433,25 @@ class AnalogHost final : public Host, public RunObserver {
       if (n.ground && groundNet_ == kNone32) groundNet_ = static_cast<uint32_t>(nets_.size() - 1);
     }
     // hier::flatten gives an instance that shares a potential source's pair of nets a net
-    // of its own, `<instance>.branch(a,b)`, tied to b (to a, for `branch(a)`) by a 0 V
-    // source (isolateBranches): to the VPI that net is b, and the source is not there.
+    // of its own, `<scope>.branch(...)`, tied by a 0 V source `V(net[, other]) <+ 0` to the
+    // net it replaces (ground for the one-terminal form) (isolateBranches): to the VPI that
+    // net is the other one, and the tie is no branch. Found by its shape, not its name's.
     alias_.resize(nets_.size());
-    for (uint32_t i = 0; i < nets_.size(); ++i) {
-      alias_[i] = i;
-      const std::string& nm = nets_[i];
-      size_t at = nm.rfind("branch(");
-      if (at == std::string::npos || nm.back() != ')' || (at != 0 && nm[at - 1] != '.')) continue;
-      std::string inside = nm.substr(at + 7, nm.size() - at - 8);
-      size_t comma = inside.rfind(',');
-      std::string target = comma == std::string::npos ? inside : inside.substr(comma + 1);
-      for (uint32_t j = 0; j < nets_.size(); ++j)
-        if (nets_[j] == target) alias_[i] = j;
+    tie_.assign(m.stmts.size(), false);
+    for (uint32_t i = 0; i < nets_.size(); ++i) alias_[i] = i;
+    for (uint32_t st = 0; st < m.stmts.size(); ++st) {
+      if (m.stmts.at<HModule::SKind>(st) != HStmtKind::Contribute) continue;
+      HExprId target(m.stmts.at<HModule::SA>(st)), value(m.stmts.at<HModule::SB>(st));
+      if (m.op(target) != HOp::Potential || m.branchOf(target) != kNone32 || !isZero(m, value)) continue;
+      uint32_t p = m.a(target), q = m.b(target);
+      if (p >= nets_.size() || nets_[p].find("branch(") == std::string::npos || nets_[p].back() != ')') continue;
+      alias_[p] = q < nets_.size() ? q : (groundNet_ == kNone32 ? p : groundNet_);
+      tie_[st] = true;
     }
     // The contributions, in statement order.
     std::map<uint64_t, uint32_t> seen;   // a contribution's source location -> how many times it was seen
     for (uint32_t s = 0; s < m.stmts.size(); ++s) {
-      if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
+      if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute || tie_[s]) continue;
       HExprId target(m.stmts.at<HModule::SA>(s));
       HOp op = m.op(target);
       uint32_t pos = kNone32, neg = kNone32;
@@ -424,11 +468,9 @@ class AnalogHost final : public Host, public RunObserver {
         continue;
       }
       uint32_t namePos = pos < nets_.size() ? alias_[pos] : kNone32, nameNeg = neg < nets_.size() ? alias_[neg] : kNone32;
-      bool tie = (pos != kNone32 && pos < alias_.size() && alias_[pos] != pos) || (neg != kNone32 && neg < alias_.size() && alias_[neg] != neg);
       uint32_t rawPos = ground(pos), rawNeg = ground(neg);
       pos = node(pos);
       neg = node(neg);
-      if (tie && pos == neg) continue;   // the 0 V source of an isolated branch
       uint32_t inst = instanceOf(NodeId(m.stmts.at<HModule::SNode>(s)), seen);
       if (name.empty()) {
         const std::string& pre = insts_[inst].prefix;
@@ -450,6 +492,15 @@ class AnalogHost final : public Host, public RunObserver {
       branches_.push_back(br);
     }
     attributeContributions();
+  }
+  bool isZero(const HModule& m, HExprId e) const {
+    while (m.op(e) == HOp::IntToReal) e = HExprId(m.a(e));
+    if (m.op(e) == HOp::IntImm) return m.a(e) == 0;
+    if (m.op(e) == HOp::Const) {
+      ConstValue v = c_.pool.value(InternId(m.a(e)));
+      return v.isNumeric() && v.asReal() == 0.0;
+    }
+    return false;
   }
   // A net as a node of a branch: kNone32 for ground (a `ground` net, as the machine has it).
   uint32_t ground(uint32_t n) const { return n == kNone32 || n >= nets_.size() || c_.hir.modules[top_].nets[n].ground ? kNone32 : n; }
@@ -515,6 +566,12 @@ class AnalogHost final : public Host, public RunObserver {
     return static_cast<uint32_t>(branches_.size() - 1);
   }
 
+  void readContributions() {
+    contributions_.clear();
+    if (device_)
+      for (const MachineResult::Contribution& k : device_->lastResult().contributions)
+        contributions_.emplace_back(k.flow, k.pos, k.neg, k.value, k.inst < contribInst_.size() ? contribInst_[k.inst] : 0u);
+  }
   bool isDc() const { return analysis_ != AnalysisKind::Tran; }
   Obj* module(uint32_t i) { return Vpi::get().make(vpiModule, i); }
   Obj* net(uint32_t n, int32_t type = vpiNet) { return Vpi::get().make(type, n + 1); }
@@ -578,6 +635,7 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<Inst> insts_;
   std::vector<std::string> nets_;
   std::vector<uint32_t> alias_;   // a net hier::flatten made for an isolated branch -> the net it stands for
+  std::vector<bool> tie_;          // per statement: the 0 V source of an isolated branch
   uint32_t groundNet_ = kNone32;
   std::vector<Branch> branches_;
   std::vector<DeviceUnknown> unknowns_;
@@ -588,7 +646,8 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<std::pair<double, uint32_t>> timed_;
   AnalysisKind analysis_ = AnalysisKind::Dc;
   double time_ = 0.0, dt_ = 0.0;
-  bool stop_ = false, inPoint_ = false;
+  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false;
+  int verdict_ = 0;
 };
 
 }  // namespace

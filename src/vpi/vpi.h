@@ -20,6 +20,7 @@
 #include <map>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/vpi/vpi_user.h"
@@ -128,7 +129,8 @@ class Vpi {
   // cbStartOfSimulation, cbEndOfSimulation, cbError, ...). Returns how many ran.
   int fireReason(int32_t reason);
   // Calls one callback; `obj`, `time` and `value` are what it reports (null: none).
-  void fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index = 0);
+  // Returns what cb_rtn returned (0 for a callback not called).
+  PLI_INT32 fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index = 0);
   Callback* callback(uint32_t id) { return id < cbs_.size() ? cbs_[id].get() : nullptr; }
   size_t callbackCount() const { return cbs_.size(); }
   std::vector<Systf>& systfs() { return systfs_; }
@@ -159,6 +161,7 @@ class Vpi {
   bool loaded_ = false, startup_ = false;
   Host* host_ = nullptr;
   std::deque<Obj> objs_;
+  std::unordered_set<const Obj*> known_;   // every Obj given out: what valid() accepts as a handle
   std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
   std::vector<Obj*> free_;
   std::vector<std::unique_ptr<Callback>> cbs_;

@@ -98,6 +98,7 @@ Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
     auto it = interned_.find(key);
     if (it != interned_.end() && !it->second->freed) return it->second;
     Obj* o = &objs_.emplace_back();
+    known_.insert(o);
     o->type = type, o->a = a, o->b = b, o->c = c;
     interned_[key] = o;
     return o;
@@ -109,6 +110,7 @@ Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
     *o = Obj{};
   } else {
     o = &objs_.emplace_back();
+    known_.insert(o);
   }
   o->type = type, o->a = a, o->b = b, o->c = c;
   return o;
@@ -155,8 +157,8 @@ int Vpi::fireReason(int32_t reason) {
   return n;
 }
 
-void Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index) {
-  if (cb.removed || !cb.data.cb_rtn) return;
+PLI_INT32 Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index) {
+  if (cb.removed || !cb.data.cb_rtn) return 0;
   s_cb_data d = cb.data;
   s_vpi_time t{};
   s_vpi_value v{};
@@ -173,8 +175,9 @@ void Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value
   }
   d.index = index;
   std::fflush(stdout);
-  d.cb_rtn(&d);
+  PLI_INT32 r = d.cb_rtn(&d);
   std::fflush(stdout);
+  return r;
 }
 
 const Systf* Vpi::findSystf(const std::string& name, bool analog) const {
@@ -210,8 +213,13 @@ void* Vpi::cbValueMem(size_t bytes) {
 
 bool Vpi::valid(vpiHandle hd, const char* routine) {
   Obj* o = obj(hd);
-  if (!hd || o->magic != kMagic || o->freed) {
-    error(vpiError, "VPI-HANDLE", std::string(routine) + ": the handle is " + (hd ? "not a live handle" : "NULL"));
+  // Only a pointer this VPI gave out is read: anything else is not a handle at all.
+  if (!hd || !known_.count(o) || o->magic != kMagic) {
+    error(vpiError, "VPI-HANDLE", std::string(routine) + ": the handle is " + (hd ? "not a handle this simulator gave out" : "NULL"));
+    return false;
+  }
+  if (o->freed) {
+    error(vpiError, "VPI-HANDLE", std::string(routine) + ": the handle is " + (o->type == vpiCallback ? "not a live callback (it was removed)" : "not a live handle (it was freed)"));
     return false;
   }
   return true;
@@ -644,6 +652,7 @@ VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
   if (!V.valid(object, "vpi_get")) return vpiUndefined;
   Obj* o = V.obj(object);
   if (property == vpiType) return o->type;
+  if (property == vpiIsProtected) return 0;   // 26.3.5: every object has it; nothing is protected (clause 28 envelopes are refused)
   if (o->type == vpiIterator) {
     if (property == vpiIteratorType) return o->iterType;
     V.error(vpiError, "VPI-PROP", "vpi_get: an iterator has no property " + std::to_string(property));

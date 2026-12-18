@@ -1,0 +1,20 @@
+(a => y) as 6: 2 3 2 2 3 3
+(posedge clk => (q : d)) as 12: 1 2 3 4 5 6 1 4 2 6 5 4
+violation at 5
+violation at 5
+forces 1 releases 1 assigns 1 deassigns 1 disables 1 violations 2
+specify: 38 checks, 0 failed
+--- stderr ---
+warning[VA1201]: timing violation of `$setup` in top.u1 at time 5
+  --> tests/vpi/specify.v:18:5
+   |
+18 |     $setup(d, posedge clk, 5, notif);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setup` in top.u2 at time 5
+  --> tests/vpi/specify.v:18:5
+   |
+18 |     $setup(d, posedge clk, 5, notif);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tests/vpi/specify.v`: 2 warnings

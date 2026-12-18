@@ -604,6 +604,12 @@ class Flattener {
         ++el.quiet;
         elab::Entity e = el.resolvePath(scope, comps, used, &found);
         --el.quiet;
+        if (e.kind == elab::Entity::None && !comps.empty() && ts.kind(comps[0].tok) == TK::SystemIdentifier) {   // `$root.` names a top-level module (LRM 6.7)
+          size_t at = std::min(std::max<size_t>(used, 1), comps.size() - 1);
+          sink().report(DiagId::DigHierName, el.span(node)).arg(el.pathText(scope, node)).arg("`" + std::string(el.tokText(comps[at].tok)) + "` is not declared there");
+          failed_ = true;
+          return;
+        }
         if (e.kind == elab::Entity::None || e.kind == elab::Entity::Scope || used != comps.size()) {
           ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
           return;

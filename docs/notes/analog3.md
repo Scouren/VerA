@@ -699,3 +699,7 @@ multi-dimensional event arrays (one counter for the whole array).
 * Verilog-AMS: a digital function in a module that is not split is skipped by sema (an
   analog block cannot call it: VA1400); `domain discrete` with a potential or flow nature
   is VA0317 (LRM 3.6.2.2).
+* `$root.top.x` (Verilog-AMS 6.7): the parser reads `$root` as the first component of a
+  hierarchical name (Verilog-A/AMS only), `resolvePath` resolves the next component among
+  the top-level modules only, the flattener reports a `$root` path that names nothing
+  (VA0810); sema reads `$root.m.x` in top-level module `m` itself as its net `x`.

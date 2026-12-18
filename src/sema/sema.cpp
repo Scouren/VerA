@@ -3159,6 +3159,18 @@ class Analyzer {
         (i == 0 ? pos : neg) = net;
         continue;
       }
+      // `$root.m.x` in top-level module m (a design without hierarchy): its own net x.
+      if (ast_.kind(a) == NodeKind::Member && ast_.kind(ast_.lhsNode(a)) == NodeKind::Member) {
+        NodeId mid = ast_.lhsNode(a), root = ast_.lhsNode(mid);
+        if (ast_.kind(root) == NodeKind::Ident && c_.ts.kind(ast_.mainToken(root)) == TK::SystemIdentifier && text(ast_.mainToken(root)) == "$root" &&
+            sym(ast_.mainToken(mid)) == m_.name) {
+          const Entity* e = scope_.find(sym(ast_.mainToken(a)));
+          if (e && e->kind == Entity::Net && !buses_.count(sym(ast_.mainToken(a)).v)) {
+            (i == 0 ? pos : neg) = e->index;
+            continue;
+          }
+        }
+      }
       if (ast_.kind(a) != NodeKind::Ident) {
         ok = false;
         break;

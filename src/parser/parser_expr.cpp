@@ -235,6 +235,7 @@ uint32_t Parser::parsePostfix(uint32_t base) {
 // The target of an assignment or a name: an identifier with selects, or a concatenation.
 uint32_t Parser::parseLvalue() {
   if (at(TK::LBrace)) return parseConcat();
+  if (analogLang() && at(TK::SystemIdentifier) && peek(1) == TK::Dot && peek(2) == TK::Identifier && text(pos_) == "$root") return parsePostfix(addNode(NodeKind::Ident, advance()));   // `defparam $root.top.u.p = v;`
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     return addNode(NodeKind::Error, pos_);
@@ -256,6 +257,8 @@ uint32_t Parser::parsePrimary() {
       error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
       return addNode(NodeKind::Error, pos_);
     case TK::SystemIdentifier: {
+      // `$root.top.x` (Verilog-AMS 6.7, A.9.3 hierarchical_identifier): a name from the root
+      if (analogLang() && peek(1) == TK::Dot && peek(2) == TK::Identifier && text(pos_) == "$root") return parsePostfix(addNode(NodeKind::Ident, advance()));
       uint32_t name = advance();
       size_t m = mark();
       if (at(TK::LParen)) parseCallArgs(advance());

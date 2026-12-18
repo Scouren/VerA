@@ -134,9 +134,20 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
   };
   Symbol first = tokSym(comps[0].tok);
   uint32_t fs = kNone32;
-  Entity cur = lookupLexical(scope, first, &fs);
-  if (hidden(cur) && comps.size() > 1) cur = Entity{};
+  Entity cur;
   size_t i = 1;
+  if (tokKind(comps[0].tok) == TokenKind::SystemIdentifier) {   // `$root.top...` (Verilog-AMS 6.7): from a top-level module only
+    if (comps.size() < 2 || comps[1].isIndex) return Entity{};
+    Symbol top = tokSym(comps[1].tok);
+    for (uint32_t t : topScopes)
+      if (scopes[t].name == top) cur = Entity{Entity::Scope, t};
+    used = 1;
+    if (cur.kind == Entity::None) return Entity{};
+    i = 2;
+  } else {
+    cur = lookupLexical(scope, first, &fs);
+    if (hidden(cur) && comps.size() > 1) cur = Entity{};
+  }
   if (cur.kind == Entity::None) {
     Symbol withIndex;
     if (indexed(0, withIndex)) {

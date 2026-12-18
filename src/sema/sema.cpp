@@ -1238,6 +1238,7 @@ class Analyzer {
     HExprId e;
     NodeId node;
     bool runtimeRepeat = false;   // e is already `$str$repeat(...)`
+    bool noBits = false;          // an operand of a zero replication: evaluated, no bits (1364 5.1.14)
   };
   void concatError(NodeId n, const std::string& what, const char* label) { c_.diags.report(DiagId::SemaConcat, span(n)).arg(what).label(label); }
   bool catItems(NodeId n, Ctx& c, std::vector<CatItem>& out) {
@@ -1274,7 +1275,11 @@ class Analyzer {
         return false;
       }
       for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
-      if (k == 0) out.push_back(CatItem{HExprId(), n});   // a zero replication: no bits, but it was written
+      if (k == 0) {   // a zero replication: no bits, but it was written, and its operands are evaluated once
+        out.push_back(CatItem{HExprId(), n});
+        for (const CatItem& it : inner)
+          if (it.e.valid() && m_.type(it.e) != Type::String && !isConstant(it.e)) out.push_back(CatItem{it.e, it.node, false, true});
+      }
       return true;
     }
     // A count known only at run time (or set by a parameter): strings only.
@@ -1301,7 +1306,7 @@ class Analyzer {
     std::vector<HExprId> parts;
     bool constant = true;
     for (const CatItem& it : items) {
-      if (!it.e.valid()) continue;
+      if (!it.e.valid() || it.noBits) continue;
       if (m_.type(it.e) != Type::String) {
         concatError(it.node, "a string concatenation has only string operands", "not a string");
         return errorExpr(n);
@@ -1327,7 +1332,7 @@ class Analyzer {
     if (!catItems(n, c, items)) return errorExpr(n);
     bool anyString = false, anyInteger = false, anyBits = false;
     for (const CatItem& it : items) {
-      if (!it.e.valid()) continue;
+      if (!it.e.valid() || it.noBits) continue;
       anyBits = true;
       if (m_.type(it.e) == Type::String && !isStringLiteral(it.e)) anyString = true;
       else if (m_.type(it.e) != Type::String) anyInteger = true;
@@ -1341,9 +1346,9 @@ class Analyzer {
         std::string text;
         size_t count = 0;
         for (const CatItem& it : items)
-          if (it.e.valid()) ++count;
+          if (it.e.valid() && !it.noBits) ++count;
         for (const CatItem& it : items) {
-          if (!it.e.valid()) continue;
+          if (!it.e.valid() || it.noBits) continue;
           std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(it.e))).s);
           text += t.empty() && count > 1 ? std::string_view("\0", 1) : t;
         }
@@ -1361,6 +1366,15 @@ class Analyzer {
     for (const CatItem& it : items) {
       if (!it.e.valid()) continue;
       HExprId e = it.e;
+      if (it.noBits) {
+        if (m_.type(e) == Type::Real) {
+          concatError(it.node, "a real value is not an operand of a concatenation", "a real");
+          return errorExpr(n);
+        }
+        bits.push_back(Bits{e, 0});
+        constant = false;
+        continue;
+      }
       NodeKind k = ast_.kind(it.node);
       if (m_.type(e) == Type::Real) {
         concatError(it.node, "a real value is not an operand of a concatenation", "a real");
@@ -1401,6 +1415,11 @@ class Analyzer {
     HExprId acc;
     for (const Bits& b : bits) {
       HExprId x = toInt(b.e);
+      if (b.width == 0) {   // evaluated for its effect, no bits
+        x = add(HOp::BitAnd, Type::Integer, x.v, intImm(0, n).v, n);
+        acc = acc.valid() ? add(HOp::BitOr, Type::Integer, acc.v, x.v, n) : x;
+        continue;
+      }
       if (b.width < 32) x = add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>((uint32_t(1) << b.width) - 1), n).v, n);
       if (!acc.valid() || b.width >= 32) acc = x;
       else acc = add(HOp::BitOr, Type::Integer, add(HOp::Mul, Type::Integer, acc.v, intImm(static_cast<int32_t>(uint32_t(1) << b.width), n).v, n).v, x.v, n);
@@ -1487,12 +1506,112 @@ class Analyzer {
     return select(over, zero, select(none, l, q, Type::Integer, n), Type::Integer, n);
   }
 
+  // A literal (LRM 2.6.1, IEEE 1364 3.5.1) as its width and two planes (a: 1 or x; b: x or
+  // z) of at most 64 bits; `xz`: it has x or z digits. A sized or based literal's x or z
+  // digit is as many bits as the base's digit (one decimal digit: every bit); a leftmost
+  // x or z digit pads the literal's width with x or z. False: not a literal of that kind.
+  bool literalPlanes(NodeId n, uint32_t& width, bool& isSigned, uint64_t& a, uint64_t& b, bool& xz) {
+    n = unwrap(n);
+    NodeKind k = ast_.kind(n);
+    if (k != NodeKind::SizedLit && k != NodeKind::BasedLit) return false;
+    std::string_view lit = text(ast_.mainToken(n));
+    size_t at = lit.find('\'');
+    if (at == std::string_view::npos) return false;
+    ++at;
+    isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
+    if (isSigned) ++at;
+    if (at >= lit.size()) return false;
+    char bc = static_cast<char>(lit[at] | 0x20);
+    int bits = bc == 'h' ? 4 : bc == 'o' ? 3 : bc == 'b' ? 1 : bc == 'd' ? 0 : -1;
+    if (bits < 0) return false;
+    ++at;
+    width = 32;
+    if (k == NodeKind::SizedLit) {
+      width = 0;
+      for (char ch : text(ast_.lhs(n)))
+        if (ch >= '0' && ch <= '9' && width < 100000) width = width * 10 + static_cast<uint32_t>(ch - '0');
+    }
+    if (width == 0 || width > 64) return false;
+    std::string digits;
+    for (; at < lit.size(); ++at)
+      if (lit[at] != '_' && lit[at] != ' ' && lit[at] != '\t') digits += static_cast<char>(lit[at] | 0x20);
+    if (digits.empty()) return false;
+    uint64_t mask = width == 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
+    a = b = 0;
+    xz = false;
+    if (bits == 0) {   // decimal: one x or z digit, or a number
+      if (digits == "x") return a = b = mask, xz = true;
+      if (digits == "z" || digits == "?") return b = mask, xz = true, true;
+      for (char ch : digits) {
+        if (ch < '0' || ch > '9') return false;
+        a = a * 10 + static_cast<uint64_t>(ch - '0');
+      }
+      a &= mask;
+      return true;
+    }
+    uint32_t used = 0;
+    uint64_t all = (uint64_t(1) << bits) - 1;
+    for (char ch : digits) {
+      uint64_t da = 0, db = 0;
+      if (ch == 'x') da = db = all, xz = true;
+      else if (ch == 'z' || ch == '?') db = all, xz = true;
+      else {
+        int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : 99;
+        if (d > static_cast<int>(all)) return false;
+        da = static_cast<uint64_t>(d);
+      }
+      a = (a << bits) | da;
+      b = (b << bits) | db;
+      used += static_cast<uint32_t>(bits);
+    }
+    if (used < width && (digits[0] == 'x' || digits[0] == 'z' || digits[0] == '?')) {   // the leftmost digit pads
+      uint64_t pad = mask & ~((uint64_t(1) << used) - 1);
+      b |= pad;
+      if (digits[0] == 'x') a |= pad;
+    }
+    a &= mask;
+    b &= mask;
+    return true;
+  }
+  // `===` / `!==` with a literal that has x or z digits (LRM 7.3.2, the analog use of a
+  // four-state value): the planes compared bit for bit, the operands extended to the wider
+  // width. Against anything but a literal (two-state in an analog block) it is never equal.
+  // Invalid: no such literal.
+  HExprId fourStateCaseEquality(TK tok, NodeId n, Ctx& c) {
+    uint32_t wl = 0, wr = 0;
+    bool sl = false, sr = false, xl = false, xr = false;
+    uint64_t al = 0, bl = 0, ar = 0, br = 0;
+    bool litL = literalPlanes(ast_.lhsNode(n), wl, sl, al, bl, xl), litR = literalPlanes(ast_.rhsNode(n), wr, sr, ar, br, xr);
+    if (!(litL && xl) && !(litR && xr)) return HExprId();
+    bool equal = false;
+    if (litL && litR) {
+      uint32_t w = std::max(wl, wr);
+      auto extend = [&](uint64_t& a, uint64_t& b, uint32_t from, bool sgn) {
+        if (from >= w || !sgn || !(sl && sr)) return;
+        uint64_t top = uint64_t(1) << (from - 1), fill = (w == 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1) & ~((uint64_t(1) << from) - 1);
+        if (a & top) a |= fill;
+        if (b & top) b |= fill;
+      };
+      extend(al, bl, wl, sl);
+      extend(ar, br, wr, sr);
+      equal = al == ar && bl == br;
+    } else {
+      HExprId other = expr(litL ? ast_.rhsNode(n) : ast_.lhsNode(n), c);   // checked, never equal
+      if (isError(other)) return other;
+    }
+    return intImm((tok == TK::CaseEq) == equal ? 1 : 0, n);
+  }
+
   HExprId binaryExpr(NodeId n, Ctx& c) {
     HOp op = kBinaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
     if (op == HOp::Error) {
       TK tok = c_.ts.kind(ast_.mainToken(n));
       if (c.mode != Ctx::Digital &&   // EXTEND: digital code needs its own shift and case equality (x and z)
           (tok == TK::Shl || tok == TK::Shr || tok == TK::AShl || tok == TK::AShr || tok == TK::TildeCaret || tok == TK::CaretTilde || tok == TK::CaseEq || tok == TK::CaseNe)) {
+        if ((tok == TK::CaseEq || tok == TK::CaseNe) && c_.language == Language::VerilogAMS) {
+          HExprId folded = fourStateCaseEquality(tok, n, c);
+          if (folded.valid()) return folded;
+        }
         HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
         if ((tok == TK::AShl || tok == TK::AShr) && c_.language == Language::VerilogA && c.mode != Ctx::Constant) {   // LRM 4.2.11: not in an analog block (a parameter's value may)
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`").arg("Verilog-A")
@@ -2188,12 +2307,13 @@ class Analyzer {
       if (auto v = value(k); v && !(*v > 0.0)) bad(k, name, "must be positive");
     };
     auto direction = [&](size_t k) {
-      if (auto v = value(k); v && !(*v == -1.0 || *v == 0.0 || *v == 1.0)) bad(k, "direction", "must be -1, 0 or +1");
+      // LRM 5.10.3.1: an integer; values other than -1, 0 and +1 make the function generate no event.
+      if (auto v = value(k); v && *v != std::trunc(*v)) bad(k, "direction", "must be an integer (-1, 0 or +1 select crossings; any other value none)");
     };
     auto integral = [&](size_t k, const char* name) {
       if (auto v = value(k); v && *v != std::trunc(*v)) bad(k, name, "must be an integer");
     };
-    auto constant = [&](size_t k, const char* name) {
+    [[maybe_unused]] auto constant = [&](size_t k, const char* name) {
       if (has(k) && !isConstant(HExprId(ids[k]))) {
         c_.diags.report(DiagId::SemaOperatorArgConstant, where(k)).arg(bi.spelling).arg(name);
         ok = false;
@@ -2211,8 +2331,7 @@ class Analyzer {
         if (call.valid() && ast_.kind(call) == NodeKind::Call && nodes.empty()) bad(0, "the analysis list", "must name an analysis when written with parentheses");
         break;
       case Builtin::Absdelay:
-        positive(1, "td");
-        constant(2, "maxdelay");
+        positive(1, "td");   // maxdelay: a dynamic expression is sampled at the start of the analysis (LRM 4.5.14)
         if (auto td = value(1), mx = value(2); td && mx && *td > *mx) bad(1, "td", "must not exceed maxdelay");
         break;
       case Builtin::Transition:
@@ -2225,7 +2344,9 @@ class Analyzer {
         if (auto v = value(1); v && !(*v > 0.0)) bad(1, "max_pos_slew_rate", "must be greater than 0");
         if (auto v = value(2); v && !(*v < 0.0)) bad(2, "max_neg_slew_rate", "must be less than 0");
         break;
-      case Builtin::LastCrossing: direction(1); break;
+      case Builtin::LastCrossing:   // LRM 4.5.10: +1, -1 or 0
+        if (auto v = value(1); v && !(*v == -1.0 || *v == 0.0 || *v == 1.0)) bad(1, "direction", "must be -1, 0 or +1");
+        break;
       case Builtin::Cross:
         direction(1);
         atLeast0(2, "time_tol");

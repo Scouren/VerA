@@ -138,7 +138,8 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
   bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
   next->valid = 1;
   next->a = x;
-  bool fire = enable != 0.0 && ((rising && dir >= 0.0) || (falling && dir <= 0.0));
+  // LRM 5.10.3.1: a direction other than -1, 0 and +1 generates no event.
+  bool fire = enable != 0.0 && ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)));
   // With its own tolerances (time_tol, expr_tol), an event found outside the box they
   // draw is late: the simulator is asked for a point just after the interpolated
   // crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1).
@@ -326,12 +327,15 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0));
   // Without maxdelay, td keeps the value of its first evaluation; with it, td may vary
-  // but not beyond maxdelay (LRM 4.5.7). state b: the frozen td.
-  if (given(args, nargs, 2)) td = std::min(td, std::max(0.0, args[2]));
+  // but not beyond maxdelay (LRM 4.5.7). state b: the frozen td; a: maxdelay, a dynamic
+  // expression in a constant slot, as it was at the start of the analysis (LRM 4.5.14).
+  double maxdelay = given(args, nargs, 2) ? (acc->valid ? acc->a : std::max(0.0, args[2])) : 0.0;
+  if (given(args, nargs, 2)) td = std::min(td, maxdelay);
   else if (acc->valid) td = acc->b;
   bool moving = stepping(step, acc);
   vams_op_state_copy(next, acc);
   next->valid = 1;
+  next->a = maxdelay;
   next->b = td;
   histPush(next, step->abstime);
   histPush(next, x);
@@ -438,7 +442,7 @@ double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, va
   bool moving = stepping(step, acc);
   double when = acc->valid ? acc->b : -1.0;
   bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
-  if ((rising && dir >= 0.0) || (falling && dir <= 0.0))
+  if ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)))
     when = step->t_accepted + (step->abstime - step->t_accepted) * (x != acc->a ? (0.0 - acc->a) / (x - acc->a) : 1.0);
   next->valid = 1;
   next->a = x;

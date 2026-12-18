@@ -638,3 +638,22 @@ as the digital kernel stores elements) and `DigitalHalf::trigger(sig, at, elem)`
 that element. An analog `@(ev[k])` waits in the digital half (`always @(ev[k])`): the split
 marks the index's variables as read by the digital half, so they are A2D values. EXTEND:
 multi-dimensional event arrays (one counter for the whole array).
+
+## Four-state literals in `===`; zero replications; cross direction; absdelay maxdelay
+
+* Verilog-AMS (`fourStateCaseEquality`): `===` / `!==` with a sized or based literal that
+  has x or z digits folds: both literals are compared plane by plane (`literalPlanes`: an
+  x/z digit is as many bits as the base's digit, one decimal x/z digit is every bit, a
+  leftmost x/z digit pads the literal's width; up to 64 bits); against any other operand
+  (two-state in an analog block) it is never equal (the operand is still checked). In a
+  split design the discrete reads keep their plane cells (docs/notes/mixed.md).
+* `{0{f(x)}}`: the operands of a zero replication are evaluated once for their effects and
+  give no bits (`CatItem::noBits`, ANDed with 0 into the value; IEEE 1364 5.1.14).
+* `cross` (LRM 5.10.3.1): the direction is an integer (VA0622 otherwise); values other than
+  -1, 0, +1 generate no event (vams_op_cross). `last_crossing` keeps -1, 0, +1 (4.5.10).
+* `absdelay(x, td, maxdelay)`: maxdelay may be dynamic (LRM 4.5.14): its value at the first
+  evaluation of the analysis is kept (state `a`, vams_op_absdelay).
+* Not mirrored (contradict the LRM or each other): `display_argument_runs.va` ($sformat
+  takes only its second argument as a format, LRM 9.5.3); `integer_conversion_saturates.va`
+  rows 2-3 and `exhaustive/bit_conversions.va` "round trip of a negative" need integer
+  variables wider than 32 bits, which `integer_overflow_wrap.va` (LRM 3.2) excludes.

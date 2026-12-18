@@ -111,7 +111,9 @@ struct Runner {
         return why = "the flow of branch " + u.text + " is not an unknown of module `" + module + "`", false;
       }
       case TbUnknown::PortFlow:
-        return why = "port flow " + u.text, false;
+        for (size_t k = 0; k < unknowns.size(); ++k)
+          if (unknowns[k].kind == DeviceUnknown::Flow && unknowns[k].pos == "<" + u.a + ">") return index = k, true;
+        return why = "port flow " + u.text + " is not an unknown of module `" + module + "`", false;
     }
     return false;
   }

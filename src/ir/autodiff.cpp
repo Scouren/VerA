@@ -262,6 +262,8 @@ struct Tangents {
       // reference interpreter differentiates them itself, so nothing is emitted here.
       case AOp::FlowUnknown:
       case AOp::FlowProbe:
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed:
       case AOp::CallN:
       case AOp::CallOp:
       case AOp::Load:

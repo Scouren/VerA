@@ -130,6 +130,8 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 }  // namespace
 
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
+  for (const AmirModule::FlowBranch& f : m.flows)
+    if (f.port) return "a port branch flow `I(<p>)`";
   for (const ir::Inst& inst : m.body.insts) {
     AOp op = static_cast<AOp>(inst.op);
     switch (op) {
@@ -142,6 +144,8 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -559,6 +563,8 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
+      case AOp::ContribKeyed:     // refused by cfgKernelGap
+      case AOp::FlowProbeKeyed:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1710,6 +1716,8 @@ class CfgFn {
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
+      case AOp::ContribKeyed:     // refused by cfgKernelGap
+      case AOp::FlowProbeKeyed: return fail("several branches over one pair of nets");
       case AOp::Count_:
       case AOp::None_: return;
     }

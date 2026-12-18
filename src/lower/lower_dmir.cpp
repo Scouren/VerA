@@ -50,6 +50,7 @@ struct Lowering {
       case HOp::Call:
       case HOp::Potential:
       case HOp::Flow:
+      case HOp::PortFlow:
         return unimplemented(h.nodeOf(e), "this expression in a digital process");
       default: {
         DOp dop = kHopToDop[idx(op)];

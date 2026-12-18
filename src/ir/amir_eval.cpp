@@ -22,6 +22,8 @@ std::string amirKernelGap(const AmirModule& m) {
       case AOp::Store: return "a variable that keeps its value from one point to the next";
       case AOp::FlowUnknown: return "a branch flow that is an unknown (a potential contribution or a current probe)";
       case AOp::FlowProbe: return "reading the flow of a branch (`I(a,b)` on the right-hand side)";
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
       default: break;
     }
   }
@@ -46,8 +48,12 @@ AmirMachine::AmirMachine(const AmirModule& m, const StringInterner& names) : m_(
   for (const ir::Inst& inst : m.body.insts)
     if (static_cast<AOp>(inst.op) == AOp::FlowProbe) {
       bool known = false;
-      for (const Probe& pr : probes_) known = known || (pr.pos == inst.a && pr.neg == inst.b);
-      if (!known) probes_.push_back(Probe{inst.a, inst.b, 0.0, {}});
+      for (const Probe& pr : probes_) known = known || (pr.key == kNone32 && pr.pos == inst.a && pr.neg == inst.b);
+      if (!known) probes_.push_back(Probe{inst.a, inst.b, kNone32, 0.0, {}});
+    } else if (static_cast<AOp>(inst.op) == AOp::FlowProbeKeyed) {
+      bool known = false;
+      for (const Probe& pr : probes_) known = known || pr.key == inst.a;
+      if (!known) probes_.push_back(Probe{m.keyed[inst.a].pos, m.keyed[inst.a].neg, inst.a, 0.0, {}});
     }
   ops_.assign(m_.numStates, vams_op_state{});
   opsNext_.assign(m_.numStates, vams_op_state{});
@@ -112,6 +118,7 @@ struct AmirMachine::Impl {
   // reads it (a branch may be written in either direction). kNone32 if it has none.
   uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) const {
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
+      if (m.flows[k].port) continue;   // I(<p>) is no branch between nets
       if (m.flows[k].pos == pos && m.flows[k].neg == neg) return sign = 1.0, k;
       if (m.flows[k].pos == neg && m.flows[k].neg == pos) return sign = -1.0, k;
     }
@@ -119,6 +126,7 @@ struct AmirMachine::Impl {
   }
   uint32_t probeOf(uint32_t pos, uint32_t neg, double& sign) const {
     for (uint32_t k = 0; k < self.probes_.size(); ++k) {
+      if (self.probes_[k].key != kNone32) continue;
       if (self.probes_[k].pos == pos && self.probes_[k].neg == neg) return sign = 1.0, k;
       if (self.probes_[k].pos == neg && self.probes_[k].neg == pos) return sign = -1.0, k;
     }
@@ -376,9 +384,13 @@ struct AmirMachine::Impl {
             if (tangents) T(i)[at] = 1.0;
             break;
           }
+          case AOp::ContribKeyed:
+            contributeKeyed(i, inst);
+            break;
+          case AOp::FlowProbeKeyed:
           case AOp::FlowProbe: {   // what the previous pass over the body contributed to the branch (see eval)
             double sign = 1.0;
-            uint32_t k = probeOf(inst.a, inst.b, sign);
+            uint32_t k = op == AOp::FlowProbe ? probeOf(inst.a, inst.b, sign) : probeOfKey(inst.a);
             if (k == kNone32) break;
             const Probe& pr = self.probes_[k];
             val[i] = sign * pr.value;
@@ -684,6 +696,41 @@ struct AmirMachine::Impl {
     }
   }
 
+  // A contribution to a keyed branch: its branch equation if its flow is an unknown,
+  // else the node equations of its nets and its own probe.
+  void contributeKeyed(uint32_t i, const ir::Inst& inst) {
+    const AmirModule::KeyedBranch& kb = m.keyed[inst.a];
+    bool flow = inst.b != 0;
+    double v = self.val_[inst.c];
+    if (self.trace) r.contributions.push_back(MachineResult::Contribution{i, flow, kb.pos, kb.neg, v});
+    const double* t = tangents ? T(inst.c) : nullptr;
+    if (kb.flow != kNone32) {
+      BranchSum& bs = branch[kb.flow];
+      uint8_t mode = flow ? 1 : 2;
+      if (bs.mode != mode) {
+        bs.mode = mode;
+        bs.value = 0.0;
+        bs.tangent.assign(tangents ? nU : 0, 0.0);
+      }
+      bs.value += v;
+      if (t)
+        for (size_t u = 0; u < nU; ++u) bs.tangent[u] += t[u];
+      return;
+    }
+    if (!flow) return;
+    stamp(kb.pos, kb.neg, v, t);
+    if (uint32_t k = probeOfKey(inst.a); k != kNone32) {
+      probeSums[k].value += v;
+      if (t)
+        for (size_t u = 0; u < nU; ++u) probeSums[k].tangent[u] += t[u];
+    }
+  }
+  uint32_t probeOfKey(uint32_t key) const {
+    for (uint32_t k = 0; k < self.probes_.size(); ++k)
+      if (self.probes_[k].key == key) return k;
+    return kNone32;
+  }
+
   // Adds a flow `v` through (pos, neg) to the node equations.
   void stamp(uint32_t pos, uint32_t neg, double v, const double* t) {
     for (int side = 0; side < 2; ++side) {
@@ -705,6 +752,7 @@ struct AmirMachine::Impl {
     const size_t nets = m.nets.size();
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
+      if (f.port) continue;   // after every other flow is in the node equations
       const BranchSum& bs = branch[k];
       size_t row = nets + k;
       double flow = row < p.x.size() ? p.x[row] : 0.0;
@@ -724,6 +772,19 @@ struct AmirMachine::Impl {
       }
       if (tangents && bs.tangent.size() == nU)
         for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] -= bs.tangent[u];
+    }
+    // Port branches (LRM 5.4.3): the flow into the module through port p is what the
+    // module sends out of p, the node equation of p: flow - residual[p] = 0.
+    for (uint32_t k = 0; k < m.flows.size(); ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      if (!f.port) continue;
+      size_t row = nets + k;
+      if (row >= nU || f.pos >= nU) continue;
+      r.residual[row] = p.x[row] - r.residual[f.pos];
+      if (tangents) {
+        for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] = -r.jacobian[f.pos * nU + u];
+        r.jacobian[row * nU + row] += 1.0;
+      }
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;

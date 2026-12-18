@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "vams/ast/ast_views.h"
@@ -182,6 +183,7 @@ class Analyzer {
     bool ok = false;
     std::vector<HExprId> elems;
     std::vector<uint32_t> shape;
+    Type arrayType = Type::Error;   // the element type of a named array (a pattern has none)
   };
   static std::vector<uint32_t> shapeOf(const std::vector<HDim>& dims) {
     std::vector<uint32_t> s;
@@ -262,6 +264,7 @@ class Analyzer {
           const HParam& p = m_.params[e->index];
           out.elems = p.elems;
           out.shape = shapeOf(p.dims);
+          out.arrayType = p.type;
           out.ok = true;
           return out;
         }
@@ -278,6 +281,7 @@ class Analyzer {
           v.read = true;
           for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, k, n).v, n));
           out.shape = shapeOf(v.dims);
+          out.arrayType = v.type;
           out.ok = true;
           return out;
         }
@@ -311,6 +315,10 @@ class Analyzer {
       arrayError(where, what + " has " + std::to_string(want) + " element(s)" + (shape.size() > 1 ? " (" + shapeText(shape) + ")" : "") + ", but the value has " +
                             std::to_string(a.elems.size()) + (a.shape.size() > 1 ? " (" + shapeText(a.shape) + ")" : ""),
                  "one value is needed for every element");
+      return false;
+    }
+    if (a.arrayType != Type::Error && t != Type::Error && a.arrayType != t) {   // LRM 5.7: array assignment needs equal element types
+      arrayError(where, what + " has " + std::string(typeName(t)) + " elements, but the array assigned to it has " + std::string(typeName(a.arrayType)) + " elements", "the element types differ");
       return false;
     }
     bool ok = true;
@@ -356,7 +364,13 @@ class Analyzer {
     std::vector<HExprId> idx;
     bool bad = false;
     for (NodeId in : idxNodes) {
-      HExprId e = toInt(expr(in, c));
+      HExprId raw = expr(in, c);
+      ConstValue cv;
+      if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real && (!constValue(raw, cv) || !std::isfinite(cv.r))) {
+        if (!isError(raw) && cv.type == Type::Real) arrayError(in, "the index of array `" + str(v.name) + "` is not a finite number", "an index must be finite");
+        return errorExpr(n);
+      }
+      HExprId e = toInt(raw);
       bad = bad || isError(e);
       idx.push_back(e);
     }
@@ -372,7 +386,13 @@ class Analyzer {
     bool bad = false, allConst = true;
     int64_t flat = 0;
     for (size_t k = 0; k < idxNodes.size(); ++k) {
-      HExprId e = toInt(expr(idxNodes[k], c));
+      HExprId raw = expr(idxNodes[k], c);
+      ConstValue cv;
+      if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real && (!constValue(raw, cv) || !std::isfinite(cv.r))) {
+        if (cv.type == Type::Real) arrayError(idxNodes[k], "the index of parameter array `" + str(p.name) + "` is not a finite number", "an index must be finite");
+        return errorExpr(n);
+      }
+      HExprId e = toInt(raw);
       bad = bad || isError(e);
       idx.push_back(e);
       if (bad) continue;
@@ -689,7 +709,8 @@ class Analyzer {
       case HOp::SignalRef:
       case HOp::NetRef:
       case HOp::Potential:
-      case HOp::Flow: return false;
+      case HOp::Flow:
+      case HOp::PortFlow: return false;
       case HOp::Select: return isConstant(HExprId(m_.a(e))) && isConstant(HExprId(m_.extra[m_.b(e)])) && isConstant(HExprId(m_.extra[m_.b(e) + 1]));
       case HOp::Call: {
         Builtin callee = static_cast<Builtin>(m_.a(e));
@@ -974,7 +995,8 @@ class Analyzer {
       case HOp::SignalRef:
       case HOp::NetRef:
       case HOp::Potential:
-      case HOp::Flow: return false;
+      case HOp::Flow:
+      case HOp::PortFlow: return false;
       case HOp::VarIndex: return usesParam(HExprId(m_.b(e)));
       case HOp::Select: return usesParam(HExprId(m_.a(e))) || usesParam(HExprId(m_.extra[m_.b(e)])) || usesParam(HExprId(m_.extra[m_.b(e) + 1]));
       case HOp::Call:
@@ -1372,6 +1394,7 @@ class Analyzer {
           continue;
         }
         vecs[i - 1] = arrayValue(an, inner);
+        vecs[i - 1].arrayType = Type::Error;   // coefficients of any numeric type
         if (!fitArray(vecs[i - 1], Type::Real, {static_cast<uint32_t>(vecs[i - 1].elems.size())}, an, std::string("argument ") + std::to_string(i + 1) + " of `" + std::string(bi.spelling) + "`") ||
             vecs[i - 1].shape.size() != 1) {
           if (vecs[i - 1].ok && vecs[i - 1].shape.size() != 1) arrayError(an, "a coefficient vector has one dimension", "not a vector");
@@ -1597,10 +1620,27 @@ class Analyzer {
       else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
       return errorExpr(n);
     }
-    uint32_t pos = kNone32, neg = kNone32;
+    uint32_t pos = kNone32, neg = kNone32, namedBranch = kNone32;
     bool ok = args.size() == 1 || args.size() == 2;
+    bool portFlow = false;
     for (size_t i = 0; ok && i < args.size(); ++i) {
       NodeId a(args[i]);
+      if (ast_.kind(a) == NodeKind::PortBranch) {   // I(<p>)  (LRM 5.4.3)
+        if (args.size() != 1) {
+          ok = false;
+          break;
+        }
+        pos = portBranchNet(a);
+        if (pos == kNone32) return errorExpr(n);
+        portFlow = true;
+        continue;
+      }
+      if (ast_.kind(a) == NodeKind::Index) {   // V(b[i]): an element of a vector net
+        uint32_t net = netElement(a);
+        if (net == kNone32) return errorExpr(n);
+        (i == 0 ? pos : neg) = net;
+        continue;
+      }
       if (ast_.kind(a) != NodeKind::Ident) {
         ok = false;
         break;
@@ -1611,9 +1651,15 @@ class Analyzer {
         unknownName("net or branch", atok);
         return errorExpr(n);
       }
+      if (buses_.count(sym(atok).v)) {
+        c_.diags.report(DiagId::SemaBadAccessArgs, span(a)).arg(text(tok)).label("a vector net: name one element, `" + std::string(text(atok)) + "[i]`");
+        return errorExpr(n);
+      }
       if (e->kind == Entity::Branch && args.size() == 1) {
         pos = m_.branches[e->index].pos.v;
         neg = m_.branches[e->index].neg.v;
+        namedBranch = e->index;
+        portFlow = m_.branches[e->index].port;
       } else if (e->kind == Entity::Net) {
         (i == 0 ? pos : neg) = e->index;
       } else {
@@ -1647,8 +1693,21 @@ class Analyzer {
     InternPool::DisciplineKey dk = c_.pool.discipline(disc);
     Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
     Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
-    if (callee == potAccess) return add(HOp::Potential, Type::Real, pos, neg, n);
-    if (callee == flowAccess) return add(HOp::Flow, Type::Real, pos, neg, n);
+    if (portFlow) {
+      if (callee != flowAccess) {
+        c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("a port branch is read with the flow access function")
+            .help("write `" + str(flowAccess) + "(<" + str(m_.nets[pos].name) + ">)`");
+        return errorExpr(n);
+      }
+      return add(HOp::PortFlow, Type::Real, pos, kNone32, n);
+    }
+    if (callee == potAccess || callee == flowAccess) {
+      if (pos != kNone32 && m_.nets[pos].ground) pos = kNone32;   // the reference node (LRM 3.6.4)
+      if (neg != kNone32 && m_.nets[neg].ground) neg = kNone32;
+      HExprId access = add(callee == potAccess ? HOp::Potential : HOp::Flow, Type::Real, pos, neg, n);
+      if (namedBranch != kNone32) m_.accessBranch.emplace_back(access.v, namedBranch);
+      return access;
+    }
     c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline")
         .help("discipline `" + str(dk.name) + "` provides `" + str(potAccess) + "` (potential) and `" + str(flowAccess) + "` (flow)");
     return errorExpr(n);
@@ -1731,6 +1790,11 @@ class Analyzer {
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
+        if (!isError(target) && m_.op(target) == HOp::PortFlow) {   // LRM 5.4.3: a port branch is only read
+          c_.diags.report(DiagId::SemaPortBranch, span(targetNode)).arg(str(m_.nets[m_.a(target)].name)).arg("the flow through a port is only read, never contributed to")
+              .label("a port branch on the left of `<+`");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
         if (!isError(value) && ziZeroTau_.count(value.v)) {   // LRM 4.5.12
           c_.diags.report(DiagId::SemaStatementContext, span(ast_.rhsNode(n))).arg("a Z filter with a transition time of 0").arg("a contribution statement")
               .note("its output changes abruptly at every sample: it shall not be directly assigned to a branch")
@@ -2197,7 +2261,112 @@ class Analyzer {
     return err();
   }
 
+  // The port net of a port branch `<p>` (kNone32 after a diagnostic).
+  uint32_t portBranchNet(NodeId pb) {
+    uint32_t tok = ast_.mainToken(pb);
+    const Entity* e = scope_.find(sym(tok));
+    if (!e) {
+      unknownName("port", tok);
+      return kNone32;
+    }
+    if (e->kind != Entity::Net || !m_.nets[e->index].isPort) {
+      c_.diags.report(DiagId::SemaPortBranch, span(pb)).arg(text(tok)).arg("`" + std::string(text(tok)) + "` is not a port of this module").label("a port branch names a port")
+          .note("`<p>` is the branch through which flow enters the module at port p (LRM 5.4.3)");
+      return kNone32;
+    }
+    return e->index;
+  }
+  // An element `b[i]` of a vector net, with a constant index (kNone32 after a diagnostic).
+  uint32_t netElement(NodeId ix) {
+    NodeId base = unwrap(ast_.lhsNode(ix));
+    auto it = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
+    if (it == buses_.end()) {
+      if (ast_.kind(base) == NodeKind::Ident && !scope_.find(sym(ast_.mainToken(base)))) unknownName("net", ast_.mainToken(base));
+      else c_.diags.report(DiagId::SemaBadAccessArgs, span(ix)).arg(text(ast_.mainToken(base))).label("only a vector net has elements");
+      return kNone32;
+    }
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    NodeId in = ast_.rhsNode(ix);
+    if (ast_.kind(unwrap(ast_.lhsNode(ix))) == NodeKind::Index) {
+      c_.diags.report(DiagId::SemaBadAccessArgs, span(ix)).arg(text(ast_.mainToken(base))).label("a vector net has one dimension");
+      return kNone32;
+    }
+    HExprId e = toInt(expr(in, cc));
+    ConstValue v;
+    if (!constValue(e, v)) return kNone32;
+    const Bus& bus = it->second;
+    int64_t cell = bus.dim.cell(v.i);
+    if (cell < 0) {
+      c_.diags.report(DiagId::SemaArrayValue, span(in)).arg("index " + std::to_string(v.i) + " is outside vector net `" + std::string(text(ast_.mainToken(base))) + "` [" +
+                                                             std::to_string(bus.dim.left) + ":" + std::to_string(bus.dim.right) + "]").label("outside the vector");
+      return kNone32;
+    }
+    return bus.nets[static_cast<size_t>(cell)];
+  }
+  // Vector nets (LRM 3.6.3): `electrical [3:0] b;` is the nets b[3] ... b[0]. The name
+  // keeps the entity of its first element; this table has all of them.
+  struct Bus {
+    HDim dim;
+    std::vector<uint32_t> nets;   // element k is index left -/+ k
+  };
+  std::unordered_map<uint32_t, Bus> buses_;   // by Symbol
+  struct PortRange {   // `inout [3:0] b;`: a vector port, once a discipline declares it
+    Symbol name;
+    HDim dim;
+    NodeId node;
+    bool used;
+  };
+  std::vector<PortRange> portRanges_;
+  // Makes net `net` (named `name`) a vector: it becomes element `left`, the others are new.
+  void busify(uint32_t net, const HDim& dim) {
+    Symbol name = m_.nets[net].name;
+    Bus bus;
+    bus.dim = dim;
+    for (uint32_t k = 0; k < dim.count(); ++k) {
+      int64_t index = dim.descending() ? dim.left - k : dim.left + k;
+      Symbol elem = c_.strings.intern(str(name) + "[" + std::to_string(index) + "]");
+      if (k == 0) {
+        m_.nets[net].name = elem;
+        bus.nets.push_back(net);
+        continue;
+      }
+      HNet copy = m_.nets[net];
+      copy.name = elem;
+      m_.nets.push_back(copy);
+      bus.nets.push_back(static_cast<uint32_t>(m_.nets.size() - 1));
+    }
+    buses_[name.v] = bus;
+  }
+
   // ---- declarations -------------------------------------------------------------------------
+  // `ground [discipline] a, b;` (LRM 3.6.4): the nets are the global reference node. A
+  // discipline given here declares them with it, as `discipline a, b;` would.
+  void groundDecl(NodeId n) {
+    const HGlobals::Decl* d = nullptr;
+    for (uint32_t id : ast_.list(n)) {
+      NodeId cn(id);
+      if (ast_.kind(cn) == NodeKind::Modifier) {
+        d = g_.findDiscipline(sym(ast_.mainToken(cn)));
+        if (!d) c_.diags.report(DiagId::SemaUnknownName, span(cn)).arg("discipline").arg(text(ast_.mainToken(cn))).label("no discipline with this name");
+        continue;
+      }
+      if (!plainName(cn)) continue;
+      uint32_t net = netForDecl(cn, "net");
+      if (net == kNone32) continue;
+      HNet& hn = m_.nets[net];
+      if (hn.ground) {
+        c_.diags.report(DiagId::SemaRedefinition, span(cn)).arg("ground net").arg(str(hn.name)).label("already declared ground");
+        continue;
+      }
+      hn.ground = true;
+      if (d && hn.kind == NetKind::Unknown) {
+        hn.kind = NetKind::Analog;
+        hn.discipline = d->id;
+      }
+    }
+  }
+
   uint32_t declareNet(uint32_t tok, NodeId node, bool isPort) {
     Symbol s = sym(tok);
     HNet net;
@@ -2475,12 +2644,22 @@ class Analyzer {
         case NodeKind::PortDecl: {
           TK k = c_.ts.kind(mainTok);
           PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+          std::optional<HDim> range;
           for (uint32_t id : ast_.list(n)) {
+            if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // inout [3:0] b;
+              HDim dim;
+              if (constDim(NodeId(id), dim)) range = dim;
+              continue;
+            }
             if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
-              m_.nets[e->index].dir = dir;
+              if (range && !buses_.count(sym(tok).v)) portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
+              if (auto b = buses_.find(sym(tok).v); b != buses_.end())
+                for (uint32_t net : b->second.nets) m_.nets[net].dir = dir;
+              else
+                m_.nets[e->index].dir = dir;
               continue;
             }
             c_.diags.report(DiagId::SemaNotAPort, DiagSpan::token(tok)).arg(text(tok)).arg(str(m_.name)).label("not in the port list")
@@ -2491,6 +2670,10 @@ class Analyzer {
           break;
         }
         case NodeKind::NetDecl: {
+          if (c_.ts.kind(mainTok) == TK::KwGround) {   // ground [discipline] a, b;
+            groundDecl(n);
+            break;
+          }
           const HGlobals::Decl* d = g_.findDiscipline(sym(mainTok));
           if (!d) {
             auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(mainTok));
@@ -2501,10 +2684,41 @@ class Analyzer {
             if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
             else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
           }
+          std::optional<HDim> range;
           for (uint32_t id : ast_.list(n)) {
+            if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // electrical [3:0] b;
+              HDim dim;
+              if (constDim(NodeId(id), dim)) range = dim;
+              continue;
+            }
             if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "net");
             if (net == kNone32) continue;
+            Symbol nm = sym(ast_.mainToken(NodeId(id)));
+            for (PortRange& pr : portRanges_)   // `inout [3:0] b; electrical b;`
+              if (pr.name == nm && !pr.used && !range) range = pr.dim;
+            for (PortRange& pr : portRanges_)
+              if (pr.name == nm) pr.used = true;
+            if (range && !buses_.count(nm.v)) {
+              if (m_.nets[net].kind != NetKind::Unknown) {
+                c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(nm)).label("already declared as a scalar net");
+                continue;
+              }
+              busify(net, *range);
+            } else if (range && shapeOf({buses_[nm.v].dim}) != shapeOf({*range})) {
+              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(nm)).label("declared before with another range");
+              continue;
+            }
+            if (auto bus = buses_.find(nm.v); bus != buses_.end()) {
+              for (uint32_t elem : bus->second.nets) {
+                HNet& hn = m_.nets[elem];
+                if (hn.kind != NetKind::Unknown) continue;
+                hn.kind = NetKind::Analog;
+                hn.discipline = d ? d->id : InternId();
+                hn.reported = d == nullptr;
+              }
+              continue;
+            }
             HNet& hn = m_.nets[net];
             if (hn.kind != NetKind::Unknown) {
               c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
@@ -2566,6 +2780,26 @@ class Analyzer {
           bool ok = true;
           for (int side = 0; side < 2; ++side) {
             NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
+            if (end.v != 0 && ast_.kind(end) == NodeKind::PortBranch) {   // branch (<p>) b;  (LRM 5.4.3)
+              uint32_t net = portBranchNet(end);
+              if (net == kNone32 || side) {
+                if (net != kNone32) c_.diags.report(DiagId::SemaPortBranch, span(end)).arg(text(ast_.mainToken(end))).arg("a port branch is the only terminal of its branch").label("not allowed here");
+                ok = false;
+                continue;
+              }
+              b.pos = NetId(net);
+              b.port = true;
+              continue;
+            }
+            if (end.v != 0 && ast_.kind(end) == NodeKind::Index) {
+              uint32_t net = netElement(end);
+              if (net == kNone32) {
+                ok = false;
+                continue;
+              }
+              (side ? b.neg : b.pos) = NetId(net);
+              continue;
+            }
             if (end.v == 0 || ast_.kind(end) != NodeKind::Ident) continue;
             const Entity* e = scope_.find(sym(ast_.mainToken(end)));
             if (!e || e->kind != Entity::Net) {
@@ -2651,6 +2885,8 @@ class Analyzer {
         net.kind = NetKind::Wire;   // Verilog rule: an undeclared port is a wire
       }
     }
+    for (const PortRange& pr : portRanges_)
+      if (!pr.used) unimplemented(pr.node);   // EXTEND: digital vector ports
     for (const HVar& v : m_.vars)
       if (!v.read && v.function == kNone32)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");

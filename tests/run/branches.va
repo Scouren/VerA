@@ -1,0 +1,25 @@
+//@ args: --run
+// Branches by declaration (LRM 3.12): two named branches and the unnamed one over the
+// same nets carry their own flows; a vector net (3.6.3); a ground net (3.6.4); the port
+// branch I(<p>) (5.4.3), an unknown whose equation is the flow the module sends out of p.
+//! bias V(p) = 2.0, V(n) = 0.5, V(b[0]) = 1, V(b[1]) = 3
+//! solve
+`include "disciplines.vams"
+module branches(p, n, b);
+  inout p, n;
+  inout [1:0] b;
+  electrical p, n, g;
+  electrical b;
+  ground g;
+  branch (p, n) one;
+  branch (p, n) two;
+  branch (<p>) port_p;
+  analog begin
+    I(one) <+ V(one) / 2.0;
+    I(two) <+ V(two) / 4.0;
+    I(p, n) <+ V(p, n) / 8.0;
+    I(b[1], b[0]) <+ V(b[1], b[0]) / 10.0;
+    I(p, g) <+ 0.25;
+    $strobe("one=%g two=%g pn=%g b=%g pg=%g port=%g", I(one), I(two), I(p, n), V(b[1], b[0]), V(p, g), I(port_p));
+  end
+endmodule

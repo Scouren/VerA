@@ -99,6 +99,9 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
       out += ")";
       return;
     }
+    case HOp::PortFlow:
+      out += "port-flow(<" + netName(m, m.a(e), strings) + ">)";
+      return;
     case HOp::Potential:
     case HOp::Flow:
       out += std::string(info(op).mnemonic) + "(" + netName(m, m.a(e), strings) + ", " + netName(m, m.b(e), strings) + ")";

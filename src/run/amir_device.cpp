@@ -33,6 +33,10 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     u.name = "I(" + shown(f.pos) + (f.neg == kNone32 ? "" : "," + shown(f.neg)) + ")";
     u.pos = netName(f.pos);
     u.neg = netName(f.neg);
+    if (f.port) {   // I(<p>): the runner finds it by "<p>"
+      u.name = "I(<" + shown(f.pos) + ">)";
+      u.pos = "<" + netName(f.pos) + ">";
+    }
     InternId d = discipline(f.pos != kNone32 ? f.pos : f.neg);
     u.abstol = natureAbstol(d.valid() ? c_.pool.discipline(d).flow : InternId(), 1e-12);
     unknowns_.push_back(std::move(u));

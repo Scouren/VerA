@@ -345,6 +345,10 @@ struct Runner {
     printPoint(pi, r);
     ++solves;
     device.accept();
+    if (options.observer) {
+      options.observer->accepted(pi.time, pi.dt, pi.analysis, pi.initialStep, pi.finalStep, x);
+      if (options.observer->stopRequested()) stopRun = true;
+    }
     if (r.fatal) {
       status = kRunFailed;
       return false;
@@ -399,6 +403,13 @@ struct Runner {
     AnalysisKind analysis = tb.analysisSet ? tb.analysis : grid ? AnalysisKind::Tran : AnalysisKind::Dc;
 
     if (tb.print == TbPrint::Residual) out += "=== " + options.title + " ===\n";
+    if (options.observer) options.observer->begin(module, unknowns, analysis, times);
+    struct EndObserver {
+      RunObserver* o;
+      ~EndObserver() {
+        if (o) o->end();
+      }
+    } endObserver{options.observer};
     for (size_t point = 0; point < points && !stopRun; ++point) {
       // The digits of `point` in the mixed radix of the columns.
       std::vector<size_t> digit(radix.size(), 0);

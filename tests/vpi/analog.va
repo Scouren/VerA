@@ -1,0 +1,17 @@
+//@ check: vpi
+//@ run: analog.c
+// The analog VPI (Verilog-AMS 12.7-12.10, 12.15, 12.18, 12.31.3) over the reference
+// runner: the analog time routines, vpi_get_analog_value of nets and branch flows, the
+// analog callbacks, a solution forced by acbAbsTime.
+//! analysis tran
+//! time 0, 1m, 2m, 3m
+//! solve
+//! print none
+`include "disciplines.vams"
+module ramp(out);
+  inout out;
+  electrical out;
+  analog begin
+    V(out) <+ 1000 * $abstime;
+  end
+endmodule

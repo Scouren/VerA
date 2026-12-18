@@ -77,11 +77,13 @@ struct Sim::VpiHost final : vpi::Host {
     Obj* obj;
     Value last;
     bool hasLast = false;
+    std::vector<Value> elems;   // an array: every element as last seen
   };
   std::unordered_map<uint32_t, std::vector<Watch>> watches;   // declaration -> value-change callbacks
   std::multimap<uint64_t, uint32_t> atStart, readWrite, readOnly;   // due time -> callback
   std::vector<uint32_t> nextTime;
-  bool inReadOnly = false;
+  bool started = false;   // time 0 has begun
+  bool inReadOnly = false, inAtStart = false;
 
   // ======================================================================================
   // Identity and names
@@ -178,7 +180,8 @@ struct Sim::VpiHost final : vpi::Host {
     line = static_cast<int32_t>(s.sm.lineCol(loc).line);
   }
   uint32_t tokenOf(Obj* o) const {
-    if (isObjType(o->type)) return s.objects[o->a].declTok;
+    if (o->c == kStmt || o->c == kAlwaysCtl || o->c == 7 || o->c == 8) return s.ast.firstToken(NodeId(o->a));
+    if (isObjType(o->type) && o->c != 1) return s.objects[o->a].declTok;
     if (isScopeType(o->type) || o->type == vpiModuleArray) {
       const Scope& sc = s.scopes[o->a];
       if (sc.instNode) return s.ast.mainToken(NodeId(sc.instNode));
@@ -353,6 +356,188 @@ struct Sim::VpiHost final : vpi::Host {
            (o->type == vpiSysFuncCall && o->c == 2);
   }
 
+  // ======================================================================================
+  // Statements (26.6.27-26.6.38), on the syntax tree: a = node, b = scope, c = kStmt
+  // ======================================================================================
+  static constexpr uint64_t kStmt = 5, kAlwaysCtl = 6;
+  bool isStmt(Obj* o) const { return o->c == kStmt || o->c == kAlwaysCtl; }
+  uint32_t blockScope(uint32_t node, uint32_t inScope) const {
+    uint32_t mod = moduleOf(inScope);
+    for (uint32_t sc = 0; sc < s.scopes.size(); ++sc)
+      if (s.scopes[sc].defNode == node && (s.scopes[sc].kind == ScopeKind::Block || s.scopes[sc].kind == ScopeKind::Fork) && moduleOf(sc) == mod) return sc;
+    return kNone32;
+  }
+  Obj* stmtHandle(uint32_t node, uint32_t scope) {
+    if (!node) return nullptr;
+    node = s.unwrap(node);
+    int32_t t = vpiNullStmt;
+    switch (s.kind(node)) {
+      case NodeKind::Block:
+      case NodeKind::ParBlock: {
+        bool par = s.kind(node) == NodeKind::ParBlock;
+        std::span<const uint32_t> kids = s.ast.list(NodeId(node));
+        if (!kids.empty() && s.kind(kids[0]) == NodeKind::Label) {
+          if (uint32_t sc = blockScope(node, scope); sc != kNone32) return scopeHandle(sc);
+        }
+        if (!par && kids.empty() && s.tokText(s.ast.mainToken(NodeId(node))) == ";") t = vpiNullStmt;
+        else t = par ? vpiFork : vpiBegin;
+        break;
+      }
+      case NodeKind::Assign:
+      case NodeKind::NonBlockingAssign: t = vpiAssignment; break;
+      case NodeKind::If: t = vpiIf; break;
+      case NodeKind::IfElse: t = vpiIfElse; break;
+      case NodeKind::Case: t = vpiCase; break;
+      case NodeKind::For: t = vpiFor; break;
+      case NodeKind::While: t = vpiWhile; break;
+      case NodeKind::Repeat: t = vpiRepeat; break;
+      case NodeKind::Forever: t = vpiForever; break;
+      case NodeKind::DelayStmt: t = vpiDelayControl; break;
+      case NodeKind::EventStmt: t = vpiEventControl; break;
+      case NodeKind::Wait: t = vpiWait; break;
+      case NodeKind::EventTrigger: t = vpiEventStmt; break;
+      case NodeKind::Disable: t = vpiDisable; break;
+      case NodeKind::ProcAssign: t = vpiAssignStmt; break;
+      case NodeKind::Deassign: t = vpiDeassign; break;
+      case NodeKind::Force: t = vpiForce; break;
+      case NodeKind::Release: t = vpiRelease; break;
+      case NodeKind::TaskEnable: {
+        uint32_t call = s.ast.lhs(NodeId(node));
+        if (s.tokKind(s.ast.mainToken(NodeId(call))) == TK::SystemIdentifier) {
+          if (auto it = siteOf.find((uint64_t(scope) << 32) | call); it != siteOf.end()) return make(vpiSysTaskCall, it->second);
+          t = vpiSysTaskCall;
+        } else {
+          t = vpiTaskCall;
+        }
+        break;
+      }
+      default: t = vpiNullStmt; break;
+    }
+    return make(t, node, scope, kStmt);
+  }
+  // The statements of a block, a fork or a named one.
+  std::vector<uint32_t> blockStmts(uint32_t node) const {
+    std::vector<uint32_t> r;
+    for (uint32_t c : s.ast.list(NodeId(node))) {
+      uint32_t u = s.unwrap(c);
+      NodeKind k = s.kind(u);
+      if (k == NodeKind::Label || k == NodeKind::WireDecl || k == NodeKind::ParamGroup || k == NodeKind::EventDecl || k == NodeKind::PortDecl) continue;
+      std::string_view dn = info(k).dumpName;
+      if (dn.ends_with("-decl") || dn == "signal" || dn == "params" || dn == "var") continue;
+      r.push_back(u);
+    }
+    return r;
+  }
+  Obj* nodeExpr(uint32_t scope, uint32_t node) {
+    if (!node) return nullptr;
+    s.quiet++;
+    uint32_t e = s.bindSelf(scope, node, false);
+    s.quiet--;
+    return exprHandle(e, scope);
+  }
+  Obj* stmtRelation(int32_t type, Obj* ref) {
+    uint32_t node = static_cast<uint32_t>(ref->a), scope = static_cast<uint32_t>(ref->b);
+    if (type == vpiScope) return scopeHandle(scope);
+    if (type == vpiModule) return scopeHandle(moduleOf(scope));
+    if (ref->c == kAlwaysCtl) {   // always @(...) stmt
+      if (type == vpiStmt) return stmtHandle(s.ast.rhs(NodeId(node)), scope);
+      if (type == vpiCondition) return make(vpiOperation, s.ast.lhs(NodeId(node)), scope, 7);
+      return failObj("VPI-REL", "vpi_handle: an event control has no relationship " + std::to_string(type));
+    }
+    NodeKind k = s.kind(node);
+    auto rhsOf = [&](uint32_t n) {
+      uint32_t r = s.ast.rhs(NodeId(n));
+      if (r && s.kind(r) == NodeKind::IntraAssign) r = s.ast.rhs(NodeId(r));
+      return r;
+    };
+    switch (type) {
+      case vpiStmt:
+        switch (k) {
+          case NodeKind::If: case NodeKind::DelayStmt: case NodeKind::EventStmt: case NodeKind::Wait: case NodeKind::While: case NodeKind::Repeat:
+            return stmtHandle(s.ast.rhs(NodeId(node)), scope);
+          case NodeKind::IfElse: return stmtHandle(s.ast.pairFirst(s.ast.rhs(NodeId(node))).v, scope);
+          case NodeKind::Forever: return stmtHandle(s.ast.lhs(NodeId(node)), scope);
+          case NodeKind::For: return stmtHandle(s.ast.list(NodeId(node)).back(), scope);
+          default: break;
+        }
+        break;
+      case vpiElseStmt:
+        if (k == NodeKind::IfElse) return stmtHandle(s.ast.pairSecond(s.ast.rhs(NodeId(node))).v, scope);
+        break;
+      case vpiCondition:
+        switch (k) {
+          case NodeKind::If: case NodeKind::IfElse: case NodeKind::While: case NodeKind::Wait: case NodeKind::Repeat:
+            return nodeExpr(scope, s.ast.lhs(NodeId(node)));
+          case NodeKind::Case: return nodeExpr(scope, s.ast.list(NodeId(node))[0]);
+          case NodeKind::For: return nodeExpr(scope, s.ast.list(NodeId(node))[1]);
+          case NodeKind::EventStmt: return make(vpiOperation, s.ast.lhs(NodeId(node)), scope, 7);
+          default: break;
+        }
+        break;
+      case vpiForInitStmt:
+        if (k == NodeKind::For) return stmtHandle(s.ast.list(NodeId(node))[0], scope);
+        break;
+      case vpiForIncStmt:
+        if (k == NodeKind::For) return stmtHandle(s.ast.list(NodeId(node))[2], scope);
+        break;
+      case vpiLhs:
+        switch (k) {
+          case NodeKind::Assign: case NodeKind::NonBlockingAssign: case NodeKind::ProcAssign: case NodeKind::Force: case NodeKind::Deassign: case NodeKind::Release:
+            return nodeExpr(scope, s.ast.lhs(NodeId(node)));
+          default: break;
+        }
+        break;
+      case vpiRhs:
+        switch (k) {
+          case NodeKind::Assign: case NodeKind::NonBlockingAssign: case NodeKind::ProcAssign: case NodeKind::Force: return nodeExpr(scope, rhsOf(node));
+          default: break;
+        }
+        break;
+      case vpiDelay:
+        if (k == NodeKind::DelayStmt) return nodeExpr(scope, s.ast.lhs(NodeId(node)));
+        break;
+      case vpiDelayControl:
+      case vpiEventControl:
+        if (k == NodeKind::Assign || k == NodeKind::NonBlockingAssign) {
+          uint32_t r = s.ast.rhs(NodeId(node));
+          if (r && s.kind(r) == NodeKind::IntraAssign) {
+            uint32_t ctl = s.ast.lhs(NodeId(r));
+            if (type == vpiDelayControl && s.kind(ctl) == NodeKind::Delay) return make(vpiDelayControl, ctl, scope, 8);
+            if (type == vpiEventControl && s.kind(ctl) != NodeKind::Delay) return make(vpiEventControl, ctl, scope, 8);
+          }
+          return nullptr;
+        }
+        break;
+      case vpiExpr:
+        if (k == NodeKind::EventTrigger || k == NodeKind::Disable) return nodeExpr(scope, s.ast.lhs(NodeId(node)));
+        break;
+      default: break;
+    }
+    const char* n = vpi::typeName(ref->type);
+    return failObj("VPI-REL", std::string("vpi_handle: a ") + (n ? n : "statement") + " has no relationship " + std::to_string(type));
+  }
+  bool stmtIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
+    uint32_t node = static_cast<uint32_t>(ref->a), scope = static_cast<uint32_t>(ref->b);
+    NodeKind k = ref->c == kStmt ? s.kind(node) : NodeKind::Block;
+    if (type == vpiStmt && ref->c == kStmt && (k == NodeKind::Block || k == NodeKind::ParBlock)) {
+      for (uint32_t c : blockStmts(node)) out.push_back(stmtHandle(c, scope));
+      return true;
+    }
+    if (type == vpiCaseItem && ref->c == kStmt && k == NodeKind::Case) {
+      std::span<const uint32_t> kids = s.ast.list(NodeId(node));
+      for (size_t i = 1; i < kids.size(); ++i) out.push_back(make(vpiCaseItem, s.unwrap(kids[i]), scope, kStmt));
+      return true;
+    }
+    if (type == vpiArgument && ref->type == vpiTaskCall) {
+      uint32_t call = s.ast.lhs(NodeId(node));
+      for (uint32_t a : s.ast.list(NodeId(call)))
+        if (s.kind(a) != NodeKind::EmptyArg) out.push_back(nodeExpr(scope, a));
+      return true;
+    }
+    const char* n = vpi::typeName(ref->type);
+    return fail("VPI-REL", std::string("vpi_iterate: a ") + (n ? n : "statement") + " has no relationship " + std::to_string(type));
+  }
+
   Obj* handle(int32_t type, Obj* ref) override {
     if (!ref) {
       if (type == vpiSysTfCall) {
@@ -361,6 +546,24 @@ struct Sim::VpiHost final : vpi::Host {
         return make(sites[site].expr == kNone32 ? vpiSysTaskCall : vpiSysFuncCall, site);
       }
       return failObj("VPI-ARG", "vpi_handle: no relationship of type " + std::to_string(type) + " from NULL");
+    }
+    if (isStmt(ref)) {
+      if (ref->type == vpiCaseItem) {
+        if (type == vpiStmt) {
+          uint32_t n = static_cast<uint32_t>(ref->a);
+          uint32_t st = s.kind(n) == NodeKind::CaseDefault ? s.ast.lhs(NodeId(n)) : s.ast.list(NodeId(n)).back();
+          return stmtHandle(st, static_cast<uint32_t>(ref->b));
+        }
+        return failObj("VPI-REL", "vpi_handle: a case item has no relationship " + std::to_string(type));
+      }
+      return stmtRelation(type, ref);
+    }
+    if (ref->c == 8 && (ref->type == vpiDelayControl || ref->type == vpiEventControl)) {   // the timing of an assignment
+      if (type == vpiDelay && ref->type == vpiDelayControl) {
+        std::span<const uint32_t> d = s.ast.list(NodeId(ref->a));
+        return d.empty() ? nullptr : nodeExpr(static_cast<uint32_t>(ref->b), d[0]);
+      }
+      return failObj("VPI-REL", "vpi_handle: no relationship " + std::to_string(type) + " here");
     }
     if (isObjType(ref->type)) {
       uint32_t id = static_cast<uint32_t>(ref->a);
@@ -428,6 +631,12 @@ struct Sim::VpiHost final : vpi::Host {
         case vpiIndex:
           if (ref->type == vpiModule && scope.arrayCount) return constHandle(LogicVec::fromInt(32, scope.arrayIndex), true);
           return nullptr;
+        case vpiStmt:
+          if (ref->type == vpiTask || ref->type == vpiFunction) {
+            std::span<const uint32_t> kids = s.ast.list(NodeId(scope.defNode));
+            return kids.empty() ? nullptr : stmtHandle(kids.back(), sc);
+          }
+          break;
         default: break;
       }
       return failObj("VPI-REL", "vpi_handle: a scope has no relationship " + std::to_string(type));
@@ -498,9 +707,15 @@ struct Sim::VpiHost final : vpi::Host {
         return failObj("VPI-REL", "vpi_handle: a continuous assignment has no relationship " + std::to_string(type));
       }
       case vpiInitial:
-      case vpiAlways:
-        if (type == vpiModule || type == vpiScope) return scopeHandle(moduleOf(s.design.items[ref->a].scope));
-        return failObj("VPI-REL", "vpi_handle: a process has no relationship " + std::to_string(type) + " here");
+      case vpiAlways: {
+        const elab::Item& it = s.design.items[ref->a];
+        if (type == vpiModule || type == vpiScope) return scopeHandle(moduleOf(it.scope));
+        if (type == vpiStmt) {
+          if (ref->type == vpiAlways && s.ast.lhs(NodeId(it.node))) return make(vpiEventControl, it.node, it.scope, kAlwaysCtl);
+          return stmtHandle(ref->type == vpiAlways ? s.ast.rhs(NodeId(it.node)) : s.ast.lhs(NodeId(it.node)), it.scope);
+        }
+        return failObj("VPI-REL", "vpi_handle: a process has no relationship " + std::to_string(type));
+      }
       case vpiSysTaskCall:
       case vpiSysFuncCall: {
         if (ref->c == 2) return failObj("VPI-REL", "vpi_handle: a built-in system function call has no relationship here");
@@ -637,6 +852,12 @@ struct Sim::VpiHost final : vpi::Host {
         default:
           return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from NULL");
       }
+    }
+    if (isStmt(ref)) return stmtIterate(type, ref, out);
+    if (isScopeType(ref->type) && type == vpiStmt && (ref->type == vpiNamedBegin || ref->type == vpiNamedFork)) {
+      uint32_t sc = static_cast<uint32_t>(ref->a);
+      for (uint32_t c : blockStmts(s.scopes[sc].defNode)) out.push_back(stmtHandle(c, sc));
+      return true;
     }
     if (isScopeType(ref->type)) return iterateScope(type, static_cast<uint32_t>(ref->a), out);
     if (ref->type == vpiModuleArray) {
@@ -902,6 +1123,16 @@ struct Sim::VpiHost final : vpi::Host {
       int32_t line = 0;
       where(tok, f, line);
       return line;
+    }
+    if (isStmt(o)) {
+      NodeKind k = o->c == kStmt ? s.kind(static_cast<uint32_t>(o->a)) : NodeKind::AlwaysBlock;
+      if (prop == vpiBlocking && o->type == vpiAssignment) return k == NodeKind::Assign;
+      if (prop == vpiCaseType && o->type == vpiCase) {
+        std::string_view kw = s.tokText(s.ast.mainToken(NodeId(o->a)));
+        return kw == "casex" ? vpiCaseX : kw == "casez" ? vpiCaseZ : vpiCaseExact;
+      }
+      undefinedProp(prop, o);
+      return vpiUndefined;
     }
     if (isObjType(o->type)) {
       uint32_t id = static_cast<uint32_t>(o->a);
@@ -1239,6 +1470,17 @@ struct Sim::VpiHost final : vpi::Host {
       int32_t line;
       where(tok, out, line);
       return true;
+    }
+    if (isStmt(o) || o->c == 7 || o->c == 8) {
+      if (prop == vpiDecompile) {
+        out = sourceText(static_cast<uint32_t>(o->a));
+        return true;
+      }
+      if (prop == vpiName && (o->type == vpiTaskCall || o->type == vpiSysTaskCall)) {
+        out = std::string(s.tokText(s.ast.mainToken(NodeId(s.ast.lhs(NodeId(o->a))))));
+        return true;
+      }
+      return fail("VPI-PROP", "vpi_get_str: a statement has no string property " + std::to_string(prop));
     }
     if (isObjType(o->type)) {
       uint32_t id = static_cast<uint32_t>(o->a);
@@ -2017,7 +2259,19 @@ struct Sim::VpiHost final : vpi::Host {
         w.obj = V().make(obj->type, obj->a, obj->b, obj->c);
         bool sg;
         int32_t k;
-        w.hasLast = read(w.obj, w.last, sg, k);
+        if (isArray(w.obj)) {
+          for (uint32_t e = 0; e < s.objects[w.obj->a].count; ++e) {
+            Obj el = *w.obj;
+            el.type = elemType(static_cast<uint32_t>(w.obj->a));
+            el.c = e + 1;
+            Value ev;
+            read(&el, ev, sg, k);
+            w.elems.push_back(ev);
+          }
+          w.hasLast = true;
+        } else {
+          w.hasLast = read(w.obj, w.last, sg, k);
+        }
         V().clearError();
         watches[id].push_back(std::move(w));
         s.vpiWatching = true;
@@ -2032,9 +2286,11 @@ struct Sim::VpiHost final : vpi::Host {
         uint64_t ticks = ticksOf(&cb.time, scopeOf(obj));
         uint64_t at = r == cbAtStartOfSimTime ? ticks : s.now + ticks;
         if (r == cbAtStartOfSimTime && at < s.now) return fail("VPI-TIME", "vpi_register_cb: cbAtStartOfSimTime for a time that has passed");
-        if (r == cbReadOnlySynch && inReadOnly && at == s.now) {
-          // From a read-only callback, the same time's read-only region is the current one.
-        }
+        if (r == cbReadWriteSynch && inReadOnly && at == s.now)
+          return fail("VPI-TIME", "vpi_register_cb: a cbReadWriteSynch of delay zero from the read-only region of the same time (IEEE 1364-2005 27.33.2)");
+        if (r == cbAtStartOfSimTime && at == s.now && !inAtStart && V().host())
+          if (!s.elaborating && started)
+            return fail("VPI-TIME", "vpi_register_cb: cbAtStartOfSimTime for the current time, from a later region of it (IEEE 1364-2005 27.33.2)");
         cb.when = at;
         (r == cbReadWriteSynch ? readWrite : r == cbReadOnlySynch ? readOnly : atStart).emplace(at, cb.id);
         Event ev;
@@ -2266,46 +2522,71 @@ void Sim::vpiChanged(uint32_t obj) {
   // A copy: a callback may register or remove others.
   std::vector<uint32_t> ids;
   for (const VpiHost::Watch& w : it->second) ids.push_back(w.cb);
+  bool isEvent = objects[obj].kind == ObjKind::Event;
   for (uint32_t id : ids) {
     auto& list = vpi->watches[obj];
     auto w = std::find_if(list.begin(), list.end(), [&](const VpiHost::Watch& x) { return x.cb == id; });
     if (w == list.end()) continue;
     vpi::Callback* cb = v.callback(id);
     if (!cb || cb->removed) continue;
-    Value cur;
+    // What changed: the watched object, or the elements of a watched array.
+    std::vector<std::pair<Obj*, Value>> fired;
     bool sg = false;
     int32_t k = 0;
-    if (!vpi->read(w->obj, cur, sg, k)) {
-      v.clearError();
-      continue;
+    if (!w->elems.empty()) {
+      for (uint32_t e = 0; e < w->elems.size(); ++e) {
+        Obj* el = v.make(vpi->elemType(obj), w->obj->a, 0, e + 1);
+        Value cur;
+        if (!vpi->read(el, cur, sg, k)) {
+          v.clearError();
+          continue;
+        }
+        Value& last = w->elems[e];
+        if (!isEvent && cur.isReal == last.isReal && (cur.isReal ? cur.r == last.r : cur.v == last.v)) continue;
+        last = cur;
+        fired.emplace_back(el, cur);
+      }
+    } else {
+      Value cur;
+      if (!vpi->read(w->obj, cur, sg, k)) {
+        v.clearError();
+        continue;
+      }
+      if (!isEvent && w->hasLast && cur.isReal == w->last.isReal && (cur.isReal ? cur.r == w->last.r : cur.v == w->last.v)) continue;
+      w->last = cur;
+      w->hasLast = true;
+      fired.emplace_back(v.make(w->obj->type, w->obj->a, w->obj->b, w->obj->c), cur);
     }
-    bool isEvent = objects[obj].kind == ObjKind::Event;
-    if (!isEvent && w->hasLast && cur.isReal == w->last.isReal && (cur.isReal ? cur.r == w->last.r : cur.v == w->last.v)) continue;
-    w->last = cur;
-    w->hasLast = true;
-    s_vpi_time t{};
-    s_vpi_time* tp = nullptr;
-    if (cb->time.type != vpiSuppressTime) {
-      t.type = cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
-      vpi->fillTime(t, now, vpi->scopeOf(w->obj));
-      tp = &t;
+    for (auto& [what, cur] : fired) {
+      s_vpi_time t{};
+      s_vpi_time* tp = nullptr;
+      if (cb->time.type != vpiSuppressTime) {
+        t.type = cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
+        vpi->fillTime(t, now, vpi->scopeOf(what));
+        tp = &t;
+      }
+      s_vpi_value val{};
+      s_vpi_value* vp = nullptr;
+      if (cb->value.format != vpiSuppressVal && !isEvent) {
+        val.format = cb->value.format;
+        uint64_t key = objects[obj].kind == ObjKind::Net ? (uint64_t(obj) << 32) | (what->c ? what->c - 1 : 0) : UINT64_MAX;
+        if (vpi->format(cur, sg, k, &val, true, key)) vp = &val;
+        else v.clearError();
+      }
+      int32_t index = 0;
+      if (!w->elems.empty() && what->c) {
+        std::string suf = vpi->elemSuffix(obj, static_cast<uint32_t>(what->c - 1));
+        index = static_cast<int32_t>(std::strtol(suf.c_str() + 1, nullptr, 10));
+      }
+      // The callback reports the object it was registered on (27.33.1).
+      Obj* reported = !w->elems.empty() ? v.make(w->obj->type, w->obj->a, 0, 0) : what;
+      v.fire(*cb, reported, tp, vp, index);
     }
-    s_vpi_value val{};
-    s_vpi_value* vp = nullptr;
-    if (cb->value.format != vpiSuppressVal && !isEvent) {
-      val.format = cb->value.format;
-      uint64_t key = objects[obj].kind == ObjKind::Net ? (uint64_t(obj) << 32) | (w->obj->c ? w->obj->c - 1 : 0) : UINT64_MAX;
-      if (vpi->format(cur, sg, k, &val, true, key)) vp = &val;
-      else v.clearError();
-    }
-    int32_t index = 0;
-    if (w->obj->c) index = static_cast<int32_t>(w->obj->c - 1);
-    Obj* reported = v.make(w->obj->type, w->obj->a, w->obj->b, w->obj->c);
-    v.fire(*cb, reported, tp, vp, index);
   }
 }
 
 void Sim::vpiBeginSlot() {
+  vpi->started = true;
   // cbNextSimTime: the first slot after the one it was registered in.
   if (!vpi->nextTime.empty()) {
     std::vector<uint32_t> ids;
@@ -2320,7 +2601,9 @@ void Sim::vpiBeginSlot() {
       cb->removed = true;
     }
   }
+  vpi->inAtStart = true;
   vpi->fireTimed(vpi->atStart, now, false);
+  vpi->inAtStart = false;
 }
 
 bool Sim::vpiReadWrite() {

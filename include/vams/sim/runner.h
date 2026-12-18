@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/run_observer.h"
 #include "vams/sim/testbench.h"
 
 namespace vams {
@@ -29,6 +30,7 @@ namespace vams {
 struct RunOptions {
   std::vector<std::pair<std::string, double>> params;   // --param NAME=VALUE: wins over `//! param`
   std::string title;                                    // heads the transcript (`=== title ===`): the file stem
+  RunObserver* observer = nullptr;                      // sees the run as it happens (the VPI, src/vpi/analog_host.cpp)
 };
 
 // Exit status of a run.

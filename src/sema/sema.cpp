@@ -1601,6 +1601,21 @@ class Analyzer {
     return false;
   }
 
+  // LRM 3.11.1: two disciplines are compatible when their potential natures are, and their
+  // flow natures are (each absent from both, or of the same units: 3.11.1's units rule).
+  bool compatibleDisciplines(InternId a, InternId b) const {
+    if (a == b) return true;
+    if (!a.valid() || !b.valid()) return false;
+    InternPool::DisciplineKey x = c_.pool.discipline(a), y = c_.pool.discipline(b);
+    if (x.continuous != y.continuous) return false;
+    auto natures = [&](InternId p, InternId q) {
+      if (p.valid() != q.valid()) return false;
+      if (!p.valid()) return true;
+      return p == q || c_.pool.nature(p).units == c_.pool.nature(q).units;
+    };
+    return natures(x.potential, y.potential) && natures(x.flow, y.flow);
+  }
+
   // `default_discipline (Verilog-AMS 10.2): a net declared without a discipline (not
   // declared at all, or declared `wire`) takes the default in force where it is declared:
   // the one qualified by its net type, else the unqualified one. The bare directive and
@@ -3003,7 +3018,7 @@ class Analyzer {
       return errorExpr(n);
     }
     InternId disc = m_.nets[pos].discipline;
-    if (neg != kNone32 && m_.nets[neg].discipline != disc) {
+    if (neg != kNone32 && !compatibleDisciplines(m_.nets[neg].discipline, disc)) {
       c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(m_.nets[pos].name)).arg(str(m_.nets[neg].name))
           .arg(str(c_.pool.discipline(disc).name)).arg(str(c_.pool.discipline(m_.nets[neg].discipline).name)).label("no single potential or flow exists between these nets");
       return errorExpr(n);
@@ -5048,7 +5063,7 @@ class Analyzer {
           }
           if (ok && b.pos.valid() && b.neg.valid()) {   // LRM 3.11.1: the two nets have one discipline
             const HNet &a = m_.nets[b.pos.v], &z = m_.nets[b.neg.v];
-            if (a.discipline.valid() && z.discipline.valid() && a.discipline != z.discipline) {
+            if (a.discipline.valid() && z.discipline.valid() && !compatibleDisciplines(a.discipline, z.discipline)) {
               c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(a.name)).arg(str(z.name)).arg(str(c_.pool.discipline(a.discipline).name))
                   .arg(str(c_.pool.discipline(z.discipline).name)).label("a branch connects nets of one discipline");
               ok = false;

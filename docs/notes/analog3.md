@@ -549,3 +549,12 @@ drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).
   `#(.c('{4.0, 5.0, 6.0}))` reaches sema, which checks the element count.
 * `$mfactor` counts as a constant in a condition (sema `isConstant`): the card fixes it, so
   an analog operator may sit under `if (... && $mfactor > 0.0)` (LRM 5.8.1, 6.3.6).
+
+## Compatible disciplines; implicit nets
+
+* A branch or an access between nets of two disciplines is allowed when the disciplines
+  are compatible (LRM 3.11.1, `compatibleDisciplines`): same domain, and each of the
+  potential and flow natures absent from both or of equal units.
+* An implicit net used in analog behaviour takes the discipline discipline resolution gives
+  it from the ports it connects (the flattener's net classes); only a net that gets none is
+  refused (VA0313).

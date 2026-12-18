@@ -516,6 +516,7 @@ class Flattener {
     if (!inAnalog_ || e.kind != elab::Entity::Object) return;
     const elab::Decl& o = d.objects[e.id];
     if (o.kind != elab::ObjKind::Net || o.discipline.valid()) return;
+    if (o.implicit && classDisc_.count(e.id)) return;   // an implicit net takes the discipline of the ports it connects (discipline resolution)
     if (!reportedNoDisc_.insert(e.id).second) return;
     sink().report(DiagId::SemaNetNoDiscipline, DiagSpan::token(tok)).arg(c.strings.str(o.name)).label("used in analog behaviour here")
         .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");

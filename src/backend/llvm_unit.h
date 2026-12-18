@@ -33,6 +33,7 @@ MathFn mathFn(Builtin b);
 
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
+  bool largeBody = false;   // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
   LLVMContextRef c = LLVMContextCreate();

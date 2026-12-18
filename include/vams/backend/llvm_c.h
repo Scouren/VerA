@@ -102,6 +102,8 @@ unsigned LLVMGetEnumAttributeKindForName(const char* Name, size_t SLen);
 LLVMAttributeRef LLVMCreateStringAttribute(LLVMContextRef C, const char* K, unsigned KLength, const char* V, unsigned VLength);
 LLVMBuilderRef LLVMCreateBuilderInContext(LLVMContextRef C);
 void LLVMDisposeBuilder(LLVMBuilderRef Builder);
+void LLVMPositionBuilderBefore(LLVMBuilderRef Builder, LLVMValueRef Instr);
+LLVMValueRef LLVMGetFirstInstruction(LLVMBasicBlockRef BB);
 void LLVMPositionBuilderAtEnd(LLVMBuilderRef Builder, LLVMBasicBlockRef Block);
 LLVMValueRef LLVMBuildFAdd(LLVMBuilderRef, LLVMValueRef LHS, LLVMValueRef RHS, const char* Name);
 LLVMValueRef LLVMBuildFSub(LLVMBuilderRef, LLVMValueRef LHS, LLVMValueRef RHS, const char* Name);
@@ -131,6 +133,7 @@ LLVMValueRef LLVMBuildFPToUI(LLVMBuilderRef, LLVMValueRef Val, LLVMTypeRef DestT
 LLVMValueRef LLVMBuildAlloca(LLVMBuilderRef, LLVMTypeRef Ty, const char* Name);
 LLVMValueRef LLVMBuildExtractValue(LLVMBuilderRef, LLVMValueRef AggVal, unsigned Index, const char* Name);
 LLVMValueRef LLVMBuildInsertValue(LLVMBuilderRef B, LLVMValueRef AggVal, LLVMValueRef EltVal, unsigned Index, const char* Name);
+void LLVMParseCommandLineOptions(int argc, const char* const* argv, const char* Overview);
 LLVMValueRef LLVMBuildBitCast(LLVMBuilderRef, LLVMValueRef Val, LLVMTypeRef DestTy, const char* Name);
 LLVMValueRef LLVMBuildIntToPtr(LLVMBuilderRef, LLVMValueRef Val, LLVMTypeRef DestTy, const char* Name);
 LLVMValueRef LLVMBuildPtrToInt(LLVMBuilderRef, LLVMValueRef Val, LLVMTypeRef DestTy, const char* Name);

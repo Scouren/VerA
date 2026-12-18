@@ -15,5 +15,5 @@ device vres
     3 r  real  model
     4 c  real  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 864 bytes, model: 192 bytes
+  instance: 880 bytes, model: 192 bytes
 checks: 56 passed, 0 failed

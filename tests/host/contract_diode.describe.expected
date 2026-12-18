@@ -32,4 +32,5 @@ noise 2
   "flicker" (ai, c) flicker site 1
 ac 1
   "ac" (a, c)
+ac_dyn 0 (0 sites)
 opvars 0

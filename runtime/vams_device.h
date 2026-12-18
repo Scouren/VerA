@@ -158,6 +158,11 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
 double vams_dev_pow_int32(double x, double y);
 int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
 
+/* System tasks and functions with an effect, from a constant template of their cells. */
+void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+
 /* The environment a kernel that needs one uses when it is called with env == NULL. */
 vams_env* vams_dev_scratch_env(uint32_t num_op_sites);
 

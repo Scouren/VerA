@@ -37,6 +37,23 @@ void initLlvm() {
 #else
 #error "EXTEND(target): initialise the LLVM target for this host architecture"
 #endif
+    // $VAMSC_LLVM_ARGS: LLVM's own options, for looking into the back end
+    // (VAMSC_LLVM_ARGS="-time-passes"). Not for normal use.
+    if (const char* extra = std::getenv("VAMSC_LLVM_ARGS")) {
+      static std::vector<std::string> words{"vamsc"};
+      std::string w;
+      for (const char* c = extra;; ++c) {
+        if (*c == ' ' || *c == 0) {
+          if (!w.empty()) words.push_back(w), w.clear();
+          if (*c == 0) break;
+        } else {
+          w += *c;
+        }
+      }
+      static std::vector<const char*> argv;
+      for (const std::string& s : words) argv.push_back(s.c_str());
+      LLVMParseCommandLineOptions(static_cast<int>(argv.size()), argv.data(), nullptr);
+    }
   });
 }
 
@@ -1367,7 +1384,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     out.ir = text;
     LLVMDisposeMessage(text);
   };
-  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 ? LLVMCodeGenLevelLess
+  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 ? LLVMCodeGenLevelLess
                               : x.opt.optLevel == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;

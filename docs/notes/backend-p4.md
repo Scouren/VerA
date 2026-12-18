@@ -46,6 +46,7 @@ descriptor. Every concept of interfaces.md 4.2, and where it is:
 | breakpoints | `next_breakpoint`, `bound_step` (`$bound_step`) |
 | noise | `noise[]` (name, pos, neg, white/flicker, call), `noise_psd(f)` = coeff^2 * (power, or power / f^exp) * `$mfactor` |
 | AC | `ac[]` (analysis, pos, neg), `ac_stim` -> magnitude and phase per source |
+| frequency-dependent terms | `ac_dyn[]` (row, col, absdelay call), `ac_dyn(w)`: what to add to G + jwC: coefficient * (e^{-jw td} - the large-signal partial) |
 | op-vars | `opvars[]` (name, desc, units, state cell), `op_vars` at the last committed point, without `$mfactor` |
 | display, status latch | `display` (what the last evaluation printed), `status(clear)`: FATAL, ERROR, FINISH, STOP, DISCONTINUITY, VETO, LIMITED latched |
 | batching | `VAMS_FLAG_BATCH_OK`: `eval_nodes_batch` is SIMD (planned kernels, no env) |
@@ -119,9 +120,13 @@ limiting functions' signature (U3), `PARA_KIND_OPVAR`, `EVAL_RET_FLAG_FINISH/STO
 
 ## Limits
 
-* Frequency-dependent small-signal terms (VerA's `ac_dyn`): not done. The only source of
-  them in this front end is `absdelay` (no `laplace_*`/`zi_*`); it would be one more
-  auxiliary column kind.
+* Frequency-dependent small-signal terms come from `absdelay` only (the front end has no
+  `laplace_*`/`zi_*`); a `ddt` under an absdelay or a noise source under a `ddt` is not
+  modelled in the small-signal tables.
+* A CFG kernel whose body has more than 16384 AMIR instructions (a module flattened from
+  thousands of instances) is compiled `optnone`, and its codegen unit's machine code at
+  -O0: LLVM's jump threading, SimplifyCFG, GVN and the register allocator are
+  superlinear in the size of one function. Its `eval_nodes_resist` calls `eval_nodes`.
 * Op-vars are the variables the compiled model keeps in its state (memory variables);
   descriptions and units are empty. See "Needs from the front end".
 * Parameter descriptions and units: empty tables (front end).
@@ -145,9 +150,26 @@ limiting functions' signature (U3), `PARA_KIND_OPVAR`, `EVAL_RET_FLAG_FINISH/STO
   empty), so a module that prints a string parameter differs there although the
   executable and `vamsc --run` agree.
 
+## Compile time of a flattened hierarchy
+
+`ch06_hierarchy/generate_loop_4097_instances.va` (4097 instances, 24 583 blocks in one
+module) took about 3 minutes in the back end. Measured with `VAMSC_LLVM_ARGS=-time-passes`
+(an environment variable that hands LLVM its own options) at 256 / 512 / 1024 / 2048
+instances: superlinear. Three causes, three changes:
+
+| | before | after |
+|---|---|---|
+| dominators in `computeSpills` and the control dependence of collapsing: a blocks x blocks matrix | O(blocks^2) | dominator trees (Cooper, Harvey, Kennedy), O(1) dominance queries |
+| every system-task call site built its `vams_arg` cells in code (tens of stores each; InstCombine was 94 % of the time, quadratic over the stores into shared buffers) | ~40 instructions per site | a constant template of the cells, the computed values in the site's own entry-block buffer, one call (`vams_dev_task`, `vams_dev_call`) |
+| one function of hundreds of thousands of instructions through -O2 | superlinear passes | `optnone` + machine code at -O0 above 16384 AMIR instructions |
+
+`--emit=exe` of the fixture: 7.2 s user (load average 3 on 2 cores); 1024 / 2048
+instances: 1.6 / 3.8 s. Its output is `vamsc --run`'s.
+
 ## Changes outside the files of this branch's ownership
 
 `CMakeLists.txt`, `build.sh` (libvamsdev, vamsc-contract-host, the unit test's host
 path), `src/driver/compilation.cpp` (ModelInput's abstol and nodeset from the
 interpreter's device), `include/vams/backend/codegen.h` (ModelInput, OsdiModel),
-`include/vams/backend/llvm_c.h` (declarations).
+`include/vams/backend/llvm_c.h` (declarations). `$VAMSC_LLVM_ARGS` is read in
+`initLlvm` (llvm_codegen.cpp).

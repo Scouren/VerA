@@ -846,3 +846,48 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
   if (r != 0) return r < 0 ? -1 : 1;
   return la < lb ? -1 : la > lb ? 1 : 0;
 }
+
+/* System tasks and functions with an effect, called by the kernels (cfg_kernel.cpp
+ * argCells): the cells of the call are a constant template; a template cell's `reserved`
+ * says where its value is computed: 1 a number in num[k], 2 a string in str[k]. */
+static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg* cells = n <= room ? local : (vams_arg*)malloc(sizeof(vams_arg) * n);
+  if (!cells) return NULL;
+  for (uint32_t k = 0; k < n; ++k) {
+    cells[k] = tmpl[k];
+    if (tmpl[k].reserved == 1) {
+      double v = num[k];
+      cells[k].real = v;
+      if (cells[k].kind == VAMS_ARG_INTEGER) /* finite: the saturating conversion of fptosi.sat; else 0 */
+        cells[k].integer = !isfinite(v) ? 0 : v >= 9.2233720368547758e18 ? INT64_MAX : v <= -9.2233720368547758e18 ? INT64_MIN : (int64_t)v;
+    } else if (tmpl[k].reserved == 2) {
+      cells[k].string = str[k];
+    }
+    cells[k].reserved = 0;
+  }
+  return cells;
+}
+void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return;
+  fn(ctx, what, cells, n);
+  if (cells != local) free(cells);
+}
+double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return NAN;
+  double r = fn(ctx, cells, n);
+  if (cells != local) free(cells);
+  return r;
+}
+vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  vams_str empty = {"", 0};
+  if (!cells) return empty;
+  vams_str r = fn(ctx, cells, n);
+  if (cells != local) free(cells);
+  return r;
+}

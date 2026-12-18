@@ -1,0 +1,215 @@
+/* vams_sim.h: the run-time semantics of Verilog-A(MS) that are not arithmetic.
+ *
+ * One implementation, two callers. The reference interpreter (src/ir/amir_eval.cpp)
+ * and code compiled by the LLVM back end call exactly these functions, so a model
+ * prints, integrates, delays and reads files the same way however it is executed.
+ * They live in the static library `vamssim` (src/sim/), which depends on the C and C++
+ * standard libraries only.
+ *
+ * Conventions
+ *   - C linkage, plain data: no C++ types cross this interface.
+ *   - A string is a pointer and a length (vams_str). Strings the library returns belong
+ *     to the context and stay valid until vams_ctx_reset or vams_ctx_free.
+ *   - A variadic argument list (the `arg` chain of AMIR) is an array of tagged cells
+ *     (vams_arg), in source order.
+ *   - State is passed by pointer. Nothing here is global: two instances, or two threads
+ *     with their own contexts and states, do not interact.
+ *
+ * Who commits state. A simulator evaluates a model several times per time point (Newton
+ * iterations, rejected steps) and accepts one of them. Every function below therefore
+ * reads the state of the last ACCEPTED point and writes the state this evaluation would
+ * leave; the caller makes the second become the first when it accepts the point:
+ *   - analog operators: `acc` (read) and `next` (written); on accept the caller copies
+ *     next to acc with vams_op_state_copy, per call site.
+ *   - everything behind a vams_ctx (files, the random sequence, the text printed):
+ *     vams_ctx_begin discards what the previous evaluation did, vams_ctx_accept commits.
+ */
+#ifndef VAMS_SIM_H
+#define VAMS_SIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- plain data --------------------------------------------------------------------------- */
+
+typedef struct vams_str {
+  const char* ptr; /* not NUL-terminated */
+  size_t len;
+} vams_str;
+
+enum vams_arg_kind { VAMS_ARG_REAL = 0, VAMS_ARG_INTEGER = 1, VAMS_ARG_STRING = 2, VAMS_ARG_NULL = 3 /* an omitted argument: `$display(a, , b)` */ };
+enum {
+  VAMS_ARG_SIGNED = 1, /* integer: signed (an `integer` variable, 'sd5); unset for 8'hFF */
+  VAMS_ARG_LITERAL = 2 /* string: written as a literal, so a display task reads it as a format */
+};
+
+/* One argument of a system task or function. */
+typedef struct vams_arg {
+  uint8_t kind;    /* vams_arg_kind */
+  uint8_t flags;   /* VAMS_ARG_SIGNED | VAMS_ARG_LITERAL */
+  uint16_t bits;   /* integer: its width in bits, 1 to 64 (sizes the default field of %d, %h, %o, %b) */
+  uint32_t reserved;
+  double real;     /* VAMS_ARG_REAL; for VAMS_ARG_INTEGER the same number as a double */
+  int64_t integer; /* VAMS_ARG_INTEGER */
+  vams_str string; /* VAMS_ARG_STRING */
+} vams_arg;
+
+enum vams_analysis { VAMS_ANALYSIS_STATIC = 0, VAMS_ANALYSIS_IC, VAMS_ANALYSIS_NODESET, VAMS_ANALYSIS_DC, VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_NOISE };
+
+/* Where an evaluation is. Read-only for the model. */
+typedef struct vams_step {
+  double abstime;       /* $abstime of this evaluation, seconds */
+  double dt;            /* step from the last accepted point; 0: a static solve (no d/dt, no history) */
+  double t_accepted;    /* time of the last accepted point */
+  double temperature;   /* kelvin */
+  uint8_t has_accepted; /* there is an accepted point since the last reset */
+  uint8_t initial_step; /* first point of the analysis */
+  uint8_t final_step;   /* last point of the analysis */
+  uint8_t analysis;     /* vams_analysis */
+  int32_t iteration;    /* Newton iteration of this evaluation, from 1 ($simparam("iteration")) */
+} vams_step;
+
+/* ---- analog operators and event functions (LRM 4.5, 5.10) --------------------------------- */
+
+/* The state of one call site of an operator. Zero-initialise it; free it with
+ * vams_op_state_free. `a`, `b` and `hist` mean what the operator says they mean. */
+typedef struct vams_op_state {
+  uint8_t valid;     /* the site was evaluated at the point this state belongs to */
+  double a, b;
+  double* hist;      /* absdelay: (time, value) pairs; transition: (start, end, target) triples */
+  uint32_t hist_len; /* number of doubles in use */
+  uint32_t hist_cap;
+} vams_op_state;
+void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);
+void vams_op_state_free(vams_op_state* state);
+
+/* Every operator has this shape.
+ *   step      where the evaluation is
+ *   acc       the site's state at the last accepted point (acc->valid == 0: there is none)
+ *   next      the state this evaluation leaves; the caller copies it to acc on accept
+ *   args      the numeric arguments in source order; nargs is how many were written.
+ *             An omitted argument (`cross(x, , , , en)`) is passed as NaN.
+ *   partials  out, nargs entries: d(result)/d(args[k]). The caller forms the derivative of
+ *             the result as the sum of partials[k] * d(args[k]). May be NULL.
+ * The result of an event function is 1.0 if the event occurs at this evaluation, else 0.0. */
+typedef double vams_op_fn(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials);
+
+vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral */
+vams_op_fn vams_op_idtmod;        /* idtmod(x [, ic [, modulus [, offset [, abstol]]]]) state: a = the integral, wrapped */
+vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point */
+vams_op_fn vams_op_transition;    /* transition(x [, td [, rise [, fall [, ttol]]]])    state: a = input last seen, b = output before the first ramp, hist = ramps */
+vams_op_fn vams_op_slew;          /* slew(x [, max_pos_rate [, max_neg_rate]])          state: a = the output */
+vams_op_fn vams_op_last_crossing; /* last_crossing(x [, dir])                           state: a = x, b = time of the last crossing (-1: none yet) */
+vams_op_fn vams_op_limit;         /* $limit(access, ...): the access itself; limiting is left to the solver */
+vams_op_fn vams_op_cross;         /* cross(x [, dir [, time_tol [, expr_tol [, enable]]]])  state: a = x */
+vams_op_fn vams_op_above;         /* above(x [, time_tol [, expr_tol [, enable]]])          state: a = x */
+vams_op_fn vams_op_timer;         /* timer(start [, period [, time_tol [, enable]]])        no state: reads step */
+vams_op_fn vams_op_absdelta;      /* absdelta(...): never occurs in an analog-only run */
+
+/* initial_step, final_step: 1 if this is that point and one of `names` is an analysis
+ * that is running (nnames == 0: any analysis). analysis("name", ...): LRM table 4-18. */
+int vams_op_initial_step(const vams_step* step, const vams_str* names, uint32_t nnames);
+int vams_op_final_step(const vams_step* step, const vams_str* names, uint32_t nnames);
+int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames);
+
+/* Small-signal sources: 0 in every large-signal analysis (LRM 4.6.3, 4.6.4). */
+double vams_op_ac_stim(const vams_step* step, const double* args, uint32_t nargs);
+double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);
+double vams_op_flicker_noise(const vams_step* step, const double* args, uint32_t nargs);
+
+/* $vt(temperature): k T / q. */
+double vams_sys_vt(double temperature);
+
+/* ---- the context: what a model does to the world ------------------------------------------- */
+
+typedef struct vams_ctx vams_ctx; /* C++ callers see its fields in vams/sim/context.h */
+
+vams_ctx* vams_ctx_new(void);
+void vams_ctx_free(vams_ctx* ctx);
+/* The instance as it is before the first point of an analysis: no files, no text, the random sequence restarted. */
+void vams_ctx_reset(vams_ctx* ctx);
+/* Start of an evaluation at `step`: whatever the previous evaluation printed, wrote or drew
+ * since the last accept is discarded. */
+void vams_ctx_begin(vams_ctx* ctx, const vams_step* step);
+/* End of an evaluation: what $strobe and $fstrobe queued is appended after everything else. */
+void vams_ctx_end(vams_ctx* ctx);
+/* The evaluation is the solution of its point: files are written to disk, the state is committed. */
+void vams_ctx_accept(vams_ctx* ctx);
+
+/* What the simulator tells the model. Strings are copied. */
+void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell);     /* %m, %l */
+void vams_ctx_set_report_at(vams_ctx* ctx, vams_str where);                            /* "t = 1e-09": named by $finish and the severity tasks */
+void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name);
+void vams_ctx_clear_simparams(vams_ctx* ctx);
+void vams_ctx_set_simparam(vams_ctx* ctx, vams_str name, double value);               /* $simparam */
+void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value);         /* $simparam$str */
+
+/* What the evaluation produced. */
+typedef struct vams_outcome {
+  uint8_t finish, stop, fatal; /* $finish, $stop, $fatal were called */
+  uint8_t discontinuity;       /* $discontinuity was called */
+  uint32_t errors;             /* number of $error calls */
+  double bound_step;           /* smallest $bound_step argument; +inf if none */
+} vams_outcome;
+vams_outcome vams_ctx_outcome(const vams_ctx* ctx);
+vams_str vams_ctx_text(const vams_ctx* ctx);       /* display output, in order; strobes last (after vams_ctx_end) */
+vams_str vams_ctx_debug_text(const vams_ctx* ctx); /* $debug output: wanted for every iteration */
+vams_str vams_ctx_failure(const vams_ctx* ctx);    /* not empty: the evaluation cannot be used (and why) */
+uint32_t vams_ctx_message_count(const vams_ctx* ctx);
+vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index); /* run-time warnings */
+
+/* ---- system tasks: the `systask` op -------------------------------------------------------- */
+
+/* Every task has this shape. `what` selects the variant within the group. */
+typedef void vams_sys_task_fn(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs);
+
+/* what = variant | radix << 8, radix one of 'd' 'b' 'o' 'h' (0 is 'd'): $displayb is VAMS_DISPLAY | 'b' << 8. */
+enum vams_display_variant { VAMS_DISPLAY = 0, VAMS_WRITE = 1, VAMS_STROBE = 2, VAMS_MONITOR = 3, VAMS_DEBUG = 4 };
+vams_sys_task_fn vams_sys_display;  /* $display $write $strobe $monitor $debug and their b/o/h forms (LRM 9.4) */
+vams_sys_task_fn vams_sys_fdisplay; /* $fdisplay $fwrite $fstrobe $fmonitor $fdebug: args[0] is the descriptor (LRM 9.5.2) */
+enum vams_severity { VAMS_INFO = 0, VAMS_WARNING = 1, VAMS_ERROR = 2, VAMS_FATAL = 3 };
+vams_sys_task_fn vams_sys_severity; /* what = vams_severity; for $fatal args[0] is the finish number (LRM 9.7.3) */
+enum vams_control { VAMS_FINISH = 0, VAMS_STOP = 1 };
+vams_sys_task_fn vams_sys_control;  /* what = vams_control; args[0], if given, is what to print (LRM 9.7.1) */
+enum vams_file_control { VAMS_FCLOSE = 0, VAMS_FFLUSH = 1 };
+vams_sys_task_fn vams_sys_file;     /* what = vams_file_control; args[0] is the descriptor */
+enum vams_solver { VAMS_DISCONTINUITY = 0, VAMS_BOUND_STEP = 1 };
+vams_sys_task_fn vams_sys_solver;   /* what = vams_solver (LRM 9.17.1, 9.17.2) */
+
+/* ---- system functions with an effect or with string results: the `callop` op of class Impure */
+
+typedef double vams_sys_fn(vams_ctx* ctx, const vams_arg* args, uint32_t nargs);
+typedef vams_str vams_sys_str_fn(vams_ctx* ctx, const vams_arg* args, uint32_t nargs);
+
+vams_sys_str_fn vams_sys_sformat; /* $sformat: args[0] is the format, the rest its operands; the text */
+vams_sys_str_fn vams_sys_swrite;  /* $swrite: the text $write would print for args */
+vams_sys_fn vams_sys_sscanf;      /* args = (input, format): the number of items read; they wait in the context */
+vams_sys_fn vams_sys_fopen;       /* args = (name [, mode]): the descriptor, 0 if the file cannot be opened */
+vams_sys_fn vams_sys_fgets;       /* args = (descriptor): characters read (the line is item 0), 0 at the end */
+vams_sys_fn vams_sys_fscanf;      /* args = (descriptor, format): items read, -1 at the end of the file */
+vams_sys_fn vams_sys_feof;
+vams_sys_fn vams_sys_ftell;
+vams_sys_fn vams_sys_fseek;       /* args = (descriptor, offset, whence) */
+vams_sys_fn vams_sys_rewind;
+vams_sys_fn vams_sys_ferror;      /* args = (descriptor): the error code (the message is item 0) */
+vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value */
+vams_sys_fn vams_sys_rdist_uniform;     /* args = (seed, lo, hi) */
+vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
+vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */
+vams_sys_fn vams_sys_simparam;          /* args = (name [, default]); no such parameter and no default: a failure */
+vams_sys_str_fn vams_sys_simparam_str;  /* args = (name) */
+
+/* Item `index` of what the last scan ($sscanf, $fscanf, $fgets, $ferror) read, converted
+ * to the type of the variable it is assigned to. Out of range: 0 / "". */
+double vams_sys_scan_real(vams_ctx* ctx, uint32_t index);
+int64_t vams_sys_scan_integer(vams_ctx* ctx, uint32_t index);
+vams_str vams_sys_scan_string(vams_ctx* ctx, uint32_t index);
+
+#ifdef __cplusplus
+} /* extern "C" */
+#endif
+#endif /* VAMS_SIM_H */

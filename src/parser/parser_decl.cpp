@@ -277,6 +277,7 @@ bool Parser::startsBlockItemDecl(TK k) {
     case TK::KwReal:
     case TK::KwTime:
     case TK::KwRealtime:
+    case TK::KwString:
     case TK::KwEvent:
     case TK::KwParameter:
     case TK::KwLocalparam: return true;

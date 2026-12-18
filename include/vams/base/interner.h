@@ -63,6 +63,9 @@ class ScopeTable {
     present_[s.v] = 1;
     slots_[s.v] = v;
   }
+  void erase(Symbol s) {   // a name that goes out of scope (it stays in symbols())
+    if (s.v < present_.size()) present_[s.v] = 0;
+  }
   void clear() {
     for (uint32_t i : touched_) present_[i] = 0;
     touched_.clear();

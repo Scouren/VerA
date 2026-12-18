@@ -6,14 +6,10 @@
 
 #include "vams/ir/amir.h"
 #include "vams/ir/amir_machine.h"
+#include "vams/ir/runtime_calls.h"
 #include "vams/sim/format.h"
 
 namespace vams {
-
-namespace {
-constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
-
-}  // namespace
 
 std::string amirKernelGap(const AmirModule& m) {
   for (const ir::Inst& inst : m.body.insts) {
@@ -44,13 +40,21 @@ std::string amirKernelGap(const AmirModule& m) {
 AmirMachine::AmirMachine(const AmirModule& m, const StringInterner& names) : m_(m), names_(names) {
   params = m.paramDefaults;
   hierName = std::string(names.str(m.name));
+  ctx_.libraryCell = "work." + std::string(names.str(m.name));
   for (const ir::Inst& inst : m.body.insts)
     if (static_cast<AOp>(inst.op) == AOp::FlowProbe) {
       bool known = false;
       for (const Probe& pr : probes_) known = known || (pr.pos == inst.a && pr.neg == inst.b);
       if (!known) probes_.push_back(Probe{inst.a, inst.b, 0.0, {}});
     }
+  ops_.assign(m_.numStates, vams_op_state{});
+  opsNext_.assign(m_.numStates, vams_op_state{});
   reset();
+}
+
+AmirMachine::~AmirMachine() {
+  for (vams_op_state& s : ops_) vams_op_state_free(&s);
+  for (vams_op_state& s : opsNext_) vams_op_state_free(&s);
 }
 
 void AmirMachine::reset() {
@@ -58,12 +62,16 @@ void AmirMachine::reset() {
   qAccepted_.assign(m_.numStates, 0.0);
   qValid_.assign(m_.numStates, 0);
   memAccepted_.assign(m_.memoryCells(), 0.0);
+  for (const AmirModule::MemoryVar& mv : m_.memory)
+    for (size_t k = 0; k < mv.init.size() && k < mv.count; ++k) memAccepted_[mv.first + k] = mv.init[k];
   mem_ = memAccepted_;
-  ops_.assign(m_.numStates, OpState{});
-  opsNext_ = ops_;
+  for (vams_op_state& s : ops_) vams_op_state_free(&s);
+  for (vams_op_state& s : opsNext_) vams_op_state_free(&s);
   tAccepted_ = 0.0;
   hasAccepted_ = false;
+  vams_ctx_reset(&ctx_);
   strs_ = m_.strings;
+  if (strs_.empty()) strs_.emplace_back();   // handle 0 is the empty string
   for (Probe& pr : probes_) {
     pr.value = 0.0;
     pr.tangent.clear();
@@ -74,9 +82,10 @@ void AmirMachine::accept() {
   qAccepted_ = q_;
   std::fill(qValid_.begin(), qValid_.end(), uint8_t(1));
   memAccepted_ = mem_;
-  ops_ = opsNext_;
+  for (size_t k = 0; k < ops_.size(); ++k) vams_op_state_copy(&ops_[k], &opsNext_[k]);
   tAccepted_ = tEval_;
   hasAccepted_ = true;
+  vams_ctx_accept(&ctx_);
 }
 
 struct AmirMachine::Impl {
@@ -86,7 +95,7 @@ struct AmirMachine::Impl {
   MachineResult& r;
   size_t nU;
   bool tangents;
-  std::string strobeText;   // $strobe prints at the end of the step (LRM 9.4): after everything else of this evaluation
+  vams_step step{};         // where this evaluation is, as the run-time library sees it
   // Per branch-flow unknown: what was contributed to the branch in this pass. Contributions
   // of one kind add up; a contribution of the other kind discards them (LRM 5.6.1.3).
   struct BranchSum {
@@ -123,86 +132,75 @@ struct AmirMachine::Impl {
     for (uint32_t c = list; c != kNone32; c = m.body.insts[c].b) cells.push_back(c);
   }
 
-  FormatArg formatArg(uint32_t cell) const {
+  // One argument as the run-time library takes it (runtime/vams_sim.h).
+  vams_arg argOf(uint32_t cell) const {
     const ir::Inst& a = m.body.insts[cell];
     uint32_t cls = a.c == kNone32 ? 0 : a.c;
-    if (cls & argclass::kNull) return FormatArg::null();
+    vams_arg out{};
+    if (cls & argclass::kNull) {
+      out.kind = VAMS_ARG_NULL;
+      return out;
+    }
     double v = self.val_[cell];
     switch (a.type) {
       case Type::String: {
-        size_t id = static_cast<size_t>(v);
-        return FormatArg::string(id < self.strs_.size() ? std::string_view(self.strs_[id]) : std::string_view(), (cls & argclass::kLiteral) != 0);
+        std::string_view text = stringOf(cell);
+        out.kind = VAMS_ARG_STRING;
+        out.flags = (cls & argclass::kLiteral) ? VAMS_ARG_LITERAL : 0;
+        out.string = vams_str{text.data(), text.size()};
+        break;
       }
       case Type::Integer: {
         uint32_t bits = cls & argclass::kBitsMask;
-        return FormatArg::integer(std::isfinite(v) ? static_cast<int64_t>(v) : 0, static_cast<uint16_t>(bits ? bits : 32), bits == 0 || (cls & argclass::kSigned) != 0);
+        out.kind = VAMS_ARG_INTEGER;
+        out.flags = bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0;
+        out.bits = static_cast<uint16_t>(bits ? bits : 32);
+        out.integer = std::isfinite(v) ? static_cast<int64_t>(v) : 0;
+        out.real = v;
+        break;
       }
-      default: return FormatArg::real(v);
+      default:
+        out.kind = VAMS_ARG_REAL;
+        out.real = v;
+        break;
     }
+    return out;
+  }
+  std::vector<vams_arg> argsOf(const std::vector<uint32_t>& cells) const {
+    std::vector<vams_arg> args;
+    for (uint32_t c : cells) args.push_back(argOf(c));
+    return args;
   }
 
-  void formatIssues(SysTask task, const std::vector<FormatIssue>& issues) {
-    for (const FormatIssue& fi : issues) {
-      std::string what;
-      switch (fi.kind) {
-        case FormatIssue::MissingArgument: what = std::string("conversion `%") + fi.conversion + "` has no argument"; break;
-        case FormatIssue::ExtraArgument: what = "more arguments than the format string has conversions"; break;
-        case FormatIssue::UnknownConversion: what = std::string("`%") + fi.conversion + "` is not a conversion"; break;
-        case FormatIssue::TypeMismatch: what = std::string("conversion `%") + fi.conversion + "` does not match the type of its argument"; break;
-      }
-      r.messages.push_back(std::string(info(task).spelling) + ": " + what);
+  // EXTEND(builtin): a function with an effect, or one that fills variables ($scan$item
+  // hands them out one by one, in the order of the arguments). What each one does is in
+  // the run-time library (ir/runtime_calls.h names the function).
+  void callImpure(uint32_t i, const ir::Inst& inst, const std::vector<uint32_t>& cells) {
+    Builtin b = static_cast<Builtin>(inst.a);
+    std::vector<double>& val = self.val_;
+    vams_ctx* ctx = &self.ctx_;
+    if (b == Builtin::ScanItem) {
+      uint32_t k = cells.empty() ? 0 : static_cast<uint32_t>(val[cells[0]]);
+      if (k >= ctx->scanned.size()) return;
+      if (inst.type == Type::String) val[i] = static_cast<double>(internString(view(vams_sys_scan_string(ctx, k))));
+      else if (inst.type == Type::Integer) val[i] = static_cast<double>(vams_sys_scan_integer(ctx, k));
+      else val[i] = vams_sys_scan_real(ctx, k);
+      return;
     }
+    RuntimeFn fn = runtimeFn(b);
+    std::vector<vams_arg> args = argsOf(cells);
+    if (fn.strFn) val[i] = static_cast<double>(internString(view(fn.strFn(ctx, args.data(), static_cast<uint32_t>(args.size())))));
+    else if (fn.fn) val[i] = fn.fn(ctx, args.data(), static_cast<uint32_t>(args.size()));
   }
 
-  std::string where() const { return p.reportAt.empty() ? std::string() : " (at " + std::string(p.reportAt) + ")"; }
-
-  // EXTEND(systask): what a new system task does in the analog reference interpreter.
+  // EXTEND(systask): a task is executed by its group's function of the run-time library
+  // (ir/runtime_calls.h); a new group gets its function there.
   void sysTask(const ir::Inst& inst) {
-    SysTask task = static_cast<SysTask>(inst.a);
-    const SysTaskInfo& ti = info(task);
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
-    std::vector<FormatArg> args;
-    for (uint32_t c : cells) args.push_back(formatArg(c));
-    FormatOptions fo;
-    fo.radix = ti.radix;
-    fo.hierName = self.hierName;
-    std::string library = "work." + std::string(self.names_.str(m.name));
-    fo.libraryCell = library;
-    std::vector<FormatIssue> issues;
-    switch (ti.kind) {
-      case SysTaskKind::Display: {
-        std::string line;
-        formatDisplay(args, fo, line, &issues);
-        bool write = task == SysTask::Write || task == SysTask::WriteB || task == SysTask::WriteO || task == SysTask::WriteH;
-        if (!write) line += '\n';
-        bool strobe = task == SysTask::Strobe || task == SysTask::StrobeB || task == SysTask::StrobeO || task == SysTask::StrobeH;
-        if (task == SysTask::Debug) r.debugText += line;
-        else if (strobe) strobeText += line;
-        else r.text += line;
-        break;
-      }
-      case SysTaskKind::Severity: {
-        // $fatal's first argument is its finish number (LRM 9.7.3), not part of the message.
-        std::span<const FormatArg> message(args);
-        if (task == SysTask::Fatal && !message.empty()) message = message.subspan(1);
-        std::string line = task == SysTask::Fatal ? "fatal: " : task == SysTask::Error ? "error: " : task == SysTask::Warning ? "warning: " : "info: ";
-        formatDisplay(message, fo, line, &issues);
-        r.text += line + where() + "\n";
-        if (task == SysTask::Fatal) r.fatal = true;
-        if (task == SysTask::Error) ++r.errors;
-        break;
-      }
-      case SysTaskKind::Control: {
-        // The argument is what to print (LRM 9.7.1, table 9-25): 0 nothing, 1 (the
-        // default) the time and the location, 2 statistics as well.
-        (task == SysTask::Finish ? r.finish : r.stop) = true;
-        double level = cells.empty() ? 1.0 : self.val_[cells[0]];
-        if (level >= 1.0) r.text += std::string(ti.spelling) + " called in `" + self.hierName + "`" + where() + "\n";
-        break;
-      }
-    }
-    formatIssues(task, issues);
+    std::vector<vams_arg> args = argsOf(cells);
+    RuntimeTask task = runtimeTask(static_cast<SysTask>(inst.a));
+    if (task.fn) task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
   }
 
   void run() {
@@ -216,19 +214,32 @@ struct AmirMachine::Impl {
     r.text.clear();
     r.debugText.clear();
     r.messages.clear();
-    r.finish = r.stop = r.fatal = false;
+    r.finish = r.stop = r.fatal = r.discontinuity = false;
     r.errors = 0;
+    r.boundStep = INFINITY;
     r.failure.clear();
     r.values.clear();
     r.executed.clear();
     r.contributions.clear();
     r.jacInsts.clear();
     if (self.trace) r.executed.assign(n, 0);
-    strobeText.clear();
     self.mem_ = self.memAccepted_;
     self.memTan_.assign(tangents ? self.mem_.size() * nU : 0, 0.0);
-    self.opsNext_ = self.ops_;
+    for (size_t k = 0; k < self.ops_.size(); ++k) vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
     self.tEval_ = p.abstime;
+    step.abstime = p.abstime;
+    step.dt = p.dt;
+    step.t_accepted = self.tAccepted_;
+    step.temperature = p.temperature;
+    step.has_accepted = self.hasAccepted_;
+    step.initial_step = p.initialStep;
+    step.final_step = p.finalStep;
+    step.analysis = static_cast<uint8_t>(p.analysis);
+    step.iteration = p.iteration;
+    self.ctx_.hierName = self.hierName;
+    self.ctx_.reportAt = p.reportAt;
+    self.ctx_.analysisName = p.analysisName;
+    vams_ctx_begin(&self.ctx_, &step);
     branch.assign(m.flows.size(), BranchSum{});
     probeSums = self.probes_;
     for (Probe& pr : probeSums) {
@@ -300,7 +311,7 @@ struct AmirMachine::Impl {
           case AOp::SysQuery:
             switch (static_cast<Builtin>(inst.a)) {
               case Builtin::Temperature: val[i] = p.temperature; break;
-              case Builtin::Vt: val[i] = kBoltzmann * p.temperature / kCharge; break;
+              case Builtin::Vt: val[i] = vams_sys_vt(p.temperature); break;
               case Builtin::Abstime: val[i] = p.abstime; break;
               default: val[i] = 0.0; break;
             }
@@ -462,20 +473,14 @@ struct AmirMachine::Impl {
     return id < self.strs_.size() ? std::string_view(self.strs_[id]) : std::string_view();
   }
 
-  // analysis("name", ...): LRM 4.6.1, table 4-18. The kinds of the runner map onto the
-  // table's columns: a dc analysis is "dc" and "static"; the operating point a transient
-  // starts from is "tran", "ic" and "static"; a transient point is "tran".
-  bool analysisIs(std::string_view name) const {
-    switch (p.analysis) {
-      case AnalysisKind::Static: return name == "static";
-      case AnalysisKind::Ic: return name == "ic" || name == "static" || name == "tran";
-      case AnalysisKind::Nodeset: return name == "nodeset" || name == "static";
-      case AnalysisKind::Dc: return name == "dc" || name == "static";
-      case AnalysisKind::Tran: return name == "tran";
-      case AnalysisKind::Ac: return name == "ac";
-      case AnalysisKind::Noise: return name == "noise";
+  // The string arguments of a call, as the run-time library takes them.
+  std::vector<vams_str> namesOf(const std::vector<uint32_t>& cells) const {
+    std::vector<vams_str> names;
+    for (uint32_t c : cells) {
+      std::string_view text = stringOf(c);
+      names.push_back(vams_str{text.data(), text.size()});
     }
-    return false;
+    return names;
   }
 
   // EXTEND(builtin): the meaning of a pure built-in that is not compiled as `call`.
@@ -501,38 +506,19 @@ struct AmirMachine::Impl {
       return;
     }
     switch (b) {
-      case Builtin::Vt: val[i] = kBoltzmann * arg(0, p.temperature) / kCharge; return;
+      case Builtin::Vt: val[i] = vams_sys_vt(arg(0, p.temperature)); return;
       case Builtin::Temperature: val[i] = p.temperature; return;
       case Builtin::Abstime:
       case Builtin::Realtime: val[i] = p.abstime; return;
-      case Builtin::Analysis:
-        for (uint32_t c : cells)
-          if (analysisIs(stringOf(c))) val[i] = 1.0;
-        return;
-      case Builtin::Simparam: {
-        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
-        for (const auto& [key, value] : self.simparams)
-          if (key == name) {
-            val[i] = value;
-            return;
-          }
-        if (cells.size() > 1) {
-          val[i] = val[cells[1]];
-          return;
-        }
-        r.failure = "$simparam: the simulator has no parameter \"" + std::string(name) + "\" and the call gives no default";
+      case Builtin::Analysis: {
+        std::vector<vams_str> names = namesOf(cells);
+        val[i] = vams_sys_analysis(&step, names.data(), static_cast<uint32_t>(names.size()));
         return;
       }
-      case Builtin::SimparamStr: {
-        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
-        for (const auto& [key, value] : self.simparamStrings)
-          if (key == name) {
-            val[i] = static_cast<double>(internString(value));
-            return;
-          }
-        r.failure = "$simparam$str: the simulator has no string parameter \"" + std::string(name) + "\"";
+      case Builtin::Simparam:
+      case Builtin::SimparamStr:   // asks the simulator: the context holds its answers
+        callImpure(i, inst, cells);
         return;
-      }
       case Builtin::ParamGiven: {
         size_t index = static_cast<size_t>(arg(0, 0.0));
         val[i] = index < self.paramGiven.size() && self.paramGiven[index] ? 1.0 : 0.0;
@@ -550,9 +536,9 @@ struct AmirMachine::Impl {
       case Builtin::Yposition:
       case Builtin::Angle: val[i] = 0.0; return;
       // Small-signal sources: zero in every large-signal analysis (LRM 4.6.3, 4.6.4).
-      case Builtin::AcStim:
-      case Builtin::WhiteNoise:
-      case Builtin::FlickerNoise: val[i] = 0.0; return;
+      case Builtin::AcStim: val[i] = vams_op_ac_stim(&step, nullptr, 0); return;
+      case Builtin::WhiteNoise: val[i] = vams_op_white_noise(&step, nullptr, 0); return;
+      case Builtin::FlickerNoise: val[i] = vams_op_flicker_noise(&step, nullptr, 0); return;
       default: val[i] = 0.0; return;
     }
   }
@@ -564,206 +550,52 @@ struct AmirMachine::Impl {
     return static_cast<uint32_t>(self.strs_.size() - 1);
   }
 
-  // EXTEND(builtin): the meaning of an analog operator or event function. `st` is the
-  // state the operator leaves for the next point; `acc` what the last accepted point left.
+  // EXTEND(builtin): an analog operator or event function is executed by its function of
+  // the run-time library (ir/runtime_calls.h): it reads the state the last accepted point
+  // left at this site and writes the state this evaluation leaves.
   void callOp(uint32_t i, const ir::Inst& inst) {
     Builtin b = static_cast<Builtin>(inst.a);
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
-    auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
-    const OpState& acc = self.ops_[inst.c];
-    OpState& st = self.opsNext_[inst.c];
-    st.valid = true;
-    const bool stepping = p.dt > 0.0 && acc.valid;   // a transient step from an accepted point
-    // d(result)/dx = k * d(argument 0)/dx
-    auto follow = [&](double k) {
-      if (!tangents || cells.empty() || k == 0.0) return;
-      const double* from = T(cells[0]);
-      double* to = T(i);
-      for (size_t u = 0; u < nU; ++u) to[u] = k * from[u];
-    };
+    if (info(b).cls == BuiltinClass::Impure) return callImpure(i, inst, cells);
+    const vams_op_state* acc = &self.ops_[inst.c];
+    vams_op_state* next = &self.opsNext_[inst.c];
     switch (b) {
-      // ---- events (LRM 5.10) ------------------------------------------------------------------
       case Builtin::InitialStep:
       case Builtin::FinalStep: {
-        bool flag = b == Builtin::InitialStep ? p.initialStep : p.finalStep;
-        bool named = cells.empty();
-        for (uint32_t c : cells) named = named || analysisIs(stringOf(c));
-        val[i] = flag && named ? 1.0 : 0.0;
-        return;
-      }
-      case Builtin::Cross: {   // the expression goes through zero between two transient points (LRM 5.10.3.1)
-        double x = arg(0, 0.0), dir = arg(1, 0.0), enable = arg(4, 1.0);
-        st.a = x;
-        bool rising = stepping && acc.a < 0.0 && x >= 0.0, falling = stepping && acc.a > 0.0 && x <= 0.0;
-        val[i] = enable != 0.0 && ((rising && dir >= 0.0) || (falling && dir <= 0.0)) ? 1.0 : 0.0;
-        return;
-      }
-      case Builtin::Above: {   // the expression becomes non-negative; also at the first point of any analysis (LRM 5.10.3.2)
-        double x = arg(0, 0.0), enable = arg(3, 1.0);
-        st.a = x;
-        val[i] = enable != 0.0 && x >= 0.0 && (!acc.valid || acc.a < 0.0) ? 1.0 : 0.0;
-        return;
-      }
-      case Builtin::Timer: {   // at start_time, and every period after it (LRM 5.10.3.3)
-        double start = arg(0, 0.0), period = arg(1, 0.0), enable = arg(3, 1.0);
-        auto eventsUpTo = [&](double t) -> double {
-          double tol = 1e-12 * std::max(1.0, std::fabs(t));
-          if (t < start - tol) return 0.0;
-          return period > 0.0 ? std::floor((t - start) / period + 1e-9) + 1.0 : 1.0;
-        };
-        double now = eventsUpTo(p.abstime);
-        bool fire;
-        if (self.hasAccepted_ && p.dt > 0.0) {
-          fire = now > eventsUpTo(self.tAccepted_);
-        } else {   // no step to look back over: an event time must be this very point
-          double tol = 1e-12 * std::max(1.0, std::fabs(p.abstime));
-          double last = period > 0.0 && now > 0.0 ? start + (now - 1.0) * period : start;
-          fire = now > 0.0 && std::fabs(p.abstime - last) <= tol;
-        }
-        val[i] = enable != 0.0 && fire ? 1.0 : 0.0;
-        return;
-      }
-      case Builtin::Absdelta: val[i] = 0.0; return;
-      // ---- analog operators (LRM 4.5) -------------------------------------------------------
-      case Builtin::Idt:
-      case Builtin::Idtmod: {
-        // Backward Euler: y(t) = y(t - dt) + dt x(t). A static solve yields the initial condition.
-        double x = arg(0, 0.0), ic = arg(1, 0.0);
-        bool reset = b == Builtin::Idt && arg(2, 0.0) != 0.0;
-        double y = stepping && !reset ? acc.a + p.dt * x : ic;
-        if (stepping && !reset) follow(p.dt);
-        if (b == Builtin::Idtmod && cells.size() > 2) {
-          double modulus = arg(2, 0.0), offset = arg(3, 0.0);
-          if (modulus > 0.0) {
-            double w = std::fmod(y - offset, modulus);
-            if (w < 0.0) w += modulus;
-            y = offset + w;
-          }
-        }
-        st.a = y;
-        val[i] = y;
+        std::vector<vams_str> names = namesOf(cells);
+        uint32_t n = static_cast<uint32_t>(names.size());
+        val[i] = b == Builtin::InitialStep ? vams_op_initial_step(&step, names.data(), n) : vams_op_final_step(&step, names.data(), n);
         return;
       }
       case Builtin::Ddx: {   // argument 1 is the index of the unknown (lowering put it there)
-        size_t unknown = static_cast<size_t>(arg(1, 0.0));
+        size_t unknown = cells.size() > 1 ? static_cast<size_t>(val[cells[1]]) : SIZE_MAX;
         val[i] = tangents && unknown < nU && !cells.empty() ? T(cells[0])[unknown] : 0.0;
         return;   // the derivative of a derivative is not tracked: it is taken as constant
       }
-      case Builtin::Absdelay: {
-        double x = arg(0, 0.0), td = std::max(0.0, arg(1, 0.0));
-        st.hist = acc.hist;
-        st.hist.push_back(p.abstime);
-        st.hist.push_back(x);
-        if (!stepping || td <= 0.0) {
-          val[i] = x;
-          follow(1.0);
-          return;
-        }
-        double tq = p.abstime - td;
-        const std::vector<double>& hs = st.hist;   // (time, value) pairs, ascending
-        size_t n = hs.size() / 2;
-        if (tq <= hs[0]) {
-          val[i] = hs[1];   // before the history starts: the first value
-          return;
-        }
-        for (size_t k = 1; k < n; ++k) {
-          double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
-          if (tq > t1 && k + 1 < n) continue;
-          double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
-          val[i] = hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
-          if (k + 1 == n) follow(f);   // interpolating towards the current point
-          return;
-        }
-        val[i] = x;
-        return;
-      }
-      case Builtin::Transition: {
-        // A piecewise-constant input becomes a piecewise-linear output: a change of the
-        // input seen at this point starts a ramp `td` later that takes the rise or the
-        // fall time (LRM 4.5.8). State: a = the input last seen, b = the output before
-        // the first scheduled ramp, hist = ramps as (start, end, target) triples.
-        double x = arg(0, 0.0), td = std::max(0.0, arg(1, 0.0)), rise = std::max(0.0, arg(2, 0.0)), fall = cells.size() > 3 ? std::max(0.0, arg(3, 0.0)) : rise;
-        auto outputAt = [](const OpState& s, double t) {
-          double y = s.b;
-          for (size_t k = 0; k + 3 <= s.hist.size(); k += 3) {
-            double t0 = s.hist[k], t1 = s.hist[k + 1], target = s.hist[k + 2];
-            if (t < t0) break;
-            y = t >= t1 || t1 <= t0 ? target : y + (target - y) * (t - t0) / (t1 - t0);
-            if (t < t1) break;
-          }
-          return y;
-        };
-        if (!stepping) {   // a static solve, or the first point: the output is the input
-          st.a = x;
-          st.b = x;
-          st.hist.clear();
-          val[i] = x;
-          follow(1.0);
-          return;
-        }
-        st = acc;
-        st.valid = true;
-        if (x != acc.a) {
-          // Ramps that have not started by the time the new one does are cancelled; the
-          // new ramp leaves from wherever the output is then.
-          double t0 = p.abstime + td;
-          OpState kept;
-          kept.b = acc.b;
-          for (size_t k = 0; k + 3 <= acc.hist.size(); k += 3)
-            if (acc.hist[k] < t0) kept.hist.insert(kept.hist.end(), acc.hist.begin() + static_cast<std::ptrdiff_t>(k), acc.hist.begin() + static_cast<std::ptrdiff_t>(k) + 3);
-          double from = outputAt(kept, t0);
-          // A ramp still in progress at t0 is cut there.
-          for (size_t k = 0; k + 3 <= kept.hist.size(); k += 3)
-            if (kept.hist[k + 1] > t0) {
-              kept.hist[k + 1] = t0;
-              kept.hist[k + 2] = from;
-            }
-          double duration = x > from ? rise : fall;
-          kept.hist.push_back(t0);
-          kept.hist.push_back(t0 + duration);
-          kept.hist.push_back(x);
-          st.hist = kept.hist;
-          st.b = kept.b;
-          st.a = x;
-        }
-        val[i] = outputAt(st, p.abstime);
-        return;
-      }
-      case Builtin::Slew: {   // the output follows the input no faster than the given rates (LRM 4.5.9)
-        double x = arg(0, 0.0);
-        double up = cells.size() > 1 ? arg(1, 0.0) : INFINITY;
-        double down = cells.size() > 2 ? arg(2, 0.0) : -up;
-        double y = x;
-        bool limited = false;
-        if (stepping) {
-          double hi = acc.a + p.dt * std::fabs(up), lo = acc.a - p.dt * std::fabs(down);
-          if (std::isfinite(up) && up != 0.0 && y > hi) y = hi, limited = true;
-          if (std::isfinite(down) && down != 0.0 && y < lo) y = lo, limited = true;
-        }
-        st.a = y;
-        val[i] = y;
-        if (!limited) follow(1.0);
-        return;
-      }
-      case Builtin::LastCrossing: {   // the time of the last zero crossing; negative before the first (LRM 4.5.10)
-        double x = arg(0, 0.0), dir = arg(1, 0.0);
-        st.a = x;
-        st.b = acc.valid ? acc.b : -1.0;
-        bool rising = stepping && acc.a < 0.0 && x >= 0.0, falling = stepping && acc.a > 0.0 && x <= 0.0;
-        if ((rising && dir >= 0.0) || (falling && dir <= 0.0))
-          st.b = self.tAccepted_ + (p.abstime - self.tAccepted_) * (x != acc.a ? (0.0 - acc.a) / (x - acc.a) : 1.0);
-        val[i] = st.b;
-        return;
-      }
-      case Builtin::Limit:   // limiting is a matter between the model and the solver's iteration: the value is the access itself
-        val[i] = arg(0, 0.0);
-        follow(1.0);
-        return;
-      default:
-        val[i] = 0.0;
-        return;
+      default: break;
+    }
+    RuntimeOp op = runtimeOp(b);
+    if (!op.fn) {
+      val[i] = 0.0;
+      return;
+    }
+    // Numeric arguments in source order; an omitted one is NaN.
+    std::vector<double> args, partials(cells.size(), 0.0);
+    for (uint32_t c : cells) {
+      const ir::Inst& a = m.body.insts[c];
+      bool omitted = a.c != kNone32 && (a.c & argclass::kNull);
+      args.push_back(omitted || a.type == Type::String ? std::nan("") : val[c]);
+    }
+    uint32_t n = static_cast<uint32_t>(args.size());
+    val[i] = op.fn(&step, acc, next, args.data(), n, partials.data());
+    if (!tangents) return;
+    double* to = T(i);
+    for (size_t k = 0; k < cells.size(); ++k) {
+      if (partials[k] == 0.0) continue;
+      const double* from = T(cells[k]);
+      for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
     }
   }
 
@@ -837,7 +669,19 @@ struct AmirMachine::Impl {
       if (tangents && bs.tangent.size() == nU)
         for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] -= bs.tangent[u];
     }
-    r.text += strobeText;
+    // What the tasks did, from the context: text (strobes last), flags, warnings.
+    vams_ctx& ctx = self.ctx_;
+    vams_ctx_end(&ctx);
+    r.text = ctx.text;
+    r.debugText = ctx.debugText;
+    r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
+    r.finish = ctx.finish;
+    r.stop = ctx.stop;
+    r.fatal = ctx.fatal;
+    r.discontinuity = ctx.discontinuity;
+    r.errors = ctx.errors;
+    r.boundStep = ctx.boundStep;
+    if (r.failure.empty()) r.failure = ctx.failure;
     if (self.trace) r.values = self.val_;
   }
 };

@@ -1,0 +1,100 @@
+warning[VA0315]: variable `state` is never read
+ --> tests/sema/analog_functions.va:8:8
+  |
+8 |   real state, tbl[0:2], y;          //~ WARN VA0315
+  |        ^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+error[VA0614]: an analog function cannot use variable `state`
+  --> tests/sema/analog_functions.va:19:13
+   |
+19 |       bad = state * x;                //~ ERROR VA0614
+   |             ^^^^^ declared in the module, outside the function
+   |
+   = help: an analog function sees its own arguments and variables, and the module's parameters; pass the value in as an argument
+
+error[VA0614]: an analog function cannot use branch access `V`
+  --> tests/sema/analog_functions.va:20:13
+   |
+20 |       bad = V(p, n);                  //~ ERROR VA0614
+   |             ^^^^^^ an analog function cannot read or drive the module's nets
+   |
+   = help: read the signal in the analog block and pass its value in as an argument
+
+error[VA0614]: an analog function cannot use analog operator `ddt`
+  --> tests/sema/analog_functions.va:21:13
+   |
+21 |       bad = ddt(x);                   //~ ERROR VA0614
+   |             ^^^ not allowed in the body of an analog function
+
+error[VA0614]: an analog function cannot use function `bad`
+  --> tests/sema/analog_functions.va:22:13
+   |
+22 |       bad = bad(x);                   //~ ERROR VA0614
+   |             ^^^ an analog function cannot call itself
+
+error[VA0614]: an analog function cannot use an event control `@`
+  --> tests/sema/analog_functions.va:23:7
+   |
+23 |       @(initial_step) bad = 1.0;      //~ ERROR VA0614
+   |       ^ not allowed in the body of an analog function
+
+error[VA0301]: redefinition of variable `inner`
+  --> tests/sema/analog_functions.va:38:12
+   |
+38 |       real inner;                     //~ ERROR VA0301
+   |            ^^^^^ already declared in this block
+
+warning[VA0315]: variable `inner` is never read
+  --> tests/sema/analog_functions.va:38:12
+   |
+38 |       real inner;                     //~ ERROR VA0301
+   |            ^^^^^ declared here
+   |
+   = help: remove it, or check for a misspelled use
+
+error[VA0302]: cannot find name `inner` in this scope
+  --> tests/sema/analog_functions.va:43:9
+   |
+43 |     y = inner;                        //~ ERROR VA0302
+   |         ^^^^^ not declared
+
+error[VA0309]: `scale` takes 1 argument(s), but 2 were given
+  --> tests/sema/analog_functions.va:44:26
+   |
+10 |   analog function real scale;
+   |                        ----- function declared here
+  ...
+44 |     y = scale(V(p, n)) + scale(1.0, 2.0);   //~ ERROR VA0309
+   |                          ^^^^^^^^^^^^^^ wrong number of arguments
+
+error[VA0307]: cannot assign to expression `2.0`
+  --> tests/sema/analog_functions.va:45:34
+   |
+26 |   analog function real out2;
+   |                        ---- function declared here
+  ...
+45 |     y = out2(1.0, y) + out2(1.0, 2.0);      //~ ERROR VA0307
+   |                                  ^^^ an `output` or `inout` argument must be a variable
+
+error[VA0311]: array `tbl` cannot be used as a value
+  --> tests/sema/analog_functions.va:46:18
+   |
+46 |     y = tbl[k] + tbl;                 //~ ERROR VA0311
+   |                  ^^^ an array is read one element at a time
+   |
+   = help: write `tbl[i]`
+
+error[VA0311]: function `scale` cannot be used as a value
+  --> tests/sema/analog_functions.va:47:9
+   |
+47 |     y = scale;                        //~ ERROR VA0311
+   |         ^^^^^ a function is called with its arguments in parentheses
+
+error[VA0615]: a case statement can have only one `default`
+  --> tests/sema/analog_functions.va:51:7
+   |
+51 |       default: y = 3.0;               //~ ERROR VA0615
+   |       ^^^^^^^^^^^^^^^^ a second `default`
+

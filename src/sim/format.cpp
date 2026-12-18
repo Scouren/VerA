@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace vams {
 namespace {
@@ -343,6 +344,109 @@ std::string unescapeString(std::string_view s) {
     }
   }
   return out;
+}
+
+std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed) {
+  std::vector<ScanItem> items;
+  size_t at = 0;
+  auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
+  auto skipSpace = [&] {
+    while (at < in.size() && space(in[at])) ++at;
+  };
+  auto done = [&] {
+    if (consumed) *consumed = at;
+    return items;
+  };
+  for (size_t i = 0; i < f.size(); ++i) {
+    char c = f[i];
+    if (space(c)) {
+      skipSpace();
+      continue;
+    }
+    if (c != '%') {
+      if (at >= in.size() || in[at] != c) return done();
+      ++at;
+      continue;
+    }
+    if (++i >= f.size()) return done();
+    bool suppress = f[i] == '*';
+    if (suppress && ++i >= f.size()) return done();
+    size_t width = 0;
+    while (i < f.size() && isDigit(f[i])) width = width * 10 + static_cast<size_t>(f[i++] - '0');
+    if (i >= f.size()) return done();
+    char conv = f[i] >= 'A' && f[i] <= 'Z' ? static_cast<char>(f[i] - 'A' + 'a') : f[i];
+    if (conv == '%') {
+      skipSpace();
+      if (at >= in.size() || in[at] != '%') return done();
+      ++at;
+      continue;
+    }
+    if (conv != 'c') skipSpace();   // "for all descriptors except c, white space leading an input field is ignored"
+    size_t limit = width ? std::min(in.size(), at + width) : in.size();
+    ScanItem item;
+    size_t start = at;
+    switch (conv) {
+      case 'd': case 'h': case 'x': case 'o': case 'b': {
+        int base = conv == 'd' ? 10 : conv == 'o' ? 8 : conv == 'b' ? 2 : 16;
+        bool negative = false;
+        if (at < limit && (in[at] == '-' || in[at] == '+')) negative = in[at++] == '-';
+        size_t digits = at;
+        uint64_t v = 0;
+        for (; at < limit; ++at) {
+          char ch = in[at];
+          int d = isDigit(ch) ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : ch == '_' ? -2 : -1;
+          if (d == -2 && at > digits) continue;
+          if (d < 0 || d >= base) break;
+          v = v * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+        }
+        if (at == digits) {
+          at = start;
+          return done();
+        }
+        item.kind = ScanItem::Integer;
+        item.i = negative ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+        break;
+      }
+      case 'f': case 'e': case 'g': case 'r': {
+        std::string text(in.substr(at, limit - at));
+        char* end = nullptr;
+        double v = std::strtod(text.c_str(), &end);
+        size_t used = static_cast<size_t>(end - text.c_str());
+        if (used == 0) return done();
+        at += used;
+        if (conv == 'r' && at < limit) {   // a scale factor of LRM 2.6.2
+          static const struct {
+            char letter;
+            double scale;
+          } kScale[] = {{'T', 1e12}, {'G', 1e9}, {'M', 1e6}, {'K', 1e3}, {'k', 1e3}, {'m', 1e-3}, {'u', 1e-6}, {'n', 1e-9}, {'p', 1e-12}, {'f', 1e-15}, {'a', 1e-18}};
+          for (const auto& sc : kScale)
+            if (in[at] == sc.letter) {
+              v *= sc.scale;
+              ++at;
+              break;
+            }
+        }
+        item.kind = ScanItem::Real;
+        item.r = v;
+        break;
+      }
+      case 's':
+        while (at < limit && !space(in[at])) ++at;
+        if (at == start) return done();
+        item.kind = ScanItem::String;
+        item.s = std::string(in.substr(start, at - start));
+        break;
+      case 'c':
+        if (at >= in.size()) return done();
+        item.kind = ScanItem::Integer;
+        item.i = static_cast<unsigned char>(in[at++]);
+        break;
+      default:
+        return done();
+    }
+    if (!suppress) items.push_back(std::move(item));
+  }
+  return done();
 }
 
 std::string formatEngineering(double value, const FormatSpec* spec) {

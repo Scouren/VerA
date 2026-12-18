@@ -15,6 +15,7 @@
 #define VAMS_BUILTIN_CASE_SysFunc(name) case Builtin::name:
 #define VAMS_BUILTIN_CASE_Event(name) case Builtin::name:
 #define VAMS_BUILTIN_CASE_Noise(name) case Builtin::name:
+#define VAMS_BUILTIN_CASE_Impure(name) case Builtin::name:
 #define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs) VAMS_BUILTIN_CASE_##cls(name)
 #include "vams/defs/builtins.def"
 #undef VAMS_BUILTIN_CASE_Math
@@ -23,4 +24,5 @@
 #undef VAMS_BUILTIN_CASE_SysFunc
 #undef VAMS_BUILTIN_CASE_Event
 #undef VAMS_BUILTIN_CASE_Noise
+#undef VAMS_BUILTIN_CASE_Impure
 case Builtin::Count_:

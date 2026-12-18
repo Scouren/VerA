@@ -1,0 +1,68 @@
+//@ args: --run
+// Statements of an analog block (LRM 5.8, 5.9): for, while, repeat, case (the first
+// matching item runs), arrays, a variable with an initial value (it has that value
+// until the block assigns it), a variable declared in a named block, and analog
+// functions with input, output and inout arguments (LRM 4.7).
+//! sweep V(p) = 0.5, 2.0
+//! print none
+`include "disciplines.vams"
+module control_flow(p, n);
+  inout p, n;
+  electrical p, n;
+  real acc, values[0:3], r, down[3:1];
+  real start = 2.5;
+  integer i, k, fact;
+  analog function real cube;
+    input x;
+    real x;
+    cube = x * x * x;
+  endfunction
+  analog function integer divide;
+    input a, b;
+    output q, rem;
+    integer a, b, q, rem;
+    begin
+      q = a / b;
+      rem = a - q * b;
+      divide = q * 100 + rem;
+    end
+  endfunction
+  analog function real bump;
+    inout total;
+    input by;
+    real total, by, unset;
+    begin
+      total = total + by + unset;   // a local of a function starts at zero on every call
+      unset = 99.0;
+      bump = total;
+    end
+  endfunction
+  analog begin : top
+    real local;
+    acc = 0.0;
+    for (i = 0; i < 4; i = i + 1) begin
+      values[i] = i * V(p, n);
+      acc = acc + values[i];
+    end
+    fact = 1;
+    k = 5;
+    while (k > 1) begin
+      fact = fact * k;
+      k = k - 1;
+    end
+    repeat (3) acc = acc + 1.0;
+    case (fact)
+      1, 2: r = -1.0;
+      120: r = 12.0;
+      120: r = 13.0;
+      default: r = 0.0;
+    endcase
+    down[3] = 30.0;
+    down[1] = 10.0;
+    local = cube(V(p, n)) + cube(2.0);
+    $strobe("acc=%g fact=%0d r=%g values[2]=%g down=%g,%g local=%g start=%g", acc, fact, r, values[2], down[3], down[1], local, start);
+    $strobe("divide=%0d q=%0d rem=%0d bump=%g,%g acc=%g", divide(17, 5, i, k), i, k, bump(acc, 1.0), bump(acc, 1.0), acc);
+    start = start + 1.0;
+    I(p, n) <+ acc + cube(V(p, n));
+  end
+endmodule

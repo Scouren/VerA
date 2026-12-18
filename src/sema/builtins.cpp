@@ -138,6 +138,23 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::Simparam: return index == 0 ? ArgKind::String : ArgKind::Real;
     case Builtin::SimparamStr: return ArgKind::String;
     case Builtin::ParamGiven: return ArgKind::Param;
+    case Builtin::SFormat: return index == 0 ? ArgKind::String : ArgKind::Any;
+    case Builtin::SWrite: return ArgKind::Any;
+    case Builtin::SScanf: return index < 2 ? ArgKind::String : ArgKind::Output;
+    case Builtin::Fscanf: return index == 0 ? ArgKind::Integer : index == 1 ? ArgKind::String : ArgKind::Output;
+    case Builtin::Fopen: return ArgKind::String;
+    case Builtin::Fgets: return index == 0 ? ArgKind::OutputString : ArgKind::Integer;
+    case Builtin::Ferror: return index == 0 ? ArgKind::Integer : ArgKind::OutputString;
+    case Builtin::Feof:
+    case Builtin::Ftell:
+    case Builtin::Fseek:
+    case Builtin::Rewind:
+    case Builtin::ScanItem: return ArgKind::Integer;
+    case Builtin::Random:
+    case Builtin::Arandom: return ArgKind::Any;
+    case Builtin::RdistUniform:
+    case Builtin::RdistNormal:
+    case Builtin::RdistExponential: return index == 0 ? ArgKind::Any : ArgKind::Real;
     case Builtin::PortConnected: return ArgKind::Port;
     default: return ArgKind::Real;
   }
@@ -155,7 +172,18 @@ bool builtinReturnsInteger(Builtin b) {
     case Builtin::Cross:
     case Builtin::Above:
     case Builtin::Timer:
-    case Builtin::Absdelta: return true;
+    case Builtin::Absdelta:
+    case Builtin::SScanf:
+    case Builtin::Fopen:
+    case Builtin::Fgets:
+    case Builtin::Fscanf:
+    case Builtin::Feof:
+    case Builtin::Ftell:
+    case Builtin::Fseek:
+    case Builtin::Rewind:
+    case Builtin::Ferror:
+    case Builtin::Random:
+    case Builtin::Arandom: return true;
     default: return false;
   }
 }

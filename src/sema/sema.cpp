@@ -9,16 +9,22 @@
 
 namespace vams {
 namespace {
+// "an integer", "a real": a type with its article, for messages.
+std::string aType(Type t) {
+  std::string_view name = typeName(t);
+  bool vowel = !name.empty() && std::string_view("aeiou").find(name[0]) != std::string_view::npos;
+  return std::string(vowel ? "an " : "a ") + std::string(name);
+}
 
 using TK = TokenKind;
 
 struct Entity {
-  enum Kind : uint8_t { Net, Param, Var, Branch, Instance } kind;
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function } kind;
   uint32_t index;
   uint32_t tok;   // declaring token, for "previous declaration here"
 };
 const char* kindName(Entity::Kind k) {
-  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance"};
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function"};
   return names[k];
 }
 
@@ -29,6 +35,7 @@ struct Ctx {
   uint32_t condTok = 0;     // the innermost such `if`
   bool inEvent = false;     // inside the event expression of `@(...)`: event functions are legal here
   uint32_t eventTok = 0;    // the `@` of the enclosing event-controlled statement (0 = none)
+  uint32_t function = kNone32;   // inside the body of this analog function
 };
 
 class Analyzer {
@@ -63,6 +70,232 @@ class Analyzer {
     if (ast_.kind(child) == NodeKind::Ident) return true;
     unimplemented(child);
     return false;
+  }
+
+  // ---- nested scopes: a block or a function body declares names that end with it ---------
+  struct Shadow {
+    Symbol s;
+    bool had;
+    Entity prev;
+  };
+  std::vector<Shadow> shadows_;
+  size_t scopeMark() const { return shadows_.size(); }
+  void declareLocal(Symbol s, Entity e, size_t mark) {
+    for (size_t k = mark; k < shadows_.size(); ++k)
+      if (shadows_[k].s == s) {
+        c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(kindName(e.kind)).arg(str(s)).label("already declared in this block");
+        return;
+      }
+    const Entity* prev = scope_.find(s);
+    shadows_.push_back(Shadow{s, prev != nullptr, prev ? *prev : Entity{Entity::Var, 0, 0}});
+    scope_.insert(s, e);
+  }
+  void leaveScope(size_t mark) {
+    while (shadows_.size() > mark) {
+      const Shadow& sh = shadows_.back();
+      if (sh.had) scope_.insert(sh.s, sh.prev);
+      else scope_.erase(sh.s);
+      shadows_.pop_back();
+    }
+  }
+  HExprId intImm(int32_t v, NodeId n) { return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(v), 0, n); }
+  uint32_t hiddenVar(Type type, NodeId n, uint32_t function) {   // a temporary the compiler needs (a case selector, a repeat count)
+    HVar v;
+    v.type = type;
+    v.node = n;
+    v.read = true;
+    v.function = function;
+    m_.vars.push_back(v);
+    return static_cast<uint32_t>(m_.vars.size() - 1);
+  }
+
+  // The dimensions and the initial value of one declared name (a Declarator's children).
+  void declarator(NodeId d, HVar& v) {
+    if (ast_.kind(d) != NodeKind::Declarator) return;
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    for (uint32_t ch : ast_.list(d)) {
+      NodeId cn(ch);
+      if (ast_.kind(cn) == NodeKind::Range) {
+        if (v.isArray) {   // EXTEND: arrays of more than one dimension
+          unimplemented(cn);
+          continue;
+        }
+        HExprId le = toInt(expr(ast_.lhsNode(cn), cc)), re = toInt(expr(ast_.rhsNode(cn), cc));
+        ConstValue l, r;
+        if (constValue(le, l) && constValue(re, r)) {
+          int64_t n = (l.i > r.i ? l.i - r.i : r.i - l.i) + 1;
+          if (n > (1 << 20)) {
+            c_.diags.report(DiagId::SemaArrayBounds, span(cn)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large");
+            continue;
+          }
+          v.isArray = true;
+          v.left = l.i;
+          v.descending = l.i > r.i;
+          v.count = static_cast<uint32_t>(n);
+        }
+      } else {
+        HExprId init = toType(expr(cn, cc), v.type);
+        ConstValue iv;
+        if (constValue(init, iv)) v.init = convertConst(iv, v.type);
+      }
+    }
+  }
+
+  // `real a, b[0:3], c = 1.0;` at module level, in a block or in a function body.
+  // `mark` is the scope a local name is declared in (SIZE_MAX: the module scope).
+  void varDecl(NodeId n, size_t mark, uint32_t function) {
+    uint32_t mainTok = ast_.mainToken(n);
+    TK k = c_.ts.kind(mainTok);
+    if (k != TK::KwInteger && k != TK::KwReal && k != TK::KwString) {   // time, realtime
+      unimplemented(n);
+      return;
+    }
+    for (uint32_t id : ast_.list(n)) {
+      NodeId d(id);
+      if (ast_.kind(d) != NodeKind::Ident && ast_.kind(d) != NodeKind::Declarator) {
+        unimplemented(d);
+        continue;
+      }
+      uint32_t tok = ast_.mainToken(d);
+      HVar v;
+      v.name = sym(tok);
+      v.type = k == TK::KwInteger ? Type::Integer : k == TK::KwString ? Type::String : Type::Real;
+      v.node = d;
+      v.function = function;
+      // A formal of the function being declared gets its type here (`input x; real x;`).
+      if (function != kNone32)
+        if (const Entity* e = scope_.find(v.name); e && e->kind == Entity::Var && m_.vars[e->index].function == function && !m_.vars[e->index].node.valid()) {
+          m_.vars[e->index].type = v.type;
+          m_.vars[e->index].node = d;
+          declarator(d, m_.vars[e->index]);
+          if (e->index == m_.functions.back().result) m_.functions.back().type = v.type;
+          continue;
+        }
+      declarator(d, v);
+      Entity e{Entity::Var, static_cast<uint32_t>(m_.vars.size()), tok};
+      if (mark != SIZE_MAX) {
+        declareLocal(v.name, e, mark);
+        m_.vars.push_back(v);
+      } else if (declare(v.name, e, "variable")) {
+        m_.vars.push_back(v);
+      }
+    }
+  }
+
+  // ---- analog functions (LRM 4.7) ----------------------------------------------------------
+  // analog function [type] name; input/output/inout a, b; type a, b; locals; statement endfunction
+  // Inside the body the function's name is the variable that holds the result.
+  void functionDecl(NodeId n) {
+    uint32_t nameTok = ast_.mainToken(n);
+    std::span<const uint32_t> children = ast_.list(n);
+    bool analog = false;
+    Type rtype = Type::Real;
+    for (uint32_t ch : children) {
+      NodeId cn = unwrap(NodeId(ch));
+      if (ast_.kind(cn) != NodeKind::Modifier) continue;
+      TK k = c_.ts.kind(ast_.mainToken(cn));
+      if (k == TK::KwAnalog) analog = true;
+      else if (k == TK::KwInteger) rtype = Type::Integer;
+      else if (k != TK::KwReal) unimplemented(cn);
+    }
+    if (!analog) {   // a digital function: the digital track's
+      unimplemented(n);
+      return;
+    }
+    uint32_t fi = static_cast<uint32_t>(m_.functions.size());
+    m_.functions.emplace_back();
+    m_.functions[fi].name = sym(nameTok);
+    m_.functions[fi].type = rtype;
+    m_.functions[fi].node = n;
+    m_.functions[fi].firstVar = static_cast<uint32_t>(m_.vars.size());
+    size_t mark = scopeMark();
+    HVar result;
+    result.name = sym(nameTok);
+    result.type = rtype;
+    result.node = n;
+    result.read = true;
+    result.function = fi;
+    m_.functions[fi].result = static_cast<uint32_t>(m_.vars.size());
+    declareLocal(result.name, Entity{Entity::Var, static_cast<uint32_t>(m_.vars.size()), nameTok}, mark);
+    m_.vars.push_back(result);
+    // Formals first (their type declarations may come in any order after them).
+    for (uint32_t ch : children) {
+      NodeId cn = unwrap(NodeId(ch));
+      if (ast_.kind(cn) != NodeKind::PortDecl) continue;
+      TK k = c_.ts.kind(ast_.mainToken(cn));
+      PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+      for (uint32_t id : ast_.list(cn)) {
+        NodeId d(id);
+        if (ast_.kind(d) != NodeKind::Ident) {
+          unimplemented(d);
+          continue;
+        }
+        HVar v;
+        v.name = sym(ast_.mainToken(d));
+        v.read = true;
+        v.function = fi;   // node stays 0 until its type declaration is seen
+        m_.functions[fi].args.push_back(HFunction::Arg{static_cast<uint32_t>(m_.vars.size()), dir});
+        declareLocal(v.name, Entity{Entity::Var, static_cast<uint32_t>(m_.vars.size()), ast_.mainToken(d)}, mark);
+        m_.vars.push_back(v);
+      }
+    }
+    for (size_t i = 0; i + 1 < children.size(); ++i) {
+      NodeId cn = unwrap(NodeId(children[i]));
+      if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
+      else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
+    }
+    for (const HFunction::Arg& a : m_.functions[fi].args)
+      if (!m_.vars[a.var].node.valid()) m_.vars[a.var].node = n;   // an untyped formal is a real (LRM 4.7.1)
+    Ctx c;
+    c.mode = Ctx::Analog;
+    c.function = fi;
+    if (!children.empty()) m_.functions[fi].body = stmt(NodeId(children.back()), c);
+    m_.functions[fi].numVars = static_cast<uint32_t>(m_.vars.size()) - m_.functions[fi].firstVar;
+    leaveScope(mark);
+    declare(m_.functions[fi].name, Entity{Entity::Function, fi, nameTok}, "function");
+  }
+
+  // A call of an analog function. An argument for an `output` or `inout` formal is a variable.
+  HExprId userCall(NodeId n, uint32_t fi, Ctx& c) {
+    const HFunction f = m_.functions[fi];
+    std::span<const uint32_t> args = ast_.list(n);
+    uint32_t tok = ast_.mainToken(n);
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(c.mode == Ctx::Constant ? DiagId::ConstNotConstant : DiagId::SemaWrongContext, span(n)).arg("a call of analog function `" + str(f.name) + "`")
+          .arg("a digital process");
+      return errorExpr(n);
+    }
+    if (args.size() != f.args.size()) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(text(tok)).arg(std::to_string(f.args.size())).arg(static_cast<long long>(args.size())).label("wrong number of arguments")
+          .secondary(DiagSpan::token(ast_.mainToken(f.node)), "function declared here");
+      for (uint32_t a : args) expr(NodeId(a), c);
+      return errorExpr(n);
+    }
+    std::vector<uint32_t> ids;
+    bool bad = false;
+    for (size_t i = 0; i < args.size(); ++i) {
+      NodeId an = unwrap(NodeId(args[i]));
+      const HVar formal = m_.vars[f.args[i].var];
+      HExprId e;
+      if (f.args[i].dir == PortDir::Input) {
+        e = toType(expr(an, c), formal.type);
+      } else {
+        e = expr(an, c);
+        if (!isError(e) && m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {   // LRM 4.7.2
+          c_.diags.report(DiagId::SemaAssignTarget, span(an)).arg("expression").arg(text(ast_.mainToken(an))).label("an `output` or `inout` argument must be a variable")
+              .secondary(DiagSpan::token(ast_.mainToken(f.node)), "function declared here");
+          e = errorExpr(an);
+        }
+      }
+      bad = bad || isError(e);
+      ids.push_back(e.v);
+    }
+    if (bad) return errorExpr(n);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return add(HOp::UserCall, f.type, fi, x, n);
   }
 
   template <class Names>
@@ -103,7 +336,7 @@ class Analyzer {
   bool numeric(HExprId e) {
     Type t = m_.type(e);
     if (t == Type::Real || t == Type::Integer) return true;
-    if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(std::string("a ") + typeName(t)).label("this is not numeric");
+    if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(aType(t)).label("this is not numeric");
     return false;
   }
   HExprId toReal(HExprId e) {
@@ -120,7 +353,7 @@ class Analyzer {
     if (t == Type::Real) return toReal(e);
     if (t == Type::Integer) return toInt(e);
     if (m_.type(e) == t || isError(e)) return e;
-    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(std::string("a ") + typeName(t)).arg(std::string("a ") + typeName(m_.type(e)));
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(aType(t)).arg(aType(m_.type(e)));
     return errorExpr(m_.nodeOf(e));
   }
 
@@ -183,7 +416,7 @@ class Analyzer {
         HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), c), b = expr(ast_.pairSecond(ast_.rhs(n)), c);
         if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
         Type t = m_.type(a);
-        if (m_.type(a) != m_.type(b)) {
+        if (m_.type(a) != m_.type(b)) {   // a real and an integer: real (two strings stay strings)
           a = toReal(a);
           b = toReal(b);
           t = Type::Real;
@@ -196,6 +429,60 @@ class Analyzer {
       }
       case NodeKind::Call:
         return callExpr(n, c);
+      case NodeKind::BasedLit:
+      case NodeKind::SizedLit: {
+        // 'hFF, 8'b1010_1010, 'sd5: an integer of up to 32 bits without x or z digits.
+        // The value is kept with its width and signedness (they size a display field).
+        std::string_view lit = text(ast_.mainToken(n));
+        size_t at = lit.find('\'') + 1;
+        bool isSigned = at < lit.size() && (lit[at] == 's' || lit[at] == 'S');
+        if (isSigned) ++at;
+        int base = 0;
+        if (at < lit.size()) {
+          char bc = static_cast<char>(lit[at] | 0x20);
+          base = bc == 'h' ? 16 : bc == 'd' ? 10 : bc == 'o' ? 8 : bc == 'b' ? 2 : 0;
+          ++at;
+        }
+        uint64_t value = 0;
+        bool ok = base != 0 && at < lit.size();
+        for (; ok && at < lit.size(); ++at) {
+          char ch = lit[at];
+          if (ch == '_' || ch == ' ' || ch == '\t') continue;
+          int d = ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : 99;
+          if (d >= base || value > (uint64_t(1) << 40)) ok = false;   // x, z, ?: four-state values are the digital track's
+          else value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+        }
+        uint32_t bits = 32;
+        if (ok && ast_.kind(n) == NodeKind::SizedLit) {
+          std::string_view size = text(ast_.lhs(n));
+          bits = 0;
+          for (char ch : size)
+            if (ch >= '0' && ch <= '9' && bits < 1000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
+        }
+        if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {   // EXTEND: wider literals, four-state digits, digital vectors
+          unimplemented(n);
+          return errorExpr(n);
+        }
+        if (bits < 32) value &= (uint64_t(1) << bits) - 1;
+        return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(value), bits | (isSigned ? 0x100u : 0u), n);
+      }
+      case NodeKind::Index: {   // an element of an array variable
+        NodeId base = unwrap(ast_.lhsNode(n));
+        const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {   // EXTEND: bits of a vector, elements of a parameter array or a bus
+          if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("name", ast_.mainToken(base));
+          else unimplemented(n);
+          return errorExpr(n);
+        }
+        if (c.mode == Ctx::Constant) {
+          c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("an element of variable `" + str(m_.vars[e->index].name) + "`").label("its value is only known during simulation");
+          return errorExpr(n);
+        }
+        HExprId index = toInt(expr(ast_.rhsNode(n), c));
+        if (isError(index)) return errorExpr(n);
+        m_.vars[e->index].read = true;
+        return add(HOp::VarIndex, m_.vars[e->index].type, e->index, index.v, n);
+      }
       default:
         unimplemented(n);
         return errorExpr(n);
@@ -204,7 +491,7 @@ class Analyzer {
 
   HExprId requireInt(HExprId e) {
     if (m_.type(e) == Type::Integer || isError(e)) return e;
-    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(std::string("a ") + typeName(m_.type(e))).label("bitwise operators need integer operands");
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(aType(m_.type(e))).label("bitwise operators need integer operands");
     return errorExpr(m_.nodeOf(e));
   }
 
@@ -221,6 +508,8 @@ class Analyzer {
       r = requireInt(r);
       return (isError(l) || isError(r)) ? errorExpr(n) : add(op, Type::Integer, l.v, r.v, n);
     }
+    // Strings compare for equality (LRM 4.2.14): the result is an integer.
+    if (m_.type(l) == Type::String && m_.type(r) == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe)) return add(op, Type::Integer, l.v, r.v, n);
     if (!numeric(l) || !numeric(r)) return errorExpr(n);
     bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real || op == HOp::Pow;
     if (real) {
@@ -268,8 +557,20 @@ class Analyzer {
     switch (e->kind) {
       case Entity::Param:
         return add(HOp::ParamRef, m_.params[e->index].type, e->index, 0, n);
+      case Entity::Function:
+        c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("function").arg(text(tok)).label("a function is called with its arguments in parentheses");
+        return errorExpr(n);
       case Entity::Var:
         if (c.mode == Ctx::Constant) return notConstant("variable");
+        if (m_.vars[e->index].isArray) {   // EXTEND: whole-array values
+          c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("array").arg(text(tok)).label("an array is read one element at a time").help("write `" + std::string(text(tok)) + "[i]`");
+          return errorExpr(n);
+        }
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("variable").arg(text(tok)).label("declared in the module, outside the function")
+              .help("an analog function sees its own arguments and variables, and the module's parameters; pass the value in as an argument");
+          return errorExpr(n);
+        }
         m_.vars[e->index].read = true;
         return add(HOp::VarRef, m_.vars[e->index].type, e->index, 0, n);
       case Entity::Net: {
@@ -290,6 +591,14 @@ class Analyzer {
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
+    if (const Entity* fe = scope_.find(sym(tok)); fe && c_.ts.kind(tok) == TK::Identifier) {
+      if (fe->kind == Entity::Function) return userCall(n, fe->index, c);
+      if (fe->kind == Entity::Var && c.function != kNone32 && fe->index == m_.functions[c.function].result) {   // LRM 4.7.1: no recursion
+        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("function").arg(text(tok)).label("an analog function cannot call itself");
+        for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
+        return errorExpr(n);
+      }
+    }
     uint32_t b = findBuiltin(name);
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
@@ -317,7 +626,7 @@ class Analyzer {
       case ArgKind::String: {
         HExprId e = expr(an, c);
         if (isError(e) || m_.type(e) == Type::String) return e;
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string").arg(std::string("a ") + typeName(m_.type(e)))
+        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string").arg(aType(m_.type(e)))
             .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) + "` is a string");
         return errorExpr(an);
       }
@@ -331,6 +640,22 @@ class Analyzer {
           c_.diags.report(DiagId::SemaNameArgument, span(an)).arg(bi.spelling).arg(wantParam ? "a parameter" : "a port")
               .label(wantParam ? "not the name of a parameter of this module" : "not the name of a port of this module");
         return errorExpr(an);
+      }
+      case ArgKind::Output:
+      case ArgKind::OutputString: {   // a variable the call assigns (LRM 9.5.3, 9.5.4)
+        HExprId e = expr(an, c);
+        if (isError(e)) return e;
+        if (m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {
+          c_.diags.report(DiagId::SemaAssignTarget, span(an)).arg("expression").arg(text(ast_.mainToken(an)))
+              .label(std::string("`") + std::string(bi.spelling) + "` stores a value here: it must be a variable");
+          return errorExpr(an);
+        }
+        if (builtinArgKind(b, index) == ArgKind::OutputString && m_.type(e) != Type::String) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string variable").arg(aType(m_.type(e)) + " variable")
+              .label(std::string("`") + std::string(bi.spelling) + "` stores text here");
+          return errorExpr(an);
+        }
+        return e;
       }
       case ArgKind::Access: {
         if (ast_.kind(an) == NodeKind::Call && findBuiltin(text(ast_.mainToken(an))) == kNone32 && c_.ts.kind(ast_.mainToken(an)) != TK::SystemIdentifier) return accessExpr(an, c);
@@ -384,6 +709,11 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what).arg("a digital process").label("only meaningful in an `analog` block");
         return errorExpr(n);
       }
+      if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc && bi.cls != BuiltinClass::Impure) {   // LRM 4.7.1, 4.5.15
+        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function").arg(bi.spelling)
+            .label("not allowed in the body of an analog function");
+        return errorExpr(n);
+      }
       if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth > 0) {
         c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(bi.spelling)
             .label("this operator keeps state between time steps")
@@ -429,6 +759,11 @@ class Analyzer {
     uint32_t tok = ast_.mainToken(n);
     Symbol callee = sym(tok);
     std::span<const uint32_t> args = ast_.list(n);
+    if (c.function != kNone32) {   // LRM 4.7.1: no access functions in an analog function
+      c_.diags.report(DiagId::SemaFunctionScope, span(n)).arg("branch access").arg(text(tok)).label("an analog function cannot read or drive the module's nets")
+          .help("read the signal in the analog block and pass its value in as an argument");
+      return errorExpr(n);
+    }
     if (c.mode != Ctx::Analog) {
       if (c.mode == Ctx::Constant) c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("a branch access").label("its value is only known during simulation");
       else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
@@ -497,14 +832,28 @@ class Analyzer {
     n = unwrap(n);
     switch (ast_.kind(n)) {
       case NodeKind::Block: {
+        // begin [: name] [declarations] statements end. A variable of the block is
+        // static like any other; only its name ends with the block (LRM 5.3).
+        size_t mark = scopeMark();
         std::vector<uint32_t> ids;
-        for (uint32_t s : ast_.list(n))
-          if (ast_.kind(NodeId(s)) != NodeKind::Label) ids.push_back(stmt(NodeId(s), c).v);   // a block's name has no effect here
-        uint32_t x = static_cast<uint32_t>(m_.extra.size());
-        m_.extra.push_back(static_cast<uint32_t>(ids.size()));
-        m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-        return addStmt(HStmtKind::Block, x, 0, 0, n);
+        for (uint32_t s : ast_.list(n)) {
+          NodeId child = unwrap(NodeId(s));
+          if (ast_.kind(child) == NodeKind::Label) continue;   // a block's name has no effect here
+          if (ast_.kind(child) == NodeKind::VarDecl) varDecl(child, mark, c.function);
+          else ids.push_back(stmt(child, c).v);
+        }
+        leaveScope(mark);
+        return blockOf(ids, n);
       }
+      case NodeKind::While:
+      case NodeKind::For:
+      case NodeKind::Repeat:
+      case NodeKind::Case:
+        if (c.mode != Ctx::Analog) {   // EXTEND: loops and case in digital processes are the digital lowering's
+          unimplemented(n);
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
+        return analogControl(n, c);
       case NodeKind::If:
       case NodeKind::IfElse: {
         IfView v{ast_, n};
@@ -550,6 +899,133 @@ class Analyzer {
     }
   }
 
+  // Loops and case statements of an analog block (LRM 5.8.3, 5.9).
+  HStmtId analogControl(NodeId n, Ctx& c) {
+    switch (ast_.kind(n)) {
+      case NodeKind::While: {
+        HExprId cond = expr(ast_.lhsNode(n), c);
+        if (!isError(cond)) numeric(cond);
+        Ctx inner = loopCtx(c, n);
+        HStmtId body = stmt(ast_.rhsNode(n), inner);
+        return isError(cond) ? addStmt(HStmtKind::Error, 0, 0, 0, n) : addStmt(HStmtKind::While, cond.v, body.v, 0, n);
+      }
+      case NodeKind::For: {   // for (init; cond; step) body  ==  init; while (cond) begin body; step; end
+        std::span<const uint32_t> parts = ast_.list(n);
+        if (parts.size() != 4) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        HStmtId init = stmt(NodeId(parts[0]), c);
+        HExprId cond = expr(NodeId(parts[1]), c);
+        if (!isError(cond)) numeric(cond);
+        Ctx inner = loopCtx(c, n);
+        HStmtId body = stmt(NodeId(parts[3]), inner);
+        HStmtId step = stmt(NodeId(parts[2]), inner);
+        if (isError(cond)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        HStmtId loop = addStmt(HStmtKind::While, cond.v, blockOf({body.v, step.v}, n).v, 0, n);
+        return blockOf({init.v, loop.v}, n);
+      }
+      case NodeKind::Repeat: {   // repeat (n) body: the count is evaluated once
+        HExprId count = toInt(expr(ast_.lhsNode(n), c));
+        Ctx inner = loopCtx(c, n);
+        HStmtId body = stmt(ast_.rhsNode(n), inner);
+        if (isError(count)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        uint32_t counter = hiddenVar(Type::Integer, n, c.function);
+        HStmtId init = addStmt(HStmtKind::Assign, counter, count.v, 0, n);
+        HExprId left = add(HOp::VarRef, Type::Integer, counter, 0, n);
+        HExprId cond = add(HOp::CmpGt, Type::Integer, left.v, intImm(0, n).v, n);
+        HExprId less = add(HOp::Sub, Type::Integer, add(HOp::VarRef, Type::Integer, counter, 0, n).v, intImm(1, n).v, n);
+        HStmtId dec = addStmt(HStmtKind::Assign, counter, less.v, 0, n);
+        HStmtId loop = addStmt(HStmtKind::While, cond.v, blockOf({body.v, dec.v}, n).v, 0, n);
+        return blockOf({init.v, loop.v}, n);
+      }
+      default:
+        return caseStmt(n, c);
+    }
+  }
+
+  HStmtId blockOf(std::initializer_list<uint32_t> ids, NodeId n) { return blockOf(std::vector<uint32_t>(ids), n); }
+  HStmtId blockOf(const std::vector<uint32_t>& ids, NodeId n) {
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return addStmt(HStmtKind::Block, x, 0, 0, n);
+  }
+  // The body of a loop runs a number of times only known at run time: it is conditional
+  // code as far as analog operators and event controls are concerned (LRM 5.8.1).
+  Ctx loopCtx(const Ctx& c, NodeId n) {
+    Ctx inner = c;
+    ++inner.condDepth;
+    inner.condTok = ast_.mainToken(n);
+    return inner;
+  }
+  // a == b for two expressions of any type (a case item against its selector).
+  HExprId equal(HExprId a, HExprId b, NodeId n) {
+    if (isError(a) || isError(b)) return errorExpr(n);
+    if (m_.type(a) == Type::String || m_.type(b) == Type::String) {
+      if (m_.type(a) != m_.type(b)) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(b))).arg(aType(m_.type(a))).arg(aType(m_.type(b)));
+        return errorExpr(n);
+      }
+      return add(HOp::CmpEq, Type::Integer, a.v, b.v, n);
+    }
+    if (!numeric(a) || !numeric(b)) return errorExpr(n);
+    if (m_.type(a) != m_.type(b)) {
+      a = toReal(a);
+      b = toReal(b);
+    }
+    return add(HOp::CmpEq, Type::Integer, a.v, b.v, n);
+  }
+  // case (selector) e1, e2: s1  ...  default: sN endcase (LRM 5.8.3): the items are
+  // compared in the order given and the first match runs. It becomes: the selector
+  // into a temporary, then a chain of `if`s.
+  HStmtId caseStmt(NodeId n, Ctx& c) {
+    std::span<const uint32_t> parts = ast_.list(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (c_.ts.kind(ast_.mainToken(n)) != TK::KwCase || parts.empty()) {   // casex, casez: digital
+      unimplemented(n);
+      return err();
+    }
+    HExprId selector = expr(NodeId(parts[0]), c);
+    bool bad = isError(selector);
+    uint32_t temp = hiddenVar(bad ? Type::Real : m_.type(selector), n, c.function);
+    Ctx inner = c;
+    if (bad || !isConstant(selector)) {
+      ++inner.condDepth;
+      inner.condTok = ast_.mainToken(n);
+    }
+    struct Arm {
+      HExprId cond;
+      HStmtId body;
+    };
+    std::vector<Arm> arms;
+    uint32_t fallback = kNone32;
+    for (size_t i = 1; i < parts.size(); ++i) {
+      NodeId item = unwrap(NodeId(parts[i]));
+      if (ast_.kind(item) == NodeKind::CaseDefault) {
+        if (fallback != kNone32) {   // LRM 5.8.3: at most one default
+          c_.diags.report(DiagId::SemaCaseDefault, span(item)).label("a second `default`");
+          bad = true;
+        }
+        fallback = stmt(ast_.lhsNode(item), inner).v;
+        continue;
+      }
+      if (ast_.kind(item) != NodeKind::CaseItem) continue;
+      std::span<const uint32_t> exprs = ast_.list(item);
+      HExprId cond;
+      for (size_t k = 0; k + 1 < exprs.size(); ++k) {
+        HExprId match = expr(NodeId(exprs[k]), c);
+        HExprId eq = bad ? errorExpr(n) : equal(add(HOp::VarRef, m_.vars[temp].type, temp, 0, n), match, NodeId(exprs[k]));
+        bad = bad || isError(eq);
+        if (!isError(eq)) cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, NodeId(exprs[k])) : eq;
+      }
+      HStmtId body = exprs.empty() ? err() : stmt(NodeId(exprs.back()), inner);
+      if (cond.valid()) arms.push_back(Arm{cond, body});
+    }
+    if (bad) return err();
+    uint32_t chain = fallback;
+    for (size_t i = arms.size(); i-- > 0;) chain = addStmt(HStmtKind::If, arms[i].cond.v, arms[i].body.v, chain, n).v;
+    HStmtId assign = addStmt(HStmtKind::Assign, temp, selector.v, 0, n);
+    return chain == kNone32 ? blockOf({assign.v}, n) : blockOf({assign.v, chain}, n);
+  }
+
   // ---- analog event control (LRM 5.10) -----------------------------------------------------
   // `@(initial_step or cross(V(a), +1)) statement`: the statement runs when one of the
   // events occurs. The event expression becomes the integer condition of the statement.
@@ -559,6 +1035,10 @@ class Analyzer {
     bool bad = false;
     if (c.mode != Ctx::Analog) {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(atTok)).arg("an analog event control").arg("a digital process").label("this `@(...)` is in digital code");
+      bad = true;
+    }
+    if (c.function != kNone32) {   // LRM 5.2.1: no event control in an analog function
+      c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(atTok)).arg("an event control").arg("@").label("not allowed in the body of an analog function");
       bad = true;
     }
     if (c.eventTok != 0) {   // LRM 5.10: event control statements do not nest
@@ -622,6 +1102,49 @@ class Analyzer {
     std::string_view name = text(tok);
     std::span<const uint32_t> argNodes = ast_.list(call);
     uint32_t found = c_.ts.kind(tok) == TK::SystemIdentifier ? findSysTask(name) : kNone32;
+    if (uint32_t fn = found == kNone32 ? findBuiltin(name) : kNone32; fn != kNone32 && kBuiltins[fn].cls == BuiltinClass::Impure && (kBuiltins[fn].langs & langBit(c_.language))) {
+      Builtin b = static_cast<Builtin>(fn);
+      if (b != Builtin::SFormat && b != Builtin::SWrite) {   // a function called for its effect: the result is dropped
+        HExprId value = builtinCall(call, b, c);
+        if (isError(value)) return err();
+        return addStmt(HStmtKind::Assign, hiddenVar(m_.type(value), n, c.function), value.v, 0, n);
+      }
+      // $sformat(target, format, args...) / $swrite(target, args...): the text a display
+      // task would print is assigned to the string variable `target` (LRM 9.5.3).
+      if (argNodes.empty()) {
+        c_.diags.report(DiagId::SemaArgCount, span(call)).arg(name).arg("at least 1").arg(0LL).label("the string variable to write is missing");
+        return err();
+      }
+      NodeId targetNode = unwrap(NodeId(argNodes[0]));
+      HExprId target = expr(targetNode, c);
+      if (!isError(target) && m_.op(target) != HOp::VarRef) {
+        c_.diags.report(DiagId::SemaAssignTarget, span(targetNode)).arg("expression").arg(text(ast_.mainToken(targetNode)))
+            .label(std::string("`") + std::string(name) + "` writes into a string variable");
+        target = errorExpr(targetNode);
+      } else if (!isError(target) && m_.type(target) != Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(targetNode)).arg("a string variable").arg(aType(m_.type(target)) + " variable")
+            .label(std::string("`") + std::string(name) + "` writes text here");
+        target = errorExpr(targetNode);
+      }
+      std::vector<uint32_t> ids;
+      bool bad = isError(target);
+      for (size_t i = 1; i < argNodes.size(); ++i) {
+        NodeId an = unwrap(NodeId(argNodes[i]));
+        HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : expr(an, c);
+        bad = bad || (e.valid() && isError(e));
+        ids.push_back(e.v);
+      }
+      if (b == Builtin::SFormat && (ids.empty() || !HExprId(ids[0]).valid() || (!bad && m_.type(HExprId(ids[0])) != Type::String))) {
+        if (!bad) c_.diags.report(DiagId::SemaTypeMismatch, span(call)).arg("a format string").arg("something else").label("the second argument of `$sformat` is its format string");
+        bad = true;
+      }
+      if (bad || !checkDisplayArgs(ids, b == Builtin::SFormat)) return err();
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+      m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+      HExprId text = add(HOp::Call, Type::String, fn, x, n);
+      return addStmt(HStmtKind::Assign, m_.a(target), text.v, 0, n);
+    }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");
@@ -648,8 +1171,9 @@ class Analyzer {
     std::vector<uint32_t> ids;
     bool bad = false;
     for (uint32_t a : argNodes) {
-      HExprId e = expr(NodeId(a), c);
-      bad = bad || isError(e);
+      NodeId an = unwrap(NodeId(a));
+      HExprId e = ast_.kind(an) == NodeKind::EmptyArg ? HExprId() : expr(an, c);   // `,,`: a null argument
+      bad = bad || (e.valid() && isError(e));
       ids.push_back(e.v);
     }
     if (argNodes.size() < ti.minArgs || argNodes.size() > ti.maxArgs) {
@@ -659,13 +1183,14 @@ class Analyzer {
       return err();
     }
     if (bad) return err();
-    if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity) {
-      // $fatal's first argument is its finish number, not something it prints.
-      size_t first = task == SysTask::Fatal && !ids.empty() && m_.type(HExprId(ids[0])) != Type::String ? 1 : 0;
+    if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity || ti.kind == SysTaskKind::FileDisplay) {
+      // $fatal's first argument is its finish number and a file task's its descriptor: not something printed.
+      size_t first = (task == SysTask::Fatal && !ids.empty() && HExprId(ids[0]).valid() && m_.type(HExprId(ids[0])) != Type::String) || ti.kind == SysTaskKind::FileDisplay ? 1 : 0;
+      if (ti.kind == SysTaskKind::FileDisplay && (!HExprId(ids[0]).valid() || !numeric(HExprId(ids[0])))) return err();
       if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return err();
     } else {
       for (uint32_t id : ids)
-        if (!numeric(HExprId(id))) return err();
+        if (!HExprId(id).valid() || !numeric(HExprId(id))) return err();
     }
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
@@ -711,7 +1236,7 @@ class Analyzer {
         else if (spec.conversion == 'c' && t == Type::String) need = "an integer character code";
         else if (spec.conversion == 's' && t == Type::Real) need = "a string";
         if (need) {   // LRM 9.4.3
-          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(std::string("a ") + typeName(t))
+          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(aType(t))
               .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string");
           ok = false;
         }
@@ -729,6 +1254,18 @@ class Analyzer {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a non-blocking assignment (`<=`)").arg("an analog block").label("analog code assigns with `=`");
       return err();
     }
+    targetNode = unwrap(targetNode);
+    if (ast_.kind(targetNode) == NodeKind::Index && !nonBlocking) {   // x[i] = value
+      NodeId base = unwrap(ast_.lhsNode(targetNode));
+      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+      if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
+        HExprId index = toInt(expr(ast_.rhsNode(targetNode), c));
+        value = toType(value, m_.vars[e->index].type);
+        return isError(value) || isError(index) ? err() : addStmt(HStmtKind::AssignIndex, e->index, value.v, index.v, n);
+      }
+      unimplemented(targetNode);   // EXTEND: bit and part selects of vectors
+      return err();
+    }
     if (ast_.kind(targetNode) != NodeKind::Ident) {
       if (ast_.kind(targetNode) != NodeKind::Error)
         c_.diags.report(DiagId::SemaAssignTarget, span(targetNode)).arg("expression").arg(text(ast_.mainToken(targetNode))).label("not assignable").help("to drive a branch use a contribution: `V(a,b) <+ ...`");
@@ -741,6 +1278,14 @@ class Analyzer {
       return err();
     }
     if (e->kind == Entity::Var && !nonBlocking) {
+      if (m_.vars[e->index].isArray) {   // EXTEND: assigning a whole array
+        unimplemented(targetNode);
+        return err();
+      }
+      if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("variable").arg(text(tok)).label("declared in the module, outside the function");
+        return err();
+      }
       value = toType(value, m_.vars[e->index].type);
       return isError(value) ? err() : addStmt(HStmtKind::Assign, e->index, value.v, 0, n);
     }
@@ -1006,19 +1551,10 @@ class Analyzer {
           break;
         }
         case NodeKind::VarDecl:
-          if (c_.ts.kind(mainTok) != TK::KwInteger && c_.ts.kind(mainTok) != TK::KwReal) {   // time, realtime
-            unimplemented(n);
-            break;
-          }
-          for (uint32_t id : ast_.list(n)) {
-            if (!plainName(NodeId(id))) continue;
-            uint32_t tok = ast_.mainToken(NodeId(id));
-            HVar v;
-            v.name = sym(tok);
-            v.type = c_.ts.kind(mainTok) == TK::KwInteger ? Type::Integer : Type::Real;
-            v.node = NodeId(id);
-            if (declare(v.name, Entity{Entity::Var, static_cast<uint32_t>(m_.vars.size()), tok}, "variable")) m_.vars.push_back(v);
-          }
+          varDecl(n, SIZE_MAX, kNone32);
+          break;
+        case NodeKind::FunctionDecl:
+          functionDecl(n);
           break;
         case NodeKind::BranchDecl: {
           HBranch b;
@@ -1098,7 +1634,7 @@ class Analyzer {
       }
     }
     for (const HVar& v : m_.vars)
-      if (!v.read)
+      if (!v.read && v.function == kNone32)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
   }
 

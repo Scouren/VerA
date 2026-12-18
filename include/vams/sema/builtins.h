@@ -12,7 +12,7 @@ enum class Builtin : uint8_t {
 #include "vams/defs/builtins.def"
   Count_
 };
-enum class BuiltinClass : uint8_t { Math, MathN, AnalogOp, SysFunc, Event, Noise };
+enum class BuiltinClass : uint8_t { Math, MathN, AnalogOp, SysFunc, Event, Noise, Impure };
 struct BuiltinInfo {
   std::string_view name, spelling;
   uint8_t minArgs, maxArgs;
@@ -77,10 +77,16 @@ enum class ArgKind : uint8_t {
   Param,      // the name of a parameter ($param_given)
   Port,       // the name of a port ($port_connected)
   Access,     // a branch access: V(a,b), I(a,b), V(a) (ddx, $limit)
+  Output,     // a variable the call assigns ($sscanf, $fscanf)
+  OutputString,   // a string variable the call assigns ($fgets, $ferror)
 };
 // Kind of argument `index` of built-in `b`.
 ArgKind builtinArgKind(Builtin b, size_t index);
 // Is the result an integer (events, queries) rather than a real?
 bool builtinReturnsInteger(Builtin b);
+// Does a call of `b` assign variables named as arguments?
+// Does the call assign this argument (so it is not part of the values passed in)?
+constexpr bool isOutput(ArgKind k) { return k == ArgKind::Output || k == ArgKind::OutputString; }
+constexpr bool builtinHasOutputs(Builtin b) { return b == Builtin::SScanf || b == Builtin::Fscanf || b == Builtin::Fgets || b == Builtin::Ferror; }
 
 }  // namespace vams

@@ -1,0 +1,62 @@
+// vams_ctx as C++ sees it: the state behind the `vams_sys_*` functions of
+// runtime/vams_sim.h. C code and compiled models hold only the pointer; the reference
+// interpreter and the tests read the fields.
+//
+// Part of `vamssim`: the standard library only.
+#pragma once
+#include <cmath>
+#include <deque>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "vams/sim/format.h"
+#include "vams_sim.h"
+
+// Files (LRM 9.5). An evaluation may be repeated or discarded (a Newton iteration), so
+// what the model does to files is state like everything else: the content of every file
+// it touched and its open descriptors, as of the last accepted point and as of the
+// evaluation in progress. vams_ctx_accept writes what changed to disk.
+struct vams_files {
+  struct Open {
+    std::string path;
+    size_t pos = 0;
+    bool read = false, write = false, eof = false;
+    int error = 0;
+  };
+  std::vector<std::pair<std::string, std::string>> content;   // path -> bytes
+  std::vector<std::pair<int64_t, Open>> open;                 // descriptor -> state
+  std::vector<std::string> dirty;                             // paths to write on accept
+  int64_t nextFd = 3, nextChannel = 1;
+  uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
+};
+
+struct vams_ctx {
+  vams_step step{};
+  // What the simulator told the model.
+  std::string hierName, libraryCell, reportAt, analysisName;
+  std::vector<std::pair<std::string, double>> simparams;
+  std::vector<std::pair<std::string, std::string>> simparamStrings;
+
+  // What the evaluation in progress produced.
+  std::string text, strobeText, debugText;
+  std::vector<std::string> messages;
+  bool finish = false, stop = false, fatal = false, discontinuity = false;
+  uint32_t errors = 0;
+  double boundStep = INFINITY;
+  std::string failure;
+
+  // State: committed by vams_ctx_accept, reverted by vams_ctx_begin.
+  vams_files filesAccepted, files;
+  std::vector<vams::ScanItem> scanned;   // what the last scan read (vams_sys_scan_*)
+
+  // Strings handed out through the C interface: each distinct text once, at a stable address.
+  std::deque<std::string> strings;
+  vams_str intern(std::string_view text);
+};
+
+namespace vams {
+inline std::string_view view(vams_str s) { return std::string_view(s.ptr ? s.ptr : "", s.ptr ? s.len : 0); }
+inline vams_str str(std::string_view s) { return vams_str{s.data(), s.size()}; }
+}  // namespace vams

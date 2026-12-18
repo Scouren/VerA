@@ -1,0 +1,66 @@
+error[VA0801]: continuous assignment to `r`, which is a variable: a continuous assignment, a port or a primitive output drives nets only (IEEE 1364-2005 6.1)
+  --> tests/run/digital_errors.v:15:10
+   |
+15 |   assign r = 1'b0;                //~ ERROR VA0801
+   |          ^
+
+error[VA0801]: procedural assignment to `w`, which is a net: only a variable (reg, integer, time, real) can be assigned in a process (IEEE 1364-2005 9.2)
+  --> tests/run/digital_errors.v:16:11
+   |
+16 |   initial w = 1'b0;               //~ ERROR VA0801
+   |           ^
+
+error[VA0801]: assignment to `P`, which is a parameter
+  --> tests/run/digital_errors.v:17:11
+   |
+17 |   initial P = 5;                  //~ ERROR VA0801
+   |           ^
+
+error[VA0802]: invalid select of `r`: it is a scalar, which has no bit-select or part-select (IEEE 1364-2005 5.2.1)
+  --> tests/run/digital_errors.v:19:15
+   |
+19 |   initial i = r[0];               //~ ERROR VA0802
+   |               ^^^
+
+error[VA0803]: operator `%` cannot have a real operand
+  --> tests/run/digital_errors.v:20:17
+   |
+20 |   initial x = x % 2.0;            //~ ERROR VA0803
+   |                 ^ IEEE 1364-2005 5.1.3, Table 5-2
+
+error[VA0805]: invalid concatenation: an unsized constant has no size to concatenate (IEEE 1364-2005 5.1.14)
+  --> tests/run/digital_errors.v:21:19
+   |
+21 |   initial i = {v, 5};             //~ ERROR VA0805
+   |                   ^
+
+error[VA0316]: unknown function `undeclared_fn`
+  --> tests/run/digital_errors.v:22:15
+   |
+22 |   initial i = undeclared_fn(1);   //~ ERROR VA0316
+   |               ^^^^^^^^^^^^^ no function with this name is visible here
+
+error[VA0316]: unknown function `$nosuchfunc`
+  --> tests/run/digital_errors.v:23:26
+   |
+23 |   initial $display("%d", $nosuchfunc(1));//~ ERROR VA0316
+   |                          ^^^^^^^^^^^ not a system function this simulator knows
+
+error[VA0808]: port `nope`: module `leaf` has no port with this name (IEEE 1364-2005 12.3.6)
+  --> tests/run/digital_errors.v:24:19
+   |
+24 |   leaf u1(.a(r), .nope(w));       //~ ERROR VA0808
+   |                   ^^^^^^
+
+error[VA0504]: instance `u2` connects 3 port(s), but module `leaf` has 2
+  --> tests/run/digital_errors.v:25:8
+   |
+25 |   leaf u2(r, w, w);               //~ ERROR VA0504
+   |        ^^^^^^^^^^
+
+error[VA0810]: cannot resolve the hierarchical name `top.missing.q`: `missing` is not declared there (IEEE 1364-2005 12.5)
+  --> tests/run/digital_errors.v:26:11
+   |
+26 |   initial top.missing.q = 1;      //~ ERROR VA0810
+   |           ^^^^^^^^^^^^^
+

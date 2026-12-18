@@ -47,9 +47,10 @@
 #include <sstream>
 
 #include "../../runtime/vams_model.h"
+#include "vams/run/digital_run.h"
 #include "vams/driver/session.h"
 #include "vams/ir/amir_machine.h"
-#include "vams/run/testbench.h"
+#include "vams/sim/testbench.h"
 
 namespace fs = std::filesystem;
 using namespace vams;
@@ -328,8 +329,13 @@ Outcome runFileCheck(const fs::path& path, const TestSpec& t) {
 Outcome runUi(const Config& cfg, const fs::path& path, TestSpec t, const std::string& rev, std::set<std::string>& used, int& blessed) {
   auto options = optionsFor(path.string(), t);
   if (!options) return fail("    bad arguments: " + options.error() + "\n");
+  // `--run` of a Verilog design: the digital simulator elaborates the syntax tree itself
+  // (src/run/digital_run.cpp), so its compile-time diagnostics are what the test annotates.
+  bool digital = options->run && languageFor(*options, path.string()) == Language::Verilog;
+  if (digital) options->stopAfter = Stage::Parse, options->stopAfterSet = true;
   Compilation c(*options);
   runPipeline(c, nullptr);
+  if (digital && !c.diags.hasErrors()) elaborateDigital(c);
   std::vector<Diagnostic> ds = c.diags.all();
   DiagContext ctx{c.sm, &c.tokens};
   sortDiagnostics(ds, ctx);

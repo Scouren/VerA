@@ -1,0 +1,19 @@
+//@ args: --run
+// A `cross` with its own time tolerance (LRM 5.10.3.1): the crossing of V(p) - 0.25
+// between t = 0 and t = 1 is found late at t = 1, so the runner solves and accepts a point
+// just after the interpolated crossing (t = 0.25 + 1e-3 / 2) first, where the event fires,
+// and then t = 1 again. The held unknown moves on the line between the two grid points.
+//! time 0, 1, 2
+//! wave V(p) = 0, 1, 1
+//! bias V(n) = 0
+`include "disciplines.vams"
+module cross_located(p, n);
+  inout p, n;
+  electrical p, n;
+  integer hits;
+  analog begin
+    @(cross(V(p, n) - 0.25, +1, 1e-3)) hits = hits + 1;
+    $strobe("t=%g V=%g hits=%0d", $abstime, V(p, n), hits);
+    I(p, n) <+ V(p, n);
+  end
+endmodule

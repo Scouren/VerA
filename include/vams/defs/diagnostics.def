@@ -9,7 +9,8 @@
 //   -Werror=<group> refer to.
 // * Code ranges: 00xx lexer, 01xx preprocessor, 02xx parser, 03xx semantic analysis,
 //   04xx constant evaluation, 05xx elaboration, 06xx-07xx analog language and system
-//   tasks, 09xx IR, 10xx driver.
+//   tasks, 08xx and 11xx digital elaboration (IEEE 1364-2005 rules; src/run/digital_*),
+//   09xx IR, 10xx driver, 12xx digital run time.
 #ifndef DIAG
 #define DIAG(name, code, severity, stage, group, format)
 #endif
@@ -80,8 +81,28 @@ DIAG(SemaEventContext,          "VA0610", Error,   "sema",  "", "event function 
 DIAG(SemaEventExpr,             "VA0611", Error,   "sema",  "", "this expression is not an analog event")
 DIAG(SemaEventNested,           "VA0612", Error,   "sema",  "", "an event control statement cannot be inside another event control statement")
 DIAG(SemaEventConditional,      "VA0613", Error,   "sema",  "", "an event control statement cannot be executed conditionally")
+DIAG(SemaFunctionScope,         "VA0614", Error,   "sema",  "", "an analog function cannot use {0} `{1}`")
+DIAG(SemaCaseDefault,           "VA0615", Error,   "sema",  "", "a case statement can have only one `default`")
+DIAG(SemaArrayBounds,           "VA0616", Error,   "sema",  "", "invalid bounds for array `{0}`: {1}")
 DIAG(SemaNameArgument,          "VA0620", Error,   "sema",  "", "`{0}` takes the name of {1}")
 DIAG(SemaAccessArgument,        "VA0621", Error,   "sema",  "", "argument {1} of `{0}` must be an access function such as `V(a)` or `I(a,b)`")
+// 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
+DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
+DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")
+DIAG(DigBadSelect,              "VA0802", Error,   "elab",  "", "invalid select of `{0}`: {1}")
+DIAG(DigRealOperand,            "VA0803", Error,   "elab",  "", "operator `{0}` cannot have a real operand")
+DIAG(DigBadLiteral,             "VA0804", Error,   "elab",  "", "invalid number `{0}`: {1}")
+DIAG(DigBadConcat,              "VA0805", Error,   "elab",  "", "invalid concatenation: {0}")
+DIAG(DigBadCall,                "VA0806", Error,   "elab",  "", "invalid call of `{0}`: {1}")
+DIAG(DigBadRange,               "VA0807", Error,   "elab",  "", "invalid range: {0}")
+DIAG(DigPortRule,               "VA0808", Error,   "elab",  "", "port `{0}`: {1}")
+DIAG(DigNotAllowed,             "VA0809", Error,   "elab",  "", "{0} is not allowed {1}")
+DIAG(DigHierName,               "VA0810", Error,   "elab",  "", "cannot resolve the hierarchical name `{0}`: {1}")
+DIAG(DigGenerateRule,           "VA0811", Error,   "elab",  "", "invalid generate construct: {0}")
+DIAG(DigParamRule,              "VA0812", Error,   "elab",  "", "parameter `{0}`: {1}")
+DIAG(DigInstanceRule,           "VA0813", Error,   "elab",  "", "instance `{0}`: {1}")
+DIAG(DigDeclRule,               "VA0814", Error,   "elab",  "", "invalid declaration of `{0}`: {1}")
+DIAG(DigWarning,                "VA0815", Warning, "elab",  "digital", "{0}")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")
@@ -90,4 +111,9 @@ DIAG(BackendFailed,             "VA0903", Fatal,   "emit",  "", "code generation
 DIAG(EmitNothing,               "VA0904", Error,   "emit",  "", "nothing to generate code for: the input has no analog contributions and no digital processes")
 
 DIAG(DriverCannotOpen,          "VA1001", Fatal,   "driver","", "cannot open `{0}`: {1}")
+
+// 12xx: what the digital reference simulator reports while a design runs (vamsc --run).
+DIAG(RunError,                  "VA1200", Error,   "driver","", "run-time error: {0}")
+DIAG(RunWarning,                "VA1201", Warning, "driver","run", "{0}")
+DIAG(RunNoProgress,             "VA1202", Error,   "driver","", "the run made no progress in simulated time: more than {0} statements ran at time {1}")
 #undef DIAG

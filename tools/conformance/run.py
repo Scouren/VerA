@@ -46,6 +46,11 @@ runner) and its transcript judged as conform.c's judge_output judges it:
                          SPICE deck (.sp). Counted against the score, as the
                          suite counts a skip.
 
+A Verilog fixture (tests/verilog) is not compiled through sema: `vamsc --run
+--stop-after=elab` elaborates it (the compile step), and `vamsc --run` simulates
+it; stdout is its transcript, `//! expect vcd OUT == GOLD` compares the dump the
+run wrote after conform.c's normalisation (vcd_norm).
+
 Only the Python standard library is used. The suite is read, never written;
 vamsc runs in a scratch directory. Fixtures are never special-cased by name.
 """
@@ -131,6 +136,7 @@ class Spec:
         self.gold = ""             # <stem>.expected.txt or `//! expect stdout F`
         self.errgold = ""          # <stem>.expected.stderr.txt
         self.vcd = None            # (output file, gold file) of `//! expect vcd`
+        self.path = ""             # the fixture itself
 
 
 def read_text(path):
@@ -165,6 +171,7 @@ def is_test(path):
 def parse_spec(path):
     """conform.c: parse, plus the citations tools/coverage.py reads."""
     sp = Spec()
+    sp.path = path
     text = read_text(path) or ""
     self_checks = sp.self_checks = "`CHECK" in text or "ok=" in text
     named_gold = ""
@@ -301,7 +308,7 @@ def discover(tests_root):
 # --------------------------------------------------------------------------
 
 # Diagnostics that say "the compiler lacks this", never "your source is wrong".
-UNIMPLEMENTED_CODES = {"VA0208", "VA0902"}
+UNIMPLEMENTED_CODES = {"VA0208", "VA0902", "VA0800"}   # VA0800: the digital simulator lacks this
 # Internal errors: the compiler found a bug in itself.
 INTERNAL_CODES = {"VA0901", "VA0903"}
 # The driver could not read its input: says nothing about the source.
@@ -319,7 +326,7 @@ MERGED_STREAMS = {"verilog-a", "verilog-ams", "spice"}
 
 class RunOutcome:
     """One `vamsc --run`."""
-    __slots__ = ("status", "out", "err", "sig", "argv")
+    __slots__ = ("status", "out", "err", "sig", "argv", "vcd_text")
 
     def __init__(self, status, out, err, argv):
         self.status = status       # exit code, negative signal number, or "timeout"
@@ -327,6 +334,7 @@ class RunOutcome:
         self.err = err
         self.argv = argv
         self.sig = ""
+        self.vcd_text = None       # the `//! expect vcd` output file the run wrote
         if isinstance(status, int) and status < 0:
             try:
                 self.sig = signal.Signals(-status).name
@@ -402,8 +410,126 @@ def judge_run(sp, ro, work):
     if total:
         evidence.append("%d ok= line(s), all ok=1" % total)
     if sp.vcd:
-        return False, "`//! expect vcd` is not judged by this runner", evidence
+        gold = read_text(os.path.join(os.path.dirname(sp.path), sp.vcd[1])) if sp.path else None
+        got = getattr(ro, "vcd_text", None)
+        if gold is None:
+            return False, "`//! expect vcd`: no gold file %s" % sp.vcd[1], evidence
+        if got is None:
+            return False, "the run wrote no %s" % sp.vcd[0], evidence
+        a, b = vcd_norm(got), vcd_norm(gold)
+        if a is None or b is None or a != b:
+            return False, "%s differs from %s after normalisation" % (sp.vcd[0], sp.vcd[1]), evidence
+        evidence.append("%s equals %s (normalised as conform.c does)" % (sp.vcd[0], sp.vcd[1]))
     return True, "", evidence
+
+
+def vcd_norm(text):
+    """A VCD as lines with every choice IEEE 1364-2005 18.2 leaves to the
+    writer made one way (conform.c: vcd_norm). None if the header is
+    malformed."""
+    tok = text.split()
+    n = len(tok)
+    vcd = "$enddefinitions" in tok
+
+    def past_end(i):
+        while i < n and tok[i] != "$end":
+            i += 1
+        return i + (1 if i < n else 0)
+
+    out, g = [], []
+    code_names = {}      # identifier code -> [hierarchical names]
+    is_event = {}
+    path, up = "", []
+    header = vcd
+
+    def flush_sorted():
+        g.sort()
+        out.extend(g)
+        del g[:]
+
+    def names_of(code):
+        return code_names.get(code, [code])
+
+    i = 0
+    while i < n:
+        t = tok[i]
+        if t in ("$date", "$version", "$comment"):
+            i = past_end(i)
+        elif not vcd:
+            out.append(t)
+            i += 1
+        elif header and t == "$timescale":
+            e = past_end(i)
+            g.append("$timescale " + "".join(tok[i + 1:e - 1]))
+            i = e
+        elif header and t == "$scope":
+            if i + 2 >= n:
+                return None
+            up.append(len(path))
+            path = path + ("." if path else "") + tok[i + 2]
+            g.append("$scope %s %s" % (path, tok[i + 1]))
+            i = past_end(i)
+        elif header and t == "$upscope":
+            if not up:
+                return None
+            path = path[:up.pop()]
+            i = past_end(i)
+        elif header and t == "$var":
+            e = past_end(i)
+            if e < i + 6:
+                return None
+            ref = "".join(tok[i + 4:e - 1])
+            br = ref.find("[")
+            if br >= 0 and ":" in ref[br:] and tok[i + 1] in ("integer", "time"):
+                ref = ref[:br]
+            name = path + ("." if path else "") + ref
+            code_names.setdefault(tok[i + 3], []).append(name)
+            is_event[tok[i + 3]] = tok[i + 1] == "event"
+            g.append("$var %s %s %s" % (tok[i + 1], tok[i + 2], name))
+            i = e
+        elif header and t == "$enddefinitions":
+            flush_sorted()
+            kept = []
+            for line in out:
+                if not kept or kept[-1] != line:
+                    kept.append(line)
+            out[:] = kept
+            header = False
+            i = past_end(i)
+        elif header:
+            g.append(t)
+            i += 1
+        elif t[0] in "#$":
+            # A time or a section keyword: the changes gathered so far are one
+            # unordered set. A section with no change and a time that heads
+            # none are dropped.
+            if g:
+                flush_sorted()
+            if t == "$end":
+                i += 1
+                continue
+            # Keep the marker only if a change follows before the next marker.
+            j = i + 1
+            while j < n and tok[j] == "$end":
+                j += 1
+            if j < n and tok[j][0] not in "#$":
+                out.append(t)
+            i += 1
+        else:
+            # A value change: scalar `1!`, vector `b1010 !`, real `r1.5 !`.
+            c = t[0]
+            if c in "bBrR":
+                if i + 1 >= n:
+                    return None
+                value, code = t.lower(), tok[i + 1]
+                i += 2
+            else:
+                value, code = t[0].lower(), t[1:]
+                i += 1
+            for name in names_of(code):
+                g.append("%s %s" % ("1" if is_event.get(code) else value, name))
+    flush_sorted()
+    return "\n".join(out)
 
 
 class Outcome:
@@ -439,6 +565,12 @@ class Runner:
 
     def base_argv(self, path, lang, files):
         d = os.path.dirname(path)
+        if lang == "verilog":
+            # A Verilog design is elaborated by `vamsc --run` (src/run/digital_*), not by
+            # sema: --stop-after=elab runs every compile-time check and simulates nothing.
+            return ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", d,
+                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab", path]
+                    + [os.path.join(d, f) for f in files])
         return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
                 + [os.path.join(d, f) for f in files])
@@ -531,7 +663,7 @@ class Runner:
         argv = self.base_argv(path, lang, files)
         status, _, err = self.spawn(argv, work)
         o = self.classify(status, err, argv)
-        if o.kind == "accepted" and self.emit:
+        if o.kind == "accepted" and self.emit and lang != "verilog":
             # The check above stops before code generation. Legal input must
             # also get through the back end, so build a library from it.
             eargv = argv + ["--emit=lib", "-O0", "-o", os.path.join(work, "libfixture.a")]
@@ -557,7 +689,7 @@ class Runner:
             self.memo[key] = o
         return o
 
-    def run(self, path, lang, files=()):
+    def run(self, path, lang, files=(), vcd_out=None):
         """`vamsc --run` on one source, in a scratch directory that holds
         links to the data files the source names (conform.c: link_inputs)."""
         key = (path, lang, tuple(files))
@@ -581,6 +713,12 @@ class Runner:
                  "--color=never", "-j", "1", "--run", path] + [os.path.join(d, f) for f in files])
         status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
         ro = RunOutcome(status, out, err, argv)
+        if vcd_out:
+            # Read through a link only if the run replaced it: a file the suite
+            # ships under that name is not what the run wrote.
+            p = os.path.join(work, vcd_out)
+            if os.path.isfile(p) and not os.path.islink(p):
+                ro.vcd_text = read_text(p)
         shutil.rmtree(work, ignore_errors=True)
         with self.lock:
             self.run_memo[key] = ro
@@ -873,7 +1011,7 @@ def run_suite(args):
         o = runner.compile(path, lang, specs[name].files) if lang in XLANG else None
         # A fixture that compiled is executed: its transcript is what is judged.
         if o is not None and o.kind == "accepted" and not args.no_run:
-            runs[name] = runner.run(path, lang, specs[name].files)
+            runs[name] = runner.run(path, lang, specs[name].files, specs[name].vcd[0] if specs[name].vcd else None)
         with progress_lock:
             done[0] += 1
             if not args.quiet and (done[0] % 250 == 0 or done[0] == len(fixtures)):
@@ -900,7 +1038,7 @@ def run_suite(args):
                 trun = None
                 # A twin's own run matters only for a fixture that the compiler accepted.
                 if outcomes[name].kind == "accepted" and to.kind == "accepted" and not tspec.reject and not args.no_run:
-                    trun = judge_ran(tspec, runner.run(tpath, tlang, tspec.files))[0]
+                    trun = judge_ran(tspec, runner.run(tpath, tlang, tspec.files, tspec.vcd[0] if tspec.vcd else None))[0]
                 return (name, rel), (to, tspec.reject, trun)
 
             jobs = [(name, path, lang, rel) for name, path, lang in fixtures

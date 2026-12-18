@@ -1,0 +1,25 @@
+// `$random` and the probabilistic distribution functions of IEEE 1364-2005 17.9. The
+// standard fixes their algorithm (17.9.3) so that every simulator draws the same
+// sequence from the same seed; these are those functions, on 32-bit integers.
+//
+// Plain functions over a seed the caller owns: the reference simulator and compiled
+// code call the same ones.
+#pragma once
+#include <cstdint>
+
+namespace vams::dist {
+
+// 17.9.1: `$random(seed)`: a signed 32-bit number; the seed is updated.
+int32_t random(int32_t& seed);
+// 17.9.2. Each returns the drawn number and updates the seed. `ok` is set to false when
+// an argument is outside the function's domain (a mean or a degree of freedom that is
+// not positive); the result is then 0 and the caller warns.
+int32_t uniform(int32_t& seed, int32_t start, int32_t end);
+int32_t normal(int32_t& seed, int32_t mean, int32_t deviation);
+int32_t exponential(int32_t& seed, int32_t mean, bool& ok);
+int32_t poisson(int32_t& seed, int32_t mean, bool& ok);
+int32_t chiSquare(int32_t& seed, int32_t degrees, bool& ok);
+int32_t t(int32_t& seed, int32_t degrees, bool& ok);
+int32_t erlang(int32_t& seed, int32_t k, int32_t mean, bool& ok);
+
+}  // namespace vams::dist

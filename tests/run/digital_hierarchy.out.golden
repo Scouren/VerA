@@ -1,0 +1,9 @@
+top.u0 W=4 INC=1 MAX=15
+top.u1 W=8 INC=2 MAX=255
+top.u2 W=8 INC=5 MAX=255
+top.stage[1].odd sees g=1
+y0=4 y1=15 y2=18 inv=1100
+stage[2].v=15 u1.W=8
+fact(5)=120 swap=31
+total=350
+r=15

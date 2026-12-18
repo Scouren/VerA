@@ -21,7 +21,7 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, re, signal, sys, time
 args = sys.argv[1:]
 inputs, lang, emit, skip = [], "", False, False
-run = "--run" in args
+run = "--run" in args and "--stop-after=elab" not in args   # a Verilog compile is `--run --stop-after=elab`
 for i, a in enumerate(args):
     if skip:
         skip = False

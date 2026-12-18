@@ -346,6 +346,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwInteger:
     case TK::KwTime:
     case TK::KwRealtime:
+    case TK::KwString:   // a string variable (LRM 3.3): analog only; its language is the keyword's
       return parseVarDecl();
     case TK::KwEvent:
       requireLang(NodeKind::EventDecl, t, "an `event` declaration");
@@ -357,6 +358,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwAnalog: {
       advance();
       requireLang(NodeKind::AnalogBlock, t, "an `analog` block");
+      if (at(TK::KwFunction)) return parseFunction(t);   // analog function (LRM 4.7.1)
       return addNode(NodeKind::AnalogBlock, t, parseStatement());
     }
     case TK::KwAssign:

@@ -45,6 +45,22 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
     case HOp::VarRef: out += "var(" + std::string(strings.str(m.vars[m.a(e)].name)) + ")"; return;
     case HOp::SignalRef: out += "signal(" + netName(m, m.a(e), strings) + ")"; return;
     case HOp::NetRef: out += "net(" + netName(m, m.a(e), strings) + ")"; return;
+    case HOp::IntImm: out += std::to_string(static_cast<int32_t>(m.a(e))); return;
+    case HOp::VarIndex:
+      out += "var(" + std::string(strings.str(m.vars[m.a(e)].name)) + ")[";
+      sub(m.b(e));
+      out += "]";
+      return;
+    case HOp::UserCall: {
+      out += std::string(strings.str(m.functions[m.a(e)].name)) + "(";
+      uint32_t x = m.b(e), n = m.extra[x];
+      for (uint32_t i = 0; i < n; ++i) {
+        if (i) out += ", ";
+        sub(m.extra[x + 1 + i]);
+      }
+      out += ")";
+      return;
+    }
     case HOp::Potential:
     case HOp::Flow:
       out += std::string(info(op).mnemonic) + "(" + netName(m, m.a(e), strings) + ", " + netName(m, m.b(e), strings) + ")";
@@ -112,6 +128,19 @@ void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& stri
       out += ind + "assign " + std::string(strings.str(m.vars[a].name)) + " = ";
       dumpExpr(m, HExprId(b), strings, pool, out);
       out += "\n";
+      break;
+    case HStmtKind::AssignIndex:
+      out += ind + "assign " + std::string(strings.str(m.vars[a].name)) + "[";
+      dumpExpr(m, HExprId(c), strings, pool, out);
+      out += "] = ";
+      dumpExpr(m, HExprId(b), strings, pool, out);
+      out += "\n";
+      break;
+    case HStmtKind::While:
+      out += ind + "while ";
+      dumpExpr(m, HExprId(a), strings, pool, out);
+      out += "\n";
+      dumpStmt(m, HStmtId(b), depth + 1, strings, pool, out);
       break;
     case HStmtKind::Event:
       out += ind + "@ ";

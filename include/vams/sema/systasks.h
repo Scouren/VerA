@@ -12,7 +12,7 @@ enum class SysTask : uint8_t {
 #include "vams/defs/systasks.def"
   Count_
 };
-enum class SysTaskKind : uint8_t { Display, Severity, Control };
+enum class SysTaskKind : uint8_t { Display, Severity, Control, Solver, FileDisplay, FileControl };
 // Where LRM 9.2 allows a task: in analog blocks, in digital processes, or in both.
 enum class SysTaskContext : uint8_t { Both, Analog, Digital };
 struct SysTaskInfo {

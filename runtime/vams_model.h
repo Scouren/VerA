@@ -7,10 +7,17 @@
  * Evaluation is split by when a value is first known:
  *   compile time  constants and everything computed from them: folded by vamsc
  *   setup()       everything that depends only on parameters and temperature: computed
- *                 once per instance (and again when the temperature changes) into `cache`
- *   eval()        everything that depends on the potentials: called every iteration
+ *                 once per instance (and again when the temperature changes) into `cache`.
+ *                 Null for a module whose kernels come from its control-flow graph
+ *                 (VAMS_NODES_ONE_BY_ONE): those compute everything at every call
+ *   eval_nodes()  everything that depends on the unknowns: called every iteration (the
+ *                 node form, below; always present for an analog module that compiles)
+ *   eval_point()  the same evaluation as the reference interpreter defines it, for a
+ *                 runner that integrates in time itself (below; executables, or with
+ *                 --point-kernel)
  *
- * Arrays of eval():
+ * Branch form (eval, eval_batch): null unless the library was built with --branch-form
+ * (and only for a module the plan compiles). One value per contribution, dense tables:
  *   V[num_nets]     in   potential of each net
  *   P[num_params]   in   parameter values
  *   cache[num_cache] in  filled by setup()

@@ -406,6 +406,8 @@ std::string_view tokenText(const TokenStream& ts, const SourceManager& sm, uint3
 
 uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm) {
   uint64_t h = hashBytes(ts.toks.col<TokenStream::Kind>(), ts.size(), ts.size());
+  for (const TokenStream::Mark& m : ts.marks)   // directives are part of what later stages see
+    h = hashCombine(hashCombine(h, (uint64_t(m.kind) << 32) | m.token), (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
   for (uint32_t i = 0; i < ts.size(); ++i) {
     // Positions are hashed relative to their file so that the fingerprint survives a
     // file being moved to a new address range; text is hashed for variable tokens.

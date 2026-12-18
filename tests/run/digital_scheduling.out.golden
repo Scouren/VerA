@@ -1,0 +1,17 @@
+before nba a=0 b=1
+after #0  a=0 b=1
+strobe t=0 a=1 b=0
+monitor t=0 q=x
+fork b at 1
+t=1 a=1 b=0
+monitor t=1 q=1
+fork a at 2
+t=4 q=2
+monitor t=4 q=2
+t=5 d=xxxx
+posedge at 5
+t=6 d=x
+event at 7
+joined at 12
+posedge at 15
+wait done at 15

@@ -59,6 +59,7 @@ struct AmirModule {
     Symbol name;
     Type type = Type::Real;
     uint32_t first = 0, count = 1;   // its cells in the instance's memory
+    std::vector<double> init;        // what the cells hold before the first point (empty: zeros)
   };
   std::vector<MemoryVar> memory;
   uint32_t memoryCells() const { return memory.empty() ? 0 : memory.back().first + memory.back().count; }

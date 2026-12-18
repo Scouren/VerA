@@ -1,0 +1,12 @@
+error[VA0809]: `driver_update` is not allowed outside a connect module: the driver access functions and `driver_update` belong to connect modules (LRM 9.22)
+  --> tests/mixed/driver_rules.vams:10:12
+   |
+10 |   always @(driver_update d) hits = hits + 1;   //~ ERROR VA0809
+   |            ^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$driver_count`: a driver access function can be called only from a connect module (LRM 9.22)
+  --> tests/mixed/driver_rules.vams:11:15
+   |
+11 |   initial c = $driver_count(d);                //~ ERROR VA0806
+   |               ^^^^^^^^^^^^^
+

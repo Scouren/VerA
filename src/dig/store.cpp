@@ -153,6 +153,8 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
   const Object& o = objects[obj];
   // A variable held by assign or force ignores procedural writes (9.3).
   if (!overrideWriting && !objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
+  if (!accessVarWatch.empty()) [[unlikely]]   // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
+    if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
   LogicVec& cur = objVal(obj, elem);
   if (lo == 0 && v.width() == cur.width()) {
     if (cur == v) return;

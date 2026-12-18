@@ -552,6 +552,34 @@ struct Kernel : elab::ExprEval {
   void initObject(uint32_t obj);
   void allocateStorage();   // a slot for every non-automatic declaration that has none (a compiled program's layout)
 
+  // ---- driver access functions and driver_update (Verilog-AMS 9.22, 9.23; driver_access.cpp) ----
+  // The binder marks connect module instances and gives each `@(driver_update s)` a counter
+  // variable its waiters wait on; start() finds each signal's ordinary drivers and receivers.
+  struct AccessDriver {
+    uint32_t driver = kNone32;
+    uint32_t assign = kNone32, gate = kNone32;   // what owns the driver
+    uint32_t srcVar = kNone32;                   // a port connection from a variable: the process that assigns it is the driver
+    uint32_t type = 0;                           // driver_access.vams bits
+  };
+  struct AccessSignal {
+    uint32_t net = kNone32;                      // the signal: the net outside the connect module's port
+    std::vector<AccessDriver> drivers;           // ordinary drivers, numbered 0..N-1
+    uint32_t receivers = 0;
+  };
+  std::vector<uint8_t> connectScope;                              // per scope: inside a connect module instance
+  std::vector<std::pair<uint32_t, uint32_t>> driverUpdates;       // (signal as written, counter variable)
+  std::vector<std::pair<uint32_t, uint32_t>> segregated;          // 9.22.6: (connect module input port, signal) its receivers read
+  std::vector<AccessSignal> accessSignals;
+  std::unordered_map<uint32_t, uint32_t> accessOf;                 // object as written -> accessSignals index
+  std::unordered_map<uint32_t, std::vector<uint32_t>> accessVarWatch, accessAssignWatch;   // source variable / assignment -> counters
+  bool accessBound = false;
+  bool inConnect(uint32_t scope) const { return scope < connectScope.size() && connectScope[scope]; }
+  void segregateReceivers();   // the binder, after the port connections
+  void bindDriverAccess();    // start()
+  uint32_t accessSignal(uint32_t obj);
+  Value driverAccessCall(const Expr& e);
+  void bumpDriverUpdates(const std::vector<uint32_t>& counters);
+
   // ---- storage, writes, functions (store.cpp) ----
   // ExprEval's hooks: storage, functions, system functions.
   LogicVec readObject(uint32_t obj, uint32_t elem) override { return objVal(rep(obj), elem); }

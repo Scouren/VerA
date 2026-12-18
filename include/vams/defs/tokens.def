@@ -251,6 +251,7 @@ KEYWORD(Connect,         "connect",         lang::Analog)
 KEYWORD(Resolveto,       "resolveto",       lang::Analog)
 KEYWORD(Merged,          "merged",          lang::Analog)
 KEYWORD(Split,           "split",           lang::Analog)
+KEYWORD(DriverUpdate,    "driver_update",   lang::Analog)   // LRM 9.22.5: @(driver_update s) in a connect module
 
 DIRECTIVE(Define,            "define",             true)
 DIRECTIVE(Undef,             "undef",              true)

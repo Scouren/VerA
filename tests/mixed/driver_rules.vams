@@ -1,0 +1,15 @@
+//@ stage: sema
+// Driver access functions and driver_update belong to connect modules (LRM 9.22), and
+// driver_update is a digital event control, not an analog event (9.22.5).
+`include "disciplines.vams"
+module ordinary(p, n);
+  inout p, n;
+  electrical p, n;
+  wire d;
+  integer hits, c;
+  always @(driver_update d) hits = hits + 1;   //~ ERROR VA0809
+  initial c = $driver_count(d);                //~ ERROR VA0806
+  analog begin
+    I(p, n) <+ V(p, n);
+  end
+endmodule

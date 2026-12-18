@@ -1087,6 +1087,8 @@ bool Kernel::fastAssign(uint32_t id) {
 
 void Kernel::evalAssign(uint32_t id) {
   if (id < assignPending_.size()) assignPending_[id] = 0;
+  if (!accessAssignWatch.empty()) [[unlikely]]
+    if (auto it = accessAssignWatch.find(id); it != accessAssignWatch.end()) bumpDriverUpdates(it->second);   // 9.22.5
   if (fastAssign(id)) return;
   ContAssign& a = assigns[id];
   a.pending = false;
@@ -1565,6 +1567,7 @@ void Kernel::start() {
   elaborating = false;
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
+  bindDriverAccess();   // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
   hot.vals = vals.data();

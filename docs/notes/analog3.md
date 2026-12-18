@@ -578,3 +578,37 @@ last are pushed into the enclosing item list directly. The flattener copies the 
 declaration once, from the first item, renaming every name in it. EXTEND: branch arrays
 (`branch (p, n) b[0:1];`), vector branches; a branch list as the only item of a generate
 arm without begin/end; the mixed splitter's copy of a list (src/mixed/split.cpp).
+
+## Driver access functions, `driver_update`, receiver segregation (LRM 9.22, 9.23)
+
+* `$driver_count`, `$driver_state`, `$driver_strength`, `$driver_delay`, `$driver_next_state`,
+  `$driver_next_strength`, `$driver_type`, `$receiver_count` are digital system functions
+  (include/vams/defs/digital_systf.def) of Verilog-AMS only (`elab::Options::analogMath`),
+  callable only in a connect module (`Elaborator::inConnectModule`: the module's keyword),
+  on a signal: a net of the connect module named plainly (VA0806). In an analog block they
+  stay unknown (VA0316). `driver_update` is a keyword (Annex B); `@(driver_update s)` is a
+  digital event control of a connect module (VA0809 elsewhere; VA0611 in an analog event).
+* The kernel (src/dig/driver_access.cpp; binder part src/run/digital_driver_access.cpp):
+  the signal is the net outside the connect module's port; its drivers are the net's
+  drivers whose origin (an output port connection: the child module; else the assignment's
+  or gate's scope) is not inside a connect module, in elaboration order, fixed for the run.
+  A port connection from a variable stands for the process that assigns the variable:
+  state = the variable's bit, pending = an NBA scheduled onto it (`EventQueue::
+  forEachPending`), type 16 (DRIVER_BEHAVIORAL); a continuous assignment's pending value
+  is its live `DriveAssign` event (8, +1 delayed), a gate's its `DriveGate` (2, UDP 4);
+  wor/wand nets add 512/1024. `$driver_strength`: |low end| << 3 | |high end| of the
+  driver's strength range; `$driver_delay` in the caller's time unit, -1 with nothing
+  pending. Receivers: input-port connections of ordinary instances reading the net, and
+  inout ports collapsed into it.
+* `driver_update`: each item is a wait on a hidden 32-bit counter variable (the binder
+  makes it); the kernel advances it on every write to a driving variable (`writeBits`,
+  also without a change) and every evaluation of a driving continuous assignment
+  (`evalAssign`). The compiled code writes such variables through the kernel
+  (src/backend/digital_codegen.cpp `directTarget`).
+* 9.22.6: a connect module that drives its own input port (`assign d = out;`) segregates
+  the receivers at binding (`segregateReceivers`): the port's connection from the signal no
+  longer drives it, and every ordinary receiver of the signal reads the port. Without such
+  a driver the receivers read the net.
+* Image: `connectScope`, `driverUpdates`, `segregated` (src/dig/image.cpp).
+* EXTEND: a connect module's inout port collapsed into the net (no segregation), gates as
+  driver_update sources, signals that are vectors (bit 0 is reported).

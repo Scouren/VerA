@@ -1,0 +1,67 @@
+//@ args: --run
+// Driver access functions and driver_update in a connect module (LRM 9.22, 9.23): the
+// connect module's own driver is not counted; receivers read what it drives (9.22.6);
+// every assignment to a driving variable is an update, a new value or not (9.22.5).
+//! print none
+//! time 0, 60n
+`timescale 1ns/1ns
+`include "disciplines.vams"
+`include "driver_access.vams"
+connectrules da_rules;
+  connect da_c2e merged inout ddiscrete, inout electrical;
+endconnectrules
+connectmodule da_c2e(d, a);
+  input d;
+  output a;
+  ddiscrete d;
+  electrical a;
+  reg out;
+  integer updates;
+  assign d = out;
+  initial begin
+    out = 1'b0;
+    updates = 0;
+  end
+  always @(driver_update d) begin
+    updates = updates + 1;
+    out = ($driver_state(d, 0) === 1'b1) ? 1'b0 : 1'b1;
+  end
+  initial begin
+    #1 $display("t=%0t count=%0d receivers=%0d type=%0d strength=%0d", $time, $driver_count(d), $receiver_count(d),
+                $driver_type(d, 0), $driver_strength(d, 0));
+    #34 $display("t=%0t state=%b next=%b delay=%0g updates=%0d", $time, $driver_state(d, 0), $driver_next_state(d, 0),
+                 $driver_delay(d, 0), updates);
+    #20 $display("t=%0t state=%b next=%b delay=%0g updates=%0d", $time, $driver_state(d, 0), $driver_next_state(d, 0),
+                 $driver_delay(d, 0), updates);
+  end
+  analog V(a) <+ 0.0;
+endmodule
+module da_drv(o);
+  output o;
+  ddiscrete o;
+  reg o;
+  initial begin
+    #10 o = 1'b1;
+    #10 o = 1'b1;
+    #10 o <= #20 1'b0;
+  end
+endmodule
+module da_ear(i);
+  input i;
+  ddiscrete i;
+  always @(i) $display("t=%0t receiver=%b", $time, i);
+endmodule
+module da_load(a);
+  inout a;
+  electrical a;
+  electrical g;
+  ground g;
+  analog I(a, g) <+ V(a, g) / 1.0e3;
+endmodule
+module da_top;
+  electrical net;
+  da_drv  dr(.o(net));
+  da_ear  e1(.i(net));
+  da_ear  e2(.i(net));
+  da_load ld(.a(net));
+endmodule

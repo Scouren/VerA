@@ -1,0 +1,6 @@
+error[VA0611]: this expression is not an analog event
+ --> tests/mixed/driver_update_analog.vams:9:7
+  |
+9 |     @(driver_update p) hits = hits + 1;   //~ ERROR VA0611
+  |       ^^^^^^^^^^^^^^^ `driver_update` is a digital event control of a connect module, not an analog event (LRM 9.22.5)
+

@@ -271,7 +271,7 @@ uint32_t Parser::parseEventControl() {
   } else {
     do {
       uint32_t first = pos_;
-      if (at(TK::KwPosedge) || at(TK::KwNegedge)) advance();
+      if (at(TK::KwPosedge) || at(TK::KwNegedge) || at(TK::KwDriverUpdate)) advance();
       uint32_t e = parseExpr();
       push(addNode(NodeKind::EventExpr, first, e));
     } while (eat(TK::KwOr) || eat(TK::Comma));

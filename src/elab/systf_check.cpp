@@ -42,6 +42,8 @@ constexpr Arity kArity[] = {
     {Sys::Dumpports, 0, kMany}, {Sys::Dumpportsoff, 0, 1}, {Sys::Dumpportson, 0, 1}, {Sys::Dumpportsall, 0, 1}, {Sys::Dumpportsflush, 0, 1},
     {Sys::Dumpportslimit, 1, 2},
     {Sys::QInitialize, 4, 4}, {Sys::QAdd, 4, 4}, {Sys::QRemove, 4, 4}, {Sys::QFull, 2, 2}, {Sys::QExam, 4, 4},
+    {Sys::DriverCount, 1, 1}, {Sys::DriverState, 2, 2}, {Sys::DriverStrength, 2, 2}, {Sys::DriverDelay, 2, 2},
+    {Sys::DriverNextState, 2, 2}, {Sys::DriverNextStrength, 2, 2}, {Sys::DriverType, 2, 2}, {Sys::ReceiverCount, 1, 1},
 };
 bool isDisplay(Sys s, uint32_t& first) {
   switch (s) {
@@ -63,6 +65,14 @@ bool isDisplay(Sys s, uint32_t& first) {
   }
 }
 }  // namespace
+
+bool Elaborator::inConnectModule(uint32_t scope) const {
+  if (scope >= scopes.size()) return false;
+  uint32_t m = scopes[scope].module;
+  if (m >= scopes.size() || scopes[m].defNode == 0) return false;
+  uint32_t name = ast.mainToken(NodeId(scopes[m].defNode));   // the module's name; its keyword is the token before
+  return name > 0 && tokKind(name - 1) == TokenKind::KwConnectmodule;
+}
 
 // A variable an output argument can be written to: a reg, integer, time or real (or a
 // bit- or part-select or element of one), not a net.

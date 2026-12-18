@@ -215,6 +215,13 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
   for (uint32_t item : ast.list(NodeId(node))) {
     if (kind(item) != NodeKind::EventExpr) continue;
     TK first = tokKind(ast.mainToken(NodeId(item)));
+    if (first == TK::KwDriverUpdate) {   // Verilog-AMS 9.22.5 (src/dig/driver_access.cpp)
+      uint32_t counter = driverUpdateItem(scope, item);
+      if (counter == kNone32) continue;
+      ec.items.push_back(EventItem{readExpr(counter, item), 0});
+      ec.deps.push_back({counter});
+      continue;
+    }
     EventItem it;
     it.edge = first == TK::KwPosedge ? 1 : first == TK::KwNegedge ? 2 : 0;
     bool savedEv = eventContext;

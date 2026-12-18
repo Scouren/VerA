@@ -117,6 +117,7 @@ void Sim::bindBehaviour() {
   }
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
+  markConnectModules();
   // 14.2.1, 14.5: a module path destination has one driver inside the module.
   for (auto& [port, ids] : portPaths) {
     uint32_t o = rep(port);

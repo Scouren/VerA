@@ -671,7 +671,8 @@ struct Gen {
     if (l.op != dig::LOp::Whole || l.isReal || l.obj == kNone32 || l.index != kNone32) return false;
     uint32_t o = rep(l.obj);
     const elab::Decl& d = img.objects[o];
-    return !d.isAuto && d.kind == elab::ObjKind::Var && d.width <= 64 && d.width == l.width && img.objRt[o].slot != kNone32;
+    return !d.isAuto && d.kind == elab::ObjKind::Var && d.width <= 64 && d.width == l.width && img.objRt[o].slot != kNone32 &&
+           !img.accessVarWatch.contains(o);   // Verilog-AMS 9.22.5: every write to it is a driver update (src/dig/driver_access.cpp)
   }
   void storeWhole(const dig::LVal& l, Val v, uint32_t vw, uint32_t lval) {
     uint32_t o = rep(l.obj), w = l.width;

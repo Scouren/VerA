@@ -125,6 +125,8 @@ struct Sim : elab::Elaborator, Kernel {
   bool timingAllowed(uint32_t node, const char* what);
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]);
   uint32_t readExpr(uint32_t obj, uint32_t node);
+  uint32_t driverUpdateItem(uint32_t scope, uint32_t item);   // @(driver_update s): its counter (digital_driver_access.cpp)
+  void markConnectModules();
   uint32_t driverScope = 0;   // the scope of the drivers makeDrivers creates
 
   // ---- digital_switch.cpp, digital_specify.cpp: binding ----

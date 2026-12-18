@@ -3756,6 +3756,11 @@ class Analyzer {
       NodeId node(en);
       if (ast_.kind(node) == NodeKind::EventExpr) {
         TK edge = c_.ts.kind(ast_.mainToken(node));
+        if (edge == TK::KwDriverUpdate) {   // LRM 9.22.5: a digital event of a connect module
+          c_.diags.report(DiagId::SemaEventExpr, span(node)).label("`driver_update` is a digital event control of a connect module, not an analog event (LRM 9.22.5)");
+          bad = true;
+          continue;
+        }
         if (edge == TK::KwPosedge || edge == TK::KwNegedge) {   // LRM 5.10.1: edges belong to digital signals
           c_.diags.report(DiagId::SemaEventExpr, span(node)).label("`posedge` and `negedge` name the edge of a digital signal")
               .help("an analog event is `initial_step`, `final_step`, `cross(...)`, `above(...)` or `timer(...)`, combined with `or`");

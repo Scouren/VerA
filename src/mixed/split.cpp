@@ -1572,6 +1572,7 @@ struct Splitter {
   bool digitalEventItem(ModuleInfo& m, uint32_t item) {
     TK mk = ts.kind(mainTok(item));
     if (mk == TK::KwPosedge || mk == TK::KwNegedge) return true;
+    if (mk == TK::KwDriverUpdate) return false;   // not an analog event: sema refuses it (LRM 9.22.5)
     uint32_t ex = lhs(item);
     if (!ex) return false;
     if (kind(ex) == NodeKind::Call) return false;   // cross, above, timer, initial_step, ...

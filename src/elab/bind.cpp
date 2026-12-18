@@ -650,6 +650,27 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     }
   }
   uint32_t id = sysFuncId(name);
+  // Verilog-AMS 9.22: the driver access functions belong to Verilog-AMS (IEEE 1364 does not
+  // know them), and only a connect module calls them, on a signal: a net of its own.
+  bool driverAccess = id != kNone32 && id >= static_cast<uint32_t>(Sys::DriverCount) && id <= static_cast<uint32_t>(Sys::ReceiverCount);
+  if (driverAccess && !elabOptions.analogMath) id = kNone32;
+  if (driverAccess && id != kNone32) {
+    if (!inConnectModule(scope)) {
+      errTok(DiagId::DigBadCall, nameTok).arg(name).arg("a driver access function can be called only from a connect module (LRM 9.22)");
+      return errorExpr(node);
+    }
+    std::span<const uint32_t> args = ast.list(NodeId(node));
+    uint32_t sig = args.empty() ? 0 : unwrap(args[0]);
+    uint32_t obj = kNone32;
+    if (sig && kind(sig) == NodeKind::Ident) {
+      Entity ent = lookup(scope, tokSym(ast.mainToken(NodeId(sig))));
+      if (ent.kind == Entity::Object) obj = ent.id;
+    }
+    if (sig && (obj == kNone32 || objects[obj].kind != ObjKind::Net || objects[obj].count > 1)) {
+      err(DiagId::DigBadCall, sig).arg(name).arg("its first argument is a signal: a net of the connect module, by its name (LRM 9.22)");
+      return errorExpr(node);
+    }
+  }
   if (id == kNone32) {
     if (sysTaskId(name) != kNone32) err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");
     else errTok(DiagId::SemaUnknownFunction, nameTok).arg(name).label("not a system function this simulator knows");

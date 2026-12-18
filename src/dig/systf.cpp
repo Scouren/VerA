@@ -491,6 +491,7 @@ Value Kernel::evalSysCall(const Expr& e) {
     if (!ok) runTimeWarning(e.node, std::string(what) + " (IEEE 1364-2005 17.9.2)");
   };
   if (pureSysCall(e, r)) return r;
+  if (id >= Sys::DriverCount && id <= Sys::ReceiverCount) return driverAccessCall(e);   // Verilog-AMS 9.22 (driver_access.cpp)
   switch (id) {
     case Sys::Time: {
       r.v = LogicVec(64, static_cast<uint64_t>(std::llround(scaledTime(curScope))));

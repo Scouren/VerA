@@ -42,6 +42,15 @@ class EventQueue {
     std::ranges::sort(r);
     return r;
   }
+  // Every event still to run, with its time (in no particular order).
+  template <class Fn>
+  void forEachPending(Fn&& fn) const {
+    for (const auto& e : heap_) {
+      const Slot& s = slots_[e.second];
+      for (const Region* r : {&s.active, &s.inactive, &s.nba, &s.postponed})
+        for (size_t i = r->head; i < r->items.size(); ++i) fn(e.first, r->items[i]);
+    }
+  }
   bool holds(uint64_t time) const {
     for (const auto& e : heap_)
       if (e.first == time) {

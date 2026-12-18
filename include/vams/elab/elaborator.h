@@ -283,6 +283,7 @@ struct Elaborator {
   void checkSystemCall(uint32_t node, uint32_t sysId, const std::vector<uint32_t>& args);
   void checkFormat(uint32_t node, const std::string& name, const std::vector<uint32_t>& args, size_t first, bool single);
   bool isVariableArg(uint32_t expr) const;
+  bool inConnectModule(uint32_t scope) const;   // Verilog-AMS 7.6: inside an instance of a `connectmodule`
   bool formatLiteral(uint32_t expr, std::string& out) const;
   bool implicitNetsAllowed = false;   // an undeclared name becomes a scalar net (4.5): port connections, assign targets, gate terminals
   bool sysTaskArgs = false;           // binding the arguments of a system task: scopes and whole arrays may appear

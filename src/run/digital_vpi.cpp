@@ -546,7 +546,7 @@ struct Sim::VpiHost final : vpi::Host {
       for (size_t i = 1; i < kids.size(); ++i) out.push_back(make(vpiCaseItem, s.unwrap(kids[i]), scope, kStmt));
       return true;
     }
-    if (type == vpiArgument && ref->type == vpiTaskCall) {
+    if (type == vpiArgument && (ref->type == vpiTaskCall || ref->type == vpiSysTaskCall)) {
       uint32_t call = s.ast.lhs(NodeId(node));
       for (uint32_t a : s.ast.list(NodeId(call)))
         if (s.kind(a) != NodeKind::EmptyArg) out.push_back(nodeExpr(scope, a));
@@ -562,6 +562,10 @@ struct Sim::VpiHost final : vpi::Host {
         if (callStack.empty()) return nullptr;
         uint32_t site = callStack.back();
         return make(sites[site].expr == kNone32 ? vpiSysTaskCall : vpiSysFuncCall, site);
+      }
+      if (type == vpiActiveTimeFormat) {
+        if (s.activeTimeformat.first == kNone32) return nullptr;
+        return stmtHandle(s.activeTimeformat.second, s.activeTimeformat.first);
       }
       return failObj("VPI-ARG", "vpi_handle: no relationship of type " + std::to_string(type) + " from NULL");
     }
@@ -1013,6 +1017,28 @@ struct Sim::VpiHost final : vpi::Host {
         return true;
     }
   }
+  void collectSysTasks(uint32_t n, uint32_t self, std::vector<uint32_t>& out) const {
+    if (!n) return;
+    n = s.unwrap(n);
+    NodeKind k = s.kind(n);
+    if ((k == NodeKind::Block || k == NodeKind::ParBlock) && n != self) {
+      std::span<const uint32_t> kids = s.ast.list(NodeId(n));
+      if (!kids.empty() && s.kind(kids[0]) == NodeKind::Label) return;   // a named block: a scope of its own
+    }
+    if (k == NodeKind::TaskEnable) {
+      if (s.tokKind(s.ast.mainToken(NodeId(s.ast.lhs(NodeId(n))))) == TK::SystemIdentifier) out.push_back(n);
+      return;
+    }
+    switch (k) {
+      case NodeKind::Block: case NodeKind::ParBlock: case NodeKind::If: case NodeKind::IfElse: case NodeKind::Case: case NodeKind::CaseItem:
+      case NodeKind::CaseDefault: case NodeKind::For: case NodeKind::While: case NodeKind::Repeat: case NodeKind::Forever: case NodeKind::DelayStmt:
+      case NodeKind::EventStmt: case NodeKind::Wait:
+        s.ast.forEachChild(NodeId(n), [&](NodeId c) { collectSysTasks(c.v, self, out); });
+        return;
+      default:
+        return;
+    }
+  }
   bool iterateScope(int32_t type, uint32_t sc, std::vector<Obj*>& out) {
     const Scope& scope = s.scopes[sc];
     auto objectsWhere = [&](auto&& pred) {
@@ -1104,11 +1130,29 @@ struct Sim::VpiHost final : vpi::Host {
         for (uint32_t t = 0; t < s.timingChecks.size(); ++t)
           if (s.timingChecks[t].scope == sc) out.push_back(make(vpiTchk, t));
         return true;
+      case vpiSysTaskCall: {
+        // The system task enables written in this scope (not in its named blocks, which are scopes of their own).
+        std::vector<uint32_t> roots;
+        if (scope.kind == ScopeKind::Module) {
+          for (uint32_t i : scope.items)
+            if (s.design.items[i].kind == elab::Item::Process) {
+              uint32_t n = s.design.items[i].node;
+              roots.push_back(s.kind(n) == NodeKind::AlwaysBlock ? s.ast.rhs(NodeId(n)) : s.ast.lhs(NodeId(n)));
+            }
+        } else if (scope.defNode) {
+          std::span<const uint32_t> kids = s.ast.list(NodeId(scope.defNode));
+          if (scope.kind == ScopeKind::Block || scope.kind == ScopeKind::Fork) roots.push_back(scope.defNode);
+          else if (!kids.empty()) roots.push_back(kids.back());
+        }
+        std::vector<uint32_t> found;
+        for (uint32_t r : roots) collectSysTasks(r, scope.kind == ScopeKind::Block || scope.kind == ScopeKind::Fork ? r : 0, found);
+        for (uint32_t n : found) out.push_back(stmtHandle(n, sc));
+        return true;
+      }
       case vpiAttribute:
       case vpiDefParam:
       case vpiParamAssign:
       case vpiIODecl:
-      case vpiSysTaskCall:
       case vpiSysFuncCall:
         return true;
       default:

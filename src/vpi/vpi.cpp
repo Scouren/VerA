@@ -800,7 +800,10 @@ VPI_EXPORT PLI_INT32 vpi_mcd_vprintf(PLI_UINT32 mcd, PLI_BYTE8* format, va_list 
     return EOF;
   }
   std::string s = vams::vpi::vformat(format, ap);
-  if (mcd & vams::sim::FileTable::kFdBit) return 0;   // a file descriptor is not an mcd: nothing is written
+  if (mcd & vams::sim::FileTable::kFdBit) {   // a file descriptor is not an mcd: nothing is written (27.27)
+    V.error(vpiError, "VPI-FILE", "vpi_mcd_printf: a file descriptor is not a multichannel descriptor");
+    return EOF;
+  }
   vams::vpi::files().write(mcd, s);
   return static_cast<PLI_INT32>(s.size());
 }
@@ -841,8 +844,22 @@ VPI_EXPORT PLI_INT32 vpi_flush(void) {
 
 VPI_EXPORT PLI_INT32 vpi_mcd_flush(PLI_UINT32 mcd) {
   VPI_ENTRY;
+  vams::sim::FileTable& f = vams::vpi::files();
+  // Every channel named must be open (27.23).
+  for (uint32_t bit = 0; bit < 31; ++bit) {
+    uint32_t m = 1u << bit;
+    std::string ignored;
+    if ((mcd & m) && !f.name(m, ignored)) {
+      V.error(vpiError, "VPI-FILE", "vpi_mcd_flush: channel " + std::to_string(m) + " is not open");
+      return 1;
+    }
+  }
+  if (mcd & vams::sim::FileTable::kFdBit) {
+    V.error(vpiError, "VPI-FILE", "vpi_mcd_flush: a file descriptor is not a multichannel descriptor");
+    return 1;
+  }
   if (mcd & 1u) std::fflush(stdout);
-  vams::vpi::files().flush(mcd);
+  f.flush(mcd);
   return 0;
 }
 
@@ -900,6 +917,10 @@ VPI_EXPORT PLI_INT32 vpi_get_vlog_info(p_vpi_vlog_info vlog_info_p) {
 
 VPI_EXPORT PLI_INT32 vpi_put_data(PLI_INT32 id, PLI_BYTE8* dataLoc, PLI_INT32 numOfBytes) {
   VPI_ENTRY;
+  if (!V.inSave) {   // 27.29: from a cbStartOfSave or cbEndOfSave callback only; this simulator does not save
+    V.error(vpiError, "VPI-SAVE", "vpi_put_data: only a save callback can save data, and this simulator does not save");
+    return 0;
+  }
   if (id <= 0 || !dataLoc || numOfBytes <= 0) {
     V.error(vpiError, "VPI-ARG", "vpi_put_data: needs an id above 0, a buffer and a size");
     return 0;
@@ -912,6 +933,10 @@ VPI_EXPORT PLI_INT32 vpi_put_data(PLI_INT32 id, PLI_BYTE8* dataLoc, PLI_INT32 nu
 
 VPI_EXPORT PLI_INT32 vpi_get_data(PLI_INT32 id, PLI_BYTE8* dataLoc, PLI_INT32 numOfBytes) {
   VPI_ENTRY;
+  if (!V.inRestart) {   // 27.8: from a restart callback only; this simulator does not restart
+    V.error(vpiError, "VPI-SAVE", "vpi_get_data: only a restart callback can read saved data, and this simulator does not restart");
+    return 0;
+  }
   if (id <= 0 || static_cast<size_t>(id) > V.saved.size() || !dataLoc || numOfBytes <= 0) {
     V.error(vpiError, "VPI-ARG", "vpi_get_data: no data saved under this id");
     return 0;
@@ -923,9 +948,15 @@ VPI_EXPORT PLI_INT32 vpi_get_data(PLI_INT32 id, PLI_BYTE8* dataLoc, PLI_INT32 nu
   return static_cast<PLI_INT32>(n);
 }
 
+static bool isCall(Obj* o) { return o->type == vpiSysTaskCall || o->type == vpiSysFuncCall; }
+
 VPI_EXPORT void* vpi_get_userdata(vpiHandle obj) {
   VPI_ENTRY;
   if (!V.valid(obj, "vpi_get_userdata")) return nullptr;
+  if (!isCall(V.obj(obj))) {   // 27.13: the user data of a system task or function call
+    V.error(vpiError, "VPI-ARG", "vpi_get_userdata: the handle is not a system task or function call");
+    return nullptr;
+  }
   auto it = V.userdata.find(vams::vpi::identity(V.obj(obj)));
   return it == V.userdata.end() ? nullptr : it->second;
 }
@@ -933,6 +964,10 @@ VPI_EXPORT void* vpi_get_userdata(vpiHandle obj) {
 VPI_EXPORT PLI_INT32 vpi_put_userdata(vpiHandle obj, void* userdata) {
   VPI_ENTRY;
   if (!V.valid(obj, "vpi_put_userdata")) return 0;
+  if (!isCall(V.obj(obj))) {   // 27.31
+    V.error(vpiError, "VPI-ARG", "vpi_put_userdata: the handle is not a system task or function call");
+    return 0;
+  }
   V.userdata[vams::vpi::identity(V.obj(obj))] = userdata;
   return 1;
 }

@@ -7,4 +7,4 @@ $show #2 in systf: vpiReg=5
 $show #3 in systf: vpiReg=5
 $show #4 in systf.s1: vpiConstant/1=1
 $show #5 in systf.s2: vpiConstant/1=1
-systf: 44 checks, 0 failed
+systf: 48 checks, 0 failed

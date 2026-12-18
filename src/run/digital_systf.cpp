@@ -383,6 +383,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       fio.flush(present(0) ? fdArg(arg(0)) : 0);
       return;
     case Sys::Timeformat: {
+      activeTimeformat = {in.scope, in.node};   // vpiActiveTimeFormat (IEEE 1364-2005 26.6.15)
       // $timeformat(units, precision, suffix, minimum width); the defaults are the
       // simulation precision, 0, "" and 20 (17.3.2).
       int64_t v = 0;

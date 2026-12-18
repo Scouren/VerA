@@ -233,6 +233,9 @@ void Sim::notify(uint32_t obj) {
       case Watch::Monitor:
         monitorDirty = true;
         break;
+      case Watch::Timing:
+        timingEvent(w.id);
+        break;
     }
   }
   if (stale) {
@@ -975,6 +978,9 @@ void Sim::execute(Event& ev) {
       return;
     case Event::Finish:
       finished = true;
+      return;
+    case Event::TimingTimer:
+      timingTimer(ev.a, ev.gen);
       return;
   }
 }

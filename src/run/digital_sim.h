@@ -35,6 +35,7 @@
 #include "vams/sim/readmem.h"
 #include "vams/sim/net.h"
 #include "vams/sim/scheduler.h"
+#include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
 #include "vams/sema/sema.h"
 
@@ -191,6 +192,22 @@ struct Gate {
   Symbol name;
 };
 
+struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
+  uint32_t full = kNone32, sig = kNone32;
+  bool nondeterministic = false;   // == or !=: an x signal enables the check
+};
+struct TimingCheckRt {   // a system timing check (clause 15) and what the simulator keeps for it
+  sim::TimingCheck check{sim::TimingCheckSpec{}};
+  uint32_t scope = 0, node = 0;
+  uint32_t refExpr = 0, dataExpr = kNone32;
+  TimingCond refCond, dataCond;     // `&&&` conditions
+  TimingCond stampCond, checkCond;  // $setuphold / $recrem condition arguments
+  uint32_t notifier = kNone32;                          // lval
+  LogicVec lastRef, lastData;
+  bool seenRef = false, seenData = false;
+  uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
+};
+
 // ---- run time ------------------------------------------------------------------------------------------
 struct Frame {   // the storage of one activation of an automatic task or function
   uint32_t routine = 0;
@@ -259,7 +276,7 @@ struct Waiter {
 };
 
 struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor } kind;
+  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing } kind;
   uint32_t id;
   uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
 };
@@ -275,6 +292,7 @@ struct Event {
     NbaReal,
     Strobe,       // a = system task id; b = extra -> its arguments; lo = scope; width = syntax node
     Finish,
+    TimingTimer,  // a = timing check; gen
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -473,6 +491,18 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument
   void readmem(const Instr& in, bool hex);
+
+  // ---- digital_specify.cpp ----
+  std::vector<TimingCheckRt> timingChecks;
+  void bindSpecify(uint32_t scope, uint32_t node);
+  void bindTimingCheck(uint32_t scope, uint32_t node);
+  bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
+  TimingCond timingCondition(uint32_t scope, uint32_t node);
+  bool timingCondTrue(const TimingCond& c);
+  void timingEvent(uint32_t id);
+  void armTimingTimer(uint32_t id);
+  void timingTimer(uint32_t id, uint64_t gen);
+  void timingViolation(uint32_t id);
   Value fileFunction(const Expr& e);              // $fgetc ... $ferror
 };
 

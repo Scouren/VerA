@@ -66,7 +66,8 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
       break;
     }
     case NodeKind::SpecifyBlock:
-      break;   // path delays and timing checks: see docs/notes/lang-digital.md
+      bindSpecify(scope, node);
+      break;
     default:
       break;
   }
@@ -573,6 +574,12 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
         emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);   // flags 1: pop the temporary
         return;
       }
+      static constexpr std::string_view kTimingChecks[] = {"$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange"};
+      for (std::string_view t : kTimingChecks)
+        if (name == t) {
+          errTok(DiagId::DigNotAllowed, nameTok).arg("the timing check `" + std::string(name) + "`").arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+          return;
+        }
       errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`");
       return;
     }

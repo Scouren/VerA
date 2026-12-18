@@ -387,10 +387,12 @@ struct Lowering {
     HOp op = h.op(e);
     if (op == HOp::UserCall) {
       const HFunction& f = h.functions[h.a(e)];
-      for (uint32_t i = 0; i < f.args.size(); ++i) {
-        HExprId actual(h.extra[h.b(e) + 1 + i]);
-        if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
-      }
+      uint32_t cell = 0;
+      for (uint32_t i = 0; i < f.args.size(); ++i)
+        for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) {
+          HExprId actual(h.extra[h.b(e) + 1 + cell++]);
+          if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+        }
     }
     if (op == HOp::Call) {
       Builtin bi = static_cast<Builtin>(h.a(e));
@@ -424,8 +426,17 @@ struct Lowering {
   uint32_t addMemory(uint32_t v) {
     AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
     const ConstValue& init = h.vars[v].init;
-    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(withoutNul(strings.str(init.s)))));
-    else if (init.isNumeric()) mv.init.assign(mv.count, init.asReal());
+    auto cellValue = [&](const ConstValue& cv) {
+      return cv.type == Type::String ? static_cast<double>(internString(withoutNul(strings.str(cv.s)))) : cv.isNumeric() ? cv.asReal() : 0.0;
+    };
+    if (!h.vars[v].inits.empty()) {   // real x[0:1] = '{1, 2}: per cell
+      for (uint32_t k = 0; k < mv.count; ++k) mv.init.push_back(k < h.vars[v].inits.size() ? cellValue(h.vars[v].inits[k]) : 0.0);
+      if (h.vars[v].type == Type::String) internString("");
+    } else if (init.type == Type::String) {
+      mv.init.assign(mv.count, cellValue(init));
+    } else if (init.isNumeric()) {
+      mv.init.assign(mv.count, init.asReal());
+    }
     out.memory.push_back(std::move(mv));
     return static_cast<uint32_t>(out.memory.size() - 1);
   }
@@ -479,13 +490,22 @@ struct Lowering {
     if (inlineDepth > 64) return unimplemented(h.nodeOf(call), "a chain of more than 64 nested analog function calls");
     uint32_t x = h.b(call);
     // Arguments are evaluated in the caller's frame, before the callee's storage exists.
-    std::vector<uint32_t> actual(f.args.size(), kNone32), actualIndex(f.args.size(), kNone32);
-    for (uint32_t i = 0; i < f.args.size(); ++i) {
-      HExprId a(h.extra[x + 1 + i]);
-      if (f.args[i].dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[i] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
-      if (f.args[i].dir == PortDir::Input) actual[i] = expr(a);
-      else if (f.args[i].dir == PortDir::Inout) actual[i] = readVar(h.a(a), actualIndex[i], origin);
+    // The call has one actual per cell of each formal (an array formal: one per element).
+    struct Cell {
+      uint32_t formal, k;   // argument i, its element k
+    };
+    std::vector<Cell> cells;
+    for (uint32_t i = 0; i < f.args.size(); ++i)
+      for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) cells.push_back(Cell{i, k});
+    std::vector<uint32_t> actual(cells.size(), kNone32), actualIndex(cells.size(), kNone32);
+    for (uint32_t j = 0; j < cells.size(); ++j) {
+      HExprId a(h.extra[x + 1 + j]);
+      PortDir dir = f.args[cells[j].formal].dir;
+      if (dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[j] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
+      if (dir == PortDir::Input) actual[j] = expr(a);
+      else if (dir == PortDir::Inout) actual[j] = readVar(h.a(a), actualIndex[j], origin);
     }
+    auto formalCell = [&](uint32_t j) { return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer) : kNone32; };
     std::vector<uint32_t> savedSlot(f.numVars), savedMem(f.numVars);
     for (uint32_t k = 0; k < f.numVars; ++k) {
       uint32_t v = f.firstVar + k;
@@ -502,21 +522,21 @@ struct Lowering {
         b.effect(AOp::Store, memoryOf[v], mv.count > 1 ? b.constant(static_cast<double>(cell), Type::Integer) : kNone32, value, origin);
       }
     }
-    for (uint32_t i = 0; i < f.args.size(); ++i)
-      if (actual[i] != kNone32) writeVar(f.args[i].var, kNone32, actual[i], origin);
+    for (uint32_t j = 0; j < cells.size(); ++j)
+      if (actual[j] != kNone32) writeVar(f.args[cells[j].formal].var, formalCell(j), actual[j], origin);
     ++inlineDepth;
     if (f.body.valid()) stmt(f.body);
     --inlineDepth;
     uint32_t result = readVar(f.result, kNone32, origin);
-    std::vector<uint32_t> outputs(f.args.size(), kNone32);
-    for (uint32_t i = 0; i < f.args.size(); ++i)
-      if (f.args[i].dir != PortDir::Input) outputs[i] = readVar(f.args[i].var, kNone32, origin);
+    std::vector<uint32_t> outputs(cells.size(), kNone32);
+    for (uint32_t j = 0; j < cells.size(); ++j)
+      if (f.args[cells[j].formal].dir != PortDir::Input) outputs[j] = readVar(f.args[cells[j].formal].var, formalCell(j), origin);
     for (uint32_t k = 0; k < f.numVars; ++k) {
       memoryOf[f.firstVar + k] = savedSlot[k];
       inMemory[f.firstVar + k] = static_cast<uint8_t>(savedMem[k]);
     }
-    for (uint32_t i = 0; i < f.args.size(); ++i)
-      if (outputs[i] != kNone32) writeVar(h.a(HExprId(h.extra[x + 1 + i])), actualIndex[i], outputs[i], origin);
+    for (uint32_t j = 0; j < cells.size(); ++j)
+      if (outputs[j] != kNone32) writeVar(h.a(HExprId(h.extra[x + 1 + j])), actualIndex[j], outputs[j], origin);
     return result;
   }
 
@@ -872,11 +892,28 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
     else fallback = b.constant(p.value.isNumeric() ? p.value.asReal() : 0.0, p.type);
     uint32_t v = b.value(AOp::Select, p.type, given, in, fallback, origin);
     b.effect(AOp::ParamSet, i, v, kNone32, origin);
-    if (p.range.present && p.type != Type::String) {
-      uint32_t lo = b.constant(p.range.lo), hi = b.constant(p.range.hi);
-      uint32_t above = b.value(p.range.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, lo, kNone32, origin);
-      uint32_t below = b.value(p.range.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, hi, kNone32, origin);
-      b.effect(AOp::ParamCheck, i, b.value(AOp::LogAnd, Type::Integer, above, below, kNone32, origin), kNone32, origin);
+    // The value-range clauses (LRM 3.4.2): inside one `from` interval or string (if any),
+    // inside no `exclude`.
+    if (p.hasConstraints() && !p.isArray()) {
+      auto inRange = [&](const HRange& r) {
+        if (r.loInclusive && r.hiInclusive && r.lo == r.hi) return b.value(AOp::CmpEq, Type::Integer, v, b.constant(r.lo), kNone32, origin);
+        uint32_t above = b.value(r.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, b.constant(r.lo), kNone32, origin);
+        uint32_t below = b.value(r.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, b.constant(r.hi), kNone32, origin);
+        return b.value(AOp::LogAnd, Type::Integer, above, below, kNone32, origin);
+      };
+      auto isString = [&](Symbol sym) { return b.value(AOp::CmpEq, Type::Integer, v, b.stringConstant(Lowering::withoutNul(strings.str(sym))), kNone32, origin); };
+      uint32_t inFrom = kNone32, excluded = kNone32;
+      auto any = [&](uint32_t& acc, uint32_t c) { acc = acc == kNone32 ? c : b.value(AOp::LogOr, Type::Integer, acc, c, kNone32, origin); };
+      if (p.type == Type::String) {
+        for (Symbol sym : p.fromStrings) any(inFrom, isString(sym));
+        if (p.fromStringSet && inFrom == kNone32) inFrom = b.constant(0.0, Type::Integer);
+        for (Symbol sym : p.excludeStrings) any(excluded, isString(sym));
+      } else {
+        for (const HValueRange& vr : p.ranges) any(vr.exclude ? excluded : inFrom, inRange(vr.r));
+      }
+      uint32_t ok = inFrom == kNone32 ? b.constant(1.0, Type::Integer) : inFrom;
+      if (excluded != kNone32) ok = b.value(AOp::LogAnd, Type::Integer, ok, b.value(AOp::LogNot, Type::Integer, excluded, kNone32, kNone32, origin), kNone32, origin);
+      b.effect(AOp::ParamCheck, i, ok, kNone32, origin);
     }
   }
   b.effect(AOp::Ret);

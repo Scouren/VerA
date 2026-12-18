@@ -1,0 +1,37 @@
+//@ args: --run
+// Arrays: assignment patterns (LRM 4.2.14), parameter arrays (3.4.4), multi-dimensional
+// variables with run-time indices (3.2), out-of-range elements (0 / dropped), whole-array
+// assignment, array arguments of analog functions (4.7.2), value ranges (3.4.2).
+//! bias V(a) = 1.5
+`include "disciplines.vams"
+module arrays(a);
+  inout a;
+  electrical a;
+  parameter integer last = 2;
+  parameter real c[0:last] = '{1.0, 2.5, 4.0} from [0:10] exclude 3;
+  parameter string kind = "npn" from '{"npn", "pnp"};
+  real m[1:0][0:2] = '{'{1, 2, 3}, '{4, 5, 6}};
+  real v[0:3];
+  integer i, j;
+  real t, s;
+  analog function real sum2;
+    input x; real x[0:1];
+    output y; real y[0:1];
+    begin
+      y[0] = 2 * x[0];
+      y[1] = 2 * x[1];
+      sum2 = x[0] + x[1];
+    end
+  endfunction
+  analog begin
+    v = '{4{V(a)}};
+    v = '{v[3], v[2] + 1, c[1], c[last]};
+    i = V(a);
+    j = 2;
+    s = m[i][j] + m[0][0] + m[i + 5][0] + c[i];
+    m[i + 5][0] = 99;
+    t = sum2('{v[0], v[1]}, '{v[2], v[3]});
+    $strobe("v=%g %g %g %g m=%g s=%g t=%g kind=%s", v[0], v[1], v[2], v[3], m[1][2], s, t, kind);
+    I(a) <+ V(a) * c[0];
+  end
+endmodule

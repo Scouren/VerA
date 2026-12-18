@@ -56,6 +56,40 @@ backward Euler, accept. An event located inside a step (`retryAt`, from a `cross
 own tolerances) inserts a point: `--- point N: crossing located at T ---`, the held
 unknowns interpolated linearly, then the grid time again (16 levels at most).
 
+## Arrays and assignment patterns (lang-analog2)
+
+* `'{a, b}` and `'{n{a, b}}` (token `AposBrace`, AST `AssignPattern` / `PatternRepeat`,
+  Verilog-A and AMS only) are array values. Sema flattens every array value row-major
+  (`ArrayVal`) and checks its shape against the destination (VA0628); a pattern anywhere
+  a single value is expected is VA0628 too. No HIR operation carries an array: whole-array
+  assignment becomes one `AssignIndex` per cell (through temporaries), an array argument
+  of an analog function one actual per cell (`UserCall` extra = one entry per cell of each
+  formal, in order), an initialiser per-cell constants (`HVar::inits`).
+* Parameter arrays (`parameter real p[0:3] = '{...}`, LRM 3.4.4; a type is required):
+  `HParam::dims/elems/values`. An element with constant indices is its own expression; a
+  run-time index selects among the elements (0 outside). The array keeps one AMIR
+  parameter slot (its first element), which the card cannot set yet.
+* Multi-dimensional variables: `HVar::dims`, stored row-major from 0; sema computes the
+  flat cell (-1 if any index is outside its dimension).
+* Value ranges (LRM 3.4.2): any number of `from` / `exclude` intervals, `exclude value`,
+  and string sets `from '{"a"}` / `exclude '{""}` (`HParam::ranges`, `fromStrings`,
+  `excludeStrings`, `allows()`; VA0629 for a set of numbers or an interval on a string).
+  AST: `ParamDecl.rhs` is a single `ParamRange` (one `from` interval, as before) or a
+  `ParamSpec` list (dimensions `Range`, `ParamRange` with flag bit 2 = exclude,
+  `ParamValueSet`).
+* Parser/lexer changes (the digital track's files, minimal): `tokens.def` `'{`;
+  `parser_expr.cpp` `parseAssignPattern`; `parser_decl.cpp` `parseParamAssignment`
+  (dimensions, several ranges). For the hierarchy flattener: a parameter declaration can
+  now have dimensions between its name and `=` (flatten.cpp assumes `name =`).
+
+### For the back end (arrays)
+
+| op | change |
+|---|---|
+| `load M, index` | an index outside the variable reads the element type's default (0, or the empty string) with tangent 0; no longer a run failure (IEEE 1800 7.4.6, which LRM 5.7 adopts) |
+| `store M, index, v` | an index outside the variable is dropped |
+| `param_check P, ok` | `ok` is now the full value-range condition (one `from` of several, no `exclude`, string sets compared with `eq` on strings) |
+
 ## For the back end
 
 AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a

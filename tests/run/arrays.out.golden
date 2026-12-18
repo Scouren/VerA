@@ -1,0 +1,6 @@
+=== arrays ===
+--- point 0 ---
+  x[a] = 1.500000e0
+v=1.5 2.5 3 5 m=3 s=8 t=4 kind=npn
+  res[a] = 1.500000e0
+    d res[a]/d x[a] = 1.000000e0

@@ -1,0 +1,109 @@
+error[VA0628]: invalid array value: parameter array `short` has 3 element(s), but the value has 2
+ --> tests/sema/arrays.va:7:31
+  |
+7 |   parameter real short[0:2] = '{1, 2};          //~ ERROR VA0628
+  |                               ^^^^^^ one value is needed for every element
+
+error[VA0628]: invalid array value: parameter array `q` has no type
+ --> tests/sema/arrays.va:8:13
+  |
+8 |   parameter q[0:1] = '{1, 2};                   //~ ERROR VA0628
+  |             ^ an array parameter needs a type
+  |
+  = help: write `parameter real q[...] = '{...};`
+
+error[VA0628]: invalid array value: parameter `s` is not an array
+ --> tests/sema/arrays.va:9:22
+  |
+9 |   parameter real s = '{1};                      //~ ERROR VA0628
+  |                      ^^^ an assignment pattern initialises an array parameter `p[left:right]`
+
+error[VA0629]: invalid value range of parameter `k`: a set `'{...}` holds strings only
+  --> tests/sema/arrays.va:10:29
+   |
+10 |   parameter real k = 1 from '{1.0, 2.0};        //~ ERROR VA0629
+   |                             ^^^^^^^^^^ not a list of strings
+   |
+   = help: restrict a number with an interval: `from [lo:hi]`
+
+error[VA0629]: invalid value range of parameter `n`: an interval does not apply to a string
+  --> tests/sema/arrays.va:11:28
+   |
+11 |   parameter string n = "a" from [0:1];          //~ ERROR VA0629
+   |                            ^^^^^^^^^ a string parameter
+   |
+   = help: restrict a string with a set: `from '{"a", "b"}`
+
+error[VA0403]: value 2 of parameter `e` is outside its declared range from [0:4] exclude 2
+  --> tests/sema/arrays.va:12:22
+   |
+12 |   parameter real e = 2 from [0:4] exclude 2;    //~ ERROR VA0403
+   |                      ^ this default is outside the range
+   |                        --------- range declared here
+   |
+   = note: `(` and `)` exclude the bound, `[` and `]` include it
+
+warning[VA0315]: variable `z` is never read
+  --> tests/sema/arrays.va:13:19
+   |
+13 |   real x[0:1], y, z[0:1][0:1];                  //~ WARN VA0315
+   |                   ^^^^^^^^^^ declared here
+   |
+   = help: remove it, or check for a misspelled use
+
+error[VA0628]: invalid array value: array `x` has 2 element(s), but the value has 3
+  --> tests/sema/arrays.va:15:9
+   |
+15 |     x = '{1, 2, 3};                             //~ ERROR VA0628
+   |         ^^^^^^^^^ one value is needed for every element
+
+error[VA0628]: invalid array value: an assignment pattern is only allowed where an array is expected
+  --> tests/sema/arrays.va:16:9
+   |
+16 |     y = '{1, 2} + 1;                            //~ ERROR VA0628
+   |         ^^^^^^ not an array context
+
+error[VA0628]: invalid array value: `y` is not an array
+  --> tests/sema/arrays.va:17:9
+   |
+17 |     y = y[0];                                   //~ ERROR VA0628
+   |         ^^^ a real variable has no elements or bits
+
+error[VA0628]: invalid array value: array `z` has 2 dimension(s), but 1 index(es) are given
+  --> tests/sema/arrays.va:18:9
+   |
+18 |     y = z[0];                                   //~ ERROR VA0628
+   |         ^^^ select one element: give an index for every dimension
+
+error[VA0628]: invalid array value: array `z` has 2 dimension(s), but 3 index(es) are given
+  --> tests/sema/arrays.va:19:9
+   |
+19 |     y = z[0][1][0];                             //~ ERROR VA0628
+   |         ^^^^^^^^^ too many indices
+
+error[VA0628]: invalid array value: index 3 is outside parameter array `p` [0:2]
+  --> tests/sema/arrays.va:20:11
+   |
+20 |     y = p[3];                                   //~ ERROR VA0628
+   |           ^ outside the array
+
+error[VA0311]: array `p` cannot be used as a value
+  --> tests/sema/arrays.va:21:9
+   |
+21 |     y = p;                                      //~ ERROR VA0311
+   |         ^ an array is read one element at a time
+   |
+   = help: write `p[i]`
+
+error[VA0628]: invalid array value: an array is expected here
+  --> tests/sema/arrays.va:22:9
+   |
+22 |     x = y;                                      //~ ERROR VA0628
+   |         ^ a single value: write an assignment pattern `'{...}` or the name of an array
+
+error[VA0628]: invalid array value: array `z` has 4 element(s) (2x2), but the value has 4
+  --> tests/sema/arrays.va:23:9
+   |
+23 |     z = '{1, 2, 3, 4};                          //~ ERROR VA0628
+   |         ^^^^^^^^^^^^ one value is needed for every element
+

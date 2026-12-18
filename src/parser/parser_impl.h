@@ -193,6 +193,7 @@ class Parser {
   uint32_t parsePostfix(uint32_t base);             // selects, members and calls after a name
   uint32_t parseNumber();
   uint32_t parseConcat();
+  uint32_t parseAssignPattern();   // '{a, b} or '{n{a, b}}
   uint32_t parseMinTypMax();                        // expr [: expr : expr]
   uint32_t parseLvalue();                           // a name with selects, or a concatenation of lvalues
   void parseCallArgs(uint32_t open);                // pushes the arguments; consumes the `)`

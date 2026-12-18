@@ -101,8 +101,9 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
     }
     for (uint32_t i : sm.paramRangeFailures) {
       const HParam& hp = hir_.params[i];
-      ConstValue v = hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i])) : ConstValue::real(sm.params[i]);
-      report += "error[VA0403]: value " + formatConst(v, c_.strings) + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRange(hp.range) + "\n";
+      std::string shown = hp.type == Type::String ? "\"" + (i < sm.paramText.size() ? sm.paramText[i] : std::string()) + "\""
+                          : formatConst(hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i])) : ConstValue::real(sm.params[i]), c_.strings);
+      report += "error[VA0403]: value " + shown + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRanges(hp, c_.strings) + "\n";
     }
     if (!sm.paramRangeFailures.empty()) return false;
     machine_.params = sm.params;

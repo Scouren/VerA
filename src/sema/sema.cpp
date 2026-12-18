@@ -532,7 +532,7 @@ class Analyzer {
     // Strings compare for equality (LRM 4.2.14): the result is an integer.
     if (m_.type(l) == Type::String && m_.type(r) == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe)) return add(op, Type::Integer, l.v, r.v, n);
     if (!numeric(l) || !numeric(r)) return errorExpr(n);
-    bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real || op == HOp::Pow;
+    bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real;   // integer ** integer is an integer (LRM 4.2.4)
     if (real) {
       l = toReal(l);
       r = toReal(r);

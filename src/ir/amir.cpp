@@ -1,5 +1,7 @@
 #include "vams/ir/amir.h"
 
+#include "vams/base/int_semantics.h"
+
 #include <cmath>
 #include <limits>
 
@@ -23,6 +25,18 @@ long long bitsOperand(double x) {
 // EXTEND(amir-op): the value of a new arithmetic AMIR op.
 double evalArith(AOp op, Type type, double x, double y) {
   bool integer = type == Type::Integer;
+  if (integer) {   // 32-bit two's complement (LRM 3.2)
+    switch (op) {
+      case AOp::Neg: return wrapInt32(-x);
+      case AOp::Add: return wrapInt32(x + y);
+      case AOp::Sub: return wrapInt32(x - y);
+      case AOp::Mul: return wrapInt32(static_cast<double>(wrapInt32(static_cast<int64_t>(x) * static_cast<int64_t>(y))));
+      case AOp::Div: return y == 0.0 ? 0.0 : wrapInt32(std::trunc(x / y));
+      case AOp::Pow: return static_cast<double>(powInt32(static_cast<int64_t>(x), static_cast<int64_t>(y)));
+      case AOp::RealToInt: return static_cast<double>(realToInt32(x));
+      default: break;
+    }
+  }
   switch (op) {
     case AOp::Neg: return -x;
     case AOp::LogNot: return x == 0.0;

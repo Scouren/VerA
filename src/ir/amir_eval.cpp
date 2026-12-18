@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "vams/base/int_semantics.h"
 #include "vams/ir/amir.h"
 #include "vams/ir/amir_machine.h"
 #include "vams/ir/runtime_calls.h"
@@ -348,7 +349,7 @@ struct AmirMachine::Impl {
             Builtin b = static_cast<Builtin>(inst.a);
             double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
             val[i] = evalBuiltin(b, x, y);
-            if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+            if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
             if (tangents && inst.type == Type::Real) {
               double args[2] = {x, y}, d[2] = {0.0, 0.0};
               builtinPartials(b, args, val[i], d);
@@ -504,7 +505,7 @@ struct AmirMachine::Impl {
       std::vector<double> args, partials(cells.size(), 0.0);
       for (uint32_t c : cells) args.push_back(val[c]);
       val[i] = evalBuiltinN(b, args);
-      if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+      if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
       if (!tangents || inst.type != Type::Real) return;
       builtinPartials(b, args, val[i], partials);
       double* to = T(i);

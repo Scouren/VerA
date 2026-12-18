@@ -3,6 +3,7 @@
 
 #include <cmath>
 
+#include "vams/base/int_semantics.h"
 #include "vams/sema/const_eval.h"
 
 namespace vams {
@@ -66,7 +67,9 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
         break;
       }
       ConstValue cv = hp.type == Type::String    ? ConstValue::string(c_.strings.find(setting.text))
-                      : hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(std::llround(setting.value)))
+                      : hp.type == Type::Integer ? ConstValue::integer(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18
+                                                                             ? wrapInt32(static_cast<int64_t>(setting.value))   // a whole number: its low 32 bits
+                                                                             : realToInt32(setting.value))
                                                  : ConstValue::real(setting.value);
       bool replaced = false;
       for (ParamOverride& o : overrides)

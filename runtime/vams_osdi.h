@@ -119,6 +119,13 @@ typedef struct vams_osdi_module {
   vams_osdi_layout layout;
   uint32_t options; /* VAMS_OSDI_* */
 } vams_osdi_module;
+/* vamsc's extension of OSDI 0.4, which has no call that ends an instance: access(inst,
+ * model, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE) frees what the instance's set-up
+ * and evaluations allocated (the run-time library's context, operator histories) and
+ * returns NULL; the instance must be set up again before it is evaluated. A host that does
+ * not call it leaves the context to the library's unload and the histories to leak. */
+#define VAMS_OSDI_RELEASE_ID 0xFFFFFFFFu
+#define VAMS_OSDI_ACCESS_RELEASE 0x80000000u
 #define VAMS_OSDI_CALC_ALL 1u /* --osdi-calc=all: eval ignores the CALC_* flags and always computes everything */
 
 /* The callbacks of OsdiDescriptor with the module in front (vams_osdi.c). */

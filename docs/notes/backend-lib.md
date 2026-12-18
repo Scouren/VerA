@@ -196,6 +196,23 @@ digital_vpi.cpp (vpi2's) plus the image (here); not done.
 * `VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh`: another compiler without
   disturbing `build/`.
 
+### `./check.sh --sanitize` (AddressSanitizer + UndefinedBehaviorSanitizer)
+
+What the first full run found, and the fixes:
+
+| Finding | Fix |
+|---|---|
+| every generated program and library failed to link (`undefined reference to __asan_*`): the C++ run-time libraries (vamssim, vamsdig, vamstb) are built sanitized, `cc` links them plain | a sanitizer build of vamsc links what it generates with `-fsanitize=address,undefined` (src/backend/link.cpp, `VAMS_SANITIZE_LINK` set on link.cpp by CMakeLists.txt): the run time of generated code is checked too |
+| leaks in the model runner (`./model` without a testbench): its buffers were never freed | runtime/vams_main.c: every `xcalloc` buffer, and the contexts and operator states of `make_env`, are freed at exit |
+| an OSDI device's run-time context (`vams_ctx`) leaked: OSDI 0.4 has no call that ends an instance | runtime/vams_device.c keeps the contexts it creates and frees the ones no host freed when the library is unloaded (a destructor); vamsc's extension `access(inst, model, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE)` (runtime/vams_osdi.h) frees an instance's context and operator histories; the testbench's `OsdiDevice` calls it and unloads the library when it ends |
+| the scratch environment of a kernel called with `env == NULL` (one per thread, `_Thread_local`) leaked when its thread ended | it is freed at thread end (a pthread key) or at the library's unload (which deletes the key, so no thread calls into an unloaded library) |
+| `memset(nullptr, 0, 0)` (UB) in vamsc-test's kernel environment of a module without operator sites | guarded |
+| vamsc-test's kernel-vs-interpreter check loaded every library under one name; a library dlclose leaves loaded (a sanitizer build's) was found again | a new name per library |
+
+Result (snapshot of this branch at the M4 commit, `./check.sh --sanitize`): all checks
+passed: 158 unit tests, 316 suite tests, exe/lib/osdi vs `--run` 129 same, 0 differ, 3
+known; RTLIL, fuzz smoke, benchmark.
+
 ## M5: Verilog-AMS through the contract library (ABI 9)
 
 A split Verilog-AMS design (src/mixed) now has a library route: `--via=lib` runs every
@@ -244,3 +261,4 @@ there, 0 differ, 1 with no route (a `.v` fixture). `--via=osdi`: 350 run again, 
 | `src/mixed/split.cpp` | `digitalOnly`, `digitalHalfDropped`: `--emit=shared` keeps the digital half; `wantsSplit`: `--emit=shared --testbench-device` splits as an executable does |
 | `src/driver/compilation.cpp` | `--emit=shared` of a split design: `buildMixedDigitalLibrary` (no analog modules), `addMixedDigital` + `vams_library_mixed` (with) |
 | `include/vams/dig/image.h` | `ProgramInfo::elaborationDiags` |
+| `CMakeLists.txt` | `VAMS_SANITIZE_LINK` on src/backend/link.cpp in a sanitizer build |

@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -581,8 +582,8 @@ struct KernelEnv {
   vams_ctx* ctx = nullptr;
   std::vector<vams_op_state> acc, next;
   explicit KernelEnv(const vams_model* m, std::string_view module) : acc(m->num_op_sites), next(m->num_op_sites) {
-    std::memset(acc.data(), 0, acc.size() * sizeof(vams_op_state));
-    std::memset(next.data(), 0, next.size() * sizeof(vams_op_state));
+    if (!acc.empty()) std::memset(acc.data(), 0, acc.size() * sizeof(vams_op_state));
+    if (!next.empty()) std::memset(next.data(), 0, next.size() * sizeof(vams_op_state));
     ctx = vams_ctx_new();
     std::string cell = "work." + std::string(module);
     vams_ctx_set_names(ctx, vams_str{module.data(), module.size()}, vams_str{cell.data(), cell.size()});
@@ -747,7 +748,10 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
   }
   if (models.empty() || !out.gaps.empty()) return out;   // one module that cannot be compiled stops the library
 
-  fs::path lib = libraryDir / "kernel.so";
+  // A new name for every library: a library dlopen keeps loaded (dlclose may leave it, as
+  // a sanitizer build's are) would be found again under the old name.
+  static std::atomic<uint64_t> libraries{0};
+  fs::path lib = libraryDir / std::format("kernel{}.so", libraries++);
   Options build = options;
   build.stopAfter = Stage::Emit;
   build.emit = EmitKind::SharedLib;

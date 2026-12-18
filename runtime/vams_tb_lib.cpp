@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "osdi_0_4.h"
+#include "vams_osdi.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams_model.h"
@@ -352,6 +353,13 @@ void osdiLog(void* handle, const char* msg, uint32_t level);
 
 class OsdiDevice final : public LibraryDevice {
  public:
+  // OSDI has no call that ends an instance: the library frees what its instances hold
+  // when it is unloaded (vams_device.c), which this device does when it ends.
+  void own(void* library) { library_ = library; }
+  ~OsdiDevice() override {
+    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);   // vamsc's extension (vams_osdi.h)
+    if (library_) dlclose(library_);
+  }
   OsdiDevice(const OsdiDescriptor* d, const vams_model* top, const Device& like, double temperature, const vams_model* paramsOf, std::string* transcript)
       : LibraryDevice(top, like, temperature), d_(d), pm_(paramsOf), transcript_(transcript), model_(d->model_size), inst_(d->instance_size) {
     size(d->num_nodes);
@@ -531,6 +539,7 @@ class OsdiDevice final : public LibraryDevice {
   double mf_ = 1.0;
   std::vector<std::string> texts_;
   std::vector<double> prevState_, nextState_;
+  void* library_ = nullptr;
   std::vector<double> solve_;
   double abstime_ = 0.0;
   int iteration_ = 1;
@@ -670,7 +679,9 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
         err = "node " + std::to_string(i) + " of the OSDI device is `" + d->nodes[i].name + "`, the program's net `" + top->net_names[i] + "`";
         return nullptr;
       }
-    return std::make_unique<OsdiDevice>(d, top, like, temperature, top, transcript);
+    auto device = std::make_unique<OsdiDevice>(d, top, like, temperature, top, transcript);
+    device->own(h);
+    return device;
   }
   err = std::string("the OSDI library has no device `") + top->name + "`";
   return nullptr;

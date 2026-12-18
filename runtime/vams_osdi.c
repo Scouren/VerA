@@ -151,6 +151,11 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
   const vams_osdi_layout* l = &mod->layout;
   uint32_t n = m->num_params;
   int set = (flags & ACCESS_FLAG_SET) != 0;
+  if (id == VAMS_OSDI_RELEASE_ID && flags == VAMS_OSDI_ACCESS_RELEASE) { /* vamsc's extension (vams_osdi.h) */
+    vams_dev_instance* dev = inst ? dev_of(mod, inst) : NULL;
+    if (dev && dev->m) m->contract->instance_free(dev);
+    return NULL;
+  }
   if (id == n || (id < n && (flags & ACCESS_FLAG_INSTANCE))) { /* the instance's own value; $mfactor exists only there */
     if (!inst) return NULL;
     if (set) AT(uint8_t, inst, l->inst_given)[id] = 1;

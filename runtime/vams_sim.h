@@ -79,11 +79,18 @@ typedef struct vams_step {
  * vams_op_state_free. `a`, `b` and `hist` mean what the operator says they mean. */
 typedef struct vams_op_state {
   uint8_t valid;     /* the site was evaluated at the point this state belongs to */
+  uint8_t flags;     /* VAMS_OP_RETRY | VAMS_OP_BREAKPOINT: requests of this evaluation; the caller sets it to 0 before the call */
   double a, b;
+  double retry_at;   /* VAMS_OP_RETRY: an event lies inside the step; accept a point at this time first */
+  double breakpoint; /* VAMS_OP_BREAKPOINT: the next time after this evaluation at which the site changes course */
   double* hist;      /* absdelay: (time, value) pairs; transition: (start, end, target) triples */
   uint32_t hist_len; /* number of doubles in use */
   uint32_t hist_cap;
 } vams_op_state;
+enum {
+  VAMS_OP_RETRY = 1,      /* cross() with its own tolerances found its event outside them (LRM 5.10.3.1) */
+  VAMS_OP_BREAKPOINT = 2  /* timer() event or transition() corner ahead (LRM 5.10.3.3, 4.5.8) */
+};
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);
 void vams_op_state_free(vams_op_state* state);
 
@@ -95,7 +102,9 @@ void vams_op_state_free(vams_op_state* state);
  *             An omitted argument (`cross(x, , , , en)`) is passed as NaN.
  *   partials  out, nargs entries: d(result)/d(args[k]). The caller forms the derivative of
  *             the result as the sum of partials[k] * d(args[k]). May be NULL.
- * The result of an event function is 1.0 if the event occurs at this evaluation, else 0.0. */
+ * The result of an event function is 1.0 if the event occurs at this evaluation, else 0.0.
+ * Requests to the simulator (next->flags, retry_at, breakpoint) concern this evaluation
+ * only: the caller collects them over all sites after the evaluation (the earliest wins). */
 typedef double vams_op_fn(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials);
 
 vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral */

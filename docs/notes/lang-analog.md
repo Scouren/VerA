@@ -15,3 +15,70 @@ reader: `src/sim/testbench.cpp`), builds the device of the top module (the inter
 behind `include/vams/sim/device.h`, adapter `src/run/amir_device.cpp`) and runs it with
 the reference runner (`src/sim/runner.cpp`). Exit status 0 ok, 1 failed run, 2 usage,
 77 the testbench uses a directive or construct the runner cannot express.
+
+## Layers
+
+    compiler (libvams)                         vamssim (standard library only)
+    ------------------                         -------------------------------
+    sema -> HIR -> lower -> AMIR               sim/testbench.h   //! lines -> Testbench (plain data)
+    AmirMachine (ir/amir_machine.h)  --calls-> runtime/vams_sim.h vams_op_* / vams_sys_* / vams_ctx_*
+    AmirDevice  (run/amir_device.h)  --is a--> sim/device.h       Device
+    run/run.cpp: Compilation -> AmirDevice ->  sim/runner.h       runDevice(Device&, Testbench, ...)
+                                               sim/format.h       $display formatting
+
+`vamssim` is a static library (`CMakeLists.txt`, target `vamssim`) whose sources may
+include only `vams/sim/*.h`, `vams_sim.h`, a few standard-library-only base headers and
+the standard library; the configure step fails otherwise. An emitted testbench executable
+links the same library: it implements `Device` over the compiled kernels, parses (or
+embeds) the same `Testbench`, and calls `runDevice`, so its transcript is the transcript
+of `--run` byte for byte.
+
+### The device interface (`include/vams/sim/device.h`)
+
+* `unknowns()`: name, kind (potential of a net / flow of a branch), nets, abstol (from the
+  nature), nodeset (start value).
+* `params()`: name, type (real, integer, string), default, current value and text, given.
+* `bind(settings)`: the card (defaults, then settings; dependent defaults again; ranges).
+* `setSimParams(table)`: what `$simparam` / `$simparam$str` answer.
+* `eval(point) -> result`: residual per equation, dense Jacobian, text, `$debug` text,
+  warnings, `$finish`/`$stop`/`$fatal`, `$error` count, `$discontinuity`, `$bound_step`,
+  `retryAt` (an event inside the step: accept a point there first), `breakpoint` (next
+  timer event or transition corner), `limited` (`$limit` changed an argument: not
+  converged), `failure`.
+* `accept()`: the last evaluation is the solution; `reset()`: before an analysis. A point
+  that is not accepted leaves no trace (that is how a step is rejected).
+
+### The runner (`src/sim/runner.cpp`)
+
+VerA's semantics (`research/interfaces.md` 5.3): card; operating points (cartesian product
+of `sweep`/`psweep`); for each point and grid time: held unknowns, Newton with dense LU,
+backward Euler, accept. An event located inside a step (`retryAt`, from a `cross` with its
+own tolerances) inserts a point: `--- point N: crossing located at T ---`, the held
+unknowns interpolated linearly, then the grid time again (16 levels at most).
+
+## For the back end
+
+AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a
+module has; `defs/amir_ops.def`). For each: what it means, what state it has, when that
+state is committed or reverted, and which `vamssim` function implements it. "Accept" is
+`Device::accept()`; every evaluation starts from the state of the last accepted point,
+so a rejected iteration or step needs no explicit revert.
+
+| op | meaning | state | commit / revert | implemented by |
+|---|---|---|---|---|
+| `flow F` | the flow of branch `AmirModule::flows[F]`, an unknown (index `nets.size() + F`) | none | - | read `x`; its row: `V(pos)-V(neg) - contributed` (potential source) or `I - contributed` (flow source); the flow is stamped into the node rows of `pos`/`neg` (`finishRun`) |
+| `flow_probe pos, neg` | `I(pos,neg)` of a flow source: everything contributed to that branch in this evaluation, wherever in the body | per probe: the sum and its tangent from the previous pass | the body is run again until a pass reproduces the sums (at most 8 passes); reset by `reset()` | interpreter only (`AmirMachine::eval`); a compiled body can sum the contributions to the branch first and read them after |
+| `calln B, args` | a pure built-in of any arity: class MathN (`sinh` ... `$clog2`, `$rtoi`), SysFunc, Noise | none | - | MathN: `evalBuiltinN` (libm); `$vt`: `vams_sys_vt`; `analysis(...)`: `vams_sys_analysis`; `$simparam`, `$simparam$str`: `vams_sys_simparam(_str)` over the context; `$param_given`: the instance's given flags; `$port_connected`: the port mask; `$mfactor`, `$hflip`, `$vflip` = 1, `$xposition`, `$yposition`, `$angle` = 0; `ac_stim`, `white_noise`, `flicker_noise`: `vams_op_ac_stim` etc. (0 in large-signal analyses) |
+| `callop B, args, S` (AnalogOp, Event) | analog operator / event function at call site `S` (`AmirModule::numStates` slots) | one `vams_op_state` per site, two copies: `acc` (last accepted point) and `next` (this evaluation) | at the start of every evaluation `next = acc` and `next.flags = 0`; the operator reads `acc`, writes `next`; on accept `vams_op_state_copy(acc, next)` per site; `reset()` frees both | `vams_op_idt`, `vams_op_idtmod`, `vams_op_absdelay`, `vams_op_transition`, `vams_op_slew`, `vams_op_last_crossing`, `vams_op_limit`, `vams_op_cross`, `vams_op_above`, `vams_op_timer`, `vams_op_absdelta` (table `runtimeOp`, `ir/runtime_calls.h`). Arguments are doubles in source order, an omitted one NaN, a string NaN. Result derivative = sum of `partials[k] * d(args[k])`. After the call: `flags & VAMS_OP_RETRY` -> `DeviceResult::retryAt = min(retry_at)`, `flags & VAMS_OP_BREAKPOINT` -> `breakpoint = min(breakpoint)`. `initial_step`/`final_step`: `vams_op_initial_step`/`vams_op_final_step` with the string arguments. `ddx(e, V(n))`: argument 1 is the index of the unknown; the value is the tangent of `e` along it (the back end: its autodiff) |
+| `callop B, args, S` (Impure) | a function with an effect or one that fills variables: `$sformat`, `$swrite`, `$sscanf`, `$fopen`, `$fgets`, `$fscanf`, `$feof`, `$ftell`, `$fseek`, `$rewind`, `$ferror`, `$random`, `$arandom`, `$rdist_*` | the `vams_ctx` (files, random sequence, last scan) | `vams_ctx_begin` at the start of an evaluation discards what the previous unaccepted evaluation did; `vams_ctx_accept` writes files and commits; `vams_ctx_reset` in `reset()` | `vams_sys_sformat`, ... (table `runtimeFn`); arguments as tagged `vams_arg` cells; a string result is interned in the context. `$scan$item(k)` (internal) hands out item k of the last scan: `vams_sys_scan_real/integer/string` by the type of the variable assigned |
+| `load M [, index]` | a memory variable (`AmirModule::memory[M]`): a variable whose value can be read before the evaluation assigns it (LRM 3.2) | the cells, plus their tangents | at the start of every evaluation the cells are the accepted ones (tangents 0); accept copies the evaluation's cells; `reset()` restores `MemoryVar::init` | interpreter only; an index outside the array is a run failure |
+| `store M, index, v` | writes a memory variable cell | as `load` | as `load` | interpreter only |
+| `arg v, rest, class` | one cell of an argument list: a value, the next cell, and its format class (`argclass`: integer width and signedness, string literal, omitted) | none | - | converted to `vams_arg` (`argOf`) or to a double (operators) |
+| `systask T, args` | a system task | the `vams_ctx` | text belongs to the evaluation (`vams_ctx_begin` clears it); `$strobe` text is appended after the rest at `vams_ctx_end`; files as above | `vams_sys_display`, `vams_sys_fdisplay`, `vams_sys_severity`, `vams_sys_control`, `vams_sys_file`, `vams_sys_solver` with `what` (table `runtimeTask`) |
+| `ddt v, S` (compiled already) | d/dt of `v` | per slot: the charge at the last accepted point | backward Euler `(v - q_acc)/dt`; 0 when `dt == 0` or the slot has no accepted point; accept copies; `reset()` clears | interpreter `AOp::Ddt`; the kernels take DDT in, give Q out |
+| `param P` of type string | a string parameter | none | - | `AmirMachine::paramText[P]`, set by `AmirDevice::bind` |
+
+Strings in the interpreter are indices into `AmirMachine::strs_` (constants first, then
+what was built at run time; equal texts share an index, so `==` compares indices). The
+run-time library takes and returns `vams_str` (pointer + length); a string it returns
+lives in the context until `vams_ctx_reset`.

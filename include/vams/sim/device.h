@@ -13,6 +13,10 @@
 //   repeat per point:
 //     eval(point, result)     any number of times (Newton iterations, rejected steps)
 //     accept()                the last evaluation is the solution: commit its state
+// A point that is not accepted leaves no trace: the next eval starts again from the
+// state of the last accepted point (that is how a step is rejected).
+// What the device asks of the simulator comes back in DeviceResult: $finish/$stop/$fatal,
+// $discontinuity, $bound_step, retryAt (an event inside the step), breakpoint, limited.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -34,17 +38,28 @@ struct DeviceUnknown {
   std::string name;       // as printed: "a", "I(a,b)"
   std::string pos, neg;   // net names; neg is empty for a branch to ground, and for a potential
   double abstol = 0.0;    // absolute tolerance of the unknown (its nature's abstol)
+  bool hasNodeset = false;
+  double nodeset = 0.0;   // where Newton's method starts from, if hasNodeset (else 0)
 };
 
+// A parameter of the device. `value`, `text` and `given` describe the card of the last
+// successful bind (before the first: the defaults).
 struct DeviceParam {
   enum Type : uint8_t { Real, Integer, String } type = Real;
   std::string name;
+  double defaultValue = 0.0;    // Real, Integer: the default for the default card
+  std::string defaultText;      // String: the default
+  double value = 0.0;
+  std::string text;
+  bool given = false;           // set by the card ($param_given)
 };
 
 // A parameter value given from outside (an instance line, `//! param`, --param).
 struct ParamSetting {
   std::string name;
   double value = 0.0;
+  bool isString = false;        // then `text` is the value
+  std::string text;
 };
 
 // $simparam / $simparam$str: what the simulator publishes (LRM 9.15, table 9-27).
@@ -85,6 +100,19 @@ struct DeviceResult {
   bool discontinuity = false;         // $discontinuity was called
   uint32_t errors = 0;                // number of $error calls
   double boundStep = INFINITY;        // the smallest $bound_step of this evaluation
+  // Time control. Both concern a transient step (dt > 0) and are read once the point is solved.
+  //   retryAt      finite: an event lies inside the step (a `cross` with its own tolerances
+  //                found it late). The point must not be accepted; the simulator solves and
+  //                accepts a point at retryAt (last accepted time < retryAt < abstime)
+  //                first, then solves this time again from there.
+  //   breakpoint   the earliest time after abstime at which the device changes course (a
+  //                `timer` event, a corner of a `transition` ramp); +inf: none. A simulator
+  //                with its own time steps should place a point there.
+  double retryAt = NAN;
+  double breakpoint = INFINITY;
+  // $limit: an argument was limited at this evaluation, so this iterate is not a solution
+  // even if the Newton update is within tolerance.
+  bool limited = false;
   std::string failure;                // not empty: the evaluation could not be completed, and why
 };
 
@@ -100,7 +128,7 @@ class Device {
   // wins); defaults that depend on other parameters are evaluated again; ranges are
   // checked. Every name in `settings` is a parameter of the device (the caller checks).
   // Returns false if a value is not allowed; `report` then holds one line per problem,
-  // worded as the compiler words it.
+  // worded as the compiler words it. On success params() describes the new card.
   virtual bool bind(std::span<const ParamSetting> settings, std::string& report) = 0;
   virtual void setSimParams(std::span<const SimParam> table) = 0;
 

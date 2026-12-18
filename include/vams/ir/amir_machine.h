@@ -66,6 +66,7 @@ class AmirMachine {
 
   std::vector<double> params;         // the instance's parameter values (starts as the defaults)
   std::vector<uint8_t> paramGiven;    // per parameter: was it overridden for this instance ($param_given)
+  std::vector<std::string> paramText; // per parameter: the value of a string parameter (else unused)
   std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult

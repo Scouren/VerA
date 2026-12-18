@@ -122,7 +122,10 @@ struct Runner {
     auto set = [&](const std::string& name, double v) -> bool {
       for (const DeviceParam& dp : device.params())
         if (dp.name == name) {
-          settings.push_back(ParamSetting{name, v});
+          ParamSetting ps;
+          ps.name = name;
+          ps.value = v;
+          settings.push_back(std::move(ps));
           return true;
         }
       err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
@@ -248,7 +251,7 @@ struct Runner {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
-      if (converged) return true;   // `r` is the evaluation at x
+      if (converged && !r.limited) return true;   // `r` is the evaluation at x
       for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];
       if (iteration + 1 == kMaxIterations) {
         out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
@@ -283,6 +286,54 @@ struct Runner {
             if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
       }
     }
+  }
+
+  // ---- one accepted point, and the points an event inside its step asks for ---------------------
+  std::vector<uint8_t> held;   // per unknown: a directive holds it
+
+  // Solves the point `pi` (its step starts at `tPrev`, where the held unknowns had the
+  // values `before`), prints it and accepts it. If the device finds an event inside the
+  // step (DeviceResult::retryAt), the point is dropped; a point at that time is solved
+  // and accepted first, the held unknowns on the line between the two points, and then
+  // `pi` is solved again from there. 16 levels at most. Returns false if the run ends in
+  // a failure (status set).
+  bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
+    DeviceResult r;
+    if (!solvePoint(pi, r)) return false;
+    if (pi.dt > 0.0 && std::isfinite(r.retryAt)) {
+      double at = r.retryAt;
+      if (!(at > tPrev && at < pi.time) || depth == 16) {
+        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(tPrev) + ", " + sci(pi.time) + ")\n";
+        status = kRunFailed;
+        return false;
+      }
+      if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
+      std::vector<double> target = x;
+      double f = (at - tPrev) / (pi.time - tPrev);
+      for (size_t i = 0; i < x.size(); ++i)
+        if (held[i]) x[i] = before[i] + (target[i] - before[i]) * f;
+      std::vector<double> mid = x;
+      PointInfo early = pi;
+      early.time = at;
+      early.dt = at - tPrev;
+      early.initialStep = early.finalStep = false;
+      if (!pi.reportAt.empty() && pi.reportAt.starts_with("t = ")) early.reportAt = "t = " + formatShortest(at);
+      if (!advance(early, tPrev, before, depth + 1)) return false;
+      if (stopRun) return true;
+      for (size_t i = 0; i < x.size(); ++i)
+        if (held[i]) x[i] = target[i];
+      pi.dt = pi.time - at;
+      return advance(pi, at, mid, depth + 1);
+    }
+    printPoint(pi, r);
+    ++solves;
+    device.accept();
+    if (r.fatal) {
+      status = kRunFailed;
+      return false;
+    }
+    if (r.finish || r.stop) stopRun = true;
+    return true;
   }
 
   // ---- the run ----------------------------------------------------------------------------------
@@ -350,13 +401,14 @@ struct Runner {
       // otherwise the sweep points are the steps of one analysis.
       if (grid || point == 0) {
         device.reset();
-        std::fill(x.begin(), x.end(), 0.0);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
       }
       for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
       for (size_t k = 0; k < tb.sweepOrder.size(); ++k)
         if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u)) x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
 
       for (size_t ti = 0; ti < times.size() && !stopRun; ++ti) {
+        std::vector<double> before = x;   // the held unknowns as the last accepted point had them
         for (const Held& h : waves) {
           const std::vector<double>& v = h.binding->values;
           x[h.index] = h.sign * v[std::min(ti, v.size() - 1)];   // a short list holds its last value
@@ -377,14 +429,10 @@ struct Runner {
           pi.reportAt = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
                                             : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
         }
-        DeviceResult r;
-        bool solved = solvePoint(pi, r);
-        if (!solved) return status;
-        printPoint(pi, r);
-        ++solves;
-        device.accept();
-        if (r.fatal) return kRunFailed;
-        if (r.finish || r.stop) stopRun = true;
+        held.assign(x.size(), 0);
+        for (const auto* list : {&biases, &sweeps, &waves})
+          for (const Held& h : *list) held[h.index] = 1;
+        if (!advance(pi, ti == 0 ? pi.time : times[ti - 1], before, 0)) return status;
       }
     }
     return status;

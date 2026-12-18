@@ -28,6 +28,7 @@ std::string amirKernelGap(const AmirModule& m) {
     switch (static_cast<AOp>(inst.op)) {
       case AOp::Arg: return "an argument list";
       case AOp::Const:
+      case AOp::Param:
         if (inst.type == Type::String) return "a string value";
         break;
       default: break;
@@ -225,7 +226,13 @@ struct AmirMachine::Impl {
     if (self.trace) r.executed.assign(n, 0);
     self.mem_ = self.memAccepted_;
     self.memTan_.assign(tangents ? self.mem_.size() * nU : 0, 0.0);
-    for (size_t k = 0; k < self.ops_.size(); ++k) vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
+    for (size_t k = 0; k < self.ops_.size(); ++k) {
+      vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
+      self.opsNext_[k].flags = 0;   // requests are per evaluation
+    }
+    r.retryAt = NAN;
+    r.breakpoint = INFINITY;
+    r.limited = false;
     self.tEval_ = p.abstime;
     step.abstime = p.abstime;
     step.dt = p.dt;
@@ -300,7 +307,10 @@ struct AmirMachine::Impl {
           case AOp::CondBr: next = val[inst.a] != 0.0 ? inst.b : inst.c; break;
           case AOp::Ret: finishRun(); return;
           case AOp::Const: val[i] = m.consts[inst.a]; break;
-          case AOp::Param: val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a]; break;
+          case AOp::Param:
+            if (inst.type == Type::String) val[i] = static_cast<double>(internString(inst.a < self.paramText.size() ? std::string_view(self.paramText[inst.a]) : std::string_view()));
+            else val[i] = inst.a < self.params.size() ? self.params[inst.a] : m.paramDefaults[inst.a];
+            break;
           case AOp::Potential:
             val[i] = potential(inst.a) - potential(inst.b);
             if (tangents) {
@@ -589,7 +599,10 @@ struct AmirMachine::Impl {
       args.push_back(omitted || a.type == Type::String ? std::nan("") : val[c]);
     }
     uint32_t n = static_cast<uint32_t>(args.size());
+    next->flags = 0;
     val[i] = op.fn(&step, acc, next, args.data(), n, partials.data());
+    if (next->flags & VAMS_OP_RETRY) r.retryAt = std::isnan(r.retryAt) ? next->retry_at : std::min(r.retryAt, next->retry_at);
+    if (next->flags & VAMS_OP_BREAKPOINT) r.breakpoint = std::min(r.breakpoint, next->breakpoint);
     if (!tangents) return;
     double* to = T(i);
     for (size_t k = 0; k < cells.size(); ++k) {

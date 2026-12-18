@@ -40,18 +40,34 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     DeviceParam p;
     p.name = str(hp.name);
     p.type = hp.type == Type::Integer ? DeviceParam::Integer : hp.type == Type::String ? DeviceParam::String : DeviceParam::Real;
+    if (hp.value.type == Type::String) p.defaultText = p.text = str(hp.value.s);
+    else if (hp.value.isNumeric()) p.defaultValue = p.value = hp.value.asReal();
     params_.push_back(std::move(p));
   }
+  machine_.paramText.assign(params_.size(), std::string());
+  for (size_t i = 0; i < params_.size(); ++i) machine_.paramText[i] = params_[i].text;
 }
 
 // Dependent defaults are evaluated again with the overrides in place; ranges are checked.
 bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& report) {
   auto str = [&](Symbol s) { return std::string(c_.strings.str(s)); };
   std::vector<ParamOverride> overrides;
+  std::vector<std::pair<size_t, std::string>> lateText;
   for (const ParamSetting& setting : settings)
     for (const HParam& hp : hir_.params) {
       if (c_.strings.str(hp.name) != setting.name) continue;
-      ConstValue cv = hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(std::llround(setting.value))) : ConstValue::real(setting.value);
+      if (setting.isString != (hp.type == Type::String)) {
+        report += "error: parameter `" + setting.name + "` takes " + (hp.type == Type::String ? "a string" : "a number") + "\n";
+        return false;
+      }
+      if (hp.type == Type::String && !c_.strings.find(setting.text).valid()) {
+        // A text the compilation never saw: no default depends on it by value, so it is set after evaluation.
+        lateText.emplace_back(static_cast<size_t>(&hp - hir_.params.data()), setting.text);
+        break;
+      }
+      ConstValue cv = hp.type == Type::String    ? ConstValue::string(c_.strings.find(setting.text))
+                      : hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(std::llround(setting.value)))
+                                                 : ConstValue::real(setting.value);
       bool replaced = false;
       for (ParamOverride& o : overrides)
         if (o.name == hp.name) o.value = cv, replaced = true;
@@ -70,11 +86,24 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
   }
   if (!issues.empty()) return false;
   machine_.params.assign(values.size(), 0.0);
-  for (size_t i = 0; i < values.size(); ++i) machine_.params[i] = values[i].isNumeric() ? values[i].asReal() : 0.0;
+  machine_.paramText.assign(values.size(), std::string());
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (values[i].type == Type::String) machine_.paramText[i] = str(values[i].s);
+    machine_.params[i] = values[i].isNumeric() ? values[i].asReal() : 0.0;
+  }
   machine_.paramGiven.assign(values.size(), 0);
+  for (const auto& [i, text] : lateText) {
+    machine_.paramText[i] = text;
+    machine_.paramGiven[i] = 1;
+  }
   for (const ParamOverride& o : overrides)
     for (size_t i = 0; i < hir_.params.size(); ++i)
       if (hir_.params[i].name == o.name) machine_.paramGiven[i] = 1;
+  for (size_t i = 0; i < params_.size() && i < values.size(); ++i) {
+    params_[i].value = machine_.params[i];
+    params_[i].text = machine_.paramText[i];
+    params_[i].given = machine_.paramGiven[i] != 0;
+  }
   return true;
 }
 

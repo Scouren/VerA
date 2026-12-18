@@ -43,8 +43,21 @@ void histPush(vams_op_state* s, double v) {
 // The scalars of `from` without its history.
 void copyScalars(vams_op_state* to, const vams_op_state* from) {
   to->valid = from->valid;
+  to->flags = from->flags;
   to->a = from->a;
   to->b = from->b;
+  to->retry_at = from->retry_at;
+  to->breakpoint = from->breakpoint;
+}
+
+// A request of this evaluation to the simulator.
+void requestBreakpoint(vams_op_state* next, double t) {
+  if (!(next->flags & VAMS_OP_BREAKPOINT) || t < next->breakpoint) next->breakpoint = t;
+  next->flags |= VAMS_OP_BREAKPOINT;
+}
+void requestRetry(vams_op_state* next, double t) {
+  if (!(next->flags & VAMS_OP_RETRY) || t < next->retry_at) next->retry_at = t;
+  next->flags |= VAMS_OP_RETRY;
 }
 
 bool analysisIs(const vams_step* step, std::string_view name) {
@@ -117,18 +130,35 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
 // points, in the direction `dir` names (LRM 5.10.3.1).
 double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
+  next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 4, 1.0);
   bool moving = stepping(step, acc);
   bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
   next->valid = 1;
   next->a = x;
-  return enable != 0.0 && ((rising && dir >= 0.0) || (falling && dir <= 0.0)) ? 1.0 : 0.0;
+  bool fire = enable != 0.0 && ((rising && dir >= 0.0) || (falling && dir <= 0.0));
+  // With its own tolerances (time_tol, expr_tol), an event found outside the box they
+  // draw is late: the simulator is asked for a point just after the interpolated
+  // crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1).
+  double ttol = arg(args, nargs, 2, 0.0), etol = arg(args, nargs, 3, 0.0);
+  if (fire && step->analysis == VAMS_ANALYSIS_TRAN && (given(args, nargs, 2) || given(args, nargs, 3)) && x != acc->a) {
+    double dt = step->dt, t = step->abstime;
+    double tc = (t - dt) + acc->a / (acc->a - x) * dt;
+    bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
+    if (late) {
+      double d = ttol > 0.0 ? ttol : t - tc;
+      if (etol > 0.0) d = std::min(d, etol * dt / std::fabs(x - acc->a));
+      requestRetry(next, tc + d / 2.0);
+    }
+  }
+  return fire ? 1.0 : 0.0;
 }
 
 // above(x, time_tol, expr_tol, enable): x becomes non-negative; also at the first point
 // of any analysis if it already is (LRM 5.10.3.2).
 double vams_op_above(const vams_step*, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
+  next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), enable = arg(args, nargs, 3, 1.0);
   bool fire = x >= 0.0 && (!acc->valid || acc->a < 0.0);
   next->valid = 1;
@@ -157,6 +187,13 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
     fire = now > 0.0 && std::fabs(step->abstime - last) <= tol;
   }
   next->valid = 1;
+  next->flags = 0;
+  // The next event time after this point is a breakpoint.
+  if (enable != 0.0) {
+    double tol = 1e-12 * std::max(1.0, std::fabs(step->abstime));
+    if (step->abstime < start - tol) requestBreakpoint(next, start);
+    else if (period > 0.0) requestBreakpoint(next, start + now * period);
+  }
   return enable != 0.0 && fire ? 1.0 : 0.0;
 }
 
@@ -250,6 +287,7 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
   double fall = given(args, nargs, 3) ? std::max(0.0, args[3]) : rise;
   if (!stepping(step, acc)) {   // a static solve, or the first point: the output is the input
     next->valid = 1;
+    next->flags = 0;
     next->a = x;
     next->b = x;
     next->hist_len = 0;
@@ -279,6 +317,11 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
     histPush(next, x);
     next->a = x;
   }
+  // The corners of the ramps still ahead are breakpoints.
+  next->flags = 0;
+  for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3)
+    for (int j = 0; j < 2; ++j)
+      if (next->hist[k + j] > step->abstime) requestBreakpoint(next, next->hist[k + j]);
   return transitionAt(next, step->abstime);
 }
 

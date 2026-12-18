@@ -103,7 +103,6 @@ struct Lowering {
         return b.constant(v.asReal(), v.type);
       }
       case HOp::ParamRef:
-        if (type == Type::String) return unimplemented(h.nodeOf(e), "a string parameter in analog code");
         return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
       case HOp::VarRef:
         return readVar(h.a(e), kNone32, origin);

@@ -198,7 +198,7 @@ class Flattener {
   }
 
   // ---- token extents ----
-  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen; }
+  static bool opens(TK k) { return k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AposBrace || k == TK::AttrOpen; }
   static bool closes(TK k) { return k == TK::RParen || k == TK::RBracket || k == TK::RBrace || k == TK::AttrClose; }
   uint32_t nextSemi(uint32_t t) const {
     while (t + 1 < ts.size() && ts.kind(t) != TK::Semi) ++t;

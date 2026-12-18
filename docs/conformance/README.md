@@ -402,3 +402,28 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 | verilog-ams/digital | 1 | LRM 3.7 (1), LRM A.2 (1) | `verilog-ams/digital/wreal_undriven_zero.v` |
 
 <!-- generated:end -->
+
+## Fixtures that pin a VerA implementation limit (not mirrored)
+
+These fixtures expect a rejection that their own header calls a limit of VerA (the
+reference compiler), not a rule of the language. vamsc accepts the source and gives it
+its LRM meaning, so the suite counts them as failures; that is intended.
+
+| fixture | why it is not mirrored |
+|---|---|
+| `verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va` | LRM 5.10.3.3 allows a `timer` whose argument calls a function with an effect and reads a variable the event's statement changes: the call runs once per evaluation, and the period is computed again from the new value at the next one |
+| `verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` | the same, with the input assigned a literal before the event |
+| `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va` | the same, with a function that writes a file |
+| `verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va` | the same, with the effect (an output argument) in a nested function |
+| `verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va` | the same, with a function that draws `$random` |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va` | `$clog2` of a 40-bit sum: vamsc computes integers wider than 32 bits (Type::Long), and gives 31 |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va` | the same in a localparam: the 33-bit sum wraps to 0, and `$clog2` gives 0 |
+| `verilog-a/ch09_system_tasks/numeric_string_arithmetic_width_rejected.va` | `%s` of a 64-bit sum: the width of the expression is known (IEEE 1364 5.4.1), so its eight bytes are displayed |
+| `verilog-a/ch09_system_tasks/numeric_string_mixed_width_rejected.va` | `%s` of a choice between an 8-bit and a 64-bit value: 64 bits (5.4.1) |
+| `verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` | `%s` of a negated 64-bit value: computed at 64 bits |
+| `verilog-a/ch09_system_tasks/numeric_string_width_rejected.va` | `%s` of a 64-bit parameter: the parameter keeps the width of its value |
+| `verilog-a/ch06_hierarchy/paramset_outer_defparam_shape.va` | the paramset is selected by its string range (`from '{"low"}`); the host's refusal to change the selection at run time is VerA's (this one is a legal fixture and passes) |
+| `verilog/05_expressions/native_wide_index_bound_limit.v` | a part-select bound of 2^64 is outside the declared range: the select reads x (IEEE 1364 5.2.1), not an error |
+| `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
+| `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
+| `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | vamsc's own limit too: an unsigned value wider than 64 bits whose bit 63 is set is not held yet (VA0902) |

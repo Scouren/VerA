@@ -49,7 +49,7 @@ static PLI_INT32 end_of_compile(p_cb_data d) {
   it = vpi_iterate(vpiModule, NULL);
   top = vpi_scan(it);
   CHECK(top && strcmp(vpi_get_str(vpiName, top), "ramp") == 0);
-  out = vpi_handle_by_name((PLI_BYTE8 *)"ramp.out", NULL);
+  out = potential_of("ramp");   /* V(out) */
   CHECK(out != NULL);
   CHECK(vpi_get_real(vpiEndTime, NULL) == (double)vpiUndefined);   /* 12.18: no analysis runs at cbEndOfCompile */
   ERROR();

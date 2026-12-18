@@ -63,6 +63,10 @@ class MixedHost final : public Host, public RunObserver {
   // ---- Host ----
   Obj* handle(int32_t type, Obj* ref) override {
     if (ref) {
+      if (Obj* twin = analogTwin(ref, type)) {
+        As a(this, analog_);
+        return analog_->handle(type, twin);
+      }
       As a(this, of(ref));
       return of(ref)->handle(type, ref);
     }
@@ -106,6 +110,10 @@ class MixedHost final : public Host, public RunObserver {
   }
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override {
     if (ref) {
+      if (Obj* twin = analogTwin(ref, type)) {
+        As a(this, analog_);
+        return analog_->iterate(type, twin, out);
+      }
       As a(this, of(ref));
       return of(ref)->iterate(type, ref, out);
     }
@@ -221,6 +229,22 @@ class MixedHost final : public Host, public RunObserver {
     As(MixedHost* host, Host* h) : m(host), saved(Vpi::get().maker) { Vpi::get().maker = h; }
     ~As() { Vpi::get().maker = saved; }
   };
+  // A module of the digital half asked for what only the analog half holds (its branches,
+  // nodes): the analog half's module of the same name.
+  Obj* analogTwin(Obj* ref, int32_t type) {
+    if (!digital_ || ref->owner != digital_ || ref->type != vpiModule) return nullptr;
+    if (type != vpiBranch && type != vpiNode) return nullptr;
+    std::string name;
+    {
+      As a(this, digital_);
+      if (!digital_->getStr(vpiFullName, ref, name)) return nullptr;
+    }
+    As a(this, analog_);
+    Obj* twin = analog_->handleByName(name, nullptr);
+    Vpi::get().clearError();
+    if (!twin || twin->type != vpiModule) return nullptr;
+    return twin;
+  }
   // Outside a call (the digital half's events): the digital half's objects.
   void idle() { Vpi::get().maker = digital_ ? digital_ : analog_; }
   Host* first() { return digital_ ? digital_ : analog_; }

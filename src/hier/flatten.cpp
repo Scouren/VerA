@@ -2549,6 +2549,10 @@ void flatten(Compilation& c) {
       c.flatInstances.push_back(std::move(fi));
     }
   }
+  if (!c.options.vpi.empty()) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
+    c.sourceTokens = std::make_shared<TokenStream>(std::move(c.tokens));
+    c.sourceAst = std::make_shared<Ast>(std::move(c.ast));
+  }
   c.tokens = std::move(flat);
   c.tokenPatches = std::move(patches);
   if (c.options.dump == "flat") dumpFlat(c);

@@ -1,0 +1,26 @@
+//@ check: vpi
+//@ run: analog_model.c
+//@ args: --vpi-testbench={here}/analog_model.c
+// The analog statement object model (Verilog-AMS 11.6.16-11.6.21) and attributes of an
+// analog hierarchy (2.9): processes, statements, contributions, operations, constants,
+// access functions and their branches and disciplines, ports, variables.
+`include "disciplines.vams"
+(* top_attr = 3 *) module analog_model;
+  parameter BASE = 10;
+  electrical p;
+  (* inst_attr = BASE + 1 *) load #(.R(2)) a(p);
+  analog V(p) <+ 1.5;
+endmodule
+
+(* def_attr *) module load(t);
+  (* port_attr = R *) inout t;
+  electrical t;
+  parameter R = 1;
+  (* var_attr = $rtoi(2.0 * $itor(R)) *) real saved;
+  branch (t) b;
+  (* proc_attr = R *) analog begin
+    $strobe("t %g", V(b));
+    (* stmt_attr = R + 1 *) saved = V(b);
+    I(b) <+ saved / 2k;
+  end
+endmodule

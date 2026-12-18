@@ -413,11 +413,24 @@ bool Elaborator::elaborate() {
       }
       return false;
     };
+    // A top of parameters only (a library of constants another top's parameter values read
+    // hierarchically, `h01_lib.tox`) goes first too: its values exist when they are read.
+    auto paramsOnly = [&](uint32_t n) {
+      bool any = false;
+      for (uint32_t child : ast.list(NodeId(n))) {
+        NodeKind k = kind(unwrap(child));
+        if (k == NodeKind::ParamGroup) any = true;
+        else if (k != NodeKind::PortList && k != NodeKind::ParamPortList) return false;
+      }
+      return any;
+    };
     std::vector<size_t> order;
     for (size_t i = 0; i < tops.size(); ++i)
       if (namesOtherTop(tops[i])) order.push_back(i);
     for (size_t i = 0; i < tops.size(); ++i)
-      if (!namesOtherTop(tops[i])) order.push_back(i);
+      if (!namesOtherTop(tops[i]) && paramsOnly(tops[i])) order.push_back(i);
+    for (size_t i = 0; i < tops.size(); ++i)
+      if (!namesOtherTop(tops[i]) && !paramsOnly(tops[i])) order.push_back(i);
     std::vector<uint32_t> t2, c2;
     for (size_t i : order) t2.push_back(tops[i]), c2.push_back(topConfigs[i]);
     tops = std::move(t2);

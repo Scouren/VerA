@@ -839,3 +839,25 @@ compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for
   overridden by its name and by its alias, by an instance's `#()` and a defparam, is VA0812.
 * `addTestbenchOverrides`: the module a paramset leads to is not a top (`//! param` reaches
   the real top, so selection sees the testbench's value).
+
+## More hierarchy rules (M53)
+
+* `$simprobe(inst, name, fallback)` with a name known only during simulation (a string
+  variable or parameter): a choice, compared by name at run time, among the siblings'
+  numeric parameters and variables; the fallback when none matches (LRM 9.16).
+* An analog function is called hierarchically (`u.half(x)`, LRM 6.7.1:1003): the child's
+  function under its flat name. A task stays refused.
+* A paramset statement may read a localparam of another module (`h01_lib.tox`, 6.4.1; the
+  flat module gets the elaborated value); a non-local parameter there is VA1303. A top-level
+  module of parameters only is elaborated first, so such values exist when read.
+* LRM 5.6.8.1: a hierarchical potential contribution that closes a loop of potential sources
+  is refused only when the loop holds a source of another instance (a loop whose sources one
+  module writes is its own, the clause's own example).
+* `branch.potential.attr` / `branch.flow.attr` of a named branch: its discipline's natures.
+* `output integer o;` / `output time` / `output reg` in a Verilog-A port declaration (A.2.1.2):
+  a variable port of the digital world (`NetKind::Reg`); analog code does not use it.
+* A net declared without a discipline (a top port `inout a;`) may be used in analog behaviour
+  when one of its lower connections has a discipline (Annex F.2 step 4; an out-of-context
+  declaration counts); a child's own untyped port stays refused (6.5.2.1). An out-of-context
+  declaration that gives a net declared with a discipline an incompatible one is VA1303
+  (3.6.2:4, 3.11.1).

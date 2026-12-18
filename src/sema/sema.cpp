@@ -1315,6 +1315,19 @@ class Analyzer {
     if (!e && ast_.kind(base) == NodeKind::Ident)
       if (std::string t = str(sym(ast_.mainToken(base))); !t.empty() && t[0] == hier::kSegmentDisciplinePrefix)
         if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(t.substr(1)))) segment = d->id;
+    if (!segment.valid() && e && e->kind == Entity::Branch && !(e->index & kBranchArrayBit)) {
+      // A named branch's attribute (LRM 3.6.1.3 via 5.4.2): the nature its discipline binds.
+      const HBranch& br = m_.branches[e->index];
+      for (NetId nt : {br.pos, br.neg})
+        if (!segment.valid() && nt.v != kNone32 && nt.v < m_.nets.size()) {
+          defaultDiscipline(m_.nets[nt.v]);
+          segment = m_.nets[nt.v].discipline;
+        }
+      if (!segment.valid()) {
+        c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(br.name));
+        return true;
+      }
+    }
     if (segment.valid()) {
     } else if (!e || e->kind != Entity::Net) {
       if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("net", ast_.mainToken(base));
@@ -5440,6 +5453,7 @@ class Analyzer {
           PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
           std::optional<HDim> range;
           const HGlobals::Decl* portDisc = nullptr;   // `inout electrical p;` (LRM A.2.1.2: a discipline in the port declaration)
+          bool varPort = false;
           for (uint32_t id : ast_.list(n)) {
             if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // inout [3:0] b;
               HDim dim;
@@ -5451,6 +5465,13 @@ class Analyzer {
                 portDisc = d;
                 continue;
               }
+            // `output integer o;` (A.2.1.2 output_variable_type, IEEE 1364 12.3.3): a port that
+            // is a variable of the digital world; analog code neither reads nor assigns it.
+            if (TK mk = c_.ts.kind(ast_.mainToken(NodeId(id))); ast_.kind(NodeId(id)) == NodeKind::Modifier && dir == PortDir::Output &&
+                                                               (mk == TK::KwInteger || mk == TK::KwTime || mk == TK::KwReg)) {
+              varPort = true;
+              continue;
+            }
             if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
@@ -5462,6 +5483,11 @@ class Analyzer {
               hn.discipline = portDisc->id;
             } else if (portDisc) {
               unimplemented(NodeId(id));   // EXTEND: a vector port with a discipline in its declaration
+            }
+            if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && varPort) {
+              m_.nets[e->index].kind = NetKind::Reg;
+              m_.nets[e->index].dir = dir;
+              continue;
             }
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
               if (range && !buses_.count(sym(tok).v)) portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});

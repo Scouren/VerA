@@ -528,6 +528,17 @@ class Flattener {
     const elab::Decl& o = d.objects[e.id];
     if (o.kind != elab::ObjKind::Net || o.discipline.valid()) return;
     if (o.implicit && classDisc_.count(e.id)) return;   // an implicit net takes the discipline of the ports it connects (discipline resolution)
+    // A net declared without a discipline takes one from its lower connections (Annex F.2
+    // step 4: a child's port segment, its own or set out of context), not from above.
+    {
+      uint32_t rep = netTarget(e.id).obj;
+      const std::string& here = d.scopes[o.scope].path;
+      for (uint32_t k = 0; k < d.objects.size(); ++k) {
+        if (k == e.id || d.objects[k].kind != elab::ObjKind::Net || netTarget(k).obj != rep || !declDisc(k).valid()) continue;
+        const std::string& below = d.scopes[d.objects[k].scope].path;
+        if (below.size() > here.size() && below.starts_with(here + ".")) return;
+      }
+    }
     if (!reportedNoDisc_.insert(e.id).second) return;
     sink().report(DiagId::SemaNetNoDiscipline, DiagSpan::token(tok)).arg(c.strings.str(o.name)).label("used in analog behaviour here")
         .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
@@ -816,8 +827,8 @@ class Flattener {
       rule(node, "the variable `" + text + "` cannot be referenced from outside its module (LRM 6.7.1)");
       return false;
     }
-    if (e.kind == elab::Entity::Function || e.kind == elab::Entity::Task) {
-      rule(node, "the function `" + text + "` cannot be called from outside its module (LRM 6.7.1)");
+    if (e.kind == elab::Entity::Task) {   // an analog function can be called hierarchically (6.7.1:1003)
+      rule(node, "the task `" + text + "` cannot be called from outside its module (LRM 6.7.1)");
       return false;
     }
     // Upward references name an instance, not a module (LRM 6.7.1).
@@ -1200,6 +1211,60 @@ class Flattener {
       };
       std::string inst = lit(args[0]), what = lit(args[1]);
       uint32_t parent = d.scopes[module].parent;
+      if ((inst.empty() || what.empty()) && parent != kNone32 && args.size() == 3) {
+        // A name known only during simulation (a string variable or parameter): a choice
+        // among the siblings' numeric parameters and variables, compared by name at run
+        // time, the fallback when none matches (LRM 9.16).
+        std::vector<std::tuple<std::string, std::string, std::string>> cands;   // (instance, item, flat name)
+        for (uint32_t ch : d.scopes[parent].children) {
+          const elab::Scope& sc = d.scopes[ch];
+          if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || ch == module) continue;
+          std::string iname(c.strings.str(sc.name));
+          if (!inst.empty() && iname != inst) continue;
+          for (const elab::Param& prm : d.params)
+            if (prm.scope == ch && !prm.isLocal && !prm.isString && (what.empty() || c.strings.str(prm.name) == what))
+              cands.emplace_back(iname, std::string(c.strings.str(prm.name)), flatName(prm.scope, prm.name));
+          for (const elab::Decl& o : d.objects)
+            if (o.scope == ch && o.kind != elab::ObjKind::Net && (o.kind == elab::ObjKind::Real || o.kind == elab::ObjKind::Var) && (what.empty() || c.strings.str(o.name) == what))
+              cands.emplace_back(iname, std::string(c.strings.str(o.name)), flatName(o.scope, o.name));
+        }
+        for (uint32_t a : args) collect(a, scope);
+        auto [a, b] = exprExtent(node);
+        auto [i0, i1] = exprExtent(args[0]);
+        auto [w0, w1] = exprExtent(args[1]);
+        auto [f0, f1] = exprExtent(args[2]);
+        bool instLit = !inst.empty(), whatLit = !what.empty();
+        repl_[a].push_back(Repl{b, [this, cands, a, i0, i1, w0, w1, f0, f1, instLit, whatLit](size_t) {
+                                  push(TK::LParen, a);
+                                  for (const auto& [ci, cw, flat] : cands) {
+                                    push(TK::LParen, a);
+                                    if (!instLit) {
+                                      push(TK::LParen, a);
+                                      emitRange(i0, i1);
+                                      push(TK::RParen, a);
+                                      push(TK::EqEq, a);
+                                      stringLit(ci, a);
+                                    }
+                                    if (!instLit && !whatLit) push(TK::AndAnd, a);
+                                    if (!whatLit) {
+                                      push(TK::LParen, a);
+                                      emitRange(w0, w1);
+                                      push(TK::RParen, a);
+                                      push(TK::EqEq, a);
+                                      stringLit(cw, a);
+                                    }
+                                    push(TK::RParen, a);
+                                    push(TK::Question, a);
+                                    name(flat, a);
+                                    push(TK::Colon, a);
+                                  }
+                                  push(TK::LParen, a);
+                                  emitRange(f0, f1);
+                                  push(TK::RParen, a);
+                                  push(TK::RParen, a);
+                                }});
+        return true;
+      }
       if (inst.empty() || what.empty() || parent == kNone32 || inst.find('.') != std::string::npos) return false;
       elab::Entity sib = d.member(parent, c.strings.intern(inst));
       if (sib.kind != elab::Entity::Scope || d.scopes[sib.id].kind != elab::ScopeKind::Module) return false;
@@ -1349,6 +1414,10 @@ class Flattener {
             continue;
           }
           if (value) oocNodesetDecls_.push_back(OocNodeset{obj, value, s});
+          // LRM 3.6.2:4: overriding the discipline of a net declared with one needs a compatible discipline.
+          if (Symbol own = d.objects[obj].discipline; own.valid() && own != disc && !compatible(own, disc))
+            rule(x.v, "the out-of-context declaration gives net `" + std::string(c.strings.str(d.objects[obj].name)) + "`, declared `" + std::string(c.strings.str(own)) +
+                          "`, the discipline `" + std::string(c.strings.str(disc)) + "`, which is not compatible with it (LRM 3.6.2, 3.11.1)");
           auto [it, fresh] = oocDisc_.emplace(obj, disc);
           if (!fresh && it->second != disc)
             rule(x.v, "net `" + std::string(c.strings.str(d.objects[obj].name)) + "` is given two disciplines by out-of-context declarations, `" + std::string(c.strings.str(it->second)) + "` and `" +
@@ -1749,26 +1818,38 @@ void Flattener::crossInstanceRules() {
     if (it == parent.end() || it->second == x) return x;
     return it->second = find(it->second);
   };
-  std::unordered_map<std::string, uint32_t> ownerOf;   // a component -> an instance with a source in it
+  // A loop whose sources are all written in one module is that module's own (its author sees
+  // it): only a loop that also holds another instance's source is refused.
+  std::unordered_map<std::string, std::vector<uint32_t>> ownersOf;   // a component -> the instances with a source in it
+  auto join = [&](const std::string& a, const std::string& b, uint32_t owner) {
+    std::vector<uint32_t> merged = ownersOf[b];
+    if (a != b)
+      for (uint32_t o : ownersOf[a])
+        if (!std::ranges::contains(merged, o)) merged.push_back(o);
+    if (!std::ranges::contains(merged, owner)) merged.push_back(owner);
+    parent[a] = b;
+    ownersOf[b] = std::move(merged);
+  };
   std::unordered_set<std::string> seenBranch;
   for (const Source& src : sources_) {
     if (!src.potential || src.named || src.hier) continue;
     if (!seenBranch.insert(src.branch).second) continue;
-    std::string a = find(src.a), b = find(src.b);
-    parent[a] = b;
-    if (!ownerOf.count(b)) ownerOf[b] = src.owner;
+    join(find(src.a), find(src.b), src.owner);
   }
   for (const Source& src : sources_) {
     if (!src.potential || src.named || !src.hier) continue;
     std::string a = find(src.a), b = find(src.b);
     if (a == b) {
-      auto it = ownerOf.find(a);
-      uint32_t other = it != ownerOf.end() ? it->second : src.owner;
-      std::string who = relPath(other).empty() ? std::string(c.strings.str(d.scopes[other].name)) : relPath(other);
-      rule(src.node, "this potential contribution closes a loop of potential sources with a contribution from `" + who + "` (LRM 5.6.8.1)");
-      return;
+      uint32_t other = kNone32;
+      for (uint32_t o : ownersOf[a])
+        if (o != src.owner && other == kNone32) other = o;
+      if (other != kNone32) {
+        std::string who = relPath(other).empty() ? std::string(c.strings.str(d.scopes[other].name)) : relPath(other);
+        rule(src.node, "this potential contribution closes a loop of potential sources with a contribution from `" + who + "` (LRM 5.6.8.1)");
+        return;
+      }
     }
-    parent[a] = b;
+    join(a, b, src.owner);
   }
 }
 
@@ -2179,7 +2260,7 @@ bool Flattener::bindPorts() {
 void Flattener::netDecl(uint32_t obj, uint32_t locTok) {
   const elab::Decl& o = d.objects[obj];
   Symbol disc = o.discipline;
-  if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+  if (auto it = classDisc_.find(netTarget(obj).obj); it != classDisc_.end()) disc = it->second;
   if (disc.valid()) name(c.strings.str(disc), locTok);
   else if (c.language == Language::VerilogA) return;   // no discipline anywhere: sema reports the uses
   else push(TK::KwWire, locTok);
@@ -2232,7 +2313,7 @@ void Flattener::netsOfScope(uint32_t scope) {
       // The top's declarations are copied as written; add the discipline a port
       // connection gives a net that was declared without one.
       if (decl.discipline.valid() || (decl.typeDecl && !decl.implicit)) continue;
-      auto it = classDisc_.find(o);
+      auto it = classDisc_.find(netTarget(o).obj);
       if (it == classDisc_.end() && !decl.implicit) continue;
       if (it == classDisc_.end() && c.language == Language::VerilogA) continue;
       netDecl(o, loc);
@@ -2288,7 +2369,30 @@ void Flattener::params(uint32_t scope, uint32_t group) {
         drawn = ts.kind(t) == TK::SystemIdentifier && (el.tokText(t) == "$arandom" || el.tokText(t).starts_with("$rdist_"));
       // A defparam reached after its target (12.8.1 b) gives the value it had then: the
       // value's own parameters may be declared after the target in the flat module.
-      if ((drawn && prm.source != elab::Param::Default) || prm.presetDefparam) {
+      // A paramset's or instance's value naming a parameter hierarchically (`h01_lib.tox`,
+      // LRM 6.7.1:1002) is the elaborated value: the flat module has no such name.
+      bool hier = false;
+      if (prm.source != elab::Param::Default && prm.source != elab::Param::Defparam) {
+        std::function<void(uint32_t)> scan = [&](uint32_t x) {
+          if (hier || x == 0) return;
+          if (ast.kind(NodeId(x)) == NodeKind::Member) {
+            hier = true;
+            // LRM 6.4.1: a paramset statement reaches out of its module only to local parameters.
+            std::vector<elab::Elaborator::PathComp> comps;
+            el.flattenPath(x, comps);
+            size_t used = 0;
+            ++el.quiet;
+            uint32_t foundAt = kNone32;
+            elab::Entity pe = el.resolvePath(valueScope, comps, used, &foundAt);
+            --el.quiet;
+            if (pe.kind == elab::Entity::Param && !d.params[pe.id].isLocal && d.scopes[valueScope].kind == elab::ScopeKind::Module && el.psPath.count(valueScope))
+              rule(x, "`" + el.pathText(valueScope, x) + "` is a parameter: a paramset reads only local parameters of another module (LRM 6.4.1)");
+          }
+          ast.forEachChild(NodeId(x), [&](NodeId ch) { scan(ch.v); });
+        };
+        scan(valueNode);
+      }
+      if ((drawn && prm.source != elab::Param::Default) || prm.presetDefparam || hier) {
         if (prm.isReal) realLit(prm.real, nameTok);
         else intLit(static_cast<int64_t>(lv::toReal(prm.value, prm.isSigned)), nameTok);
       } else {

@@ -17,7 +17,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <bit>
 #include <format>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
 #include "digital_gen.h"
 #include "llvm_unit.h"
@@ -46,6 +50,160 @@ size_t planeOffset() {
   }();
   return off;
 }
+
+// ---- bodies shared by instances ----------------------------------------------------------------------------
+// The instances of a module are bound into codes and expressions of their own, identical up to
+// the ids they use. Canon writes everything the generator reads of a body (or of an
+// expression function) as a key, every id renamed by its first appearance (objects after
+// their port aliases), and lists the actual ids in that order. Equal keys: one function
+// serves them all, reading the ids it needs (storage slots, object, lvalue, expression and
+// scope ids) from a table per body (vd_rel_data at vd_rel_code[code] / vd_rel_expr[expr]).
+struct Canon {
+  const dig::Kernel& img;
+  std::string key;
+  std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
+  std::unordered_map<uint32_t, uint32_t> objN, lvalN, exprN, scopeN, routineN;
+  explicit Canon(const dig::Kernel& k) : img(k) {}
+
+  void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
+  void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
+  static bool fresh(std::unordered_map<uint32_t, uint32_t>& m, std::vector<uint32_t>& list, uint32_t id, uint32_t& n) {
+    auto [it, isNew] = m.try_emplace(id, static_cast<uint32_t>(list.size()));
+    if (isNew) list.push_back(id);
+    n = it->second;
+    return isNew;
+  }
+  void dim(uint32_t at) {
+    for (uint32_t i = 0; i < 4; ++i) u32(img.extra[at + i]);
+  }
+  void obj(uint32_t o) {
+    o = img.rep(o);
+    uint32_t n;
+    if (!fresh(objN, objs, o, n)) return u32(n);
+    u32(0xFFFF0001u);
+    const elab::Decl& d = img.objects[o];
+    u32(static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16);
+    u32(d.width);
+    u32(d.count);
+    u32(static_cast<uint32_t>(d.dims.size()));
+    for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
+    u32(o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
+  }
+  void scope(uint32_t sc) {
+    uint32_t n;
+    fresh(scopeN, scopes, sc, n);
+    u32(n);
+  }
+  void list(uint32_t at) {   // [n, exprs...]
+    uint32_t n = img.extra[at];
+    u32(n);
+    for (uint32_t i = 0; i < n; ++i) expr(img.extra[at + 1 + i]);
+  }
+  void expr(uint32_t id) {
+    uint32_t n;
+    if (!fresh(exprN, exprs, id, n)) return u32(n);
+    u32(0xFFFF0002u);
+    const Expr& e = img.exprs[id];
+    u32(static_cast<uint32_t>(e.op) | uint32_t(e.flags) << 8);
+    u32(e.width);
+    switch (e.op) {
+      case EOp::Const: {
+        const LogicVec& c = img.consts[e.a];
+        u32(c.width());
+        for (uint32_t i = 0; i < c.words(); ++i) u64(c.a()[i]), u64(c.b()[i]);
+        break;
+      }
+      case EOp::RealConst: u64(std::bit_cast<uint64_t>(img.realConsts[e.a])); break;
+      case EOp::Read: obj(e.a); break;
+      case EOp::ReadElem: obj(e.a), list(e.b); break;
+      case EOp::BitSel: expr(e.a), expr(e.b), dim(e.c); break;
+      case EOp::PartSel: expr(e.a), u32(e.b); break;
+      case EOp::IdxPartSel: expr(e.a), expr(e.b), dim(e.c), u32(img.extra[e.c + 4]); break;
+      case EOp::Concat: list(e.a); break;
+      case EOp::Repl: u32(e.a), expr(e.b); break;
+      case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
+      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: expr(e.a); break;
+      case EOp::Cond: expr(e.a), expr(e.b), expr(e.c); break;
+      case EOp::Call: {
+        uint32_t r;
+        fresh(routineN, routines, e.a, r);
+        u32(r);
+        list(e.b);
+        break;
+      }
+      case EOp::SysCall: {
+        u32(e.a);
+        uint32_t k = img.extra[e.b];
+        u32(k);
+        for (uint32_t i = 0; i < k; ++i) expr(img.extra[e.b + 1 + i]);
+        break;
+      }
+      case EOp::Scope: scope(e.a); break;
+      case EOp::Empty: break;
+      default: expr(e.a), expr(e.b), u32(e.c); break;   // the binary operators (c: signed, real, Pow's exponent)
+    }
+  }
+  void lval(uint32_t id) {
+    uint32_t n;
+    if (!fresh(lvalN, lvals, id, n)) return u32(n);
+    u32(0xFFFF0003u);
+    const dig::LVal& l = img.lvals[id];
+    u32(static_cast<uint32_t>(l.op) | uint32_t(l.isReal) << 8);
+    u32(l.width);
+    if (l.op == dig::LOp::Concat) {
+      uint32_t k = img.extra[l.a];
+      u32(k);
+      for (uint32_t i = 0; i < k; ++i) lval(img.extra[l.a + 1 + i]);
+      return;
+    }
+    if (l.obj == kNone32) u32(0xFFFF0004u);
+    else obj(l.obj);
+    if (l.index == kNone32) u32(0xFFFF0005u);
+    else list(l.index);
+    switch (l.op) {
+      case dig::LOp::Bit: expr(l.a); break;
+      case dig::LOp::Part: u32(l.a); break;
+      case dig::LOp::IdxPart: expr(l.a), u32(l.b); break;
+      default: break;
+    }
+  }
+  void code(uint32_t k) {
+    const dig::Code& c = img.codes[k];
+    u32(0xFFFF0006u);
+    u32(static_cast<uint32_t>(c.ins.size()));
+    for (const dig::Instr& in : c.ins) {
+      u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
+      scope(in.scope);
+      switch (in.op) {
+        case dig::SOp::Assign: lval(in.a), expr(in.b); break;
+        case dig::SOp::AssignNB:
+          if (in.c != kNone32) u32(1);   // a timing control: the kernel's
+          else u32(0), lval(in.a), expr(in.b);
+          break;
+        case dig::SOp::Jump: u32(in.a); break;
+        case dig::SOp::JumpIfNot: u32(in.a), expr(in.b); break;
+        case dig::SOp::Delay: expr(in.b); break;
+        case dig::SOp::Case: {
+          expr(in.a);
+          uint32_t m = img.extra[in.b];
+          u32(m);
+          for (uint32_t i = 0; i < m; i += 2) expr(img.extra[in.b + 1 + i]), u32(img.extra[in.b + 2 + i]);
+          u32(in.c);
+          break;
+        }
+        default: break;   // the kernel takes it (vd_step reads the thread's own code)
+      }
+    }
+  }
+  // The ids a shared function reads, in table order: slots, objects, lvalues, expressions, scopes.
+  void table(std::vector<uint32_t>& out) const {
+    for (uint32_t o : objs) out.push_back(o < img.objRt.size() ? img.objRt[o].slot : kNone32);
+    for (uint32_t o : objs) out.push_back(o);
+    for (uint32_t l : lvals) out.push_back(l);
+    for (uint32_t e : exprs) out.push_back(e);
+    for (uint32_t sc : scopes) out.push_back(sc);
+  }
+};
 
 struct Gen {
   Unit& x;
@@ -99,6 +257,40 @@ struct Gen {
   LLVMBasicBlockRef block(const char* name) const { return LLVMAppendBasicBlockInContext(x.c, fn, name); }
 
   uint32_t rep(uint32_t obj) const { return img.rep(obj); }
+
+  // A function shared by several bodies: ids come from its table (Canon::table), else constants.
+  const Canon* rel = nullptr;
+  LLVMValueRef tab = nullptr;
+  LLVMValueRef relLoad(uint32_t index) {
+    LLVMValueRef idx = c64(index);
+    return LLVMBuildLoad2(B(), x.i32, LLVMBuildGEP2(B(), x.i32, tab, &idx, 1, ""), "");
+  }
+  LLVMValueRef idOf(const std::unordered_map<uint32_t, uint32_t>& m, size_t base, uint32_t id) {
+    if (!rel) return x.ci32(id);
+    auto it = m.find(id);
+    if (it == m.end()) {
+      std::fprintf(stderr, "vamsc: internal error: digital codegen: an id outside the shared body's table\n");
+      std::abort();
+    }
+    return relLoad(static_cast<uint32_t>(base + it->second));
+  }
+  LLVMValueRef objId(uint32_t o) { return idOf(rel ? rel->objN : noIds, rel ? rel->objs.size() : 0, o); }
+  LLVMValueRef lvalId(uint32_t l) { return idOf(rel ? rel->lvalN : noIds, rel ? 2 * rel->objs.size() : 0, l); }
+  LLVMValueRef exprId(uint32_t e) { return idOf(rel ? rel->exprN : noIds, rel ? 2 * rel->objs.size() + rel->lvals.size() : 0, e); }
+  LLVMValueRef scopeId(uint32_t sc) {
+    return idOf(rel ? rel->scopeN : noIds, rel ? 2 * rel->objs.size() + rel->lvals.size() + rel->exprs.size() : 0, sc);
+  }
+  // The byte offset of an object's first cell (sizeof(LogicVec) or 8 per slot) plus `extra`.
+  LLVMValueRef slotBytes(uint32_t o, size_t cell, size_t extra) {
+    if (!rel) return c64(size_t(img.objRt[o].slot) * cell + extra);
+    LLVMValueRef sl = LLVMBuildZExt(B(), idOf(rel->objN, 0, o), x.i64, "");
+    return LLVMBuildAdd(B(), LLVMBuildMul(B(), sl, c64(cell), ""), c64(extra), "");
+  }
+  LLVMValueRef cellAt(LLVMValueRef base, uint32_t o, size_t cell, size_t extra) {
+    LLVMValueRef off = slotBytes(o, cell, extra);
+    return LLVMBuildGEP2(B(), x.i8, base, &off, 1, "");
+  }
+  std::unordered_map<uint32_t, uint32_t> noIds;
 
   // ---- which expressions are compiled ----
   bool narrow(uint32_t id) const {
@@ -240,7 +432,7 @@ struct Gen {
   // ---- values ----
   Val load(uint32_t obj) {
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
-    LLVMValueRef cell = at(vals, size_t(img.objRt[obj].slot) * sizeof(LogicVec) + planeOffset());
+    LLVMValueRef cell = cellAt(vals, obj, sizeof(LogicVec), planeOffset());
     return Val{LLVMBuildLoad2(B(), x.i64, cell, "a"), LLVMBuildLoad2(B(), x.i64, at(cell, 8), "b")};
   }
   LLVMValueRef sext(LLVMValueRef v, uint32_t w) {
@@ -536,7 +728,7 @@ struct Gen {
         }
         elem = sel(good, elem, c64(0));
         LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
-        LLVMValueRef base = at(vals, size_t(img.objRt[o].slot) * sizeof(LogicVec) + planeOffset());
+        LLVMValueRef base = cellAt(vals, o, sizeof(LogicVec), planeOffset());
         LLVMValueRef byte = LLVMBuildMul(B(), elem, c64(sizeof(LogicVec)), "");
         LLVMValueRef cell = LLVMBuildGEP2(B(), x.i8, base, &byte, 1, "");
         LLVMValueRef ca = LLVMBuildLoad2(B(), x.i64, cell, ""), cb = LLVMBuildLoad2(B(), x.i64, at(cell, 8), "");
@@ -615,7 +807,7 @@ struct Gen {
   LLVMValueRef rex(uint32_t id) {
     const Expr& e = img.exprs[id];
     if (!realCompiled(id)) {
-      LLVMValueRef args[] = {h, x.ci32(id)};
+      LLVMValueRef args[] = {h, exprId(id)};
       ++evaluatedExprs;
       return LLVMBuildCall2(B(), evalRealTy, evalRealFn, args, 2, "");
     }
@@ -623,7 +815,7 @@ struct Gen {
       case EOp::RealConst: return LLVMConstReal(x.f64, img.realConsts[e.a]);
       case EOp::Read: {
         LLVMValueRef reals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, reals)), "reals");
-        return LLVMBuildLoad2(B(), x.f64, at(reals, size_t(img.objRt[rep(e.a)].slot) * 8), "");
+        return LLVMBuildLoad2(B(), x.f64, cellAt(reals, rep(e.a), 8, 0), "");
       }
       case EOp::ToReal: return toReal(ex(e.a), img.exprs[e.a].width, img.exprs[e.a].isSigned());
       case EOp::Neg: return LLVMBuildFNeg(B(), rex(e.a), "");
@@ -648,7 +840,7 @@ struct Gen {
   Val fallback(uint32_t id) {
     ++evaluatedExprs;
     LLVMValueRef buf = alloca2();
-    LLVMValueRef args[] = {h, x.ci32(id), buf};
+    LLVMValueRef args[] = {h, exprId(id), buf};
     LLVMBuildCall2(B(), evalTy, evalFn, args, 3, "");
     return Val{LLVMBuildLoad2(B(), x.i64, buf, "a"), LLVMBuildLoad2(B(), x.i64, at(buf, 8), "b")};
   }
@@ -660,7 +852,7 @@ struct Gen {
       truthOf(id, one, zero);
       return one;
     }
-    LLVMValueRef args[] = {h, x.ci32(id)};
+    LLVMValueRef args[] = {h, exprId(id)};
     return LLVMBuildICmp(B(), LLVMIntNE, LLVMBuildCall2(B(), condTy, condFn, args, 2, ""), x.ci32(0), "");
   }
 
@@ -681,19 +873,19 @@ struct Gen {
     LLVMValueRef any = LLVMBuildCall2(B(), overridesTy, overridesFn, hArgs, 1, "");
     LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntNE, any, x.ci32(0), ""), held, fast);
     LLVMPositionBuilderAtEnd(B(), held);
-    LLVMValueRef args[] = {h, x.ci32(lval), v.a, v.b, x.ci32(vw > w ? w : vw)};
+    LLVMValueRef args[] = {h, lvalId(lval), v.a, v.b, x.ci32(vw > w ? w : vw)};
     LLVMBuildCall2(B(), assignBitsTy, assignBitsFn, args, 5, "");
     LLVMBuildBr(B(), done);
     LLVMPositionBuilderAtEnd(B(), fast);
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
-    LLVMValueRef cell = at(vals, size_t(img.objRt[o].slot) * sizeof(LogicVec) + planeOffset());
+    LLVMValueRef cell = cellAt(vals, o, sizeof(LogicVec), planeOffset());
     LLVMValueRef ca = LLVMBuildLoad2(B(), x.i64, cell, ""), cb = LLVMBuildLoad2(B(), x.i64, at(cell, 8), "");
     LLVMValueRef same = And(LLVMBuildICmp(B(), LLVMIntEQ, ca, v.a, ""), LLVMBuildICmp(B(), LLVMIntEQ, cb, v.b, ""));
     LLVMBuildCondBr(B(), same, done, write);
     LLVMPositionBuilderAtEnd(B(), write);
     LLVMBuildStore(B(), v.a, cell);
     LLVMBuildStore(B(), v.b, at(cell, 8));
-    LLVMValueRef cArgs[] = {h, x.ci32(o)};
+    LLVMValueRef cArgs[] = {h, objId(o)};
     LLVMBuildCall2(B(), changedTy, changedFn, cArgs, 2, "");
     LLVMBuildBr(B(), done);
     LLVMPositionBuilderAtEnd(B(), done);
@@ -706,7 +898,7 @@ struct Gen {
     LLVMValueRef p = hotField(offsetof(dig::vd_hot, statements));
     LLVMBuildStore(B(), LLVMBuildAdd(B(), LLVMBuildLoad2(B(), x.i64, p, ""), c64(1), ""), p);
   }
-  void setScope(uint32_t scope) { LLVMBuildStore(B(), x.ci32(scope), hotField(offsetof(dig::vd_hot, curScope))); }
+  void setScope(uint32_t scope) { LLVMBuildStore(B(), scopeId(scope), hotField(offsetof(dig::vd_hot, curScope))); }
   LLVMValueRef overBudget() {
     LLVMValueRef s = LLVMBuildLoad2(B(), x.i64, hotField(offsetof(dig::vd_hot, statements)), "");
     LLVMValueRef b = LLVMBuildLoad2(B(), x.i64, hotField(offsetof(dig::vd_hot, stepBudget)), "");
@@ -731,16 +923,27 @@ struct Gen {
     ret(2);
   }
 
-  LLVMValueRef body(uint32_t k) {
+  LLVMValueRef relData = nullptr, relCode = nullptr, relExpr = nullptr;   // the tables of shared functions
+  LLVMValueRef body(uint32_t k, const Canon* shared = nullptr) {
     const dig::Code& code = img.codes[k];
     LLVMTypeRef params[] = {x.ptr, x.ptr};
-    fn = LLVMAddFunction(x.mod, std::format("vd_code_{}", k).c_str(), LLVMFunctionType(x.i32, params, 2, 0));
+    fn = LLVMAddFunction(x.mod, std::format("vd_code_{}{}", shared ? "shared_" : "", k).c_str(), LLVMFunctionType(x.i32, params, 2, 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     h = LLVMGetParam(fn, 0);
     th = LLVMGetParam(fn, 1);
     LLVMBasicBlockRef entry = block("entry"), dispatch = block("dispatch"), end = block("end");
     LLVMPositionBuilderAtEnd(B(), entry);
+    // The code this thread runs (a shared body serves several): its table, and what a step compares.
+    LLVMValueRef codeId = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(dig::Thread, code)), "code");
+    rel = shared;
+    tab = nullptr;
+    if (shared) {
+      LLVMValueRef ci = LLVMBuildZExt(B(), codeId, x.i64, "");
+      LLVMValueRef off = LLVMBuildLoad2(B(), x.i32, LLVMBuildGEP2(B(), x.i32, relCode, &ci, 1, ""), "");
+      LLVMValueRef o64 = LLVMBuildZExt(B(), off, x.i64, "");
+      tab = LLVMBuildGEP2(B(), x.i32, relData, &o64, 1, "tab");
+    }
     LLVMBuildBr(B(), dispatch);
     size_t n = code.ins.size();
     std::vector<LLVMBasicBlockRef> bb(n);
@@ -774,7 +977,7 @@ struct Gen {
       ret(2);
       LLVMPositionBuilderAtEnd(B(), same);
       LLVMValueRef codeNow = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(dig::Thread, code)), "");
-      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, codeNow, x.ci32(k), ""), dispatch, other);
+      LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, codeNow, codeId, ""), dispatch, other);
       LLVMPositionBuilderAtEnd(B(), other);
       ret(1);
     };
@@ -796,11 +999,11 @@ struct Gen {
           count();
           setScope(in.scope);
           if (real) {   // Kernel::delayOf, from the value
-            LLVMValueRef args[] = {h, th, rex(in.b), x.ci32(in.scope), x.ci32(i + 1)};
+            LLVMValueRef args[] = {h, th, rex(in.b), scopeId(in.scope), x.ci32(i + 1)};
             LLVMBuildCall2(B(), delayRealTy, delayRealFn, args, 5, "");
           } else {
             Val v = ex(in.b);
-            LLVMValueRef args[] = {h, th, v.a, v.b, x.ci32(d.width), x.ci32(d.isSigned() ? 1 : 0), x.ci32(in.scope), x.ci32(i + 1)};
+            LLVMValueRef args[] = {h, th, v.a, v.b, x.ci32(d.width), x.ci32(d.isSigned() ? 1 : 0), scopeId(in.scope), x.ci32(i + 1)};
             LLVMBuildCall2(B(), delayTy, delayFn, args, 8, "");
           }
           ret(0);
@@ -814,11 +1017,11 @@ struct Gen {
           count();
           setScope(in.scope);
           if (v.isReal()) {
-            LLVMValueRef args[] = {h, x.ci32(in.a), rex(in.b)};
+            LLVMValueRef args[] = {h, lvalId(in.a), rex(in.b)};
             LLVMBuildCall2(B(), nbaRealTy, nbaRealFn, args, 3, "");
           } else {
             Val val = ex(in.b);
-            LLVMValueRef args[] = {h, x.ci32(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0)};
+            LLVMValueRef args[] = {h, lvalId(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0)};
             LLVMBuildCall2(B(), nbaBitsTy, nbaBitsFn, args, 6, "");
           }
           cont(i + 1, target(i + 1), false);
@@ -852,10 +1055,10 @@ struct Gen {
             storeWhole(l, ex(in.b), img.exprs[in.b].width, in.a);
           } else if (!l.isReal && narrow(in.b)) {
             Val v = ex(in.b);
-            LLVMValueRef args[] = {h, x.ci32(in.a), v.a, v.b, x.ci32(img.exprs[in.b].width)};
+            LLVMValueRef args[] = {h, lvalId(in.a), v.a, v.b, x.ci32(img.exprs[in.b].width)};
             LLVMBuildCall2(B(), assignBitsTy, assignBitsFn, args, 5, "");
           } else {
-            LLVMValueRef args[] = {h, x.ci32(in.a), x.ci32(in.b)};
+            LLVMValueRef args[] = {h, lvalId(in.a), exprId(in.b)};
             LLVMBuildCall2(B(), assignExprTy, assignExprFn, args, 3, "");
           }
           cont(i + 1, target(i + 1), true);
@@ -897,20 +1100,30 @@ struct Gen {
       stepAt(i);
     }
     ++compiledCodes;
+    rel = nullptr;
     return fn;
   }
 
   // A narrow expression the kernel evaluates on its own: `void vd_x_<id>(vd_hot*, uint64_t out[2])`.
-  LLVMValueRef exprFn(uint32_t id) {
+  LLVMValueRef exprFn(uint32_t id, const Canon* shared = nullptr) {
     LLVMTypeRef params[] = {x.ptr, x.ptr};
-    fn = LLVMAddFunction(x.mod, std::format("vd_x_{}", id).c_str(), LLVMFunctionType(x.voidTy, params, 2, 0));
+    fn = LLVMAddFunction(x.mod, std::format("vd_x_{}{}", shared ? "shared_" : "", id).c_str(), LLVMFunctionType(x.voidTy, params, 2, 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     h = LLVMGetParam(fn, 0);
     th = nullptr;
     LLVMValueRef out = LLVMGetParam(fn, 1);
     LLVMPositionBuilderAtEnd(B(), block("entry"));
+    rel = shared;
+    tab = nullptr;
+    if (shared) {   // the expression the kernel calls it for: vd_hot::xid
+      LLVMValueRef xi = LLVMBuildZExt(B(), LLVMBuildLoad2(B(), x.i32, hotField(offsetof(dig::vd_hot, xid)), "xid"), x.i64, "");
+      LLVMValueRef off = LLVMBuildLoad2(B(), x.i32, LLVMBuildGEP2(B(), x.i32, relExpr, &xi, 1, ""), "");
+      LLVMValueRef o64 = LLVMBuildZExt(B(), off, x.i64, "");
+      tab = LLVMBuildGEP2(B(), x.i32, relData, &o64, 1, "tab");
+    }
     Val v = ex(id);
+    rel = nullptr;
     LLVMBuildStore(B(), v.a, out);
     LLVMBuildStore(B(), v.b, at(out, 8));
     LLVMBuildRetVoid(B());
@@ -926,18 +1139,100 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   initLlvm();
   Unit x(options, target);
   Gen g(x, image);
-  std::vector<LLVMValueRef> codes;
-  for (uint32_t k = 0; k < image.codes.size(); ++k) codes.push_back(g.body(k));
-  // Continuous assignments and event controls: their expressions as functions of their own.
-  std::vector<LLVMValueRef> exprs(image.exprs.size(), LLVMConstNull(x.ptr));
+  // Bodies and expression functions grouped by Canon key: a group of several is one function
+  // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
+  const char* shareEnv = std::getenv("VAMSC_DIG_SHARE");
+  bool share = !(shareEnv && shareEnv[0] == '0');
+  struct Group {
+    std::vector<uint32_t> members;
+    std::unique_ptr<Canon> canon;   // the first member's
+  };
+  std::vector<Group> groups;
+  std::unordered_map<std::string, uint32_t> byKey;
+  auto classify = [&](uint32_t id, bool isCode) {
+    auto c = std::make_unique<Canon>(image);
+    c->key.push_back(isCode ? 'C' : 'X');
+    if (isCode) c->code(id);
+    else c->expr(id);
+    auto [it, isNew] = byKey.try_emplace(c->key, static_cast<uint32_t>(groups.size()));
+    if (isNew) groups.push_back(Group{{}, std::move(c)});
+    groups[it->second].members.push_back(id);
+    return it->second;
+  };
+  std::vector<uint32_t> codeGroup(image.codes.size(), kNone32);
+  if (share)
+    for (uint32_t k = 0; k < image.codes.size(); ++k) codeGroup[k] = classify(k, true);
+  std::vector<uint8_t> wanted(image.exprs.size(), 0);
   auto want = [&](uint32_t id) {
-    if (id < exprs.size() && !LLVMIsNull(exprs[id]) ) return;
-    if (g.narrow(id) && g.compiled(id)) exprs[id] = g.exprFn(id);
+    if (id < wanted.size() && g.narrow(id) && g.compiled(id)) wanted[id] = 1;
   };
   for (const dig::ContAssign& a : image.assigns) want(a.expr);
   for (const dig::EventControl& ec : image.eventControls)
     for (const dig::EventItem& it : ec.items)
       if (it.edge != 4) want(it.expr);
+  std::vector<uint32_t> exprGroup(image.exprs.size(), kNone32);
+  if (share)
+    for (uint32_t id = 0; id < image.exprs.size(); ++id)
+      if (wanted[id]) exprGroup[id] = classify(id, false);
+  // The tables: per member of a group of several, its ids (Canon::table of its own canon).
+  std::vector<uint32_t> data{0}, codeOff(image.codes.size(), 0), exprOff;
+  bool anyShared = false, anySharedExpr = false;
+  for (const Group& gr : groups) {
+    if (gr.members.size() < 2) continue;
+    bool isCode = gr.canon->key[0] == 'C';
+    if (!isCode && exprOff.empty()) exprOff.assign(image.exprs.size(), 0);
+    for (uint32_t m : gr.members) {
+      Canon c(image);
+      c.key.push_back(gr.canon->key[0]);
+      if (isCode) c.code(m);
+      else c.expr(m);
+      if (c.key != gr.canon->key) {
+        std::fprintf(stderr, "vamsc: internal error: digital codegen: a shared body's key is not reproducible\n");
+        std::abort();
+      }
+      (isCode ? codeOff : exprOff)[m] = static_cast<uint32_t>(data.size());
+      c.table(data);
+    }
+    anyShared = true;
+    anySharedExpr = anySharedExpr || !isCode;
+  }
+  if (anyShared) {
+    auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
+      std::vector<LLVMValueRef> e;
+      e.reserve(v.size());
+      for (uint32_t w : v) e.push_back(x.ci32(w));
+      return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
+    };
+    g.relData = u32s(data, "vd_rel_data");
+    g.relCode = u32s(codeOff, "vd_rel_code");
+    if (anySharedExpr) g.relExpr = u32s(exprOff, "vd_rel_expr");
+  }
+  std::vector<LLVMValueRef> groupFn(groups.size(), nullptr);
+  uint32_t sharedCodes = 0, sharedExprs = 0;
+  std::vector<LLVMValueRef> codes;
+  for (uint32_t k = 0; k < image.codes.size(); ++k) {
+    uint32_t gi = codeGroup[k];
+    if (gi == kNone32 || groups[gi].members.size() < 2) {
+      codes.push_back(g.body(k));
+      continue;
+    }
+    if (!groupFn[gi]) groupFn[gi] = g.body(k, groups[gi].canon.get());
+    else ++sharedCodes;
+    codes.push_back(groupFn[gi]);
+  }
+  // Continuous assignments and event controls: their expressions as functions of their own.
+  std::vector<LLVMValueRef> exprs(image.exprs.size(), LLVMConstNull(x.ptr));
+  for (uint32_t id = 0; id < image.exprs.size(); ++id) {
+    if (!wanted[id]) continue;
+    uint32_t gi = exprGroup[id];
+    if (gi == kNone32 || groups[gi].members.size() < 2) {
+      exprs[id] = g.exprFn(id);
+      continue;
+    }
+    if (!groupFn[gi]) groupFn[gi] = g.exprFn(id, groups[gi].canon.get());
+    else ++sharedExprs;
+    exprs[id] = groupFn[gi];
+  }
 
   LLVMValueRef blob = x.privateConstant(LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");
   LLVMValueRef codeTable = x.privateConstant(LLVMConstArray2(x.ptr, codes.data(), codes.size()), "vd_codes");
@@ -984,8 +1279,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef args[] = {prog, LLVMGetParam(mainFn, 0), LLVMGetParam(mainFn, 1)};
   LLVMBuildRet(x.b, LLVMBuildCall2(x.b, runTy, runFn, args, 3, ""));
   if (std::getenv("VAMSC_DIG_STATS"))
-    std::fprintf(stderr, "vamsc digital: %u bodies, %u instructions compiled, %u taken by the kernel; %u expression functions; %u expressions left to the kernel\n",
-                 g.compiledCodes, g.compiledInstrs, g.steppedInstrs, g.compiledExprs, g.evaluatedExprs);
+    std::fprintf(stderr, "vamsc digital: %u bodies, %u instructions compiled, %u taken by the kernel; %u expression functions; %u expressions left to the kernel; %u bodies and %u expressions served by a shared function\n",
+                 g.compiledCodes, g.compiledInstrs, g.steppedInstrs, g.compiledExprs, g.evaluatedExprs, sharedCodes, sharedExprs);
   if (std::getenv("VAMSC_DIG_STATS"))
     for (int op = 0; op < 32; ++op)
       if (g.steppedOps[op]) std::fprintf(stderr, "vamsc digital op %d: %u\n", op, g.steppedOps[op]);

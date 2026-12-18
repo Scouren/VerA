@@ -173,6 +173,29 @@ LFSR (`vamsc-bench --source lfsr:512:2000`, dev build, `./program` user time, be
 load 1.9): 0.434 s -> 0.318 s (1.36x). callgrind, 200 cycles: 412.8 M -> 340.4 M
 instructions.
 
+## M5: one compiled body per module, shared by its instances
+
+The binder gives every instance codes and expressions of its own, identical up to the ids
+they use. `Canon` (src/backend/digital_codegen.cpp) writes everything the generator reads
+of a body or of an expression function as a key, every id renamed by its first appearance
+(objects after port aliases), and lists the actual ids in that order. Bodies (and
+continuous-assignment / event-control expression functions) with equal keys are one
+function, which reads the ids it needs from a table per member: storage slots, object ids
+(`vd_changed`), lvalue ids (`vd_assign_bits`, `vd_nba_bits`), expression ids (`vd_eval`
+fallbacks), scope ids. The tables are one constant array `vd_rel_data`; a body finds its
+own through `vd_rel_code[th->code]`, an expression function through
+`vd_rel_expr[vd_hot::xid]` (the kernel sets `xid` before each call: checkWaiter,
+compiledVec, fastAssign). A group of one keeps the constants (no table loads). The kernel's
+interpreter still reads each instance's own Code (vd_step), so the stepped instructions
+are unchanged. `VAMSC_DIG_SHARE=0`: one function per body (measurement switch).
+
+LFSR 512 x 2000: 1026 bodies and 2560 expression functions -> 4 bodies and 515 functions
+(the 512 left are the `.seed(32'h1234567 + i)` connections: a constant per instance);
+`vamsc --emit=exe` 6.0 s (Release, before) -> 0.62 s (dev build); `./program` user time,
+dev build, best of 3, load 1.9: 0.331 s -> 0.205 s (1.6x; 2.1x since M3).
+Verilog suite via exe: 0 verdicts changed against M4, `--compare-via` 0 differ (verilog/
+and verilog-ams/); 47 of the first 260 Verilog fixtures that build use shared functions.
+
 ## Limits / not done
 
 * Digital: one compiled body per module shared by its instances, instance state in

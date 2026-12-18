@@ -216,6 +216,7 @@ void Kernel::checkWaiter(uint32_t wid) {
   }
   if (w.fn && (w.edge == 1 || w.edge == 2) && w.last.width() != 0) {   // an edge of a compiled expression: bit 0 of its planes
     uint64_t v[2];
+    hot.xid = w.expr;
     w.fn(&hot, v);
     Bit from = w.last.bit(0), to = static_cast<Bit>((v[0] & 1) | ((v[1] & 1) << 1));
     w.last.a()[0] = v[0];
@@ -769,6 +770,7 @@ int Kernel::runCode(Thread& th) {
 bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
   if (!program || expr >= program->numExprs || !program->exprs[expr]) return false;
   uint64_t w[2];
+  hot.xid = expr;
   program->exprs[expr](&hot, w);
   const uint32_t width = exprs[expr].width;
   if (v.width() != width) v = LogicVec(width);
@@ -1062,6 +1064,7 @@ void Kernel::buildFastAssigns() {
     f.cell = staticSlot_[obj] + dr.elem;
     f.drivers = static_cast<uint32_t>(objDrivers[obj].size());
     f.scope = a.scope;
+    f.expr = a.expr;
   }
 }
 
@@ -1072,6 +1075,7 @@ bool Kernel::fastAssign(uint32_t id) {
   curScope = f.scope;
   curFrames = nullptr;
   uint64_t w[2];
+  hot.xid = f.expr;
   f.fn(&hot, w);
   LogicVec& dv = drivers[f.driver].value;
   if (dv.a()[0] == w[0] && dv.b()[0] == w[1]) return true;   // driveAssign: the driver keeps its value

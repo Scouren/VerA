@@ -422,6 +422,7 @@ struct vd_hot {
   uint32_t curScope;                 // the scope of the executing statement (%m, $time)
   uint8_t finished;                  // $finish, or a run-time error that ends the run
   Kernel* kernel;
+  uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
@@ -573,7 +574,7 @@ struct Kernel : elab::ExprEval {
   struct FastAssign {
     vd_narrow_fn fn = nullptr;   // null: the general path
     uint32_t driver = 0, net = 0, cell = 0, drivers = 0;
-    uint32_t scope = 0;
+    uint32_t scope = 0, expr = 0;
   };
   std::vector<FastAssign> fastAssigns_;
   std::vector<uint8_t> assignPending_;   // per continuous assignment: an evaluation is scheduled (ContAssign::pending, kept here: notify() reads it per change)

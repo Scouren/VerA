@@ -268,6 +268,9 @@ struct Tangents {
       case AOp::Store:
       case AOp::Arg:
       case AOp::SysTask:
+      case AOp::ParamIn:      // set-up code (AmirModule::setup): no unknowns there
+      case AOp::ParamSet:
+      case AOp::ParamCheck:
       case AOp::Count_:
       case AOp::None_:
         return kNone32;

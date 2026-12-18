@@ -77,6 +77,30 @@ so a rejected iteration or step needs no explicit revert.
 | `systask T, args` | a system task | the `vams_ctx` | text belongs to the evaluation (`vams_ctx_begin` clears it); `$strobe` text is appended after the rest at `vams_ctx_end`; files as above | `vams_sys_display`, `vams_sys_fdisplay`, `vams_sys_severity`, `vams_sys_control`, `vams_sys_file`, `vams_sys_solver` with `what` (table `runtimeTask`) |
 | `ddt v, S` (compiled already) | d/dt of `v` | per slot: the charge at the last accepted point | backward Euler `(v - q_acc)/dt`; 0 when `dt == 0` or the slot has no accepted point; accept copies; `reset()` clears | interpreter `AOp::Ddt`; the kernels take DDT in, give Q out |
 | `param P` of type string | a string parameter | none | - | `AmirMachine::paramText[P]`, set by `AmirDevice::bind` |
+| `param_in P` (set-up only) | the value the card gives P (meaningful where `$param_given(P)`) | none | - | `AmirMachine::paramIn` / `paramTextIn` |
+| `param_set P, v` (set-up only) | P takes v; a later `param P` (set-up or main body) reads it | the parameter vector | written once per card | `AmirMachine::params` / `paramText` |
+| `param_check P, ok` (set-up only) | ok == 0: the card is refused, P is outside its declared range | - | - | `AmirMachine::paramRangeFailures`; the device reports `error[VA0403]: value V of parameter `P` is outside its declared range R` |
+
+### Parameter set-up code
+
+`AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,
+its own body and constant table) whose body computes the card, in declaration order:
+
+    for each parameter P:
+      g  = calln $param_given(P)            ; argument: the index of P
+      in = param_in P
+      d  = <the default expression of P>    ; `param Q` reads Q as already set
+      v  = select g, in, d
+      param_set P, v
+      param_check P, (lo <(=) v) && (v <(=) hi)   ; only if P has a range
+    ret
+
+It runs once per card (`Device::bind`: `--param`, `//! param`, a psweep point, an
+instance's overrides), before any evaluation; the main body's `param P` then reads the
+values it set. Inputs: the card values (`param_in`, integers already reduced to 32 bits:
+a whole number keeps its low 32 bits, a fraction rounds and saturates) and the given
+flags. Outputs: the parameter vector, the string parameters, and the list of refused
+parameters. `AmirDevice::bind` (src/run/amir_device.cpp) is the reference.
 
 Strings in the interpreter are indices into `AmirMachine::strs_` (constants first, then
 what was built at run time; equal texts share an index, so `==` compares indices). The

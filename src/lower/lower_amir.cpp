@@ -818,6 +818,8 @@ struct Lowering {
 
 }  // namespace
 
+void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main);
+
 void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
                        AmirModule& out) {
   out = AmirModule();
@@ -841,6 +843,43 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
+  lowerParamSetup(h, ast, pool, strings, diags, out);
+}
+
+// The parameter set-up module (AmirModule::setup): every parameter from the card, its
+// dependent default computed from the parameters before it, its range checked.
+void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main) {
+  main.setup.clear();
+  if (h.params.empty()) return;
+  AmirModule& out = main.setup.emplace_back();
+  out.name = main.name;
+  out.stableId = main.stableId;
+  out.nets = main.nets;
+  out.params = main.params;
+  out.paramDefaults = main.paramDefaults;
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0};
+  AmirBuilder& b = l.b;
+  for (uint32_t i = 0; i < h.params.size(); ++i) {
+    const HParam& p = h.params[i];
+    uint32_t origin = p.node.v;
+    uint32_t index = b.constant(static_cast<double>(i), Type::Integer);
+    uint32_t list = b.value(AOp::Arg, Type::Integer, index, kNone32, argclass::kInteger, origin);
+    uint32_t given = b.value(AOp::CallN, Type::Integer, static_cast<uint32_t>(Builtin::ParamGiven), list, kNone32, origin);
+    uint32_t in = b.value(AOp::ParamIn, p.type, i, kNone32, kNone32, origin);
+    uint32_t fallback;
+    if (p.init.valid() && h.type(p.init) != Type::Error) fallback = l.expr(p.init);
+    else if (p.type == Type::String) fallback = b.stringConstant(p.value.type == Type::String ? std::string(strings.str(p.value.s)) : std::string());
+    else fallback = b.constant(p.value.isNumeric() ? p.value.asReal() : 0.0, p.type);
+    uint32_t v = b.value(AOp::Select, p.type, given, in, fallback, origin);
+    b.effect(AOp::ParamSet, i, v, kNone32, origin);
+    if (p.range.present && p.type != Type::String) {
+      uint32_t lo = b.constant(p.range.lo), hi = b.constant(p.range.hi);
+      uint32_t above = b.value(p.range.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, lo, kNone32, origin);
+      uint32_t below = b.value(p.range.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, hi, kNone32, origin);
+      b.effect(AOp::ParamCheck, i, b.value(AOp::LogAnd, Type::Integer, above, below, kNone32, origin), kNone32, origin);
+    }
+  }
+  b.effect(AOp::Ret);
 }
 
 }  // namespace vams

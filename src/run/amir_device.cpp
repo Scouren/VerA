@@ -50,59 +50,65 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
 }
 
 // Dependent defaults are evaluated again with the overrides in place; ranges are checked.
+// The card is computed by the module's parameter set-up code (AmirModule::setup), the
+// same code a compiled model runs: the given values, the defaults that depend on earlier
+// parameters evaluated again, the ranges checked.
 bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& report) {
   auto str = [&](Symbol s) { return std::string(c_.strings.str(s)); };
-  std::vector<ParamOverride> overrides;
-  std::vector<std::pair<size_t, std::string>> lateText;
+  const size_t n = hir_.params.size();
+  std::vector<double> in(n, 0.0);
+  std::vector<std::string> textIn(n);
+  std::vector<uint8_t> given(n, 0);
   for (const ParamSetting& setting : settings)
-    for (const HParam& hp : hir_.params) {
+    for (size_t i = 0; i < n; ++i) {
+      const HParam& hp = hir_.params[i];
       if (c_.strings.str(hp.name) != setting.name) continue;
       if (setting.isString != (hp.type == Type::String)) {
         report += "error: parameter `" + setting.name + "` takes " + (hp.type == Type::String ? "a string" : "a number") + "\n";
         return false;
       }
-      if (hp.type == Type::String && !c_.strings.find(setting.text).valid()) {
-        // A text the compilation never saw: no default depends on it by value, so it is set after evaluation.
-        lateText.emplace_back(static_cast<size_t>(&hp - hir_.params.data()), setting.text);
-        break;
-      }
-      ConstValue cv = hp.type == Type::String    ? ConstValue::string(c_.strings.find(setting.text))
-                      : hp.type == Type::Integer ? ConstValue::integer(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18
-                                                                             ? wrapInt32(static_cast<int64_t>(setting.value))   // a whole number: its low 32 bits
-                                                                             : realToInt32(setting.value))
-                                                 : ConstValue::real(setting.value);
-      bool replaced = false;
-      for (ParamOverride& o : overrides)
-        if (o.name == hp.name) o.value = cv, replaced = true;
-      if (!replaced) overrides.push_back(ParamOverride{hp.name, cv});
+      given[i] = 1;
+      if (hp.type == Type::String) textIn[i] = setting.text;
+      else if (hp.type == Type::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+        in[i] = static_cast<double>(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18 ? wrapInt32(static_cast<int64_t>(setting.value))
+                                                                                                                  : realToInt32(setting.value));
+      else in[i] = setting.value;
       break;
     }
-  std::vector<ConstValue> values;
-  std::vector<ParamIssue> issues;
-  evalModuleParams(hir_, c_.pool, overrides, values, issues);
-  for (const ParamIssue& issue : issues) {
-    const HParam& hp = hir_.params[issue.param.v];
-    if (issue.kind == ParamIssue::OutOfRange)
-      report += "error[VA0403]: value " + formatConst(values[issue.param.v], c_.strings) + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRange(hp.range) + "\n";
-    else
-      report += "error[VA0401]: the value of parameter `" + str(hp.name) + "` cannot be evaluated\n";
+  machine_.params = amir_.paramDefaults;
+  machine_.params.resize(n, 0.0);
+  machine_.paramText.assign(n, std::string());
+  for (size_t i = 0; i < n; ++i)
+    if (hir_.params[i].value.type == Type::String) machine_.paramText[i] = str(hir_.params[i].value.s);
+  machine_.paramGiven = given;
+  if (!amir_.setup.empty()) {
+    if (!setup_) setup_ = std::make_unique<AmirMachine>(amir_.setup[0], c_.strings);
+    AmirMachine& sm = *setup_;
+    sm.params = machine_.params;
+    sm.paramText = machine_.paramText;
+    sm.paramGiven = given;
+    sm.paramIn = in;
+    sm.paramTextIn = textIn;
+    sm.paramRangeFailures.clear();
+    sm.reset();
+    MachinePoint point;
+    point.tangents = false;
+    MachineResult result;
+    sm.eval(point, result);
+    if (!result.failure.empty()) {
+      report += "error: the parameters of module `" + name_ + "` cannot be evaluated: " + result.failure + "\n";
+      return false;
+    }
+    for (uint32_t i : sm.paramRangeFailures) {
+      const HParam& hp = hir_.params[i];
+      ConstValue v = hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i])) : ConstValue::real(sm.params[i]);
+      report += "error[VA0403]: value " + formatConst(v, c_.strings) + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRange(hp.range) + "\n";
+    }
+    if (!sm.paramRangeFailures.empty()) return false;
+    machine_.params = sm.params;
+    machine_.paramText = sm.paramText;
   }
-  if (!issues.empty()) return false;
-  machine_.params.assign(values.size(), 0.0);
-  machine_.paramText.assign(values.size(), std::string());
-  for (size_t i = 0; i < values.size(); ++i) {
-    if (values[i].type == Type::String) machine_.paramText[i] = str(values[i].s);
-    machine_.params[i] = values[i].isNumeric() ? values[i].asReal() : 0.0;
-  }
-  machine_.paramGiven.assign(values.size(), 0);
-  for (const auto& [i, text] : lateText) {
-    machine_.paramText[i] = text;
-    machine_.paramGiven[i] = 1;
-  }
-  for (const ParamOverride& o : overrides)
-    for (size_t i = 0; i < hir_.params.size(); ++i)
-      if (hir_.params[i].name == o.name) machine_.paramGiven[i] = 1;
-  for (size_t i = 0; i < params_.size() && i < values.size(); ++i) {
+  for (size_t i = 0; i < params_.size() && i < n; ++i) {
     params_[i].value = machine_.params[i];
     params_[i].text = machine_.paramText[i];
     params_[i].given = machine_.paramGiven[i] != 0;

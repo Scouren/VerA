@@ -422,3 +422,23 @@ integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.
   (vams::dist), "global"/"instance" select no other stream for one trial; a fractional count
   or a mean that is not positive is VA0622. The flattener emits such a parameter's elaborated
   value as a literal.
+
+## Parallel instances' own unnamed branches
+
+`isolateBranches` also separates a pair of nets on which two or more instances contribute
+flows and one of them reads the flow back (`I(p, n)` inside the instance): each contributor
+but one gets its own branch (LRM 5.4.2: the unnamed branch is the module's), so its probe
+reads its own flow; `I(inst.branch(p, n))` from above reads that instance's. A flow read only
+from outside (the top's `I(p, n)` over parallel instances) still reads the sum. Open: a port
+branch `I(<a>)` inside an instance still reads the whole node's port flow
+(port_access_own_port_inside_instance).
+
+## `aliasparam` in a paramset (LRM 3.4.7, 6.4, A.1.9)
+
+The parser takes `aliasparam` among a paramset's items; it counts as an item declaration. In
+selection (`instantiateParamset`) an override through one of the candidate's aliases names
+its target (both: VA0812; an empty `.a()` overrides nothing); an alias of a system parameter
+(`aliasparam m = $mfactor;`) names the instance's own. The flattener copies no alias of a
+paramset (a paramset statement `.alias = v` reaches the module's alias through the
+elaborator's override renaming). Open: a defparam through a paramset's alias
+(paramset_outer_defparam_alias), the tie rule of hierarchy_empty_paramset_tie.

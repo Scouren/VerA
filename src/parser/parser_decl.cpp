@@ -18,7 +18,7 @@ uint32_t Parser::parseAttributes() {
   while (at(TK::AttrOpen)) {   // several instances in a row: (* a *) (* b *)
     uint32_t open = advance();
     do {
-      if (!at(TK::Identifier)) {
+      if (!at(TK::Identifier) && !(analogLang() && at(TK::KwUnits))) {   // `units` is a keyword of nature declarations and an attribute name (LRM 3.2.1)
         expected("an attribute name");
         break;
       }

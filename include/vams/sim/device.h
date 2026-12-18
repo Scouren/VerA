@@ -52,6 +52,7 @@ struct DeviceParam {
   double value = 0.0;
   std::string text;
   bool given = false;           // set by the card ($param_given)
+  std::string aliasOf;          // `aliasparam`: this name sets that parameter (or `$mfactor`); not a parameter itself
 };
 
 // A parameter value given from outside (an instance line, `//! param`, --param).

@@ -112,6 +112,10 @@ struct HParam {
   std::vector<HDim> dims;
   std::vector<HExprId> elems;
   std::vector<ConstValue> values;
+  // Attributes (LRM 3.4.1, 3.2.1): desc, units, and type = "instance" (an instance
+  // parameter; else a model parameter).
+  Symbol desc, units;
+  bool instance = false;
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
   // True if v satisfies every value-range clause: inside one `from` (if there is any) and
@@ -132,6 +136,10 @@ struct HVar {
   uint32_t count = 1;
   std::vector<HDim> dims;           // the declared dimensions of an array (one or more)
   ConstValue init;                  // `real x = 1.0;`: the value before the first assignment (type Error = none)
+  // (* desc = "...", units = "..." *) on a module-level variable makes it an output
+  // variable (LRM 3.2.1): its value after an evaluation is observable (AmirModule::outputs).
+  Symbol desc, units;
+  bool output = false;
   std::vector<ConstValue> inits;    // `real x[0:1] = '{1, 2};`: per cell (empty: `init` for every cell)
   uint32_t function = kNone32;      // the analog function that owns it (formals, locals, the result), else kNone32
 };
@@ -148,6 +156,14 @@ struct HFunction {
   std::vector<Arg> args;            // in declaration order
   uint32_t firstVar = 0, numVars = 0;   // its entries of HModule::vars
   HStmtId body;
+  NodeId node;
+};
+// `aliasparam name = target;` (LRM 3.4.7): a second name for a parameter (or for a
+// system parameter such as $mfactor), by which the card or an instance sets it.
+struct HAlias {
+  Symbol name;
+  uint32_t param = kNone32;   // index into params, or kNone32 for a system parameter
+  Symbol system;              // the system parameter (`$mfactor`) when param is kNone32
   NodeId node;
 };
 struct HBranch {
@@ -204,6 +220,7 @@ struct HModule {
   std::vector<HInstance> instances;
   std::vector<HProcess> processes;
   std::vector<HFunction> functions;
+  std::vector<HAlias> aliases;
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;

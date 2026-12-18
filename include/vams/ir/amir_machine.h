@@ -72,6 +72,7 @@ class AmirMachine {
   std::vector<double> paramIn;
   std::vector<std::string> paramTextIn;
   std::vector<uint32_t> paramRangeFailures;
+  double mfactor = 1.0;               // $mfactor: 1 unless the card sets it through an alias
   std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult

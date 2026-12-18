@@ -25,12 +25,12 @@ std::string aType(Type t) {
 using TK = TokenKind;
 
 struct Entity {
-  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function } kind;
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar } kind;
   uint32_t index;
   uint32_t tok;   // declaring token, for "previous declaration here"
 };
 const char* kindName(Entity::Kind k) {
-  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function"};
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar"};
   return names[k];
 }
 
@@ -1113,6 +1113,21 @@ class Analyzer {
       case Entity::Instance:
         c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg(kindName(e->kind)).arg(text(tok)).label("not a value");
         return errorExpr(n);
+      case Entity::Genvar: {   // LRM 3.5: the value of the analog for loop it controls
+        Genvar& g = genvars_[e->index];
+        if (!g.bound) {
+          c_.diags.report(DiagId::SemaGenvar, DiagSpan::token(tok)).arg(text(tok)).arg("it is only read inside the `for` loop that it controls").label("not inside its loop");
+          return errorExpr(n);
+        }
+        return intImm(static_cast<int32_t>(g.value), n);
+      }
+      case Entity::Alias: {   // LRM 3.4.7: an alias is only a name the card or an instance sets
+        const HAlias& al = m_.aliases[e->index];
+        std::string target = al.param != kNone32 ? str(m_.params[al.param].name) : str(al.system);
+        c_.diags.report(DiagId::SemaParamAlias, DiagSpan::token(tok)).arg(text(tok)).arg("an alias cannot be read").label("read through the alias")
+            .help("read the parameter itself: `" + target + "`");
+        return errorExpr(n);
+      }
     }
     return errorExpr(n);
   }
@@ -1790,6 +1805,10 @@ class Analyzer {
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
+        if (!isError(target) && (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == kNone32 && m_.b(target) == kNone32) {   // I(gnd, gnd)
+          c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("both ends of this branch are the reference node").note("every ground net is the one reference node, so this branch connects it to itself");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
         if (!isError(target) && m_.op(target) == HOp::PortFlow) {   // LRM 5.4.3: a port branch is only read
           c_.diags.report(DiagId::SemaPortBranch, span(targetNode)).arg(str(m_.nets[m_.a(target)].name)).arg("the flow through a port is only read, never contributed to")
               .label("a port branch on the left of `<+`");
@@ -1830,6 +1849,7 @@ class Analyzer {
       case NodeKind::For: {   // for (init; cond; step) body  ==  init; while (cond) begin body; step; end
         std::span<const uint32_t> parts = ast_.list(n);
         if (parts.size() != 4) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        if (uint32_t g = genvarOf(NodeId(parts[0])); g != kNone32) return genvarLoop(n, g, c);
         HStmtId init = stmt(NodeId(parts[0]), c);
         HExprId cond = expr(NodeId(parts[1]), c);
         if (!isError(cond)) numeric(cond);
@@ -2254,6 +2274,10 @@ class Analyzer {
       value = toInt(value);
       return isError(value) ? err() : addStmt(nonBlocking ? HStmtKind::SignalAssignNB : HStmtKind::SignalAssign, e->index, value.v, 0, n);
     }
+    if (e->kind == Entity::Genvar) {   // LRM 3.5
+      c_.diags.report(DiagId::SemaGenvar, DiagSpan::token(tok)).arg(text(tok)).arg("it is only assigned by the header of the `for` loop that it controls").label("assigned here");
+      return err();
+    }
     auto d = c_.diags.report(DiagId::SemaAssignTarget, DiagSpan::token(tok));
     d.arg(kindName(e->kind)).arg(text(tok)).label("cannot be assigned").secondary(DiagSpan::token(e->tok), std::string("declared as a ") + kindName(e->kind) + " here");
     if (e->kind == Entity::Param) d.help("parameters are constants; declare a `real` variable for the computed value");
@@ -2337,6 +2361,142 @@ class Analyzer {
       bus.nets.push_back(static_cast<uint32_t>(m_.nets.size() - 1));
     }
     buses_[name.v] = bus;
+  }
+
+  // aliasparam name = target;  (LRM 3.4.7)
+  void aliasDecl(NodeId n) {
+    uint32_t tok = ast_.mainToken(n);
+    NodeId target = unwrap(ast_.lhsNode(n));
+    HAlias al;
+    al.name = sym(tok);
+    al.node = n;
+    uint32_t ttok = ast_.mainToken(target);
+    if (ast_.kind(target) == NodeKind::Call && c_.ts.kind(ttok) == TK::SystemIdentifier && ast_.list(target).empty()) {
+      static constexpr std::string_view kSystem[] = {"$mfactor", "$xposition", "$yposition", "$angle", "$hflip", "$vflip"};
+      if (std::find(std::begin(kSystem), std::end(kSystem), text(ttok)) == std::end(kSystem)) {
+        c_.diags.report(DiagId::SemaParamAlias, span(target)).arg(text(tok)).arg("`" + std::string(text(ttok)) + "` is not a system parameter").label("not a parameter");
+        return;
+      }
+      al.system = sym(ttok);
+    } else if (ast_.kind(target) == NodeKind::Ident) {
+      const Entity* e = scope_.find(sym(ttok));
+      if (!e) {
+        unknownName("parameter", ttok);
+        return;
+      }
+      if (e->kind != Entity::Param) {
+        c_.diags.report(DiagId::SemaParamAlias, span(target)).arg(text(tok)).arg("`" + std::string(text(ttok)) + "` is a " + kindName(e->kind) + ", not a parameter").label("not a parameter");
+        return;
+      }
+      al.param = e->index;
+    } else {
+      if (ast_.kind(target) != NodeKind::Error)
+        c_.diags.report(DiagId::SemaParamAlias, span(target)).arg(text(tok)).arg("the target is the name of a parameter").label("not a parameter name");
+      return;
+    }
+    if (declare(al.name, Entity{Entity::Alias, static_cast<uint32_t>(m_.aliases.size()), tok}, "parameter alias")) m_.aliases.push_back(al);
+  }
+
+  // The standard attributes of a declaration (LRM 3.2.1, 3.4.1): desc, units and
+  // type = "instance" go to the parameters and variables the item declared (from index
+  // `params` / `vars` on); a module-level variable with desc or units is an output variable.
+  void keepAttributes(NodeId item, size_t params, size_t vars) {
+    Symbol desc, units;
+    bool instance = false, any = false;
+    for (NodeId n = item; ast_.kind(n) == NodeKind::Attributed; n = ast_.rhsNode(n))
+      for (uint32_t spec : ast_.list(ast_.lhsNode(n))) {
+        NodeId s(spec);
+        if (ast_.kind(s) != NodeKind::AttrSpec || ast_.lhs(s) == 0 || ast_.kind(ast_.lhsNode(s)) != NodeKind::StringLit) continue;
+        std::string_view name = text(ast_.mainToken(s)), v = text(ast_.mainToken(ast_.lhsNode(s)));
+        if (v.size() >= 2) v = v.substr(1, v.size() - 2);
+        if (name == "desc") desc = c_.strings.intern(v), any = true;
+        else if (name == "units") units = c_.strings.intern(v), any = true;
+        else if (name == "type" && v == "instance") instance = true, any = true;
+      }
+    if (!any) return;
+    for (size_t i = params; i < m_.params.size(); ++i) {
+      m_.params[i].desc = desc;
+      m_.params[i].units = units;
+      m_.params[i].instance = instance;
+    }
+    for (size_t i = vars; i < m_.vars.size(); ++i) {
+      if (m_.vars[i].function != kNone32) continue;
+      m_.vars[i].desc = desc;
+      m_.vars[i].units = units;
+      m_.vars[i].output = desc.v != 0 || units.v != 0;
+    }
+  }
+
+  // ---- genvar loops (LRM 3.5, 5.9.3) ---------------------------------------------------------
+  struct Genvar {
+    Symbol name;
+    bool bound;      // inside the loop it controls: its value is `value`
+    int64_t value;
+  };
+  std::vector<Genvar> genvars_;
+  // The genvar an assignment `g = ...` assigns, or kNone32.
+  uint32_t genvarOf(NodeId assign) const {
+    assign = unwrap(assign);
+    if (ast_.kind(assign) != NodeKind::Assign) return kNone32;
+    NodeId target = unwrap(ast_.lhsNode(assign));
+    if (ast_.kind(target) != NodeKind::Ident) return kNone32;
+    const Entity* e = scope_.find(sym(ast_.mainToken(target)));
+    return e && e->kind == Entity::Genvar ? e->index : kNone32;
+  }
+  // A constant integer with the genvars bound as they are (false after a diagnostic).
+  bool genvarValue(NodeId n, int64_t& out) {
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    HExprId e = toInt(expr(n, cc));
+    ConstValue v;
+    if (!constValue(e, v)) return false;
+    out = v.i;
+    return true;
+  }
+  // for (g = a; cond; g = step) body, g a genvar: the loop is unrolled here, the body
+  // analysed once per value of g with g a constant, so analog operators and contributions
+  // may be inside it and g may index nets.
+  HStmtId genvarLoop(NodeId n, uint32_t g, Ctx& c) {
+    std::span<const uint32_t> parts = ast_.list(n);
+    NodeId init = unwrap(NodeId(parts[0])), cond(parts[1]), step = unwrap(NodeId(parts[2])), body(parts[3]);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (genvars_[g].bound) {
+      c_.diags.report(DiagId::SemaGenvar, span(init)).arg(str(genvars_[g].name)).arg("it already controls an enclosing loop").label("controls this loop too");
+      return err();
+    }
+    if (genvarOf(step) != g) {
+      c_.diags.report(DiagId::SemaGenvar, span(step)).arg(str(genvars_[g].name)).arg("the step of its loop assigns it").label("the step assigns something else");
+      return err();
+    }
+    int64_t value;
+    if (!genvarValue(ast_.rhsNode(init), value)) return err();
+    std::vector<uint32_t> ids;
+    Genvar& gv = genvars_[g];
+    gv.bound = true;
+    bool ok = true;
+    for (int iterations = 0;; ++iterations) {
+      gv.value = value;
+      int64_t more;
+      if (!genvarValue(cond, more)) {
+        ok = false;
+        break;
+      }
+      if (!more) break;
+      if (iterations == 4096) {
+        c_.diags.report(DiagId::SemaGenvar, span(n)).arg(str(gv.name)).arg("its loop runs more than 4096 times").label("too many iterations");
+        ok = false;
+        break;
+      }
+      ids.push_back(stmt(body, c).v);
+      int64_t next;
+      if (!genvarValue(ast_.rhsNode(step), next)) {
+        ok = false;
+        break;
+      }
+      value = next;
+    }
+    genvars_[g].bound = false;
+    return ok ? blockOf(ids, n) : err();
   }
 
   // ---- declarations -------------------------------------------------------------------------
@@ -2637,6 +2797,13 @@ class Analyzer {
 
     for (uint32_t child : mv.children()) {
       NodeId n = unwrap(NodeId(child));
+      size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
+      struct AttrsAfter {   // desc / units / type of the declarations of this item
+        Analyzer& a;
+        NodeId item;
+        size_t params, vars;
+        ~AttrsAfter() { a.keepAttributes(item, params, vars); }
+      } attrsAfter{*this, NodeId(child), paramsBefore, varsBefore};
       uint32_t mainTok = ast_.mainToken(n);
       switch (ast_.kind(n)) {
         case NodeKind::PortList:
@@ -2695,8 +2862,18 @@ class Analyzer {
             uint32_t net = netForDecl(NodeId(id), "net");
             if (net == kNone32) continue;
             Symbol nm = sym(ast_.mainToken(NodeId(id)));
+            bool rangeBad = false;
             for (PortRange& pr : portRanges_)   // `inout [3:0] b; electrical b;`
-              if (pr.name == nm && !pr.used && !range) range = pr.dim;
+              if (pr.name == nm && !pr.used) {
+                if (!range) range = pr.dim;
+                else if (range->left != pr.dim.left || range->right != pr.dim.right) rangeBad = true;
+              }
+            if (rangeBad) {   // LRM 3.6.3: the port and its net declaration give one range
+              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(nm)).label("declared with another range in its port declaration");
+              for (PortRange& pr : portRanges_)
+                if (pr.name == nm) pr.used = true;
+              continue;
+            }
             for (PortRange& pr : portRanges_)
               if (pr.name == nm) pr.used = true;
             if (range && !buses_.count(nm.v)) {
@@ -2773,6 +2950,16 @@ class Analyzer {
         case NodeKind::FunctionDecl:
           functionDecl(n);
           break;
+        case NodeKind::AliasParam:
+          aliasDecl(n);
+          break;
+        case NodeKind::GenvarDecl:
+          for (uint32_t id : ast_.list(n)) {
+            if (ast_.kind(NodeId(id)) != NodeKind::Ident) continue;
+            uint32_t tok = ast_.mainToken(NodeId(id));
+            if (declare(sym(tok), Entity{Entity::Genvar, static_cast<uint32_t>(genvars_.size()), tok}, "genvar")) genvars_.push_back(Genvar{sym(tok), false, 0});
+          }
+          break;
         case NodeKind::BranchDecl: {
           HBranch b;
           b.name = sym(mainTok);
@@ -2789,6 +2976,45 @@ class Analyzer {
               }
               b.pos = NetId(net);
               b.port = true;
+              continue;
+            }
+            if (end.v != 0 && ast_.kind(end) == NodeKind::RangeSelect) {   // branch (a[1:0], ...): a vector branch
+              NodeId base = unwrap(ast_.lhsNode(end));
+              auto bus = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
+              if (bus == buses_.end()) {
+                c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("only a vector net has a part");
+              } else if (c_.ts.kind(ast_.mainToken(end)) == TK::Colon) {
+                int64_t l, r;
+                if (genvarValue(ast_.pairFirst(ast_.rhs(end)), l) && genvarValue(ast_.pairSecond(ast_.rhs(end)), r)) {
+                  const HDim& d = bus->second.dim;
+                  if (d.cell(l) < 0 || d.cell(r) < 0 || (l != r && (l > r) != d.descending()))
+                    c_.diags.report(DiagId::SemaArrayValue, span(end)).arg("[" + std::to_string(l) + ":" + std::to_string(r) + "] is not a part of vector net `" + str(sym(ast_.mainToken(base))) + "` [" +
+                                                                             std::to_string(d.left) + ":" + std::to_string(d.right) + "]").label("not a part of the vector");
+                  else
+                    unimplemented(end);   // EXTEND: vector branches
+                }
+              } else {
+                unimplemented(end);
+              }
+              ok = false;
+              continue;
+            }
+            if (end.v != 0 && ast_.kind(end) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(end)).v)) {   // a whole vector net
+              const Bus& bus = buses_[sym(ast_.mainToken(end)).v];
+              NodeId other = side ? ast_.lhsNode(n) : ast_.rhsNode(n);
+              if (other.v != 0 && ast_.kind(other) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(other)).v) &&
+                  buses_[sym(ast_.mainToken(other)).v].dim.count() != bus.dim.count()) {
+                if (side == 0)
+                  c_.diags.report(DiagId::SemaArrayValue, span(n)).arg("the vector nets of branch `" + str(b.name) + "` have different sizes").label("one element of each per branch");
+              } else if (side == 0) {
+                unimplemented(end);   // EXTEND: vector branches
+              }
+              ok = false;
+              continue;
+            }
+            if (end.v != 0 && ast_.kind(end) != NodeKind::Ident && ast_.kind(end) != NodeKind::Index && ast_.kind(end) != NodeKind::Error) {
+              c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("a branch connects nets");
+              ok = false;
               continue;
             }
             if (end.v != 0 && ast_.kind(end) == NodeKind::Index) {
@@ -2887,6 +3113,10 @@ class Analyzer {
     }
     for (const PortRange& pr : portRanges_)
       if (!pr.used) unimplemented(pr.node);   // EXTEND: digital vector ports
+    for (const HNet& net : m_.nets)   // LRM 3.6.4: the reference node of a continuous discipline
+      if (net.ground && net.discipline.valid() && !c_.pool.discipline(net.discipline).continuous)
+        c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a ground declaration").arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
+            .label("ground is the reference of a continuous discipline");
     for (const HVar& v : m_.vars)
       if (!v.read && v.function == kNone32)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");

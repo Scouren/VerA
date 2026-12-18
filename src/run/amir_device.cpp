@@ -51,6 +51,13 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   }
   machine_.paramText.assign(params_.size(), std::string());
   for (size_t i = 0; i < params_.size(); ++i) machine_.paramText[i] = params_[i].text;
+  for (const HAlias& al : hir_.aliases) {   // after the parameters: their indices stay those of hir_.params
+    DeviceParam p;
+    p.name = str(al.name);
+    p.aliasOf = al.param != kNone32 ? str(hir_.params[al.param].name) : str(al.system);
+    p.type = al.param != kNone32 ? params_[al.param].type : DeviceParam::Real;
+    params_.push_back(std::move(p));
+  }
 }
 
 // Dependent defaults are evaluated again with the overrides in place; ranges are checked.
@@ -63,6 +70,9 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
   std::vector<double> in(n, 0.0);
   std::vector<std::string> textIn(n);
   std::vector<uint8_t> given(n, 0);
+  machine_.mfactor = 1.0;
+  for (const ParamSetting& setting : settings)
+    if (setting.name == "$mfactor") machine_.mfactor = setting.value;   // through `aliasparam m = $mfactor`
   for (const ParamSetting& setting : settings)
     for (size_t i = 0; i < n; ++i) {
       const HParam& hp = hir_.params[i];

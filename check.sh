@@ -3,6 +3,7 @@
 #
 #   ./check.sh              release build, all suites
 #   ./check.sh --sanitize   the same under AddressSanitizer + UndefinedBehaviorSanitizer
+#   ./check.sh --dev        a faster-to-build -O1 compiler in build-dev/ (for iterating)
 #   ./check.sh --bless      also rewrite the expectation files from the current output
 #                           (then review `git diff tests/` like any other change)
 set -e
@@ -12,15 +13,20 @@ cmake_args="-DCMAKE_BUILD_TYPE=Release"
 bless=""
 for arg in "$@"; do
   case "$arg" in
+    --dev) dir=build-dev; cmake_args="-DCMAKE_BUILD_TYPE=Dev" ;;
     --sanitize) dir=build-sanitize; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
     --bless) bless="--bless" ;;
-    *) echo "usage: ./check.sh [--sanitize] [--bless]"; exit 2 ;;
+    *) echo "usage: ./check.sh [--dev] [--sanitize] [--bless]"; exit 2 ;;
   esac
 done
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 echo "== build ($dir)"
-cmake -S . -B "$dir" $cmake_args > /dev/null
+# Ninja when it is installed (faster scheduling and no-op checks); a build directory keeps
+# the generator it was made with.
+gen=""
+if [ ! -f "$dir/CMakeCache.txt" ] && command -v ninja > /dev/null 2>&1; then gen="-G Ninja"; fi
+cmake -S . -B "$dir" $gen $cmake_args > /dev/null
 cmake --build "$dir" -j "$jobs" | grep -E "warning|error|Error" || true
 
 echo "== unit tests (unittests/)"

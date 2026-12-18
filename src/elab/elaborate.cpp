@@ -264,6 +264,7 @@ bool Elaborator::elaborate() {
   std::unordered_map<uint32_t, bool> instantiated;
   for (uint32_t i = 1; i < ast.size(); ++i)
     if (kind(i) == NodeKind::Instance) instantiated[tokSym(ast.mainToken(NodeId(i))).v] = true;
+    else if (kind(i) == NodeKind::Paramset) instantiated[tokSym(ast.mainToken(NodeId(ast.list(NodeId(i))[0]))).v] = true;   // its module (LRM 6.4)
   std::vector<uint32_t> tops;
   for (uint32_t child : ast.list(NodeId(0))) {
     uint32_t n = unwrap(child);
@@ -378,7 +379,7 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
     OverrideSet& os = it->second;
     for (size_t i = 0; i < os.named.size(); ++i)
-      if (!os.namedUsed[i])
+      if (!os.namedUsed[i] && tokKind(ast.mainToken(NodeId(os.named[i].second))) != TK::SystemIdentifier)   // `.$mfactor(2)`: a system parameter (Verilog-AMS 6.3.6), the client's
         err(DiagId::ElabUnknownParam, os.named[i].second).arg(symText(scopes[scope].moduleName)).arg(symText(os.named[i].first));
     if (os.nextOrdered < os.ordered.size())
       err(DiagId::DigWarning, os.ordered[os.nextOrdered])
@@ -670,6 +671,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         } else if (netTypeOf(m) != NetType::None) {
           proto.kind = ObjKind::Net;
           proto.net = netTypeOf(m);
+          typeGiven = true;
+        } else if (m == TK::Identifier) {   // Verilog-AMS: `inout electrical p` names the net's discipline
+          proto.kind = ObjKind::Net;
+          proto.net = NetType::Wire;
+          proto.discipline = tokSym(ast.mainToken(NodeId(c)));
           typeGiven = true;
         } else {
           err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a declaration");
@@ -1174,6 +1180,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);   // bound like a gate
       return;
     }
+    if (externalInstance(scope, node)) return;   // a client's own kind of definition (a Verilog-AMS paramset, a SPICE model)
     errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
     return;
   }

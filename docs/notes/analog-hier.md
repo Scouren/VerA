@@ -52,6 +52,75 @@ top still moves it), and costs one more parse.
 * `--dump=flat` prints the flat design as source text. `--dump=ast` shows the source as
   written; `--dump=elab` shows the hierarchy (no flattening then).
 
+## Paramsets (LRM 6.4) — `src/hier/paramset.cpp`
+
+The parser reads `paramset NAME TARGET; ... endparamset` into a `Paramset` node (its
+`.name = value;` statements gathered in one `ParamAssigns` child). `HierElab`, a subclass
+of the language-neutral elaborator, takes an instance of a name that is no module through
+`Elaborator::externalInstance`: every paramset of that name is a candidate; one is
+rejected when an overridden parameter is not one of its `parameter`s, when a value
+(overridden or not, localparams included) is outside its range, or when a port
+connected by name is not a port of the module it leads to; of the rest the one with the
+fewest parameters left at their defaults wins, a tie is an error. Its parameters are
+evaluated in a Module-kind scope of their own (flattened as `inst$ps0.name`), its
+`.name = value` statements become the overrides of the module (or of the next paramset
+of a chain), its variables become output variables that hide the module's, and its
+other statements become an analog block of the flat module. A defparam of `inst.p`
+reaches the paramset's parameter p; defparams inside the hierarchy a paramset
+instantiates, and of the module's parameters behind it, are errors.
+
+System parameters (Table 9-29): `.$mfactor(m)` and the geometry parameters on an
+instance or in a paramset; relative to the parent (positions add, angles add modulo 360,
+flips and multiplicities multiply), checked (`$mfactor > 0`, `0 <= $angle < 360`, flips
+±1, constant values), and substituted where a child reads them. Flow contributions of an
+instance are multiplied by its `$mfactor`; multiplying one by `$mfactor` explicitly is an
+error (double scaling, LRM 6.3.6).
+
+## SPICE (Annex E) — `src/hier/spice.cpp`, `stdlib/spice_primitives.vams`
+
+* **Primitives.** Table E.1 as modules in `stdlib/spice_primitives.vams` (found in the
+  include directories, else next to the binary in `../stdlib`). The modules a design
+  needs are spliced in front of its tokens. An exact Verilog-AMS module of the same name
+  wins (E.3.3). A primitive's ports take the discipline of their net (E.3.2.2), or the
+  `port_discipline` attribute of the instance or of one connection (E.3.2.1; a string
+  naming a continuous discipline); `V`/`I` in a primitive become the potential and flow
+  access functions of that discipline.
+* **`//! spice` lines** of the root file are a netlist: `.SUBCKT` (ports, `PARAMS:`) with
+  R C L V I E G cards (primitive instances), F H (current-controlled, inside a subcircuit
+  only, E.3.1), D Q M J (instances of model cards), X (subcircuit instances, `M=` is
+  `$mfactor`); `.MODEL` cards become paramsets of the Table E.1 primitive their type names
+  (or of a `.HDL` / design module of that name), one parameter per module parameter, the
+  card's values as defaults; `.INCLUDE`, `.LIB file entry` and `.HDL` are read relative to
+  the source. SPICE numbers take SPICE scale factors (`MEG`, `M` = milli). An unsupported
+  model type, a MOS card of the interface-only `mosfet`, and a missing `.lib` entry are
+  errors; a design module that shadows a card or subcircuit is a warning (VA1304).
+* **Names** (E.2.1): an instance of a name no module or paramset defines exactly takes the
+  SPICE definition of that name in any case (the instance's token gets the definition's
+  symbol before elaboration). Everything SPICE is lower case.
+
+## Branches shared by instances
+
+Lowering keys an unnamed branch by its two nets, so two instances' branches between the
+same nets are one branch of the flat module. Where an instance contributes a *potential*
+to a pair other instances also use, every other instance reaches the pair through a net
+of its own tied to it by a 0 V source (`Flattener::isolateBranches`), so the source does
+not take over their flow contributions. Flows add as in parallel branches, and a flow
+probe of a shared pair reads their sum (VerA's reading). A run without `solve` holds such a
+net at 0 like any net the testbench does not name. Whose branch an access is: `inst.branch(a, b)`
+names it; an access on nets named hierarchically is the writer's own new branch when the
+writer contributes to it (LRM 5.6.8.1), else the branch of the instance the nets belong to.
+
+## Also handled while flattening
+
+* A genvar that indexes an analog `for` loop becomes an integer of the flat module; a
+  genvar read outside a loop that it indexes is an error (LRM 6.6).
+* `$simparam$str("path")` is the path of the (generate) scope of the call.
+* A flow probe in an instance with `$mfactor` m reads 1/m of the flow (LRM 6.3.6).
+* Paramset tie-break: fewest parameters left at default, then fewest module ports left
+  unconnected.
+* ANSI port declarations with a discipline (`inout electrical p`) in the header.
+* A variable may drive a digital input port.
+
 ## Rules implemented with the hierarchy
 
 LRM 6.6 (a generate block only as a loop or conditional body, no nested generate
@@ -70,9 +139,17 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
   after `resolveTokens`.
 * `include/vams/driver/compilation.h`: `Compilation::tokenPatches`.
 * `include/vams/driver/options.h`: `--dump=flat`.
-* `src/elab/elaborate.cpp`: `Param::source`, `valueNode`, `valueScope` were documented
-  but never set; set now. A discipline given after the port declaration (`inout a;
-  electrical a;`) is now kept on the port's `Decl`.
+* `src/elab/elaborate.cpp`, `include/vams/elab/elaborator.h`: `Param::source`,
+  `valueNode`, `valueScope` were documented but never set; set now. A discipline given
+  after the port declaration (`inout a; electrical a;`) is kept on the port's `Decl`. A
+  virtual `Elaborator::externalInstance` is asked before an unknown module is reported. A
+  module a paramset names is not a top-level module. A named override of a system
+  parameter (`.$mfactor(2)`) is not reported as an unknown parameter.
+* `include/vams/defs/ast_nodes.def` (`Paramset`), `src/parser/parser.cpp`,
+  `parser_impl.h`, `parser_inst.cpp`: `parseParamset`; `.$name(value)` in an override list.
+* `src/sim/testbench.cpp`: `//! spice` is read by the compiler; the runner skips it.
+* `src/elab/elaborate.cpp`: a discipline name as a port-declaration qualifier
+  (`inout electrical p`) sets `Decl::discipline` instead of being "not supported".
 * `include/vams/defs/diagnostics.def`: VA1300-VA1304; `docs/diag/VA130*.md`.
 * Tests changed because behaviour changed: `tests/consteval/elaboration_errors.vams`
   (split; `elaboration_ranges.vams` new), `tests/sema/parsed_not_analyzed.vams`,
@@ -80,6 +157,12 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
   flat parameters).
 
 ## Known gaps
+
+* `ch06_hierarchy/generate_loop_4097_instances.va` runs in 0.3 s but `--emit=exe` of
+  its flat module (4097 parameters) takes about 3 minutes in the back end, past the
+  conformance runner's timeout on a loaded machine.
+* Named branches of several instances between the same two nets are one branch too
+  (`defparam_precedence_over_instance_override.va`): needs branches keyed by declaration.
 
 * **Branches per instance.** Lowering keys an unnamed branch by its two nets
   (`lower_amir.cpp`, the flows table), and named branches between the same two nets
@@ -91,7 +174,12 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
   lowering: key branches by declaration; then flattening gives every instance's
   unnamed branches named branches of their own (the access rewrite is in
   `Flattener::accessCall`).
-* `$mfactor` overrides (`.$mfactor(3)`) need the parser to accept a system parameter
-  name in an override; the scaling itself (flow contributions times m) is in place.
+* `$mfactor` divides flow probes and scales noise power (LRM 6.3.6): not done.
+* The parser does not read `inst.branch(<p>)`, `'{...}` array values (vpwl, ipwl), vector
+  discipline nets (`electrical [0:3] b`), or `cell`/`small`/`large` as names (keywords).
+* `` `default_nettype none `` is found by reading the files' text (the preprocessor skips
+  the directive); paramset output variables read by `$simprobe` and `.module_output` reads
+  in paramset statements are not done; SPICE `.PARAM`, PWL sources and device cards
+  outside a subcircuit are not read.
 * Port expressions, part-selects and concatenations as connections, vector ports bound
   to vectors of another range: `VA1300`.

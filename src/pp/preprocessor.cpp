@@ -1,5 +1,8 @@
 #include "vams/pp/preprocessor.h"
 
+#include <bit>
+#include <cstdlib>
+
 #include <cstring>
 
 #include "vams/simd/kernels.h"
@@ -393,6 +396,43 @@ class Preprocessor {
           return eol;
         }
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Timescale, out_.toks.size(), unit, precision});
+        return eol;
+      }
+      case Directive::DefaultTransition: {
+        // `default_transition <time>: the rise and fall time of a transition() that gives
+        // none (LRM 10.3). The operand is read from the text, like the one of `timescale`;
+        // sema applies it (and refuses it inside a module).
+        uint32_t off = sm_.offsetOf(SourceLoc{dirLoc}) + static_cast<uint32_t>(dirName.size()) + 1;
+        size_t end = text.find('\n', off);
+        std::string_view rest = text.substr(off, end == std::string_view::npos ? std::string_view::npos : end - off);
+        if (size_t c = rest.find("//"); c != std::string_view::npos) rest = rest.substr(0, c);
+        while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
+        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t' || rest.back() == '\r')) rest.remove_suffix(1);
+        double value = 0.0;
+        bool ok = !rest.empty();
+        if (ok) {
+          std::string num(rest);
+          double scale = 1.0;
+          static constexpr std::pair<char, double> scales[] = {{'T', 1e12}, {'G', 1e9}, {'M', 1e6}, {'K', 1e3}, {'k', 1e3}, {'m', 1e-3}, {'u', 1e-6}, {'n', 1e-9}, {'p', 1e-12}, {'f', 1e-15}, {'a', 1e-18}};
+          for (const auto& [ch, f] : scales)
+            if (num.size() > 1 && num.back() == ch) {
+              scale = f;
+              num.pop_back();
+              break;
+            }
+          std::erase(num, '_');
+          char* stop = nullptr;
+          value = std::strtod(num.c_str(), &stop);
+          ok = stop && *stop == 0 && !num.empty() && value >= 0.0;
+          value *= scale;
+        }
+        if (!ok) {
+          diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier))
+              .arg("a non-negative transition time such as `1n`").arg(dirName).label("the default rise and fall time of transition()");
+          return eol;
+        }
+        uint64_t bits = std::bit_cast<uint64_t>(value);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DefaultTransition, out_.toks.size(), static_cast<int32_t>(static_cast<uint32_t>(bits)), static_cast<int32_t>(static_cast<uint32_t>(bits >> 32))});
         return eol;
       }
       case Directive::Resetall:

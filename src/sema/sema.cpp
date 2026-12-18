@@ -1,6 +1,7 @@
 #include "vams/sema/sema.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -778,6 +779,34 @@ class Analyzer {
     return errorExpr(an);
   }
 
+  // `default_transition t (LRM 10.3): the rise and fall time of a transition() that gives
+  // none, or gives 0. The directive in force is the last one before the call (`resetall
+  // ends it).
+  void applyDefaultTransition(std::vector<uint32_t>& ids, uint32_t tok, NodeId n) {
+    double d = 0.0;
+    for (const TokenStream::Mark& m : c_.ts.marks) {
+      if (m.token > tok) break;
+      if (m.kind == TokenStream::Mark::Resetall) d = 0.0;
+      if (m.kind == TokenStream::Mark::DefaultTransition)
+        d = std::bit_cast<double>(static_cast<uint64_t>(static_cast<uint32_t>(m.a)) | static_cast<uint64_t>(static_cast<uint32_t>(m.b)) << 32);
+    }
+    if (!(d > 0.0)) return;
+    auto real = [&](double v) { return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, n); };
+    auto orDefault = [&](uint32_t id) {   // e == 0 ? d : e
+      HExprId e(id);
+      if (!e.valid()) return real(d).v;
+      HExprId zero = add(HOp::CmpEq, Type::Integer, e.v, real(0.0).v, n);
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(real(d).v);
+      m_.extra.push_back(e.v);
+      return add(HOp::Select, Type::Real, zero.v, x, n).v;
+    };
+    if (ids.size() < 2) ids.push_back(real(0.0).v);   // td
+    if (ids.size() < 3) ids.push_back(real(d).v);
+    else ids[2] = orDefault(ids[2]);
+    if (ids.size() >= 4) ids[3] = orDefault(ids[3]);
+  }
+
   // The value of a constant expression, without diagnostics (nullopt: not constant).
   std::optional<ConstValue> quietConst(HExprId e) {
     if (!e.valid() || isError(e) || !isConstant(e)) return std::nullopt;
@@ -918,6 +947,7 @@ class Analyzer {
     }
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
+    if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
     if (b == Builtin::Limexp && c.mode == Ctx::Constant) {   // LRM 4.3.1: limexp keeps state for the solver
       c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("`limexp`").label("limexp limits the step of the solver; it is not a constant function")
           .help("write `exp(...)` in a constant expression");
@@ -1715,6 +1745,10 @@ class Analyzer {
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
+    for (const TokenStream::Mark& m : c_.ts.marks)   // LRM 10.3: `default_transition stands outside modules
+      if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(node) && m.token <= ast_.lastToken(node))
+        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token)).arg("the `default_transition directive").arg("a module")
+            .label("the directive before this token is inside module `" + std::string(text(mv.nameToken())) + "`");
     m_.name = sym(mv.nameToken());
     m_.node = node;
     m_.stableId = stableId;

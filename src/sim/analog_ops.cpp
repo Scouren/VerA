@@ -297,21 +297,31 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
   vams_op_state_copy(next, acc);
   next->valid = 1;
   if (x != acc->a) {
-    // Ramps that have not started by the time the new one does are cancelled; the new
-    // ramp leaves from wherever the output is then.
+    // A change of the input seen now starts a ramp `td` later. Ramps that would start
+    // after it are cancelled. If a ramp is still running then, it is interrupted: the
+    // readjusted ramp leaves from where the output is (ti, vi) with the slope LRM 4.5.8
+    // gives (figures 4-7 .. 4-12): towards the original direction, the original origin
+    // v1 sets the slope, (v3 - v1) / t; against it, the original destination v2 does,
+    // (v3 - v2) / t; t is the rise or the fall time of the new move.
     double t0 = step->abstime + td;
     next->hist_len = 0;
     for (uint32_t k = 0; k + 3 <= acc->hist_len; k += 3)
       if (acc->hist[k] < t0)
         for (uint32_t j = 0; j < 3; ++j) histPush(next, acc->hist[k + j]);
-    double from = transitionAt(next, t0);
-    // A ramp still in progress at t0 is cut there.
-    for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3)
-      if (next->hist[k + 1] > t0) {
-        next->hist[k + 1] = t0;
-        next->hist[k + 2] = from;
-      }
-    double duration = x > from ? rise : fall;
+    double vi = transitionAt(next, t0);
+    double duration = x > vi ? rise : fall;
+    for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3) {
+      double start = next->hist[k], end = next->hist[k + 1];
+      if (!(start < t0 && end > t0)) continue;
+      double v1 = transitionAt(next, start), v2 = next->hist[k + 2];
+      bool rising = v2 > v1;
+      bool onward = rising ? x > vi : x < vi;
+      double origin = onward ? v1 : v2;
+      double slope = duration > 0.0 ? (x - origin) / duration : 0.0;
+      duration = slope != 0.0 && std::isfinite(slope) ? std::max(0.0, (x - vi) / slope) : 0.0;
+      next->hist[k + 1] = t0;   // the interrupted ramp ends at the interruption, at vi
+      next->hist[k + 2] = vi;
+    }
     histPush(next, t0);
     histPush(next, t0 + duration);
     histPush(next, x);

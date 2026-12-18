@@ -161,8 +161,25 @@ uint32_t Parser::parseNature() {
     return addNode(NodeKind::Error, kw);
   }
   uint32_t name = advance();
-  eat(TK::Semi);
   size_t m = mark();
+  // A derived nature (LRM 3.6.1.2): `nature N : parent;` with parent a nature or
+  // `discipline.potential` / `discipline.flow`. Kept as a NatureAttr whose main token is
+  // the `:` and whose value is an Ident or a Member.
+  if (at(TK::Colon)) {
+    uint32_t colon = advance();
+    uint32_t parent = 0;
+    if (at(TK::Identifier)) {
+      parent = addNode(NodeKind::Ident, advance());
+      if (at(TK::Dot) && (peek(1) == TK::KwPotential || peek(1) == TK::KwFlow || peek(1) == TK::Identifier)) {
+        advance();
+        parent = addNode(NodeKind::Member, advance(), parent);
+      }
+    } else {
+      expect(TK::Identifier);
+    }
+    if (parent) push(addNode(NodeKind::NatureAttr, colon, parent));
+  }
+  eat(TK::Semi);
   while (!at(TK::KwEndnature) && !at(TK::Eof) && !kItemStart.has(peek())) {
     TK k = peek();
     if (k == TK::Identifier || k == TK::KwUnits || k == TK::KwAccess || k == TK::KwAbstol || k == TK::KwDdtNature || k == TK::KwIdtNature) {
@@ -195,7 +212,28 @@ uint32_t Parser::parseDiscipline() {
   size_t m = mark();
   while (!at(TK::KwEnddiscipline) && !at(TK::Eof) && !kItemStart.has(peek())) {
     TK k = peek();
-    if (k == TK::KwPotential || k == TK::KwFlow || k == TK::KwDomain) {
+    if ((k == TK::KwPotential || k == TK::KwFlow) && peek(1) == TK::Dot) {
+      // An attribute override (LRM 3.6.2.5): `potential.abstol = 1u;`. A NatureAttr whose
+      // main token is the attribute name; the token two before it says which nature.
+      advance();
+      advance();
+      if (!(at(TK::Identifier) || at(TK::KwUnits) || at(TK::KwAccess) || at(TK::KwAbstol) || at(TK::KwDdtNature) || at(TK::KwIdtNature))) {
+        error(DiagId::ParseExpectedToken, pos_).arg("a nature attribute such as `abstol`").arg(describe(pos_));
+        syncStatement();
+        continue;
+      }
+      uint32_t attr = advance();
+      expect(TK::Assign);
+      uint32_t value = parseExpr();
+      expectSemi();
+      push(addNode(NodeKind::NatureAttr, attr, value));
+    } else if (k == TK::Identifier && peek(1) == TK::Assign) {   // a user-defined attribute (LRM 3.6.2.7)
+      uint32_t attr = advance();
+      advance();
+      uint32_t value = parseExpr();
+      expectSemi();
+      push(addNode(NodeKind::NatureAttr, attr, value));
+    } else if (k == TK::KwPotential || k == TK::KwFlow || k == TK::KwDomain) {
       uint32_t item = advance();
       bool ok = k == TK::KwDomain ? (at(TK::KwContinuous) || at(TK::KwDiscrete)) : at(TK::Identifier);
       if (!ok) {

@@ -90,6 +90,8 @@ DIAG(SemaOperatorArgValue,      "VA0622", Error,   "sema",  "", "argument `{1}` 
 DIAG(SemaOperatorArgConstant,   "VA0623", Error,   "sema",  "", "argument `{1}` of `{0}` must be a constant expression")
 DIAG(SemaOperatorArgMissing,    "VA0624", Error,   "sema",  "", "argument `{1}` of `{0}` cannot be omitted{2}")
 DIAG(SemaStatementContext,      "VA0625", Error,   "sema",  "", "{0} cannot be inside {1}")
+DIAG(SemaMathDomain,            "VA0626", Error,   "sema",  "", "{0} is outside the domain of `{1}`: {2}")
+DIAG(SemaNatureMissing,         "VA0627", Error,   "sema",  "", "base nature `{0}` has no `{1}` attribute")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")

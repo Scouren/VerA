@@ -1,9 +1,30 @@
 nature Current access=I units="A" abstol=1e-12
+nature Charge access=Q units="coul" abstol=1e-14
 nature Voltage access=V units="V" abstol=1e-06
+nature Flux access=Phi units="Wb" abstol=1e-09
+nature Magneto_Motive_Force access=MMF units="A*turn" abstol=1e-12
 nature Temperature access=Temp units="K" abstol=1e-04
 nature Power access=Pwr units="W" abstol=1e-09
+nature Position access=Pos units="m" abstol=1e-06
+nature Velocity access=Vel units="m/s" abstol=1e-06
+nature Acceleration access=Acc units="m/s^2" abstol=1e-06
+nature Impulse access=Imp units="m/s^3" abstol=1e-06
+nature Force access=F units="N" abstol=1e-06
+nature Angle access=Theta units="rads" abstol=1e-06
+nature Angular_Velocity access=Omega units="rads/s" abstol=1e-06
+nature Angular_Acceleration access=Alpha units="rads/s^2" abstol=1e-06
+nature Angular_Force access=Tau units="N*m" abstol=1e-06
+discipline logic potential=- flow=- domain=discrete
+discipline ddiscrete potential=- flow=- domain=discrete
 discipline electrical potential=Voltage flow=Current domain=continuous
+discipline voltage potential=Voltage flow=- domain=continuous
+discipline current potential=- flow=Current domain=continuous
+discipline magnetic potential=Magneto_Motive_Force flow=Flux domain=continuous
 discipline thermal potential=Temperature flow=Power domain=continuous
+discipline kinematic potential=Position flow=Force domain=continuous
+discipline kinematic_v potential=Velocity flow=Force domain=continuous
+discipline rotational potential=Angle flow=Angular_Force domain=continuous
+discipline rotational_omega potential=Angular_Velocity flow=Angular_Force domain=continuous
 module m
   net a: electrical inout
   analog

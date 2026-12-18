@@ -1,6 +1,8 @@
 #include "vams/sema/sema.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <optional>
 
@@ -37,6 +39,7 @@ struct Ctx {
   bool inEvent = false;     // inside the event expression of `@(...)`: event functions are legal here
   uint32_t eventTok = 0;    // the `@` of the enclosing event-controlled statement (0 = none)
   uint32_t loopTok = 0;     // the keyword of the innermost loop with a run-time trip count (0 = none)
+  bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
 };
 
@@ -424,7 +427,9 @@ class Analyzer {
           ++arms.condDepth;
           arms.condTok = ast_.mainToken(n);
         }
-        HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), arms), b = expr(ast_.pairSecond(ast_.rhs(n)), arms);
+        Ctx thenC = arms, elseC = arms;
+        if (auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
+        HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
         if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
         Type t = m_.type(a);
         if (m_.type(a) != m_.type(b)) {   // a real and an integer: real (two strings stay strings)
@@ -512,7 +517,11 @@ class Analyzer {
       unimplemented(n);
       return errorExpr(n);
     }
-    HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
+    HExprId l = expr(ast_.lhsNode(n), c);
+    Ctx rc = c;   // `0 && x`, `1 || x`: x is never evaluated
+    if (op == HOp::LogAnd || op == HOp::LogOr)
+      if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
+    HExprId r = expr(ast_.rhsNode(n), rc);
     if (isError(l) || isError(r)) return errorExpr(n);
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
       l = requireInt(l);
@@ -528,7 +537,74 @@ class Analyzer {
       r = toReal(r);
     }
     bool arithmetic = op == HOp::Add || op == HOp::Sub || op == HOp::Mul || op == HOp::Div || op == HOp::Mod || op == HOp::Pow;
+    // A constant zero divisor of an integer division or of a modulus (LRM 4.2.4).
+    if ((op == HOp::Mod || (op == HOp::Div && !real)) && c.mode == Ctx::Analog && !c.dead && !usesParam(r))
+      if (auto d = quietConst(r); d && d->isNumeric() && d->asReal() == 0.0) {
+        c_.diags.report(DiagId::ConstDivByZero, span(ast_.rhsNode(n))).label(op == HOp::Mod ? "the modulus is 0" : "the divisor is 0");
+        return errorExpr(n);
+      }
+    if (op == HOp::Pow && !c.dead && !powDomainOk(l, r, n, "**")) return errorExpr(n);
     return add(op, arithmetic ? (real ? Type::Real : Type::Integer) : Type::Integer, l.v, r.v, n);
+  }
+
+  // Does the expression read a parameter (whose value an instance may override)?
+  bool usesParam(HExprId e) const {
+    switch (m_.op(e)) {
+      case HOp::ParamRef: return true;
+      case HOp::Const:
+      case HOp::IntImm:
+      case HOp::Error:
+      case HOp::VarRef:
+      case HOp::SignalRef:
+      case HOp::NetRef:
+      case HOp::Potential:
+      case HOp::Flow: return false;
+      case HOp::VarIndex: return usesParam(HExprId(m_.b(e)));
+      case HOp::Select: return usesParam(HExprId(m_.a(e))) || usesParam(HExprId(m_.extra[m_.b(e)])) || usesParam(HExprId(m_.extra[m_.b(e) + 1]));
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = m_.b(e);
+        for (uint32_t i = 0; i < m_.extra[x]; ++i)
+          if (HExprId a(m_.extra[x + 1 + i]); a.valid() && usesParam(a)) return true;
+        return false;
+      }
+      default: return usesParam(HExprId(m_.a(e))) || (info(m_.op(e)).shape == HShape::Binary && usesParam(HExprId(m_.b(e))));
+    }
+  }
+
+  // x ** y, pow(x, y) with constant operands: x < 0 needs an integral y, x = 0 a non-negative y (LRM 4.3.1).
+  bool powDomainOk(HExprId l, HExprId r, NodeId n, const char* name) {
+    auto x = quietConst(l), y = quietConst(r);
+    if (!x || !y || !x->isNumeric() || !y->isNumeric()) return true;
+    double a = x->asReal(), b = y->asReal();
+    const char* why = a < 0.0 && b != std::trunc(b) ? "a negative base needs an integral exponent" : a == 0.0 && b < 0.0 ? "a zero base needs a non-negative exponent" : nullptr;
+    if (!why) return true;
+    c_.diags.report(DiagId::SemaMathDomain, span(n)).arg("(" + formatReal(a) + ", " + formatReal(b) + ")").arg(name).arg(why);
+    return false;
+  }
+
+  // A pure mathematical function of constant arguments outside its domain (LRM 4.3).
+  bool mathDomainOk(Builtin b, const std::vector<uint32_t>& ids, NodeId n) {
+    if (b == Builtin::Pow) return ids.size() < 2 || powDomainOk(HExprId(ids[0]), HExprId(ids[1]), n, "pow");
+    if (ids.size() != 1) return true;
+    auto v = quietConst(HExprId(ids[0]));
+    if (!v || !v->isNumeric()) return true;
+    double x = v->asReal();
+    const char* why = nullptr;
+    switch (b) {
+      case Builtin::Ln:
+      case Builtin::Log: why = x > 0.0 ? nullptr : "the argument must be positive"; break;
+      case Builtin::Ln1p: why = x > -1.0 ? nullptr : "the argument must be greater than -1"; break;
+      case Builtin::Sqrt: why = x >= 0.0 ? nullptr : "the argument must not be negative"; break;
+      case Builtin::Asin:
+      case Builtin::Acos: why = x >= -1.0 && x <= 1.0 ? nullptr : "the argument must be within [-1, 1]"; break;
+      case Builtin::Atanh: why = x > -1.0 && x < 1.0 ? nullptr : "the argument must be within (-1, 1)"; break;
+      case Builtin::Acosh: why = x >= 1.0 ? nullptr : "the argument must be at least 1"; break;
+      default: break;
+    }
+    if (!why) return true;
+    c_.diags.report(DiagId::SemaMathDomain, span(n)).arg(formatReal(x)).arg(info(b).spelling).arg(why);
+    return false;
   }
 
   bool digitalNet(const HNet& net) const {
@@ -841,6 +917,12 @@ class Analyzer {
       return errorExpr(n);
     }
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
+    if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
+    if (b == Builtin::Limexp && c.mode == Ctx::Constant) {   // LRM 4.3.1: limexp keeps state for the solver
+      c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("`limexp`").label("limexp limits the step of the solver; it is not a constant function")
+          .help("write `exp(...)` in a constant expression");
+      return errorExpr(n);
+    }
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
                          : bi.cls == BuiltinClass::Noise ? "small-signal function `" : "system function `";
@@ -1048,6 +1130,17 @@ class Analyzer {
         else if (ast_.kind(targetNode) != NodeKind::Error)
           c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access").help("to set a variable use `=`; to drive a net write `V(a,b) <+ ...` or `I(a,b) <+ ...`");
         HExprId value = toReal(expr(ast_.rhsNode(n), c));
+        if (!isError(target))   // LRM 1.3.4.1: no contribution to an input port of a signal-flow discipline
+          for (uint32_t net : {m_.a(target), m_.b(target)}) {
+            if (net == kNone32 || net >= m_.nets.size()) continue;
+            const HNet& hn = m_.nets[net];
+            if (!hn.isPort || hn.dir != PortDir::Input || !hn.discipline.valid()) continue;
+            InternPool::DisciplineKey dk = c_.pool.discipline(hn.discipline);
+            if (dk.potential.valid() && dk.flow.valid()) continue;
+            c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("`" + str(hn.name) + "` is an input port of signal-flow discipline `" + str(dk.name) + "`")
+                .note("a signal-flow input only reads its value; contribute to an output instead");
+            return addStmt(HStmtKind::Error, 0, 0, 0, n);
+          }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }
@@ -1739,6 +1832,14 @@ class Analyzer {
             }
             (side ? b.neg : b.pos) = NetId(e->index);
           }
+          if (ok && b.pos.valid() && b.neg.valid()) {   // LRM 3.11.1: the two nets have one discipline
+            const HNet &a = m_.nets[b.pos.v], &z = m_.nets[b.neg.v];
+            if (a.discipline.valid() && z.discipline.valid() && a.discipline != z.discipline) {
+              c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(a.name)).arg(str(z.name)).arg(str(c_.pool.discipline(a.discipline).name))
+                  .arg(str(c_.pool.discipline(z.discipline).name)).label("a branch connects nets of one discipline");
+              ok = false;
+            }
+          }
           if (ok && b.pos.valid() && declare(b.name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), mainTok}, "branch")) m_.branches.push_back(b);
           break;
         }
@@ -1786,7 +1887,14 @@ class Analyzer {
     }
 
     // End-of-module checks.
+    checkAttributes(node);
     for (HNet& net : m_.nets) {
+      if (net.isPort && net.dir == PortDir::Inout && net.kind == NetKind::Analog && net.discipline.valid()) {   // LRM 1.3.4.1
+        InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
+        if (dk.continuous && (dk.potential.valid() != dk.flow.valid()))
+          c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a net of signal-flow discipline `" + str(dk.name) + "`").arg("an `inout` port")
+              .label("signal-flow ports have a direction").help("declare `" + str(net.name) + "` as `input` or `output`");
+      }
       if (net.isPort && net.dir == PortDir::None)
         c_.diags.report(DiagId::SemaPortMissingDirection, span(net.node)).arg(str(net.name)).label("listed as a port here")
             .help("add `inout " + str(net.name) + ";` (or `input` / `output`) inside the module");
@@ -1802,6 +1910,59 @@ class Analyzer {
     for (const HVar& v : m_.vars)
       if (!v.read && v.function == kNone32)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
+  }
+
+  // ---- attribute instances (LRM 2.9) -----------------------------------------------------------
+  // Every `(* name = value *)` of the module: the value is a constant expression without
+  // an attribute instance of its own; the standard attributes take fixed kinds of value.
+  void checkAttributes(NodeId n) {
+    if (n.v == 0) return;
+    if (ast_.kind(n) == NodeKind::Attributes) {
+      for (uint32_t a : ast_.list(n)) checkAttrSpec(NodeId(a));
+      return;
+    }
+    ast_.forEachChild(n, [&](NodeId child) { checkAttributes(child); });
+  }
+  static bool hasAttribute(const Ast& ast, NodeId n) {
+    if (n.v == 0) return false;
+    if (ast.kind(n) == NodeKind::Attributes || ast.kind(n) == NodeKind::Attributed) return true;
+    bool found = false;
+    ast.forEachChild(n, [&](NodeId child) { found = found || hasAttribute(ast, child); });
+    return found;
+  }
+  void checkAttrSpec(NodeId spec) {
+    if (ast_.kind(spec) != NodeKind::AttrSpec) return;
+    NodeId value = ast_.lhsNode(spec);
+    if (value.v == 0) return;
+    std::string_view name = text(ast_.mainToken(spec));
+    if (hasAttribute(ast_, value)) {
+      c_.diags.report(DiagId::ConstNotConstant, span(value)).arg("an attribute value that holds an attribute instance").label("attribute instances do not nest");
+      return;
+    }
+    auto stringIn = [&](std::initializer_list<std::string_view> allowed, const char* want) {
+      std::string_view t = ast_.kind(value) == NodeKind::StringLit ? text(ast_.mainToken(value)) : std::string_view();
+      if (t.size() >= 2) t = t.substr(1, t.size() - 2);
+      bool ok = ast_.kind(value) == NodeKind::StringLit && (allowed.size() == 0 || std::find(allowed.begin(), allowed.end(), t) != allowed.end());
+      if (!ok) c_.diags.report(DiagId::SemaBadNatureAttribute, span(value)).arg(name).arg(want).label("not allowed for this standard attribute");
+    };
+    if (name == "desc" || name == "units") return stringIn({}, "a string");
+    if (name == "op") return stringIn({"yes", "no"}, "\"yes\" or \"no\"");
+    if (name == "multiplicity") return stringIn({"multiply", "divide", "none"}, "\"multiply\", \"divide\" or \"none\"");
+    // Any other attribute: a constant expression. Names it does not know are left alone
+    // (attributes belong to tools); a variable or a net is not constant.
+    bool bad = false;
+    std::function<void(NodeId)> walk = [&](NodeId v) {
+      if (v.v == 0 || bad) return;
+      if (ast_.kind(v) == NodeKind::Ident)
+        if (const Entity* e = scope_.find(sym(ast_.mainToken(v))); e && e->kind != Entity::Param) {
+          c_.diags.report(DiagId::ConstNotConstant, span(v)).arg(std::string(kindName(e->kind)) + " `" + std::string(text(ast_.mainToken(v))) + "`")
+              .label("an attribute value is a constant expression");
+          bad = true;
+          return;
+        }
+      ast_.forEachChild(v, walk);
+    };
+    walk(value);
   }
 
  private:
@@ -1846,6 +2007,285 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
     return true;
   };
 
+  // ---- natures (LRM 3.6.1) -----------------------------------------------------------------
+  // Every nature of the file by name, so that ddt_nature and idt_nature can name one
+  // declared later (disciplines.vams does).
+  struct NatureInfo {
+    NodeId node;
+    uint32_t nameTok = 0;
+    int parent = -1;          // the nature it is derived from
+    int root = -1;            // the base nature at the top of its derivation chain
+    int ddt = -1, idt = -1;   // ddt_nature, idt_nature (-1: the nature itself)
+    uint32_t ddtTok = 0, idtTok = 0;
+    InternPool::NatureKey key;
+    bool done = false;
+  };
+  std::vector<NatureInfo> natInfo;
+  ScopeTable<uint32_t> natIndex;
+  for (uint32_t child : ast.list(NodeId(0)))
+    if (ast.kind(NodeId(child)) == NodeKind::NatureDecl && !natIndex.find(an.sym(ast.mainToken(NodeId(child))))) {
+      natIndex.insert(an.sym(ast.mainToken(NodeId(child))), static_cast<uint32_t>(natInfo.size()));
+      NatureInfo ni;
+      ni.node = NodeId(child);
+      ni.nameTok = ast.mainToken(NodeId(child));
+      natInfo.push_back(ni);
+    }
+  ScopeTable<uint32_t> accessNames;   // access function name -> the nature token that defines it
+  // The nature a parent expression names: `n` or `discipline.potential` / `discipline.flow`.
+  auto parentNature = [&](NodeId value) -> int {
+    if (ast.kind(value) == NodeKind::Ident) {
+      const uint32_t* k = natIndex.find(an.sym(ast.mainToken(value)));
+      if (k && natInfo[*k].done) return static_cast<int>(*k);
+      ctx.diags.report(DiagId::SemaUnknownName, an.span(value)).arg("nature").arg(an.text(ast.mainToken(value))).label("no nature with this name is declared above");
+      return -1;
+    }
+    if (ast.kind(value) == NodeKind::Member) {
+      NodeId base = ast.lhsNode(value);
+      const HGlobals::Decl* d = out.findDiscipline(an.sym(ast.mainToken(base)));
+      TK which = ctx.ts.kind(ast.mainToken(value));
+      if (!d) {
+        ctx.diags.report(DiagId::SemaUnknownName, an.span(base)).arg("discipline").arg(an.text(ast.mainToken(base))).label("no discipline with this name is declared above");
+        return -1;
+      }
+      if (which != TK::KwPotential && which != TK::KwFlow) {   // LRM 3.6.1.2
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(ast.mainToken(value))).arg("parent nature").arg("`potential` or `flow` of the discipline")
+            .label("not `potential` or `flow`");
+        return -1;
+      }
+      InternPool::DisciplineKey dk = ctx.pool.discipline(d->id);
+      InternId nat = which == TK::KwPotential ? dk.potential : dk.flow;
+      if (!nat.valid()) {
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, an.span(value)).arg("parent nature").arg("a nature the discipline binds").label("the discipline binds no such nature");
+        return -1;
+      }
+      Symbol natName = ctx.pool.nature(nat).name;
+      for (size_t k = 0; k < natInfo.size(); ++k)
+        if (natInfo[k].done && natInfo[k].key.name == natName) {
+          return static_cast<int>(k);
+        }
+      return -1;
+    }
+    return -1;
+  };
+  auto natureDecl = [&](NodeId n) {
+    uint32_t idx = *natIndex.find(an.sym(ast.mainToken(n)));
+    NatureInfo& ni = natInfo[idx];
+    if (ni.node != n) return;   // a second declaration of the same name: already reported
+    ni.key.name = an.sym(ni.nameTok);
+    ni.root = static_cast<int>(idx);
+    bool hasUnits = false, hasAccess = false, hasAbstol = false;
+    ScopeTable<uint32_t> seen;   // attribute names given
+    InternId parentAbstol;
+    for (uint32_t a : ast.list(n)) {
+      NodeId attr(a), value = ast.lhsNode(attr);
+      if (ast.kind(attr) != NodeKind::NatureAttr) continue;
+      uint32_t attrTok = ast.mainToken(attr);
+      if (ctx.ts.kind(attrTok) == TK::Colon) {   // derived nature
+        int p = parentNature(value);
+        if (p < 0) continue;
+        if (ast.kind(value) == NodeKind::Member) {   // the discipline may override the abstol it binds
+          NodeId base = ast.lhsNode(value);
+          InternPool::DisciplineKey dk = ctx.pool.discipline(out.findDiscipline(an.sym(ast.mainToken(base)))->id);
+          InternId nat = ctx.ts.kind(ast.mainToken(value)) == TK::KwPotential ? dk.potential : dk.flow;
+          parentAbstol = ctx.pool.nature(nat).abstol;
+        }
+        ni.parent = p;
+        ni.root = natInfo[p].root;
+        ni.key.access = natInfo[p].key.access;
+        ni.key.units = natInfo[p].key.units;
+        ni.key.abstol = parentAbstol.valid() ? parentAbstol : natInfo[p].key.abstol;
+        ni.ddt = natInfo[p].ddt;
+        ni.idt = natInfo[p].idt;
+        hasUnits = hasAccess = hasAbstol = true;
+        continue;
+      }
+      Symbol attrName = an.sym(attrTok);
+      if (const uint32_t* prev = seen.find(attrName)) {   // LRM 3.6.1.3
+        ctx.diags.report(DiagId::SemaRedefinition, DiagSpan::token(attrTok)).arg("nature attribute").arg(an.text(attrTok)).label("given twice")
+            .secondary(DiagSpan::token(*prev), "first given here");
+        continue;
+      }
+      seen.insert(attrName, attrTok);
+      auto bad = [&](const char* want) {
+        if (ast.kind(value) != NodeKind::Error)
+          ctx.diags.report(DiagId::SemaBadNatureAttribute, an.span(value)).arg(an.text(attrTok)).arg(want).label("wrong kind of value");
+      };
+      auto immutable = [&]() {   // LRM 3.6.1.2: a derived nature keeps the units and the access of its parent
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok)).arg(an.text(attrTok)).arg("no new value: a derived nature inherits it from its parent")
+            .label("cannot be changed in a derived nature");
+      };
+      auto natureRef = [&](int& target, uint32_t& tokOut) {
+        if (ast.kind(value) != NodeKind::Ident) return bad("the name of a nature");
+        const uint32_t* k = natIndex.find(an.sym(ast.mainToken(value)));
+        if (!k) {
+          ctx.diags.report(DiagId::SemaUnknownName, an.span(value)).arg("nature").arg(an.text(ast.mainToken(value))).label("no nature with this name");
+          return;
+        }
+        target = static_cast<int>(*k);
+        tokOut = ast.mainToken(value);
+      };
+      switch (ctx.ts.kind(attrTok)) {
+        case TK::KwUnits:
+          if (ni.parent >= 0) {
+            immutable();
+          } else if (ast.kind(value) == NodeKind::StringLit) {
+            std::string_view t = an.text(ast.mainToken(value));
+            ni.key.units = ctx.strings.intern(t.substr(1, t.size() >= 2 ? t.size() - 2 : 0));
+            hasUnits = true;
+          } else {
+            hasUnits = true;
+            bad("a string such as \"V\"");
+          }
+          break;
+        case TK::KwAccess:
+          if (ni.parent >= 0) {
+            immutable();
+          } else if (ast.kind(value) == NodeKind::Ident) {
+            ni.key.access = an.sym(ast.mainToken(value));
+            hasAccess = true;
+            if (const uint32_t* prev = accessNames.find(ni.key.access))   // LRM 3.6.1.2: access names are unique
+              ctx.diags.report(DiagId::SemaRedefinition, an.span(value)).arg("access function").arg(an.text(ast.mainToken(value))).label("another nature already uses this access function")
+                  .secondary(DiagSpan::token(*prev), "that nature");
+            else accessNames.insert(ni.key.access, ni.nameTok);
+          } else bad("an identifier such as `V`");
+          break;
+        case TK::KwAbstol: {
+          Ctx c;
+          c.mode = Ctx::Constant;
+          HExprId e = an.expr(value, c);
+          ConstValue v;
+          hasAbstol = true;   // a wrong value is reported as such, not as a missing one
+          if (!an.isError(e) && scratch.type(e) == Type::String) bad("a constant number");
+          else if (an.constValue(e, v)) ni.key.abstol = ctx.pool.getReal(v.asReal());
+          break;
+        }
+        case TK::KwDdtNature: natureRef(ni.ddt, ni.ddtTok); break;
+        case TK::KwIdtNature: natureRef(ni.idt, ni.idtTok); break;
+        default: {   // a user-defined attribute: any constant expression (LRM 3.6.1.3)
+          Ctx c;
+          c.mode = Ctx::Constant;
+          HExprId e = an.expr(value, c);
+          if (!an.isError(e) && scratch.type(e) != Type::String) {
+            ConstValue v;
+            an.constValue(e, v);
+          }
+          break;
+        }
+      }
+    }
+    if (ni.parent < 0) {   // LRM 3.6.1.2: a base nature defines units, access and abstol
+      const char* missing = !hasUnits ? "units" : !hasAccess ? "access" : !hasAbstol ? "abstol" : nullptr;
+      if (missing)
+        ctx.diags.report(DiagId::SemaNatureMissing, DiagSpan::token(ni.nameTok)).arg(an.text(ni.nameTok)).arg(missing)
+            .label("a base nature defines `units`, `access` and `abstol`");
+    }
+    ni.done = true;
+    out.natures.push_back(HGlobals::Decl{ni.key.name, ctx.pool.getNature(ni.key), n});
+  };
+  // ddt_nature / idt_nature of a derived nature: related to (derived from the same base
+  // nature as) the parent's; a nature without one counts as its own (LRM 3.6.1.2).
+  auto checkTimeNatures = [&]() {
+    for (NatureInfo& ni : natInfo) {
+      if (!ni.done || ni.parent < 0) continue;
+      const NatureInfo& p = natInfo[ni.parent];
+      auto related = [&](int child, int parentTarget, int parentSelf) {
+        int want = parentTarget >= 0 ? parentTarget : parentSelf;
+        int c = child;
+        return natInfo[c].root == natInfo[want].root;
+      };
+      if (ni.ddtTok && ni.ddt >= 0 && natInfo[ni.ddt].done && !related(ni.ddt, p.ddt, ni.parent))
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(ni.ddtTok)).arg("ddt_nature").arg("a nature related to the parent's ddt_nature")
+            .label("not derived from the same base nature");
+      if (ni.idtTok && ni.idt >= 0 && natInfo[ni.idt].done && !related(ni.idt, p.idt, ni.parent))
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(ni.idtTok)).arg("idt_nature").arg("a nature related to the parent's idt_nature")
+            .label("not derived from the same base nature");
+    }
+  };
+
+  // ---- disciplines (LRM 3.6.2) --------------------------------------------------------------
+  auto disciplineDecl = [&](NodeId n) {
+    InternPool::DisciplineKey key;
+    key.name = an.sym(ast.mainToken(n));
+    uint32_t potTok = 0, flowTok = 0;
+    struct Override {
+      uint32_t attrTok;
+      NodeId value;
+    };
+    std::vector<Override> overrides;
+    std::vector<std::pair<uint64_t, uint32_t>> seen;   // (which nature << 32 | attribute name, token)
+    for (uint32_t i : ast.list(n)) {
+      NodeId item(i);
+      if (ast.kind(item) == NodeKind::NatureAttr) {
+        uint32_t attrTok = ast.mainToken(item);
+        bool isOverride = attrTok >= 2 && ctx.ts.kind(attrTok - 1) == TK::Dot;
+        uint64_t nameKey = (isOverride ? uint64_t(ctx.ts.kind(attrTok - 2) == TK::KwPotential ? 1 : 2) << 32 : 0) | an.sym(attrTok).v;
+        auto prev = std::find_if(seen.begin(), seen.end(), [&](const auto& e) { return e.first == nameKey; });
+        if (prev != seen.end()) {
+          ctx.diags.report(DiagId::SemaRedefinition, DiagSpan::token(attrTok)).arg("discipline attribute").arg(an.text(attrTok)).label("given twice")
+              .secondary(DiagSpan::token(prev->second), "first given here");
+          continue;
+        }
+        seen.emplace_back(nameKey, attrTok);
+        if (isOverride) {
+          overrides.push_back(Override{attrTok, ast.lhsNode(item)});
+          continue;
+        }
+        Ctx c;   // a user-defined attribute: a constant expression (LRM 3.6.2.7)
+        c.mode = Ctx::Constant;
+        HExprId e = an.expr(ast.lhsNode(item), c);
+        if (!an.isError(e) && scratch.type(e) != Type::String) {
+          ConstValue v;
+          an.constValue(e, v);
+        }
+        continue;
+      }
+      if (ast.kind(item) != NodeKind::DisciplineItem) continue;
+      uint32_t valueTok = ast.lhs(item);
+      TK what = ctx.ts.kind(ast.mainToken(item));
+      if (what == TK::KwDomain) {
+        key.continuous = ctx.ts.kind(valueTok) == TK::KwContinuous;
+        continue;
+      }
+      const HGlobals::Decl* nat = out.findNature(an.sym(valueTok));
+      if (!nat) {
+        auto b = ctx.diags.report(DiagId::SemaUnknownName, DiagSpan::token(valueTok));
+        b.arg("nature").arg(an.text(valueTok)).label("no nature with this name is declared above");
+        std::vector<std::string_view> cands;
+        for (const HGlobals::Decl& d : out.natures) cands.push_back(ctx.strings.str(d.name));
+        std::string guess = Analyzer::closest(an.text(valueTok), cands);
+        if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
+        continue;
+      }
+      (what == TK::KwPotential ? key.potential : key.flow) = nat->id;
+      (what == TK::KwPotential ? potTok : flowTok) = valueTok;
+    }
+    if (key.potential.valid() && key.potential == key.flow)   // LRM 3.6.2.3
+      ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(flowTok)).arg("flow").arg("a nature other than the potential nature")
+          .label("the same nature is bound as potential and as flow").secondary(DiagSpan::token(potTok), "bound as potential here");
+    for (const Override& o : overrides) {   // LRM 3.6.2.5: `potential.abstol = ...` changes the bound nature
+      bool pot = ctx.ts.kind(o.attrTok - 2) == TK::KwPotential;
+      InternId& nat = pot ? key.potential : key.flow;
+      if (!nat.valid()) {
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(o.attrTok - 2)).arg(pot ? "potential" : "flow").arg("a nature bound by this discipline")
+            .label(std::string("the discipline binds no ") + (pot ? "potential" : "flow") + " nature");
+        continue;
+      }
+      InternPool::NatureKey nk = ctx.pool.nature(nat);
+      if (ctx.ts.kind(o.attrTok) == TK::KwAbstol) {
+        Ctx c;
+        c.mode = Ctx::Constant;
+        HExprId e = an.expr(o.value, c);
+        ConstValue v;
+        if (an.constValue(e, v) && v.isNumeric()) nk.abstol = ctx.pool.getReal(v.asReal());
+        nat = ctx.pool.getNature(nk);
+      } else if (ctx.ts.kind(o.attrTok) == TK::KwUnits || ctx.ts.kind(o.attrTok) == TK::KwAccess) {
+        ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(o.attrTok)).arg(an.text(o.attrTok)).arg("no new value: a discipline can override `abstol` and user attributes")
+            .label("cannot be overridden");
+      }
+    }
+    out.disciplines.push_back(HGlobals::Decl{key.name, ctx.pool.getDiscipline(key), n});
+  };
+
   for (uint32_t child : ast.list(NodeId(0))) {
     NodeId n(child);
     uint32_t nameTok = ast.mainToken(n);
@@ -1855,74 +2295,19 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
         break;
       case NodeKind::NatureDecl: {
         if (!declare(nameTok, "nature")) break;
-        InternPool::NatureKey key;
-        key.name = an.sym(nameTok);
-        for (uint32_t a : ast.list(n)) {
-          NodeId attr(a), value = ast.lhsNode(attr);
-          if (ast.kind(attr) != NodeKind::NatureAttr) continue;
-          auto bad = [&](const char* want) {
-            if (ast.kind(value) != NodeKind::Error)
-              ctx.diags.report(DiagId::SemaBadNatureAttribute, an.span(value)).arg(an.text(ast.mainToken(attr))).arg(want).label("wrong kind of value");
-          };
-          switch (ctx.ts.kind(ast.mainToken(attr))) {
-            case TK::KwUnits:
-              if (ast.kind(value) == NodeKind::StringLit) {
-                std::string_view t = an.text(ast.mainToken(value));
-                key.units = ctx.strings.intern(t.substr(1, t.size() >= 2 ? t.size() - 2 : 0));
-              } else bad("a string such as \"V\"");
-              break;
-            case TK::KwAccess:
-              if (ast.kind(value) == NodeKind::Ident) key.access = an.sym(ast.mainToken(value));
-              else bad("an identifier such as `V`");
-              break;
-            case TK::KwAbstol: {
-              Ctx c;
-              c.mode = Ctx::Constant;
-              HExprId e = an.expr(value, c);
-              ConstValue v;
-              if (!an.isError(e) && scratch.type(e) == Type::String) bad("a constant number");
-              else if (an.constValue(e, v)) key.abstol = ctx.pool.getReal(v.asReal());
-              break;
-            }
-            default:
-              break;   // ddt_nature, idt_nature and user attributes: accepted, not used yet
-          }
-        }
-        out.natures.push_back(HGlobals::Decl{key.name, ctx.pool.getNature(key), n});
+        natureDecl(n);
         break;
       }
       case NodeKind::DisciplineDecl: {
         if (!declare(nameTok, "discipline")) break;
-        InternPool::DisciplineKey key;
-        key.name = an.sym(nameTok);
-        for (uint32_t i : ast.list(n)) {
-          NodeId item(i);
-          if (ast.kind(item) != NodeKind::DisciplineItem) continue;
-          uint32_t valueTok = ast.lhs(item);
-          TK what = ctx.ts.kind(ast.mainToken(item));
-          if (what == TK::KwDomain) {
-            key.continuous = ctx.ts.kind(valueTok) == TK::KwContinuous;
-            continue;
-          }
-          const HGlobals::Decl* nat = out.findNature(an.sym(valueTok));
-          if (!nat) {
-            auto b = ctx.diags.report(DiagId::SemaUnknownName, DiagSpan::token(valueTok));
-            b.arg("nature").arg(an.text(valueTok)).label("no nature with this name is declared above");
-            std::vector<std::string_view> cands;
-            for (const HGlobals::Decl& d : out.natures) cands.push_back(ctx.strings.str(d.name));
-            std::string guess = Analyzer::closest(an.text(valueTok), cands);
-            if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
-            continue;
-          }
-          (what == TK::KwPotential ? key.potential : key.flow) = nat->id;
-        }
-        out.disciplines.push_back(HGlobals::Decl{key.name, ctx.pool.getDiscipline(key), n});
+        disciplineDecl(n);
         break;
       }
       default:
         break;
     }
   }
+  checkTimeNatures();
 }
 
 void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode, uint64_t stableId, HModule& out) {

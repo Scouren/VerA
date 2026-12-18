@@ -86,6 +86,9 @@ enum class ArgKind : uint8_t {
 // Kind of argument `index` of built-in `b`.
 ArgKind builtinArgKind(Builtin b, size_t index);
 // Is the result an integer (events, queries) rather than a real?
+// The position of the type string ("global" / "instance", LRM 9.13) of $arandom, $rdist_*
+// and $dist_*; SIZE_MAX for other built-ins.
+size_t randomTypeArg(Builtin b);
 bool builtinReturnsInteger(Builtin b);
 // Does a call of `b` assign variables named as arguments?
 // Does the call assign this argument (so it is not part of the values passed in)?

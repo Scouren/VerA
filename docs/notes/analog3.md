@@ -250,3 +250,46 @@ capture (9.21.1) and a `$fscanf` read position are the last accepted point's at 
 (the accept model: `Device::accept`, `vams_ctx_begin/accept`). The mixed runner
 (src/mixed/run.cpp) has no VPI observer yet, so no application can reject a step of a
 mixed design (reject_step_cross_event, reject_step_absdelta_events).
+
+## Random functions (LRM 9.13)
+
+All of Table 9-10 in the analog context: `$random`, `$arandom`, `$dist_*` (integers) and
+`$rdist_*` (reals: the listing's doubles before rounding, Table 9-26), on IEEE 1364
+17.9.3's algorithm (`vams::dist`, shared with the digital simulator; `vams_sys_random`,
+`vams_sys_rdist_*`, `vams_sys_dist_*`). A seed variable takes the advanced seed; a
+literal seed draws from a hidden integer of the call, initialised to it, and a
+parameter-expression seed from one assigned in an `analog initial` of its own (so a
+constant seed gives the stream a variable would). Sema: a count (degrees of freedom,
+Erlang's k) is an integer 32 bits hold, wherever the call is; a constant mean or count
+that is not positive is an error where the call surely runs (not in a dead operand or arm
+— a constant `if` condition now makes the other arm dead —, a conditional, a loop or an
+event); at run time it fails the evaluation (LRM 9.13.2), as does an `$dist_*` draw no
+integer holds. Not done: the random functions in paramset statements (evaluated by the
+digital elaborator, src/elab: `$arandom`/`$rdist_*` and the "global"/"instance" type
+strings there).
+
+## Breakpoints in transient grids
+
+The runner (src/sim/runner.cpp) cuts a step at the breakpoint the last accepted point
+asked for (`DeviceResult::breakpoint`, e.g. a timer's next event, LRM 5.10.3.3), as it
+does for a located event: the event happens at its time, and a step rejected after it
+(VPI) backs up between the breakpoint and the rejected time.
+
+## Block and function parameters, typed declarations, plusargs
+
+* A `parameter` in a named block or an analog function is a constant of that scope
+  (`Entity::Const`, `localConsts_`): it shadows the module's and no card or instance sets
+  it; `block.name` reads a named block's variable or parameter from outside the block
+  (`blockMembers_`, LRM 6.7). EXTEND: ranges and arrays of such parameters.
+* `inout electrical p;` gives the port its discipline (scalar ports); `time` is an
+  integer and `realtime` a real (parameters and variables; EXTEND: 64-bit `time`);
+  `parameter signed p = 5` is an integer (EXTEND: with a range, its width). Verilog (.v)
+  files keep these for the digital lowering.
+* `$test$plusargs` / `$value$plusargs` (LRM 9.12) in analog blocks:
+  `vams_sys_test_plusargs` / `vams_sys_value_plusargs` read the simulation-parameter
+  string `$plusargs` (one per line) that the runner publishes from `//! plusargs`; the
+  value is item 0 of the scan list (the variable is left alone when nothing matched).
+* Testbench directive `//! breakpoints` (emitted by a VPI banner's `tran`): see
+  "Breakpoints in transient grids" — without it a grid's points are the testbench's alone.
+* Not done: `pow` and the other analog math functions in digital expressions (the digital
+  elaborator, src/elab/bind.cpp, does not know the source language).

@@ -252,6 +252,19 @@ struct Elaborator {
   uint32_t literal(uint32_t node);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant);
+  // System tasks and functions an application registered through the VPI (IEEE 1364-2005
+  // 27.34): a client says which names it has. A user one is bound as EOp::SysCall with
+  // a = kUserSys | index; it takes precedence over a built-in of the same name (20.4).
+  static constexpr uint32_t kUserSys = 0x4000'0000u;
+  struct UserSys {
+    bool isFunction = false;
+    uint32_t width = 32;
+    uint8_t flags = 0;    // EF_Signed, EF_Real
+    uint32_t index = 0;
+  };
+  virtual const UserSys* userSystf(std::string_view name) { (void)name; return nullptr; }
+  // A call of one was bound: the client records the call site (scope, syntax node).
+  virtual void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) { (void)scope, (void)node, (void)index, (void)expr; }
   uint32_t bindName(uint32_t scope, uint32_t node, bool constant);
   uint32_t errorExpr(uint32_t node) { return addConst(LogicVec::filled(1, Bit::X), false, node); }
   uint32_t finish(uint32_t expr) { return fixWidth(expr, exprs[expr].width, exprs[expr].isSigned()); }   // a self-determined operand

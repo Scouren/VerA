@@ -1215,6 +1215,56 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
   return t.eval.empty() ? fail("    a `check: osdi` test needs `//@ eval:` or `//@ run:`\n") : Outcome{};
 }
 
+// ---- VPI applications (tests/vpi/) ---------------------------------------------------------------
+//   //@ check: vpi
+//   //@ run: app.c [more.c]       the applications, beside the design, each built as a shared library
+//   //@ args: --top t            more arguments of `vamsc --run`
+// The design runs in a scratch directory under the vamsc binary with --vpi=<each library>;
+// its standard output, then its standard error after `--- stderr ---`, must equal
+// <name>.out.golden (paths below the project root are written relative to it).
+Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+  static int compilerAvailable = -1;
+  if (compilerAvailable < 0) compilerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
+  if (!compilerAvailable) return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to build the VPI application\n"};
+  std::string vamsc;
+  if (const char* env = std::getenv("VAMSC")) vamsc = env;
+#ifdef VAMS_VAMSC
+  if (vamsc.empty()) vamsc = VAMS_VAMSC;
+#endif
+  if (vamsc.empty() || !fs::exists(vamsc)) return fail("    cannot find the vamsc binary (set $VAMSC)\n");
+  if (t.run.empty()) return fail("    a `check: vpi` test names its applications with `//@ run: app.c`\n");
+  fs::path root = fs::current_path();
+  fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-vpi-{}", getpid());
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup{dir};
+  std::string libs;
+  for (const std::string& app : splitWords(t.run)) {
+    fs::path src = root / path.parent_path() / app;
+    fs::path lib = dir / (fs::path(app).stem().string() + ".so");
+    std::string build = std::format("cc -std=c99 -Wall -Wno-pedantic -shared -fPIC -I '{0}/include/vams/vpi' -I '{1}' '{2}' -o '{3}' > '{4}/cc.txt' 2>&1", root.string(),
+                                    (root / path.parent_path()).string(), src.string(), lib.string(), dir.string());
+    if (std::system(build.c_str()) != 0) return fail("    cannot build " + app + ":\n" + readFile(dir / "cc.txt"));
+    libs += " '--vpi=" + lib.string() + "'";
+  }
+  std::string args;
+  for (const std::string& a : t.args) args += " '" + a + "'";
+  std::string cmd = std::format("cd '{0}' && '{1}' --run --color=never{2}{3} '{4}' > out.txt 2> err.txt", dir.string(), vamsc, args, libs, (root / path).string());
+  int status = exitStatus(std::system(cmd.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
+  std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");
+  if (status != want) return fail(std::format("    exited with status {} (expected {}):\n{}{}", status, want, out, err));
+  std::string text = out + (err.empty() ? "" : "--- stderr ---\n" + err);
+  for (std::string prefix : {dir.string() + "/", root.string() + "/"})
+    for (size_t at; (at = text.find(prefix)) != std::string::npos;) text.erase(at, prefix.size());
+  return compareOrBless(cfg, expectationPath(path, rev, "out.golden"), text, used, blessed);
+}
+
 // ---- incremental scripts ------------------------------------------------------------------------
 //   #@ args: -x verilog-a        compiler arguments (optional, before the first step)
 //   === file main.va             sets the text of a file; the first file is the root
@@ -1390,6 +1440,7 @@ int main(int argc, char** argv) {
         else if (t.check == "backend") o = runBackend(path, t);
         else if (t.check == "osdi") o = runOsdi(cfg, path, t, rev, used, blessed);
         else if (t.check == "run") o = runProgram(cfg, path, t, rev, used, blessed);
+        else if (t.check == "vpi") o = runVpi(cfg, path, t, rev, used, blessed);
         else o = fail("    unknown `//@ check: " + t.check + "`\n");
         results.emplace_back(rev, o);
       }

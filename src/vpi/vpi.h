@@ -1,0 +1,166 @@
+// The Verilog Procedural Interface (IEEE 1364-2005 clauses 26, 27; Verilog-AMS clauses 11,
+// 12), the part that does not depend on a simulator.
+//
+// The C entry points (vpi_handle, vpi_get_value, ...) are in vpi.cpp. They check their
+// arguments, keep the error status of vpi_chk_error(), the string buffers, the callback
+// and system task registrations and the iterators, and hand everything about the design
+// to the `Host` of the run: the digital simulator (src/run/digital_vpi.cpp) or the analog
+// runner. A handle is an `Obj`: a type and up to three numbers whose meaning is the host's.
+//
+// A run: Vpi::get().load(paths) loads the applications and calls their startup routines
+// (vpi_register_systf and vpi_register_cb only, 26.2.4); the host then elaborates with
+// the registered system tasks known, sets itself with attach(), fires cbEndOfCompile and
+// cbStartOfSimulation, runs, fires cbEndOfSimulation and detaches.
+#pragma once
+#include <cstdarg>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "vams/vpi/vpi_user.h"
+
+namespace vams::sim {
+class FileTable;
+}
+
+namespace vams::vpi {
+
+constexpr uint32_t kMagic = 0x56504931;   // "VPI1"
+
+struct Obj {
+  uint32_t magic = kMagic;
+  int32_t type = 0;
+  uint64_t a = 0, b = 0, c = 0;   // the host's identity of the object
+  bool freed = false;
+  // An iterator (vpiIterator): what vpi_scan returns, and what it was made from.
+  std::vector<Obj*> items;
+  size_t pos = 0;
+  Obj* ref = nullptr;
+  int32_t iterType = 0;
+};
+
+// A callback registered with vpi_register_cb: a copy of what the application gave.
+struct Callback {
+  s_cb_data data{};
+  s_vpi_time time{};
+  s_vpi_value value{};
+  bool hasTime = false, hasValue = false;
+  bool removed = false;
+  Obj* handle = nullptr;
+  uint32_t id = 0;
+  uint64_t when = 0;          // a time callback: the absolute time it is due (host units)
+  uint64_t hostA = 0, hostB = 0;   // whatever the host keeps for it
+};
+
+// A system task or function registered with vpi_register_systf / vpi_register_analog_systf.
+struct Systf {
+  s_vpi_systf_data d{};
+  s_vpi_analog_systf_data ad{};
+  bool analog = false;
+  std::string name;
+  Obj* handle = nullptr;
+  bool isFunction() const { return analog ? ad.type == vpiAnalogSysFunc : d.type == vpiSysFunc; }
+  int32_t funcType() const { return analog ? ad.sysfunctype : d.sysfunctype; }
+};
+
+const char* typeName(int32_t type);   // "vpiModule", ... (vpi_get_str(vpiType))
+
+class Host {
+ public:
+  virtual ~Host() = default;
+  virtual Obj* handle(int32_t type, Obj* ref);
+  virtual Obj* handleByName(const std::string& name, Obj* scope);
+  virtual Obj* handleByIndex(Obj* obj, int32_t index);
+  virtual Obj* handleByMultiIndex(Obj* obj, int32_t n, const int32_t* index);
+  virtual Obj* handleMulti(int32_t type, Obj* a, Obj* b);
+  // False after an error was reported; an empty `out` is "no such objects".
+  virtual bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out);
+  virtual int32_t get(int32_t prop, Obj* obj);
+  virtual bool getStr(int32_t prop, Obj* obj, std::string& out);
+  virtual double getReal(int32_t prop, Obj* obj);
+  virtual void getValue(Obj* obj, p_vpi_value v);
+  virtual Obj* putValue(Obj* obj, p_vpi_value v, p_vpi_time t, int32_t flags);
+  virtual void getDelays(Obj* obj, p_vpi_delay d);
+  virtual void putDelays(Obj* obj, p_vpi_delay d);
+  virtual void getTime(Obj* obj, p_vpi_time t);
+  virtual void getAnalogValue(Obj* obj, p_vpi_analog_value v);
+  virtual double analogTime() { return 0.0; }
+  virtual double analogDelta() { return 0.0; }
+  virtual double analogFreq() { return 0.0; }
+  // A callback of a reason the host schedules (value change, time, synchronisation, ...).
+  // False after an error was reported.
+  virtual bool addCallback(Callback& cb);
+  virtual void removeCallback(Callback& cb) { (void)cb; }
+  virtual int32_t control(int32_t op, va_list ap);
+  virtual bool compare(Obj* a, Obj* b) { return a->type == b->type && a->a == b->a && a->b == b->b && a->c == b->c; }
+  virtual sim::FileTable* files() { return nullptr; }
+  virtual int32_t timePrecision() { return 0; }   // the simulation time unit, a power of ten
+};
+
+class Vpi {
+ public:
+  static Vpi& get();
+
+  // ---- the run ----
+  bool load(const std::vector<std::string>& paths, std::string& err);   // dlopen + vlog_startup_routines
+  bool active() const { return loaded_; }
+  void attach(Host* h) { host_ = h; startup_ = false; }
+  void detach() { host_ = nullptr; }
+  Host* host() const { return host_; }
+  bool inStartup() const { return startup_; }
+  std::vector<std::string> argv;   // what vpi_get_vlog_info reports
+  // The stdout channel: the transcript and vpi_printf, in the order they were written.
+  void writeStdout(const std::string& text);
+  bool endRequested = false;   // vpi_control(vpiFinish / vpiStop)
+  int32_t finishCode = 0;
+
+  // ---- for hosts ----
+  Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);
+  void error(int32_t level, const std::string& code, const std::string& message);
+  void clearError();
+  bool hasError() const { return err_.level != 0; }
+  // Calls every live callback of a reason that needs no object or time (cbEndOfCompile,
+  // cbStartOfSimulation, cbEndOfSimulation, cbError, ...). Returns how many ran.
+  int fireReason(int32_t reason);
+  // Calls one callback; `obj`, `time` and `value` are what it reports (null: none).
+  void fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index = 0);
+  Callback* callback(uint32_t id) { return id < cbs_.size() ? cbs_[id].get() : nullptr; }
+  size_t callbackCount() const { return cbs_.size(); }
+  std::vector<Systf>& systfs() { return systfs_; }
+  const Systf* findSystf(const std::string& name, bool analog) const;
+  // The buffers routines hand to the application (each valid until the next call of its
+  // routine, 27.12, 27.14).
+  char* strBuf(std::string s);          // vpi_get_str
+  char* valueBuf(std::string s);        // vpi_get_value
+  char* analogBuf(std::string s, int which);   // vpi_get_analog_value (real, imaginary)
+  char* mcdNameBuf(std::string s);      // vpi_mcd_name
+  void* valueMem(size_t bytes);         // vpi_get_value's vectors and strengths
+  void* cbValueMem(size_t bytes);       // what a value-change callback reports
+
+  // ---- the C entry points' helpers ----
+  bool valid(vpiHandle h, const char* routine);   // a live handle, else an error
+  Obj* obj(vpiHandle h) { return reinterpret_cast<Obj*>(h); }
+  vpiHandle h(Obj* o) { return reinterpret_cast<vpiHandle>(o); }
+  vpiHandle registerCb(p_cb_data d);
+  int32_t removeCb(Obj* o);
+  vpiHandle registerSystf(const s_vpi_systf_data* d, const s_vpi_analog_systf_data* ad);
+  s_vpi_error_info err_{};
+  std::string errMessage_, errCode_, errFile_;
+  std::unordered_map<std::string, void*> userdata;   // vpi_put_userdata, by the identity of the object
+  std::vector<std::vector<char>> saved;              // vpi_put_data / vpi_get_data
+
+ private:
+  bool loaded_ = false, startup_ = false;
+  Host* host_ = nullptr;
+  std::deque<Obj> objs_;
+  std::vector<Obj*> free_;
+  std::vector<std::unique_ptr<Callback>> cbs_;
+  std::vector<Systf> systfs_;
+  std::string strBuf_, valueStr_, analogStr_[2], mcdName_;
+  std::vector<uint64_t> valueMem_, cbValueMem_;
+};
+
+}  // namespace vams::vpi

@@ -273,6 +273,10 @@ void Sim::checkMonitors() {
 
 // ---- system tasks ------------------------------------------------------------------------------------
 void Sim::execSysTask(const Instr& in, Thread*) {
+  if (in.a & kUserSys) {
+    vpiCallTask(in);
+    return;
+  }
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
@@ -410,7 +414,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone32) scope = scopes[scope].parent;
       if (name.empty()) name = scopes[scope].path;
-      out += "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n";
+      display(1, "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n");
       return;
     }
     case Sys::Readmemb:
@@ -452,6 +456,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
 
 // ---- system functions ----------------------------------------------------------------------------------
 Value Sim::evalSysCall(const Expr& e) {
+  if (e.a & kUserSys) return vpiCallFunction(e);
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = extra[e.b];
   auto arg = [&](uint32_t i) { return extra[e.b + 1 + i]; };

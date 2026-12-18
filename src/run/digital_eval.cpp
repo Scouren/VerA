@@ -178,6 +178,7 @@ void Sim::changedIn(uint32_t obj) {
 void Sim::changed(uint32_t obj) {
   if (elaborating) return;
   notify(obj);
+  if (vpiWatching) vpiChanged(obj);
 }
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------

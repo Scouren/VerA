@@ -626,6 +626,44 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
   uint32_t nameTok = ast.mainToken(NodeId(call));
   if (kind(call) == NodeKind::Call && tokKind(nameTok) == TK::SystemIdentifier) {
     std::string_view name = tokText(nameTok);
+    if (const UserSys* u = userSystf(name)) {
+      // A system task or function of a VPI application (27.34). Its arguments are bound
+      // but evaluated only when the application reads them (26.6.19).
+      std::vector<uint32_t> bound;
+      bool saved = sysTaskArgs;
+      sysTaskArgs = true;
+      for (uint32_t a : args) {
+        if (kind(unwrap(a)) == NodeKind::EmptyArg) {
+          Expr ex;
+          ex.op = EOp::Empty;
+          ex.node = a;
+          bound.push_back(addExpr(ex));
+          continue;
+        }
+        uint32_t x = bindSelf(scope, a, false);
+        bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
+      }
+      sysTaskArgs = saved;
+      uint32_t list = addExtra(bound);
+      if (u->isFunction) {   // a function enabled as a task: called, its value dropped
+        Expr e;
+        e.op = EOp::SysCall;
+        e.a = kUserSys | u->index;
+        e.b = list;
+        e.c = call;
+        e.node = call;
+        e.width = u->width;
+        e.flags = u->flags;
+        uint32_t x = addExpr(e);
+        userCallSite(scope, call, u->index, x);
+        emit(code, SOp::Eval, scope, node, 0, x);
+        emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);
+        return;
+      }
+      uint32_t site = vpiTaskSite(scope, call, u->index, list);
+      emit(code, SOp::SysTask, scope, node, kUserSys | u->index, list, site);
+      return;
+    }
     uint32_t id = sysTaskId(name);
     if (id == kNone32) {
       if (sysFuncId(name) != kNone32) {

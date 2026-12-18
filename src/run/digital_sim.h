@@ -46,6 +46,8 @@ using TK = TokenKind;
 
 // ---- the elaborated design (elab/design.h) ------------------------------------------------------------
 using elab::Dim;
+using elab::dimAt;
+using elab::pushDim;
 using elab::EOp;
 using elab::Entity;
 using elab::Expr;

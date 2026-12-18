@@ -569,11 +569,11 @@ bool Elaborator::evalRange(uint32_t scope, uint32_t rangeNode, Dim& out) {
   bool ok = constInt(scope, ast.lhs(NodeId(rangeNode)), l, "a range bound");
   ok = constInt(scope, ast.rhs(NodeId(rangeNode)), r, "a range bound") && ok;
   if (!ok) return false;
-  if (l > INT32_MAX || l < INT32_MIN || r > INT32_MAX || r < INT32_MIN || (l > r ? l - r : r - l) >= (1ll << 26)) {
+  if ((l > r ? (I128)l - r : (I128)r - l) >= (1ll << 26)) {
     err(DiagId::DigBadRange, rangeNode).arg("the bounds " + std::to_string(l) + " and " + std::to_string(r) + " are outside what this simulator supports");
     return false;
   }
-  out = Dim{static_cast<int32_t>(l), static_cast<int32_t>(r)};
+  out = Dim{l, r};
   return true;
 }
 
@@ -860,7 +860,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.typed = true;
       uint32_t w = type == TK::KwInteger ? 32 : 64;
       p.isSigned = type == TK::KwInteger;
-      p.range = Dim{static_cast<int32_t>(w) - 1, 0};
+      p.range = Dim{static_cast<int64_t>(w) - 1, 0};
       p.hasRange = true;
       p.value = v.isReal ? lv::fromReal(v.r, w) : lv::resize(v.v, w, valueSigned);
     } else if (hasRange) {
@@ -878,7 +878,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.value = v.v;
       p.isSigned = isSigned || valueSigned;
       p.isString = valueString;
-      p.range = Dim{static_cast<int32_t>(v.v.width()) - 1, 0};
+      p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;
     uint32_t id = static_cast<uint32_t>(params.size());

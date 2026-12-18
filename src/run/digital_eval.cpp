@@ -96,9 +96,7 @@ void Sim::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
       break;
     case LOp::IdxPart:
       if (evalInt(l.a, i)) {
-        bool descending = o.range.left >= o.range.right;
-        int64_t lowIndex = l.b ? i - int64_t(l.width) + 1 : i, highIndex = lowIndex + int64_t(l.width) - 1;
-        r.lo = descending ? lowIndex - o.range.right : int64_t(o.range.right) - highIndex;
+        r.lo = o.range.indexedLow(i, l.width, l.b != 0);
       } else {
         r.valid = false;
       }

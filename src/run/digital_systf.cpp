@@ -114,9 +114,7 @@ bool Sim::assignToArg(uint32_t expr, const Value& v) {
       if (base.op != EOp::Read) return false;
       int64_t index = 0;
       if (!evalInt(e.b, index)) return true;
-      Dim d;
-      d.left = static_cast<int32_t>(extra[e.c]);
-      d.right = static_cast<int32_t>(extra[e.c + 1]);
+      Dim d = dimAt(extra, e.c);
       int64_t off = d.offset(index);
       if (off < 0) return true;
       store(base.a, 0, off, 1);
@@ -403,11 +401,6 @@ Value Sim::evalSysCall(const Expr& e) {
     r.isReal = true;
     r.r = d;
     return r;
-  };
-  auto realArg = [&](uint32_t i) -> double {
-    if (!present(i)) return 0.0;
-    uint32_t x = arg(i);
-    return exprs[x].isReal() ? evalReal(x) : lv::toReal(evalVec(x), exprs[x].isSigned());
   };
   auto intArg = [&](uint32_t i) -> int32_t {
     int64_t v = 0;

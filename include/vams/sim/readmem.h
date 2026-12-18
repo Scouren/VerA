@@ -18,7 +18,8 @@ struct ReadmemItem {
   uint32_t line = 1;
 };
 
-// Parses `text`. Returns "" or a description of the first error (with its line).
+// Parses `text`. Returns "" or a description of the first error (with its line); the
+// items before the error are in `items`.
 std::string parseReadmem(std::string_view text, bool hex, uint32_t width, std::vector<ReadmemItem>& items);
 
 }  // namespace vams::sim

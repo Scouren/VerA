@@ -239,7 +239,6 @@ bool ConstEval::writeLhs(uint32_t scope, uint32_t lhs, const Value& v) {
     TK op = el_.tokKind(el_.ast.mainToken(NodeId(rangeNode)));
     uint32_t pair = el_.ast.rhs(NodeId(rangeNode));
     uint32_t first = el_.ast.extra[pair], second = el_.ast.extra[pair + 1];
-    bool descending = d.range.left >= d.range.right;
     int64_t lo = 0, w = 0;
     if (op == TK::Colon) {
       int64_t msb = 0, lsb = 0;
@@ -247,8 +246,8 @@ bool ConstEval::writeLhs(uint32_t scope, uint32_t lhs, const Value& v) {
         failed = true;
         return false;
       }
-      lo = descending ? lsb - d.range.right : int64_t(d.range.right) - lsb;
-      w = (msb > lsb ? msb - lsb : lsb - msb) + 1;
+      lo = d.range.partLow(lsb);
+      w = static_cast<int64_t>(std::min<I128>((msb > lsb ? (I128)msb - lsb : (I128)lsb - msb) + 1, 1 << 26));
     } else {
       if (!el_.constInt(scope, second, w, "the width of an indexed part-select")) {
         failed = true;
@@ -258,8 +257,7 @@ bool ConstEval::writeLhs(uint32_t scope, uint32_t lhs, const Value& v) {
       uint32_t e = bound(scope, first, 0, false, kSelf);
       if (failed) return false;
       if (!evalInt(e, ix)) return true;
-      int64_t lowIndex = op == TK::MinusColon ? ix - w + 1 : ix, highIndex = lowIndex + w - 1;
-      lo = descending ? lowIndex - d.range.right : int64_t(d.range.right) - highIndex;
+      lo = w > 0 && w <= (1 << 26) ? d.range.indexedLow(ix, static_cast<uint32_t>(w), op == TK::MinusColon) : 0;
     }
     if (w <= 0) return true;
     LogicVec part = v.isReal ? lv::fromReal(v.r, static_cast<uint32_t>(w)) : lv::resize(v.v, static_cast<uint32_t>(w), false);

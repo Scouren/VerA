@@ -270,8 +270,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
       return errorExpr(node);
     }
     e.c = static_cast<uint32_t>(extra.size());
-    extra.push_back(static_cast<uint32_t>(range.left));
-    extra.push_back(static_cast<uint32_t>(range.right));
+    pushDim(extra, range);
     e.node = node;
     return addExpr(e);
   }
@@ -287,7 +286,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
                                                         std::to_string(range.left) + ":" + std::to_string(range.right) + "] (IEEE 1364-2005 5.2.1)");
       return errorExpr(node);
     }
-    int64_t lo = descending ? lsb - range.right : int64_t(range.right) - lsb;
+    int64_t lo = range.partLow(lsb);
     uint64_t w = static_cast<uint64_t>(msb > lsb ? msb - lsb : lsb - msb) + 1;
     if (w > (1u << 26)) {
       err(DiagId::DigBadSelect, rangeNode).arg(name).arg("the part-select is too wide");
@@ -297,7 +296,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
     e.op = EOp::PartSel;
     e.width = static_cast<uint32_t>(w);
     e.a = base;
-    e.b = static_cast<uint32_t>(static_cast<int32_t>(lo));
+    e.b = static_cast<uint32_t>(static_cast<int32_t>(std::clamp<int64_t>(lo, INT32_MIN / 2, INT32_MAX / 2)));
     e.node = node;
     return addExpr(e);
   }
@@ -314,8 +313,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
   e.a = base;
   e.b = bindExpr(scope, first, 0, constant);
   e.c = static_cast<uint32_t>(extra.size());
-  extra.push_back(static_cast<uint32_t>(range.left));
-  extra.push_back(static_cast<uint32_t>(range.right));
+  pushDim(extra, range);
   extra.push_back(op == TK::MinusColon ? 1 : 0);
   e.node = node;
   return addExpr(e);
@@ -408,7 +406,7 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));
-      Dim range = p.hasRange ? p.range : Dim{static_cast<int32_t>(p.value.width()) - 1, 0};
+      Dim range = p.hasRange ? p.range : Dim{static_cast<int64_t>(p.value.width()) - 1, 0};
       return selectOf(scope, c, range, true, comps, used, rangeNode, node, nameText, constant);
     }
     case Entity::GenvarValue:
@@ -528,6 +526,11 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant) {
     bound.push_back(exprs[x].isReal() ? x : finish(x));
   }
   sysTaskArgs = savedArgs;
+  {
+    uint32_t before = sink().errorCount();
+    checkSystemCall(node, id, bound);
+    if (sink().errorCount() != before) return errorExpr(node);
+  }
   Expr e;
   e.op = EOp::SysCall;
   e.a = id;

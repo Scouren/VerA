@@ -56,10 +56,16 @@ void Sim::readmem(const Instr& in, bool hex) {
   std::string text = ss.str();
   std::vector<sim::ReadmemItem> items;
   std::string why = sim::parseReadmem(text, hex, o.width, items);
-  if (!why.empty()) {
-    runTimeError(in.node, "`" + task + "`: `" + name + "`: " + why);
-    return;
-  }
+  struct Report {   // a malformed file is reported once the words before the error are loaded
+    Sim& s;
+    const Instr& in;
+    std::string text;
+    ~Report() {
+      if (!text.empty()) s.runTimeError(in.node, text);
+    }
+  } report{*this, in, why.empty() ? std::string() : "`" + task + "`: `" + name + "`: " + why};
+  bool addressed = false;
+  for (const sim::ReadmemItem& it : items) addressed = addressed || it.isAddress;
   int64_t step = start <= finish ? 1 : -1;
   int64_t addr = start, words = 0;
   bool done = false;
@@ -76,8 +82,8 @@ void Sim::readmem(const Instr& in, bool hex) {
       continue;
     }
     if (done) {
-      runTimeWarning(in.node, "`" + task + "`: `" + name + "` has more words than the address range [" + std::to_string(start) + ":" + std::to_string(finish) + "] holds");
-      return;
+      ++words;   // counted for the warning below; nothing is written outside the range
+      continue;
     }
     int64_t off = d.offset(addr);
     if (off >= 0) {
@@ -90,8 +96,10 @@ void Sim::readmem(const Instr& in, bool hex) {
     if (addr == finish) done = true;
     else addr += step;
   }
-  if (hasFinish && !done && words > 0)
-    runTimeWarning(in.node, "`" + task + "`: `" + name + "` has fewer words than the address range [" + std::to_string(start) + ":" + std::to_string(finish) + "]");
+  int64_t span = (finish >= start ? finish - start : start - finish) + 1;
+  if (!addressed && why.empty() && words != span)
+    runTimeWarning(in.node, "`" + task + "`: `" + name + "` holds " + std::to_string(words) + " word(s) for the " + std::to_string(span) +
+                                " of the address range [" + std::to_string(start) + ":" + std::to_string(finish) + "] (IEEE 1364-2005 17.2.9)");
 }
 
 // $fgetc, $ungetc, $fgets, $fscanf, $sscanf, $fread, $ftell, $fseek, $rewind, $feof, $ferror.

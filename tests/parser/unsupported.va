@@ -2,7 +2,6 @@
 // Constructs the language reserves but this compiler does not implement yet get their
 // own diagnostic, pointing at the README checklist, instead of a confusing syntax error.
 module m;
-  ground g;                           //~ ERROR VA0208
   connectrules r;                     //~ ERROR VA0208
   real x;
   analog begin

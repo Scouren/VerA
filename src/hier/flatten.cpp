@@ -423,6 +423,9 @@ class Flattener {
       case NodeKind::Ident:
         if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
         return;
+      case NodeKind::PortBranch:   // `I(<p>)`: p as the flat module names it (a port of the top, or a net aliased to one, LRM 9.20)
+        if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
+        return;
       case NodeKind::Member: {
         std::vector<elab::Elaborator::PathComp> comps;
         el.flattenPath(node, comps);
@@ -919,6 +922,14 @@ class Flattener {
       repl_[a].push_back(Repl{b, [this, given, a](size_t) { intLit(given, a); }});
       return true;
     }
+    if (s == "$analog_node_alias" || s == "$analog_port_alias") {   // resolved by resolveAliases
+      auto it = aliasCalls_.find({scope, node});
+      if (it == aliasCalls_.end()) return false;   // under a condition: sema answers 0
+      int64_t v = it->second;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, v, a](size_t) { intLit(v, a); }});
+      return true;
+    }
     if (s == "$port_connected" && !isTop && ast.list(n).size() == 1) {
       uint32_t arg = ast.list(n)[0];
       if (ast.kind(NodeId(arg)) != NodeKind::Ident) return false;
@@ -967,7 +978,170 @@ class Flattener {
   }
   // The discipline a declaration contributes to its net: a primitive's ports take the
   // discipline of the net (E.3.2.2), or the instance's port_discipline attribute (E.3.2.1).
+  // Out-of-context declarations (LRM 3.10, F.2): `electrical inst.net;` in a parent gives
+  // the instance's net that discipline, over the one the net declares.
+  std::unordered_map<uint32_t, Symbol> oocDisc_;   // object -> discipline
+  // Hierarchical nodesets (LRM 3.6.3.2, F.2.1): `electrical inst.net = v;`. The one written
+  // highest in the hierarchy wins over the others and over the net's own nodeset.
+  struct OocNodeset {
+    uint32_t obj, value, scope;
+  };
+  std::vector<OocNodeset> oocNodesetDecls_;
+  std::unordered_map<uint32_t, OocNodeset> oocNodeset_;   // class representative -> the winning one
+  uint32_t scopeDepth(uint32_t s) const {
+    uint32_t k = 0;
+    for (; d.scopes[s].parent != kNone32; s = d.scopes[s].parent) ++k;
+    return k;
+  }
+  void resolveOocNodesets() {
+    for (const OocNodeset& o : oocNodesetDecls_) {
+      uint32_t rep = netTarget(o.obj).obj;
+      auto [it, fresh] = oocNodeset_.emplace(rep, o);
+      if (!fresh && scopeDepth(o.scope) < scopeDepth(it->second.scope)) it->second = o;
+    }
+  }
+  static bool oocName(const Ast& a, NodeId x) {
+    if (a.kind(x) == NodeKind::Member) return true;
+    return a.kind(x) == NodeKind::Declarator && a.list(x).size() == 2 && a.kind(NodeId(a.list(x)[0])) == NodeKind::Member;
+  }
+  void readOutOfContext() {
+    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+      const elab::Scope& sc = d.scopes[s];
+      if (sc.kind != elab::ScopeKind::Module) continue;
+      for (uint32_t item : ModuleView{ast, NodeId(sc.defNode)}.children()) {
+        uint32_t node = el.unwrap(item);
+        if (ast.kind(NodeId(node)) != NodeKind::NetDecl) continue;
+        Symbol disc = el.tokSym(ast.mainToken(NodeId(node)));
+        for (uint32_t ch : ast.list(NodeId(node))) {
+          NodeId x(ch);
+          if (!oocName(ast, x)) continue;
+          uint32_t value = ast.kind(x) == NodeKind::Declarator && ast.list(x).size() > 1 ? ast.list(x).back() : 0;
+          if (ast.kind(x) == NodeKind::Declarator) x = NodeId(ast.list(x)[0]);
+          std::vector<uint32_t> toks;   // inst, ..., net
+          for (NodeId m = x; ast.kind(m) == NodeKind::Member || ast.kind(m) == NodeKind::Ident; m = ast.kind(m) == NodeKind::Member ? ast.lhsNode(m) : NodeId()) {
+            toks.insert(toks.begin(), ast.mainToken(m));
+            if (ast.kind(m) == NodeKind::Ident) break;
+          }
+          uint32_t cur = s, obj = kNone32;
+          for (size_t k = 0; k < toks.size(); ++k) {
+            elab::Entity e = d.member(cur, el.tokSym(toks[k]));
+            if (k + 1 < toks.size()) {
+              if (e.kind != elab::Entity::Scope) break;
+              cur = e.id;
+            } else if (e.kind == elab::Entity::Object && d.objects[e.id].kind == elab::ObjKind::Net) {
+              obj = e.id;
+            }
+          }
+          if (obj == kNone32) {
+            rule(x.v, "the out-of-context declaration `" + std::string(el.tokText(toks.front())) + "...` names no net of an instance of this module (LRM 3.10)");
+            continue;
+          }
+          if (value) oocNodesetDecls_.push_back(OocNodeset{obj, value, s});
+          auto [it, fresh] = oocDisc_.emplace(obj, disc);
+          if (!fresh && it->second != disc)
+            rule(x.v, "net `" + std::string(c.strings.str(d.objects[obj].name)) + "` is given two disciplines by out-of-context declarations, `" + std::string(c.strings.str(it->second)) + "` and `" +
+                          std::string(c.strings.str(disc)) + "` (LRM 7.4.4)");
+        }
+      }
+    }
+  }
+  // $analog_node_alias / $analog_port_alias (LRM 9.20) in analog initial blocks: the call's
+  // value per (scope, call node), and the nets they join to the node the path names.
+  std::map<std::pair<uint32_t, uint32_t>, int64_t> aliasCalls_;
+  void aliasCallsIn(uint32_t scope, uint32_t node, std::vector<std::pair<uint32_t, Alias>>& joins) {
+    if (!node) return;
+    NodeId n(node);
+    NodeKind k = ast.kind(n);
+    if (k == NodeKind::If || k == NodeKind::IfElse) {   // a constant condition picks its arm; another: neither is resolved
+      IfView v{ast, n};
+      elab::Value cv;
+      ++el.quiet;
+      bool known = el.constValue(scope, v.cond().v, cv, true);
+      --el.quiet;
+      if (!known) return;
+      bool taken = cv.isReal ? cv.r != 0.0 : lv::truth(cv.v) == Bit::One;
+      aliasCallsIn(scope, taken ? v.thenStmt().v : v.elseStmt().v, joins);
+      return;
+    }
+    if (k == NodeKind::Call && ts.kind(ast.mainToken(n)) == TK::SystemIdentifier) {
+      std::string_view fn = el.tokText(ast.mainToken(n));
+      std::span<const uint32_t> args = ast.list(n);
+      if ((fn == "$analog_node_alias" || fn == "$analog_port_alias") && args.size() == 2) {
+        int64_t result = 0;
+        uint32_t a0 = el.unwrap(args[0]), a1 = el.unwrap(args[1]);
+        elab::Entity local = ast.kind(NodeId(a0)) == NodeKind::Ident ? d.member(scope, el.tokSym(ast.mainToken(NodeId(a0)))) : elab::Entity{};
+        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && !d.objects[local.id].hasRange &&
+            ast.kind(NodeId(a1)) == NodeKind::StringLit) {
+          std::string path(el.tokText(ast.mainToken(NodeId(a1))));
+          path = path.size() >= 2 ? path.substr(1, path.size() - 2) : std::string();
+          if (path.starts_with("$root.")) path = path.substr(6);
+          std::vector<std::string> comps;
+          for (size_t at = 0; at <= path.size();) {
+            size_t dot = path.find('.', at);
+            comps.push_back(path.substr(at, dot == std::string::npos ? std::string::npos : dot - at));
+            if (dot == std::string::npos) break;
+            at = dot + 1;
+          }
+          // The first component is the top-level module; then instances; then the net
+          // (a scalar, or an element `bus[k]` of a vector).
+          uint32_t cur = kNone32, obj = kNone32;
+          int64_t index = -1;
+          for (uint32_t t : d.topScopes)
+            if (comps.size() >= 2 && (comps[0] == c.strings.str(d.scopes[t].name) || comps[0] == c.strings.str(d.scopes[t].moduleName))) cur = t;
+          bool ok = cur != kNone32;
+          for (size_t i = 1; ok && i < comps.size(); ++i) {
+            std::string nm = comps[i];
+            if (i + 1 < comps.size()) {
+              elab::Entity e = d.member(cur, c.strings.intern(nm));
+              ok = e.kind == elab::Entity::Scope;
+              if (ok) cur = e.id;
+              continue;
+            }
+            if (size_t br = nm.find('['); br != std::string::npos && nm.back() == ']') {
+              index = std::strtoll(nm.c_str() + br + 1, nullptr, 10);
+              nm = nm.substr(0, br);
+            }
+            elab::Entity e = d.member(cur, c.strings.intern(nm));
+            ok = e.kind == elab::Entity::Object && d.objects[e.id].kind == elab::ObjKind::Net;
+            if (ok) obj = e.id;
+          }
+          if (ok) {
+            const elab::Decl& t = d.objects[obj];
+            if (t.hasRange != (index >= 0)) ok = false;   // a whole vector, or a bit of a scalar
+            if (ok && index >= 0 && (index < std::min(t.range.left, t.range.right) || index > std::max(t.range.left, t.range.right))) ok = false;
+            if (ok && fn == "$analog_port_alias" && !t.isPort) ok = false;
+            Symbol dl = declDisc(local.id), dt = declDisc(obj);
+            if (ok && dl.valid() && dt.valid() && !compatible(dl, dt)) ok = false;
+            if (ok && netTarget(obj).obj == netTarget(local.id).obj) ok = false;
+          }
+          if (ok) {
+            result = 1;
+            joins.emplace_back(local.id, Alias{obj, index});   // the last call for a net wins
+          }
+        }
+        aliasCalls_[{scope, node}] = result;
+        return;
+      }
+    }
+    ast.forEachChild(n, [&](NodeId ch) { aliasCallsIn(scope, ch.v, joins); });
+  }
+  void resolveAliases() {
+    std::vector<std::pair<uint32_t, Alias>> joins;
+    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+      const elab::Scope& sc = d.scopes[s];
+      if (sc.kind != elab::ScopeKind::Module) continue;
+      for (uint32_t item : ModuleView{ast, NodeId(sc.defNode)}.children()) {
+        uint32_t node = el.unwrap(item);
+        if (ast.kind(NodeId(node)) == NodeKind::AnalogBlock && ts.kind(ast.mainToken(NodeId(node)) + 1) == TK::KwInitial) aliasCallsIn(s, ast.lhs(NodeId(node)), joins);
+      }
+    }
+    std::unordered_map<uint32_t, Alias> last;
+    for (const auto& [local, target] : joins) last[local] = target;
+    for (const auto& [local, target] : last)
+      if (alias_[local].obj == kNone32) alias_[local] = target;
+  }
   Symbol declDisc(uint32_t obj) const {
+    if (auto it = oocDisc_.find(obj); it != oocDisc_.end()) return it->second;
     const elab::Decl& o = d.objects[obj];
     if (o.isPort && isPrimitive(o.scope)) {
       if (auto pp = primPortAttr_.find(obj); pp != primPortAttr_.end()) return pp->second;
@@ -1438,6 +1612,7 @@ bool Flattener::compatible(Symbol a, Symbol b) const {
 bool Flattener::bindPorts() {
   bool ok = true;
   alias_.assign(d.objects.size(), Alias{});
+  readOutOfContext();
   for (uint32_t s = 0; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
     if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0) continue;
@@ -1526,6 +1701,7 @@ bool Flattener::bindPorts() {
     }
   }
   if (!ok) return false;
+  resolveAliases();
   // The discipline of each net class: the representative's own, else one of its members'.
   std::unordered_set<uint32_t> primitiveClass;   // classes with a primitive's port: electrical when nothing else says (E.3.2.2)
   for (uint32_t o = 0; o < d.objects.size(); ++o) {
@@ -1535,6 +1711,7 @@ bool Flattener::bindPorts() {
     Symbol disc = declDisc(o);
     if (!disc.valid()) continue;
     Alias t = netTarget(o);
+    if (oocDisc_.count(o)) continue;   // an out-of-context declaration decides the class (below)
     auto [it, fresh] = classDisc_.emplace(t.obj, disc);
     if (!fresh && !compatible(it->second, disc)) {
       sink().report(DiagId::HierPortDiscipline, el.span(decl.node)).arg(c.strings.str(decl.name)).arg(c.strings.str(d.scopes[d.scopes[decl.scope].module].name))
@@ -1546,6 +1723,8 @@ bool Flattener::bindPorts() {
     // representative's own.
     if (strength(disc) > strength(it->second) || (t.obj == o && strength(disc) == strength(it->second))) it->second = disc;
   }
+  for (const auto& [o, disc] : oocDisc_) classDisc_[netTarget(o).obj] = disc;
+  resolveOocNodesets();
   for (uint32_t rep : primitiveClass) classDisc_.emplace(rep, c.strings.intern("electrical"));
   return ok;
 }
@@ -1573,6 +1752,19 @@ void Flattener::netDecl(uint32_t obj, uint32_t locTok) {
     intLit(dim.right, locTok);
     push(TK::RBracket, locTok);
   }
+  // A nodeset (LRM 3.6.3.2): `electrical n = v;` keeps its value, read in the net's scope;
+  // a hierarchical one wins.
+  if (auto h = oocNodeset_.find(obj); h != oocNodeset_.end()) {
+    push(TK::Assign, locTok);
+    copyNode(h->second.value, h->second.scope, ast.firstToken(NodeId(h->second.value)), ast.lastToken(NodeId(h->second.value)));
+  } else if (ast.kind(NodeId(o.node)) == NodeKind::NetDecl)
+    for (uint32_t ch : ast.list(NodeId(o.node))) {
+      NodeId x(ch);
+      if (ast.kind(x) != NodeKind::Declarator || el.tokSym(ast.mainToken(x)) != o.name || ast.list(x).empty()) continue;
+      uint32_t v = ast.list(x).back();
+      push(TK::Assign, locTok);
+      copyNode(v, o.scope, ast.firstToken(NodeId(v)), ast.lastToken(NodeId(v)));
+    }
   push(TK::Semi, locTok);
 }
 
@@ -1723,6 +1915,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
       if (pass == Pass::Nets && isTopScope) copyNode(node, scope, itemStart(node), itemEnd(node));
       return;
     case NodeKind::NetDecl:
+      if (std::ranges::all_of(ast.list(n), [&](uint32_t ch) { return ast.kind(NodeId(ch)) == NodeKind::Range || oocName(ast, NodeId(ch)); })) return;   // out of context: read by bindPorts
       if (pass == Pass::Nets && isTopScope) {
         // The discipline the class resolved to, when every net of the declaration has it.
         uint32_t discTok = ast.mainToken(n);
@@ -1740,7 +1933,31 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         }
         repl_.clear();
         collect(node, scope);
-        if (same && resolved.valid() && resolved != declared) {
+        // A hierarchical nodeset written at the top replaces the net's own (raw tokens: the
+        // top's names are the flat module's).
+        for (uint32_t id : ast.list(n)) {
+          NodeId x(id);
+          if (ast.kind(x) != NodeKind::Ident && ast.kind(x) != NodeKind::Declarator) continue;
+          elab::Entity e = d.member(scope, el.tokSym(ast.mainToken(x)));
+          if (e.kind != elab::Entity::Object) continue;
+          auto h = oocNodeset_.find(e.id);
+          if (h == oocNodeset_.end() || h->second.scope != top_) continue;
+          uint32_t va = ast.firstToken(NodeId(h->second.value)), vb = ast.lastToken(NodeId(h->second.value));
+          uint32_t nameTok = ast.mainToken(x);
+          if (ast.kind(x) == NodeKind::Ident) {
+            repl_[nameTok].push_back(Repl{nameTok, [this, nameTok, va, vb](size_t) {
+              copy(nameTok);
+              push(TK::Assign, nameTok);
+              for (uint32_t t = va; t <= vb; ++t) copy(t);
+            }});
+          } else if (ast.list(x).size() >= 1) {
+            NodeId v(ast.list(x).back());
+            repl_[ast.firstToken(v)].insert(repl_[ast.firstToken(v)].begin(), Repl{ast.lastToken(v), [this, va, vb](size_t) {
+              for (uint32_t t = va; t <= vb; ++t) copy(t);
+            }});
+          }
+        }
+        if (same && resolved.valid() && resolved != declared && ts.kind(discTok) != TK::KwGround) {
           std::string nm(c.strings.str(resolved));
           repl_[discTok].insert(repl_[discTok].begin(), Repl{discTok, [this, nm, discTok](size_t) { name(nm, discTok); }});
         }

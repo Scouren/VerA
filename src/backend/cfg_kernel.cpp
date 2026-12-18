@@ -151,6 +151,7 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::FlowProbeKeyed:
         if (!pointForm) return "several branches over one pair of nets (LRM 3.12)";
         break;
+      case AOp::ContribIndirect: return "an indirect branch assignment (LRM 5.6.7)";
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -620,6 +621,7 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
+      case AOp::ContribIndirect:   // refused by cfgKernelGap
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1889,6 +1891,7 @@ class CfgFn {
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
+      case AOp::ContribIndirect: return fail("an indirect branch assignment");   // refused by cfgKernelGap
       case AOp::Count_:
       case AOp::None_: return;
     }

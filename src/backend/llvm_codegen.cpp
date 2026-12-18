@@ -477,6 +477,7 @@ class KernelFn {
       case AOp::FlowProbe:
       case AOp::ContribKeyed:
       case AOp::FlowProbeKeyed:
+      case AOp::ContribIndirect:
       case AOp::CallN:
       case AOp::CallOp:
       case AOp::Load:

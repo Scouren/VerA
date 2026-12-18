@@ -18,7 +18,7 @@ module calln(a, b, c);
     z = V(c);
     I(a) <+ sinh(x) + cosh(y) + asin(x) + acos(x) + atanh(x) + 1m * $vt($temperature + 10.0 * x);
     I(b) <+ atan2(x, z) + hypot(y, y) + asinh(z) + acosh(z + x) + ln1p(x) + expm1(y) + hypot(x, z);
-    I(c) <+ floor(z) + ceil(x * 10.0) + $rtoi(z * 3.0) + $itor($clog2(1000)) * x + $abstime * z + $realtime + $mfactor * y;
+    I(c) <+ floor(z) + ceil(x * 10.0) + $rtoi(z * 3.0) + $itor($clog2(1000)) * x + $abstime * z + $abstime + $mfactor * y;
     I(a, c) <+ pow(abs(x) + 1.0, y) + min(x, z) * max(y, z) + (x % 0.3) + $temperature * 1u;
   end
 endmodule

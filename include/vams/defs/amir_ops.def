@@ -61,6 +61,7 @@ AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a br
 AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
 AOP(ContribKeyed,     "contrib_keyed",     U, U, V, Effect)  // a contribution to keyed branch A (AmirModule::keyed): B = 1 flow, 0 potential; C = value
 AOP(FlowProbeKeyed,   "flow_probe_keyed",  U, X, X, Pure)    // the flow of keyed branch A, a flow source: everything contributed to it in this evaluation
+AOP(ContribIndirect,  "contrib_indirect",  N, N, V, Effect)  // V(pos, neg) : f == g (LRM 5.6.7): the branch's flow unknown has the equation value = f - g = 0
 AOP(CallN,            "calln",             B, O, X, Value)   // a built-in of any arity over an argument list (class MathN, SysFunc, Noise); Value: $simparam can fail, so a call is never removed
 AOP(CallOp,           "callop",            B, O, S, Value)   // an analog operator or event function with its state slot: idt, transition, cross, ...
 AOP(Load,             "load",              M, O, X, Value)   // a memory variable (AmirModule::memory), optionally indexed

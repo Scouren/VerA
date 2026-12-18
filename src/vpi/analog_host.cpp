@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "vams/sim/testbench.h"
+
 namespace vams::vpi {
 namespace {
 
@@ -289,5 +291,60 @@ class AnalogHost final : public Host, public RunObserver {
 }  // namespace
 
 std::unique_ptr<RunObserver> makeAnalogHost() { return std::make_unique<AnalogHost>(); }
+
+std::string bannerTestbench(const std::string& app, std::string& err) {
+  std::string lines;
+  int analyses = 0;
+  for (size_t at = 0, lineNo = 1; at < app.size(); ++lineNo) {
+    size_t eol = app.find('\n', at);
+    std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+    at = eol == std::string::npos ? app.size() : eol + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t p = line.find_first_not_of(" \t");
+    if (p == std::string::npos || line.compare(p, 2, "*!") != 0) continue;
+    std::vector<std::string> w;
+    for (size_t i = p + 2; i < line.size();) {
+      size_t b = line.find_first_not_of(" \t", i);
+      if (b == std::string::npos) break;
+      size_t e = line.find_first_of(" \t", b);
+      w.push_back(line.substr(b, e == std::string::npos ? std::string::npos : e - b));
+      i = e == std::string::npos ? line.size() : e;
+    }
+    if (w.empty() || w[0] == "design" || w[0] == "expect" || w[0] == "library" || w[0] == "instances" || w[0] == "external") continue;
+    auto bad = [&](const std::string& why) {
+      err += "line " + std::to_string(lineNo) + ": `*! " + line.substr(p + 2) + "`: " + why + "\n";
+      return std::string();
+    };
+    if (w[0] != "analysis") {
+      lines += "//!" + line.substr(p + 2) + "\n";
+      continue;
+    }
+    if (++analyses > 1) return bad("one analysis per run (EXTEND: several analyses in order)");
+    if (w.size() == 2 && w[1] == "op") {
+      lines += "//! analysis static\n//! solve\n";
+    } else if (w.size() >= 2 && w[1] == "tran") {
+      double start = 0, stop = 0, step = 0;
+      if (w.size() < 4 || w.size() > 5 || !parseTbNumber(w[2], start) || !parseTbNumber(w[3], stop) || (w.size() == 5 && !parseTbNumber(w[4], step)))
+        return bad("the form is `tran <start> <stop> [<max step>]`");
+      if (!(start >= 0) || !(stop > start) || !(step >= 0)) return bad("a window forward from 0 and a step that is not negative");
+      if (step == 0) step = (stop - start) / 50.0;
+      double n = std::ceil((stop - start) / step - 1e-9);
+      if (!(n <= 1e6)) return bad("more than a million steps");
+      lines += "//! analysis tran\n//! solve\n//! time ";
+      char buf[40];
+      for (size_t k = 0; k <= static_cast<size_t>(n); ++k) {
+        double t = k == static_cast<size_t>(n) ? stop : start + static_cast<double>(k) * step;
+        std::snprintf(buf, sizeof buf, "%s%.17g", k ? ", " : "", t);
+        lines += buf;
+      }
+      lines += "\n";
+    } else if (w.size() == 5 && w[1] == "ac") {
+      lines += "//! analysis ac\n//! solve\n";   // EXTEND: the frequency sweep (the reference runner reports frequency 0)
+    } else {
+      return bad("the analyses are `op`, `tran <start> <stop> [<max step>]` and `ac <fstart> <fstop> <points>`");
+    }
+  }
+  return lines;
+}
 
 }  // namespace vams::vpi

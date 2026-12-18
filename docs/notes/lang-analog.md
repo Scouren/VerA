@@ -191,6 +191,8 @@ so a rejected iteration or step needs no explicit revert.
 
 | `callop $table_model, args, S` (Impure with state and derivative, analog3) | LRM 9.21 table lookup: args (N, mode, M, inputs, file or arrays, control) as `vams_arg`; result derivative = sum partials[3+k] * d(input k) | hist: the data captured at the site's first executed call | as every operator site (the capture is committed on accept) | `vams_op_table_model` (src/sim/table_model.cpp); a failure goes to the context's `failure` |
 
+| `contrib_indirect pos, neg, v` (analog3) | `V/I(pos,neg) : f == g` (LRM 5.6.7): v = f - g is the equation (row) of the branch's flow unknown, which enters the node rows of pos/neg | none | - | interpreter (`contributeIndirect`, `finishRun` mode 3); refused by `cfgKernelGap` |
+
 ### Parameter set-up code
 
 `AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,

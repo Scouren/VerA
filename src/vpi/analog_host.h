@@ -20,4 +20,14 @@ namespace vams::vpi {
 
 std::unique_ptr<RunObserver> makeAnalogHost();   // attaches itself to Vpi::get() in begin()
 
+// The testbench a VPI application's banner gives an analog run (`vamsc --vpi-testbench`):
+// its ` *! ` lines as `//!` directives. The banner forms of the suite's VPI applications
+// (VerA's) become the reference runner's: `*! analysis op` a solved operating point,
+// `*! analysis tran <start> <stop> [<max step>]` a solved transient on a grid of
+// <max step> (default (stop - start)/50), `*! analysis ac <fstart> <fstop> <points>`
+// an ac analysis. `design`, `expect`, `library`, `instances` and `external` are the
+// harness's and are dropped. Empty: the banner has no testbench line. On an error
+// `err` names the line.
+std::string bannerTestbench(const std::string& app, std::string& err);
+
 }  // namespace vams::vpi

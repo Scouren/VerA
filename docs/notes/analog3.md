@@ -85,3 +85,72 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   spline (`C` end clamped S' = 0, else natural); extrapolation `C` the end value, `L`
   linear with the interpolant's end slope. Columns: one per control sub-string (`I`
   included), or N without sub-strings; the dependent is that count plus the selector.
+
+## Nature attributes of nets, nodesets, out-of-context declarations
+
+* `net.potential.attr` / `net.flow.attr` (LRM 3.6.1.3; parser: a Member whose main token
+  is `potential`/`flow`, then the attribute): `abstol` and `units` from the nature the
+  discipline binds (with the discipline's overrides), a user attribute from the
+  discipline's `potential.attr = v` override, else the nature's (or its parent's)
+  declaration, evaluated as a constant. `access`, `ddt_nature`, `idt_nature` are names,
+  not values: VA0317.
+* Nodesets (LRM 3.6.3.2): the parser makes `electrical n = v;` a Declarator child of the
+  NetDecl (an assignment pattern for a bus; a blank pattern element is an EmptyArg, VA0628
+  anywhere else). Sema stores `HNet::hasNodeset/nodeset` (a constant; per bus element);
+  `AmirDevice` gives the unknown `hasNodeset`, the runners start Newton there. Rules: a
+  list mixing names with and without nodesets, a nodeset on a discrete discipline
+  (VA0318), a non-constant value (VA0401). The elaborator ignores a NetDecl's nodeset (no
+  continuous assignment).
+* Out-of-context declarations (LRM 3.10, F.2): `electrical inst.net [= v];` (parser: a
+  Member chain, in a Declarator with a value). The flattener (`readOutOfContext`) gives
+  the instance's net that discipline (it decides the net class, over its own declaration;
+  two different ones on a net: VA1303); a value is a hierarchical nodeset: the one written
+  highest in the hierarchy wins, over the net's own. Such declarations are not copied into
+  the flat module. Not done for connect-module insertion (`src/mixed/connect.cpp`).
+
+## Indirect branch assignments (LRM 5.6.7)
+
+* Parser: `target : f == g;` is a Contribution whose main token is the `:` (its rhs the
+  `==` expression). Sema (`indirectStmt`): HIR `Contribute` with c = 1 and value `f - g`.
+  Rules: the target is `V(...)`/`I(...)` (VA0306); the left side of the equation is a
+  branch probe or ddt/idt of one, the right side any expression (VA0318); not under an
+  event control, a loop, a run-time condition or a condition that calls analysis()
+  (VA0625); a branch assigned indirectly takes no direct contribution (VA0306).
+* Lowering: the branch gets a flow unknown (as for a potential source) and
+  `contrib_indirect pos, neg, value`; the interpreter makes `value` the equation of that
+  unknown (BranchSum mode 3), its flow entering the node equations. The back end refuses
+  the op (cfgKernelGap: "an indirect branch assignment").
+
+## `ground` of a declared net; `$analog_node_alias`, `$analog_port_alias` (LRM 9.20)
+
+* `electrical g; ground g;`: the elaborator no longer declares `g` twice, and a `ground`
+  declaration names no discipline (`ground electrical g;` takes the Modifier's); the
+  flattener does not replace the `ground` keyword by a resolved discipline.
+* Sema (`aliasCall`): only in an analog initial block, not under a run-time condition,
+  the first argument a local scalar or vector net name (no select, not a port), the path a
+  string literal or string parameter, a path naming a local net that is itself aliased:
+  VA0318. Where the flattener has not resolved it the call is 0 (`calln`, no arguments).
+* Flattener (`resolveAliases`, before net classes are formed): for each instance, the
+  calls in its analog initial blocks (a constant `if` picks its arm; a run-time one hides
+  its calls): the path is `[$root.]top.inst...net` or `net[k]`; it resolves to 1 when it
+  names a scalar net (or one element of a vector) of a compatible discipline (a port for
+  `$analog_port_alias`) and the local net is a scalar; the local net then joins that node
+  (the last call for a net wins), and the call is replaced by its value. `I(<p>)` is
+  renamed like any name, so a net aliased to a top port reads that port's flow.
+  Not done: a whole local vector joined to a scalar node, re-resolution on a psweep of a
+  parameter the path depends on.
+
+## Legality rules added in M8
+
+`$fopen` type outside table 9-24, `$limit` with a numeric algorithm or too few arguments
+for pnjlim (4) / fetlim (3), `$discontinuity` degree not a constant integer >= -1,
+`$bound_step` negative, `ddx` with respect to a two-node potential, `final_step()` /
+`initial_step()` with empty parentheses (VA0622, VA0309); a real file descriptor, a real
+`$clog2` argument (VA0308); `$realtime` in the analog context, a declaration in an
+unnamed block, a null statement executed unconditionally, a parameter that hides an
+access function (`parameter real V` then `V(p)`), reading the potential and the flow of
+one probe branch (LRM 5.4.2; checked only in a module without other errors) (VA0318);
+an upper-case scan conversion (VA0604); an analog function without formals, with an
+untyped formal, or with a named block (VA0614); a branch from a net to itself (VA0306);
+an untyped parameter with a string default (VA0308). `tests/backend/point_calln.va`
+reads `$abstime` where it read `$realtime`.

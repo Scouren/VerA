@@ -1,0 +1,16 @@
+//@ args: --run
+// Indirect branch assignments (LRM 5.6.7): each is the equation of its branch's flow
+// unknown, so three of them solve a linear system together.
+//! solve
+//! print none
+`include "disciplines.vams"
+module indirect(x, y, z);
+  inout x, y, z;
+  electrical x, y, z;
+  analog begin
+    V(y) : V(x) == 0.625 - V(z);
+    V(z) : V(y) == 1.25 - 2.0 * V(x);
+    V(x) : V(z) == 0.25 - 0.5 * V(y);
+    $strobe("x=%g y=%g z=%g", V(x), V(y), V(z));
+  end
+endmodule

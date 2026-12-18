@@ -47,6 +47,7 @@ struct Ctx {
   bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
   uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
+  uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
 
 class Analyzer {
@@ -558,8 +559,13 @@ class Analyzer {
       if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
+    if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
+      c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(nameTok)).arg("no formal argument: function").arg(text(nameTok)).label("declare at least one `input`");
     for (const HFunction::Arg& a : m_.functions[fi].args)
-      if (!m_.vars[a.var].node.valid()) m_.vars[a.var].node = n;   // an untyped formal is a real (LRM 4.7.1)
+      if (!m_.vars[a.var].node.valid()) {   // LRM 4.7.1: every formal is declared with a type
+        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(nameTok)).arg("the untyped formal").arg(str(m_.vars[a.var].name)).label("declare it `real` or `integer`");
+        m_.vars[a.var].node = n;
+      }
     Ctx c;
     c.mode = Ctx::Analog;
     c.function = fi;
@@ -876,11 +882,104 @@ class Analyzer {
       case NodeKind::Replicate:
         if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
         return concatExpr(n, c);
+      case NodeKind::Member:
+        if (HExprId e; natureAttribute(n, c, e)) return e;
+        break;
+      case NodeKind::EmptyArg:   // `'{1.0, , 3.0}`: only a nodeset of a bus may leave an element blank
+        arrayError(n, "an element of an assignment pattern is blank", "a value is missing here");
+        return errorExpr(n);
       default:
         break;
     }
     unimplemented(n);
     return errorExpr(n);
+  }
+
+  // ---- nature attributes of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units -----
+  // False if `n` is no such reference (another member access). The value is the attribute
+  // of the nature the net's discipline binds, as the discipline overrides it (3.6.2.5,
+  // 3.6.2.7), else as the nature (or the nature it derives from) declares it.
+  bool natureAttribute(NodeId n, Ctx& c, HExprId& out) {
+    NodeId mid = ast_.lhsNode(n);
+    if (ast_.kind(mid) != NodeKind::Member) return false;
+    TK which = c_.ts.kind(ast_.mainToken(mid));
+    if (which != TK::KwPotential && which != TK::KwFlow) return false;
+    NodeId base = ast_.lhsNode(mid);
+    uint32_t attrTok = ast_.mainToken(n);
+    std::string attr(text(attrTok));
+    out = errorExpr(n);
+    const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+    if (!e || e->kind != Entity::Net) {
+      if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("net", ast_.mainToken(base));
+      else c_.diags.report(DiagId::SemaBadNatureAttribute, span(n)).arg(attr).arg("the nature attribute of a net: `net.potential." + attr + "`");
+      return true;
+    }
+    const HNet& net = m_.nets[e->index];
+    if (!net.discipline.valid()) {
+      c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
+      return true;
+    }
+    InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
+    InternId nat = which == TK::KwPotential ? dk.potential : dk.flow;
+    if (!nat.valid()) {
+      c_.diags.report(DiagId::SemaBadNatureAttribute, span(mid)).arg(std::string(text(ast_.mainToken(mid)))).arg("a nature the discipline `" + str(dk.name) + "` binds");
+      return true;
+    }
+    InternPool::NatureKey nk = c_.pool.nature(nat);
+    if (attr == "access" || attr == "ddt_nature" || attr == "idt_nature") {   // names, not values
+      c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok)).arg(attr).arg("a value: `" + attr + "` names a function or a nature");
+      return true;
+    }
+    if (attr == "abstol" && nk.abstol.valid()) {
+      out = add(HOp::Const, Type::Real, nk.abstol.v, 0, n);
+      return true;
+    }
+    if (attr == "units") {
+      out = add(HOp::Const, Type::String, c_.pool.getString(nk.units).v, 0, n);
+      return true;
+    }
+    // A user-defined attribute: the discipline's override, else the nature's chain.
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    if (const HGlobals::Decl* d = g_.findDiscipline(dk.name))
+      for (uint32_t ch : ast_.list(d->node)) {
+        NodeId a(ch);
+        uint32_t t = ast_.mainToken(a);
+        if (ast_.kind(a) == NodeKind::NatureAttr && text(t) == attr && t >= 2 && c_.ts.kind(t - 2) == which) {
+          out = expr(ast_.lhsNode(a), cc);
+          return true;
+        }
+      }
+    Symbol name = nk.name;
+    for (int depth = 0; depth < 64; ++depth) {
+      const HGlobals::Decl* nd = g_.findNature(name);
+      if (!nd) break;
+      Symbol parent;
+      for (uint32_t ch : ast_.list(nd->node)) {
+        NodeId a(ch);
+        if (ast_.kind(a) != NodeKind::NatureAttr) continue;
+        uint32_t t = ast_.mainToken(a);
+        if (c_.ts.kind(t) == TK::Colon) {   // derived: `nature N : parent;` (a nature, or discipline.potential / .flow)
+          NodeId p = ast_.lhsNode(a);
+          if (ast_.kind(p) == NodeKind::Ident) parent = sym(ast_.mainToken(p));
+          else if (ast_.kind(p) == NodeKind::Member)
+            if (const HGlobals::Decl* pd = g_.findDiscipline(sym(ast_.mainToken(ast_.lhsNode(p))))) {
+              InternPool::DisciplineKey pk = c_.pool.discipline(pd->id);
+              InternId pn = c_.ts.kind(ast_.mainToken(p)) == TK::KwFlow ? pk.flow : pk.potential;
+              if (pn.valid()) parent = c_.pool.nature(pn).name;
+            }
+          continue;
+        }
+        if (text(t) == attr) {
+          out = expr(ast_.lhsNode(a), cc);
+          return true;
+        }
+      }
+      if (!parent.valid()) break;
+      name = parent;
+    }
+    c_.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(attrTok)).arg(attr).arg("an attribute of nature `" + str(nk.name) + "`");
+    return true;
   }
 
   // ---- concatenation and replication (LRM 4.2.12, 4.2.13; 1364 5.1.14) ---------------------
@@ -1347,6 +1446,12 @@ class Analyzer {
         return errorExpr(n);
       }
     }
+    if (const Entity* fe = scope_.find(sym(tok)); fe && fe->kind == Entity::Param && c_.ts.kind(tok) == TK::Identifier) {   // LRM 5.5.1: a parameter hides an access function
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a call of `" + std::string(name) + "`").arg("this scope, where `" + std::string(name) + "` names a parameter")
+          .secondary(DiagSpan::token(fe->tok), "the parameter");
+      for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
+      return errorExpr(n);
+    }
     uint32_t b = findBuiltin(name);
     if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
@@ -1370,7 +1475,17 @@ class Analyzer {
     const BuiltinInfo& bi = info(b);
     switch (builtinArgKind(b, index)) {
       case ArgKind::Real: return toReal(expr(an, c));
-      case ArgKind::Integer: return toInt(expr(an, c));
+      case ArgKind::Integer: {
+        HExprId e = expr(an, c);
+        // $clog2 (LRM 9.15... 1364 17.11.1) and file descriptors (9.5) take integers, not reals.
+        bool strict = b == Builtin::Clog2 || ((b == Builtin::Fscanf || b == Builtin::Ferror || b == Builtin::Fseek) && index == 0) || (b == Builtin::Fgets && index == 1) ||
+                      b == Builtin::Feof || b == Builtin::Ftell || b == Builtin::Rewind;
+        if (strict && !isError(e) && m_.type(e) == Type::Real) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg("a real").label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) + "` is an integer");
+          return errorExpr(an);
+        }
+        return toInt(e);
+      }
       case ArgKind::Any: return expr(an, c);
       case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
         HExprId e = literalAsInt(expr(an, c));
@@ -1482,6 +1597,66 @@ class Analyzer {
     return *r;
   }
 
+  // Rules on the arguments of system functions, on constant values (LRM 9.5, 9.17.3).
+  bool systemFunctionArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call, Ctx& c) {
+    auto lit = [&](size_t k) -> std::optional<std::string_view> {
+      if (k >= ids.size() || !HExprId(ids[k]).valid() || !isStringLiteral(HExprId(ids[k]))) return std::nullopt;
+      return literalText(HExprId(ids[k]));
+    };
+    std::string_view fname = info(b).spelling;
+    switch (b) {
+      case Builtin::Fopen:   // LRM 9.5.1, table 9-24
+        if (auto m = lit(1)) {
+          static constexpr std::string_view kModes[] = {"r", "rb", "w", "wb", "a", "ab", "r+", "r+b", "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
+          if (std::find(std::begin(kModes), std::end(kModes), *m) == std::end(kModes)) {
+            c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(nodes[1]))).arg(fname).arg("type").arg("must be one of table 9-24 (\"r\", \"w\", \"a\", \"r+\", ...)");
+            return false;
+          }
+        }
+        return true;
+      case Builtin::Limit:   // LRM 9.17.3: $limit(access, "pnjlim", vt, vcrit), $limit(access, "fetlim", vto), or a user function
+        if (ids.size() >= 2 && HExprId(ids[1]).valid() && m_.type(HExprId(ids[1])) != Type::String) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(nodes[1]))).arg("a limiting function name (\"pnjlim\", \"fetlim\" or an analog function)").arg(aType(m_.type(HExprId(ids[1]))));
+          return false;
+        }
+        if (auto f = lit(1)) {
+          size_t want = *f == "pnjlim" ? 4 : *f == "fetlim" ? 3 : 0;
+          if (want && ids.size() < want) {
+            c_.diags.report(DiagId::SemaArgCount, span(call)).arg(std::string(fname) + "(..., \"" + std::string(*f) + "\", ...)").arg(std::to_string(want)).arg(static_cast<long long>(ids.size()));
+            return false;
+          }
+        }
+        return true;
+      case Builtin::Realtime:
+        if (c.mode == Ctx::Analog) {   // LRM 9.9: $realtime is a function of the digital context; analog code reads $abstime
+          c_.diags.report(DiagId::SemaWrongContext, span(call)).arg("`$realtime`").arg("the analog context").help("read `$abstime`");
+          return false;
+        }
+        return true;
+      case Builtin::SScanf:
+      case Builtin::Fscanf:   // LRM 9.5.4: the conversions are lower case
+        if (auto f = lit(1)) {
+          for (size_t i = 0; i + 1 < f->size(); ++i) {
+            if ((*f)[i] != '%') continue;
+            size_t j = i + 1;
+            if (j < f->size() && (*f)[j] == '%') {
+              i = j;
+              continue;
+            }
+            if (j < f->size() && (*f)[j] == '*') ++j;
+            while (j < f->size() && (*f)[j] >= '0' && (*f)[j] <= '9') ++j;
+            if (j < f->size() && (*f)[j] >= 'A' && (*f)[j] <= 'Z') {
+              c_.diags.report(DiagId::SemaFormatSpec, span(NodeId(nodes[1]))).arg(std::string(f->substr(i, j - i + 1))).arg("a scan conversion is lower case (LRM 9.5.4)");
+              return false;
+            }
+            i = j;
+          }
+        }
+        return true;
+      default: return true;
+    }
+  }
+
   // EXTEND(builtin): the rules on the control arguments of an analog operator or event
   // function (LRM 4.5, 5.10.3). A rule on a value applies when the value is constant.
   bool operatorArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call) {
@@ -1529,6 +1704,13 @@ class Analyzer {
     required(0, "expr");
     switch (b) {
       case Builtin::Idtmod: positive(2, "modulus"); break;
+      case Builtin::Ddx:   // LRM 4.5.6: the potential of one node or the flow of a branch
+        if (has(1) && m_.op(HExprId(ids[1])) == HOp::Potential && m_.b(HExprId(ids[1])) != kNone32) bad(1, "the unknown", "must be the potential of a single node, `V(p)`, or a branch flow");
+        break;
+      case Builtin::InitialStep:
+      case Builtin::FinalStep:   // `final_step()`: the parentheses come with analysis names
+        if (call.valid() && ast_.kind(call) == NodeKind::Call && nodes.empty()) bad(0, "the analysis list", "must name an analysis when written with parentheses");
+        break;
       case Builtin::Absdelay:
         positive(1, "td");
         constant(2, "maxdelay");
@@ -1766,8 +1948,50 @@ class Analyzer {
     return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::TableModel), x, n);
   }
 
+  // $analog_node_alias(net, "path"), $analog_port_alias(net, "path") (LRM 9.20): the
+  // flattener resolves a call it can (src/hier: the net joins the node the path names, the
+  // call is 1); anywhere else the path names nothing of the design and the call is 0.
+  std::unordered_set<uint32_t> aliasedNets_;
+  HExprId aliasCall(NodeId n, Builtin b, Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    std::span<const uint32_t> args = ast_.list(n);
+    auto bad = [&](NodeId at, const std::string& why) {
+      c_.diags.report(DiagId::SemaWrongContext, span(at)).arg("`" + std::string(fname) + "` " + why).arg("this place (LRM 9.20)");
+      return errorExpr(n);
+    };
+    if (args.size() != 2) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(fname).arg("2").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    if (c.initialTok == 0) return bad(n, "outside an analog initial block");
+    if (c.condDepth > 0) return bad(n, "under a condition that is not constant");
+    NodeId a0 = unwrap(NodeId(args[0])), a1 = unwrap(NodeId(args[1]));
+    if (ast_.kind(a0) != NodeKind::Ident) return bad(a0, "with a first argument that is not a net name (no bit or part selects)");
+    const Entity* e = scope_.find(sym(ast_.mainToken(a0)));
+    if (!e || e->kind != Entity::Net) {
+      if (!e) unknownName("net", ast_.mainToken(a0));
+      else return bad(a0, "with a first argument that is not a net");
+      return errorExpr(n);
+    }
+    if (m_.nets[e->index].isPort) return bad(a0, "with a port as its first argument (a local net of the module is aliased)");
+    HExprId path = expr(a1, c);
+    if (isError(path)) return errorExpr(n);
+    if (m_.type(path) != Type::String || (!isStringLiteral(path) && m_.op(path) != HOp::ParamRef))
+      return bad(a1, "with a path that is neither a string literal nor a string parameter");
+    if (isStringLiteral(path)) {   // a reference to a node that is itself aliased here
+      std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(path))).s);
+      if (const Entity* te = scope_.find(c_.strings.intern(t)); te && te->kind == Entity::Net && aliasedNets_.count(te->index))
+        return bad(a1, "naming `" + std::string(t) + "`, a net that is itself aliased");
+    }
+    aliasedNets_.insert(e->index);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(0);
+    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(b), x, n);
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::TableModel) return tableModelCall(n, c);
+    if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
     const BuiltinInfo& bi = info(b);
     uint32_t tok = ast_.mainToken(n);
     std::span<const uint32_t> args = ast_.list(n);
@@ -1824,6 +2048,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaArgCount, span(n)).arg(bi.spelling).arg(want).arg(static_cast<long long>(args.size())).label("wrong number of arguments");
       return errorExpr(n);
     }
+    if (!bad && !systemFunctionArgsOk(b, ids, args, n, c)) return errorExpr(n);
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
     if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
@@ -2133,11 +2358,25 @@ class Analyzer {
         // static like any other; only its name ends with the block (LRM 5.3).
         size_t mark = scopeMark();
         std::vector<uint32_t> ids;
+        bool named = false;
+        for (uint32_t s : ast_.list(n))
+          if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true;
+        if (named && c.function != kNone32 && c.mode == Ctx::Analog)   // LRM 4.7.1: an analog function has no named blocks
+          c_.diags.report(DiagId::SemaFunctionScope, span(n)).arg("a named block").arg(text(ast_.mainToken(n))).label("not allowed in the body of an analog function");
         for (uint32_t s : ast_.list(n)) {
           NodeId child = unwrap(NodeId(s));
           if (ast_.kind(child) == NodeKind::Label) continue;   // a block's name has no effect here
-          if (ast_.kind(child) == NodeKind::VarDecl) varDecl(child, mark, c.function);
-          else ids.push_back(stmt(child, c).v);
+          if (ast_.kind(child) == NodeKind::VarDecl) {
+            if (!named && c.mode == Ctx::Analog)   // LRM 5.3, A.6.3: declarations belong to a named block
+              c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
+            varDecl(child, mark, c.function);
+          } else if (ast_.kind(child) == NodeKind::Block && c_.ts.kind(ast_.mainToken(child)) == TK::Semi && c.mode == Ctx::Analog && c.condDepth == 0 && c.eventTok == 0 &&
+                     c.loopTok == 0 && c.function == kNone32) {
+            // LRM A.6.4: a null statement is the arm of a conditional or a case item, nothing else
+            c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a null statement (`;`)").arg("a block").label("only an `if` arm or a case item may be empty");
+          } else {
+            ids.push_back(stmt(child, c).v);
+          }
         }
         leaveScope(mark);
         return blockOf(ids, n);
@@ -2164,11 +2403,13 @@ class Analyzer {
           ++inner.condDepth;
           inner.condTok = ast_.mainToken(n);
         }
+        if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
         HStmtId thenS = stmt(v.thenStmt(), inner);
         uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), inner).v : kNone32;
         return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
       }
       case NodeKind::Contribution: {
+        if (c_.ts.kind(ast_.mainToken(n)) == TK::Colon) return indirectStmt(n, c);
         if (c.mode != Ctx::Analog) {
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
@@ -2217,6 +2458,15 @@ class Analyzer {
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        if ((m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == m_.b(target) && m_.a(target) != kNone32 && !m_.nets[m_.a(target)].ground) {
+          c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("both terminals of this branch are `" + str(m_.nets[m_.a(target)].name) + "`")
+              .note("a branch connects two different nets (LRM 3.12)");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
+        if (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) {
+          directPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
+          targetExprs_.insert(target.v);
+        }
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }
       case NodeKind::Assign:
@@ -2230,6 +2480,116 @@ class Analyzer {
         unimplemented(n);
         return addStmt(HStmtKind::Error, 0, 0, 0, n);
     }
+  }
+
+  // ---- indirect branch assignments (LRM 5.6.7): `V(out) : V(in) == 0;` --------------------
+  struct BranchUse {
+    uint32_t pos, neg;
+    NodeId node;
+  };
+  std::vector<BranchUse> directPairs_, indirectPairs_;
+  bool callsAnalysis(HExprId e) const {
+    if (!e.valid() || isError(e)) return false;
+    if (m_.op(e) == HOp::Call) {
+      if (static_cast<Builtin>(m_.a(e)) == Builtin::Analysis) return true;
+      uint32_t x = m_.b(e);
+      for (uint32_t i = 0; i < m_.extra[x]; ++i)
+        if (callsAnalysis(HExprId(m_.extra[x + 1 + i]))) return true;
+      return false;
+    }
+    if (m_.op(e) == HOp::Select)
+      return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.extra[m_.b(e)])) || callsAnalysis(HExprId(m_.extra[m_.b(e) + 1]));
+    switch (info(m_.op(e)).shape) {
+      case HShape::Unary: return callsAnalysis(HExprId(m_.a(e)));
+      case HShape::Binary: return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.b(e)));
+      default: return false;
+    }
+  }
+  bool isProbe(HExprId e) const {
+    HOp op = m_.op(e);
+    if (op == HOp::Potential || op == HOp::Flow || op == HOp::PortFlow) return true;
+    if (op == HOp::IntToReal || op == HOp::Neg) return isProbe(HExprId(m_.a(e)));
+    if (op == HOp::Call) {
+      Builtin b = static_cast<Builtin>(m_.a(e));
+      uint32_t x = m_.b(e);
+      return (b == Builtin::Ddt || b == Builtin::Idt || b == Builtin::Idtmod) && m_.extra[x] >= 1 && isProbe(HExprId(m_.extra[x + 1]));
+    }
+    return false;
+  }
+  HStmtId indirectStmt(NodeId n, Ctx& c) {
+    uint32_t colon = ast_.mainToken(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (inAnalogInitial(c, DiagSpan::token(colon), "an indirect branch assignment")) return err();
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(colon)).arg("an indirect branch assignment").arg("a digital process");
+      return err();
+    }
+    if (c.eventTok != 0 || c.loopTok != 0 || c.condDepth > 0 || c.analysisTok != 0) {   // LRM 5.6.7: not conditional, not under analysis()
+      uint32_t why = c.eventTok ? c.eventTok : c.loopTok ? c.loopTok : c.condDepth > 0 ? c.condTok : c.analysisTok;
+      c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(colon)).arg("an indirect branch assignment")
+          .arg(c.eventTok ? "an event-controlled statement" : c.analysisTok && !c.condDepth ? "a statement conditional on analysis()" : "a conditionally executed statement")
+          .secondary(DiagSpan::token(why), "here").note("an indirect branch assignment is an equation of the system: it holds at every point (LRM 5.6.7)");
+      return err();
+    }
+    NodeId targetNode = ast_.lhsNode(n);
+    HExprId target = errorExpr(targetNode);
+    if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32) target = accessExpr(targetNode, c);
+    else c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access");
+    if (!isError(target) && m_.op(target) != HOp::Potential && m_.op(target) != HOp::Flow) {
+      c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("an indirect assignment names a branch: `V(a, b)` or `I(a, b)`");
+      target = errorExpr(targetNode);
+    }
+    NodeId eq = unwrap(ast_.rhsNode(n));
+    if (ast_.kind(eq) != NodeKind::Binary || c_.ts.kind(ast_.mainToken(eq)) != TK::EqEq) {
+      c_.diags.report(DiagId::SemaWrongContext, span(eq)).arg("this expression").arg("an indirect branch assignment, which takes an equation `f == g` (LRM 5.6.7)");
+      return err();
+    }
+    HExprId l = expr(ast_.lhsNode(eq), c), r = expr(ast_.rhsNode(eq), c);
+    if (isError(l) || isError(r) || isError(target)) return err();
+    if (!isProbe(l)) {
+      c_.diags.report(DiagId::SemaWrongContext, span(ast_.lhsNode(eq))).arg("this expression").arg("the left side of an indirect assignment's equation (LRM 5.6.7)")
+          .label("not a branch probe").help("write a probe such as `V(in)`, or `ddt(V(in))`, on the left of `==`");
+      return err();
+    }
+    l = toReal(l);
+    r = toReal(r);
+    if (isError(l) || isError(r)) return err();
+    HExprId value = add(HOp::Sub, Type::Real, l.v, r.v, n);
+    indirectPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
+    return addStmt(HStmtKind::Contribute, target.v, value.v, 1, n);
+  }
+  std::unordered_set<uint32_t> targetExprs_;   // contribution targets (not reads)
+  // LRM 5.4.2: a probe branch (no contribution) is read for its potential or its flow, not both.
+  void checkProbeBranches() {
+    auto same = [](uint32_t a1, uint32_t b1, uint32_t a2, uint32_t b2) { return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2); };
+    std::vector<BranchUse> pot, flo;
+    for (uint32_t e = 0; e < m_.exprs.size(); ++e) {
+      HExprId x(e);
+      if (targetExprs_.count(e) || (m_.op(x) != HOp::Potential && m_.op(x) != HOp::Flow)) continue;
+      (m_.op(x) == HOp::Potential ? pot : flo).push_back(BranchUse{m_.a(x), m_.b(x), m_.nodeOf(x)});
+    }
+    for (const BranchUse& f : flo) {
+      bool contributed = false;
+      for (const BranchUse& d : directPairs_) contributed = contributed || same(d.pos, d.neg, f.pos, f.neg);
+      for (const BranchUse& d : indirectPairs_) contributed = contributed || same(d.pos, d.neg, f.pos, f.neg);
+      if (contributed) continue;
+      for (const BranchUse& p : pot)
+        if (same(p.pos, p.neg, f.pos, f.neg) && !(f.pos == kNone32 && f.neg == kNone32)) {
+          c_.diags.report(DiagId::SemaWrongContext, span(p.node)).arg("reading the potential of a probe branch whose flow is also read").arg("one module (LRM 5.4.2)")
+              .secondary(span(f.node), "its flow").note("a branch without contributions is a potential probe or a flow probe, not both");
+          return;
+        }
+    }
+  }
+  void checkIndirect() {   // LRM 5.6.7.2: a branch assigned indirectly has no direct contribution
+    auto same = [](const BranchUse& a, const BranchUse& b) { return (a.pos == b.pos && a.neg == b.neg) || (a.pos == b.neg && a.neg == b.pos); };
+    for (const BranchUse& d : directPairs_)
+      for (const BranchUse& i : indirectPairs_)
+        if (same(d, i)) {
+          c_.diags.report(DiagId::SemaContribTarget, span(d.node)).label("this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)")
+              .secondary(span(i.node), "the indirect assignment");
+          return;
+        }
   }
 
   // Loops and case statements of an analog block (LRM 5.8.3, 5.9).
@@ -2524,10 +2884,39 @@ class Analyzer {
       // $fatal's first argument is its finish number and a file task's its descriptor: not something printed.
       size_t first = (task == SysTask::Fatal && !ids.empty() && HExprId(ids[0]).valid() && m_.type(HExprId(ids[0])) != Type::String) || ti.kind == SysTaskKind::FileDisplay ? 1 : 0;
       if (ti.kind == SysTaskKind::FileDisplay && (!HExprId(ids[0]).valid() || !numeric(HExprId(ids[0])))) return err();
+      if (ti.kind == SysTaskKind::FileDisplay && m_.type(HExprId(ids[0])) == Type::Real) {   // LRM 9.5.2: a descriptor is an integer
+        c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(argNodes[0]))).arg("an integer file descriptor").arg("a real").label("a real is not a descriptor");
+        return err();
+      }
       if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return err();
     } else {
       for (uint32_t id : ids)
         if (!HExprId(id).valid() || !numeric(HExprId(id))) return err();
+      if (ti.kind == SysTaskKind::FileControl && !ids.empty() && m_.type(HExprId(ids[0])) == Type::Real) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(argNodes[0]))).arg("an integer file descriptor").arg("a real").label("a real is not a descriptor");
+        return err();
+      }
+      // LRM 9.17.1, 9.17.2: $discontinuity(degree) takes a constant integer degree >= 0
+      // (-1 for a discontinuity of the step); $bound_step a non-negative step.
+      if ((task == SysTask::Discontinuity || task == SysTask::BoundStep) && !ids.empty()) {
+        HExprId a(ids[0]);
+        auto v = quietConst(a);
+        if (task == SysTask::Discontinuity && (!isConstant(a) || !v)) {
+          c_.diags.report(DiagId::SemaOperatorArgConstant, span(NodeId(argNodes[0]))).arg(name).arg("degree");
+          return err();
+        }
+        if (v && v->isNumeric()) {
+          double d = v->asReal();
+          if (task == SysTask::Discontinuity && (d < -1.0 || d != std::trunc(d) || d > 2147483647.0)) {
+            c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0]))).arg(name).arg("degree").arg("must be an integer from -1 up");
+            return err();
+          }
+          if (task == SysTask::BoundStep && d < 0.0) {
+            c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0]))).arg(name).arg("max_step").arg("must be non-negative");
+            return err();
+          }
+        }
+      }
     }
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
@@ -3003,6 +3392,12 @@ class Analyzer {
       HExprId init = isPattern(unwrap(v.init())) ? errorExpr(v.init()) : expr(v.init(), c);
       p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
                : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
+      if (typeTok == TK::Eof && p.type == Type::String && c_.language != Language::Verilog) {   // LRM 3.4.1: a string parameter is declared `string`
+        c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg("a number (an untyped parameter is numeric)").arg("a string")
+            .help("declare it `parameter string " + str(p.name) + " = ...;`");
+        init = errorExpr(v.init());
+        p.type = Type::Error;
+      }
       if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {   // LRM 3.4: a string is no value of a numeric parameter
         c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg(aType(p.type)).arg("a string").label("the default of a numeric parameter");
         init = errorExpr(v.init());
@@ -3203,9 +3598,54 @@ class Analyzer {
     ++initialBlocks_;
   }
 
+  // Nodesets (LRM 3.6.3.2): a constant per net, or an assignment pattern per bus element
+  // (a blank element sets nothing). Applied once the nets have their final shape.
+  struct PendingNodeset {
+    Symbol name;
+    NodeId value;
+  };
+  std::vector<PendingNodeset> pendingNodesets_;
+  void applyNodesets() {
+    for (const PendingNodeset& p : pendingNodesets_) {
+      const Entity* e = scope_.find(p.name);
+      if (!e || e->kind != Entity::Net) continue;
+      std::vector<uint32_t> nets{e->index};
+      if (auto bus = buses_.find(p.name.v); bus != buses_.end()) nets = bus->second.nets;
+      NodeId v = unwrap(p.value);
+      std::vector<NodeId> values;
+      if (ast_.kind(v) == NodeKind::AssignPattern) {
+        for (uint32_t ch : ast_.list(v)) values.push_back(unwrap(NodeId(ch)));
+        if (values.size() != nets.size()) {
+          arrayError(v, "the nodeset of `" + str(p.name) + "` has " + std::to_string(values.size()) + " element(s), the bus " + std::to_string(nets.size()), "one value per net");
+          continue;
+        }
+      } else if (nets.size() == 1) {
+        values.push_back(v);
+      } else {
+        arrayError(v, "the nodeset of the bus `" + str(p.name) + "` is an assignment pattern", "one value per net");
+        continue;
+      }
+      for (size_t k = 0; k < nets.size(); ++k) {
+        if (ast_.kind(values[k]) == NodeKind::EmptyArg) continue;
+        Ctx cc;
+        cc.mode = Ctx::Constant;
+        HExprId x = expr(values[k], cc);
+        if (isError(x)) continue;
+        auto cv = quietConst(x);
+        if (!cv || !cv->isNumeric()) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(values[k])).arg("a constant number").arg(aType(m_.type(x))).label("a nodeset is a number");
+          continue;
+        }
+        m_.nets[nets[k]].hasNodeset = true;
+        m_.nets[nets[k]].nodeset = cv->asReal();
+      }
+    }
+  }
+
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
+    const uint32_t errorsBefore = c_.diags.errorCount();
     for (const TokenStream::Mark& m : c_.ts.marks)   // LRM 10.3: `default_transition stands outside modules
       if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(node) && m.token <= ast_.lastToken(node))
         c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token)).arg("the `default_transition directive").arg("a module")
@@ -3274,16 +3714,38 @@ class Analyzer {
             else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
           }
           std::optional<HDim> range;
+          {   // A.2.1.3: names with nodesets and bare names are two kinds of list, not one
+            bool assigned = false, bare = false;
+            for (uint32_t id : ast_.list(n)) {
+              NodeKind k = ast_.kind(NodeId(id));
+              if (k == NodeKind::Declarator) assigned = true;
+              if (k == NodeKind::Ident || k == NodeKind::Member) bare = true;
+            }
+            if (assigned && bare)
+              c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a net declaration that mixes names with nodesets and bare names").arg("one list (LRM A.2.1.3)")
+                  .help("declare the nets with nodesets in a declaration of their own");
+            if (assigned && d && !c_.pool.discipline(d->id).continuous)
+              c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a nodeset").arg("a net of the discrete discipline `" + std::string(text(mainTok)) + "` (LRM 3.6.3.2)");
+          }
           for (uint32_t id : ast_.list(n)) {
             if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // electrical [3:0] b;
               HDim dim;
               if (constDim(NodeId(id), dim)) range = dim;
               continue;
             }
-            if (!plainName(NodeId(id))) continue;
+            if (ast_.kind(NodeId(id)) == NodeKind::Member ||
+                (ast_.kind(NodeId(id)) == NodeKind::Declarator && ast_.list(NodeId(id)).size() == 2 && ast_.kind(NodeId(ast_.list(NodeId(id))[0])) == NodeKind::Member)) {
+              c_.diags.report(DiagId::SemaUnknownName, span(NodeId(id))).arg("instance net").arg(std::string(text(ast_.firstToken(NodeId(id)))) + "...")
+                  .label("an out-of-context declaration names a net of an instance of this module (LRM 3.10)");
+              continue;
+            }
+            NodeId nodesetValue;
+            if (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty()) nodesetValue = NodeId(ast_.list(NodeId(id)).back());
+            else if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "net");
             if (net == kNone32) continue;
             Symbol nm = sym(ast_.mainToken(NodeId(id)));
+            if (nodesetValue.valid()) pendingNodesets_.push_back({nm, nodesetValue});
             bool rangeBad = false;
             for (PortRange& pr : portRanges_)   // `inout [3:0] b; electrical b;`
               if (pr.name == nm && !pr.used) {
@@ -3513,6 +3975,9 @@ class Analyzer {
       }
     }
 
+    applyNodesets();
+    checkIndirect();
+    if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
     // End-of-module checks.
     checkAttributes(node);
     for (HNet& net : m_.nets) {

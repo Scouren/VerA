@@ -981,3 +981,14 @@ VPI_EXPORT PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
   va_end(ap);
   return r;
 }
+
+// Verilog-AMS 12.36 names the routine vpi_sim_control; it is IEEE 1364-2005's vpi_control.
+VPI_EXPORT PLI_INT32 vpi_sim_control(PLI_INT32 operation, ...) {
+  VPI_ENTRY;
+  if (!needHost(V, "vpi_sim_control")) return 0;
+  va_list ap;
+  va_start(ap, operation);
+  PLI_INT32 r = V.host()->control(operation, ap);
+  va_end(ap);
+  return r;
+}

@@ -25,6 +25,10 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     u.name = u.pos = netName(n);
     InternId d = discipline(n);
     u.abstol = natureAbstol(d.valid() ? c_.pool.discipline(d).potential : InternId(), 1e-6);
+    if (n < hir_.nets.size() && hir_.nets[n].hasNodeset) {   // LRM 3.6.3.2
+      u.hasNodeset = true;
+      u.nodeset = hir_.nets[n].nodeset;
+    }
     unknowns_.push_back(std::move(u));
   }
   for (const AmirModule::FlowBranch& f : amir_.flows) {

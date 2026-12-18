@@ -1,0 +1,32 @@
+error[VA0401]: a branch access is not a constant expression
+  --> tests/sema/nodeset_attributes.va:10:18
+   |
+10 |   electrical a = V(p);                        //~ ERROR VA0401
+   |                  ^^^ its value is only known during simulation
+
+error[VA0318]: a net declaration that mixes names with nodesets and bare names is not allowed in one list (LRM A.2.1.3)
+  --> tests/sema/nodeset_attributes.va:11:3
+   |
+11 |   electrical b = 1.0, c;                      //~ ERROR VA0318
+   |   ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: declare the nets with nodesets in a declaration of their own
+
+error[VA0318]: a nodeset is not allowed in a net of the discrete discipline `dd` (LRM 3.6.3.2)
+  --> tests/sema/nodeset_attributes.va:12:3
+   |
+12 |   dd flag = 1.0;                              //~ ERROR VA0318
+   |   ^^^^^^^^^^^^^
+
+error[VA0628]: invalid array value: an element of an assignment pattern is blank
+  --> tests/sema/nodeset_attributes.va:13:34
+   |
+13 |   parameter real k[0:2] = '{1.0, , 3.0};      //~ ERROR VA0628
+   |                                  ^ a value is missing here
+
+error[VA0317]: invalid value for `access`: expected a value: `access` names a function or a nature
+  --> tests/sema/nodeset_attributes.va:14:33
+   |
+14 |   analog I(p, n) <+ p.potential.access;       //~ ERROR VA0317
+   |                                 ^^^^^^
+

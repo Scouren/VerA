@@ -525,9 +525,84 @@ class Analyzer {
     return errorExpr(m_.nodeOf(e));
   }
 
+  HExprId realImm(double v, NodeId n) { return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, n); }
+  HExprId select(HExprId cond, HExprId a, HExprId b, Type t, NodeId n) {
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(a.v);
+    m_.extra.push_back(b.v);
+    return add(HOp::Select, t, cond.v, x, n);
+  }
+  HExprId call1(Builtin b, HExprId arg, Type t, NodeId n) {
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(1);
+    m_.extra.push_back(arg.v);
+    return add(HOp::Call, t, static_cast<uint32_t>(b), x, n);
+  }
+
+  // The operators that have no HIR operation of their own (LRM 4.2.1), written with the
+  // ones that do, on 32-bit integers: shifts (the count is unsigned: a negative or a
+  // count of 32 or more vacates every bit), xnor, and case equality (no x or z in analog
+  // code: plain equality).
+  HExprId derivedBinary(TK tok, HExprId l, HExprId r, NodeId n) {
+    if (isError(l) || isError(r)) return errorExpr(n);
+    l = literalAsInt(l);
+    r = literalAsInt(r);
+    if (tok == TK::CaseEq || tok == TK::CaseNe) {
+      if (m_.type(l) == Type::Real || m_.type(r) == Type::Real) {   // LRM 4.2.1, table 4-3: not for real operands
+        c_.diags.report(DiagId::SemaTypeMismatch, span(m_.type(l) == Type::Real ? m_.nodeOf(l) : m_.nodeOf(r))).arg("an integer").arg("a real")
+            .label("case equality does not take real operands");
+        return errorExpr(n);
+      }
+      if (!numeric(l) || !numeric(r)) return errorExpr(n);
+      return add(tok == TK::CaseEq ? HOp::CmpEq : HOp::CmpNe, Type::Integer, l.v, r.v, n);
+    }
+    auto needInt = [&](HExprId e, const char* what) {
+      if (isError(e) || m_.type(e) == Type::Integer) return e;
+      c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(aType(m_.type(e))).label(what);
+      return errorExpr(m_.nodeOf(e));
+    };
+    l = needInt(l, "the operands of this operator are integers");
+    r = needInt(r, "the operands of this operator are integers");
+    if (isError(l) || isError(r)) return errorExpr(n);
+    if (tok == TK::TildeCaret || tok == TK::CaretTilde) return add(HOp::BitNot, Type::Integer, add(HOp::BitXor, Type::Integer, l.v, r.v, n).v, 0, n);
+    HExprId zero = intImm(0, n);
+    HExprId over = add(HOp::LogOr, Type::Integer, add(HOp::CmpLt, Type::Integer, r.v, zero.v, n).v, add(HOp::CmpGe, Type::Integer, r.v, intImm(32, n).v, n).v, n);
+    if (tok == TK::Shl || tok == TK::AShl) {
+      HExprId shifted = add(HOp::Mul, Type::Integer, l.v, add(HOp::Pow, Type::Integer, intImm(2, n).v, r.v, n).v, n);
+      return select(over, zero, shifted, Type::Integer, n);
+    }
+    uint32_t px = static_cast<uint32_t>(m_.extra.size());   // pow(2.0, real(count))
+    m_.extra.push_back(2);
+    m_.extra.push_back(realImm(2.0, n).v);
+    m_.extra.push_back(add(HOp::IntToReal, Type::Real, r.v, 0, n).v);
+    HExprId power = add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Pow), px, n);
+    HExprId negative = add(HOp::CmpLt, Type::Integer, l.v, zero.v, n);
+    HExprId real = add(HOp::IntToReal, Type::Real, l.v, 0, n);
+    if (tok == TK::AShr) {   // floor(a / 2^n), the sign kept
+      HExprId q = add(HOp::RealToInt, Type::Integer, call1(Builtin::Floor, add(HOp::Div, Type::Real, real.v, power.v, n), Type::Real, n).v, 0, n);
+      return select(over, select(negative, intImm(-1, n), zero, Type::Integer, n), q, Type::Integer, n);
+    }
+    // >>: the 32 bits as an unsigned number, shifted in zeros.
+    HExprId unsignedValue = select(negative, add(HOp::Add, Type::Real, real.v, realImm(4294967296.0, n).v, n), real, Type::Real, n);
+    HExprId q = add(HOp::RealToInt, Type::Integer, call1(Builtin::Floor, add(HOp::Div, Type::Real, unsignedValue.v, power.v, n), Type::Real, n).v, 0, n);
+    HExprId none = add(HOp::CmpEq, Type::Integer, r.v, zero.v, n);
+    return select(over, zero, select(none, l, q, Type::Integer, n), Type::Integer, n);
+  }
+
   HExprId binaryExpr(NodeId n, Ctx& c) {
     HOp op = kBinaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
-    if (op == HOp::Error) {   // shifts, case equality, xnor: operators.def has no HIR operation for them
+    if (op == HOp::Error) {
+      TK tok = c_.ts.kind(ast_.mainToken(n));
+      if (c.mode != Ctx::Digital &&   // EXTEND: digital code needs its own shift and case equality (x and z)
+          (tok == TK::Shl || tok == TK::Shr || tok == TK::AShl || tok == TK::AShr || tok == TK::TildeCaret || tok == TK::CaretTilde || tok == TK::CaseEq || tok == TK::CaseNe)) {
+        HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
+        if ((tok == TK::AShl || tok == TK::AShr) && c_.language == Language::VerilogA) {   // LRM Annex C: not in Verilog-A
+          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`").arg("Verilog-A")
+              .label("an arithmetic shift is Verilog-AMS").help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
+          return errorExpr(n);
+        }
+        return derivedBinary(tok, l, r, n);
+      }
       unimplemented(n);
       return errorExpr(n);
     }

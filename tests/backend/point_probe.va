@@ -3,8 +3,8 @@
 // The flow of a flow source, read on the right-hand side: it is everything the module
 // contributes to that branch in the evaluation, wherever the read stands, also before
 // the contributions. The interpreter runs the body again until the sums of a pass
-// reproduce those of the pass before; vams_point_eval (runtime/vams_model.h) does the
-// same around the compiled kernel, and the two agree bit for bit.
+// reproduce those of the pass before; the compiled kernels (eval_point, eval_nodes) do the
+// same inside, and agree with it (eval_point bit for bit).
 `include "disciplines.vams"
 module probe(p, n, s);
   inout p, n, s;

@@ -13,6 +13,6 @@ module two(a, b);
   parameter real g = 1m from (0:inf);
   analog I(a, b) <+ g * exp(V(a, b)) + g * tanh(V(a, b));
 endmodule
-// CHECK: define void @two_eval_nodes(
-// CHECK: define void @two_eval_nodes_batch(i64
-// CHECK: ret void
+// CHECK: define i32 @two_eval_nodes(
+// CHECK: define i32 @two_eval_nodes_batch(i64
+// CHECK: ret i32 0

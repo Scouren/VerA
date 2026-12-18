@@ -20,7 +20,20 @@ module nonlinear  nets(a, b)  params()  states(1)
     ret
   binding times: 4 const, 0 param, 0 temp, 8 bias
   packs: 0 of 0 candidate instructions in 0 packs
-  node form: none (the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own))
+  node form of the plan: none (the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own)); the node kernels are compiled from the control-flow graph
+  batch: one instance after the other (eval_nodes_batch loops over the instances)
+  node form: 3 nodes (2 nets, 0 branch flows, 1 implicit), 9 Jacobian entries (7 resistive, 2 reactive)
+    current into: a b ddt0
+    charge into: ddt0
+    (a, a)  resist:bias
+    (a, b)  resist:bias
+    (a, ddt0)  resist:bias
+    (b, a)  resist:bias
+    (b, b)  resist:bias
+    (b, ddt0)  resist:bias
+    (ddt0, a)  react:bias
+    (ddt0, b)  react:bias
+    (ddt0, ddt0)  resist:const
 module vsource  nets(a, b)  params()  states(0)
   b0:
     %0 = const 0
@@ -29,4 +42,13 @@ module vsource  nets(a, b)  params()  states(0)
     ret
   binding times: 2 const, 0 param, 0 temp, 0 bias
   packs: 0 of 0 candidate instructions in 0 packs
-  node form: none (the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown))
+  node form of the plan: none (the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown)); the node kernels are compiled from the control-flow graph
+  batch: one instance after the other (eval_nodes_batch loops over the instances)
+  node form: 3 nodes (2 nets, 1 branch flows, 0 implicit), 5 Jacobian entries (5 resistive, 0 reactive)
+    current into: a b I(a,b)
+    charge into: -
+    (a, I(a,b))  resist:const
+    (b, I(a,b))  resist:const
+    (I(a,b), a)  resist:bias
+    (I(a,b), b)  resist:bias
+    (I(a,b), I(a,b))  resist:bias

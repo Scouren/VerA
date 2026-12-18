@@ -2,8 +2,8 @@
 //@ revisions: inside outside
 //@[inside] eval: a=0.4 b=-0.3 c=1.7
 //@[outside] eval: a=1.6 b=0.0 c=-2.5
-// The pure built-ins the autodiff pass does not differentiate (AMIR `calln`): the point
-// kernel computes each with the libm function the interpreter calls and with the
+// The pure built-ins the autodiff pass does not differentiate (AMIR `calln`): the CFG
+// kernels compute each with the libm function the interpreter calls and with the
 // interpreter's own formula for the derivative, so values and Jacobian agree bit for bit,
 // also outside a function's domain (`outside`: asin, acos and atanh of 1.6, acosh below
 // 1, a hypot of zeros: NaN and infinities on both sides).

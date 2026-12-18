@@ -2,8 +2,8 @@
 //@ revisions: closed open
 //@[closed] eval: a=1.2 b=0.3 c=0.9 d=-0.2
 //@[open] eval: a=1.2 b=0.3 c=0.1 d=-0.2
-// Branch flows as unknowns, compiled by the point kernel and compared with the reference
-// interpreter bit for bit (residual and Jacobian at five points, static and transient):
+// Branch flows as unknowns, compiled from the control-flow graph (eval_point bit for bit, eval_nodes
+// through backward Euler) and compared with the reference interpreter (residual and Jacobian at five points, static and transient):
 //   a potential contribution (the branch equation V(a,b) - ... = 0, here with the
 //   branch's own flow on the right-hand side: a source with a series resistance and an
 //   inductance);

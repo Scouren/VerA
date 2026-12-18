@@ -13,9 +13,9 @@ module diode(a, c);
 endmodule
 // CHECK: @vams_model_diode = constant
 // CHECK: define void @diode_setup(ptr noalias
-// CHECK: define void @diode_eval_nodes(ptr noalias
+// CHECK: define i32 @diode_eval_nodes(ptr noalias
 // CHECK: call double @exp(double
-// CHECK: define void @diode_eval_nodes_batch(i64
+// CHECK: define i32 @diode_eval_nodes_batch(i64
 // CHECK: load <2 x double>
 // CHECK: call <2 x double> @_ZGVbN2v_exp(<2 x double>
 // CHECK: store <2 x double>

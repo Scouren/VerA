@@ -1,2 +1,0 @@
-error[VA0902]: the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown) (module `vsource`) is not implemented yet
-

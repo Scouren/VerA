@@ -26,7 +26,7 @@
 //
 //   vamsc-test [--root <project dir>] [--bless] [--filter <substring>] [--list]
 //   vamsc-test --kernel-vs-machine [compiler options] file
-//                          the compiled point kernel of every analog module of the file against
+//                          eval_point and eval_nodes of every analog module of the file against
 //                          the reference interpreter, in process (see kernelVsMachine below)
 //
 // --bless rewrites the expectation files (.golden, .stderr) from the current output:
@@ -42,6 +42,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -499,29 +500,157 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
   return {};
 }
 
-// ---- the compiled point kernel against the reference interpreter -------------------------------
-// The module is built into a shared library with the real driver, loaded with dlopen, and
-// its eval_point is called next to AmirMachine::eval at the same sequence of points, both
-// starting from a reset instance:
+// ---- compiled kernels against the reference interpreter --------------------------------------
+// The file is built into a shared library with the real driver (with eval_point), loaded
+// with dlopen, and every analog module's kernels are called next to AmirMachine::eval at
+// the same sequence of points, each side starting from a reset instance:
 //   a static point; accepted
 //   a transient step, evaluated at two different iterates; the second accepted
 //   a second, longer transient step; accepted
 //   a static point again
 // The points are the test's (or the testbench's) operating point, perturbed by a fixed
-// pseudo-random sequence. Every element of the residual and of the Jacobian must be the
-// same double in both (bit for bit, or NaN in both): the kernel is written to mirror the
-// interpreter operation for operation, so a difference of one unit in the last place is
-// already a finding.
+// pseudo-random sequence.
+//
+// eval_point: every element of the residual and the Jacobian must be the same double as
+// the interpreter's (or NaN in both): the kernel mirrors the interpreter operation for
+// operation, with one difference: the interpreter carries a tangent for every unknown
+// and multiplies a slope by each, so a NaN or infinite slope (asin(1.6), 1/0) times a
+// zero tangent puts NaN into columns the value does not depend on, and into every sum
+// they reach. The kernel only carries the tangents a value can depend on. A Jacobian
+// element that is NaN in the interpreter and a number in the kernel is counted
+// (nanOnlyInInterpreter), not a failure; the other way round it is.
+//
+// eval_nodes: the node form says the same thing in another shape. With the charges
+// integrated by backward Euler against the accepted point, and the implicit unknowns
+// (the derivatives) eliminated, its rows over the nets and branch flows must be the
+// interpreter's residual and Jacobian for that step:
+//   y* solves  RES_y + (CHG_y - CHG_y,acc) / dt = 0           (y = 0 when dt = 0)
+//   residual = RES_x + (CHG_x - CHG_x,acc) / dt                at (x, y*)
+//   jacobian = A_xx - A_xy A_yy^-1 A_yx,  A = JR + JQ / dt
+// compared with a relative tolerance of 1e-9 of the magnitudes of the terms.
 struct MachineComparison {
-  uint32_t modules = 0, points = 0;
-  uint64_t values = 0;
-  std::vector<std::string> gaps;       // "<module>: <what the point kernel cannot compile>"
+  uint32_t modules = 0, points = 0, nodeModules = 0;
+  uint64_t values = 0, nanOnlyInInterpreter = 0;
+  std::vector<std::string> gaps;       // "<module>: <what the CFG kernels cannot compile>"
   std::string failure;                 // the first difference
 };
 
 bool sameBits(double a, double b) { return (std::isnan(a) && std::isnan(b)) || std::memcmp(&a, &b, sizeof a) == 0; }
 
-// `eval` and `pointText`: the test's operating point ("a=1 b=0 r=2k"), may be empty.
+// Solves A x = B in place for each column of B (A: n x n row-major, B: n x m). False if singular.
+bool solveDense(std::vector<double> A, std::vector<double>& B, size_t n, size_t m) {
+  for (size_t col = 0; col < n; ++col) {
+    size_t pivot = col;
+    for (size_t r = col + 1; r < n; ++r)
+      if (std::fabs(A[r * n + col]) > std::fabs(A[pivot * n + col])) pivot = r;
+    if (A[pivot * n + col] == 0.0) return false;
+    if (pivot != col) {
+      for (size_t c = 0; c < n; ++c) std::swap(A[col * n + c], A[pivot * n + c]);
+      for (size_t c = 0; c < m; ++c) std::swap(B[col * m + c], B[pivot * m + c]);
+    }
+    for (size_t r = 0; r < n; ++r) {
+      if (r == col) continue;
+      double f = A[r * n + col] / A[col * n + col];
+      if (f == 0.0) continue;
+      for (size_t c = 0; c < n; ++c) A[r * n + c] -= f * A[col * n + c];
+      for (size_t c = 0; c < m; ++c) B[r * m + c] -= f * B[col * m + c];
+    }
+  }
+  for (size_t r = 0; r < n; ++r)
+    for (size_t c = 0; c < m; ++c) B[r * m + c] /= A[r * n + r];
+  return true;
+}
+
+// One instance of a module's node form, driven like the machine (see above).
+struct NodeInstance {
+  const vams_model* model;
+  uint32_t U, N, Y;   // unknowns of the machine (nets + flows), nodes, implicit ones
+  std::vector<double> P, prev, next, accCHG, RES, CHG, JR, JQ;
+  bool accepted = false;
+  NodeInstance(const vams_model* m, uint32_t unknowns, std::vector<double> params) : model(m), U(unknowns), N(m->num_nodes), Y(m->num_nodes - unknowns), P(std::move(params)) {
+    prev.assign(m->num_state, 0.0);
+    next = prev;
+    accCHG.assign(N, 0.0);
+  }
+  uint32_t call(const std::vector<double>& v, double temperature, double abstime) {
+    RES.assign(N, 0.0);
+    CHG.assign(N, 0.0);
+    JR.assign(model->num_jac_entries, 0.0);
+    JQ.assign(model->num_jac_entries, 0.0);
+    std::vector<double> cache(model->num_cache + 1, 0.0);
+    if (model->setup) model->setup(P.data(), temperature, cache.data());
+    return model->eval_nodes(v.data(), P.data(), cache.data(), temperature, abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data());
+  }
+  // The machine's residual and Jacobian at x for this dt; `failure` if it cannot be formed.
+  uint32_t eval(const std::vector<double>& x, double temperature, double abstime, double dt, std::vector<double>& r, std::vector<double>& J, std::vector<double>& rScale,
+                std::vector<double>& jScale, std::string& failure) {
+    std::vector<double> v(N, 0.0);
+    std::copy(x.begin(), x.end(), v.begin());
+    uint32_t status = 0;
+    if (dt > 0.0 && Y != 0) {   // the derivatives: iterate y = (CHG_y(x, y) - CHG_y,acc) / dt (exact after one pass per level of nesting)
+      for (int pass = 0; pass < 12; ++pass) {
+        status = call(v, temperature, abstime);
+        bool same = true;
+        for (uint32_t k = U; k < N; ++k) {
+          double y = (CHG[k] - accCHG[k]) / dt;
+          same = same && sameBits(y, v[k]);
+          v[k] = y;
+        }
+        if (same) break;
+      }
+    }
+    status = call(v, temperature, abstime);
+    const double inv = dt > 0.0 ? 1.0 / dt : 0.0;
+    std::vector<double> A(size_t(N) * N, 0.0), S(size_t(N) * N, 0.0);   // JR + JQ / dt, and the magnitudes
+    for (uint32_t k = 0; k < model->num_jac_entries; ++k) {
+      const vams_jacobian_entry& e = model->jac_entries[k];
+      size_t at = size_t(e.row) * N + e.col;
+      if (e.flags & VAMS_JAC_RESIST) A[at] += JR[k], S[at] += std::fabs(JR[k]);
+      if ((e.flags & VAMS_JAC_REACT) && dt > 0.0) A[at] += JQ[k] * inv, S[at] += std::fabs(JQ[k]) * inv;
+    }
+    r.assign(U, 0.0);
+    rScale.assign(U, 0.0);
+    for (uint32_t i = 0; i < U; ++i) {
+      r[i] = RES[i];
+      rScale[i] = std::fabs(RES[i]);
+      if (dt > 0.0 && (CHG[i] != 0.0 || accCHG[i] != 0.0)) {
+        r[i] += (CHG[i] - accCHG[i]) * inv;
+        rScale[i] += (std::fabs(CHG[i]) + std::fabs(accCHG[i])) * inv;
+      }
+    }
+    J.assign(size_t(U) * U, 0.0);
+    jScale.assign(size_t(U) * U, 0.0);
+    for (uint32_t i = 0; i < U; ++i)
+      for (uint32_t j = 0; j < U; ++j) J[i * U + j] = A[size_t(i) * N + j], jScale[i * U + j] = S[size_t(i) * N + j];
+    if (Y != 0) {   // - A_xy A_yy^-1 A_yx
+      std::vector<double> Ayy(size_t(Y) * Y), Ayx(size_t(Y) * U);
+      for (uint32_t i = 0; i < Y; ++i)
+        for (uint32_t j = 0; j < Y; ++j) Ayy[i * Y + j] = A[size_t(U + i) * N + U + j];
+      for (uint32_t i = 0; i < Y; ++i)
+        for (uint32_t j = 0; j < U; ++j) Ayx[i * U + j] = A[size_t(U + i) * N + j];
+      if (!solveDense(Ayy, Ayx, Y, U)) {
+        failure = "the implicit rows of the node form are singular";
+        return status;
+      }
+      for (uint32_t i = 0; i < U; ++i)
+        for (uint32_t k = 0; k < Y; ++k) {
+          double a = A[size_t(i) * N + U + k];
+          if (a == 0.0) continue;
+          for (uint32_t j = 0; j < U; ++j) {
+            J[i * U + j] -= a * Ayx[k * U + j];
+            jScale[i * U + j] += std::fabs(a * Ayx[k * U + j]);
+          }
+        }
+    }
+    return status;
+  }
+  void accept() {
+    prev = next;
+    accCHG = CHG;
+  }
+};
+
+// `evalText`: the test's operating point ("a=1 b=0 r=2k"), may be empty.
 // `libraryDir` must exist; the library is written there.
 MachineComparison kernelVsMachine(Options options, const std::string& evalText, const fs::path& libraryDir) {
   MachineComparison out;
@@ -545,13 +674,13 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
   for (size_t i = 0; i < c.amir.modules.size(); ++i) {
     const AmirModule& m = c.amir.modules[i];
     if (contributionCount(m) == 0) continue;
-    if (std::string gap = pointKernelGap(m, options.codegen.skipSysTasks); !gap.empty()) {
+    if (std::string gap = cfgKernelGap(m, options.codegen.skipSysTasks); !gap.empty()) {
       out.gaps.push_back(std::string(c.strings.str(m.name)) + ": " + gap);
       continue;
     }
     models.push_back(i);
   }
-  if (models.empty()) return out;
+  if (models.empty() || !out.gaps.empty()) return out;   // one module that cannot be compiled stops the library
 
   fs::path lib = libraryDir / "kernel.so";
   Options build = options;
@@ -562,7 +691,6 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
   build.codegen.pointKernel = true;
   std::string text, err;
   if (runCompiler(build, text, err) != 0) {
-    // A module the planned kernels refuse for a reason of their own stops the whole library.
     out.failure = "cannot build the library:\n" + err;
     return out;
   }
@@ -575,12 +703,12 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
     const AmirModule& m = c.amir.modules[index];
     std::string name(c.strings.str(m.name));
     const vams_model* model = static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str()));
-    if (!model || !model->eval_point || !model->point_layout) {
+    if (!model || !model->eval_point) {
       out.failure = "module `" + name + "`: the library has no eval_point (" + (model && model->point_form_missing ? model->point_form_missing : "no descriptor") + ")\n";
       break;
     }
-    const size_t U = m.nets.size() + m.flows.size();
-    if (model->abi_version != VAMS_ABI_VERSION || model->num_unknowns != U || model->num_flows != m.flows.size()) {
+    const uint32_t U = static_cast<uint32_t>(m.nets.size() + m.flows.size());
+    if (model->abi_version != VAMS_ABI_VERSION || model->num_flows != m.flows.size() || (model->eval_nodes && model->num_nodes < U)) {
       out.failure = "module `" + name + "`: the descriptor disagrees with the module (ABI version or unknown count)\n";
       break;
     }
@@ -623,9 +751,11 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
 
     AmirMachine machine(m, c.strings);
     machine.params = params;
-    std::vector<double> state(model->point_layout->size + 1, 0.0), residual(U), jacobian(U * U);
-    vams_point_reset(model, state.data());
+    std::vector<double> prev(model->point_num_state + 1, 0.0), next = prev, residual(U), jacobian(size_t(U) * U);
+    std::optional<NodeInstance> nodes;
+    if (model->eval_nodes) nodes.emplace(model, U, params);
     ++out.modules;
+    out.nodeModules += nodes.has_value();
     for (size_t s = 0; s < std::size(steps) && out.failure.empty(); ++s) {
       const Step& step = steps[s];
       std::vector<double> x = perturbed(step.scale);
@@ -639,29 +769,111 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
       machine.eval(p, r);
       std::fill(residual.begin(), residual.end(), 7.0);
       std::fill(jacobian.begin(), jacobian.end(), 7.0);
-      uint32_t status = vams_point_eval(model, x.data(), params.data(), temperature, step.abstime, step.dt, 0, state.data(), residual.data(), jacobian.data());
-      auto where = [&] { return std::format("    module `{}`, point {} (t = {}, dt = {}): ", name, s, step.abstime, step.dt); };
-      if ((status & VAMS_POINT_INDEX) != 0 || !r.failure.empty()) {
-        if (((status & VAMS_POINT_INDEX) != 0) != !r.failure.empty())
-          out.failure = where() + std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
+      uint32_t status = model->eval_point(x.data(), params.data(), temperature, step.abstime, step.dt, 0, prev.data(), next.data(), residual.data(), jacobian.data());
+      auto where = [&](const char* form) { return std::format("    module `{}`, {}, point {} (t = {}, dt = {}): ", name, form, s, step.abstime, step.dt); };
+      bool failed = (status & VAMS_STATUS_INDEX) != 0, machineFailed = !r.failure.empty();
+      if (failed || machineFailed) {
+        if (failed != machineFailed) out.failure = where("eval_point") + std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
         break;   // both stopped at an index outside its array: nothing more to compare
       }
+      // --fast-math lets LLVM reassociate: then the kernel is as close as the node form, not exact.
+      const bool exact = !options.codegen.fastMath;
+      auto same = [&](double a, double b) { return exact ? sameBits(a, b) : sameValue(a, b, 0.0, 1e-9); };
       for (size_t i = 0; i < U && out.failure.empty(); ++i)
-        if (!sameBits(residual[i], r.residual[i]))
-          out.failure = where() + std::format("residual[{}] is {:a} ({}), the interpreter has {:a} ({})\n", i, residual[i], residual[i], r.residual[i], r.residual[i]);
-      for (size_t i = 0; i < U * U && out.failure.empty(); ++i)
-        if (!sameBits(jacobian[i], r.jacobian[i]))
-          out.failure = where() + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
-      out.values += U + U * U;
+        if (!same(residual[i], r.residual[i]))
+          out.failure = where("eval_point") + std::format("residual[{}] is {:a} ({}), the interpreter has {:a} ({})\n", i, residual[i], residual[i], r.residual[i], r.residual[i]);
+      for (size_t i = 0; i < size_t(U) * U && out.failure.empty(); ++i) {
+        if (same(jacobian[i], r.jacobian[i])) continue;
+        if (std::isnan(r.jacobian[i]) && !std::isnan(jacobian[i])) {   // see above
+          ++out.nanOnlyInInterpreter;
+          continue;
+        }
+        out.failure = where("eval_point") + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
+      }
+      out.values += U + size_t(U) * U;
+      if (nodes && out.failure.empty()) {
+        std::vector<double> nr, nj, rScale, jScale;
+        std::string why;
+        uint32_t nodeStatus = nodes->eval(x, temperature, step.abstime, step.dt, nr, nj, rScale, jScale, why);
+        if (!why.empty()) out.failure = where("eval_nodes") + why + "\n";
+        if ((nodeStatus & VAMS_STATUS_INDEX) != (status & VAMS_STATUS_INDEX))
+          out.failure = where("eval_nodes") + std::format("status {}, eval_point's is {}\n", nodeStatus, status);
+        for (size_t i = 0; i < U && out.failure.empty(); ++i)
+          if (!sameValue(nr[i], r.residual[i], rScale[i]))
+            out.failure = where("eval_nodes") + std::format("row {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i, model->node_names[i], nr[i], r.residual[i]);
+        for (size_t i = 0; i < size_t(U) * U && out.failure.empty(); ++i) {
+          if (sameValue(nj[i], r.jacobian[i], jScale[i])) continue;
+          // Not finite in the interpreter, a number in the kernel: inf * 0 there and a
+          // structural zero here, or a slope the autodiff pass guards (sqrt at 0: the
+          // planned kernels count a slope that is not finite as 0, autodiff.cpp).
+          if (!std::isfinite(r.jacobian[i]) && std::isfinite(nj[i])) continue;
+          out.failure = where("eval_nodes") + std::format("d row {} ({}) / d {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i / U, model->node_names[i / U], i % U,
+                                                          model->node_names[i % U], nj[i], r.jacobian[i]);
+        }
+        out.values += U + size_t(U) * U;
+      }
       ++out.points;
       if (step.accept) {
         machine.accept();
-        vams_point_accept(model, state.data());
+        prev = next;
+        if (nodes) nodes->accept();
       }
     }
     if (!out.failure.empty()) break;
   }
   dlclose(handle);
+  return out;
+}
+
+// The node form of `module` from a shared library of the same file (eval_nodes, a reset
+// instance), at the nodes and parameters the words name, printed as the OSDI host's
+// --raw prints it. For an OSDI device whose node form comes from the CFG kernels, which
+// `check: backend` compares with the interpreter: the OSDI library must say the same.
+std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeFormFromLibrary(Options options, const std::string& module,
+                                                                                            const std::vector<std::string>& words, const fs::path& dir) {
+  Options build = options;
+  build.stopAfter = Stage::Emit;
+  build.emit = EmitKind::SharedLib;
+  build.dump.clear();
+  build.output = (dir / "nodes.so").string();
+  std::string text, err;
+  if (runCompiler(build, text, err) != 0) return std::unexpected("cannot build the library:\n" + err);
+  void* handle = dlopen(build.output.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle) return std::unexpected(std::string("cannot load the library: ") + dlerror());
+  struct Close {
+    void* h;
+    ~Close() { dlclose(h); }
+  } close{handle};
+  const vams_model* m = static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + module).c_str()));
+  if (!m || !m->eval_nodes) return std::unexpected("the library has no node form for `" + module + "`");
+  std::vector<double> V(m->num_nodes, 0.0), P(m->param_defaults, m->param_defaults + m->num_params), cache(m->num_cache + 1, 0.0);
+  std::vector<double> RES(m->num_nodes), CHG(m->num_nodes), JR(m->num_jac_entries + 1), JQ(m->num_jac_entries + 1), prev(m->num_state + 1, 0.0), next(prev);
+  double temperature = 300.15, mfactor = 1.0;
+  for (int pass = 0; pass < 2; ++pass)   // model parameters first, then the instance's, which override them
+    for (const std::string& w : words) {
+      size_t eq = w.find('=');
+      if (eq == std::string::npos) continue;
+      bool instance = w.starts_with("inst.");
+      if (instance != (pass == 1)) continue;
+      std::string name = w.substr(instance ? 5 : 0, eq - (instance ? 5 : 0));
+      double value = std::strtod(w.c_str() + eq + 1, nullptr);
+      if (name == "$mfactor") mfactor = value;
+      if (name == "$temperature") temperature = value;
+      for (uint32_t i = 0; i < m->num_nodes; ++i)
+        if (!instance && name == m->node_names[i]) V[i] = value;
+      for (uint32_t i = 0; i < m->num_params; ++i)
+        if (name == m->param_names[i]) P[i] = value;
+    }
+  if (m->setup) m->setup(P.data(), temperature, cache.data());
+  m->eval_nodes(V.data(), P.data(), cache.data(), temperature, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), prev.data(), next.data());
+  std::vector<std::pair<std::string, double>> out;
+  for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("R {}", i), RES[i] * mfactor);
+  for (uint32_t i = 0; i < m->num_nodes; ++i) out.emplace_back(std::format("Q {}", i), CHG[i] * mfactor);
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+    const vams_jacobian_entry& e = m->jac_entries[k];
+    if (e.flags & VAMS_JAC_RESIST) out.emplace_back(std::format("JR {} {}", e.row, e.col), JR[k] * mfactor);
+    if (e.flags & VAMS_JAC_REACT) out.emplace_back(std::format("JQ {} {}", e.row, e.col), JQ[k] * mfactor);
+  }
   return out;
 }
 
@@ -712,7 +924,14 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     if (contributionCount(m) == 0) continue;
     auto point = parseEvalPoint(m, c.strings, evalPoint(t));
     if (!point) continue;
-    if (!amirKernelGap(m).empty()) {   // branch flows, memory variables, ...: only the point kernel compiles this module (compared below)
+    if (!amirKernelGap(m).empty()) {   // branch flows, memory variables, ...: only the CFG kernels compile this module (compared below)
+      pointOnly = true;
+      continue;
+    }
+    auto target = resolveTarget(options->codegen);
+    if (!target) return fail("    " + target.error() + "\n");
+    KernelPlan plan = prepareKernel(m, options->codegen, *target);
+    if (plan.m.body.blocks.size() != 1) {   // a loop: the CFG kernels too
       pointOnly = true;
       continue;
     }
@@ -764,31 +983,27 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
         if (!sameValue((*got)[i], want[i], 1.0))
           return fail(std::format("    output {} differs: {} {:.12g}, interpreter {:.12g}\n", i, which, (*got)[i], want[i]));
     }
-    // The node form of the same executable (eval_nodes, and eval_nodes_resist against
-    // it inside the program), when the model has one; otherwise the program must say so.
-    auto target = resolveTarget(build.codegen);
-    if (!target) return fail("    " + target.error() + "\n");
-    KernelPlan plan = prepareKernel(m, build.codegen, *target);
+    // The node form of the same executable (eval_nodes, and eval_nodes_resist and the
+    // batch kernel against it inside the program). When the plan has none (a potential
+    // contribution, a ddt that is not linear) it comes from the CFG kernels and is
+    // compared with the interpreter below.
     for (bool batch : {false, true}) {
       int status = exitStatus(std::system(nodesRun(batch).c_str()));
-      if (!plan.nodes.ok) {
-        if (status != 4) return fail(std::format("    the model has no node form ({}), but `--nodes` exited with status {} instead of 4\n", plan.nodes.why, status));
-        continue;
-      }
+      if (status == 0 && (!plan.nodes.ok || !m.flows.empty())) continue;
       if (status != 0) return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status, readFile(dir / "err.txt")));
       std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / (batch ? "nodes-batch.txt" : "nodes.txt")), 1.0, batch ? "node form, batch kernel" : "node form");
       if (!bad.empty()) return fail(bad);
     }
     fs::remove_all(dir);
   }
-  // The point kernel of every module of the file against the reference interpreter, bit for bit.
+  // eval_point and eval_nodes of every module of the file against the reference interpreter.
   {
     fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
     fs::create_directories(dir);
     MachineComparison cmp = kernelVsMachine(*options, t.eval, dir);
     fs::remove_all(dir);
-    if (!cmp.failure.empty()) return fail("    point kernel against the interpreter:\n" + cmp.failure);
-    for (const std::string& gap : cmp.gaps) return fail("    the point kernel cannot compile " + gap + "\n");
+    if (!cmp.failure.empty()) return fail("    compiled kernels against the interpreter:\n" + cmp.failure);
+    for (const std::string& gap : cmp.gaps) return fail("    the CFG kernels cannot compile " + gap + "\n");
     if (cmp.modules == 0) return fail("    no module was compared with the interpreter\n");
     any = any || pointOnly;
   }
@@ -804,6 +1019,15 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
 //       host also checks the rest of the interface against itself (its exit status).
 //   //@ run: --describe          with //@ exit: N
 //       the host's arguments for a golden run: stdout must equal <stem>.osdi.golden.
+// Does the planned kernel give the module its node form (else the CFG kernels do)?
+bool planHasNodeForm(const AmirModule& m, const Options& options) {
+  if (!amirKernelGap(m).empty()) return false;
+  auto target = resolveTarget(options.codegen);
+  if (!target) return false;
+  KernelPlan plan = prepareKernel(m, options.codegen, *target);
+  return plan.m.body.blocks.size() == 1 && plan.nodes.ok;
+}
+
 Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
   static int linkerAvailable = -1;
   if (linkerAvailable < 0) linkerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
@@ -845,6 +1069,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
     for (const std::string& w : splitWords(t.eval)) {
       hostArgs += " '" + w + "'";
       size_t eq = w.find('=');
+      if (w.find('(') < eq || w.starts_with("ddt")) continue;   // a branch flow or an implicit unknown: a node of the CFG node form only
       if (!w.starts_with("inst.") || eq == std::string::npos) {
         modelPoint += (modelPoint.empty() ? "" : ",") + w;
         continue;
@@ -868,7 +1093,22 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
       std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), c.strings.str(m.name), hostArgs);
       if (int status = exitStatus(std::system(run.c_str())); status != 0)
         return fail(std::format("    the OSDI host failed with status {}:\n{}", status, readFile(dir / "err.txt")));
-      if (std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / "out.txt"), mfactor, "OSDI library"); !bad.empty()) return fail(bad);
+      if (m.flows.empty() && planHasNodeForm(m, *options)) {
+        if (std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / "out.txt"), mfactor, "OSDI library"); !bad.empty()) return fail(bad);
+        continue;
+      }
+      // Branch flows or implicit unknowns: the node form of the CFG kernels.
+      auto want = nodeFormFromLibrary(*options, std::string(c.strings.str(m.name)), splitWords(t.eval), dir);
+      if (!want) return fail("    " + want.error() + "\n");
+      std::vector<std::string> lines = splitLines(readFile(dir / "out.txt"));
+      if (lines.size() != want->size()) return fail(std::format("    the OSDI host printed {} values, the node form has {}\n", lines.size(), want->size()));
+      for (size_t i = 0; i < lines.size(); ++i) {
+        const auto& [key, value] = (*want)[i];
+        size_t cut = lines[i].rfind(' ');
+        double got = std::strtod(lines[i].c_str() + cut + 1, nullptr);
+        if (lines[i].substr(0, cut) != key || !sameValue(got, value, 0.0))
+          return fail(std::format("    OSDI library: `{}`, the node form has `{} {:.17g}`\n", lines[i], key, value));
+      }
     }
     if (!any) return fail("    no module accepted the `//@ eval:` point\n");
   }
@@ -968,9 +1208,9 @@ bool isTestSource(const fs::path& p) {
 
 }  // namespace
 
-// `vamsc-test --kernel-vs-machine [compiler options] file`: one line per analog module.
-//   same <module>: P points, V values        gap <module>: <what cannot be compiled yet>
-//   DIFF ...                                  none: the file has no module with contributions
+// `vamsc-test --kernel-vs-machine [compiler options] file`: one line.
+//   same M module(s) (K with a node form): P points, V values      gap <module>: <what cannot be compiled yet>
+//   DIFF ...                                                        none: the file has no module with contributions
 // Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
 int kernelVsMachineMain(std::vector<std::string> args) {
   args.insert(args.begin(), {"--verify-each", "--color=never"});
@@ -992,7 +1232,9 @@ int kernelVsMachineMain(std::vector<std::string> args) {
     if (cmp.gaps.empty()) std::cout << "none\n";
     return 3;
   }
-  std::cout << std::format("same {} module(s): {} points, {} values\n", cmp.modules, cmp.points, cmp.values);
+  std::cout << std::format("same {} module(s) ({} with a node form): {} points, {} values", cmp.modules, cmp.nodeModules, cmp.points, cmp.values);
+  if (cmp.nanOnlyInInterpreter) std::cout << std::format(", {} Jacobian elements NaN in the interpreter and a structural 0 in eval_point", cmp.nanOnlyInInterpreter);
+  std::cout << "\n";
   return 0;
 }
 

@@ -123,14 +123,16 @@ class KernelFn {
     onDemand_.assign(body.insts.size(), 0);
     std::vector<LLVMTypeRef> params;
     if (kind == Kernel::Setup) params = {x.ptr, x.f64, x.ptr};
-    else if (kind == Kernel::Nodes) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
-    else if (kind == Kernel::NodesBatch) params = {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
-    else if (kind == Kernel::NodesResist) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
+    // The node kernels end with the instance state (prev, next) and return a status
+    // (ABI 4); a planned kernel has no state and always returns 0.
+    else if (kind == Kernel::Nodes) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (kind == Kernel::NodesBatch) params = {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (kind == Kernel::NodesResist) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
     else {
       if (kind == Kernel::Batch) params = {x.i64, x.i64};
       params.insert(params.end(), {x.ptr, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr});
     }
-    fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
+    fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(nodeForm() ? x.i32 : x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
     x.exported(fn);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
@@ -181,7 +183,7 @@ class KernelFn {
     LLVMPositionBuilderAtEnd(b, entry);
     if (!batch()) {
       emitStraightLine();
-      LLVMBuildRetVoid(b);
+      ret();
       return;
     }
     // for (i = 0; i < n; i += W) { one group of W instances }
@@ -199,10 +201,14 @@ class KernelFn {
     LLVMAddIncoming(index, &next, &loop, 1);
     LLVMBuildBr(b, header);
     LLVMPositionBuilderAtEnd(b, done);
-    LLVMBuildRetVoid(b);
+    ret();
   }
 
  private:
+  void ret() {
+    if (nodeForm()) LLVMBuildRet(b, x.ci32(0));
+    else LLVMBuildRetVoid(b);
+  }
   // ---- memory: element k of an array (of this instance group, in batch mode) -----------------
   LLVMValueRef slot(LLVMValueRef base, uint64_t element) {
     LLVMValueRef at = x.ci64(element);
@@ -956,11 +962,11 @@ struct AnalogPart {
   const Layout* L = nullptr;
   LLVMValueRef setup = nullptr, eval = nullptr, batch = nullptr, nodes = nullptr, nodesResist = nullptr, nodesBatch = nullptr;
   const HModule* hir = nullptr;
-  // The point form: compiled from the module as lowered (`source`), not from the plan.
-  const AmirModule* source = nullptr;
-  const PointLayout* P = nullptr;
+  const AmirModule* source = nullptr;   // the module as lowered: names, counts, defaults
+  const NodeTable* nodeTable = nullptr; // the node form, from the plan or from the CFG kernels; null without one
   LLVMValueRef point = nullptr;
-  std::string pointMissing, nodesMissing;   // why there is no eval_point / (without a plan) no node form
+  uint32_t pointState = 0;
+  std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1010,32 +1016,53 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     signalFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".signal_flags");
   }
   // Node form: which nets are ports, the Jacobian pattern, parameter types and ranges.
-  LLVMValueRef nodeFlags = null, entries = null, paramInfo = null, missing = null;
-  uint32_t terminals = 0, nodeFormFlags = 0, numEntries = 0;
+  LLVMValueRef nodeFlags = null, entries = null, paramInfo = null, missing = null, nodeNames = null, flows = null, pointMissing = null;
+  uint32_t terminals = 0, nodeFormFlags = 0, numEntries = 0, numNodes = numNets, numFlows = 0, numImplicit = 0, numState = 0;
   if (am) {
-    static const NodeForm kNoNodeForm;
-    const NodeForm& nf = a.k ? a.k->nodes : kNoNodeForm;
     terminals = portCount(a.hir, numNets);
-    if (numNets != 0) {
-      std::vector<LLVMValueRef> e;
-      for (uint32_t i = 0; i < numNets; ++i)
-        e.push_back(LLVMConstInt(x.i8, (i < terminals ? 1u : 0u) | (nf.ok && nf.nodeResist[i] ? 2u : 0u) | (nf.ok && nf.nodeReact[i] ? 4u : 0u), 0));   // VAMS_NODE_*
-      nodeFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".node_flags");
+    const NodeTable* t = a.nodeTable;
+    if (t) {
+      numNodes = t->size();
+      numFlows = t->flows;
+      numImplicit = t->implicit;
+      numState = t->state;
+    } else {
+      missing = x.cstring(a.nodesMissing);
     }
-    if (nf.ok && !nf.entries.empty()) {
+    if (numNodes != 0) {
+      std::vector<LLVMValueRef> e, names;
+      for (uint32_t i = 0; i < numNodes; ++i) {
+        uint32_t flags = i < terminals ? 1u : 0u;   // VAMS_NODE_*
+        if (t) flags |= (t->resist[i] ? 2u : 0u) | (t->react[i] ? 4u : 0u) | (i >= t->nets && i < t->nets + t->flows ? 8u : 0u) | (i >= t->nets + t->flows ? 16u : 0u);
+        e.push_back(LLVMConstInt(x.i8, flags, 0));
+        names.push_back(x.cstring(t ? std::string_view(t->names[i]) : strings.str(am->nets[i])));
+      }
+      nodeFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".node_flags");
+      nodeNames = x.privateConstant(LLVMConstArray2(x.ptr, names.data(), names.size()), ".node_names");
+    }
+    if (t && !t->entries.empty()) {
       std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
       LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
       std::vector<LLVMValueRef> e;
-      for (const NodeForm::Entry& en : nf.entries) {
+      for (const NodeForm::Entry& en : t->entries) {
         uint32_t flags = (en.resist ? 1u : 0u) | (en.react ? 2u : 0u) | (en.resist ? uint32_t(idx(en.resistTime)) << 4 : 0u) | (en.react ? uint32_t(idx(en.reactTime)) << 6 : 0u);   // VAMS_JAC_*
         std::array<LLVMValueRef, 3> v{x.ci32(en.row), x.ci32(en.col), x.ci32(flags)};
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
       }
       entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
-      numEntries = static_cast<uint32_t>(nf.entries.size());
+      numEntries = static_cast<uint32_t>(t->entries.size());
     }
-    if (nf.ok) nodeFormFlags = (nf.constResist ? 1u : 0u) | (nf.constReact ? 2u : 0u);   // VAMS_NODES_*
-    else missing = x.cstring(a.k ? nf.why : a.nodesMissing);
+    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general ? 4u : 0u);   // VAMS_NODES_*
+    if (t && !t->flowBranches.empty()) {
+      std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
+      LLVMTypeRef flowTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
+      std::vector<LLVMValueRef> e;
+      for (const AmirModule::FlowBranch& f : t->flowBranches) {
+        std::array<LLVMValueRef, 3> v{x.ci32(f.pos), x.ci32(f.neg), x.ci32(f.probeOnly ? 1u : 0u)};   // kNone32 is -1: ground; VAMS_FLOW_PROBE_ONLY
+        e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+      }
+      flows = x.privateConstant(LLVMConstArray2(flowTy, e.data(), e.size()), ".flows");
+    }
     if (!am->params.empty()) {
       std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
       LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
@@ -1047,36 +1074,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       }
       paramInfo = x.privateConstant(LLVMConstArray2(infoTy, e.data(), e.size()), ".param_info");
     }
-  }
-  // Point form: the branch flows that are unknowns, the layout of the instance's state.
-  LLVMValueRef flows = null, pointLayoutTable = null, pointMissing = null;
-  uint32_t numUnknowns = 0, numFlows = 0;
-  if (a.source) {
-    numFlows = static_cast<uint32_t>(a.source->flows.size());
-    numUnknowns = static_cast<uint32_t>(a.source->nets.size()) + numFlows;
-    if (numFlows != 0) {
-      std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
-      LLVMTypeRef flowTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
-      std::vector<LLVMValueRef> e;
-      for (const AmirModule::FlowBranch& f : a.source->flows) {
-        std::array<LLVMValueRef, 3> v{x.ci32(f.pos), x.ci32(f.neg), x.ci32(f.probeOnly ? 1u : 0u)};   // kNone32 is -1: ground; VAMS_FLOW_PROBE_ONLY
-        e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
-      }
-      flows = x.privateConstant(LLVMConstArray2(flowTy, e.data(), e.size()), ".flows");
-    }
-    if (a.point) {   // vams_point_layout, member by member
-      const PointLayout& p = *a.P;
-      std::vector<LLVMValueRef> e;
-      for (uint32_t v : {p.numStates, p.memCells, p.numProbes, p.q, p.qAcc, p.qValid, p.memAcc, p.mem, p.memTan, p.probe, p.probeTan, p.probeOk, p.sum, p.sumTan,
-                         p.branchMode, p.branchVal, p.branchTan, p.status, p.size})
-        e.push_back(x.ci32(v));
-      pointLayoutTable = x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".point_layout");
-    } else if (!a.pointMissing.empty()) {
-      pointMissing = x.cstring(a.pointMissing);
-    }
+    if (!a.point && !a.pointMissing.empty()) pointMissing = x.cstring(a.pointMissing);
   }
   static const std::vector<Symbol> kNoNames;
-  std::array<LLVMValueRef, 42> fields{
+  std::array<LLVMValueRef, 46> fields{
       x.ci32(4),   // VAMS_ABI_VERSION
       x.ci32(x.target.vectorWidth),
       x.cstring(name),
@@ -1113,10 +1114,14 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       fnOrNull(a.nodes),
       fnOrNull(a.nodesResist),
       fnOrNull(a.nodesBatch),
-      x.ci32(numUnknowns),
+      x.ci32(numNodes),
       x.ci32(numFlows),
+      x.ci32(numImplicit),
+      x.ci32(numState),
+      nodeNames,
       flows,
-      pointLayoutTable,
+      x.ci32(a.point ? a.pointState : 0),
+      x.ci32(0),
       pointMissing,
       fnOrNull(a.point)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
@@ -1256,6 +1261,71 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   return k;
 }
 
+namespace be {
+
+NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings) {
+  NodeTable t;
+  t.nets = static_cast<uint32_t>(k.m.nets.size());
+  for (Symbol s : k.m.nets) t.names.emplace_back(strings.str(s));
+  t.resist = k.nodes.nodeResist;
+  t.react = k.nodes.nodeReact;
+  t.entries = k.nodes.entries;
+  t.resistEntries = k.nodes.resistEntries;
+  t.reactEntries = k.nodes.reactEntries;
+  t.constResist = k.nodes.constResist;
+  t.constReact = k.nodes.constReact;
+  return t;
+}
+
+std::string describeNodeTable(const NodeTable& t) {
+  static constexpr const char* kNames[] = {"const", "param", "temp", "bias"};
+  std::string out, resist, react;
+  for (uint32_t i = 0; i < t.size(); ++i) {
+    if (t.resist[i]) resist += " " + t.names[i];
+    if (t.react[i]) react += " " + t.names[i];
+  }
+  out += std::format("  node form: {} nodes ({} nets, {} branch flows, {} implicit), {} Jacobian entries ({} resistive{}, {} reactive{})\n", t.size(), t.nets, t.flows,
+                     t.implicit, t.entries.size(), t.resistEntries, t.resistEntries && t.constResist ? ", none depends on the bias" : "", t.reactEntries,
+                     t.reactEntries && t.constReact ? ", none depends on the bias" : "");
+  if (t.state) out += std::format("    state: {} cells\n", t.state);
+  out += "    current into:" + (resist.empty() ? std::string(" -") : resist) + "\n";
+  out += "    charge into:" + (react.empty() ? std::string(" -") : react) + "\n";
+  for (const NodeForm::Entry& e : t.entries) {
+    out += std::format("    ({}, {})", t.names[e.row], t.names[e.col]);
+    if (e.resist) out += std::format("  resist:{}", kNames[idx(e.resistTime)]);
+    if (e.react) out += std::format("  react:{}", kNames[idx(e.reactTime)]);
+    out += "\n";
+  }
+  return out;
+}
+
+}  // namespace be
+
+std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, const StringInterner& strings, std::string& out) {
+  std::string planGap = amirKernelGap(m), cfgGap = cfgKernelGap(m, o.skipSysTasks);
+  if (planGap.empty()) {
+    KernelPlan k = prepareKernel(m, o, t);
+    if (k.m.body.blocks.size() == 1) {
+      printKernelPlan(k.m, k.bt, k.packs, strings, out);
+      if (k.nodes.ok && m.flows.empty()) {
+        printNodeForm(k, strings, out);
+        return {};
+      }
+      out += "  node form of the plan: none (" + (k.nodes.ok ? std::string("branch flows are unknowns") : k.nodes.why) + "); the node kernels are compiled from the control-flow graph\n";
+      out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+      out += describeCfgNodeForm(m, strings);
+      return {};
+    }
+    planGap = "analog control flow that cannot be if-converted (loops)";
+  }
+  if (!cfgGap.empty()) return "code generation for " + cfgGap;
+  printAmir(m, strings, out);
+  out += "  kernels: compiled from the control-flow graph (" + planGap + "): no setup, no SIMD\n";
+  out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+  out += describeCfgNodeForm(m, strings);
+  return {};
+}
+
 ObjectCode compileModels(std::span<const ModelInput> models, const StringInterner& strings, const CodegenOptions& o, const TargetInfo& t,
                          IrDump dump, bool wantObject) {
   initLlvm();
@@ -1273,59 +1343,48 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     AnalogPart analog;
     KernelPlan k;
     Layout L;
-    PointLayout pointL;
+    NodeTable nodeTable;
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form, on request the
-      // branch form) need the module to be straight-line after if-conversion and made of
-      // the ops the autodiff pass differentiates. The point kernel compiles the module as
-      // it is: every op that needs no run-time library, real control flow. A module must
-      // have one of them.
+      // branch form) need a module that if-conversion makes straight-line and whose
+      // derivatives the autodiff pass wrote out; they cache what parameters determine and
+      // evaluate a SIMD lane per instance. The CFG kernels (cfg_kernel.cpp) compile the
+      // module as lowered: branch flows, memory variables, loops, calln. A module gets
+      // the planned node form when it has one, else the CFG one.
       analog.source = in.analog;
       analog.hir = in.hir;
-      std::string planGap = amirKernelGap(*in.analog);
-      analog.pointMissing = pointKernelGap(*in.analog, o.skipSysTasks);
+      std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks);
       bool planned = planGap.empty();
       if (planned) {
         k = prepareKernel(*in.analog, o, t);
         if (!k.error.empty()) return failed(k.error);
-        if (k.m.body.blocks.size() != 1) {
-          planned = false;
-          planGap = "analog control flow that cannot be if-converted (loops)";
+        planned = k.m.body.blocks.size() == 1;
+      }
+      const bool plannedNodes = planned && k.nodes.ok && in.analog->flows.empty();
+      if (!planned && !cfgGap.empty()) return unsupported("code generation for " + cfgGap);
+      if (!plannedNodes && !cfgGap.empty()) {
+        if (osdi) return unsupported("an OSDI device from a module with " + cfgGap);
+        analog.nodesMissing = "the node form of a module with " + cfgGap;
+      }
+      if (planned) {
+        L = makeLayout(k);
+        analog.k = &k;
+        analog.L = &L;
+        KernelFn setup(x, k, L, Kernel::Setup, name + "_setup");
+        setup.emit();
+        analog.setup = setup.fn;
+        // The per-contribution kernels: on request only, never part of the OSDI interface.
+        if (!osdi && o.branchForm) {
+          KernelFn eval(x, k, L, Kernel::Eval, name + "_eval"), batch(x, k, L, Kernel::Batch, name + "_eval_batch");
+          eval.emit();
+          batch.emit();
+          analog.eval = eval.fn;
+          analog.batch = batch.fn;
         }
       }
-      if (!planned) analog.nodesMissing = "the node form of a module with " + planGap;
-      if (osdi && !planned) return unsupported("an OSDI device from a module with " + planGap);
-      if (!planned && !analog.pointMissing.empty()) return unsupported("code generation for " + analog.pointMissing);
-      if (analog.pointMissing.empty() && (!planned || o.pointKernel || o.emit == EmitKind::Executable) && !osdi) {
-        pointL = pointLayout(*in.analog);
-        auto point = emitPointKernel(x, *in.analog, pointL, name + "_eval_point");
-        if (!point) return failed("the point kernel: " + point.error());
-        analog.point = *point;
-        analog.P = &pointL;
-      } else if (analog.pointMissing.empty()) {
-        analog.pointMissing = "not asked for (--point-kernel)";
-      } else {
-        analog.pointMissing = "the point form of a module with " + analog.pointMissing;
-      }
-    }
-    if (in.analog && analog.nodesMissing.empty()) {
-      if (osdi && !k.nodes.ok) return unsupported(k.nodes.why);
-      L = makeLayout(k);
-      analog.k = &k;
-      analog.L = &L;
-      KernelFn setup(x, k, L, Kernel::Setup, name + "_setup");
-      setup.emit();
-      analog.setup = setup.fn;
-      // The per-contribution kernels: on request, and for a module that has no node
-      // form yet (so that it still has kernels at all). Never part of the OSDI interface.
-      if (!osdi && (o.branchForm || !k.nodes.ok)) {
-        KernelFn eval(x, k, L, Kernel::Eval, name + "_eval"), batch(x, k, L, Kernel::Batch, name + "_eval_batch");
-        eval.emit();
-        batch.emit();
-        analog.eval = eval.fn;
-        analog.batch = batch.fn;
-      }
-      if (k.nodes.ok) {
+      if (plannedNodes) {
+        nodeTable = nodeTableOf(k, strings);
+        analog.nodeTable = &nodeTable;
         KernelFn nodes(x, k, L, Kernel::Nodes, name + "_eval_nodes"), resist(x, k, L, Kernel::NodesResist, name + "_eval_nodes_resist");
         nodes.emit();
         resist.emit();
@@ -1336,6 +1395,23 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           nodesBatch.emit();
           analog.nodesBatch = nodesBatch.fn;
         }
+      } else if (cfgGap.empty()) {
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi);
+        if (!cfg) return failed("the CFG node kernels: " + cfg.error());
+        nodeTable = std::move(cfg->table);
+        analog.nodeTable = &nodeTable;
+        analog.nodes = cfg->nodes;
+        analog.nodesResist = cfg->resist;
+        analog.nodesBatch = cfg->batch;
+      }
+      // The point form, for a runner that integrates in time itself (executables).
+      if (cfgGap.empty() && !osdi && (o.pointKernel || o.emit == EmitKind::Executable)) {
+        auto point = emitCfgPointKernel(x, *in.analog, name);
+        if (!point) return failed("the point kernel: " + point.error());
+        analog.point = *point;
+        analog.pointState = cfgPointState(*in.analog);
+      } else {
+        analog.pointMissing = !cfgGap.empty() ? "the point form of a module with " + cfgGap : osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
       }
     }
     DigitalPart digital;
@@ -1350,8 +1426,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
     LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital);
-    if (osdi) {
-      auto model = emitOsdiModel(x, name, strings, k, L.numCache, in.hir, descriptor);
+    if (osdi && in.analog) {
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, L.numCache, in.hir, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

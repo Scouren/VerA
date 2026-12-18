@@ -56,7 +56,9 @@ typedef struct vams_osdi_layout {
   uint32_t inst_jac_ptr;      /* double*[num_jac]: written by the simulator (jacobian_ptr_resist_offset) */
   uint32_t inst_react_ptr;    /* double*[num_jac]: written by the simulator (OsdiJacobianEntry.react_ptr_off) */
   uint32_t inst_node_mapping; /* uint32_t[num_nodes]: written by the simulator (node_mapping_offset) */
-  uint32_t inst_state_idx;    /* uint32_t[1]: unused, num_states is 0 (state_idx_off) */
+  uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator (state_idx_off): where each state is in its state vectors */
+  uint32_t inst_state_prev;   /* double[num_states]: the states as the kernel reads them (prev_state gathered) */
+  uint32_t inst_state_next;   /* double[num_states]: the states the kernel leaves (scattered to next_state) */
   uint32_t inst_connected;    /* uint32_t: the num_terminals setup_instance was given */
   uint32_t inst_status;       /* uint32_t: VAMS_OSDI_READY once setup_instance succeeded */
   uint32_t inst_given;        /* uint8_t[n + 1] */
@@ -66,7 +68,7 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
 #define VAMS_OSDI_READY 1u
 
-static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_cache, uint32_t num_jac) {
+static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_cache, uint32_t num_jac, uint32_t num_states) {
   vams_osdi_layout l;
   uint32_t at = 0;
   l.model_slots = at, at += 8 * num_params;
@@ -90,7 +92,9 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   l.inst_jac_ptr = at, at += (uint32_t)sizeof(double*) * num_jac;
   l.inst_react_ptr = at, at += (uint32_t)sizeof(double*) * num_jac;
   l.inst_node_mapping = at, at += 4 * num_nodes;
-  l.inst_state_idx = at, at += 4;
+  l.inst_state_prev = at, at += 8 * num_states;
+  l.inst_state_next = at, at += 8 * num_states;
+  l.inst_state_idx = at, at += 4 * (num_states ? num_states : 1);
   l.inst_connected = at, at += 4;
   l.inst_status = at, at += 4;
   l.inst_given = at, at += num_params + 1;

@@ -392,7 +392,11 @@ struct AmirMachine::Impl {
             break;
           case AOp::Load: {
             size_t cell = memoryCell(inst);
-            if (cell == SIZE_MAX) break;
+            if (cell == SIZE_MAX) {   // outside the array: the element type's default, 0 or "" (1800 7.4.6)
+              val[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
+              if (tangents) std::fill_n(T(i), nU, 0.0);
+              break;
+            }
             val[i] = self.mem_[cell];
             if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nU), nU, T(i));
             break;
@@ -496,15 +500,12 @@ struct AmirMachine::Impl {
     }
   }
 
-  // The memory cell a load or store addresses (SIZE_MAX with `failure` set if the index is outside the variable).
+  // The memory cell a load or store addresses (SIZE_MAX if the index is outside the variable).
   size_t memoryCell(const ir::Inst& inst) {
     const AmirModule::MemoryVar& mv = m.memory[inst.a];
     if (inst.b == kNone32) return mv.first;
     double index = self.val_[inst.b];
-    if (!(index >= 0 && index < mv.count)) {
-      r.failure = "index " + std::to_string(static_cast<long long>(index)) + " is outside array `" + std::string(self.names_.str(mv.name)) + "`";
-      return SIZE_MAX;
-    }
+    if (!(index >= 0 && index < mv.count)) return SIZE_MAX;   // a store there is dropped, a load reads the default
     return mv.first + static_cast<size_t>(index);
   }
 

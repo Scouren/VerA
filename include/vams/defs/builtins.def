@@ -68,6 +68,16 @@ BUILTIN(Transition,  "transition",   1, 5, AnalogOp, lang::Analog)
 BUILTIN(Slew,        "slew",         1, 3, AnalogOp, lang::Analog)
 BUILTIN(LastCrossing,"last_crossing",1, 2, AnalogOp, lang::Analog)
 BUILTIN(Limit,       "$limit",       1, 255, AnalogOp, lang::Analog)
+// ---- LRM 4.5.11, 4.5.12: Laplace and Z-transform filters. Arguments 2 and 3 are arrays
+// (sema flattens each into its length and its elements; see src/sim/filters.cpp).
+BUILTIN(LaplaceZp,   "laplace_zp",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceZd,   "laplace_zd",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceNp,   "laplace_np",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceNd,   "laplace_nd",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(ZiZp,        "zi_zp",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiZd,        "zi_zd",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiNp,        "zi_np",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiNd,        "zi_nd",        4, 6, AnalogOp, lang::Analog)
 // ---- LRM 5.10: event functions
 BUILTIN(InitialStep, "initial_step", 0, 255, Event,  lang::Analog)
 BUILTIN(FinalStep,   "final_step",   0, 255, Event,  lang::Analog)

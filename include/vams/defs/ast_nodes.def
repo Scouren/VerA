@@ -31,8 +31,8 @@ NODE(PortList,          "ports",      RB, RE, false, lang::All)      // children
 NODE(PortDecl,          "port",       RB, RE, true,  lang::All)      // main = input|output|inout; children = [Modifier...] [Range] (Ident | Declarator)...
 NODE(NetDecl,           "net",        RB, RE, true,  lang::Analog)   // main = discipline name
 NODE(WireDecl,          "signal",     RB, RE, true,  lang::Digital)  // main = reg or a net type; children = [Strength] [Modifier...] [Range] [Delay] (Ident | Declarator)...
-NODE(ParamDecl,         "param",      N,  N,  true,  lang::All)      // main = name; lhs = default; rhs = ParamRange. Always inside a ParamGroup
-NODE(ParamRange,        "range",      P,  U,  false, lang::Analog)   // lhs = (lo, hi); rhs = bit0 lo-inclusive, bit1 hi-inclusive
+NODE(ParamDecl,         "param",      N,  N,  true,  lang::All)      // main = name; lhs = default; rhs = 0, ParamRange (a single `from` interval) or ParamSpec. Always inside a ParamGroup
+NODE(ParamRange,        "range",      P,  U,  false, lang::Analog)   // main = from|exclude; lhs = (lo, hi); rhs = bit0 lo-inclusive, bit1 hi-inclusive
 NODE(VarDecl,           "var",        RB, RE, true,  lang::All)      // main = integer|real|time|realtime; children = (Ident | Declarator)...
 NODE(BranchDecl,        "branch",     N,  N,  true,  lang::Analog)   // main = name; lhs = positive net; rhs = negative net
 NODE(Instance,          "instance",   N,  N,  true,  lang::All)      // main = module name; lhs = ParamAssigns | Delay | 0; rhs = InstanceBody | InstanceBodies
@@ -139,4 +139,9 @@ NODE(RangeSelect,       "select",     N,  P,  true,  lang::All)      // lhs[a : 
 NODE(Member,            "member",     N,  X,  true,  lang::All)      // lhs.name: a hierarchical name; main = name
 NODE(HierCall,          "hier-call",  RB, RE, false, lang::All)      // children = callee (a Member), arguments...
 NODE(MinTypMax,         "min-typ-max",N,  P,  false, lang::All)      // lhs : a : b
+NODE(AssignPattern,     "pattern",    RB, RE, true,  lang::Analog)   // '{a, b, ...}: main = `'{`; children = elements (Verilog-AMS 4.2.14)
+NODE(PatternRepeat,     "pattern-repeat", N, N, true, lang::Analog)   // '{n{a, b}}: main = `'{`; lhs = count; rhs = AssignPattern of the repeated elements
+NODE(ParamSpec,         "param-spec", RB, RE, false, lang::Analog)   // what follows a parameter name besides its default, when more than one `from` range: children = Range (array dimensions)... ParamRange... ParamValueSet...
+NODE(ParamValueSet,     "value-set",  N,  X,  true,  lang::Analog)   // `from '{...}`, `exclude '{...}`, `exclude value`: main = from|exclude; lhs = AssignPattern or expression
+NODE(PortBranch,        "port-branch",X,  X,  true,  lang::Analog)   // `<p>` in an access function or `inst.branch(<p>)` (LRM 5.4.3, 5.5.5): main = the port name
 #undef NODE

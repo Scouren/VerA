@@ -1,5 +1,6 @@
 #include "vams/sema/hir.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace vams {
@@ -27,6 +28,43 @@ std::string formatConst(const ConstValue& v, const StringInterner& strings) {
 std::string formatRange(const HRange& r) {
   if (!r.present) return "(-inf:inf)";
   return std::string(r.loInclusive ? "[" : "(") + formatReal(r.lo) + ":" + formatReal(r.hi) + (r.hiInclusive ? "]" : ")");
+}
+
+bool HParam::allows(const ConstValue& v) const {
+  if (v.type == Type::String) {
+    auto in = [&](const std::vector<Symbol>& set) { return std::find(set.begin(), set.end(), v.s) != set.end(); };
+    return (!fromStringSet || in(fromStrings)) && !in(excludeStrings);
+  }
+  if (!v.isNumeric()) return true;
+  double x = v.asReal();
+  bool anyFrom = false, inFrom = false;
+  for (const HValueRange& vr : ranges) {
+    if (vr.exclude) {
+      if (vr.r.contains(x)) return false;
+    } else {
+      anyFrom = true;
+      inFrom = inFrom || vr.r.contains(x);
+    }
+  }
+  return !anyFrom || inFrom;
+}
+
+std::string formatRanges(const HParam& p, const StringInterner& strings) {
+  if (p.ranges.size() == 1 && !p.ranges[0].exclude && !p.fromStringSet && p.excludeStrings.empty()) return formatRange(p.ranges[0].r);   // `from (0:inf)`
+  std::string out;
+  auto set = [&](const char* kw, const std::vector<Symbol>& syms) {
+    out += std::string(out.empty() ? "" : " ") + kw + " '{";
+    for (size_t i = 0; i < syms.size(); ++i) out += (i ? ", \"" : "\"") + std::string(strings.str(syms[i])) + "\"";
+    out += "}";
+  };
+  for (const HValueRange& vr : p.ranges) {
+    out += std::string(out.empty() ? "" : " ") + (vr.exclude ? "exclude " : "from ");
+    if (vr.exclude && vr.r.lo == vr.r.hi && vr.r.loInclusive && vr.r.hiInclusive) out += formatReal(vr.r.lo);
+    else out += formatRange(vr.r);
+  }
+  if (p.fromStringSet) set("from", p.fromStrings);
+  if (!p.excludeStrings.empty()) set("exclude", p.excludeStrings);
+  return out.empty() ? formatRange(p.range) : out;
 }
 
 namespace {
@@ -192,10 +230,22 @@ void dumpModule(const HModule& m, const StringInterner& strings, const InternPoo
   for (const HParam& p : m.params) {
     out += "  param " + std::string(typeName(p.type)) + " " + str(p.name) + " = ";
     if (p.init.valid()) dumpExpr(m, p.init, strings, pool, out);
-    if (p.range.present) out += " from " + formatRange(p.range);
+    for (size_t i = 0; i < p.elems.size(); ++i) {
+      out += i ? ", " : "'{";
+      dumpExpr(m, p.elems[i], strings, pool, out);
+    }
+    if (!p.elems.empty()) out += "}";
+    if (p.hasConstraints()) {
+      std::string r = formatRanges(p, strings);
+      out += (r.starts_with("from") || r.starts_with("exclude") ? " " : " from ") + r;
+    }
     out += "\n";
   }
-  for (const HVar& v : m.vars) out += "  var " + std::string(typeName(v.type)) + " " + str(v.name) + "\n";
+  for (const HVar& v : m.vars) {
+    out += "  var " + std::string(typeName(v.type)) + " " + str(v.name);
+    for (const HDim& d : v.dims) out += "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
+    out += "\n";
+  }
   for (const HBranch& b : m.branches) out += "  branch " + str(b.name) + " (" + netName(m, b.pos.v, strings) + ", " + netName(m, b.neg.v, strings) + ")\n";
   for (const HInstance& i : m.instances) {
     out += "  instance " + str(i.name) + ": " + str(i.module) + " (";
@@ -225,7 +275,7 @@ void dumpModule(const HModule& m, const StringInterner& strings, const InternPoo
 void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out) {
   for (const HParam& p : m.params)
     out += std::string(strings.str(m.name)) + "." + std::string(strings.str(p.name)) + " = " + formatConst(p.value, strings) +
-           (p.range.present ? "  in " + formatRange(p.range) : "") + "\n";
+           (p.hasConstraints() ? "  in " + formatRanges(p, strings) : "") + "\n";
 }
 
 uint64_t fingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool) {
@@ -259,7 +309,8 @@ uint64_t interfaceFingerprint(const HModule& m, const Ast& ast, const StringInte
   };
   for (const HNet& n : m.nets) text += n.isPort ? " port " + std::string(strings.str(n.name)) : std::string();
   for (const HParam& p : m.params) {
-    text += " param " + std::string(strings.str(p.name)) + ":" + typeName(p.type) + "=" + formatConst(p.value, strings) + formatRange(p.range) + "=";
+    text += " param " + std::string(strings.str(p.name)) + ":" + typeName(p.type) + "=" + formatConst(p.value, strings) + formatRanges(p, strings) + "=";
+    for (const HDim& d : p.dims) text += "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
     if (p.init.valid()) dumpExpr(m, p.init, strings, pool, text);
     node(p.node);
   }

@@ -40,15 +40,15 @@ struct Dim {
   int64_t left = 0, right = 0;
   uint32_t size() const { return static_cast<uint32_t>((left >= right ? (I128)left - right : (I128)right - left) + 1); }
   // Position of index `i` counted from `right` (bit 0 of the stored vector), or -1 outside.
-  int64_t offset(int64_t i) const {
+  int64_t offset(I128 i) const {
     int64_t lo = std::min(left, right), hi = std::max(left, right);
     if (i < lo || i > hi) return -1;
-    return static_cast<int64_t>(left >= right ? (I128)i - right : (I128)right - i);
+    return static_cast<int64_t>(left >= right ? i - right : (I128)right - i);
   }
   // The offset from bit 0 of the lowest bit of the indexed part-select `base +: width`
   // (or `-:` when `down`); far outside the vector it is clamped to +-2**40.
-  int64_t indexedLow(int64_t base, uint32_t width, bool down) const {
-    I128 low = down ? (I128)base - width + 1 : (I128)base;
+  int64_t indexedLow(I128 base, uint32_t width, bool down) const {
+    I128 low = down ? base - width + 1 : base;
     I128 high = low + width - 1;
     I128 off = left >= right ? low - right : (I128)right - high;
     return clampOffset(off);
@@ -162,6 +162,7 @@ struct Scope {
   std::unordered_map<uint32_t, Entity> names;   // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name
+  bool unnamedGen = false;                      // a generate block without a name (genblk<n>): hidden from outside references (12.4.2)
   Symbol moduleName;                            // a module instance: the module's own name
   int64_t genvarValue = 0;                      // a generate-loop block: the value of its genvar
   Symbol genvarName;
@@ -172,6 +173,9 @@ struct Scope {
   uint32_t arrayCount = 0;                      // ... and the number of elements (0: not an array)
   uint32_t arrayPos = 0;                        // ... and its position, counted from the left bound
   std::vector<PortBinding> bindings;            // its port connections (12.3)
+  Symbol library;                               // the library of its cell (13.2): `work` without a library map
+  uint32_t config = kNone32;                    // the configuration that binds below it (13.3), if any
+  std::string configPath;                       // its name in that configuration (from the design cell)
   std::vector<uint32_t> items;                  // ids of the Items of this scope, in source order
 };
 

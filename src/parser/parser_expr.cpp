@@ -71,6 +71,10 @@ uint32_t Parser::parseUnary() {
   uint32_t op = advance();
   if (!enter(op)) return addNode(NodeKind::Error, op);
   if (at(TK::AttrOpen)) skipAttributes();
+  // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
+  if (lang_ == Language::Verilog && kPrefixOps[idx(peek())]) {
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3)");
+  }
   uint32_t operand = parseUnary();
   leave();
   return k_[op] == TK::Plus ? operand : addNode(NodeKind::Unary, op, operand);
@@ -128,6 +132,33 @@ uint32_t Parser::parseConcat() {
   return addList(NodeKind::Concat, open, m);
 }
 
+// '{a, b, ...} or '{count{a, b, ...}}: an assignment pattern (Verilog-AMS 4.2.14, A.8.1).
+uint32_t Parser::parseAssignPattern() {
+  uint32_t open = advance();
+  requireLang(NodeKind::AssignPattern, open, "an assignment pattern (`'{...}`)");
+  if (at(TK::RBrace)) {
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an assignment pattern needs at least one expression");
+    advance();
+    return addNode(NodeKind::Error, open);
+  }
+  uint32_t first = parseExpr();
+  if (at(TK::LBrace)) {   // replication: the first expression is the count
+    uint32_t inner = advance();
+    size_t m = mark();
+    do push(parseExpr());
+    while (eat(TK::Comma));
+    expect(TK::RBrace, inner);
+    uint32_t list = addList(NodeKind::AssignPattern, inner, m);
+    expect(TK::RBrace, open);
+    return addNode(NodeKind::PatternRepeat, open, first, list);
+  }
+  size_t m = mark();
+  push(first);
+  while (eat(TK::Comma)) push(parseExpr());
+  expect(TK::RBrace, open);
+  return addList(NodeKind::AssignPattern, open, m);
+}
+
 // Pushes the arguments of a call and consumes the `)`. A position left blank
 // (`$display(a, , b)`) becomes an EmptyArg; `f()` has no arguments.
 void Parser::parseCallArgs(uint32_t open) {
@@ -143,6 +174,14 @@ void Parser::parseCallArgs(uint32_t open) {
 uint32_t Parser::parsePostfix(uint32_t base) {
   for (;;) {
     if (at(TK::Dot) && peek(1) == TK::Identifier) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
+    // A hierarchical unnamed branch reference (LRM 5.5.5): inst.branch(a [, b]) or
+    // inst.branch(<p>); the Member's main token is the keyword `branch`, and the call
+    // that follows is a HierCall like any other.
+    if (analogLang() && at(TK::Dot) && peek(1) == TK::KwBranch && peek(2) == TK::LParen) {
       advance();
       base = addNode(NodeKind::Member, advance(), base);
       continue;
@@ -200,6 +239,16 @@ uint32_t Parser::parsePrimary() {
       return addList(NodeKind::Call, name, m);   // without parentheses: $time, $temperature
     }
     case TK::LBrace: return parseConcat();
+    case TK::AposBrace: return parseAssignPattern();
+    case TK::Lt:   // a port branch, `<p>` (LRM 5.4.3): only as an access function's argument
+      if (analogLang() && peek(1) == TK::Identifier && peek(2) == TK::Gt) {
+        advance();
+        uint32_t name = advance();
+        advance();
+        return addNode(NodeKind::PortBranch, name);
+      }
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+      return addNode(NodeKind::Error, pos_);
     case TK::LParen: {
       uint32_t open = advance();
       uint32_t e = parseMinTypMax();

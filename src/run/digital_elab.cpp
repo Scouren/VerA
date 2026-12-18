@@ -11,6 +11,8 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
   fio.toStdout = [this](std::string_view text) { out += text; };
   fio.workDir = o.workDir;
   fio.sourceDir = o.sourceDir;
+  strictTop = true;
+  hideUnnamedGen = true;   // 12.4.2: names in an unnamed generate block are not reachable from outside it
 }
 
 bool Sim::elaborate() {
@@ -67,6 +69,33 @@ void Sim::bindBehaviour() {
   }
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
+  // 14.2.1, 14.5: a module path destination has one driver inside the module.
+  for (auto& [port, ids] : portPaths) {
+    uint32_t o = rep(port);
+    if (objects[o].kind != ObjKind::Net || o >= objDrivers.size()) continue;
+    std::vector<uint32_t> perBit(objects[o].width, 0);
+    size_t inside = 0;
+    for (uint32_t d : objDrivers[o])
+      for (uint32_t b = 0; b < drivers[d].width; ++b) {
+        int64_t at = drivers[d].lo + b;
+        if (at >= 0 && at < int64_t(perBit.size())) inside = std::max<size_t>(inside, ++perBit[static_cast<size_t>(at)]);
+      }
+    if (inside > 1)
+      errTok(DiagId::DigNotAllowed, objects[port].declTok).arg("`" + std::string(symText(objects[port].name)) + "` with " + std::to_string(inside) + " drivers").arg("as a module path destination: it has one driver inside the module (IEEE 1364-2005 14.5)");
+  }
+  // 4.6.1? uwire: one driver (4.6.6).
+  for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
+    if (objects[i].kind != ObjKind::Net || objects[i].net != NetType::Uwire || objDrivers[i].size() < 2) continue;
+    std::vector<uint32_t> perBit(size_t(objects[i].width) * objects[i].count, 0);
+    bool twice = false;
+    for (uint32_t d : objDrivers[i])
+      for (uint32_t b = 0; b < drivers[d].width; ++b) {
+        size_t at = size_t(drivers[d].elem) * objects[i].width + static_cast<size_t>(drivers[d].lo + b);
+        if (int64_t(drivers[d].lo) + b >= 0 && at < perBit.size()) twice = twice || ++perBit[at] > 1;
+      }
+    if (twice)
+      errTok(DiagId::DigDeclRule, objects[i].declTok).arg(symText(objects[i].name)).arg("a uwire net accepts a single driver (IEEE 1364-2005 4.6.6)");
+  }
   // Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];

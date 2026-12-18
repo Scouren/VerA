@@ -67,7 +67,7 @@ struct Elaborator {
       for (const HOverride& o : via->overrides)
         if (o.param == p.name) where = tokenSpan(ast, o.node);
       auto b = diags.report(DiagId::ConstOutOfRange, where);
-      b.arg(formatConst(out.nodes[self].params[issue.param.v], strings)).arg(str(p.name)).arg(formatRange(p.range))
+      b.arg(formatConst(out.nodes[self].params[issue.param.v], strings)).arg(str(p.name)).arg(formatRanges(p, strings))
           .label("this instance gives the parameter an illegal value").secondary(tokenSpan(ast, p.rangeNode.valid() ? p.rangeNode : p.node), "range declared here");
       trace(b, self);
     }

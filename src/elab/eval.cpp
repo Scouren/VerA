@@ -40,6 +40,32 @@ bool ExprEval::evalInt(uint32_t expr, int64_t& out) {
   return true;
 }
 
+bool ExprEval::evalIndex(uint32_t expr, I128& out) {
+  const Expr& e = d_.exprs[expr];
+  if (e.isReal()) {
+    int64_t v = 0;
+    evalInt(expr, v);
+    out = v;
+    return true;
+  }
+  LogicVec v = evalVec(expr);
+  if (v.hasUnknown()) return false;
+  bool neg = e.isSigned() && v.msb() == Bit::One;
+  if (neg) v = lv::neg(v);   // the magnitude
+  constexpr I128 kClamp = (I128)1 << 100;
+  I128 mag = 0;
+  for (uint32_t i = v.width(); i-- > 0;) {
+    if (v.bit(i) != Bit::One) continue;
+    if (i >= 100) {
+      mag = kClamp;
+      break;
+    }
+    mag |= (I128)1 << i;
+  }
+  out = neg ? -mag : mag;
+  return true;
+}
+
 Bit ExprEval::evalCond(uint32_t expr) {
   if (d_.exprs[expr].isReal()) return evalReal(expr) != 0.0 ? Bit::One : Bit::Zero;
   return lv::truth(evalVec(expr));
@@ -77,7 +103,9 @@ double ExprEval::evalReal(uint32_t id) {
       Bit c = evalCond(e.a);
       if (c == Bit::One) return evalReal(e.b);
       if (c == Bit::Zero) return evalReal(e.c);
-      return 0.0;   // an ambiguous condition with real operands: 0 (5.1.13)
+      evalReal(e.b);   // an ambiguous condition with real operands: both are evaluated, the result is 0 (5.1.13)
+      evalReal(e.c);
+      return 0.0;
     }
     case EOp::Call: {
       Value v = callFunction(e);
@@ -110,8 +138,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
       return readObject(e.a, elem);
     }
     case EOp::BitSel: {
-      int64_t i = 0;
-      if (!evalInt(e.b, i)) return bit(Bit::X);
+      I128 i = 0;
+      if (!evalIndex(e.b, i)) return bit(Bit::X);
       Dim r = dimAt(d_.extra, e.c);
       int64_t off = r.offset(i);
       if (off < 0) return bit(Bit::X);
@@ -120,8 +148,8 @@ LogicVec ExprEval::evalVec(uint32_t id) {
     case EOp::PartSel:
       return lv::select(evalVec(e.a), static_cast<int32_t>(e.b), e.width);
     case EOp::IdxPartSel: {
-      int64_t i = 0;
-      if (!evalInt(e.b, i)) return LogicVec::filled(e.width, Bit::X);
+      I128 i = 0;
+      if (!evalIndex(e.b, i)) return LogicVec::filled(e.width, Bit::X);
       Dim r = dimAt(d_.extra, e.c);
       return lv::select(evalVec(e.a), r.indexedLow(i, e.width, d_.extra[e.c + 4] != 0), e.width);
     }

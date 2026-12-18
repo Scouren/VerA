@@ -12,6 +12,8 @@ using TK = TokenKind;
 uint32_t Parser::parseAttributes() {
   if (!at(TK::AttrOpen)) return 0;
   uint32_t first = pos_;
+  if (attrDepth_)
+    error(DiagId::ParseExpectedExpr, pos_).arg("an attribute instance").label("attribute instances do not nest: an attribute value cannot hold one (IEEE 1364-2005 3.8)");
   size_t m = mark();
   while (at(TK::AttrOpen)) {   // several instances in a row: (* a *) (* b *)
     uint32_t open = advance();
@@ -21,7 +23,9 @@ uint32_t Parser::parseAttributes() {
         break;
       }
       uint32_t name = advance();
+      ++attrDepth_;
       uint32_t value = eat(TK::Assign) ? parseExpr() : 0;
+      --attrDepth_;
       push(addNode(NodeKind::AttrSpec, name, value));
     } while (eat(TK::Comma));
     if (!eat(TK::AttrClose)) {
@@ -232,13 +236,22 @@ uint32_t Parser::parseParamGroup(bool inPortList) {
   return addList(NodeKind::ParamGroup, kw, m);
 }
 
-// name = value [from range]. Returns 0 after reporting when there is no name.
+// name [dimensions] = value {from range | exclude range | exclude value | from '{...} | exclude '{...}}
+// (Verilog-AMS A.2.4/A.2.5). Returns 0 after reporting when there is no name. A single
+// `from` interval keeps the plain shape (rhs = ParamRange); anything more is a ParamSpec.
 uint32_t Parser::parseParamAssignment(bool specparam) {
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     return 0;
   }
   uint32_t name = advance();
+  size_t m = mark();
+  bool spec = false;
+  while (at(TK::LBracket)) {   // a parameter array: parameter real p[0:3] = '{...}
+    requireLang(NodeKind::ParamSpec, pos_, "a parameter array");
+    push(parseRange());
+    spec = true;
+  }
   expect(TK::Assign);
   uint32_t init;
   if (specparam && at(TK::LParen) && text(name).starts_with("PATHPULSE$")) {
@@ -252,20 +265,47 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
   } else {
     init = parseMinTypMax();
   }
-  uint32_t range = 0;
-  if (at(TK::KwFrom)) {
-    uint32_t from = advance();
-    requireLang(NodeKind::ParamRange, from, "a parameter range (`from`)");
-    uint32_t flags = 0;
-    if (eat(TK::LBracket)) flags |= 1;
-    else expect(TK::LParen);
-    uint32_t lo = parseExpr();
-    expect(TK::Colon);
-    uint32_t hi = parseExpr();
-    if (eat(TK::RBracket)) flags |= 2;
-    else expect(TK::RParen);
-    range = addNode(NodeKind::ParamRange, from, addPair(lo, hi), flags);
+  while (at(TK::KwFrom) || at(TK::KwExclude)) {
+    uint32_t kw = advance();
+    bool exclude = k_[kw] == TK::KwExclude;
+    requireLang(NodeKind::ParamRange, kw, exclude ? "a parameter range (`exclude`)" : "a parameter range (`from`)");
+    if (at(TK::AposBrace)) {   // from '{"a", "b"}
+      push(addNode(NodeKind::ParamValueSet, kw, parseAssignPattern()));
+      spec = true;
+      continue;
+    }
+    if (at(TK::LBracket) || at(TK::LParen)) {
+      uint32_t open = pos_;
+      uint32_t flags = exclude ? 4 : 0;
+      if (eat(TK::LBracket)) flags |= 1;
+      else advance();
+      uint32_t lo = parseExpr();
+      if (exclude && k_[open] == TK::LParen && at(TK::RParen)) {   // exclude (value): a parenthesised value
+        advance();
+        push(addNode(NodeKind::ParamValueSet, kw, lo));
+        spec = true;
+        continue;
+      }
+      expect(TK::Colon);
+      uint32_t hi = parseExpr();
+      if (eat(TK::RBracket)) flags |= 2;
+      else expect(TK::RParen);
+      push(addNode(NodeKind::ParamRange, kw, addPair(lo, hi), flags));
+      if (exclude || scratch_.size() - m > 1) spec = true;
+      continue;
+    }
+    if (exclude) {   // exclude value
+      push(addNode(NodeKind::ParamValueSet, kw, parseExpr()));
+      spec = true;
+      continue;
+    }
+    expect(TK::LBracket);   // `from` needs an interval or a list
+    break;
   }
+  uint32_t range = 0;
+  if (spec) range = addList(NodeKind::ParamSpec, name, m);
+  else if (scratch_.size() > m) range = scratch_.back();
+  if (!spec) scratch_.resize(m);
   return addNode(NodeKind::ParamDecl, name, init, range);
 }
 

@@ -32,10 +32,270 @@ constexpr CheckForm kForms[] = {
 }  // namespace
 
 void Sim::bindSpecify(uint32_t scope, uint32_t node) {
+  if (scopes[scope].kind != ScopeKind::Module) {
+    err(DiagId::DigNotAllowed, node).arg("a specify block").arg("inside a generate block (IEEE 1364-2005 14.1)");
+    return;
+  }
+  size_t firstPath = paths.size();
   for (uint32_t child : ast.list(NodeId(node))) {
     uint32_t c = unwrap(child);
     if (kind(c) == NodeKind::TimingCheck) bindTimingCheck(scope, c);
+    else if (kind(c) == NodeKind::PathDecl) bindPath(scope, c, 0, false);
+    else if (kind(c) == NodeKind::PathCond) bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
   }
+  // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
+  for (size_t i = firstPath; i < paths.size(); ++i)
+    for (size_t k = firstPath; k < paths.size(); ++k)
+      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].srcs == paths[k].srcs)
+        err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
+}
+
+// Table 14-1: the operators of a state-dependent path condition.
+void Sim::checkPathCondition(uint32_t n) {
+  n = unwrap(n);
+  switch (kind(n)) {
+    case NodeKind::Unary: {
+      TK op = tokKind(ast.mainToken(NodeId(n)));
+      if (op != TK::Tilde && op != TK::Bang && op != TK::Amp && op != TK::TildeAmp && op != TK::Pipe && op != TK::TildePipe && op != TK::Caret &&
+          op != TK::TildeCaret && op != TK::CaretTilde) {
+        err(DiagId::DigNotAllowed, n).arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`").arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
+        return;
+      }
+      checkPathCondition(ast.lhs(NodeId(n)));
+      return;
+    }
+    case NodeKind::Binary: {
+      TK op = tokKind(ast.mainToken(NodeId(n)));
+      if (op != TK::Amp && op != TK::Pipe && op != TK::Caret && op != TK::TildeCaret && op != TK::CaretTilde && op != TK::EqEq && op != TK::NotEq &&
+          op != TK::CaseEq && op != TK::CaseNe && op != TK::AndAnd && op != TK::OrOr) {
+        err(DiagId::DigNotAllowed, n).arg("the operator `" + std::string(tokText(ast.mainToken(NodeId(n)))) + "`").arg("in a module path condition (IEEE 1364-2005 Table 14-1)");
+        return;
+      }
+      checkPathCondition(ast.lhs(NodeId(n)));
+      checkPathCondition(ast.rhs(NodeId(n)));
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+// A module path (14.2): ( [edge] inputs [polarity] =>|*> outputs ) = delays.
+void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
+  if (kind(node) != NodeKind::PathDecl) return;
+  bool full = tokKind(ast.mainToken(NodeId(node))) == TK::StarGt;
+  std::vector<uint32_t> terms;
+  uint32_t edge = 0, polarityBefore = 0, dataSource = 0, delayNode = 0;
+  bool seenOutputs = false;
+  for (uint32_t c : ast.list(NodeId(node))) {
+    switch (kind(c)) {
+      case NodeKind::PathTerms: terms.push_back(c); seenOutputs = terms.size() == 2; break;
+      case NodeKind::Modifier: {
+        TK m = tokKind(ast.mainToken(NodeId(c)));
+        if (m == TK::KwPosedge || m == TK::KwNegedge) edge = m == TK::KwPosedge ? 1 : 2;
+        else if (!seenOutputs) polarityBefore = c;
+        break;
+      }
+      case NodeKind::Delay: delayNode = c; break;
+      default:
+        if (terms.size() == 2) dataSource = c;
+        break;
+    }
+  }
+  if (terms.size() != 2 || !delayNode) return;
+  if (dataSource && polarityBefore) {
+    err(DiagId::DigNotAllowed, polarityBefore).arg("a polarity before the arrow").arg("in an edge-sensitive path: it follows the destination (IEEE 1364-2005 14.2.3)");
+    return;
+  }
+  if (ifnone && (edge || dataSource)) {
+    err(DiagId::DigNotAllowed, node).arg("ifnone").arg("on an edge-sensitive path: it names a simple module path (IEEE 1364-2005 14.2.4.4)");
+    return;
+  }
+  if (cond) checkPathCondition(cond);
+  std::span<const uint32_t> ins = ast.list(NodeId(terms[0])), outs = ast.list(NodeId(terms[1]));
+  if (!full && (ins.size() != 1 || outs.size() != 1)) {
+    err(DiagId::DigNotAllowed, node).arg("a list of terminals").arg("in a parallel path: it connects one source to one destination (IEEE 1364-2005 14.2.2)");
+    return;
+  }
+  // Terminals: ports of the module, inputs (or inouts) as sources, outputs (or inouts) as destinations (14.2.1).
+  auto terminal = [&](uint32_t t, bool source, uint32_t& obj, uint32_t& width) -> bool {
+    std::vector<PathComp> comps;
+    flattenPath(unwrap(kind(unwrap(t)) == NodeKind::RangeSelect ? ast.lhs(NodeId(unwrap(t))) : t), comps);
+    if (comps.empty() || comps[0].isIndex) return false;
+    Entity e = lookupLexical(scope, tokSym(comps[0].tok), nullptr);
+    if (e.kind != Entity::Object || !objects[e.id].isPort) {
+      err(DiagId::DigNotAllowed, t).arg("`" + std::string(tokText(comps[0].tok)) + "`").arg(source ? "as a module path source: it is an input or inout port (IEEE 1364-2005 14.2.1)" : "as a module path destination: it is an output or inout port (IEEE 1364-2005 14.2.1)");
+      return false;
+    }
+    PortDir d = objects[e.id].dir;
+    if (source ? d == PortDir::Output : d == PortDir::Input) {
+      err(DiagId::DigNotAllowed, t).arg("`" + std::string(tokText(comps[0].tok)) + "`").arg(source ? "as a module path source: it is an input or inout port, not an output (IEEE 1364-2005 14.2.1)" : "as a module path destination: it is an output or inout port, not an input (IEEE 1364-2005 14.2.1)");
+      return false;
+    }
+    obj = e.id;
+    uint32_t ex = bindSelf(scope, t, false);
+    width = exprs[ex].width;
+    return true;
+  };
+  PathRt p;
+  p.scope = scope;
+  p.ifnone = ifnone;
+  p.edge = static_cast<uint8_t>(edge);
+  std::vector<uint32_t> inW, outW, outObjs;
+  for (uint32_t t : ins) {
+    uint32_t o = 0, w = 0;
+    if (!terminal(t, true, o, w)) return;
+    p.srcs.push_back(o);
+    uint32_t ex = bindSelf(scope, t, false);
+    p.srcExprs.push_back(exprs[ex].isReal() ? ex : finish(ex));
+    inW.push_back(w);
+  }
+  for (uint32_t t : outs) {
+    uint32_t o = 0, w = 0;
+    if (!terminal(t, false, o, w)) return;
+    outObjs.push_back(o);
+    outW.push_back(w);
+  }
+  if (!full && inW[0] != outW[0]) {
+    err(DiagId::DigNotAllowed, node).arg("a parallel path between terminals of different sizes").arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
+    return;
+  }
+  if (dataSource && !full && outW[0] != 1 && edge) {
+    // `(posedge clk => (q : data))`: q is a vector, a full connection is needed.
+    err(DiagId::DigNotAllowed, node).arg("a vector destination").arg("in a parallel edge-sensitive path (IEEE 1364-2005 14.2.3)");
+    return;
+  }
+  // The delays: 1, 2, 3, 6 or 12 constant values (14.3.1).
+  std::span<const uint32_t> ds = ast.list(NodeId(delayNode));
+  size_t n = ds.size();
+  if (n != 1 && n != 2 && n != 3 && n != 6 && n != 12) {
+    err(DiagId::DigNotAllowed, delayNode).arg(std::to_string(n) + " delay values").arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
+    return;
+  }
+  std::vector<uint64_t> v;
+  for (uint32_t d : ds) {
+    Value cv;
+    uint32_t e = unwrap(d);
+    if (kind(e) == NodeKind::MinTypMax) e = ast.extra[ast.rhs(NodeId(e))];
+    if (!constValue(scope, e, cv)) return;
+    double x = cv.isReal ? cv.r : lv::toReal(cv.v, false);
+    v.push_back(delayTicks(x, scope));
+  }
+  uint64_t t01, t10, t0z, tz1, t1z, tz0;
+  switch (n) {
+    case 1: t01 = t10 = t0z = tz1 = t1z = tz0 = v[0]; break;
+    case 2: t01 = t0z = tz1 = v[0], t10 = t1z = tz0 = v[1]; break;
+    case 3: t01 = tz1 = v[0], t10 = tz0 = v[1], t0z = t1z = v[2]; break;
+    default: t01 = v[0], t10 = v[1], t0z = v[2], tz1 = v[3], t1z = v[4], tz0 = v[5]; break;
+  }
+  uint64_t d12[12] = {t01, t10, t0z, tz1, t1z, tz0, std::min(t01, t0z), std::max(t01, tz1), std::min(t10, t1z), std::max(t10, tz0), std::max(t1z, t0z), std::min(tz1, tz0)};
+  if (n == 12)
+    for (int i = 0; i < 12; ++i) d12[i] = v[i];
+  for (int i = 0; i < 12; ++i) p.delay[i] = d12[i];
+  if (cond) p.cond = bindCondition(scope, cond);
+  p.edgeSensitive = edge || dataSource;
+  // 14.2.4.3: state-dependent paths between the same ports reference them in the same way.
+  if (cond) {
+    auto text = [&](uint32_t t) {
+      std::string s;
+      for (uint32_t k = ast.firstToken(NodeId(t)); k <= ast.lastToken(NodeId(t)); ++k) s += tokText(k);
+      return s;
+    };
+    std::string key, form;
+    for (uint32_t i = 0; i < ins.size(); ++i) key += std::to_string(p.srcs[i]) + ",", form += text(ins[i]) + ",";
+    key += ">";
+    for (uint32_t i = 0; i < outs.size(); ++i) key += std::to_string(outObjs[i]) + ",", form += text(outs[i]) + ",";
+    auto [ref, inserted] = pathPortRefs.emplace(key, form);
+    if (!inserted && ref->second != form) {
+      err(DiagId::DigNotAllowed, node).arg("this state-dependent path").arg("(IEEE 1364-2005 14.2.4.3: the paths between the same ports reference them in the same way)");
+      return;
+    }
+  }
+  for (uint32_t o : outObjs) {
+    PathRt q = p;
+    q.dst = o;
+    q.srcLast.resize(q.srcExprs.size());
+    uint32_t id = static_cast<uint32_t>(paths.size());
+    paths.push_back(q);
+    portPaths[o].push_back(id);
+    for (uint32_t s : q.srcs) watch(s, Watch{Watch::PathSource, id, 0});
+  }
+}
+
+void Sim::pathSourceChanged(uint32_t id) {
+  PathRt& p = paths[id];
+  curFrames = nullptr;
+  for (size_t i = 0; i < p.srcExprs.size(); ++i) {
+    LogicVec v = evalVec(p.srcExprs[i]);
+    LogicVec old = p.srcLast[i].width() ? p.srcLast[i] : LogicVec::filled(v.width(), Bit::X);
+    if (p.srcLast[i].width() && v == old) continue;
+    p.srcLast[i] = v;
+    if (p.edge) {
+      Bit f = old.bit(0), t = v.bit(0);
+      bool pos = (f == Bit::Zero && t != Bit::Zero) || (f != Bit::One && t == Bit::One);
+      bool neg = (f == Bit::One && t != Bit::One) || (f != Bit::Zero && t == Bit::Zero);
+      if (!(p.edge == 1 ? pos : neg)) continue;
+    }
+    p.srcTime = now;
+    p.srcSeen = true;
+  }
+}
+
+// 14.3.3: the active paths to `port` are those whose condition holds (an ifnone path
+// only when no conditional path does) and whose source changed most recently; of them
+// the smallest delay for this transition is taken. The change reaches the outside at
+// the later of now and (that source change + the delay) (14.4).
+bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at) {
+  auto it = portPaths.find(port);
+  if (it == portPaths.end()) return false;
+  auto idx = [](Bit b) { return b == Bit::Zero ? 0 : b == Bit::One ? 1 : b == Bit::Z ? 2 : 3; };
+  // The transition: of the least significant bit that changes.
+  Bit f = Bit::X, t = Bit::X;
+  for (uint32_t i = 0; i < to.width(); ++i)
+    if (from.bit(i) != to.bit(i)) {
+      f = from.bit(i), t = to.bit(i);
+      break;
+    }
+  static const int kSlot[4][4] = {
+      // to: 0  1  z  x
+      {-1, 0, 2, 6},    // from 0
+      {1, -1, 4, 8},    // from 1
+      {5, 3, -1, 11},   // from z
+      {9, 7, 10, -1},   // from x
+  };
+  int slot = kSlot[idx(f)][idx(t)];
+  if (slot < 0) return false;
+  std::vector<uint32_t> active;
+  bool anyConditional = false;
+  for (uint32_t id : it->second) {
+    const PathRt& p = paths[id];
+    if (p.ifnone) continue;
+    if (p.cond != kNone32) {
+      curScope = p.scope;
+      Bit c = evalVec(p.cond).bit(0);
+      if (c == Bit::Zero) continue;
+      anyConditional = true;
+    }
+    active.push_back(id);
+  }
+  if (!anyConditional)
+    for (uint32_t id : it->second)
+      if (paths[id].ifnone) active.push_back(id);
+  if (active.empty()) return false;
+  uint64_t latest = 0;
+  bool seen = false;
+  for (uint32_t id : active)
+    if (paths[id].srcSeen) latest = std::max(latest, paths[id].srcTime), seen = true;
+  uint64_t best = UINT64_MAX, base = latest;
+  for (uint32_t id : active) {
+    const PathRt& p = paths[id];
+    if (seen && (!p.srcSeen || p.srcTime != latest)) continue;
+    best = std::min(best, p.delay[slot]);
+  }
+  if (best == UINT64_MAX) return false;
+  if (!seen) base = now;
+  at = std::max(now, base + best);
+  return true;
 }
 
 // One terminal of a timing check: its expression, edges and `&&&` condition.

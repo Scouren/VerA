@@ -15,6 +15,7 @@
 //   digital_systf.cpp    system tasks and functions (clause 17)
 #pragma once
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -171,6 +172,7 @@ struct ContAssign {
   bool hasLast = false;
   bool isPort = false;                // a port connection: passes strengths through
   uint32_t srcObj = kNone32;          // ... from this net
+  uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
 };
 
 enum class GateKind : uint8_t {
@@ -228,6 +230,20 @@ struct PlaRt {           // an asynchronous logic array (17.5)
   uint32_t mem = 0, inputs = 0, outputs = 0, scope = 0;
   sim::PlaGate gate = sim::PlaGate::And;
   bool plane = false, pending = false;
+};
+struct PathRt {           // a module path (14.2): its delays by transition, in ticks
+  uint32_t dst = 0;                  // the output port
+  std::vector<uint32_t> srcs;        // the input ports (objects)
+  std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
+  uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
+  uint32_t cond = kNone32;           // a state-dependent path's condition
+  bool ifnone = false;
+  uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
+  bool edgeSensitive = false;        // an edge or a data source
+  uint32_t scope = 0;
+  uint64_t srcTime = 0;              // when its source last changed (with its edge)
+  bool srcSeen = false;
+  std::vector<LogicVec> srcLast;
 };
 struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
@@ -313,7 +329,7 @@ struct Waiter {
 };
 
 struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override } kind;
+  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override, PathSource } kind;
   uint32_t id;
   uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
 };
@@ -353,7 +369,10 @@ struct MonitorState {
   uint32_t fd = 1;
   uint32_t scope = 0;
   uint32_t node = 0;
-  std::vector<Value> last;
+  std::vector<Value> last;      // the values last displayed
+  std::vector<Value> seen;      // the values at the last change seen during the step
+  bool changed = false;         // an argument changed value during this step (even if it changed back)
+  uint32_t serial = 0;          // the watches registered for this monitor
   bool first = true;
   std::vector<std::shared_ptr<Frame>> frames;
 };
@@ -396,7 +415,6 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::deque<Thread> threads;                           // a deque: references stay valid when a fork adds threads
   std::vector<uint32_t> freeThreads;
   uint32_t waiterSerial = 0;
-  bool monitorDirty = false;
   sim::Scheduler<Event> sched;
   uint64_t now = 0;
   bool finished = false;
@@ -415,6 +433,7 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   int32_t timeFormatWidth = 20;
   uint32_t callDepth = 0;
   bool elaborating = true;
+  bool settleFirst = true;   // continuous assignments settle at time 0 before processes start
 
   bool elaborate();      // the design, then every Item bound into run-time objects
   void bindBehaviour();
@@ -455,6 +474,11 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     obj = rep(obj);
     if (watchers.size() <= obj) watchers.resize(objects.size());
     watchers[obj].push_back(w);
+  }
+  bool hasSpecify(uint32_t scope) const {
+    for (const elab::Item& it : design.items)
+      if (it.kind == elab::Item::Specify && it.scope == scope) return true;
+    return false;
   }
   void aliasNets(uint32_t from, uint32_t to);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
@@ -533,6 +557,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void flushFiles();
   void checkMonitors();
   bool monitorDue(MonitorState& m, std::string& text);
+  bool monitorValues(MonitorState& m, std::vector<Value>& cur);   // evaluates the arguments; true if they differ from m.seen
+  void monitorTouched(uint32_t which, uint32_t serial);
+  uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
@@ -604,6 +631,13 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::vector<TimingCheckRt> timingChecks;
   void bindSpecify(uint32_t scope, uint32_t node);
   void bindTimingCheck(uint32_t scope, uint32_t node);
+  void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
+  void checkPathCondition(uint32_t node);
+  void pathSourceChanged(uint32_t path);
+  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at);   // when a change of `port` reaches the outside
+  std::vector<PathRt> paths;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
+  std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
   TimingCond timingCondition(uint32_t scope, uint32_t node);
   bool timingCondTrue(const TimingCond& c);

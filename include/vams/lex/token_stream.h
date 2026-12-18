@@ -22,6 +22,18 @@ struct TokenStream {
     int32_t a, b;     // Timescale: time unit and precision as powers of ten (1ns/10ps: -9, -11). DefaultNettype / UnconnectedDrive: the TokenKind of the operand. DefaultTransition: the time in seconds, a double as (low, high) 32-bit halves
   };
   std::vector<Mark> marks;
+  // The `default_nettype in force at token `tok` (19.2): the net type's keyword (KwWire when
+  // no directive holds), or TokenKind::Identifier for `default_nettype none.
+  TokenKind defaultNettype(uint32_t tok) const {
+    TokenKind k = TokenKind::KwWire;
+    for (const Mark& m : marks) {
+      if (m.token > tok) break;
+      if (m.kind == Mark::Resetall) k = TokenKind::KwWire;
+      else if (m.kind == Mark::DefaultNettype) k = static_cast<TokenKind>(m.a);
+    }
+    return k;
+  }
+  bool defaultNettypeNone(uint32_t tok) const { return defaultNettype(tok) == TokenKind::Identifier; }
   uint32_t size() const { return toks.size(); }
   TokenKind kind(uint32_t i) const { return toks.at<Kind>(i); }
   SourceLoc loc(uint32_t i) const { return SourceLoc{toks.at<Loc>(i)}; }

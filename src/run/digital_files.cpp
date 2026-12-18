@@ -120,11 +120,13 @@ Value Sim::fileFunction(const Expr& e) {
   };
   switch (id) {
     case Sys::Fgetc: return integer(present(0) ? fio.getc(fdArg(arg(0))) : -1);
-    case Sys::Ungetc: return integer(n >= 2 ? fio.ungetc(static_cast<int>(intArg(0) & 0xff), fdArg(arg(1))) : -1);
+    case Sys::Ungetc:   // 17.2.4.3: EOF on an error, else zero
+      return integer(n >= 2 && fio.ungetc(static_cast<int>(intArg(0) & 0xff), fdArg(arg(1))) != sim::FileTable::kEof ? 0 : -1);
     case Sys::Fgets: {
       if (n < 2) return integer(0);
       uint32_t width = exprs[arg(0)].width;
-      std::string s = fio.gets(fdArg(arg(1)), std::max<uint32_t>(width / 8, 1));
+      if (width < 8) return integer(0);   // the target holds no whole character: nothing is read
+      std::string s = fio.gets(fdArg(arg(1)), width / 8);
       if (s.empty()) return integer(0);
       Value v;
       v.v = lv::resize(LogicVec::fromString(s), width, false);
@@ -134,6 +136,12 @@ Value Sim::fileFunction(const Expr& e) {
     case Sys::Fscanf:
     case Sys::Sscanf: {
       if (n < 2) return integer(-1);
+      // An input string or a format with x or z bits cannot be read: EOF (17.2.4.3).
+      for (uint32_t k = id == Sys::Sscanf ? 0 : 1; k < 2; ++k) {
+        if (exprs[arg(k)].isReal()) continue;
+        Value probe = eval(arg(k));
+        if (!probe.isReal && probe.v.hasUnknown()) return integer(-1);
+      }
       std::string fmt = stringArg(arg(1));
       std::vector<uint32_t> widths;
       for (uint32_t i = 2; i < n; ++i) widths.push_back(exprs[arg(i)].width);
@@ -151,7 +159,15 @@ Value Sim::fileFunction(const Expr& e) {
       for (size_t k = 0; k < items.size() && k + 2 < n; ++k) {
         Value v;
         if (items[k].conv == 'm') v.v = LogicVec::fromString(scopes[curScope].path);
-        else if (items[k].isReal) v.isReal = true, v.r = items[k].real;
+        else if (items[k].isReal && items[k].conv == 't') {
+          // %t reads a time in the $timeformat units, rounded to its precision, and gives it in
+          // the time unit of the module (17.2.4.3, 17.3.2).
+          double scale = std::pow(10.0, timeFormatPrecision);
+          double r = std::round(items[k].real * scale) / scale;
+          uint32_t m = curScope;
+          while (scopes[m].kind != ScopeKind::Module && scopes[m].parent != kNone32) m = scopes[m].parent;
+          v.isReal = true, v.r = r * std::pow(10.0, timeFormatUnit - scopes[m].timeUnit);
+        } else if (items[k].isReal) v.isReal = true, v.r = items[k].real;
         else v.v = items[k].value;
         if (!v.isReal && exprs[arg(static_cast<uint32_t>(k) + 2)].isReal()) v = Value{LogicVec(), lv::toReal(v.v, items[k].conv == 'd'), true};
         assignToArg(arg(static_cast<uint32_t>(k) + 2), v);

@@ -118,6 +118,16 @@ vams_op_fn vams_op_cross;         /* cross(x [, dir [, time_tol [, expr_tol [, e
 vams_op_fn vams_op_above;         /* above(x [, time_tol [, expr_tol [, enable]]])          state: a = x */
 vams_op_fn vams_op_timer;         /* timer(start [, period [, time_tol [, enable]]])        no state: reads step */
 vams_op_fn vams_op_absdelta;      /* absdelta(...): never occurs in an analog-only run */
+/* Laplace filters (LRM 4.5.11) and Z filters (4.5.12): x, then the two vectors, each as its
+ * length followed by its elements (a null vector: length 0), then laplace: eps; zi: T [, tau
+ * [, t0]]. zp: zeros, poles as (re, im) pairs; zd: zeros, denominator; np: numerator, poles;
+ * nd: numerator, denominator (ascending powers of s, or of 1/z). The coefficients are
+ * sampled at the first point (acc->valid == 0); state: hist = the sampled transfer function
+ * and the filter's state (src/sim/filters.cpp). Laplace: trapezoidal steps of continuous
+ * states, steady state at a static solve. Z: samples at t0 + kT taken at the first
+ * evaluation at or after them, output held (or ramped over tau). */
+vams_op_fn vams_op_laplace_zp, vams_op_laplace_zd, vams_op_laplace_np, vams_op_laplace_nd;
+vams_op_fn vams_op_zi_zp, vams_op_zi_zd, vams_op_zi_np, vams_op_zi_nd;
 
 /* initial_step, final_step: 1 if this is that point and one of `names` is an analysis
  * that is running (nnames == 0: any analysis). analysis("name", ...): LRM table 4-18. */

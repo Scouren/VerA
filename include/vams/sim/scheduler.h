@@ -45,9 +45,10 @@ class Scheduler {
     return true;
   }
 
+  // Runs the slots up to and including time `limit` (all of them: UINT64_MAX).
   template <class Client>
-  void run(Client& client) {
-    runUntil(client, UINT64_MAX);
+  void run(Client& client, uint64_t limit = UINT64_MAX) {
+    runUntil(client, limit);
   }
   // The slots at times <= horizon (a mixed-signal run steps the digital half this way).
   template <class Client>

@@ -165,7 +165,7 @@ void evalModuleParams(const HModule& m, const InternPool& pool, std::span<const 
       if (auto r = evalConst(m, p.init, out, pool)) v = convertConst(*r, p.type);
       else if (r.error().kind != ConstEvalError::None) issues.push_back(ParamIssue{ParamIssue::EvalFailed, ParamId(i), r.error()});
     }
-    if (v.isNumeric() && !p.range.contains(v.asReal())) issues.push_back(ParamIssue{ParamIssue::OutOfRange, ParamId(i), ConstEvalError{}});
+    if (!p.allows(v)) issues.push_back(ParamIssue{ParamIssue::OutOfRange, ParamId(i), ConstEvalError{}});
     out.push_back(v);
   }
 }

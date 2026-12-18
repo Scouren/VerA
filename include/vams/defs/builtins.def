@@ -73,7 +73,7 @@ BUILTIN(InitialStep, "initial_step", 0, 255, Event,  lang::Analog)
 BUILTIN(FinalStep,   "final_step",   0, 255, Event,  lang::Analog)
 BUILTIN(Cross,       "cross",        1, 5, Event,    lang::Analog)
 BUILTIN(Above,       "above",        1, 4, Event,    lang::Analog)
-BUILTIN(Timer,       "timer",        1, 3, Event,    lang::Analog)
+BUILTIN(Timer,       "timer",        1, 4, Event,    lang::Analog)
 BUILTIN(Absdelta,    "absdelta",     2, 5, Event,    lang::Analog)
 // ---- LRM 4.6: analysis-dependent functions
 BUILTIN(Analysis,    "analysis",     1, 255, SysFunc, lang::Analog)

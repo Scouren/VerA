@@ -1,21 +1,61 @@
 (root
+  (discipline \logic
+    (bind domain discrete))
+  (discipline ddiscrete
+    (bind domain discrete))
   (nature Current
     (attr units
       (string "A"))
     (attr access
       (ident I))
+    (attr idt_nature
+      (ident Charge))
     (attr abstol
       (real 1e-12)))
+  (nature Charge
+    (attr units
+      (string "coul"))
+    (attr access
+      (ident Q))
+    (attr ddt_nature
+      (ident Current))
+    (attr abstol
+      (real 1e-14)))
   (nature Voltage
     (attr units
       (string "V"))
     (attr access
       (ident V))
+    (attr idt_nature
+      (ident Flux))
     (attr abstol
       (real 1e-6)))
+  (nature Flux
+    (attr units
+      (string "Wb"))
+    (attr access
+      (ident Phi))
+    (attr ddt_nature
+      (ident Voltage))
+    (attr abstol
+      (real 1e-9)))
   (discipline electrical
     (bind potential Voltage)
     (bind flow Current))
+  (discipline voltage
+    (bind potential Voltage))
+  (discipline current
+    (bind flow Current))
+  (nature Magneto_Motive_Force
+    (attr units
+      (string "A*turn"))
+    (attr access
+      (ident MMF))
+    (attr abstol
+      (real 1e-12)))
+  (discipline magnetic
+    (bind potential Magneto_Motive_Force)
+    (bind flow Flux))
   (nature Temperature
     (attr units
       (string "K"))
@@ -33,6 +73,101 @@
   (discipline thermal
     (bind potential Temperature)
     (bind flow Power))
+  (nature Position
+    (attr units
+      (string "m"))
+    (attr access
+      (ident Pos))
+    (attr ddt_nature
+      (ident Velocity))
+    (attr abstol
+      (real 1e-6)))
+  (nature Velocity
+    (attr units
+      (string "m/s"))
+    (attr access
+      (ident Vel))
+    (attr idt_nature
+      (ident Position))
+    (attr ddt_nature
+      (ident Acceleration))
+    (attr abstol
+      (real 1e-6)))
+  (nature Acceleration
+    (attr units
+      (string "m/s^2"))
+    (attr access
+      (ident Acc))
+    (attr idt_nature
+      (ident Velocity))
+    (attr ddt_nature
+      (ident Impulse))
+    (attr abstol
+      (real 1e-6)))
+  (nature Impulse
+    (attr units
+      (string "m/s^3"))
+    (attr access
+      (ident Imp))
+    (attr idt_nature
+      (ident Acceleration))
+    (attr abstol
+      (real 1e-6)))
+  (nature Force
+    (attr units
+      (string "N"))
+    (attr access
+      (ident F))
+    (attr abstol
+      (real 1e-6)))
+  (discipline kinematic
+    (bind potential Position)
+    (bind flow Force))
+  (discipline kinematic_v
+    (bind potential Velocity)
+    (bind flow Force))
+  (nature Angle
+    (attr units
+      (string "rads"))
+    (attr access
+      (ident Theta))
+    (attr ddt_nature
+      (ident Angular_Velocity))
+    (attr abstol
+      (real 1e-6)))
+  (nature Angular_Velocity
+    (attr units
+      (string "rads/s"))
+    (attr access
+      (ident Omega))
+    (attr idt_nature
+      (ident Angle))
+    (attr ddt_nature
+      (ident Angular_Acceleration))
+    (attr abstol
+      (real 1e-6)))
+  (nature Angular_Acceleration
+    (attr units
+      (string "rads/s^2"))
+    (attr access
+      (ident Alpha))
+    (attr idt_nature
+      (ident Angular_Velocity))
+    (attr abstol
+      (real 1e-6)))
+  (nature Angular_Force
+    (attr units
+      (string "N*m"))
+    (attr access
+      (ident Tau))
+    (attr abstol
+      (real 1e-6)))
+  (discipline rotational
+    (bind potential Angle)
+    (bind flow Angular_Force))
+  (discipline rotational_omega
+    (bind potential Angular_Velocity)
+    (bind flow Angular_Force))
   (module device
     (ports
       (ident a)

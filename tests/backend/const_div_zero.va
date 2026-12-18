@@ -14,14 +14,16 @@ module constzero(a, b);
   inout a, b;
   electrical a, b;
   parameter real g = 1m from (0:inf);
+  parameter real rzero = 0.0;      // a literal zero divisor of `%` is an error (LRM 4.2.4)
+  parameter integer izero = 0;
   real qnan, pinf, both;
   analog begin
-    qnan = 5.5 % 0.0;
+    qnan = 5.5 % rzero;
     pinf = 1.0 / 0.0;
     both = (qnan + 1.0) * 2.0 - pinf;
     if (V(a, b) > 100.0) begin
       I(a, b) <+ V(a, b) * qnan + pinf;
-      I(a) <+ g * both + (7 % 0) * V(a) + (3 / 0) * g;
+      I(a) <+ g * both + (7 % izero) * V(a) + (3 / izero) * g;
       I(b) <+ pinf * g - V(b);
     end
     I(a, b) <+ g * V(a, b);

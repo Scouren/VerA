@@ -68,6 +68,7 @@ class DigitalAdapter final : public dig::KernelHalf {
       if (!ec) opts_.sourceDir = p.parent_path().string();
     }
     eo_.top = opts_.top;
+    eo_.analogMath = true;   // a mixed design is Verilog-AMS
     sim_ = std::make_unique<dig::Sim>(md.ast, md.tokens, c.sm, const_cast<StringInterner&>(c.strings), md.values, opts_, diags, out, eo_);
     ok_ = sim_->elaborate() && !diags.hasErrors();
     if (!ok_) return;

@@ -48,6 +48,9 @@ struct Options {
   bool libraryMap = false;
   std::unordered_map<std::string, std::string> fileLibrary;
   std::vector<std::string> libraryOrder, searchOrder;
+  // Verilog-AMS: the analog math functions (`pow`, `sqrt`, `ln`, ...) are also functions of
+  // digital expressions (LRM 4.3), as the 1364 system functions of the same meaning.
+  bool analogMath = false;
 };
 
 class ConstEval;
@@ -254,7 +257,7 @@ struct Elaborator {
   bool isConstExpr(uint32_t expr) const;
   uint32_t literal(uint32_t node);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
-  uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant);
+  uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005
   // 27.34): a client says which names it has. A user one is bound as EOp::SysCall with
   // a = kUserSys | index; it takes precedence over a built-in of the same name (20.4).

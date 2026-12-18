@@ -476,3 +476,27 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
 * The back end refuses Long (known_via_*.txt, tests/exe_vs_run.known).
 * Open: four-state digits (`4'hx`), sub-32-bit widths in arithmetic (`4'hf + 4'h1`
   outside `$clog2`), IEEE context propagation into operands, unsigned 64-bit division.
+
+## `unconnected_drive in an analog hierarchy; contributions that are never finite
+
+* The flattener holds an input port of an instance left unconnected, of a module declared
+  under `` `unconnected_drive pull1 `` / `pull0` (IEEE 1364 19.9, `elab::Scope::
+  unconnectedDrive`), at 1 / 0 of its potential nature: `analog V(<u.a>) <+ 1.0;` is
+  emitted into the flat module (scalar input ports with a discipline; inouts are not pulled).
+* VA0405 (lowering, `lowerModuleToAmir`): a contribution that every evaluation makes (its
+  block is on every path from the entry to the return) whose value is infinite or NaN at
+  every point: a non-finite constant (variables are SSA values, so `bad = 1.0/0.0` is
+  traced) reaching it through + - * negation or the numerator of / (LRM 7.3.2.1).
+
+## Unsigned 32-bit comparisons; timer arguments with effects; vertical tab
+
+* A comparison of Integer operands of which one is unsigned (a sized literal without `s`,
+  a comparison result, a sum with one, IEEE 1364 5.5.1) compares the unsigned numbers:
+  each operand as a real, 2^w added when negative (w: a literal's or variable's own
+  width, else the comparison's: an operation is context-determined). Analog code only.
+* `@(timer(...)) stmt`: a call with an effect in the timer's arguments (an analog function
+  with output/inout arguments, tasks or impure calls in its body, or an impure built-in)
+  whose arguments read a variable `stmt` assigns is VA0902 (`timerEffectsOk`; the suite's
+  E0528 limit).
+* The lexer reports each vertical tab (U+000B) as VA0001 (IEEE 1364 3.2, LRM A.9.4): a
+  memchr before the SIMD stage, which still classifies it as white space.

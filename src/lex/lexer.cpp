@@ -1,6 +1,7 @@
 #include "vams/lex/lexer.h"
 
 #include <charconv>
+#include <cstring>
 #include <cmath>
 
 #include "vams/lex/token_stream.h"
@@ -179,6 +180,12 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   auto range = [&](const char* b, const char* e) {
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
   };
+  // A vertical tab is no white space (IEEE 1364 3.2, LRM A.9.4), but the classifier
+  // skips it as one: it is reported here (memchr: nothing to pay when there is none).
+  for (const void* v = std::memchr(base, '\v', n); v; v = std::memchr(static_cast<const char*>(v) + 1, '\v', static_cast<size_t>(end - static_cast<const char*>(v) - 1))) {
+    const char* q = static_cast<const char*>(v);
+    diags.report(DiagId::LexInvalidChar, range(q, q + 1)).arg("U+000B (a vertical tab)").label("a vertical tab is not white space (LRM A.9.4)");
+  }
 
   // Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the
   // characters 0 1 x ? b r f p n * - are level and edge symbols, written with or

@@ -221,7 +221,9 @@ struct CfgNodeKernels {
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults);
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                            const StringInterner& strings);
+uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a length cell in the state
 // <name>_param_setup(in, in_text, given, P, text, refused): the module's parameter set-up
 // code (AmirModule::setup) compiled: the card's values in, every parameter out (dependent
 // defaults evaluated), refused[i] = 1 for a value outside its range.

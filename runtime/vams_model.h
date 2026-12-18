@@ -211,6 +211,8 @@ typedef struct vams_env {
   double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
   double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
   uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source */
+  const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
+  double index_value;                    /* out: and that index */
 } vams_env;
 
 #define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */

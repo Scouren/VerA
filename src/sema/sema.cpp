@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -1583,7 +1585,189 @@ class Analyzer {
   }
 
   // EXTEND(builtin): context rules of a new class of built-in go here.
+  // $table_model(inputs..., source, [control]) (LRM 9.21). The source is a file name (a
+  // string) or N + 1 or more arrays (variables, parameters or assignment patterns). The
+  // call carries (N, mode, M, inputs..., file | (length, elements...) per array, control);
+  // src/sim/table_model.cpp says what it does.
+  void tableError(NodeId n, const std::string& what) { c_.diags.report(DiagId::SemaTableModel, span(n)).arg(what); }
+  bool isArrayArg(NodeId an) {
+    an = unwrap(an);
+    if (isPattern(an) || ast_.kind(an) == NodeKind::Concat) return true;   // `{1.0, 3.0}`: a column too (9.21.1:3)
+    if (ast_.kind(an) != NodeKind::Ident) return false;
+    const Entity* e = scope_.find(sym(ast_.mainToken(an)));
+    return e && ((e->kind == Entity::Var && m_.vars[e->index].isArray) || (e->kind == Entity::Param && m_.params[e->index].isArray()));
+  }
+  HExprId tableModelCall(NodeId n, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    size_t s = 0;
+    std::vector<HExprId> inputs;
+    for (; s < args.size(); ++s) {
+      NodeId an = unwrap(NodeId(args[s]));
+      if (isArrayArg(an)) break;
+      HExprId e = expr(an, c);
+      if (isError(e)) return errorExpr(n);
+      if (m_.type(e) == Type::String) break;
+      inputs.push_back(toReal(e));
+    }
+    if (inputs.empty() || s >= args.size()) {
+      tableError(n, inputs.empty() ? "no table inputs before the data source" : "no data source (a file name or arrays) after the table inputs");
+      return errorExpr(n);
+    }
+    std::vector<uint32_t> ids;
+    size_t N = inputs.size(), M = 0;
+    ids.push_back(intImm(static_cast<int32_t>(N), n).v);
+    std::vector<HExprId> source;
+    size_t next = s;
+    std::string fileName;
+    bool fileMode = !isArrayArg(NodeId(args[s]));
+    std::vector<size_t> lengths;
+    if (fileMode) {
+      HExprId f = expr(NodeId(args[s]), c);
+      if (isError(f)) return errorExpr(n);
+      if (isStringLiteral(f)) fileName = c_.strings.str(c_.pool.value(InternId(m_.a(f))).s);
+      source.push_back(f);
+      ++next;
+    } else {
+      for (; next < args.size() && isArrayArg(NodeId(args[next])); ++next) {
+        NodeId an = unwrap(NodeId(args[next]));
+        ArrayVal a;
+        if (ast_.kind(an) == NodeKind::Concat) {
+          a.ok = true;
+          for (uint32_t ch : ast_.list(an)) {
+            HExprId e = expr(NodeId(ch), c);
+            if (isError(e)) return errorExpr(n);
+            a.elems.push_back(e);
+          }
+          a.shape = {static_cast<uint32_t>(a.elems.size())};
+        } else {
+          a = arrayValue(an, c);
+        }
+        if (!a.ok) return errorExpr(n);
+        if (a.shape.size() != 1) {
+          tableError(an, "a data array has one dimension");
+          return errorExpr(n);
+        }
+        for (HExprId e : a.elems)
+          if (m_.type(e) == Type::String) {
+            tableError(an, "a data array holds numbers");
+            return errorExpr(n);
+          }
+        source.push_back(intImm(static_cast<int32_t>(a.elems.size()), n));
+        for (HExprId e : a.elems) source.push_back(toReal(e));
+        lengths.push_back(a.elems.size());
+        ++M;
+      }
+      for (size_t k = 1; k < lengths.size(); ++k)
+        if (lengths[k] != lengths[0]) {
+          tableError(NodeId(args[s + k]), "the data arrays have different lengths (" + std::to_string(lengths[0]) + " and " + std::to_string(lengths[k]) + ")");
+          return errorExpr(n);
+        }
+      if (M < 2) {
+        tableError(NodeId(args[s]), "a data source of arrays has at least one independent and one dependent array");
+        return errorExpr(n);
+      }
+    }
+    HExprId control;
+    if (next < args.size()) {
+      control = expr(NodeId(args[next]), c);
+      if (isError(control)) return errorExpr(n);
+      if (m_.type(control) != Type::String) {
+        tableError(NodeId(args[next]), "the control string is a string");
+        return errorExpr(n);
+      }
+      ++next;
+    }
+    if (next != args.size()) {
+      tableError(NodeId(args[next]), "unexpected argument after the control string");
+      return errorExpr(n);
+    }
+    // A constant control string is checked here (Table 9-30..9-32).
+    if (control.valid() && isStringLiteral(control)) {
+      std::string text(c_.strings.str(c_.pool.value(InternId(m_.a(control))).s));
+      std::string interp = text, sel;
+      if (size_t semi = text.find(';'); semi != std::string::npos) interp = text.substr(0, semi), sel = text.substr(semi + 1);
+      size_t subs = 0, dims = 0;
+      std::string bad;
+      if (!interp.empty()) {
+        size_t start = 0;
+        while (bad.empty()) {
+          size_t comma = interp.find(',', start);
+          std::string sub = interp.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+          ++subs;
+          size_t k = 0;
+          bool ignore = !sub.empty() && sub[0] == 'I';
+          if (!sub.empty() && std::string_view("ID123").find(sub[0]) != std::string_view::npos) ++k;
+          if (!ignore) ++dims;
+          if (sub.size() > 3) bad = "the sub-string `" + sub + "` has more than 3 characters (LRM 9.21.2)";
+          for (size_t j = k; j < sub.size() && bad.empty(); ++j)
+            if (std::string_view("CLE").find(sub[j]) == std::string_view::npos || ignore) bad = "`" + std::string(1, sub[j]) + "` in `" + sub + "` is no interpolation or extrapolation character (Table 9-30, 9-31)";
+          if (sub.size() - k > 2 && bad.empty()) bad = "the sub-string `" + sub + "` has more than 2 extrapolation characters";
+          if (comma == std::string::npos) break;
+          start = comma + 1;
+        }
+        if (bad.empty() && dims != N) bad = "the control string has " + std::to_string(dims) + " dimension(s), but " + std::to_string(N) + " table input(s) are given";
+      }
+      long selector = 1;
+      if (bad.empty() && !sel.empty()) {
+        char* end = nullptr;
+        selector = std::strtol(sel.c_str(), &end, 10);
+        if (*end != '\0' || selector < 1) bad = "the dependent selector `" + sel + "` is not a column number from 1";
+      }
+      size_t columns = fileMode ? 0 : M;
+      if (fileMode && !fileName.empty()) {   // the file as it is at compile time, if it is there
+        std::string dir;
+        if (!c_.ts.files.empty()) {
+          std::string root = c_.sm.path(c_.ts.files[0]);
+          if (size_t slash = root.rfind('/'); slash != std::string::npos) dir = root.substr(0, slash + 1);
+        }
+        for (const std::string& path : {fileName, dir + fileName}) {
+          std::FILE* f = std::fopen(path.c_str(), "r");
+          if (!f) continue;
+          char line[4096];
+          while (columns == 0 && std::fgets(line, sizeof line, f)) {
+            std::string l(line);
+            if (size_t hash = l.find('#'); hash != std::string::npos) l.erase(hash);
+            size_t words = 0;
+            bool inWord = false;
+            for (char ch : l) {
+              bool space = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+              if (!space && !inWord) ++words;
+              inWord = !space;
+            }
+            columns = words;
+          }
+          std::fclose(f);
+          break;
+        }
+      }
+      size_t leading = subs ? subs : N;
+      if (bad.empty() && columns > 0 && leading + static_cast<size_t>(selector) > columns)
+        bad = "dependent variable " + std::to_string(selector) + " names no dependent column: the data has " + std::to_string(columns) + " column(s)";
+      if (!bad.empty()) {
+        tableError(NodeId(args[next - 1]), bad);
+        return errorExpr(n);
+      }
+    } else if (!fileMode && N + 1 > M) {
+      tableError(NodeId(args[s]), std::to_string(N) + " table input(s) need at least " + std::to_string(N + 1) + " data arrays");
+      return errorExpr(n);
+    }
+    ids.push_back(intImm(fileMode ? 0 : 1, n).v);
+    ids.push_back(intImm(static_cast<int32_t>(M), n).v);
+    for (HExprId e : inputs) ids.push_back(e.v);
+    for (HExprId e : source) ids.push_back(e.v);
+    ids.push_back(control.valid() ? control.v : add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern("")).v, 0, n).v);
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`$table_model`").arg(c.mode == Ctx::Constant ? "a constant expression" : "a digital process");
+      return errorExpr(n);
+    }
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::TableModel), x, n);
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    if (b == Builtin::TableModel) return tableModelCall(n, c);
     const BuiltinInfo& bi = info(b);
     uint32_t tok = ast_.mainToken(n);
     std::span<const uint32_t> args = ast_.list(n);

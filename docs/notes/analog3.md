@@ -60,3 +60,28 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
 * `$finish`, `$stop`, `$fatal` or `$error` in an analog initial block: the analog block's
   `$strobe` output of that evaluation is dropped and the run ends after the point
   (`$error`: as a failure, exit 1) (LRM 9.7.1:4, 9.7.3:7, 9.7.3:1003).
+
+## `$table_model` (LRM 9.21)
+
+* Sema (`Analyzer::tableModelCall`): the inputs are the arguments before the first
+  string (a file name) or array (a variable or parameter array, an assignment pattern or
+  a `{...}` concatenation of numbers). The HIR call carries `(N, mode, M, inputs...,
+  file | (length, elements...) per array, control)`, control "" when omitted. VA0634: no
+  inputs or no source, arrays of different lengths, too few arrays, and for a literal
+  control string: a sub-string longer than 3 characters, an unknown character,
+  dimensions that do not match the inputs, a dependent selector beyond the columns (for a
+  file found at compile time next to the root source or in the working directory, its
+  first sample line gives the column count).
+* `$table_model` is class Impure with a state slot (one per HIR call, so a site in an
+  analog function inlined several times is one site); the interpreter calls
+  `vams_op_table_model` (src/sim/table_model.cpp) with the arguments as `vams_arg` and
+  gives the result the derivative `sum partials[3+k] * d(input k)`.
+* Run time: the data is captured at the site's first executed call (file: whitespace
+  separated numbers, `#` comments, blank lines skipped); identical duplicate points are
+  dropped, a duplicate with another dependent value, a non-numeric entry, a missing file
+  and `E` extrapolation outside the table are run failures. Schemes: `D` closest point
+  (a tie snaps away from zero), `1` linear, `2` C1 quadratic spline (its one end
+  condition at the low end: `C` S' = 0, else the first piece is the secant), `3` cubic
+  spline (`C` end clamped S' = 0, else natural); extrapolation `C` the end value, `L`
+  linear with the interpolant's end slope. Columns: one per control sub-string (`I`
+  included), or N without sub-strings; the dependent is that count plus the selector.

@@ -202,6 +202,13 @@ vams_sys_task_fn vams_sys_file;     /* what = vams_file_control; args[0] is the 
 enum vams_solver { VAMS_DISCONTINUITY = 0, VAMS_BOUND_STEP = 1 };
 vams_sys_task_fn vams_sys_solver;   /* what = vams_solver (LRM 9.17.1, 9.17.2) */
 
+/* $table_model (LRM 9.21): args = (N, mode, M, the N inputs, then mode 0: the file name;
+ * mode 1: M arrays, each as its length and elements; last: the control string, "" if
+ * omitted). The data source is captured in `next->hist` at the first executed call;
+ * partials[3 + k] = d/d input k. A run-time error (a missing file, a bad sample, error
+ * extrapolation, a conflicting duplicate point) sets the context's failure. */
+double vams_op_table_model(vams_ctx* ctx, const vams_step* step, const vams_op_state* acc, vams_op_state* next, const vams_arg* args, uint32_t nargs, double* partials);
+
 /* ---- system functions with an effect or with string results: the `callop` op of class Impure */
 
 typedef double vams_sys_fn(vams_ctx* ctx, const vams_arg* args, uint32_t nargs);

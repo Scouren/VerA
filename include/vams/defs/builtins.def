@@ -109,6 +109,7 @@ BUILTIN(SFormat,     "$sformat",     2, 255, Impure, lang::Analog)   // as a tas
 BUILTIN(SWrite,      "$swrite",      1, 255, Impure, lang::Analog)   // as a task: $swrite(target, args...)
 BUILTIN(SScanf,      "$sscanf",      2, 255, Impure, lang::Analog)
 BUILTIN(ScanItem,    "$scan$item",   1, 1, Impure,   lang::Analog)   // internal: item k of the last scan or read
+BUILTIN(TableModel,  "$table_model", 2, 255, Impure, lang::Analog)   // LRM 9.21; sema lays out the arguments (src/sim/table_model.cpp)
 BUILTIN(StrRepeat,   "$str$repeat",  2, 2, Impure,   lang::Analog)   // internal: (string, count) -> the string count times ({n{s}} with a run-time n)
 BUILTIN(Fopen,       "$fopen",       1, 2, Impure,   lang::Analog)
 BUILTIN(Fgets,       "$fgets",       2, 2, Impure,   lang::Analog)

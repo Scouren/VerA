@@ -144,7 +144,9 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::SimparamStr: return ArgKind::String;
     case Builtin::ParamGiven: return ArgKind::Param;
     case Builtin::SFormat: return index == 0 ? ArgKind::String : ArgKind::Any;
-    case Builtin::SWrite: return ArgKind::Any;
+    case Builtin::SWrite:
+    case Builtin::TableModel:
+    case Builtin::StrRepeat: return ArgKind::Any;
     case Builtin::SScanf: return index < 2 ? ArgKind::String : ArgKind::Output;
     case Builtin::Fscanf: return index == 0 ? ArgKind::Integer : index == 1 ? ArgKind::String : ArgKind::Output;
     case Builtin::Fopen: return ArgKind::String;

@@ -98,6 +98,7 @@ DIAG(SemaPortBranch,            "VA0630", Error,   "sema",  "", "invalid port br
 DIAG(SemaParamAlias,            "VA0631", Error,   "sema",  "", "invalid parameter alias `{0}`: {1}")
 DIAG(SemaGenvar,                "VA0632", Error,   "sema",  "", "invalid use of genvar `{0}`: {1}")
 DIAG(SemaConcat,                "VA0633", Error,   "sema",  "", "invalid concatenation: {0}")
+DIAG(SemaTableModel,            "VA0634", Error,   "sema",  "", "invalid `$table_model` call: {0}")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")

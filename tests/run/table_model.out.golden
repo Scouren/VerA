@@ -1,0 +1,8 @@
+=== table_model ===
+--- point 0 ---
+  x[p] = 5.000000e-1
+linear 0.5 cubic 0.6875 1.125 clamped 0.5 quadratic 0.25 discrete 1
+2-D 1.5, constant ends 0 0, pattern 2
+snapshot sum 50.5
+  res[p] = 2.500000e1
+    d res[p]/d x[p] = 1.000000e2

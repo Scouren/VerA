@@ -7,6 +7,7 @@
 // constant, a parameter or a variable has nothing to evaluate, so with such operands
 // the plain instruction is the same thing and is used instead.
 #include <algorithm>
+#include <unordered_map>
 
 #include "vams/lower/lower.h"
 
@@ -216,7 +217,10 @@ struct Lowering {
           case BuiltinClass::Impure: {
             // The call itself, then one `$scan$item` per variable it fills: item k of what
             // the call read, assigned only if the call produced that many items.
-            uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), out.numStates++, origin);
+            // A $table_model site keeps its captured data: one state slot per site, even when
+            // the site is in an analog function inlined at several calls (LRM 9.21.1).
+            uint32_t slot = bi == Builtin::TableModel ? tableSlot(e) : out.numStates++;
+            uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), slot, origin);
             if (n > 0 && builtinArgKind(bi, 0) == ArgKind::Seed) {   // the seed variable takes the advanced seed (item 0)
               HExprId seed(h.extra[x + 1]);
               if (seed.valid() && (h.op(seed) == HOp::VarRef || h.op(seed) == HOp::VarIndex)) {
@@ -558,6 +562,12 @@ struct Lowering {
       list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].first, list, e.valid() ? argClass(e) : argclass::kNull, origin);
     }
     return list;
+  }
+  std::unordered_map<uint32_t, uint32_t> tableSlots;   // $table_model call (HIR) -> its state slot
+  uint32_t tableSlot(HExprId call) {
+    auto [it, fresh] = tableSlots.try_emplace(call.v, out.numStates);
+    if (fresh) ++out.numStates;
+    return it->second;
   }
   uint32_t callArgs(HExprId call) {
     Builtin bi = static_cast<Builtin>(h.a(call));

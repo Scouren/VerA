@@ -115,6 +115,19 @@ primitive terminal on a continuous net; an expression as the actual of a continu
 port; a number with a scale factor in a digital delay; a source with only connect
 modules; a `wreal` with two continuous drivers (6.5.3) or on a port whose actual is not a
 `wreal`, `wire` or `tri` (3.7); a digital format with `%r` and too few arguments (9.4.7).
+In an analog block: a named-event trigger outside an analog event control (5.10.4);
+a digital statement (fork, wait, forever, delay, procedural assign/force, disable); a call
+of a digital function; an analog assignment to a reg, time variable or net; an input or
+inout port of a variable type. These rules also run for a Verilog-AMS design that is not
+split (`mixed::check`).
+`-> ev;` under an analog event is counted in `ev$mxe` and triggers the digital `ev` (A2D).
+Primitive terminals get connect modules like ports: their discipline is the
+`default_discipline` in force (3.9), their names and directions those of 7.8.5.1
+(`out`, `in1`.., `out1`.., `source`/`drain`/`gate`, ...; enable gates `out`, `in`, `en`);
+an unnamed primitive is `prim<k>`. Gate arrays are not bridged per element yet.
+In the analog program a net declaration is `wire names;` (no type, strength, delay or
+range: what the analog half reads of a discrete net goes through its cell), and
+specparams go.
 `hier::Flattener::compatible` (VA1301) now follows the Units Value Rule (3.11.1):
 continuous disciplines whose natures have equal units are compatible. Three IEEE 1364 rules the digital elaborator does not check yet are checked
 here until it does (`checkPullStrength`, `checkSpecify`: pullup strength side, parallel

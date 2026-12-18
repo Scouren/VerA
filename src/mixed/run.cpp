@@ -228,6 +228,9 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       links.inputs.push_back(l);
+    } else if (base.size() > 4 && base.ends_with("$mxe")) {
+      l.sig = sig(path, base.substr(0, base.size() - 4));
+      links.events.push_back(l);
     } else if (startsWith(base, "mx$f")) {
       l.sig = sig(path, "mx$n" + base.substr(4));
       links.flags.push_back(l);

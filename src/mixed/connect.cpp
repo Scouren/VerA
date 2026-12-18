@@ -369,12 +369,15 @@ struct Inserter {
   };
   std::unordered_map<uint32_t, Seg> segs;   // object id -> segment
   struct Edge {
-    uint32_t lower, upper;   // object ids
-    uint32_t inst;           // the instance's scope
+    uint32_t lower, upper;   // object ids (lower kNone32: a terminal of a primitive)
+    uint32_t inst;           // the instance's scope (a primitive: the scope it is in)
     uint32_t actual;         // the actual's node
     std::string port;
     int dir;
+    std::string gateName, gateDisc;   // a primitive: its instance name, the default discipline
   };
+  std::unordered_map<uint32_t, std::vector<std::string>> gateLower;   // net -> disciplines of primitive terminals on it
+  std::string lowDisc(const Edge& e) { return e.lower == kNone32 ? e.gateDisc : segs[e.lower].disc; }
   std::vector<Edge> edges;
   std::unordered_map<uint32_t, std::vector<size_t>> lowerOf;   // upper object -> edges
 
@@ -409,13 +412,18 @@ struct Inserter {
       auto it = segs.find(obj);
       if (it == segs.end() || it->second.declared) continue;
       auto lo = lowerOf.find(obj);
-      if (lo == lowerOf.end()) continue;
+      auto gl = gateLower.find(obj);
+      if (lo == lowerOf.end() && gl == gateLower.end()) continue;
       std::vector<std::string> cont, disc;
-      for (size_t e : lo->second) {
-        const Seg& l = segs[edges[e].lower];
-        if (l.disc.empty()) continue;
-        (dom(l.disc) == Dom::Cont ? cont : disc).push_back(l.disc);
-      }
+      if (lo != lowerOf.end())
+        for (size_t e : lo->second) {
+          if (edges[e].lower == kNone32) continue;
+          const Seg& l = segs[edges[e].lower];
+          if (l.disc.empty()) continue;
+          (dom(l.disc) == Dom::Cont ? cont : disc).push_back(l.disc);
+        }
+      if (gl != gateLower.end())
+        for (const std::string& g : gl->second) (dom(g) == Dom::Cont ? cont : disc).push_back(g);
       std::vector<std::string>& set = !cont.empty() ? cont : disc;
       if (set.empty()) continue;
       std::string out, why;
@@ -449,7 +457,62 @@ struct Inserter {
   }
 };
 
+// LRM 7.8.5.1: the names of a primitive's terminals, left to right, with their directions.
+std::vector<std::pair<std::string, int>> gateRoles(TK k, size_t n) {
+  std::vector<std::pair<std::string, int>> r;
+  switch (k) {
+    case TK::KwAnd: case TK::KwNand: case TK::KwOr: case TK::KwNor: case TK::KwXor: case TK::KwXnor:
+      r.push_back({"out", DOut});
+      for (size_t i = 1; i < n; ++i) r.push_back({"in" + std::to_string(i), DIn});
+      break;
+    case TK::KwBuf: case TK::KwNot:
+      for (size_t i = 0; i + 1 < n; ++i) r.push_back({"out" + std::to_string(i + 1), DOut});
+      r.push_back({"in", DIn});
+      break;
+    case TK::KwBufif0: case TK::KwBufif1: case TK::KwNotif0: case TK::KwNotif1:
+      r = {{"out", DOut}, {"in", DIn}, {"en", DIn}};
+      break;
+    case TK::KwNmos: case TK::KwPmos: case TK::KwRnmos: case TK::KwRpmos:
+      r = {{"source", DOut}, {"drain", DIn}, {"gate", DIn}};
+      break;
+    case TK::KwCmos: case TK::KwRcmos:
+      r = {{"source", DOut}, {"drain", DIn}, {"ngate", DIn}, {"pgate", DIn}};
+      break;
+    case TK::KwTran: case TK::KwRtran: case TK::KwTranif0: case TK::KwTranif1: case TK::KwRtranif0: case TK::KwRtranif1:
+      r = {{"source", DInout}, {"drain", DInout}, {"gate", DIn}};
+      break;
+    case TK::KwPullup: case TK::KwPulldown:
+      r = {{"out", DOut}};
+      break;
+    default:
+      break;
+  }
+  return r;
+}
+
 }  // namespace
+
+std::string defaultDisciplineAt(const Compilation& c, uint32_t tok) {
+  if (tok == kNone32 || tok >= c.tokens.size()) return std::string();
+  SourceLoc loc = c.sm.spelling(c.tokens.loc(tok));
+  if (c.sm.fileOf(loc).v != c.root.v) return std::string();
+  std::string_view src = c.sm.text(c.root).substr(0, c.sm.offsetOf(loc));
+  // the last directive at the start of a line (not one quoted in a comment)
+  size_t at = src.size();
+  for (;;) {
+    at = at == 0 ? std::string_view::npos : src.rfind("`default_discipline", at - 1);
+    if (at == std::string_view::npos) return std::string();
+    size_t ls = src.rfind('\n', at);
+    ls = ls == std::string_view::npos ? 0 : ls + 1;
+    if (src.substr(ls, at - ls).find_first_not_of(" \t") == std::string_view::npos) break;
+  }
+  size_t i = at + 19, e = src.find('\n', i);
+  std::string_view rest = src.substr(i, e == std::string_view::npos ? std::string_view::npos : e - i);
+  size_t b = rest.find_first_not_of(" \t");
+  if (b == std::string_view::npos || rest.substr(b, 2) == "//") return std::string();
+  size_t f = rest.find_first_of(" \t\r/", b);
+  return std::string(rest.substr(b, f == std::string_view::npos ? std::string_view::npos : f - b));
+}
 
 void insertConnectModules(Compilation& c) {
   if (c.language != Language::VerilogAMS) return;
@@ -593,6 +656,39 @@ void insertConnectModules(Compilation& c) {
       ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir});
     }
   }
+  // Terminals of primitives (7.8.5.1, 3.9): of the default discipline (`default_discipline),
+  // named and directed by the primitive's kind.
+  for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
+    const elab::Scope& s = d.scopes[sc];
+    if (s.kind != elab::ScopeKind::Module) continue;
+    std::string def = defaultDisciplineAt(c, origin[std::min<uint32_t>(a1.mainToken(NodeId(s.defNode)), static_cast<uint32_t>(origin.size() - 1))]);
+    if (def.size() > 1 && def[0] == '\\') def.erase(0, 1);
+    if (def.empty() || !ins.discs.count(def)) continue;
+    int unnamed = 0;
+    for (uint32_t it : a1.list(NodeId(s.defNode))) {
+      uint32_t g = it;
+      while (g && a1.kind(NodeId(g)) == NodeKind::Attributed) g = a1.rhs(NodeId(g));
+      if (a1.kind(NodeId(g)) != NodeKind::GateInst) continue;
+      TK gk = t1.kind(a1.mainToken(NodeId(g)));
+      for (uint32_t body : a1.list(NodeId(g))) {
+        if (a1.kind(NodeId(body)) != NodeKind::InstanceBody) continue;
+        std::vector<uint32_t> terms;
+        for (uint32_t t : a1.list(NodeId(body)))
+          if (a1.kind(NodeId(t)) != NodeKind::Range) terms.push_back(t);
+        std::string gname = t1.kind(a1.mainToken(NodeId(body))) == TK::Identifier ? std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(body)))) : "prim" + std::to_string(++unnamed);
+        std::vector<std::pair<std::string, int>> roles = gateRoles(gk, terms.size());
+        for (size_t k = 0; k < terms.size() && k < roles.size(); ++k) {
+          if (a1.kind(NodeId(terms[k])) != NodeKind::Ident) continue;
+          elab::Entity e = d.lookupLexical(sc, el.tokSym(a1.mainToken(NodeId(terms[k]))));
+          if (e.kind != elab::Entity::Object || !ins.segs.count(e.id)) continue;
+          ins.gateLower[e.id].push_back(def);
+          Inserter::Edge ed{kNone32, e.id, sc, terms[k], roles[k].first, roles[k].second, gname, def};
+          ins.lowerOf[e.id].push_back(ins.edges.size());
+          ins.edges.push_back(ed);
+        }
+      }
+    }
+  }
   for (uint32_t top : d.topScopes) ins.resolveScope(el, top);
   if (c.diags.hasErrors()) return;
   // Detail mode (7.4.4.2): a continuous discipline goes down again into the undeclared
@@ -623,14 +719,16 @@ void insertConnectModules(Compilation& c) {
   std::map<std::tuple<uint32_t, uint32_t, const Rule*>, size_t> merged;
   for (size_t ei = 0; ei < ins.edges.size(); ++ei) {
     const Inserter::Edge& e = ins.edges[ei];
-    const Inserter::Seg& low = ins.segs[e.lower];
+    Inserter::Seg low;
+    low.disc = ins.lowDisc(e);
     const Inserter::Seg& up = ins.segs[e.upper];
     if (low.disc.empty() || up.disc.empty()) continue;
     Dom dl = ins.dom(low.disc), du = ins.dom(up.disc);
     if (dl == Dom::None || du == Dom::None || dl == du) continue;
     std::vector<const Rule*> cand = ins.candidates(low.disc, e.dir, up.disc, true);
     if (cand.empty()) cand = ins.candidates(low.disc, e.dir, up.disc, false);
-    std::string inst(el.symText(d.scopes[e.inst].name));
+    bool gate = e.lower == kNone32;
+    std::string inst = gate ? e.gateName : std::string(el.symText(d.scopes[e.inst].name));
     uint32_t actualTok = origin[t1.size() > a1.mainToken(NodeId(e.actual)) ? a1.mainToken(NodeId(e.actual)) : 0];
     if (cand.empty()) {
       ins.errorTok(actualTok, std::string("port `") + e.port + "` of instance `" + inst + "` (" + Inserter::dirName(e.dir) + ", discipline `" + low.disc + "`) is on net `" +
@@ -643,7 +741,7 @@ void insertConnectModules(Compilation& c) {
       continue;
     }
     const Rule* r = cand[0];
-    uint32_t parent = d.scopes[e.inst].parent;
+    uint32_t parent = gate ? e.inst : d.scopes[e.inst].parent;
     std::string sig(el.symText(d.objects[e.upper].name));
     if (r->split) {
       inserts.push_back(Insert{r, sig + "__" + inst + "__" + e.port, low.disc, parent, e.upper, {ei}});

@@ -117,7 +117,7 @@ struct ModuleInfo {
   bool relevantA = false;                 // kept in the analog program
   uint32_t headerSemi = 0, endTok = 0;
   std::vector<std::string> ports;          // in the order of the header
-  std::unordered_set<std::string> analogFunctions;
+  std::unordered_set<std::string> analogFunctions, digitalFunctions;
 };
 
 bool isDigitalBehaviour(NodeKind k) {
@@ -444,6 +444,9 @@ struct Splitter {
       case NodeKind::EventExpr:
         if (onExpr) (*onExpr)(n);
         break;
+      case NodeKind::EventTrigger:
+        if (onExpr) (*onExpr)(n);
+        return;
       default:
         break;
     }
@@ -529,6 +532,7 @@ struct Splitter {
           if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::KwAnalog) analogFn = true;
         if (!analogFn && k == NodeKind::TaskDecl) m.digital = true;
         if (analogFn) m.analogFunctions.insert(text(mainTok(u)));
+        else if (k == NodeKind::FunctionDecl) m.digitalFunctions.insert(text(mainTok(u)));
       }
     }
     for (uint32_t u : m.items) {
@@ -665,9 +669,22 @@ struct Splitter {
     }
     ast.forEachChild(NodeId(n), [&](NodeId ch) { checkAnalogEventBody(m, ch.v); });
   }
+  int underEvent = 0;
   void checkAnalog(ModuleInfo& m, uint32_t n) {
     if (!n) return;
     NodeKind k = kind(n);
+    if (k == NodeKind::EventTrigger && underEvent == 0)
+      rule(n, "an analog block triggers a named event only under an analog event control (LRM 5.10.4)");
+    if (k == NodeKind::EventStmt) {
+      ++underEvent;
+      checkAnalog(m, rhs(n));
+      --underEvent;
+      bool digitalEvent = false;
+      for (uint32_t item : list(lhs(n)))
+        if (digitalEventItem(m, item)) digitalEvent = true;
+      if (digitalEvent) checkAnalogEventBody(m, rhs(n));
+      return;
+    }
     if (k == NodeKind::EventStmt) {
       bool digitalEvent = false;
       for (uint32_t item : list(lhs(n)))
@@ -693,6 +710,34 @@ struct Splitter {
       }
     }
     if (k == NodeKind::Call && isAccess(n)) return;
+    switch (k) {
+      case NodeKind::ParBlock:
+      case NodeKind::Wait:
+      case NodeKind::Forever:
+      case NodeKind::DelayStmt:
+      case NodeKind::ProcAssign:
+      case NodeKind::Deassign:
+      case NodeKind::Force:
+      case NodeKind::Release:
+      case NodeKind::Disable:
+        rule(n, std::string("a digital statement (`") + std::string(info(k).dumpName) + "`) is not allowed in an analog block (LRM 5.2, Annex C)");
+        return;
+      case NodeKind::Call:
+        if (ts.kind(mainTok(n)) == TK::Identifier && m.digitalFunctions.count(text(mainTok(n)))) {
+          rule(n, "the digital function `" + text(mainTok(n)) + "` can be called only from the digital context (LRM 7.3, 10.4)");
+          return;
+        }
+        break;
+      case NodeKind::Assign: {
+        uint32_t t = lvalueName(lhs(n));
+        DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
+        if (d && (d->kind == DeclInfo::Net || (d->kind == DeclInfo::Var && (d->type == TK::KwReg || d->type == TK::KwTime))))
+          rule(lhs(n), "an analog procedural assignment targets an integer, real or string variable, not `" + text(t) + "` (LRM 5.8, 7.3)");
+        break;
+      }
+      default:
+        break;
+    }
     ast.forEachChild(NodeId(n), [&](NodeId ch) { checkAnalog(m, ch.v); });
   }
   bool constInt(uint32_t n, int64_t& v) const {
@@ -812,7 +857,24 @@ struct Splitter {
     if (r && consuming > given)
       rule(call, "the format of `" + f + "` has " + std::to_string(consuming) + " consuming format specifiers but " + std::to_string(given) + " arguments follow it (LRM 9.4.7)");
   }
+  void checkPortTypes(uint32_t pd) {
+    TK dir = ts.kind(mainTok(pd));
+    if (dir == TK::KwOutput) return;
+    for (uint32_t ch : list(pd))
+      if (kind(ch) == NodeKind::Modifier) {
+        TK mk = ts.kind(mainTok(ch));
+        if (mk == TK::KwReg || mk == TK::KwInteger || mk == TK::KwReal || mk == TK::KwTime || mk == TK::KwRealtime)
+          c.diags.report(DiagId::MixedRule, DiagSpan::token(mainTok(ch))).arg(std::string("an ") + (dir == TK::KwInput ? "input" : "inout") + " port is a net, not a `" + text(mainTok(ch)) + "` variable (IEEE 1364-2005 12.3.3, LRM 6.5.3)");
+      }
+  }
   void checkModule(ModuleInfo& m) {
+    for (uint32_t ch : list(m.node)) {
+      uint32_t u = unwrap(ch);
+      if (kind(u) == NodeKind::PortList)
+        for (uint32_t p : list(u))
+          if (kind(unwrap(p)) == NodeKind::PortDecl) checkPortTypes(unwrap(p));
+      if (kind(u) == NodeKind::PortDecl) checkPortTypes(u);
+    }
     for (auto& [name, d] : m.decls) {
       if (d.kind == DeclInfo::Var && d.assignedA && d.assignedD)
         c.diags.report(DiagId::MixedBothContexts, DiagSpan::token(d.tok)).arg(name).label("assigned in both contexts");
@@ -847,8 +909,8 @@ struct Splitter {
           if (kind(ch) == NodeKind::Delay) checkDelay(ch);
           if (kind(ch) != NodeKind::InstanceBody) continue;
           for (uint32_t conn : list(ch))
-            if (continuousNet(m, conn))
-              rule(conn, "a terminal of the primitive `" + text(mainTok(u)) + "` is connected to `" + text(lvalueName(conn)) + "`, a net of a continuous discipline (LRM 7.8: a primitive's terminals are discrete)");
+            if (continuousNet(m, conn) && defaultDisciplineAt(c, mainTok(m.node)).empty())
+              rule(conn, "a terminal of the primitive `" + text(mainTok(u)) + "` is connected to `" + text(lvalueName(conn)) + "`, a net of a continuous discipline: a primitive's terminals are discrete, and without a `default_discipline no connect module can be placed (LRM 3.9, 7.8)");
         }
       } else if (k == NodeKind::SpecifyBlock) {
         checkSpecify(u);
@@ -946,6 +1008,7 @@ struct Splitter {
         continue;
       }
       ModuleEdits e;
+      events.clear();
       std::unordered_set<std::string> inputs;   // names read through `$mxd`
       uint32_t firstAnalog = kNone32;
       for (size_t i = 0; i < m.items.size(); ++i) {
@@ -971,6 +1034,29 @@ struct Splitter {
             continue;
           }
           blankDigitalConnections(rw, m, u);
+          continue;
+        }
+        if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
+          // `wire y; ddiscrete y;`: for the analog program the discipline declaration is the net
+          std::unordered_set<std::string> withDiscipline;
+          for (uint32_t v : m.items)
+            if (kind(v) == NodeKind::NetDecl)
+              for (uint32_t g : list(v))
+                if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) withDiscipline.insert(text(mainTok(g)));
+          // The rest becomes `wire names;`: the analog program needs a net for what it
+          // connects, not its net type, strength, delay or digital vector.
+          std::vector<Rewriter::Tok> plain{rw.kw(TK::KwWire)};
+          for (uint32_t g : list(u))
+            if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && !withDiscipline.count(text(mainTok(g)))) {
+              if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
+              plain.push_back(rw.orig(mainTok(g)));
+            }
+          plain.push_back(rw.punct(TK::Semi));
+          rw.replace(a, b, plain.size() > 2 ? plain : std::vector<Rewriter::Tok>{});
+          continue;
+        }
+        if (k == NodeKind::ParamGroup && ts.kind(mainTok(u)) == TK::KwSpecparam) {
+          rw.drop(a, b);
           continue;
         }
         if (k == NodeKind::VarDecl || (k == NodeKind::WireDecl && ts.kind(mainTok(u)) == TK::KwReg)) {
@@ -1118,6 +1204,7 @@ struct Splitter {
   }
 
   // An analog block: discrete reads become cells; digital events become flags.
+  std::unordered_set<std::string> events;   // per module: the `$mxe` counters declared
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t block, std::unordered_set<std::string>& inputs) {
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
@@ -1131,6 +1218,16 @@ struct Splitter {
         return;
       }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
+      if (k == NodeKind::EventTrigger) {   // `-> ev;`: counted in `ev$mxe`, a named event of the digital half (A2D)
+        uint32_t name = lvalueName(lhs(n));
+        if (name == kNone32 || rw.covered(ast.firstToken(NodeId(n)))) return;
+        std::string cnt = text(name) + "$mxe";
+        if (events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
+        uint32_t a = ast.firstToken(NodeId(n));
+        while (a > 0 && ts.kind(a) != TK::Arrow) --a;
+        uint32_t b = exprEnd(lhs(n));
+        rw.replace(a, b, {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1)});
+      }
     };
     walk(m, lhs(block), 'A', &visit);
   }
@@ -1339,6 +1436,12 @@ bool isMixed(const Compilation& c) {
   return false;
 }
 
+void check(Compilation& c) {
+  if (c.language != Language::VerilogAMS || c.mixedWhole) return;
+  Splitter s(c);
+  s.analyseAll();
+}
+
 bool wantsSplit(Compilation& c, ThreadPool*) {
   if (c.mixedWhole || !isMixed(c)) return false;
   const Options& o = c.options;
@@ -1359,7 +1462,10 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
 void split(Compilation& c) {
   insertConnectModules(c);
   if (c.diags.hasErrors()) return;
-  if (!digitalContent(c)) return;   // an analog hierarchy: the resolved disciplines were all it needed
+  if (!digitalContent(c)) {   // an analog hierarchy: the resolved disciplines were all it needed
+    check(c);
+    return;
+  }
   Splitter s(c);
   s.analyseAll();   // the mixed-signal rules: what they report does not stop the digital checks
   // The analog program first: it numbers the links both programs share.

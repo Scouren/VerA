@@ -120,6 +120,8 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && mixed::wantsSplit(c, threads)) {
       mixed::split(c);
       if (mixed::digitalOnly(c)) return;   // nothing analog: the digital simulator has checked it all
+    } else if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab")) {
+      mixed::check(c);   // a Verilog-AMS design kept whole: the mixed-signal rules still apply
     }
     if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
   }

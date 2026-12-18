@@ -915,3 +915,16 @@ a condition) at their own, comparisons of 64-bit unsigned operands with the sign
 flipped; the result is the unsigned value of the expression's width. Elsewhere integer
 expressions keep their 32-bit evaluation (open: `clog2_inferred_parameter_width.va`, a
 parameter whose width comes from a 64-bit instance override).
+
+## `idt(x)` without an initial condition (LRM 4.5.4, M58)
+
+In an analog block, `idt(x)` with no initial condition is the potential of an internal net
+`idt$k` (electrical, or the first continuous discipline) with the contribution
+`I(idt$k) <+ ddt(V(idt$k)) - x;` placed before the statement holding the call
+(`Analyzer::pendingStmts_`, `stmt` wraps them in a block): in DC the net's equation forces
+x = 0 and the value is what the surrounding feedback loop gives it ("generally the DC
+value", Table 4-18); in time dV/dt = x; in a small-signal analysis 1/(j w). Plain HIR, so the
+interpreter, the compiled kernels and OSDI agree (no new operation). An `idt(x)` that no loop
+constrains leaves that unknown undetermined in DC (as the LRM says it must be in a loop); a
+run without `//! solve` holds it at 0, as the old 0 answer did. tests/run/ac_sweep.out.golden
+gained the unknown.

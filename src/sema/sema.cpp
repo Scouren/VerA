@@ -3195,7 +3195,39 @@ class Analyzer {
     return fold(select(negative, intImm(static_cast<int32_t>(w), n), bits, Type::Integer, n));
   }
 
+  // LRM 4.5.4: `idt(x)` without an initial condition is, in DC, "contained within a negative
+  // feedback loop that forces its argument to zero", its value "generally the DC value":
+  // an unknown y of the module's equations, `I(idt$k) <+ ddt(V(idt$k)) - x` on an internal
+  // net (in DC x = 0 with y free; in time dy/dt = x), and the call is V(idt$k). The
+  // contribution is placed before the statement that holds the call (pendingStmts_).
+  std::vector<uint32_t> pendingStmts_;
+  uint32_t idtNets_ = 0;
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    HExprId r = builtinCallInner(n, b, c);
+    if (b != Builtin::Idt || isError(r) || m_.op(r) != HOp::Call || m_.extra[m_.b(r)] != 1 || c.mode != Ctx::Analog || c.function != kNone32 || c.initialTok != 0 || c.dead)
+      return r;
+    InternId disc;
+    if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern("electrical")); d && c_.pool.discipline(d->id).continuous) disc = d->id;
+    for (const HGlobals::Decl& d : g_.disciplines)
+      if (!disc.valid() && c_.pool.discipline(d.id).continuous && c_.pool.discipline(d.id).potential.valid() && c_.pool.discipline(d.id).flow.valid()) disc = d.id;
+    if (!disc.valid()) return r;
+    HExprId x = HExprId(m_.extra[m_.b(r) + 1]);
+    HNet net;
+    net.name = c_.strings.intern("idt$" + std::to_string(idtNets_++));
+    net.kind = NetKind::Analog;
+    net.discipline = disc;
+    net.node = n;
+    uint32_t y = static_cast<uint32_t>(m_.nets.size());
+    m_.nets.push_back(net);
+    HExprId vy = add(HOp::Potential, Type::Real, y, kNone32, n);
+    HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
+    HExprId value = add(HOp::Sub, Type::Real, call1(Builtin::Ddt, add(HOp::Potential, Type::Real, y, kNone32, n), Type::Real, n).v, x.v, n);
+    directPairs_.push_back(BranchUse{y, kNone32, n});
+    targetExprs_.insert(target.v);
+    pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
+    return vy;
+  }
+  HExprId builtinCallInner(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::Limit && ast_.list(n).size() >= 2)
       if (NodeId fn = unwrap(NodeId(ast_.list(n)[1])); ast_.kind(fn) == NodeKind::Ident)
         if (const Entity* e = scope_.find(sym(ast_.mainToken(fn))); e && e->kind == Entity::Function) return limitUserFunction(n, e->index, c);
@@ -3608,7 +3640,16 @@ class Analyzer {
 
   // ---- statements -------------------------------------------------------------------------
   // EXTEND(syntax): checking rules for a new statement node go here.
-  HStmtId stmt(NodeId n, Ctx& c) {
+  HStmtId stmt(NodeId n, Ctx& c) {   // with the statements its expressions need before it (pendingStmts_)
+    size_t mark = pendingStmts_.size();
+    HStmtId s = stmtInner(n, c);
+    if (pendingStmts_.size() == mark) return s;
+    std::vector<uint32_t> ids(pendingStmts_.begin() + static_cast<std::ptrdiff_t>(mark), pendingStmts_.end());
+    pendingStmts_.resize(mark);
+    ids.push_back(s.v);
+    return blockOf(ids, unwrap(n));
+  }
+  HStmtId stmtInner(NodeId n, Ctx& c) {
     n = unwrap(n);
     switch (ast_.kind(n)) {
       case NodeKind::Block: {

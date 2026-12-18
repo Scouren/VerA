@@ -4,7 +4,7 @@ Where vamsc stands on the [VAMS Conformance Suite](https://github.com/OpenFAT/VA
 the yardstick for Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), and what to build next.
 
 **State (suite `c7be64c`): see [the score](#baseline-score), generated from `baseline.tsv`.** Legal fixtures
-are executed: `vamsc --run` (the reference runner, `docs/notes/lang-analog.md`) runs the testbench in a
+are executed: `vamsc --run` (the reference runner, `src/run/`; README.md, "A testbench directive") runs the testbench in a
 fixture's `//!` lines and its transcript is judged the way the suite's harness judges it. A `pass` therefore
 means what it means in the suite's own report.
 

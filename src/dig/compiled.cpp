@@ -102,7 +102,10 @@ void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t widt
   LogicVec v(width);
   v.a()[0] = a;
   v.b()[0] = b;
-  nba(*h->kernel, lval, v, lv::toReal(v, sgn != 0));
+  Kernel& k = *h->kernel;
+  const LVal& l = k.lvals[lval];
+  bool real = l.isReal || l.op == LOp::Concat || (l.obj != kNone32 && k.objects[k.rep(l.obj)].kind == elab::ObjKind::Real);
+  nba(k, lval, v, real ? lv::toReal(v, sgn != 0) : 0.0);   // the real value only for a real target
 }
 void vd_nba_real(vd_hot* h, uint32_t lval, double r) { nba(*h->kernel, lval, lv::fromReal(r, h->kernel->lvals[lval].width), r); }
 

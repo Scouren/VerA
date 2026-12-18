@@ -160,7 +160,8 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     if (w.edge != 4) {
       if (w.isReal) w.lastReal = evalReal(w.expr);
       else if (!compiledVec(w.expr, w.last)) w.last = evalVec(w.expr);
-      w.lastIndex = eventIndex(w.expr);
+      if (exprs[w.expr].op == EOp::ReadElem) w.lastIndex = eventIndex(w.expr);
+      else if (w.lastIndex.width()) w.lastIndex = LogicVec();
     }
     th.waiters.push_back(wid);
     for (uint32_t o : ec.deps[i]) watch(o, Watch{Watch::Waiter, wid, w.serial});
@@ -1043,7 +1044,9 @@ void Kernel::buildFastAssigns() {
   if (!program) return;
   for (uint32_t id = 0; id < assigns.size(); ++id) {
     const ContAssign& a = assigns[id];
-    if (a.collapsed || a.delays != 0 || a.sdfDelay || a.pathOut != kNone32 || a.isReal || a.drivers.size() != 1) continue;
+    // An output port connection is plain while no module path exists (evalAssign takes the path
+    // branch only then).
+    if (a.collapsed || a.delays != 0 || a.sdfDelay || (a.pathOut != kNone32 && !portPaths.empty()) || a.isReal || a.drivers.size() != 1) continue;
     if (a.expr >= program->numExprs || !program->exprs[a.expr]) continue;
     const Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32 || dr.lo != 0 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty()) continue;
@@ -1055,7 +1058,7 @@ void Kernel::buildFastAssigns() {
     if (dr.value.width() != o.width || obj >= staticSlot_.size() || staticSlot_[obj] == kNone32 || dr.elem >= o.count) continue;
     if (obj < objSwitches.size() && !objSwitches[obj].empty()) continue;
     size_t mine = 0;
-    for (uint32_t d : objDrivers[obj]) mine += drivers[d].elem == dr.elem;
+    for (uint32_t d : driversOf(obj, dr.elem)) mine += drivers[d].elem == dr.elem;   // by element: a net array driven element by element is not quadratic
     if (mine != 1) continue;
     FastAssign& f = fastAssigns_[id];
     f.fn = program->exprs[a.expr];

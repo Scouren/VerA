@@ -196,6 +196,26 @@ dev build, best of 3, load 1.9: 0.331 s -> 0.205 s (1.6x; 2.1x since M3).
 Verilog suite via exe: 0 verdicts changed against M4, `--compare-via` 0 differ (verilog/
 and verilog-ams/); 47 of the first 260 Verilog fixtures that build use shared functions.
 
+## M6: output ports on the fast path; instance state as structure of arrays
+
+* An output port connection (`assign actual = port`, `pathOut` set) is a plain fast
+  assignment while the design has no module path (`Kernel::buildFastAssigns`): the LFSR's
+  `.q(q[i])` into a net array element no longer resolves the net. The count of an element's
+  drivers goes through `driversOf` (it was a walk of all the array's drivers per
+  assignment: quadratic in the elements).
+* `vd_nba_bits` converts to real only for a real target; `registerWait` builds the
+  named-event index only for `@(ev[i])`.
+* Storage (`Kernel::allocateStorage`, programs only): the k-th declaration of every
+  instance of a module takes consecutive slots (structure of arrays); `VAMSC_DIG_SOA=0` is
+  the old declaration order. On the LFSR it is within the noise in time (4 % fewer L1 data
+  misses: 6.75 M -> 6.48 M, cachegrind, 200 cycles): the event kernel processes one instance
+  after the other and its misses are in its own per-instance records (waiters, threads,
+  events, assignments), not in the values.
+
+LFSR 512 x 2000, dev build, user time, best of 3, load 1.6: 0.220 s (M5) -> 0.161 s.
+All `verilog*` fixtures (4016): `--compare-via` 0 differ; verilog/ and verilog-ams/
+verdicts via run and via exe unchanged against M5.
+
 ## Limits / not done
 
 * Digital: one compiled body per module shared by its instances, instance state in

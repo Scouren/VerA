@@ -1,6 +1,7 @@
 // The digital simulator: storage, writing lvalues, calling functions. Expressions are
 // evaluated by elab::ExprEval (src/elab/eval.cpp), which reads through objVal / objReal.
 #include <cmath>
+#include <unordered_map>
 
 #include "vams/dig/kernel.h"
 
@@ -29,13 +30,15 @@ void Kernel::initObject(uint32_t id) {
   for (uint32_t i = 0; i < o.count; ++i) vals[rt.slot + i] = init;
 }
 
-// A slot for every non-automatic declaration that has none yet, in declaration order (one
-// instance's declarations next to each other): a compiled program's code addresses them.
+// A slot for every non-automatic declaration that has none yet: a compiled program's code
+// addresses them. Structure of arrays: the k-th declaration of every instance of a module
+// (same name, width and size) takes consecutive slots, so the instances' copies of one
+// variable are one array (the code shared by the instances reads its slots from a table
+// per instance, src/backend/digital_codegen.cpp). VAMSC_DIG_SOA=0: declaration order.
 void Kernel::allocateStorage() {
-  for (uint32_t id = 0; id < objects.size(); ++id) {
+  auto give = [&](uint32_t id) {
     const Object& o = objects[id];
     ObjRt& rt = ort(id);
-    if (o.isAuto || rt.slot != kNone32) continue;
     if (o.kind == ObjKind::Real) {
       rt.slot = static_cast<uint32_t>(reals.size());
       reals.resize(reals.size() + o.count, 0.0);
@@ -43,7 +46,49 @@ void Kernel::allocateStorage() {
       rt.slot = static_cast<uint32_t>(vals.size());
       vals.resize(vals.size() + o.count);
     }
+  };
+  auto wanted = [&](uint32_t id) { return !objects[id].isAuto && ort(id).slot == kNone32; };
+  const char* soa = std::getenv("VAMSC_DIG_SOA");
+  if (soa && soa[0] == '0') {
+    for (uint32_t id = 0; id < objects.size(); ++id)
+      if (wanted(id)) give(id);
+    return;
   }
+  // The group of an object: its module's definition, its position among the instance's
+  // declarations, its name and shape.
+  struct Key {
+    uint32_t def, pos, name, width, count;
+    uint8_t kind;
+    bool operator==(const Key&) const = default;
+  };
+  struct KeyHash {
+    size_t operator()(const Key& k) const {
+      uint64_t h = k.def;
+      for (uint64_t v : {uint64_t(k.pos), uint64_t(k.name), uint64_t(k.width), uint64_t(k.count), uint64_t(k.kind)}) h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+      return static_cast<size_t>(h);
+    }
+  };
+  std::unordered_map<uint32_t, uint32_t> seen;   // module instance scope -> declarations met so far
+  std::unordered_map<Key, std::vector<uint32_t>, KeyHash> groups;
+  std::vector<const std::vector<uint32_t>*> order;
+  std::vector<uint32_t> loose;
+  for (uint32_t id = 0; id < objects.size(); ++id) {
+    const Object& o = objects[id];
+    uint32_t inst = o.scope < scopes.size() ? scopes[o.scope].module : kNone32;
+    uint32_t pos = inst == kNone32 ? 0 : seen[inst]++;
+    if (!wanted(id)) continue;
+    if (inst == kNone32 || inst >= scopes.size()) {
+      loose.push_back(id);
+      continue;
+    }
+    Key k{scopes[inst].defNode, pos, o.name.v, o.width, o.count, static_cast<uint8_t>(o.kind)};
+    auto [it, isNew] = groups.try_emplace(k);
+    if (isNew) order.push_back(&it->second);
+    it->second.push_back(id);
+  }
+  for (uint32_t id : loose) give(id);
+  for (const std::vector<uint32_t>* g : order)
+    for (uint32_t id : *g) give(id);
 }
 
 namespace {

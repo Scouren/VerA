@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../runtime/vams_model.h"
 
@@ -353,6 +354,92 @@ static int digital_port(const vams_digital* d, const char* name) {
   fprintf(stderr, "no port `%s`\n", name);
   return -1;
 }
+/* `batch N CYCLES [bench]` (ABI 12): N copies in the two-state batch against the event-driven
+ * model (the first 16 copies), the same stimulus per copy: a port named clk* toggles every
+ * cycle (after the other inputs changed: two steps per cycle), rst* / reset* is 1 for the first four cycles and then rarely, the other inputs take
+ * a hash of (copy, cycle, port). Outputs are compared where the event-driven model has no x
+ * or z bit. `bench`: times both instead, in ns per copy and cycle. */
+static uint64_t mix64(uint64_t z) {
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  return z ^ (z >> 31);
+}
+static uint64_t stimulus(const vams_digital* d, uint32_t p, uint64_t copy, uint64_t cycle) {
+  const char* nm = d->port_names[p];
+  uint32_t w = d->port_width[p];
+  uint64_t mask = w >= 64 ? ~0ull : (1ull << w) - 1;
+  if (strncmp(nm, "clk", 3) == 0) return cycle & 1;
+  if (strncmp(nm, "rst", 3) == 0 || strncmp(nm, "reset", 5) == 0) return cycle < 4 || mix64(copy * 7919 + cycle) % 97 == 0;
+  return mix64(copy * 1000003u + cycle * 131u + p) & mask;
+}
+static double now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
+}
+static int digital_batch(const vams_model* m, const vams_digital* d, long n, long cycles, int bench) {
+  if (!d->batch_eval) return printf("batch: none (%s)\n", d->batch_refused ? d->batch_refused : "?"), 0;
+  uint64_t W = d->batch_lanes, stride = ((uint64_t)n + W - 1) / W * W;
+  uint64_t* state = calloc((size_t)d->batch_words * stride, 8);
+  long refs = bench ? (n < 64 ? n : 64) : (n < 16 ? n : 16);
+  void** inst = calloc((size_t)refs, sizeof(void*));
+  uint64_t zero[64] = {0}, A[64], B[64];
+  for (long i = 0; i < refs; ++i) {   /* the inputs start at 0, as in the batch (not x) */
+    inst[i] = d->create(d);
+    for (uint32_t p = 0; p < d->num_ports; ++p)
+      if (d->port_dir[p] == 1) d->set(inst[i], p, zero, zero, 0);
+    d->run_until(inst[i], 0);
+  }
+  uint32_t status = d->batch_init((uint64_t)n, stride, state);
+  long compared = 0, differ = 0;
+  double tBatch = 0, tRef = 0;
+  /* Per cycle two steps, as a testbench keeps data away from clock edges: the other inputs
+   * change (time 2c + 1), then the clocks (2c + 2); outputs are compared after each. */
+  for (long c = 0; c < cycles; ++c)
+    for (int phase = 0; phase < 2; ++phase) {
+      uint64_t t = 2 * (uint64_t)c + 1 + (uint64_t)phase;
+      for (uint32_t p = 0; p < d->num_ports; ++p) {
+        if (d->port_dir[p] != 1 || (strncmp(d->port_names[p], "clk", 3) == 0) != (phase == 1)) continue;
+        for (long i = 0; i < n; ++i) state[(uint64_t)d->batch_port_word[p] * stride + (uint64_t)i] = stimulus(d, p, (uint64_t)i, (uint64_t)c);
+      }
+      double t0 = now_ns();
+      status |= d->batch_eval((uint64_t)n, stride, state);
+      double t1 = now_ns();
+      for (long i = 0; i < refs; ++i) {
+        for (uint32_t p = 0; p < d->num_ports; ++p)
+          if (d->port_dir[p] == 1 && (strncmp(d->port_names[p], "clk", 3) == 0) == (phase == 1)) {
+            uint64_t v = stimulus(d, p, (uint64_t)i, (uint64_t)c);
+            d->set(inst[i], p, &v, zero, t);
+          }
+        d->run_until(inst[i], t);
+      }
+      double t2 = now_ns();
+      tBatch += t1 - t0, tRef += t2 - t1;
+      if (bench) continue;
+      for (long i = 0; i < refs; ++i)
+        for (uint32_t p = 0; p < d->num_ports; ++p) {
+          if (d->port_dir[p] != 2 || d->port_width[p] > 64) continue;
+          memset(A, 0, sizeof A), memset(B, 0, sizeof B);
+          d->get(inst[i], p, A, B);
+          if (B[0]) continue;
+          ++compared;
+          uint64_t got = state[(uint64_t)d->batch_port_word[p] * stride + (uint64_t)i];
+          if (got != A[0]) {
+            if (differ < 5) printf("batch: copy %ld cycle %ld `%s`: %llx, the event-driven model %llx\n", i, c, d->port_names[p], (unsigned long long)got, (unsigned long long)A[0]);
+            ++differ;
+          }
+        }
+    }
+  if (bench)
+    printf("batch of `%s`: %ld copies x %ld cycles: %.2f ns per copy-cycle (%llu per vector); event-driven: %.1f ns per copy-cycle (%ld copies)\n", m->name, n, cycles,
+           tBatch / ((double)n * (double)cycles), (unsigned long long)W, tRef / ((double)refs * (double)cycles), refs);
+  else
+    printf("batch of `%s`: %ld copies x %ld cycles, status %u: %ld output values compared with the event-driven model, %ld differ\n", m->name, n, cycles, status, compared, differ);
+  for (long i = 0; i < refs; ++i) d->destroy(inst[i]);
+  free(inst);
+  free(state);
+  return differ ? 1 : 0;
+}
 static int digital_main(const vams_model* m, int argc, char** argv, int a) {
   const vams_digital* d = m->digital;
   void* inst = d->create(d);
@@ -399,6 +486,12 @@ static int digital_main(const vams_model* m, int argc, char** argv, int a) {
         putchar(vb ? (va ? 'x' : 'z') : (va ? '1' : '0'));
       }
       putchar('\n');
+    } else if (strcmp(act, "batch") == 0 && a + 2 < argc) {
+      long n = atol(argv[a + 1]), cycles = atol(argv[a + 2]);
+      a += 2;
+      int bench = a + 1 < argc && strcmp(argv[a + 1], "bench") == 0;
+      if (bench) ++a;
+      if (digital_batch(m, d, n, cycles, bench)) return 1;
     } else if (strcmp(act, "transcript") == 0) {
       printf("transcript:\n%s", d->transcript(inst));
     } else if (strcmp(act, "diagnostics") == 0) {
@@ -467,6 +560,35 @@ int main(int argc, char** argv) {
       print_eval();
     } else if (strcmp(act, "checks") == 0) {
       checks();
+    } else if (strcmp(act, "batch-threads") == 0 && a + 1 < argc) {   /* the batch on threads (batch_parallel) equals it on one */
+      uint64_t n = strtoull(argv[++a], NULL, 10), W = M->vector_width ? M->vector_width : 1, stride = (n + W - 1) / W * W;
+      uint32_t P_n = M->num_params, S = M->num_state, Q = M->num_cache;
+      double* bV = calloc(N * stride + 1, 8);
+      double* bP = calloc(P_n * stride + 1, 8);
+      double* bC = calloc(Q * stride + 1, 8);
+      double* prev = calloc(S * stride + 1, 8);
+      double *out[2][6];
+      double* P1 = calloc(P_n + 1, 8);
+      double* C1 = calloc(Q + 1, 8);
+      for (uint32_t k = 0; k < P_n; ++k) P1[k] = C->card_get(card, k);
+      if (M->setup) M->setup(P1, 300.15, C1);
+      for (uint64_t i = 0; i < n; ++i) {
+        for (uint32_t k = 0; k < N; ++k) bV[k * stride + i] = x[k] + 1e-3 * (double)i;
+        for (uint32_t k = 0; k < P_n; ++k) bP[k * stride + i] = P1[k];
+        for (uint32_t k = 0; k < Q; ++k) bC[k * stride + i] = C1[k];
+      }
+      uint32_t st[2];
+      for (int r = 0; r < 2; ++r) {
+        size_t sizes[6] = {N * stride, N * stride, E * stride, E * stride, S * stride, 0};
+        for (int k = 0; k < 5; ++k) out[r][k] = calloc(sizes[k] + 1, 8);
+        st[r] = r == 0 ? M->eval_nodes_batch(n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL)
+                       : C->batch_parallel(M, 2, n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL);
+      }
+      int same = st[0] == st[1];
+      size_t sizes[5] = {N * stride, N * stride, E * stride, E * stride, S * stride};
+      for (int k = 0; k < 5; ++k) same = same && memcmp(out[0][k], out[1][k], sizes[k] * 8) == 0;
+      printf("batch-threads %llu: %s\n", (unsigned long long)n, same ? "same as one thread" : "DIFFERS from one thread");
+
     } else if (strcmp(act, "newton") == 0 && a + 1 < argc) {
       int n = atoi(argv[++a]);
       double* lim = calloc(M->num_limits + 1, 8);

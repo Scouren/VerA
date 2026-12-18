@@ -1448,7 +1448,6 @@ static size_t envSize(const char* name, size_t fallback) {
   return v ? std::strtoull(v, nullptr, 10) : fallback;
 }
 static size_t splitLimit() { return envSize("VAMSC_SPLIT_LIMIT", kSplitLimit); }
-bool be::splittingLargeFunctions() { return splitLimit() != 0; }
 static size_t splitChunk() { return std::max<size_t>(envSize("VAMSC_SPLIT_CHUNK", kSplitChunk), 64); }
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject, bool allowParts) {
@@ -1505,6 +1504,13 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject, bool allowParts) {
     LLVMDisposeMessage(message);
   }
   LLVMDisposeTargetData(layout);
+  // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
+  // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
+  if (willSplit && x.largeBody && x.opt.optLevel > 0 && largestFunction(x.mod) > splitLimit() * 4 && level != LLVMCodeGenLevelNone) {
+    level = LLVMCodeGenLevelNone;
+    LLVMDisposeTargetMachine(tm);
+    tm = LLVMCreateTargetMachine(target, x.target.triple.c_str(), x.target.cpu.c_str(), x.target.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
+  }
   const std::string pipeline = std::format("default<O{}>", big ? 1 : std::min(x.opt.optLevel, 3));
   // The parts as modules of their own, compiled later and in parallel (ObjectCode::deferred).
   if (allowParts && willSplit && wantObject && dump == IrDump::None) {

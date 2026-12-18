@@ -115,6 +115,7 @@ void Kernel::segregateReceivers() {
       }
       r.expr = top;
       watch(port, Watch{Watch::Assign, a});
+      segregatedAssigns.push_back(a);
     }
   }
 }
@@ -179,7 +180,8 @@ uint32_t Kernel::accessSignal(uint32_t obj) {
     if (reads) ++s.receivers;
   }
   for (uint32_t o = 0; o < objects.size() && o < objRt.size(); ++o)
-    if (objRt[o].alias != kNone32 && rep(o) == net && objects[o].isPort && objects[o].dir == PortDir::Inout && !objConnect(o)) ++s.receivers;
+    if (objRt[o].alias != kNone32 && rep(o) == net && objects[o].isPort && (objects[o].dir == PortDir::Inout || objects[o].dir == PortDir::Input) && !objConnect(o))
+      ++s.receivers;   // an inout port, or an input port collapsed onto the net (src/run collapseInputPorts)
   accessSignals.push_back(std::move(s));
   return accessOf[obj] = static_cast<uint32_t>(accessSignals.size() - 1);
 }

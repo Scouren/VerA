@@ -1,0 +1,27 @@
+//@ check: backend
+//@ eval: p=0.9 q=0.2
+// eval_nodes_batch under masks (src/backend/wfv.cpp): a repeat whose count depends on the
+// bias, then a while loop whose turns differ from lane to lane.
+`include "disciplines.vams"
+module simt_while(p, q);
+  inout p, q;
+  electrical p, q;
+  parameter real r = 2k;
+  real x, y;
+  integer m;
+  analog begin
+    x = V(p, q);
+    y = 1;
+    m = 0;
+    repeat (3 + (x > 0.5)) begin
+      y = y * x + 1;
+      if (y > 10) y = y / 3;
+      m = m + 1;
+    end
+    while (y > 1e-3 && m < 40) begin
+      y = y * 0.5 - 0.01 * x;
+      m = m + 1;
+    end
+    I(p, q) <+ (x + y * 1e-3 + m * 1e-6) / r;
+  end
+endmodule

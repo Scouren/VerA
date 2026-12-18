@@ -9,6 +9,8 @@ void Sim::markConnectModules() {
   connectScope.assign(scopes.size(), 0);
   for (uint32_t s = 0; s < scopes.size(); ++s) connectScope[s] = inConnectModule(s) ? 1 : 0;
   segregateReceivers();
+  // A receiver that now reads the connect module's port keeps its port connection.
+  std::erase_if(inputCandidates, [&](const PortCandidate& pc) { return std::ranges::contains(segregatedAssigns, pc.assign); });
   bindDriverAccess();   // here too: a compiled program writes the variables it watches through the kernel
 }
 

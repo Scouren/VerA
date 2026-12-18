@@ -118,7 +118,8 @@ void Sim::bindBehaviour() {
   }
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
-  markConnectModules();
+  markConnectModules();   // before the input ports collapse: receiver segregation rewires some (Verilog-AMS 9.22.6)
+  collapseInputPorts();
   // 14.2.1, 14.5: a module path destination has one driver inside the module.
   for (auto& [port, ids] : portPaths) {
     uint32_t o = rep(port);

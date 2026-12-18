@@ -5,6 +5,7 @@
 //@ host[checks]: x.a=0.7 x.ai=0.7 cj=1e-12 inst.$mfactor=2 checks
 //@ host[eval]: x.a=0.7 x.ai=0.7 cj=1e-12 eval collapse noise 1000 noise 0 ac
 //@ host[series]: x.a=0.7 x.ai=0.65 rs=10 checks collapse eval
+//@ host[threads]: x.a=0.7 x.ai=0.7 batch-threads 1000
 //@ host[newton]: x.a=0.9 x.ai=0.9 newton 4
 //@ host[mfactor]: x.a=0.7 x.ai=0.7 inst.$mfactor=3 eval noise 10 ac
 //@ host[range]: n=0 eval

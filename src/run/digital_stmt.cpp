@@ -887,6 +887,65 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
   }
 }
 
+// IEEE 1364-2005 12.3.10: an input port connected to a whole net or variable of its own
+// width is collapsed onto it (one object, no continuous assignment between the two, so a
+// change reaches the module's processes in the same event, as output ports already do).
+// Kept as an assignment where the port must stay a net of its own: something else drives
+// it (port coercion), a pass switch joins it, it is forced or assigned procedurally, its
+// type is not a plain wire, it has a net delay, specify blocks or SDF may delay it, a VPI
+// application may look at it, or $dumpports reports it.
+void Sim::collapseInputPorts() {
+  if (inputCandidates.empty() || vpi || !options.vpi.empty()) return;
+  if (const char* e = std::getenv("VAMSC_PORT_COLLAPSE"); e && e[0] == '0') return;
+  std::vector<uint8_t> overridden(objects.size(), 0);
+  std::vector<uint32_t> stack, objs;
+  auto targets = [&](uint32_t lval) {
+    stack.assign(1, lval);
+    while (!stack.empty()) {
+      const LVal& l = lvals[stack.back()];
+      stack.pop_back();
+      if (l.op == LOp::Concat) {
+        for (uint32_t i = 0; i < extra[l.a]; ++i) stack.push_back(extra[l.a + 1 + i]);
+      } else if (l.obj < overridden.size()) {
+        overridden[l.obj] = 1;
+        overridden[rep(l.obj)] = 1;
+      }
+    }
+  };
+  for (const Code& c : codes)
+    for (const Instr& in : c.ins) {
+      if (in.op == SOp::Force || in.op == SOp::Release || in.op == SOp::ProcAssign || in.op == SOp::Deassign) targets(in.a);
+      // SDF PORT / INTERCONNECT delays; $dumpports tells a port's drivers inside from those outside (18.4.3.2).
+      if (in.op == SOp::SysTask && (in.a == static_cast<uint32_t>(elab::Sys::SdfAnnotate) || in.a == static_cast<uint32_t>(elab::Sys::Dumpports))) return;
+    }
+  for (const PortCandidate& pc : inputCandidates) {
+    ContAssign& a = assigns[pc.assign];
+    uint32_t port = pc.port, actual = rep(pc.actual);
+    if (ort(port).alias != kNone32 || port == actual || a.delays || a.drivers.size() != 1) continue;
+    const Object& po = objects[port];
+    const Object& ao = objects[actual];
+    if (po.kind != ObjKind::Net || (po.net != NetType::Wire && po.net != NetType::Tri) || po.delayNode || !po.dims.empty() || po.chargeStrength) continue;
+    if (ao.kind != ObjKind::Net && ao.kind != ObjKind::Var) continue;
+    if (ao.width != po.width || !ao.dims.empty() || overridden[port] || overridden[actual] || hasSpecify(po.scope)) continue;
+    if (port >= objDrivers.size() || objDrivers[port].size() != 1 || objDrivers[port][0] != a.drivers[0]) continue;
+    if ((port < objSwitches.size() && !objSwitches[port].empty()) || (ao.kind == ObjKind::Var && actual < objSwitches.size() && !objSwitches[actual].empty())) continue;
+    if (portPaths.count(port)) continue;
+    // The assignment goes: no watch on what it read, no driver on the port.
+    objs.clear();
+    collectReads(a.expr, objs);
+    for (uint32_t o : objs) {
+      uint32_t r = rep(o);
+      if (r >= watchers.size()) continue;
+      std::vector<Watch>& list = watchers[r];
+      list.erase(std::remove_if(list.begin(), list.end(), [&](const Watch& w) { return w.kind == Watch::Assign && w.id == pc.assign; }), list.end());
+    }
+    objDrivers[port].clear();
+    drivers[a.drivers[0]].obj = kNone32;
+    a.collapsed = true;
+    aliasNets(port, actual);
+  }
+}
+
 // The bits of a net lvalue, least significant first; an invalid part gives none.
 std::vector<Terminal> Sim::lvalBits(uint32_t lval) {
   std::vector<ResolvedLval> parts;
@@ -1053,6 +1112,13 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       }
       makeContAssign(parent, l, e, actualNode);
       assigns.back().isPort = true;
+      // A whole net or vector variable of the port's width, read as it is (no extension):
+      // a candidate for collapsing the port onto it (collapseInputPorts).
+      if (port.obj != kNone32 && arrayCount <= 1 && !real && e == self && exprs[e].op == EOp::Read && exprs[e].width == width) {
+        const Object& act = objects[exprs[e].a];
+        if ((act.kind == ObjKind::Net || act.kind == ObjKind::Var) && act.dims.empty() && act.width == width && !act.isAuto)
+          inputCandidates.push_back(PortCandidate{static_cast<uint32_t>(assigns.size() - 1), port.obj, exprs[e].a});
+      }
     } else if (dir == PortDir::Output) {
       // Like `assign actual = port` (12.3.9.2): the actual is a net lvalue.
       uint32_t l = bindLval(parent, actualNode, true, false);

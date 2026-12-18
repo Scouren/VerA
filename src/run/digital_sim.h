@@ -114,6 +114,13 @@ struct Sim : elab::Elaborator, Kernel {
     return false;
   }
   void aliasNets(uint32_t from, uint32_t to);
+  // Input ports connected to a whole net or variable of their width (assign id, port, actual):
+  // collapsed onto the actual after binding when nothing else needs the port as a net of its own.
+  struct PortCandidate {
+    uint32_t assign, port, actual;
+  };
+  std::vector<PortCandidate> inputCandidates;
+  void collapseInputPorts();
   std::vector<Terminal> lvalBits(uint32_t lval);
   void joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a, const std::vector<Terminal>& b);
   void compileCall(uint32_t scope, uint32_t node, Code& code);

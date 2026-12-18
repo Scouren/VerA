@@ -177,6 +177,7 @@ struct ContAssign {
   LogicVec last;                      // the value last scheduled or driven
   bool hasLast = false;
   bool isPort = false;                // a port connection: passes strengths through
+  bool collapsed = false;             // an input port collapsed onto its actual (12.3.10): never evaluated, drives nothing
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
   bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks
@@ -422,6 +423,7 @@ struct vd_hot {
   uint32_t curScope;                 // the scope of the executing statement (%m, $time)
   uint8_t finished;                  // $finish, or a run-time error that ends the run
   Kernel* kernel;
+  uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
@@ -572,6 +574,7 @@ struct Kernel : elab::ExprEval {
   std::vector<uint8_t> connectScope;                              // per scope: inside a connect module instance
   std::vector<std::pair<uint32_t, uint32_t>> driverUpdates;       // (signal as written, counter variable)
   std::vector<std::pair<uint32_t, uint32_t>> segregated;          // 9.22.6: (connect module input port, signal) its receivers read
+  std::vector<uint32_t> segregatedAssigns;                        // the receivers' port connections that segregateReceivers rewired (binding only)
   std::vector<AccessSignal> accessSignals;
   std::unordered_map<uint32_t, uint32_t> accessOf;                 // object as written -> accessSignals index
   std::unordered_map<uint32_t, std::vector<uint32_t>> accessVarWatch, accessAssignWatch;   // source variable / assignment -> counters
@@ -603,7 +606,7 @@ struct Kernel : elab::ExprEval {
   struct FastAssign {
     vd_narrow_fn fn = nullptr;   // null: the general path
     uint32_t driver = 0, net = 0, cell = 0, drivers = 0;
-    uint32_t scope = 0;
+    uint32_t scope = 0, expr = 0;
   };
   std::vector<FastAssign> fastAssigns_;
   std::vector<uint8_t> assignPending_;   // per continuous assignment: an evaluation is scheduled (ContAssign::pending, kept here: notify() reads it per change)

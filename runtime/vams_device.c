@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define AT(type, base, offset) ((type*)((char*)(base) + (offset)))
 #define CAT(type, base, offset) ((const type*)((const char*)(base) + (offset)))
@@ -864,6 +865,117 @@ static double* state(void* inst, uint32_t which) {
   return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : NULL;
 }
 
+/* ---- eval_nodes_batch over a pool of threads --------------------------------------------------- */
+
+/* One pool per process, started on first use: workers wait for a job and take chunks of its
+ * instances through one atomic counter; the calling thread takes part. Jobs from several host
+ * threads at once are run one after the other (the pool's lock). */
+typedef struct batch_job {
+  const vams_model* m;
+  uint64_t n, stride, chunk;
+  const double *V, *P, *cache, *prev;
+  double temperature, abstime;
+  double *RES, *CHG, *JR, *JQ, *next;
+  vams_env* envs;
+  atomic_uint_fast64_t at;
+  atomic_uint status;
+} batch_job;
+
+static struct {
+  pthread_mutex_t lock, run;   /* run: one job at a time */
+  pthread_cond_t wake, done;
+  batch_job* job;
+  uint64_t generation;
+  unsigned workers, busy;
+  int stop;
+  pthread_t threads[256];
+} pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0, {0}};
+
+static void batch_drain(batch_job* j) {
+  for (;;) {
+    uint64_t first = atomic_fetch_add(&j->at, j->chunk);
+    if (first >= j->n) return;
+    uint64_t count = j->n - first < j->chunk ? j->n - first : j->chunk;
+    /* element k of instance first + i is at k * stride + first + i: the arrays from `first` on */
+    uint32_t st = j->m->eval_nodes_batch(count, j->stride, j->V + first, j->P + first, j->cache ? j->cache + first : NULL, j->temperature, j->abstime, j->RES + first,
+                                         j->CHG ? j->CHG + first : NULL, j->JR + first, j->JQ ? j->JQ + first : NULL, j->prev ? j->prev + first : NULL,
+                                         j->next ? j->next + first : NULL, j->envs ? j->envs + first : NULL);
+    if (st) atomic_fetch_or(&j->status, st);
+  }
+}
+static void* batch_worker(void* unused) {
+  (void)unused;
+  uint64_t seen = 0;
+  for (;;) {
+    pthread_mutex_lock(&pool.lock);
+    while (!pool.stop && (!pool.job || pool.generation == seen)) pthread_cond_wait(&pool.wake, &pool.lock);
+    if (pool.stop) {
+      pthread_mutex_unlock(&pool.lock);
+      return NULL;
+    }
+    seen = pool.generation;
+    batch_job* j = pool.job;
+    ++pool.busy;
+    pthread_mutex_unlock(&pool.lock);
+    batch_drain(j);
+    pthread_mutex_lock(&pool.lock);
+    if (--pool.busy == 0) pthread_cond_broadcast(&pool.done);
+    pthread_mutex_unlock(&pool.lock);
+  }
+  return NULL;
+}
+static unsigned cores(void) {
+  const char* env = getenv("VAMS_THREADS");
+  if (env && atoi(env) > 0) return (unsigned)atoi(env);
+  long n = sysconf(_SC_NPROCESSORS_ONLN);
+  return n > 0 ? (unsigned)n : 1u;
+}
+
+/* The workers end before the library is unloaded (their code goes with it). */
+__attribute__((destructor)) static void batch_pool_end(void) {
+  pthread_mutex_lock(&pool.lock);
+  pool.stop = 1;
+  pthread_cond_broadcast(&pool.wake);
+  unsigned n = pool.workers;
+  pthread_mutex_unlock(&pool.lock);
+  for (unsigned k = 0; k < n; ++k) pthread_join(pool.threads[k], NULL);
+}
+
+static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
+                               double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
+                               vams_env* envs) {
+  if (threads == 0) threads = cores();
+  /* without per-instance environments a model that needs one shares the library's scratch env */
+  if ((m->flags & VAMS_FLAG_NEEDS_ENV) && !envs) threads = 1;
+  /* chunks of whole vectors, at least 64 instances: smaller work is not worth a thread */
+  uint64_t W = m->vector_width ? m->vector_width : 1, chunk = (n + 4 * (uint64_t)threads - 1) / (4 * (uint64_t)threads);
+  chunk = (chunk + W - 1) / W * W;
+  if (chunk < 64) chunk = 64;
+  if (threads <= 1 || n <= chunk) return m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+  batch_job j;
+  j.m = m, j.n = n, j.stride = stride, j.chunk = chunk, j.V = V, j.P = P, j.cache = cache, j.prev = prev, j.temperature = temperature, j.abstime = abstime;
+  j.RES = RES, j.CHG = CHG, j.JR = JR, j.JQ = JQ, j.next = next, j.envs = envs;
+  atomic_init(&j.at, 0);
+  atomic_init(&j.status, 0);
+  pthread_mutex_lock(&pool.run);
+  pthread_mutex_lock(&pool.lock);
+  while (pool.workers + 1 < threads && pool.workers < 256) { /* the pool grows to what is asked, once */
+    if (pthread_create(&pool.threads[pool.workers], NULL, batch_worker, NULL) != 0) break;
+    ++pool.workers;
+  }
+  pool.job = &j;
+  ++pool.generation;
+  pthread_cond_broadcast(&pool.wake);
+  pthread_mutex_unlock(&pool.lock);
+  batch_drain(&j);
+  pthread_mutex_lock(&pool.lock);
+  while (pool.busy != 0) pthread_cond_wait(&pool.done, &pool.lock);
+  pool.job = NULL;
+  pthread_mutex_unlock(&pool.lock);
+  pthread_mutex_unlock(&pool.run);
+  return atomic_load(&j.status);
+}
+
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
     instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
@@ -871,7 +983,7 @@ const vams_contract vams_dev_contract = {
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
     instance_rebind, set_where,  eval_text,       retry_at,          state,
-    small_signal,  noise_probe,
+    small_signal,  noise_probe,  batch_parallel,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

@@ -19,6 +19,9 @@
  *                every potential shifted by i * 1e-3), each is checked against
  *                eval_nodes, and instance 0 is printed
  *   --bench N    time N evaluations with eval_nodes and with eval_nodes_batch
+ *   --instances K  the batch of --bench has K instances (default 256: the arrays stay in cache)
+ *   --threads T  --bench also times the batch on T threads (the device contract's
+ *                batch_parallel; 0: one per core)
  *   --raw        `R node value`, `Q node value`, `JR row col value`, `JQ row col value`
  *                lines (for tests)
  *   --nodes      insist on the node form: exit status 4 if the model has none (without
@@ -253,10 +256,11 @@ static int same_value(double a, double b, double scale, double tolerance) {
 
 /* --nodes: the node form (vams_model.h). */
 /* --bench in the node form: eval_nodes against eval_nodes_batch, as bench_branch does for the branch form. */
-static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench) {
+static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench, long instances,
+                       long threads) {
   uint32_t nets = m->num_nodes, entries = m->num_jac_entries, W = m->vector_width, S = m->num_state;
   vams_env* env = make_env(m);
-  size_t n = 256, stride = (n + W - 1) / W * W; /* small enough that every array stays in the L1/L2 cache */
+  size_t n = instances > 0 ? (size_t)instances : 256, stride = (n + W - 1) / W * W; /* 256: small enough that every array stays in the L1/L2 cache */
   vams_env* envs = make_envs(m, n);
   double* prev = xcalloc(S, sizeof(double));
   double* next = xcalloc(S, sizeof(double));
@@ -297,6 +301,15 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
   double evals = (double)rounds * (double)n;
   printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
          m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
+  if (threads != 1 && m->abi_version >= 11u && m->contract && m->contract->batch_parallel) {
+    t0 = now_seconds();
+    for (long r = 0; r < rounds; ++r) {
+      m->contract->batch_parallel(m, (uint32_t)threads, n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, envs);
+      sink += nets ? bRES[0] : 0.0;
+    }
+    double parallel = now_seconds() - t0;
+    printf("  batch, threads %8.2f ns per instance  (%ld threads, %.2fx the batch kernel)\n", 1e9 * parallel / evals, threads, vector / parallel);
+  }
   return sink != sink ? 3 : 0; /* NaN check keeps the loops from being optimised away */
 }
 
@@ -464,7 +477,7 @@ int main(int argc, char** argv) {
   double* P = xcalloc(params, sizeof(double));
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
   double temperature = 300.15, abstime = 0.0, ddt = 0.0;
-  long batch = 0, bench = 0;
+  long batch = 0, bench = 0, instances = 0, threads = 1;
   int raw = 0, node_form = 0, branch_form = 0;
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
@@ -476,6 +489,8 @@ int main(int argc, char** argv) {
     } else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
     else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batch = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--bench") == 0 && a + 1 < argc) bench = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--instances") == 0 && a + 1 < argc) instances = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--threads") == 0 && a + 1 < argc) threads = strtol(argv[++a], NULL, 10);
     else if (eq) {
       size_t len = (size_t)(eq - arg);
       double value = strtod(eq + 1, NULL);
@@ -499,7 +514,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N] [--raw] [--nodes] [--branch [--ddt X]] [--list]\n", argv[0]);
+      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N [--instances K] [--threads T]] [--raw] [--nodes] [--branch [--ddt X]] [--list]\n", argv[0]);
       return 2;
     }
   }
@@ -517,7 +532,7 @@ int main(int argc, char** argv) {
     return 4;
   }
   if (!branch_form && m->eval_nodes) {
-    if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench);
+    if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench, instances, threads);
     return run_nodes(m, V, P, cache, temperature, abstime, raw, batch);
   }
   if (!m->eval) {

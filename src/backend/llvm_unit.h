@@ -174,7 +174,6 @@ ObjectCode finish(Unit& x, IrDump dump, bool wantObject, bool allowParts = false
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own). Returns the parts made.
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
-bool splittingLargeFunctions();
 // The parts (functions cut out by splitLargeFunctions) of a unit as modules of their own:
 // up to maxModules, about perModule instructions each (the count depends on the module
 // only). This module keeps everything else; each function returned compiles one module
@@ -315,5 +314,9 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
+// wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
+// its control-flow graph under masks: the lane kernel's parameters, then the number of
+// valid lanes; returns the statuses or'ed. Null (and why) when it cannot.
+LLVMValueRef vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const std::string& name, std::string& why);
 
 }  // namespace vams::be

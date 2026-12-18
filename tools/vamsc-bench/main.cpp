@@ -2,6 +2,7 @@
 //
 //   vamsc-bench [--lines N]... [--repeat R] [-j N] [--codegen-lines N]
 //               [--write-baseline FILE] [--check FILE --max-regression PERCENT]
+//   vamsc-bench --source ladder:N | lfsr:N:CYCLES   print a source of the back end's measurements
 //
 // It generates synthetic Verilog-A of the requested sizes, runs the batch pipeline, and
 // reports the time of every stage, lines per second, bytes per token / node /
@@ -59,6 +60,32 @@ std::string generate(size_t lines) {
   return s;
 }
 
+// The sources the back end's measurements use (docs/notes/backend-perf.md), printed by
+// `--source`: an RC-diode ladder of N cells (one module flattened from N instances), and
+// N instances of a 32-bit LFSR on one clock for C cycles (the digital kernel).
+std::string ladderSource(size_t n) {
+  std::string s = "`include \"disciplines.vams\"\n"
+                  "module rcd(a, b);\n  inout a, b; electrical a, b;\n  parameter real r = 1k, is = 1e-14, c = 1p;\n"
+                  "  analog begin\n    I(a, b) <+ V(a, b) / r;\n    I(b) <+ is * (exp(V(b) / $vt) - 1.0) + ddt(c * V(b));\n  end\nendmodule\n"
+                  "module top(in, out);\n  inout in, out; electrical in, out;\n";
+  if (n > 1) {
+    s += "  electrical ";
+    for (size_t i = 1; i < n; ++i) s += (i > 1 ? ", n" : "n") + std::to_string(i);
+    s += ";\n";
+  }
+  auto node = [&](size_t i) { return i == 0 ? std::string("in") : i == n ? std::string("out") : "n" + std::to_string(i); };
+  for (size_t i = 0; i < n; ++i) s += "  rcd #(.r(" + std::to_string(1000 + i) + ")) c" + std::to_string(i) + "(" + node(i) + ", " + node(i + 1) + ");\n";
+  return s + "endmodule\n";
+}
+std::string lfsrSource(size_t n, size_t cycles) {
+  return "module lfsr(input clk, input [31:0] seed, output [31:0] q);\n  reg [31:0] r;\n  initial r = seed;\n"
+         "  always @(posedge clk) r <= {r[30:0], r[31] ^ r[21] ^ r[1] ^ r[0]};\n  assign q = r;\nendmodule\n"
+         "module top;\n  parameter N = " + std::to_string(n) + ", C = " + std::to_string(cycles) + ";\n  reg clk = 0;\n  wire [31:0] q [0:N-1];\n  genvar i;\n"
+         "  generate for (i = 0; i < N; i = i + 1) begin : g\n    lfsr u(.clk(clk), .seed(32'h1234567 + i), .q(q[i]));\n  end endgenerate\n"
+         "  integer k; reg [31:0] acc;\n  initial begin\n    repeat (C) begin #5 clk = 1; #5 clk = 0; end\n    acc = 0;\n"
+         "    for (k = 0; k < N; k = k + 1) acc = acc ^ q[k];\n    $display(\"%h\", acc);\n    $finish;\n  end\nendmodule\n";
+}
+
 double peakRssMb() {
   rusage u{};
   getrusage(RUSAGE_SELF, &u);
@@ -74,6 +101,19 @@ int main(int argc, char** argv) {
   std::string writeBaseline, checkBaseline;
   double maxRegression = 25.0;
   size_t codegenLines = 2000;   // size of the back-end measurement; 0 = skip it
+  if (argc == 3 && std::string(argv[1]) == "--source") {   // ladder:N or lfsr:N:C
+    std::string spec = argv[2];
+    size_t a = spec.find(':'), b = a == std::string::npos ? a : spec.find(':', a + 1);
+    std::string kind = spec.substr(0, a);
+    size_t n = a == std::string::npos ? 100 : std::stoul(spec.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1));
+    if (kind == "ladder") std::cout << ladderSource(n);
+    else if (kind == "lfsr") std::cout << lfsrSource(n, b == std::string::npos ? 2000 : std::stoul(spec.substr(b + 1)));
+    else {
+      std::cerr << "vamsc-bench: --source ladder:N | lfsr:N:CYCLES\n";
+      return 2;
+    }
+    return 0;
+  }
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&] { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };

@@ -1,0 +1,39 @@
+//@ check: backend
+//@ eval: a=0.7 b=0.1 c=-0.2
+// eval_nodes_batch of a module with loops (nested, data-dependent turns), a local array
+// read and written at lane-dependent elements, a case, ddt and a flow probe: the lane
+// kernel vectorised as a whole, its control-flow graph under masks (src/backend/wfv.cpp).
+// The program checks every instance of the batch against eval_nodes (--batch 37).
+`include "disciplines.vams"
+module simt_nest(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter integer n = 5;
+  parameter real g = 1m;
+  real v, s, t, arr[0:7];
+  integer i, j, k;
+  analog begin
+    v = V(a, b);
+    s = 0;
+    for (i = 0; i < 8; i = i + 1) arr[i] = v * i;
+    for (i = 0; i < n; i = i + 1) begin
+      t = 0;
+      j = 0;
+      while (j < i + (v > 0 ? 2 : 0) && t < 3) begin
+        k = (i * 3 + j) % 8;
+        if (arr[k] > 0.1) t = t + arr[k] * g * 1000;
+        else t = t - 0.5 * v;
+        case (j % 3)
+          0: t = t + exp(-v * v);
+          1: t = t * 0.9;
+          default: t = t + sin(v);
+        endcase
+        j = j + 1;
+      end
+      arr[(i + j) % 8] = t;
+      s = s + t * g;
+    end
+    I(a, b) <+ s + V(a, b) * g;
+    I(b, c) <+ 0.3 * I(a, b) + ddt(1p * V(b, c)) + V(b, c) * g;
+  end
+endmodule

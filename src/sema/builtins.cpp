@@ -169,6 +169,8 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
 
 bool builtinReturnsInteger(Builtin b) {
   switch (b) {
+    case Builtin::AnalogNodeAlias:
+    case Builtin::AnalogPortAlias:
     case Builtin::Clog2:
     case Builtin::Rtoi:
     case Builtin::Analysis:

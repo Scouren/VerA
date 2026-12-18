@@ -102,6 +102,8 @@ BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
+BUILTIN(AnalogNodeAlias,"$analog_node_alias", 2, 2, SysFunc, lang::Analog)   // LRM 9.20: resolved by the flattener; 0 where it is not
+BUILTIN(AnalogPortAlias,"$analog_port_alias", 2, 2, SysFunc, lang::Analog)
 BUILTIN(AnalogInitial,"$analog_initial$", 0, 0, SysFunc, lang::Analog)   // internal: 1 until the first accepted point after a reset or a new card (the guard of `analog initial`)
 // ---- LRM 9.5, 9.13: functions with an effect (files, the random sequence) or that fill
 // variables named as arguments. Executed in order, never merged, never removed.

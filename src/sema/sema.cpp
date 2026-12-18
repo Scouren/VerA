@@ -1860,8 +1860,50 @@ class Analyzer {
     return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::TableModel), x, n);
   }
 
+  // $analog_node_alias(net, "path"), $analog_port_alias(net, "path") (LRM 9.20): the
+  // flattener resolves a call it can (src/hier: the net joins the node the path names, the
+  // call is 1); anywhere else the path names nothing of the design and the call is 0.
+  std::unordered_set<uint32_t> aliasedNets_;
+  HExprId aliasCall(NodeId n, Builtin b, Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    std::span<const uint32_t> args = ast_.list(n);
+    auto bad = [&](NodeId at, const std::string& why) {
+      c_.diags.report(DiagId::SemaWrongContext, span(at)).arg("`" + std::string(fname) + "` " + why).arg("this place (LRM 9.20)");
+      return errorExpr(n);
+    };
+    if (args.size() != 2) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(fname).arg("2").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    if (c.initialTok == 0) return bad(n, "outside an analog initial block");
+    if (c.condDepth > 0) return bad(n, "under a condition that is not constant");
+    NodeId a0 = unwrap(NodeId(args[0])), a1 = unwrap(NodeId(args[1]));
+    if (ast_.kind(a0) != NodeKind::Ident) return bad(a0, "with a first argument that is not a net name (no bit or part selects)");
+    const Entity* e = scope_.find(sym(ast_.mainToken(a0)));
+    if (!e || e->kind != Entity::Net) {
+      if (!e) unknownName("net", ast_.mainToken(a0));
+      else return bad(a0, "with a first argument that is not a net");
+      return errorExpr(n);
+    }
+    if (m_.nets[e->index].isPort) return bad(a0, "with a port as its first argument (a local net of the module is aliased)");
+    HExprId path = expr(a1, c);
+    if (isError(path)) return errorExpr(n);
+    if (m_.type(path) != Type::String || (!isStringLiteral(path) && m_.op(path) != HOp::ParamRef))
+      return bad(a1, "with a path that is neither a string literal nor a string parameter");
+    if (isStringLiteral(path)) {   // a reference to a node that is itself aliased here
+      std::string_view t = c_.strings.str(c_.pool.value(InternId(m_.a(path))).s);
+      if (const Entity* te = scope_.find(c_.strings.intern(t)); te && te->kind == Entity::Net && aliasedNets_.count(te->index))
+        return bad(a1, "naming `" + std::string(t) + "`, a net that is itself aliased");
+    }
+    aliasedNets_.insert(e->index);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(0);
+    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(b), x, n);
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::TableModel) return tableModelCall(n, c);
+    if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
     const BuiltinInfo& bi = info(b);
     uint32_t tok = ast_.mainToken(n);
     std::span<const uint32_t> args = ast_.list(n);

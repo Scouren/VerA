@@ -1,0 +1,30 @@
+error[VA0318]: `$analog_node_alias` naming `first`, a net that is itself aliased is not allowed in this place (LRM 9.20)
+  --> tests/sema/node_alias.va:12:36
+   |
+12 |     s = $analog_node_alias(second, "first");          //~ ERROR VA0318
+   |                                    ^^^^^^^
+
+error[VA0318]: `$analog_node_alias` with a first argument that is not a net name (no bit or part selects) is not allowed in this place (LRM 9.20)
+  --> tests/sema/node_alias.va:13:28
+   |
+13 |     s = $analog_node_alias(bus[1], "$root.top.a");    //~ ERROR VA0318
+   |                            ^^^^^
+
+error[VA0318]: `$analog_node_alias` with a port as its first argument (a local net of the module is aliased) is not allowed in this place (LRM 9.20)
+  --> tests/sema/node_alias.va:14:28
+   |
+14 |     s = $analog_node_alias(p, "$root.top.a");         //~ ERROR VA0318
+   |                            ^
+
+error[VA0318]: `$analog_node_alias` with a path that is neither a string literal nor a string parameter is not allowed in this place (LRM 9.20)
+  --> tests/sema/node_alias.va:16:40
+   |
+16 |     s = $analog_node_alias(local_node, path);         //~ ERROR VA0318
+   |                                        ^^^^
+
+error[VA0318]: `$analog_node_alias` outside an analog initial block is not allowed in this place (LRM 9.20)
+  --> tests/sema/node_alias.va:19:9
+   |
+19 |     s = $analog_node_alias(local_node, "top.a");      //~ ERROR VA0318
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+

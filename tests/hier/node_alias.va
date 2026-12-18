@@ -1,0 +1,24 @@
+//@ args: --run
+// $analog_node_alias / $analog_port_alias (LRM 9.20), resolved while flattening: a local
+// net joins the node the path names (the call is 1), or stays local (0).
+//! bias V(a) = 5.0, V(g) = 0.0
+//! solve
+`include "disciplines.vams"
+module alias_top(a, g);
+  inout a, g; electrical a, g;
+  alias_child ch();
+  analog I(a, g) <+ V(a, g) / 1000.0;
+endmodule
+module alias_child;
+  electrical n1, n2, n3;
+  integer s1, s2, s3;
+  analog initial begin
+    s1 = $analog_node_alias(n1, "alias_top.a");
+    s2 = $analog_port_alias(n2, "$root.alias_top.a");
+    s3 = $analog_node_alias(n3, "alias_top.nothing");
+  end
+  analog begin
+    I(n3) <+ V(n3);
+    $strobe("s = %0d %0d %0d, V(n1) = %g, I(<n2>) = %g", s1, s2, s3, V(n1), I(<n2>));
+  end
+endmodule

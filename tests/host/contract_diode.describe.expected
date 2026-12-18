@@ -1,0 +1,40 @@
+model vdiode  abi 5  version vamsc-contract-0.5.0  compatible 1
+flags needs-env temperature one-by-one
+unknowns 5 (ports 2)
+  0 a potential port abstol 1e-06
+  1 c potential port abstol 1e-06
+  2 ai potential abstol 1e-06
+  3 I(a,ai) flow abstol 1e-12
+  4 ddt0 implicit abstol 0
+params 4
+  0 is real default 1e-14 range (0:inf)
+  1 n real default 1 range (0:inf)
+  2 cj real default 0 range [0:inf)
+  3 rs real default 0 range [0:inf)
+entries 14
+  (a, I(a,ai)) G:const
+  (c, c) G:bias
+  (c, ai) G:bias
+  (c, ddt0) G:bias
+  (ai, c) G:bias
+  (ai, ai) G:bias
+  (ai, I(a,ai)) G:const
+  (ai, ddt0) G:bias
+  (I(a,ai), a) G:bias
+  (I(a,ai), ai) G:bias
+  (I(a,ai), I(a,ai)) G:bias
+  (ddt0, c) C:bias
+  (ddt0, ai) C:bias
+  (ddt0, ddt0) G:const
+charge sites 1
+  ddt0 sign 1 lte
+limits 1
+  0 "pnjlim" kind 0 args 2
+collapsible 1
+  ai into a, I(a,ai) into gnd
+noise 2
+  "shot" (ai, c) white site 0
+  "flicker" (ai, c) flicker site 1
+ac 1
+  "ac" (a, c)
+opvars 0

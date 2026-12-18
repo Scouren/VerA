@@ -261,6 +261,13 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
+      if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
+        AmirDevice device(c, i);
+        for (const DeviceUnknown& u : device.unknowns()) {
+          in.abstol.push_back(u.abstol);
+          in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
+        }
+      }
       if (in.analog || in.digital) models.push_back(in);
     }
     if (kernelDump) {

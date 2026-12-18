@@ -1,0 +1,26 @@
+model rc  abi 5  version vamsc-contract-0.5.0  compatible 1
+flags batch-ok
+unknowns 3 (ports 2)
+  0 a potential port abstol 1e-06
+  1 b potential port abstol 1e-06
+  2 m potential abstol 1e-06
+params 3
+  0 r real default 1000 range (0:inf)
+  1 c real default 1e-12 range [0:inf)
+  2 k integer default 2 range [1:8]
+entries 7
+  (a, a) G:param
+  (a, m) G:param
+  (b, b) G:param C:param
+  (b, m) G:param C:param
+  (m, a) G:param
+  (m, b) G:param C:param
+  (m, m) G:param C:param
+charge sites 2
+  b sign 1 lte
+  m sign 1 lte
+limits 0
+collapsible 0
+noise 0
+ac 0
+opvars 0

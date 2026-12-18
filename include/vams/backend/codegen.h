@@ -118,6 +118,10 @@ struct ModelInput {
   // does not carry them; the descriptors do. May be null (then: no ports, real
   // parameters without ranges).
   const HModule* hir = nullptr;
+  // Per unknown of the analog part (nets, then branch flows), as the interpreter's device
+  // gives them: each unknown's absolute tolerance (its nature's abstol) and nodeset (NaN:
+  // none). Empty: 1e-6 for a potential, 1e-12 for a flow, no nodesets.
+  std::vector<double> abstol, nodeset;
   Symbol name() const { return analog ? analog->name : digital->name; }
 };
 

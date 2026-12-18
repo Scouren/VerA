@@ -1546,8 +1546,6 @@ class Analyzer {
     if (elab::sysTaskId(name) != kNone32 || elab::sysFuncId(name) != kNone32) return true;   // IEEE 1364 clause 17
     static constexpr std::string_view kOther[] = {
         "$limexp",   // Verilog-A 1.0 (Annex G)
-        // Verilog-AMS 9.13.2 (not implemented yet)
-        "$rdist_chi_square", "$rdist_t", "$rdist_erlang", "$rdist_poisson",
         // IEEE 1364 15: timing checks
         "$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange",
         // Verilog-AMS 7.3.4: driver access (digital context)
@@ -1643,6 +1641,19 @@ class Analyzer {
       case ArgKind::Any: return expr(an, c);
       case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
         HExprId e = literalAsInt(expr(an, c));
+        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead)
+          if (auto v = quietConst(e); v && v->isNumeric() && (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm)) {
+            // A seed that is not a variable draws from a hidden one of this call, which
+            // starts at the given value and advances call after call (9.13.2: a constant
+            // seed gives the stream the same variable would).
+            uint32_t h = hiddenVar(Type::Integer, an, kNone32);
+            m_.vars[h].init = ConstValue::integer(static_cast<int64_t>(static_cast<int32_t>(static_cast<int64_t>(v->asReal()))));
+            return add(HOp::VarRef, Type::Integer, h, 0, an);
+          } else if (isConstant(e) && m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {   // a parameter: set when the analysis starts
+            uint32_t h = hiddenVar(Type::Integer, an, kNone32);
+            seedInits_.push_back({h, e.v, an});
+            return add(HOp::VarRef, Type::Integer, h, 0, an);
+          }
         if (isError(e) || m_.type(e) == Type::Integer) return e;
         c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
         return errorExpr(an);
@@ -2237,6 +2248,51 @@ class Analyzer {
     return realImm(0.0, n);   // no small-signal analysis evaluates the table
   }
 
+  // LRM 9.13.2: the constant arguments of a distribution. A count (degrees of freedom,
+  // Erlang's k) is an integer that 32 bits hold, wherever the call is; a mean or count
+  // that is not greater than zero is an error where the call surely runs (not in a dead
+  // operand, a conditional or a loop: there it fails the run when it does).
+  bool randomArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    size_t countArg = SIZE_MAX, meanArg = SIZE_MAX;
+    switch (b) {
+      case Builtin::RdistExponential:
+      case Builtin::RdistPoisson:
+      case Builtin::DistExponential:
+      case Builtin::DistPoisson: meanArg = 1; break;
+      case Builtin::RdistChiSquare:
+      case Builtin::RdistT:
+      case Builtin::DistChiSquare:
+      case Builtin::DistT: countArg = 1; break;
+      case Builtin::RdistErlang:
+      case Builtin::DistErlang: countArg = 1, meanArg = 2; break;
+      default: return true;
+    }
+    bool sure = !c.dead && c.condDepth == 0 && c.loopTok == 0 && c.eventTok == 0;
+    auto value = [&](size_t k) -> std::optional<double> {
+      if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
+      auto v = quietConst(HExprId(ids[k]));
+      if (!v || !v->isNumeric()) return std::nullopt;
+      return v->asReal();
+    };
+    if (auto v = value(countArg)) {
+      const char* what = b == Builtin::RdistErlang || b == Builtin::DistErlang ? "k-stage count" : "degrees of freedom";
+      if (*v != std::floor(*v) || std::fabs(*v) > 2147483647.0) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg]))).arg(fname).arg(what).arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+        return false;
+      }
+      if (sure && *v <= 0.0) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg]))).arg(fname).arg(what).arg("shall be greater than zero (LRM 9.13.2)");
+        return false;
+      }
+    }
+    if (auto v = value(meanArg); v && sure && *v <= 0.0) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[meanArg]))).arg(fname).arg("mean").arg("shall be greater than zero (LRM 9.13.2)");
+      return false;
+    }
+    return true;
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) return noiseTableCall(n, b, c);
     if (b == Builtin::Simprobe) return simprobeCall(n, c);
@@ -2303,13 +2359,14 @@ class Analyzer {
     if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
     if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
+    if (!bad && !randomArgsOk(b, ids, args, c)) return errorExpr(n);
     if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
       if (auto lo = quietConst(HExprId(ids[1])), hi = quietConst(HExprId(ids[2])); lo && hi && lo->isNumeric() && hi->isNumeric() && !(lo->asReal() < hi->asReal())) {
         c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[1]))).arg(bi.spelling).arg("start").arg("shall be smaller than the end value");
         return errorExpr(n);
       }
     if (!bad) {   // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset
-      size_t typeArg = b == Builtin::Arandom ? 1 : b == Builtin::RdistExponential ? 2 : b == Builtin::RdistUniform || b == Builtin::RdistNormal ? 3 : SIZE_MAX;
+      size_t typeArg = randomTypeArg(b);
       if (typeArg < args.size()) {
         c_.diags.report(DiagId::SemaWrongContext, span(NodeId(args[typeArg]))).arg("the type string of `" + std::string(bi.spelling) + "`").arg("a module: it is only allowed within a paramset")
             .label("\"global\" or \"instance\" selects the random sequence of a paramset");
@@ -2654,8 +2711,11 @@ class Analyzer {
           inner.condTok = ast_.mainToken(n);
         }
         if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
-        HStmtId thenS = stmt(v.thenStmt(), inner);
-        uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), inner).v : kNone32;
+        Ctx thenC = inner, elseC = inner;   // the arm a constant condition never takes: no value checks
+        if (!dynamic)
+          if (auto k = quietConst(cond); k && k->isNumeric()) (k->asReal() != 0.0 ? elseC : thenC).dead = true;
+        HStmtId thenS = stmt(v.thenStmt(), thenC);
+        uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), elseC).v : kNone32;
         return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
       }
       case NodeKind::Contribution: {
@@ -3205,6 +3265,34 @@ class Analyzer {
     NodeId node;
   };
   std::vector<Monitor> monitors_;
+  // The hidden seed variables of calls whose seed is a parameter expression: assigned in
+  // an `analog initial` of their own, before every analog block.
+  struct SeedInit {
+    uint32_t var, value;
+    NodeId node;
+  };
+  std::vector<SeedInit> seedInits_;
+  void insertSeedInits() {
+    if (seedInits_.empty()) return;
+    NodeId n = seedInits_[0].node;
+    std::vector<uint32_t> ids;
+    for (const SeedInit& si : seedInits_) ids.push_back(addStmt(HStmtKind::Assign, si.var, si.value, 0, si.node).v);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(0);
+    HExprId first = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::AnalogInitial), x, n);
+    HProcess p;
+    p.kind = ProcessKind::Analog;
+    p.node = n;
+    for (const HProcess& q : m_.processes)   // a process names its block
+      if (q.kind == ProcessKind::Analog) {
+        p.node = q.node;
+        break;
+      }
+    p.body = addStmt(HStmtKind::If, first.v, blockOf(ids, n).v, kNone32, n);
+    m_.processes.insert(m_.processes.begin(), std::move(p));
+    seedInits_.clear();
+  }
+
   void appendMonitorChecks() {
     if (monitors_.empty()) return;
     for (size_t k = m_.processes.size(); k-- > 0;) {
@@ -4285,6 +4373,7 @@ class Analyzer {
 
     applyNodesets();
     appendMonitorChecks();
+    insertSeedInits();
     checkIndirect();
     if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
     // End-of-module checks.

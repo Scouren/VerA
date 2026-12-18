@@ -22,4 +22,15 @@ int32_t chiSquare(int32_t& seed, int32_t degrees, bool& ok);
 int32_t t(int32_t& seed, int32_t degrees, bool& ok);
 int32_t erlang(int32_t& seed, int32_t k, int32_t mean, bool& ok);
 
+// Verilog-AMS 9.13.2 ($rdist_*, Table 9-26): the same listing, its doubles before they
+// are rounded to an integer; real bounds and means. The caller checks the domain (a
+// positive mean, a positive integer count).
+double uniformR(int32_t& seed, double start, double end);
+double normalR(int32_t& seed, double mean, double deviation);
+double exponentialR(int32_t& seed, double mean);
+double poissonR(int32_t& seed, double mean);
+double chiSquareR(int32_t& seed, int32_t degrees);
+double tR(int32_t& seed, int32_t degrees);
+double erlangR(int32_t& seed, int32_t k, double mean);
+
 }  // namespace vams::dist

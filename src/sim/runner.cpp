@@ -314,11 +314,20 @@ struct Runner {
   // and accepted first, the held unknowns on the line between the two points, and then
   // `pi` is solved again from there. 16 levels at most. Returns false if the run ends in
   // a failure (status set).
+  // The earliest breakpoint the last accepted point asked for (DeviceResult::breakpoint: a
+  // timer's next event, LRM 5.10.3.3): a step over it is cut there, as for an event the
+  // step located, so the event happens at its time and a rejected step backs up between
+  // it and the rejected time.
+  double nextBreak = INFINITY;
+
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult r;
     if (!solvePoint(pi, r)) return false;
+    bool atBreak = false;
+    if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
+      r.retryAt = nextBreak, atBreak = true;
     // VPI hook: an application may reject the solution (back up) or ask for it again.
-    if (options.observer && !std::isfinite(r.retryAt) && depth < 16) {
+    if (options.observer && !std::isfinite(r.retryAt) && depth < 16) {   // (not at a point that is cut short)
       int verdict = options.observer->converged(pi.time, pi.dt, pi.analysis, x);
       if (verdict == 2) return advance(pi, tPrev, before, depth + 1);
       if (verdict == 1 && pi.dt > 0.0) r.retryAt = tPrev + 0.5 * (pi.time - tPrev);
@@ -330,7 +339,7 @@ struct Runner {
         status = kRunFailed;
         return false;
       }
-      if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
+      if (tb.print == TbPrint::Residual) out += "--- point " + std::to_string(solves) + (atBreak ? ": breakpoint at " : ": crossing located at ") + sci(at) + " ---\n";
       std::vector<double> target = x;
       double f = (at - tPrev) / (pi.time - tPrev);
       for (size_t i = 0; i < x.size(); ++i)
@@ -346,11 +355,12 @@ struct Runner {
       for (size_t i = 0; i < x.size(); ++i)
         if (held[i]) x[i] = target[i];
       pi.dt = pi.time - at;
-      return advance(pi, at, mid, depth + 1);
+      return advance(pi, at, mid, atBreak ? depth : depth + 1);   // a breakpoint always moves time on
     }
     printPoint(pi, r);
     ++solves;
     device.accept();
+    nextBreak = r.breakpoint;
     if (options.observer) {
       options.observer->accepted(pi.time, pi.dt, pi.analysis, pi.initialStep, pi.finalStep, x);
       if (options.observer->stopRequested()) stopRun = true;
@@ -441,6 +451,7 @@ struct Runner {
       for (size_t k = 0; k < tb.sweepOrder.size(); ++k)
         if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u)) x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
 
+      nextBreak = INFINITY;
       for (size_t ti = 0; ti < times.size() && !stopRun; ++ti) {
         std::vector<double> before = x;   // the held unknowns as the last accepted point had them
         for (const Held& h : waves) {

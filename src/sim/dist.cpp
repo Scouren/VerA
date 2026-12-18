@@ -11,7 +11,7 @@ namespace {
 const int32_t kMax = std::numeric_limits<int32_t>::max();
 const int32_t kMin = std::numeric_limits<int32_t>::min();
 
-double uniformReal(int32_t& seed, int32_t start, int32_t end) {
+double uniformReal(int32_t& seed, double start, double end) {
   const double d = 0.00000011920928955078125;
   double a, b, c;
   if (seed == 0) seed = 259341593;
@@ -19,8 +19,8 @@ double uniformReal(int32_t& seed, int32_t start, int32_t end) {
     a = 0.0;
     b = 2147483647.0;
   } else {
-    a = static_cast<double>(start);
-    b = static_cast<double>(end);
+    a = start;
+    b = end;
   }
   uint32_t s = 69069u * static_cast<uint32_t>(seed) + 1u;
   seed = static_cast<int32_t>(s);
@@ -40,7 +40,7 @@ int32_t roundHalfAway(double r) {
   return static_cast<int32_t>(-static_cast<int64_t>(r + 0.5));
 }
 
-double normalReal(int32_t& seed, int32_t mean, int32_t deviation) {
+double normalReal(int32_t& seed, double mean, double deviation) {
   double v1 = 0.0, v2 = 0.0, s = 1.0;
   while (s >= 1.0 || s == 0.0) {
     v1 = uniformReal(seed, -1, 1);
@@ -48,10 +48,10 @@ double normalReal(int32_t& seed, int32_t mean, int32_t deviation) {
     s = v1 * v1 + v2 * v2;
   }
   s = v1 * std::sqrt(-2.0 * std::log(s) / s);
-  return s * static_cast<double>(deviation) + static_cast<double>(mean);
+  return s * deviation + mean;
 }
 
-double exponentialReal(int32_t& seed, int32_t mean) {
+double exponentialReal(int32_t& seed, double mean) {
   double n = uniformReal(seed, 0, 1);
   if (n != 0) n = -std::log(n) * mean;
   return n;
@@ -69,7 +69,41 @@ double chiSquareReal(int32_t& seed, int32_t degrees) {
   return x;
 }
 
+double poissonReal(int32_t& seed, double mean) {
+  int32_t n = 0;
+  double q = -mean;
+  double p = std::exp(q);
+  q = uniformReal(seed, 0, 1);
+  while (p < q) {
+    n++;
+    q = uniformReal(seed, 0, 1) * q;
+  }
+  return n;
+}
+
+double tReal(int32_t& seed, int32_t degrees) {
+  double chi2 = chiSquareReal(seed, degrees);
+  double root = std::sqrt(chi2 / static_cast<double>(degrees));
+  return normalReal(seed, 0, 1) / root;
+}
+
+double erlangReal(int32_t& seed, int32_t k, double mean) {
+  double x = 1.0;
+  for (int32_t i = 1; i <= k; i++) x = x * uniformReal(seed, 0, 1);
+  return -mean * std::log(x) / static_cast<double>(k);
+}
+
 }  // namespace
+
+// The real-valued forms (Verilog-AMS 9.13.2, Table 9-26): the listing's doubles before
+// they are rounded to an integer.
+double uniformR(int32_t& seed, double start, double end) { return uniformReal(seed, start, end); }
+double normalR(int32_t& seed, double mean, double deviation) { return normalReal(seed, mean, deviation); }
+double exponentialR(int32_t& seed, double mean) { return exponentialReal(seed, mean); }
+double poissonR(int32_t& seed, double mean) { return poissonReal(seed, mean); }
+double chiSquareR(int32_t& seed, int32_t degrees) { return chiSquareReal(seed, degrees); }
+double tR(int32_t& seed, int32_t degrees) { return tReal(seed, degrees); }
+double erlangR(int32_t& seed, int32_t k, double mean) { return erlangReal(seed, k, mean); }
 
 int32_t uniform(int32_t& seed, int32_t start, int32_t end) {
   double r;
@@ -106,16 +140,7 @@ int32_t exponential(int32_t& seed, int32_t mean, bool& ok) {
 
 int32_t poisson(int32_t& seed, int32_t mean, bool& ok) {
   ok = mean > 0;
-  if (!ok) return 0;
-  int32_t n = 0;
-  double q = -static_cast<double>(mean);
-  double p = std::exp(q);
-  q = uniformReal(seed, 0, 1);
-  while (p < q) {
-    n++;
-    q = uniformReal(seed, 0, 1) * q;
-  }
-  return n;
+  return ok ? static_cast<int32_t>(poissonReal(seed, mean)) : 0;
 }
 
 int32_t chiSquare(int32_t& seed, int32_t degrees, bool& ok) {
@@ -125,19 +150,12 @@ int32_t chiSquare(int32_t& seed, int32_t degrees, bool& ok) {
 
 int32_t t(int32_t& seed, int32_t degrees, bool& ok) {
   ok = degrees > 0;
-  if (!ok) return 0;
-  double chi2 = chiSquareReal(seed, degrees);
-  double root = std::sqrt(chi2 / static_cast<double>(degrees));
-  return roundHalfAway(normalReal(seed, 0, 1) / root);
+  return ok ? roundHalfAway(tReal(seed, degrees)) : 0;
 }
 
 int32_t erlang(int32_t& seed, int32_t k, int32_t mean, bool& ok) {
   ok = k > 0;
-  if (!ok) return 0;
-  double x = 1.0;
-  for (int32_t i = 1; i <= k; i++) x = x * uniformReal(seed, 0, 1);
-  x = -static_cast<double>(mean) * std::log(x) / static_cast<double>(k);
-  return roundHalfAway(x);
+  return ok ? roundHalfAway(erlangReal(seed, k, mean)) : 0;
 }
 
 }  // namespace vams::dist

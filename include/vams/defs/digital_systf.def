@@ -68,6 +68,7 @@ DSYS(Readmemb,       "$readmemb",       T, 0, U)
 DSYS(Readmemh,       "$readmemh",       T, 0, U)
 // 17.3 time scale
 DSYS(Printtimescale, "$printtimescale", T, 0, U)
+DSYS(SdfAnnotate,     "$sdf_annotate",   T, 0, U)
 DSYS(Timeformat,     "$timeformat",     T, 0, U)
 // 17.4 simulation control
 DSYS(Finish,         "$finish",         T, 0, U)

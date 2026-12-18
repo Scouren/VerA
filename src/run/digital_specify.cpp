@@ -154,6 +154,38 @@ void Sim::checkPathCondition(uint32_t n) {
 }
 
 // A module path (14.2): ( [edge] inputs [polarity] =>|*> outputs ) = delays.
+// The 12 transition delays (Table 14-2, 14-3) from 1, 2, 3, 6 or 12 values.
+void Sim::spreadDelays(const std::vector<uint64_t>& v, uint64_t out[12]) {
+  size_t n = v.size();
+  uint64_t t01, t10, t0z, tz1, t1z, tz0;
+  switch (n) {
+    case 1: t01 = t10 = t0z = tz1 = t1z = tz0 = v[0]; break;
+    case 2: t01 = t0z = tz1 = v[0], t10 = t1z = tz0 = v[1]; break;
+    case 3: t01 = tz1 = v[0], t10 = tz0 = v[1], t0z = t1z = v[2]; break;
+    default: t01 = v[0], t10 = v[1], t0z = v[2], tz1 = v[3], t1z = v[4], tz0 = v[5]; break;
+  }
+  uint64_t d12[12] = {t01, t10, t0z, tz1, t1z, tz0, std::min(t01, t0z), std::max(t01, tz1), std::min(t10, t1z), std::max(t10, tz0), std::max(t1z, t0z), std::min(tz1, tz0)};
+  if (n == 12)
+    for (int i = 0; i < 12; ++i) d12[i] = v[i];
+  for (int i = 0; i < 12; ++i) out[i] = d12[i];
+}
+
+// A module path's delays from its Delay node, evaluated now (a LABEL of SDF re-evaluates them).
+bool Sim::pathDelayValues(uint32_t scope, uint32_t delayNode, uint64_t out[12]) {
+  std::vector<uint64_t> v;
+  for (uint32_t d : ast.list(NodeId(delayNode))) {
+    Value cv;
+    uint32_t e = unwrap(d);
+    if (kind(e) == NodeKind::MinTypMax) e = ast.extra[ast.rhs(NodeId(e))];
+    if (!constValue(scope, e, cv)) return false;
+    double x = cv.isReal ? cv.r : lv::toReal(cv.v, false);
+    v.push_back(delayTicks(x, scope));
+  }
+  if (v.empty()) return false;
+  spreadDelays(v, out);
+  return true;
+}
+
 void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
   if (kind(node) != NodeKind::PathDecl) return;
   bool full = tokKind(ast.mainToken(NodeId(node))) == TK::StarGt;
@@ -245,26 +277,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     err(DiagId::DigNotAllowed, delayNode).arg(std::to_string(n) + " delay values").arg("on a module path: it takes 1, 2, 3, 6 or 12 (IEEE 1364-2005 14.3.1)");
     return;
   }
-  std::vector<uint64_t> v;
-  for (uint32_t d : ds) {
-    Value cv;
-    uint32_t e = unwrap(d);
-    if (kind(e) == NodeKind::MinTypMax) e = ast.extra[ast.rhs(NodeId(e))];
-    if (!constValue(scope, e, cv)) return;
-    double x = cv.isReal ? cv.r : lv::toReal(cv.v, false);
-    v.push_back(delayTicks(x, scope));
-  }
-  uint64_t t01, t10, t0z, tz1, t1z, tz0;
-  switch (n) {
-    case 1: t01 = t10 = t0z = tz1 = t1z = tz0 = v[0]; break;
-    case 2: t01 = t0z = tz1 = v[0], t10 = t1z = tz0 = v[1]; break;
-    case 3: t01 = tz1 = v[0], t10 = tz0 = v[1], t0z = t1z = v[2]; break;
-    default: t01 = v[0], t10 = v[1], t0z = v[2], tz1 = v[3], t1z = v[4], tz0 = v[5]; break;
-  }
-  uint64_t d12[12] = {t01, t10, t0z, tz1, t1z, tz0, std::min(t01, t0z), std::max(t01, tz1), std::min(t10, t1z), std::max(t10, tz0), std::max(t1z, t0z), std::min(tz1, tz0)};
-  if (n == 12)
-    for (int i = 0; i < 12; ++i) d12[i] = v[i];
-  for (int i = 0; i < 12; ++i) p.delay[i] = d12[i];
+  p.delayNode = delayNode;
+  if (!pathDelayValues(scope, delayNode, p.delay)) return;
   if (cond) p.cond = bindCondition(scope, cond);
   p.edgeSensitive = edge || dataSource;
   // 14.2.4.3: state-dependent paths between the same ports reference them in the same way.

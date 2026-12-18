@@ -389,6 +389,9 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       if (present(3) && evalInt(arg(3), v)) timeFormatWidth = static_cast<int32_t>(v);
       return;
     }
+    case Sys::SdfAnnotate:
+      sdfAnnotate(in);
+      return;
     case Sys::Printtimescale: {
       uint32_t scope = in.scope;
       std::string name;

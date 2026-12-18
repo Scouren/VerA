@@ -1,0 +1,16 @@
+//@ check: vpi
+//@ run: ac.c
+//@ args: --vpi-testbench={here}/ac.c
+// An ac analysis from the application's banner (`*! analysis ac <fstart> <fstop> <points>`):
+// the operating point (frequency 0, ac_stim 0), then the small-signal solution at each
+// frequency, seen by acbAcceptedPoint with vpi_get_analog_freq() and the imaginary half of
+// vpi_get_analog_value() (Verilog-AMS 12.8, 12.10). 1 A into 1 kohm || C, wC = 1/R at 1 kHz.
+//! print none
+`include "disciplines.vams"
+`include "constants.vams"
+module rc(a);
+  inout a;
+  electrical a;
+  parameter real c = 1.0e-3 / (2.0 * `M_PI * 1.0e3);
+  analog I(a) <+ -ac_stim() + V(a) / 1.0e3 + c * ddt(V(a));
+endmodule

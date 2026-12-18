@@ -120,6 +120,24 @@ class AnalogHost final : public Host, public RunObserver {
     return verdict;
   }
   bool stopRequested() override { return stop_; }
+  // An ac analysis (12.8, 12.10): each frequency's small-signal solution is a point of its
+  // own, seen by acbAcceptedPoint with vpi_get_analog_freq() the frequency and the
+  // imaginary half of vpi_get_analog_value() the solution's imaginary part.
+  void smallSignal(double freq, const std::vector<double>& re, const std::vector<double>& im) override {
+    std::vector<double> op = x_;
+    AnalysisKind a0 = analysis_;
+    x_ = re;
+    imag_ = im;
+    freq_ = freq;
+    analysis_ = AnalysisKind::Ac;
+    inPoint_ = true;
+    fireAll(acbAcceptedPoint);
+    inPoint_ = false;
+    x_ = std::move(op);
+    imag_.clear();
+    freq_ = 0.0;
+    analysis_ = a0;
+  }
 
   // A point of an external host (`*! external`): nothing solved, every call called once.
   void setSecondary(bool on) { secondary_ = on; }
@@ -1054,22 +1072,30 @@ class AnalogHost final : public Host, public RunObserver {
       return;
     }
     double value;
+    double value, imag = 0.0;
     if (!valueOf(o, value)) return;
+    if (!imag_.empty()) {   // a small-signal solution: the same quantity of the imaginary parts
+      std::vector<double> re = std::move(x_);
+      x_ = imag_;
+      bool ok = valueOf(o, imag);
+      x_ = std::move(re);
+      if (!ok) return;
+    }
     Vpi& vp = Vpi::get();
     switch (v->format) {
       case vpiRealVal:
         v->real.real = value;
-        v->imaginary.real = 0.0;
+        v->imaginary.real = imag;
         return;
       case vpiExpStrVal:
         v->real.str = vp.analogBuf(number("%e", value), 0);
-        v->imaginary.str = vp.analogBuf(number("%e", 0.0), 1);
+        v->imaginary.str = vp.analogBuf(number("%e", imag), 1);
         return;
       case vpiDecStrVal:
       case vpiStringVal:   // Table 12-2: "%g", and the format reads back as vpiDecStrVal
         v->format = vpiDecStrVal;
         v->real.str = vp.analogBuf(number("%g", value), 0);
-        v->imaginary.str = vp.analogBuf(number("%g", 0.0), 1);
+        v->imaginary.str = vp.analogBuf(number("%g", imag), 1);
         return;
       default:
         fail("VPI-FORMAT", "vpi_get_analog_value: the format is vpiRealVal, vpiExpStrVal, vpiDecStrVal or vpiStringVal");
@@ -1346,6 +1372,7 @@ class AnalogHost final : public Host, public RunObserver {
       if (u.pos == p && u.neg == q) return x_[i];
       if (u.pos == q && u.neg == p) return -x_[i];
     }
+    if (!imag_.empty()) return 0.0;   // EXTEND: a small-signal flow that is no unknown (the contributions are the operating point's)
     double sum = 0.0;
     for (auto [flowContrib, pos, neg, value, inst] : contributions_) {
       if (!flowContrib || inst != br.inst) continue;
@@ -1413,6 +1440,7 @@ class AnalogHost final : public Host, public RunObserver {
   bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false, noSolution_ = false;
   double freq_ = 0.0;
   bool secondary_ = false;   // an external host's later library: no simulator actions of its own
+  std::vector<double> imag_;   // in a small-signal point: the imaginary parts of the unknowns
   int analyses_ = 1, run_ = 0;                           // the analyses of the run, and how many began
   std::vector<std::pair<double, uint32_t>> next_;        // time callbacks for the next analysis
   int verdict_ = 0;
@@ -1471,7 +1499,19 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
       }
       lines += "\n";
     } else if (w.size() == 5 && w[1] == "ac") {
-      lines += "//! analysis ac\n//! solve\n";   // EXTEND: the frequency sweep (the reference runner reports frequency 0)
+      // `ac <fstart> <fstop> <points>`: the operating point, then the small-signal solution
+      // at `points` frequencies spaced evenly from fstart to fstop (analog3).
+      double f0 = 0, f1 = 0, n = 0;
+      if (!parseTbNumber(w[2], f0) || !parseTbNumber(w[3], f1) || !parseTbNumber(w[4], n)) return bad("the form is `ac <fstart> <fstop> <points>`");
+      if (!(f0 >= 0) || !(f1 >= f0) || !(n >= 1) || n != std::floor(n) || n > 1e5) return bad("frequencies from fstart up to fstop, and a whole number of points from 1");
+      lines += "//! analysis ac\n//! solve\n//! frequencies ";
+      char buf[40];
+      for (size_t k = 0; k < static_cast<size_t>(n); ++k) {
+        double f = n == 1 ? f0 : f0 + (f1 - f0) * static_cast<double>(k) / (n - 1);
+        std::snprintf(buf, sizeof buf, "%s%.17g", k ? ", " : "", f);
+        lines += buf;
+      }
+      lines += "\n";
     } else {
       return bad("the analyses are `op`, `tran <start> <stop> [<max step>]` and `ac <fstart> <fstop> <points>`");
     }

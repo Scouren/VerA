@@ -247,6 +247,11 @@ uint32_t Parser::parsePrimary() {
     case TK::StringLiteral: return addNode(NodeKind::StringLit, advance());
     case TK::KwInf: return addNode(NodeKind::InfLit, advance());
     case TK::Identifier: return parsePostfix(addNode(NodeKind::Ident, advance()));
+    case TK::KwPotential:
+    case TK::KwFlow:   // generic access functions, potential(b) and flow(a, b) (LRM 5.4.1)
+      if (analogLang() && peek(1) == TK::LParen) return parsePostfix(addNode(NodeKind::Ident, advance()));
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+      return addNode(NodeKind::Error, pos_);
     case TK::SystemIdentifier: {
       uint32_t name = advance();
       size_t m = mark();

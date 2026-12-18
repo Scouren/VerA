@@ -1,0 +1,44 @@
+//@ args: --run
+// Port connections bit by bit (LRM 6.5.7): part-selects, indexed part-selects and
+// concatenations as actuals, a vector port on a vector of another range, port expressions
+// in a module header (`{a, b}`, `.x(n)`, a null port); generic access (LRM 5.4.1);
+// `__LINE__ (LRM 10.7).
+//! print none
+//! bias V(p) = 0.0
+//! solve
+`include "disciplines.vams"
+module top(p);
+  inout p;
+  electrical p;
+  electrical [7:0] d;
+  electrical [0:3] a;
+  electrical s1, s0, x, y;
+  leaf4 u1(.o(d[4 +: 4]), .c(p));
+  leaf4 u2(.o({d[0], d[1], d[3:2]}), .c(p));
+  leaf4 u3(.o(a), .c(p));
+  pair u4({x, y}, p, p);
+  analog begin
+    $strobe("d=%g %g %g %g %g %g %g %g a=%g %g %g %g x=%g y=%g line=%0d", V(d[7]), V(d[6]), V(d[5]), V(d[4]), V(d[3]), V(d[2]), V(d[1]), V(d[0]),
+            V(a[0]), V(a[1]), V(a[2]), potential(a[3]), V(x), V(y), `__LINE__);
+  end
+endmodule
+module leaf4(o, c);
+  inout [3:0] o;
+  inout c;
+  electrical [3:0] o;
+  electrical c;
+  analog begin
+    V(o[3], c) <+ 4;
+    V(o[2], c) <+ 3;
+    V(o[1], c) <+ 2;
+    potential(o[0], c) <+ 1;
+  end
+endmodule
+module pair({u, v}, , c);
+  inout u, v, c;
+  electrical u, v, c;
+  analog begin
+    V(u, c) <+ 0.5;
+    V(v, c) <+ 0.25;
+  end
+endmodule

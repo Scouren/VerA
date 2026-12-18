@@ -308,8 +308,8 @@ so did the host's own finite-difference check.
 
 ## Limits
 
-* No node form, hence no OSDI device, for potential contributions and for a `ddt` that is
-  not linear in a flow contribution (see above). These are the next two steps.
+* (Superseded, see "Phase 2" below: potential contributions and non-linear `ddt` now get
+  their node form, and an OSDI device, from the CFG kernels.)
 * Not in the OSDI library because the front end has no construct for them: `$limit` and
   the SPICE limiting functions (`lim_rhs` is zero, `EVAL_RET_FLAG_LIM` is never returned,
   `INIT_LIM` / `ENABLE_LIM` are ignored), noise, node collapsing, `$simparam` (the
@@ -526,3 +526,168 @@ README.md was not edited. It needs: the new rows in the symbol table of "Machine
 compile times in "Performance" measured again on a quiet machine, `check: osdi` in the test table
 (also `tests/README.md`), the test counts, and in "Limits and roadmap" the removal of
 "It is not OSDI, and it does not yet export the Jacobian's sparsity pattern".
+
+## Phase 2: kernels from the control-flow graph, the run-time library, executables that run their testbench
+
+Goal: everything the reference interpreter (`AmirMachine`) runs compiles to machine code
+with the same results. State after this phase: of the 673 run fixtures the interpreter
+passes (baseline 0da6bdd), the compiled kernels agree with the interpreter on 643
+(`tools/conformance/kernels.py --systasks`, below); the rest are listed at the end.
+
+### Two families of kernels
+
+| | planned kernels (`llvm_codegen.cpp`) | CFG kernels (`cfg_kernel.cpp`) |
+|---|---|---|
+| input | the module if-converted to one block, derivatives from the autodiff pass | the module as lowered: its control-flow graph |
+| what | `setup` (cached parameter values), node form, on request the branch form | node form, point form |
+| ops | arithmetic, `call`, `ddt` linear in flow contributions | every op of `amir_ops.def`: `flow`, `flow_probe`, `calln`, `callop`, `load`, `store`, `arg`, `systask`, loops |
+| derivatives | autodiff (`jac_*` instructions) | forward mode in the emitter, one tangent per unknown a value can depend on |
+| batch | one SIMD lane per instance | one instance after the other (`VAMS_NODES_ONE_BY_ONE`) |
+
+A module gets the planned node form when the plan has one (no gap op, one block, `ddt`
+linear, no branch flows), otherwise the CFG one. `--dump=kernel` says which, and for a
+CFG module prints its node table and "batch: one instance after the other".
+
+**Dependence analysis** (`CfgDeps`): for every value the set of unknowns it can depend
+on, a fixpoint over the CFG (phis of loops, memory variables: what any store writes,
+probes: what any contribution to the branch adds). It gives the sparse tangents and the
+Jacobian pattern of the node form.
+
+**The node form of a CFG module.** Nodes: the nets, then one per branch flow
+(`AmirModule::flows`: potential contributions and probe-only branches), then one
+*implicit* unknown `ddt<k>` per `ddt` state, the time derivative itself, with the row
+`d/dt(x_k) - ddt<k> = 0` (`RES = -ddt<k>`, `CHG = x_k`). Every `ddt` reads its unknown,
+so nothing else in the module is reactive; a non-linear `ddt` is no special case. Flow
+rows are the interpreter's branch equations (`V(p) - V(n) - v`, `I - i`, `V(p) - V(n)`).
+Folding a linear `ddt` into a node charge instead of an extra unknown (as the planned
+kernels do) is not done here yet.
+
+**The point form** (`eval_point`): the interpreter's evaluation, for a runner that
+integrates itself: unknowns nets + flows, `ddt` as backward Euler against the accepted
+point (`dt`, 0 = static), dense residual and Jacobian. Same operations in the same order
+as `AmirMachine`, so the results are the same doubles (checked bit for bit). Generated for
+executables and with `--point-kernel`.
+
+**Flow probes**: the kernel runs the body again until a pass reproduces the probed sums
+(at most 8, else `VAMS_STATUS_UNSETTLED`), as the interpreter does; it starts from zero
+where the interpreter starts from its previous evaluation (same result once settled).
+
+**State**: the instance keeps an array of doubles, read as `prev` (accepted) and written
+as `next`; accepting copies next to prev. Cells: the memory variables (both forms), then
+for the point form each `ddt`'s accepted quantity and an "accepted once" flag.
+`state_init` holds the memory variables' initial values (`MemoryVar::init`).
+
+### ABI 4 (`runtime/vams_model.h`)
+
+* node kernels return a status (`VAMS_STATUS_INDEX`, `VAMS_STATUS_UNSETTLED`) and end with
+  `const double* prev, double* next, vams_env* env`; planned kernels ignore the three;
+* `num_nodes`, `node_names`, `num_flows`, `flows`, `num_implicit`, `num_state`,
+  `state_init`, node flags `VAMS_NODE_FLOW`, `VAMS_NODE_IMPLICIT`, `VAMS_NODES_ONE_BY_ONE`;
+* `eval_point`, `point_num_state`, `point_form_missing`;
+* `vams_env`: what a kernel that calls the run-time library needs (`VAMS_FLAG_NEEDS_ENV`):
+  the `vams_step`, the `vams_ctx`, `op_acc`/`op_next` (`num_op_sites` states), given
+  flags, port mask; out: `retry_at`, `breakpoint`;
+* `vams_testbench` / `vams_top_testbench` (executables, below);
+* `eval`/`eval_batch` (branch form) only with `--branch-form`; `setup` is null for a CFG
+  module.
+
+### Calls into `vamssim` (P2)
+
+Generated code calls the C functions of `runtime/vams_sim.h` by the names
+`ir/runtime_calls.h` gives (`runtimeOp`, `runtimeFn`, `runtimeTask`), exactly where the
+interpreter does; no operator is re-implemented. Per call site:
+
+| op | the call | derivative |
+|---|---|---|
+| `callop` operator/event | `vams_op_X(step, &op_acc[s], &op_next[s], args, n, partials)`; arguments a stack array of doubles (omitted or string: NaN); after it `flags` -> `env.retry_at` / `env.breakpoint` (earliest) | sum of `partials[k] * d(arg k)`, a zero partial skipped (the interpreter's accumulation) |
+| `initial_step`, `final_step`, `analysis` | `vams_op_initial_step` etc. with a `vams_str` array | none |
+| `ddx(e, V(n))` | the tangent of `e` along unknown n (a constant) | none |
+| `callop` Impure, `$simparam` | `vams_sys_X(ctx, cells, n)` with `vams_arg` cells (`argOf`'s rules); string results are `vams_str` values | none |
+| `systask` | `vams_sys_display` etc. `(ctx, what, cells, n)` | |
+| `$param_given`, `$port_connected` | `env.param_given[i]` / `env.port_connected[i]` (null: none given / all connected) | |
+
+At the start of every pass the kernel copies each site's accepted state to its next one
+(`vams_op_state_copy`, flags 0) and calls `vams_ctx_begin`; at the end `vams_ctx_end`.
+The caller accepts with `vams_op_state_copy(acc, next)` per site and `vams_ctx_accept`.
+Offsets into `vams_op_state`, `vams_arg` and `vams_env` are taken with `offsetof` from the
+headers when the emitter is compiled. Strings are `(pointer, length)` values: constants,
+results of the library, chosen by `select`/`phi`, compared with `memcmp`.
+
+Executables and shared libraries link `libvamssim.a` (only the members referred to) and
+`libstdc++` (as needed). An OSDI library does not take a module that needs the
+environment yet (VA0902): OSDI has no place for the operator states and the context.
+
+### `--emit=exe` runs the testbench (P3)
+
+A source with `//!` lines whose testbench module is the executable's top builds a program
+that runs that testbench: `./model [--param NAME=VALUE]...` prints what `vamsc --run`
+prints (stdout, then stderr; same exit status). The registry embeds `vams_top_testbench`:
+the source text (parsed at start-up by vamssim's `parseTestbench`, so a parse error reads
+as it does under `--run`), the input name, the title, the unknowns' `abstol` (from
+`AmirDevice`), what the compiler printed (its warnings, printed after the transcript as
+`vamsc --run` prints them), and "unsupported" for a module hierarchy.
+`runtime/vams_tb.cpp` (`libvamstb.a`) is a `Device` over `eval_point` plus `vams_env`,
+driven by vamssim's `runDevice`, the runner `vamsc --run` uses. Other arguments (a point,
+`--nodes`, ...) give the old behaviour of `vams_main.c`.
+
+Not like `--run`: a parameter default that depends on another parameter keeps the value
+it has on the default card when that other parameter is overridden (the descriptor holds
+constants; see "Needs from the front end"); an index outside an array fails with "an
+array index is outside its variable" instead of naming the index and the array; string
+parameters are not supported (VA0902).
+
+### Tests
+
+| | |
+|---|---|
+| `check: backend` | additionally, in process (`kernelVsMachine`, `tools/vamsc-test`): a shared library with `eval_point` is loaded and both forms of every module are driven next to `AmirMachine` through a static point, two transient iterates, a second step and a static point again, with accept between. `eval_point`: every element the same double (NaN in the interpreter and a number in the kernel is counted, see below), what it printed, retry and breakpoint. `eval_nodes`: the implicit unknowns solved and eliminated (`y* = (CHG - CHG_acc)/dt`, `J = A_xx - A_xy A_yy^-1 A_yx`, `A = JR + JQ/dt`), tolerance 1e-9 of the terms. A source with `//!` lines: its executable against `vamsc --run`, byte for byte |
+| `vamsc-test --kernel-vs-machine [vamsc options] file` | the same for any file; one line `same ... / gap ... / DIFF ...` |
+| `tools/conformance/kernels.py` | that over every run fixture a `run.py --tsv` says the interpreter passes; `--systasks` also compiles and compares the system tasks |
+| `run.py --via=exe` | the conformance run through `--emit=exe` and the program it builds |
+| `tests/backend/point_{flows,memory,probe,calln}.va`, `cfg_operators.va` | branch flows and switch branches, memory with derivatives, probes read before the contributions, MathN built-ins inside and outside their domains, idt/cross/transition/initial_step/analysis/$strobe with a testbench |
+| `osdi_branch_flows.va`, `osdi_nonlinear_ddt.va` | flow nodes (`is_flow`), implicit nodes, states through `prev_state`/`next_state`: what the OSDI host loads against `eval_nodes` of a shared library |
+
+**Interpreter vs. kernel, two known differences** (both in `AmirMachine`, not changed here):
+1. *NaN in unrelated columns*: the interpreter carries a tangent for every unknown and
+   multiplies a slope by each, so a NaN or infinite slope (`asin(1.6)`, `sqrt` at 0) times
+   a zero tangent puts NaN into columns the value does not depend on, and into every sum
+   they reach. The kernels carry only possible dependences.
+2. *Tangents that accumulate in loops* (a bug): `case AOp::Potential` adds `+1`/`-1` to
+   the instruction's tangent (`+=`) and nothing clears it between executions, so a
+   potential read in a loop body three times has tangent 1, 2, 3: `for_loop.va` prints
+   `d res[p]/d x[p] = 6` where the derivative of `3 * V(p)` is 3 (`callN` and `callOp`
+   accumulate the same way). The kernels compute 3. Fixtures affected (kernels.py `diff`):
+   `ch05_analog_behavior/{for,repeat,while}_loop.va`, `ch03_data_types/integer_real_variables.va`,
+   `combined/loop_case_system_message.va`, `exhaustive/loop_two_units.va`,
+   `ch11_vpi/{assignment_loop_objects,process_statement_objects}.va`. Until it is fixed the
+   compiled transcript of these differs in the printed Jacobian.
+
+### Needs from the front end
+
+* Parameter defaults that depend on other parameters, as code: an AMIR function (or a
+  table of dependent expressions) the back end can compile, so that an executable, a
+  library and OSDI evaluate them at run time for `--param` / a netlist card.
+* String memory variables (12 run fixtures: "a string variable that keeps its value"):
+  compiled code has no cell type for a string yet; needs a decision on how a string
+  value lives in the instance state (an interned handle in the context would do).
+* User analog functions, `for`/`while` in this tree's lowering were not available when the
+  CFG kernels were written; they are compiled as whatever CFG lowering produces (loops
+  through memory variables, as lang-analog lowers them).
+
+### Where to change what (phase 2)
+
+* An AMIR op in compiled code: `CfgDeps::rule` (its dependence) and `CfgFn::inst` (value
+  and tangent), mirroring `AmirMachine::Impl::run`; `cfgKernelGap` while it is missing.
+* A run-time function: a row in `ir/runtime_calls.h` (owned by the analog track) is all
+  the CFG kernels need for `callop`/`systask`; a context `calln`: `cfgCallN`,
+  `callNNeedsEnv` and its case in `CfgFn::callN`.
+* What a testbench executable embeds: `TestbenchEmbed` (`codegen.h`), filled by
+  `testbenchEmbed` (`src/driver/compilation.cpp`), emitted by `compileRegistry`, read by
+  `runtime/vams_tb.cpp`.
+
+### Changes outside the files of this branch's ownership
+
+`src/driver/compilation.cpp` (`printKernelDump` for `--dump=kernel`; `testbenchEmbed`),
+`src/driver/options.cpp` (`--point-kernel`, `--skip-systasks`), `CMakeLists.txt` and
+`build.sh` (`libvamstb.a`; `build.sh` also archives `libvamssim.a`; the `build.sh` path was
+not run), `tools/conformance/kernels.py` (new).

@@ -185,6 +185,10 @@ struct Sim::VpiHost final : vpi::Host {
     line = static_cast<int32_t>(s.sm.lineCol(loc).line);
   }
   uint32_t tokenOf(Obj* o) const {
+    if (o->type == vpiOperation && o->c == 11) {   // a delay list: where its first delay is
+      const uint32_t* d = o->b == 1 ? s.gates[o->a].delay : s.assigns[o->a].delay;
+      return d[0] == kNone32 ? 0 : s.ast.firstToken(NodeId(s.exprs[d[0]].node));
+    }
     if (o->c == kStmt || o->c == kAlwaysCtl || o->c == 7 || o->c == 8 || o->c == 9 || o->c == 10) return s.ast.firstToken(NodeId(o->a));
     if (isObjType(o->type) && o->c != 1) return s.objects[o->a].declTok;
     if (isScopeType(o->type) || o->type == vpiModuleArray) {
@@ -682,8 +686,29 @@ struct Sim::VpiHost final : vpi::Host {
     return make(vpiInterModPath, interMods.size() - 1);
   }
 
+  // 26.3.4: the delay of a primitive (kind 1) or continuous assignment (2): none, the
+  // one expression, or a vpiListOp operation of them (vpiOperation c = 11, a = the object, b = kind).
+  std::tuple<const uint32_t*, uint8_t, uint32_t> delaysOf(uint32_t kind, uint32_t i) const {
+    if (kind == 1) return {s.gates[i].delay, s.gates[i].delays, s.gates[i].scope};
+    return {s.assigns[i].delay, s.assigns[i].delays, s.assigns[i].scope};
+  }
+  Obj* delayHandle(uint32_t kind, uint32_t i) {
+    auto [d, n, sc] = delaysOf(kind, i);
+    if (n == 0) return nullptr;
+    if (n == 1) return exprHandle(d[0], sc);
+    return make(vpiOperation, i, kind, 11);
+  }
+  // The IO declarations of a task or function (26.6.3): vpiIODecl a = its scope, b = the port.
+  const auto* routineOf(uint32_t sc) const { return s.scopes[sc].routine == kNone32 ? nullptr : &s.routines[s.scopes[sc].routine]; }
   bool specifyHandle(int32_t type, Obj* ref, Obj*& out) {
     switch (ref->type) {
+      case vpiIODecl: {
+        const auto* r = routineOf(static_cast<uint32_t>(ref->a));
+        if (type == vpiExpr) return out = objHandle(r->ports[ref->b]), true;
+        if (type == vpiScope) return out = scopeHandle(static_cast<uint32_t>(ref->a)), true;
+        if (type == vpiModule) return out = scopeHandle(moduleOf(static_cast<uint32_t>(ref->a))), true;
+        return false;
+      }
       case vpiModPath: {
         const PathRt& p = s.paths[ref->a];
         if (type == vpiModule || type == vpiScope) return out = scopeHandle(moduleOf(p.scope)), true;
@@ -734,6 +759,11 @@ struct Sim::VpiHost final : vpi::Host {
     }
   }
   bool specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
+    if (type == vpiIODecl && (ref->type == vpiTask || ref->type == vpiFunction)) {
+      if (const auto* r = routineOf(static_cast<uint32_t>(ref->a)))
+        for (uint32_t i = 0; i < r->ports.size(); ++i) out.push_back(make(vpiIODecl, ref->a, i));
+      return true;
+    }
     if (ref->type == vpiTchk && type == vpiExpr) {   // 26.6.17 b: the arguments, the events as timing check terms
       const TimingCheckRt& t = s.timingChecks[ref->a];
       TchkShape sh = tchkShape(t);
@@ -758,6 +788,19 @@ struct Sim::VpiHost final : vpi::Host {
   }
   bool specifyGet(int32_t prop, Obj* o, int32_t& out) {
     switch (o->type) {
+      case vpiIODecl: {
+        const auto* r = routineOf(static_cast<uint32_t>(o->a));
+        const Object& ob = s.objects[r->ports[o->b]];
+        PortDir d = r->portDirs[o->b];
+        switch (prop) {
+          case vpiDirection: return out = d == PortDir::Output ? vpiOutput : d == PortDir::Inout ? vpiInout : vpiInput, true;
+          case vpiSize: return out = static_cast<int32_t>(ob.width), true;
+          case vpiSigned: return out = ob.isSigned || ob.kind == ObjKind::Real || (ob.kind == ObjKind::Var && ob.var == VarType::Integer), true;
+          case vpiScalar: return out = ob.width == 1, true;
+          case vpiVector: return out = ob.width > 1, true;
+          default: return false;
+        }
+      }
       case vpiModPath: {
         PathShape sh = pathShape(s.paths[o->a].node);
         if (prop == vpiPathType) return out = sh.full ? vpiPathFull : vpiPathParallel, true;
@@ -1044,6 +1087,7 @@ struct Sim::VpiHost final : vpi::Host {
       case vpiSwitch:
       case vpiUdp:
         if (type == vpiModule || type == vpiScope) return scopeHandle(s.gates[ref->a].scope);
+        if (type == vpiDelay) return delayHandle(1, static_cast<uint32_t>(ref->a));
         return failObj("VPI-REL", "vpi_handle: a primitive has no relationship " + std::to_string(type));
       case vpiPrimTerm: {
         const Gate& g = s.gates[ref->a];
@@ -1057,6 +1101,7 @@ struct Sim::VpiHost final : vpi::Host {
       }
       case vpiContAssign: {
         const ContAssign& a = s.assigns[ref->a];
+        if (type == vpiDelay) return delayHandle(2, static_cast<uint32_t>(ref->a));
         if (type == vpiModule || type == vpiScope) return scopeHandle(moduleOf(a.scope));
         if (type == vpiRhs) return exprHandle(a.expr, a.scope);
         if (type == vpiLhs) return lvalHandle(a.lval, a.scope);
@@ -1344,6 +1389,11 @@ struct Sim::VpiHost final : vpi::Host {
     }
     if (ref->c == 10) {
       for (uint32_t ev : s.ast.list(NodeId(ref->a))) out.push_back(eventExpr(ev, scope));
+      return true;
+    }
+    if (ref->type == vpiOperation && ref->c == 11) {   // the delays of a primitive or continuous assignment
+      auto [d, n, sc] = delaysOf(static_cast<uint32_t>(ref->b), static_cast<uint32_t>(ref->a));
+      for (uint8_t i = 0; i < n; ++i) out.push_back(exprHandle(d[i], sc));
       return true;
     }
     if (ref->type == vpiOperation && ref->c == 3) {   // the connections of a module array
@@ -1788,8 +1838,8 @@ struct Sim::VpiHost final : vpi::Host {
         default: break;
       }
     }
-    if (o->type == vpiOperation && (o->c == 3 || o->c == 4)) {
-      if (prop == vpiOpType) return o->c == 3 ? vpiListOp : vpiConcatOp;
+    if (o->type == vpiOperation && (o->c == 3 || o->c == 4 || o->c == 11)) {
+      if (prop == vpiOpType) return o->c == 4 ? vpiConcatOp : vpiListOp;
     }
     if (o->type == vpiOperation && (o->c == 9 || o->c == 10)) {
       if (prop == vpiOpType) {
@@ -1917,6 +1967,11 @@ struct Sim::VpiHost final : vpi::Host {
   }
 
   bool getStr(int32_t prop, Obj* o, std::string& out) override {
+    if (o->type == vpiIODecl && (prop == vpiName || prop == vpiFullName)) {
+      uint32_t id = routineOf(static_cast<uint32_t>(o->a))->ports[o->b];
+      out = prop == vpiName ? objName(id) : scopeFull(static_cast<uint32_t>(o->a)) + "." + objName(id);
+      return true;
+    }
     if (prop == vpiFile || prop == vpiDefFile) {
       uint32_t tok = 0;
       if (prop == vpiDefFile && o->type == vpiModule) tok = s.ast.mainToken(NodeId(s.scopes[o->a].defNode));
@@ -2577,6 +2632,7 @@ struct Sim::VpiHost final : vpi::Host {
       write(id, elem, lo, width, real, v);
       return nullptr;
     }
+    if (s.objects[id].isAuto) return failObj("VPI-ARG", "vpi_put_value: a value with a delay cannot be put on an automatic variable (IEEE 1364-2005 26.6.20)");
     if (!t) return failObj("VPI-ARG", "vpi_put_value: a delay mode needs a time");
     if (t->type != vpiSimTime && t->type != vpiScaledRealTime) return failObj("VPI-ARG", "vpi_put_value: the delay is vpiSimTime or vpiScaledRealTime");
     uint64_t at = s.now + ticksOf(t, ob.scope);
@@ -2821,6 +2877,8 @@ struct Sim::VpiHost final : vpi::Host {
         if (!obj) return fail("VPI-ARG", "vpi_register_cb: cbValueChange needs an object");
         if (!cb.hasTime) return fail("VPI-ARG", "vpi_register_cb: cbValueChange needs a time structure (vpiSuppressTime for none)");
         if (!cb.hasValue) return fail("VPI-ARG", "vpi_register_cb: cbValueChange needs a value structure (vpiSuppressVal for none)");
+        if (isObjType(obj->type) && !isExprHandle(obj) && s.objects[obj->a].isAuto)
+          return fail("VPI-ARG", "vpi_register_cb: a value change callback on an automatic variable is illegal (IEEE 1364-2005 26.6.20)");
         uint32_t id;
         if (isObjType(obj->type) && !isExprHandle(obj)) id = s.rep(static_cast<uint32_t>(obj->a));
         else if (obj->type == vpiPort || obj->type == vpiPortBit) {

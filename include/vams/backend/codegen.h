@@ -132,6 +132,14 @@ struct ModelInput {
   // gives them: each unknown's absolute tolerance (its nature's abstol) and nodeset (NaN:
   // none). Empty: 1e-6 for a potential, 1e-12 for a flow, no nodesets.
   std::vector<double> abstol, nodeset;
+  // What the device publishes (vams_model ABI 13): ddt$k's tolerances (NaN: none), and the
+  // desc/units rows: kind, name, desc, units, with a flag per optional field.
+  std::vector<double> ddtAbstol;
+  struct Meta {
+    std::string kind, name, desc, units;
+    bool hasDesc = false, hasUnits = false;
+  };
+  std::vector<Meta> meta;
   Symbol name() const { return analog ? analog->name : digital->name; }
 };
 

@@ -298,6 +298,11 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
           in.abstol.push_back(u.abstol);
           in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
         }
+        in.ddtAbstol = device.ddtAbstols();
+        std::vector<DeclMeta> rows;
+        std::string why;
+        if (device.declMeta(rows, why))
+          for (const DeclMeta& r : rows) in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
       }
       if (in.analog || in.digital) models.push_back(in);
     }

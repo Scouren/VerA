@@ -994,6 +994,8 @@ struct AmirMachine::Impl {
     r.finish = ctx.finish;
     r.stop = ctx.stop;
     r.fatal = ctx.fatal;
+    r.fatalCode = ctx.fatalCode;
+    r.fatalText = ctx.fatalText;
     r.discontinuity = ctx.discontinuity;
     r.vetoed = ctx.veto;
     r.errors = ctx.errors;

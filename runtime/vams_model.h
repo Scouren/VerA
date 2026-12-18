@@ -117,7 +117,7 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 12u
+#define VAMS_ABI_VERSION 13u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
 #define VAMS_CONTRACT_VERSION "vamsc-contract-0.12.0"
@@ -362,6 +362,7 @@ enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYP
 #define VAMS_STATUS_STOP 128u    /* $stop */
 #define VAMS_STATUS_DISCONTINUITY 256u
 #define VAMS_STATUS_VETO 512u    /* $discontinuity with a negative degree: this iterate is not a solution (check_convergence says 0) */
+#define VAMS_STATUS_FATAL2 2048u /* with VAMS_STATUS_FATAL: $fatal's finish number was 2 (the run's exit status) */
 enum { VAMS_STATE_COMMIT = 0, VAMS_STATE_REVERT = 1, VAMS_STATE_QUERY = 2 };
 
 struct vams_model;
@@ -531,6 +532,13 @@ typedef struct vams_model {
   const vams_noise_site* noise_sites;
   uint32_t (*eval_noise)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags, const double* prev, double* next,
                          double* residual, double* jacobian, vams_env* env, int32_t probe, double* sums, double* args);
+  /* ABI 13: what the device publishes besides its unknowns' tolerances. ddt_abstol[k]: the
+   * tolerance of the output of the k-th ddt() (source order) whose value is not a term of a
+   * contribution (LRM 4.5.3), NaN: none given. meta: the desc/units rows (LRM 2.9.2), 4
+   * strings each (kind "parameter" | "variable" | "net", name, desc, units; null: absent). */
+  uint32_t num_ddt_abstol, num_meta;
+  const double* ddt_abstol;
+  const char* const* meta;
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

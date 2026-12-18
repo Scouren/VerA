@@ -34,6 +34,30 @@ inline double longBits(double v) {
   return std::bit_cast<double>(k);
 }
 inline double longNumber(double slot) { return static_cast<double>(std::bit_cast<int64_t>(slot)); }
+// What a compiled model publishes (ABI 13), as AmirDevice::abstolOf / declMeta give it.
+inline bool modelDdtAbstol(const vams_model* m, std::string_view name, double& out) {
+  if (!name.starts_with("ddt$") || m->abi_version < 13u) return false;
+  uint32_t k = 0;
+  for (char ch : name.substr(4)) {
+    if (ch < '0' || ch > '9' || k > 100000000u) return false;
+    k = k * 10u + static_cast<uint32_t>(ch - '0');
+  }
+  if (name.size() == 4 || k >= m->num_ddt_abstol) return false;
+  out = m->ddt_abstol[k];
+  return true;
+}
+inline void modelDeclMeta(const vams_model* m, std::vector<DeclMeta>& out) {
+  if (m->abi_version < 13u) return;
+  for (uint32_t i = 0; i < m->num_meta; ++i) {
+    const char* const* r = m->meta + 4 * i;
+    DeclMeta d;
+    d.kind = r[0];
+    d.name = r[1];
+    if ((d.hasDesc = r[2] != nullptr)) d.desc = r[2];
+    if ((d.hasUnits = r[3] != nullptr)) d.units = r[3];
+    out.push_back(std::move(d));
+  }
+}
 bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report);
 // Device::noise of a compiled model (vams_model ABI 11: noise_gens, noise_sites): the
 // generators as the interpreter's device reports them. `probe(k, sums, args)` evaluates the

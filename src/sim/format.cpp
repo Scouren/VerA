@@ -346,10 +346,10 @@ std::string unescapeString(std::string_view s) {
   return out;
 }
 
-std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed) {
+std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed, std::string_view hierName, bool nulIsSpace) {
   std::vector<ScanItem> items;
   size_t at = 0;
-  auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
+  auto space = [nulIsSpace](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || (nulIsSpace && c == '\0'); };
   auto skipSpace = [&] {
     while (at < in.size() && space(in[at])) ++at;
   };
@@ -379,6 +379,13 @@ std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t
       skipSpace();
       if (at >= in.size() || in[at] != '%') return done();
       ++at;
+      continue;
+    }
+    if (conv == 'm') {   // the hierarchical name; no input is read (9.5.4.2)
+      ScanItem item;
+      item.kind = ScanItem::String;
+      item.s = std::string(hierName);
+      if (!suppress) items.push_back(std::move(item));
       continue;
     }
     if (conv != 'c') skipSpace();   // "for all descriptors except c, white space leading an input field is ignored"

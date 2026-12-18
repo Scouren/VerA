@@ -8,3 +8,4 @@ osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no w
 osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/ac_sweep.va       OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay and idt keep their large-signal partials, ac_stim is 0
 osdi:tests/run/branch_arrays.va OSDI does not say which point is the last: @(final_step) never happens
+osdi:tests/run/published.va      OSDI 0.4 publishes no tolerance of a ddt() output and no descriptions of nets or variables (its descriptor has parameter units and descriptions only): `//! abstol ddt$k` and `//! meta` cannot be answered (exit 77)

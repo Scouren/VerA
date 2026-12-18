@@ -219,6 +219,7 @@ class Parser {
   uint32_t attrDepth_ = 0;   // inside an attribute value (3.8: attribute instances do not nest)
   bool muted_ = false;
   bool languageReported_ = false;   // the current module item already got a VA0207
+  bool inParamset_ = false;         // a paramset statement: `.name` reads the module's output variable (LRM 6.4.1)
   bool inTimingCheck_ = false;      // `&&&` separates a timing-check event from its condition
   DiagSink mutedSink_;
   std::vector<uint32_t> scratch_;   // child lists under construction (one buffer for the whole parse)

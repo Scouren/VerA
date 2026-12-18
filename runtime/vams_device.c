@@ -584,6 +584,7 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   if (d->ctx) {
     vams_outcome o = vams_ctx_outcome(d->ctx);
     if (o.fatal || vams_ctx_failure(d->ctx).len) status |= VAMS_STATUS_FATAL;
+    if (o.fatal == 2) status |= VAMS_STATUS_FATAL2;
     if (o.errors) status |= VAMS_STATUS_ERROR;
     if (o.finish) status |= VAMS_STATUS_FINISH;
     if (o.stop) status |= VAMS_STATUS_STOP;
@@ -650,6 +651,7 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   if (d->ctx) {
     vams_outcome o = vams_ctx_outcome(d->ctx);
     if (o.fatal || vams_ctx_failure(d->ctx).len) status |= VAMS_STATUS_FATAL;
+    if (o.fatal == 2) status |= VAMS_STATUS_FATAL2;
     if (o.errors) status |= VAMS_STATUS_ERROR;
     if (o.finish) status |= VAMS_STATUS_FINISH;
     if (o.stop) status |= VAMS_STATUS_STOP;

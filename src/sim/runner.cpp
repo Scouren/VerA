@@ -476,12 +476,15 @@ struct Runner {
 
   // Newton's method on the unknowns that no directive holds. Returns false (with the
   // message printed) if it fails. `r` is the evaluation at the solution.
+  // $simparam("iteration") (LRM 9.15, table 9-27): the analog solver's iterations, counted
+  // from 1 over the run (one per evaluation of a point that is not solved by Newton).
+  int iterations = 0;
   bool solvePoint(PointInfo& pi, DeviceResult& r) {
     std::vector<size_t> freeIdx;
     for (size_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
     if (!tb.solve || freeIdx.empty()) {
-      pi.iteration = 1;
+      pi.iteration = ++iterations;
       evalAt(pi, r, true);
       out += r.debugText;
       return checkEval(r);
@@ -490,8 +493,9 @@ struct Runner {
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     std::vector<double> good = x;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
-      pi.iteration = iteration + 1;
+      pi.iteration = ++iterations;
       evalAt(pi, r, true);
+      if (!fatalAtIteration(r)) return false;   // the iterate's output goes with it, $debug's too
       out += r.debugText;
       if (!checkEval(r)) return false;
       bool ok = finite(r.residual) && finite(r.jacobian);
@@ -542,6 +546,14 @@ struct Runner {
     return false;
   }
 
+  // $fatal terminates the simulation wherever it is executed (LRM 9.7.3), also at a Newton
+  // iterate that is no solution: its line is printed (not the iterate's other output).
+  bool fatalAtIteration(const DeviceResult& r) {
+    if (!r.fatal) return true;
+    out += r.fatalText.empty() ? std::string("fatal: $fatal called at a Newton iteration\n") : r.fatalText;
+    status = r.fatalCode;
+    return false;
+  }
   bool checkEval(const DeviceResult& r) {
     if (r.failure.empty()) return true;
     out += "error: " + r.failure + "\n";
@@ -631,7 +643,7 @@ struct Runner {
       if (options.observer->stopRequested()) stopRun = true;
     }
     if (r.fatal) {
-      status = kRunFailed;
+      status = r.fatalCode;   // $fatal's finish number (LRM 9.7.3: used "in an implementation-specific manner")
       return false;
     }
     if (r.finish || r.stop) stopRun = true;

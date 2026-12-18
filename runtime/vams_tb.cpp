@@ -268,6 +268,11 @@ class CompiledDevice final : public Device {
   std::string_view moduleName() const override { return m_->name; }
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
+  bool abstolOf(std::string_view name, double& out) const override { return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out); }
+  bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
+    tb::modelDeclMeta(m_, out);
+    return true;
+  }
 
   // The card: the defaults, then the settings. With the module's parameter set-up code
   // (vams_model.param_setup) the defaults that depend on other parameters are evaluated

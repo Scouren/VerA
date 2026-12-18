@@ -259,6 +259,11 @@ class LibraryDevice : public Device {
 // ---- the device contract ---------------------------------------------------------------------
 class ContractDevice final : public LibraryDevice {
  public:
+  bool abstolOf(std::string_view name, double& out) const override { return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out); }
+  bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
+    tb::modelDeclMeta(m_, out);
+    return true;
+  }
   ContractDevice(const vams_model* m, const vams_model* top, const Device& like, double temperature) : LibraryDevice(top, like, temperature), m_(m), C_(m->contract) {
     size(m->num_nodes);
     RES_.assign(N_, 0.0), CHG_.assign(N_, 0.0), JR_.assign(m->num_jac_entries, 0.0), JQ_.assign(m->num_jac_entries, 0.0);
@@ -350,6 +355,7 @@ class ContractDevice final : public LibraryDevice {
     r.finish = status & VAMS_STATUS_FINISH;
     r.stop = status & VAMS_STATUS_STOP;
     r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
+    r.fatalCode = (status & VAMS_STATUS_FATAL2) ? 2 : 1;
     r.discontinuity = status & VAMS_STATUS_DISCONTINUITY;
     r.vetoed = status & VAMS_STATUS_VETO;
     r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;

@@ -454,7 +454,7 @@ struct Mixed {
     prev = acc;
     newPoint = true;
     if (result.fatal) {
-      status = kRunFailed;
+      status = result.fatalCode;   // $fatal's finish number (LRM 9.7.3)
       return false;
     }
     if (result.finish || result.stop) stopRun = true;

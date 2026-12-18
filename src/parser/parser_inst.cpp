@@ -59,7 +59,9 @@ uint32_t Parser::parseParamset() {
         rest.push_back(withAttributes(attrs, parseModuleItemNoAttrs()));
         break;
       default:
+        inParamset_ = true;
         rest.push_back(withAttributes(attrs, parseStatement()));
+        inParamset_ = false;
         break;
     }
     if (pos_ == before) advance();   // always make progress

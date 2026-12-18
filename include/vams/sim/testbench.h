@@ -36,6 +36,16 @@ struct TbParam {
   uint32_t line = 0;
 };
 enum class TbPrint : uint8_t { Residual, None };
+// `acdyn (row,col) f= re= im= [tol=]`: the frequency-dependent part of the small-signal
+// admittance d residual[row] / d x[col] at f (what ddt, idt, absdelay, laplace and zi add to
+// the static linearization). `acstim (row,col) [name=] [mag=] [phase=]`: an ac_stim source on
+// the branch (row, col): its phasor enters the residual of row, and leaves that of col.
+struct TbAcRow {
+  std::string row, col, head, text, name = "ac", fText;
+  double f = 0.0, re = 0.0, im = 0.0, tol = 0.0, mag = 1.0, phase = 0.0;
+  bool tolGiven = false;
+  uint32_t line = 0;
+};
 
 struct Testbench {
   std::vector<TbParam> params, psweeps;
@@ -46,6 +56,10 @@ struct Testbench {
   bool solve = false;
   bool breakpoints = false;             // `//! breakpoints`: a step is cut at the breakpoint a point asks for (a timer's time)
   std::vector<double> times;            // empty: one point at t = 0
+  // `//! frequencies f1, f2, ...` with `analysis ac`: after each operating point (solved as
+  // the ac analysis's operating point, ac_stim 0) the small-signal solution at each frequency.
+  std::vector<double> frequencies;
+  std::vector<TbAcRow> acdyn, acstim;
   double temperature = 300.15;
   bool analysisSet = false;
   AnalysisKind analysis = AnalysisKind::Dc;

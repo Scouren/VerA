@@ -6,3 +6,4 @@
 osdi:tests/run/branches.va       an OSDI device needs its ports as its first nets (`g` is declared before port `b`): VA0902
 osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
 osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens
+tests/run/ac_sweep.va            the compiled device adapters (runtime/vams_tb.cpp) have no small-signal evaluation yet (DevicePoint::smallSignal, docs/notes/lang-analog.md "For the back end")

@@ -72,6 +72,7 @@ bool analysisIs(const vams_step* step, std::string_view name) {
     case VAMS_ANALYSIS_TRAN: return name == "tran";
     case VAMS_ANALYSIS_AC: return name == "ac";
     case VAMS_ANALYSIS_NOISE: return name == "noise";
+    case VAMS_ANALYSIS_AC_OP: return name == "ac" || name == "static";
   }
   return false;
 }
@@ -462,6 +463,15 @@ double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* a
   if (!small || !analysisIs(step, name)) return 0.0;
   double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
   return mag * std::cos(phase);
+}
+int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im) {
+  std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
+  *re = *im = 0.0;
+  if (step->analysis != VAMS_ANALYSIS_AC || !analysisIs(step, name)) return 0;
+  double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
+  *re = mag * std::cos(phase);
+  *im = mag * std::sin(phase);
+  return 1;
 }
 double vams_op_white_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
 double vams_op_flicker_noise(const vams_step*, const double*, uint32_t) { return 0.0; }

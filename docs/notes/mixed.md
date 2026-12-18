@@ -1,6 +1,6 @@
 # mixed: Verilog-AMS mixed-signal designs (LRM chapters 7 and 8)
 
-Branch `mixed` owns `src/mixed/`, `include/vams/mixed/`, `src/sim/mixed_runner.cpp`,
+Branch `mixed` owns `src/mixed/`, `src/hier/` (since the analog-hier track finished: docs/notes/analog-hier.md, VA1300-VA1399), `include/vams/mixed/`, `src/sim/mixed_runner.cpp`,
 `include/vams/sim/mixed.h`, `tests/mixed/`, diagnostics VA1400-VA1499 and this note.
 
 ## Design: split the design in two, run the halves side by side
@@ -98,6 +98,12 @@ Semantics (VerA's, `research/interfaces.md` 5.1; LRM 7.3.6, 8.4, 8.5):
 * A `psweep` point is an analysis of its own with a fresh digital half; `//! sweep` is
   refused (77).
 
+A design is split only when it has digital content (processes, continuous assignments,
+primitives, `wire`/`reg`, named events, connect modules or rules). An analog hierarchy
+without any still goes through discipline resolution (which may insert connect modules,
+and then it is split); otherwise it continues unsplit, so SPICE primitives and `//! spice`
+netlists stay with the flattener.
+
 ## Legality rules (VA14xx, `Splitter::checkModule`)
 
 VA1401 a variable assigned in both contexts. VA1400: a contribution, an analog operator
@@ -107,7 +113,10 @@ a contribution under a digital event in an analog block; a discrete bit grouping
 than 31 bits read by an analog block; a continuous assignment to a continuous net; a
 primitive terminal on a continuous net; an expression as the actual of a continuous
 port; a number with a scale factor in a digital delay; a source with only connect
-modules. Three IEEE 1364 rules the digital elaborator does not check yet are checked
+modules; a `wreal` with two continuous drivers (6.5.3) or on a port whose actual is not a
+`wreal`, `wire` or `tri` (3.7); a digital format with `%r` and too few arguments (9.4.7).
+`hier::Flattener::compatible` (VA1301) now follows the Units Value Rule (3.11.1):
+continuous disciplines whose natures have equal units are compatible. Three IEEE 1364 rules the digital elaborator does not check yet are checked
 here until it does (`checkPullStrength`, `checkSpecify`: pullup strength side, parallel
 path with several terminals, a path delay of 4, 5, 7.. values).
 

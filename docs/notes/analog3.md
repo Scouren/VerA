@@ -442,3 +442,10 @@ its target (both: VA0812; an empty `.a()` overrides nothing); an alias of a syst
 paramset (a paramset statement `.alias = v` reaches the module's alias through the
 elaborator's override renaming). Open: a defparam through a paramset's alias
 (paramset_outer_defparam_alias), the tie rule of hierarchy_empty_paramset_tie.
+
+## casex / casez in analog blocks (Verilog-AMS, Annex C)
+
+In Verilog-AMS (not Verilog-A) `casex`/`casez` are accepted in analog code. A label that is a
+based literal with don't-care digits (z and ?; in casex also x) compares `(selector & care)
+== value` (`wildcardLabel`); the selector must then be an integer (VA0308); a casez label
+with an x digit never matches; other labels compare as in `case`. tests/run/casez.vams.

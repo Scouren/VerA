@@ -3303,10 +3303,51 @@ class Analyzer {
   // case (selector) e1, e2: s1  ...  default: sN endcase (LRM 5.8.3): the items are
   // compared in the order given and the first match runs. It becomes: the selector
   // into a temporary, then a chain of `if`s.
+  // A based literal with don't-care digits (z, ?, and in casex x): the bits that must match
+  // and their values. False when it has none.
+  bool wildcardLabel(NodeId n, bool casex, uint32_t& care, uint32_t& value) {
+    n = unwrap(n);
+    if (ast_.kind(n) != NodeKind::SizedLit && ast_.kind(n) != NodeKind::BasedLit) return false;
+    std::string t(text(ast_.mainToken(n)));
+    size_t q = t.find('\'');
+    if (q == std::string::npos) return false;
+    size_t i = q + 1;
+    if (i < t.size() && (t[i] == 's' || t[i] == 'S')) ++i;
+    if (i >= t.size()) return false;
+    char base = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i++])));
+    int bits = base == 'b' ? 1 : base == 'o' ? 3 : base == 'h' ? 4 : 0;
+    if (bits == 0) return false;
+    uint64_t c = 0, v = 0;
+    bool wild = false;
+    for (; i < t.size(); ++i) {
+      char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i])));
+      if (ch == '_' || ch == ' ') continue;
+      uint64_t all = (uint64_t(1) << bits) - 1;
+      c <<= bits;
+      v <<= bits;
+      if (ch == 'z' || ch == '?' || (casex && ch == 'x')) {
+        wild = true;
+        continue;
+      }
+      if (ch == 'x') return false;   // casez: an x digit is compared as x: no two-state value matches it
+      int d = std::isdigit(static_cast<unsigned char>(ch)) ? ch - '0' : ch - 'a' + 10;
+      c |= all;
+      v |= static_cast<uint64_t>(d) & all;
+    }
+    // Digits above the literal's own are zero and must match (the high bits are cared for).
+    if (q > 0) {
+      int width = std::atoi(t.substr(0, q).c_str());
+      if (width > 0 && width < 64) c |= ~((uint64_t(1) << width) - 1), v &= (uint64_t(1) << width) - 1;
+    }
+    care = static_cast<uint32_t>(c);
+    value = static_cast<uint32_t>(v);
+    return wild;
+  }
   HStmtId caseStmt(NodeId n, Ctx& c) {
     std::span<const uint32_t> parts = ast_.list(n);
     auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
-    if (c_.ts.kind(ast_.mainToken(n)) != TK::KwCase || parts.empty()) {   // casex, casez: digital
+    TK caseKind = c_.ts.kind(ast_.mainToken(n));
+    if ((caseKind != TK::KwCase && c_.language != Language::VerilogAMS) || parts.empty()) {   // casex, casez: Verilog-AMS (Annex C)
       unimplemented(n);
       return err();
     }
@@ -3338,6 +3379,20 @@ class Analyzer {
       std::span<const uint32_t> exprs = ast_.list(item);
       HExprId cond;
       for (size_t k = 0; k + 1 < exprs.size(); ++k) {
+        uint32_t care = 0, want = 0;
+        if (caseKind != TK::KwCase && wildcardLabel(NodeId(exprs[k]), caseKind == TK::KwCasex, care, want)) {
+          // casez / casex: the label's z (and ?) digits, in casex also its x digits, match any
+          // bit of the two-state selector (IEEE 1364-2005 9.5.1).
+          if (!bad && m_.type(selector) != Type::Integer) {
+            c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(parts[0]))).arg("an integer").arg(aType(m_.type(selector))).label("the selector of a casex/casez with don't-care labels");
+            bad = true;
+          }
+          if (bad) continue;
+          HExprId masked = add(HOp::BitAnd, Type::Integer, add(HOp::VarRef, Type::Integer, temp, 0, n).v, intImm(static_cast<int32_t>(care), n).v, NodeId(exprs[k]));
+          HExprId eq = add(HOp::CmpEq, Type::Integer, masked.v, intImm(static_cast<int32_t>(want & care), n).v, NodeId(exprs[k]));
+          cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, NodeId(exprs[k])) : eq;
+          continue;
+        }
         HExprId match = expr(NodeId(exprs[k]), c);
         HExprId eq = bad ? errorExpr(n) : equal(add(HOp::VarRef, m_.vars[temp].type, temp, 0, n), match, NodeId(exprs[k]));
         bad = bad || isError(eq);

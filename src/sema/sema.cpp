@@ -795,6 +795,7 @@ class Analyzer {
           case HOp::Neg:
           case HOp::BitNot: return shapeOf(HExprId(m_.a(e)));
           case HOp::Const: return 32 | kSignedShape | kUnsizedShape;
+          case HOp::ParamRef: return m_.params[m_.a(e)].longShape ? m_.params[m_.a(e)].longShape : 32 | kSignedShape;
           default: return 32 | kSignedShape;
         }
       case Type::Long:
@@ -943,6 +944,7 @@ class Analyzer {
       case NodeKind::Unary: {
         HOp op = kUnaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
         if (op == HOp::Error) {   // a reduction operator: operators.def has no HIR operation for it
+          if (c.mode == Ctx::Constant) return reductionExpr(n, c);   // a parameter's value (LRM 4.2.10: not inside an analog block)
           unimplemented(n);
           return errorExpr(n);
         }
@@ -1108,6 +1110,35 @@ class Analyzer {
     }
     unimplemented(n);
     return errorExpr(n);
+  }
+
+  // A reduction operator in a constant expression (LRM 4.2.10, 1364 5.1.11): &, ~&, |, ~|,
+  // ^, ~^, ^~ of the bits of an integer of its own width; the result is one bit.
+  HExprId reductionExpr(NodeId n, Ctx& c) {
+    TK tok = c_.ts.kind(ast_.mainToken(n));
+    HExprId x = literalAsInt(expr(ast_.lhsNode(n), c));
+    if (isError(x) || !numeric(x)) return errorExpr(n);
+    if (m_.type(x) == Type::Real) {
+      c_.diags.report(DiagId::SemaTypeMismatch, span(ast_.lhsNode(n))).arg("an integer").arg("a real").label("a reduction operator takes the bits of an integer");
+      return errorExpr(n);
+    }
+    uint32_t w = shapeOf(x) & 0xffff;
+    HExprId bits = toLong(x, std::min<uint32_t>(w, 64));   // zero-extended from its width
+    HExprId zero = longConst(0, 64, n);
+    auto cmp = [&](HOp op, HExprId a, HExprId b) { return add(HOp::Cvt, Type::Integer, add(op, Type::Long, a.v, b.v, n).v, 0, n); };
+    HExprId r;
+    if (tok == TK::Pipe || tok == TK::TildePipe) {
+      r = cmp(HOp::CmpNe, bits, zero);
+    } else if (tok == TK::Amp || tok == TK::TildeAmp) {
+      int64_t all = w >= 64 ? -1 : static_cast<int64_t>((uint64_t(1) << w) - 1);
+      r = cmp(HOp::CmpEq, bits, longConst(all, 64, n));
+    } else {   // parity: fold the halves together
+      HExprId v = bits;
+      for (int k : {32, 16, 8, 4, 2, 1}) v = add(HOp::BitXor, Type::Long, v.v, add(HOp::Shr, Type::Long, v.v, longConst(k, 64, n).v, n).v, n);
+      r = cmp(HOp::CmpNe, add(HOp::BitAnd, Type::Long, v.v, longConst(1, 64, n).v, n), zero);
+    }
+    if (tok == TK::TildeAmp || tok == TK::TildePipe || tok == TK::TildeCaret || tok == TK::CaretTilde) r = add(HOp::LogNot, Type::Integer, r.v, 0, n);
+    return fold(r);
   }
 
   // ---- nature attributes of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units -----
@@ -1463,7 +1494,7 @@ class Analyzer {
       if (c.mode != Ctx::Digital &&   // EXTEND: digital code needs its own shift and case equality (x and z)
           (tok == TK::Shl || tok == TK::Shr || tok == TK::AShl || tok == TK::AShr || tok == TK::TildeCaret || tok == TK::CaretTilde || tok == TK::CaseEq || tok == TK::CaseNe)) {
         HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
-        if ((tok == TK::AShl || tok == TK::AShr) && c_.language == Language::VerilogA) {   // LRM Annex C: not in Verilog-A
+        if ((tok == TK::AShl || tok == TK::AShr) && c_.language == Language::VerilogA && c.mode != Ctx::Constant) {   // LRM 4.2.11: not in an analog block (a parameter's value may)
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`").arg("Verilog-A")
               .label("an arithmetic shift is Verilog-AMS").help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
           return errorExpr(n);
@@ -4421,6 +4452,8 @@ class Analyzer {
   }
 
   bool localGroup_ = false;   // paramDecl: the group is `localparam`
+  uint32_t rangeWidth_ = 0;   // paramDecl: the group's `[msb:lsb]` width (0: none)
+  bool rangeSigned_ = false;  // ... and `signed`
   bool paramInit_ = false;    // paramDecl: converting a parameter's default
   void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
@@ -4488,8 +4521,21 @@ class Analyzer {
         c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg(aType(p.type)).arg("a string").label("the default of a numeric parameter");
         init = errorExpr(v.init());
       }
+      if (rangeWidth_ && p.type == Type::Integer && !isError(init) && m_.type(init) != Type::String) {
+        // A ranged parameter: the value at the range's width (zero- or sign-extended).
+        uint32_t shape = rangeWidth_ | (rangeSigned_ ? kSignedShape : 0);
+        HExprId x = m_.type(init) == Type::Real ? toInt(init) : init;
+        HExprId wide = norm(toLong(x, shape), shape);
+        if (rangeWidth_ > 32) {
+          p.type = Type::Long;
+          init = wide;
+        } else {
+          init = fold(add(HOp::Cvt, Type::Integer, wide.v, 0, m_.nodeOf(init)));
+        }
+        p.longShape = shape;
+      }
       p.init = toType(init, p.type);
-      if (p.type == Type::Long) p.longShape = shapeOf(init);
+      if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
       p.local = localGroup_;
       if (constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
       p.values.push_back(p.value);
@@ -4947,6 +4993,8 @@ class Analyzer {
             break;
           }
           TK typeTok = TK::Eof;
+          rangeWidth_ = 0;
+          rangeSigned_ = false;
           for (uint32_t pc : ast_.list(n)) {
             NodeId pn(pc);
             if (ast_.kind(pn) == NodeKind::ParamDecl) {
@@ -4962,7 +5010,17 @@ class Analyzer {
               TK k = c_.ts.kind(ast_.mainToken(pn));
               typeTok = k == TK::KwTime ? TK::KwInteger : k == TK::KwRealtime ? TK::KwReal : k;
             } else if (ast_.kind(pn) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(pn)) == TK::KwSigned && typeTok == TK::Eof && c_.language != Language::Verilog) {
-              typeTok = TK::KwInteger;   // `parameter signed p = 5`: a signed integer (EXTEND: with a range, its width)
+              typeTok = TK::KwInteger;   // `parameter signed p = 5`: a signed integer
+              rangeSigned_ = true;
+            } else if (ast_.kind(pn) == NodeKind::Range && (typeTok == TK::Eof || typeTok == TK::KwInteger) && c_.language != Language::Verilog) {
+              // `parameter [7:0] p` (1364 12.2): an integer of the range's width, unsigned
+              // unless `signed`; its value is reduced to that width.
+              int64_t l = 0, r = 0;
+              if (genvarValue(ast_.lhsNode(pn), l) && genvarValue(ast_.rhsNode(pn), r)) {
+                uint64_t w = static_cast<uint64_t>(l > r ? l - r : r - l) + 1;
+                if (w > 64) unimplemented(pn);   // EXTEND: integers of more than 64 bits
+                else rangeWidth_ = static_cast<uint32_t>(w), typeTok = TK::KwInteger;
+              }
             } else {
               unimplemented(pn);   // signed, a range, time, realtime
             }

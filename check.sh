@@ -5,14 +5,16 @@
 #   ./check.sh --sanitize   the same under AddressSanitizer + UndefinedBehaviorSanitizer
 #   ./check.sh --bless      also rewrite the expectation files from the current output
 #                           (then review `git diff tests/` like any other change)
+#   VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh
+#                           another compiler, in a build directory of its own
 set -e
 cd "$(dirname "$0")"
-dir=build
+dir=${VAMS_BUILD_DIR:-build}
 cmake_args="-DCMAKE_BUILD_TYPE=Release"
 bless=""
 for arg in "$@"; do
   case "$arg" in
-    --sanitize) dir=build-sanitize; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
+    --sanitize) dir=${VAMS_BUILD_DIR:-build-sanitize}; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
     --bless) bless="--bless" ;;
     *) echo "usage: ./check.sh [--sanitize] [--bless]"; exit 2 ;;
   esac
@@ -29,9 +31,10 @@ echo "== unit tests (unittests/)"
 echo "== test suites (tests/)"
 "$dir/vamsc-test" --root . $bless
 
-echo "== compiled programs against the interpreter (vamsc-test --exe-vs-run)"
+echo "== compiled programs and libraries against the interpreter (vamsc-test --exe-vs-run)"
 # One digital kernel, one set of analog operators: every source that runs prints the same
-# through `vamsc --emit=exe` as through `vamsc --run`.
+# through `vamsc --emit=exe` as through `vamsc --run`; an analog testbench also through the
+# contract library and the OSDI library of the same source (`./model --device=lib|osdi:...`).
 "$dir/vamsc-test" --exe-vs-run --root .
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"

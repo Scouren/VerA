@@ -58,8 +58,9 @@ per node and sparse Jacobians):
   the runner sees the point form's unknowns, nets then branch flows;
 * `$mfactor`: both libraries scale every row (LRM 6.3.6), the runner's device does not:
   the rows are divided by it again;
-* a parameter the compiled code does not read (`VAMS_PARAM_SHAPE`) is not set: the
-  libraries refuse a card that changes it, the program's own model ignores it;
+* a parameter the compiled code does not read (`VAMS_PARAM_SHAPE`) is given as its
+  default: the libraries refuse a card that changes it, the program's own model ignores
+  its value; it still counts as given (`$param_given`);
 * a refused card is reported in the program's words (`error[VA0403]: value ... is outside
   its declared range ...`).
 
@@ -85,15 +86,22 @@ static iterates. New rule (runtime/vams_osdi.c): an evaluation with `CALC_OP` (t
 simulator asks for the operating-point variables, which it does at an accepted solution;
 the flag's meaning is UNCONFIRMED, U1) is an accepted point: its display text goes to
 `osdi_log` at `LOG_LVL_DISPLAY`, its run-time warnings at `LOG_LVL_WARN`, and its state
-is committed. An instance that has seen one commits only there; one that has not keeps
-VerA's rule. Also: `$debug` text goes to `osdi_log` at `LOG_LVL_DEBUG` at every
+is committed. An instance that has seen one, or whose `setup_instance` got the simparam
+`vamsc_calc_op_accepts` = 1 (so that the first point is not committed iterate by iterate),
+commits only there; one that has not keeps VerA's rule. A `CALC_OP` evaluation at the
+point of the last evaluation (same unknowns, time, flags and state vectors) is not run
+again: that evaluation is the accepted one (a repeat would run `$fopen`, `$random`, file
+writes once more). `$simparam("iteration")` is the simulator's `iteration` simparam when
+it publishes one (else 1). The simparams are published to every model that has the
+run-time library (its `$simparam$str("module")`, `"path"`). Also: `$debug` text goes to `osdi_log` at `LOG_LVL_DEBUG` at every
 evaluation; a failed evaluation logs the runner's words for it (`LOG_LVL_FATAL`); until
 a point is committed the variables that keep their value start from their declared
 initial values (`state_init`), not from the simulator's zeroed state vectors; with
 `CALC_OP` commits `$initial_step` holds for every iterate of the first point.
 
 `OsdiDevice` evaluates the runner's points with the analysis flags (`ANALYSIS_DC`, `_IC`,
-`_TRAN`, ...) and every `CALC_*` residual and Jacobian flag, reads the results with
+`_TRAN`, ...), every `CALC_*` residual and Jacobian flag, the runner's simparams plus
+`iteration` and `vamsc_calc_op_accepts`, reads the results with
 `load_residual_*` and `load_jacobian_*` (one dense matrix slot per entry), keeps the
 state vectors (`prev_state`/`next_state`, committed at accept), and at each accepted
 point evaluates once more with `CALC_OP`. What the library logs goes into the transcript
@@ -111,6 +119,16 @@ as it arrives.
 | `$simparam$str("analysis_name")`, the `(at t = ...)` of `$finish` and severity tasks | no field in `OsdiSimInfo` |
 | no domain errors | no host field (OSDI evaluations give NaN, as SPICE devices do) |
 | `$fatal` versus a failed evaluation | both are `EVAL_RET_FLAG_FATAL`; the adapter tells them apart by the log text |
+| a `$discontinuity(-1)` veto | `EVAL_RET_FLAG_LIM` (not converged); without limiting the adapter reads it as the veto |
+| an OSDI device needs its ports as its first nets, and analog disciplines on every net | VA0902 at `--emit=osdi` (a net declared between two ports; a digital net in a mixed module) |
+| `ac_stim` and the noise sources are small-signal sources | as in the contract library (below) |
+
+### What both libraries do differently from the runner (rules of `--device=lib` too)
+
+| Rule | Why |
+|---|---|
+| `ac_stim(...)` is 0 in every large-signal evaluation, also in an `//! analysis ac` run | in a library it is a small-signal source (`ac_stim()` of the contract, an auxiliary column of the node form); the reference runner, which has no small-signal analysis, evaluates it as a value |
+| an integer `%` by zero whose result nobody reads is not an error | the optimised AMIR has dropped it (dead code); the same for the executable (`modulo_integer_unused_zero.va`): the AMIR passes must keep an operation that can fail |
 
 ### Comparing
 
@@ -155,4 +173,4 @@ digital_vpi.cpp (vpi2's) plus the image (here); not done.
 | `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--testbench-device` |
 | `src/driver/compilation.cpp` | `--testbench-device` takes every analog module |
 | `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb |
-| `check.sh` | (see M4) |
+| `check.sh` | `VAMS_BUILD_DIR` (another compiler in a build directory of its own); the exe-vs-run step names the libraries |

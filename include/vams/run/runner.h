@@ -19,5 +19,9 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
 // Loads the VPI applications of `--vpi` (once) and runs their startup routines; an analog
 // run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
 bool loadVpiApplications(const Options& options, std::string& err);
+// The module the testbench runs (an index into c.hir.modules, SIZE_MAX: none): a root of the
+// elaborated hierarchy; the last one with analog behaviour that has every net the testbench
+// biases, sweeps or waves, else the last one with analog behaviour, else the last one.
+size_t testbenchModule(const Compilation& c, const Testbench* tb);
 
 }  // namespace vams

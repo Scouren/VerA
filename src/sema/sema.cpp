@@ -1951,22 +1951,18 @@ class Analyzer {
   bool defaultDiscipline(HNet& net) {
     if (net.discipline.valid() || (net.kind != NetKind::Unknown && net.kind != NetKind::Wire) || !net.node.valid()) return false;
     uint32_t tok = ast_.mainToken(net.node);
-    std::string unqualified, wire;
-    bool any = false;
-    for (const TokenStream::Mark& mk : c_.ts.marks) {
-      if (mk.token > tok) break;
-      if (mk.kind == TokenStream::Mark::Resetall || (mk.kind == TokenStream::Mark::DefaultDiscipline && mk.a < 0)) {
-        unqualified.clear(), wire.clear();
-      } else if (mk.kind == TokenStream::Mark::DefaultDiscipline && static_cast<size_t>(mk.a) < c_.ts.markTexts.size() &&
-                 (mk.b < 0 || static_cast<size_t>(mk.b) < c_.ts.markTexts.size())) {
-        const std::string& d = c_.ts.markTexts[static_cast<size_t>(mk.a)];
-        if (mk.b < 0) unqualified = d;
-        else if (c_.ts.markTexts[static_cast<size_t>(mk.b)] == "wire") wire = d;
-        any = true;
+    std::string_view netType;   // the net type keyword of its declaration (`tri q;`), if any
+    if (net.kind == NetKind::Wire && m_.node.valid())
+      for (uint32_t item : ast_.list(m_.node)) {
+        NodeId w = unwrap(NodeId(item));
+        if (ast_.kind(w) != NodeKind::WireDecl || !isKeyword(c_.ts.kind(ast_.mainToken(w)))) continue;
+        for (uint32_t x : ast_.list(w))
+          if ((ast_.kind(NodeId(x)) == NodeKind::Ident || ast_.kind(NodeId(x)) == NodeKind::Declarator) && sym(ast_.mainToken(NodeId(x))) == net.name) {
+            netType = kTokenInfo[idx(c_.ts.kind(ast_.mainToken(w)))].spelling;
+            tok = ast_.mainToken(w);
+          }
       }
-    }
-    if (!any) return false;
-    const std::string& name = net.kind == NetKind::Wire ? (wire.empty() ? unqualified : wire) : (unqualified.empty() ? wire : unqualified);
+    std::string name = defaultDisciplineAt(c_.ts, tok, net.kind == NetKind::Wire ? (netType.empty() ? std::string_view("wire") : netType) : std::string_view());
     if (name.empty()) return false;
     const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(name));
     if (!d) return false;
@@ -3329,6 +3325,12 @@ class Analyzer {
             continue;
           }
         }
+      }
+      // A hierarchical name in a connect module no rule inserted (LRM 7.6): the module is no
+      // part of the elaborated design, so the name names nothing and the access is never
+      // evaluated (0).
+      if (ast_.kind(a) == NodeKind::Member && m_.node.valid() && ast_.mainToken(m_.node) > 0 && c_.ts.kind(ast_.mainToken(m_.node) - 1) == TK::KwConnectmodule) {
+        return add(HOp::Const, Type::Real, c_.pool.getReal(0.0).v, 0, n);
       }
       if (ast_.kind(a) != NodeKind::Ident) {
         ok = false;
@@ -5598,7 +5600,9 @@ class Analyzer {
           break;
         }
         case NodeKind::WireDecl:
-          if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire) {   // tri, wand, supply0, ...
+          if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire &&
+              (c_.language != Language::VerilogAMS || !isKeyword(c_.ts.kind(mainTok)) ||
+               defaultDisciplineAt(c_.ts, mainTok, kTokenInfo[idx(c_.ts.kind(mainTok))].spelling).empty())) {   // tri, wand, supply0, ... without a `default_discipline for them
             unimplemented(n);
             break;
           }

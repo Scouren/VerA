@@ -106,6 +106,7 @@ struct DeclInfo {
   bool mergedWreal = false;      // a `wire` or `tri` joined to a wreal port: it is a wreal (LRM 3.7:1001)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
+  uint32_t netDeclTok = 0;       // the main token of its net declaration (`wire p;`), if any
 };
 
 struct DigitalEventUse {         // a digital event in an analog event control
@@ -258,6 +259,7 @@ struct Splitter {
   // ---- declarations of a module ----
   void declare(ModuleInfo& m, uint32_t nameTok, DeclInfo d) {
     std::string name = text(nameTok);
+    if (d.node && (kind(d.node) == NodeKind::NetDecl || kind(d.node) == NodeKind::WireDecl)) d.netDeclTok = mainTok(d.node);
     auto it = m.decls.find(name);
     if (it == m.decls.end()) {
       d.tok = nameTok;
@@ -271,6 +273,7 @@ struct Splitter {
       e.node = d.node;
     }
     if (!d.discipline.empty()) e.discipline = d.discipline;
+    if (d.netDeclTok) e.netDeclTok = d.netDeclTok;
     e.port = e.port || d.port;
     e.vector = e.vector || d.vector;
     e.array = e.array || d.array;
@@ -691,7 +694,15 @@ struct Splitter {
 
   // A real-valued net (LRM 3.7): `wreal` is no discipline of the design.
   bool isWreal(const DeclInfo& d) const { return d.kind == DeclInfo::Net && d.discipline == "wreal" && !disciplines.count("wreal"); }
-  Domain netDomain(const DeclInfo& d) const { return d.discipline.empty() ? Domain::None : domainOf(d.discipline); }
+  // A net declared without a discipline takes the `default_discipline in force (Verilog-AMS 10.2).
+  Domain netDomain(const DeclInfo& d) const {
+    if (!d.discipline.empty()) return domainOf(d.discipline);
+    if (d.kind != DeclInfo::Net || d.tok == 0) return Domain::None;
+    std::string_view netType;   // the keyword of its net declaration (`wire p;`, `tri q;`), if any
+    if (d.netDeclTok && isKeyword(ts.kind(d.netDeclTok))) netType = kTokenInfo[static_cast<size_t>(ts.kind(d.netDeclTok))].spelling;
+    std::string def = defaultDisciplineAt(ts, d.tok, netType);
+    return def.empty() ? Domain::None : domainOf(def);
+  }
   // A variable that a digital process assigns, or a net that is not continuous: what an
   // analog block reads of it is a digital value.
   bool discreteRead(const DeclInfo& d) const {
@@ -2049,10 +2060,30 @@ struct Splitter {
 
 namespace {
 // Digital content: what only the digital half gives meaning to.
+// A `wire q;` (or tri, ...) that a continuous `default_discipline makes an analog net
+// (Verilog-AMS 10.2) is no digital content.
+bool continuousByDefault(const Compilation& c, uint32_t wireDecl) {
+  const Ast& ast = c.ast;
+  uint32_t kw = ast.mainToken(NodeId(wireDecl));
+  if (!isKeyword(c.tokens.kind(kw))) return false;
+  std::string def = defaultDisciplineAt(c.tokens, kw, kTokenInfo[static_cast<size_t>(c.tokens.kind(kw))].spelling);
+  if (def.empty()) return false;
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+    if (ast.kind(n) != NodeKind::DisciplineDecl || identName(tokenText(c.tokens, c.sm, ast.mainToken(n))) != def) continue;
+    for (uint32_t a : ast.list(n))
+      if (ast.kind(NodeId(a)) == NodeKind::DisciplineItem && c.tokens.kind(ast.mainToken(NodeId(a))) == TK::KwDomain) return c.tokens.kind(ast.lhs(NodeId(a))) != TK::KwDiscrete;
+    return true;   // no domain: continuous (3.6.2)
+  }
+  return false;
+}
+
 bool digitalContent(const Compilation& c) {
   const Ast& ast = c.ast;
   for (uint32_t i = 1; i < ast.size(); ++i) {
     NodeKind k = ast.kind(NodeId(i));
+    if (k == NodeKind::WireDecl && continuousByDefault(c, i)) continue;
     if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) return true;
     if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) return true;
   }

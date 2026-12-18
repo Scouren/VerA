@@ -41,6 +41,27 @@ struct TokenStream {
 };
 
 std::string_view tokenText(const TokenStream& ts, const SourceManager& sm, uint32_t tok);
+// `default_discipline (Verilog-AMS 10.2) in force at token `tok` for a net of net type
+// `netType` ("wire", "tri", ...; empty: declared without one): the default qualified by that
+// net type, else the unqualified one; "" if none. The bare directive and `resetall clear all.
+inline std::string defaultDisciplineAt(const TokenStream& ts, uint32_t tok, std::string_view netType) {
+  std::string unqualified, qualified;
+  std::vector<std::pair<std::string, std::string>> byType;
+  for (const TokenStream::Mark& mk : ts.marks) {
+    if (mk.token > tok) break;
+    if (mk.kind == TokenStream::Mark::Resetall || (mk.kind == TokenStream::Mark::DefaultDiscipline && mk.a < 0)) {
+      unqualified.clear();
+      byType.clear();
+    } else if (mk.kind == TokenStream::Mark::DefaultDiscipline && static_cast<size_t>(mk.a) < ts.markTexts.size()) {
+      if (mk.b < 0) unqualified = ts.markTexts[static_cast<size_t>(mk.a)];
+      else if (static_cast<size_t>(mk.b) < ts.markTexts.size()) byType.emplace_back(ts.markTexts[static_cast<size_t>(mk.b)], ts.markTexts[static_cast<size_t>(mk.a)]);
+    }
+  }
+  for (const auto& [type, disc] : byType)
+    if (type == (netType.empty() ? std::string_view("wire") : netType)) qualified = disc;
+  if (netType.empty()) return unqualified.empty() ? qualified : unqualified;
+  return qualified.empty() ? unqualified : qualified;
+}
 uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm);
 void dumpTokenStream(const TokenStream& ts, const SourceManager& sm, std::string& out);
 

@@ -198,12 +198,16 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     runDiags = DiagSink(&c.options.diag);
   };
 
-  // The analog module: the last top of the analog program.
+  // The analog module: the last top of the analog program (not a connect module no rule
+  // inserted: it is placed by insertion, never run on its own, LRM 7.6).
   size_t top = SIZE_MAX;
   for (const InstanceNode& node : c.elab.nodes) {
     if (node.parent != kNone32) continue;
     for (size_t i = 0; i < c.hir.modules.size(); ++i)
-      if (c.hir.modules[i].name == node.moduleName) top = i;
+      if (c.hir.modules[i].name == node.moduleName) {
+        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 && c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule) continue;
+        top = i;
+      }
   }
   if (!md.analogModules || top == SIZE_MAX) {
     // A digital design: the digital half alone.

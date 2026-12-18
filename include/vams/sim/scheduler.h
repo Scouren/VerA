@@ -55,6 +55,14 @@ class Scheduler {
     return r;
   }
 
+  // Whether the slot at `time` still holds an event (the VPI's current time queue, 26.6.39 c).
+  bool holds(uint64_t time) const {
+    auto it = queue_.find(time);
+    if (it == queue_.end()) return false;
+    const Slot& s = it->second;
+    return !s.active.empty() || !s.inactive.empty() || !s.nba.empty() || !s.postponed.empty();
+  }
+
   // Runs the slots up to and including time `limit` (all of them: UINT64_MAX).
   template <class Client>
   void run(Client& client, uint64_t limit = UINT64_MAX) {

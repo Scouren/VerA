@@ -185,6 +185,8 @@ so a rejected iteration or step needs no explicit revert.
 | `calln $analog_initial$` (analog3) | the guard of `analog initial` (LRM 5.2.1): 1 until the first accepted point after `reset()` or after a new card (`Device::bind`), else 0. Sema wraps each analog initial block as `if ($analog_initial$) body` and puts these blocks, in source order, before every analog block | `AmirMachine::analogInitialPending` (set by `reset()` and `AmirDevice::bind`, cleared by `accept()`) | - | interpreter (`AmirMachine::Impl`, `Builtin::AnalogInitial`) |
 | `systask` with `ir::kInitialTask` in `flags` (analog3) | a task inside an analog initial block: `$finish`, `$stop` and the severity tasks report `(at initialization)` in place of the time (LRM 9.7.1, 9.7.3) | - | - | the interpreter sets `vams_ctx::reportAt = "initialization"` around the call |
 
+| `callop $str$repeat, (s, n), S` (Impure, analog3) | `{n{s}}` with a run-time count: s repeated n times, "" for n <= 0 | the `vams_ctx` (the result is interned) | - | `vams_sys_str_repeat` (table `runtimeFn`) |
+
 ### Parameter set-up code
 
 `AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,

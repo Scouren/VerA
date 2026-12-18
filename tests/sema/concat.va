@@ -1,0 +1,20 @@
+//@ stage: sema
+// Concatenation rules (LRM 4.2.12, 4.2.13).
+`include "disciplines.vams"
+module concat_rules(p);
+  inout p;
+  electrical p;
+  real x;
+  integer k;
+  string s;
+  analog begin
+    k = {1, 4'b0101};                       //~ ERROR VA0633
+    k = {-1{4'd3}};                         //~ ERROR VA0633
+    k = {x};                                //~ ERROR VA0633
+    k = {{0{1'b1}}};                        //~ ERROR VA0633
+    k = {k{4'd3}};                          //~ ERROR VA0633
+    s = {x{"a"}};                           //~ ERROR VA0633
+    I(p) <+ s == "";
+    I(p) <+ V(p);
+  end
+endmodule

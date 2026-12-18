@@ -1,3 +1,8 @@
 # Sources whose compiled program (`vamsc --emit=exe`) does not print what `vamsc --run`
 # prints, with the reason. `vamsc-test --exe-vs-run` (check.sh) fails on any other
 # difference, and on a line here whose source no longer differs.
+# The library routes (`./model --device=lib:...` / `--device=osdi:...`, runtime/vams_tb_lib.cpp)
+# are listed with a `lib:` / `osdi:` prefix; the rules of OSDI are in docs/notes/backend-lib.md.
+osdi:tests/run/branches.va       an OSDI device needs its ports as its first nets (`g` is declared before port `b`): VA0902
+osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
+osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens

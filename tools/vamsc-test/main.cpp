@@ -1398,6 +1398,32 @@ int kernelVsMachineMain(std::vector<std::string> args) {
 // ask for an --emit only compiles. tests/exe_vs_run.known lists the sources known to
 // differ, one per line with the reason; a listed source that no longer differs fails too
 // (the list is kept exact).
+// A transcript with the text of each point (what the model printed, the warnings) moved
+// behind the point's numbers, where an OSDI host prints it (runtime/vams_tb_lib.cpp).
+static std::string osdiOrder(const std::string& t) {
+  std::string out, numbers, text;
+  auto flush = [&] {
+    out += numbers + text;
+    numbers.clear(), text.clear();
+  };
+  size_t at = 0;
+  while (at < t.size()) {
+    size_t end = t.find('\n', at);
+    std::string line = t.substr(at, end == std::string::npos ? std::string::npos : end + 1 - at);
+    at = end == std::string::npos ? t.size() : end + 1;
+    if (line.starts_with("--- point") || line.starts_with("=== ")) {
+      flush();
+      out += line;
+    } else if (line.starts_with("  x[") || line.starts_with("  t = ") || line.starts_with("  res[") || line.starts_with("    d res[")) {
+      numbers += line;
+    } else {
+      text += line;
+    }
+  }
+  flush();
+  return out;
+}
+
 static int exeVsRunMain(const std::string& self, const Config& cfg) {
   fs::path vamsc = fs::absolute(fs::path(self).parent_path() / "vamsc");
   if (chdir(cfg.root.c_str()) != 0 || !fs::exists("tests")) {
@@ -1459,27 +1485,52 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     int status = exitStatus(std::system(std::format("cd {} && {} --emit=exe -o model {} > out.txt 2> err.txt", quote(exeDir.string()), common, file).c_str()));
     if (status == 0) status = exitStatus(std::system(std::format("cd {} && ./model{} > out.txt 2> err.txt", quote(exeDir.string()), params).c_str()));
     std::string exeOut = readFile(exeDir / "out.txt"), exeErr = readFile(exeDir / "err.txt");
-    bool equal = status == runStatus && exeOut == runOut && exeErr == runErr;
-    auto k = known.find(name);
-    if (equal) {
-      ++same;
-      if (k != known.end()) {
-        ++stale;
-        std::cout << "STALE " << name << ": listed in tests/exe_vs_run.known, but the program and --run agree now (remove the line)\n";
+    // One comparison: `via` is "" for the program's own model, "lib:" / "osdi:" for the
+    // library routes; a known difference is listed under that prefix and the source's name.
+    auto judge = [&](const std::string& via, int st, const std::string& o, const std::string& e, const std::string& runO, const std::string& what) {
+      bool equal = st == runStatus && o == runO && e == runErr;
+      auto k = known.find(via + name);
+      if (equal) {
+        ++same;
+        if (k != known.end()) {
+          ++stale;
+          std::cout << "STALE " << via << name << ": listed in tests/exe_vs_run.known, but " << what << " and --run agree now (remove the line)\n";
+        }
+        return;
       }
-      continue;
+      if (k != known.end()) {
+        ++expected;
+        return;
+      }
+      ++differ;
+      auto head = [](const std::string& s) { return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s; };
+      std::cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
+    };
+    judge("", status, exeOut, exeErr, runOut, "compiled program");
+    // The two libraries of the same source (an analog testbench only: a Verilog design has
+    // no library route), loaded by the program with --device and driven through the device
+    // contract and through OSDI. Through OSDI the text of a point is printed when the
+    // library logs it, after the point's numbers: both transcripts are compared with each
+    // point's text moved behind its numbers (osdiOrder).
+    if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) continue;
+    for (const char* kind : {"lib", "osdi"}) {
+      std::string lib = std::string(kind) == "lib" ? "libmodel.so" : "model.osdi";
+      int st = exitStatus(std::system(std::format("cd {} && {} --emit={} --testbench-device -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common,
+                                                  std::string(kind) == "lib" ? "shared" : "osdi", lib, file)
+                                          .c_str()));
+      std::string lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
+      if (st != 0 && (lo + le).find("the digital half of a mixed-signal design") != std::string::npos) continue;   // a split design: no library route
+      if (st == 0) {
+        st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, kind, lib).c_str()));
+        lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
+      }
+      bool osdi = std::string(kind) == "osdi";
+      judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, std::string("the program through --device=") + kind);
     }
-    if (k != known.end()) {
-      ++expected;
-      continue;
-    }
-    ++differ;
-    auto head = [](const std::string& s) { return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s; };
-    std::cout << std::format("DIFF  {}\n--- compiled program (status {})\n{}{}--- vamsc --run (status {})\n{}{}", name, status, head(exeOut), head(exeErr), runStatus,
-                             head(runOut), head(runErr));
   }
   fs::remove_all(scratch);
-  std::cout << std::format("exe vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected, skipped);
+  std::cout << std::format("exe, lib, osdi vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected,
+                           skipped);
   return differ || stale ? 1 : 0;
 }
 

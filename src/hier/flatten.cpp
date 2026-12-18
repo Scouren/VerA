@@ -2332,7 +2332,7 @@ namespace {
 // An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
 // testbench, so it is elaborated with the same values (backend-digital hook).
 void addTestbenchOverrides(Compilation& c) {
-  if (!(c.options.run || c.options.emit == EmitKind::Executable) || !c.root.valid()) return;
+  if (!(c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice) || !c.root.valid()) return;
   std::vector<std::pair<std::string, double>> values;
   if (auto tb = parseTestbench(c.sm.text(c.root)))
     for (const TbParam& p : tb->params)

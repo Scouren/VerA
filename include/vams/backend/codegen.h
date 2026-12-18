@@ -59,6 +59,9 @@ struct CodegenOptions {
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
+  bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`
+                                 // testbench sees it (structural `//! param` values, every analog module, contributions or not),
+                                 // for a host that runs that testbench through the library (`./model --device=lib:...`)
 };
 
 struct TargetInfo {

@@ -75,6 +75,8 @@ typedef struct vams_dev_instance {
   double t_accepted, t_eval, retry_at, breakpoint, bound_step;
   vams_step step;
   vams_env env;
+  char failure[320];             /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */
+  char report_at[160], analysis_name[96]; /* set_where (ABI 8) */
 } vams_dev_instance;
 
 typedef struct vams_dev_card {

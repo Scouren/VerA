@@ -26,12 +26,49 @@
 #include "vams/sim/testbench.h"
 #include "vams_model.h"
 #include "vams_sim.h"
+#include "vams_tb_device.h"
+
+namespace vams::tb {
+
+bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report) {
+  const uint32_t n = m->num_params;
+  card.values.assign(m->param_defaults, m->param_defaults + n);
+  card.texts.assign(n, std::string());
+  card.given.assign(n + 1, 0);
+  card.mfactor = 1.0;
+  for (const ParamSetting& s : settings)
+    if (s.name == "$mfactor") card.mfactor = s.value;   // through `aliasparam m = $mfactor` (AmirDevice::bind)
+  for (const ParamSetting& s : settings)
+    for (uint32_t i = 0; i < n; ++i) {
+      if (s.name != m->param_names[i]) continue;
+      if (s.isString != (params[i].type == DeviceParam::String)) {
+        report += "error: parameter `" + s.name + "` takes " + (params[i].type == DeviceParam::String ? "a string" : "a number") + "\n";
+        return false;
+      }
+      if (s.isString) card.texts[i] = s.text;
+      else if (params[i].type == DeviceParam::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+        card.values[i] = s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
+                         : std::isnan(s.value)                                     ? 0.0
+                                                                                   : std::clamp(std::round(s.value), -2147483648.0, 2147483647.0);
+      else card.values[i] = s.value;
+      card.given[i] = 1;
+    }
+  return true;
+}
+
+std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v) {
+  const vams_param_info& r = m->param_info[i];
+  std::string shown = params[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : formatShortest(v);
+  return "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
+         formatShortest(r.lo) + ":" + formatShortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
+}
+
+}  // namespace vams::tb
 
 namespace {
 
 using namespace vams;
 
-std::string shortest(double v) { return formatShortest(v); }
 vams_str view(const std::string& s) { return vams_str{s.data(), s.size()}; }
 std::string text(vams_str s) { return std::string(s.ptr ? s.ptr : "", s.len); }
 
@@ -113,27 +150,12 @@ class CompiledDevice final : public Device {
   // exactly its own, and other dependent defaults keep their default-card values.
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
     const uint32_t n = m_->num_params;
-    std::vector<double> values(m_->param_defaults, m_->param_defaults + n);
-    std::vector<std::string> texts(n);
-    std::vector<uint8_t> given(n + 1, 0);
-    env_.mfactor = 1.0;
-    for (const ParamSetting& s : settings)
-      if (s.name == "$mfactor") env_.mfactor = s.value;   // through `aliasparam m = $mfactor` (AmirDevice::bind)
-    for (const ParamSetting& s : settings)
-      for (uint32_t i = 0; i < n; ++i) {
-        if (s.name != m_->param_names[i]) continue;
-        if (s.isString != (params_[i].type == DeviceParam::String)) {
-          report += "error: parameter `" + s.name + "` takes " + (params_[i].type == DeviceParam::String ? "a string" : "a number") + "\n";
-          return false;
-        }
-        if (s.isString) texts[i] = s.text;
-        else if (params_[i].type == DeviceParam::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
-          values[i] = s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
-                      : std::isnan(s.value)                                     ? 0.0
-                                                                                : std::clamp(std::round(s.value), -2147483648.0, 2147483647.0);
-        else values[i] = s.value;
-        given[i] = 1;
-      }
+    tb::CardValues card;
+    if (!tb::readSettings(m_, params_, settings, card, report)) return false;
+    std::vector<double> values = std::move(card.values);
+    std::vector<std::string> texts = std::move(card.texts);
+    std::vector<uint8_t> given = std::move(card.given);
+    env_.mfactor = card.mfactor;
     std::vector<std::string> outText(n);
     if (m_->param_setup) {
       std::vector<const char*> inText(n, nullptr), out(n, nullptr);
@@ -195,12 +217,7 @@ class CompiledDevice final : public Device {
     }
     return true;
   }
-  std::string rangeError(uint32_t i, double v) const {
-    const vams_param_info& r = m_->param_info[i];
-    std::string shown = params_[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : shortest(v);
-    return "error[VA0403]: value " + shown + " of parameter `" + params_[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
-           shortest(r.lo) + ":" + shortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
-  }
+  std::string rangeError(uint32_t i, double v) const { return tb::rangeError(m_, params_, i, v); }
 
   void setSimParams(std::span<const SimParam> table) override {
     vams_ctx_clear_simparams(ctx_);
@@ -351,12 +368,17 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   int status = 0;
   RunOptions ro;
   ro.title = tb->title;
+  std::string deviceSpec;   // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
   for (int a = 1; a < argc; ++a) {
     std::string arg = argv[a];
+    if (arg.starts_with("--device=")) {
+      deviceSpec = arg.substr(9);
+      continue;
+    }
     if (arg == "--param" && a + 1 < argc) arg = "--param=" + std::string(argv[++a]);
     size_t eq = arg.find('=', 8);
     if (!arg.starts_with("--param=") || eq == std::string::npos) {
-      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]...\n", argv[0]);
+      std::fprintf(stderr, "usage: %s [--param NAME=VALUE]... [--device=lib:LIBRARY.so | --device=osdi:LIBRARY.osdi]\n", argv[0]);
       return kRunUsage;
     }
     ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));
@@ -366,12 +388,26 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   if (!parsed) {
     err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
     status = kRunUsage;
+  } else if (tb->mixed && !deviceSpec.empty()) {
+    status = runUnsupported(err, "a split mixed-signal design through a library device (--device)");
   } else if (tb->mixed) {   // runMixed refuses unsupported directives itself
     status = runMixedDesign(tb, m, *parsed, ro, out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
   } else if (tb->unsupported) {
     status = runUnsupported(err, tb->unsupported);
+  } else if (!deviceSpec.empty()) {
+    // The same runner over a library built from the same source: the program's own model
+    // names the unknowns and parameters; the library computes (vams_tb_lib.cpp).
+    CompiledDevice like(m, tb);
+    std::string why;
+    std::unique_ptr<Device> device = tb::openLibraryDevice(deviceSpec, m, like, parsed->temperature, &out, why);
+    if (!device) {
+      err += std::string(argv[0]) + ": --device=" + deviceSpec + ": " + why + "\n";
+      status = 70;
+    } else {
+      status = runDevice(*device, *parsed, ro, out, err);
+    }
   } else {
     CompiledDevice device(m, tb);
     status = runDevice(device, *parsed, ro, out, err);

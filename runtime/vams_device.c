@@ -288,12 +288,15 @@ static void instance_free(void* inst) {
 
 static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ);
 
-static uint32_t instance_init(void* inst, const void* card, uint32_t connected, char* report, uint32_t size) {
+/* The card's values into the instance (instance_init; instance_rebind with keep = 1: the
+ * state, the analysis and the collapsing decision stay as they are). */
+static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, char* report, uint32_t size, int keep) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_dev_card* c = (const vams_dev_card*)card;
   const vams_model* m = c->m;
   char text[300];
   if (report && size) report[0] = 0;
+  if (keep && (d->m != m || !d->ready)) keep = 0;   /* nothing to keep */
   if (d->m != m) {   /* not created for this model: start from nothing */
     if (d->m) instance_free(inst);
     instance_create(m, inst);
@@ -371,6 +374,7 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
   e->flow_mode = m->num_flows ? AT(uint8_t, inst, l.inst_flow_mode) : NULL;
   e->ac_dyn = m->num_ac_dyn ? AT(double, inst, l.inst_ac_dyn) : NULL;
   e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, inst, l.inst_ac_dyn_site) : NULL;
+  e->domain_errors = c->host[VAMS_HOST_DOMAIN_ERRORS] != 0.0;
   if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
   if (d->ctx) {
     for (int k = 0; k < 4; ++k) {
@@ -384,6 +388,10 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
     vams_ctx_set_simparam(d->ctx, scale, c->host[VAMS_HOST_SOURCE_SCALE]);
   }
   d->ready = 1;
+  if (keep) {   /* a new card runs the analog initial blocks again (LRM 5.2.1), as a reset does */
+    e->analog_initial = 1;
+    return VAMS_CARD_OK;
+  }
   init_state(inst);
   /* Collapsing: a branch whose potential contribution is a constant 0 V under conditions
    * the card decides (vams_collapsible) is a short if, at one static evaluation, it is a
@@ -407,6 +415,13 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
     d->latch = 0;
   }
   return VAMS_CARD_OK;
+}
+
+static uint32_t instance_init(void* inst, const void* card, uint32_t connected, char* report, uint32_t size) { return bind_instance(inst, card, connected, report, size, 0); }
+static uint32_t instance_rebind(void* inst, const void* card, char* report, uint32_t size) {
+  vams_dev_instance* d = (vams_dev_instance*)inst;
+  uint32_t connected = d->m && d->ready ? d->connected : ((const vams_dev_card*)card)->m->num_terminals;
+  return bind_instance(inst, card, connected, report, size, 1);
 }
 
 static void collapse(const void* inst, uint32_t* target) {
@@ -455,6 +470,13 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   s->analysis = sim.kind;
   s->iteration = (int32_t)sim.iteration;
   vams_env* e = &d->env;
+  if (d->ctx) {
+    vams_str at = {d->report_at, strlen(d->report_at)}, name = {d->analysis_name, strlen(d->analysis_name)};
+    vams_ctx_set_report_at(d->ctx, at);
+    vams_ctx_set_analysis_name(d->ctx, name);
+  }
+  e->index_name = NULL;
+  d->failure[0] = 0;
   e->lim_flags = ((flags & VAMS_EVAL_INIT_LIM) ? VAMS_LIM_INIT : 0u) | ((flags & VAMS_EVAL_LIMIT) ? VAMS_LIM_ENABLE : 0u);
   e->limited = 0;
   e->retry_at = NAN;
@@ -485,6 +507,12 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
     }
   }
   if (status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) status |= VAMS_STATUS_FATAL;
+  /* why the evaluation could not be completed, in the reference runner's words */
+  vams_str why = d->ctx ? vams_ctx_failure(d->ctx) : (vams_str){"", 0};
+  if (why.len) snprintf(d->failure, sizeof d->failure, "%.*s", (int)why.len, why.ptr);
+  else if (status & VAMS_STATUS_RUNAWAY) snprintf(d->failure, sizeof d->failure, "evaluation did not finish within 200000000 instructions (a loop that never ends?)");
+  else if ((status & VAMS_STATUS_INDEX) && e->index_name) snprintf(d->failure, sizeof d->failure, "index %lld is outside array `%s`", (long long)e->index_value, e->index_name);
+  else if (status & VAMS_STATUS_INDEX) snprintf(d->failure, sizeof d->failure, "an array index is outside its variable");
   if (e->limited) status |= VAMS_STATUS_LIMITED;
   d->bound_step = INFINITY;
   if (d->ctx) {
@@ -643,12 +671,42 @@ static void ac_dyn(const void* inst, double omega, double* re, double* im) {
   }
 }
 
+static void set_where(void* inst, const char* report_at, const char* analysis_name) {
+  vams_dev_instance* d = (vams_dev_instance*)inst;
+  snprintf(d->report_at, sizeof d->report_at, "%s", report_at ? report_at : "");
+  snprintf(d->analysis_name, sizeof d->analysis_name, "%s", analysis_name ? analysis_name : "");
+}
+static const char* eval_text(const void* inst, uint32_t what, uint32_t index, uint32_t* length) {
+  const vams_dev_instance* d = (const vams_dev_instance*)inst;
+  vams_str s = {NULL, 0};
+  switch (what) {
+    case VAMS_TEXT_DEBUG:
+      if (d->ctx) s = vams_ctx_debug_text(d->ctx);
+      break;
+    case VAMS_TEXT_FAILURE:
+      if (d->failure[0]) s.ptr = d->failure, s.len = strlen(d->failure);
+      break;
+    case VAMS_TEXT_MESSAGE: {
+      uint32_t n = d->ctx ? (uint32_t)vams_ctx_message_count(d->ctx) : 0u;
+      static const char unsettled[] = "a branch flow that is read depends on itself: its value did not settle in 8 passes";
+      if (index < n) s = vams_ctx_message(d->ctx, index);
+      else if (index == n && (d->last_status & VAMS_STATUS_UNSETTLED)) s.ptr = unsettled, s.len = sizeof unsettled - 1;
+      break;
+    }
+    default: break;
+  }
+  if (length) *length = (uint32_t)s.len;
+  return s.ptr && (s.len || what == VAMS_TEXT_DEBUG) ? s.ptr : NULL;
+}
+static double retry_at(const void* inst) { return ((const vams_dev_instance*)inst)->retry_at; }
+
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
     instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
     eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
+    instance_rebind, set_where,  eval_text,       retry_at,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

@@ -7,8 +7,9 @@ namespace vams::dig {
 
 Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
          std::string& output, const elab::Options& eo)
-    : elab::Elaborator(a, t, s, st, tv, eo, d), elab::ExprEval(design), options(o), out(output) {
-  fio.toStdout = [this](std::string_view text) { out += text; };
+    : elab::Elaborator(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
+  eventBudget = o.eventBudget;
+  plusargs = o.plusargs;
   fio.workDir = o.workDir;
   fio.sourceDir = o.sourceDir;
   strictTop = true;
@@ -23,6 +24,49 @@ bool Sim::elaborate() {
   if (diags.hasErrors()) return false;
   if (vpi && !options.elaborateOnly) vpiEndOfCompile();
   return !diags.hasErrors();
+}
+
+// ---- the Kernel's questions about the syntax -----------------------------------------------------------
+void Sim::report(Severity s, uint32_t node, const std::string& what) {
+  DiagId id = s == Severity::Error ? DiagId::RunError : DiagId::RunWarning;
+  if (node) diags.report(id, span(node)).arg(what);
+  else diags.report(id).arg(what);
+}
+
+void Sim::reportNoProgress(uint32_t node) {
+  diags.report(DiagId::RunNoProgress, span(node)).arg(static_cast<long long>(eventBudget)).arg(static_cast<long long>(now));
+}
+
+bool Sim::isStringLiteral(uint32_t node) { return node && kind(node) == NodeKind::StringLit; }
+
+std::string Sim::nodeText(uint32_t node) {
+  std::string text;
+  for (uint32_t t = ast.firstToken(NodeId(node)); t <= ast.lastToken(NodeId(node)); ++t) text += tokText(t);
+  return text;
+}
+
+bool Sim::printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) {
+  found = kNone32;
+  if (lookupHier(scope, node, &found, true).kind == Entity::None || found == kNone32) return false;
+  name = scopes[found].path + "." + std::string(identName(tokText(ast.mainToken(NodeId(node)))));
+  return true;
+}
+
+bool Sim::ensureCompiled(uint32_t rid, uint32_t node) {
+  if (rrt(rid).compiling) {
+    runTimeError(node, "function `" + std::string(symText(routines[rid].name)) + "` is called while its own body is being bound");
+    return false;
+  }
+  uint32_t savedRoutine = currentRoutine;
+  bool savedFn = inFunction, savedConst = constantContext, savedImplicit = implicitNetsAllowed;
+  constantContext = false;
+  implicitNetsAllowed = false;
+  compileRoutine(rid);
+  currentRoutine = savedRoutine;
+  inFunction = savedFn;
+  constantContext = savedConst;
+  implicitNetsAllowed = savedImplicit;
+  return rrt(rid).compiled;
 }
 
 void Sim::bindBehaviour() {

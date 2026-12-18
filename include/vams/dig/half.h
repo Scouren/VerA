@@ -1,0 +1,46 @@
+// The digital half of a split Verilog-AMS design (sim/mixed.h) over the digital kernel:
+// one implementation for `vamsc --run` (src/mixed/run.cpp, over dig::Sim) and for a
+// compiled mixed program (runtime/vams_dig_mixed.cpp, over the kernel its image fills).
+#pragma once
+#include <unordered_map>
+#include <vector>
+
+#include "vams/dig/kernel.h"
+#include "vams/sim/mixed.h"
+
+namespace vams::dig {
+
+class KernelHalf : public DigitalHalf {
+ public:
+  // `handles`: the declaration of each link (kNone32: none); `wreal`: per link, a
+  // real-valued net (the 64 bits of a real, LRM 3.7). The kernel must have been started.
+  void attach(Kernel* k, std::vector<uint32_t> handles, std::vector<uint8_t> wreal) {
+    k_ = k;
+    handles_ = std::move(handles);
+    wreal_ = std::move(wreal);
+  }
+  bool found(uint32_t sig) const { return sig < handles_.size() && handles_[sig] != kNone32; }
+
+  double tick() const override;
+  bool nextTime(uint64_t& t) const override;
+  uint64_t now() const override { return k_->now; }
+  void runUntil(uint64_t horizon) override { k_->runUntil(horizon); }
+  bool finished() const override { return k_->finished; }
+  int status() const override { return k_->exitCode; }
+  void end() override;
+  double read(uint32_t sig) override;
+  double readPlane(uint32_t sig, int plane) override;
+  double readSelect(uint32_t sig, int64_t first, int64_t last) override;
+  void write(uint32_t sig, double v, uint64_t at) override;
+  void writeNow(uint32_t sig, double v) override;
+  void trigger(uint32_t sig, uint64_t at) override;
+
+ protected:
+  uint32_t handle(uint32_t sig) const { return sig < handles_.size() ? handles_[sig] : kNone32; }
+  Kernel* k_ = nullptr;
+  std::vector<uint32_t> handles_;
+  std::vector<uint8_t> wreal_;
+  std::unordered_map<uint32_t, uint64_t> nextCount_;
+};
+
+}  // namespace vams::dig

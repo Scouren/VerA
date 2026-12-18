@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 6u
+#define VAMS_ABI_VERSION 7u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.6.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.7.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -218,6 +218,9 @@ typedef struct vams_env {
   double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
   double index_value;                    /* out: and that index */
+  /* ABI 7 */
+  uint32_t analog_initial;               /* in: 1 while `analog initial` blocks are to run (LRM 5.2.1): from a new card or a reset
+                                          * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
 } vams_env;
 
 #define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */
@@ -227,6 +230,7 @@ enum vams_lim_kind { VAMS_LIM_PNJLIM = 0, VAMS_LIM_FETLIM = 1, VAMS_LIM_LIMVDS =
 
 #define VAMS_STATUS_INDEX 1u     /* an array index was outside its variable (the evaluation went on with 0) */
 #define VAMS_STATUS_UNSETTLED 4u /* a branch flow that is read depends on itself and did not settle in 8 passes */
+#define VAMS_STATUS_RUNAWAY 1024u /* a loop ran past 200000000 instructions: the evaluation was abandoned (AmirMachine::stepLimit) */
 
 /* ---- the device contract (ABI 5) -------------------------------------------------------------
  * What VerA's device contract declares, as C data and function pointers. The functions
@@ -496,12 +500,10 @@ typedef struct vams_digital {
 
 typedef struct vams_mixed {
   const void* program;          /* the digital half: a vd_program */
-  uint32_t num_links, memory_cells;
-  const uint32_t* link_kind;    /* 0 a D2A value, 1 a D2A event flag, 2 an A2D value, 3 an A2D probe, 4 an A2D event */
-  const uint32_t* link_cell;    /* the analog memory cell */
-  const uint32_t* link_obj;     /* the digital declaration */
+  uint32_t memory_cells, reserved;
   void* (*session_new)(const void* program);
-  void* (*half_new)(void* session, const uint32_t* objs, uint32_t n, void* out);   /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
+  int (*links)(void* session, void* links);                              /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
+  void* (*half_new)(void* session, void* out);                           /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
   char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
 } vams_mixed;
 
@@ -523,6 +525,11 @@ typedef struct vams_testbench {
   const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
   const vams_mixed* mixed;  /* null, or the digital half of a split mixed-signal design */
+  uint32_t num_aliases, reserved2;
+  const char* const* alias_names;    /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
+  const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
+  const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
+  const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

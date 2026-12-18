@@ -534,6 +534,7 @@ VPI_EXPORT void vpi_get_systf_info(vpiHandle object, p_vpi_systf_data systf_data
     return;
   }
   *systf_data_p = V.systfs()[o->a].d;
+  systf_data_p->tfname = V.systfs()[o->a].name.data();   // the kept copy (the vector may have moved it)
 }
 
 VPI_EXPORT void vpi_get_analog_systf_info(vpiHandle object, p_vpi_analog_systf_data systf_data_p) {
@@ -549,6 +550,7 @@ VPI_EXPORT void vpi_get_analog_systf_info(vpiHandle object, p_vpi_analog_systf_d
     return;
   }
   *systf_data_p = V.systfs()[o->a].ad;
+  systf_data_p->tfname = V.systfs()[o->a].name.data();
 }
 
 // ---- traversal (27.11-27.21, 27.23, 27.31) ---------------------------------------------------------------
@@ -975,6 +977,17 @@ VPI_EXPORT PLI_INT32 vpi_put_userdata(vpiHandle obj, void* userdata) {
 VPI_EXPORT PLI_INT32 vpi_control(PLI_INT32 operation, ...) {
   VPI_ENTRY;
   if (!needHost(V, "vpi_control")) return 0;
+  va_list ap;
+  va_start(ap, operation);
+  PLI_INT32 r = V.host()->control(operation, ap);
+  va_end(ap);
+  return r;
+}
+
+// Verilog-AMS 12.36 names the routine vpi_sim_control; it is IEEE 1364-2005's vpi_control.
+VPI_EXPORT PLI_INT32 vpi_sim_control(PLI_INT32 operation, ...) {
+  VPI_ENTRY;
+  if (!needHost(V, "vpi_sim_control")) return 0;
   va_list ap;
   va_start(ap, operation);
   PLI_INT32 r = V.host()->control(operation, ap);

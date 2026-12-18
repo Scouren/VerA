@@ -9,6 +9,7 @@
 #include "vams/ir/amir_machine.h"
 #include "vams/ir/runtime_calls.h"
 #include "vams/sim/format.h"
+#include "../vpi/analog_systf.h"   // VPI hook: Builtin::VpiSystf
 
 namespace vams {
 
@@ -556,6 +557,46 @@ struct AmirMachine::Impl {
   }
 
   // EXTEND(builtin): the meaning of a pure built-in that is not compiled as `call`.
+  // VPI hook: a call of an analog system task or function an application registered
+  // (src/vpi/analog_systf.h): (site, mode, arguments...). Mode 0 calls a function, -1 a
+  // task; mode k > 0 reads argument k of the task's last call, as the application put it.
+  // The tangent of each output is the application's partials times the arguments' tangents.
+  struct SystfResult {
+    std::vector<double> outs, tan;   // tan: (1 + n) x nU
+  };
+  static std::map<uint32_t, SystfResult>& systfResults() {
+    static std::map<uint32_t, SystfResult> r;
+    return r;
+  }
+  void vpiSystf(uint32_t i, const std::vector<uint32_t>& cells) {
+    std::vector<double>& val = self.val_;
+    if (cells.size() < 2) return;
+    uint32_t site = static_cast<uint32_t>(val[cells[0]]);
+    int32_t mode = static_cast<int32_t>(val[cells[1]]);
+    SystfResult& r = systfResults()[site];
+    if (mode > 0) {
+      size_t k = static_cast<size_t>(mode);
+      val[i] = k < r.outs.size() ? r.outs[k] : 0.0;
+      if (tangents && (k + 1) * nU <= r.tan.size()) std::copy_n(r.tan.begin() + static_cast<std::ptrdiff_t>(k * nU), nU, T(i));
+      return;
+    }
+    size_t n = cells.size() - 2;
+    std::vector<double> args(n), partials;
+    for (size_t k = 0; k < n; ++k) args[k] = val[cells[2 + k]];
+    vpi::callAnalogSystf(site, args, r.outs, partials);
+    r.tan.assign(tangents ? (1 + n) * nU : 0, 0.0);
+    if (tangents)
+      for (size_t o = 0; o <= n; ++o)
+        for (size_t k = 0; k < n; ++k) {
+          double d = partials[o * n + k];
+          if (d == 0.0) continue;
+          const double* from = T(cells[2 + k]);
+          for (size_t u = 0; u < nU; ++u) r.tan[o * nU + u] += d * from[u];
+        }
+    val[i] = mode == 0 ? r.outs[0] : 0.0;
+    if (tangents && mode == 0) std::copy_n(r.tan.begin(), nU, T(i));
+  }
+
   void callN(uint32_t i, const ir::Inst& inst) {
     Builtin b = static_cast<Builtin>(inst.a);
     std::vector<uint32_t> cells;
@@ -580,6 +621,7 @@ struct AmirMachine::Impl {
       return;
     }
     switch (b) {
+      case Builtin::VpiSystf: vpiSystf(i, cells); return;
       case Builtin::Vt: val[i] = vams_sys_vt(arg(0, p.temperature)); return;
       case Builtin::Temperature: val[i] = p.temperature; return;
       case Builtin::Abstime:

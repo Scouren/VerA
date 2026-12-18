@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 #include "vams/sim/dist.h"
 
 namespace vams::dig {
@@ -46,13 +46,13 @@ std::string timeUnitText(int exponent) {
 }
 }  // namespace
 
-double Sim::scaledTime(uint32_t scope) const {
+double Kernel::scaledTime(uint32_t scope) const {
   int unit = scope < scopes.size() ? scopes[scope].timeUnit : 0;
   return static_cast<double>(now) * std::pow(10.0, precision - unit);
 }
 
 // The characters of an argument that names something: a file, a format, a suffix.
-std::string Sim::stringArg(uint32_t expr) {
+std::string Kernel::stringArg(uint32_t expr) {
   const Expr& e = exprs[expr];
   if (e.op == EOp::Empty) return "";
   if (e.isReal()) return "";
@@ -63,7 +63,7 @@ std::string Sim::stringArg(uint32_t expr) {
   return s;
 }
 
-uint32_t Sim::fdArg(uint32_t expr) {
+uint32_t Kernel::fdArg(uint32_t expr) {
   int64_t v = 0;
   if (!evalInt(expr, v)) return 0;
   return static_cast<uint32_t>(v);
@@ -72,9 +72,9 @@ uint32_t Sim::fdArg(uint32_t expr) {
 // 17.2.1: a multichannel descriptor writes to every channel whose bit is set (bit 0 is
 // the standard output); a file descriptor (bit 31 set) names one file, 1 and 2 being the
 // standard output and error (sim/fileio.h).
-void Sim::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
+void Kernel::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
 
-void Sim::flushFiles() {
+void Kernel::flushFiles() {
   fio.closeAll();
   vcd.close();
   for (DumpPorts& d : dumpPorts)
@@ -83,7 +83,7 @@ void Sim::flushFiles() {
 
 // An output argument of a system task or function: a variable, an array element, or a
 // bit- or part-select of one.
-bool Sim::assignToArg(uint32_t expr, const Value& v) {
+bool Kernel::assignToArg(uint32_t expr, const Value& v) {
   const Expr e = exprs[expr];
   auto store = [&](uint32_t objId, uint32_t elem, int64_t lo, uint32_t width) {
     const Object& o = objects[rep(objId)];
@@ -130,7 +130,7 @@ bool Sim::assignToArg(uint32_t expr, const Value& v) {
 }
 
 // ---- the display family ---------------------------------------------------------------------------
-std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat) {
+std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat) {
   uint32_t n = extra[argList];
   DispKind dk;
   dispKind(static_cast<Sys>(sysId), dk);
@@ -160,7 +160,7 @@ std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint
       args.push_back(LogicArg::vector(held.back().v, false, true));
       continue;
     }
-    if (e.op == EOp::Const && (e.flags & EF_String) && e.node && kind(e.node) == NodeKind::StringLit) {   // a literal, not a parameter holding a string (17.1.1)
+    if (e.op == EOp::Const && (e.flags & EF_String) && e.node && isStringLiteral(e.node)) {   // a literal, not a parameter holding a string (17.1.1)
       std::string all = lv::toChars(consts[e.a]), s;
       for (char c : all)
         if (c != '\0') s += c;
@@ -202,7 +202,7 @@ std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint
   return text;
 }
 
-void Sim::strobe(const Event& ev) {
+void Kernel::strobe(const Event& ev) {
   DispKind dk;
   if (!dispKind(static_cast<Sys>(ev.a), dk)) return;
   uint32_t fd = 1;
@@ -217,7 +217,7 @@ void Sim::strobe(const Event& ev) {
 
 // 17.1.3: a monitor displays at the end of a time step in which one of its arguments,
 // other than $time, $stime and $realtime, changed value.
-bool Sim::monitorValues(MonitorState& m, std::vector<Value>& cur) {
+bool Kernel::monitorValues(MonitorState& m, std::vector<Value>& cur) {
   uint32_t n = extra[m.args];
   bool differs = false;
   uint32_t savedScope = curScope;
@@ -240,7 +240,7 @@ bool Sim::monitorValues(MonitorState& m, std::vector<Value>& cur) {
 
 // An object a monitor reads changed: 17.1.3 displays when an argument changes value, so a
 // change that is undone within the same time step still counts.
-void Sim::monitorTouched(uint32_t which, uint32_t serial) {
+void Kernel::monitorTouched(uint32_t which, uint32_t serial) {
   MonitorState* m = which == 0 ? &monitor : which - 1 < fmonitors.size() ? &fmonitors[which - 1] : nullptr;
   if (!m || !m->active || m->serial != serial) return;
   std::vector<Value> cur;
@@ -250,7 +250,7 @@ void Sim::monitorTouched(uint32_t which, uint32_t serial) {
   }
 }
 
-bool Sim::monitorDue(MonitorState& m, std::string& text) {
+bool Kernel::monitorDue(MonitorState& m, std::string& text) {
   std::vector<Value> cur;
   bool differs = monitorValues(m, cur) || m.first || m.changed;
   m.seen = cur;
@@ -262,7 +262,7 @@ bool Sim::monitorDue(MonitorState& m, std::string& text) {
   return true;
 }
 
-void Sim::checkMonitors() {
+void Kernel::checkMonitors() {
   dumpStep();
   dumpPortsStep();
   std::string text;
@@ -272,7 +272,7 @@ void Sim::checkMonitors() {
 }
 
 // ---- system tasks ------------------------------------------------------------------------------------
-void Sim::execSysTask(const Instr& in, Thread*) {
+void Kernel::execSysTask(const Instr& in, Thread*) {
   if (in.a & kUserSys) {
     vpiCallTask(in);
     return;
@@ -408,10 +408,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       } else if (present(0)) {   // an object: its own hierarchical name, its module's time scale
         uint32_t found = kNone32;
         uint32_t n = exprs[arg(0)].node;
-        if (n && lookupHier(in.scope, n, &found, true).kind != Entity::None && found != kNone32) {
-          scope = found;
-          name = scopes[found].path + "." + std::string(identName(tokText(ast.mainToken(NodeId(n)))));
-        }
+        if (n && printtimescaleName(in.scope, n, found, name)) scope = found;
       }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone32) scope = scopes[scope].parent;
       if (name.empty()) name = scopes[scope].path;
@@ -456,7 +453,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
 }
 
 // ---- system functions ----------------------------------------------------------------------------------
-Value Sim::evalSysCall(const Expr& e) {
+Value Kernel::evalSysCall(const Expr& e) {
   if (e.a & kUserSys) return vpiCallFunction(e);
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = extra[e.b];
@@ -571,7 +568,7 @@ Value Sim::evalSysCall(const Expr& e) {
     }
     case Sys::TestPlusargs: {
       std::string want = present(0) ? stringArg(arg(0)) : std::string();
-      for (const std::string& p : options.plusargs)
+      for (const std::string& p : plusargs)
         if (p.compare(0, want.size(), want) == 0) return integer(1);
       return integer(0);
     }
@@ -586,7 +583,7 @@ Value Sim::evalSysCall(const Expr& e) {
       while (ci < fmt.size() && fmt[ci] == '0') ++ci;
       char conv = ci < fmt.size() ? fmt[ci] : 'd';
       if (conv >= 'A' && conv <= 'Z') conv = static_cast<char>(conv - 'A' + 'a');
-      for (const std::string& p : options.plusargs) {
+      for (const std::string& p : plusargs) {
         if (p.compare(0, prefix.size(), prefix) != 0) continue;
         std::string rest = p.substr(prefix.size());
         Value v;

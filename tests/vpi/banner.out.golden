@@ -1,0 +1,4 @@
+t=0.00025 V(out)=0.25
+t=0.0005 V(out)=0.5
+t=0.00075 V(out)=0.75
+banner: 9 checks, 0 failed

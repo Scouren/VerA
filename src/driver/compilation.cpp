@@ -265,14 +265,9 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::vector<ModelInput> models;
     for (size_t i = 0; i < n; ++i) {
       ModelInput in;
-      // An executable also takes an analog block without contributions that does something
-      // (prints, opens files): its testbench runs it, as `vamsc --run` does.
-      auto effects = [](const AmirModule& m) {
-        for (const ir::Inst& inst : m.body.insts)
-          if (static_cast<AOp>(inst.op) == AOp::SysTask || static_cast<AOp>(inst.op) == AOp::CallOp) return true;
-        return false;
-      };
-      if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
+      // An executable takes every analog module, with contributions or not: its testbench
+      // runs the module as `vamsc --run` does, whatever the module does.
+      if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable)) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
       if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
@@ -411,22 +406,30 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   for (const HModule& m : c.hir.modules)
     if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
   AmirDevice device(c, module);
-  for (const DeviceUnknown& u : device.unknowns()) tb.abstol.push_back(u.abstol);
+  for (const DeviceUnknown& u : device.unknowns()) {
+    tb.abstol.push_back(u.abstol);
+    tb.unknownNames.push_back({u.name, u.pos, u.neg});   // as the runner finds them (`I(<p>)` by "<p>")
+    tb.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
+  }
+  for (const DeviceParam& p : device.params())
+    if (!p.aliasOf.empty()) tb.aliases.emplace_back(p.name, p.aliasOf);
   // The cards the runner will ask for without --param (`//! param`, then each combination
   // of the `//! psweep` values), bound here where dependent defaults can be evaluated.
   if (auto parsed = parseTestbench(text)) {
-    auto isParam = [&](const std::string& name) {
+    // An alias sets its parameter (LRM 3.4.7): the runner names the parameter in the card.
+    auto paramName = [&](const std::string& name) -> std::string {
       for (const DeviceParam& p : device.params())
-        if (p.name == name) return true;
-      return false;
+        if (p.name == name) return p.aliasOf.empty() ? name : p.aliasOf;
+      return {};
     };
     size_t combinations = 1;
     for (const TbParam& p : parsed->psweeps) combinations *= std::max<size_t>(1, p.values.size());
     for (size_t k = 0; k < combinations && k < 256; ++k) {
       TestbenchEmbed::Card card;
       std::vector<ParamSetting> settings;
-      auto set = [&](const std::string& name, double v) {
-        if (!isParam(name)) return;
+      auto set = [&](const std::string& written, double v) {
+        std::string name = paramName(written);
+        if (name.empty()) return;
         card.settings.emplace_back(name, v);
         ParamSetting ps;
         ps.name = name;
@@ -446,7 +449,8 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
         if (!parsed->psweeps[col].values.empty()) set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
       std::string report;
       if (!device.bind(settings, report)) continue;
-      for (const DeviceParam& p : device.params()) card.values.push_back(p.value);
+      for (const DeviceParam& p : device.params())
+        if (p.aliasOf.empty()) card.values.push_back(p.value);   // the parameters; aliases follow them in params()
       tb.cards.push_back(std::move(card));
     }
   }
@@ -515,6 +519,9 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
+  // VPI hook: an analog run's applications are loaded before semantic analysis, so the
+  // analog system tasks and functions they register are known (Verilog-AMS 12.32).
+  if (options.run && !digitalRun && !options.vpi.empty() && !loadVpiApplications(options, err)) return 1;
   if (digitalRun) {
   } else if (pool && n > 1) pool->parallelFor(n, compileUnit);
   else

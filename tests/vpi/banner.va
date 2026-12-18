@@ -1,0 +1,17 @@
+//@ check: vpi
+//@ run: banner.c
+//@ args: --vpi-testbench={here}/banner.c
+// The testbench of an analog run from the application's banner (` *! ` lines, the
+// suite's VPI applications' form): `*! analysis tran <start> <stop> [<max step>]`
+// replaces this file's own `//!` lines, the run's grid is start..stop by the step;
+// vpi_sim_control (Verilog-AMS 12.36) is vpi_control.
+//! analysis static
+//! print none
+`include "disciplines.vams"
+module ramp(out);
+  inout out;
+  electrical out;
+  analog begin
+    V(out) <+ 1000 * $abstime;
+  end
+endmodule

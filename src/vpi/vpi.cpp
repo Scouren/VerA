@@ -534,6 +534,7 @@ VPI_EXPORT void vpi_get_systf_info(vpiHandle object, p_vpi_systf_data systf_data
     return;
   }
   *systf_data_p = V.systfs()[o->a].d;
+  systf_data_p->tfname = V.systfs()[o->a].name.data();   // the kept copy (the vector may have moved it)
 }
 
 VPI_EXPORT void vpi_get_analog_systf_info(vpiHandle object, p_vpi_analog_systf_data systf_data_p) {
@@ -549,6 +550,7 @@ VPI_EXPORT void vpi_get_analog_systf_info(vpiHandle object, p_vpi_analog_systf_d
     return;
   }
   *systf_data_p = V.systfs()[o->a].ad;
+  systf_data_p->tfname = V.systfs()[o->a].name.data();
 }
 
 // ---- traversal (27.11-27.21, 27.23, 27.31) ---------------------------------------------------------------

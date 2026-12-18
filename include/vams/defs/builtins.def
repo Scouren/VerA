@@ -126,4 +126,8 @@ BUILTIN(Arandom,     "$arandom",     0, 2, Impure,   lang::Analog)
 BUILTIN(RdistUniform,"$rdist_uniform", 3, 4, Impure, lang::Analog)
 BUILTIN(RdistNormal, "$rdist_normal", 3, 4, Impure,  lang::Analog)
 BUILTIN(RdistExponential, "$rdist_exponential", 2, 3, Impure, lang::Analog)
+// A call of an analog system task or function a VPI application registered (Verilog-AMS
+// 12.32): (site, mode, arguments...), made by sema only (src/vpi/analog_systf.h); its
+// spelling cannot be called by name.
+BUILTIN(VpiSystf,    "$vpi$systf",   2, 255, SysFunc,  lang::Analog)
 #undef BUILTIN

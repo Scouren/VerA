@@ -29,6 +29,7 @@ class AmirDevice final : public Device {
   void reset() override { machine_.reset(); }
 
   AmirMachine& machine() { return machine_; }
+  const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)
 
  private:
   const Compilation& c_;

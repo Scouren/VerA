@@ -88,6 +88,8 @@ class CompiledDevice final : public Device {
     env_.op_next = nextOps_.data();
     env_.param_given = given_.data();
     env_.mfactor = 1.0;
+    env_.domain_errors = 1;    // a runner's evaluation (vams_sys_domain_error)
+    env_.analog_initial = 1;
     text_.assign(m->num_params, std::string());
     for (uint32_t i = 0; i < m->num_params; ++i)
       if (m->param_text_defaults && m->param_text_defaults[i]) text_[i] = m->param_text_defaults[i];
@@ -179,6 +181,7 @@ class CompiledDevice final : public Device {
     }
     P_ = values;
     given_ = given;
+    env_.domain_errors = 1;    // a runner's evaluation (vams_sys_domain_error)
     env_.analog_initial = 1;   // a new card runs the analog initial blocks again (LRM 5.2.1; AmirDevice::bind)
     text_ = outText;
     textPtr_.assign(n, nullptr);

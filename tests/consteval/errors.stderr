@@ -1,12 +1,4 @@
 error[VA0402]: division by zero in a constant expression
- --> tests/consteval/errors.va:8:28
-  |
-8 |   parameter real inverse = 1 / zero;          //~ ERROR VA0402
-  |                            ^^^^^^^^ the divisor evaluates to 0
-  |
-  = help: if the divisor is a parameter, exclude zero from its range: `from (0:inf)`
-
-error[VA0402]: division by zero in a constant expression
  --> tests/consteval/errors.va:9:27
   |
 9 |   parameter integer rem = 5 % 0;              //~ ERROR VA0402

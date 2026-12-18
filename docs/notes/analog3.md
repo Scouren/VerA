@@ -669,3 +669,17 @@ multi-dimensional event arrays (one counter for the whole array).
   block, on a net its module declares, gets its connect module in the module.
 * `$abstime` (seconds), `$ln1p`, `$expm1` are digital system functions of Verilog-AMS
   (Table 9-7, 9.10, 9.14; `elab::Options::analogMath`); unknown in Verilog.
+
+## Parameter defaults through parameters; block initializers; abs/min/max in the elaborator
+
+* A parameter default that divides by zero only through another parameter (`11 %
+  zero_divisor`) is no compile-time error: a card or an override may replace either, and
+  the set-up computes the default where it is used (LRM 4.2.4, 6.3.4). A literal division
+  by zero stays VA0402.
+* A declaration of a named analog block with an initializer known only during simulation
+  (`real w = white_noise(p, "n");`) is an assignment where the declaration stands (LRM 5.3,
+  4.6.4.6: the variable carries the generator); a constant initializer is the initial
+  value as before.
+* The elaborator (constant expressions of a hierarchy, Verilog-AMS) knows `abs`, `min`,
+  `max` (as conditional expressions), `ln1p`, `expm1` besides the math functions of M21.
+* An analog array may hold up to 2^24 elements (was 2^20).

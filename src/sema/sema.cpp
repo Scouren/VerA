@@ -154,6 +154,15 @@ class Analyzer {
           ConstValue iv;
           v.inits.push_back(constValue(e, iv) ? convertConst(iv, v.type) : ConstValue{});
         }
+      } else if (blockInitCtx_) {
+        // A declaration of a named analog block: an initializer known only during
+        // simulation is an assignment where the declaration stands (`real w =
+        // white_noise(p);`, LRM 4.6.4.6, 5.3); a constant one is the initial value.
+        HExprId init = toType(expr(cn, *blockInitCtx_), v.type);
+        ConstValue iv;
+        if (isError(init)) continue;
+        if (isConstant(init) && !usesParam(init) && constValue(init, iv)) v.init = convertConst(iv, v.type);
+        else pendingInit_ = init;
       } else {
         HExprId init = toType(expr(cn, cc), v.type);
         ConstValue iv;
@@ -161,6 +170,9 @@ class Analyzer {
       }
     }
   }
+  Ctx* blockInitCtx_ = nullptr;   // varDecl in a named analog block: the block's context
+  HExprId pendingInit_;           // ... and the initializer to assign
+  std::vector<std::pair<uint32_t, HExprId>> blockInits_;   // (variable, initializer) of the declarations being read
   // The bounds of one dimension `[left:right]`: constant integers (VA0616 otherwise).
   bool constDim(NodeId range, HDim& out) {
     Ctx cc;
@@ -176,8 +188,8 @@ class Analyzer {
   void setArrayShape(HVar& v, NodeId where) {
     uint64_t n = 1;
     for (const HDim& d : v.dims) n *= d.count();
-    if (n > (1u << 20)) {
-      c_.diags.report(DiagId::SemaArrayBounds, span(where)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large");
+    if (n > (1u << 24)) {   // the LRM sets no bound; 16M elements (128 MiB per copy of the storage)
+      c_.diags.report(DiagId::SemaArrayBounds, span(where)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large: at most 16777216");
       v.dims.back() = HDim{};
       n = 1;
       for (const HDim& d : v.dims) n *= d.count();
@@ -485,10 +497,13 @@ class Analyzer {
           if (e->index == m_.functions.back().result) m_.functions.back().type = v.type;
           continue;
         }
+      pendingInit_ = HExprId();
       declarator(d, v);
       Entity e{Entity::Var, static_cast<uint32_t>(m_.vars.size()), tok};
       if (mark != SIZE_MAX) {
         declareLocal(v.name, e, mark);
+        if (pendingInit_.valid()) blockInits_.emplace_back(e.index, pendingInit_);
+        pendingInit_ = HExprId();
         m_.vars.push_back(v);
       } else if (declare(v.name, e, "variable")) {
         m_.vars.push_back(v);
@@ -3247,7 +3262,12 @@ class Analyzer {
           if (ast_.kind(child) == NodeKind::VarDecl) {
             if (!named && c.mode == Ctx::Analog)   // LRM 5.3, A.6.3: declarations belong to a named block
               c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
+            if (c.mode == Ctx::Analog && c.function == kNone32) blockInitCtx_ = &c;
+            blockInits_.clear();
             varDecl(child, mark, c.function);
+            blockInitCtx_ = nullptr;
+            for (auto [var, init] : blockInits_) ids.push_back(addStmt(HStmtKind::Assign, var, init.v, 0, child).v);
+            blockInits_.clear();
             if (named)
               for (uint32_t id : ast_.list(child))
                 if (NodeKind k = ast_.kind(NodeId(id)); k == NodeKind::Ident || k == NodeKind::Declarator)
@@ -4872,7 +4892,15 @@ class Analyzer {
       p.init = toType(init, p.type);
       if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
       p.local = localGroup_;
-      if (constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
+      // A default that divides by zero only through a parameter: an error only if the default
+      // is ever used, which a card or an override may prevent (LRM 4.2.4, 6.3.4); the set-up
+      // computes it then.
+      bool deferred = false;
+      if (!isError(p.init) && usesParam(p.init)) {
+        auto r = evalConst(m_, p.init, paramValues_, c_.pool);
+        deferred = !r && r.error().kind == ConstEvalError::DivByZero;
+      }
+      if (!deferred && constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
       p.values.push_back(p.value);
     }
     valueRanges(p, clauses, c);

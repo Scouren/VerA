@@ -524,6 +524,61 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
           {"hypot", "$hypot"}, {"sinh", "$sinh"}, {"cosh", "$cosh"},   {"tanh", "$tanh"},   {"asinh", "$asinh"}, {"acosh", "$acosh"}, {"atanh", "$atanh"}};
       for (const auto& [analog, sys] : kMath)
         if (nameText == analog) return bindSysCall(scope, node, constant, sys);
+      if (nameText == "ln1p" || nameText == "expm1") return bindSysCall(scope, node, constant, nameText == "ln1p" ? "$ln1p" : "$expm1");
+      if (nameText == "abs" || nameText == "min" || nameText == "max") {   // Table 4-14: as conditional expressions
+        std::span<const uint32_t> args = ast.list(NodeId(node));
+        bool isAbs = nameText == "abs";
+        if (args.size() != (isAbs ? 1u : 2u)) {
+          err(DiagId::DigBadCall, node).arg(nameText).arg(isAbs ? "it takes one argument (LRM 4.3)" : "it takes two arguments (LRM 4.3)");
+          return errorExpr(node);
+        }
+        uint32_t a = bindSelf(scope, args[0], constant);
+        uint32_t b = isAbs ? kNone32 : bindSelf(scope, args[1], constant);
+        bool real = exprs[a].isReal() || (b != kNone32 && exprs[b].isReal());
+        if (isAbs) {
+          Expr neg;
+          neg.op = EOp::Neg;
+          neg.node = node;
+          neg.a = a;
+          neg.width = exprs[a].width;
+          neg.flags = exprs[a].flags;
+          b = addExpr(neg);
+        }
+        uint32_t zero = real ? addRealConst(0.0, node) : addConst(LogicVec::fromInt(32, 0), true, node);
+        Expr cmp;
+        cmp.op = nameText == "max" ? EOp::Gt : EOp::Lt;   // abs: a < 0 ? -a : a; min: a < b ? a : b; max: a > b ? a : b
+        cmp.node = node;
+        cmp.width = 1;
+        uint32_t lhsE = a, rhsE = isAbs ? zero : b;
+        if (real) {
+          cmp.a = toRealExpr(lhsE);
+          cmp.b = toRealExpr(rhsE);
+          cmp.c = 2;
+        } else {
+          uint32_t w = std::max(exprs[lhsE].width, exprs[rhsE].width);
+          bool sgn = exprs[lhsE].isSigned() && exprs[rhsE].isSigned();
+          cmp.a = fixWidth(lhsE, w, sgn);
+          cmp.b = fixWidth(rhsE, w, sgn);
+          cmp.c = sgn ? 1 : 0;
+        }
+        Expr e;
+        e.op = EOp::Cond;
+        e.node = node;
+        e.a = addExpr(cmp);
+        uint32_t t = isAbs ? b : a, f = isAbs ? a : b;
+        if (real) {
+          e.b = toRealExpr(t);
+          e.c = toRealExpr(f);
+          e.flags = EF_Real | EF_Signed;
+          e.width = 64;
+        } else {
+          e.b = t;
+          e.c = f;
+          e.width = std::max(exprs[t].width, exprs[f].width);
+          e.flags = static_cast<uint8_t>(exprs[t].flags & exprs[f].flags & EF_Signed);
+        }
+        return addExpr(e);
+      }
     }
     if (ent.kind == Entity::None) {
       errTok(DiagId::SemaUnknownFunction, nameTok).arg(nameText).label("no function with this name is visible here");

@@ -5,7 +5,7 @@ module m(a);
   electrical a;
   real v;
   parameter real zero = 0;
-  parameter real inverse = 1 / zero;          //~ ERROR VA0402
+  parameter real inverse = 1 / zero;          // through a parameter: an error only where the default is used (a card may set either)
   parameter integer rem = 5 % 0;              //~ ERROR VA0402
   parameter real r = 0 from (0:inf);          //~ ERROR VA0403
   parameter real k = 9 from [1:8];            //~ ERROR VA0403

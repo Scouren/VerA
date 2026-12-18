@@ -116,8 +116,11 @@ TEST(const_eval_follows_parameter_dependencies) {
 }
 
 TEST(const_eval_reports_division_by_zero) {
-  auto c = compileText("module m; parameter real z = 0; parameter real bad = 1 / z; endmodule\n", {"--stop-after=sema"});
+  auto c = compileText("module m; parameter real bad = 1 / 0.0; endmodule\n", {"--stop-after=sema"});
   CHECK(hasDiag(*c, DiagId::ConstDivByZero));
+  // Through a parameter, the default is computed where it is used: a card may set either.
+  auto d = compileText("module m; parameter real z = 0; parameter real bad = 1 / z; endmodule\n", {"--stop-after=sema"});
+  CHECK(!hasDiag(*d, DiagId::ConstDivByZero));
 }
 
 TEST(elaboration_applies_overrides_per_instance) {

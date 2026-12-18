@@ -1,6 +1,7 @@
 // The device contract of a module the planned kernels compile (setup cache, SIMD batch):
 // a resistor with a parameter-dependent capacitor and an integer multiplier.
 //@ host[describe]: describe
+//@ host[threads]: batch-threads 777
 //@ host[checks]: x.a=1 x.b=0.25 c=1e-9 checks eval
 //@ host[mfactor]: x.a=1 inst.$mfactor=4 inst.r=500 eval
 `include "disciplines.vams"

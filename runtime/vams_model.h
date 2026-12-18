@@ -428,6 +428,14 @@ typedef struct vams_contract {
    * and context, nothing committed; sums[num_noise_keys], args[2 num_noise_cells]
    * (vams_model.eval_noise). VAMS_STATUS_*; FATAL without eval_noise. */
   uint32_t (*noise_probe)(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args);
+  /* ABI 11: m->eval_nodes_batch on a pool of `threads` threads (0: one per core, or $VAMS_THREADS),
+   * the n instances in chunks of whole vectors (at least 64 instances; fewer run in the calling
+   * thread); the arguments are eval_nodes_batch's, the result the OR of the chunks'. A model
+   * with VAMS_FLAG_NEEDS_ENV runs on one thread unless envs (one per instance) is given. Calls
+   * from several threads at once are served one after the other. */
+  uint32_t (*batch_parallel)(const struct vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
+                             double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
+                             vams_env* envs);
 } vams_contract;
 
 typedef struct vams_model {

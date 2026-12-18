@@ -36,6 +36,7 @@
 //
 // --bless rewrites the expectation files (.golden, .stderr) from the current output:
 // review the resulting `git diff` like any other change.
+#include <thread>
 #include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1455,15 +1456,35 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       known[line.substr(0, sp)] = sp == std::string::npos ? std::string() : trim(line.substr(sp));
     }
   }
-  int same = 0, differ = 0, skipped = 0, expected = 0, stale = 0;
-  fs::path scratch = fs::temp_directory_path() / std::format("vamsc-exe-vs-run-{}", getpid());
-  for (const fs::path& path : sources) {
+  // The sources run in parallel (each in a scratch directory of its own); what they report
+  // is printed in source order.
+  struct Result {
+    int same = 0, differ = 0, skipped = 0, expected = 0, stale = 0;
+    std::string text;
+  };
+  std::vector<Result> results(sources.size());
+  fs::path scratchBase = fs::temp_directory_path() / std::format("vamsc-exe-vs-run-{}", getpid());
+  auto one = [&](size_t index) {
+    const fs::path& path = sources[index];
+    Result& res = results[index];
+    int& same = res.same;
+    int& differ = res.differ;
+    int& skipped = res.skipped;
+    int& expected = res.expected;
+    int& stale = res.stale;
+    std::ostringstream cout;
+    fs::path scratch = scratchBase / std::to_string(index);
+    struct Flush {
+      std::ostringstream& o;
+      std::string& t;
+      ~Flush() { t = o.str(); }
+    } flush{cout, res.text};
     std::string name = path.generic_string();
-    if (!cfg.filter.empty() && name.find(cfg.filter) == std::string::npos) continue;
+    if (!cfg.filter.empty() && name.find(cfg.filter) == std::string::npos) return;
     std::string source = readFile(path);
     if (path.extension() != ".v" && source.find("//!") == std::string::npos) {
       ++skipped;
-      continue;
+      return;
     }
     TestSpec t = parseSpec(source, "");
     std::string common = quote(vamsc.string()) + " -I " + quote((root / "stdlib").string()) + " --color=never", params;
@@ -1477,7 +1498,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     }
     if (compileOnly) {
       ++skipped;
-      continue;
+      return;
     }
     std::string file = quote((root / path).string());
     fs::path runDir = scratch / "run", exeDir = scratch / "exe";
@@ -1498,7 +1519,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
         ++same;
         if (k != known.end()) {
           ++stale;
-          std::cout << "STALE " << via << name << ": listed in tests/exe_vs_run.known, but " << what << " and --run agree now (remove the line)\n";
+          cout << "STALE " << via << name << ": listed in tests/exe_vs_run.known, but " << what << " and --run agree now (remove the line)\n";
         }
         return;
       }
@@ -1508,7 +1529,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       }
       ++differ;
       auto head = [](const std::string& s) { return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s; };
-      std::cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
+      cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
     };
     judge("", status, exeOut, exeErr, runOut, "compiled program");
     // The two libraries of the same source (an analog testbench or a split Verilog-AMS
@@ -1516,7 +1537,10 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     // and driven through the device contract and through OSDI (analog only). Through OSDI the text of a point is printed when the
     // library logs it, after the point's numbers: both transcripts are compared with each
     // point's text moved behind its numbers (osdiOrder).
-    if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) continue;
+    if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) {
+      fs::remove_all(scratch);
+      return;
+    }
     auto osdiOnly = [](const char* kind) { return std::string(kind) == "osdi"; };
     for (const char* kind : {"lib", "osdi"}) {
       std::string lib = std::string(kind) == "lib" ? "libmodel.so" : "model.osdi";
@@ -1535,8 +1559,25 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       bool osdi = std::string(kind) == "osdi";
       judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, std::string("the program through --device=") + kind);
     }
+    fs::remove_all(scratch);
+  };
+  {
+    unsigned threads = std::max(1u, std::thread::hardware_concurrency());
+    if (const char* j = std::getenv("VAMSC_TEST_JOBS")) threads = std::max(1, std::atoi(j));
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < threads; ++t)
+      pool.emplace_back([&] {
+        for (size_t idx; (idx = next.fetch_add(1)) < sources.size();) one(idx);
+      });
+    for (std::thread& t : pool) t.join();
   }
-  fs::remove_all(scratch);
+  int same = 0, differ = 0, skipped = 0, expected = 0, stale = 0;
+  for (const Result& r : results) {
+    std::cout << r.text;
+    same += r.same, differ += r.differ, skipped += r.skipped, expected += r.expected, stale += r.stale;
+  }
+  fs::remove_all(scratchBase);
   std::cout << std::format("exe, lib, osdi vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected,
                            skipped);
   return differ || stale ? 1 : 0;

@@ -3409,10 +3409,15 @@ LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& n
 // AC stimuli, absdelay terms, branch flows go through env).
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
   if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: the old lane loop
-  if (m.body.insts.size() > kHugeBody || cfgNeedsEnv(m, skipSysTasks) || !D.probes.empty() || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
+  // Loops (and the passes of flow probes, a loop too) stay: the instance loop is still the
+  // vectoriser's when LLVM unrolls them (a constant trip count), else it runs one instance
+  // after the other with the struct of arrays read in place (no copies). measurement switch
+  // VAMSC_CFG_LANES_LOOPS=0: the old rule (no loops, no probes).
+  const bool loops = !(std::getenv("VAMSC_CFG_LANES_LOOPS") && std::string_view(std::getenv("VAMSC_CFG_LANES_LOOPS")) == "0");
+  if (m.body.insts.size() > kHugeBody || cfgNeedsEnv(m, skipSysTasks) || (!loops && !D.probes.empty()) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;
-  for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+  for (uint32_t k = 0; k < m.body.blocks.size() && !loops; ++k) {
     const ir::Block& blk = m.body.blocks[k];
     if (blk.count == 0) continue;
     const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
@@ -3434,10 +3439,8 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // (the greedy register allocator alone takes seconds on such a function). And its
 // eval_nodes_resist calls eval_nodes.
 void unoptimised(Unit& x, LLVMValueRef fn) {
-  if (splittingLargeFunctions()) {   // finish() cuts it into parts that LLVM optimises as any function (llvm_split.cpp)
-    x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
-    return;
-  }
+  // finish() cuts what it can of such a function into parts that LLVM optimises as any
+  // function (llvm_split.cpp); what stays (a body of thousands of small blocks) is optnone.
   x.largeBody = true;
   x.attr(fn, LLVMAttributeFunctionIndex, "optnone");
   x.attr(fn, LLVMAttributeFunctionIndex, "noinline");

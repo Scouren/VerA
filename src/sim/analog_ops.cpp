@@ -255,9 +255,14 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
 double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0));
+  // Without maxdelay, td keeps the value of its first evaluation; with it, td may vary
+  // but not beyond maxdelay (LRM 4.5.7). state b: the frozen td.
+  if (given(args, nargs, 2)) td = std::min(td, std::max(0.0, args[2]));
+  else if (acc->valid) td = acc->b;
   bool moving = stepping(step, acc);
   vams_op_state_copy(next, acc);
   next->valid = 1;
+  next->b = td;
   histPush(next, step->abstime);
   histPush(next, x);
   if (!moving || td <= 0.0) {

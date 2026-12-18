@@ -109,7 +109,7 @@ typedef double vams_op_fn(const vams_step* step, const vams_op_state* acc, vams_
 
 vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral */
 vams_op_fn vams_op_idtmod;        /* idtmod(x [, ic [, modulus [, offset [, abstol]]]]) state: a = the integral, wrapped */
-vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point */
+vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point, b = td frozen at the first evaluation */
 vams_op_fn vams_op_transition;    /* transition(x [, td [, rise [, fall [, ttol]]]])    state: a = input last seen, b = output before the first ramp, hist = ramps */
 vams_op_fn vams_op_slew;          /* slew(x [, max_pos_rate [, max_neg_rate]])          state: a = the output */
 vams_op_fn vams_op_last_crossing; /* last_crossing(x [, dir])                           state: a = x, b = time of the last crossing (-1: none yet) */

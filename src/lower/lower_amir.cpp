@@ -78,6 +78,32 @@ struct Lowering {
     return {x, y};
   }
   // An operand whose evaluation executes nothing.
+  // Does the expression call an analog operator or event function? Such a call keeps
+  // state from step to step, so it is evaluated at every step even where the expression
+  // around it would skip it (a short-circuited operand, LRM 4.2.3 with 4.5.15).
+  bool callsAnalogOperator(HExprId e) const {
+    if (!e.valid()) return false;
+    switch (h.op(e)) {
+      case HOp::Call: {
+        BuiltinClass cls = info(static_cast<Builtin>(h.a(e))).cls;
+        if (cls == BuiltinClass::AnalogOp || cls == BuiltinClass::Event) return true;
+        [[fallthrough]];
+      }
+      case HOp::UserCall: {
+        uint32_t x = h.b(e);
+        for (uint32_t i = 0; i < h.extra[x]; ++i)
+          if (callsAnalogOperator(HExprId(h.extra[x + 1 + i]))) return true;
+        return false;
+      }
+      case HOp::Select: return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.extra[h.b(e)])) || callsAnalogOperator(HExprId(h.extra[h.b(e) + 1]));
+      case HOp::VarIndex: return callsAnalogOperator(HExprId(h.b(e)));
+      default:
+        if (info(h.op(e)).shape == HShape::Unary) return callsAnalogOperator(HExprId(h.a(e)));
+        if (info(h.op(e)).shape == HShape::Binary) return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.b(e)));
+        return false;
+    }
+  }
+
   bool nothingToEvaluate(HExprId e) const {
     HOp op = h.op(e);
     return op == HOp::Const || op == HOp::ParamRef || op == HOp::VarRef || op == HOp::Error;
@@ -133,14 +159,14 @@ struct Lowering {
           uint32_t x = expr(thenExpr), y = expr(elseExpr);
           return b.value(AOp::Select, type, c, x, y, origin);
         }
-        auto [x, y] = diamond(c, origin, [&] { return expr(thenExpr); }, [&] { return expr(elseExpr); });
+        auto [x, y] = exprDiamond(c, origin, [&] { return expr(thenExpr); }, [&] { return expr(elseExpr); });
         return b.value(AOp::Phi, type, x, y, kNone32, origin);
       }
       case HOp::LogAnd:
       case HOp::LogOr: {   // the right operand is evaluated only if the left one does not decide
         HExprId right(h.b(e));
         uint32_t x = expr(HExprId(h.a(e)));
-        if (nothingToEvaluate(right)) {
+        if (nothingToEvaluate(right) || callsAnalogOperator(right)) {
           uint32_t y = expr(right);
           return b.value(kHopToAop[idx(op)], type, x, y, kNone32, origin);
         }
@@ -149,7 +175,7 @@ struct Lowering {
           return b.value(AOp::CmpNe, type, y, b.zero(), kNone32, origin);
         };
         auto decided = [&] { return op == HOp::LogAnd ? b.zero() : b.constant(1.0, type); };
-        auto [t, f] = op == HOp::LogAnd ? diamond(x, origin, truthOfRight, decided) : diamond(x, origin, decided, truthOfRight);
+        auto [t, f] = op == HOp::LogAnd ? exprDiamond(x, origin, truthOfRight, decided) : exprDiamond(x, origin, decided, truthOfRight);
         return b.value(AOp::Phi, type, t, f, kNone32, origin);
       }
       case HOp::NetRef:   // only meaningful as an argument (see callArgs)
@@ -603,6 +629,16 @@ struct Lowering {
       assign(var, merged);   // an assignment of the enclosing arm, if there is one
     }
     joins.resize(firstJoin);
+  }
+
+  // A conditional inside an expression (`c ? x : y`, a short-circuit operand): like an
+  // `if`, so that what an arm assigns (an inout argument of a function) is merged after it.
+  // Returns the two arm values, for the caller's phi.
+  template <class Then, class Else>
+  std::pair<uint32_t, uint32_t> exprDiamond(uint32_t cond, uint32_t origin, Then&& thenArm, Else&& elseArm) {
+    uint32_t x = kNone32, y = kNone32;
+    ifElse(cond, origin, [&] { x = thenArm(); }, [&] { y = elseArm(); });
+    return {x, y};
   }
 
   void stmt(HStmtId s) {

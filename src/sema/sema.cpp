@@ -528,8 +528,8 @@ class Analyzer {
       else if (k == TK::KwString) rtype = Type::String;   // LRM A.2.6 analog_function_type
       else if (k != TK::KwReal) unimplemented(cn);
     }
-    if (!analog) {   // a digital function: the digital track's
-      unimplemented(n);
+    if (!analog) {   // a digital function: the digital half's (Verilog-AMS; an analog block cannot call it, mixed::check)
+      if (c_.language != Language::VerilogAMS) unimplemented(n);
       return;
     }
     uint32_t fi = static_cast<uint32_t>(m_.functions.size());
@@ -5801,6 +5801,7 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
     };
     std::vector<Override> overrides;
     std::vector<std::pair<uint64_t, uint32_t>> seen;   // (which nature << 32 | attribute name, token)
+    uint32_t domainTok = 0;                            // `domain discrete`
     for (uint32_t i : ast.list(n)) {
       NodeId item(i);
       if (ast.kind(item) == NodeKind::NatureAttr) {
@@ -5832,6 +5833,7 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
       TK what = ctx.ts.kind(ast.mainToken(item));
       if (what == TK::KwDomain) {
         key.continuous = ctx.ts.kind(valueTok) == TK::KwContinuous;
+        if (!key.continuous) domainTok = valueTok;
         continue;
       }
       const HGlobals::Decl* nat = out.findNature(an.sym(valueTok));
@@ -5847,6 +5849,9 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
       (what == TK::KwPotential ? key.potential : key.flow) = nat->id;
       (what == TK::KwPotential ? potTok : flowTok) = valueTok;
     }
+    if (domainTok && !key.continuous && (key.potential.valid() || key.flow.valid()))   // LRM 3.6.2.2
+      ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(domainTok)).arg("domain").arg("`continuous` for a discipline that binds natures")
+          .label("a discrete discipline binds no potential or flow nature (LRM 3.6.2.2)");
     if (key.potential.valid() && key.potential == key.flow)   // LRM 3.6.2.3
       ctx.diags.report(DiagId::SemaBadNatureAttribute, DiagSpan::token(flowTok)).arg("flow").arg("a nature other than the potential nature")
           .label("the same nature is bound as potential and as flow").secondary(DiagSpan::token(potTok), "bound as potential here");

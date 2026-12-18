@@ -541,8 +541,8 @@ struct Splitter {
     for (uint32_t ch : kids)
       if (kind(unwrap(ch)) != NodeKind::Label) items.push_back(ch);
     for (size_t i = 0; i < items.size(); ++i) {
-      uint32_t a = ast.firstToken(NodeId(items[i]));
-      uint32_t b = i + 1 < items.size() ? ast.firstToken(NodeId(items[i + 1])) - 1 : lastB;
+      uint32_t a = itemFirst(items[i]);
+      uint32_t b = i + 1 < items.size() ? itemFirst(items[i + 1]) - 1 : lastB;
       genLeaves(items[i], a, b, out);
     }
   }
@@ -623,7 +623,7 @@ struct Splitter {
       m.items.push_back(u);
     }
     for (size_t i = 0; i < m.items.size(); ++i)
-      if (isGenerate(kind(m.items[i]))) genLeaves(m.rawItems[i], ast.firstToken(NodeId(m.rawItems[i])), itemEndRaw(m, i), m.genLeaves);
+      if (isGenerate(kind(m.items[i]))) genLeaves(m.rawItems[i], itemFirst(m.rawItems[i]), itemEndRaw(m, i), m.genLeaves);
     std::vector<uint32_t> all = m.items;
     for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
     for (uint32_t u : all) {
@@ -644,6 +644,12 @@ struct Splitter {
     for (uint32_t u : all) {
       if (kind(u) == NodeKind::AnalogBlock) walk(m, lhs(u), 'A');
       else if (isDigitalBehaviour(kind(u))) walkDigitalItem(m, u);
+      else if ((kind(u) == NodeKind::TaskDecl || kind(u) == NodeKind::FunctionDecl) && !list(u).empty()) {
+        bool analogFn = false;   // a digital task or function: what its body assigns, the digital half assigns
+        for (uint32_t g : list(u))
+          if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::KwAnalog) analogFn = true;
+        if (!analogFn) walk(m, list(u).back(), 'D');
+      }
     }
     // The header ends at its `;`; the module at `endmodule`.
     uint32_t t = mainTok(m.node);
@@ -660,14 +666,26 @@ struct Splitter {
     }
     m.endTok = t;
   }
+  // The first token of a module item: a task or function declaration starts at its keyword
+  // (`task`, `function`, `analog function`), which its node's tokens may not include.
+  uint32_t itemFirst(uint32_t raw) const {
+    uint32_t first = ast.firstToken(NodeId(raw));
+    NodeKind k = kind(raw);
+    if (k == NodeKind::TaskDecl || k == NodeKind::FunctionDecl) {
+      uint32_t t = first;
+      while (t > 0 && first - t < 4 && ts.kind(t) != TK::KwTask && ts.kind(t) != TK::KwFunction) --t;
+      if (ts.kind(t) == TK::KwTask || ts.kind(t) == TK::KwFunction) first = t > 0 && ts.kind(t - 1) == TK::KwAnalog ? t - 1 : t;
+    }
+    return first;
+  }
   uint32_t itemEndRaw(const ModuleInfo& m, size_t i) const {   // before m.endTok is known
-    if (i + 1 < m.rawItems.size()) return ast.firstToken(NodeId(m.rawItems[i + 1])) - 1;
+    if (i + 1 < m.rawItems.size()) return itemFirst(m.rawItems[i + 1]) - 1;
     uint32_t t = ast.lastToken(NodeId(m.rawItems[i]));
     while (t + 1 < ts.size() && ts.kind(t) != TK::KwEndmodule) ++t;
     return t - 1;
   }
   uint32_t itemEnd(const ModuleInfo& m, size_t i) const {
-    if (i + 1 < m.rawItems.size()) return ast.firstToken(NodeId(m.rawItems[i + 1])) - 1;
+    if (i + 1 < m.rawItems.size()) return itemFirst(m.rawItems[i + 1]) - 1;
     return m.endTok - 1;
   }
 
@@ -1191,7 +1209,7 @@ struct Splitter {
       uint32_t firstAnalog = kNone32;
       for (size_t i = 0; i < m.items.size(); ++i) {
         uint32_t u = m.items[i];
-        uint32_t a = ast.firstToken(NodeId(m.rawItems[i])), b = itemEnd(m, i);
+        uint32_t a = itemFirst(m.rawItems[i]), b = itemEnd(m, i);
         NodeKind k = kind(u);
         if (isDigitalBehaviour(k) || k == NodeKind::EventDecl || k == NodeKind::TaskDecl) {
           rw.drop(a, b);
@@ -1933,7 +1951,7 @@ struct Splitter {
         if (kind(l.node) == NodeKind::AnalogBlock) rw.drop(l.a, l.b);
       for (size_t i = 0; i < m.items.size(); ++i) {
         uint32_t u = m.items[i];
-        uint32_t a = ast.firstToken(NodeId(m.rawItems[i])), b = itemEnd(m, i);
+        uint32_t a = itemFirst(m.rawItems[i]), b = itemEnd(m, i);
         if (kind(u) == NodeKind::AnalogBlock) rw.drop(a, b);
         // A real-valued net is a 64-bit net of the digital program: its value is the
         // real's bits ($realtobits on every continuous assignment to it, $bitstoreal on

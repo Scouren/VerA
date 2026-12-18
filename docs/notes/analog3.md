@@ -694,3 +694,8 @@ multi-dimensional event arrays (one counter for the whole array).
   variables the digital half assigns as plain port nets (`output o;`); a `reg r = v;`
   declaration counts as a digital assignment (IEEE 1364 6.2.1), so the analog half reads
   `r` through its cell.
+* The splitter's item ranges start at a task's or function's keyword (`itemFirst`); what
+  the body of a digital task or function assigns counts as a digital assignment.
+* Verilog-AMS: a digital function in a module that is not split is skipped by sema (an
+  analog block cannot call it: VA1400); `domain discrete` with a potential or flow nature
+  is VA0317 (LRM 3.6.2.2).

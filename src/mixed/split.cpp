@@ -1960,6 +1960,7 @@ void split(Compilation& c) {
   {
     DigitalRunOptions ro;
     ro.top = c.options.top;
+    ro.analogMath = true;
     ro.elaborateOnly = true;
     std::string out;
     DiagSink sink(&c.options.diag);

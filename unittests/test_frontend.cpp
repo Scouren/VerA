@@ -159,8 +159,14 @@ TEST(each_language_rejects_the_other_subset) {
 }
 
 TEST(begin_keywords_switches_the_reserved_words) {
-  const char* src = "`begin_keywords \"1364-2005\"\nmodule m; wire analog; endmodule\n`end_keywords\n";
+  // In a Verilog-AMS file an IEEE 1364 set frees the Verilog-AMS function names (`sin`)
+  // and keeps the analog constructs (LRM 10.6: the directives do not affect the tokens).
+  const char* src = "`begin_keywords \"1364-2005\"\nmodule m; real sin; analog sin = 1; endmodule\n`end_keywords\n";
   CHECK(!compileText(src, {}, "m.vams")->diags.hasErrors());
+  const char* again = "module m; real sin; analog sin = 1; endmodule\n";
+  CHECK(compileText(again, {}, "m.vams")->diags.hasErrors());
+  const char* verilog = "`begin_keywords \"1364-2005\"\nmodule m; wire analog; endmodule\n`end_keywords\n";
+  CHECK(!compileText(verilog, {}, "m.v")->diags.hasErrors());
 }
 
 // ---- diagnostics -------------------------------------------------------------------------------

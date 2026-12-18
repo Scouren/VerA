@@ -619,7 +619,9 @@ void insertConnectModules(Compilation& c) {
   if (quiet.hasErrors()) return;
   TokenValues values;
   resolveTokens(t1, c.sm, c.strings, c.pool, values);
-  hier::HierElab el(a1, t1, c.sm, c.strings, values, elab::Options{c.options.top}, quiet);
+  elab::Options eo{c.options.top};
+  eo.analogMath = true;
+  hier::HierElab el(a1, t1, c.sm, c.strings, values, eo, quiet);
   el.collectParamsets();
   el.elaborate();
   if (!el.built || quiet.hasErrors()) return;   // the flattener reports what is wrong

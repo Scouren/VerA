@@ -21,6 +21,7 @@ namespace vams {
 struct TokenValues;
 
 struct DigitalRunOptions {
+  bool analogMath = false;   // Verilog-AMS: analog math functions in digital expressions (elab::Options::analogMath)
   std::string top;                      // --top: the module to simulate (default: every module nobody instantiates)
   std::vector<std::string> plusargs;    // +name, +name=value (for $test$plusargs / $value$plusargs)
   bool negativeTiming = false;          // --negative-timing: negative $setuphold / $recrem limits delay the checked signals (15.5)

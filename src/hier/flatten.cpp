@@ -347,15 +347,92 @@ class Flattener {
     elab::ScopeKind k = d.scopes[scope].kind;
     return k == elab::ScopeKind::Function || k == elab::ScopeKind::Task;
   }
-  Alias netTarget(uint32_t obj) const {
-    Alias r{obj, -1};
-    for (int guard = 0; guard < 4096 && alias_[r.obj].obj != kNone32; ++guard) {
+  Alias netTarget(uint32_t obj) const { return elemTarget(obj, -1); }
+  // The net (and element) bit `index` of `obj` is, through the port connections: a whole
+  // alias keeps the index, a scalar port connected to a bit takes that bit, and a vector
+  // port whose bits connect to different nets (`elems_`) maps each bit.
+  Alias elemTarget(uint32_t obj, int64_t index) const {
+    Alias r{obj, index};
+    for (int guard = 0; guard < 4096; ++guard) {
+      if (r.index >= 0)
+        if (auto it = elems_.find(r.obj); it != elems_.end()) {
+          int64_t off = d.objects[r.obj].range.offset(r.index);
+          if (off < 0 || off >= static_cast<int64_t>(it->second.size())) break;
+          r = it->second[static_cast<size_t>(off)];
+          continue;
+        }
       const Alias& a = alias_[r.obj];
+      if (a.obj == kNone32) break;
       if (r.index < 0) r.index = a.index;
       r.obj = a.obj;
     }
     return r;
   }
+  // The bits a port connection names, most significant first: a net (all its bits), a bit,
+  // a part-select (`[a:b]`, `[b +: w]`, `[b -: w]`) or a concatenation of these (LRM 6.5.7).
+  bool actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why) {
+    node = el.unwrap(node);
+    NodeId n(node);
+    NodeKind k = ast.kind(n);
+    if (k == NodeKind::Concat) {
+      for (uint32_t ch : ast.list(n))
+        if (!actualBits(scope, ch, out, why)) return false;
+      return true;
+    }
+    uint32_t base = k == NodeKind::RangeSelect ? ast.lhs(n) : node;
+    NodeKind bk = ast.kind(NodeId(base));
+    if (bk != NodeKind::Ident && bk != NodeKind::Member && bk != NodeKind::Index) return why = "an expression", false;
+    std::vector<elab::Elaborator::PathComp> comps;
+    el.flattenPath(base, comps);
+    size_t used = 0;
+    uint32_t found = kNone32;
+    ++el.quiet;
+    elab::Entity e = el.resolvePath(scope, comps, used, &found);
+    --el.quiet;
+    if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return why = "it must be connected to a net", false;
+    const elab::Decl& net = d.objects[e.id];
+    auto inRange = [&](int64_t v) { return net.hasRange && net.range.offset(v) >= 0; };
+    if (used + 1 == comps.size() && comps.back().isIndex) {
+      if (k == NodeKind::RangeSelect) return why = "a part-select of a bit", false;
+      int64_t v = 0;
+      if (!el.constInt(scope, comps.back().node, v, "a port connection index")) return why = "", false;
+      if (!inRange(v)) return why = "the index " + std::to_string(v) + " is outside the range of `" + std::string(c.strings.str(net.name)) + "`", false;
+      out.push_back(Alias{e.id, v});
+      return true;
+    }
+    if (used != comps.size()) return why = "this port connection", false;
+    if (k != NodeKind::RangeSelect) {
+      if (!net.hasRange) {
+        out.push_back(Alias{e.id, -1});
+        return true;
+      }
+      int64_t step = net.range.left >= net.range.right ? -1 : 1;
+      for (int64_t i = net.range.left;; i += step) {
+        out.push_back(Alias{e.id, i});
+        if (i == net.range.right) break;
+      }
+      return true;
+    }
+    if (!net.hasRange) return why = "`" + std::string(c.strings.str(net.name)) + "` is a scalar net and cannot be selected", false;
+    int64_t a = 0, b = 0;
+    if (!el.constInt(scope, ast.pairFirst(ast.rhs(n)).v, a, "a part-select bound") || !el.constInt(scope, ast.pairSecond(ast.rhs(n)).v, b, "a part-select bound")) return why = "", false;
+    bool down = net.range.left >= net.range.right;
+    TK op = ts.kind(ast.mainToken(n));
+    if (op == TK::PlusColon || op == TK::MinusColon) {   // IEEE 1364-2005 5.2.1
+      if (b <= 0) return why = "the width of an indexed part-select is positive", false;
+      int64_t lo = op == TK::PlusColon ? a : a - b + 1, hi = lo + b - 1;
+      a = down ? hi : lo;
+      b = down ? lo : hi;
+    }
+    if (!inRange(a) || !inRange(b)) return why = "the part-select is outside the range of `" + std::string(c.strings.str(net.name)) + "`", false;
+    if ((a >= b) != down && a != b) return why = "the part-select runs against the range of `" + std::string(c.strings.str(net.name)) + "`", false;
+    for (int64_t i = a;; i += (b >= a ? 1 : -1)) {
+      out.push_back(Alias{e.id, i});
+      if (i == b) break;
+    }
+    return true;
+  }
+  std::unordered_map<uint32_t, std::vector<Alias>> elems_;   // vector port -> per bit (offset from the LSB) the net bit it is
   std::string netName(uint32_t obj) const { return flatName(d.objects[obj].scope, d.objects[obj].name); }
 
   // What a simple name means where it is read: a function that emits its replacement, or none.
@@ -373,6 +450,13 @@ class Flattener {
           return nullptr;   // a formal or a local of a function keeps its name
         }
         if (o.kind == elab::ObjKind::Net) {
+          if (elems_.count(e.id)) {
+            if (!inAnalog_) return nullptr;   // a declaration of the port: not emitted (netsOfScope)
+            if (wholeReported_.insert(e.id).second)
+              sink().report(DiagId::HierUnsupported, el.span(o.node)).arg("a vector port whose bits connect to different nets (or another range) used as a whole");
+            failed_ = true;
+            return nullptr;
+          }
           Alias t = netTarget(e.id);
           std::string s = netName(t.obj);
           if (t.index < 0) return nameEmitter(s);
@@ -432,7 +516,7 @@ class Flattener {
         .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
     failed_ = true;
   }
-  std::unordered_set<uint32_t> reportedNoDisc_;
+  std::unordered_set<uint32_t> reportedNoDisc_, wholeReported_;
   std::unordered_set<uint32_t> ansiPorts_;   // ports of the top declared in its header
   std::unordered_map<uint64_t, uint32_t> declByTok_;   // (scope, name token) -> the declaration it declares (module-level variables)
 
@@ -444,6 +528,33 @@ class Flattener {
     switch (k) {
       case NodeKind::Ident:
         if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
+        return;
+      case NodeKind::Index:   // a bit of a vector port whose bits connect to different nets
+        if (NodeId b = ast.lhsNode(n); ast.kind(b) == NodeKind::Ident && !elems_.empty()) {
+          elab::Entity e = d.lookupLexical(scope, el.tokSym(ast.mainToken(b)));
+          if (e.kind == elab::Entity::Object && elems_.count(e.id)) {
+            int64_t v = 0;
+            ++el.quiet;
+            bool known = el.constInt(scope, ast.rhs(n), v, "an index");
+            --el.quiet;
+            if (known && d.objects[e.id].range.offset(v) >= 0) {
+              Alias t = elemTarget(e.id, v);
+              std::string nm = netName(t.obj);
+              int64_t ix = t.index;
+              auto [a, z] = exprExtent(node);
+              repl_[a].push_back(Repl{z, [this, nm, ix, a](size_t) {
+                                    name(nm, a);
+                                    if (ix >= 0) {
+                                      push(TK::LBracket, a);
+                                      intLit(ix, a);
+                                      push(TK::RBracket, a);
+                                    }
+                                  }});
+              return;
+            }
+          }
+        }
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
         return;
       case NodeKind::PortBranch:   // `I(<p>)`: p as the flat module names it (a port of the top, or a net aliased to one, LRM 9.20)
         if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
@@ -546,7 +657,8 @@ class Flattener {
           if (c.strings.intern(s) != el.tokSym(tok)) replaceToken(tok, [this, s](uint32_t loc) { name(s, loc); });
           return;
         }
-        break;
+        ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
+        return;
       case NodeKind::Contribution:
         contribution(node, scope);
         return;
@@ -748,6 +860,20 @@ class Flattener {
     sources_.push_back(src);
   }
 
+  // `acc` is an access function of the discipline (of its natures or the natures they derive from).
+  bool ownAccess(const DiscInfo& di, Symbol acc) const {
+    if (acc == di.potentialAccess || acc == di.flowAccess) return true;
+    for (Symbol n : {di.potential, di.flow})
+      if (n.valid())
+        if (auto it = accessOf_.find(n.v); it != accessOf_.end() && Symbol(it->second) == acc) return true;
+    return false;
+  }
+  bool oocClass(uint32_t obj) const {   // an out-of-context declaration decides the net's discipline
+    uint32_t rep = netTarget(obj).obj;
+    for (const auto& [o, disc] : oocDisc_)
+      if (o == obj || netTarget(o).obj == rep) return true;
+    return false;
+  }
   // `F(a, b)` / `F(a)` on nets, or `F(inst.branch(a, b))`: in an instance other than the
   // top, or with a net named hierarchically, the branch is a named branch of the flat
   // module that belongs to the instance that writes it (or that the path names).
@@ -804,12 +930,23 @@ class Flattener {
         if (hierTarget == kNone32) hierTarget = d.scopes[d.objects[e.id].scope].module;
       }
       checkBehaviouralNet(e, ast.mainToken(a));
+      // The access function is one of the net's own discipline, as its module declares it
+      // (LRM 4.4, 5.4.1), whatever discipline its connections give the node.
+      if (uint32_t ct = ast.mainToken(n); ts.kind(ct) == TK::Identifier && !hier)
+        if (Symbol dd = declDisc(e.id); dd.valid() && !oocClass(e.id) && !isPrimitive(d.objects[e.id].scope))   // a SPICE primitive's body is written for any discipline (E.3.2.1)
+          if (auto di = discs_.find(dd.v); di != discs_.end() && di->second.known && !ownAccess(di->second, el.tokSym(ct)) &&
+                                             (potentialAccess_.count(el.tokSym(ct).v) || flowAccess_.count(el.tokSym(ct).v))) {
+            sink().report(DiagId::SemaNotAccessFunction, DiagSpan::token(ct)).arg(el.tokText(ct)).arg(c.strings.str(dd)).label("not an access function of the net's discipline");
+            failed_ = true;
+            return true;
+          }
+      if (index < 0 && elems_.count(e.id)) return false;
       Alias t = netTarget(e.id);
-      if (firstRep == kNone32) firstRep = t.obj;
       if (index >= 0) {
-        if (t.index >= 0) return false;
-        t.index = index;
+        if (t.index >= 0 && !elems_.count(e.id)) return false;
+        t = elemTarget(e.id, index);
       }
+      if (firstRep == kNone32) firstRep = t.obj;
       std::string nm = netName(t.obj);
       int64_t ix = t.index;
       flat.push_back(nm + (ix >= 0 ? "[" + std::to_string(ix) + "]" : ""));
@@ -1707,14 +1844,68 @@ bool Flattener::bindPorts() {
       const elab::PortInfo& pi = ports[pb.port];
       std::string portName(c.strings.str(pi.name));
       uint32_t actual = el.unwrap(pb.actual);
-      if (pi.obj == kNone32) {
-        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a port declared by a port expression (port `" + portName + "` of module `" + std::string(c.strings.str(sc.moduleName)) + "`)");
-        ok = false;
+      if (pi.obj == kNone32) {   // a port expression (LRM 6.5.1): bit by bit; a null port connects nothing
+        if (pi.exprNode == 0) continue;
+        std::vector<Alias> inner, outer;
+        std::string why;
+        bool good = actualBits(s, pi.exprNode, inner, why);
+        if (good) good = actualBits(parent, actual, outer, why);
+        if (good && inner.size() != outer.size()) good = false, why = "the port is " + std::to_string(inner.size()) + " bit(s) wide, the connection " + std::to_string(outer.size());
+        for (size_t b = 0; good && b < inner.size(); ++b) {
+          if (inner[b].index >= 0) {
+            sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a port expression that names a bit of a vector (port `" + portName + "` of module `" + std::string(c.strings.str(sc.moduleName)) + "`)");
+            good = false;
+            why.clear();
+            break;
+          }
+          if (!compatible(declDisc(inner[b].obj), declDisc(outer[b].obj))) {
+            sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(declDisc(inner[b].obj))).arg(c.strings.str(declDisc(outer[b].obj)));
+            good = false;
+            why.clear();
+            break;
+          }
+        }
+        if (!good) {
+          if (!why.empty()) sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg(why);
+          ok = false;
+          continue;
+        }
+        for (size_t b = 0; b < inner.size(); ++b) alias_[inner[b].obj] = outer[b];
         continue;
       }
       NodeKind k = ast.kind(NodeId(actual));
+      if (k == NodeKind::RangeSelect || k == NodeKind::Concat) {   // bit by bit (LRM 6.5.7)
+        std::vector<Alias> bits;
+        std::string why;
+        if (!actualBits(parent, actual, bits, why)) {
+          if (!why.empty()) sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg(why);
+          ok = false;
+          continue;
+        }
+        const elab::Decl& port = d.objects[pi.obj];
+        if (bits.size() != port.width) {
+          sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("the port is " + std::to_string(port.width) + " bit(s) wide, the connection " + std::to_string(bits.size()));
+          ok = false;
+          continue;
+        }
+        bool good = true;
+        for (const Alias& b : bits)
+          if (!compatible(declDisc(pi.obj), declDisc(b.obj))) {
+            sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(declDisc(pi.obj))).arg(c.strings.str(declDisc(b.obj)))
+                .secondary(el.span(port.node), "the port's discipline");
+            good = false;
+            break;
+          }
+        if (!good) {
+          ok = false;
+          continue;
+        }
+        if (!port.hasRange) alias_[pi.obj] = bits[0];
+        else elems_[pi.obj].assign(bits.rbegin(), bits.rend());   // by offset from the LSB
+        continue;
+      }
       if (k != NodeKind::Ident && k != NodeKind::Member && k != NodeKind::Index) {
-        sink().report(DiagId::HierUnsupported, el.span(actual)).arg(k == NodeKind::RangeSelect || k == NodeKind::Concat ? "a part-select or concatenation as a port connection" : "an expression as a port connection");
+        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("an expression as a port connection");
         ok = false;
         continue;
       }
@@ -1769,15 +1960,18 @@ bool Flattener::bindPorts() {
         ok = false;
         continue;
       }
-      if (index < 0 && port.hasRange && (port.range.left != net.range.left || port.range.right != net.range.right) && port.width > 1) {
-        sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a vector port connected to a vector net with another range");
-        ok = false;
-        continue;
-      }
+      bool otherRange = index < 0 && port.hasRange && (port.range.left != net.range.left || port.range.right != net.range.right) && port.width > 1;
       if (!compatible(declDisc(pi.obj), declDisc(e.id))) {
         sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(declDisc(pi.obj))).arg(c.strings.str(declDisc(e.id)))
             .secondary(el.span(port.node), "the port's discipline");
         ok = false;
+        continue;
+      }
+      if (otherRange) {   // bit by bit, the most significant bits together (LRM 6.5.7)
+        std::vector<Alias> bits;
+        std::string why;
+        actualBits(parent, actual, bits, why);
+        elems_[pi.obj].assign(bits.rbegin(), bits.rend());
         continue;
       }
       alias_[pi.obj] = Alias{e.id, index};
@@ -1790,6 +1984,15 @@ bool Flattener::bindPorts() {
   for (uint32_t o = 0; o < d.objects.size(); ++o) {
     const elab::Decl& decl = d.objects[o];
     if (decl.kind != elab::ObjKind::Net) continue;
+    if (auto el2 = elems_.find(o); el2 != elems_.end()) {   // each bit's net takes the port's discipline
+      Symbol disc = declDisc(o);
+      for (size_t b = 0; b < el2->second.size(); ++b) {
+        uint32_t t = elemTarget(o, decl.range.left >= decl.range.right ? decl.range.right + static_cast<int64_t>(b) : decl.range.right - static_cast<int64_t>(b)).obj;
+        if (decl.isPort && isPrimitive(decl.scope)) primitiveClass.insert(t);
+        if (disc.valid()) classDisc_.emplace(t, disc);
+      }
+      continue;
+    }
     if (decl.isPort && isPrimitive(decl.scope)) primitiveClass.insert(netTarget(o).obj);
     Symbol disc = declDisc(o);
     if (!disc.valid()) continue;
@@ -1856,7 +2059,7 @@ void Flattener::netsOfScope(uint32_t scope) {
   bool topModule = scope == top_;
   for (uint32_t o = 0; o < d.objects.size(); ++o) {
     const elab::Decl& decl = d.objects[o];
-    if (decl.scope != scope || decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32) continue;
+    if (decl.scope != scope || decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32 || elems_.count(o)) continue;
     uint32_t loc = decl.declTok ? decl.declTok : ast.mainToken(NodeId(decl.node));
     if (topModule && ansiPorts_.count(o)) {
       push(decl.dir == elab::PortDir::Input ? TK::KwInput : decl.dir == elab::PortDir::Output ? TK::KwOutput : TK::KwInout, loc);
@@ -1910,9 +2113,17 @@ void Flattener::params(uint32_t scope, uint32_t group) {
     if (valueNode != 0) {
       push(TK::Assign, nameTok);
       auto [a, b] = exprExtent(valueNode);
-      inParamValue_ = prm.source == elab::Param::Default || prm.source == elab::Param::Defparam;
-      copyNode(valueNode, valueScope, a, b);
-      inParamValue_ = false;
+      bool drawn = false;   // a random draw (a paramset statement's $arandom, $rdist_*): the elaborator's value
+      for (uint32_t t = a; t <= b && !drawn; ++t)
+        drawn = ts.kind(t) == TK::SystemIdentifier && (el.tokText(t) == "$arandom" || el.tokText(t).starts_with("$rdist_"));
+      if (drawn && prm.source != elab::Param::Default) {
+        if (prm.isReal) realLit(prm.real, nameTok);
+        else intLit(static_cast<int64_t>(lv::toReal(prm.value, prm.isSigned)), nameTok);
+      } else {
+        inParamValue_ = prm.source == elab::Param::Default || prm.source == elab::Param::Defparam;
+        copyNode(valueNode, valueScope, a, b);
+        inParamValue_ = false;
+      }
     }
     // The range of allowed values, as written in the declaration: from the first `from`
     // or `exclude` at depth 0 after the name to the `,` or `;` that ends the declaration.
@@ -1953,6 +2164,18 @@ void Flattener::topHeader(uint32_t moduleNode) {
       NodeId pn(p);
       switch (ast.kind(pn)) {
         case NodeKind::Ident: port(ast.mainToken(pn)); break;
+        case NodeKind::EmptyArg: break;   // a null port connects nothing (LRM 6.5.1)
+        case NodeKind::NamedPort:
+        case NodeKind::Concat: {   // a port expression: the nets it names are ports of the flat module
+          std::function<void(NodeId)> names = [&](NodeId x) {
+            if (ast.kind(x) == NodeKind::Ident) port(ast.mainToken(x));
+            else if (ast.kind(x) == NodeKind::Concat) for (uint32_t ch : ast.list(x)) names(NodeId(ch));
+            else if (ast.kind(x) == NodeKind::NamedPort && ast.lhs(x)) names(ast.lhsNode(x));
+            else if (ast.kind(x) != NodeKind::NamedPort) rule(x.v, "this kind of port of a top-level module is not supported yet");
+          };
+          names(pn);
+          break;
+        }
         case NodeKind::PortDecl:
           for (uint32_t x : ast.list(pn))
             if (ast.kind(NodeId(x)) == NodeKind::Ident || ast.kind(NodeId(x)) == NodeKind::Declarator) {
@@ -2519,7 +2742,9 @@ void flatten(Compilation& c) {
   TokenStream flat;
   std::vector<TokenPatch> patches;
   {
-    HierElab el(c.ast, c.tokens, c.sm, c.strings, values, elab::Options{c.options.top}, sink);
+    elab::Options eo{c.options.top};
+    eo.analogMath = c.language != Language::Verilog;
+    HierElab el(c.ast, c.tokens, c.sm, c.strings, values, eo, sink);
     el.spiceNames = spice.spice;
     el.collectParamsets();
     el.elaborate();

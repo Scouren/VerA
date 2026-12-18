@@ -16,6 +16,7 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
   DigitalRunResult r;
   elab::Options eo;
   eo.top = options.top;
+  eo.analogMath = options.analogMath;
   if (!dig::loadLibraryMap(options, eo, diags)) return r;
   for (;;) {
     dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out, eo);

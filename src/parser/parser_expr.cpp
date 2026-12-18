@@ -72,8 +72,8 @@ uint32_t Parser::parseUnary() {
   if (!enter(op)) return addNode(NodeKind::Error, op);
   uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
   // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
-  if (lang_ == Language::Verilog && kPrefixOps[idx(peek())]) {
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3)");
+  if (kPrefixOps[idx(peek())]) {   // also Verilog-A/AMS A.8.3: unary_operator analog_primary
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3, Verilog-AMS A.8.3)");
   }
   uint32_t operand = parseUnary();
   leave();
@@ -105,6 +105,9 @@ uint32_t Parser::parseNumber() {
       if (at(TK::BasedLiteral)) {
         uint32_t based = advance();
         checkBased(based);
+        if (std::string_view size = text(t); size.size() > 1 && size[0] == '0')   // size ::= non_zero_unsigned_number (1364 A.8.7)
+          error(DiagId::LexBadNumber, t).arg(std::string(size) + std::string(text(based))).label("the size of a sized number starts with a non-zero digit")
+              .help("write `" + std::string(size.substr(size.find_first_not_of("0_") == std::string_view::npos ? size.size() - 1 : size.find_first_not_of("0_"))) + std::string(text(based)) + "`");
         return addNode(NodeKind::SizedLit, based, t);
       }
       return addNode(NodeKind::IntLit, t);
@@ -247,6 +250,11 @@ uint32_t Parser::parsePrimary() {
     case TK::StringLiteral: return addNode(NodeKind::StringLit, advance());
     case TK::KwInf: return addNode(NodeKind::InfLit, advance());
     case TK::Identifier: return parsePostfix(addNode(NodeKind::Ident, advance()));
+    case TK::KwPotential:
+    case TK::KwFlow:   // generic access functions, potential(b) and flow(a, b) (LRM 5.4.1)
+      if (analogLang() && peek(1) == TK::LParen) return parsePostfix(addNode(NodeKind::Ident, advance()));
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+      return addNode(NodeKind::Error, pos_);
     case TK::SystemIdentifier: {
       uint32_t name = advance();
       size_t m = mark();

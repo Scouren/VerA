@@ -103,7 +103,7 @@ class Preprocessor {
   // call: two bulk column copies (the location column is one add per token, which the
   // compiler vectorises) instead of a push per token.
   void emitRun(const Seq& s, uint32_t from, uint32_t to) {
-    if (!allReserved_ && !(activeLangs_ & lang::Analog)) {
+    if (!allReserved_ && opts_.language == Language::Verilog) {
       // Verilog: a `<+` in the run is two tokens there (see emit); such a run goes token by token.
       const TokenKind* b = s.kinds + from;
       if (std::memchr(b, static_cast<int>(TokenKind::Contrib), to - from)) [[unlikely]] {
@@ -129,7 +129,9 @@ class Preprocessor {
     if (isKeyword(k) && (!(info(k).langs & activeLangs_) || excluded_[static_cast<size_t>(k)])) k = TokenKind::Identifier;
     // `<+` is one token only where the language has contributions; in Verilog `a<+b`
     // is `a < +b` (IEEE 1364-2005 has no such operator).
-    if (k == TokenKind::Contrib && !(activeLangs_ & lang::Analog)) [[unlikely]] {
+    // A `begin_keywords region changes only which words are reserved (LRM 10.6): the
+    // file's language decides.
+    if (k == TokenKind::Contrib && opts_.language == Language::Verilog) [[unlikely]] {
       out_.toks.push(TokenKind::Lt, loc.raw);
       if (!loc.isExpansion()) {
         out_.toks.push(TokenKind::Plus, loc.raw + 1);
@@ -280,11 +282,18 @@ class Preprocessor {
         if (body <= eol && s.kinds[body] == TokenKind::LParen && s.loc(body) == s.loc(nameTok) + name.size()) {
           def.functionLike = true;
           ++body;
+          bool wantName = true;   // formals are simple identifiers separated by commas (1364 19.3.1, A.9.3)
           while (body <= eol && s.kinds[body] != TokenKind::RParen) {
-            if (s.kinds[body] == TokenKind::Identifier || isKeyword(s.kinds[body]))
-              def.params.emplace_back(textAt(s.loc(body), s.kinds[body]));
-            else if (s.kinds[body] != TokenKind::Comma)
-              diags_.report(DiagId::PpExpected, spanOf(s.loc(body), s.kinds[body])).arg("a parameter name").arg("define").label("not a parameter name");
+            std::string_view w = textAt(s.loc(body), s.kinds[body]);
+            if ((s.kinds[body] == TokenKind::Identifier || isKeyword(s.kinds[body])) && wantName && !w.starts_with("\\")) {
+              def.params.emplace_back(w);
+              wantName = false;
+            } else if (s.kinds[body] == TokenKind::Comma && !wantName) {
+              wantName = true;
+            } else {
+              diags_.report(DiagId::PpExpected, spanOf(s.loc(body), s.kinds[body])).arg(wantName ? "a parameter name (a simple identifier)" : "`,` between parameter names").arg("define")
+                  .label(wantName ? "not a simple identifier" : "a comma is missing before this");
+            }
             ++body;
           }
           if (body > eol) {
@@ -359,6 +368,7 @@ class Preprocessor {
         return i + 1;
       }
       case Directive::BeginKeywords: {
+        ++keywordDepth_;
         if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.11)", hasOperand ? i + 1 : i);
         if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
           diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a version string such as \"VAMS-2.4\"").arg(dirName);
@@ -375,9 +385,18 @@ class Preprocessor {
         } else if (languageFromKeywordsVersion(version, l)) {
           langStack_.push_back(activeLangs_);
           versionStack_.push_back(excluded_);
-          activeLangs_ = langBit(l);
-          setVersionExclusions(version);
+          // In a Verilog-A/AMS file an IEEE 1364 set does not take the analog constructs
+          // away ("the directives do not affect the semantics, tokens, and other aspects of
+          // the language", LRM 10.6): its keywords stay; sema lets the Verilog-AMS function
+          // names (`sin`) be declared there (Mark::KeywordSet a = 0).
+          bool ieee = !(langBit(l) & lang::Analog);
+          if (!(ieee && opts_.language != Language::Verilog)) {
+            activeLangs_ = langBit(l);
+            setVersionExclusions(version);
+          }
           allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
+          keywordSets_.push_back(!ieee);
+          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), ieee ? 0 : 1, 0});
         } else {
           diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
               .arg(version)
@@ -387,12 +406,16 @@ class Preprocessor {
         return i + 1;
       }
       case Directive::EndKeywords:
+        if (keywordDepth_ == 0) return directiveError(dirLoc, dirName, "it has no matching `begin_keywords (IEEE 1364-2005 19.11)", i);
+        --keywordDepth_;
         if (!langStack_.empty()) {
           excluded_ = versionStack_.back();
           versionStack_.pop_back();
           activeLangs_ = langStack_.back();
           allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
           langStack_.pop_back();
+          keywordSets_.pop_back();
+          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), keywordSets_.empty() || keywordSets_.back() ? 1 : 0, 0});
         }
         return i;
       case Directive::Timescale: {
@@ -540,6 +563,10 @@ class Preprocessor {
         uint32_t off = sm_.offsetOf(SourceLoc{s.loc(i + 3)}) + static_cast<uint32_t>(level.size());
         for (uint32_t p = off; p < text.size() && text[p] != '\n'; ++p)
           if (text[p] != ' ' && text[p] != '\t' && text[p] != '\r') return fail("nothing follows the level on the line, not even a comment (IEEE 1364-2005 19.7)");
+        // The lines after it are numbered from `num`, in the file named (`__LINE__, `__FILE__).
+        std::string_view fname = textAt(s.loc(i + 2), s.kinds[i + 2]);
+        if (fname.size() >= 2) fname = fname.substr(1, fname.size() - 2);
+        lineRemaps_[sm_.fileOf(SourceLoc{dirLoc}).v].push_back(LineRemap{sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname)});
         return eol;
       }
       case Directive::DefaultDiscipline: {
@@ -648,8 +675,8 @@ class Preprocessor {
     const TokenKind* k = out_.toks.col<TokenStream::Kind>();
     for (uint32_t n = out_.toks.size(); scanned_ < n; ++scanned_) {
       TokenKind t = k[scanned_];
-      if (t == TokenKind::KwModule || t == TokenKind::KwMacromodule || t == TokenKind::KwPrimitive) ++moduleDepth_;
-      else if ((t == TokenKind::KwEndmodule || t == TokenKind::KwEndprimitive) && moduleDepth_ > 0) --moduleDepth_;
+      if (t == TokenKind::KwModule || t == TokenKind::KwMacromodule || t == TokenKind::KwPrimitive || t == TokenKind::KwParamset) ++moduleDepth_;
+      else if ((t == TokenKind::KwEndmodule || t == TokenKind::KwEndprimitive || t == TokenKind::KwEndparamset) && moduleDepth_ > 0) --moduleDepth_;
     }
     return moduleDepth_ > 0;
   }
@@ -670,6 +697,30 @@ class Preprocessor {
     uint32_t tick = s.loc(i);
     std::string name(textAt(tick, TokenKind::TickIdentifier).substr(1));
     auto it = macros_.find(name);
+    if ((name == "__LINE__" || name == "__FILE__") && (it == macros_.end() || it->second.predefined)) {
+      // LRM 10.7: the current line and file of the source (as `line renumbered them; the
+      // file as it was opened), defined afresh at each use.
+      SourceLoc at{tick};
+      FileId file = sm_.fileOf(at);
+      uint64_t line = sm_.lineCol(at).line;
+      std::string path = sm_.path(file);
+      if (auto r = lineRemaps_.find(file.v); r != lineRemaps_.end())
+        for (const LineRemap& m : r->second)
+          if (m.directiveLine < line) line = m.number + (line - m.directiveLine - 1), path = m.file;
+      std::string body;
+      if (name == "__LINE__") {
+        body = std::to_string(line);
+      } else {
+        body = "\"";
+        for (char ch : path) body += ch == '\\' || ch == '"' ? std::string("\\") + ch : std::string(1, ch);
+        body += "\"";
+      }
+      macros_.erase(name);
+      FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " " + body + "\n");
+      processFile(f, 0);
+      it = macros_.find(name);
+      if (it != macros_.end()) it->second.predefined = true;
+    }
     if (it == macros_.end() && vamsEnable_ && name == "__VAMS_ENABLE__") {   // used as text: 1
       FileId f = sm_.addVirtualFile("<predefined>", "`define __VAMS_ENABLE__ 1\n");
       processFile(f, 0);
@@ -806,6 +857,14 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
+  struct LineRemap {
+    uint32_t directiveLine;   // the physical line of the `line directive
+    uint64_t number;          // the number of the line after it
+    std::string file;
+  };
+  std::unordered_map<uint32_t, std::vector<LineRemap>> lineRemaps_;   // FileId -> `line directives, in order
+  uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
+  std::vector<bool> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)
   std::vector<uint8_t> langStack_;
   // The keywords an earlier 1364 version did not have are identifiers under its

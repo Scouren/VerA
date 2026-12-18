@@ -16,6 +16,7 @@
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
+#include "vams/sim/dist.h"
 #include "vams/sim/logic_format.h"
 
 namespace vams::elab {
@@ -498,6 +499,14 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
         }
       }
     }
+    if (ent.kind == Entity::None && elabOptions.analogMath) {   // Verilog-AMS 4.3: `pow(x, y)` is `$pow(x, y)`
+      static constexpr std::pair<std::string_view, std::string_view> kMath[] = {
+          {"pow", "$pow"},   {"sqrt", "$sqrt"},   {"exp", "$exp"},     {"ln", "$ln"},       {"log", "$log10"},  {"floor", "$floor"}, {"ceil", "$ceil"},
+          {"sin", "$sin"},   {"cos", "$cos"},     {"tan", "$tan"},     {"asin", "$asin"},   {"acos", "$acos"},  {"atan", "$atan"},   {"atan2", "$atan2"},
+          {"hypot", "$hypot"}, {"sinh", "$sinh"}, {"cosh", "$cosh"},   {"tanh", "$tanh"},   {"asinh", "$asinh"}, {"acosh", "$acosh"}, {"atanh", "$atanh"}};
+      for (const auto& [analog, sys] : kMath)
+        if (nameText == analog) return bindSysCall(scope, node, constant, sys);
+    }
     if (ent.kind == Entity::None) {
       errTok(DiagId::SemaUnknownFunction, nameTok).arg(nameText).label("no function with this name is visible here");
       return errorExpr(node);
@@ -538,9 +547,9 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
   return addExpr(e);
 }
 
-uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant) {
+uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as) {
   uint32_t nameTok = ast.mainToken(NodeId(node));
-  std::string_view name = tokText(nameTok);
+  std::string_view name = as.empty() ? tokText(nameTok) : as;
   if (const UserSys* u = userSystf(name)) {
     if (!u->isFunction) {
       err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression (it was registered with vpi_register_systf as vpiSysTask)");
@@ -576,6 +585,51 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant) {
     uint32_t id = addExpr(e);
     userCallSite(scope, node, u->index, id);
     return id;
+  }
+  // Verilog-AMS 9.13: $arandom and $rdist_* with a constant seed (a paramset statement, a
+  // parameter value): the first draw of the call's own seed; the type string ("global",
+  // "instance") selects no other stream for one trial (LRM 9.13.1, 9.13.2).
+  if (elabOptions.analogMath && (name == "$arandom" || name.starts_with("$rdist_"))) {
+    std::span<const uint32_t> args = ast.list(NodeId(node));
+    std::vector<double> a;
+    bool ok = !args.empty();
+    for (size_t k = 0; ok && k < args.size(); ++k) {
+      uint32_t an = unwrap(args[k]);
+      if (kind(an) == NodeKind::StringLit) {
+        std::string_view t = tokText(ast.mainToken(NodeId(an)));
+        if (k + 1 != args.size() || (t != "\"global\"" && t != "\"instance\"")) ok = false;
+        continue;
+      }
+      Value v;
+      ok = constValue(scope, an, v, true);
+      if (ok) a.push_back(v.isReal ? v.r : lv::toReal(v.v, true));
+    }
+    if (ok) {
+      int32_t seed = static_cast<int32_t>(static_cast<int64_t>(a[0]));
+      auto at = [&](size_t k) { return k < a.size() ? a[k] : 0.0; };
+      auto count = [&](size_t k) { return static_cast<int32_t>(at(k)); };
+      if (name == "$arandom" && a.size() == 1) return addConst(LogicVec::fromInt(32, dist::random(seed)), true, node);
+      double r = 0.0;
+      bool known = true;
+      bool counted = name == "$rdist_chi_square" || name == "$rdist_t" || name == "$rdist_erlang";
+      if (counted && a.size() >= 2 && (at(1) != std::floor(at(1)) || at(1) < 1 || at(1) > 2147483647.0)) {   // LRM 9.13.2
+        err(DiagId::SemaOperatorArgValue, unwrap(args[1])).arg(name).arg(name == "$rdist_erlang" ? "k" : "degree_of_freedom").arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+        return errorExpr(node);
+      }
+      if ((name == "$rdist_exponential" || name == "$rdist_poisson" || name == "$rdist_erlang") && at(a.size() - 1) <= 0) {
+        err(DiagId::SemaOperatorArgValue, unwrap(args[a.size() - 1])).arg(name).arg("mean").arg("shall be greater than 0 (LRM 9.13.2)");
+        return errorExpr(node);
+      }
+      if (name == "$rdist_uniform" && a.size() == 3) r = dist::uniformR(seed, at(1), at(2));
+      else if (name == "$rdist_normal" && a.size() == 3) r = dist::normalR(seed, at(1), at(2));
+      else if (name == "$rdist_exponential" && a.size() == 2 && at(1) > 0) r = dist::exponentialR(seed, at(1));
+      else if (name == "$rdist_poisson" && a.size() == 2 && at(1) > 0) r = dist::poissonR(seed, at(1));
+      else if (name == "$rdist_chi_square" && a.size() == 2 && count(1) > 0) r = dist::chiSquareR(seed, count(1));
+      else if (name == "$rdist_t" && a.size() == 2 && count(1) > 0) r = dist::tR(seed, count(1));
+      else if (name == "$rdist_erlang" && a.size() == 3 && count(1) > 0 && at(2) > 0) r = dist::erlangR(seed, count(1), at(2));
+      else known = false;
+      if (known) return addRealConst(r, node);
+    }
   }
   uint32_t id = sysFuncId(name);
   if (id == kNone32) {

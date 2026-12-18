@@ -17,9 +17,9 @@ struct TokenStream {
   // The compiler directives later stages need (IEEE 1364-2005 clause 19): each one holds
   // from the token with index `token` on, until the next mark of its kind or a Resetall.
   struct Mark {
-    enum Kind : uint8_t { Timescale, Resetall, DefaultNettype, Celldefine, EndCelldefine, UnconnectedDrive, NoUnconnectedDrive, DefaultTransition, DefaultDiscipline } kind;
+    enum Kind : uint8_t { Timescale, Resetall, DefaultNettype, Celldefine, EndCelldefine, UnconnectedDrive, NoUnconnectedDrive, DefaultTransition, DefaultDiscipline, KeywordSet } kind;
     uint32_t token;   // index of the first token it applies to
-    int32_t a, b;     // Timescale: time unit and precision as powers of ten (1ns/10ps: -9, -11). DefaultNettype / UnconnectedDrive: the TokenKind of the operand. DefaultTransition: the time in seconds, a double as (low, high) 32-bit halves. DefaultDiscipline: indexes into markTexts of the discipline and the qualifier (-1: none; a = -1: the bare directive, which clears every default)
+    int32_t a, b;     // Timescale: time unit and precision as powers of ten (1ns/10ps: -9, -11). DefaultNettype / UnconnectedDrive: the TokenKind of the operand. DefaultTransition: the time in seconds, a double as (low, high) 32-bit halves. DefaultDiscipline: indexes into markTexts of the discipline and the qualifier (-1: none; a = -1: the bare directive, which clears every default). KeywordSet (`begin_keywords/`end_keywords): a = 1 if the set in force reserves the Verilog-AMS words, 0 for an IEEE 1364 set
   };
   std::vector<Mark> marks;
   std::vector<std::string> markTexts;   // the names a mark carries (`default_discipline)

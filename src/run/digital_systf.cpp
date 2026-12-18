@@ -182,6 +182,9 @@ std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint
   LogicFormatContext ctx;
   ctx.radix = dk.radix;
   ctx.hierName = scopes[scope].path;
+  uint32_t ms = scopes[scope].module;
+  std::string libCell = ms < scopes.size() ? std::string(symText(scopes[ms].library)) + "." + std::string(symText(scopes[ms].moduleName)) : std::string();
+  ctx.libraryCell = libCell;
   ctx.timeUnit = scopes[scope].timeUnit;
   ctx.precision = precision;
   ctx.timeFormatSet = timeFormatUnit != 127;

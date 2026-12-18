@@ -172,6 +172,9 @@ struct Scope {
   uint32_t arrayCount = 0;                      // ... and the number of elements (0: not an array)
   uint32_t arrayPos = 0;                        // ... and its position, counted from the left bound
   std::vector<PortBinding> bindings;            // its port connections (12.3)
+  Symbol library;                               // the library of its cell (13.2): `work` without a library map
+  uint32_t config = kNone32;                    // the configuration that binds below it (13.3), if any
+  std::string configPath;                       // its name in that configuration (from the design cell)
   std::vector<uint32_t> items;                  // ids of the Items of this scope, in source order
 };
 

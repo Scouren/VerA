@@ -209,6 +209,8 @@ void Elaborator::collectDefinitions() {
       udps.push_back(std::move(u));
     }
   }
+  for (uint32_t child : ast.list(NodeId(0)))
+    if (kind(unwrap(child)) == NodeKind::Config) collectConfig(unwrap(child));
 }
 
 Elaborator::Elaborator(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const Options& o, DiagSink& d)
@@ -265,18 +267,54 @@ bool Elaborator::elaborate() {
   for (uint32_t i = 1; i < ast.size(); ++i)
     if (kind(i) == NodeKind::Instance) instantiated[tokSym(ast.mainToken(NodeId(i))).v] = true;
   std::vector<uint32_t> tops;
-  for (uint32_t child : ast.list(NodeId(0))) {
-    uint32_t n = unwrap(child);
-    if (kind(n) != NodeKind::Module) continue;
-    Symbol name = tokSym(ast.mainToken(NodeId(n)));
-    if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
-    if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n);
+  // A configuration chooses the top-level cells (13.4.4): the one --top names, else one
+  // that no other configuration binds an instance to.
+  uint32_t active = kNone32;
+  if (!elabOptions.top.empty()) {
+    std::string t = elabOptions.top;
+    bool cfg = t.size() > 7 && t.compare(t.size() - 7, 7, ":config") == 0;
+    if (cfg) t.resize(t.size() - 7);
+    uint32_t c = findConfig(strings.intern(t));
+    if (c != kNone32 && (cfg || !moduleDefs.count(strings.intern(t).v))) active = c;
+  } else {
+    for (uint32_t c = 0; c < configs.size() && active == kNone32; ++c) {
+      bool referenced = false;
+      for (const ConfigDef& o : configs)
+        for (const ConfigRule& r : o.rules) referenced = referenced || (r.use && r.useConfig && r.useCell == configs[c].name);
+      if (!referenced) active = c;
+    }
+  }
+  std::vector<uint32_t> topConfigs;
+  if (active != kNone32) {
+    const ConfigDef& c = configs[active];
+    for (size_t i = 0; i < c.design.size(); ++i) {
+      auto md = moduleDefs.find(c.design[i].v);
+      if (md == moduleDefs.end()) {
+        err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
+        continue;
+      }
+      tops.push_back(md->second);
+      topConfigs.push_back(active);
+    }
+  } else {
+    for (uint32_t child : ast.list(NodeId(0))) {
+      uint32_t n = unwrap(child);
+      if (kind(n) != NodeKind::Module) continue;
+      Symbol name = tokSym(ast.mainToken(NodeId(n)));
+      if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
+      if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n), topConfigs.push_back(kNone32);
+    }
   }
   if (tops.empty()) {
-    sink().report(DiagId::ElabNoTop);
-    return !diags.hasErrors();
+    if (!diags.hasErrors())
+      sink().report(DiagId::DigInstanceRule).arg("<design>").arg(elabOptions.top.empty() ? "no module is a top-level module: every module is instantiated (IEEE 1364-2005 12.1.1)"
+                                                                                           : "no module or configuration is named `" + elabOptions.top + "`");
+    return false;
   }
-  for (uint32_t n : tops) {
+  for (size_t i = 0; i < tops.size(); ++i) {
+    uint32_t n = tops[i];
+    pendingConfig = topConfigs[i];
+    pendingConfigPath = std::string(symText(tokSym(ast.mainToken(NodeId(n)))));
     uint32_t s = instantiateModule(n, tokSym(ast.mainToken(NodeId(n))), 0, 0, 0, 0);
     topScopes.push_back(s);
   }
@@ -337,6 +375,11 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
+  scopes[scope].library = strings.intern("work");
+  scopes[scope].config = pendingConfig;
+  scopes[scope].configPath = pendingConfigPath;
+  pendingConfig = kNone32;
+  pendingConfigPath.clear();
   scopes[scope].routine = kNone32;
   scopes[scope].automatic = false;
   if (parent != 0 && parent != kNone32) scopes[parent].names.emplace(instName.v, Entity{Entity::Scope, scope});
@@ -1165,7 +1208,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     bodies.push_back(body);
   }
   auto md = moduleDefs.find(modName.v);
-  if (md == moduleDefs.end()) {
+  if (md == moduleDefs.end() && scopes[scope].config == kNone32) {
     if (udpDefs.count(modName.v)) {
       addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);   // bound like a gate
       return;
@@ -1195,7 +1238,20 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
           errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(elemName)).label("already declared in this scope");
           continue;
         }
-        uint32_t child = instantiateModule(md->second, elemName, scope, b, overrides, scope);
+        uint32_t cfg = kNone32;
+        std::string cfgPath;
+        uint32_t def = bindCell(scope, modName, elemName, b, cfg, cfgPath);
+        if (def == 0) {
+          if (udpDefs.count(modName.v) && scopes[scope].config != kNone32) {
+            addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);
+            return;
+          }
+          errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+          return;
+        }
+        pendingConfig = cfg;
+        pendingConfigPath = cfgPath;
+        uint32_t child = instantiateModule(def, elemName, scope, b, overrides, scope);
         scopes[child].instNode = b;
         scopes[child].instanceOf = node;
         scopes[child].arrayIndex = index;
@@ -1209,7 +1265,20 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope");
       continue;
     }
-    uint32_t child = instantiateModule(md->second, instName, scope, b, overrides, scope);
+    uint32_t cfg = kNone32;
+    std::string cfgPath;
+    uint32_t def = bindCell(scope, modName, instName, b, cfg, cfgPath);
+    if (def == 0) {
+      if (udpDefs.count(modName.v) && scopes[scope].config != kNone32) {
+        addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);
+        return;
+      }
+      errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+      return;
+    }
+    pendingConfig = cfg;
+    pendingConfigPath = cfgPath;
+    uint32_t child = instantiateModule(def, instName, scope, b, overrides, scope);
     scopes[child].instNode = b;
     scopes[child].instanceOf = node;
     addItem(Item::ModuleInstance, scope, b, child);

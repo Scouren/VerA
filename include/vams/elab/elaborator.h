@@ -156,6 +156,29 @@ struct Elaborator {
   void implicitNetsIn(uint32_t scope, uint32_t node);
   uint32_t addItem(Item::Kind k, uint32_t scope, uint32_t node, uint32_t aux = 0, uint32_t aux2 = 0);
 
+  // ---- configurations (config.cpp) ----
+  struct ConfigRule {
+    uint8_t kind = 0;         // 0 default, 1 instance, 2 cell
+    std::string path;         // instance: the hierarchical name from the design cell
+    Symbol lib, cell;         // cell: the cell (lib empty when omitted)
+    bool liblist = false, use = false, useConfig = false;
+    Symbol useLib, useCell;
+    uint32_t node = 0;
+  };
+  struct ConfigDef {
+    Symbol name;
+    uint32_t node = 0;
+    std::vector<Symbol> design;
+    std::vector<uint32_t> designNodes;
+    std::vector<ConfigRule> rules;
+  };
+  std::vector<ConfigDef> configs;
+  uint32_t pendingConfig = kNone32;   // for the next instantiateModule
+  std::string pendingConfigPath;
+  void collectConfig(uint32_t node);
+  uint32_t findConfig(Symbol name) const;
+  uint32_t bindCell(uint32_t parent, Symbol modName, Symbol instName, uint32_t at, uint32_t& config, std::string& configPath);
+
   struct OverrideSet {   // the parameter overrides of one module instance
     uint32_t scope = 0;  // where the values are evaluated
     std::vector<uint32_t> ordered;

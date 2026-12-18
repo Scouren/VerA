@@ -152,5 +152,34 @@ access function (`parameter real V` then `V(p)`), reading the potential and the 
 one probe branch (LRM 5.4.2; checked only in a module without other errors) (VA0318);
 an upper-case scan conversion (VA0604); an analog function without formals, with an
 untyped formal, or with a named block (VA0614); a branch from a net to itself (VA0306);
-an untyped parameter with a string default (VA0308). `tests/backend/point_calln.va`
+an untyped parameter with a string default (VA0308); a declaration named by an Annex B keyword (VA0635; escaped identifiers and an own function `expm1`/`ln1p` excepted). `tests/backend/point_calln.va`
 reads `$abstime` where it read `$realtime`.
+
+## Hierarchy: parameter aliases, genvar loops
+
+* Instance overrides through an alias (`#(.alias(v))`, LRM 3.4.7): the elaborator renames
+  the override to the alias's target (VA0812 when the target is overridden directly too).
+  The flattener copies the top's `aliasparam`s (with their keyword) and drops the
+  instances'.
+* The flattener re-emits a genvar that indexes an analog `for` as `genvar` (no longer
+  `integer`), so sema unrolls the loop (contributions and analog operators in it, `V(b[g])`);
+  the unroll limit is 65536 iterations. An access's index that is no elaboration constant
+  (such a genvar) is left to sema. Constant string `==`/`!=` fold (const_eval).
+
+## Run-time domain errors (LRM 4.2.4, 4.3.2)
+
+With `AmirMachine::domainErrors` (set by the `--run` runners, `src/run/run.cpp` and
+`src/mixed/run.cpp`; off for the kernel comparisons, which compare values there) an
+evaluation fails when sqrt, ln/log, ln1p, pow, asin/acos, acosh or atanh is called outside
+its domain or a modulus divides by zero. Only executed code counts (a `?:` arm with work
+in it is lowered as control flow). For the back end: a compiled run should report the same
+failure (vamssim has no function for it yet: the check is a comparison before the call).
+
+## File I/O (vamssim, LRM 9.5)
+
+Closed descriptors and channels are reused (the lowest free one); a 31st multichannel
+channel fails (0); `"a"` writes always go to the end; `$fgets` on a write-only descriptor
+fails and `$ferror` then reports a nonzero code (and `$ferror(0, s)` after a failed `$fopen`
+a "no such file" error); `$fscanf` that finds the end of the input before any field
+returns EOF (-1) after consuming the white space; `$feof` of an unknown descriptor is 0.
+Lowering: string handle 0 is always "" (a string variable read before it is assigned).

@@ -16,5 +16,8 @@ namespace vams {
 // the Lower stage without errors. The transcript is appended to `out`, messages about
 // the run itself to `err`. `options.title` is filled in from the input's name if empty.
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err);
+// Loads the VPI applications of `--vpi` (once) and runs their startup routines; an analog
+// run does it before semantic analysis (src/vpi/analog_systf.h). False: `err` says why.
+bool loadVpiApplications(const Options& options, std::string& err);
 
 }  // namespace vams

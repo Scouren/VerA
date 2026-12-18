@@ -519,6 +519,9 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
+  // VPI hook: an analog run's applications are loaded before semantic analysis, so the
+  // analog system tasks and functions they register are known (Verilog-AMS 12.32).
+  if (options.run && !digitalRun && !options.vpi.empty() && !loadVpiApplications(options, err)) return 1;
   if (digitalRun) {
   } else if (pool && n > 1) pool->parallelFor(n, compileUnit);
   else

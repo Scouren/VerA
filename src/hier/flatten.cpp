@@ -2513,6 +2513,33 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     quietDiags_ = true;
     walkModule(top, Pass::Behaviour);
     quietDiags_ = false;
+    // `unconnected_drive (1364 19.9): an input port of an instance left unconnected, of a
+    // module declared under pull0 / pull1, is held at 0 / 1 (a potential source to ground).
+    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+      const elab::Scope& sc = d.scopes[s];
+      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0 || !sc.path.starts_with(topPath_ + ".")) continue;
+      const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
+      std::vector<uint8_t> bound(ports.size(), 0);
+      for (const elab::PortBinding& pb : sc.bindings)
+        if (pb.port < ports.size() && pb.actual != 0) bound[pb.port] = 1;
+      for (size_t k = 0; k < ports.size(); ++k) {
+        uint32_t obj = ports[k].obj;
+        if (bound[k] || obj == kNone32 || d.objects[obj].dir != elab::PortDir::Input || d.objects[obj].hasRange) continue;
+        Symbol disc = declDisc(obj);
+        if (auto it = classDisc_.find(obj); it != classDisc_.end()) disc = it->second;
+        auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
+        if (di == discs_.end() || !di->second.potentialAccess.valid()) continue;
+        uint32_t loc = ast.mainToken(NodeId(sc.instNode));
+        push(TK::KwAnalog, loc);
+        name(c.strings.str(di->second.potentialAccess), loc);
+        push(TK::LParen, loc);
+        name(netName(obj), loc);
+        push(TK::RParen, loc);
+        push(TK::Contrib, loc);
+        realLit(sc.unconnectedDrive == 2 ? 1.0 : 0.0, loc);
+        push(TK::Semi, loc);
+      }
+    }
     for (const auto& [key, iso] : iso_) {   // the instance's net is the net it stands for: a 0 V source
       Symbol pot = c.strings.intern("V");
       if (auto di = discs_.find(iso.disc.v); di != discs_.end() && di->second.potentialAccess.valid()) pot = di->second.potentialAccess;

@@ -64,6 +64,7 @@ DIAG(ConstNotConstant,          "VA0401", Error,   "sema",  "", "{0} is not a co
 DIAG(ConstDivByZero,            "VA0402", Error,   "sema",  "", "division by zero in a constant expression")
 DIAG(ConstOutOfRange,           "VA0403", Error,   "sema",  "", "value {0} of parameter `{1}` is outside its declared range {2}")
 DIAG(ConstStepLimit,            "VA0404", Error,   "sema",  "", "constant evaluation did not finish within {0} steps")
+DIAG(ContribNotFinite,          "VA0405", Error,   "lower", "", "this contribution is {0} at every point")
 
 DIAG(ElabUnknownModule,         "VA0501", Error,   "elab",  "", "cannot find module `{0}` to instantiate")
 DIAG(ElabRecursiveInstance,     "VA0502", Error,   "elab",  "", "module `{0}` instantiates itself")

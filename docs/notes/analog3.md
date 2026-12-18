@@ -476,3 +476,14 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
 * The back end refuses Long (known_via_*.txt, tests/exe_vs_run.known).
 * Open: four-state digits (`4'hx`), sub-32-bit widths in arithmetic (`4'hf + 4'h1`
   outside `$clog2`), IEEE context propagation into operands, unsigned 64-bit division.
+
+## `unconnected_drive in an analog hierarchy; contributions that are never finite
+
+* The flattener holds an input port of an instance left unconnected, of a module declared
+  under `` `unconnected_drive pull1 `` / `pull0` (IEEE 1364 19.9, `elab::Scope::
+  unconnectedDrive`), at 1 / 0 of its potential nature: `analog V(<u.a>) <+ 1.0;` is
+  emitted into the flat module (scalar input ports with a discipline; inouts are not pulled).
+* VA0405 (lowering, `lowerModuleToAmir`): a contribution that every evaluation makes (its
+  block is on every path from the entry to the return) whose value is infinite or NaN at
+  every point: a non-finite constant (variables are SSA values, so `bad = 1.0/0.0` is
+  traced) reaching it through + - * negation or the numerator of / (LRM 7.3.2.1).

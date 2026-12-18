@@ -13,7 +13,7 @@ module m(a, b);
     I(a, b) <+ x * V(a, b) * 1.0 - 0.0;
     I(a, b) <+ sqrt(16.0) * (V(a, b) + V(a, b)) / 1.0 + -0.0;
     I(a, b) <+ V(a, b) * 0.0 + 0.0;
-    I(a, b) <+ V(a, b) * -1.0 + 1.0 / 0.0;
+    I(a, b) <+ V(a, b) * -1.0 + max(1.0 / 0.0, V(a, b));
   end
 endmodule
 // (2 + 3) * 4.0 folds to 20 and sqrt(16.0) to 4; `* 1.0`, `/ 1.0`, `- 0.0` and `+ -0.0`
@@ -34,9 +34,11 @@ endmodule
 // CHECK-NEXT: = add %[[#]], %0
 // CHECK-NEXT: contrib_flow a, b, %[[#]]
 // `* -1.0` is a negation. An operation on constants is a constant whatever it yields:
-// 1.0 / 0.0 is the infinity the model would compute.
+// 1.0 / 0.0 is the infinity the model would compute (inside max: a contribution that is
+// infinite at every point is VA0405).
 // CHECK-NEXT: = neg %[[#]]
 // CHECK-NEXT: const inf
+// CHECK-NEXT: = call max, %[[#]], %[[#]]
 // CHECK-NEXT: = add %[[#]], %[[#]]
 // CHECK-NEXT: contrib_flow a, b, %[[#]]
 // CHECK-NEXT: ret

@@ -165,6 +165,14 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
 uint32_t Parser::parseNetOrRegDecl() {
   uint32_t kw = advance();
   size_t m = mark();
+  // `reg logic [3:0] r;`, `wire electrical w;` (A.2.1.3): a discipline identifier after the
+  // keyword: a Modifier, as in a port declaration (`input electrical p`).
+  if (analogLang() && at(TK::Identifier)) {
+    uint32_t i = pos_ + 1;
+    if (k_[i] == TK::KwSigned || k_[i] == TK::KwUnsigned || k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
+    while (k_[i] == TK::LBracket && i + 1 < n_) i = matching(i) + 1;
+    if (k_[i] == TK::Identifier || k_[i] == TK::Hash) push(addNode(NodeKind::Modifier, advance()));
+  }
   if (isStrengthAhead()) push(parseStrength());
   if (at(TK::KwVectored) || at(TK::KwScalared)) push(modifier());
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());

@@ -646,6 +646,8 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
   flattenPath(target, comps);
   if (comps.empty()) return {};
   std::string path = pathText(scope, target);
+  if (tokKind(comps[0].tok) == TokenKind::SystemIdentifier)   // `$root.top....` (A.9.3): from the root
+    return comps.size() < 3 || path.find('.') == std::string::npos ? std::string() : path.substr(path.find('.') + 1);
   // 12.5: the first component is looked up from this scope upward: a name declared in a
   // scope (a generate block, an instance) or the name of a scope on the way up; failing
   // that, a top-level module. Otherwise the path leads down from this scope.
@@ -970,9 +972,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           proto.kind = ObjKind::Net;
           proto.net = netTypeOf(m);
           typeGiven = true;
-        } else if (m == TK::Identifier) {   // Verilog-AMS: `inout electrical p` names the net's discipline
-          proto.kind = ObjKind::Net;
-          proto.net = NetType::Wire;
+        } else if (m == TK::Identifier) {   // Verilog-AMS: `inout electrical p`, `reg logic r` name the discipline
+          if (k != NodeKind::WireDecl) {
+            proto.kind = ObjKind::Net;
+            proto.net = NetType::Wire;
+          }
           proto.discipline = tokSym(ast.mainToken(NodeId(c)));
           typeGiven = true;
         } else {

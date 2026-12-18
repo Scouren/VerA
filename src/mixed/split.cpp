@@ -223,6 +223,7 @@ struct Splitter {
           }
           if (d == Domain::None && natures) d = Domain::Continuous;
           disciplines[text(mainTok(n))] = d;
+          if (std::string t = text(mainTok(n)); t.size() > 1 && t[0] == '\\') disciplines[t.substr(1)] = d;   // `\logic` is `logic` (IEEE 1364 3.7.1)
           break;
         }
         case NodeKind::Module: {
@@ -335,6 +336,8 @@ struct Splitter {
           d.kind = DeclInfo::Net;
           d.type = k;
         }
+        for (uint32_t ch : list(n))   // `reg logic r;`, `wire electrical w;` (A.2.1.3)
+          if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::Identifier) d.discipline = text(mainTok(ch));
         declareList(m, n, d);
         break;
       }
@@ -1269,7 +1272,10 @@ struct Splitter {
                 if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) withDiscipline.insert(text(mainTok(g)));
           // The rest becomes `wire names;`: the analog program needs a net for what it
           // connects, not its net type, strength, delay or digital vector.
-          std::vector<Rewriter::Tok> plain{rw.kw(TK::KwWire)};
+          uint32_t ownDisc = 0;   // `reg logic r;`: for the analog program the net `logic r;`
+          for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::Identifier) ownDisc = mainTok(g);
+          std::vector<Rewriter::Tok> plain{ownDisc ? rw.orig(ownDisc) : rw.kw(TK::KwWire)};
           for (uint32_t g : list(u))
             if ((kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) && !withDiscipline.count(text(mainTok(g)))) {
               if (plain.size() > 1) plain.push_back(rw.punct(TK::Comma));
@@ -1985,6 +1991,13 @@ struct Splitter {
           continue;
         }
         if (kind(u) == NodeKind::PortDecl) wrealPortRange(rw, m, u);
+        if (kind(u) == NodeKind::WireDecl)   // `reg logic r;`: the discipline is no part of the digital program
+          for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::Identifier) {
+              if (!disciplines.count(text(mainTok(g))))
+                report(DiagId::SemaUnknownName, g).arg("discipline").arg(text(mainTok(g))).label("no discipline with this name");
+              rw.drop(mainTok(g), mainTok(g));
+            }
         // An instance of a paramset is, for the digital half, an instance of the module
         // the paramset leads to (its parameters only matter to the analog half).
         if (kind(u) == NodeKind::Instance && paramsets.count(text(mainTok(u)))) {

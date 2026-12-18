@@ -157,3 +157,18 @@ from a file, points sorted, densities times coeff^2).
   that needs the CFG emitted as masked SIMD code by vamsc itself (a mask per block, loops
   running while any lane is active, stores and calls under the mask, per-lane operator
   state), not the loop vectoriser.
+
+## Changes outside the files of this branch's ownership
+
+| File | Change |
+|---|---|
+| `include/vams/base/logic.h` | `LogicVec::operator==`: an inline value (64 bits or fewer) compares its two words without `memcmp` |
+| `src/driver/compilation.cpp` | after the codegen units: `ObjectCode::deferred` (the part modules) compiled on the pool, their objects after their unit's; `VAMSC_TIME_FINISH` prints their time |
+| `include/vams/backend/codegen.h`, `include/vams/backend/llvm_c.h` | `ObjectCode::deferred`; the C API declarations the splitter, the partitioner and Type::Long use |
+| `tests/host/*.expected` | `abi 11  version vamsc-contract-0.11.0` |
+
+## Measurement switches (not for normal use)
+
+`VAMSC_SPLIT_LIMIT` (0: no cut), `VAMSC_SPLIT_CHUNK`, `VAMSC_SPLIT_MODULES` (0: the parts
+stay in their unit), `VAMSC_SPLIT_DEBUG`, `VAMSC_TIME_FINISH`, `VAMSC_CFG_LANES_LOOPS=0`,
+`VAMSC_TEST_JOBS`, `VAMS_THREADS`.

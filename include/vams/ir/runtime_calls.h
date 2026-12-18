@@ -30,6 +30,14 @@ inline RuntimeOp runtimeOp(Builtin b) {
     case Builtin::Above: return {"vams_op_above", vams_op_above};
     case Builtin::Timer: return {"vams_op_timer", vams_op_timer};
     case Builtin::Absdelta: return {"vams_op_absdelta", vams_op_absdelta};
+    case Builtin::LaplaceZp: return {"vams_op_laplace_zp", vams_op_laplace_zp};
+    case Builtin::LaplaceZd: return {"vams_op_laplace_zd", vams_op_laplace_zd};
+    case Builtin::LaplaceNp: return {"vams_op_laplace_np", vams_op_laplace_np};
+    case Builtin::LaplaceNd: return {"vams_op_laplace_nd", vams_op_laplace_nd};
+    case Builtin::ZiZp: return {"vams_op_zi_zp", vams_op_zi_zp};
+    case Builtin::ZiZd: return {"vams_op_zi_zd", vams_op_zi_zd};
+    case Builtin::ZiNp: return {"vams_op_zi_np", vams_op_zi_np};
+    case Builtin::ZiNd: return {"vams_op_zi_nd", vams_op_zi_nd};
     default: return {};
   }
 }

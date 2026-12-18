@@ -1,0 +1,23 @@
+//@ args: --run
+// Laplace and Z filters (LRM 4.5.11, 4.5.12): DC gain at the operating point, a
+// one-pole lag stepped by the trapezoidal rule, a root at the origin, a Z filter
+// sampled every 1 ns from t0 = 0 and held between samples.
+//! bias V(n) = 0
+//! wave V(in) = 0, 1, 1, 1, 1, 1
+//! time 0, 0.5n, 1n, 1.5n, 2n, 2.5n
+//! analysis tran
+//! print none
+`include "disciplines.vams"
+module filters(in, n);
+  inout in, n;
+  electrical in, n;
+  real lag, hp, z, zr;
+  analog begin
+    lag = laplace_nd(V(in, n), '{2}, '{1, 1n});
+    hp = laplace_zp(V(in, n), '{0, 0}, '{-1e9, 0});
+    z = zi_nd(V(in, n), '{1}, '{1, -0.5}, 1n);
+    zr = zi_zp(V(in, n), , '{0.5, 0}, 1n, 0.5n);
+    $strobe("t=%g lag=%.6f hp=%.6f z=%g zr=%g", $abstime, lag, hp, z, zr);
+    I(in, n) <+ 0;
+  end
+endmodule

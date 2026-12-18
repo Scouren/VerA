@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 
 #include "vams/ast/ast_views.h"
 #include "vams/sema/const_eval.h"
@@ -1322,13 +1323,13 @@ class Analyzer {
         break;
       default: break;
     }
-    if (ids.size() > 1 && omitted(ids.size() - 1)) {   // `timer(0, 1n, 1p, )`: a blank last argument
+    if (ids.size() > 1 && omitted(ids.size() - 1) && !(isFilter(b) && ids.size() - 1 <= 2)) {   // `timer(0, 1n, 1p, )`: a blank last argument
       c_.diags.report(DiagId::SemaOperatorArgMissing, where(ids.size() - 1)).arg(bi.spelling).arg("#" + std::to_string(ids.size())).arg(": a trailing comma leaves it blank");
       return false;
     }
     // Null arguments elsewhere: only the optional controls of cross, above and timer may be blank.
     for (size_t k = 1; k < ids.size(); ++k)
-      if (omitted(k) && b != Builtin::Cross && b != Builtin::Above && b != Builtin::Timer) {
+      if (omitted(k) && b != Builtin::Cross && b != Builtin::Above && b != Builtin::Timer && !(isFilter(b) && (k == 1 || k == 2))) {
         c_.diags.report(DiagId::SemaOperatorArgMissing, where(k)).arg(bi.spelling).arg("#" + std::to_string(k + 1)).arg("");
         ok = false;
       }
@@ -1354,7 +1355,30 @@ class Analyzer {
     std::vector<uint32_t> ids;
     bool bad = false;
     const bool operatorCall = bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event;
+    const bool filter = isFilter(b);
+    ArrayVal vecs[2];
+    bool vecNull[2] = {false, false};
     for (size_t i = 0; i < args.size(); ++i) {
+      if (filter && (i == 1 || i == 2)) {   // a coefficient or root vector: an array (LRM 4.5.11, A.8.2)
+        ids.push_back(HExprId().v);
+        NodeId an = unwrap(NodeId(args[i]));
+        if (ast_.kind(an) == NodeKind::EmptyArg) {
+          vecNull[i - 1] = true;
+          continue;
+        }
+        if (ast_.kind(an) == NodeKind::Concat || ast_.kind(an) == NodeKind::Replicate) {
+          arrayError(an, "a concatenation is not a coefficient vector", "write the vector as an assignment pattern `'{...}`");
+          bad = true;
+          continue;
+        }
+        vecs[i - 1] = arrayValue(an, inner);
+        if (!fitArray(vecs[i - 1], Type::Real, {static_cast<uint32_t>(vecs[i - 1].elems.size())}, an, std::string("argument ") + std::to_string(i + 1) + " of `" + std::string(bi.spelling) + "`") ||
+            vecs[i - 1].shape.size() != 1) {
+          if (vecs[i - 1].ok && vecs[i - 1].shape.size() != 1) arrayError(an, "a coefficient vector has one dimension", "not a vector");
+          bad = true;
+        }
+        continue;
+      }
       if (operatorCall && ast_.kind(NodeId(args[i])) == NodeKind::EmptyArg) {   // `cross(x, , , , en)`: a null argument
         ids.push_back(HExprId().v);
         continue;
@@ -1370,6 +1394,7 @@ class Analyzer {
       return errorExpr(n);
     }
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
+    if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
     if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
     if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
@@ -1439,10 +1464,108 @@ class Analyzer {
         type = Type::Integer;
       }
     }
+    bool zeroTau = false;
+    if (filter && isZiFilter(b) && ids.size() > 4 && HExprId(ids[4]).valid())
+      if (auto tau = quietConst(HExprId(ids[4])); tau && tau->isNumeric() && tau->asReal() == 0.0) zeroTau = true;
+    if (filter) {   // the vectors flattened: x, length, elements..., length, elements..., the rest
+      std::vector<uint32_t> flat{ids[0]};
+      for (int k = 0; k < 2; ++k) {
+        flat.push_back(toReal(intImm(static_cast<int32_t>(vecs[k].elems.size()), n)).v);
+        for (HExprId e : vecs[k].elems) flat.push_back(e.v);
+      }
+      flat.insert(flat.end(), ids.begin() + 3, ids.end());
+      ids = flat;
+    }
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-    return add(HOp::Call, type, static_cast<uint32_t>(b), x, n);
+    HExprId call = add(HOp::Call, type, static_cast<uint32_t>(b), x, n);
+    if (zeroTau) ziZeroTau_.insert(call.v);
+    return call;
+  }
+  std::unordered_set<uint32_t> ziZeroTau_;   // zi_* calls with an explicit transition time of 0
+
+  static bool isFilter(Builtin b) {
+    switch (b) {
+      case Builtin::LaplaceZp:
+      case Builtin::LaplaceZd:
+      case Builtin::LaplaceNp:
+      case Builtin::LaplaceNd:
+      case Builtin::ZiZp:
+      case Builtin::ZiZd:
+      case Builtin::ZiNp:
+      case Builtin::ZiNd: return true;
+      default: return false;
+    }
+  }
+  static bool isZiFilter(Builtin b) { return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd; }
+
+  // The rules on the vectors and controls of a Laplace or Z filter (LRM 4.5.11, 4.5.12):
+  // only a zero vector may be null; a root vector holds (re, im) pairs, and a complex root
+  // comes with its conjugate; a denominator is not zero; T > 0, tau >= 0. A rule on a
+  // value applies when the value is constant.
+  bool filterArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, const ArrayVal (&vecs)[2], const bool (&vecNull)[2], NodeId call) {
+    const BuiltinInfo& bi = info(b);
+    bool ok = true;
+    bool z = isZiFilter(b);
+    bool rootsFirst = b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::ZiZp || b == Builtin::ZiZd;
+    bool rootsSecond = b == Builtin::LaplaceZp || b == Builtin::LaplaceNp || b == Builtin::ZiZp || b == Builtin::ZiNp;
+    auto where = [&](size_t k) { return k < nodes.size() ? span(NodeId(nodes[k])) : span(call); };
+    auto bad = [&](size_t k, const char* name, std::string what) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, where(k)).arg(bi.spelling).arg(name).arg(what);
+      ok = false;
+    };
+    const char* names[2] = {rootsFirst ? "zeros" : "numerator", rootsSecond ? "poles" : "denominator"};
+    for (int k = 0; k < 2; ++k) {
+      if (vecNull[k]) {
+        if (k == 1 || !rootsFirst) {
+          c_.diags.report(DiagId::SemaOperatorArgMissing, where(k + 1)).arg(bi.spelling).arg(names[k]).arg(k == 0 ? ": only a vector of zeros may be null" : "");
+          ok = false;
+        }
+        continue;
+      }
+      const std::vector<HExprId>& el = vecs[k].elems;
+      std::vector<std::optional<double>> v;
+      for (HExprId e : el) {
+        auto cv = quietConst(e);
+        v.push_back(cv && cv->isNumeric() ? std::optional<double>(cv->asReal()) : std::nullopt);
+      }
+      bool roots = k == 0 ? rootsFirst : rootsSecond;
+      if (roots) {
+        if (el.size() % 2 != 0) {
+          bad(k + 1, names[k], "must hold (real, imaginary) pairs: it has an odd number of elements");
+          continue;
+        }
+        // Every complex root needs its conjugate among the others.
+        std::vector<bool> used(el.size() / 2, false);
+        for (size_t i = 0; i < el.size() / 2; ++i) {
+          if (used[i] || !v[2 * i] || !v[2 * i + 1] || *v[2 * i + 1] == 0.0) continue;
+          bool found = false;
+          for (size_t j = 0; j < el.size() / 2 && !found; ++j) {
+            if (j == i || used[j] || !v[2 * j] || !v[2 * j + 1]) continue;
+            double tol = 1e-9 * std::max(1.0, std::fabs(*v[2 * i]) + std::fabs(*v[2 * i + 1]));
+            if (std::fabs(*v[2 * j] - *v[2 * i]) <= tol && std::fabs(*v[2 * j + 1] + *v[2 * i + 1]) <= tol) found = used[j] = true;
+          }
+          used[i] = true;
+          if (!found) bad(k + 1, names[k], "has the complex root " + formatReal(*v[2 * i]) + (*v[2 * i + 1] < 0 ? "" : "+") + formatReal(*v[2 * i + 1]) + "j with no conjugate partner");
+        }
+      } else if (k == 1) {
+        bool allZero = !el.empty();
+        for (const auto& x : v) allZero = allZero && x && *x == 0.0;
+        if (el.empty() || allZero) bad(k + 1, names[k], "must not be zero");
+        else if (z && v[0] && *v[0] == 0.0) bad(k + 1, names[k], "must have a nonzero first coefficient (the output would depend on itself)");
+      }
+    }
+    if (z) {
+      auto value = [&](size_t k) -> std::optional<double> {
+        if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
+        auto cv = quietConst(HExprId(ids[k]));
+        return cv && cv->isNumeric() ? std::optional<double>(cv->asReal()) : std::nullopt;
+      };
+      if (auto T = value(3); T && !(*T > 0.0)) bad(3, "T", "the sampling period of a Z filter shall be positive");
+      if (auto tau = value(4); tau && *tau < 0.0) bad(4, "tau", "the transition time shall not be negative");
+    }
+    return ok;
   }
 
   // A call is an access-function candidate if its arguments are net/branch names, or if
@@ -1608,6 +1731,12 @@ class Analyzer {
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
+        if (!isError(value) && ziZeroTau_.count(value.v)) {   // LRM 4.5.12
+          c_.diags.report(DiagId::SemaStatementContext, span(ast_.rhsNode(n))).arg("a Z filter with a transition time of 0").arg("a contribution statement")
+              .note("its output changes abruptly at every sample: it shall not be directly assigned to a branch")
+              .help("give a transition time greater than 0, or assign the filter to a variable first");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }

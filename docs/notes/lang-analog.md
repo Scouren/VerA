@@ -90,6 +90,20 @@ unknowns interpolated linearly, then the grid time again (16 levels at most).
 | `store M, index, v` | an index outside the variable is dropped |
 | `param_check P, ok` | `ok` is now the full value-range condition (one `from` of several, no `exclude`, string sets compared with `eq` on strings) |
 
+## Laplace and Z filters (lang-analog2)
+
+`laplace_zp/zd/np/nd` and `zi_zp/zd/np/nd` (LRM 4.5.11, 4.5.12) are class `AnalogOp`
+builtins. Sema takes arguments 2 and 3 as arrays (`'{...}`, an array parameter or
+variable; a scalar or a concatenation is VA0628) and checks them (VA0622/VA0624: only a
+zero vector may be null; root vectors hold (re, im) pairs and every complex root its
+conjugate; a denominator is not zero, a Z denominator's first coefficient not zero;
+T > 0, tau >= 0; an explicit tau of 0 directly in a contribution is VA0625). The HIR call
+then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
+
+| op | meaning | state | implemented by |
+|---|---|---|---|
+| `callop laplace_* / zi_*, args, S` | the filter; args as above (doubles; an omitted control NaN) | `hist`: the transfer function sampled at the first point of the analysis (`acc->valid == 0`; LRM 4.5.14), then the filter's state | `vams_op_laplace_zp` ... `vams_op_zi_nd` (src/sim/filters.cpp). Laplace: common powers of s cancelled, controllable canonical states stepped by the trapezoidal rule (polynomial part of an improper H: trapezoidal differentiators); a static solve gives H(0) u (0 for a pole at s = 0) and seeds the steady state. Z: samples at t0 + kT (eps 1e-9 T) taken at the first evaluation at or after them with the input of that evaluation, output held or ramped linearly over tau from the value it had; a static solve gives H(1) u. partials[0] = dy/dx; the coefficients have partial 0 |
+
 ## For the back end
 
 AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a

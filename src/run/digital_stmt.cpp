@@ -736,17 +736,19 @@ uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0,
     const Object& o = objects[l.obj];
     if (l.index != kNone32 && !elemIndex(o, l.index, d.elem)) d.obj = kNone32;
     int64_t i = 0;
+  elab::I128 wi = 0;
+  (void)i;
     switch (l.op) {
       case LOp::Bit:
-        if (evalInt(l.a, i) && o.range.offset(i) >= 0) d.lo = static_cast<int32_t>(o.range.offset(i));
+        if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0) d.lo = static_cast<int32_t>(o.range.offset(wi));
         else d.obj = kNone32;
         break;
       case LOp::Part:
         d.lo = static_cast<int32_t>(l.a);
         break;
       case LOp::IdxPart:
-        if (evalInt(l.a, i)) {
-          d.lo = static_cast<int32_t>(std::clamp<int64_t>(o.range.indexedLow(i, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
+        if (evalIndex(l.a, wi)) {
+          d.lo = static_cast<int32_t>(std::clamp<int64_t>(o.range.indexedLow(wi, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
         } else {
           d.obj = kNone32;
         }

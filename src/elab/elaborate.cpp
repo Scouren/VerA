@@ -972,7 +972,10 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     } else {
       bool savedCtx = paramContext;
       paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)
-      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString);   // the sign and string-ness of the final value (4.10.1)
+      // A parameter with a range or an integer type sizes its value like an assignment
+      // to it (4.10.1, 5.4.1); one without takes the size of its value.
+      uint32_t ctx = type == TK::KwInteger ? 32 : type == TK::KwTime ? 64 : (hasRange && type != TK::KwReal && type != TK::KwRealtime) ? range.size() : 0;
+      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString, ctx);   // the sign and string-ness of the final value (4.10.1)
       paramContext = savedCtx;
     }
     if (!ok) v = Value{LogicVec::filled(32, Bit::X), 0.0, false};

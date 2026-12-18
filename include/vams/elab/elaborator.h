@@ -205,7 +205,7 @@ struct Elaborator {
   uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal);   // right-hand side in an assignment context
   uint32_t bindCondition(uint32_t scope, uint32_t node);
   // A constant expression's value; optionally whether it is signed and whether it is a string.
-  bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr);
+  bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr, uint32_t ctxWidth = 0);
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
   bool isConstExpr(uint32_t expr) const;
   uint32_t literal(uint32_t node);

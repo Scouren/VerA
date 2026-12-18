@@ -821,12 +821,12 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
 std::string Elaborator::unescape(std::string_view literal) const { return unescapeVerilogString(literal); }
 
 // ---- constant expressions ----------------------------------------------------------------------------------
-bool Elaborator::constValue(uint32_t scope, uint32_t node, Value& out, bool quietly, bool* isSigned, bool* isString) {
+bool Elaborator::constValue(uint32_t scope, uint32_t node, Value& out, bool quietly, bool* isSigned, bool* isString, uint32_t ctxWidth) {
   if (quietly && quiet++ == 0) quietSink = DiagSink();
   uint32_t errorsBefore = sink().errorCount();
   bool saved = constantContext;
   constantContext = true;
-  uint32_t e = bindExpr(scope, node, 0, true);
+  uint32_t e = bindExpr(scope, node, ctxWidth, true);
   constantContext = saved;
   bool ok = sink().errorCount() == errorsBefore;
   if (ok) {

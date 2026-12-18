@@ -1,5 +1,5 @@
 // The digital simulator: system tasks and functions (IEEE 1364-2005 clause 17).
-// The table is include/vams/defs/digital_systf.def; formatting is sim/logic_format.h and
+// The table is include/vams/defs/digital_systf.def (elab/systf.h); formatting is sim/logic_format.h and
 // the distribution functions are sim/dist.h, both shared with compiled code.
 #include <cmath>
 #include <cstring>
@@ -10,15 +10,6 @@
 namespace vams::dig {
 
 namespace {
-enum class Sys : uint32_t {
-#define DSYS(e, n, k, w, f) e,
-#include "vams/defs/digital_systf.def"
-#undef DSYS
-  Count
-};
-constexpr bool kKind_T = false, kKind_F = true;
-constexpr uint8_t kFlag_S = EF_Signed, kFlag_R = EF_Real | EF_Signed, kFlag_U = 0;
-
 struct DispKind {
   bool file = false;
   char radix = 'd';
@@ -54,26 +45,6 @@ std::string timeUnitText(int exponent) {
   return s + kUnits[group];
 }
 }  // namespace
-
-const SysInfo kSysTable[] = {
-#define DSYS(e, n, k, w, f) {n, kKind_##k, w, kFlag_##f},
-#include "vams/defs/digital_systf.def"
-#undef DSYS
-};
-const size_t kNumSys = sizeof(kSysTable) / sizeof(kSysTable[0]);
-
-uint32_t Sim::sysTaskId(std::string_view name) const {
-  for (size_t i = 0; i < kNumSys; ++i)
-    if (!kSysTable[i].isFunction && kSysTable[i].name == name) return static_cast<uint32_t>(i);
-  return kNone32;
-}
-uint32_t Sim::sysFuncId(std::string_view name) const {
-  for (size_t i = 0; i < kNumSys; ++i)
-    if (kSysTable[i].isFunction && kSysTable[i].name == name) return static_cast<uint32_t>(i);
-  return kNone32;
-}
-
-std::string Sim::unescape(std::string_view literal) const { return unescapeVerilogString(literal); }
 
 double Sim::scaledTime(uint32_t scope) const {
   int unit = scope < scopes.size() ? scopes[scope].timeUnit : 0;
@@ -483,6 +454,7 @@ Value Sim::evalSysCall(const Expr& e) {
   auto domain = [&](bool ok, const char* what) {
     if (!ok) runTimeWarning(e.node, std::string(what) + " (IEEE 1364-2005 17.9.2)");
   };
+  if (pureSysCall(e, r)) return r;
   switch (id) {
     case Sys::Time: {
       r.v = LogicVec(64, static_cast<uint64_t>(std::llround(scaledTime(curScope))));
@@ -493,30 +465,6 @@ Value Sim::evalSysCall(const Expr& e) {
       return r;
     }
     case Sys::Realtime: return real(scaledTime(curScope));
-    case Sys::Rtoi: return integer(static_cast<int64_t>(std::trunc(realArg(0))));
-    case Sys::Itor: return real(realArg(0));
-    case Sys::Realtobits: {
-      double d = realArg(0);
-      uint64_t bits;
-      std::memcpy(&bits, &d, sizeof bits);
-      r.v = LogicVec(64, bits);
-      return r;
-    }
-    case Sys::Bitstoreal: {
-      uint64_t bits = 0;
-      if (present(0) && !exprs[arg(0)].isReal()) {
-        LogicVec v = lv::resize(evalVec(arg(0)), 64, false);
-        bits = v.a()[0] & ~v.b()[0];
-      }
-      double d;
-      std::memcpy(&d, &bits, sizeof d);
-      return real(d);
-    }
-    case Sys::Signed:
-    case Sys::Unsigned:
-      if (present(0)) r.v = evalVec(arg(0));
-      else r.v = LogicVec::filled(1, Bit::X);
-      return r;
     case Sys::Random: return withSeed([](int32_t& s) { return dist::random(s); });
     case Sys::DistUniform: {
       int32_t a = intArg(1), b = intArg(2);
@@ -561,45 +509,6 @@ Value Sim::evalSysCall(const Expr& e) {
       domain(ok, "`$dist_erlang` needs a positive k");
       return v;
     }
-    case Sys::Clog2: {
-      if (!present(0)) return integer(0);
-      LogicVec v = exprs[arg(0)].isReal() ? lv::fromReal(evalReal(arg(0)), 64) : evalVec(arg(0));
-      if (v.hasUnknown()) {
-        r.v = LogicVec::filled(32, Bit::X);
-        return r;
-      }
-      // ceil(log2(v)) of the value read as unsigned: the position above the top bit of v - 1.
-      if (v.isZero()) return integer(0);
-      LogicVec m = lv::sub(v, LogicVec(v.width(), 1));
-      int64_t bits = 0;
-      for (uint32_t i = m.width(); i-- > 0;)
-        if (m.bit(i) == Bit::One) {
-          bits = i + 1;
-          break;
-        }
-      return integer(bits);
-    }
-    case Sys::Ln: return real(std::log(realArg(0)));
-    case Sys::Log10: return real(std::log10(realArg(0)));
-    case Sys::Exp: return real(std::exp(realArg(0)));
-    case Sys::Sqrt: return real(std::sqrt(realArg(0)));
-    case Sys::Pow: return real(std::pow(realArg(0), realArg(1)));
-    case Sys::Floor: return real(std::floor(realArg(0)));
-    case Sys::Ceil: return real(std::ceil(realArg(0)));
-    case Sys::Sin: return real(std::sin(realArg(0)));
-    case Sys::Cos: return real(std::cos(realArg(0)));
-    case Sys::Tan: return real(std::tan(realArg(0)));
-    case Sys::Asin: return real(std::asin(realArg(0)));
-    case Sys::Acos: return real(std::acos(realArg(0)));
-    case Sys::Atan: return real(std::atan(realArg(0)));
-    case Sys::Atan2: return real(std::atan2(realArg(0), realArg(1)));
-    case Sys::Hypot: return real(std::hypot(realArg(0), realArg(1)));
-    case Sys::Sinh: return real(std::sinh(realArg(0)));
-    case Sys::Cosh: return real(std::cosh(realArg(0)));
-    case Sys::Tanh: return real(std::tanh(realArg(0)));
-    case Sys::Asinh: return real(std::asinh(realArg(0)));
-    case Sys::Acosh: return real(std::acosh(realArg(0)));
-    case Sys::Atanh: return real(std::atanh(realArg(0)));
     case Sys::Fopen: {
       // 17.2.1: one argument opens a multichannel descriptor (the lowest free bit from 1);
       // with a type argument, a file descriptor (bit 31 set).

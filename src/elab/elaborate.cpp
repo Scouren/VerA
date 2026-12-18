@@ -1,0 +1,1299 @@
+// Elaboration: scopes, declarations, parameters, the instance hierarchy, generate
+// constructs and port bindings (IEEE 1364-2005 clauses 4, 7.1.5, 12; elab/elaborator.h).
+//
+// The hierarchy is walked from the top modules: a scope per instance, generate block,
+// task, function and named block; every declaration and every parameter in source
+// order. Then every instance's ports are matched with its connections, and the names a
+// net may be implied by (4.5) are declared. Behaviour is not bound here: a client binds
+// the Items (Design::items) once every declaration of the design exists, which is what
+// lets a hierarchical name reach any object wherever it is declared.
+#include <algorithm>
+
+#include "vams/elab/elaborator.h"
+#include "vams/elab/eval.h"
+#include "vams/lex/lexer.h"
+#include "vams/sema/sema.h"
+
+namespace vams::elab {
+
+using TK = TokenKind;
+
+namespace {
+NetType netTypeOf(TK k) {
+  switch (k) {
+    case TK::KwWire: return NetType::Wire;
+    case TK::KwTri: return NetType::Tri;
+    case TK::KwTri0: return NetType::Tri0;
+    case TK::KwTri1: return NetType::Tri1;
+    case TK::KwWand: return NetType::Wand;
+    case TK::KwTriand: return NetType::Triand;
+    case TK::KwWor: return NetType::Wor;
+    case TK::KwTrior: return NetType::Trior;
+    case TK::KwTrireg: return NetType::Trireg;
+    case TK::KwSupply0: return NetType::Supply0;
+    case TK::KwSupply1: return NetType::Supply1;
+    case TK::KwUwire: return NetType::Uwire;
+    default: return NetType::None;
+  }
+}
+void setVarType(Decl& o, TK k) {
+  o.dims.clear();
+  switch (k) {
+    case TK::KwInteger:
+      o.kind = ObjKind::Var, o.var = VarType::Integer, o.isSigned = true, o.range = Dim{31, 0}, o.width = 32;
+      break;
+    case TK::KwTime:
+      o.kind = ObjKind::Var, o.var = VarType::Time, o.isSigned = false, o.range = Dim{63, 0}, o.width = 64;
+      break;
+    case TK::KwReal:
+      o.kind = ObjKind::Real, o.var = VarType::Real, o.isSigned = true, o.width = 64;
+      break;
+    case TK::KwRealtime:
+      o.kind = ObjKind::Real, o.var = VarType::Realtime, o.isSigned = true, o.width = 64;
+      break;
+    default:
+      o.kind = ObjKind::Var, o.var = VarType::Reg;
+      break;
+  }
+}
+}  // namespace
+
+// ---- scopes and names --------------------------------------------------------------------------
+uint32_t Elaborator::newScope(ScopeKind kind, Symbol name, uint32_t parent, uint32_t defNode) {
+  uint32_t id = static_cast<uint32_t>(scopes.size());
+  scopes.emplace_back();
+  Scope& s = scopes.back();
+  s.kind = kind;
+  s.name = name;
+  s.parent = parent;
+  s.defNode = defNode;
+  if (parent != kNone32) {
+    const Scope& p = scopes[parent];
+    s.module = kind == ScopeKind::Module ? id : p.module;
+    s.routine = p.routine;
+    s.automatic = p.automatic;
+    s.timeUnit = p.timeUnit;
+    s.timePrec = p.timePrec;
+    s.path = p.path.empty() ? std::string(symText(name)) : p.path + "." + std::string(symText(name));
+    scopes[parent].children.push_back(id);
+  } else {
+    s.module = id;
+  }
+  return id;
+}
+
+bool Elaborator::declare(uint32_t scope, Symbol name, Entity e, uint32_t tok, const char* what) {
+  auto [it, inserted] = scopes[scope].names.emplace(name.v, e);
+  if (inserted) return true;
+  errTok(DiagId::SemaRedefinition, tok).arg(what).arg(symText(name)).label("already declared in this scope");
+  return false;
+}
+
+void Elaborator::flattenPath(uint32_t node, std::vector<PathComp>& out) const {
+  node = unwrap(node);
+  switch (kind(node)) {
+    case NodeKind::Ident:
+      out.push_back(PathComp{false, ast.mainToken(NodeId(node)), 0});
+      break;
+    case NodeKind::Member:
+      flattenPath(ast.lhs(NodeId(node)), out);
+      out.push_back(PathComp{false, ast.mainToken(NodeId(node)), 0});
+      break;
+    case NodeKind::Index:
+      flattenPath(ast.lhs(NodeId(node)), out);
+      out.push_back(PathComp{true, 0, ast.rhs(NodeId(node))});
+      break;
+    default:
+      break;
+  }
+}
+
+// Resolves the leading components of a hierarchical name; `used` is how many of them
+// were consumed (the rest are selects of the object that was found).
+Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comps, size_t& used, uint32_t* foundScope) {
+  used = 0;
+  if (comps.empty() || comps[0].isIndex) return Entity{};
+  // `name[index]` as one scope name: a generate-loop block or an element of an instance array.
+  auto indexed = [&](size_t i, Symbol& out) -> bool {
+    if (i + 1 >= comps.size() || !comps[i + 1].isIndex) return false;
+    int64_t v = 0;
+    Value cv;
+    if (!constValue(scope, comps[i + 1].node, cv, true) || cv.isReal || !lv::toInt64(cv.v, true, v)) return false;
+    out = strings.intern(std::string(symText(tokSym(comps[i].tok))) + "[" + std::to_string(v) + "]");
+    return true;
+  };
+  Symbol first = tokSym(comps[0].tok);
+  uint32_t fs = kNone32;
+  Entity cur = lookupLexical(scope, first, &fs);
+  size_t i = 1;
+  if (cur.kind == Entity::None) {
+    Symbol withIndex;
+    if (indexed(0, withIndex)) {
+      cur = lookupLexical(scope, withIndex, &fs);
+      if (cur.kind != Entity::None) i = 2;
+    }
+  }
+  if (cur.kind == Entity::None) {
+    // Upward name referencing (12.5).
+    uint32_t up = design.upwardScope(scope, first);
+    if (up != kNone32) cur = Entity{Entity::Scope, up};
+    fs = kNone32;
+  }
+  while (cur.kind == Entity::Scope && i < comps.size() && !comps[i].isIndex) {
+    const Scope& sc = scopes[cur.id];
+    Symbol name = tokSym(comps[i].tok);
+    auto it = sc.names.find(name.v);
+    size_t step = 1;
+    if (it == sc.names.end()) {
+      Symbol withIndex;
+      if (indexed(i, withIndex)) {
+        it = sc.names.find(withIndex.v);
+        step = 2;
+      }
+    }
+    if (it == sc.names.end()) {
+      used = i;
+      if (foundScope) *foundScope = cur.id;
+      return Entity{};   // the caller reports which component is missing
+    }
+    fs = cur.id;
+    cur = it->second;
+    i += step;
+  }
+  used = i;
+  if (foundScope) *foundScope = fs;
+  return cur;
+}
+
+Entity Elaborator::lookupHier(uint32_t scope, uint32_t node, uint32_t* foundScope, bool quiet) {
+  std::vector<PathComp> comps;
+  flattenPath(node, comps);
+  size_t used = 0;
+  Entity e = resolvePath(scope, comps, used, foundScope);
+  if (e.kind == Entity::None && !quiet) {
+    size_t at = std::min(used, comps.size() - 1);
+    err(DiagId::DigHierName, node).arg(pathText(scope, node)).arg("`" + std::string(tokText(comps[at].tok)) + "` is not declared there");
+  }
+  return e;
+}
+
+std::string Elaborator::pathText(uint32_t scope, uint32_t node) {
+  std::vector<PathComp> comps;
+  flattenPath(node, comps);
+  std::string s;
+  for (const PathComp& c : comps) {
+    if (!c.isIndex) {
+      s += (s.empty() ? "" : ".") + std::string(identName(tokText(c.tok)));
+      continue;
+    }
+    Value v;
+    int64_t i = 0;
+    if (constValue(scope, c.node, v, true) && !v.isReal && lv::toInt64(v.v, true, i)) s += "[" + std::to_string(i) + "]";
+    else s += "[?]";
+  }
+  return s;
+}
+
+// ---- top level -------------------------------------------------------------------------------------
+void Elaborator::collectDefinitions() {
+  for (uint32_t child : ast.list(NodeId(0))) {
+    uint32_t n = unwrap(child);
+    if (kind(n) == NodeKind::Module) {
+      moduleDefs[tokSym(ast.mainToken(NodeId(n))).v] = n;   // the last definition of a name is the one used
+    } else if (kind(n) == NodeKind::Primitive) {
+      Udp u;
+      u.name = tokSym(ast.mainToken(NodeId(n)));
+      u.node = n;
+      defineUdp(u);
+      udpDefs[u.name.v] = static_cast<uint32_t>(udps.size());
+      udps.push_back(std::move(u));
+    }
+  }
+}
+
+Elaborator::Elaborator(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const Options& o, DiagSink& d)
+    : ast(a), ts(t), sm(s), strings(st), values(tv), elabOptions(o), diags(d), constEval(std::make_unique<ConstEval>(*this)) {}
+
+Elaborator::~Elaborator() = default;
+
+std::string_view Elaborator::tokText(uint32_t tok) const { return tokenText(ts, sm, tok); }
+Symbol Elaborator::tokSym(uint32_t tok) const { return Symbol(values.value[tok]); }
+
+uint32_t Elaborator::addConst(LogicVec v, bool isSigned, uint32_t node, uint8_t moreFlags) {
+  Expr e;
+  e.op = EOp::Const;
+  e.width = v.width();
+  e.flags = static_cast<uint8_t>((isSigned ? EF_Signed : 0) | moreFlags);
+  e.a = static_cast<uint32_t>(consts.size());
+  e.node = node;
+  consts.push_back(std::move(v));
+  return addExpr(e);
+}
+
+uint32_t Elaborator::addRealConst(double r, uint32_t node) {
+  Expr e;
+  e.op = EOp::RealConst;
+  e.width = 64;
+  e.flags = EF_Real | EF_Signed;
+  e.a = static_cast<uint32_t>(realConsts.size());
+  e.node = node;
+  realConsts.push_back(r);
+  return addExpr(e);
+}
+
+uint32_t Elaborator::addExtra(const std::vector<uint32_t>& list) {
+  uint32_t at = static_cast<uint32_t>(extra.size());
+  extra.push_back(static_cast<uint32_t>(list.size()));
+  extra.insert(extra.end(), list.begin(), list.end());
+  return at;
+}
+
+uint32_t Elaborator::addItem(Item::Kind k, uint32_t scope, uint32_t node, uint32_t aux, uint32_t aux2) {
+  Item it;
+  it.kind = k, it.scope = scope, it.node = node, it.aux = aux, it.aux2 = aux2;
+  uint32_t id = static_cast<uint32_t>(design.items.size());
+  design.items.push_back(it);
+  scopes[scope].items.push_back(id);
+  return id;
+}
+
+bool Elaborator::elaborate() {
+  collectDefinitions();
+  newScope(ScopeKind::Root, Symbol(0), kNone32, 0);
+  // The top-level modules are those no module instantiates (12.1.1), in source order.
+  std::unordered_map<uint32_t, bool> instantiated;
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (kind(i) == NodeKind::Instance) instantiated[tokSym(ast.mainToken(NodeId(i))).v] = true;
+  std::vector<uint32_t> tops;
+  for (uint32_t child : ast.list(NodeId(0))) {
+    uint32_t n = unwrap(child);
+    if (kind(n) != NodeKind::Module) continue;
+    Symbol name = tokSym(ast.mainToken(NodeId(n)));
+    if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
+    if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n);
+  }
+  if (tops.empty()) {
+    sink().report(DiagId::ElabNoTop);
+    return !diags.hasErrors();
+  }
+  for (uint32_t n : tops) {
+    uint32_t s = instantiateModule(n, tokSym(ast.mainToken(NodeId(n))), 0, 0, 0, 0);
+    topScopes.push_back(s);
+  }
+  for (const auto& [name, where] : paramOverrides)
+    if (where.second != 0)
+      err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+  if (diags.hasErrors()) return false;
+  built = true;
+  for (uint32_t s = 0; s < scopes.size(); ++s)
+    if (scopes[s].kind == ScopeKind::Module && scopes[s].instNode != 0) bindPorts(s);
+  declareImplicitNets();
+  return !diags.hasErrors();
+}
+
+void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
+  // The `timescale in force where the module is declared (19.8); 1 s / 1 s without one.
+  Scope& s = scopes[scope];
+  s.timeUnit = 0;
+  s.timePrec = 0;
+  s.hasTimescale = false;
+  uint32_t tok = ast.mainToken(NodeId(moduleNode));
+  for (const TokenStream::Mark& m : ts.marks) {
+    if (m.token > tok) break;
+    if (m.kind == TokenStream::Mark::Timescale) {
+      s.timeUnit = static_cast<int8_t>(m.a);
+      s.timePrec = static_cast<int8_t>(m.b);
+      s.hasTimescale = true;
+    } else if (m.kind == TokenStream::Mark::Resetall) {
+      s.timeUnit = s.timePrec = 0;
+      s.hasTimescale = false;
+    }
+  }
+  if (s.hasTimescale) {
+    if (!design.anyTimescale || s.timePrec < design.precision) design.precision = s.timePrec;
+    design.anyTimescale = true;
+  }
+}
+
+// ---- module instances ---------------------------------------------------------------------------------
+uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
+  uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
+  scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
+  scopes[scope].routine = kNone32;
+  scopes[scope].automatic = false;
+  if (parent != 0 && parent != kNone32) scopes[parent].names.emplace(instName.v, Entity{Entity::Scope, scope});
+  applyTimescale(scope, moduleNode);
+  if (instanceStack.size() > 200) {
+    err(DiagId::ElabRecursiveInstance, instNode ? instNode : moduleNode).arg(symText(scopes[scope].moduleName));
+    return scope;
+  }
+  instanceStack.push_back(moduleNode);
+
+  if (overrides != 0) {
+    OverrideSet os;
+    os.scope = overrideScope;
+    os.node = overrides;
+    for (uint32_t o : ast.list(NodeId(overrides))) {
+      if (kind(o) == NodeKind::ParamAssign) os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
+      else if (kind(o) != NodeKind::Strength) os.ordered.push_back(o);
+    }
+    os.namedUsed.assign(os.named.size(), 0);
+    if (!os.named.empty() && !os.ordered.empty())
+      err(DiagId::DigParamRule, overrides).arg(symText(instName)).arg("ordered and named parameter overrides cannot be mixed (IEEE 1364-2005 12.2.2)");
+    overrideSets[scope] = std::move(os);
+  }
+
+  std::span<const uint32_t> items = ast.list(NodeId(moduleNode));
+  registerDefparams(scope, items);
+  // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
+  for (uint32_t child : items)
+    if (kind(child) == NodeKind::ParamPortList)
+      for (uint32_t g : ast.list(NodeId(child)))
+        if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, true);
+  declarePorts(scope, moduleNode);
+  elabModuleItems(scope, items, false);
+
+  // Every port needs a direction (12.3.3).
+  for (const PortInfo& p : modulePorts[scope])
+    if (p.obj != kNone32 && !objects[p.obj].portDecl)
+      errTok(DiagId::SemaPortMissingDirection, objects[p.obj].declTok).arg(symText(objects[p.obj].name)).label("listed as a port here");
+  if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
+    OverrideSet& os = it->second;
+    for (size_t i = 0; i < os.named.size(); ++i)
+      if (!os.namedUsed[i])
+        err(DiagId::ElabUnknownParam, os.named[i].second).arg(symText(scopes[scope].moduleName)).arg(symText(os.named[i].first));
+    if (os.nextOrdered < os.ordered.size())
+      err(DiagId::DigWarning, os.ordered[os.nextOrdered])
+          .arg("module `" + std::string(symText(scopes[scope].moduleName)) + "` has " + std::to_string(os.nextOrdered) + " parameter(s) to override; the extra value(s) are ignored");
+  }
+  instanceStack.pop_back();
+  return scope;
+}
+
+void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> items) {
+  for (uint32_t child : items) {
+    uint32_t n = unwrap(child);
+    if (kind(n) != NodeKind::Defparam) continue;
+    for (uint32_t a : ast.list(NodeId(n))) {
+      uint32_t target = ast.lhs(NodeId(a));
+      std::vector<PathComp> comps;
+      flattenPath(target, comps);
+      if (comps.empty()) continue;
+      std::string path = pathText(scope, target);
+      // The first component names this instance, one above it, or a top-level module:
+      // then the path starts there. Otherwise it leads down from this scope.
+      Symbol first = tokSym(comps[0].tok);
+      std::string base = scopes[scope].path;
+      for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
+        if (scopes[s].name == first) {
+          base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
+          break;
+        }
+      std::string full = base.empty() ? path : base + "." + path;
+      paramOverrides[full] = {scope, a};
+    }
+  }
+}
+
+// The port list of the header: `module m(a, b)` or `module m(input a, output reg b)`.
+void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
+  std::vector<PortInfo>& ports = modulePorts[scope];
+  std::span<const uint32_t> children = ast.list(NodeId(moduleNode));
+  uint32_t portList = 0;
+  for (size_t i = 0; i < children.size() && i < 2; ++i)
+    if (kind(children[i]) == NodeKind::PortList) portList = children[i];
+  if (portList == 0) return;
+  auto placeholder = [&](uint32_t tok) -> uint32_t {
+    Symbol name = tokSym(tok);
+    if (auto it = scopes[scope].names.find(name.v); it != scopes[scope].names.end() && it->second.kind == Entity::Object) return it->second.id;
+    Decl o;
+    o.name = name;
+    o.scope = scope;
+    o.kind = ObjKind::Net;
+    o.net = NetType::Wire;
+    o.isPort = true;
+    o.declTok = tok;
+    uint32_t id = static_cast<uint32_t>(objects.size());
+    objects.push_back(o);
+    scopes[scope].names.emplace(name.v, Entity{Entity::Object, id});
+    return id;
+  };
+  // Names inside a port expression (`.p(a[3:0])`, `{a, b}`) are ports in the sense that they
+  // get a direction declaration in the body.
+  auto namesIn = [&](auto&& self, uint32_t n) -> void {
+    n = unwrap(n);
+    if (kind(n) == NodeKind::Ident) {
+      placeholder(ast.mainToken(NodeId(n)));
+      return;
+    }
+    ast.forEachChild(NodeId(n), [&](NodeId c) { self(self, c.v); });
+  };
+  for (uint32_t p : ast.list(NodeId(portList))) {
+    switch (kind(p)) {
+      case NodeKind::Ident: {
+        uint32_t tok = ast.mainToken(NodeId(p));
+        bool dup = false;
+        for (const PortInfo& q : ports) dup = dup || (q.name == tokSym(tok) && q.name.v != 0);
+        if (dup) errTok(DiagId::DigPortRule, tok).arg(tokText(tok)).arg("the name appears twice in the port list (IEEE 1364-2005 12.3.2)");
+        ports.push_back(PortInfo{tokSym(tok), placeholder(tok), 0, p});
+        break;
+      }
+      case NodeKind::PortDecl: {
+        size_t before = objects.size();
+        declareData(scope, p, true);
+        for (uint32_t c : ast.list(NodeId(p)))
+          if (kind(c) == NodeKind::Ident || kind(c) == NodeKind::Declarator) {
+            Symbol name = tokSym(ast.mainToken(NodeId(c)));
+            auto it = scopes[scope].names.find(name.v);
+            if (it != scopes[scope].names.end() && it->second.kind == Entity::Object) ports.push_back(PortInfo{name, it->second.id, 0, c});
+          }
+        (void)before;
+        break;
+      }
+      case NodeKind::NamedPort: {
+        uint32_t e = ast.lhs(NodeId(p));
+        if (e) namesIn(namesIn, e);
+        ports.push_back(PortInfo{tokSym(ast.mainToken(NodeId(p))), kNone32, e, p});
+        break;
+      }
+      case NodeKind::EmptyArg:
+        ports.push_back(PortInfo{Symbol(0), kNone32, 0, p});
+        break;
+      case NodeKind::Error:
+        break;
+      default:   // a port expression without a name: a select or a concatenation
+        namesIn(namesIn, p);
+        ports.push_back(PortInfo{Symbol(0), kNone32, p, p});
+        break;
+    }
+  }
+}
+
+void Elaborator::elabModuleItems(uint32_t scope, std::span<const uint32_t> items, bool inGenerate) {
+  for (uint32_t item : items) elabItem(scope, item, inGenerate);
+}
+
+void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
+  uint32_t node = unwrap(item);
+  switch (kind(node)) {
+    case NodeKind::PortList:
+    case NodeKind::Label:
+    case NodeKind::Error:
+    case NodeKind::Defparam:   // registered when the scope was opened
+      break;
+    case NodeKind::ParamPortList:   // declared before the ports (instantiateModule)
+      break;
+    case NodeKind::ParamGroup:
+      declareParams(scope, node, false);
+      break;
+    case NodeKind::PortDecl:
+      if (inGenerate || scopes[scope].kind != ScopeKind::Module) {
+        err(DiagId::DigPortRule, node).arg(tokText(ast.mainToken(NodeId(node)))).arg("a port declaration cannot appear inside a generate construct (IEEE 1364-2005 12.4)");
+        break;
+      }
+      declareData(scope, node);
+      break;
+    case NodeKind::WireDecl:
+    case NodeKind::VarDecl:
+    case NodeKind::EventDecl:
+      declareData(scope, node);
+      break;
+    case NodeKind::GenvarDecl:
+      for (uint32_t g : ast.list(NodeId(node))) {
+        uint32_t id = static_cast<uint32_t>(genvarVals.size());
+        genvarVals.push_back(0);
+        genvarLive.push_back(0);
+        declare(scope, tokSym(ast.mainToken(NodeId(g))), Entity{Entity::Genvar, id}, ast.mainToken(NodeId(g)), "genvar");
+      }
+      break;
+    case NodeKind::FunctionDecl:
+      declareRoutine(scope, node, RoutineKind::Function);
+      break;
+    case NodeKind::TaskDecl:
+      declareRoutine(scope, node, RoutineKind::Task);
+      break;
+    case NodeKind::Instance:
+      elabInstance(scope, node);
+      break;
+    case NodeKind::GenerateRegion:
+      registerDefparams(scope, ast.list(NodeId(node)));
+      elabModuleItems(scope, ast.list(NodeId(node)), true);
+      break;
+    case NodeKind::GenFor:
+    case NodeKind::GenIf:
+    case NodeKind::GenCase:
+    case NodeKind::GenBlock:
+      elabGenerate(scope, node);
+      break;
+    case NodeKind::InitialBlock:
+      predeclareBlocks(scope, ast.lhs(NodeId(node)));
+      addItem(Item::Process, scope, node);
+      break;
+    case NodeKind::AlwaysBlock:
+      predeclareBlocks(scope, ast.rhs(NodeId(node)));
+      addItem(Item::Process, scope, node);
+      break;
+    case NodeKind::ContinuousAssign:
+    case NodeKind::AssignGroup:
+      addItem(Item::Assign, scope, node);
+      break;
+    case NodeKind::GateInst:
+      addItem(Item::Gate, scope, node);
+      break;
+    case NodeKind::NetDecl:   // Verilog-AMS: nets of a discipline
+      declareData(scope, node);
+      break;
+    case NodeKind::BranchDecl: {
+      uint32_t id = static_cast<uint32_t>(design.branches.size());
+      design.branches.push_back(Branch{tokSym(ast.mainToken(NodeId(node))), scope, node});
+      declare(scope, design.branches.back().name, Entity{Entity::Branch, id}, ast.mainToken(NodeId(node)), "branch");
+      break;
+    }
+    case NodeKind::AnalogBlock:
+      addItem(Item::Analog, scope, node);
+      break;
+    case NodeKind::SpecifyBlock:
+      for (uint32_t s : ast.list(NodeId(node)))
+        if (kind(unwrap(s)) == NodeKind::ParamGroup) declareParams(scope, unwrap(s), false);
+      addItem(Item::Specify, scope, node);
+      break;
+    default:   // kept for a consumer, which reports what it cannot handle
+      addItem(Item::Other, scope, node);
+      break;
+  }
+}
+
+// ---- data declarations ---------------------------------------------------------------------------------
+bool Elaborator::evalRange(uint32_t scope, uint32_t rangeNode, Dim& out) {
+  int64_t l = 0, r = 0;
+  bool ok = constInt(scope, ast.lhs(NodeId(rangeNode)), l, "a range bound");
+  ok = constInt(scope, ast.rhs(NodeId(rangeNode)), r, "a range bound") && ok;
+  if (!ok) return false;
+  if (l > INT32_MAX || l < INT32_MIN || r > INT32_MAX || r < INT32_MIN || (l > r ? l - r : r - l) >= (1ll << 26)) {
+    err(DiagId::DigBadRange, rangeNode).arg("the bounds " + std::to_string(l) + " and " + std::to_string(r) + " are outside what this simulator supports");
+    return false;
+  }
+  out = Dim{static_cast<int32_t>(l), static_cast<int32_t>(r)};
+  return true;
+}
+
+void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
+  NodeKind k = kind(node);
+  TK main = tokKind(ast.mainToken(NodeId(node)));
+  Decl proto;
+  proto.scope = scope;
+  proto.node = node;
+  bool typeGiven = false, portDecl = k == NodeKind::PortDecl;
+  if (portDecl) {
+    proto.dir = main == TK::KwInput ? PortDir::Input : main == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+    proto.kind = ObjKind::Net;
+    proto.net = NetType::Wire;
+  } else if (k == NodeKind::WireDecl) {
+    typeGiven = true;
+    if (main == TK::KwReg) {
+      proto.kind = ObjKind::Var;
+      proto.var = VarType::Reg;
+    } else {
+      proto.kind = ObjKind::Net;
+      proto.net = netTypeOf(main);
+    }
+  } else if (k == NodeKind::VarDecl) {
+    typeGiven = true;
+    setVarType(proto, main);
+  } else if (k == NodeKind::NetDecl) {   // Verilog-AMS: `electrical a, b;`
+    typeGiven = true;
+    proto.kind = ObjKind::Net;
+    proto.net = NetType::Wire;
+    proto.discipline = tokSym(ast.mainToken(NodeId(node)));
+  } else {
+    typeGiven = true;
+    proto.kind = ObjKind::Event;
+  }
+  uint32_t strengthNode = 0;
+  bool rangeGiven = false;
+  for (uint32_t c : ast.list(NodeId(node))) {
+    switch (kind(c)) {
+      case NodeKind::Modifier: {
+        TK m = tokKind(ast.mainToken(NodeId(c)));
+        if (m == TK::KwSigned) proto.isSigned = true;
+        else if (m == TK::KwUnsigned) proto.isSigned = false;
+        else if (m == TK::KwVectored || m == TK::KwScalared) {
+        } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
+          bool sgn = proto.isSigned;
+          setVarType(proto, m);
+          if (m == TK::KwReg) proto.isSigned = sgn;
+          typeGiven = true;
+        } else if (netTypeOf(m) != NetType::None) {
+          proto.kind = ObjKind::Net;
+          proto.net = netTypeOf(m);
+          typeGiven = true;
+        } else {
+          err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a declaration");
+        }
+        break;
+      }
+      case NodeKind::Range:
+        if (proto.kind == ObjKind::Real || (proto.kind == ObjKind::Var && proto.var != VarType::Reg)) {
+          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("an integer, time or real variable takes no vector range (IEEE 1364-2005 4.2.2, 4.8)");
+          break;
+        }
+        if (evalRange(scope, c, proto.range)) {
+          proto.hasRange = true;
+          proto.width = proto.range.size();
+          rangeGiven = true;
+        }
+        break;
+      case NodeKind::Strength: {
+        strengthNode = c;
+        TK s = tokKind(ast.lhs(NodeId(c)));
+        if (s == TK::KwSmall) proto.chargeStrength = 1;
+        else if (s == TK::KwMedium) proto.chargeStrength = 2;
+        else if (s == TK::KwLarge) proto.chargeStrength = 4;
+        break;
+      }
+      case NodeKind::Delay:
+        proto.delayNode = c;
+        proto.delayScope = scope;
+        break;
+      case NodeKind::Ident:
+      case NodeKind::Declarator: {
+        Decl o = proto;
+        uint32_t init = 0;
+        if (kind(c) == NodeKind::Declarator)
+          for (uint32_t d : ast.list(NodeId(c))) {
+            if (kind(d) == NodeKind::Range) {
+              Dim dim;
+              if (evalRange(scope, d, dim)) {
+                o.dims.push_back(dim);
+                if (uint64_t(o.count) * dim.size() > (1u << 26)) {
+                  err(DiagId::DigBadRange, d).arg("the array has more than 2**26 elements");
+                  o.count = 1;
+                  o.dims.clear();
+                  break;
+                }
+                o.count *= dim.size();
+              }
+            } else {
+              init = d;
+            }
+          }
+        (void)rangeGiven;
+        uint32_t nameTok = ast.mainToken(NodeId(c));
+        uint32_t id = declareObject(scope, nameTok, o, typeGiven, portDecl, ansiPort);
+        if (id == kNone32 || init == 0) break;
+        Decl& obj = objects[id];
+        if (!obj.dims.empty()) {
+          err(DiagId::DigDeclRule, c).arg(tokText(nameTok)).arg("an array cannot have a declaration assignment (IEEE 1364-2005 4.9, 6.2.1)");
+          break;
+        }
+        obj.initialised = true;
+        // A net: a continuous assignment (6.1.1). A variable: assigned as by an initial construct (6.2.1).
+        addItem(obj.kind == ObjKind::Net ? Item::NetInit : Item::VarInit, scope, c, id, strengthNode);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+// Declares one name, or completes a port that has only its direction or only its type so
+// far (12.3.3: `output q; reg q;`).
+uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
+  Symbol name = tokSym(nameTok);
+  proto.name = name;
+  proto.declTok = nameTok;
+  Scope& sc = scopes[scope];
+  if (sc.routine != kNone32 && sc.automatic) {
+    proto.isAuto = true;
+    proto.routine = sc.routine;
+  }
+  auto it = sc.names.find(name.v);
+  if (it != sc.names.end()) {
+    if (it->second.kind != Entity::Object) {
+      errTok(DiagId::SemaRedefinition, nameTok).arg("name").arg(symText(name)).label("already declared in this scope");
+      return kNone32;
+    }
+    Decl& o = objects[it->second.id];
+    bool routinePort = sc.kind == ScopeKind::Function || sc.kind == ScopeKind::Task;
+    if (portDecl && (o.isPort || routinePort) && !o.portDecl) {
+      // The direction of a port that is in the port list (or was declared by its type first).
+      o.dir = proto.dir;
+      o.portDecl = true;
+      o.isPort = true;
+      if (proto.hasRange || !o.typeDecl) {
+        if (o.typeDecl && o.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right))
+          errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the range of the port declaration differs from the range of its net or variable declaration (IEEE 1364-2005 12.3.3)");
+        if (!o.typeDecl || proto.hasRange) {
+          o.range = proto.range;
+          o.hasRange = proto.hasRange;
+          o.width = proto.width;
+        }
+      }
+      o.isSigned = o.isSigned || proto.isSigned;
+      if (typeGiven) {
+        if (o.typeDecl) {
+          errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the port already has a net or variable type (IEEE 1364-2005 12.3.3)");
+        } else {
+          o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
+          if (proto.kind == ObjKind::Real || proto.var != VarType::Reg) o.range = proto.range, o.width = proto.width, o.isSigned = proto.isSigned;
+        }
+      }
+      return it->second.id;
+    }
+    if (!portDecl && typeGiven && o.isPort && !o.typeDecl) {
+      // The net or variable type of a port.
+      bool fixedType = proto.kind == ObjKind::Real || (proto.kind == ObjKind::Var && proto.var != VarType::Reg);
+      if (o.portDecl && o.hasRange && proto.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right))
+        errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the range of the net or variable declaration differs from the range of the port declaration (IEEE 1364-2005 12.3.3)");
+      o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
+      if (proto.hasRange || fixedType) o.range = proto.range, o.hasRange = proto.hasRange, o.width = proto.width;
+      o.isSigned = o.isSigned || proto.isSigned;
+      o.dims = proto.dims, o.count = proto.count;
+      o.node = proto.node;
+      o.chargeStrength = proto.chargeStrength;
+      o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
+      return it->second.id;
+    }
+    if (o.implicit) {
+      errTok(DiagId::DigDeclRule, nameTok).arg(symText(name)).arg("the name was already used as an implicitly declared net (IEEE 1364-2005 4.5)");
+      return kNone32;
+    }
+    auto b = errTok(DiagId::SemaRedefinition, nameTok);
+    b.arg(o.isPort ? "port" : "name").arg(symText(name)).label("already declared in this scope").secondary(DiagSpan::token(o.declTok), "previous declaration");
+    return kNone32;
+  }
+  if (portDecl && !ansiPort && sc.kind == ScopeKind::Module) {
+    errTok(DiagId::SemaNotAPort, nameTok).arg(symText(name)).arg(symText(sc.moduleName)).label("not in the port list");
+    proto.dir = PortDir::None;
+    portDecl = false;
+  }
+  proto.portDecl = portDecl;
+  proto.isPort = portDecl;
+  proto.typeDecl = typeGiven || ansiPort;
+  uint32_t id = static_cast<uint32_t>(objects.size());
+  if (proto.isAuto) routines[proto.routine].autoObjects.push_back(id);   // gets a slot in every activation's frame
+  objects.push_back(std::move(proto));
+  scopes[scope].names.emplace(name.v, Entity{Entity::Object, id});
+  return id;
+}
+
+
+// ---- parameters (4.10, 12.2) -----------------------------------------------------------------------------
+void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) {
+  (void)inPortList;
+  TK kw = tokKind(ast.mainToken(NodeId(group)));
+  bool isLocal = kw == TK::KwLocalparam, spec = kw == TK::KwSpecparam;
+  TK type = TK::Eof;
+  bool isSigned = false, hasRange = false;
+  Dim range;
+  for (uint32_t c : ast.list(NodeId(group))) {
+    if (kind(c) == NodeKind::Modifier) {
+      TK m = tokKind(ast.mainToken(NodeId(c)));
+      if (m == TK::KwSigned) isSigned = true;
+      else if (m != TK::KwUnsigned) type = m;
+    } else if (kind(c) == NodeKind::Range) {
+      hasRange = evalRange(scope, c, range);
+    }
+  }
+  // Only the parameters of a module itself can be overridden by its instance; those of a
+  // generate block, a task, a function or a named block are local in effect (12.4, 4.10.1).
+  bool overridable = !isLocal && !spec && scopes[scope].kind == ScopeKind::Module;
+  for (uint32_t c : ast.list(NodeId(group))) {
+    if (kind(c) != NodeKind::ParamDecl) continue;
+    uint32_t nameTok = ast.mainToken(NodeId(c));
+    Param p;
+    p.name = tokSym(nameTok);
+    p.scope = scope;
+    p.isLocal = isLocal;
+    p.specparam = spec;
+    p.node = c;
+    p.group = group;
+    uint32_t valueNode = ast.lhs(NodeId(c)), valueScope = scope;
+    if (overridable) {
+      if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
+        OverrideSet& os = it->second;
+        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope;
+        ++os.nextOrdered;
+        for (size_t i = 0; i < os.named.size(); ++i)
+          if (os.named[i].first == p.name) {
+            os.namedUsed[i] = 1;
+            uint32_t v = ast.lhs(NodeId(os.named[i].second));
+            if (v != 0) valueNode = v, valueScope = os.scope;   // `.P()` keeps the default
+          }
+      }
+    }
+    std::string full = scopes[scope].path + "." + std::string(symText(p.name));
+    if (auto it = paramOverrides.find(full); it != paramOverrides.end() && it->second.second != 0) {
+      if (isLocal || spec) {
+        err(DiagId::DigParamRule, it->second.second).arg(symText(p.name)).arg(std::string("a ") + (isLocal ? "localparam" : "specparam") + " cannot be overridden (IEEE 1364-2005 4.10.2)");
+      } else {
+        valueNode = ast.rhs(NodeId(it->second.second));
+        valueScope = it->second.first;
+      }
+      it->second.second = 0;   // used
+    } else if (!overridable && !isLocal && !spec) {
+      // a parameter declared in a generate block or a named block
+    }
+    if (overridable == false && isLocal) {
+      if (auto it = overrideSets.find(scope); it != overrideSets.end())
+        for (size_t i = 0; i < it->second.named.size(); ++i)
+          if (it->second.named[i].first == p.name) {
+            it->second.namedUsed[i] = 1;
+            err(DiagId::DigParamRule, it->second.named[i].second).arg(symText(p.name)).arg("a localparam cannot be overridden (IEEE 1364-2005 4.10.2)");
+          }
+    }
+    Value v;
+    bool ok = true, valueSigned = false, valueString = false;
+    if (kind(unwrap(valueNode)) == NodeKind::Delay) {   // PATHPULSE$ = (reject, error): not a value
+      v.v = LogicVec(32, 0);
+    } else {
+      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString);   // the sign and string-ness of the final value (4.10.1)
+    }
+    if (!ok) v = Value{LogicVec::filled(32, Bit::X), 0.0, false};
+    if (type == TK::KwReal || type == TK::KwRealtime) {
+      p.isReal = true;
+      p.real = v.isReal ? v.r : lv::toReal(v.v, valueSigned);
+      p.typed = true;
+    } else if (type == TK::KwInteger || type == TK::KwTime) {
+      p.typed = true;
+      uint32_t w = type == TK::KwInteger ? 32 : 64;
+      p.isSigned = type == TK::KwInteger;
+      p.range = Dim{static_cast<int32_t>(w) - 1, 0};
+      p.hasRange = true;
+      p.value = v.isReal ? lv::fromReal(v.r, w) : lv::resize(v.v, w, valueSigned);
+    } else if (hasRange) {
+      // A range: that range, unsigned unless `signed` is written.
+      p.typed = true;
+      p.hasRange = true;
+      p.range = range;
+      p.isSigned = isSigned;
+      p.value = v.isReal ? lv::fromReal(v.r, range.size()) : lv::resize(v.v, range.size(), valueSigned);
+    } else if (v.isReal) {
+      p.isReal = true;
+      p.real = v.r;
+    } else {
+      // No type and no range: the type and range of the final value. `signed` alone keeps the range.
+      p.value = v.v;
+      p.isSigned = isSigned || valueSigned;
+      p.isString = valueString;
+      p.range = Dim{static_cast<int32_t>(v.v.width()) - 1, 0};
+    }
+    p.resolved = true;
+    uint32_t id = static_cast<uint32_t>(params.size());
+    params.push_back(std::move(p));
+    declare(scope, params[id].name, Entity{Entity::Param, id}, nameTok, "parameter");
+  }
+}
+
+// ---- tasks and functions (clause 10) -----------------------------------------------------------------------
+void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
+  uint32_t nameTok = ast.mainToken(NodeId(node));
+  Symbol name = tokSym(nameTok);
+  uint32_t rid = static_cast<uint32_t>(routines.size());
+  routines.emplace_back();
+  routines[rid].kind = rk;
+  routines[rid].name = name;
+  routines[rid].node = node;
+  if (!declare(scope, name, Entity{rk == RoutineKind::Function ? Entity::Function : Entity::Task, rid}, nameTok, rk == RoutineKind::Function ? "function" : "task")) return;
+  uint32_t rs = newScope(rk == RoutineKind::Function ? ScopeKind::Function : ScopeKind::Task, name, scope, node);
+  routines[rid].scope = rs;
+  std::span<const uint32_t> children = ast.list(NodeId(node));
+  Decl result;
+  result.kind = ObjKind::Var;
+  result.var = VarType::Reg;
+  bool automatic = false;
+  for (uint32_t c : children) {
+    if (kind(c) == NodeKind::Modifier) {
+      TK m = tokKind(ast.mainToken(NodeId(c)));
+      if (m == TK::KwAutomatic) automatic = true;
+      else if (m == TK::KwAnalog) routines[rid].analog = true;   // Verilog-AMS analog function
+      else if (m == TK::KwSigned) result.isSigned = true;
+      else if (m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) setVarType(result, m);
+      else if (m != TK::KwUnsigned) err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
+    } else if (kind(c) == NodeKind::Range) {
+      if (evalRange(scope, c, result.range)) result.hasRange = true, result.width = result.range.size();
+    }
+  }
+  routines[rid].automatic = automatic;
+  scopes[rs].routine = rid;
+  scopes[rs].automatic = automatic;
+  if (rk == RoutineKind::Function) {
+    result.scope = rs;
+    result.node = node;
+    result.typeDecl = true;
+    Decl r = result;
+    uint32_t id = declareObject(rs, nameTok, r, true, false, false);
+    routines[rid].result = id;
+  }
+  // Ports and local declarations; the last child is the body.
+  for (size_t i = 0; i + 1 < children.size(); ++i) {
+    uint32_t c = unwrap(children[i]);
+    switch (kind(c)) {
+      case NodeKind::PortDecl: {
+        size_t before = objects.size();
+        declareData(rs, c, true);
+        TK d = tokKind(ast.mainToken(NodeId(c)));
+        PortDir dir = d == TK::KwInput ? PortDir::Input : d == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+        for (uint32_t n : ast.list(NodeId(c)))
+          if (kind(n) == NodeKind::Ident || kind(n) == NodeKind::Declarator) {
+            auto it = scopes[rs].names.find(tokSym(ast.mainToken(NodeId(n))).v);
+            if (it == scopes[rs].names.end() || it->second.kind != Entity::Object) continue;
+            Decl& o = objects[it->second.id];
+            // A port of a task or function is a variable: `input [7:0] a` is a reg (10.2.1).
+            if (o.kind == ObjKind::Net) o.kind = ObjKind::Var, o.var = VarType::Reg, o.net = NetType::None;
+            o.typeDecl = false;   // `input a; reg [3:0] a;` may still complete it
+            routines[rid].ports.push_back(it->second.id);
+            routines[rid].portDirs.push_back(dir);
+            if (rk == RoutineKind::Function && dir != PortDir::Input)
+              err(DiagId::DigNotAllowed, n).arg("an `output` or `inout` argument").arg("in a function (IEEE 1364-2005 10.4.4)");
+          }
+        (void)before;
+        break;
+      }
+      case NodeKind::WireDecl:
+      case NodeKind::VarDecl:
+      case NodeKind::EventDecl:
+        declareData(rs, c);
+        break;
+      case NodeKind::ParamGroup:
+        declareParams(rs, c, false);
+        break;
+      default:
+        break;
+    }
+  }
+  if (!children.empty()) predeclareBlocks(rs, children.back());
+  if (rk == RoutineKind::Function && routines[rid].ports.empty())
+    errTok(DiagId::DigBadCall, nameTok).arg(symText(name)).arg("a function needs at least one input (IEEE 1364-2005 10.4.1)");
+}
+
+// Named blocks are scopes that hierarchical names can reach, so they and what they
+// declare exist before any statement is bound.
+void Elaborator::predeclareBlocks(uint32_t scope, uint32_t stmt) {
+  if (stmt == 0) return;
+  stmt = unwrap(stmt);
+  NodeKind k = kind(stmt);
+  if (k == NodeKind::Block || k == NodeKind::ParBlock) {
+    std::span<const uint32_t> children = ast.list(NodeId(stmt));
+    bool named = !children.empty() && kind(children[0]) == NodeKind::Label;
+    bool hasDecls = false;
+    for (uint32_t c : children) {
+      NodeKind ck = kind(unwrap(c));
+      hasDecls = hasDecls || ck == NodeKind::WireDecl || ck == NodeKind::VarDecl || ck == NodeKind::EventDecl || ck == NodeKind::ParamGroup;
+    }
+    uint32_t inner = scope;
+    if (named || hasDecls) {
+      inner = blockScope(scope, stmt, k == NodeKind::ParBlock ? ScopeKind::Fork : ScopeKind::Block);
+      if (hasDecls && !named)
+        err(DiagId::DigDeclRule, stmt).arg("a block item").arg("only a named block can declare variables, events and parameters (IEEE 1364-2005 9.8.1)");
+    }
+    for (uint32_t c : children) {
+      uint32_t n = unwrap(c);
+      NodeKind ck = kind(n);
+      if (ck == NodeKind::Label || ck == NodeKind::WireDecl || ck == NodeKind::VarDecl || ck == NodeKind::EventDecl || ck == NodeKind::ParamGroup) continue;
+      predeclareBlocks(inner, n);
+    }
+    return;
+  }
+  // Any other statement: descend into the statements it contains.
+  switch (k) {
+    case NodeKind::If:
+      predeclareBlocks(scope, ast.rhs(NodeId(stmt)));
+      break;
+    case NodeKind::IfElse:
+      predeclareBlocks(scope, ast.extra[ast.rhs(NodeId(stmt))]);
+      predeclareBlocks(scope, ast.extra[ast.rhs(NodeId(stmt)) + 1]);
+      break;
+    case NodeKind::Case:
+      for (uint32_t c : ast.list(NodeId(stmt))) {
+        if (kind(c) == NodeKind::CaseItem) predeclareBlocks(scope, ast.list(NodeId(c)).back());
+        else if (kind(c) == NodeKind::CaseDefault) predeclareBlocks(scope, ast.lhs(NodeId(c)));
+      }
+      break;
+    case NodeKind::For:
+      predeclareBlocks(scope, ast.list(NodeId(stmt)).back());
+      break;
+    case NodeKind::While:
+    case NodeKind::Repeat:
+    case NodeKind::DelayStmt:
+    case NodeKind::EventStmt:
+    case NodeKind::Wait:
+      predeclareBlocks(scope, ast.rhs(NodeId(stmt)));
+      break;
+    case NodeKind::Forever:
+      predeclareBlocks(scope, ast.lhs(NodeId(stmt)));
+      break;
+    default:
+      break;
+  }
+}
+
+uint32_t Elaborator::blockScope(uint32_t scope, uint32_t node, ScopeKind kind_) {
+  uint64_t key = (uint64_t(scope) << 32) | node;
+  if (auto it = blockScopes.find(key); it != blockScopes.end()) return it->second;
+  std::span<const uint32_t> children = ast.list(NodeId(node));
+  Symbol name;
+  uint32_t nameTok = ast.mainToken(NodeId(node));
+  if (!children.empty() && kind(children[0]) == NodeKind::Label) {
+    nameTok = ast.mainToken(NodeId(children[0]));
+    name = tokSym(nameTok);
+  } else {
+    name = strings.intern("$unnamed" + std::to_string(node));
+  }
+  uint32_t s = newScope(kind_, name, scope, node);
+  declare(scope, name, Entity{Entity::Scope, s}, nameTok, "block");
+  blockScopes[key] = s;
+  declareBlockItems(s, node);
+  return s;
+}
+
+void Elaborator::declareBlockItems(uint32_t scope, uint32_t node) {
+  for (uint32_t c : ast.list(NodeId(node))) {
+    uint32_t n = unwrap(c);
+    switch (kind(n)) {
+      case NodeKind::WireDecl:
+      case NodeKind::VarDecl:
+      case NodeKind::EventDecl:
+        declareData(scope, n);
+        break;
+      case NodeKind::ParamGroup:
+        declareParams(scope, n, false);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+// ---- instances (12.1) ------------------------------------------------------------------------------------------
+void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
+  uint32_t modTok = ast.mainToken(NodeId(node));
+  Symbol modName = tokSym(modTok);
+  uint32_t overrides = ast.lhs(NodeId(node));
+  uint32_t body = ast.rhs(NodeId(node));
+  std::vector<uint32_t> bodies;
+  if (kind(body) == NodeKind::InstanceBodies) {
+    for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);
+  } else {
+    bodies.push_back(body);
+  }
+  auto md = moduleDefs.find(modName.v);
+  if (md == moduleDefs.end()) {
+    if (udpDefs.count(modName.v)) {
+      addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);   // bound like a gate
+      return;
+    }
+    errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+    return;
+  }
+  for (uint32_t b : bodies) {
+    if (kind(b) != NodeKind::InstanceBody) continue;
+    uint32_t nameTok = ast.mainToken(NodeId(b));
+    if (tokKind(nameTok) != TK::Identifier) {
+      err(DiagId::DigInstanceRule, b).arg(symText(modName)).arg("an instance of a module needs a name (IEEE 1364-2005 12.1.2)");
+      continue;
+    }
+    Symbol instName = tokSym(nameTok);
+    std::span<const uint32_t> conns = ast.list(NodeId(b));
+    if (!conns.empty() && kind(conns[0]) == NodeKind::Range) {
+      // An array of instances (7.1.5): name[i] for every index of the range.
+      Dim range;
+      if (!evalRange(scope, conns[0], range)) continue;
+      // The array name itself is reserved in the scope.
+      uint32_t n = range.size();
+      for (uint32_t k = 0; k < n; ++k) {
+        int64_t index = range.left >= range.right ? int64_t(range.left) - k : int64_t(range.left) + k;
+        Symbol elemName = strings.intern(std::string(symText(instName)) + "[" + std::to_string(index) + "]");
+        if (scopes[scope].names.count(elemName.v)) {
+          errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(elemName)).label("already declared in this scope");
+          continue;
+        }
+        uint32_t child = instantiateModule(md->second, elemName, scope, b, overrides, scope);
+        scopes[child].instNode = b;
+        scopes[child].instanceOf = node;
+        scopes[child].arrayIndex = index;
+        scopes[child].arrayCount = n;
+        scopes[child].arrayPos = k;
+        addItem(Item::ModuleInstance, scope, b, child);
+      }
+      continue;
+    }
+    if (scopes[scope].names.count(instName.v)) {
+      errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope");
+      continue;
+    }
+    uint32_t child = instantiateModule(md->second, instName, scope, b, overrides, scope);
+    scopes[child].instNode = b;
+    scopes[child].instanceOf = node;
+    addItem(Item::ModuleInstance, scope, b, child);
+  }
+}
+
+// ---- generate constructs (12.4) -----------------------------------------------------------------------------
+uint32_t Elaborator::elabGenBlock(uint32_t scope, uint32_t node, Symbol name, bool makeScope) {
+  // `node` is a GenBlock (begin ... end, or `;`) or a single item.
+  uint32_t n = unwrap(node);
+  uint32_t inner = scope;
+  if (makeScope) {
+    inner = newScope(ScopeKind::GenBlock, name, scope, n);
+    uint32_t tok = ast.mainToken(NodeId(n));
+    if (kind(n) == NodeKind::GenBlock && !ast.list(NodeId(n)).empty() && kind(ast.list(NodeId(n))[0]) == NodeKind::Label) tok = ast.mainToken(NodeId(ast.list(NodeId(n))[0]));
+    if (!declare(scope, name, Entity{Entity::Scope, inner}, tok, "generate block")) return inner;
+  }
+  if (kind(n) == NodeKind::GenBlock) {
+    registerDefparams(inner, ast.list(NodeId(n)));
+    elabModuleItems(inner, ast.list(NodeId(n)), true);
+  } else {
+    elabItem(inner, n, true);
+  }
+  return inner;
+}
+
+void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
+  // Every generate construct of a scope has a number; an unnamed block is `genblk<n>` (12.4.3).
+  uint32_t number = ++genblkCounter[scope];
+  auto blockName = [&](uint32_t block) -> Symbol {
+    uint32_t b = unwrap(block);
+    if (kind(b) == NodeKind::GenBlock) {
+      std::span<const uint32_t> items = ast.list(NodeId(b));
+      if (!items.empty() && kind(items[0]) == NodeKind::Label) return tokSym(ast.mainToken(NodeId(items[0])));
+    }
+    std::string base = "genblk" + std::to_string(number);
+    while (scopes[scope].names.count(strings.intern(base).v)) base = "genblk0" + base.substr(6);   // 12.4.3: add leading zeros until unique
+    return strings.intern(base);
+  };
+  // A conditional construct nested directly in another one (`else if`) does not open a
+  // scope of its own (12.4.2): it is evaluated in place.
+  auto conditionalBody = [&](uint32_t body) {
+    if (body == 0) return;
+    uint32_t b = unwrap(body);
+    if (kind(b) == NodeKind::GenIf || kind(b) == NodeKind::GenCase) {
+      --genblkCounter[scope];
+      elabGenerate(scope, b);
+      return;
+    }
+    elabGenBlock(scope, b, blockName(b), true);
+  };
+  switch (kind(node)) {
+    case NodeKind::GenBlock: {
+      // A begin-end written directly in a generate region (1364-2001 style).
+      std::span<const uint32_t> items = ast.list(NodeId(node));
+      bool named = !items.empty() && kind(items[0]) == NodeKind::Label;
+      if (named) elabGenBlock(scope, node, blockName(node), true);
+      else elabGenBlock(scope, node, Symbol(0), false);
+      break;
+    }
+    case NodeKind::GenIf: {
+      Value v;
+      if (!constValue(scope, ast.lhs(NodeId(node)), v)) break;
+      bool taken = v.isReal ? v.r != 0.0 : lv::truth(v.v) == Bit::One;
+      uint32_t pair = ast.rhs(NodeId(node));
+      conditionalBody(ast.extra[pair + (taken ? 0 : 1)]);
+      break;
+    }
+    case NodeKind::GenCase: {
+      std::span<const uint32_t> items = ast.list(NodeId(node));
+      if (items.empty()) break;
+      Value sel;
+      if (!constValue(scope, items[0], sel)) break;
+      uint32_t chosen = 0, dflt = 0;
+      for (size_t i = 1; i < items.size() && !chosen; ++i) {
+        if (kind(items[i]) == NodeKind::CaseDefault) {
+          dflt = ast.lhs(NodeId(items[i]));
+          continue;
+        }
+        if (kind(items[i]) != NodeKind::CaseItem) continue;
+        std::span<const uint32_t> parts = ast.list(NodeId(items[i]));
+        for (size_t k = 0; k + 1 < parts.size() && !chosen; ++k) {
+          Value m;
+          if (!constValue(scope, parts[k], m)) continue;
+          bool eq;
+          if (sel.isReal || m.isReal) {
+            eq = (sel.isReal ? sel.r : lv::toReal(sel.v, true)) == (m.isReal ? m.r : lv::toReal(m.v, true));
+          } else {
+            uint32_t w = std::max(sel.v.width(), m.v.width());
+            eq = lv::caseEq(lv::resize(sel.v, w, false), lv::resize(m.v, w, false));
+          }
+          if (eq) chosen = parts.back();
+        }
+      }
+      if (!chosen) chosen = dflt;
+      conditionalBody(chosen);
+      break;
+    }
+    case NodeKind::GenFor: {
+      std::span<const uint32_t> parts = ast.list(NodeId(node));
+      if (parts.size() != 4) break;
+      uint32_t init = parts[0], cond = parts[1], step = parts[2], body = parts[3];
+      if (kind(init) != NodeKind::Assign || kind(step) != NodeKind::Assign) break;
+      uint32_t gvNode = ast.lhs(NodeId(init));
+      if (kind(gvNode) != NodeKind::Ident) {
+        err(DiagId::DigGenerateRule, gvNode).arg("the loop variable must be a genvar (IEEE 1364-2005 12.4.1)");
+        break;
+      }
+      uint32_t gvTok = ast.mainToken(NodeId(gvNode));
+      Entity gv = lookupLexical(scope, tokSym(gvTok), nullptr);
+      if (gv.kind != Entity::Genvar) {
+        errTok(DiagId::DigGenerateRule, gvTok).arg("`" + std::string(tokText(gvTok)) + "` is not declared as a genvar (IEEE 1364-2005 12.4.1)");
+        break;
+      }
+      if (kind(ast.lhs(NodeId(step))) != NodeKind::Ident || tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(step))))) != tokSym(gvTok)) {
+        err(DiagId::DigGenerateRule, step).arg("the iteration must assign the genvar of the initialization (IEEE 1364-2005 12.4.1)");
+        break;
+      }
+      if (genvarLive[gv.id]) {
+        errTok(DiagId::DigGenerateRule, gvTok).arg("the genvar `" + std::string(tokText(gvTok)) + "` is already the index of an enclosing loop (IEEE 1364-2005 12.4.1)");
+        break;
+      }
+      Symbol base = blockName(body);
+      // The array name is taken in the scope, so nothing else can be called the same.
+      if (scopes[scope].names.count(base.v)) {
+        errTok(DiagId::SemaRedefinition, gvTok).arg("generate block").arg(symText(base)).label("already declared in this scope");
+        break;
+      }
+      int64_t value = 0;
+      if (!constInt(scope, ast.rhs(NodeId(init)), value, "the genvar initialization")) break;
+      genvarLive[gv.id] = 1;
+      std::vector<int64_t> seen;
+      for (uint32_t iterations = 0;; ++iterations) {
+        genvarVals[gv.id] = value;
+        Value c;
+        if (!constValue(scope, cond, c)) break;
+        if ((c.isReal ? (c.r != 0.0 ? Bit::One : Bit::Zero) : lv::truth(c.v)) != Bit::One) break;
+        if (iterations >= 1000000) {
+          err(DiagId::DigGenerateRule, node).arg("the loop does not end after 1000000 iterations");
+          break;
+        }
+        if (std::find(seen.begin(), seen.end(), value) != seen.end()) {
+          err(DiagId::DigGenerateRule, node).arg("the genvar takes the value " + std::to_string(value) + " twice (IEEE 1364-2005 12.4.1)");
+          break;
+        }
+        seen.push_back(value);
+        Symbol name = strings.intern(std::string(symText(base)) + "[" + std::to_string(value) + "]");
+        uint32_t inner = newScope(ScopeKind::GenBlock, name, scope, unwrap(body));
+        scopes[scope].names.emplace(name.v, Entity{Entity::Scope, inner});
+        // Inside the block the genvar is a localparam with the value of this iteration.
+        scopes[inner].genvarName = tokSym(gvTok);
+        scopes[inner].genvarValue = value;
+        scopes[inner].names.emplace(tokSym(gvTok).v, Entity{Entity::GenvarValue, inner});
+        uint32_t b = unwrap(body);
+        if (kind(b) == NodeKind::GenBlock) {
+          registerDefparams(inner, ast.list(NodeId(b)));
+          elabModuleItems(inner, ast.list(NodeId(b)), true);
+        } else {
+          elabItem(inner, b, true);
+        }
+        genvarVals[gv.id] = value;
+        if (!constInt(scope, ast.rhs(NodeId(step)), value, "the genvar iteration")) break;
+      }
+      genvarLive[gv.id] = 0;
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+}  // namespace vams::elab

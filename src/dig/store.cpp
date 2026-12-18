@@ -2,12 +2,12 @@
 // evaluated by elab::ExprEval (src/elab/eval.cpp), which reads through objVal / objReal.
 #include <cmath>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
 // ---- storage ---------------------------------------------------------------------------------------
-void Sim::initObject(uint32_t id) {
+void Kernel::initObject(uint32_t id) {
   // A net starts at z until its drivers are resolved; a variable at x; a real at 0 (4.2.2).
   const Object& o = objects[id];
   ObjRt& rt = ort(id);
@@ -29,6 +29,23 @@ void Sim::initObject(uint32_t id) {
   for (uint32_t i = 0; i < o.count; ++i) vals[rt.slot + i] = init;
 }
 
+// A slot for every non-automatic declaration that has none yet, in declaration order (one
+// instance's declarations next to each other): a compiled program's code addresses them.
+void Kernel::allocateStorage() {
+  for (uint32_t id = 0; id < objects.size(); ++id) {
+    const Object& o = objects[id];
+    ObjRt& rt = ort(id);
+    if (o.isAuto || rt.slot != kNone32) continue;
+    if (o.kind == ObjKind::Real) {
+      rt.slot = static_cast<uint32_t>(reals.size());
+      reals.resize(reals.size() + o.count, 0.0);
+    } else {
+      rt.slot = static_cast<uint32_t>(vals.size());
+      vals.resize(vals.size() + o.count);
+    }
+  }
+}
+
 namespace {
 Frame* frameOf(std::vector<std::shared_ptr<Frame>>* frames, uint32_t routine) {
   if (!frames) return nullptr;
@@ -38,7 +55,7 @@ Frame* frameOf(std::vector<std::shared_ptr<Frame>>* frames, uint32_t routine) {
 }
 }  // namespace
 
-LogicVec& Sim::objVal(uint32_t id, uint32_t elem) {
+LogicVec& Kernel::objVal(uint32_t id, uint32_t elem) {
   const Object& o = objects[id];
   ObjRt& rt = ort(id);
   if (o.isAuto) {
@@ -54,7 +71,7 @@ LogicVec& Sim::objVal(uint32_t id, uint32_t elem) {
   return vals[objRt[id].slot + elem];
 }
 
-double& Sim::objReal(uint32_t id, uint32_t elem) {
+double& Kernel::objReal(uint32_t id, uint32_t elem) {
   const Object& o = objects[id];
   ObjRt& rt = ort(id);
   if (o.isAuto) {
@@ -71,7 +88,7 @@ double& Sim::objReal(uint32_t id, uint32_t elem) {
 }
 
 // ---- writing -----------------------------------------------------------------------------------------
-void Sim::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
+void Kernel::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
   const LVal l = lvals[lval];
   if (l.op == LOp::Concat) {
     for (uint32_t i = 0; i < extra[l.a]; ++i) resolveLval(extra[l.a + 1 + i], out);
@@ -109,7 +126,7 @@ void Sim::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
   out.push_back(r);
 }
 
-void Sim::assign(uint32_t lval, const Value& v) {
+void Kernel::assign(uint32_t lval, const Value& v) {
   const LVal& l = lvals[lval];
   if (l.op != LOp::Concat) {
     std::vector<ResolvedLval> one;
@@ -132,7 +149,7 @@ void Sim::assign(uint32_t lval, const Value& v) {
   }
 }
 
-void Sim::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
+void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
   const Object& o = objects[obj];
   // A variable held by assign or force ignores procedural writes (9.3).
   if (!overrideWriting && !objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
@@ -149,7 +166,7 @@ void Sim::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, 
   changedIn(obj);
 }
 
-void Sim::writeReal(uint32_t obj, uint32_t elem, double r) {
+void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {
   if (!overrideWriting && !objOverrides.empty() && variableHeld(obj, elem)) return;
   double& cur = objReal(obj, elem);
   // A change is a different value; the bits are stored either way (-0.0 and 0.0 differ in bits only).
@@ -160,7 +177,7 @@ void Sim::writeReal(uint32_t obj, uint32_t elem, double r) {
 
 // A variable of an automatic task or function changed: only waiters of the same
 // activation can see it (9.7.3: each activation has its own copy).
-void Sim::changedIn(uint32_t obj) {
+void Kernel::changedIn(uint32_t obj) {
   const Object& o = objects[obj];
   if (!o.isAuto) {
     changed(obj);
@@ -175,29 +192,15 @@ void Sim::changedIn(uint32_t obj) {
   notifyFrame = saved;
 }
 
-void Sim::changed(uint32_t obj) {
+void Kernel::changed(uint32_t obj) {
   if (elaborating) return;
   notify(obj);
   if (vpiWatching) vpiChanged(obj);
 }
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------
-Value Sim::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
-  if (!rrt(rid).compiled) {
-    if (rrt(rid).compiling) {
-      runTimeError(node, "function `" + std::string(symText(routines[rid].name)) + "` is called while its own body is being bound");
-      return Value{LogicVec::filled(objects[routines[rid].result].width, Bit::X), 0.0, false};
-    }
-    uint32_t savedRoutine = currentRoutine;
-    bool savedFn = inFunction, savedConst = constantContext, savedImplicit = implicitNetsAllowed;
-    constantContext = false;
-    implicitNetsAllowed = false;
-    compileRoutine(rid);
-    currentRoutine = savedRoutine;
-    inFunction = savedFn;
-    constantContext = savedConst;
-    implicitNetsAllowed = savedImplicit;
-  }
+Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
+  if (!rrt(rid).compiled && !ensureCompiled(rid, node)) return Value{LogicVec::filled(objects[routines[rid].result].width, Bit::X), 0.0, false};
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);
   const Object& result = objects[r.result];
@@ -242,17 +245,17 @@ Value Sim::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   }
   th.code = rt.code;
   th.pc = 0;
+  th.tid = kNone32;
   th.homeScope = r.scope;
-  // The body runs to its Return; a function cannot suspend (10.4.4).
-  uint64_t guard = 0;
-  while (th.state == ThreadState::Ready && !finished) {
-    if (!step(th, kNone32)) break;
-    if (++guard > options.eventBudget) {
-      runTimeError(node, "function `" + std::string(symText(r.name)) + "` does not return");
-      finished = true;
-      break;
-    }
+  // The body runs to its Return; a function cannot suspend (10.4.4). A body that runs more
+  // statements than a time slot may is a runaway.
+  uint64_t savedBudget = stepBudget;
+  stepBudget = statements + eventBudget;
+  if (!finished && runCode(th) == 2) {
+    runTimeError(node, "function `" + std::string(symText(r.name)) + "` does not return");
+    finished = true;
   }
+  stepBudget = savedBudget;
   Value out;
   if (result.kind == ObjKind::Real) {
     out.isReal = true;

@@ -28,6 +28,11 @@
 //   vamsc-test --kernel-vs-machine [compiler options] file
 //                          eval_point and eval_nodes of every analog module of the file against
 //                          the reference interpreter, in process (see kernelVsMachine below)
+//   vamsc-test --exe-vs-run [--root <project dir>] [--filter <substring>]
+//                          every source of tests/{run,backend,mixed,vpi} that runs (Verilog, or
+//                          a `//!` testbench) through `vamsc --run` and through `vamsc --emit=exe`
+//                          and its program: standard output, standard error and exit status must
+//                          be the same (see exeVsRunMain below)
 //
 // --bless rewrites the expectation files (.golden, .stderr) from the current output:
 // review the resulting `git diff` like any other change.
@@ -1380,9 +1385,115 @@ int kernelVsMachineMain(std::vector<std::string> args) {
   return 0;
 }
 
+// `vamsc-test --exe-vs-run`: the interpreter and the compiled program print the same.
+// A source runs when it is Verilog or has a testbench (`//!` lines); other sources only
+// compile (an analog model without a testbench has nothing `--run` could run). The real
+// `vamsc` beside this program is spawned for both, each in a scratch directory of its own
+// (a run may write files), with the source's `//@ args:` (without VPI applications: a
+// compiled program cannot load one; `--param` goes to the program). A source whose args
+// ask for an --emit only compiles. tests/exe_vs_run.known lists the sources known to
+// differ, one per line with the reason; a listed source that no longer differs fails too
+// (the list is kept exact).
+static int exeVsRunMain(const std::string& self, const Config& cfg) {
+  fs::path vamsc = fs::absolute(fs::path(self).parent_path() / "vamsc");
+  if (chdir(cfg.root.c_str()) != 0 || !fs::exists("tests")) {
+    std::cerr << "vamsc-test: `" << cfg.root << "` is not the project root (no tests/ directory)\n";
+    return 2;
+  }
+  fs::path root = fs::absolute(".");
+  std::vector<fs::path> sources;
+  for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi"})
+    for (const auto& entry : fs::recursive_directory_iterator(d))
+      if (entry.is_regular_file() && isTestSource(entry.path()) && entry.path().generic_string().find("/inputs/") == std::string::npos) sources.push_back(entry.path());
+  std::ranges::sort(sources);
+  auto quote = [](const std::string& w) {
+    std::string q = "'";
+    for (char c : w) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return q + "'";
+  };
+  std::map<std::string, std::string> known;   // source -> why it differs
+  {
+    std::istringstream in(readFile("tests/exe_vs_run.known"));
+    for (std::string line; std::getline(in, line);) {
+      line = trim(line);
+      if (line.empty() || line[0] == '#') continue;
+      size_t sp = line.find_first_of(" \t");
+      known[line.substr(0, sp)] = sp == std::string::npos ? std::string() : trim(line.substr(sp));
+    }
+  }
+  int same = 0, differ = 0, skipped = 0, expected = 0, stale = 0;
+  fs::path scratch = fs::temp_directory_path() / std::format("vamsc-exe-vs-run-{}", getpid());
+  for (const fs::path& path : sources) {
+    std::string name = path.generic_string();
+    if (!cfg.filter.empty() && name.find(cfg.filter) == std::string::npos) continue;
+    std::string source = readFile(path);
+    if (path.extension() != ".v" && source.find("//!") == std::string::npos) {
+      ++skipped;
+      continue;
+    }
+    TestSpec t = parseSpec(source, "");
+    std::string common = quote(vamsc.string()) + " -I " + quote((root / "stdlib").string()) + " --color=never", params;
+    bool compileOnly = false;
+    for (size_t i = 0; i < t.args.size(); ++i) {
+      const std::string& a = t.args[i];
+      if (a.starts_with("--emit")) compileOnly = true;
+      if (a == "--param" && i + 1 < t.args.size()) params += " " + quote(a) + " " + quote(t.args[++i]);
+      else if (a.starts_with("--param=")) params += " " + quote(a);
+      else if (a != "--run" && !a.starts_with("--vpi") && !a.starts_with("--stop-after") && !a.starts_with("--dump")) common += " " + quote(a);
+    }
+    if (compileOnly) {
+      ++skipped;
+      continue;
+    }
+    std::string file = quote((root / path).string());
+    fs::path runDir = scratch / "run", exeDir = scratch / "exe";
+    fs::remove_all(scratch);
+    fs::create_directories(runDir);
+    fs::create_directories(exeDir);
+    int runStatus = exitStatus(std::system(std::format("cd {} && {}{} --run {} > out.txt 2> err.txt", quote(runDir.string()), common, params, file).c_str()));
+    std::string runOut = readFile(runDir / "out.txt"), runErr = readFile(runDir / "err.txt");
+    int status = exitStatus(std::system(std::format("cd {} && {} --emit=exe -o model {} > out.txt 2> err.txt", quote(exeDir.string()), common, file).c_str()));
+    if (status == 0) status = exitStatus(std::system(std::format("cd {} && ./model{} > out.txt 2> err.txt", quote(exeDir.string()), params).c_str()));
+    std::string exeOut = readFile(exeDir / "out.txt"), exeErr = readFile(exeDir / "err.txt");
+    bool equal = status == runStatus && exeOut == runOut && exeErr == runErr;
+    auto k = known.find(name);
+    if (equal) {
+      ++same;
+      if (k != known.end()) {
+        ++stale;
+        std::cout << "STALE " << name << ": listed in tests/exe_vs_run.known, but the program and --run agree now (remove the line)\n";
+      }
+      continue;
+    }
+    if (k != known.end()) {
+      ++expected;
+      continue;
+    }
+    ++differ;
+    auto head = [](const std::string& s) { return s.size() > 1500 ? s.substr(0, 1500) + "...\n" : s; };
+    std::cout << std::format("DIFF  {}\n--- compiled program (status {})\n{}{}--- vamsc --run (status {})\n{}{}", name, status, head(exeOut), head(exeErr), runStatus,
+                             head(runOut), head(runErr));
+  }
+  fs::remove_all(scratch);
+  std::cout << std::format("exe vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected, skipped);
+  return differ || stale ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   Config cfg;
   if (argc > 1 && std::string(argv[1]) == "--kernel-vs-machine") return kernelVsMachineMain(std::vector<std::string>(argv + 2, argv + argc));
+  if (argc > 1 && std::string(argv[1]) == "--exe-vs-run") {
+    for (int i = 2; i < argc; ++i) {
+      std::string a = argv[i];
+      if (a == "--root" && i + 1 < argc) cfg.root = argv[++i];
+      else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
+      else {
+        std::cerr << "usage: vamsc-test --exe-vs-run [--root <project dir>] [--filter <substring>]\n";
+        return 2;
+      }
+    }
+    return exeVsRunMain(argv[0], cfg);
+  }
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--bless") cfg.bless = true;

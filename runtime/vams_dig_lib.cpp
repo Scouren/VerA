@@ -7,11 +7,11 @@
 #include "vams_dig.h"
 #include "vams_model.h"
 
-namespace vams::vd {
+namespace vams::dig {
 namespace {
 
 struct Instance {
-  Rt* rt;
+  ProgramKernel* rt;
   const vams_digital* d;
   bool started = false;
   std::string diagnostics;
@@ -23,19 +23,6 @@ void startOnce(Instance& in) {
   in.rt->start();
 }
 
-struct Client {
-  Rt& s;
-  void beginSlot(uint64_t t) {
-    s.now = t;
-    s.statements = 0;
-    s.stepBudget = s.img.eventBudget;
-  }
-  void execute(Event& ev) {
-    s.execute(ev);
-    if (s.finished) s.sched.stop();
-  }
-  void endOfSlot() { s.checkMonitors(); }
-};
 
 LogicVec fromPlanes(uint32_t width, const uint64_t* a, const uint64_t* b) {
   LogicVec v(width);
@@ -45,17 +32,17 @@ LogicVec fromPlanes(uint32_t width, const uint64_t* a, const uint64_t* b) {
 }
 
 }  // namespace
-}  // namespace vams::vd
+}  // namespace vams::dig
 
 using namespace vams;
-using namespace vams::vd;
+using namespace vams::dig;
 
 extern "C" {
 
 void* vd_lib_create(const vams_digital* d) {
-  Rt* rt = makeRt(static_cast<const vd_program*>(d->program));
+  ProgramKernel* rt = makeKernel(static_cast<const vd_program*>(d->program));
   if (!rt) return nullptr;
-  return new Instance{rt, d};
+  return new Instance{rt, d, false, {}};
 }
 void vd_lib_destroy(void* p) {
   auto* in = static_cast<Instance*>(p);
@@ -66,11 +53,11 @@ void vd_lib_destroy(void* p) {
 }
 void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, uint64_t at) {
   auto* in = static_cast<Instance*>(p);
-  Rt& rt = *in->rt;
+  Kernel& rt = *in->rt;
   startOnce(*in);
   if (port >= in->d->num_ports) return;
   uint32_t obj = rt.rep(in->d->port_decl[port]);
-  const Decl& o = rt.objects[obj];
+  const elab::Decl& o = rt.objects[obj];
   if (o.kind == ObjKind::Real) {
     double r;
     std::memcpy(&r, a, sizeof r);
@@ -93,10 +80,10 @@ void vd_lib_set(void* p, uint32_t port, const uint64_t* a, const uint64_t* b, ui
 }
 void vd_lib_get(void* p, uint32_t port, uint64_t* a, uint64_t* b) {
   auto* in = static_cast<Instance*>(p);
-  Rt& rt = *in->rt;
+  Kernel& rt = *in->rt;
   if (port >= in->d->num_ports) return;
   uint32_t obj = rt.rep(in->d->port_decl[port]);
-  const Decl& o = rt.objects[obj];
+  const elab::Decl& o = rt.objects[obj];
   if (o.kind == ObjKind::Real) {
     double r = rt.objReal(obj, 0);
     std::memcpy(a, &r, sizeof r);
@@ -114,14 +101,13 @@ int vd_lib_next_time(void* p, uint64_t* t) {
 void vd_lib_run_until(void* p, uint64_t t) {
   auto* in = static_cast<Instance*>(p);
   startOnce(*in);
-  Rt& rt = *in->rt;
-  Client client{rt};
-  if (!rt.finished) rt.sched.runUntil(client, t);
+  Kernel& rt = *in->rt;
+  rt.runUntil(t);
   if (rt.finished) rt.checkMonitors();
 }
 uint64_t vd_lib_now(void* p) { return static_cast<Instance*>(p)->rt->now; }
 int vd_lib_finished(void* p) {
-  Rt& rt = *static_cast<Instance*>(p)->rt;
+  Kernel& rt = *static_cast<Instance*>(p)->rt;
   return rt.exitCode ? rt.exitCode : rt.finished ? 1 : 0;
 }
 const char* vd_lib_transcript(void* p) { return static_cast<Instance*>(p)->rt->out.c_str(); }

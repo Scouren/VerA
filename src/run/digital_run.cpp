@@ -35,11 +35,12 @@ bool elaborateDigital(Compilation& c) {
   return simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out).elaborated;
 }
 
-static int runDigitalOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+Options digitalParseOptions(const Options& options) {
   Options one = options;
   one.stopAfter = Stage::Parse;
   one.stopAfterSet = true;
   one.dump.clear();
+  one.emit = EmitKind::None;
   if (options.inputs.size() > 1) {
     // Several files are one compilation unit, read in command-line order: a macro or a
     // `timescale of one file is in force in the next (IEEE 1364-2005 19.3.1, 19.8).
@@ -55,6 +56,28 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
     one.languageSet = true;
     one.language = Language::Verilog;
   }
+  return one;
+}
+
+DigitalRunOptions digitalRunOptions(const Options& options) {
+  DigitalRunOptions ro;
+  ro.top = options.top;
+  ro.plusargs = options.plusargs;
+  ro.negativeTiming = options.negativeTiming;
+  ro.libmap = options.libmap;
+  ro.liblist = options.liblist;
+  ro.vamsRules = !options.std.starts_with("1364-");
+  ro.vpi = options.vpi;
+  ro.inputs = options.inputs;
+  ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
+  std::error_code ec;
+  std::filesystem::path p = std::filesystem::absolute(options.inputs[0], ec);
+  if (!ec) ro.sourceDir = p.parent_path().string();
+  return ro;
+}
+
+static int runDigitalOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Options one = digitalParseOptions(options);
   Compilation c(one);
   runPipeline(c, nullptr);
   RenderOptions render;
@@ -66,21 +89,7 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   }
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
 
-  DigitalRunOptions ro;
-  ro.top = options.top;
-  ro.plusargs = options.plusargs;
-  ro.negativeTiming = options.negativeTiming;
-  ro.libmap = options.libmap;
-  ro.liblist = options.liblist;
-  ro.vamsRules = !options.std.starts_with("1364-");
-  ro.vpi = options.vpi;
-  ro.inputs = options.inputs;
-  ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
-  {
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(options.inputs[0], ec);
-    if (!ec) ro.sourceDir = p.parent_path().string();
-  }
+  DigitalRunOptions ro = digitalRunOptions(options);
   if (!ro.vpi.empty() && !ro.elaborateOnly) {
     // IEEE 1364-2005 26.2.4: the applications' startup routines run before elaboration.
     vpi::Vpi& v = vpi::Vpi::get();

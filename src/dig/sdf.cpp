@@ -7,7 +7,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
@@ -81,7 +81,7 @@ std::string upper(std::string s) {
 
 }  // namespace
 
-void Sim::sdfAnnotate(const Instr& in) {
+void Kernel::sdfAnnotate(const Instr& in) {
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
   auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
@@ -312,7 +312,7 @@ void Sim::sdfAnnotate(const Instr& in) {
                 if (pr.isReal) pr.real = nv;
                 else pr.value = lv::fromReal(nv, std::max<uint32_t>(pr.value.width(), 32));
                 for (PathRt& p : paths)
-                  if (p.scope == scope && p.delayNode) pathDelayValues(scope, p.delayNode, p.delay);
+                  if (p.scope == scope && !p.delayExprs.empty()) pathDelayValues(p);
                 continue;
               }
               if (ek == "IOPATH" || (ek == "COND" && e.kids.size() > 2)) {

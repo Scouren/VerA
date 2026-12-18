@@ -1,0 +1,7 @@
+# Sources whose compiled program (`vamsc --emit=exe`) does not print what `vamsc --run`
+# prints, with the reason. `vamsc-test --exe-vs-run` (check.sh) fails on any other
+# difference, and on a line here whose source no longer differs.
+tests/run/analog_initial.va   the CFG kernels do not compile `$analog_initial$` (analog initial blocks): VA0902
+tests/run/arrays.va           an array index in compiled code: "index -1 is outside array `m`"
+tests/run/branches.va         the CFG kernels do not compile a port branch flow `I(<p>)`: VA0902
+tests/run/table_model.va      the CFG kernels do not compile `$table_model`: VA0902

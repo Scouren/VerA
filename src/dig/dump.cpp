@@ -3,7 +3,7 @@
 // of the first $dumpvars (18.1.3), and the changes at the end of every later step.
 #include <ctime>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
@@ -32,7 +32,7 @@ const char* netTypeName(NetType t) {
 }
 }  // namespace
 
-void Sim::dumpTask(const Instr& in) {
+void Kernel::dumpTask(const Instr& in) {
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
@@ -47,8 +47,7 @@ void Sim::dumpTask(const Instr& in) {
         dump.file = stringArg(arg(0));
         // The header's $version names the task with its argument as written (18.2.3.8).
         uint32_t node = exprs[arg(0)].node;
-        dump.fileText.clear();
-        for (uint32_t t = ast.firstToken(NodeId(node)); t <= ast.lastToken(NodeId(node)); ++t) dump.fileText += tokText(t);
+        dump.fileText = nodeText(node);
       }
       return;
     case Sys::Dumpvars: {
@@ -111,7 +110,7 @@ void Sim::dumpTask(const Instr& in) {
   }
 }
 
-void Sim::dumpValues(bool all) {
+void Kernel::dumpValues(bool all) {
   for (DumpVar& v : dump.vars) {
     const Object& o = objects[v.obj];
     if (o.kind == ObjKind::Event) {
@@ -129,7 +128,7 @@ void Sim::dumpValues(bool all) {
 
 // The header: the selected scopes from the top, each with its variables, then its
 // selected child scopes.
-void Sim::dumpStart() {
+void Kernel::dumpStart() {
   dump.started = true;
   if (!vcd.open(fio.resolve(dump.file, false))) {
     runTimeWarning(0, "cannot open the dump file `" + dump.file + "`");
@@ -204,7 +203,7 @@ void Sim::dumpStart() {
 }
 
 // At the end of every time step.
-void Sim::dumpStep() {
+void Kernel::dumpStep() {
   if (!dump.requested) return;
   if (!dump.started) {
     dumpStart();
@@ -216,7 +215,7 @@ void Sim::dumpStep() {
 }
 
 // ---- extended VCD (18.3, 18.4) -------------------------------------------------------------------------
-void Sim::dumpPortsTask(const Instr& in) {
+void Kernel::dumpPortsTask(const Instr& in) {
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
@@ -300,7 +299,7 @@ void Sim::dumpPortsTask(const Instr& in) {
   }
 }
 
-void Sim::dumpPortsStart(DumpPorts& d) {
+void Kernel::dumpPortsStart(DumpPorts& d) {
   d.started = true;
   if (!d.w->open(fio.resolve(d.file, false))) {
     runTimeWarning(0, "cannot open the extended VCD file `" + d.file + "`");
@@ -333,7 +332,7 @@ void Sim::dumpPortsStart(DumpPorts& d) {
 
 // 18.4.3: each bit's state character from the drivers inside the instance and those
 // outside it, and the strengths of the resolved value's 0 and 1 components.
-void Sim::dumpPortsValues(DumpPorts& d, bool unknown) {
+void Kernel::dumpPortsValues(DumpPorts& d, bool unknown) {
   for (const DumpPorts::Port& p : d.ports) {
     std::string states, s0, s1;
     uint32_t net = rep(p.obj);
@@ -400,7 +399,7 @@ void Sim::dumpPortsValues(DumpPorts& d, bool unknown) {
   }
 }
 
-void Sim::dumpPortsStep() {
+void Kernel::dumpPortsStep() {
   for (DumpPorts& d : dumpPorts) {
     if (!d.started) {
       dumpPortsStart(d);

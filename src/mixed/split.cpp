@@ -643,6 +643,7 @@ struct Splitter {
       case NodeKind::TaskEnable: {
         uint32_t call = lhs(n);
         if (call && kind(call) == NodeKind::Call && ts.kind(mainTok(call)) == TK::SystemIdentifier) {
+          checkFormat(call);
           uint32_t t = findSysTask(text(mainTok(call)));
           if (t != kNone32 && kSysTasks[t].context == SysTaskContext::Analog) {
             rule(call, "the system task `" + text(mainTok(call)) + "` is not allowed in a digital process (LRM 9.2, Table 9-1 to 9-17)");
@@ -773,11 +774,43 @@ struct Splitter {
         ++pos;
         if (!e || kind(e) == NodeKind::EmptyArg || port.empty()) continue;
         auto pd = child.decls.find(port);
+        // LRM 3.7: a wreal connects to wreal, wire and tri only.
+        if (pd != child.decls.end() && pd->second.discipline == "wreal") {
+          uint32_t nameTok = lvalueName(e);
+          DeclInfo* up = nameTok == kNone32 ? nullptr : find(m, nameTok);
+          if (up && up->kind == DeclInfo::Net && up->discipline != "wreal" && up->type != TK::KwWire && up->type != TK::KwTri)
+            rule(e, "port `" + port + "` of instance `" + text(mainTok(body)) + "` is a `wreal`; it connects to a `wreal`, `wire` or `tri` net only, not to `" + text(nameTok) + "` (LRM 3.7)");
+        }
         if (pd == child.decls.end() || pd->second.kind != DeclInfo::Net || netDomain(pd->second) != Domain::Continuous) continue;
         if (lvalueName(e) != kNone32 || kind(e) == NodeKind::Concat) continue;
         rule(e, "port `" + port + "` of instance `" + text(mainTok(body)) + "` has a continuous discipline: its actual must be a net, not an expression (LRM 6.5.4, 7.3)");
       }
     }
+  }
+  std::unordered_map<std::string, int> wrealDrivers;
+  // A format string of the digital context with `%r` (LRM 9.4.7, a Verilog-AMS
+  // conversion): each consuming conversion needs an argument.
+  void checkFormat(uint32_t call) {
+    std::span<const uint32_t> args = list(call);
+    std::string f = text(mainTok(call));
+    size_t first = (f.rfind("$f", 0) == 0 || f.rfind("$s", 0) == 0) ? 1 : 0;   // $fwrite(fd, ...), $swrite(s, ...)
+    if (args.size() <= first || kind(args[first]) != NodeKind::StringLit) return;
+    std::string fmt = text(mainTok(args[first]));
+    size_t consuming = 0;
+    bool r = false;
+    for (size_t i = 0; i + 1 < fmt.size(); ++i) {
+      if (fmt[i] != '%') continue;
+      size_t j = i + 1;
+      while (j < fmt.size() && (std::isdigit(static_cast<unsigned char>(fmt[j])) || fmt[j] == '.' || fmt[j] == '-')) ++j;
+      if (j >= fmt.size()) break;
+      char k = static_cast<char>(std::tolower(static_cast<unsigned char>(fmt[j])));
+      if (k == 'r') r = true;
+      if (k != '%' && k != 'm' && k != 'l') ++consuming;
+      i = j;
+    }
+    size_t given = args.size() - first - 1;
+    if (r && consuming > given)
+      rule(call, "the format of `" + f + "` has " + std::to_string(consuming) + " consuming format specifiers but " + std::to_string(given) + " arguments follow it (LRM 9.4.7)");
   }
   void checkModule(ModuleInfo& m) {
     for (auto& [name, d] : m.decls) {
@@ -798,6 +831,9 @@ struct Splitter {
         for (uint32_t a : assigns) {
           std::vector<uint32_t> targets;
           lvalues(lhs(a), targets);
+          for (uint32_t t : targets)
+            if (DeclInfo* d = find(m, t); d && d->discipline == "wreal" && ++wrealDrivers[m.name + "." + text(t)] == 2)
+              c.diags.report(DiagId::MixedRule, DiagSpan::token(t)).arg("`" + text(t) + "` is a real-valued net (`wreal`): it has at most one driver (LRM 6.5.3)");
           for (uint32_t t : targets) {
             DeclInfo* d = find(m, t);
             if (d && d->kind == DeclInfo::Net && netDomain(*d) == Domain::Continuous)
@@ -1279,18 +1315,28 @@ struct Splitter {
 
 }  // namespace
 
-bool isMixed(const Compilation& c) {
-  if (c.language != Language::VerilogAMS) return false;
+namespace {
+// Digital content: what only the digital half gives meaning to.
+bool digitalContent(const Compilation& c) {
   const Ast& ast = c.ast;
-  bool digital = false, analog = false;
   for (uint32_t i = 1; i < ast.size(); ++i) {
     NodeKind k = ast.kind(NodeId(i));
-    if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl || k == NodeKind::Instance) digital = true;
-    if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) digital = true;
-    if (k == NodeKind::AnalogBlock || k == NodeKind::NetDecl) analog = true;
+    if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) return true;
+    if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) return true;
   }
-  (void)analog;
-  return digital;
+  return false;
+}
+}  // namespace
+
+// Digital content, or a hierarchy (whose nets may need discipline resolution, which can
+// insert connect modules: then the design has digital content after all).
+bool isMixed(const Compilation& c) {
+  if (c.language != Language::VerilogAMS) return false;
+  if (digitalContent(c)) return true;
+  const Ast& ast = c.ast;
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (ast.kind(NodeId(i)) == NodeKind::Instance) return true;
+  return false;
 }
 
 bool wantsSplit(Compilation& c, ThreadPool*) {
@@ -1313,6 +1359,7 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
 void split(Compilation& c) {
   insertConnectModules(c);
   if (c.diags.hasErrors()) return;
+  if (!digitalContent(c)) return;   // an analog hierarchy: the resolved disciplines were all it needed
   Splitter s(c);
   s.analyseAll();   // the mixed-signal rules: what they report does not stop the digital checks
   // The analog program first: it numbers the links both programs share.

@@ -717,7 +717,7 @@ not run), `tools/conformance/kernels.py` (new).
 
 | | interpreter (`--via=run`) | compiled (`--via=exe`) |
 |---|---|---|
-| Verilog-A (2065) | 869 pass | 855 pass at the run before the last fix (top = the testbench's module); 854 + 1 after it |
+| Verilog-A (2065) | 869 pass | 855 pass (before the last fix; after it `ch10_directives/compact_modeling_extension_set.va` matches `--run` too, checked alone, the full run not repeated) |
 | Verilog-AMS (570) | 46 pass | 47 pass |
 
 Passing on the interpreter and not compiled (Verilog-A, after the last fix: 14):

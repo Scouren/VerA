@@ -45,6 +45,23 @@
  * ddt() used in another way has no node form yet: eval_nodes is null and
  * node_form_missing says why (eval/eval_batch still work).
  *
+ * Point form (eval_point): one evaluation of one instance at one point, with the meaning
+ * the reference interpreter gives it (`vamsc --run`). It exists for every module the
+ * compiler can compile at all, also where the node form above does not: branch flows as
+ * unknowns (potential contributions, current probes), variables that keep their value
+ * from one point to the next, loops.
+ *   x[num_unknowns]   in   the net potentials, then one flow per entry of `flows`
+ *   dt                in   step from the last accepted point; 0 is a static solve
+ *   state[point_layout->size]  in/out  what the instance keeps between calls
+ *   residual[num_unknowns]     out  per net: the flow leaving the node through the device;
+ *                                   per flow unknown: its branch equation
+ *   jacobian[num_unknowns * num_unknowns]  out  dense, row-major: d residual[row] / d x[col]
+ *                                   for this dt (a ddt() is a backward-Euler difference
+ *                                   against the last accepted point, and 0 when dt is 0)
+ * Call it through the helpers below: vams_point_reset before the first point of an
+ * analysis, vams_point_eval for every evaluation, vams_point_accept when the point is a
+ * solution. They are what the interpreter's reset, eval and accept do.
+ *
  * eval_batch() evaluates n instances at once with SIMD, one instance per vector lane.
  * Every array is a struct of arrays: element k of instance i is X[k * stride + i].
  * Instances are processed in groups of vector_width, so stride must be at least n
@@ -79,7 +96,7 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 3u
+#define VAMS_ABI_VERSION 4u
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_SIGNAL_REG 1u    /* signal_flags: declared `reg` */
 #define VAMS_SIGNAL_INPUT 2u  /* an input port: the caller writes it */
@@ -124,6 +141,27 @@ typedef struct vams_param_info {
   uint32_t reserved;
 } vams_param_info;
 
+#define VAMS_FLOW_PROBE_ONLY 1u /* flows[k].flags: nothing is contributed to the branch: a short circuit whose current is read */
+
+typedef struct vams_flow {
+  int32_t pos, neg; /* the branch: net indices, -1 is ground */
+  uint32_t flags;   /* VAMS_FLOW_* */
+} vams_flow;
+
+/* Where the point form keeps an instance's state: offsets, in doubles, into `state`. */
+typedef struct vams_point_layout {
+  uint32_t num_states, mem_cells, num_probes;
+  uint32_t q, q_acc, q_valid;                    /* [num_states] the quantity under each ddt(): last evaluation, accepted point, "accepted once" */
+  uint32_t mem_acc, mem, mem_tan;                /* [mem_cells] memory variables: accepted, working; [mem_cells * num_unknowns] working derivatives */
+  uint32_t probe, probe_tan, probe_ok;           /* [num_probes] probed flow sources: what the previous pass contributed */
+  uint32_t sum, sum_tan;                         /* ... and this pass */
+  uint32_t branch_mode, branch_val, branch_tan;  /* scratch of one pass */
+  uint32_t status, size;
+} vams_point_layout;
+
+#define VAMS_POINT_INDEX 1u     /* status of eval_point: an array index was outside its variable */
+#define VAMS_POINT_UNSETTLED 4u /* vams_point_eval: a branch flow that is read depends on itself and did not settle */
+
 typedef struct vams_model {
   uint32_t abi_version;
   uint32_t vector_width; /* instances per SIMD group in eval_batch */
@@ -157,7 +195,53 @@ typedef struct vams_model {
                             double* RES, double* JR);
   void (*eval_nodes_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature,
                            double abstime, double* RES, double* CHG, double* JR, double* JQ);
+  /* point form (see above) */
+  uint32_t num_unknowns, num_flows;
+  const vams_flow* flows;                /* [num_flows] */
+  const vams_point_layout* point_layout; /* null without eval_point */
+  const char* point_form_missing;        /* null, or why eval_point is null */
+  uint32_t (*eval_point)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags,
+                         double* state, double* residual, double* jacobian);
 } vams_model;
+
+/* ---- the point form's instance: reset, evaluate, accept ------------------------------------ */
+static inline void vams_point_reset(const vams_model* m, double* state) {
+  for (uint32_t i = 0; i < m->point_layout->size; ++i) state[i] = 0.0;
+}
+/* The last evaluated point is a solution: what it left becomes the accepted state. */
+static inline void vams_point_accept(const vams_model* m, double* state) {
+  const vams_point_layout* l = m->point_layout;
+  for (uint32_t i = 0; i < l->num_states; ++i) state[l->q_acc + i] = state[l->q + i], state[l->q_valid + i] = 1.0;
+  for (uint32_t i = 0; i < l->mem_cells; ++i) state[l->mem_acc + i] = state[l->mem + i];
+}
+/* One evaluation. A flow that is read from a flow source (`I(a,b)` on the right-hand side)
+ * is what the whole body contributes to that branch, so the body is evaluated again with
+ * the sums of the last pass until a pass reproduces them (at most 8 passes); without such
+ * a probe one pass is all there is. Returns VAMS_POINT_* status bits. */
+static inline uint32_t vams_point_eval(const vams_model* m, const double* x, const double* P, double temperature, double abstime, double dt,
+                                       uint32_t flags, double* state, double* residual, double* jacobian) {
+  const vams_point_layout* l = m->point_layout;
+  const uint32_t U = m->num_unknowns, K = l->num_probes;
+  for (int pass = 0;; ++pass) {
+    uint32_t status = m->eval_point(x, P, temperature, abstime, dt, flags, state, residual, jacobian);
+    if (K == 0 || status != 0) return status;
+    int same = 1;
+    for (uint32_t k = 0; k < K; ++k) {
+      double a = state[l->probe + k], b = state[l->sum + k];
+      double d = a > b ? a - b : b - a, ma = a < 0 ? -a : a, mb = b < 0 ? -b : b;
+      same = same && (a == b || d <= 1e-15 * (ma > mb ? ma : mb) || (a != a && b != b));
+      same = same && state[l->probe_ok + k] != 0.0;
+      for (uint32_t u = 0; u < U; ++u) same = same && state[l->probe_tan + k * U + u] == state[l->sum_tan + k * U + u];
+    }
+    for (uint32_t k = 0; k < K; ++k) {
+      state[l->probe + k] = state[l->sum + k];
+      state[l->probe_ok + k] = 1.0;
+      for (uint32_t u = 0; u < U; ++u) state[l->probe_tan + k * U + u] = state[l->sum_tan + k * U + u];
+    }
+    if (same) return status;
+    if (pass + 1 == 8) return status | VAMS_POINT_UNSETTLED;
+  }
+}
 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;

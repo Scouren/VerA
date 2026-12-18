@@ -1,0 +1,21 @@
+//@ check: backend
+//@ eval: p=0.8 n=0.1 s=0.4
+// The flow of a flow source, read on the right-hand side: it is everything the module
+// contributes to that branch in the evaluation, wherever the read stands, also before
+// the contributions. The interpreter runs the body again until the sums of a pass
+// reproduce those of the pass before; vams_point_eval (runtime/vams_model.h) does the
+// same around the compiled kernel, and the two agree bit for bit.
+`include "disciplines.vams"
+module probe(p, n, s);
+  inout p, n, s;
+  electrical p, n, s;
+  parameter real g = 2m from (0:inf);
+  real before;
+  analog begin
+    before = I(p, n);
+    I(p, n) <+ g * V(p, n);
+    I(p, n) <+ 1m * tanh(V(p, n)) + ddt(1p * V(p, n));
+    I(s) <+ 0.5 * before + 0.25 * I(n, p) * V(s);
+    I(s, n) <+ 1u * exp(I(p, n) * 100.0);
+  end
+endmodule

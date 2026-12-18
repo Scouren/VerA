@@ -25,9 +25,13 @@
 // Files ending in .inc are incremental-compilation scripts (see tests/incremental/).
 //
 //   vamsc-test [--root <project dir>] [--bless] [--filter <substring>] [--list]
+//   vamsc-test --kernel-vs-machine [compiler options] file
+//                          the compiled point kernel of every analog module of the file against
+//                          the reference interpreter, in process (see kernelVsMachine below)
 //
 // --bless rewrites the expectation files (.golden, .stderr) from the current output:
 // review the resulting `git diff` like any other change.
+#include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -41,7 +45,10 @@
 #include <set>
 #include <sstream>
 
+#include "../../runtime/vams_model.h"
 #include "vams/driver/session.h"
+#include "vams/ir/amir_machine.h"
+#include "vams/run/testbench.h"
 
 namespace fs = std::filesystem;
 using namespace vams;
@@ -492,6 +499,172 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
   return {};
 }
 
+// ---- the compiled point kernel against the reference interpreter -------------------------------
+// The module is built into a shared library with the real driver, loaded with dlopen, and
+// its eval_point is called next to AmirMachine::eval at the same sequence of points, both
+// starting from a reset instance:
+//   a static point; accepted
+//   a transient step, evaluated at two different iterates; the second accepted
+//   a second, longer transient step; accepted
+//   a static point again
+// The points are the test's (or the testbench's) operating point, perturbed by a fixed
+// pseudo-random sequence. Every element of the residual and of the Jacobian must be the
+// same double in both (bit for bit, or NaN in both): the kernel is written to mirror the
+// interpreter operation for operation, so a difference of one unit in the last place is
+// already a finding.
+struct MachineComparison {
+  uint32_t modules = 0, points = 0;
+  uint64_t values = 0;
+  std::vector<std::string> gaps;       // "<module>: <what the point kernel cannot compile>"
+  std::string failure;                 // the first difference
+};
+
+bool sameBits(double a, double b) { return (std::isnan(a) && std::isnan(b)) || std::memcmp(&a, &b, sizeof a) == 0; }
+
+// `eval` and `pointText`: the test's operating point ("a=1 b=0 r=2k"), may be empty.
+// `libraryDir` must exist; the library is written there.
+MachineComparison kernelVsMachine(Options options, const std::string& evalText, const fs::path& libraryDir) {
+  MachineComparison out;
+  Options front = options;
+  front.stopAfter = Stage::Opt;
+  front.emit = EmitKind::None;
+  front.dump.clear();
+  Compilation c(front);
+  runPipeline(c, nullptr);
+  if (c.diags.hasErrors()) {
+    out.failure = "does not compile\n";
+    return out;
+  }
+  // The testbench of the file, if it has one: its biases and parameters are a better
+  // operating point than zeros.
+  Testbench tb;
+  if (c.root.valid())
+    if (auto parsed = parseTestbench(c.sm.text(c.root))) tb = std::move(*parsed);
+
+  std::vector<size_t> models;
+  for (size_t i = 0; i < c.amir.modules.size(); ++i) {
+    const AmirModule& m = c.amir.modules[i];
+    if (contributionCount(m) == 0) continue;
+    if (std::string gap = pointKernelGap(m, options.codegen.skipSysTasks); !gap.empty()) {
+      out.gaps.push_back(std::string(c.strings.str(m.name)) + ": " + gap);
+      continue;
+    }
+    models.push_back(i);
+  }
+  if (models.empty()) return out;
+
+  fs::path lib = libraryDir / "kernel.so";
+  Options build = options;
+  build.stopAfter = Stage::Emit;
+  build.emit = EmitKind::SharedLib;
+  build.dump.clear();
+  build.output = lib.string();
+  build.codegen.pointKernel = true;
+  std::string text, err;
+  if (runCompiler(build, text, err) != 0) {
+    // A module the planned kernels refuse for a reason of their own stops the whole library.
+    out.failure = "cannot build the library:\n" + err;
+    return out;
+  }
+  void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    out.failure = std::string("cannot load the library: ") + dlerror() + "\n";
+    return out;
+  }
+  for (size_t index : models) {
+    const AmirModule& m = c.amir.modules[index];
+    std::string name(c.strings.str(m.name));
+    const vams_model* model = static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str()));
+    if (!model || !model->eval_point || !model->point_layout) {
+      out.failure = "module `" + name + "`: the library has no eval_point (" + (model && model->point_form_missing ? model->point_form_missing : "no descriptor") + ")\n";
+      break;
+    }
+    const size_t U = m.nets.size() + m.flows.size();
+    if (model->abi_version != VAMS_ABI_VERSION || model->num_unknowns != U || model->num_flows != m.flows.size()) {
+      out.failure = "module `" + name + "`: the descriptor disagrees with the module (ABI version or unknown count)\n";
+      break;
+    }
+    // The operating point: the test's `//@ eval:` words if this module accepts them, else
+    // the testbench's first values, else zeros.
+    std::vector<double> x0(U, 0.0), params = m.paramDefaults;
+    double temperature = tb.temperature;
+    if (auto point = parseEvalPoint(m, c.strings, evalText); point && !evalText.empty()) {
+      for (size_t i = 0; i < m.nets.size(); ++i) x0[i] = point->netPotentials[i];
+      params = point->params;
+      temperature = point->temperature;
+    } else {
+      auto bind = [&](const TbBinding& b) {
+        if (b.values.empty() || b.unknown.kind != TbUnknown::Potential) return;
+        for (size_t i = 0; i < m.nets.size(); ++i)
+          if (c.strings.str(m.nets[i]) == b.unknown.a) x0[i] = b.values[0];
+      };
+      for (const TbBinding& b : tb.biases) bind(b);
+      for (const TbBinding& b : tb.sweeps) bind(b);
+      for (const TbBinding& b : tb.waves) bind(b);
+      for (const TbParam& p : tb.params)
+        for (size_t i = 0; i < m.params.size(); ++i)
+          if (c.strings.str(m.params[i]) == p.name && !p.values.empty()) params[i] = p.values[0];
+    }
+    uint64_t seed = 0x9E3779B97F4A7C15ull;
+    auto perturbed = [&](double scale) {
+      std::vector<double> x = x0;
+      for (size_t i = 0; i < U; ++i) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        double unit = static_cast<double>(static_cast<int64_t>(seed >> 11) % 2001 - 1000) / 1000.0;   // -1 .. 1
+        x[i] += scale * unit * (i < m.nets.size() ? 0.05 * (1.0 + std::fabs(x0[i])) : 1e-4);
+      }
+      return x;
+    };
+    struct Step {
+      double abstime, dt, scale;
+      bool accept;
+    };
+    const Step steps[] = {{0.0, 0.0, 0.0, true}, {1e-3, 1e-3, 1.0, false}, {1e-3, 1e-3, 0.5, true}, {2.5e-3, 1.5e-3, 1.0, true}, {2.5e-3, 0.0, 0.25, false}};
+
+    AmirMachine machine(m, c.strings);
+    machine.params = params;
+    std::vector<double> state(model->point_layout->size + 1, 0.0), residual(U), jacobian(U * U);
+    vams_point_reset(model, state.data());
+    ++out.modules;
+    for (size_t s = 0; s < std::size(steps) && out.failure.empty(); ++s) {
+      const Step& step = steps[s];
+      std::vector<double> x = perturbed(step.scale);
+      MachinePoint p;
+      p.x = x;
+      p.temperature = temperature;
+      p.abstime = step.abstime;
+      p.dt = step.dt;
+      p.analysis = step.dt > 0.0 ? AnalysisKind::Tran : AnalysisKind::Dc;
+      MachineResult r;
+      machine.eval(p, r);
+      std::fill(residual.begin(), residual.end(), 7.0);
+      std::fill(jacobian.begin(), jacobian.end(), 7.0);
+      uint32_t status = vams_point_eval(model, x.data(), params.data(), temperature, step.abstime, step.dt, 0, state.data(), residual.data(), jacobian.data());
+      auto where = [&] { return std::format("    module `{}`, point {} (t = {}, dt = {}): ", name, s, step.abstime, step.dt); };
+      if ((status & VAMS_POINT_INDEX) != 0 || !r.failure.empty()) {
+        if (((status & VAMS_POINT_INDEX) != 0) != !r.failure.empty())
+          out.failure = where() + std::format("status {} from the kernel, the interpreter says `{}`\n", status, r.failure);
+        break;   // both stopped at an index outside its array: nothing more to compare
+      }
+      for (size_t i = 0; i < U && out.failure.empty(); ++i)
+        if (!sameBits(residual[i], r.residual[i]))
+          out.failure = where() + std::format("residual[{}] is {:a} ({}), the interpreter has {:a} ({})\n", i, residual[i], residual[i], r.residual[i], r.residual[i]);
+      for (size_t i = 0; i < U * U && out.failure.empty(); ++i)
+        if (!sameBits(jacobian[i], r.jacobian[i]))
+          out.failure = where() + std::format("jacobian[{}][{}] is {:a} ({}), the interpreter has {:a} ({})\n", i / U, i % U, jacobian[i], jacobian[i], r.jacobian[i], r.jacobian[i]);
+      out.values += U + U * U;
+      ++out.points;
+      if (step.accept) {
+        machine.accept();
+        vams_point_accept(model, state.data());
+      }
+    }
+    if (!out.failure.empty()) break;
+  }
+  dlclose(handle);
+  return out;
+}
+
 // Golden test of a compiled program: build an executable with the real driver, run it
 // with the `//@ run:` arguments and compare what it prints. It is run a second time with
 // --batch, where the runtime drives many instances with varied inputs through the SIMD
@@ -534,11 +707,15 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
   Compilation c(*options);
   runPipeline(c, nullptr);
   if (c.diags.hasErrors()) return fail("    does not compile\n");
-  bool any = false;
+  bool any = false, pointOnly = false;
   for (const AmirModule& m : c.amir.modules) {
     if (contributionCount(m) == 0) continue;
     auto point = parseEvalPoint(m, c.strings, evalPoint(t));
     if (!point) continue;
+    if (!amirKernelGap(m).empty()) {   // branch flows, memory variables, ...: only the point kernel compiles this module (compared below)
+      pointOnly = true;
+      continue;
+    }
     any = true;
     point->ddt.assign(m.numStates, 0.25);   // a non-zero ddt exercises the reactive path
     std::string name(c.strings.str(m.name));
@@ -603,6 +780,17 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
       if (!bad.empty()) return fail(bad);
     }
     fs::remove_all(dir);
+  }
+  // The point kernel of every module of the file against the reference interpreter, bit for bit.
+  {
+    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+    fs::create_directories(dir);
+    MachineComparison cmp = kernelVsMachine(*options, t.eval, dir);
+    fs::remove_all(dir);
+    if (!cmp.failure.empty()) return fail("    point kernel against the interpreter:\n" + cmp.failure);
+    for (const std::string& gap : cmp.gaps) return fail("    the point kernel cannot compile " + gap + "\n");
+    if (cmp.modules == 0) return fail("    no module was compared with the interpreter\n");
+    any = any || pointOnly;
   }
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
 }
@@ -780,8 +968,37 @@ bool isTestSource(const fs::path& p) {
 
 }  // namespace
 
+// `vamsc-test --kernel-vs-machine [compiler options] file`: one line per analog module.
+//   same <module>: P points, V values        gap <module>: <what cannot be compiled yet>
+//   DIFF ...                                  none: the file has no module with contributions
+// Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
+int kernelVsMachineMain(std::vector<std::string> args) {
+  args.insert(args.begin(), {"--verify-each", "--color=never"});
+  auto options = parseArgs(args);
+  if (!options) {
+    std::cerr << "vamsc-test: " << options.error() << "\n";
+    return 2;
+  }
+  fs::path dir = fs::temp_directory_path() / std::format("vamsc-kvm-{}", getpid());
+  fs::create_directories(dir);
+  MachineComparison cmp = kernelVsMachine(*options, "", dir);
+  fs::remove_all(dir);
+  for (const std::string& gap : cmp.gaps) std::cout << "gap " << gap << "\n";
+  if (!cmp.failure.empty()) {
+    std::cout << "DIFF " << cmp.failure;
+    return 1;
+  }
+  if (cmp.modules == 0) {
+    if (cmp.gaps.empty()) std::cout << "none\n";
+    return 3;
+  }
+  std::cout << std::format("same {} module(s): {} points, {} values\n", cmp.modules, cmp.points, cmp.values);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   Config cfg;
+  if (argc > 1 && std::string(argv[1]) == "--kernel-vs-machine") return kernelVsMachineMain(std::vector<std::string>(argv + 2, argv + argc));
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--bless") cfg.bless = true;

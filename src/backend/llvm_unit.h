@@ -165,4 +165,21 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const KernelPlan& k,
                                                     uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel);
 
+
+// ---- the point kernel (point_kernel.cpp) ----------------------------------------------------
+// Where an instance keeps what the point kernel needs between calls: offsets, in doubles,
+// into one array (runtime/vams_model.h publishes them as vams_point_layout).
+struct PointLayout {
+  uint32_t numUnknowns = 0, numFlows = 0, numStates = 0, memCells = 0, numProbes = 0;
+  uint32_t q = 0, qAcc = 0, qValid = 0;                       // per ddt state: this evaluation, the accepted point, "was accepted"
+  uint32_t memAcc = 0, mem = 0, memTan = 0;                    // memory variables: accepted, working, working derivatives
+  uint32_t probe = 0, probeTan = 0, probeOk = 0;               // probed flow sources: what the previous pass contributed
+  uint32_t sum = 0, sumTan = 0;                                // ... and this pass
+  uint32_t branchMode = 0, branchVal = 0, branchTan = 0;       // scratch: the branch equations of the pass
+  uint32_t status = 0, size = 0;
+};
+PointLayout pointLayout(const AmirModule& m);
+// <name>_eval_point, from the module's AMIR as lowered and optimised (not if-converted).
+std::expected<LLVMValueRef, std::string> emitPointKernel(Unit& x, const AmirModule& m, const PointLayout& layout, const std::string& name);
+
 }  // namespace vams::be

@@ -101,6 +101,7 @@ class Analyzer {
   std::vector<Shadow> shadows_;
   size_t scopeMark() const { return shadows_.size(); }
   void declareLocal(Symbol s, Entity e, size_t mark) {
+    if (c_.strings.str(s) != "expm1" && c_.strings.str(s) != "ln1p" && reservedName(s, e.tok)) return;   // (a function result: see declare)
     for (size_t k = mark; k < shadows_.size(); ++k)
       if (shadows_[k].s == s) {
         c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(kindName(e.kind)).arg(str(s)).label("already declared in this block");
@@ -665,7 +666,23 @@ class Analyzer {
     std::string guess = closestInScope(text(tok));
     if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
   }
+  // Annex B: the analog operators, the math and event functions and `break`, `continue`,
+  // `return` are keywords of Verilog-A/AMS (spelled without `$`): no declaration takes them.
+  bool reservedName(Symbol s, uint32_t tok) {
+    if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
+    if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
+    std::string_view t = c_.strings.str(s);
+    bool reserved = t == "break" || t == "continue" || t == "return";
+    if (!reserved && !t.empty() && t[0] != '$')
+      if (uint32_t b = findBuiltin(t); b != kNone32 && t.find('$') == std::string_view::npos) reserved = true;
+    if (!reserved) return false;
+    c_.diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(t).label("a reserved word");
+    return true;
+  }
   bool declare(Symbol s, Entity e, const char* what) {
+    // A function of its own named after a 2023 addition (expm1, ln1p) still compiles (LRM 10.6).
+    bool newKeyword = c_.strings.str(s) == "expm1" || c_.strings.str(s) == "ln1p";
+    if (!(newKeyword && e.kind == Entity::Function) && reservedName(s, e.tok)) return false;
     if (const Entity* prev = scope_.find(s)) {
       c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(what).arg(str(s)).label("already declared")
           .secondary(DiagSpan::token(prev->tok), std::string("previous declaration, as a ") + kindName(prev->kind));

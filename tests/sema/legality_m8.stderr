@@ -1,75 +1,81 @@
-error[VA0614]: an analog function cannot use the untyped formal `a`
-  --> tests/sema/legality_m8.va:10:24
+error[VA0635]: `exp` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared
+  --> tests/sema/legality_m8.va:10:8
    |
-10 |   analog function real f;                     //~ ERROR VA0614
+10 |   real exp;                                    //~ ERROR VA0635
+   |        ^^^ a reserved word
+
+error[VA0614]: an analog function cannot use the untyped formal `a`
+  --> tests/sema/legality_m8.va:11:24
+   |
+11 |   analog function real f;                     //~ ERROR VA0614
    |                        ^ declare it `real` or `integer`
 
 error[VA0622]: argument `type` of `$fopen` must be one of table 9-24 ("r", "w", "a", "r+", ...)
-  --> tests/sema/legality_m8.va:15:26
+  --> tests/sema/legality_m8.va:16:26
    |
-15 |     fd = $fopen("x.dat", "x");                 //~ ERROR VA0622
+16 |     fd = $fopen("x.dat", "x");                 //~ ERROR VA0622
    |                          ^^^
 
 error[VA0308]: type mismatch: expected an integer file descriptor, found a real
-  --> tests/sema/legality_m8.va:17:13
+  --> tests/sema/legality_m8.va:18:13
    |
-17 |     $fwrite(r, "%g", 1.0);                     //~ ERROR VA0308
+18 |     $fwrite(r, "%g", 1.0);                     //~ ERROR VA0308
    |             ^ a real is not a descriptor
 
 error[VA0308]: type mismatch: expected an integer, found a real
-  --> tests/sema/legality_m8.va:18:16
+  --> tests/sema/legality_m8.va:19:16
    |
-18 |     k = $clog2(8.5);                           //~ ERROR VA0308
+19 |     k = $clog2(8.5);                           //~ ERROR VA0308
    |                ^^^ argument 1 of `$clog2` is an integer
 
 error[VA0309]: `$limit(..., "pnjlim", ...)` takes 4 argument(s), but 3 were given
-  --> tests/sema/legality_m8.va:19:9
+  --> tests/sema/legality_m8.va:20:9
    |
-19 |     x = $limit(V(p), "pnjlim", 0.025);         //~ ERROR VA0309
+20 |     x = $limit(V(p), "pnjlim", 0.025);         //~ ERROR VA0309
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[VA0318]: `$realtime` is not allowed in the analog context
-  --> tests/sema/legality_m8.va:20:9
+  --> tests/sema/legality_m8.va:21:9
    |
-20 |     x = $realtime;                             //~ ERROR VA0318
+21 |     x = $realtime;                             //~ ERROR VA0318
    |         ^^^^^^^^^
    |
    = help: read `$abstime`
 
 error[VA0604]: `%D` is not a valid format specification: a scan conversion is lower case (LRM 9.5.4)
-  --> tests/sema/legality_m8.va:21:23
+  --> tests/sema/legality_m8.va:22:23
    |
-21 |     k = $sscanf("42", "%D", k);                //~ ERROR VA0604
+22 |     k = $sscanf("42", "%D", k);                //~ ERROR VA0604
    |                       ^^^^
 
 error[VA0622]: argument `degree` of `$discontinuity` must be an integer from -1 up
-  --> tests/sema/legality_m8.va:22:20
+  --> tests/sema/legality_m8.va:23:20
    |
-22 |     $discontinuity(-2);                        //~ ERROR VA0622
+23 |     $discontinuity(-2);                        //~ ERROR VA0622
    |                    ^^
 
 error[VA0622]: argument `max_step` of `$bound_step` must be non-negative
-  --> tests/sema/legality_m8.va:23:17
+  --> tests/sema/legality_m8.va:24:17
    |
-23 |     $bound_step(-1n);                          //~ ERROR VA0622
+24 |     $bound_step(-1n);                          //~ ERROR VA0622
    |                 ^^^
 
 error[VA0622]: argument `the unknown` of `ddx` must be the potential of a single node, `V(p)`, or a branch flow
-  --> tests/sema/legality_m8.va:24:19
+  --> tests/sema/legality_m8.va:25:19
    |
-24 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
+25 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
    |                   ^^^^^^
 
 error[VA0318]: a null statement (`;`) is not allowed in a block
-  --> tests/sema/legality_m8.va:25:5
+  --> tests/sema/legality_m8.va:26:5
    |
-25 |     ;                                          //~ ERROR VA0318
+26 |     ;                                          //~ ERROR VA0318
    |     ^ only an `if` arm or a case item may be empty
 
 error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
-  --> tests/sema/legality_m8.va:26:5
+  --> tests/sema/legality_m8.va:27:5
    |
-26 |     I(p, p) <+ 1m;                             //~ ERROR VA0306
+27 |     I(p, p) <+ 1m;                             //~ ERROR VA0306
    |     ^^^^^^ both terminals of this branch are `p`
    |
    = note: a branch connects two different nets (LRM 3.12)

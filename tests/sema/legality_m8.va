@@ -7,6 +7,7 @@ module legality(p, n);
   electrical p, n;
   integer fd, k;
   real r, x;
+  real exp;                                    //~ ERROR VA0635
   analog function real f;                     //~ ERROR VA0614
     input a;
     f = a;

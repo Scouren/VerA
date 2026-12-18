@@ -152,5 +152,5 @@ access function (`parameter real V` then `V(p)`), reading the potential and the 
 one probe branch (LRM 5.4.2; checked only in a module without other errors) (VA0318);
 an upper-case scan conversion (VA0604); an analog function without formals, with an
 untyped formal, or with a named block (VA0614); a branch from a net to itself (VA0306);
-an untyped parameter with a string default (VA0308). `tests/backend/point_calln.va`
+an untyped parameter with a string default (VA0308); a declaration named by an Annex B keyword (VA0635; escaped identifiers and an own function `expm1`/`ln1p` excepted). `tests/backend/point_calln.va`
 reads `$abstime` where it read `$realtime`.

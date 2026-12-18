@@ -654,6 +654,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
   // know them), and only a connect module calls them, on a signal: a net of its own.
   bool driverAccess = id != kNone32 && id >= static_cast<uint32_t>(Sys::DriverCount) && id <= static_cast<uint32_t>(Sys::ReceiverCount);
   if (driverAccess && !elabOptions.analogMath) id = kNone32;
+  if (!elabOptions.analogMath && (id == static_cast<uint32_t>(Sys::Abstime) || id == static_cast<uint32_t>(Sys::Ln1p) || id == static_cast<uint32_t>(Sys::Expm1))) id = kNone32;   // Verilog-AMS only
   if (driverAccess && id != kNone32) {
     if (!inConnectModule(scope)) {
       errTok(DiagId::DigBadCall, nameTok).arg(name).arg("a driver access function can be called only from a connect module (LRM 9.22)");

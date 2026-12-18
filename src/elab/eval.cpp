@@ -343,6 +343,8 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
     case Sys::Asinh: return real(std::asinh(realArg(0)));
     case Sys::Acosh: return real(std::acosh(realArg(0)));
     case Sys::Atanh: return real(std::atanh(realArg(0)));
+    case Sys::Ln1p: return real(std::log1p(realArg(0)));    // Verilog-AMS 9.14
+    case Sys::Expm1: return real(std::expm1(realArg(0)));
     default: return false;
   }
 }

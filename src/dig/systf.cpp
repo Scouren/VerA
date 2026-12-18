@@ -502,6 +502,7 @@ Value Kernel::evalSysCall(const Expr& e) {
       return r;
     }
     case Sys::Realtime: return real(scaledTime(curScope));
+    case Sys::Abstime: return real(static_cast<double>(now) * std::pow(10.0, precision));   // Verilog-AMS 9.10: seconds
     case Sys::Random: return withSeed([](int32_t& s) { return dist::random(s); });
     case Sys::DistUniform: {
       int32_t a = intArg(1), b = intArg(2);

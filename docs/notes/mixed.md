@@ -68,7 +68,8 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
 5. The rewrite: a resolved discipline becomes a declaration in the module; each connect
    module an instance `Module #(params) name (.portSide(name$n), .netSide(Sig));` before
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
-   Instances in generate blocks are refused (VA1402) for now.
+   An instance in a generate block on a net its module declares gets its connect module
+   in the module (analog3); on a net of the generate block itself it is refused (VA1402).
 
 ## Digital behaviour and resolution; analog variables as digital events
 

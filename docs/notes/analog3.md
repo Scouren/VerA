@@ -657,3 +657,15 @@ multi-dimensional event arrays (one counter for the whole array).
   takes only its second argument as a format, LRM 9.5.3); `integer_conversion_saturates.va`
   rows 2-3 and `exhaustive/bit_conversions.va` "round trip of a negative" need integer
   variables wider than 32 bits, which `integer_overflow_wrap.va` (LRM 3.2) excludes.
+
+## Generate constructs in a split design; `$abstime`, `$ln1p`, `$expm1` in digital code
+
+* The splitter reads the items inside generate constructs (`genLeaves`: generate regions,
+  if/case/for arms, blocks, with their tokens): their declarations, digital behaviour and
+  analog blocks count as the module's (analysis, VA14xx rules); the analog program drops
+  their digital behaviour, events, tasks, digital functions and instances of digital-only
+  modules and rewrites their analog blocks; the digital program drops their analog blocks.
+* Connect module insertion (src/mixed/connect.cpp): a port of an instance in a generate
+  block, on a net its module declares, gets its connect module in the module.
+* `$abstime` (seconds), `$ln1p`, `$expm1` are digital system functions of Verilog-AMS
+  (Table 9-7, 9.10, 9.14; `elab::Options::analogMath`); unknown in Verilog.

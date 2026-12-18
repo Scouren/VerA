@@ -124,6 +124,10 @@ struct ModuleInfo {
   uint32_t headerSemi = 0, endTok = 0;
   std::vector<std::string> ports;          // in the order of the header
   std::unordered_set<std::string> analogFunctions, digitalFunctions;
+  struct Leaf {
+    uint32_t node, a, b;   // an item inside a generate construct and its tokens
+  };
+  std::vector<Leaf> genLeaves;
 };
 
 bool isDigitalBehaviour(NodeKind k) {
@@ -526,6 +530,67 @@ struct Splitter {
     }
   }
 
+  // ---- generate constructs (IEEE 1364 12.4): the items inside them, with their tokens ----
+  static bool isGenerate(NodeKind k) {
+    return k == NodeKind::GenerateRegion || k == NodeKind::GenIf || k == NodeKind::GenFor || k == NodeKind::GenCase || k == NodeKind::GenBlock;
+  }
+  void genChildren(std::span<const uint32_t> kids, uint32_t lastB, std::vector<ModuleInfo::Leaf>& out) {
+    std::vector<uint32_t> items;
+    for (uint32_t ch : kids)
+      if (kind(unwrap(ch)) != NodeKind::Label) items.push_back(ch);
+    for (size_t i = 0; i < items.size(); ++i) {
+      uint32_t a = ast.firstToken(NodeId(items[i]));
+      uint32_t b = i + 1 < items.size() ? ast.firstToken(NodeId(items[i + 1])) - 1 : lastB;
+      genLeaves(items[i], a, b, out);
+    }
+  }
+  void genLeaves(uint32_t n, uint32_t a, uint32_t b, std::vector<ModuleInfo::Leaf>& out) {
+    uint32_t u = unwrap(n);
+    auto back = [&](TK k) {
+      uint32_t t = b;
+      while (t > a && ts.kind(t) != k) --t;
+      return t;
+    };
+    switch (kind(u)) {
+      case NodeKind::GenerateRegion: genChildren(list(u), back(TK::KwEndgenerate) - 1, out); return;
+      case NodeKind::GenBlock: genChildren(list(u), back(TK::KwEnd) - 1, out); return;
+      case NodeKind::GenIf: {
+        uint32_t th = ast.pairFirst(rhs(u)).v, el = ast.pairSecond(rhs(u)).v;
+        if (th && th != kNone32) {
+          uint32_t tb = b;
+          if (el && el != kNone32) {
+            tb = ast.firstToken(NodeId(el)) - 1;
+            while (tb > a && ts.kind(tb) != TK::KwElse) --tb;
+            --tb;
+          }
+          genLeaves(th, ast.firstToken(NodeId(th)), tb, out);
+        }
+        if (el && el != kNone32) genLeaves(el, ast.firstToken(NodeId(el)), b, out);
+        return;
+      }
+      case NodeKind::GenFor: {
+        std::span<const uint32_t> kids = list(u);
+        if (!kids.empty()) genLeaves(kids.back(), ast.firstToken(NodeId(kids.back())), b, out);
+        return;
+      }
+      case NodeKind::GenCase: {
+        std::span<const uint32_t> kids = list(u);
+        uint32_t endcase = back(TK::KwEndcase);
+        for (size_t i = 1; i < kids.size(); ++i) {
+          uint32_t ci = kids[i];
+          uint32_t body = kind(ci) == NodeKind::CaseDefault ? lhs(ci) : (list(ci).empty() ? 0 : list(ci).back());
+          if (!body) continue;
+          uint32_t cb = i + 1 < kids.size() ? ast.firstToken(NodeId(kids[i + 1])) - 1 : endcase - 1;
+          genLeaves(body, ast.firstToken(NodeId(body)), cb, out);
+        }
+        return;
+      }
+      default:
+        out.push_back(ModuleInfo::Leaf{u, a, b});
+        return;
+    }
+  }
+
   // ---- the analysis ----
   void analyse(ModuleInfo& m) {
     for (uint32_t ch : list(m.node)) {
@@ -555,7 +620,11 @@ struct Splitter {
       m.rawItems.push_back(ch);
       m.items.push_back(u);
     }
-    for (uint32_t u : m.items) {
+    for (size_t i = 0; i < m.items.size(); ++i)
+      if (isGenerate(kind(m.items[i]))) genLeaves(m.rawItems[i], ast.firstToken(NodeId(m.rawItems[i])), itemEndRaw(m, i), m.genLeaves);
+    std::vector<uint32_t> all = m.items;
+    for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
+    for (uint32_t u : all) {
       readDecl(m, u);
       NodeKind k = kind(u);
       if (k == NodeKind::AnalogBlock) m.analog = true;
@@ -570,7 +639,7 @@ struct Splitter {
         else if (k == NodeKind::FunctionDecl) m.digitalFunctions.insert(text(mainTok(u)));
       }
     }
-    for (uint32_t u : m.items) {
+    for (uint32_t u : all) {
       if (kind(u) == NodeKind::AnalogBlock) walk(m, lhs(u), 'A');
       else if (isDigitalBehaviour(kind(u))) walkDigitalItem(m, u);
     }
@@ -588,6 +657,12 @@ struct Splitter {
     for (t = from; t + 1 < ts.size() && ts.kind(t) != TK::KwEndmodule; ++t) {
     }
     m.endTok = t;
+  }
+  uint32_t itemEndRaw(const ModuleInfo& m, size_t i) const {   // before m.endTok is known
+    if (i + 1 < m.rawItems.size()) return ast.firstToken(NodeId(m.rawItems[i + 1])) - 1;
+    uint32_t t = ast.lastToken(NodeId(m.rawItems[i]));
+    while (t + 1 < ts.size() && ts.kind(t) != TK::KwEndmodule) ++t;
+    return t - 1;
   }
   uint32_t itemEnd(const ModuleInfo& m, size_t i) const {
     if (i + 1 < m.rawItems.size()) return ast.firstToken(NodeId(m.rawItems[i + 1])) - 1;
@@ -947,7 +1022,9 @@ struct Splitter {
       if (d.kind == DeclInfo::Var && d.assignedA && d.assignedD)
         c.diags.report(DiagId::MixedBothContexts, DiagSpan::token(d.tok)).arg(name).label("assigned in both contexts");
     }
-    for (uint32_t u : m.items) {
+    std::vector<uint32_t> all = m.items;   // with the items inside generate constructs
+    for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
+    for (uint32_t u : all) {
       NodeKind k = kind(u);
       if (k == NodeKind::AnalogBlock) {
         inInitial = ts.kind(mainTok(u) + 1) == TK::KwInitial;
@@ -1032,7 +1109,9 @@ struct Splitter {
       changed = false;
       for (ModuleInfo& m : modules) {
         if (m.relevantA) continue;
-        for (uint32_t u : m.items)
+        std::vector<uint32_t> all = m.items;
+        for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
+        for (uint32_t u : all)
           if (kind(u) == NodeKind::Instance) {
             std::string target = text(mainTok(u));
             auto it = moduleIndex.find(target);
@@ -1174,6 +1253,24 @@ struct Splitter {
         if (k == NodeKind::AnalogBlock) {
           if (firstAnalog == kNone32 && ts.kind(mainTok(u) + 1) != TK::KwInitial) firstAnalog = static_cast<uint32_t>(i);   // not an analog initial block
           rewriteAnalog(rw, m, e, u, inputs);
+        }
+      }
+      // Items inside generate constructs: digital behaviour goes, analog blocks are rewritten.
+      for (const ModuleInfo::Leaf& l : m.genLeaves) {
+        NodeKind k = kind(l.node);
+        bool digitalFn = false;
+        if (k == NodeKind::FunctionDecl) {
+          digitalFn = true;
+          for (uint32_t g : list(l.node))
+            if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::KwAnalog) digitalFn = false;
+        }
+        if (isDigitalBehaviour(k) || k == NodeKind::EventDecl || k == NodeKind::TaskDecl || digitalFn) rw.drop(l.a, l.b);
+        else if (k == NodeKind::AnalogBlock) rewriteAnalog(rw, m, e, l.node, inputs);
+        else if (k == NodeKind::Instance) {
+          std::string target = text(mainTok(l.node));
+          auto mi = moduleIndex.find(target);
+          if (udps.count(target) || (mi != moduleIndex.end() && !modules[mi->second].relevantA)) rw.drop(l.a, l.b);
+          else blankDigitalConnections(rw, m, l.node);
         }
       }
       // Digital probes and analog events of digital processes: evaluated by the analog program.
@@ -1805,6 +1902,8 @@ struct Splitter {
         if (kind(u) == NodeKind::WireDecl || kind(u) == NodeKind::VarDecl)
           for (uint32_t ch : list(u))
             if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) signals.insert(text(mainTok(ch)));
+      for (const ModuleInfo::Leaf& l : m.genLeaves)
+        if (kind(l.node) == NodeKind::AnalogBlock) rw.drop(l.a, l.b);
       for (size_t i = 0; i < m.items.size(); ++i) {
         uint32_t u = m.items[i];
         uint32_t a = ast.firstToken(NodeId(m.rawItems[i])), b = itemEnd(m, i);

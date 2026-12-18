@@ -44,6 +44,7 @@ constexpr Arity kArity[] = {
     {Sys::QInitialize, 4, 4}, {Sys::QAdd, 4, 4}, {Sys::QRemove, 4, 4}, {Sys::QFull, 2, 2}, {Sys::QExam, 4, 4},
     {Sys::DriverCount, 1, 1}, {Sys::DriverState, 2, 2}, {Sys::DriverStrength, 2, 2}, {Sys::DriverDelay, 2, 2},
     {Sys::DriverNextState, 2, 2}, {Sys::DriverNextStrength, 2, 2}, {Sys::DriverType, 2, 2}, {Sys::ReceiverCount, 1, 1},
+    {Sys::Abstime, 0, 0}, {Sys::Ln1p, 1, 1}, {Sys::Expm1, 1, 1},
 };
 bool isDisplay(Sys s, uint32_t& first) {
   switch (s) {

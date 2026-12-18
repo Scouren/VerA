@@ -782,6 +782,9 @@ void insertConnectModules(Compilation& c) {
     }
     const Rule* r = cand[0];
     uint32_t parent = gate ? e.inst : d.scopes[e.inst].parent;
+    // An instance inside a generate block, on a net its module declares: the connect
+    // module goes into the module, whose names the generate block sees.
+    while (d.scopes[parent].kind != elab::ScopeKind::Module && parent != d.objects[e.upper].scope && d.scopes[parent].parent != kNone32) parent = d.scopes[parent].parent;
     std::string sig(el.symText(d.objects[e.upper].name));
     if (r->split) {
       inserts.push_back(Insert{r, sig + "__" + inst + "__" + e.port, low.disc, parent, e.upper, {ei}});

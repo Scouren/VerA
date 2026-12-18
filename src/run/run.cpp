@@ -19,7 +19,6 @@ bool loadVpiApplications(const Options& options, std::string& err) {
 
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
-  if (c.mixed) return mixed::runMixedDesign(c, options, out, err);   // a split mixed-signal design (src/mixed)
   // A VPI application may carry the testbench: its ` *! ` lines (--vpi-testbench).
   std::string tbText(c.sm.text(c.root));
   if (!c.options.vpiTestbench.empty()) {
@@ -37,6 +36,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     }
     if (!lines.empty()) tbText = lines;
   }
+  if (c.mixed) return mixed::runMixedDesign(c, options, out, err, c.options.vpiTestbench.empty() ? std::string() : tbText);   // a split mixed-signal design (src/mixed)
   auto tb = parseTestbench(tbText);
   if (!tb) {
     err += c.options.inputs[0] + ":" + std::to_string(tb.error().line) + ": error: " + tb.error().message + "\n";

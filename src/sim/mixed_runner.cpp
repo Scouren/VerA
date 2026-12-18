@@ -382,7 +382,7 @@ struct Mixed {
   }
 
   // A tentative solution at t, from the last final one.
-  bool solve(double t) {
+  bool solve(double t, int depth = 0) {
     PointInfo pi;
     pi.time = t;
     pi.dt = prev ? t - *prev : 0.0;
@@ -405,6 +405,14 @@ struct Mixed {
     setInputs();
     DeviceResult r;
     if (!newton(pi, r)) return false;
+    // An observer may reject the solution (Verilog-AMS 12.31.3 acbConvergenceTest, 12.36):
+    // it leaves no trace, and the runner backs up halfway into the step (or, for 2, solves
+    // the same point again), as the reference runner does.
+    if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
+      int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
+      if (verdict == 1) return solve(*prev + (t - *prev) / 2, depth + 1);
+      if (verdict == 2) return solve(t, depth + 1);
+    }
     result = std::move(r);
     xAcc = x;
     accInfo = pi;
@@ -427,6 +435,10 @@ struct Mixed {
     printPoint(accInfo, result);
     ++solves;
     device.accept();
+    if (options.observer) {
+      options.observer->accepted(accInfo.time, accInfo.dt, accInfo.analysis, accInfo.initialStep, accInfo.finalStep, xAcc);
+      if (options.observer->stopRequested()) stopRun = true;
+    }
     prev = acc;
     newPoint = true;
     if (result.fatal) {
@@ -527,6 +539,14 @@ struct Mixed {
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
+    // The observer (the VPI) sees the analysis from here to its end, as in the reference runner.
+    if (options.observer) options.observer->begin(module, unknowns, analysis, times);
+    struct EndObserver {
+      RunObserver* o;
+      ~EndObserver() {
+        if (o) o->end();
+      }
+    } endObserver{options.observer};
     bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
       double target = times[i];

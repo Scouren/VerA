@@ -3485,7 +3485,7 @@ struct Sim::VpiHost final : vpi::Host {
 // The Sim side
 // ==========================================================================================
 Sim::~Sim() {
-  if (vpi) Vpi::get().detach();
+  if (vpi) Vpi::get().detachHost(vpi);
   delete vpi;
 }
 

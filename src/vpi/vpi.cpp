@@ -94,12 +94,13 @@ void Vpi::writeStdout(const std::string& text) {
 
 Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
   if (type != vpiIterator) {
-    auto key = std::make_tuple(type, a, b, c);
+    auto key = std::make_tuple(type, a, b, c, maker);
     auto it = interned_.find(key);
     if (it != interned_.end() && !it->second->freed) return it->second;
     Obj* o = &objs_.emplace_back();
     known_.insert(o);
     o->type = type, o->a = a, o->b = b, o->c = c;
+    o->owner = maker;
     interned_[key] = o;
     return o;
   }
@@ -162,6 +163,8 @@ void Vpi::runError(int32_t level, const std::string& code, const std::string& me
 void Vpi::clearError() { err_ = s_vpi_error_info{}; }
 
 int Vpi::fireReason(int32_t reason) {
+  if (composite_ && (reason == cbEndOfCompile || reason == cbStartOfSimulation || reason == cbEndOfSimulation) && !fired_.insert(reason).second)
+    return 0;   // a mixed-signal run: each half reports these; the first is the run's
   int n = 0;
   for (size_t i = 0; i < cbs_.size(); ++i) {
     Callback& cb = *cbs_[i];

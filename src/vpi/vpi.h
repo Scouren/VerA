@@ -38,6 +38,7 @@ struct Obj {
   int32_t type = 0;
   uint64_t a = 0, b = 0, c = 0;   // the host's identity of the object
   bool freed = false;
+  class Host* owner = nullptr;    // a mixed-signal run: the half that made it (Vpi::maker)
   // An iterator (vpiIterator): what vpi_scan returns, and what it was made from.
   std::vector<Obj*> items;
   size_t pos = 0;
@@ -74,6 +75,9 @@ const char* typeName(int32_t type);   // "vpiModule", ... (vpi_get_str(vpiType))
 class Host {
  public:
   virtual ~Host() = default;
+  // A mixed-signal run (Vpi::setComposite): a half attached (adopt) or went away (drop).
+  virtual void adopt(Host* half) { (void)half; }
+  virtual void drop(Host* half) { (void)half; }
   virtual Obj* handle(int32_t type, Obj* ref);
   virtual Obj* handleByName(const std::string& name, Obj* scope);
   virtual Obj* handleByIndex(Obj* obj, int32_t index);
@@ -110,8 +114,29 @@ class Vpi {
   // ---- the run ----
   bool load(const std::vector<std::string>& paths, std::string& err);   // dlopen + vlog_startup_routines
   bool active() const { return loaded_; }
-  void attach(Host* h) { host_ = h; startup_ = false; }
-  void detach() { host_ = nullptr; }
+  // A host attaches itself once the design is built and detaches at the end. In a
+  // mixed-signal run a composite host (src/vpi/mixed_host.cpp) is the host: the halves'
+  // attach and detach go to it (adopt, drop), and the simulator actions it fires
+  // (cbEndOfCompile, cbStartOfSimulation, cbEndOfSimulation) happen once.
+  void attach(Host* h) {
+    startup_ = false;
+    if (composite_ && h != composite_) composite_->adopt(h);
+    else host_ = h;
+  }
+  void detach() {
+    if (!composite_) host_ = nullptr;
+  }
+  void detachHost(Host* h) {   // `h` goes away
+    if (composite_) composite_->drop(h);
+    else if (host_ == h) host_ = nullptr;
+  }
+  void setComposite(Host* h) {
+    composite_ = h;
+    host_ = h;
+    fired_.clear();
+    maker = nullptr;
+  }
+  Host* maker = nullptr;   // a mixed-signal run: the half whose objects make() makes now
   Host* host() const { return host_; }
   bool inStartup() const { return startup_; }
   std::vector<std::string> argv;   // what vpi_get_vlog_info reports
@@ -162,9 +187,11 @@ class Vpi {
  private:
   bool loaded_ = false, startup_ = false;
   Host* host_ = nullptr;
+  Host* composite_ = nullptr;
+  std::unordered_set<int32_t> fired_;   // the simulator actions a composite run has fired
   std::deque<Obj> objs_;
   std::unordered_set<const Obj*> known_;   // every Obj given out: what valid() accepts as a handle
-  std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
+  std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t, Host*>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
   std::vector<Obj*> free_;
   std::vector<std::unique_ptr<Callback>> cbs_;
   std::vector<Systf> systfs_;

@@ -1351,12 +1351,23 @@ void Kernel::runUntil(uint64_t horizon) {
       s.now = t;
       s.statements = 0;
       s.stepBudget = s.eventBudget;
+      if (s.vpiOn) s.vpiBeginSlot();   // the VPI of a mixed-signal run (as run()'s)
+      if (s.finished) s.sched.stop();
     }
     void execute(Event& ev) {
       s.execute(ev);
       if (s.finished) s.sched.stop();
     }
-    void endOfSlot() { s.checkMonitors(); }
+    bool readWrite() {
+      bool ran = s.vpiOn && s.vpiReadWrite();
+      if (s.finished) s.sched.stop();
+      return ran;
+    }
+    void endOfSlot() {
+      s.checkMonitors();
+      if (s.vpiOn) s.vpiReadOnly();
+      if (s.finished) s.sched.stop();
+    }
   } client{*this};
   if (!finished) sched.runUntil(client, horizon);
 }

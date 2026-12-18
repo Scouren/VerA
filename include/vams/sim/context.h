@@ -46,6 +46,8 @@ struct vams_ctx {
   std::string text, strobeText, debugText;
   std::vector<std::string> messages;
   bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
+  uint8_t fatalCode = 1;   // $fatal's finish number as an exit status (9.7.3: "implementation-specific"): 2 for 2, else 1
+  std::string fatalText;   // the line $fatal printed
   bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (vams_sys_initial_task)
   uint32_t errors = 0;
   double boundStep = INFINITY;

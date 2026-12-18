@@ -32,6 +32,7 @@ class AmirDevice final : public Device {
   bool declMeta(std::vector<DeclMeta>& out, std::string& why) const override;
   static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);
 
+  const std::vector<double>& ddtAbstols() const { return ddtAbstol_; }
   AmirMachine& machine() { return machine_; }
   const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)
 

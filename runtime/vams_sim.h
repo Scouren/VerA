@@ -186,7 +186,7 @@ void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value);   
 
 /* What the evaluation produced. */
 typedef struct vams_outcome {
-  uint8_t finish, stop, fatal; /* $finish, $stop, $fatal were called */
+  uint8_t finish, stop, fatal; /* $finish, $stop were called; fatal: $fatal's exit status (1, or 2 for $fatal(2, ...)), 0 if not called */
   uint8_t discontinuity;       /* $discontinuity was called */
   uint8_t veto;                /* $discontinuity with a negative degree: this iterate is not a solution */
   uint32_t errors;             /* number of $error calls */

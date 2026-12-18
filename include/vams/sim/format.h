@@ -112,7 +112,9 @@ struct ScanItem {
 // conversion (%d %h %o %b %f %e %g %r %s %c, `%*` to skip one) reads one item, any other
 // character must be matched. Stops at the first thing that does not match. Returns the
 // items that were assigned, in order; `consumed` is how much of the input was read.
-std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr);
+// `hierName` is what %m assigns (it reads no input, LRM 9.5.4.2); `nulIsSpace`: a NUL is
+// white space ($sscanf, 9.5.4.2 a).
+std::vector<ScanItem> scanFormat(std::string_view input, std::string_view format, size_t* consumed = nullptr, std::string_view hierName = {}, bool nulIsSpace = false);
 
 // "1.5m": a real in engineering notation with the scale factors of LRM 2.6.2 (%r).
 std::string formatEngineering(double value, const FormatSpec* spec = nullptr);

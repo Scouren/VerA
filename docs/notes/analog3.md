@@ -788,3 +788,38 @@ parameter has a range, LRM 3.4.4).
   (seconds; 1 without one): `RunOptions::timeUnit/timePrecision`. `//! param NAME__ = v`
   (VerA's testbench form) sets simulator option NAME (`applySimParamOverrides`), not a
   module parameter.
+
+## The compiled side of `//! abstol` / `//! meta` (vams_model ABI 13)
+
+`vams_model` gains `num_ddt_abstol`, `num_meta`, `ddt_abstol` and `meta` (4 strings per
+row: kind, name, desc, units; null where absent), filled from `AmirDevice::ddtAbstols()` /
+`declMeta` (`ModelInput::ddtAbstol/meta`, src/driver/compilation.cpp; emitted in
+llvm_codegen.cpp); the testbench adapters (runtime/vams_tb.cpp `CompiledDevice`,
+vams_tb_lib.cpp `ContractDevice`) answer `abstolOf`/`declMeta` from them
+(`tb::modelDdtAbstol`, `tb::modelDeclMeta`). The segment minimum of LRM 7.2.4 reaches the
+compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for either:
+`osdi:tests/run/published.va` is in tests/exe_vs_run.known.
+
+## `$fatal` exit status and iterations; `$simparam("iteration")`; `$sscanf` %m and NUL
+
+* `$fatal(2, ...)` ends the run with exit status 2, any other finish number with 1 (LRM
+  9.7.3: "implementation-specific"; `vams_ctx::fatalCode`, `DeviceResult::fatalCode`,
+  `VAMS_STATUS_FATAL2` for compiled devices). A `$fatal` executed at a Newton iterate that
+  is no solution (not converged, or vetoed by `$discontinuity(-1)`) ends the run there,
+  printing its line (`DeviceResult::fatalText`) and not that iterate's other output.
+* `$simparam("iteration")` counts the solver's iterations over the run (1, 2, ...; one per
+  evaluation of a point that is not solved by Newton), not per point.
+* `$sscanf`/`$fscanf` `%m` assigns the hierarchical name and reads no input; for `$sscanf` a
+  NUL is white space (LRM 9.5.4.2).
+
+## Hierarchy: generate loops over a bare conditional; paramset selection; paramset outputs
+
+* A generate `for` whose body is an `if`/`case` without begin/end: each iteration is its own
+  scope (`genblk4[0].genblk1`), the flattener walks the conditional in it.
+* Paramset selection (LRM 6.4.2:7-10): after the fewest un-overridden parameters, the most
+  local parameters with value ranges, then the fewest open ports. `.a()` names the parameter
+  without overriding it; through an alias of the candidate it fits.
+* Inside the module behind a paramset, a name is the module's own declaration even where a
+  paramset variable of that name hides it from outside (6.4.3).
+* Paramset statements may read the module's output variables as `.name` (6.4.1; parser
+  `inParamset_`, flattener `psModule_`); they run after the module's behaviour.

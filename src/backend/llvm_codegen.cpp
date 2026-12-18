@@ -1043,6 +1043,7 @@ struct AnalogPart {
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
   const std::vector<double>* abstol = nullptr;   // per net and flow (ModelInput)
   const std::vector<double>* nodeset = nullptr;
+  const ModelInput* input = nullptr;            // the published tables (ABI 13)
   LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
 };
 struct DigitalPart {
@@ -1411,6 +1412,22 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     fields.push_back(table(sites, ".noise_sites"));
     fields.push_back(fnOrNull(a.noise));
   }
+  {   // ABI 13: ddt$k's tolerances and the desc/units rows
+    std::vector<LLVMValueRef> tol, meta;
+    if (a.input && am) {
+      for (double v : a.input->ddtAbstol) tol.push_back(LLVMConstReal(x.f64, v));
+      for (const ModelInput::Meta& r : a.input->meta) {
+        meta.push_back(x.cstring(r.kind));
+        meta.push_back(x.cstring(r.name));
+        meta.push_back(r.hasDesc ? x.cstring(r.desc) : LLVMConstNull(x.ptr));
+        meta.push_back(r.hasUnits ? x.cstring(r.units) : LLVMConstNull(x.ptr));
+      }
+    }
+    fields.push_back(x.ci32(static_cast<uint32_t>(tol.size())));
+    fields.push_back(x.ci32(static_cast<uint32_t>(meta.size() / 4)));
+    fields.push_back(tol.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.f64, tol.data(), tol.size()), ".ddt_abstol"));
+    fields.push_back(meta.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, meta.data(), meta.size()), ".meta"));
+  }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1759,6 +1776,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       analog.hir = in.hir;
       analog.abstol = &in.abstol;
       analog.nodeset = &in.nodeset;
+      analog.input = &in;
       for (uint32_t i = 0; i < in.analog->params.size(); ++i) {
         const HParam* hp = in.hir && i < in.hir->params.size() ? &in.hir->params[i] : nullptr;
         textDefaults.push_back(hp && hp->value.type == Type::String ? std::string(strings.str(hp->value.s)) : std::string());

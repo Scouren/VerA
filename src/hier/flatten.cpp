@@ -504,6 +504,14 @@ class Flattener {
     uint32_t found = kNone32;
     Symbol s = el.tokSym(tok);
     elab::Entity e = d.lookupLexical(scope, s, &found);
+    // A paramset variable of the same name hides the module's own from outside only (LRM
+    // 6.4.3): inside the module the name is the module's declaration.
+    if (e.kind == elab::Entity::Object && found != kNone32 && d.objects[e.id].scope != found && d.scopes[found].kind == elab::ScopeKind::Module)
+      for (uint32_t o = 0; o < d.objects.size(); ++o)
+        if (d.objects[o].scope == found && d.objects[o].name == s) {
+          e.id = o;
+          break;
+        }
     checkBehaviouralNet(e, tok);
     if (e.kind == elab::Entity::Genvar && !liveGenvars_.count(e.id)) {
       sink().report(DiagId::HierRule, DiagSpan::token(tok)).arg("the genvar `" + std::string(c.strings.str(s)) + "` is used outside a loop that has it as its index (LRM 6.6)");
@@ -511,6 +519,7 @@ class Flattener {
     }
     replaceToken(tok, entityEmitter(e, found, s));
   }
+  uint32_t psModule_ = kNone32;   // walking a paramset's statements: the module instance (`.name`)
   std::multiset<uint32_t> liveGenvars_;   // genvars that index an analog `for` being collected
   // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
   // connection on) cannot be used in analog behaviour, whatever it is connected to.
@@ -535,6 +544,19 @@ class Flattener {
     NodeKind k = ast.kind(n);
     switch (k) {
       case NodeKind::Ident:
+        if (uint32_t tok = ast.mainToken(n); psModule_ != kNone32 && tok > 0 && ts.kind(tok - 1) == TK::Dot) {   // `.gm`: the module's output variable (LRM 6.4.1)
+          Symbol s = el.tokSym(tok);
+          uint32_t obj = kNone32;
+          for (uint32_t o = 0; o < d.objects.size() && obj == kNone32; ++o)
+            if (d.objects[o].scope == psModule_ && d.objects[o].name == s && d.objects[o].kind != elab::ObjKind::Net) obj = o;
+          if (obj == kNone32) {
+            rule(node, "`." + std::string(c.strings.str(s)) + "` names no variable of the module `" + std::string(c.strings.str(d.scopes[psModule_].moduleName)) + "` (LRM 6.4.1)");
+            return;
+          }
+          std::string nm = flatName(d.objects[obj].scope, s);
+          repl_[tok - 1].push_back(Repl{tok, [this, nm, tok](size_t) { name(nm, tok); }});
+          return;
+        }
         if (ts.kind(ast.mainToken(n)) == TK::Identifier) resolveIdent(scope, ast.mainToken(n));
         return;
       case NodeKind::Index:   // a bit of a vector port whose bits connect to different nets
@@ -2456,9 +2478,14 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         auto it = byInst_.find((uint64_t(scope) << 32) | b);
         if (it == byInst_.end()) continue;
         for (uint32_t child : it->second) {
-          if (auto pc = el.paramsetChain.find(child); pc != el.paramsetChain.end())
+          // The paramset's statements run after the module's behaviour: they may read the
+          // module's output variables (`.gm`, LRM 6.4.1).
+          auto pc = el.paramsetChain.find(child);
+          if (pc != el.paramsetChain.end() && pass != Pass::Behaviour)
             for (uint32_t ps : pc->second) walkParamset(ps, pass);
           walkModule(child, pass);
+          if (pc != el.paramsetChain.end() && pass == Pass::Behaviour)
+            for (uint32_t ps : pc->second) walkParamset(ps, pass);
         }
       }
       return;
@@ -2518,6 +2545,9 @@ void Flattener::walkParamset(uint32_t scope, Pass pass) {
     }
   }
   if (pass != Pass::Behaviour || stmts.empty()) return;
+  psModule_ = kNone32;   // the module instance the paramset leads to
+  for (const auto& [child, chain] : el.paramsetChain)
+    if (std::ranges::contains(chain, scope)) psModule_ = child;
   uint32_t loc = ast.mainToken(p);
   push(TK::KwAnalog, loc);
   push(TK::KwBegin, loc);
@@ -2526,6 +2556,7 @@ void Flattener::walkParamset(uint32_t scope, Pass pass) {
     copyNode(n, scope, itemStart(n), stmtEnd(n));
   }
   inAnalog_ = false;
+  psModule_ = kNone32;
   push(TK::KwEnd, loc);
 }
 
@@ -2533,8 +2564,17 @@ void Flattener::walkGenArm(uint32_t scope, uint32_t arm, Pass pass) {
   if (arm == 0) return;
   uint32_t b = el.unwrap(arm);
   NodeKind k = ast.kind(NodeId(b));
-  if (k == NodeKind::GenIf || k == NodeKind::GenCase) {   // `else if`: evaluated in place
-    walkGenerate(scope, b, pass);
+  if (k == NodeKind::GenIf || k == NodeKind::GenCase) {
+    // The body of a generate loop without begin/end: each iteration is a scope of its own
+    // (`genblk4[0]`, IEEE 1364 12.4.3), in which the conditional is evaluated.
+    if (auto loop = byDef_.find((uint64_t(scope) << 32) | b); loop != byDef_.end()) {
+      for (uint32_t inner : loop->second) {
+        if (pass == Pass::Nets) netsOfScope(inner);
+        walkGenerate(inner, b, pass);
+      }
+      return;
+    }
+    walkGenerate(scope, b, pass);   // `else if`: evaluated in place
     return;
   }
   auto it = byDef_.find((uint64_t(scope) << 32) | b);

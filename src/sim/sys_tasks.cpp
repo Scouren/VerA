@@ -178,6 +178,8 @@ void vams_ctx_reset(vams_ctx* ctx) {
   ctx->debugText.clear();
   ctx->messages.clear();
   ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
+  ctx->fatalCode = 1;
+  ctx->fatalText.clear();
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -192,6 +194,8 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->debugText.clear();
   ctx->messages.clear();
   ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
+  ctx->fatalCode = 1;
+  ctx->fatalText.clear();
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -253,7 +257,7 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   vams_outcome o{};
   o.finish = ctx->finish;
   o.stop = ctx->stop;
-  o.fatal = ctx->fatal;
+  o.fatal = ctx->fatal ? ctx->fatalCode : 0;
   o.discontinuity = ctx->discontinuity;
   o.veto = ctx->veto;
   o.errors = ctx->errors;
@@ -365,7 +369,11 @@ void vams_sys_severity(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   std::string line = std::string(name) + ": ";
   vams::formatDisplay(fa, options(ctx), line, &issues);
   ctx->text += line + where(ctx) + "\n";
-  if (what == VAMS_FATAL) ctx->fatal = true;
+  if (what == VAMS_FATAL) {
+    ctx->fatal = true;
+    ctx->fatalCode = number(args, nargs, 0, 1.0) == 2.0 ? 2 : 1;
+    ctx->fatalText = line + where(ctx) + "\n";
+  }
   if (what == VAMS_ERROR) ++ctx->errors;
   reportIssues(ctx, "$" + std::string(name), issues);
 }
@@ -434,7 +442,7 @@ vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 }
 
 double vams_sys_sscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1));
+  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true);
   return static_cast<double>(ctx->scanned.size());
 }
 
@@ -512,7 +520,7 @@ double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
   if (!bytes) return -1.0;
   size_t used = 0;
-  ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used);
+  ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used, ctx->hierName);
   o->pos += used;
   if (ctx->scanned.empty()) {   // looking for a field consumes white space; the end of the input before any is EOF (9.5.4.2)
     while (o->pos < bytes->size() && std::isspace(static_cast<unsigned char>((*bytes)[o->pos]))) ++o->pos;

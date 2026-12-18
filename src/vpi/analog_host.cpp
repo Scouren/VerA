@@ -1071,7 +1071,6 @@ class AnalogHost final : public Host, public RunObserver {
       fail("VPI-VALUE", std::string("vpi_get_analog_value: a ") + typeName(o->type) + " is no quantity: read the potential or flow of a branch (12.10)");
       return;
     }
-    double value;
     double value, imag = 0.0;
     if (!valueOf(o, value)) return;
     if (!imag_.empty()) {   // a small-signal solution: the same quantity of the imaginary parts

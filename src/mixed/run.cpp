@@ -132,7 +132,16 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       links.inputs.push_back(l);
     } else if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
-      links.inputs.push_back(l);
+      if (mv.count > 1) {   // a discrete array an analog block indexes: cell j reads element j from the left bound
+        l.plane = 3;
+        for (uint32_t j = 0; j < mv.count; ++j) {
+          l.cell = mv.first + j;
+          l.elem = j;
+          links.inputs.push_back(l);
+        }
+      } else {
+        links.inputs.push_back(l);
+      }
     } else if (base.size() > 4 && base.ends_with("$mxe")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       // An event array's counters: cell j counts element j from the left bound, as the

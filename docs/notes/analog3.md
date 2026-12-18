@@ -955,3 +955,17 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   later enable never fires an event the step passed.
 - Open: explicit D2A region 1b (explicit_d2a_*): the event statement would have to read
   the digital values after region 1 while a region 3b solve at the same time re-runs it.
+
+## M61: the last "not implemented" refusals of the AMS and spice suites
+
+- `output real r` of a module: VA1400 (output_variable_type is integer or time, A.2.2.1).
+- `reg r;` (any net, reg or event declaration) in an analog function: VA0614 (A.2.6, A.2.8).
+- A user task declaration in an analog-only module is accepted (A.2.7); its enable in an
+  analog block is VA0318 (A.6.4 has system task enables only).
+- A configuration keyword (`cell`, `config`, `library`, ...) at a module item: VA0204, not
+  "reserved but not implemented".
+- A reg no process assigns is still a variable of the digital half: the analog block reads
+  it through its cell (x reads 0). The 31-bit rule of an analog read (LRM 7.3.2) evaluates
+  range bounds of literals, + - * and parameters nothing overrides.
+- A runtime index into a one-dimensional reg array read by an analog block: the cell array
+  `name$mxd[dims]`, one link per element (DigitalHalf::readElement).

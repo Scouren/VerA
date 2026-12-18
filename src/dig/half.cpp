@@ -15,12 +15,15 @@ void KernelHalf::end() {
   k_->flushFiles();
 }
 
-double KernelHalf::read(uint32_t sig) {
+double KernelHalf::read(uint32_t sig) { return readElement(sig, 0); }
+
+double KernelHalf::readElement(uint32_t sig, uint32_t elem) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return 0.0;
   const elab::Decl& o = k_->objects[obj];
-  if (o.kind == elab::ObjKind::Real) return k_->objReal(k_->rep(obj), 0);
-  const LogicVec& v = k_->objVal(k_->rep(obj), 0);
+  if (elem >= std::max<uint32_t>(o.count, 1)) return 0.0;
+  if (o.kind == elab::ObjKind::Real) return k_->objReal(k_->rep(obj), elem);
+  const LogicVec& v = k_->objVal(k_->rep(obj), elem);
   if (v.hasUnknown()) return 0.0;   // EXTEND: x and z (LRM 7.3.2, Table 7-1); an undriven wreal is 0.0
   uint64_t u = 0;
   if (!lv::toUint64(v, u)) return 0.0;

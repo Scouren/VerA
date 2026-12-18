@@ -715,6 +715,8 @@ class Analyzer {
       NodeId cn = unwrap(NodeId(children[i]));
       if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
       else if (ast_.kind(cn) == NodeKind::ParamGroup) localParamGroup(cn, mark, Symbol{});
+      else if (ast_.kind(cn) == NodeKind::WireDecl || ast_.kind(cn) == NodeKind::NetDecl || ast_.kind(cn) == NodeKind::EventDecl)   // A.2.6: integer, real, string, parameter only
+        c_.diags.report(DiagId::SemaFunctionScope, span(cn)).arg("a declaration of kind").arg(text(ast_.mainToken(cn))).label("an analog function declares integer, real, string and parameter items only (LRM A.2.6, A.2.8)");
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
     if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
@@ -4446,6 +4448,12 @@ class Analyzer {
       m_.extra.push_back(0);
       return addStmt(HStmtKind::Block, x, 0, 0, n);   // nothing runs
     }
+    if (found == kNone32 && c_.ts.kind(tok) == TK::Identifier && c.mode == Ctx::Analog) {   // A.6.4: analog statements enable system tasks only
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("an enable of the user task `" + std::string(name) + "`").arg("an analog block")
+          .label("an analog statement enables only system tasks (LRM A.6.4, A.6.9)");
+      for (uint32_t a : argNodes) expr(NodeId(a), c);
+      return err();
+    }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");
@@ -5918,6 +5926,8 @@ class Analyzer {
           break;
         case NodeKind::FunctionDecl:
           functionDecl(n);
+          break;
+        case NodeKind::TaskDecl:   // a digital task (A.2.7): nothing of the analog program; an analog enable of it is refused
           break;
         case NodeKind::AliasParam:
           aliasDecl(n);

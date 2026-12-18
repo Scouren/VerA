@@ -190,6 +190,11 @@ struct NodeTable {
   std::vector<Source> noise, ac;
   std::vector<Collapsible> collapsible;
   std::vector<uint32_t> stringCells;  // per string memory variable: its first length cell in the node form's state
+  struct Dyn {                        // a frequency-dependent term: absdelay call `site` from column col into row
+    uint32_t row = 0, col = 0, site = 0;
+  };
+  std::vector<Dyn> dyn;
+  uint32_t dynSites = 0;
 };
 // The op-vars of the device contract: the variables the compiled model keeps in its node
 // form's state (scalar numbers), in memory order. The descriptor and OSDI use this list.

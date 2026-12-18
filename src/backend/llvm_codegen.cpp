@@ -1170,7 +1170,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   }
   // ABI 5: the device contract's tables (runtime/vams_model.h).
   LLVMValueRef abstolTable = null, nodesetTable = null, chargeSites = null, limits = null, collapsible = null, noise = null, ac = null, opvars = null, textDefaults = null;
-  uint32_t numChargeSites = 0, numLimits = 0, numCollapsible = 0, numNoise = 0, numAc = 0, numOpvars = 0, contractFlags = 0;
+  uint32_t numChargeSites = 0, numLimits = 0, numCollapsible = 0, numNoise = 0, numAc = 0, numOpvars = 0, contractFlags = 0, numAcDyn = 0, numAcDynSites = 0;
+  LLVMValueRef acDyn = null;
   if (am) {
     const NodeTable* t = a.nodeTable;
     auto node = [](uint32_t n) { return n == kNone32 ? VAMS_GROUND : n; };
@@ -1213,6 +1214,11 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       for (const NodeTable::Source& n : t->ac) e.push_back(i32s({x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg))}));
       numAc = static_cast<uint32_t>(e.size());
       ac = array(e, ".ac");
+      e.clear();
+      for (const NodeTable::Dyn& dy : t->dyn) e.push_back(i32s({x.ci32(dy.row), x.ci32(dy.col), x.ci32(dy.site), x.ci32(0)}));
+      numAcDyn = static_cast<uint32_t>(e.size());
+      numAcDynSites = t->dynSites;
+      acDyn = array(e, ".ac_dyn");
       if (!t->general && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
     }
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
@@ -1258,6 +1264,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.op_sites = am && a.needsEnv ? am->numStates : 0;
   counts.terminals = terminals;
   counts.opvars = numOpvars;
+  counts.ac_dyn = numAcDyn;
+  counts.ac_dyn_sites = numAcDynSites;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
@@ -1337,7 +1345,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       null,   // param_desc: no attributes from the front end yet
       null,   // param_units
       textDefaults,
-      fnOrNull(a.paramSetup)};
+      fnOrNull(a.paramSetup),
+      x.ci32(numAcDyn),
+      x.ci32(numAcDynSites),
+      acDyn};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);

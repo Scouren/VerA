@@ -368,6 +368,8 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
   e->noise = m->num_noise ? AT(double, inst, l.inst_noise) : NULL;
   e->ac = m->num_ac ? AT(double, inst, l.inst_ac) : NULL;
   e->flow_mode = m->num_flows ? AT(uint8_t, inst, l.inst_flow_mode) : NULL;
+  e->ac_dyn = m->num_ac_dyn ? AT(double, inst, l.inst_ac_dyn) : NULL;
+  e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, inst, l.inst_ac_dyn_site) : NULL;
   if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
   if (d->ctx) {
     for (int k = 0; k < 4; ++k) {
@@ -626,12 +628,25 @@ static void const_jacobian(const void* inst, double* JR, double* JQ) {
   }
 }
 
+/* absdelay in a small-signal analysis: what to add to G + j omega C at each ac_dyn entry,
+ * coefficient * (e^{-j omega td} - the large-signal partial the Jacobian already has). */
+static void ac_dyn(const void* inst, double omega, double* re, double* im) {
+  const vams_dev_instance* d = (const vams_dev_instance*)inst;
+  const vams_model* m = d->m;
+  for (uint32_t k = 0; k < m->num_ac_dyn; ++k) {
+    uint32_t s = m->ac_dyn[k].site;
+    double a = d->env.ac_dyn[k] * d->mfactor, td = d->env.ac_dyn_site[2 * s], p = d->env.ac_dyn_site[2 * s + 1];
+    re[k] = a * (cos(omega * td) - p);
+    im[k] = -a * sin(omega * td);
+  }
+}
+
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
     instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
     eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
-    noise_psd,     ac_stim,      op_vars,         const_jacobian,
+    noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

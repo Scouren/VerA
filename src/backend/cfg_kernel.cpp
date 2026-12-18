@@ -293,14 +293,14 @@ struct CfgDeps {
   // derivative with respect to that call's result, so a row's tangent along it says how
   // the call enters the row: dRES/dlim for the limiting right-hand side, the transfer of a
   // noise or AC source. They never enter the Jacobian.
-  enum class Aux : uint8_t { Limit, Noise, Ac };
+  enum class Aux : uint8_t { Limit, Noise, Ac, Dyn };   // Dyn: an absdelay, whose small-signal transfer depends on the frequency
   struct AuxCol {
     Aux kind;
     uint32_t inst, index;   // the call; its number among the calls of its kind
   };
   std::vector<AuxCol> aux;             // column unknowns + k
   std::vector<uint32_t> auxOf;         // per instruction: its aux column, or kNone32
-  uint32_t numLimits = 0, numNoise = 0, numAc = 0;
+  uint32_t numLimits = 0, numNoise = 0, numAc = 0, numDyn = 0;
   bool isAux(uint32_t u) const { return u >= unknowns; }
   // Linear ddt (node form): a ddt site whose every use is linear and ends in flow
   // contributions to branches without a flow unknown is no unknown: its quantity is a
@@ -413,6 +413,7 @@ struct CfgDeps {
         if (op == AOp::CallOp && b == Builtin::Limit) aux.push_back({Aux::Limit, i, numLimits++});
         else if (op == AOp::CallN && (b == Builtin::WhiteNoise || b == Builtin::FlickerNoise)) aux.push_back({Aux::Noise, i, numNoise++});
         else if (op == AOp::CallN && b == Builtin::AcStim) aux.push_back({Aux::Ac, i, numAc++});
+        else if (op == AOp::CallOp && b == Builtin::Absdelay) aux.push_back({Aux::Dyn, i, numDyn++});
         else continue;
         auxOf[i] = unknowns + static_cast<uint32_t>(aux.size() - 1);
       }
@@ -505,9 +506,14 @@ struct CfgDeps {
         return changed;
       }
       case AOp::CallOp: {   // an operator: sum of partials times the arguments' tangents
-        if (auxOf[i] != kNone32) {   // $limit in the node form: the access, and its own column
+        if (auxOf[i] != kNone32 && aux[auxOf[i] - unknowns].kind == Aux::Limit) {   // $limit in the node form: the access, and its own column
           bool changed = unite(d, Set{auxOf[i]});
           if (in.b != kNone32) changed |= from(in.b);
+          return changed;
+        }
+        if (auxOf[i] != kNone32) {   // absdelay: as any operator, and its own column
+          bool changed = unite(d, Set{auxOf[i]});
+          for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
           return changed;
         }
         if (!runtimeOp(static_cast<Builtin>(in.a)).fn) return false;
@@ -726,10 +732,29 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   }
   std::ranges::sort(entries, [](const NodeForm::Entry& a, const NodeForm::Entry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
   t.entries = std::move(entries);
-  // The contract's tables: $limit sites, noise and AC sources, collapsible branches.
+  t.dynSites = D.numDyn;
+  // The contract's tables: $limit sites, noise and AC sources, collapsible branches,
+  // the frequency-dependent terms of absdelay.
   for (const CfgDeps::AuxCol& a : D.aux) {
     const ir::Inst& call = m.body.insts[a.inst];
     std::vector<uint32_t> cells = argCellsOf(m, call);
+    if (a.kind == CfgDeps::Aux::Dyn) {   // rows the delayed value reaches x columns its operand depends on
+      std::vector<uint32_t> rows;
+      for (uint32_t j = 0; j < m.body.insts.size(); ++j) {
+        const ir::Inst& in = m.body.insts[j];
+        AOp op = static_cast<AOp>(in.op);
+        if ((op != AOp::ContribFlow && op != AOp::ContribPotential) || !std::ranges::contains(D.dep[in.c], D.auxOf[a.inst])) continue;
+        auto [pos, neg] = sourceRows(D, in);
+        for (uint32_t r : {pos, neg})
+          if (r != kNone32 && !std::ranges::contains(rows, r)) rows.push_back(r);
+      }
+      std::ranges::sort(rows);
+      uint32_t operand = cells.empty() ? kNone32 : cells[0];
+      for (uint32_t r : rows)
+        for (uint32_t u : operand == kNone32 ? Set{} : D.dep[operand])
+          if (!D.isAux(u)) t.dyn.push_back({r, u, a.index});
+      continue;
+    }
     if (a.kind != CfgDeps::Aux::Limit) continue;
     NodeTable::Limit l;
     if (cells.size() > 1)
@@ -743,7 +768,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
     auto [pos, neg] = sourceRows(D, in);
     for (uint32_t u : D.dep[in.c]) {
-      if (!D.isAux(u) || D.auxCol(u).kind == CfgDeps::Aux::Limit) continue;
+      if (!D.isAux(u) || D.auxCol(u).kind == CfgDeps::Aux::Limit || D.auxCol(u).kind == CfgDeps::Aux::Dyn) continue;
       const CfgDeps::AuxCol& a = D.auxCol(u);
       auto& list = a.kind == CfgDeps::Aux::Noise ? t.noise : t.ac;
       bool reversed = false;
@@ -1102,6 +1127,11 @@ class CfgFn {
         for (uint32_t k = 0; k < D.numLimits; ++k) delta_.push_back(slot());
       }
       noiseBuf_ = array(3 * T_->noise.size(), "noise");
+      if (D.numDyn) {
+        dynCoef_ = array(uint64_t(U) * D.numDyn, "dyn_coef");
+        dynSite_ = array(2 * D.numDyn, "dyn_site");
+        dynDx_ = array(T_->dyn.size(), "dyn_dx");
+      }
       acBuf_ = array(3 * T_->ac.size(), "ac");
       flowBuf_ = array(D.flows, "flow_mode");
     }
@@ -1143,6 +1173,9 @@ class CfgFn {
     for (LLVMValueRef d : delta_) store(zero, d);
     if (noiseBuf_) clear(noiseBuf_, 0, 3 * T_->noise.size());
     if (acBuf_) clear(acBuf_, 0, 3 * T_->ac.size());
+    if (dynCoef_) clear(dynCoef_, 0, uint64_t(U) * D.numDyn);
+    if (dynSite_) clear(dynSite_, 0, 2 * D.numDyn);
+    if (dynDx_) clear(dynDx_, 0, T_->dyn.size());
     if (point()) {
       clear(JR, 0, uint64_t(U) * U);
       return;
@@ -1180,6 +1213,12 @@ class CfgFn {
       LLVMValueRef v = fmul(t, load(delta_[a.index]));
       if (pos != kNone32 && pos < U) add(at(limRhs_, pos), v, negative);
       if (neg != kNone32 && neg < U) add(at(limRhs_, neg), v, !negative);
+      return;
+    }
+    if (a.kind == CfgDeps::Aux::Dyn) {   // dRES[row] / d(delayed value)
+      if (!dynCoef_) return;
+      if (pos != kNone32 && pos < U) add(at(dynCoef_, uint64_t(pos) * D.numDyn + a.index), t, negative);
+      if (neg != kNone32 && neg < U) add(at(dynCoef_, uint64_t(neg) * D.numDyn + a.index), t, !negative);
       return;
     }
     const auto& list = a.kind == CfgDeps::Aux::Noise ? T_->noise : T_->ac;
@@ -1914,6 +1953,20 @@ class CfgFn {
     LLVMValueRef bp = loadField(nxt, offsetof(vams_op_state, breakpoint), x.f64), bpWas = loadField(env, offsetof(vams_env, breakpoint), x.f64);
     storeField(select(has(VAMS_OP_BREAKPOINT), select(less(bp, bpWas), bp, bpWas), bpWas), env, offsetof(vams_env, breakpoint), 8);
     chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
+    if (!point() && D.auxOf[i] != kNone32 && D.auxCol(D.auxOf[i]).kind == CfgDeps::Aux::Dyn) {
+      // absdelay(x, td): in a small-signal analysis x e^{-j w td} where the large-signal
+      // Jacobian has partial * dx. Kept: td, the partial, dx per column of the table.
+      const uint32_t site = D.auxCol(D.auxOf[i]).index, col = D.auxOf[i];
+      if (dynSite_) {
+        storeAt(n > 1 ? loadAt(args, 1) : zero, dynSite_, 2 * site);
+        storeAt(n > 0 ? loadAt(partials, 0) : zero, dynSite_, 2 * site + 1);
+      }
+      for (uint32_t e = 0; e < T_->dyn.size(); ++e)
+        if (T_->dyn[e].site == site && dynDx_ && !cells.empty()) storeAt(tangent(cells[0], T_->dyn[e].col), dynDx_, e);
+      const Set& d = D.dep[i];
+      auto it = std::ranges::lower_bound(d, col);
+      if (it != d.end() && *it == col) tan_[i][static_cast<size_t>(it - d.begin())] = one;
+    }
   }
 
   // $limit in the node form: vams_dev_limit (runtime/vams_device.c) limits the access as
@@ -2336,6 +2389,15 @@ class CfgFn {
     if (noiseBuf_) outs.push_back({noiseBuf_, offsetof(vams_env, noise), 3 * T_->noise.size(), false});
     if (acBuf_) outs.push_back({acBuf_, offsetof(vams_env, ac), 3 * T_->ac.size(), false});
     if (flowBuf_) outs.push_back({flowBuf_, offsetof(vams_env, flow_mode), D.flows, true});
+    if (dynSite_) {   // per table entry: dRES[row]/d(delayed) * d(operand)/dx[col]
+      if (!T_->dyn.empty()) {
+        dynOut_ = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, T_->dyn.size()), "dyn_out");
+        for (uint32_t e = 0; e < T_->dyn.size(); ++e)
+          storeAt(fmul(loadAt(dynCoef_, uint64_t(T_->dyn[e].row) * D.numDyn + T_->dyn[e].site), loadAt(dynDx_, e)), dynOut_, e);
+        outs.push_back({dynOut_, offsetof(vams_env, ac_dyn), T_->dyn.size(), false});
+      }
+      outs.push_back({dynSite_, offsetof(vams_env, ac_dyn_site), 2ull * D.numDyn, false});
+    }
     if (outs.empty()) return;
     LLVMBasicBlockRef has = block("env"), done = block("out");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), done, has);
@@ -2386,6 +2448,7 @@ class CfgFn {
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
+  LLVMValueRef dynCoef_ = nullptr, dynSite_ = nullptr, dynDx_ = nullptr, dynOut_ = nullptr;   // absdelay: [row][site], [site]{td, partial}, [entry]
   // Set-up code (Variant::Setup): the card's values and texts in, the parameter vector and texts out.
   LLVMValueRef paramIn_ = nullptr, paramInText_ = nullptr, paramText_ = nullptr, refused_ = nullptr;
  public:

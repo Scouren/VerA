@@ -1669,6 +1669,8 @@ class Analyzer {
     Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
     Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
     if (callee == potAccess || callee == flowAccess) {
+      if (pos != kNone32 && m_.nets[pos].ground) pos = kNone32;   // the reference node (LRM 3.6.4)
+      if (neg != kNone32 && m_.nets[neg].ground) neg = kNone32;
       HExprId access = add(callee == potAccess ? HOp::Potential : HOp::Flow, Type::Real, pos, neg, n);
       if (namedBranch != kNone32) m_.accessBranch.emplace_back(access.v, namedBranch);
       return access;
@@ -2222,6 +2224,33 @@ class Analyzer {
   }
 
   // ---- declarations -------------------------------------------------------------------------
+  // `ground [discipline] a, b;` (LRM 3.6.4): the nets are the global reference node. A
+  // discipline given here declares them with it, as `discipline a, b;` would.
+  void groundDecl(NodeId n) {
+    const HGlobals::Decl* d = nullptr;
+    for (uint32_t id : ast_.list(n)) {
+      NodeId cn(id);
+      if (ast_.kind(cn) == NodeKind::Modifier) {
+        d = g_.findDiscipline(sym(ast_.mainToken(cn)));
+        if (!d) c_.diags.report(DiagId::SemaUnknownName, span(cn)).arg("discipline").arg(text(ast_.mainToken(cn))).label("no discipline with this name");
+        continue;
+      }
+      if (!plainName(cn)) continue;
+      uint32_t net = netForDecl(cn, "net");
+      if (net == kNone32) continue;
+      HNet& hn = m_.nets[net];
+      if (hn.ground) {
+        c_.diags.report(DiagId::SemaRedefinition, span(cn)).arg("ground net").arg(str(hn.name)).label("already declared ground");
+        continue;
+      }
+      hn.ground = true;
+      if (d && hn.kind == NetKind::Unknown) {
+        hn.kind = NetKind::Analog;
+        hn.discipline = d->id;
+      }
+    }
+  }
+
   uint32_t declareNet(uint32_t tok, NodeId node, bool isPort) {
     Symbol s = sym(tok);
     HNet net;
@@ -2515,6 +2544,10 @@ class Analyzer {
           break;
         }
         case NodeKind::NetDecl: {
+          if (c_.ts.kind(mainTok) == TK::KwGround) {   // ground [discipline] a, b;
+            groundDecl(n);
+            break;
+          }
           const HGlobals::Decl* d = g_.findDiscipline(sym(mainTok));
           if (!d) {
             auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(mainTok));

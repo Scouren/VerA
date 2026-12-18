@@ -67,6 +67,7 @@ struct HNet {
   PortDir dir = PortDir::None;
   bool isPort = false;
   bool reported = false;   // a "no discipline" error was already issued
+  bool ground = false;     // `ground n;` (LRM 3.6.4): the global reference node; accesses read it as ground
   NodeId node;
 };
 struct HRange {

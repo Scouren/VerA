@@ -689,6 +689,21 @@ struct Lowering {
       }
       if (std::find(found->branches.begin(), found->branches.end(), named[e]) == found->branches.end()) found->branches.push_back(named[e]);
     }
+    // An access on nets is an alias of the one named branch over them, unless the module
+    // contributes to the nets themselves (then that unnamed branch is a branch of its own).
+    for (Pair& pr : pairs) {
+      bool unnamedTarget = false;
+      uint32_t only = kNone32, namedCount = 0;
+      for (uint32_t br : pr.branches)
+        if (br != kNone32) ++namedCount, only = br;
+      for (uint32_t e : accesses)
+        if (isTarget[e] && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e)))) unnamedTarget = true;
+      if (unnamedTarget || namedCount != 1 || pr.branches.size() != 2) continue;
+      for (uint32_t e = 0; e < h.exprs.size(); ++e)
+        if ((h.op(HExprId(e)) == HOp::Flow || h.op(HExprId(e)) == HOp::Potential) && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e))))
+          named[e] = only;
+      pr.branches = {only};
+    }
     auto ambiguous = [&](uint32_t pos, uint32_t neg) {
       for (const Pair& pr : pairs)
         if (samePair(pr.pos, pr.neg, pos, neg)) return pr.branches.size() > 1;

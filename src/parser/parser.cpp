@@ -392,6 +392,8 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       return parseEventDecl();
     case TK::KwGenvar:
       return parseGenvarDecl();
+    case TK::KwGround:   // ground [discipline] a, b;  (LRM 3.6.4): a NetDecl whose main token is `ground`
+      return parseDisciplineNetDecl();
     case TK::KwBranch:
       return parseBranchDecl();
     case TK::KwAnalog: {
@@ -500,6 +502,7 @@ uint32_t Parser::parseDisciplineNetDecl() {
   requireLang(NodeKind::NetDecl, t, "a net declaration with a discipline");
   size_t m = mark();
   bool ok = true;
+  if (k_[t] == TK::KwGround && at(TK::Identifier) && peek(1) == TK::Identifier) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
   do {
     if (!at(TK::Identifier)) {
       ok = expect(TK::Identifier);

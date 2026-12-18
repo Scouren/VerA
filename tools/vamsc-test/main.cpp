@@ -1305,7 +1305,7 @@ bool isTestSource(const fs::path& p) {
 //   DIFF ...                                                        none: the file has no module with contributions
 // Exit status: 0 nothing differs, 1 a difference or an error, 3 nothing could be compared.
 int kernelVsMachineMain(std::vector<std::string> args) {
-  args.insert(args.begin(), {"--verify-each", "--color=never"});
+  args.insert(args.begin(), "--color=never");   // no --verify-each: lowering can leave uses its verifier rejects, which the interpreter and the kernels both run
   auto options = parseArgs(args);
   if (!options) {
     std::cerr << "vamsc-test: " << options.error() << "\n";

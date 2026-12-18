@@ -247,6 +247,15 @@ typedef struct vams_testbench {
   const char* unsupported; /* null, or what the reference runner cannot run (exit status 77) */
   const char* diagnostics; /* what the compiler printed about the source (warnings), printed after the transcript */
   const double* abstol;    /* [num_nets + num_flows] of the top model: each unknown's nature's abstol */
+  /* Cards the compiler bound (dependent defaults evaluated): for the testbench's own
+   * `//! param` and `//! psweep` settings. Card k: card_settings[k] settings (names and
+   * values, in the runner's order, flattened over the cards) and the resulting values of
+   * every parameter (card_values[k * num_params ...]). */
+  uint32_t num_cards, reserved;
+  const uint32_t* card_settings;
+  const char* const* card_setting_names;
+  const double* card_setting_values;
+  const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);

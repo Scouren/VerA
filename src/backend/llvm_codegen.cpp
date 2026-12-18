@@ -1482,9 +1482,18 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     auto cstr = [&](const std::string& s) { return x.cstring(s); };   // NUL-terminated
     std::array<LLVMTypeRef, 4> runParams{x.ptr, x.ptr, x.i32, x.ptr};
     LLVMValueRef run = LLVMAddFunction(x.mod, "vams_run_testbench", LLVMFunctionType(x.i32, runParams.data(), 4, 0));
-    std::array<LLVMValueRef, 7> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
-                                  tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, run};
-    exported(LLVMConstStructInContext(x.c, v.data(), 7, 0), "vams_top_testbench");
+    std::vector<LLVMValueRef> counts, names, values, cardValues;
+    for (const TestbenchEmbed::Card& card : tb->cards) {
+      counts.push_back(x.ci32(card.settings.size()));
+      for (const auto& [name, value] : card.settings) names.push_back(cstr(name)), values.push_back(LLVMConstReal(x.f64, value));
+      for (double v : card.values) cardValues.push_back(LLVMConstReal(x.f64, v));
+    }
+    auto table = [&](LLVMTypeRef ty, std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(ty, e.data(), e.size()), label); };
+    std::array<LLVMValueRef, 13> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+                                   tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
+                                   table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
+                                   table(x.f64, cardValues, ".card_values"), run};
+    exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
   }
   return finish(x, IrDump::None, true);
 }

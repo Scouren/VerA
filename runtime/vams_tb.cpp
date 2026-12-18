@@ -33,7 +33,7 @@ std::string text(vams_str s) { return std::string(s.ptr ? s.ptr : "", s.len); }
 
 class CompiledDevice final : public Device {
  public:
-  CompiledDevice(const vams_model* m, const vams_testbench* tb) : m_(m), U_(m->num_nets + m->num_flows) {
+  CompiledDevice(const vams_model* m, const vams_testbench* tb) : m_(m), tb_(tb), U_(m->num_nets + m->num_flows) {
     for (uint32_t i = 0; i < U_; ++i) {
       DeviceUnknown u;
       if (i < m->num_nets) {
@@ -87,6 +87,14 @@ class CompiledDevice final : public Device {
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
     std::vector<double> values(m_->param_defaults, m_->param_defaults + m_->num_params);
     std::vector<uint8_t> given(m_->num_params + 1, 0);
+    // A card the compiler bound: its values, dependent defaults included.
+    const double* bound = nullptr;
+    for (uint32_t k = 0, at = 0; k < tb_->num_cards; at += tb_->card_settings[k], ++k) {
+      bool same = tb_->card_settings[k] == settings.size();
+      for (uint32_t j = 0; same && j < settings.size(); ++j)
+        same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] && settings[j].value == tb_->card_setting_values[at + j];
+      if (same) bound = tb_->card_values + size_t(k) * m_->num_params;
+    }
     for (const ParamSetting& s : settings)
       for (uint32_t i = 0; i < m_->num_params; ++i) {
         if (s.name != m_->param_names[i]) continue;
@@ -97,6 +105,7 @@ class CompiledDevice final : public Device {
         values[i] = params_[i].type == DeviceParam::Integer ? static_cast<double>(std::llround(s.value)) : s.value;
         given[i] = 1;
       }
+    if (bound) values.assign(bound, bound + m_->num_params);
     bool ok = true;
     for (uint32_t i = 0; i < m_->num_params; ++i) {
       if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE)) continue;
@@ -191,6 +200,7 @@ class CompiledDevice final : public Device {
 
  private:
   const vams_model* m_;
+  const vams_testbench* tb_;
   uint32_t U_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;
@@ -234,9 +244,10 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
     CompiledDevice device(m, tb);
     status = runDevice(device, *parsed, ro, out, err);
   }
-  std::fwrite(out.data(), 1, out.size(), stdout);
-  std::fflush(stdout);
-  if (tb->diagnostics) std::fputs(tb->diagnostics, stderr);
-  std::fwrite(err.data(), 1, err.size(), stderr);
+  // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
+  // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
+  if (tb->diagnostics) err.insert(0, tb->diagnostics);
+  std::fputs(out.c_str(), stdout);
+  std::fputs(err.c_str(), stderr);
   return status;
 }

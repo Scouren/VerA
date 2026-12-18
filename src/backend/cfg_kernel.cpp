@@ -54,6 +54,7 @@
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include <cstddef>
 #include <cstdio>
@@ -494,6 +495,7 @@ class CfgFn {
     tan_.assign(n, {});
     LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
     LLVMPositionBuilderAtEnd(b, entry);
+    computeSpills();
     allocate();
     if (needsEnv_) {   // the fields of vams_env, read once
       step = loadField(env, offsetof(vams_env, step), x.ptr);
@@ -543,6 +545,11 @@ class CfgFn {
       store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
       if (usesCtx_) runtime("vams_ctx_begin", x.voidTy, {ctx, step});
     }
+    for (uint32_t i = 0; i < valSlot_.size(); ++i) {   // the interpreter's cells start at zero every pass
+      if (!valSlot_[i]) continue;
+      LLVMSetAlignment(LLVMBuildStore(b, valueType(i) == strTy ? stringConstant("") : zero, valSlot_[i]), 8);
+      for (LLVMValueRef t : tanSlot_[i]) store(zero, t);
+    }
     std::vector<LLVMBasicBlockRef> first(body.blocks.size());
     for (size_t k = 0; k < body.blocks.size(); ++k) first[k] = block("b");
     finish_ = block("finish");
@@ -553,32 +560,46 @@ class CfgFn {
       const ir::Block& blk = body.blocks[k];
       LLVMPositionBuilderAtEnd(b, first[k]);
       bool terminated = false;
+      uint32_t phiEnd = blk.first;
+      while (phiEnd < blk.first + blk.count && body.insts[phiEnd].op == ir::kOpPhi) ++phiEnd;
       for (uint32_t i = blk.first; i < blk.first + blk.count && !terminated; ++i) {
         const ir::Inst& in = body.insts[i];
+        if (i == phiEnd)
+          for (uint32_t p = blk.first; p < phiEnd; ++p) spillStore(p);   // after the group of phis
         switch (static_cast<AOp>(in.op)) {
           case AOp::Phi:
             val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
             for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
             break;
           case AOp::Br:
+            phiInputs(k, in.a);
             last_[k] = LLVMGetInsertBlock(b);
             LLVMBuildBr(b, first[in.a]);
             terminated = true;
             break;
-          case AOp::CondBr:
+          case AOp::CondBr: {
+            LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
+            phiInputs(k, in.b);
+            if (in.c != in.b) phiInputs(k, in.c);
             last_[k] = LLVMGetInsertBlock(b);
-            if (in.b == in.c) LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
-            else LLVMBuildCondBr(b, truth(i, in.a), first[in.b], first[in.c]);
+            if (!cond) LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
+            else LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
             terminated = true;
             break;
+          }
           case AOp::Ret:
             last_[k] = LLVMGetInsertBlock(b);
             LLVMBuildBr(b, finish_);
             terminated = true;
             break;
-          default: inst(i, in); break;
+          default:
+            inst(i, in);
+            spillStore(i);
+            break;
         }
       }
+      if (phiEnd == blk.first + blk.count && !terminated)
+        for (uint32_t p = blk.first; p < phiEnd; ++p) spillStore(p);
       if (!terminated) {   // a block that runs off its end ends the evaluation
         last_[k] = LLVMGetInsertBlock(b);
         LLVMBuildBr(b, finish_);
@@ -597,10 +618,11 @@ class CfgFn {
             fail(std::format("block {} has predecessor {}, which was not emitted", k, pred));
             continue;
           }
-          LLVMValueRef v = value(i, source);
+          auto pre = phiIn_.find({i, side});
+          LLVMValueRef v = pre != phiIn_.end() ? pre->second[0] : value(i, source);
           LLVMAddIncoming(val_[i], &v, &from, 1);
           for (size_t u = 0; u < D.dep[i].size(); ++u) {
-            LLVMValueRef t = tangent(source, D.dep[i][u]);
+            LLVMValueRef t = pre != phiIn_.end() ? pre->second[1 + u] : tangent(source, D.dep[i][u]);
             LLVMAddIncoming(tan_[i][u], &t, &from, 1);
           }
         }
@@ -658,6 +680,13 @@ class CfgFn {
     LLVMValueRef tangents = nullptr;   // [count][deps]
   };
   void allocate() {
+    valSlot_.assign(body.insts.size(), nullptr);
+    tanSlot_.assign(body.insts.size(), {});
+    for (uint32_t i = 0; i < body.insts.size(); ++i) {
+      if (!spilled_[i]) continue;
+      valSlot_[i] = LLVMBuildAlloca(b, valueType(i), "spill");
+      for (size_t k = 0; k < D.dep[i].size(); ++k) tanSlot_[i].push_back(slot());
+    }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
     if (M != 0) memory = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, M), "memory");
@@ -715,6 +744,7 @@ class CfgFn {
 
   // ---- values and tangents ----------------------------------------------------------------------
   LLVMValueRef value(uint32_t user, uint32_t id) {
+    if (id < spilled_.size() && spilled_[id]) return LLVMBuildLoad2(b, valueType(id), valSlot_[id], "");
     if (id >= val_.size() || !val_[id]) {
       fail(std::format("%{} uses %{} before it is defined in layout order", user, id));
       return zero;
@@ -729,7 +759,76 @@ class CfgFn {
     auto it = std::ranges::lower_bound(d, u);
     if (it == d.end() || *it != u) return zero;
     size_t k = static_cast<size_t>(it - d.begin());
+    if (spilled_[id]) return load(tanSlot_[id][k]);
     return k < tan_[id].size() && tan_[id][k] ? tan_[id][k] : zero;
+  }
+  LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
+
+  // ---- values whose definition does not dominate a use ----------------------------------------
+  // The interpreter keeps one cell per instruction (zero at the start of a pass) and reads
+  // what the last execution left, so lowering may read a value where its definition does
+  // not dominate the read (a short-circuit operand, a value of a loop's previous turn). Such
+  // a value lives in a stack slot, written where it is defined and read where it is used.
+  void computeSpills() {
+    const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = static_cast<uint32_t>(body.insts.size());
+    std::vector<uint32_t> blockOf(n, 0);
+    for (uint32_t k = 0; k < nb; ++k)
+      for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
+    // dom[k][j]: block j dominates block k (iterative, entry = block 0)
+    std::vector<std::vector<uint8_t>> dom(nb, std::vector<uint8_t>(nb, 1));
+    if (nb) dom[0].assign(nb, 0), dom[0][0] = 1;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t k = 1; k < nb; ++k) {
+        std::vector<uint8_t> d(nb, 1);
+        bool anyPred = false;
+        for (uint32_t p : body.blocks[k].pred)
+          if (p != kNone32 && p < nb) {
+            anyPred = true;
+            for (uint32_t j = 0; j < nb; ++j) d[j] = d[j] && dom[p][j];
+          }
+        if (!anyPred) d.assign(nb, 0);   // unreachable
+        d[k] = 1;
+        if (d != dom[k]) dom[k] = std::move(d), changed = true;
+      }
+    }
+    spilled_.assign(n, 0);
+    auto use = [&](uint32_t def, uint32_t useBlock, uint32_t user) {
+      if (def >= n || static_cast<AOp>(body.insts[def].op) == AOp::Const) return;
+      uint32_t db = blockOf[def];
+      if (!dom[useBlock][db] || (db == useBlock && user != kNone32 && def >= user)) spilled_[def] = 1;
+    };
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      if (in.op == ir::kOpPhi) {
+        const ir::Block& blk = body.blocks[blockOf[i]];
+        if (blk.pred[0] != kNone32) use(in.a, blk.pred[0], kNone32);
+        if (blk.pred[1] != kNone32) use(in.b, blk.pred[1], kNone32);
+        continue;
+      }
+      auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+      if (isValue(oi.a) && in.a != kNone32) use(in.a, blockOf[i], i);
+      if (isValue(oi.b) && in.b != kNone32) use(in.b, blockOf[i], i);
+      if (isValue(oi.c) && in.c != kNone32) use(in.c, blockOf[i], i);
+    }
+  }
+  void spillStore(uint32_t i) {
+    if (!spilled_[i] || !val_[i]) return;
+    LLVMSetAlignment(LLVMBuildStore(b, val_[i], valSlot_[i]), 8);
+    for (size_t k = 0; k < tanSlot_[i].size(); ++k) store(k < tan_[i].size() && tan_[i][k] ? tan_[i][k] : zero, tanSlot_[i][k]);
+  }
+  // Before the terminator of block `from`: the spilled inputs its successors' phis take from it.
+  void phiInputs(uint32_t from, uint32_t to) {
+    const ir::Block& blk = body.blocks[to];
+    for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i)
+      for (int side = 0; side < 2; ++side) {
+        uint32_t source = side == 0 ? body.insts[i].a : body.insts[i].b;
+        if (blk.pred[side] != from || source >= spilled_.size() || !spilled_[source]) continue;
+        std::vector<LLVMValueRef> v{value(i, source)};
+        for (uint32_t u : D.dep[i]) v.push_back(tangent(source, u));
+        phiIn_[{i, side}] = std::move(v);
+      }
   }
   const Set& deps(uint32_t i) const { return D.dep[i]; }
   // Sets the tangents of `i`, one per unknown of its dependence set.
@@ -1469,6 +1568,10 @@ class CfgFn {
   std::vector<MemVar> mem_;
   std::vector<Sum> branch_, probe_, sum_;
   std::vector<uint32_t> opSites_;   // state slots of the operator call sites
+  std::vector<uint8_t> spilled_;    // per instruction: lives in a stack slot (computeSpills)
+  std::vector<LLVMValueRef> valSlot_;
+  std::vector<std::vector<LLVMValueRef>> tanSlot_;
+  std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
   LLVMTypeRef strTy = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;

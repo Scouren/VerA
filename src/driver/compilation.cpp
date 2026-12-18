@@ -247,7 +247,14 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::vector<ModelInput> models;
     for (size_t i = 0; i < n; ++i) {
       ModelInput in;
-      if (analog && contributionCount(c.amir.modules[i]) != 0) in.analog = &c.amir.modules[i];
+      // An executable also takes an analog block without contributions that does something
+      // (prints, opens files): its testbench runs it, as `vamsc --run` does.
+      auto effects = [](const AmirModule& m) {
+        for (const ir::Inst& inst : m.body.insts)
+          if (static_cast<AOp>(inst.op) == AOp::SysTask || static_cast<AOp>(inst.op) == AOp::CallOp) return true;
+        return false;
+      };
+      if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
       if (in.analog || in.digital) models.push_back(in);
@@ -361,8 +368,9 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   const Compilation& c = *units[0];
   if (!c.root.valid() || c.language == Language::Verilog || options.inputs.empty()) return std::nullopt;
   std::string_view text = c.sm.text(c.root);
-  auto parsed = parseTestbench(text);
-  if (parsed && !parsed->any) return std::nullopt;
+  // Any `//!` line makes the source a testbench (`--run` runs a source without directives
+  // as one point at t = 0 too; a source with only harness lines like `//! lrm` is run so).
+  if (!text.starts_with("//!") && text.find("\n//!") == std::string_view::npos) return std::nullopt;
   size_t module = SIZE_MAX;   // the testbench's module: the last elaborated root
   for (const InstanceNode& node : c.elab.nodes) {
     if (node.parent != kNone32) continue;
@@ -379,6 +387,44 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
     if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
   AmirDevice device(c, module);
   for (const DeviceUnknown& u : device.unknowns()) tb.abstol.push_back(u.abstol);
+  // The cards the runner will ask for without --param (`//! param`, then each combination
+  // of the `//! psweep` values), bound here where dependent defaults can be evaluated.
+  if (auto parsed = parseTestbench(text)) {
+    auto isParam = [&](const std::string& name) {
+      for (const DeviceParam& p : device.params())
+        if (p.name == name) return true;
+      return false;
+    };
+    size_t combinations = 1;
+    for (const TbParam& p : parsed->psweeps) combinations *= std::max<size_t>(1, p.values.size());
+    for (size_t k = 0; k < combinations && k < 256; ++k) {
+      TestbenchEmbed::Card card;
+      std::vector<ParamSetting> settings;
+      auto set = [&](const std::string& name, double v) {
+        if (!isParam(name)) return;
+        card.settings.emplace_back(name, v);
+        ParamSetting ps;
+        ps.name = name;
+        ps.value = v;
+        settings.push_back(std::move(ps));
+      };
+      for (const TbParam& p : parsed->params)
+        if (!p.values.empty()) set(p.name, p.values[0]);
+      size_t rest = k;   // the last psweep column varies fastest, as in the runner
+      std::vector<size_t> digit(parsed->psweeps.size());
+      for (size_t col = parsed->psweeps.size(); col-- > 0;) {
+        size_t n = std::max<size_t>(1, parsed->psweeps[col].values.size());
+        digit[col] = rest % n;
+        rest /= n;
+      }
+      for (size_t col = 0; col < parsed->psweeps.size(); ++col)
+        if (!parsed->psweeps[col].values.empty()) set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
+      std::string report;
+      if (!device.bind(settings, report)) continue;
+      for (const DeviceParam& p : device.params()) card.values.push_back(p.value);
+      tb.cards.push_back(std::move(card));
+    }
+  }
   return tb;
 }
 }  // namespace

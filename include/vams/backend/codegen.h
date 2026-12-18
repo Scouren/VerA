@@ -148,6 +148,11 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
 struct TestbenchEmbed {
   std::string text, input, title, unsupported, diagnostics;
   std::vector<double> abstol;   // per unknown of the top model: nets, then branch flows
+  struct Card {
+    std::vector<std::pair<std::string, double>> settings;
+    std::vector<double> values;   // every parameter
+  };
+  std::vector<Card> cards;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top
 // and, with a testbench, vams_top_testbench.

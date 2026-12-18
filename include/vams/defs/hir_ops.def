@@ -17,6 +17,7 @@ HOP(SignalRef, "signal",    Leaf,    None_,     None_)     // a = NetId of a dig
 HOP(NetRef,    "net",       Leaf,    None_,     None_)     // a = NetId: a net named as an argument ($port_connected), not a value
 HOP(Potential, "potential", Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
 HOP(Flow,      "flow",      Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
+HOP(PortFlow,  "port-flow", Leaf,    None_,     None_)     // I(<p>): the flow into the module through port a (LRM 5.4.3)
 HOP(Neg,       "neg",       Unary,   Neg,       Neg)
 HOP(LogNot,    "not",       Unary,   LogNot,    LogNot)
 HOP(BitNot,    "bitnot",    Unary,   BitNot,    BitNot)

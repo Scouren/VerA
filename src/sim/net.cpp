@@ -44,11 +44,11 @@ SRange resolveBit(std::span<const SRange> drivers, NetKind type, Bit previous, u
   SRange r;
   for (const SRange& d : drivers) r = combine(r, d, type);
   switch (type) {
-    case NetKind::Tri0:
-      if (r.lo == 0 && r.hi == 0) r = SRange{-5, -5};
+    case NetKind::Tri0:   // 4.6.4: a wire with a continuous pull0 driver of its own
+      r = combine(r, SRange{-5, -5}, NetKind::Wire);
       break;
     case NetKind::Tri1:
-      if (r.lo == 0 && r.hi == 0) r = SRange{5, 5};
+      r = combine(r, SRange{5, 5}, NetKind::Wire);
       break;
     case NetKind::Supply0:
       r = combine(r, SRange{-7, -7}, NetKind::Wire);

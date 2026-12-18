@@ -49,8 +49,18 @@ struct AmirModule {
   struct FlowBranch {
     uint32_t pos = kNone32, neg = kNone32;   // net ids; kNone32 = ground
     bool probeOnly = false;                  // no contribution anywhere: V(pos, neg) = 0
+    bool port = false;                       // I(<pos>), LRM 5.4.3: the flow into the module through port pos;
+                                             // equation: flow - (the flows the module sends out of pos) = 0
   };
   std::vector<FlowBranch> flows;
+  // Branches told apart by their declaration where several share one pair of nets (two
+  // named branches, or a named one and the unnamed one, LRM 3.12): their contributions
+  // and flow reads name the entry (contrib_keyed, flow_probe_keyed) instead of the nets.
+  struct KeyedBranch {
+    uint32_t pos = kNone32, neg = kNone32;
+    uint32_t flow = kNone32;                 // index into flows if its flow is an unknown
+  };
+  std::vector<KeyedBranch> keyed;
   // Memory variables (M operands): what `load` reads and `store` writes. A variable of
   // the source is kept in memory, instead of being an SSA value, when its value can be
   // read before the evaluation has assigned it: then it is what the last accepted point
@@ -85,6 +95,7 @@ struct AmirModule {
     paramDefaults = from.paramDefaults;
     numStates = from.numStates;
     flows = from.flows;
+    keyed = from.keyed;
     memory = from.memory;
     strings = from.strings;
     setup = from.setup;

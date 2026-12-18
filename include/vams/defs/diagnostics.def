@@ -94,6 +94,7 @@ DIAG(SemaMathDomain,            "VA0626", Error,   "sema",  "", "{0} is outside 
 DIAG(SemaNatureMissing,         "VA0627", Error,   "sema",  "", "base nature `{0}` has no `{1}` attribute")
 DIAG(SemaArrayValue,            "VA0628", Error,   "sema",  "", "invalid array value: {0}")
 DIAG(SemaValueRange,            "VA0629", Error,   "sema",  "", "invalid value range of parameter `{0}`: {1}")
+DIAG(SemaPortBranch,            "VA0630", Error,   "sema",  "", "invalid port branch `<{0}>`: {1}")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")
@@ -112,6 +113,7 @@ DIAG(DigInstanceRule,           "VA0813", Error,   "elab",  "", "instance `{0}`:
 DIAG(DigDeclRule,               "VA0814", Error,   "elab",  "", "invalid declaration of `{0}`: {1}")
 DIAG(DigWarning,                "VA0815", Warning, "elab",  "digital", "{0}")
 DIAG(DigUdpRule,                "VA0816", Error,   "elab",  "", "user-defined primitive `{0}`: {1}")
+DIAG(DigLibraryMap,             "VA0817", Error,   "elab",  "", "library map `{0}`: {1}")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

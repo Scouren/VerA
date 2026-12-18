@@ -211,6 +211,8 @@ typedef struct vams_env {
   double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
   double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
   uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source */
+  double* ac_dyn;                        /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
+  double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
   double index_value;                    /* out: and that index */
 } vams_env;
@@ -292,6 +294,13 @@ typedef struct vams_ac_source {
   const char* analysis;  /* its analysis name ("ac") */
   uint32_t pos, neg;
 } vams_ac_source;
+/* A frequency-dependent small-signal term (VerA's ac_dyn): absdelay call `site` passes its
+ * operand from column `col` into row `row`; in an AC analysis at angular frequency w its
+ * transfer is e^{-j w td} where the Jacobian has the large-signal partial. ac_dyn() gives
+ * what to add to G + j w C at (row, col). */
+typedef struct vams_ac_dyn {
+  uint32_t row, col, site, reserved;
+} vams_ac_dyn;
 /* An operating-point variable: a variable of the module the host may read at an accepted point. */
 typedef struct vams_opvar {
   const char* name;
@@ -359,6 +368,7 @@ typedef struct vams_contract {
   void (*ac_stim)(const void* inst, double* mag_phase);               /* [2 * num_ac] */
   void (*op_vars)(const void* inst, double* values);                  /* [num_opvars] at the last accepted point (without $mfactor) */
   void (*const_jacobian)(const void* inst, double* JR, double* JQ);   /* the entries that are not VAMS_TIME_BIAS, for this card (others untouched) */
+  void (*ac_dyn)(const void* inst, double omega, double* re, double* im); /* [num_ac_dyn] at the last evaluated point: to add to G + j omega C at ac_dyn[k] (with $mfactor) */
 } vams_contract;
 
 typedef struct vams_model {
@@ -428,6 +438,8 @@ typedef struct vams_model {
    * in_text's are) and refused[num_params]. Null: every default is the constant
    * param_defaults holds. Returns 0, or VAMS_STATUS_* bits. */
   uint32_t (*param_setup)(const double* in, const char* const* in_text, const uint8_t* given, double* P, const char** text, uint8_t* refused);
+  uint32_t num_ac_dyn, num_ac_dyn_sites;
+  const vams_ac_dyn* ac_dyn;              /* [num_ac_dyn] */
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

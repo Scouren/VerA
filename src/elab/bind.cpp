@@ -484,6 +484,19 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
     if (ent.kind == Entity::Object && found != kNone32 && scopes[found].kind == ScopeKind::Function && scopes[found].routine != kNone32 &&
         routines[scopes[found].routine].result == ent.id)
       ent = Entity{Entity::Function, scopes[found].routine};
+    if (ent.kind == Entity::None && scopes[scope].module != kNone32) {
+      // A function of the module declared after its use, called from a constant
+      // expression (a parameter, a range) elaborated before it: declare it now.
+      uint32_t m = scopes[scope].module;
+      for (uint32_t child : ast.list(NodeId(scopes[m].defNode))) {
+        uint32_t f = unwrap(child);
+        if (kind(f) == NodeKind::FunctionDecl && tokSym(ast.mainToken(NodeId(f))) == tokSym(nameTok)) {
+          declareRoutine(m, f, RoutineKind::Function);
+          ent = lookupLexical(scope, tokSym(nameTok), &found);
+          break;
+        }
+      }
+    }
     if (ent.kind == Entity::None) {
       errTok(DiagId::SemaUnknownFunction, nameTok).arg(nameText).label("no function with this name is visible here");
       return errorExpr(node);

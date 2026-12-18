@@ -10,6 +10,8 @@
 #include <algorithm>
 
 #include "vams/elab/elaborator.h"
+
+#include <filesystem>
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
@@ -148,6 +150,12 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     if (up != kNone32) cur = Entity{Entity::Scope, up};
     fs = kNone32;
   }
+  // A static task or function is a scope: its items have hierarchical names (12.5).
+  auto routineScope = [&](Entity& e) {
+    if ((e.kind == Entity::Task || e.kind == Entity::Function) && i < comps.size() && !comps[i].isIndex && !routines[e.id].automatic && routines[e.id].scope != 0)
+      e = Entity{Entity::Scope, routines[e.id].scope};
+  };
+  routineScope(cur);
   while (cur.kind == Entity::Scope && i < comps.size() && !comps[i].isIndex) {
     const Scope& sc = scopes[cur.id];
     Symbol name = tokSym(comps[i].tok);
@@ -169,6 +177,7 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     fs = cur.id;
     cur = it->second;
     i += step;
+    routineScope(cur);
   }
   used = i;
   if (foundScope) *foundScope = fs;
@@ -209,7 +218,11 @@ void Elaborator::collectDefinitions() {
   for (uint32_t child : ast.list(NodeId(0))) {
     uint32_t n = unwrap(child);
     if (kind(n) == NodeKind::Module) {
-      moduleDefs[tokSym(ast.mainToken(NodeId(n))).v] = n;   // the last definition of a name is the one used
+      Symbol name = tokSym(ast.mainToken(NodeId(n)));
+      moduleDefs[name.v] = n;   // the last definition of a name is the one used
+      Symbol lib = libraryOf(n);
+      moduleLibrary[n] = lib;
+      libCells[(uint64_t(lib.v) << 32) | name.v] = n;   // in its library, too (13.2.3)
     } else if (kind(n) == NodeKind::Primitive) {
       Udp u;
       u.name = tokSym(ast.mainToken(NodeId(n)));
@@ -219,8 +232,52 @@ void Elaborator::collectDefinitions() {
       udps.push_back(std::move(u));
     }
   }
+  // With a library map an unconfigured instance takes the first library of the search
+  // order that holds its cell (13.5.1, 13.7.1).
+  if (elabOptions.libraryMap)
+    for (auto& [name, node] : moduleDefs) {
+      uint32_t found = searchLibraries(searchOrder(), Symbol(name));
+      if (found) node = found;
+    }
   for (uint32_t child : ast.list(NodeId(0)))
     if (kind(unwrap(child)) == NodeKind::Config) collectConfig(unwrap(child));
+}
+
+// ---- libraries (13.2) --------------------------------------------------------------------------------
+Symbol Elaborator::libraryOf(uint32_t node) const {
+  Symbol work = strings.intern("work");
+  if (!elabOptions.libraryMap) return work;
+  FileId f = sm.fileOf(SourceLoc{ts.loc(ast.mainToken(NodeId(node))).raw});
+  std::error_code ec;
+  std::filesystem::path p = std::filesystem::absolute(sm.path(f), ec);
+  auto it = elabOptions.fileLibrary.find((ec ? std::filesystem::path(sm.path(f)) : p).lexically_normal().string());
+  return it == elabOptions.fileLibrary.end() ? work : strings.intern(it->second);
+}
+
+std::vector<Symbol> Elaborator::searchOrder() const {
+  std::vector<Symbol> out;
+  if (!elabOptions.searchOrder.empty()) {
+    for (const std::string& l : elabOptions.searchOrder) out.push_back(strings.intern(l));
+    return out;
+  }
+  for (const std::string& l : elabOptions.libraryOrder) out.push_back(strings.intern(l));
+  out.push_back(strings.intern("work"));
+  return out;
+}
+
+uint32_t Elaborator::searchLibraries(const std::vector<Symbol>& libs, Symbol cell) const {
+  for (Symbol l : libs) {
+    auto it = libCells.find((uint64_t(l.v) << 32) | cell.v);
+    if (it != libCells.end()) return it->second;
+  }
+  return 0;
+}
+
+bool Elaborator::libraryDeclared(Symbol lib) const {
+  if (symText(lib) == "work") return true;
+  for (const std::string& l : elabOptions.libraryOrder)
+    if (l == symText(lib)) return true;
+  return false;
 }
 
 Elaborator::Elaborator(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const Options& o, DiagSink& d)
@@ -299,12 +356,15 @@ bool Elaborator::elaborate() {
   if (active != kNone32) {
     const ConfigDef& c = configs[active];
     for (size_t i = 0; i < c.design.size(); ++i) {
-      auto md = moduleDefs.find(c.design[i].v);
-      if (md == moduleDefs.end()) {
-        err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
+      uint32_t def = designCell(c, i);
+      if (!def) {
+        if (elabOptions.libraryMap && c.designLibs[i].v != 0 && moduleDefs.count(c.design[i].v))
+          err(DiagId::DigInstanceRule, c.designNodes[i]).arg(symText(c.design[i])).arg("library `" + std::string(symText(c.designLibs[i])) + "` holds no cell `" + std::string(symText(c.design[i])) + "` (IEEE 1364-2005 13.2.3)");
+        else
+          err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
         continue;
       }
-      tops.push_back(md->second);
+      tops.push_back(def);
       topConfigs.push_back(active);
     }
   } else {
@@ -312,7 +372,7 @@ bool Elaborator::elaborate() {
       uint32_t n = unwrap(child);
       if (kind(n) != NodeKind::Module) continue;
       Symbol name = tokSym(ast.mainToken(NodeId(n)));
-      if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
+      if (elabOptions.libraryMap ? libCells[(uint64_t(moduleLibrary[n].v) << 32) | name.v] != n : moduleDefs[name.v] != n) continue;   // superseded by a later definition
       if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n), topConfigs.push_back(kNone32);
     }
   }
@@ -429,7 +489,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
-  scopes[scope].library = strings.intern("work");
+  scopes[scope].library = moduleLibrary.count(moduleNode) ? moduleLibrary[moduleNode] : strings.intern("work");
   scopes[scope].config = pendingConfig;
   scopes[scope].configPath = pendingConfigPath;
   pendingConfig = kNone32;
@@ -579,9 +639,7 @@ void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
     switch (kind(p)) {
       case NodeKind::Ident: {
         uint32_t tok = ast.mainToken(NodeId(p));
-        bool dup = false;
-        for (const PortInfo& q : ports) dup = dup || (q.name == tokSym(tok) && q.name.v != 0);
-        if (dup) errTok(DiagId::DigPortRule, tok).arg(tokText(tok)).arg("the name appears twice in the port list (IEEE 1364-2005 12.3.2)");
+        // 12.3.2: an implicit port may name the same net twice (`module m(a, a)`).
         ports.push_back(PortInfo{tokSym(tok), placeholder(tok), 0, p});
         break;
       }
@@ -1123,6 +1181,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
 
 // ---- tasks and functions (clause 10) -----------------------------------------------------------------------
 void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
+  if (!routinesDeclared.insert((uint64_t(scope) << 32) | node).second) return;   // declared early, at a call before it (10.4.5)
   uint32_t nameTok = ast.mainToken(NodeId(node));
   Symbol name = tokSym(nameTok);
   uint32_t rid = static_cast<uint32_t>(routines.size());
@@ -1170,6 +1229,12 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
         declareData(rs, c, true);
         TK d = tokKind(ast.mainToken(NodeId(c)));
         PortDir dir = d == TK::KwInput ? PortDir::Input : d == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+        bool typed = false;   // `input real x`, `input integer x`, `input reg x`: complete
+        for (uint32_t n : ast.list(NodeId(c)))
+          if (kind(n) == NodeKind::Modifier) {
+            TK m = tokKind(ast.mainToken(NodeId(n)));
+            typed = typed || m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime;
+          }
         for (uint32_t n : ast.list(NodeId(c)))
           if (kind(n) == NodeKind::Ident || kind(n) == NodeKind::Declarator) {
             auto it = scopes[rs].names.find(tokSym(ast.mainToken(NodeId(n))).v);
@@ -1177,7 +1242,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
             Decl& o = objects[it->second.id];
             // A port of a task or function is a variable: `input [7:0] a` is a reg (10.2.1).
             if (o.kind == ObjKind::Net) o.kind = ObjKind::Var, o.var = VarType::Reg, o.net = NetType::None;
-            o.typeDecl = false;   // `input a; reg [3:0] a;` may still complete it
+            o.typeDecl = typed;   // `input a; reg [3:0] a;` may still complete it; `input real a; integer a;` may not
             routines[rid].ports.push_back(it->second.id);
             routines[rid].portDirs.push_back(dir);
             if (rk == RoutineKind::Function && dir != PortDir::Input)

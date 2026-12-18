@@ -148,10 +148,17 @@ struct Lowering {
         return inlineCall(e);
       case HOp::Potential:
         return b.value(AOp::Potential, Type::Real, h.a(e), h.b(e), kNone32, origin);
+      case HOp::PortFlow:
+        return b.value(AOp::FlowUnknown, Type::Real, portFlow[h.a(e)], kNone32, kNone32, origin);
       case HOp::Flow: {
         // The flow of a branch that has it as an unknown is that unknown; the flow of a
         // flow source is what the module contributes to the branch (LRM 5.4.2.2).
         double sign = 1.0;
+        if (uint32_t key = keyOf(e, sign); key != kNone32) {
+          uint32_t v = out.keyed[key].flow != kNone32 ? b.value(AOp::FlowUnknown, Type::Real, out.keyed[key].flow, kNone32, kNone32, origin)
+                                                      : b.value(AOp::FlowProbeKeyed, Type::Real, key, kNone32, kNone32, origin);
+          return sign > 0 ? v : b.value(AOp::Neg, Type::Real, v, kNone32, kNone32, origin);
+        }
         uint32_t k = flowOf(h.a(e), h.b(e), sign);
         if (k == kNone32) return b.value(AOp::FlowProbe, Type::Real, h.a(e), h.b(e), kNone32, origin);
         uint32_t flow = b.value(AOp::FlowUnknown, Type::Real, k, kNone32, kNone32, origin);
@@ -594,7 +601,8 @@ struct Lowering {
       // V(a): the potential of net a. V(a,b) is taken as the unknown V(a) with b held.
       unknown = h.a(access);
     } else if (h.op(access) == HOp::Flow) {
-      uint32_t k = flowOf(h.a(access), h.b(access), sign);
+      uint32_t key = keyOf(access, sign);
+      uint32_t k = key != kNone32 ? out.keyed[key].flow : flowOf(h.a(access), h.b(access), sign);
       if (k != kNone32) unknown = static_cast<uint32_t>(out.nets.size()) + k;
     }
     if (unknown == kNone32) return unimplemented(h.nodeOf(call), "`ddx` with respect to a flow that is not an unknown of the system");
@@ -607,6 +615,7 @@ struct Lowering {
 
   uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) const {
     for (uint32_t k = 0; k < out.flows.size(); ++k) {
+      if (out.flows[k].port) continue;   // I(<p>) is no branch between nets
       if (out.flows[k].pos == pos && out.flows[k].neg == neg) return sign = 1.0, k;
       if (out.flows[k].pos == neg && out.flows[k].neg == pos) return sign = -1.0, k;
     }
@@ -641,36 +650,141 @@ struct Lowering {
   // I = contributed is solved with the rest of the system. Other probed flow sources are
   // read with flow_probe.
   void classifyBranches() {
+    // Which branch an access names: a named branch by its declaration, an access on nets
+    // the unnamed branch of the pair. Pairs that only one branch uses keep the plain,
+    // net-keyed operations; a pair that several use (LRM 3.12: each is its own branch)
+    // gets keyed branches (AmirModule::keyed).
+    std::vector<uint32_t> named(h.exprs.size(), kNone32);
+    for (const auto& [x, br] : h.accessBranch)
+      if (x < named.size()) named[x] = br;
+    keyOfExpr.assign(h.exprs.size(), kNone32);
+    keySign.assign(h.exprs.size(), 1);
     struct Use {
       uint32_t pos, neg;
+      uint32_t branch = kNone32;   // the named branch, or kNone32: the unnamed one
       bool potential = false, flow = false, probed = false;
       bool implicit = false;   // a flow contribution to it reads its own flow
     };
+    auto samePair = [](uint32_t p1, uint32_t n1, uint32_t p2, uint32_t n2) { return (p1 == p2 && n1 == n2) || (p1 == n2 && n1 == p2); };
+    std::vector<uint8_t> isTarget(h.exprs.size(), 0);
+    std::vector<uint32_t> accesses;   // contribution targets and flow reads
+    for (uint32_t s = 0; s < h.stmts.size(); ++s)
+      if (h.stmts.at<HModule::SKind>(s) == HStmtKind::Contribute) {
+        isTarget[h.stmts.at<HModule::SA>(s)] = 1;
+        accesses.push_back(h.stmts.at<HModule::SA>(s));
+      }
+    for (uint32_t e = 0; e < h.exprs.size(); ++e)
+      if (h.op(HExprId(e)) == HOp::Flow && !isTarget[e]) accesses.push_back(e);
+    // Pairs used by more than one branch.
+    struct Pair {
+      uint32_t pos, neg;
+      std::vector<uint32_t> branches;   // distinct identities (kNone32 = unnamed)
+    };
+    std::vector<Pair> pairs;
+    for (uint32_t e : accesses) {
+      HExprId x(e);
+      Pair* found = nullptr;
+      for (Pair& pr : pairs)
+        if (samePair(pr.pos, pr.neg, h.a(x), h.b(x))) found = &pr;
+      if (!found) {
+        pairs.push_back(Pair{h.a(x), h.b(x), {}});
+        found = &pairs.back();
+      }
+      if (std::find(found->branches.begin(), found->branches.end(), named[e]) == found->branches.end()) found->branches.push_back(named[e]);
+    }
+    // An access on nets is an alias of the one named branch over them, unless the module
+    // contributes to the nets themselves (then that unnamed branch is a branch of its own).
+    for (Pair& pr : pairs) {
+      bool unnamedTarget = false;
+      uint32_t only = kNone32, namedCount = 0;
+      for (uint32_t br : pr.branches)
+        if (br != kNone32) ++namedCount, only = br;
+      for (uint32_t e : accesses)
+        if (isTarget[e] && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e)))) unnamedTarget = true;
+      if (unnamedTarget || namedCount != 1 || pr.branches.size() != 2) continue;
+      for (uint32_t e = 0; e < h.exprs.size(); ++e)
+        if ((h.op(HExprId(e)) == HOp::Flow || h.op(HExprId(e)) == HOp::Potential) && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e))))
+          named[e] = only;
+      pr.branches = {only};
+    }
+    auto ambiguous = [&](uint32_t pos, uint32_t neg) {
+      for (const Pair& pr : pairs)
+        if (samePair(pr.pos, pr.neg, pos, neg)) return pr.branches.size() > 1;
+      return false;
+    };
     std::vector<Use> uses;
-    auto use = [&](uint32_t pos, uint32_t neg) -> Use& {
+    auto use = [&](HExprId x) -> Use& {
+      uint32_t pos = h.a(x), neg = h.b(x);
+      bool keyed = ambiguous(pos, neg);
+      uint32_t br = keyed ? named[x.v] : kNone32;
       for (Use& u : uses)
-        if ((u.pos == pos && u.neg == neg) || (u.pos == neg && u.neg == pos)) return u;
-      uses.push_back(Use{pos, neg});
+        if (samePair(u.pos, u.neg, pos, neg) && u.branch == br && (keyed || true)) return u;
+      if (br != kNone32) {
+        pos = h.branches[br].pos.v;
+        neg = h.branches[br].neg.v;
+      }
+      uses.push_back(Use{pos, neg, br});
       return uses.back();
     };
-    std::vector<uint8_t> isTarget(h.exprs.size(), 0);
+    for (uint32_t e : accesses) {
+      HExprId x(e);
+      if (!isTarget[e]) use(x).probed = true;
+    }
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
       if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
       HExprId target(h.stmts.at<HModule::SA>(s));
-      isTarget[target.v] = 1;
-      (h.op(target) == HOp::Flow ? use(h.a(target), h.b(target)).flow : use(h.a(target), h.b(target)).potential) = true;
+      (h.op(target) == HOp::Flow ? use(target).flow : use(target).potential) = true;
     }
-    for (uint32_t e = 0; e < h.exprs.size(); ++e)
-      if (h.op(HExprId(e)) == HOp::Flow && !isTarget[e]) use(h.a(HExprId(e)), h.b(HExprId(e))).probed = true;
     for (uint32_t s = 0; s < h.stmts.size(); ++s) {
       if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
       HExprId target(h.stmts.at<HModule::SA>(s));
       if (h.op(target) != HOp::Flow) continue;
-      Use& u = use(h.a(target), h.b(target));
+      Use& u = use(target);
       if (readsFlowOf(HExprId(h.stmts.at<HModule::SB>(s)), u.pos, u.neg)) u.implicit = true;
     }
-    for (const Use& u : uses)
-      if (u.potential || (u.probed && (!u.flow || u.implicit))) out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
+    // Port branches (LRM 5.4.3): one flow unknown per port read with I(<p>).
+    portFlow.assign(h.nets.size(), kNone32);
+    for (uint32_t e = 0; e < h.exprs.size(); ++e)
+      if (h.op(HExprId(e)) == HOp::PortFlow && portFlow[h.a(HExprId(e))] == kNone32) {
+        portFlow[h.a(HExprId(e))] = static_cast<uint32_t>(out.flows.size());
+        AmirModule::FlowBranch fb{h.a(HExprId(e)), kNone32, false};
+        fb.port = true;
+        out.flows.push_back(fb);
+      }
+    std::vector<uint32_t> keyOfUse(uses.size(), kNone32);
+    for (size_t i = 0; i < uses.size(); ++i) {
+      const Use& u = uses[i];
+      bool unknown = u.potential || (u.probed && (!u.flow || u.implicit));
+      uint32_t flow = kNone32;
+      if (unknown) {
+        flow = static_cast<uint32_t>(out.flows.size());
+        out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
+      }
+      if (ambiguous(u.pos, u.neg)) {
+        keyOfUse[i] = static_cast<uint32_t>(out.keyed.size());
+        out.keyed.push_back(AmirModule::KeyedBranch{u.pos, u.neg, flow});
+      }
+    }
+    // Every access on an ambiguous pair names its keyed branch (sign: written reversed).
+    for (uint32_t e = 0; e < h.exprs.size(); ++e) {
+      HExprId x(e);
+      if (h.op(x) != HOp::Flow && h.op(x) != HOp::Potential) continue;
+      if (!ambiguous(h.a(x), h.b(x))) continue;
+      uint32_t br = named[e];
+      for (size_t i = 0; i < uses.size(); ++i)
+        if (keyOfUse[i] != kNone32 && uses[i].branch == br && samePair(uses[i].pos, uses[i].neg, h.a(x), h.b(x))) {
+          keyOfExpr[e] = keyOfUse[i];
+          keySign[e] = uses[i].pos == h.a(x) && uses[i].neg == h.b(x) ? 1 : -1;
+        }
+    }
+  }
+  std::vector<uint32_t> portFlow;    // per net: the flow unknown of its port branch, or kNone32
+  std::vector<uint32_t> keyOfExpr;   // per HIR expression: its keyed branch (kNone32: keyed by nets)
+  std::vector<int8_t> keySign;
+  uint32_t keyOf(HExprId e, double& sign) const {
+    if (e.v >= keyOfExpr.size() || keyOfExpr[e.v] == kNone32) return kNone32;
+    sign = keySign[e.v];
+    return keyOfExpr[e.v];
   }
 
   // How a display task formats this argument when no conversion says otherwise
@@ -801,6 +915,12 @@ struct Lowering {
       case HStmtKind::Contribute: {
         HExprId target(a);
         uint32_t value = expr(HExprId(bb));
+        double sign = 1.0;
+        if (uint32_t key = keyOf(target, sign); key != kNone32) {
+          if (sign < 0) value = b.value(AOp::Neg, Type::Real, value, kNone32, kNone32, origin);
+          b.effect(AOp::ContribKeyed, key, h.op(target) == HOp::Flow ? 1u : 0u, value, origin);
+          break;
+        }
         b.effect(h.op(target) == HOp::Flow ? AOp::ContribFlow : AOp::ContribPotential, h.a(target), h.b(target), value, origin);
         break;
       }
@@ -852,7 +972,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   }
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0};
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
@@ -877,7 +997,7 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
   out.nets = main.nets;
   out.params = main.params;
   out.paramDefaults = main.paramDefaults;
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0};
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
   AmirBuilder& b = l.b;
   for (uint32_t i = 0; i < h.params.size(); ++i) {
     const HParam& p = h.params[i];

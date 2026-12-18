@@ -1,23 +1,15 @@
-error[VA0208]: keyword `ground` is reserved by the language but not implemented yet
+error[VA0208]: keyword `connectrules` is reserved by the language but not implemented yet
  --> tests/parser/unsupported.va:5:3
   |
-5 |   ground g;                           //~ ERROR VA0208
-  |   ^^^^^^ not handled by this compiler yet
-  |
-  = note: see README.md, "Where to change what", for the checklist to add a construct
-
-error[VA0208]: keyword `connectrules` is reserved by the language but not implemented yet
- --> tests/parser/unsupported.va:6:3
-  |
-6 |   connectrules r;                     //~ ERROR VA0208
+5 |   connectrules r;                     //~ ERROR VA0208
   |   ^^^^^^^^^^^^ not handled by this compiler yet
   |
   = note: see README.md, "Where to change what", for the checklist to add a construct
 
 error[VA0208]: keyword `paramset` is reserved by the language but not implemented yet
- --> tests/parser/unsupported.va:9:5
+ --> tests/parser/unsupported.va:8:5
   |
-9 |     paramset p;                       //~ ERROR VA0208
+8 |     paramset p;                       //~ ERROR VA0208
   |     ^^^^^^^^ not handled by this compiler yet
   |
   = note: see README.md, "Where to change what", for the checklist to add a construct

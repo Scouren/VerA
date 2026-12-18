@@ -104,6 +104,34 @@ then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
 |---|---|---|---|
 | `callop laplace_* / zi_*, args, S` | the filter; args as above (doubles; an omitted control NaN) | `hist`: the transfer function sampled at the first point of the analysis (`acc->valid == 0`; LRM 4.5.14), then the filter's state | `vams_op_laplace_zp` ... `vams_op_zi_nd` (src/sim/filters.cpp). Laplace: common powers of s cancelled, controllable canonical states stepped by the trapezoidal rule (polynomial part of an improper H: trapezoidal differentiators); a static solve gives H(0) u (0 for a pole at s = 0) and seeds the steady state. Z: samples at t0 + kT (eps 1e-9 T) taken at the first evaluation at or after them with the input of that evaluation, output held or ramped linearly over tau from the value it had; a static solve gives H(1) u. partials[0] = dy/dx; the coefficients have partial 0 |
 
+## Nets and branches (lang-analog2)
+
+* `ground [discipline] a, b;` (LRM 3.6.4): `HNet::ground`; every access maps such a net
+  to ground (kNone32). The net stays a device unknown with an empty equation.
+* Vector nets (LRM 3.6.3): `electrical [3:0] b;` (and `inout [3:0] b; electrical b;`) are
+  the scalar nets `b[3]` ... `b[0]` (HNet names with the brackets, which testbench
+  directives use as written); the first element keeps the net index of `b`, the others are
+  appended. An access names an element with a constant index (`V(b[i])`, also in branch
+  declarations); the whole vector is VA0304. Not done: vector branches and part selects
+  (`branch (a[1:0], b[1:0]) br`), indices from a genvar loop, digital vector ports
+  (VA0902).
+* Branches by declaration (LRM 3.12): a pair of nets used by more than one branch (two
+  named branches, or a named one and the unnamed one with contributions of its own) gets
+  keyed branches, `AmirModule::keyed`; an access on nets is an alias of the one named
+  branch over them otherwise (`HModule::accessBranch` says which accesses were written on
+  a named branch). Pairs used by one branch keep the net-keyed operations.
+* Port branches (LRM 5.4.3): `I(<p>)` and `branch (<p>) b;` are HIR `PortFlow`, a flow
+  unknown `FlowBranch::port` named `I(<p>)` (the runner resolves `I(<p>)` and
+  `flow(<p>)` to it). Rules: VA0630 (not a port, a second terminal, a contribution).
+
+### For the back end (branches)
+
+| op / table | meaning | implemented by |
+|---|---|---|
+| `contrib_keyed K, kind, v` | a contribution (kind 1 flow, 0 potential) to `keyed[K]`: into the branch equation of `keyed[K].flow` if its flow is an unknown, else stamped into the node rows of its nets and summed for its probe | interpreter (`contributeKeyed`); refused by `cfgKernelGap` |
+| `flow_probe_keyed K` | the flow of keyed flow source K: what was contributed to it (the same fixed point as `flow_probe`) | interpreter; refused by `cfgKernelGap` |
+| `FlowBranch::port` | unknown `nets + k` is the flow into the module through port `pos`; it is not stamped into any node row; its row is `x[k] - residual[pos]` (the node row of `pos` after every other contribution and flow), Jacobian `e_k - J[pos,:]` | interpreter (`finishRun`); refused by `cfgKernelGap` |
+
 ## For the back end
 
 AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a

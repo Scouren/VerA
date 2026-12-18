@@ -25,6 +25,7 @@
  *                     state, op-vars, breakpoints, bound step, display text, status
  *   noise F           power spectral densities at F Hz (after an eval)
  *   ac                AC stimuli
+ *   acdyn W           the frequency-dependent terms (absdelay) at angular frequency W
  *   collapse          which node each node merges into
  *   static            an `analog initial` static point, committed
  * Prints with %.9g. Exit status: 0, 1 a check failed, 2 usage, 3 the card or the instance
@@ -114,6 +115,8 @@ static void describe(void) {
            M->noise[k].site);
   printf("ac %u\n", M->num_ac);
   for (uint32_t k = 0; k < M->num_ac; ++k) printf("  \"%s\" (%s, %s)\n", M->ac[k].analysis, node_name(M->ac[k].pos), node_name(M->ac[k].neg));
+  printf("ac_dyn %u (%u sites)\n", M->num_ac_dyn, M->num_ac_dyn_sites);
+  for (uint32_t k = 0; k < M->num_ac_dyn; ++k) printf("  (%s, %s) site %u\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site);
   printf("opvars %u\n", M->num_opvars);
   for (uint32_t k = 0; k < M->num_opvars; ++k) printf("  %s cell %u%s\n", M->opvars[k].name, M->opvars[k].cell, (M->opvars[k].flags & VAMS_PARAM_INTEGER) ? " integer" : "");
 }
@@ -464,6 +467,14 @@ int main(int argc, char** argv) {
       C->ac_stim(inst, mp);
       for (uint32_t k = 0; k < M->num_ac; ++k) printf("ac \"%s\" (%s, %s): magnitude %.9g phase %.9g\n", M->ac[k].analysis, node_name(M->ac[k].pos), node_name(M->ac[k].neg), mp[2 * k], mp[2 * k + 1]);
       free(mp);
+    } else if (strcmp(act, "acdyn") == 0 && a + 1 < argc) {
+      double w = strtod(argv[++a], NULL);
+      double* re = calloc(M->num_ac_dyn + 1, 8);
+      double* im = calloc(M->num_ac_dyn + 1, 8);
+      C->ac_dyn(inst, w, re, im);
+      for (uint32_t k = 0; k < M->num_ac_dyn; ++k)
+        printf("ac_dyn (%s, %s) site %u at w=%.9g: %.9g %+.9gj\n", node_name(M->ac_dyn[k].row), node_name(M->ac_dyn[k].col), M->ac_dyn[k].site, w, re[k], im[k]);
+      free(re), free(im);
     } else if (strcmp(act, "collapse") == 0) {
       uint32_t* target = calloc(N + 1, 4);
       C->collapse(inst, target);

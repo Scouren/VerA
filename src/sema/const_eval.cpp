@@ -42,6 +42,7 @@ struct Evaluator {
       case HOp::NetRef:
       case HOp::Potential:
       case HOp::Flow:
+      case HOp::PortFlow:
         return fail(ConstEvalError::NotConstant, e);
       case HOp::Neg:
       case HOp::LogNot:

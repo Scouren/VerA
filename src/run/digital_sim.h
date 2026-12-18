@@ -173,6 +173,11 @@ struct ContAssign {
   bool isPort = false;                // a port connection: passes strengths through
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
+  // Pulse handling of a path-delayed output (14.6): the newest transition in flight.
+  bool pendActive = false;
+  uint64_t pendAt = 0, pendSrc = 0;
+  LogicVec driven;                    // what the output drives now
+  bool hasDriven = false;
 };
 
 enum class GateKind : uint8_t {
@@ -238,6 +243,8 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
+  bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
+  uint64_t reject = 0, error = 0;
   uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
   bool edgeSensitive = false;        // an edge or a data source
   uint32_t scope = 0;
@@ -259,6 +266,12 @@ struct TimingCheckRt {   // a system timing check (clause 15) and what the simul
   LogicVec lastRef, lastData;
   bool seenRef = false, seenData = false;
   uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
+  // Negative timing checks (15.5): the limits as written (ticks, signed), the signals
+  // they constrain, and the delays of the delayed signals the check then reads.
+  bool hasSigned = false;
+  int64_t rawLimit = 0, rawLimit2 = 0;
+  uint32_t refSig = kNone32, dataSig = kNone32;
+  uint64_t refDelay = 0, dataDelay = 0;
 };
 
 // ---- run time ------------------------------------------------------------------------------------------
@@ -350,6 +363,8 @@ struct Event {
     PlaEval,      // a = asynchronous logic array
     OverrideEval, // a = procedural continuous assignment or force
     NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
+    NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
+    TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -378,9 +393,13 @@ struct MonitorState {
 };
 
 
+// The library map of --libmap (13.2) into elaboration options; false after an error.
+bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags);
+
 struct Sim : elab::Elaborator, elab::ExprEval {
+  static constexpr uint32_t kMaxCallDepth = 50000;   // the run's stack (digital_run.cpp) holds this many calls
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
-      std::string& output);
+      std::string& output, const elab::Options& eo);
 
   const DigitalRunOptions& options;
   std::string& out;
@@ -481,6 +500,8 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     return false;
   }
   void aliasNets(uint32_t from, uint32_t to);
+  std::vector<Terminal> lvalBits(uint32_t lval);
+  void joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a, const std::vector<Terminal>& b);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);
   bool checkContinuousTarget(uint32_t lval, bool force, uint32_t node);
@@ -503,6 +524,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
   void writeReal(uint32_t obj, uint32_t elem, double r);
   void changed(uint32_t obj);
+  void changedIn(uint32_t obj);   // changed(), for a variable that may be automatic
+  Frame* notifyFrame = nullptr;   // while an automatic variable's change is notified: its activation
+  uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
   bool runFunctionBody(uint32_t codeId);
   struct ResolvedLval {
@@ -600,6 +624,13 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::unordered_map<uint32_t, NetDelayRt> netDelays;
   std::unordered_map<uint64_t, NetPending> netPending;
   bool delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv);
+  // A trireg in charge storage: when it started storing (the decay is cancelled when a driver returns).
+  struct DecayState {
+    uint64_t gen = 0;
+    bool storing = false;
+  };
+  std::unordered_map<uint64_t, DecayState> decays;
+  void chargeState(uint32_t obj, uint32_t elem, bool storing);
 
   // ---- digital_force.cpp ----
   std::vector<OverrideRt> overrides;
@@ -634,7 +665,14 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
   void checkPathCondition(uint32_t node);
   void pathSourceChanged(uint32_t path);
-  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at);   // when a change of `port` reaches the outside
+  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen = nullptr, uint64_t* delay = nullptr);
+  struct PulseStyle {
+    bool onDetect = false, showCancelled = false;   // 14.6.4
+  };
+  std::unordered_map<uint32_t, PulseStyle> pulseStyles;   // output port object -> its style
+  void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
+  void negativeTimingDelays(size_t firstCheck);
+  void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);   // when a change of `port` reaches the outside
   std::vector<PathRt> paths;
   std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them

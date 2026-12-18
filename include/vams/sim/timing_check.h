@@ -38,6 +38,7 @@ struct TimingCheckSpec {
   uint64_t threshold = 0;   // $width
   uint64_t startOffset = 0; // $nochange
   bool eventBased = false, remainActive = false;   // $timeskew, $fullskew
+  bool openAtReference = false;   // $setuphold / $recrem whose window was shifted to end or start at the reference (15.5.1): simultaneous events are outside it
 };
 
 class TimingCheck {

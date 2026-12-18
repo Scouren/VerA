@@ -528,7 +528,12 @@ bool Sim::checkContinuousTarget(uint32_t l, bool force, uint32_t node) {
   if (lv.obj == kNone32) return false;
   const Object& o = objects[lv.obj];
   bool whole = lv.op == LOp::Whole && o.dims.empty();
-  bool ok = o.kind == ObjKind::Net ? (force && (whole || ((lv.op == LOp::Bit || lv.op == LOp::Part) && o.dims.empty() && (lv.op == LOp::Part || isConstExpr(lv.a))))) : whole;
+  bool constIndex = lv.index != kNone32;
+  if (constIndex)
+    for (uint32_t i = 0; i < extra[lv.index]; ++i) constIndex = constIndex && isConstExpr(extra[lv.index + 1 + i]);
+  // A net array element with constant indices is a net too (9.3.2).
+  bool element = !o.dims.empty() && constIndex && (lv.op == LOp::Elem || ((lv.op == LOp::Bit || lv.op == LOp::Part) && (lv.op == LOp::Part || isConstExpr(lv.a))));
+  bool ok = o.kind == ObjKind::Net ? (force && (whole || element || ((lv.op == LOp::Bit || lv.op == LOp::Part) && o.dims.empty() && (lv.op == LOp::Part || isConstExpr(lv.a))))) : whole;
   if (!ok) {
     err(DiagId::DigAssignTarget, node)
         .arg(force ? "force or release" : "procedural continuous assignment")
@@ -827,6 +832,49 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
     objDrivers[to].push_back(d);
   }
   objDrivers[from].clear();
+  if (from < objSwitches.size() && !objSwitches[from].empty()) {
+    if (objSwitches.size() <= to) objSwitches.resize(objects.size());
+    for (uint32_t sw : objSwitches[from]) objSwitches[to].push_back(sw);
+    objSwitches[from].clear();
+  }
+}
+
+// The bits of a net lvalue, least significant first; an invalid part gives none.
+std::vector<Terminal> Sim::lvalBits(uint32_t lval) {
+  std::vector<ResolvedLval> parts;
+  resolveLval(lval, parts);
+  std::vector<Terminal> bits;
+  for (size_t p = parts.size(); p-- > 0;) {
+    const ResolvedLval& r = parts[p];
+    for (uint32_t k = 0; k < r.width; ++k) {
+      if (!r.valid || objects[r.obj].kind != ObjKind::Net) {
+        bits.push_back(Terminal{kNone32, 0, 0});
+        continue;
+      }
+      bits.push_back(Terminal{r.obj, r.elem, r.lo + k});
+    }
+  }
+  return bits;
+}
+
+// Joins two lists of net bits pairwise, from the least significant, by always-on
+// non-resistive pass connections (an inout port that is not one whole net).
+void Sim::joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a, const std::vector<Terminal>& b) {
+  for (size_t k = 0; k < a.size() && k < b.size(); ++k) {
+    if (a[k].obj == kNone32 || b[k].obj == kNone32) continue;
+    SwitchRt sw;
+    sw.scope = scope;
+    sw.node = node;
+    sw.a = a[k];
+    sw.b = b[k];
+    sw.state = 1;
+    uint32_t id = static_cast<uint32_t>(switches.size());
+    switches.push_back(sw);
+    for (uint32_t o : {sw.a.obj, sw.b.obj}) {
+      if (objSwitches.size() <= o) objSwitches.resize(objects.size());
+      objSwitches[o].push_back(id);
+    }
+  }
 }
 
 void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
@@ -875,7 +923,11 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
         stack.pop_back();
         if (kind(n) == NodeKind::Ident) {
           auto it = scopes[child].names.find(tokSym(ast.mainToken(NodeId(n))).v);
-          if (it != scopes[child].names.end() && it->second.kind == Entity::Object && dir == PortDir::None) dir = objects[it->second.id].dir;
+          if (it != scopes[child].names.end() && it->second.kind == Entity::Object) {
+            PortDir d = objects[it->second.id].dir;
+            if (dir == PortDir::None) dir = d;
+            else if (d != PortDir::None && d != dir) dir = PortDir::Inout;   // mixed directions: joined bit to bit
+          }
           continue;
         }
         ast.forEachChild(NodeId(n), [&](NodeId c) { stack.push_back(c.v); });
@@ -959,6 +1011,23 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
         implicitNetsAllowed = savedImplicit;
         continue;
       }
+      if (arrayCount > 1 && lvals[l].width == width * arrayCount && lvals[l].op != LOp::Whole && port.obj != kNone32 && objects[port.obj].kind == ObjKind::Net) {
+        // A concatenation or select shared by an array of instances: this element's slice,
+        // joined bit to bit.
+        LVal lv;
+        lv.op = LOp::Whole;
+        lv.obj = port.obj;
+        lv.width = width;
+        lv.node = port.node;
+        lvals.push_back(lv);
+        uint32_t inner = static_cast<uint32_t>(lvals.size() - 1);
+        std::vector<Terminal> all = lvalBits(l);
+        std::vector<Terminal> mine(all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - 1 - arrayIndex) * width),
+                                   all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - arrayIndex) * width));
+        joinBits(child, actualNode, lvalBits(inner), mine);
+        implicitNetsAllowed = savedImplicit;
+        continue;
+      }
       if (arrayCount > 1 && lvals[l].width == width * arrayCount && lvals[l].op == LOp::Whole) {
         LVal part = lvals[l];
         part.op = LOp::Part;
@@ -975,12 +1044,33 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       assigns.back().isPort = true;
       if (port.obj != kNone32) assigns.back().pathOut = port.obj;
     } else if (dir == PortDir::Inout) {
-      // Both sides are one net (12.3.9.3): the port is collapsed onto the actual.
+      // Both sides are one net (12.3.9.3): the port is collapsed onto the actual. A select,
+      // a concatenation or a port expression joins bit to bit, both ways, like a tran.
       uint32_t l = bindLval(parent, actualNode, true, false);
-      if (port.obj == kNone32 || lvals[l].op != LOp::Whole || lvals[l].obj == kNone32 || lvals[l].width != width) {
-        if (lvals[l].obj != kNone32) err(DiagId::DigUnsupported, actualNode).arg("an inout port connected to anything but a whole net of the port's width");
-      } else {
+      if (port.obj != kNone32 && lvals[l].op == LOp::Whole && lvals[l].obj != kNone32 && lvals[l].width == width && arrayCount <= 1 &&
+          objects[lvals[l].obj].dims.empty() && objects[port.obj].kind == ObjKind::Net && objects[lvals[l].obj].kind == ObjKind::Net) {
         aliasNets(port.obj, lvals[l].obj);
+      } else {
+        uint32_t inner;
+        if (port.obj != kNone32) {
+          LVal lv;
+          lv.op = LOp::Whole;
+          lv.obj = port.obj;
+          lv.width = width;
+          lv.node = port.node;
+          lvals.push_back(lv);
+          inner = static_cast<uint32_t>(lvals.size() - 1);
+        } else {
+          inner = bindLval(child, port.exprNode, true, false);
+        }
+        if (arrayCount > 1 && lvals[l].width == width * arrayCount) {   // this element's slice of the actual
+          std::vector<Terminal> all = lvalBits(l);
+          std::vector<Terminal> mine(all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - 1 - arrayIndex) * width),
+                                     all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - arrayIndex) * width));
+          joinBits(child, actualNode, lvalBits(inner), mine);
+        } else {
+          joinBits(child, actualNode, lvalBits(inner), lvalBits(l));
+        }
       }
     }
     implicitNetsAllowed = savedImplicit;

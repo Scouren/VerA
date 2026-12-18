@@ -2,6 +2,7 @@
 // the context they act on (vams/sim/context.h): the text a model prints, its files, its
 // random sequence, what it asks of the simulator.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <span>
@@ -137,6 +138,7 @@ void fileWrite(vams_ctx* ctx, int64_t fd, const std::string& line, bool atEnd) {
     vams_files::Open* o = openFile(ctx, key);
     if (!o || !o->write) return;
     std::string* bytes = fileContent(ctx, o->path, true);
+    if (o->append) o->pos = bytes->size();   // "a": every write goes to the end (LRM 9.5.1, C's append mode)
     if (o->pos > bytes->size()) o->pos = bytes->size();
     bytes->replace(o->pos, std::min(line.size(), bytes->size() - o->pos), line);
     o->pos += line.size();
@@ -380,7 +382,10 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   char kind = mode.empty() ? 'x' : mode[0];
   if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
   std::string* bytes = fileContent(ctx, path, kind != 'r');
-  if (!bytes) return 0.0;   // "r" of a file that does not exist
+  if (!bytes) {   // "r" of a file that does not exist: $ferror(0, ...) reports it
+    ctx->files.lastError = 2;
+    return 0.0;
+  }
   bool again = kind == 'w' && std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) != ctx->truncatedInRun.end();
   if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
     bytes->clear();
@@ -390,10 +395,20 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (again) kind = 'a';
   o.read = kind == 'r' || plus;
   o.write = kind != 'r' || plus;
+  o.append = kind == 'a';
   o.pos = kind == 'a' ? bytes->size() : 0;
-  int64_t fd;
-  if (hasMode) fd = static_cast<int32_t>(0x80000000u | static_cast<uint32_t>(ctx->files.nextFd++));
-  else fd = int64_t(1) << ctx->files.nextChannel++;
+  // The lowest free descriptor or channel: closed ones are reused (LRM 9.5.1); channels
+  // are bits 1..30 of a multichannel descriptor (bit 31 marks an fd), so a 31st fails.
+  auto inUse = [&](int64_t fd) { return openFile(ctx, fd) != nullptr; };
+  int64_t fd = 0;
+  if (hasMode) {
+    for (uint32_t k = 3; k < 0x7fffffffu && fd == 0; ++k)
+      if (int64_t f = static_cast<int32_t>(0x80000000u | k); !inUse(f)) fd = f;
+  } else {
+    for (int bit = 1; bit < 31 && fd == 0; ++bit)
+      if (!inUse(int64_t(1) << bit)) fd = int64_t(1) << bit;
+    if (fd == 0) return 0.0;
+  }
   ctx->files.open.emplace_back(fd, o);
   return static_cast<double>(fd);
 }
@@ -402,6 +417,10 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 double vams_sys_fgets(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  if (o && !o->read) {   // a descriptor opened for writing only (LRM 9.5.4.1, 9.5.7)
+    o->error = 9;
+    return 0.0;
+  }
   std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
   if (!bytes || o->pos >= bytes->size()) {
     if (o) o->eof = true;
@@ -426,15 +445,21 @@ double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (!bytes) return -1.0;
   size_t used = 0;
   ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used);
-  bool atEnd = o->pos >= bytes->size();
   o->pos += used;
+  if (ctx->scanned.empty()) {   // looking for a field consumes white space; the end of the input before any is EOF (9.5.4.2)
+    while (o->pos < bytes->size() && std::isspace(static_cast<unsigned char>((*bytes)[o->pos]))) ++o->pos;
+    if (o->pos >= bytes->size()) {
+      o->eof = true;
+      return -1.0;
+    }
+  }
   if (o->pos >= bytes->size()) o->eof = true;
-  return ctx->scanned.empty() && atEnd ? -1.0 : static_cast<double>(ctx->scanned.size());
+  return static_cast<double>(ctx->scanned.size());
 }
 
 double vams_sys_feof(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
-  return !o || o->eof ? 1.0 : 0.0;
+  return o && o->eof ? 1.0 : 0.0;   // no descriptor: nothing was read, no end of file seen (9.5.8)
 }
 
 double vams_sys_ftell(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
@@ -458,12 +483,14 @@ double vams_sys_rewind(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) { re
 
 double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
-  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  int64_t fd = descriptor(args, nargs);
+  vams_files::Open* o = openFile(ctx, fd);
+  int code = o ? o->error : fd == 0 && ctx->files.lastError ? ctx->files.lastError : 9;
   ScanItem message;
   message.kind = ScanItem::String;
-  message.s = o ? "" : "invalid file descriptor";
+  message.s = code == 0 ? "" : code == 2 ? "no such file or directory" : "bad file descriptor";
   ctx->scanned.push_back(std::move(message));
-  return o ? 0.0 : 1.0;
+  return static_cast<double>(code);
 }
 
 // The random functions (LRM 9.13). With a seed argument (an integer, inout) the value is

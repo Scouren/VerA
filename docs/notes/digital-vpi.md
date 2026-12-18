@@ -88,8 +88,10 @@ an analog run's transcript goes to standard error (the application owns standard
 * Statements on the syntax tree (26.6.27-26.6.38): blocks (`vpiStmt` iteration), assignments
   (`vpiBlocking`, `vpiLhs`, `vpiRhs`, intra-assignment `vpiDelayControl`/`vpiEventControl`),
   if/if-else, case and case items, for (init, condition, increment), while, repeat,
-  forever, delay and event controls, wait, event trigger, disable, procedural assign,
-  force, release, task calls. Expressions are bound on demand: a name is its object; else
+  forever, delay and event controls (the condition: the expression, a `vpiPosedgeOp`/
+  `vpiNegedgeOp` operation or a `vpiEventOrOp` list), repeat controls of an
+  intra-assignment timing control, wait, event trigger, disable, procedural assign,
+  force, release, task calls. A handle is interned: one pointer per object. Expressions are bound on demand: a name is its object; else
   `vpiConstant` (with `vpiConstType`), `vpiOperation` (`vpiOpType`, `vpiOperand`),
   part/bit selects, function calls; `vpiDecompile` is the source text.
 * System task and function calls: a call site per (scope, syntax node), so a module
@@ -110,14 +112,17 @@ object's other scheduled puts), `vpiTransportDelay` (removes later ones),
 through the simulator's force machinery. Refused: a parameter, `vpiStringVal` onto a real,
 `vpiStrengthVal` onto a vector.
 
-Callbacks (27.33): `cbEndOfCompile`, `cbStartOfSimulation`, `cbEndOfSimulation`,
+Callbacks (27.33): `cbStmt` on a statement, a named block or a module (every statement in
+it; the start of each statement is recorded at compile time, `Code::starts`), `cbEndOfCompile`, `cbStartOfSimulation`, `cbEndOfSimulation`,
 `cbError`, `cbPLIError` (and the other simulator actions, which never happen);
 `cbValueChange` on a net, variable, bit, element, array (index = the element) or named
 event, with the registered time and value formats; `cbAtStartOfSimTime` (absolute),
 `cbAfterDelay`, `cbReadWriteSynch`, `cbReadOnlySynch` (relative), `cbNextSimTime`. Time
 callbacks need `vpiSimTime` or `vpiScaledRealTime`. `vpi_remove_cb`, `vpi_get_cb_info`.
-The scheduler (`sim/scheduler.h`) has an optional read-write region for this: after Nba,
-before Postponed. Read-only callbacks run after `$monitor`.
+The scheduler (`sim/scheduler.h`) has an optional read-write hook for this: read-write
+synchronisation is an inactive event (Verilog-AMS 8.5.1), so it runs once Active and
+Inactive are empty, before the non-blocking updates. Read-only callbacks run after
+`$monitor`, at the end of the slot.
 
 Files (27.22-27.26, Verilog-AMS 12.24): mcd 1 is standard output, 2 standard error, 4 the
 log file `vamsc.log` (opened on first write); `$fopen` gives out neither 2 nor 4 when an
@@ -127,7 +132,7 @@ ends the run after the current event.
 
 ### Limits
 
-* Not implemented (refused with an error, never ignored): `cbStmt`, `cbForce`,
+* Not implemented (refused with an error, never ignored): `cbForce`,
   `cbRelease`, `cbAssign`, `cbDeassign`, `cbDisable`, `cbTchkViolation`; `vpi_put_delays`
   of module paths and timing checks; frames (`vpiFrame`), `vpiTimeQueue`, `vpiDriver`/
   `vpiLoad` beyond continuous assignments and gate outputs, UDP definitions and table

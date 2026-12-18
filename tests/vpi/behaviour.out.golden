@@ -1,3 +1,4 @@
 mem[0] -> 0
 mem[1] -> 1
-behaviour: 45 checks, 0 failed
+statements run: 25
+behaviour: 69 checks, 0 failed

@@ -136,6 +136,7 @@ struct Instr {
 };
 struct Code {
   std::vector<Instr> ins;
+  std::vector<std::pair<uint32_t, uint32_t>> starts;   // (pc, statement node) where a statement begins: only with a VPI application (cbStmt)
 };
 
 struct EventItem {
@@ -733,6 +734,8 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void vpiReadOnly();
   void vpiExecute(const Event& ev);
   bool vpiWatching = false;                       // some value-change callback is registered
+  bool vpiStmtWatching = false;                   // some cbStmt callback is registered
+  void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope);
 };
 
 using elab::kSysTable;

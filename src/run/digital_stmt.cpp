@@ -237,6 +237,7 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
 void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
   if (node == 0) return;
   node = unwrap(node);
+  if (vpi) code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);
   switch (kind(node)) {
     case NodeKind::Block:
     case NodeKind::ParBlock:

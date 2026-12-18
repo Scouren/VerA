@@ -26,7 +26,7 @@ static PLI_INT32 walk(p_cb_data d) {
   (void)d;
   it = vpi_iterate(vpiProcess, top);
   while ((p = vpi_scan(it)) != NULL) {
-    if (vpi_get(vpiType, p) == vpiInitial) init = p;
+    if (vpi_get(vpiType, p) == vpiInitial) { if (!init) init = p; }
     else alw = p;
   }
   CHECK(init && alw);
@@ -70,6 +70,27 @@ static PLI_INT32 walk(p_cb_data d) {
   h = vpi_handle(vpiStmt, alw);
   CHECK(h && vpi_get(vpiType, h) == vpiEventControl && vpi_get(vpiType, vpi_handle(vpiStmt, h)) == vpiAssignment);
   CHECK(vpi_get(vpiLineNo, st[0]) == 13);
+  CHECK(vpi_get(vpiOpType, vpi_handle(vpiCondition, vpi_handle(vpiStmt, alw))) != vpiEventOrOp);
+  CHECK(vpi_compare_objects(vpi_handle(vpiCondition, vpi_handle(vpiStmt, alw)), by("behaviour.a")));
+  {
+    vpiHandle q = NULL, rc, ec, c, ops;
+    it = vpi_iterate(vpiInitial, top);
+    while ((p = vpi_scan(it)) != NULL)
+      if (vpi_get(vpiType, vpi_handle(vpiStmt, p)) == vpiAssignment) q = vpi_handle(vpiStmt, p);
+    CHECK(q != NULL);
+    rc = vpi_handle(vpiRepeatControl, q);
+    CHECK(rc && vpi_get(vpiType, rc) == vpiRepeatControl && int_of(vpi_handle(vpiExpr, rc)) == 2);
+    ec = vpi_handle(vpiEventControl, rc);
+    c = vpi_handle(vpiCondition, ec);
+    CHECK(c && vpi_get(vpiOpType, c) == vpiEventOrOp);
+    ops = vpi_iterate(vpiOperand, c);
+    CHECK(ops && vpi_get(vpiOpType, vpi_scan(ops)) == vpiPosedgeOp && vpi_get(vpiOpType, vpi_scan(ops)) == vpiNegedgeOp);
+    NO_ERROR();
+    CHECK(vpi_handle(vpiStmt, rc) == NULL);
+    ERROR();
+    CHECK(vpi_handle(vpiSysTfCall, NULL) == NULL);
+    CHECK(vpi_handle_by_name((PLI_BYTE8 *)"behaviour.a", NULL) == by("behaviour.a")); /* one handle per object */
+  }
   {
     const char *s = vpi_get_str(vpiDecompile, vpi_handle(vpiCondition, vpi_handle(vpiStmt, st[2])));
     CHECK(s && strcmp(s, "a == 9") == 0);
@@ -79,11 +100,43 @@ static PLI_INT32 walk(p_cb_data d) {
 static int dummy;
 int is_named(vpiHandle h) { return vpi_get(vpiType, h) == vpiNamedBegin && strcmp(vpi_get_str(vpiName, h), "named") == 0; }
 
+static int n_while_body, n_module_stmts;
+static PLI_INT32 on_stmt(p_cb_data d) {
+  CHECK(d->reason == cbStmt && vpi_get(vpiType, d->obj) == vpiAssignment && d->value == NULL);
+  ++n_while_body;
+  return 0;
+}
+static PLI_INT32 on_any(p_cb_data d) {
+  (void)d;
+  ++n_module_stmts;
+  return 0;
+}
 static PLI_INT32 sos(p_cb_data d) {
   static s_vpi_time t = {vpiSimTime};
   static s_vpi_value v = {vpiIntVal};
   s_cb_data cb = {0};
+  vpiHandle it, p, body, w = NULL;
   (void)d;
+  it = vpi_iterate(vpiInitial, by("behaviour"));
+  p = vpi_scan(it);
+  vpi_free_object(it);
+  body = vpi_handle(vpiStmt, p);
+  it = vpi_iterate(vpiStmt, body);
+  while ((p = vpi_scan(it)) != NULL)
+    if (vpi_get(vpiType, p) == vpiWhile) w = p;
+  CHECK(w != NULL);
+  cb.reason = cbStmt;
+  cb.cb_rtn = on_stmt;
+  cb.obj = vpi_handle(vpiStmt, w);
+  cb.time = &t;
+  CHECK(vpi_register_cb(&cb) != NULL);
+  cb.cb_rtn = on_any;
+  cb.obj = by("behaviour");
+  CHECK(vpi_register_cb(&cb) != NULL);
+  cb.obj = by("behaviour.a");
+  CHECK(vpi_register_cb(&cb) == NULL); /* a reg is no statement */
+  ERROR();
+  memset(&cb, 0, sizeof cb);
   cb.reason = cbValueChange;
   cb.cb_rtn = on_mem;
   cb.obj = by("behaviour.mem");
@@ -97,6 +150,8 @@ static PLI_INT32 end(p_cb_data d) {
   (void)dummy;
   walk(d);
   CHECK(n_mem == 2);
+  CHECK(n_while_body == 2);
+  printf("statements run: %d\n", n_module_stmts);
   done("behaviour");
   return 0;
 }

@@ -687,6 +687,10 @@ class Analyzer {
   bool reservedName(Symbol s, uint32_t tok) {
     if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
     if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
+    int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
+    for (const TokenStream::Mark& mk : c_.ts.marks)
+      if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
+    if (!keywordSet) return false;
     std::string_view t = c_.strings.str(s);
     bool reserved = t == "break" || t == "continue" || t == "return";
     if (!reserved && !t.empty() && t[0] != '$')

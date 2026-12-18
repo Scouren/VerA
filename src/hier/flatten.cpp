@@ -933,7 +933,7 @@ class Flattener {
       // The access function is one of the net's own discipline, as its module declares it
       // (LRM 4.4, 5.4.1), whatever discipline its connections give the node.
       if (uint32_t ct = ast.mainToken(n); ts.kind(ct) == TK::Identifier && !hier)
-        if (Symbol dd = declDisc(e.id); dd.valid() && !oocClass(e.id))
+        if (Symbol dd = declDisc(e.id); dd.valid() && !oocClass(e.id) && !isPrimitive(d.objects[e.id].scope))   // a SPICE primitive's body is written for any discipline (E.3.2.1)
           if (auto di = discs_.find(dd.v); di != discs_.end() && di->second.known && !ownAccess(di->second, el.tokSym(ct)) &&
                                              (potentialAccess_.count(el.tokSym(ct).v) || flowAccess_.count(el.tokSym(ct).v))) {
             sink().report(DiagId::SemaNotAccessFunction, DiagSpan::token(ct)).arg(el.tokText(ct)).arg(c.strings.str(dd)).label("not an access function of the net's discipline");

@@ -395,3 +395,16 @@ flow of a branch that is no unknown reads 0 in a small-signal point.
 Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
 `DigitalHalf::trigger` (src/dig, back end) and in the split's `$mxe` links; wide (64-bit)
 integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.
+
+## `begin_keywords in Verilog-A/AMS files; preprocessor and lexical rules
+
+* In a .va/.vams file an IEEE 1364 keyword set (`begin_keywords "1364-2005"`) keeps the
+  analog keywords and `<+` (LRM 10.6: the directive does not affect tokens) and frees the
+  Verilog-AMS function names: the preprocessor emits `Mark::KeywordSet` (a = 0 for a 1364
+  set), and sema's Annex B check (`reservedName`) allows `sin` there. In .v files the sets
+  switch the reserved words as before; `<+` splits by the file's language. (Unit test
+  `begin_keywords_switches_the_reserved_words` and tests/preproc/begin_keywords.vams updated.)
+* `end_keywords without a `begin_keywords, a `begin_keywords inside a paramset, `define
+  formals not separated by commas or escaped, a sized number whose size starts with 0, a
+  unary operator applied to a unary expression (also in Verilog-A/AMS, A.8.3): errors.
+* The child access-function check skips SPICE primitives (their body serves any discipline).

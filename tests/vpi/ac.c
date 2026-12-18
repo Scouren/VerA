@@ -9,9 +9,11 @@
 static int dc, ac;
 static PLI_INT32 on_point(p_cb_data d) {
   s_vpi_analog_value v;
-  vpiHandle a = vpi_handle_by_name("rc.a", NULL);
+  vpiHandle it = vpi_iterate(vpiBranchObj, vpi_handle_by_name("rc", NULL));   /* 11.6.6: the branch (a) */
+  vpiHandle a = vpi_handle(vpiPotential, vpi_scan(it));
   double f = vpi_get_analog_freq();
   (void)d;
+  vpi_free_object(it);
   v.format = vpiRealVal;
   vpi_get_analog_value(a, &v);
   printf("f=%g re=%.12g im=%.12g\n", f, v.real.real, v.imaginary.real);

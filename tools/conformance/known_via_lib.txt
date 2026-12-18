@@ -1,0 +1,7 @@
+# run.py --compare-via --via=lib --known tools/conformance/known_via_lib.txt: fixtures whose verdict
+# differs between `vamsc --run` and the program running its testbench through the contract library.
+# Rules: docs/notes/backend-lib.md ("What both libraries do differently from the runner").
+verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/ac_stim_noise_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/small_signal_linearization.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
+verilog-a/ch04_expressions/modulo_integer_unused_zero.va  the % nobody reads is dead code in the optimised AMIR (the executable too)

@@ -51,7 +51,9 @@ class AnalogHost final : public Host, public RunObserver {
     Vpi& v = Vpi::get();
     v.attach(this);
     compileAnalogSites();
+    building_ = true;   // 12.18: no analysis runs yet
     v.fireReason(cbEndOfCompile);
+    building_ = false;
     v.fireReason(cbStartOfSimulation);
   }
   void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) override {
@@ -59,10 +61,7 @@ class AnalogHost final : public Host, public RunObserver {
     dt_ = dt;
     analysis_ = analysis;
     x_ = x;
-    contributions_.clear();
-    if (device_)
-      for (const MachineResult::Contribution& k : device_->lastResult().contributions)
-        contributions_.emplace_back(k.flow, k.pos, k.neg, k.value, k.inst < contribInst_.size() ? contribInst_[k.inst] : 0u);
+    readContributions();
     inPoint_ = true;
     if (initialStep) fireAll(acbInitialStep);
     // 12.31.3: the accepted points of a transient follow its initial step (the operating
@@ -80,6 +79,32 @@ class AnalogHost final : public Host, public RunObserver {
     }
     if (finalStep) fireAll(acbFinalStep);
     inPoint_ = false;
+  }
+  int converged(double time, double dt, AnalysisKind analysis, const std::vector<double>& x) override {
+    // 12.31.3 acbConvergenceTest: a callback that returns non-zero rejects the solution
+    // (the suite's fixtures fix this polarity); 12.36 vpiRejectTransientStep and
+    // vpiTransientFailConverge from inside the callback do the same by vpi_sim_control.
+    double t0 = time_, dt0 = dt_;
+    AnalysisKind a0 = analysis_;
+    std::vector<double> x0 = x_;
+    auto c0 = contributions_;
+    time_ = time, dt_ = dt, analysis_ = analysis, x_ = x;
+    readContributions();
+    verdict_ = 0;
+    inConvergence_ = true;
+    Vpi& v = Vpi::get();
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed || cb->data.reason != acbConvergenceTest) continue;
+      s_vpi_time t{};
+      t.type = vpiAnalogTime;
+      t.real = time;
+      if (v.fire(*cb, nullptr, &t, nullptr) != 0 && verdict_ == 0) verdict_ = 1;
+    }
+    inConvergence_ = false;
+    int verdict = verdict_;
+    if (verdict) time_ = t0, dt_ = dt0, analysis_ = a0, x_ = std::move(x0), contributions_ = std::move(c0);   // the rejected solve leaves no trace
+    return verdict;
   }
   bool stopRequested() override { return stop_; }
   void end() override {
@@ -244,6 +269,10 @@ class AnalogHost final : public Host, public RunObserver {
       fail("VPI-PROP", "vpi_get_real: the analysis properties are asked of NULL (12.18)");
       return vpiUndefined;
     }
+    if (building_ || !times_) {
+      fail("VPI-PROP", "vpi_get_real: no analysis is running yet (12.18)");
+      return vpiUndefined;
+    }
     const std::vector<double>& t = *times_;
     switch (prop) {
       case vpiStartTime: return t.empty() ? 0.0 : t.front();
@@ -312,7 +341,8 @@ class AnalogHost final : public Host, public RunObserver {
       case acbInitialStep:
       case acbFinalStep:
       case acbAcceptedPoint:
-        return true;   // found by reason when a point is accepted
+      case acbConvergenceTest:
+        return true;   // found by reason when a point is solved or accepted
       case acbAbsTime:
       case acbElapsedTime: {
         if (!cb.hasTime) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime and acbElapsedTime need a time");
@@ -329,6 +359,15 @@ class AnalogHost final : public Host, public RunObserver {
   int32_t control(int32_t op, va_list) override {
     if (op == vpiFinish || op == vpiStop) {
       stop_ = true;
+      return 1;
+    }
+    if (op == vpiRejectTransientStep || op == vpiTransientFailConverge) {
+      if (!inConvergence_) {
+        fail("VPI-CONTROL", std::string("vpi_sim_control: ") + (op == vpiRejectTransientStep ? "vpiRejectTransientStep" : "vpiTransientFailConverge") +
+                                " acts on a solution awaiting acceptance: call it from acbConvergenceTest (12.36)");
+        return 0;
+      }
+      verdict_ = op == vpiRejectTransientStep ? 1 : 2;
       return 1;
     }
     fail("VPI-CONTROL", "vpi_control: operation " + std::to_string(op) + " is not supported in an analog run");
@@ -515,6 +554,12 @@ class AnalogHost final : public Host, public RunObserver {
     return static_cast<uint32_t>(branches_.size() - 1);
   }
 
+  void readContributions() {
+    contributions_.clear();
+    if (device_)
+      for (const MachineResult::Contribution& k : device_->lastResult().contributions)
+        contributions_.emplace_back(k.flow, k.pos, k.neg, k.value, k.inst < contribInst_.size() ? contribInst_[k.inst] : 0u);
+  }
   bool isDc() const { return analysis_ != AnalysisKind::Tran; }
   Obj* module(uint32_t i) { return Vpi::get().make(vpiModule, i); }
   Obj* net(uint32_t n, int32_t type = vpiNet) { return Vpi::get().make(type, n + 1); }
@@ -588,7 +633,8 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<std::pair<double, uint32_t>> timed_;
   AnalysisKind analysis_ = AnalysisKind::Dc;
   double time_ = 0.0, dt_ = 0.0;
-  bool stop_ = false, inPoint_ = false;
+  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false;
+  int verdict_ = 0;
 };
 
 }  // namespace

@@ -669,6 +669,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       uint32_t codeBefore = th.code, pcBefore = th.pc;
       size_t scopesBefore = th.scopes.size();
       disableScope(in.a, tid);
+      if (vpi) vpiDisabled(in);
       Thread& self = threads[tid];
       if (self.state == ThreadState::Done) return false;
       if (self.code == codeBefore && self.pc == pcBefore && self.scopes.size() == scopesBefore) ++self.pc;   // it was not inside the scope
@@ -677,11 +678,13 @@ bool Sim::step(Thread& th, uint32_t tid) {
     case SOp::ProcAssign:
     case SOp::Force:
       startOverride(in, in.op == SOp::Force);
+      if (vpi) vpiOverride(in);
       ++th.pc;
       return true;
     case SOp::Deassign:
     case SOp::Release:
       endOverride(in, in.op == SOp::Release);
+      if (vpi) vpiOverride(in);
       ++th.pc;
       return true;
     case SOp::Error:

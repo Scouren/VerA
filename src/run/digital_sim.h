@@ -247,6 +247,7 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
   uint32_t delayNode = 0;            // where they came from (an SDF LABEL re-evaluates it)
+  uint32_t node = 0, condNode = 0;   // the PathDecl and its `if` condition (the VPI's view of the path)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
   bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
@@ -734,6 +735,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   bool vpiReadWrite();                            // true: callbacks ran (they may have scheduled events)
   void vpiReadOnly();
   void vpiExecute(const Event& ev);
+  void vpiOverride(const Instr& in);   // VPI hooks: after a procedural assign/force/deassign/release,
+  void vpiDisabled(const Instr& in);   // a disable,
+  void vpiTchkViolation(uint32_t id);  // a timing violation
   bool vpiWatching = false;                       // some value-change callback is registered
   bool vpiStmtWatching = false;                   // some cbStmt callback is registered
   void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope);

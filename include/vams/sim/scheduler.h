@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <vector>
 #include <utility>
 
 namespace vams::sim {
@@ -45,6 +46,13 @@ class Scheduler {
     if (queue_.empty()) return false;
     t = queue_.begin()->first;
     return true;
+  }
+
+  // The times of the slots that hold events, in order (the VPI's time queues, 26.6.39).
+  std::vector<uint64_t> times() const {
+    std::vector<uint64_t> r;
+    for (const auto& kv : queue_) r.push_back(kv.first);
+    return r;
   }
 
   // Runs the slots up to and including time `limit` (all of them: UINT64_MAX).

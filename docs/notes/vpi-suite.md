@@ -38,3 +38,46 @@ More than one analysis is refused (EXTEND).
 
 `tools/vamsc-test`: `//@ args:` of a `check: vpi` test may say `{here}` (the test's
 directory), e.g. `--vpi-testbench={here}/banner.c`.
+
+## Analog system tasks and functions (Verilog-AMS 12.32)
+
+`src/vpi/analog_systf.{h,cpp}` has the scheme. An analog run loads its applications
+before semantic analysis (`loadVpiApplications`, `src/run/run.cpp`, called from
+`src/driver/compilation.cpp`), so sema knows the names: `Analyzer::userSystf` makes a
+call the built-in `VpiSystf` (site, mode, arguments): mode 0 a function's value, -1 a
+task's call (into a hidden variable), k > 0 argument k as the task put it (each
+variable argument is assigned that). The AMIR machine (`amir_eval.cpp`, `vpiSystf`)
+calls `callAnalogSystf` at every evaluation; the tangent of each output is the
+partials the application declared (derivtf, once per site while the design is built)
+and put (`vpi_put_value` on a `vpiDerivative` handle) times the arguments' tangents.
+While calltf runs, the call (`vpiSysFuncCall`/`vpiSysTaskCall`), its arguments
+(`vpi_handle_by_index`, `vpiArgument`; index 0 is the returned value) and its
+derivatives are objects; the call and its arguments read as at the site's last call
+afterwards (a constant argument before any call); a derivative only during the call.
+compiletf runs once per site before cbEndOfCompile.
+
+## The analog object model
+
+`AnalogHost` (`src/vpi/analog_host.cpp`) builds the instances from
+`Compilation::flatInstances` (`hier::flatten` keeps each module instance: path, module,
+parent, where its module is written), the nets of the flat module, and a branch per
+distinct (pos, neg) a contribution writes, given to the instance whose module holds the
+contribution's source (the k-th occurrence of a location is the k-th instance of that
+module). A net `<inst>.branch(a,b)` that `isolateBranches` made is the net it is tied
+to, and its 0 V source is not a branch. Quantities (`vpiPotential`, `vpiFlow` of a
+branch) read x; a flow without an unknown is the sum of the instance's contributions to
+the branch at the accepted point (the machine runs traced: `AmirDevice::lastResult`).
+
+## Specify objects and action callbacks (digital)
+
+`vpiModPath` (one per declaration), `vpiPathTerm` (`vpiModPathIn`/`Out`,
+`vpiModDataPathIn`, `vpiExpr`, `vpiEdge`, `vpiDirection`), `vpiPathType`,
+`vpiPolarity`, `vpiCondition`, `vpiDelay`; get/put of 1, 2, 3, 6, 12 delays with the
+mtm and pulsere layouts; `vpiTchk` terms (`vpiTchkRefTerm`/`DataTerm`/`Notifier`,
+`vpiExpr` iteration) and limits; `vpi_handle_multi(vpiInterModPath, out port, in port)`
+of ports one net joins (delays kept, no timing effect). `cbForce`, `cbRelease`,
+`cbAssign`, `cbDeassign` (object or NULL, the resultant value), `cbDisable`,
+`cbTchkViolation` through kernel hooks `Sim::vpiOverride`, `vpiDisabled`,
+`vpiTchkViolation`. `vpi_iterate(vpiCallback, obj | NULL | time queue)` and
+`vpiTimeQueue` (`Scheduler::times()`). A pointer the VPI did not give out is refused
+("not a handle"), never read.

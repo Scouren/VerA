@@ -4,5 +4,4 @@ t=0.0025 V(out)=2.5 dt=0.0005
 forced at 0.0025, V(out)=2.5
 t=0.003 V(out)=3 dt=0.0005
 final V(out) = 3.000000e+00
-FAIL line 71: initial == 1 && final_ == 1 && forced == 1 && accepted == 5
-analog: 19 checks, 1 failed
+analog: 21 checks, 0 failed

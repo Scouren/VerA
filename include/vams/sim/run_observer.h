@@ -23,6 +23,14 @@ struct RunObserver {
   virtual void accepted(double time, double dt, AnalysisKind analysis, bool initialStep, bool finalStep, const std::vector<double>& x) {
     (void)time, (void)dt, (void)analysis, (void)initialStep, (void)finalStep, (void)x;
   }
+  // A point was solved and is about to be accepted (Verilog-AMS 12.31.3 acbConvergenceTest):
+  // 0 accepts it, 1 rejects it (the runner backs up: it solves a point halfway into the
+  // step first), 2 solves the same point again (12.36 vpiTransientFailConverge). `x` is
+  // the solution; `contributions` of the device are those of this solve.
+  virtual int converged(double time, double dt, AnalysisKind analysis, const std::vector<double>& x) {
+    (void)time, (void)dt, (void)analysis, (void)x;
+    return 0;
+  }
   virtual bool stopRequested() { return false; }   // the run ends after the current point
   virtual void end() {}
 };

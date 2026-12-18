@@ -16,7 +16,10 @@
 //   scheduled event (vpi_put_value with a delay)                a = put
 //   module path, timing check                                   a = Sim::paths / timingChecks index
 #include <algorithm>
+#include <set>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 
@@ -301,11 +304,11 @@ struct Sim::VpiHost final : vpi::Host {
       return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "`");
     }
     if (!isScopeType(scope->type)) return failObj("VPI-ARG", "vpi_handle_by_name: the scope handle is not a scope");
-    // From the scope outward (12.5, 12.7).
-    for (uint32_t sc = static_cast<uint32_t>(scope->a); sc != kNone32 && sc != 0; sc = s.scopes[sc].parent) {
-      if (Obj* o = byPath(s.scopes[sc].path + "." + name)) return o;
-    }
-    if (Obj* o = byPath(name)) return o;
+    // 27.19: a name relative to the scope, searched there alone (a name of an enclosing
+    // scope is not found); else a full hierarchical name.
+    if (Obj* o = byPath(s.scopes[scope->a].path + "." + name)) return o;
+    if (name.find('.') != std::string::npos)
+      if (Obj* o = byPath(name)) return o;
     return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "` from `" + s.scopes[scope->a].path + "`");
   }
 
@@ -556,7 +559,328 @@ struct Sim::VpiHost final : vpi::Host {
     return fail("VPI-REL", std::string("vpi_iterate: a ") + (n ? n : "statement") + " has no relationship " + std::to_string(type));
   }
 
+
+  // ======================================================================================
+  // Module paths and timing checks (26.6.15, 27.8, 27.29)
+  //   vpiModPath  a = the first PathRt of its declaration (one per output of a full path)
+  //   vpiPathTerm a = that path, b = the terminal's position, c = 1 input, 2 output, 3 data
+  //   vpiTchkTerm a = the timing check, b = 1 reference, 2 data
+  // ======================================================================================
+  struct PathShape {
+    bool full = false;
+    std::vector<uint32_t> ins, outs;
+    uint32_t data = 0;
+    int32_t edge = vpiNoEdge, polarity = vpiUnknown, dataPolarity = vpiUnknown;
+  };
+  PathShape pathShape(uint32_t node) const {
+    PathShape r;
+    r.full = s.tokKind(s.ast.mainToken(NodeId(node))) == TK::StarGt;
+    std::vector<uint32_t> terms;
+    for (uint32_t c : s.ast.list(NodeId(node))) {
+      switch (s.kind(c)) {
+        case NodeKind::PathTerms: terms.push_back(c); break;
+        case NodeKind::Modifier: {
+          TK m = s.tokKind(s.ast.mainToken(NodeId(c)));
+          if (m == TK::KwPosedge) r.edge = vpiPosedge;
+          else if (m == TK::KwNegedge) r.edge = vpiNegedge;
+          else (terms.size() < 2 ? r.polarity : r.dataPolarity) = m == TK::Minus ? vpiNegative : vpiPositive;
+          break;
+        }
+        case NodeKind::Delay: break;
+        default:
+          if (terms.size() == 2) r.data = c;
+          break;
+      }
+    }
+    if (terms.size() == 2) {
+      for (uint32_t t : s.ast.list(NodeId(terms[0]))) r.ins.push_back(t);
+      for (uint32_t t : s.ast.list(NodeId(terms[1]))) r.outs.push_back(t);
+    }
+    return r;
+  }
+  bool firstOfPath(uint32_t p) const {
+    for (uint32_t q = 0; q < p; ++q)
+      if (s.paths[q].node == s.paths[p].node && s.paths[q].scope == s.paths[p].scope) return false;
+    return true;
+  }
+  std::vector<uint32_t> pathGroup(uint32_t p) const {
+    std::vector<uint32_t> r;
+    for (uint32_t q = 0; q < s.paths.size(); ++q)
+      if (s.paths[q].node == s.paths[p].node && s.paths[q].scope == s.paths[p].scope) r.push_back(q);
+    return r;
+  }
+  // A timing check's arguments: the reference and data events, the limits, the notifier.
+  struct TchkShape {
+    uint32_t ref = 0, data = 0, notifier = 0;
+    int limits = 1;
+  };
+  TchkShape tchkShape(const TimingCheckRt& t) const {
+    TchkShape r;
+    std::vector<uint32_t> args;
+    for (uint32_t c : s.ast.list(NodeId(t.node))) args.push_back(s.unwrap(c));
+    int32_t kind = tchkType(t);
+    int events = kind == vpiPeriod || kind == vpiWidth ? 1 : 2;
+    r.limits = kind == vpiSetupHold || kind == vpiRecrem || kind == vpiFullskew || kind == vpiNoChange ? 2 : 1;
+    if (!args.empty()) r.ref = args[0];
+    if (events == 2 && args.size() > 1) r.data = args[1];
+    if (kind == vpiSetup) std::swap(r.ref, r.data);   // $setup(data, reference, ...)
+    size_t at = static_cast<size_t>(events + r.limits + (kind == vpiWidth ? 1 : 0));
+    if (at < args.size() && s.kind(args[at]) != NodeKind::EmptyArg) r.notifier = args[at];
+    return r;
+  }
+  // The signal of a timing check terminal (`posedge clk &&& en` -> clk) and its edge.
+  std::pair<uint32_t, int32_t> tchkSignal(uint32_t n) const {
+    if (s.kind(n) != NodeKind::TimingEvent) return {n, vpiNoEdge};
+    uint32_t sig = 0;
+    int32_t edge = vpiNoEdge;
+    for (uint32_t c : s.ast.list(NodeId(n))) {
+      NodeKind k = s.kind(c);
+      if (k == NodeKind::Modifier) {
+        TK m = s.tokKind(s.ast.mainToken(NodeId(c)));
+        edge = m == TK::KwPosedge ? vpiPosedge : m == TK::KwNegedge ? vpiNegedge : vpiAnyEdge;
+      } else if (k != NodeKind::EdgeList && !sig) {
+        sig = c;
+      }
+    }
+    return {sig, edge};
+  }
+  uint64_t limitOf(const TimingCheckRt& t, int i) const {
+    const sim::TimingCheckSpec& sp = t.check.spec();
+    if (tchkType(t) == vpiWidth) return sp.limit;
+    if (tchkType(t) == vpiNoChange) return i == 0 ? sp.startOffset : sp.limit2;
+    return i == 0 ? sp.limit : sp.limit2;
+  }
+  uint64_t ticksOf(const s_vpi_time& t, uint32_t scope) const {
+    if (t.type == vpiSimTime) return (uint64_t(t.high) << 32) | t.low;
+    double x = t.real * std::pow(10.0, s.scopes[scope].timeUnit - s.precision);
+    return x <= 0 ? 0 : static_cast<uint64_t>(std::llround(x));
+  }
+  std::unordered_map<uint32_t, std::array<uint64_t, 24>> pathLimits;   // a path put with pulsere_flag: reject and error per transition
+
+  // Inter-module paths (26.6.16, Verilog-AMS 12.22): an output port and an input port of
+  // two instances that one net joins. They hold the delays an application puts (no
+  // simulation effect: SDF INTERCONNECT is where they would apply).
+  struct InterMod {
+    uint32_t outScope = 0, outPort = 0, inScope = 0, inPort = 0;
+    uint64_t delay[3] = {};
+  };
+  std::vector<InterMod> interMods;
+  Obj* handleMulti(int32_t type, Obj* a, Obj* b) override {
+    if (type != vpiInterModPath) return failObj("VPI-REL", "vpi_handle_multi: no relationship " + std::to_string(type) + " here (only vpiInterModPath)");
+    if (a->type != vpiPort || b->type != vpiPort)
+      return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the handles are an output port and an input port (Verilog-AMS 12.22)");
+    if (get(vpiDirection, a) != vpiOutput || get(vpiDirection, b) != vpiInput)
+      return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the first port is an output, the second an input (Verilog-AMS 12.22)");
+    if (get(vpiSize, a) != get(vpiSize, b)) return failObj("VPI-ARG", "vpi_handle_multi(vpiInterModPath): the ports are of the same size (Verilog-AMS 12.22)");
+    Obj* ha = handle(vpiHighConn, a);
+    Obj* hb = handle(vpiHighConn, b);
+    if (a->a == b->a || !ha || !hb || !isObjType(ha->type) || !isObjType(hb->type) || s.rep(static_cast<uint32_t>(ha->a)) != s.rep(static_cast<uint32_t>(hb->a)))
+      return failObj("VPI-PATH", "vpi_handle_multi(vpiInterModPath): no net joins these ports of two instances, so there is no inter-module path between them");
+    for (uint32_t i = 0; i < interMods.size(); ++i)
+      if (interMods[i].outScope == a->a && interMods[i].outPort == a->b && interMods[i].inScope == b->a && interMods[i].inPort == b->b) return make(vpiInterModPath, i);
+    interMods.push_back(InterMod{static_cast<uint32_t>(a->a), static_cast<uint32_t>(a->b), static_cast<uint32_t>(b->a), static_cast<uint32_t>(b->b)});
+    return make(vpiInterModPath, interMods.size() - 1);
+  }
+
+  bool specifyHandle(int32_t type, Obj* ref, Obj*& out) {
+    switch (ref->type) {
+      case vpiModPath: {
+        const PathRt& p = s.paths[ref->a];
+        if (type == vpiModule || type == vpiScope) return out = scopeHandle(moduleOf(p.scope)), true;
+        if (type == vpiCondition) return out = p.condNode ? nodeExpr(p.scope, p.condNode) : nullptr, true;
+        if (type == vpiModDataPathIn) return out = pathShape(p.node).data ? make(vpiPathTerm, ref->a, 0, 3) : nullptr, true;
+        if (type == vpiDelay) {   // the delay as written: its first value (Table 14-3 orders the rest)
+          for (uint32_t d : s.ast.list(NodeId(p.delayNode))) {
+            uint32_t e = s.unwrap(d);
+            if (s.kind(e) == NodeKind::MinTypMax) e = s.ast.extra[s.ast.rhs(NodeId(e))];
+            return out = nodeExpr(p.scope, e), true;
+          }
+          return out = nullptr, true;
+        }
+        return false;
+      }
+      case vpiPathTerm: {
+        const PathRt& p = s.paths[ref->a];
+        if (type == vpiModPath) return out = make(vpiModPath, ref->a), true;
+        if (type == vpiModule) return out = scopeHandle(moduleOf(p.scope)), true;
+        if (type == vpiExpr) {
+          PathShape sh = pathShape(p.node);
+          const std::vector<uint32_t>& list = ref->c == 1 ? sh.ins : sh.outs;
+          uint32_t n = ref->c == 3 ? sh.data : ref->b < list.size() ? list[ref->b] : 0;
+          return out = n ? nodeExpr(p.scope, n) : nullptr, true;
+        }
+        return false;
+      }
+      case vpiTchk: {
+        const TimingCheckRt& t = s.timingChecks[ref->a];
+        TchkShape sh = tchkShape(t);
+        if (type == vpiModule || type == vpiScope) return out = scopeHandle(moduleOf(t.scope)), true;
+        if (type == vpiTchkRefTerm) return out = make(vpiTchkTerm, ref->a, 1), true;
+        if (type == vpiTchkDataTerm) return out = sh.data ? make(vpiTchkTerm, ref->a, 2) : nullptr, true;
+        if (type == vpiTchkNotifier) return out = sh.notifier ? nodeExpr(t.scope, sh.notifier) : nullptr, true;
+        return false;
+      }
+      case vpiTchkTerm: {
+        const TimingCheckRt& t = s.timingChecks[ref->a];
+        if (type == vpiTchk) return out = make(vpiTchk, ref->a), true;
+        if (type == vpiExpr) {
+          TchkShape sh = tchkShape(t);
+          uint32_t sig = tchkSignal(ref->b == 1 ? sh.ref : sh.data).first;
+          return out = sig ? nodeExpr(t.scope, sig) : nullptr, true;
+        }
+        return false;
+      }
+      default: return false;
+    }
+  }
+  bool specifyIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
+    if (ref->type == vpiTchk && type == vpiExpr) {   // 26.6.17 b: the arguments, the events as timing check terms
+      const TimingCheckRt& t = s.timingChecks[ref->a];
+      TchkShape sh = tchkShape(t);
+      for (uint32_t c : s.ast.list(NodeId(t.node))) {
+        uint32_t a = s.unwrap(c);
+        if (s.kind(a) == NodeKind::EmptyArg) continue;
+        if (a == sh.ref) out.push_back(make(vpiTchkTerm, ref->a, 1));
+        else if (a == sh.data) out.push_back(make(vpiTchkTerm, ref->a, 2));
+        else if (Obj* e = nodeExpr(t.scope, a)) out.push_back(e);
+      }
+      return true;
+    }
+    if (ref->type != vpiModPath || (type != vpiModPathIn && type != vpiModPathOut && type != vpiModDataPathIn)) return false;
+    PathShape sh = pathShape(s.paths[ref->a].node);
+    if (type == vpiModDataPathIn) {
+      if (sh.data) out.push_back(make(vpiPathTerm, ref->a, 0, 3));
+      return true;
+    }
+    const std::vector<uint32_t>& list = type == vpiModPathIn ? sh.ins : sh.outs;
+    for (uint32_t i = 0; i < list.size(); ++i) out.push_back(make(vpiPathTerm, ref->a, i, type == vpiModPathIn ? 1 : 2));
+    return true;
+  }
+  bool specifyGet(int32_t prop, Obj* o, int32_t& out) {
+    switch (o->type) {
+      case vpiModPath: {
+        PathShape sh = pathShape(s.paths[o->a].node);
+        if (prop == vpiPathType) return out = sh.full ? vpiPathFull : vpiPathParallel, true;
+        if (prop == vpiPolarity) return out = sh.polarity, true;
+        if (prop == vpiDataPolarity) return out = sh.dataPolarity, true;
+        if (prop == vpiModPathHasIfNone) return out = s.paths[o->a].ifnone, true;
+        return false;
+      }
+      case vpiPathTerm: {
+        PathShape sh = pathShape(s.paths[o->a].node);
+        if (prop == vpiDirection) return out = o->c == 2 ? vpiOutput : vpiInput, true;
+        if (prop == vpiEdge) return out = o->c == 1 ? sh.edge : vpiNoEdge, true;
+        return false;
+      }
+      case vpiTchkTerm: {
+        const TimingCheckRt& t = s.timingChecks[o->a];
+        TchkShape sh = tchkShape(t);
+        if (prop == vpiEdge) return out = tchkSignal(o->b == 1 ? sh.ref : sh.data).second, true;
+        return false;
+      }
+      default: return false;
+    }
+  }
+  // 27.8 / 27.29 on a module path (1, 2, 3, 6 or 12 delays, Table 14-3 order) or a timing
+  // check (as many limits as it has). True when `o` is one of them.
+  bool specifyDelays(Obj* o, p_vpi_delay d, bool put) {
+    const char* routine = put ? "vpi_put_delays" : "vpi_get_delays";
+    int k = d->no_of_delays;
+    int per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
+    if (o->type == vpiModPath) {
+      if (k != 1 && k != 2 && k != 3 && k != 6 && k != 12) {
+        fail("VPI-DELAY", std::string(routine) + ": a module path has 1, 2, 3, 6 or 12 delays (Verilog-AMS 12.11, 12.29)");
+        return true;
+      }
+      PathRt& p = s.paths[o->a];
+      auto limits = pathLimits.find(static_cast<uint32_t>(o->a));
+      if (!put) {
+        for (int i = 0; i < k; ++i)
+          for (int j = 0; j < per; ++j) {
+            int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;   // 0 delay, 1 reject, 2 error
+            uint64_t ticks = p.delay[i];
+            if (which && limits != pathLimits.end()) ticks = limits->second[(which - 1) * 12 + i];
+            else if (which) ticks = p.hasLimits ? (which == 1 ? p.reject : p.error) : p.delay[i];
+            s_vpi_time& t = d->da[i * per + j];
+            t.type = d->time_type;
+            fillTime(t, ticks, p.scope);
+          }
+        return true;
+      }
+      std::vector<uint64_t> v(static_cast<size_t>(k)), rej(static_cast<size_t>(k)), errl(static_cast<size_t>(k));
+      int typ = d->mtm_flag ? 1 : 0, stride = d->mtm_flag ? 3 : 1;
+      for (int i = 0; i < k; ++i) {
+        v[static_cast<size_t>(i)] = ticksOf(d->da[i * per + typ], p.scope);
+        if (d->pulsere_flag) {
+          rej[static_cast<size_t>(i)] = ticksOf(d->da[i * per + stride + typ], p.scope);
+          errl[static_cast<size_t>(i)] = ticksOf(d->da[i * per + 2 * stride + typ], p.scope);
+        }
+      }
+      uint64_t d12[12], r12[12], e12[12];
+      s.spreadDelays(v, d12);
+      if (d->pulsere_flag) {
+        s.spreadDelays(rej, r12);
+        s.spreadDelays(errl, e12);
+      }
+      for (uint32_t q : pathGroup(static_cast<uint32_t>(o->a))) {
+        PathRt& pq = s.paths[q];
+        std::copy(d12, d12 + 12, pq.delay);
+        if (d->pulsere_flag) {
+          pq.hasLimits = true;
+          pq.reject = r12[0];
+          pq.error = e12[0];
+        }
+      }
+      if (d->pulsere_flag) {
+        std::array<uint64_t, 24>& l = pathLimits[static_cast<uint32_t>(o->a)];
+        std::copy(r12, r12 + 12, l.begin());
+        std::copy(e12, e12 + 12, l.begin() + 12);
+      }
+      return true;
+    }
+    if (o->type == vpiInterModPath) {   // 2 or 3 delays (12.11, 12.29)
+      if (k != 2 && k != 3) {
+        fail("VPI-DELAY", std::string(routine) + ": an inter-module path has 2 or 3 delays (Verilog-AMS 12.11, 12.29)");
+        return true;
+      }
+      InterMod& im = interMods[o->a];
+      uint32_t scope = im.inScope;
+      if (!put) {
+        for (int i = 0; i < k; ++i) setDelay(d, i, im.delay[i], scope);
+        return true;
+      }
+      int typ = d->mtm_flag ? 1 : 0;
+      for (int i = 0; i < k; ++i) im.delay[i] = ticksOf(d->da[i * per + typ], scope);
+      if (k == 2) im.delay[2] = std::min(im.delay[0], im.delay[1]);
+      return true;
+    }
+    if (o->type == vpiTchk) {
+      TimingCheckRt& t = s.timingChecks[o->a];
+      TchkShape sh = tchkShape(t);
+      if (k != sh.limits) {
+        fail("VPI-DELAY", std::string(routine) + ": this timing check has " + std::to_string(sh.limits) + " limit" + (sh.limits == 1 ? "" : "s") + " (Verilog-AMS 12.11, 12.29)");
+        return true;
+      }
+      if (!put) {
+        for (int i = 0; i < k; ++i) setDelay(d, i, limitOf(t, i), t.scope);
+        return true;
+      }
+      sim::TimingCheckSpec sp = t.check.spec();
+      int typ = d->mtm_flag ? 1 : 0;
+      for (int i = 0; i < k; ++i) {
+        uint64_t ticks = ticksOf(d->da[i * per + typ], t.scope);
+        if (tchkType(t) == vpiWidth) sp.limit = ticks;
+        else if (tchkType(t) == vpiNoChange) (i == 0 ? sp.startOffset : sp.limit2) = ticks;
+        else (i == 0 ? sp.limit : sp.limit2) = ticks;
+      }
+      t.check = sim::TimingCheck(sp);
+      return true;
+    }
+    return false;
+  }
+
   Obj* handle(int32_t type, Obj* ref) override {
+    if (Obj* r = nullptr; ref && specifyHandle(type, ref, r)) return r;
     if (!ref) {
       if (type == vpiSysTfCall) {
         if (callStack.empty()) return nullptr;
@@ -869,6 +1193,7 @@ struct Sim::VpiHost final : vpi::Host {
   // One-to-many relationships (27.17)
   // ======================================================================================
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override {
+    if (ref && specifyIterate(type, ref, out)) return true;
     if (!ref) {
       switch (type) {
         case vpiModule:
@@ -877,13 +1202,49 @@ struct Sim::VpiHost final : vpi::Host {
         case vpiUserSystf:
           for (vpi::Systf& f : V().systfs()) out.push_back(f.handle);
           return true;
-        case vpiCallback:
-          for (size_t i = 0; i < V().callbackCount(); ++i)
-            if (!V().callback(static_cast<uint32_t>(i))->removed) out.push_back(V().callback(static_cast<uint32_t>(i))->handle);
+        case vpiCallback:   // 26.6.39: the callbacks related to no object and no time queue
+          for (size_t i = 0; i < V().callbackCount(); ++i) {
+            vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
+            if (cb->removed || isTimeReason(cb->data.reason)) continue;
+            if (cb->data.obj && !isActionReason(cb->data.reason)) continue;
+            out.push_back(cb->handle);
+          }
           return true;
+        case vpiTimeQueue: {   // the future times that hold events or time callbacks
+          std::set<uint64_t> times;
+          for (uint64_t t : s.sched.times())
+            if (t > s.now) times.insert(t);
+          for (auto* m : {&atStart, &readWrite, &readOnly})
+            for (auto& [t, id] : *m)
+              if (t > s.now && !V().callback(id)->removed) times.insert(t);
+          for (uint64_t t : times) out.push_back(make(vpiTimeQueue, t));
+          return true;
+        }
         default:
           return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from NULL");
       }
+    }
+    if (type == vpiCallback) {   // 26.6.39: an object's callbacks, or a time queue's
+      if (ref->type == vpiTimeQueue) {
+        uint64_t next = UINT64_MAX;
+        for (uint64_t t : s.sched.times())
+          if (t > s.now) next = std::min(next, t);
+        for (auto* m : {&atStart, &readWrite, &readOnly})
+          for (auto& [t, id] : *m)
+            if (t > s.now && !V().callback(id)->removed) next = std::min(next, t);
+        for (size_t i = 0; i < V().callbackCount(); ++i) {
+          vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
+          if (cb->removed || !isTimeReason(cb->data.reason)) continue;
+          if (cb->data.reason == cbNextSimTime ? ref->a == next : cb->when == ref->a) out.push_back(cb->handle);
+        }
+        return true;
+      }
+      for (size_t i = 0; i < V().callbackCount(); ++i) {
+        vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
+        if (cb->removed || isTimeReason(cb->data.reason) || isActionReason(cb->data.reason) || !cb->data.obj) continue;
+        if (compare(V().obj(cb->data.obj), ref)) out.push_back(cb->handle);
+      }
+      return true;
     }
     if (isStmt(ref)) return stmtIterate(type, ref, out);
     if (isScopeType(ref->type) && type == vpiStmt && (ref->type == vpiNamedBegin || ref->type == vpiNamedFork)) {
@@ -1124,7 +1485,7 @@ struct Sim::VpiHost final : vpi::Host {
         return true;
       case vpiModPath:
         for (uint32_t p = 0; p < s.paths.size(); ++p)
-          if (s.paths[p].scope == sc) out.push_back(make(vpiModPath, p));
+          if (s.paths[p].scope == sc && firstOfPath(p)) out.push_back(make(vpiModPath, p));
         return true;
       case vpiTchk:
         for (uint32_t t = 0; t < s.timingChecks.size(); ++t)
@@ -1193,6 +1554,7 @@ struct Sim::VpiHost final : vpi::Host {
     }
   }
   int32_t get(int32_t prop, Obj* o) override {
+    if (int32_t r = 0; specifyGet(prop, o, r)) return r;
     if (prop == vpiLineNo) {
       uint32_t tok = tokenOf(o);
       if (!tok) {
@@ -1286,6 +1648,12 @@ struct Sim::VpiHost final : vpi::Host {
           if (o->type == vpiFunction && scope.routine != kNone32 && s.routines[scope.routine].result != kNone32)
             return static_cast<int32_t>(s.objects[s.routines[scope.routine].result].width);
           break;
+        case vpiSigned:   // 26.6.18: a function's result is signed or not
+          if (o->type == vpiFunction && scope.routine != kNone32 && s.routines[scope.routine].result != kNone32) {
+            const Object& r = s.objects[s.routines[scope.routine].result];
+            return r.kind == ObjKind::Real || r.isSigned || r.var == VarType::Integer;
+          }
+          break;
         default: break;
       }
       undefinedProp(prop, o);
@@ -1343,7 +1711,7 @@ struct Sim::VpiHost final : vpi::Host {
         const Gate& g = s.gates[o->a];
         switch (prop) {
           case vpiPrimType: return primType(g);
-          case vpiSize: return static_cast<int32_t>(g.outputs.size() + g.inputs.size());
+          case vpiSize: return static_cast<int32_t>(g.inputs.size());   // 26.6.13 detail 1: the number of inputs
           case vpiStrength0: return strengthOf(g.str0);
           case vpiStrength1: return strengthOf(g.str1);
           case vpiArray: return 0;
@@ -1822,7 +2190,23 @@ struct Sim::VpiHost final : vpi::Host {
         out->value.real = v.r;
         return true;
       }
-      if (out->format == vpiStringVal) return fail("VPI-FORMAT", "vpi_get_value: a real has no vpiStringVal value");
+      if (out->format == vpiStringVal) {   // 27.14: a real reads as its decimal string
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%.17g", v.r);
+        for (int prec = 1; prec <= 17; ++prec) {   // the shortest text that reads back as the value
+          std::snprintf(buf, sizeof buf, "%.*g", prec, v.r);
+          if (std::strtod(buf, nullptr) == v.r) break;
+        }
+        std::string t = buf;
+        if (cbMemory) {
+          char* p = static_cast<char*>(V().cbValueMem(t.size() + 1));
+          std::memcpy(p, t.c_str(), t.size() + 1);
+          out->value.str = p;
+        } else {
+          out->value.str = V().valueBuf(t);
+        }
+        return true;
+      }
       bits = lv::fromReal(v.r, 64);   // other formats: the real rounded to an integer
       isSigned = true;
     } else {
@@ -2117,6 +2501,22 @@ struct Sim::VpiHost final : vpi::Host {
     }
     if (o->type == vpiSysTaskCall) return failObj("VPI-ARG", "vpi_put_value: a system task returns no value");
     if (o->type == vpiParameter || o->type == vpiSpecParam) return failObj("VPI-ARG", "vpi_put_value: a parameter's value cannot be changed (IEEE 1364-2005 27.32)");
+    if (o->type == vpiUdp) {   // 27.32 / Verilog-AMS 12.30: a sequential UDP takes its new state now, whatever its delay
+      Gate& g = s.gates[o->a];
+      if (g.kind != GateKind::Udp || !s.udps[g.udp].table.sequential()) return failObj("VPI-ARG", "vpi_put_value: only a sequential UDP takes a value");
+      Bit b;
+      switch (in->format) {
+        case vpiScalarVal: b = in->value.scalar == vpi0 ? Bit::Zero : in->value.scalar == vpi1 ? Bit::One : in->value.scalar == vpiZ ? Bit::Z : Bit::X; break;
+        case vpiIntVal: b = (in->value.integer & 1) ? Bit::One : Bit::Zero; break;
+        case vpiVectorVal: b = static_cast<Bit>(((in->value.vector[0].bval & 1) << 1) | (in->value.vector[0].aval & 1)); break;
+        default: return failObj("VPI-FORMAT", "vpi_put_value: a sequential UDP takes vpiScalarVal, vpiIntVal or vpiVectorVal");
+      }
+      g.udpState = g.state = b;
+      g.hasLast = true;
+      ++g.generation;   // a change still scheduled from before is gone
+      s.driveGate(static_cast<uint32_t>(o->a), b);
+      return nullptr;
+    }
     if (!isObjType(o->type) || isExprHandle(o)) {
       const char* n = vpi::typeName(o->type);
       return failObj("VPI-ARG", std::string("vpi_put_value: a ") + (n ? n : "object") + " takes no value");
@@ -2169,6 +2569,8 @@ struct Sim::VpiHost final : vpi::Host {
       } else {
         s.endOverride(in2, true);
       }
+      overrideDone(mode == vpiForceFlag ? cbForce : cbRelease, nullptr, id);
+      if (mode == vpiReleaseFlag) getValue(o, in);   // 27.32: value_p holds the value after the release
       return nullptr;
     }
     if (mode == vpiNoDelay) {
@@ -2224,6 +2626,10 @@ struct Sim::VpiHost final : vpi::Host {
     t.real = static_cast<double>(ticks) * std::pow(10.0, s.precision - unit);
   }
   void getTime(Obj* o, p_vpi_time t) override {
+    if (o && o->type == vpiTimeQueue) {   // the time of the queue
+      fillTime(*t, o->a, kNone32);
+      return;
+    }
     uint32_t scope = scopeOf(o);
     if (t->type == vpiAnalogTime) {
       t->real = static_cast<double>(s.now) * std::pow(10.0, s.precision);
@@ -2235,6 +2641,7 @@ struct Sim::VpiHost final : vpi::Host {
   int32_t timePrecision() override { return s.precision; }
 
   void getDelays(Obj* o, p_vpi_delay d) override {
+    if (specifyDelays(o, d, false)) return;
     const uint32_t* exprs3 = nullptr;
     uint8_t n = 0;
     uint32_t scope = 0;
@@ -2261,8 +2668,10 @@ struct Sim::VpiHost final : vpi::Host {
       return;
     }
     int k = d->no_of_delays;
-    if (k < 2 || k > 3) {
-      fail("VPI-DELAY", "vpi_get_delays: a primitive or continuous assignment has 2 or 3 delays (IEEE 1364-2005 27.8)");
+    // 27.8: a primitive has 2 or 3 delays; a continuous assignment 1 to 3 (Verilog-AMS 12.11).
+    if (k < (o->type == vpiContAssign ? 1 : 2) || k > 3) {
+      fail("VPI-DELAY", o->type == vpiContAssign ? "vpi_get_delays: a continuous assignment has 1, 2 or 3 delays (Verilog-AMS 12.11)"
+                                                 : "vpi_get_delays: a primitive has 2 or 3 delays (IEEE 1364-2005 27.8)");
       return;
     }
     for (int i = 0; i < k; ++i) {
@@ -2288,6 +2697,15 @@ struct Sim::VpiHost final : vpi::Host {
     }
   }
   void putDelays(Obj* o, p_vpi_delay d) override {
+    if (!d || !d->da) {
+      fail("VPI-ARG", std::string("vpi_put_delays: ") + (d ? "the delay array (da) is NULL" : "the delay structure is NULL"));
+      return;
+    }
+    if (d->time_type != vpiScaledRealTime && d->time_type != vpiSimTime) {
+      fail("VPI-ARG", "vpi_put_delays: time_type is vpiScaledRealTime or vpiSimTime");
+      return;
+    }
+    if (specifyDelays(o, d, true)) return;
     uint32_t* exprs3 = nullptr;
     uint8_t* n = nullptr;
     uint32_t scope = 0;
@@ -2304,8 +2722,9 @@ struct Sim::VpiHost final : vpi::Host {
       return;
     }
     int k = d->no_of_delays;
-    if (k < 2 || k > 3) {
-      fail("VPI-DELAY", "vpi_put_delays: a primitive or continuous assignment takes 2 or 3 delays");
+    if (k < (o->type == vpiContAssign ? 1 : 2) || k > 3) {
+      fail("VPI-DELAY", o->type == vpiContAssign ? "vpi_put_delays: a continuous assignment takes 1, 2 or 3 delays (Verilog-AMS 12.29)"
+                                                 : "vpi_put_delays: a primitive takes 2 or 3 delays (Verilog-AMS 12.29)");
       return;
     }
     int per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
@@ -2321,6 +2740,78 @@ struct Sim::VpiHost final : vpi::Host {
   // ======================================================================================
   // Callbacks (27.33)
   // ======================================================================================
+  static bool isTimeReason(int32_t r) {
+    return r == cbAtStartOfSimTime || r == cbReadWriteSynch || r == cbReadOnlySynch || r == cbNextSimTime || r == cbAfterDelay;
+  }
+  static bool isActionReason(int32_t r) {   // 27.33.3: simulator actions and features, found by NULL
+    return r == cbEndOfCompile || r == cbStartOfSimulation || r == cbEndOfSimulation || r == cbError || r == cbTchkViolation || r == cbStartOfSave ||
+           r == cbEndOfSave || r == cbStartOfRestart || r == cbEndOfRestart || r == cbStartOfReset || r == cbEndOfReset || r == cbEnterInteractive ||
+           r == cbExitInteractive || r == cbInteractiveScopeChange || r == cbUnresolvedSystf || r == cbPLIError;
+  }
+  // ---- action callbacks of the run's statements (27.33.1, 27.33.3) ----
+  // A force, release, assign or deassign of object `target` (a statement's, or `stmt`
+  // NULL: vpi_put_value's) has happened: the callbacks of `reason` on it or on NULL.
+  void overrideDone(int32_t reason, Obj* stmt, uint32_t target) {
+    Vpi& v = V();
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed || cb->data.reason != reason) continue;
+      Obj* on = cb->data.obj ? v.obj(cb->data.obj) : nullptr;
+      if (on && (target == kNone32 || s.rep(static_cast<uint32_t>(on->a)) != s.rep(target))) continue;
+      s_vpi_time t{};
+      s_vpi_time* tp = nullptr;
+      uint32_t scope = target == kNone32 ? kNone32 : s.objects[target].scope;
+      if (!cb->hasTime || cb->time.type != vpiSuppressTime) {
+        t.type = cb->hasTime && cb->time.type == vpiScaledRealTime ? vpiScaledRealTime : vpiSimTime;
+        fillTime(t, s.now, scope);
+        tp = &t;
+      }
+      s_vpi_value val{};
+      s_vpi_value* vp = nullptr;
+      if (target != kNone32 && cb->hasValue && cb->value.format != vpiSuppressVal) {   // the resultant value of the target
+        val.format = cb->value.format;
+        getValue(objHandle(target), &val);
+        vp = &val;
+      }
+      v.fire(*cb, stmt ? stmt : target != kNone32 ? objHandle(target) : nullptr, tp, vp);
+    }
+  }
+  void scopeDisabled(uint32_t scope, Obj* stmt) {
+    Vpi& v = V();
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed || cb->data.reason != cbDisable) continue;
+      Obj* on = cb->data.obj ? v.obj(cb->data.obj) : nullptr;
+      if (on && on->a != scope) continue;
+      s_vpi_time t{};
+      t.type = vpiSimTime;
+      fillTime(t, s.now, scope);
+      v.fire(*cb, stmt ? stmt : scopeHandle(scope), &t, nullptr);
+    }
+  }
+  void tchkViolated(uint32_t id) {
+    Vpi& v = V();
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed || cb->data.reason != cbTchkViolation) continue;
+      s_vpi_time t{};
+      t.type = vpiSimTime;
+      fillTime(t, s.now, s.timingChecks[id].scope);
+      v.fire(*cb, make(vpiTchk, id), &t, nullptr);
+    }
+  }
+  // The object a procedural assign/force/deassign/release statement targets.
+  uint32_t overrideTarget(Obj* stmt) {
+    Obj* lhs = stmt ? stmtRelation(vpiLhs, stmt) : nullptr;
+    V().clearError();
+    if (!lhs) return kNone32;
+    if (isObjType(lhs->type) && !isExprHandle(lhs)) return static_cast<uint32_t>(lhs->a);
+    Obj* parent = handle(vpiParent, lhs);
+    V().clearError();
+    if (parent && isObjType(parent->type) && !isExprHandle(parent)) return static_cast<uint32_t>(parent->a);
+    return kNone32;
+  }
+
   bool addCallback(vpi::Callback& cb) override {
     int32_t r = cb.data.reason;
     Obj* obj = cb.data.obj ? V().obj(cb.data.obj) : nullptr;
@@ -2397,13 +2888,20 @@ struct Sim::VpiHost final : vpi::Host {
         s.vpiStmtWatching = true;
         return true;
       }
-      case cbTchkViolation:
       case cbForce:
       case cbRelease:
       case cbAssign:
       case cbDeassign:
+        // 27.33.1: obj names the object whose force/assign is reported, NULL every one.
+        if (obj && !(isObjType(obj->type) && !isExprHandle(obj)))
+          return fail("VPI-ARG", "vpi_register_cb: the object of a force, release, assign or deassign callback is a net or a variable (or NULL)");
+        return true;
       case cbDisable:
-        return fail("VPI-REASON", "vpi_register_cb: reason " + std::to_string(r) + " is not supported by the digital simulator yet");
+        if (obj && !(isScopeType(obj->type) && obj->type != vpiModule))
+          return fail("VPI-ARG", "vpi_register_cb: the object of cbDisable is a named block, task or function (or NULL)");
+        return true;
+      case cbTchkViolation:   // an action (27.33.3): obj is not used to find it
+        return true;
       default:
         return fail("VPI-REASON", "vpi_register_cb: reason " + std::to_string(r) + " is not a digital simulation reason");
     }
@@ -2681,6 +3179,19 @@ void Sim::vpiChanged(uint32_t obj) {
     }
   }
 }
+
+// After a procedural assign, force, deassign or release (27.33.1: cbAssign, cbForce, ...).
+void Sim::vpiOverride(const Instr& in) {
+  int32_t reason = in.op == SOp::Force ? cbForce : in.op == SOp::Release ? cbRelease : in.op == SOp::ProcAssign ? cbAssign : cbDeassign;
+  Obj* stmt = vpi->stmtHandle(in.node, in.scope);
+  vpi->overrideDone(reason, stmt, vpi->overrideTarget(stmt));
+}
+
+// A disable statement has disabled scope `in.a` (cbDisable).
+void Sim::vpiDisabled(const Instr& in) { vpi->scopeDisabled(in.a, vpi->stmtHandle(in.node, in.scope)); }
+
+// A timing check reported a violation (cbTchkViolation, 27.33.3).
+void Sim::vpiTchkViolation(uint32_t id) { vpi->tchkViolated(id); }
 
 void Sim::vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) {
   const std::vector<std::pair<uint32_t, uint32_t>>& st = codes[code].starts;

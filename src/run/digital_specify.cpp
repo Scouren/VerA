@@ -278,6 +278,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     return;
   }
   p.delayNode = delayNode;
+  p.node = node;   // VPI hook (src/run/digital_vpi.cpp: module path objects)
+  p.condNode = cond;
   if (!pathDelayValues(scope, delayNode, p.delay)) return;
   if (cond) p.cond = bindCondition(scope, cond);
   p.edgeSensitive = edge || dataSource;
@@ -774,6 +776,7 @@ void Sim::timingTimer(uint32_t id, uint64_t gen) {
 
 void Sim::timingViolation(uint32_t id) {
   TimingCheckRt& t = timingChecks[id];
+  if (vpi) vpiTchkViolation(id);
   runTimeWarning(t.node, "timing violation of `" + std::string(tokText(ast.mainToken(NodeId(t.node)))) + "` in " + scopes[t.scope].path + " at time " + std::to_string(now));
   if (t.notifier == kNone32) return;
   // The notifier toggles (15.5, Table 15-13).

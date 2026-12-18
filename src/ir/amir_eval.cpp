@@ -446,6 +446,13 @@ struct AmirMachine::Impl {
           case AOp::CmpGe:
           case AOp::CmpEq:
           case AOp::CmpNe:
+            if (m.body.insts[inst.a].type == Type::String) {   // strings compare by their characters
+              int order = stringOf(inst.a).compare(stringOf(inst.b));
+              val[i] = op == AOp::CmpLt ? order < 0 : op == AOp::CmpLe ? order <= 0 : op == AOp::CmpGt ? order > 0 : op == AOp::CmpGe ? order >= 0 : op == AOp::CmpEq ? order == 0 : order != 0;
+              break;
+            }
+            val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
+            break;
           case AOp::LogAnd:
           case AOp::LogOr:
           case AOp::BitAnd:

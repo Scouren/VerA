@@ -581,6 +581,6 @@ TEST(digital_lowering_verifies) {
 
 TEST(unimplemented_constructs_are_reported_not_miscompiled) {
   // The derivative with respect to the flow of a flow source: that flow is not an unknown of the system.
-  auto c = lowerModel("I(a, b) <+ V(a, b) + ddx(V(a, b), I(a, b));");
+  auto c = lowerModel("I(a, b) <+ V(a, b); $strobe(\"%g\", ddx(V(a, b), I(a, b)));");
   CHECK(hasDiag(*c, DiagId::Unimplemented));
 }

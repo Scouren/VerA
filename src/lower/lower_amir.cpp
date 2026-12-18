@@ -537,14 +537,38 @@ struct Lowering {
     return kNone32;
   }
 
+  bool readsFlowOf(HExprId e, uint32_t pos, uint32_t neg) const {
+    if (!e.valid()) return false;
+    HOp op = h.op(e);
+    if (op == HOp::Flow) return (h.a(e) == pos && h.b(e) == neg) || (h.a(e) == neg && h.b(e) == pos);
+    switch (op) {
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = h.b(e);
+        for (uint32_t i = 0; i < h.extra[x]; ++i)
+          if (readsFlowOf(HExprId(h.extra[x + 1 + i]), pos, neg)) return true;
+        return false;
+      }
+      case HOp::Select: return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e)]), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e) + 1]), pos, neg);
+      case HOp::VarIndex: return readsFlowOf(HExprId(h.b(e)), pos, neg);
+      default:
+        if (info(op).shape == HShape::Unary) return readsFlowOf(HExprId(h.a(e)), pos, neg);
+        if (info(op).shape == HShape::Binary) return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.b(e)), pos, neg);
+        return false;
+    }
+  }
+
   // Which branches have their flow as an unknown of the system (AmirModule::flows): the
-  // ones the module contributes a potential to, and the ones whose flow it reads without
-  // contributing to them at all (LRM 5.4.2: an unassigned branch that is probed for its
-  // flow is a short circuit, and the flow through it is what is read).
+  // ones the module contributes a potential to, the ones whose flow it reads without
+  // contributing to them (a short circuit, LRM 5.4.2), and flow sources whose
+  // contribution reads their own flow (`I(b) <+ g*(V(b) - r*I(b))`): the branch equation
+  // I = contributed is solved with the rest of the system. Other probed flow sources are
+  // read with flow_probe.
   void classifyBranches() {
     struct Use {
       uint32_t pos, neg;
       bool potential = false, flow = false, probed = false;
+      bool implicit = false;   // a flow contribution to it reads its own flow
     };
     std::vector<Use> uses;
     auto use = [&](uint32_t pos, uint32_t neg) -> Use& {
@@ -562,8 +586,15 @@ struct Lowering {
     }
     for (uint32_t e = 0; e < h.exprs.size(); ++e)
       if (h.op(HExprId(e)) == HOp::Flow && !isTarget[e]) use(h.a(HExprId(e)), h.b(HExprId(e))).probed = true;
+    for (uint32_t s = 0; s < h.stmts.size(); ++s) {
+      if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
+      HExprId target(h.stmts.at<HModule::SA>(s));
+      if (h.op(target) != HOp::Flow) continue;
+      Use& u = use(h.a(target), h.b(target));
+      if (readsFlowOf(HExprId(h.stmts.at<HModule::SB>(s)), u.pos, u.neg)) u.implicit = true;
+    }
     for (const Use& u : uses)
-      if (u.potential || (u.probed && !u.flow)) out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
+      if (u.potential || (u.probed && (!u.flow || u.implicit))) out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
   }
 
   // How a display task formats this argument when no conversion says otherwise

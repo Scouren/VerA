@@ -14,6 +14,7 @@
 #include "vams/ast/ast_views.h"
 #include "vams/sema/const_eval.h"
 #include "vams/sim/format.h"
+#include "../vpi/analog_systf.h"   // VPI hook: calls of analog system tasks and functions an application registered
 
 namespace vams {
 namespace {
@@ -1430,6 +1431,90 @@ class Analyzer {
     return errorExpr(n);
   }
 
+  // VPI hook: a call of an analog system task or function a loaded application registered
+  // (Verilog-AMS 12.32; src/vpi/analog_systf.h has the scheme). A function call is its
+  // value; a task enable (`asTask`) is a statement: the call, then each variable argument
+  // takes what the application put on it. Returns the call; `outs` gets the task's
+  // assignments.
+  HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask, std::vector<uint32_t>* outs = nullptr) {
+    uint32_t tok = ast_.mainToken(n);
+    std::string_view name = text(tok);
+    if (u.function == asTask) {
+      if (asTask) c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok)).arg(name).label("registered as an analog system function, called as a task (Verilog-AMS 12.32.1)");
+      else c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok)).arg(name).label("registered as an analog system task, called as a function (Verilog-AMS 12.32.1)");
+      for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
+      return errorExpr(n);
+    }
+    vpi::AnalogSite site;
+    site.systf = u.index;
+    site.function = u.function;
+    site.integer = u.integer;
+    site.name = std::string(name);
+    site.module = str(m_.name);
+    SourceLoc loc = c_.ts.loc(tok);
+    site.line = c_.sm.lineCol(loc).line;
+    site.file = c_.sm.path(c_.sm.fileOf(c_.sm.spelling(loc)));
+    std::vector<uint32_t> ids;
+    std::vector<std::pair<uint32_t, uint32_t>> vars;   // (argument number, variable)
+    bool bad = false;
+    for (uint32_t a : ast_.list(n)) {
+      NodeId an = unwrap(NodeId(a));
+      vpi::AnalogSiteArg arg;
+      for (uint32_t t = ast_.firstToken(an); t <= ast_.lastToken(an) && t != 0; ++t) arg.text += text(t);
+      if (ast_.kind(an) == NodeKind::EmptyArg) {
+        arg.omitted = true;
+        arg.type = vpiOperation;
+        ids.push_back(toReal(intImm(0, an)).v);
+        site.args.push_back(std::move(arg));
+        continue;
+      }
+      HExprId e = expr(an, c);
+      bad = bad || isError(e);
+      if (!bad && m_.type(e) == Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a real or integer value").arg("a string").label("an argument of an analog system task or function is a number");
+        bad = true;
+      }
+      if (bad) continue;
+      arg.integer = m_.type(e) == Type::Integer;
+      switch (m_.op(e)) {
+        case HOp::VarRef:
+          arg.type = arg.integer ? vpiIntegerVar : vpiRealVar;
+          arg.var = str(m_.vars[m_.a(e)].name);
+          vars.emplace_back(static_cast<uint32_t>(site.args.size() + 1), m_.a(e));
+          break;
+        case HOp::Const:
+        case HOp::IntImm: arg.type = vpiConstant; break;
+        case HOp::ParamRef: arg.type = vpiParameter; break;
+        case HOp::Potential:
+        case HOp::Flow:
+        case HOp::PortFlow: arg.type = vpiAccessFunc; break;
+        default: arg.type = vpiOperation; break;
+      }
+      if (auto v = quietConst(e); v && v->isNumeric()) {
+        arg.constant = true;
+        arg.value = v->asReal();
+      }
+      ids.push_back(e.v);
+      site.args.push_back(std::move(arg));
+    }
+    if (bad) return errorExpr(n);
+    uint32_t id = vpi::addAnalogSite(std::move(site));
+    auto callOf = [&](int32_t mode, std::span<const uint32_t> args, Type type) {
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(static_cast<uint32_t>(2 + args.size()));
+      m_.extra.push_back(intImm(static_cast<int32_t>(id), n).v);
+      m_.extra.push_back(intImm(mode, n).v);
+      m_.extra.insert(m_.extra.end(), args.begin(), args.end());
+      return add(HOp::Call, type, static_cast<uint32_t>(Builtin::VpiSystf), x, n);
+    };
+    if (!asTask) return callOf(0, ids, u.integer ? Type::Integer : Type::Real);
+    HExprId call = callOf(-1, ids, Type::Real);
+    if (outs)
+      for (auto [k, var] : vars)
+        outs->push_back(addStmt(HStmtKind::Assign, var, callOf(static_cast<int32_t>(k), {}, m_.vars[var].type).v, 0, n).v);
+    return call;
+  }
+
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
@@ -1441,7 +1526,10 @@ class Analyzer {
         return errorExpr(n);
       }
     }
+    if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
+      if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
     uint32_t b = findBuiltin(name);
+    if (b == static_cast<uint32_t>(Builtin::VpiSystf)) b = kNone32;   // made by userSystf only
     if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
@@ -2707,6 +2795,18 @@ class Analyzer {
       HExprId text = add(HOp::Call, Type::String, fn, x, n);
       return addStmt(HStmtKind::Assign, m_.a(target), text.v, 0, n);
     }
+    if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
+      if (auto u = vpi::findAnalogSystf(name)) {
+        std::vector<uint32_t> outs;
+        HExprId value = userSystf(call, *u, c, true, &outs);
+        if (isError(value)) return err();
+        std::vector<uint32_t> ids{addStmt(HStmtKind::Assign, hiddenVar(Type::Real, n, c.function), value.v, 0, n).v};
+        ids.insert(ids.end(), outs.begin(), outs.end());
+        uint32_t x = static_cast<uint32_t>(m_.extra.size());
+        m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+        m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+        return addStmt(HStmtKind::Block, x, 0, 0, n);
+      }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");

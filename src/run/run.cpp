@@ -8,6 +8,15 @@
 
 namespace vams {
 
+bool loadVpiApplications(const Options& options, std::string& err) {
+  vpi::Vpi& v = vpi::Vpi::get();
+  if (v.active()) return true;
+  v.argv = {"vamsc"};
+  for (const std::string& i : options.inputs) v.argv.push_back(i);
+  std::fflush(stdout);
+  return v.load(options.vpi, err);
+}
+
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
   if (c.mixed) return mixed::runMixedDesign(c, options, out, err);   // a split mixed-signal design (src/mixed)
@@ -62,11 +71,9 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;
   if (!c.options.vpi.empty()) {
-    vpi::Vpi& v = vpi::Vpi::get();
-    v.argv = {"vamsc"};
-    for (const std::string& i : c.options.inputs) v.argv.push_back(i);
-    if (!v.load(c.options.vpi, err)) return kRunUsage;
-    vpiHost = vpi::makeAnalogHost();
+    if (!loadVpiApplications(c.options, err)) return kRunUsage;
+    device.machine().trace = true;   // the VPI reads the flows of branches from the contributions
+    vpiHost = vpi::makeAnalogHost(c, top, &device);
     ro.observer = vpiHost.get();
   }
   if (ro.title.empty()) ro.title = std::filesystem::path(c.options.inputs[0]).stem().string();

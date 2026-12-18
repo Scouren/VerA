@@ -21,6 +21,7 @@
 // value through a TokenPatch, applied after resolveTokens.
 #pragma once
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace vams {
@@ -29,6 +30,17 @@ struct TokenValues;
 }  // namespace vams
 
 namespace vams::hier {
+
+// A module instance of the flattened hierarchy, kept for the VPI (src/vpi/analog_host.cpp):
+// its hierarchical name, its module, its parent (an index into the same list; kNone for a
+// top) and where its module is written (the flat tokens keep their source locations, so
+// what the flat module has from this instance can be found).
+struct FlatInstance {
+  std::string path, module;
+  uint32_t parent = UINT32_MAX;
+  uint32_t file = 0, begin = 0, end = 0;   // FileId and the offsets of the module declaration
+  uint32_t line = 0;                       // of the instantiation (of the module, for a top)
+};
 
 struct TokenPatch {
   uint32_t tok = 0;

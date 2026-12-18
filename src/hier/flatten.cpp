@@ -2448,6 +2448,29 @@ void flatten(Compilation& c) {
         if (dg.severity >= Severity::Error) c.diags.append({dg});
       return;
     }
+    // VPI hook: the instances, for the VPI's object model of an analog run.
+    c.flatInstances.clear();
+    std::unordered_map<uint32_t, uint32_t> index;   // scope -> flatInstances index
+    const elab::Design& d = el.design;
+    for (uint32_t i = 0; i < d.scopes.size(); ++i) {
+      const elab::Scope& sc = d.scopes[i];
+      if (sc.kind != elab::ScopeKind::Module || !sc.defNode || c.ast.kind(NodeId(sc.defNode)) != NodeKind::Module) continue;
+      FlatInstance fi;
+      fi.path = sc.path;
+      fi.module = std::string(c.strings.str(sc.moduleName));
+      for (uint32_t up = sc.parent; up != kNone32; up = d.scopes[up].parent)
+        if (auto it = index.find(up); it != index.end()) {
+          fi.parent = it->second;
+          break;
+        }
+      SourceLoc b = c.sm.spelling(c.tokens.loc(c.ast.firstToken(NodeId(sc.defNode)))), e = c.sm.spelling(c.tokens.loc(c.ast.lastToken(NodeId(sc.defNode))));
+      fi.file = c.sm.fileOf(b).v;
+      fi.begin = c.sm.offsetOf(b);
+      fi.end = c.sm.offsetOf(e);
+      fi.line = c.sm.lineCol(c.tokens.loc(sc.instNode ? c.ast.firstToken(NodeId(sc.instNode)) : c.ast.firstToken(NodeId(sc.defNode)))).line;
+      index[i] = static_cast<uint32_t>(c.flatInstances.size());
+      c.flatInstances.push_back(std::move(fi));
+    }
   }
   c.tokens = std::move(flat);
   c.tokenPatches = std::move(patches);

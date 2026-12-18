@@ -393,8 +393,7 @@ frequency and vpi_get_analog_value() real and imaginary parts (tests/vpi/ac.c). 
 flow of a branch that is no unknown reads 0 in a small-signal point.
 
 Open: analog event arrays (`-> ev[k]`, `@(ev[k])`) need a per-element trigger in
-`DigitalHalf::trigger` (src/dig, back end) and in the split's `$mxe` links; wide (64-bit)
-integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.
+`DigitalHalf::trigger` (src/dig, back end) and in the split's `$mxe` links.
 
 ## `begin_keywords in Verilog-A/AMS files; preprocessor and lexical rules
 
@@ -449,3 +448,31 @@ In Verilog-AMS (not Verilog-A) `casex`/`casez` are accepted in analog code. A la
 based literal with don't-care digits (z and ?; in casex also x) compares `(selector & care)
 == value` (`wildcardLabel`); the selector must then be an integer (VA0308); a casez label
 with an x digit never matches; other labels compare as in `case`. tests/run/casez.vams.
+
+## Integers wider than 32 bits (Type::Long)
+
+* `Type::Long` (base/types.h; ConstValue::wide, InternPool Tag::Long): AMIR values hold the
+  64 bits in their double slot; ops in lang-analog.md "For the back end" (`cvt`, `bitcast`,
+  `shl`, `lshr`, `ashr`, the arithmetic ops of type Long). HIR: `Cvt`, `Bitcast`, `Shl`,
+  `Shr`, `AShr`, `LongNorm` (a = operand, b = width | 0x10000 signed: the low bits,
+  extended; no-op from 64 bits on).
+* Sema: an integer expression has a shape (width, signedness; `shapeOf`). A sized literal
+  of more than 32 bits (up to 128 bits held as 64 bits sign-extended; others VA0902), an
+  unsized decimal beyond 2^32 (2147483648 .. 4294967295 stay 32-bit), an untyped parameter
+  with such a default (`HParam::longShape`) are Long. An operation with a Long operand is
+  computed at the larger width, each operand extended from its own width (zero-extended
+  unless both are signed; an unsized number always sign-extends), bottom-up as the suite's
+  model has it; the result is reduced to the width (`LongNorm`). Unsigned comparisons of
+  64 bits and more flip the sign bits. Assignment to an integer keeps the low 32 bits;
+  conversion to real is exact up to rounding (unsigned 64-bit values are not negative).
+  Constant Long expressions without parameters fold (`fold`).
+* `$realtobits(r)` (64 bits, unsigned), `$bitstoreal(i)` (LRM 9.11); `$clog2` takes its
+  argument as an unsigned number of its own width (`$clog2(4'shf)` is 4; a Long one by a
+  binary search of its bit length). `%s` of a Long is refused unless its width is known
+  where it is written (a sized literal, a localparam of one, a choice of two of one width:
+  the suite's E0819 fixtures), and `$clog2` of Long arithmetic is VA0902 (E0893).
+* Parameter defaults: a real converted to an integer parameter is rounded and keeps its
+  low 32 bits (constant: folded; dependent on parameters: `cvt` through Long at set-up).
+* The back end refuses Long (known_via_*.txt, tests/exe_vs_run.known).
+* Open: four-state digits (`4'hx`), sub-32-bit widths in arithmetic (`4'hf + 4'h1`
+  outside `$clog2`), IEEE context propagation into operands, unsigned 64-bit division.

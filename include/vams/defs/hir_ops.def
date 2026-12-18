@@ -45,4 +45,13 @@ HOP(VarIndex,  "index",     Special, None_,     None_)     // a = VarId of an ar
 HOP(UserCall,  "user-call", Special, None_,     None_)     // a = index into HModule::functions, b = extra -> [n, args...]
 HOP(Select,    "select",    Special, None_,     None_)     // a = condition, b = extra -> (then, else)
 HOP(Call,      "call",      Special, None_,     None_)     // a = BuiltinId, b = extra -> [n, args...]
+// Type::Long (integers wider than 32 bits; lang-analog.md "For the back end"). Sema gives a
+// Long expression a width and a signedness (LongNorm records them); Add ... BitXor, Neg,
+// BitNot, LogNot and the comparisons of type Long take Long operands.
+HOP(Cvt,       "cvt",       Unary,   Cvt,       None_)     // a's value in this type: Integer <-> Long <-> Real
+HOP(Bitcast,   "bitcast",   Unary,   Bitcast,   None_)     // Real <-> Long, the same 64 bits ($realtobits, $bitstoreal)
+HOP(Shl,       "shl",       Binary,  Shl,       None_)     // Long << Long count
+HOP(Shr,       "lshr",      Binary,  LShr,      None_)     // Long >> Long count, zeros in
+HOP(AShr,      "ashr",      Binary,  AShr,      None_)     // Long >>> Long count, the sign in
+HOP(LongNorm,  "norm",      Special, None_,     None_)     // a = Long operand, b = width | 0x10000 if signed: the low `width` bits, extended by the signedness (no-op from 64 bits on)
 #undef HOP

@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 #include "vams/ast/ast_views.h"
+#include "vams/base/int_semantics.h"
 #include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
 #include "vams/sim/format.h"
@@ -715,7 +716,7 @@ class Analyzer {
   // ---- type conversion ------------------------------------------------------------------
   bool numeric(HExprId e) {
     Type t = m_.type(e);
-    if (t == Type::Real || t == Type::Integer) return true;
+    if (t == Type::Real || t == Type::Integer || t == Type::Long) return true;
     if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(aType(t)).label("this is not numeric");
     return false;
   }
@@ -734,10 +735,16 @@ class Analyzer {
     e = literalAsInt(e);
     if (m_.type(e) == Type::Real || isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
+    if (m_.type(e) == Type::Long) return longToReal(e);
     return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
   }
   HExprId toInt(HExprId e) {
     e = literalAsInt(e);
+    if (paramInit_ && m_.type(e) == Type::Real && !usesParam(e) && isConstant(e))   // a parameter's value: rounded, its low 32 bits (the suite's model)
+      if (auto v = quietConst(e); v && v->type == Type::Real) return intImm(static_cast<int32_t>(wrapInt32(realToInt64(v->r))), m_.nodeOf(e));
+    if (paramInit_ && m_.type(e) == Type::Real && usesParam(e))   // the same at set-up time: through 64 bits
+      return add(HOp::Cvt, Type::Integer, add(HOp::Cvt, Type::Long, e.v, 0, m_.nodeOf(e)).v, 0, m_.nodeOf(e));
+    if (m_.type(e) == Type::Long) return fold(add(HOp::Cvt, Type::Integer, e.v, 0, m_.nodeOf(e)));   // the low 32 bits
     if (m_.type(e) == Type::Integer || isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
     return add(HOp::RealToInt, Type::Integer, e.v, 0, m_.nodeOf(e));
@@ -748,6 +755,151 @@ class Analyzer {
     if (m_.type(e) == t || isError(e)) return e;
     c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(aType(t)).arg(aType(m_.type(e)));
     return errorExpr(m_.nodeOf(e));
+  }
+
+  // ---- integers wider than 32 bits (Type::Long) ---------------------------------------------
+  // An integer expression has a width and a signedness (IEEE 1364 5.4.1, 5.5.1): a shape,
+  // width | kSignedShape. Integer-typed expressions are at most 32 bits (their values
+  // the 32-bit two's complement); an operation with an operand wider than that is
+  // computed in Type::Long, at the larger width: each operand is extended to it by its
+  // own width (sign-extended when both operands are signed, else zero-extended), and
+  // the result is reduced to the width (LongNorm). Operands are sized bottom-up, as the
+  // suite's model has it: `(a << k) == 40'h0FFFFFFFF0` shifts the 32-bit `a` first.
+  static constexpr uint32_t kSignedShape = 0x10000;
+  static constexpr uint32_t kComputedShape = 0x20000;   // on a Long Const: folded from an expression (not a literal)
+  static constexpr uint32_t kUnsizedShape = 0x40000;    // an unsized number (and its negation): sign-extended into any width
+  static constexpr uint32_t kArithShape = 0x80000;      // on a Long Const: folded from arithmetic (+ - * / % ** unary -)
+  // Does a Long expression compute with arithmetic (not only bitwise operators, shifts,
+  // comparisons and literals)?
+  bool longArith(HExprId e) const {
+    if (m_.type(e) != Type::Long) return false;
+    switch (m_.op(e)) {
+      case HOp::Const: return (m_.b(e) & kArithShape) != 0;
+      case HOp::ParamRef: return m_.params[m_.a(e)].init.valid() && longArith(m_.params[m_.a(e)].init);
+      case HOp::Select: return longArith(HExprId(m_.extra[m_.b(e)])) || longArith(HExprId(m_.extra[m_.b(e) + 1]));
+      case HOp::LongNorm: return longArith(HExprId(m_.a(e)));
+      case HOp::Add:
+      case HOp::Sub:
+      case HOp::Mul:
+      case HOp::Div:
+      case HOp::Mod:
+      case HOp::Pow:
+      case HOp::Neg: return true;
+      case HOp::Cvt:
+      case HOp::Bitcast: return false;
+      default: return longArith(HExprId(m_.a(e))) || (info(m_.op(e)).shape == HShape::Binary && longArith(HExprId(m_.b(e))));
+    }
+  }
+  uint32_t shapeOf(HExprId e) const {
+    auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & (kSignedShape | kUnsizedShape)); };
+    switch (m_.type(e)) {
+      case Type::Integer:
+        switch (m_.op(e)) {
+          case HOp::IntImm: return m_.b(e) ? (m_.b(e) & 0xff) | ((m_.b(e) & 0x100) ? kSignedShape : 0) : 32 | kSignedShape;
+          case HOp::CmpLt:
+          case HOp::CmpLe:
+          case HOp::CmpGt:
+          case HOp::CmpGe:
+          case HOp::CmpEq:
+          case HOp::CmpNe:
+          case HOp::LogAnd:
+          case HOp::LogOr:
+          case HOp::LogNot: return 1;
+          case HOp::Cvt: return m_.type(HExprId(m_.a(e))) == Type::Long && isComparison(m_.op(HExprId(m_.a(e)))) ? 1 : 32 | kSignedShape;
+          case HOp::Select: return combine(shapeOf(HExprId(m_.extra[m_.b(e)])), shapeOf(HExprId(m_.extra[m_.b(e) + 1])));
+          case HOp::Add:
+          case HOp::Sub:
+          case HOp::Mul:
+          case HOp::Div:
+          case HOp::Mod:
+          case HOp::BitAnd:
+          case HOp::BitOr:
+          case HOp::BitXor: return combine(shapeOf(HExprId(m_.a(e))), shapeOf(HExprId(m_.b(e))));
+          case HOp::Neg:
+          case HOp::BitNot: return shapeOf(HExprId(m_.a(e)));
+          case HOp::Const: return 32 | kSignedShape | kUnsizedShape;
+          default: return 32 | kSignedShape;
+        }
+      case Type::Long:
+        switch (m_.op(e)) {
+          case HOp::LongNorm:
+          case HOp::Const: return m_.b(e) ? m_.b(e) & (0xffff | kSignedShape) : 64 | kSignedShape;
+          case HOp::ParamRef: return m_.params[m_.a(e)].longShape ? m_.params[m_.a(e)].longShape : 64 | kSignedShape;
+          case HOp::Select: return combine(shapeOf(HExprId(m_.extra[m_.b(e)])), shapeOf(HExprId(m_.extra[m_.b(e) + 1])));
+          case HOp::Bitcast: return 64;
+          default: return 64 | kSignedShape;
+        }
+      default: return 32 | kSignedShape;
+    }
+  }
+  static bool isComparison(HOp op) {
+    return op == HOp::CmpLt || op == HOp::CmpLe || op == HOp::CmpGt || op == HOp::CmpGe || op == HOp::CmpEq || op == HOp::CmpNe || op == HOp::LogNot;
+  }
+  bool integral(HExprId e) const { return m_.type(e) == Type::Integer || m_.type(e) == Type::Long; }
+  // A Long expression of constants only (no parameter: a card may change those) becomes its value.
+  HExprId fold(HExprId e) {
+    if (isError(e) || usesParam(e) || !isConstant(e)) return e;
+    auto r = evalConst(m_, e, paramValues_, c_.pool);
+    if (!r) return e;
+    if (m_.type(e) == Type::Long) return add(HOp::Const, Type::Long, c_.pool.getLong(r->i).v, shapeOf(e) | kComputedShape | (longArith(e) ? kArithShape : 0), m_.nodeOf(e));
+    if (m_.type(e) == Type::Integer && r->type == Type::Integer && r->i == wrapInt32(r->i) && m_.op(e) == HOp::Cvt) return intImm(static_cast<int32_t>(r->i), m_.nodeOf(e));
+    if (m_.type(e) == Type::Real && r->type == Type::Real) return realImm(r->r, m_.nodeOf(e));
+    return e;
+  }
+  HExprId longConst(int64_t v, uint32_t shape, NodeId n) { return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n); }
+  HExprId norm(HExprId e, uint32_t shape) { return fold(add(HOp::LongNorm, Type::Long, e.v, shape, m_.nodeOf(e))); }
+  // An integer expression (Integer or Long) as a Long of the shape `to`: extended from its
+  // own width by the target's signedness.
+  HExprId toLong(HExprId e, uint32_t to) {
+    if (isError(e)) return e;
+    uint32_t from = shapeOf(e), w = from & 0xffff;
+    HExprId x = m_.type(e) == Type::Long ? e : fold(add(HOp::Cvt, Type::Long, e.v, 0, m_.nodeOf(e)));
+    if (!(to & kSignedShape) && (from & kSignedShape) && !(from & kUnsizedShape) && w < 64) return norm(x, w);   // zero-extended
+    return x;
+  }
+  // Long -> real: signed, or (an unsigned value of 64 bits or more) with 2^64 added to a negative one.
+  HExprId longToReal(HExprId e) {
+    NodeId n = m_.nodeOf(e);
+    HExprId r = fold(add(HOp::Cvt, Type::Real, e.v, 0, n));
+    uint32_t shape = shapeOf(e);
+    if ((shape & kSignedShape) || (shape & 0xffff) < 64) return r;
+    HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, e.v, longConst(0, 64 | kSignedShape, n).v, n).v, 0, n));
+    return fold(select(negative, add(HOp::Add, Type::Real, r.v, realImm(18446744073709551616.0, n).v, n), r, Type::Real, n));
+  }
+  // `x != 0` of a Long, as an Integer.
+  HExprId longTruth(HExprId e) {
+    NodeId n = m_.nodeOf(e);
+    return fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, e.v, longConst(0, 64 | kSignedShape, n).v, n).v, 0, n));
+  }
+  // A binary operation with a Long operand (both operands integers).
+  HExprId longBinary(HOp op, HExprId l, HExprId r, NodeId n) {
+    if (op == HOp::LogAnd || op == HOp::LogOr) {
+      l = m_.type(l) == Type::Long ? longTruth(l) : l;
+      r = m_.type(r) == Type::Long ? longTruth(r) : r;
+      return add(op, Type::Integer, l.v, r.v, n);
+    }
+    uint32_t sl = shapeOf(l), sr = shapeOf(r);
+    uint32_t shape = std::max(sl & 0xffff, sr & 0xffff) | (sl & sr & kSignedShape);   // a result is sized
+    HExprId x = toLong(l, shape), y = toLong(r, shape);
+    if (isError(x) || isError(y)) return errorExpr(n);
+    if (isComparison(op)) {
+      if (!(shape & kSignedShape) && (shape & 0xffff) >= 64 && op != HOp::CmpEq && op != HOp::CmpNe) {   // unsigned order: flip the sign bits
+        HExprId flip = longConst(INT64_MIN, 64 | kSignedShape, n);
+        x = fold(add(HOp::BitXor, Type::Long, x.v, flip.v, n));
+        y = fold(add(HOp::BitXor, Type::Long, y.v, flip.v, n));
+      }
+      return fold(add(HOp::Cvt, Type::Integer, add(op, Type::Long, x.v, y.v, n).v, 0, n));
+    }
+    return norm(add(op, Type::Long, x.v, y.v, n), shape);
+  }
+  // A shift whose shifted operand is Long (the result has its shape) or whose count is.
+  HExprId longShift(TK tok, HExprId l, HExprId r, NodeId n) {
+    if (m_.type(l) != Type::Long) l = toLong(l, shapeOf(l));
+    uint32_t shape = shapeOf(l), w = shape & 0xffff;
+    HExprId count = toLong(r, 64);   // the count is unsigned
+    HOp op = tok == TK::Shl || tok == TK::AShl ? HOp::Shl : tok == TK::AShr && (shape & kSignedShape) ? HOp::AShr : HOp::Shr;
+    if (op == HOp::Shr && (shape & kSignedShape) && w < 64) l = norm(l, w);   // the bits of the width, zeros shifted in
+    return norm(add(op, Type::Long, l.v, count.v, n), shape);
   }
 
   // True if the expression depends only on literals, parameters and pure math.
@@ -788,7 +940,13 @@ class Analyzer {
     n = unwrap(n);
     switch (ast_.kind(n)) {
       // Literal values were interned by resolveTokens; here they are a table read.
-      case NodeKind::IntLit: return add(HOp::Const, Type::Integer, c_.values.value[ast_.mainToken(n)], 0, n);
+      case NodeKind::IntLit: {   // beyond 32 bits: a 64-bit signed integer (1364 3.5.1: an unsized number has at least 32)
+        uint32_t id = c_.values.value[ast_.mainToken(n)];
+        ConstValue v = c_.pool.value(InternId(id));
+        // 2147483648 .. 4294967295 stay 32-bit (`-2147483648` is the smallest integer)
+        if (v.type == Type::Long || (v.type == Type::Integer && (v.i < INT32_MIN || v.i > static_cast<int64_t>(UINT32_MAX)))) return longConst(v.i, 64 | kSignedShape, n);
+        return add(HOp::Const, Type::Integer, id, 0, n);
+      }
       case NodeKind::RealLit: return add(HOp::Const, Type::Real, c_.values.value[ast_.mainToken(n)], 0, n);
       case NodeKind::InfLit: return add(HOp::Const, Type::Real, c_.values.inf.v, 0, n);
       case NodeKind::StringLit: return add(HOp::Const, Type::String, c_.values.value[ast_.mainToken(n)], 0, n);
@@ -802,6 +960,10 @@ class Analyzer {
         }
         HExprId x = expr(ast_.lhsNode(n), c);
         if (isError(x) || !numeric(x)) return errorExpr(n);
+        if (m_.type(x) == Type::Long) {
+          if (op == HOp::LogNot) return fold(add(HOp::Cvt, Type::Integer, add(HOp::LogNot, Type::Long, x.v, 0, n).v, 0, n));
+          return norm(add(op, Type::Long, x.v, 0, n), shapeOf(x));
+        }
         if (op == HOp::BitNot) x = requireInt(x);
         if (isError(x)) return errorExpr(n);
         return add(op, op == HOp::Neg ? m_.type(x) : Type::Integer, x.v, 0, n);
@@ -820,8 +982,15 @@ class Analyzer {
         if (auto v = quietConst(cond); v && v->isNumeric()) (v->asReal() != 0.0 ? elseC : thenC).dead = true;
         HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), thenC), b = expr(ast_.pairSecond(ast_.rhs(n)), elseC);
         if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
+        if (m_.type(cond) == Type::Long) cond = longTruth(cond);
         Type t = m_.type(a);
-        if (m_.type(a) != m_.type(b)) {   // a real and an integer: real (two strings stay strings)
+        if ((m_.type(a) == Type::Long || m_.type(b) == Type::Long) && integral(a) && integral(b)) {   // the wider shape (1364 5.4.1)
+          uint32_t sa = shapeOf(a), sb = shapeOf(b);
+          uint32_t shape = std::max(sa & 0xffff, sb & 0xffff) | (sa & sb & kSignedShape);
+          a = toLong(a, shape);
+          b = toLong(b, shape);
+          t = Type::Long;
+        } else if (m_.type(a) != m_.type(b)) {   // a real and an integer: real (two strings stay strings)
           a = toReal(a);
           b = toReal(b);
           t = Type::Real;
@@ -848,8 +1017,9 @@ class Analyzer {
           base = bc == 'h' ? 16 : bc == 'd' ? 10 : bc == 'o' ? 8 : bc == 'b' ? 2 : 0;
           ++at;
         }
-        uint64_t value = 0;
-        bool wide = false;
+        // The digits as a 128-bit number; beyond that only the low bits are kept (1364 3.5.1).
+        unsigned __int128 value = 0;
+        bool wide = false;   // digits beyond 128 bits
         bool ok = base != 0 && at < lit.size();
         for (; ok && at < lit.size(); ++at) {
           char ch = lit[at];
@@ -857,8 +1027,8 @@ class Analyzer {
           int d = ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : 99;
           if (d >= base) ok = false;   // x, z, ?: four-state values are the digital track's
           else {
-            if (value > (uint64_t(1) << 56)) wide = true;   // more than 64 bits of digits: the low ones are kept (1364 3.5.1)
-            value = value * static_cast<uint64_t>(base) + static_cast<uint64_t>(d);
+            if (value > (~static_cast<unsigned __int128>(0) - static_cast<unsigned>(d)) / static_cast<unsigned>(base)) wide = true;
+            value = value * static_cast<unsigned>(base) + static_cast<unsigned>(d);
           }
         }
         uint32_t bits = 32;
@@ -866,13 +1036,26 @@ class Analyzer {
           std::string_view size = text(ast_.lhs(n));
           bits = 0;
           for (char ch : size)
-            if (ch >= '0' && ch <= '9' && bits < 1000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
+            if (ch >= '0' && ch <= '9' && bits < 100000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
         }
-        // Wider than 32 bits: only a small value keeps its meaning in the 32-bit
-        // integers of the analog context. EXTEND: wider literals, four-state digits, digital vectors
-        if (bits < 64) value &= (uint64_t(1) << bits) - 1;
-        if (bits > 32 && (wide || value >= (uint64_t(1) << 16))) ok = false;   // small values only: wide arithmetic is not modelled
-        if (!ok || bits == 0 || c.mode == Ctx::Digital) {
+        if (bits < 128) value &= (static_cast<unsigned __int128>(1) << bits) - 1;
+        if (ok && bits > 32 && bits <= 0xffff && c.mode != Ctx::Digital) {
+          // Wider than 32 bits: a Long of this width. A value wider than 64 bits is held
+          // as 64 bits sign-extended, so its bits above 63 must all equal bit 63 (with the
+          // literal's own sign bit at bits - 1): EXTEND: integers of more than 64 bits.
+          int64_t low = static_cast<int64_t>(static_cast<uint64_t>(value));
+          if (bits < 64 && isSigned && (static_cast<uint64_t>(low) >> (bits - 1)) & 1) low |= static_cast<int64_t>(~((uint64_t(1) << bits) - 1));
+          bool fits = bits <= 64;
+          if (!fits && !wide && bits <= 128) {
+            unsigned __int128 extended = static_cast<unsigned __int128>(static_cast<__int128>(low));
+            if (bits < 128) extended &= (static_cast<unsigned __int128>(1) << bits) - 1;
+            bool topSet = bits <= 128 && ((value >> (bits - 1)) & 1) != 0;
+            fits = extended == value && (isSigned || !topSet) && (low >= 0 || isSigned);
+          }
+          if (fits) return longConst(low, bits | (isSigned ? kSignedShape : 0), n);
+          ok = false;
+        }
+        if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {
           unimplemented(n);
           return errorExpr(n);
         }
@@ -1207,6 +1390,7 @@ class Analyzer {
   }
 
   HExprId requireInt(HExprId e) {
+    if (m_.type(e) == Type::Long) return toInt(e);
     if (m_.type(e) == Type::Integer || isError(e)) return e;
     c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(aType(m_.type(e))).label("bitwise operators need integer operands");
     return errorExpr(m_.nodeOf(e));
@@ -1241,7 +1425,15 @@ class Analyzer {
         return errorExpr(n);
       }
       if (!numeric(l) || !numeric(r)) return errorExpr(n);
+      if (m_.type(l) == Type::Long || m_.type(r) == Type::Long) return longBinary(tok == TK::CaseEq ? HOp::CmpEq : HOp::CmpNe, l, r, n);
       return add(tok == TK::CaseEq ? HOp::CmpEq : HOp::CmpNe, Type::Integer, l.v, r.v, n);
+    }
+    if ((m_.type(l) == Type::Long || m_.type(r) == Type::Long) && integral(l) && integral(r)) {
+      if (tok == TK::TildeCaret || tok == TK::CaretTilde) {
+        HExprId x = longBinary(HOp::BitXor, l, r, n);
+        return norm(add(HOp::BitNot, Type::Long, x.v, 0, n), shapeOf(x));
+      }
+      return longShift(tok, l, r, n);
     }
     auto needInt = [&](HExprId e, const char* what) {
       if (isError(e) || m_.type(e) == Type::Integer) return e;
@@ -1317,6 +1509,16 @@ class Analyzer {
       l = literalAsInt(l);
       r = literalAsInt(r);
     }
+    if ((m_.type(l) == Type::Long || m_.type(r) == Type::Long) && integral(l) && integral(r)) {
+      if ((op == HOp::Mod || op == HOp::Div) && c.mode == Ctx::Analog && !c.dead && !usesParam(r))
+        if (auto d = quietConst(r); d && d->isNumeric() && d->i == 0) {
+          c_.diags.report(DiagId::ConstDivByZero, span(ast_.rhsNode(n))).label(op == HOp::Mod ? "the modulus is 0" : "the divisor is 0");
+          return errorExpr(n);
+        }
+      return longBinary(op, l, r, n);
+    }
+    if ((op == HOp::LogAnd || op == HOp::LogOr) && (m_.type(l) == Type::Long || m_.type(r) == Type::Long))
+      return longBinary(op, m_.type(l) == Type::Long ? l : l, r, n);
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
       l = requireInt(l);
       r = requireInt(r);
@@ -1653,6 +1855,25 @@ class Analyzer {
     return realImm(0.0, n);
   }
 
+  // $realtobits(r): the 64 bits of a real as an unsigned 64-bit integer; $bitstoreal(b): the
+  // real of those bits (LRM 9.11, 1364 17.8). An integer argument of $bitstoreal is extended.
+  HExprId bitsCall(NodeId n, bool toBits, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    if (args.size() != 1) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(text(ast_.mainToken(n))).arg("1").arg(static_cast<long long>(args.size())).label("wrong number of arguments");
+      for (uint32_t a : args) expr(NodeId(a), c);
+      return errorExpr(n);
+    }
+    HExprId e = literalAsInt(expr(NodeId(args[0]), c));
+    if (isError(e) || !numeric(e)) return errorExpr(n);
+    if (toBits) return fold(add(HOp::Bitcast, Type::Long, toReal(e).v, 0, n));
+    if (m_.type(e) == Type::Real) {
+      c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(args[0]))).arg("an integer").arg("a real").label("the argument of `$bitstoreal` is a bit pattern");
+      return errorExpr(n);
+    }
+    return fold(add(HOp::Bitcast, Type::Real, toLong(e, 64).v, 0, n));
+  }
+
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
@@ -1672,6 +1893,7 @@ class Analyzer {
     }
     if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
+    if (c_.ts.kind(tok) == TK::SystemIdentifier && (name == "$realtobits" || name == "$bitstoreal") && c.mode != Ctx::Digital) return bitsCall(n, name == "$realtobits", c);
     uint32_t b = findBuiltin(name);
     if (b == static_cast<uint32_t>(Builtin::VpiSystf)) b = kNone32;   // made by userSystf only
     if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
@@ -2402,6 +2624,47 @@ class Analyzer {
     return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Limit), x, n);
   }
 
+  // $clog2(n) (LRM 9.14, 1364 17.11.1): the argument is an unsigned number of its own
+  // width (`$clog2(4'shf)` is 4); a Long one is reduced to its bit length exactly.
+  HExprId clog2Call(NodeId n, Ctx& c) {
+    NodeId an(ast_.list(n)[0]);
+    HExprId e = literalAsInt(expr(an, c));
+    if (isError(e)) return errorExpr(n);
+    if (!numeric(e)) return errorExpr(n);
+    if (m_.type(e) == Type::Real) {
+      c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg("a real").label("argument 1 of `$clog2` is an integer");
+      return errorExpr(n);
+    }
+    uint32_t shape = shapeOf(e), w = shape & 0xffff;
+    if (m_.type(e) == Type::Integer) {
+      if (w < 32) e = fold(add(HOp::BitAnd, Type::Integer, e.v, intImm(static_cast<int32_t>((1u << w) - 1), n).v, n));
+      return fold(call1(Builtin::Clog2, e, Type::Integer, n));
+    }
+    if (longArith(e)) {   // the suite's E0893 limit: see docs/notes/analog3.md
+      c_.diags.report(DiagId::Unimplemented, span(an)).arg("`$clog2` of arithmetic wider than 32 bits").label("a sum, difference, product or quotient of more than 32 bits")
+          .help("only literals, parameters and bitwise operations wider than 32 bits are taken by `$clog2`");
+      return errorExpr(n);
+    }
+    // A Long: v = n - 1 as an unsigned number of 64 bits; the result is its bit length
+    // (binary search over halves), or the width for a value wider than 64 bits whose
+    // held bits are negative (its high bits are ones).
+    HExprId u = toLong(e, w);   // zero-extended
+    HExprId one = longConst(1, 64, n), zero = longConst(0, 64, n);
+    auto cmpNe = [&](HExprId x, HExprId y) { return fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, x.v, y.v, n).v, 0, n)); };
+    HExprId v = fold(select(cmpNe(u, zero), fold(add(HOp::Sub, Type::Long, u.v, one.v, n)), zero, Type::Long, n));
+    HExprId count = intImm(0, n);
+    for (int k : {32, 16, 8, 4, 2, 1}) {
+      HExprId shifted = fold(add(HOp::Shr, Type::Long, v.v, longConst(k, 64, n).v, n));
+      HExprId t = cmpNe(shifted, zero);
+      v = fold(select(t, shifted, v, Type::Long, n));
+      count = fold(select(t, fold(add(HOp::Add, Type::Integer, count.v, intImm(k, n).v, n)), count, Type::Integer, n));
+    }
+    HExprId bits = fold(add(HOp::Add, Type::Integer, count.v, cmpNe(v, zero).v, n));
+    if (w <= 64) return bits;
+    HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, u.v, zero.v, n).v, 0, n));
+    return fold(select(negative, intImm(static_cast<int32_t>(w), n), bits, Type::Integer, n));
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     if (b == Builtin::Limit && ast_.list(n).size() >= 2)
       if (NodeId fn = unwrap(NodeId(ast_.list(n)[1])); ast_.kind(fn) == NodeKind::Ident)
@@ -2410,6 +2673,7 @@ class Analyzer {
     if (b == Builtin::Simprobe) return simprobeCall(n, c);
     if (b == Builtin::TableModel) return tableModelCall(n, c);
     if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
+    if (b == Builtin::Clog2 && ast_.list(n).size() == 1 && c.mode != Ctx::Digital) return clog2Call(n, c);
     const BuiltinInfo& bi = info(b);
     uint32_t tok = ast_.mainToken(n);
     std::span<const uint32_t> args = ast_.list(n);
@@ -3723,6 +3987,14 @@ class Analyzer {
         if (spec.isReal() && t == Type::String) need = "a number";
         else if (spec.conversion == 'c' && t == Type::String) need = "an integer character code";
         else if (spec.conversion == 's' && t == Type::Real) need = "a string";
+        else if ((spec.conversion == 's' || spec.conversion == 'S') && t == Type::Long && !knownWidth(operand)) {
+          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg("the bytes of a number of a known width")
+              .arg("an integer wider than 32 bits computed by an expression (or a parameter an instance may override)")
+              .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string")
+              .help("give it a sized literal or a localparam");
+          ok = false;
+          continue;
+        }
         if (need) {   // LRM 9.4.3
           c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(aType(t))
               .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string");
@@ -4139,6 +4411,23 @@ class Analyzer {
     }
   }
 
+  bool localGroup_ = false;   // paramDecl: the group is `localparam`
+  bool paramInit_ = false;    // paramDecl: converting a parameter's default
+  // `%s` of an integer wider than 32 bits shows its bytes, so its width must be known where
+  // it is written: a sized literal, a localparam of one, or a choice of two such of one
+  // width. Arithmetic on it, or a parameter that a card can override, is refused (the
+  // suite's E0819 fixtures).
+  bool knownWidth(HExprId e) const {
+    switch (m_.op(e)) {
+      case HOp::Const: return !(m_.b(e) & kComputedShape);
+      case HOp::ParamRef: return m_.params[m_.a(e)].local && m_.params[m_.a(e)].init.valid() && knownWidth(m_.params[m_.a(e)].init);
+      case HOp::Select: {
+        HExprId x(m_.extra[m_.b(e)]), y(m_.extra[m_.b(e) + 1]);
+        return knownWidth(x) && knownWidth(y) && shapeOf(x) == shapeOf(y);
+      }
+      default: return false;
+    }
+  }
   void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();
@@ -4206,6 +4495,8 @@ class Analyzer {
         init = errorExpr(v.init());
       }
       p.init = toType(init, p.type);
+      if (p.type == Type::Long) p.longShape = shapeOf(init);
+      p.local = localGroup_;
       if (constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
       p.values.push_back(p.value);
     }
@@ -4665,7 +4956,10 @@ class Analyzer {
           for (uint32_t pc : ast_.list(n)) {
             NodeId pn(pc);
             if (ast_.kind(pn) == NodeKind::ParamDecl) {
+              localGroup_ = c_.ts.kind(mainTok) == TK::KwLocalparam;
+              paramInit_ = true;
               paramDecl(pn, typeTok);
+              localGroup_ = paramInit_ = false;
             } else if (ast_.kind(pn) == NodeKind::Modifier && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwReal || c_.ts.kind(ast_.mainToken(pn)) == TK::KwInteger ||
                                                                c_.ts.kind(ast_.mainToken(pn)) == TK::KwString ||
                                                                (c_.language != Language::Verilog && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwTime ||
@@ -5294,7 +5588,21 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
 
   auto slow = [&](TokenKind k, std::string_view text) -> uint32_t {
     switch (k) {
-      case TokenKind::IntLiteral: return pool.getInt(static_cast<int64_t>(parseNumber(text))).v;
+      case TokenKind::IntLiteral: {   // exact up to 64 bits (digits and `_`); beyond that the double, saturated
+        uint64_t v = 0;
+        bool exact = !text.empty();
+        for (char ch : text) {
+          if (ch == '_') continue;
+          if (ch < '0' || ch > '9' || v > (UINT64_MAX - 9) / 10) {
+            exact = false;
+            break;
+          }
+          v = v * 10 + static_cast<uint64_t>(ch - '0');
+        }
+        if (exact && v <= static_cast<uint64_t>(INT64_MAX)) return pool.getInt(static_cast<int64_t>(v)).v;
+        double d = parseNumber(text);
+        return pool.getInt(d >= 9.2e18 ? INT64_MAX : static_cast<int64_t>(d)).v;
+      }
       case TokenKind::RealLiteral: return pool.getReal(parseNumber(text)).v;
       case TokenKind::StringLiteral:   // the value of a literal is the characters it denotes: escapes are resolved here, once
         return pool.getString(strings.intern(unescapeString(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1)))).v;

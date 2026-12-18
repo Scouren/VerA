@@ -23,7 +23,49 @@ long long bitsOperand(double x) {
 }  // namespace
 
 // EXTEND(amir-op): the value of a new arithmetic AMIR op.
+namespace {
+int64_t evalLong(AOp op, int64_t x, int64_t y) {
+  switch (op) {
+    case AOp::Neg: return subInt64(0, x);
+    case AOp::LogNot: return x == 0;
+    case AOp::BitNot: return ~x;
+    case AOp::Add: return addInt64(x, y);
+    case AOp::Sub: return subInt64(x, y);
+    case AOp::Mul: return mulInt64(x, y);
+    case AOp::Div: return divInt64(x, y);
+    case AOp::Mod: return modInt64(x, y);
+    case AOp::Pow: return powInt64(x, y);
+    case AOp::CmpLt: return x < y;
+    case AOp::CmpLe: return x <= y;
+    case AOp::CmpGt: return x > y;
+    case AOp::CmpGe: return x >= y;
+    case AOp::CmpEq: return x == y;
+    case AOp::CmpNe: return x != y;
+    case AOp::LogAnd: return x != 0 && y != 0;
+    case AOp::LogOr: return x != 0 || y != 0;
+    case AOp::BitAnd: return x & y;
+    case AOp::BitOr: return x | y;
+    case AOp::BitXor: return x ^ y;
+    case AOp::Shl: return shlInt64(x, y);
+    case AOp::LShr: return lshrInt64(x, y);
+    case AOp::AShr: return ashrInt64(x, y);
+    default: ice("evalArith: this op has no 64-bit integer value");
+  }
+}
+}  // namespace
+
+double evalConvert(Type from, Type to, double x) {
+  if (from == to) return x;
+  switch (to) {
+    case Type::Long: return longSlot(from == Type::Real ? realToInt64(x) : static_cast<int64_t>(wrapInt32(x)));
+    case Type::Integer: return from == Type::Long ? static_cast<double>(wrapInt32(longOf(x))) : static_cast<double>(realToInt32(x));
+    case Type::Real: return from == Type::Long ? static_cast<double>(longOf(x)) : x;
+    default: return x;
+  }
+}
+
 double evalArith(AOp op, Type type, double x, double y) {
+  if (type == Type::Long) return longSlot(evalLong(op, longOf(x), longOf(y)));
   bool integer = type == Type::Integer;
   if (integer) {   // 32-bit two's complement (LRM 3.2)
     switch (op) {
@@ -123,6 +165,7 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
   if (id == kNone32 || id >= m_.body.insts.size()) return 0;
   const ir::Inst& i = m_.body.insts[id];
   AOp op = static_cast<AOp>(i.op);
+  if (i.type == Type::Long) return 0;   // bits, not a number
   switch (op) {
     case AOp::Const: {
       double v = m_.consts[i.a];
@@ -196,7 +239,7 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
       for (;;) {
         const ir::Inst& i = m_.body.insts[id];
         double zero = 1.0;
-        if (static_cast<AOp>(i.op) != AOp::CmpNe) return id;
+        if (static_cast<AOp>(i.op) != AOp::CmpNe || i.type == Type::Long) return id;
         if (isConst(i.b, &zero) && zero == 0.0) id = i.a;
         else if (isConst(i.a, &zero) && zero == 0.0) id = i.b;
         else return id;
@@ -209,6 +252,15 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
   double x = 0, y = 0;
   bool ca = oi.a == Operand::V && isConst(a, &x);
   bool cb = oi.b == Operand::V && isConst(b, &y);
+  // Conversions and 64-bit integers (bits in the double slot): constants fold, nothing else.
+  if (op == AOp::Cvt) return ca ? constant(evalConvert(m_.body.insts[a].type, type, x), type) : kNone32;
+  if (op == AOp::Bitcast) return ca ? constant(x, type) : kNone32;
+  if (type == Type::Long && op != AOp::Phi && op != AOp::Select) {
+    bool unaryOp = oi.a == Operand::V && oi.b == Operand::X;
+    if (unaryOp && ca) return constant(evalArith(op, type, x, 0), type);
+    if (!unaryOp && oi.b == Operand::V && oi.c == Operand::X && ca && cb) return constant(evalArith(op, type, x, y), type);
+    return kNone32;
+  }
   if (!ca && !cb && !logic) {   // only a phi and a negation have a rule without a constant operand
     if (op == AOp::Phi) return a == b ? a : kNone32;
     if (op == AOp::Neg && static_cast<AOp>(m_.body.insts[a].op) == AOp::Neg) return m_.body.insts[a].a;

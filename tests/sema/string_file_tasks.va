@@ -1,7 +1,8 @@
 //@ stage: sema
 // The tasks and functions that write or read text (LRM 9.4.1, 9.5): what they assign
 // must be a variable of the right type, descriptors are numbers, names and formats are
-// strings. A sized literal wider than an integer or with x/z digits is not analog yet.
+// strings. A sized literal with x/z digits is not analog yet; `%s` of a computed integer
+// wider than 32 bits is refused (its width is not known to the conversion).
 `include "disciplines.vams"
 module m(p, n);
   inout p, n;
@@ -32,7 +33,7 @@ module m(p, n);
     $discontinuity(1, 2);               //~ ERROR VA0309
     $bound_step();                      //~ ERROR VA0309
     $bound_step("a");                   //~ ERROR VA0308
-    $strobe("%d", 40'h12345);           //~ ERROR VA0902
+    $strobe("%s", 40'h12345 + 40'h1);   //~ ERROR VA0603
     $strobe("%d", 8'bxx);               //~ ERROR VA0902
     x = k + 8'hFF + 'sd3;
     I(p, n) <+ V(p, n) * x;

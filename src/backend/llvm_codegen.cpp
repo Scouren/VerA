@@ -486,7 +486,12 @@ class KernelFn {
       case AOp::SysTask:
       case AOp::ParamIn:      // set-up code only (AmirModule::setup)
       case AOp::ParamSet:
-      case AOp::ParamCheck: ice("codegen: an AMIR op that is not implemented in the back end");
+      case AOp::ParamCheck:
+      case AOp::Shl:       // Type::Long (analog3): refused by amirKernelGap
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::Cvt:
+      case AOp::Bitcast: ice("codegen: an AMIR op that is not implemented in the back end");
       case AOp::Count_:
       case AOp::None_: return;
     }

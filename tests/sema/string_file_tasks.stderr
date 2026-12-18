@@ -1,118 +1,121 @@
 error[VA0308]: type mismatch: expected a string variable, found an integer variable
-  --> tests/sema/string_file_tasks.va:18:14
+  --> tests/sema/string_file_tasks.va:19:14
    |
-18 |     $sformat(k, "%d", k);               //~ ERROR VA0308
+19 |     $sformat(k, "%d", k);               //~ ERROR VA0308
    |              ^ `$sformat` writes text here
 
 error[VA0308]: type mismatch: expected a format string, found something else
-  --> tests/sema/string_file_tasks.va:19:5
+  --> tests/sema/string_file_tasks.va:20:5
    |
-19 |     $sformat(text);                     //~ ERROR VA0308
+20 |     $sformat(text);                     //~ ERROR VA0308
    |     ^^^^^^^^^^^^^ the second argument of `$sformat` is its format string
 
 error[VA0307]: cannot assign to expression `"lit"`
-  --> tests/sema/string_file_tasks.va:20:14
+  --> tests/sema/string_file_tasks.va:21:14
    |
-20 |     $sformat("lit", "%d", k);           //~ ERROR VA0307
+21 |     $sformat("lit", "%d", k);           //~ ERROR VA0307
    |              ^^^^^ `$sformat` writes into a string variable
 
 error[VA0602]: conversion `%d` has no argument to display
-  --> tests/sema/string_file_tasks.va:21:20
+  --> tests/sema/string_file_tasks.va:22:20
    |
-21 |     $sformat(text, "%d");               //~ ERROR VA0602
+22 |     $sformat(text, "%d");               //~ ERROR VA0602
    |                    ^^^^ this format string has more conversions than arguments after it
    |
    = note: every conversion except `%m`, `%l` and `%%` displays one argument
 
 error[VA0307]: cannot assign to expression `3`
-  --> tests/sema/string_file_tasks.va:22:29
+  --> tests/sema/string_file_tasks.va:23:29
    |
-22 |     k = $sscanf(text, "%d", 3);         //~ ERROR VA0307
+23 |     k = $sscanf(text, "%d", 3);         //~ ERROR VA0307
    |                             ^ `$sscanf` stores a value here: it must be a variable
 
 error[VA0307]: cannot assign to expression `pk`
-  --> tests/sema/string_file_tasks.va:23:29
+  --> tests/sema/string_file_tasks.va:24:29
    |
-23 |     k = $sscanf(text, "%d", pk);        //~ ERROR VA0307
+24 |     k = $sscanf(text, "%d", pk);        //~ ERROR VA0307
    |                             ^^ `$sscanf` stores a value here: it must be a variable
 
 error[VA0307]: cannot assign to expression `V`
-  --> tests/sema/string_file_tasks.va:24:29
+  --> tests/sema/string_file_tasks.va:25:29
    |
-24 |     k = $sscanf(text, "%d", V(p));      //~ ERROR VA0307
+25 |     k = $sscanf(text, "%d", V(p));      //~ ERROR VA0307
    |                             ^^^ `$sscanf` stores a value here: it must be a variable
 
 error[VA0308]: type mismatch: expected a string, found an integer
-  --> tests/sema/string_file_tasks.va:25:17
+  --> tests/sema/string_file_tasks.va:26:17
    |
-25 |     k = $sscanf(k, "%d", k);            //~ ERROR VA0308
+26 |     k = $sscanf(k, "%d", k);            //~ ERROR VA0308
    |                 ^ argument 1 of `$sscanf` is a string
 
 error[VA0308]: type mismatch: expected a string variable, found an integer variable
-  --> tests/sema/string_file_tasks.va:26:16
+  --> tests/sema/string_file_tasks.va:27:16
    |
-26 |     k = $fgets(k, fd);                  //~ ERROR VA0308
+27 |     k = $fgets(k, fd);                  //~ ERROR VA0308
    |                ^ `$fgets` stores text here
 
 error[VA0308]: type mismatch: expected a number, found a string
-  --> tests/sema/string_file_tasks.va:27:22
+  --> tests/sema/string_file_tasks.va:28:22
    |
-27 |     k = $fgets(text, text);             //~ ERROR VA0308
+28 |     k = $fgets(text, text);             //~ ERROR VA0308
    |                      ^^^^ this is not numeric
 
 error[VA0308]: type mismatch: expected a number, found a string
-  --> tests/sema/string_file_tasks.va:28:13
+  --> tests/sema/string_file_tasks.va:29:13
    |
-28 |     $fclose(text);                      //~ ERROR VA0308
+29 |     $fclose(text);                      //~ ERROR VA0308
    |             ^^^^ this is not numeric
 
 error[VA0308]: type mismatch: expected a number, found a string
-  --> tests/sema/string_file_tasks.va:29:15
+  --> tests/sema/string_file_tasks.va:30:15
    |
-29 |     $fdisplay(text, "x");               //~ ERROR VA0308
+30 |     $fdisplay(text, "x");               //~ ERROR VA0308
    |               ^^^^ this is not numeric
 
 error[VA0602]: conversion `%d` has no argument to display
-  --> tests/sema/string_file_tasks.va:30:19
+  --> tests/sema/string_file_tasks.va:31:19
    |
-30 |     $fdisplay(fd, "%d");                //~ ERROR VA0602
+31 |     $fdisplay(fd, "%d");                //~ ERROR VA0602
    |                   ^^^^ this format string has more conversions than arguments after it
    |
    = note: every conversion except `%m`, `%l` and `%%` displays one argument
 
 error[VA0308]: type mismatch: expected a string, found an integer
-  --> tests/sema/string_file_tasks.va:31:17
+  --> tests/sema/string_file_tasks.va:32:17
    |
-31 |     fd = $fopen(3, "r");                //~ ERROR VA0308
+32 |     fd = $fopen(3, "r");                //~ ERROR VA0308
    |                 ^ argument 1 of `$fopen` is a string
 
 error[VA0309]: `$discontinuity` takes 0 to 1 argument(s), but 2 were given
-  --> tests/sema/string_file_tasks.va:32:5
+  --> tests/sema/string_file_tasks.va:33:5
    |
-32 |     $discontinuity(1, 2);               //~ ERROR VA0309
+33 |     $discontinuity(1, 2);               //~ ERROR VA0309
    |     ^^^^^^^^^^^^^^^^^^^ wrong number of arguments
 
 error[VA0309]: `$bound_step` takes 1 argument(s), but 0 were given
-  --> tests/sema/string_file_tasks.va:33:5
+  --> tests/sema/string_file_tasks.va:34:5
    |
-33 |     $bound_step();                      //~ ERROR VA0309
+34 |     $bound_step();                      //~ ERROR VA0309
    |     ^^^^^^^^^^^ wrong number of arguments
 
 error[VA0308]: type mismatch: expected a number, found a string
-  --> tests/sema/string_file_tasks.va:34:17
+  --> tests/sema/string_file_tasks.va:35:17
    |
-34 |     $bound_step("a");                   //~ ERROR VA0308
+35 |     $bound_step("a");                   //~ ERROR VA0308
    |                 ^^^ this is not numeric
 
-error[VA0902]: this construct (`sized`) is not implemented yet
-  --> tests/sema/string_file_tasks.va:35:21
+error[VA0603]: conversion `%s` displays the bytes of a number of a known width, but its argument is an integer wider than 32 bits computed by an expression (or a parameter an instance may override)
+  --> tests/sema/string_file_tasks.va:36:21
    |
-35 |     $strobe("%d", 40'h12345);           //~ ERROR VA0902
-   |                     ^^^^^^^ parsed, but not supported by semantic analysis yet
+36 |     $strobe("%s", 40'h12345 + 40'h1);   //~ ERROR VA0603
+   |             ---- is displayed by `%s` of this format string
+   |                     ^^^^^^^^^^^^^^^ this argument
+   |
+   = help: give it a sized literal or a localparam
 
 error[VA0902]: this construct (`sized`) is not implemented yet
-  --> tests/sema/string_file_tasks.va:36:20
+  --> tests/sema/string_file_tasks.va:37:20
    |
-36 |     $strobe("%d", 8'bxx);               //~ ERROR VA0902
+37 |     $strobe("%d", 8'bxx);               //~ ERROR VA0902
    |                    ^^^^ parsed, but not supported by semantic analysis yet
 

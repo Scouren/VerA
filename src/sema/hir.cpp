@@ -19,7 +19,8 @@ const HGlobals::Decl* HGlobals::findDiscipline(Symbol s) const {
 std::string formatConst(const ConstValue& v, const StringInterner& strings) {
   switch (v.type) {
     case Type::Real: return formatReal(v.r);
-    case Type::Integer: return std::to_string(v.i);
+    case Type::Integer:
+    case Type::Long: return std::to_string(v.i);
     case Type::String: return "\"" + std::string(strings.str(v.s)) + "\"";
     default: return "<error>";
   }

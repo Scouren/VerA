@@ -249,6 +249,11 @@ struct Tangents {
       case AOp::BitAnd:
       case AOp::BitOr:
       case AOp::BitXor:
+      case AOp::Shl:       // Type::Long: integers, no tangent
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::Cvt:       // an integer on one side
+      case AOp::Bitcast:   // the bits of a real are no differentiable function of it
       case AOp::Potential:   // handled by the caller (it is where tangents start)
       case AOp::Ddt:         // handled by the caller (moves a tangent between channels)
       case AOp::Br:

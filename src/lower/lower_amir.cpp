@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <unordered_map>
 
+#include "vams/base/int_semantics.h"
 #include "vams/lower/lower.h"
 
 
@@ -134,7 +135,17 @@ struct Lowering {
         ConstValue v = pool.value(InternId(h.a(e)));
         if (v.type == Type::String) return b.stringConstant(withoutNul(strings.str(v.s)));
         if (!v.isNumeric()) return b.zero();
+        if (v.type == Type::Long) return b.constant(longSlot(v.i), Type::Long);
         return b.constant(v.asReal(), v.type);
+      }
+      case HOp::LongNorm: {   // the low w bits, extended by the signedness
+        uint32_t x = expr(HExprId(h.a(e))), w = h.b(e) & 0xffff;
+        if (w >= 64 || w == 0) return x;
+        if (h.b(e) & 0x10000) {
+          uint32_t k = b.constant(longSlot(64 - w), Type::Long);
+          return b.value(AOp::AShr, Type::Long, b.value(AOp::Shl, Type::Long, x, k, kNone32, origin), k, kNone32, origin);
+        }
+        return b.value(AOp::BitAnd, Type::Long, x, b.constant(longSlot(static_cast<int64_t>((uint64_t(1) << w) - 1)), Type::Long), kNone32, origin);
       }
       case HOp::ParamRef:
         return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
@@ -803,6 +814,20 @@ struct Lowering {
 
   // How a display task formats this argument when no conversion says otherwise
   // (the U operand of `arg`; see argclass in ir/amir.h).
+  // Width | 0x10000 if signed, of a Long expression (as sema recorded it).
+  uint32_t longShape(HExprId e) const {
+    switch (h.op(e)) {
+      case HOp::LongNorm:
+      case HOp::Const: return h.b(e) ? h.b(e) & 0x1ffff : 64 | 0x10000;
+      case HOp::ParamRef: return h.params[h.a(e)].longShape ? h.params[h.a(e)].longShape : 64 | 0x10000;
+      case HOp::Select: {
+        uint32_t x = longShape(HExprId(h.extra[h.b(e)])), y = longShape(HExprId(h.extra[h.b(e) + 1]));
+        return std::max(x & 0xffff, y & 0xffff) | (x & y & 0x10000);
+      }
+      case HOp::Bitcast: return 64;
+      default: return 64 | 0x10000;
+    }
+  }
   uint32_t argClass(HExprId e) const {
     switch (h.type(e)) {
       case Type::String: return h.op(e) == HOp::Const ? argclass::kLiteral : 0;
@@ -827,6 +852,10 @@ struct Lowering {
           }
           default: return argclass::kInteger;
         }
+      case Type::Long: {   // its width and signedness (sema: longShape)
+        uint32_t shape = longShape(e);
+        return std::min<uint32_t>(shape & 0xffff, argclass::kBitsMask) | ((shape & 0x10000) ? argclass::kSigned : 0);
+      }
       default:
         if (h.op(e) == HOp::Call && (static_cast<Builtin>(h.a(e)) == Builtin::Abstime || static_cast<Builtin>(h.a(e)) == Builtin::Realtime)) return argclass::kTime;
         return 0;
@@ -990,7 +1019,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   for (const HNet& n : h.nets) out.nets.push_back(n.name);
   for (const HParam& p : h.params) {
     out.params.push_back(p.name);
-    out.paramDefaults.push_back(p.value.isNumeric() ? p.value.asReal() : 0.0);
+    out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
   }
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
@@ -1031,12 +1060,14 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
     uint32_t fallback;
     if (p.init.valid() && h.type(p.init) != Type::Error) fallback = l.expr(p.init);
     else if (p.type == Type::String) fallback = b.stringConstant(p.value.type == Type::String ? std::string(strings.str(p.value.s)) : std::string());
+    else if (p.type == Type::Long) fallback = b.constant(longSlot(p.value.type == Type::Long || p.value.type == Type::Integer ? p.value.i : 0), Type::Long);
     else fallback = b.constant(p.value.isNumeric() ? p.value.asReal() : 0.0, p.type);
     uint32_t v = b.value(AOp::Select, p.type, given, in, fallback, origin);
     b.effect(AOp::ParamSet, i, v, kNone32, origin);
     // The value-range clauses (LRM 3.4.2): inside one `from` interval or string (if any),
     // inside no `exclude`.
     if (p.hasConstraints() && !p.isArray()) {
+      if (p.type == Type::Long) v = b.value(AOp::Cvt, Type::Real, v, kNone32, kNone32, origin);   // the bounds are reals
       auto inRange = [&](const HRange& r) {
         if (r.loInclusive && r.hiInclusive && r.lo == r.hi) return b.value(AOp::CmpEq, Type::Integer, v, b.constant(r.lo), kNone32, origin);
         uint32_t above = b.value(r.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, b.constant(r.lo), kNone32, origin);

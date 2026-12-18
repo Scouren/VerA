@@ -48,7 +48,7 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   for (const HParam& hp : hir_.params) {
     DeviceParam p;
     p.name = str(hp.name);
-    p.type = hp.type == Type::Integer ? DeviceParam::Integer : hp.type == Type::String ? DeviceParam::String : DeviceParam::Real;
+    p.type = hp.type == Type::Integer || hp.type == Type::Long ? DeviceParam::Integer : hp.type == Type::String ? DeviceParam::String : DeviceParam::Real;
     if (hp.value.type == Type::String) p.defaultText = p.text = str(hp.value.s);
     else if (hp.value.isNumeric()) p.defaultValue = p.value = hp.value.asReal();
     params_.push_back(std::move(p));
@@ -88,6 +88,7 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
       }
       given[i] = 1;
       if (hp.type == Type::String) textIn[i] = setting.text;
+      else if (hp.type == Type::Long) in[i] = longSlot(realToInt64(setting.value));   // a 64-bit parameter: its bits (Type::Long)
       else if (hp.type == Type::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
         in[i] = static_cast<double>(setting.value == std::trunc(setting.value) && std::fabs(setting.value) < 9.2e18 ? wrapInt32(static_cast<int64_t>(setting.value))
                                                                                                                   : realToInt32(setting.value));
@@ -121,6 +122,7 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
     for (uint32_t i : sm.paramRangeFailures) {
       const HParam& hp = hir_.params[i];
       std::string shown = hp.type == Type::String ? "\"" + (i < sm.paramText.size() ? sm.paramText[i] : std::string()) + "\""
+                          : hp.type == Type::Long ? std::to_string(longOf(sm.params[i]))
                           : formatConst(hp.type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(sm.params[i])) : ConstValue::real(sm.params[i]), c_.strings);
       report += "error[VA0403]: value " + shown + " of parameter `" + str(hp.name) + "` is outside its declared range " + formatRanges(hp, c_.strings) + "\n";
     }
@@ -129,7 +131,7 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
     machine_.paramText = sm.paramText;
   }
   for (size_t i = 0; i < params_.size() && i < n; ++i) {
-    params_[i].value = machine_.params[i];
+    params_[i].value = hir_.params[i].type == Type::Long ? static_cast<double>(longOf(machine_.params[i])) : machine_.params[i];
     params_[i].text = machine_.paramText[i];
     params_[i].given = machine_.paramGiven[i] != 0;
   }

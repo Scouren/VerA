@@ -9,6 +9,15 @@ namespace {
 
 using Result = std::expected<ConstValue, ConstEvalError>;
 
+// LongNorm: the low `width` bits of v, extended by the signedness (b = width | 0x10000 if signed).
+int64_t normLong(int64_t v, uint32_t b) {
+  uint32_t w = b & 0xffff;
+  if (w >= 64 || w == 0) return v;
+  uint64_t mask = (uint64_t(1) << w) - 1, u = static_cast<uint64_t>(v) & mask;
+  if ((b & 0x10000) && (u >> (w - 1)) & 1) u |= ~mask;
+  return static_cast<int64_t>(u);
+}
+
 struct Evaluator {
   const HModule& m;
   std::span<const ConstValue> params;
@@ -44,6 +53,23 @@ struct Evaluator {
       case HOp::Flow:
       case HOp::PortFlow:
         return fail(ConstEvalError::NotConstant, e);
+      case HOp::LongNorm: {
+        Result x = eval(HExprId(m.a(e)));
+        if (!x) return x;
+        return ConstValue::wide(normLong(x->i, m.b(e)));
+      }
+      case HOp::Cvt:
+      case HOp::Bitcast: {
+        Result x = eval(HExprId(m.a(e)));
+        if (!x) return x;
+        if (op == HOp::Bitcast) return type == Type::Long ? ConstValue::wide(std::bit_cast<int64_t>(x->r)) : ConstValue::real(std::bit_cast<double>(x->i));
+        switch (type) {
+          case Type::Long: return ConstValue::wide(x->type == Type::Real ? realToInt64(x->r) : x->type == Type::Integer ? wrapInt32(x->i) : x->i);
+          case Type::Integer: return ConstValue::integer(x->type == Type::Real ? realToInt32(x->r) : wrapInt32(x->i));
+          case Type::Real: return ConstValue::real(x->asReal());
+          default: return poisoned();
+        }
+      }
       case HOp::Neg:
       case HOp::LogNot:
       case HOp::BitNot:
@@ -51,6 +77,7 @@ struct Evaluator {
       case HOp::RealToInt: {
         Result x = eval(HExprId(m.a(e)));
         if (!x) return x;
+        if (type == Type::Long) return ConstValue::wide(op == HOp::Neg ? subInt64(0, x->i) : op == HOp::BitNot ? ~x->i : x->i == 0);
         switch (op) {
           case HOp::Neg: return x->type == Type::Integer ? ConstValue::integer(wrapInt32(-x->i)) : ConstValue::real(-x->r);
           case HOp::LogNot: return ConstValue::integer(x->asReal() == 0.0);
@@ -75,11 +102,43 @@ struct Evaluator {
       case HOp::LogOr:
       case HOp::BitAnd:
       case HOp::BitOr:
-      case HOp::BitXor: {
+      case HOp::BitXor:
+      case HOp::Shl:
+      case HOp::Shr:
+      case HOp::AShr: {
         Result x = eval(HExprId(m.a(e)));
         if (!x) return x;
         Result y = eval(HExprId(m.b(e)));
         if (!y) return y;
+        if (type == Type::Long) {   // 64-bit operands (sema converted both)
+          int64_t a = x->i, b = y->i;
+          switch (op) {
+            case HOp::Add: return ConstValue::wide(addInt64(a, b));
+            case HOp::Sub: return ConstValue::wide(subInt64(a, b));
+            case HOp::Mul: return ConstValue::wide(mulInt64(a, b));
+            case HOp::Div:
+              if (b == 0) return fail(ConstEvalError::DivByZero, e);
+              return ConstValue::wide(divInt64(a, b));
+            case HOp::Mod:
+              if (b == 0) return fail(ConstEvalError::DivByZero, e);
+              return ConstValue::wide(modInt64(a, b));
+            case HOp::Pow: return ConstValue::wide(powInt64(a, b));
+            case HOp::CmpLt: return ConstValue::wide(a < b);
+            case HOp::CmpLe: return ConstValue::wide(a <= b);
+            case HOp::CmpGt: return ConstValue::wide(a > b);
+            case HOp::CmpGe: return ConstValue::wide(a >= b);
+            case HOp::CmpEq: return ConstValue::wide(a == b);
+            case HOp::CmpNe: return ConstValue::wide(a != b);
+            case HOp::LogAnd: return ConstValue::wide(a != 0 && b != 0);
+            case HOp::LogOr: return ConstValue::wide(a != 0 || b != 0);
+            case HOp::BitAnd: return ConstValue::wide(a & b);
+            case HOp::BitOr: return ConstValue::wide(a | b);
+            case HOp::BitXor: return ConstValue::wide(a ^ b);
+            case HOp::Shl: return ConstValue::wide(shlInt64(a, b));
+            case HOp::Shr: return ConstValue::wide(lshrInt64(a, b));
+            default: return ConstValue::wide(ashrInt64(a, b));
+          }
+        }
         if (x->type == Type::String || y->type == Type::String) {   // strings: equal texts are one Symbol (LRM 4.2.14)
           if (x->type == Type::String && y->type == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe))
             return ConstValue::integer((x->s == y->s) == (op == HOp::CmpEq));
@@ -146,7 +205,8 @@ struct Evaluator {
 ConstValue convertConst(const ConstValue& v, Type to) {
   if (v.type == to || !v.isNumeric()) return v;
   if (to == Type::Real) return ConstValue::real(v.asReal());
-  if (to == Type::Integer) return ConstValue::integer(v.type == Type::Integer ? v.i : realToInt32(v.r));
+  if (to == Type::Integer) return ConstValue::integer(v.type == Type::Real ? wrapInt32(realToInt64(v.r)) : v.type == Type::Long ? wrapInt32(v.i) : v.i);
+  if (to == Type::Long) return ConstValue::wide(v.type == Type::Real ? realToInt64(v.r) : v.i);
   return v;
 }
 

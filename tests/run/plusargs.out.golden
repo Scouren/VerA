@@ -1,0 +1,7 @@
+=== plusargs ===
+--- point 0 ---
+  x[p] = 0.000000e0
+1 0 | 1 7 | 1 2.5 | 1 fast | 0 5
+empty: 1 0
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 1.000000e0

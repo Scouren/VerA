@@ -1,14 +1,15 @@
-reject t=1.5
+reject t=1.4
 reject t=2
 reject_state: 2 checks, 0 failed
 --- stderr ---
 t=0 s=none count=0 y=0 v=0 rc=0
-t=0.5 s=none count=0 y=0 v=0 rc=0
+t=0.7 s=none count=0 y=0 v=0 rc=0
 t=1 s=10 count=1 y=0 v=10 rc=1
-t=1.25 s=10 count=1 y=0.625 v=10 rc=1
-t=1.5 s=10 count=1 y=0.625 v=10 rc=1
-t=1.75 s=10 count=1 y=0.625 v=10 rc=1
-t=2 s=20 count=2 y=0.625 v=20 rc=1
-t=2.5 s=20 count=2 y=0.625 v=20 rc=1
-t=3 s=30 count=3 y=0.625 v=30 rc=1
-t=3.5 s=30 count=3 y=0.625 v=30 rc=1
+t=1.2 s=10 count=1 y=0.6 v=10 rc=1
+t=1.4 s=10 count=1 y=0.6 v=10 rc=1
+t=1.7 s=10 count=1 y=0.6 v=10 rc=1
+t=2 s=20 count=2 y=0.6 v=20 rc=1
+t=2.1 s=20 count=2 y=0.6 v=20 rc=1
+t=2.8 s=20 count=2 y=0.6 v=20 rc=1
+t=3 s=30 count=3 y=0.6 v=30 rc=1
+t=3.5 s=30 count=3 y=0.6 v=30 rc=1

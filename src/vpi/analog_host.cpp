@@ -735,7 +735,7 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
       if (step == 0) step = (stop - start) / 50.0;
       double n = std::ceil((stop - start) / step - 1e-9);
       if (!(n <= 1e6)) return bad("more than a million steps");
-      lines += "//! analysis tran\n//! solve\n//! time ";
+      lines += "//! analysis tran\n//! solve\n//! breakpoints\n//! time ";   // a simulator's own steps stop at a timer's time
       char buf[40];
       for (size_t k = 0; k <= static_cast<size_t>(n); ++k) {
         double t = k == static_cast<size_t>(n) ? stop : start + static_cast<double>(k) * step;

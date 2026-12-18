@@ -129,6 +129,19 @@ BUILTIN(Arandom,     "$arandom",     0, 2, Impure,   lang::Analog)
 BUILTIN(RdistUniform,"$rdist_uniform", 3, 4, Impure, lang::Analog)
 BUILTIN(RdistNormal, "$rdist_normal", 3, 4, Impure,  lang::Analog)
 BUILTIN(RdistExponential, "$rdist_exponential", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistPoisson, "$rdist_poisson", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistChiSquare, "$rdist_chi_square", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistT,      "$rdist_t",     2, 3, Impure,   lang::Analog)
+BUILTIN(RdistErlang, "$rdist_erlang", 3, 4, Impure,  lang::Analog)
+BUILTIN(DistUniform, "$dist_uniform", 3, 4, Impure,  lang::Analog)   // the integer family in the analog context (Table 9-10)
+BUILTIN(DistNormal,  "$dist_normal", 3, 4, Impure,   lang::Analog)
+BUILTIN(DistExponential, "$dist_exponential", 2, 3, Impure, lang::Analog)
+BUILTIN(DistPoisson, "$dist_poisson", 2, 3, Impure,  lang::Analog)
+BUILTIN(DistChiSquare, "$dist_chi_square", 2, 3, Impure, lang::Analog)
+BUILTIN(DistT,       "$dist_t",      2, 3, Impure,   lang::Analog)
+BUILTIN(DistErlang,  "$dist_erlang", 3, 4, Impure,   lang::Analog)
+BUILTIN(TestPlusargs, "$test$plusargs", 1, 1, Impure, lang::Analog)   // LRM 9.12
+BUILTIN(ValuePlusargs, "$value$plusargs", 2, 2, Impure, lang::Analog)
 // A call of an analog system task or function a VPI application registered (Verilog-AMS
 // 12.32): (site, mode, arguments...), made by sema only (src/vpi/analog_systf.h); its
 // spelling cannot be called by name.

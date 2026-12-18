@@ -1,6 +1,6 @@
 /* The application of tests/vpi/reject_state.va:
  *! design   reject_state.va
- *! analysis tran 0 3.5 0.5
+ *! analysis tran 0 3.5 0.7
  *! print    none
  */
 #include "check.h"

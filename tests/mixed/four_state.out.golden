@@ -1,0 +1,6 @@
+t=0 case=1 casez=0 notx=1
+t=1e-08 case=1 casez=0 notx=1
+t=2e-08 case=2 casez=0 notx=0
+t=3e-08 case=2 casez=0 notx=0
+t=4e-08 case=3 casez=1 notx=1
+t=5e-08 case=3 casez=1 notx=1

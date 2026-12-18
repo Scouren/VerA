@@ -52,6 +52,8 @@ class DigitalHalf {
 
   // Handles are indices the caller gave in MixedLinks.
   virtual double read(uint32_t sig) = 0;                      // the value as a double (Table 7-1)
+  // A plane of the four-state value (bits 0..31): 1 = a (1 or x), 2 = b (x or z).
+  virtual double readPlane(uint32_t sig, int plane) { return plane == 1 ? read(sig) : 0.0; }
   virtual void write(uint32_t sig, double v, uint64_t at) = 0; // assign at time `at` (>= now()), as an event
   virtual void writeNow(uint32_t sig, double v) = 0;           // assign at once, waking what waits on it
   virtual void trigger(uint32_t sig, uint64_t at) = 0;         // a named event at time `at` (>= now())
@@ -69,6 +71,7 @@ struct MixedLinks {
   struct Link {
     uint32_t cell = 0;   // analog memory cell
     uint32_t sig = 0;    // digital handle
+    uint8_t plane = 0;   // Input: 0 the value; 1, 2 the a and b planes of a four-state value (LRM 7.3.2)
   };
   std::vector<Link> inputs, flags, outputs, probes, events;
 };

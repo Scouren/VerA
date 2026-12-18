@@ -170,6 +170,13 @@ struct Splitter {
     }
     return t;
   }
+  // The first token of an expression (the size of a sized literal is a token, not a node).
+  uint32_t exprStart(uint32_t n) const {
+    uint32_t f = ast.firstToken(NodeId(n));
+    if (kind(n) == NodeKind::SizedLit) f = std::min(f, lhs(n));
+    if (kind(n) == NodeKind::Binary || kind(n) == NodeKind::Ternary) f = std::min(f, exprStart(lhs(n)));
+    return f;
+  }
   // The last token of an expression (closing brackets included).
   uint32_t exprEnd(uint32_t n) const {
     uint32_t first = ast.firstToken(NodeId(n)), last = ast.lastToken(NodeId(n));
@@ -447,6 +454,10 @@ struct Splitter {
       case NodeKind::EventTrigger:
         if (onExpr) (*onExpr)(n);
         return;
+      case NodeKind::Binary:
+      case NodeKind::Case:
+        if (onExpr) (*onExpr)(n);
+        break;
       default:
         break;
     }
@@ -675,6 +686,23 @@ struct Splitter {
   void checkAnalog(ModuleInfo& m, uint32_t n) {
     if (!n) return;
     NodeKind k = kind(n);
+    // LRM 7.3.2: x and z exist in the analog context only as operands of === and !== and
+    // as case labels.
+    if (k == NodeKind::Binary && (ts.kind(mainTok(n)) == TK::CaseEq || ts.kind(mainTok(n)) == TK::CaseNe)) {
+      for (uint32_t op : {lhs(n), rhs(n)})
+        if (!fourStateLiteral(op)) checkAnalog(m, op);
+      return;
+    }
+    if (k == NodeKind::CaseItem) {
+      std::span<const uint32_t> it = list(n);
+      for (size_t j = 0; j < it.size(); ++j)
+        if (j + 1 == it.size() || !fourStateLiteral(it[j])) checkAnalog(m, it[j]);
+      return;
+    }
+    if ((k == NodeKind::SizedLit || k == NodeKind::BasedLit) && fourStateLiteral(n)) {
+      rule(n, "an x or z value in the analog context is an operand of `===` or `!==` or a case label only (LRM 7.3.2)");
+      return;
+    }
     if (k == NodeKind::EventTrigger && underEvent == 0)
       rule(n, "an analog block triggers a named event only under an analog event control (LRM 5.10.4)");
     if (k == NodeKind::EventStmt) {
@@ -944,6 +972,17 @@ struct Splitter {
     if (!modules.empty() && !ordinary)
       c.diags.report(DiagId::MixedRule, DiagSpan::token(mainTok(modules[0].node))).arg("the source has no module to elaborate: a connect module is instantiated by the connect module insertion phase, never on its own (LRM 7.6, 6.2)");
     // Modules the analog program keeps: analog behaviour or continuous nets, or an instance of one.
+    // a module a paramset leads to stays (the flattener selects among the paramsets)
+    for (uint32_t it : rootItems) {
+      uint32_t n = unwrap(it);
+      if (kind(n) != NodeKind::Paramset) continue;
+      for (uint32_t ch : list(n))
+        if (kind(ch) == NodeKind::Ident) {
+          auto mi = moduleIndex.find(text(mainTok(ch)));
+          if (mi != moduleIndex.end()) modules[mi->second].relevantA = true;
+          break;
+        }
+    }
     for (ModuleInfo& m : modules) {
       if (m.analog) m.relevantA = true;
       for (auto& [name, d] : m.decls)
@@ -1012,6 +1051,7 @@ struct Splitter {
       }
       ModuleEdits e;
       events.clear();
+      planeCells.clear();
       std::unordered_set<std::string> inputs;   // names read through `$mxd`
       uint32_t firstAnalog = kNone32;
       for (size_t i = 0; i < m.items.size(); ++i) {
@@ -1085,6 +1125,10 @@ struct Splitter {
       // Digital probes and analog events of digital processes: evaluated by the analog program.
       for (uint32_t u : m.items)
         if (isDigitalBehaviour(kind(u))) linkDigitalItem(rw, m, e, u, inputs, true);
+      for (const std::string& name : planeCells) {
+        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxa");
+        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb");
+      }
       for (const std::string& name : inputs) {
         addDecl(rw, e.declsA, varTypeFor(m.decls[name]), name + "$mxd");
         if (isWreal(m.decls[name])) md->wreals.insert(m.name + "." + name);
@@ -1215,7 +1259,9 @@ struct Splitter {
 
   // An analog block: discrete reads become cells; digital events become flags.
   std::unordered_set<std::string> events;   // per module: the `$mxe` counters declared
+  std::unordered_set<std::string> planeCells;   // per module: the discrete reads compared as four-state values (`$mxa`, `$mxb`)
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t block, std::unordered_set<std::string>& inputs) {
+    curInputs = &inputs;
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
       if (k == NodeKind::Ident) {
@@ -1228,6 +1274,8 @@ struct Splitter {
         return;
       }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
+      if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n, planeCells);
+      if (k == NodeKind::Case) rewriteFourStateCase(rw, m, n, planeCells);
       if (k == NodeKind::EventTrigger) {   // `-> ev;`: counted in `ev$mxe`, a named event of the digital half (A2D)
         uint32_t name = lvalueName(lhs(n));
         if (name == kNone32 || rw.covered(ast.firstToken(NodeId(n)))) return;
@@ -1241,6 +1289,206 @@ struct Splitter {
     };
     walk(m, lhs(block), 'A', &visit);
   }
+  // ---- four-state values in an analog block (LRM 7.3.2) ----
+  // A literal with x or z digits: its two planes (a: 1 or x; b: x or z), or false.
+  bool literalPlanes(uint32_t n, int64_t& a, int64_t& b) const {
+    if (!n || (kind(n) != NodeKind::SizedLit && kind(n) != NodeKind::BasedLit && kind(n) != NodeKind::IntLit)) return false;
+    a = b = 0;
+    if (kind(n) == NodeKind::IntLit) {
+      a = std::strtoll(text(mainTok(n)).c_str(), nullptr, 10);
+      return true;
+    }
+    std::string t = text(mainTok(n));
+    size_t q = t.find('\'');
+    if (q == std::string::npos || q + 1 >= t.size()) return false;
+    size_t i = q + 1;
+    if (i < t.size() && (t[i] == 's' || t[i] == 'S')) ++i;
+    char base = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i++])));
+    int bits = base == 'b' ? 1 : base == 'o' ? 3 : base == 'h' ? 4 : 0;
+    if (bits == 0) {   // decimal: one x or z digit, or a number
+      std::string digits = t.substr(i);
+      digits.erase(std::remove(digits.begin(), digits.end(), '_'), digits.end());
+      while (!digits.empty() && digits[0] == ' ') digits.erase(0, 1);
+      if (digits == "x" || digits == "X") return a = b = 0xffffffff, true;
+      if (digits == "z" || digits == "Z" || digits == "?") return b = 0xffffffff, true;
+      a = std::strtoll(digits.c_str(), nullptr, 10);
+      return true;
+    }
+    for (; i < t.size(); ++i) {
+      char ch = static_cast<char>(std::tolower(static_cast<unsigned char>(t[i])));
+      if (ch == '_' || ch == ' ') continue;
+      int64_t da = 0, db = 0, all = (int64_t(1) << bits) - 1;
+      if (ch == 'x') da = db = all;
+      else if (ch == 'z' || ch == '?') db = all;
+      else da = std::isdigit(static_cast<unsigned char>(ch)) ? ch - '0' : ch - 'a' + 10;
+      a = (a << bits) | da;
+      b = (b << bits) | db;
+    }
+    if (kind(n) == NodeKind::SizedLit) {   // the size cuts; an x or z leftmost digit fills up
+      int64_t w = std::strtoll(text(lhs(n)).c_str(), nullptr, 10);
+      if (w > 0 && w < 63) {
+        int64_t mask = (int64_t(1) << w) - 1;
+        a &= mask;
+        b &= mask;
+      }
+    }
+    return true;
+  }
+  bool fourStateLiteral(uint32_t n) const {
+    int64_t a, b;
+    return n && kind(n) != NodeKind::IntLit && literalPlanes(n, a, b) && b != 0;
+  }
+  // The planes of an operand as tokens: a discrete read is its two cells, a literal two
+  // numbers, anything else (copied) its value with a zero b plane.
+  void planes(Rewriter& rw, ModuleInfo& m, uint32_t n, std::vector<Rewriter::Tok>& a, std::vector<Rewriter::Tok>& b, std::unordered_set<std::string>& planeCells) {
+    int64_t la, lb;
+    if (kind(n) == NodeKind::Ident) {
+      DeclInfo* d = find(m, mainTok(n));
+      if (d && discreteRead(*d)) {
+        std::string name = text(mainTok(n));
+        planeCells.insert(name);
+        a = {rw.ident(name + "$mxa")};
+        b = {rw.ident(name + "$mxb")};
+        return;
+      }
+    }
+    if (literalPlanes(n, la, lb)) {
+      a = {rw.intLit(la)};
+      b = {rw.intLit(lb)};
+      return;
+    }
+    a = {rw.punct(TK::LParen)};
+    // copied, with the discrete reads inside as their cells
+    std::unordered_set<uint32_t> reads;
+    std::function<void(uint32_t)> collect = [&](uint32_t x) {
+      if (!x) return;
+      if (kind(x) == NodeKind::Ident) {
+        DeclInfo* d = find(m, mainTok(x));
+        if (d && discreteRead(*d)) reads.insert(mainTok(x));
+        return;
+      }
+      if (kind(x) == NodeKind::Call && isAccess(x)) return;
+      ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
+    };
+    collect(n);
+    for (uint32_t t = exprStart(n), e = exprEnd(n); t <= e; ++t) {
+      if (reads.count(t)) {
+        a.push_back(rw.ident(text(t) + "$mxd"));
+        if (curInputs) curInputs->insert(text(t));
+      } else {
+        a.push_back(rw.orig(t));
+      }
+    }
+    a.push_back(rw.punct(TK::RParen));
+    b = {rw.intLit(0)};
+  }
+  std::unordered_set<std::string>* curInputs = nullptr;
+  bool fourStateOperand(ModuleInfo& m, uint32_t n) {
+    if (fourStateLiteral(n)) return true;
+    if (kind(n) != NodeKind::Ident) return false;
+    DeclInfo* d = find(m, mainTok(n));
+    return d && discreteRead(*d);
+  }
+  // `x === y`: `(xa == ya && xb == yb)`.
+  void rewriteCaseEquality(Rewriter& rw, ModuleInfo& m, uint32_t n, std::unordered_set<std::string>& planeCells) {
+    TK op = ts.kind(mainTok(n));
+    if (op != TK::CaseEq && op != TK::CaseNe) return;
+    if (!fourStateOperand(m, lhs(n)) && !fourStateOperand(m, rhs(n))) return;
+    uint32_t a0 = exprStart(n), a1 = exprEnd(n);
+    if (rw.covered(a0)) return;
+    std::vector<Rewriter::Tok> xa, xb, ya, yb, out;
+    planes(rw, m, lhs(n), xa, xb, planeCells);
+    planes(rw, m, rhs(n), ya, yb, planeCells);
+    out.push_back(rw.punct(TK::LParen));
+    if (op == TK::CaseNe) out.push_back(rw.punct(TK::Bang));
+    out.push_back(rw.punct(TK::LParen));
+    auto cmp = [&](std::vector<Rewriter::Tok>& l, std::vector<Rewriter::Tok>& r) {
+      out.push_back(rw.punct(TK::LParen));
+      out.insert(out.end(), l.begin(), l.end());
+      out.push_back(rw.punct(TK::EqEq));
+      out.insert(out.end(), r.begin(), r.end());
+      out.push_back(rw.punct(TK::RParen));
+    };
+    cmp(xa, ya);
+    out.push_back(rw.punct(TK::AndAnd));
+    cmp(xb, yb);
+    out.push_back(rw.punct(TK::RParen));
+    out.push_back(rw.punct(TK::RParen));
+    rw.replace(a0, a1, out);
+  }
+  // `case`, `casez`, `casex` over four-state values: `case (1)` with one condition per label.
+  void rewriteFourStateCase(Rewriter& rw, ModuleInfo& m, uint32_t n, std::unordered_set<std::string>& planeCells) {
+    std::span<const uint32_t> ch = list(n);
+    if (ch.empty()) return;
+    uint32_t sel = ch[0];
+    bool four = fourStateOperand(m, sel);
+    for (size_t i = 1; i < ch.size() && !four; ++i)
+      if (kind(ch[i]) == NodeKind::CaseItem) {
+        std::span<const uint32_t> it = list(ch[i]);
+        for (size_t j = 0; j + 1 < it.size(); ++j) four = four || fourStateLiteral(it[j]);
+      }
+    if (!four) return;
+    TK kw = ts.kind(mainTok(n));
+    uint32_t open = mainTok(n) + 1;
+    if (ts.kind(open) != TK::LParen || rw.covered(mainTok(n))) return;
+    std::vector<Rewriter::Tok> sa, sb;
+    planes(rw, m, sel, sa, sb, planeCells);
+    rw.replace(mainTok(n), matching(open), {rw.kw(TK::KwCase), rw.punct(TK::LParen), rw.intLit(1), rw.punct(TK::RParen)});
+    for (size_t i = 1; i < ch.size(); ++i) {
+      if (kind(ch[i]) != NodeKind::CaseItem) continue;
+      std::span<const uint32_t> it = list(ch[i]);
+      for (size_t j = 0; j + 1 < it.size(); ++j) {
+        std::vector<Rewriter::Tok> la, lb, out;
+        planes(rw, m, it[j], la, lb, planeCells);
+        auto app = [&](const std::vector<Rewriter::Tok>& v) { out.insert(out.end(), v.begin(), v.end()); };
+        // the bits compared: all (case), not z on either side (casez), neither x nor z (casex)
+        std::vector<Rewriter::Tok> mask;
+        if (kw == TK::KwCasez) {   // ~((sb & ~sa) | (lb & ~la))
+          mask = {rw.punct(TK::Tilde), rw.punct(TK::LParen), rw.punct(TK::LParen)};
+          mask.insert(mask.end(), sb.begin(), sb.end());
+          mask.push_back(rw.punct(TK::Amp));
+          mask.push_back(rw.punct(TK::Tilde));
+          mask.insert(mask.end(), sa.begin(), sa.end());
+          mask.push_back(rw.punct(TK::RParen));
+          mask.push_back(rw.punct(TK::Pipe));
+          mask.push_back(rw.punct(TK::LParen));
+          mask.insert(mask.end(), lb.begin(), lb.end());
+          mask.push_back(rw.punct(TK::Amp));
+          mask.push_back(rw.punct(TK::Tilde));
+          mask.insert(mask.end(), la.begin(), la.end());
+          mask.push_back(rw.punct(TK::RParen));
+          mask.push_back(rw.punct(TK::RParen));
+        } else if (kw == TK::KwCasex) {   // ~(sb | lb)
+          mask = {rw.punct(TK::Tilde), rw.punct(TK::LParen)};
+          mask.insert(mask.end(), sb.begin(), sb.end());
+          mask.push_back(rw.punct(TK::Pipe));
+          mask.insert(mask.end(), lb.begin(), lb.end());
+          mask.push_back(rw.punct(TK::RParen));
+        }
+        auto masked = [&](const std::vector<Rewriter::Tok>& v) {
+          if (mask.empty()) return app(v);
+          out.push_back(rw.punct(TK::LParen));
+          app(v);
+          out.push_back(rw.punct(TK::Amp));
+          out.push_back(rw.punct(TK::LParen));
+          app(mask);
+          out.push_back(rw.punct(TK::RParen));
+          out.push_back(rw.punct(TK::RParen));
+        };
+        out.push_back(rw.punct(TK::LParen));
+        masked(sa);
+        out.push_back(rw.punct(TK::EqEq));
+        masked(la);
+        out.push_back(rw.punct(TK::AndAnd));
+        masked(sb);
+        out.push_back(rw.punct(TK::EqEq));
+        masked(lb);
+        out.push_back(rw.punct(TK::RParen));
+        rw.replace(exprStart(it[j]), exprEnd(it[j]), out);
+      }
+    }
+  }
+
   // `@(posedge d) s` in an analog block is `if (mx$f<k>) s`, the digital program counting
   // the event; `@(posedge d or cross(...)) s` keeps the analog part.
   bool digitalEventItem(ModuleInfo& m, uint32_t item) {
@@ -1370,6 +1618,25 @@ struct Splitter {
     walkDigitalItem(m, item, &visit);
   }
 
+  std::string paramsetModule(std::string name) const {
+    for (int depth = 0; depth < 16; ++depth) {
+      if (moduleIndex.count(name)) return name;
+      bool found = false;
+      for (uint32_t it : rootItems) {
+        uint32_t n = unwrap(it);
+        if (kind(n) != NodeKind::Paramset || text(mainTok(n)) != name) continue;
+        for (uint32_t ch : list(n))
+          if (kind(ch) == NodeKind::Ident) {
+            name = text(mainTok(ch));
+            found = true;
+            break;
+          }
+        break;
+      }
+      if (!found) return std::string();
+    }
+    return std::string();
+  }
   // `input a; wreal a;`: the port declaration takes the 64 bits of the net.
   void wrealPortRange(Rewriter& rw, ModuleInfo& m, uint32_t pd) {
     bool any = false, all = true;
@@ -1418,6 +1685,18 @@ struct Splitter {
           continue;
         }
         if (kind(u) == NodeKind::PortDecl) wrealPortRange(rw, m, u);
+        // An instance of a paramset is, for the digital half, an instance of the module
+        // the paramset leads to (its parameters only matter to the analog half).
+        if (kind(u) == NodeKind::Instance && paramsets.count(text(mainTok(u)))) {
+          std::string target = paramsetModule(text(mainTok(u)));
+          if (!target.empty()) {
+            rw.replace(mainTok(u), mainTok(u), {rw.ident(target)});
+            if (lhs(u) && kind(lhs(u)) == NodeKind::ParamAssigns) {
+              uint32_t h = mainTok(u) + 1;
+              if (ts.kind(h) == TK::Hash) rw.drop(h, matching(h + 1));
+            }
+          }
+        }
         // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }

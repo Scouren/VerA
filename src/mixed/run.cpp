@@ -90,6 +90,15 @@ class DigitalAdapter final : public DigitalHalf {
     if (o.isSigned && v.width() < 64 && v.width() > 0 && (u >> (v.width() - 1)) & 1) return static_cast<double>(static_cast<int64_t>(u | (~uint64_t(0) << v.width())));
     return static_cast<double>(u);
   }
+  double readPlane(uint32_t sig, int plane) override {
+    uint32_t obj = handle(sig);
+    if (obj == kNone32) return 0.0;
+    if (sim_->objects[obj].kind == elab::ObjKind::Real) return plane == 1 ? read(sig) : 0.0;
+    const LogicVec& v = sim_->objVal(sim_->rep(obj), 0);
+    uint64_t w = (plane == 1 ? v.a()[0] : v.b()[0]) & 0xffffffffu;
+    if (v.width() < 32) w &= (uint64_t(1) << v.width()) - 1;
+    return static_cast<double>(w);
+  }
   void write(uint32_t sig, double v, uint64_t at) override {
     uint32_t obj = handle(sig);
     if (obj == kNone32) return;
@@ -238,7 +247,11 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     std::string path = rel.empty() ? topName : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
-    if (base.size() > 4 && base.ends_with("$mxd")) {
+    if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
+      l.sig = sig(path, base.substr(0, base.size() - 4));
+      l.plane = base.ends_with("$mxa") ? 1 : 2;
+      links.inputs.push_back(l);
+    } else if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       links.inputs.push_back(l);
     } else if (base.size() > 4 && base.ends_with("$mxe")) {

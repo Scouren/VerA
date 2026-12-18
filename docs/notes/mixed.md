@@ -70,6 +70,19 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
    Instances in generate blocks are refused (VA1402) for now.
 
+## Four-state values in analog blocks (LRM 7.3.2)
+
+A discrete read compared with `===`/`!==` or used as a case selector (or a case with x/z
+labels) is read through two more cells, `d$mxa` and `d$mxb`: the a plane (1 or x) and
+the b plane (x or z) of bits 0..31 (`Link::plane`, `DigitalHalf::readPlane`). `x === y`
+becomes `((xa == ya) && (xb == yb))`; a case becomes `case (1)` with one condition per
+label, masked for casez (z on either side) and casex (x or z). Literals give their planes
+as numbers. An x or z literal anywhere else in an analog block is VA1400.
+
+A paramset instance is, in the digital program, an instance of the module the paramset
+leads to (without its overrides); a module a paramset leads to stays in the analog
+program.
+
 ## Real-valued nets (`wreal`, LRM 3.7, 6.5.3)
 
 `wreal` is no discipline of the design: such a net is a 64-bit net of the digital

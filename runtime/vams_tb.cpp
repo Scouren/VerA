@@ -333,10 +333,32 @@ class CompiledCells final : public AnalogCells {
 
 // A split Verilog-AMS design: vamssim's mixed-signal runner over the compiled device and
 // the compiled digital half, as src/mixed/run.cpp runs the interpreters.
-int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, std::string& out, std::string& err) {
+// With `--device=lib:PATH`, the analog half is the library's model (through the device
+// contract) and the digital half the library's own (vams_library_mixed).
+int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, const std::string& deviceSpec, const char* self,
+                   std::string& out, std::string& err) {
   const vams_mixed* mx = tb->mixed;
-  CompiledDevice device(m, tb);
-  CompiledCells cells(device, mx->memory_cells);
+  CompiledDevice own(m, tb);
+  CompiledCells ownCells(own, mx->memory_cells);
+  Device* device = &own;
+  AnalogCells* cellsOf = &ownCells;
+  std::unique_ptr<Device> lib;
+  std::unique_ptr<AnalogCells> libCells;
+  if (!deviceSpec.empty()) {
+    std::string why;
+    mx = tb::libraryMixed(deviceSpec, why);
+    if (mx && (std::strcmp(mx->model ? mx->model : "", m->name) != 0 || mx->memory_cells != tb->mixed->memory_cells))
+      why = std::string("the library's digital half links to `") + (mx->model ? mx->model : "") + "`, the program's to `" + m->name + "`", mx = nullptr;
+    if (mx) lib = tb::openLibraryDevice(deviceSpec, m, own, parsed.temperature, &out, why);
+    if (lib) libCells = tb::libraryCells(*lib, mx->memory_cells);
+    if (!mx || !lib || !libCells) {
+      err += std::string(self) + ": --device=" + deviceSpec + ": " + (why.empty() ? std::string("not a contract device") : why) + "\n";
+      return 70;
+    }
+    device = lib.get();
+    cellsOf = libCells.get();
+  }
+  AnalogCells& cells = *cellsOf;
   MixedLinks links;
   void* session = mx->session_new(mx->program);
   if (!mx->links(session, &links)) {
@@ -353,7 +375,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
     if (!h) failed = true;
     return std::unique_ptr<DigitalHalf>(h);
   };
-  int status = runMixed(device, cells, links, parsed, mo, out, err);
+  int status = runMixed(*device, cells, links, parsed, mo, out, err);
   char* diags = mx->session_end(session);
   err += diags;
   std::free(diags);
@@ -388,10 +410,8 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   if (!parsed) {
     err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
     status = kRunUsage;
-  } else if (tb->mixed && !deviceSpec.empty()) {
-    status = runUnsupported(err, "a split mixed-signal design through a library device (--device)");
   } else if (tb->mixed) {   // runMixed refuses unsupported directives itself
-    status = runMixedDesign(tb, m, *parsed, ro, out, err);
+    status = runMixedDesign(tb, m, *parsed, ro, deviceSpec, argv[0], out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
   } else if (tb->unsupported) {

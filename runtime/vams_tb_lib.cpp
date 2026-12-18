@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "osdi_0_4.h"
+#include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams_model.h"
 #include "vams_tb_device.h"
@@ -318,6 +319,17 @@ class ContractDevice final : public LibraryDevice {
     if (ready_) C_->init_state(inst_->p);
   }
 
+ public:
+  // The instance state's first n cells (the memory variables): 0 accepted, 1 evaluated.
+  std::span<double> cells(uint32_t which, uint32_t n) {
+    if (!inst_) {   // before the first card: an instance to hold them (the runner binds before it evaluates)
+      inst_ = std::make_unique<Blob>(m_->instance_size);
+      C_->instance_create(m_, inst_->p);
+    }
+    double* p = C_->state(inst_->p, which);
+    return p ? std::span<double>(p, std::min(n, m_->num_state)) : std::span<double>();
+  }
+
  private:
   struct Card {
     Blob blob;
@@ -558,7 +570,38 @@ bool sameShape(const vams_model* a, uint32_t nets, uint32_t flows, const char* c
   return true;
 }
 
+// The memory cells of a contract device: what the digital half of a split design reads
+// and drives (vams_contract.state, ABI 9).
+class ContractCells final : public AnalogCells {
+ public:
+  ContractCells(ContractDevice& d, uint32_t n) : d_(d), n_(n) {}
+  std::span<double> accepted() override { return d_.cells(0, n_); }
+  std::span<const double> evaluated() override { return d_.cells(1, n_); }
+
+ private:
+  ContractDevice& d_;
+  uint32_t n_;
+};
+
 }  // namespace
+
+const vams_mixed* libraryMixed(const std::string& spec, std::string& err) {
+  if (!spec.starts_with("lib:")) {
+    err = "a split mixed-signal design has no OSDI route (an OSDI device is analog only)";
+    return nullptr;
+  }
+  void* h = load(spec.substr(4), err);
+  if (!h) return nullptr;
+  auto* mx = static_cast<const vams_mixed*>(dlsym(h, "vams_library_mixed"));
+  if (!mx) err = "the library has no digital half (vams_library_mixed): not built from this split design";
+  return mx;
+}
+
+std::unique_ptr<AnalogCells> libraryCells(Device& device, uint32_t n) {
+  auto* d = dynamic_cast<ContractDevice*>(&device);
+  if (!d) return nullptr;
+  return std::make_unique<ContractCells>(*d, n);
+}
 
 std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like, double temperature, std::string* transcript,
                                           std::string& err) {

@@ -173,12 +173,15 @@ struct TestbenchEmbed {
   struct Mixed {
     bool present = false;
     uint32_t memoryCells = 0;   // the links themselves are in the digital half's image
+    std::string model;          // the analog model whose memory cells they name
   } mixed;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top
 // and, with a testbench, vams_top_testbench.
+// `libraryMixed`: a shared library of a split design also exports its digital half
+// (vams_library_mixed, ABI 9).
 ObjectCode compileRegistry(std::span<const std::string> modelNames, const std::string& top, const CodegenOptions& options, const TargetInfo& target,
-                           const TestbenchEmbed* testbench = nullptr);
+                           const TestbenchEmbed* testbench = nullptr, const TestbenchEmbed::Mixed* libraryMixed = nullptr);
 // The same for an OSDI library: OSDI_DESCRIPTORS and the other exported OSDI symbols.
 ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenOptions& options, const TargetInfo& target);
 
@@ -196,8 +199,12 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
 // modules, its program object and the links the testbench embeds; without, a program of
 // its own (`prefix`: the compiler's diagnostics as `vamsc --run` prints them first).
 struct Compilation;
-bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed& tb, std::vector<std::string>& objects, std::string& err);
+// A shared library of a split design gets the same (`mixed`, exported as vams_library_mixed).
+bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed, std::vector<std::string>& objects, std::string& err);
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err);
+// `--emit=shared` of a split design without analog modules: the digital half as one
+// event-driven digital model (vams_digital) named as the design's top module.
+int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string& err);
 bool mixedDigitalOnly(const Compilation& c);    // split, nothing analog
 bool mixedWithDigital(const Compilation& c);    // split, with analog modules (the runner runs the digital half, empty or not)
 

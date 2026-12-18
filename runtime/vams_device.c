@@ -699,6 +699,10 @@ static const char* eval_text(const void* inst, uint32_t what, uint32_t index, ui
   return s.ptr && (s.len || what == VAMS_TEXT_DEBUG) ? s.ptr : NULL;
 }
 static double retry_at(const void* inst) { return ((const vams_dev_instance*)inst)->retry_at; }
+static double* state(void* inst, uint32_t which) {
+  vams_dev_layout l = inst_layout((vams_dev_instance*)inst);
+  return which == 0 ? AT(double, inst, l.inst_prev) : which == 1 ? AT(double, inst, l.inst_next) : NULL;
+}
 
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
@@ -706,7 +710,7 @@ const vams_contract vams_dev_contract = {
     eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
-    instance_rebind, set_where,  eval_text,       retry_at,
+    instance_rebind, set_where,  eval_text,       retry_at,          state,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

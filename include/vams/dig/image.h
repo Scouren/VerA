@@ -48,6 +48,7 @@ struct ProgramInfo {
   // after `prefix` (what the compiler printed).
   bool mixed = false;
   std::string prefix;
+  bool elaborationDiags = false;   // a library model (vams_digital) of a digital half: an instance starts with `compiled`
   // ... and its links to the analog half (src/mixed: mixedLinkPlan): per link signal its
   // declaration (kNone32: none) and whether it is a real-valued net (`wreal`).
   MixedLinks links;

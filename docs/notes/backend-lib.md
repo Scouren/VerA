@@ -196,6 +196,42 @@ digital_vpi.cpp (vpi2's) plus the image (here); not done.
 * `VAMS_BUILD_DIR=build-clang CC=clang CXX=clang++ ./check.sh`: another compiler without
   disturbing `build/`.
 
+## M5: Verilog-AMS through the contract library (ABI 9)
+
+A split Verilog-AMS design (src/mixed) now has a library route: `--via=lib` runs every
+Verilog-AMS fixture through the contract library (before: 237 had none).
+
+    vamsc design.vams --emit=shared --testbench-device -o libdesign.so
+    ./design --device=lib:./libdesign.so
+
+| Design | What the library holds | How `./design --device=lib:` runs it |
+|---|---|---|
+| analog modules and a digital half | the analog models, as before, plus the digital half: `vams_library_mixed` (a `vams_mixed`: its program, libvamsdig's session and half entries, and `model`, the analog model whose memory cells the links name) | vamssim's mixed runner over the library's analog model (through the contract, `ContractDevice`) and the library's digital half; the memory cells through `vams_contract.state` (`ContractCells`) |
+| no analog modules | one digital model (`vams_digital`, ABI 6) named as the design's first top module; an instance starts with the half's elaboration diagnostics (`ProgramInfo::elaborationDiags`) | the digital program creates an instance and drives it as a host does (`next_time` / `run_until` until nothing is pending or `$finish`), then prints its transcript, what the compiler printed (`prefix`, from its own image) and the instance's diagnostics (runtime/vams_dig_main.cpp `runThroughLibrary`); exit 3 when a run-time error ended the run |
+
+ABI 9 (`VAMS_ABI_VERSION` 9, `vamsc-contract-0.9.0`):
+
+* `vams_contract.state(inst, which)`: the instance state (memory variables first): 0 what
+  the next evaluation starts from (a host may write it between evaluations), 1 what the
+  last evaluation left;
+* `vams_mixed.model`; the exported `vams_library_mixed` of a shared library of a split design.
+
+`--emit=shared --testbench-device` splits a design whenever the executable does (before,
+a library was split only when the design did not compile whole), so the program and the
+library have the same halves. A plain `--emit=shared` keeps the old rule.
+
+What stays without a route: a Verilog design (`.v`: its library reports the run's
+diagnostics apart from the compiler's, which the program merges by place; `--device` is
+refused), and OSDI for any split design (an OSDI device is analog only: `--emit=osdi`
+refuses the digital half, and a program of a split design refuses `--device=osdi:` with
+"a split mixed-signal design has no OSDI route").
+
+`run.py --compare-via --via=lib --filter verilog-ams/` (dev build of this milestone):
+648 fixtures, 436 pass through `--run`; 350 run again through the library, 321 pass
+there, 0 differ, 1 with no route (a `.v` fixture). `--via=osdi`: 350 run again, 312 pass,
+0 differ beyond the 9 of `known_via_osdi.txt`, 230 with no OSDI route.
+`vamsc-test --exe-vs-run` now runs tests/mixed through `--device=lib` too: 129 same, 3 known (OSDI rules), 0 differ.
+
 ## Changes outside the files of this branch's ownership
 
 | File | Change |
@@ -205,3 +241,6 @@ digital_vpi.cpp (vpi2's) plus the image (here); not done.
 | `src/driver/compilation.cpp` | `--testbench-device` takes every analog module |
 | `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb; Clang: `-Wno-return-type-c-linkage`; build.sh: headers make objects stale |
 | `check.sh` | `VAMS_BUILD_DIR` (another compiler in a build directory of its own); the exe-vs-run step names the libraries |
+| `src/mixed/split.cpp` | `digitalOnly`, `digitalHalfDropped`: `--emit=shared` keeps the digital half; `wantsSplit`: `--emit=shared --testbench-device` splits as an executable does |
+| `src/driver/compilation.cpp` | `--emit=shared` of a split design: `buildMixedDigitalLibrary` (no analog modules), `addMixedDigital` + `vams_library_mixed` (with) |
+| `include/vams/dig/image.h` | `ProgramInfo::elaborationDiags` |

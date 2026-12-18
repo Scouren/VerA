@@ -4,9 +4,11 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <dlfcn.h>
 #include <pthread.h>
 
 #include "vams_dig.h"
+#include "vams_model.h"
 
 namespace vams::dig {
 
@@ -143,6 +145,49 @@ using namespace vams;
 using namespace vams::dig;
 
 namespace {
+// `./design --device=lib:PATH`: the run through the digital model (vams_digital) of a
+// shared library built from the same source (`vamsc --emit=shared`), driven through the
+// device contract only, as a host drives it: create, next_time / run_until until nothing
+// is pending or $finish, transcript, diagnostics. The program's own image gives what the
+// compiler printed (`prefix`). Only the digital half of a split Verilog-AMS design (a
+// Verilog design's library reports its run's diagnostics apart from the compiler's).
+int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
+  auto fail = [&](const std::string& why) {
+    std::fprintf(stderr, "vamsc program: --device=%s: %s\n", spec.c_str(), why.c_str());
+    return 70;
+  };
+  if (!k.info.mixed) return fail("a Verilog design through a library device (--device) is not supported");
+  if (!spec.starts_with("lib:")) return fail("expected lib:PATH (a digital design has no OSDI library)");
+  std::string path = spec.substr(4);
+  if (path.find('/') == std::string::npos) path = "./" + path;
+  void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!h) return fail(dlerror());
+  auto* models = static_cast<const vams_model* const*>(dlsym(h, "vams_models"));
+  auto* count = static_cast<const uint32_t*>(dlsym(h, "vams_model_count"));
+  if (!models || !count) return fail("no vams_models table (not a library built by vamsc --emit=shared)");
+  if (k.design.topScopes.empty()) return fail("the design has no top-level module");
+  std::string top(k.symText(k.design.scopes[k.design.topScopes[0]].moduleName));
+  for (uint32_t i = 0; i < *count; ++i) {
+    const vams_model* m = models[i];
+    if (top != m->name) continue;
+    if (!vams_contract_compatible(m)) return fail(std::string("the library's model `") + m->name + "` has another contract version; this program expects " + VAMS_CONTRACT_VERSION);
+    const vams_digital* d = m->digital;
+    if (!d) return fail(std::string("the library's model `") + m->name + "` is not a digital model");
+    void* inst = d->create(d);
+    if (!inst) return fail("the library's design image is damaged");
+    for (uint64_t t = 0; d->next_time(inst, &t);) d->run_until(inst, t);
+    int status = d->finished(inst) == 3 ? 3 : 0;
+    std::fputs(d->transcript(inst), stdout);
+    std::fflush(stdout);
+    std::string err = k.info.prefix + d->diagnostics(inst);
+    d->destroy(inst);   // flushes the files
+    std::fputs(err.c_str(), stderr);
+    std::fflush(stderr);
+    return status;
+  }
+  return fail("the library has no model `" + top + "`");
+}
+
 struct MainJob {
   const vd_program* program;
   int argc;
@@ -156,8 +201,15 @@ int runProgram(const vd_program* program, int argc, char** argv) {
     std::fputs("vamsc program: the design image is damaged\n", stderr);
     return 70;
   }
+  std::string device;
   for (int i = 1; i < argc; ++i)
     if (argv[i][0] == '+') k->plusargs.push_back(argv[i] + 1);
+    else if (std::strncmp(argv[i], "--device=", 9) == 0) device = argv[i] + 9;
+  if (!device.empty()) {
+    int status = runThroughLibrary(*k, device);
+    delete k;
+    return status;
+  }
   if (k->info.mixed) k->reportElaboration();
   int status = k->run();
   // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.

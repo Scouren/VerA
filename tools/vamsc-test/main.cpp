@@ -1507,19 +1507,23 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       std::cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
     };
     judge("", status, exeOut, exeErr, runOut, "compiled program");
-    // The two libraries of the same source (an analog testbench only: a Verilog design has
-    // no library route), loaded by the program with --device and driven through the device
-    // contract and through OSDI. Through OSDI the text of a point is printed when the
+    // The two libraries of the same source (an analog testbench or a split Verilog-AMS
+    // design; a Verilog design has no library route), loaded by the program with --device
+    // and driven through the device contract and through OSDI (analog only). Through OSDI the text of a point is printed when the
     // library logs it, after the point's numbers: both transcripts are compared with each
     // point's text moved behind its numbers (osdiOrder).
     if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) continue;
+    auto osdiOnly = [](const char* kind) { return std::string(kind) == "osdi"; };
     for (const char* kind : {"lib", "osdi"}) {
       std::string lib = std::string(kind) == "lib" ? "libmodel.so" : "model.osdi";
       int st = exitStatus(std::system(std::format("cd {} && {} --emit={} --testbench-device -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common,
                                                   std::string(kind) == "lib" ? "shared" : "osdi", lib, file)
                                           .c_str()));
       std::string lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
-      if (st != 0 && (lo + le).find("the digital half of a mixed-signal design") != std::string::npos) continue;   // a split design: no library route
+      // a split design: no OSDI route (an OSDI device is analog only)
+      if (st != 0 && osdiOnly(kind) && ((lo + le).find("the digital half of a mixed-signal design") != std::string::npos ||
+                                        (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos))
+        continue;
       if (st == 0) {
         st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, kind, lib).c_str()));
         lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");

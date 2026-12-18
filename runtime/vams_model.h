@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 8u
+#define VAMS_ABI_VERSION 9u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.8.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.9.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -391,6 +391,11 @@ typedef struct vams_contract {
                                                                                       * ($simparam$str("analysis_name")); null: none */
   const char* (*eval_text)(const void* inst, uint32_t what, uint32_t index, uint32_t* length); /* VAMS_TEXT_* of the last eval; null: none */
   double (*retry_at)(const void* inst);                                /* of the last eval: NaN, or an event lies inside the step (update_state's answer) */
+  /* ABI 9: the instance state (num_state cells; the memory variables first, in declaration
+   * order): 0 what the next evaluation starts from (the accepted point's), 1 what the last
+   * evaluation left. A host may write cells of 0 between evaluations: the digital half of a
+   * split mixed-signal design drives the analog half through them (vams_mixed). */
+  double* (*state)(void* inst, uint32_t which);
 } vams_contract;
 
 typedef struct vams_model {
@@ -520,6 +525,7 @@ typedef struct vams_mixed {
   int (*links)(void* session, void* links);                              /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
   void* (*half_new)(void* session, void* out);                           /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
   char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
+  const char* model;            /* ABI 9: the analog model whose memory cells the links name (the analog half's top) */
 } vams_mixed;
 
 typedef struct vams_testbench {
@@ -551,6 +557,11 @@ int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;
 extern const vams_model* const vams_top;      /* executables only: the model `main` runs */
+/* ABI 9: a shared library built from a split Verilog-AMS design (`vamsc --emit=shared`)
+ * also exports its digital half: `const vams_mixed vams_library_mixed` (look it up with
+ * dlsym; absent otherwise). Its links name memory cells of the model `model`, which a host
+ * reads and writes through vams_contract.state. A split design without analog modules is
+ * one digital model (vams_digital) named as the design's top module. */
 extern const vams_testbench vams_top_testbench; /* executables with a testbench only (declared weak by the runtime) */
 
 #ifdef __cplusplus

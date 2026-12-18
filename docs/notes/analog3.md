@@ -120,3 +120,22 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   `contrib_indirect pos, neg, value`; the interpreter makes `value` the equation of that
   unknown (BranchSum mode 3), its flow entering the node equations. The back end refuses
   the op (cfgKernelGap: "an indirect branch assignment").
+
+## `ground` of a declared net; `$analog_node_alias`, `$analog_port_alias` (LRM 9.20)
+
+* `electrical g; ground g;`: the elaborator no longer declares `g` twice, and a `ground`
+  declaration names no discipline (`ground electrical g;` takes the Modifier's); the
+  flattener does not replace the `ground` keyword by a resolved discipline.
+* Sema (`aliasCall`): only in an analog initial block, not under a run-time condition,
+  the first argument a local scalar or vector net name (no select, not a port), the path a
+  string literal or string parameter, a path naming a local net that is itself aliased:
+  VA0318. Where the flattener has not resolved it the call is 0 (`calln`, no arguments).
+* Flattener (`resolveAliases`, before net classes are formed): for each instance, the
+  calls in its analog initial blocks (a constant `if` picks its arm; a run-time one hides
+  its calls): the path is `[$root.]top.inst...net` or `net[k]`; it resolves to 1 when it
+  names a scalar net (or one element of a vector) of a compatible discipline (a port for
+  `$analog_port_alias`) and the local net is a scalar; the local net then joins that node
+  (the last call for a net wins), and the call is replaced by its value. `I(<p>)` is
+  renamed like any name, so a net aliased to a top port reads that port's flow.
+  Not done: a whole local vector joined to a scalar node, re-resolution on a psweep of a
+  parameter the path depends on.

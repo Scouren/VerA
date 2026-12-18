@@ -138,6 +138,7 @@ struct Runner {
           settings.push_back(std::move(ps));
           return true;
         }
+      if (isSimParamOverride(name)) return true;   // a simulator option (publishSimParams)
       err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
       return false;
     };
@@ -186,11 +187,12 @@ struct Runner {
     std::vector<SimParam> table = {number("gdev", 0.0),   number("gmin", 1e-12),  number("imax", 1.0),   number("imelt", 1.0),
                                    number("scale", 1.0),  number("shrink", 0.0),  number("reltol", 1e-3), number("simulatorSubversion", 0.0),
                                    number("simulatorVersion", 0.1), number("sourceScaleFactor", 1.0), number("tnom", 27.0),
-                                   number("timeUnit", 1.0), number("timePrecision", 1.0),
+                                   number("timeUnit", options.timeUnit), number("timePrecision", options.timePrecision),
                                    text("cwd", std::filesystem::current_path().string()), text("module", module), text("instance", module), text("path", module)};
     std::string plus;   // $test$plusargs, $value$plusargs (LRM 9.12): one per line
     for (const std::string& p : tb.plusargs) plus += (plus.empty() ? "" : "\n") + p;
     table.push_back(text("$plusargs", plus));
+    applySimParamOverrides(tb, table);
     device.setSimParams(table);
   }
 
@@ -299,6 +301,11 @@ struct Runner {
     auto [f1, p1] = pts[k];
     if (g.logTable && f0 > 0 && p0 > 0 && p1 > 0) return std::exp(std::log(p0) + (std::log(p1) - std::log(p0)) * (std::log(f) - std::log(f0)) / (std::log(f1) - std::log(f0)));
     return p0 + (p1 - p0) * (f - f0) / (f1 - f0);
+  }
+  bool publishedChecks() {
+    std::string why;
+    if (!vams::publishedChecks(device, tb, out, why)) return status = runUnsupported(err, why + " of module `" + module + "`"), false;
+    return true;
   }
   bool noiseChecks(double time) {
     if (tb.noise.empty()) return true;
@@ -745,6 +752,7 @@ struct Runner {
     }
     if (!acChecks(lastTime)) return status;
     if (!noiseChecks(lastTime)) return status;
+    if (!publishedChecks()) return status;
     return status;
   }
 };

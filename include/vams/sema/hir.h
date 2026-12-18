@@ -70,6 +70,7 @@ struct HNet {
   bool ground = false;     // `ground n;` (LRM 3.6.4): the global reference node; accesses read it as ground
   bool hasNodeset = false; // `electrical n = 1.5;` (LRM 3.6.3.2): where Newton's method starts for this net
   double nodeset = 0.0;
+  Symbol desc;             // (* desc = "..." *) on its port or net declaration (LRM 3.6.3.1; the last one wins)
   NodeId node;
 };
 struct HRange {

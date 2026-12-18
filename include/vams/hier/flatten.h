@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include "vams/base/ids.h"
+
 namespace vams {
 struct Compilation;
 struct TokenValues;
@@ -41,6 +43,18 @@ struct FlatInstance {
   uint32_t file = 0, begin = 0, end = 0;   // FileId and the offsets of the module declaration
   uint32_t line = 0;                       // of the instantiation (of the module, for a top)
 };
+
+// The disciplines of the continuous segments a net of a flat module joins (LRM 7.2.4: the
+// node's tolerance is the smallest of their natures' abstols).
+struct NetSegments {
+  std::string module, net;
+  std::vector<Symbol> disciplines;
+};
+
+// A segment's own nature attribute (`p.potential.abstol` in a child whose `p` has another
+// discipline than the flat net): the flattener names the discipline by this prefix and its
+// name, a name no source can spell, and sema reads the attribute of that discipline.
+inline constexpr char kSegmentDisciplinePrefix = '\x01';
 
 struct TokenPatch {
   uint32_t tok = 0;

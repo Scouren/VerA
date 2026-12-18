@@ -273,6 +273,15 @@ uint32_t Parser::parsePrimary() {
         advance();
         return addNode(NodeKind::PortBranch, name);
       }
+      if (analogLang() && peek(1) == TK::Identifier && peek(2) == TK::LBracket) {   // `<p[i]>`: a bit of a vector port
+        advance();
+        uint32_t name = advance();
+        advance();
+        uint32_t index = parseExpr();
+        expect(TK::RBracket, name);
+        expect(TK::Gt, name);
+        return addNode(NodeKind::PortBranch, name, index);
+      }
       error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
       return addNode(NodeKind::Error, pos_);
     case TK::LParen: {

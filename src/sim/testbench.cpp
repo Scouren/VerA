@@ -3,6 +3,8 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
+#include <algorithm>
 
 namespace vams {
 namespace {
@@ -136,7 +138,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "qsite", "seed", "meta", "abstol", "limit"};
+  static constexpr std::string_view kLater[] = {"qsite", "seed", "limit"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -275,6 +277,29 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       } else {
         tb.acstim.push_back(std::move(a));
       }
+    } else if (kw == "abstol") {
+      if (rest.empty()) return fail("`abstol`: expected NAME = value");
+      for (std::string_view item : splitTopLevel(rest)) {
+        size_t eq = item.rfind('=');
+        if (eq == std::string_view::npos) return fail("`abstol`: expected NAME = value");
+        std::string name(trim(item.substr(0, eq)));
+        double v;
+        if (name.empty() || !parseTbNumber(item.substr(eq + 1), v)) return fail("`abstol " + name + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
+        tb.abstols.emplace_back(std::move(name), v);
+      }
+    } else if (kw == "discipline-resolution") {
+      // LRM 7.4.4's mode, read by connect-module insertion (src/mixed/connect.cpp). A design
+      // the analog runner runs has no discrete half, and for continuous disciplines both
+      // algorithms resolve alike (7.4.5).
+      if (rest != "basic" && rest != "detail") return fail("`discipline-resolution`: expected `basic` or `detail`");
+    } else if (kw == "display") {
+      // `record`: the display tasks of the accepted point reach the transcript through the
+      // host (VerA's record channel). The reference runner's device already shows only the
+      // accepted point's output, and $debug's per iteration (LRM 9.4.6): nothing changes.
+      if (rest != "record") return fail("`display`: expected `record`");
+    } else if (kw == "meta") {
+      tb.metaNamed = true;
+      if (rest != "none") tb.meta.emplace_back(rest);
     } else if (kw == "noise") {
       tb.noise.push_back(TbNoise{std::string(trim(rest)), lineNo});
     } else if (kw == "breakpoints") {
@@ -318,6 +343,59 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
     }
   }
   return tb;
+}
+
+
+// `//! abstol` (LRM 3.6.1.2, 4.5.3) and `//! meta` (2.9.2): what the device publishes, one
+// verdict line each (VerA's testbench form).
+bool publishedChecks(const Device& device, const Testbench& tb, std::string& out, std::string& why) {
+  char buf[160];
+  for (const auto& [name, want] : tb.abstols) {
+    double got = 0.0;
+    if (!device.abstolOf(name, got) || std::isnan(got)) {
+      std::snprintf(buf, sizeof buf, " got=none want=%g ok=0\n", want);
+      out += "abstol[" + name + "]" + buf;
+      continue;
+    }
+    bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
+    std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", got, want, ok ? 1 : 0);
+    out += "abstol[" + name + "]" + buf;
+  }
+  if (tb.metaNamed) {
+    std::vector<DeclMeta> rows;
+    if (!device.declMeta(rows, why)) {
+      why += " (`//! meta`)";
+      return false;
+    }
+    out += "meta count got=" + std::to_string(rows.size()) + " want=" + std::to_string(tb.meta.size()) + " ok=" + (rows.size() == tb.meta.size() ? "1" : "0") + "\n";
+    for (size_t i = 0; i < rows.size(); ++i) {
+      std::string got = rows[i].kind + " " + rows[i].name;
+      if (rows[i].hasDesc) got += " desc=\"" + rows[i].desc + "\"";
+      if (rows[i].hasUnits) got += " units=\"" + rows[i].units + "\"";
+      const std::string want = i < tb.meta.size() ? tb.meta[i] : std::string("<none>");
+      out += "meta[" + std::to_string(i) + "] got=" + got + " want=" + want + " ok=" + (got == want ? "1" : "0") + "\n";
+    }
+  }
+  return true;
+}
+
+
+// `//! param NAME__ = v` (VerA's testbench form): the simulator option NAME of LRM 9.15's
+// table 9-27, as `$simparam("NAME")` reads it, not a parameter of the module.
+void applySimParamOverrides(const Testbench& tb, std::vector<SimParam>& table) {
+  for (const TbParam& p : tb.params) {
+    if (p.name.size() <= 2 || !p.name.ends_with("__") || p.values.empty()) continue;
+    std::string name = p.name.substr(0, p.name.size() - 2);
+    bool found = false;
+    for (SimParam& sp : table)
+      if (sp.name == name && !sp.isString) sp.value = p.values[0], found = true;
+    if (!found) {
+      SimParam sp;
+      sp.name = name;
+      sp.value = p.values[0];
+      table.push_back(std::move(sp));
+    }
+  }
 }
 
 }  // namespace vams

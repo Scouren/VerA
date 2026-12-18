@@ -2,6 +2,7 @@
 #include "vams/run/amir_device.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <optional>
 
 #include "vams/base/int_semantics.h"
+#include "vams/sema/builtins.h"
 #include "vams/sema/const_eval.h"
 #include "vams/sim/testbench.h"
 
@@ -50,6 +52,75 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     InternId d = discipline(f.pos != kNone32 ? f.pos : f.neg);
     u.abstol = natureAbstol(d.valid() ? c_.pool.discipline(d).flow : InternId(), 1e-12);
     unknowns_.push_back(std::move(u));
+  }
+  // LRM 7.2.4: a node joined by segments of several disciplines takes the smallest abstol
+  // of their natures (the flattener lists them, Compilation::netSegments); a flow unknown
+  // the smallest flow abstol of the disciplines at its two nets.
+  auto discAbstol = [&](Symbol disc, bool potential) {
+    const HGlobals::Decl* dd = c_.hir.globals.findDiscipline(disc);
+    if (!dd) return std::nan("");
+    InternPool::DisciplineKey dk = c_.pool.discipline(dd->id);
+    InternId nat = potential ? dk.potential : dk.flow;
+    if (!nat.valid()) return std::nan("");
+    InternId a = c_.pool.nature(nat).abstol;
+    return a.valid() ? c_.pool.value(a).asReal() : std::nan("");
+  };
+  auto segmentMin = [&](const std::string& net, bool potential, double& tol) {
+    for (const hier::NetSegments& ns : c_.netSegments) {
+      if (ns.module != name_ || ns.net != net) continue;
+      for (Symbol d : ns.disciplines)
+        if (double t = discAbstol(d, potential); std::isfinite(t)) tol = std::min(tol, t);
+    }
+  };
+  if (!c_.netSegments.empty())
+    for (DeviceUnknown& u : unknowns_) {
+      if (u.kind == DeviceUnknown::Potential) {
+        segmentMin(u.pos, true, u.abstol);
+      } else {
+        for (const std::string& n : {u.pos, u.neg})
+          if (!n.empty() && n[0] != '<') segmentMin(n, false, u.abstol);
+      }
+    }
+  // ddt$k (LRM 4.5.3: "The absolute tolerance ... applies to the output of the ddt
+  // operator"): a ddt() whose value is not a term of a contribution is an unknown of the
+  // device's equations as a host sees them; numbered in source order.
+  {
+    std::vector<uint8_t> spine(hir_.exprs.size(), 0);
+    std::function<void(HExprId)> walk = [&](HExprId e) {
+      switch (hir_.op(e)) {
+        case HOp::Add:
+        case HOp::Sub:
+          walk(HExprId(hir_.a(e)));
+          walk(HExprId(hir_.b(e)));
+          break;
+        case HOp::Neg: walk(HExprId(hir_.a(e))); break;
+        case HOp::Call:
+          if (static_cast<Builtin>(hir_.a(e)) == Builtin::Ddt) spine[e.v] = 1;
+          break;
+        default: break;
+      }
+    };
+    for (uint32_t st = 0; st < hir_.stmts.size(); ++st)
+      if (hir_.stmts.at<HModule::SKind>(st) == HStmtKind::Contribute) walk(HExprId(hir_.stmts.at<HModule::SB>(st)));
+    std::vector<std::pair<uint32_t, double>> sites;   // (first token, tolerance)
+    std::vector<uint32_t> seenNodes;
+    for (uint32_t e = 0; e < hir_.exprs.size(); ++e) {
+      HExprId x(e);
+      if (hir_.op(x) != HOp::Call || static_cast<Builtin>(hir_.a(x)) != Builtin::Ddt || spine[e]) continue;
+      uint32_t node = hir_.nodeOf(x).v;
+      if (std::find(seenNodes.begin(), seenNodes.end(), node) != seenNodes.end()) continue;   // an inlined function's site once
+      seenNodes.push_back(node);
+      double tol = std::nan("");
+      uint32_t ex = hir_.b(x);
+      if (hir_.extra[ex] >= 2) {
+        HExprId t(hir_.extra[ex + 2]);
+        if (hir_.op(t) == HOp::Const) tol = c_.pool.value(InternId(hir_.a(t))).asReal();
+        else if (hir_.op(t) == HOp::ParamRef && hir_.a(t) < hir_.params.size() && hir_.params[hir_.a(t)].value.isNumeric()) tol = hir_.params[hir_.a(t)].value.asReal();
+      }
+      sites.push_back({node ? c_.ast.firstToken(NodeId(node)) : 0, tol});
+    }
+    std::stable_sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& s2 : sites) ddtAbstol_.push_back(s2.second);
   }
   for (const HParam& hp : hir_.params) {
     DeviceParam p;
@@ -368,6 +439,37 @@ bool AmirDevice::readNoiseTable(const std::string& file, std::vector<std::pair<d
     return false;
   }
   for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
+  return true;
+}
+
+bool AmirDevice::abstolOf(std::string_view name, double& out) const {
+  if (name.starts_with("ddt$")) {
+    size_t k = 0;
+    auto r = std::from_chars(name.data() + 4, name.data() + name.size(), k);
+    if (r.ec != std::errc() || r.ptr != name.data() + name.size() || k >= ddtAbstol_.size()) return false;
+    out = ddtAbstol_[k];
+    return true;
+  }
+  return Device::abstolOf(name, out);
+}
+
+// Parameters, then output variables, then described nets, each in declaration order.
+bool AmirDevice::declMeta(std::vector<DeclMeta>& out, std::string& why) const {
+  (void)why;
+  auto row = [&](const char* kind, Symbol name, Symbol desc, Symbol units) {
+    DeclMeta m;
+    m.kind = kind;
+    m.name = std::string(c_.strings.str(name));
+    if ((m.hasDesc = desc.valid())) m.desc = std::string(c_.strings.str(desc));
+    if ((m.hasUnits = units.valid())) m.units = std::string(c_.strings.str(units));
+    out.push_back(std::move(m));
+  };
+  for (const HParam& p : hir_.params)
+    if (!p.local && (p.desc.valid() || p.units.valid())) row("parameter", p.name, p.desc, p.units);
+  for (const HVar& v : hir_.vars)
+    if (v.output && v.function == kNone32) row("variable", v.name, v.desc, v.units);
+  for (const HNet& n : hir_.nets)
+    if (n.desc.valid()) row("net", n.name, n.desc, Symbol());
   return true;
 }
 

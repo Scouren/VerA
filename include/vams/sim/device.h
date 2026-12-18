@@ -147,6 +147,14 @@ struct NoiseGen {
   bool logTable = false;
 };
 
+// One declaration's `desc` / `units` as the device publishes them for a host's help and
+// operating-point reports (LRM 2.9.2, 3.2.1, 3.4.3, 3.6.3.1): kind is parameter, variable
+// or net; a field the declaration lacks is empty and `has*` false.
+struct DeclMeta {
+  std::string kind, name, desc, units;
+  bool hasDesc = false, hasUnits = false;
+};
+
 class Device {
  public:
   virtual ~Device() = default;
@@ -174,6 +182,20 @@ class Device {
   virtual bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) {
     (void)point, (void)out;
     why = "noise generators of this device";
+    return false;
+  }
+  // The absolute tolerance the device publishes for `name` (LRM 3.6.1.2): an unknown, by
+  // its printed name; a device may publish others (AmirDevice: `ddt$k`, LRM 4.5.3). False
+  // if it publishes none under that name; `out` NaN when it publishes no value for it.
+  virtual bool abstolOf(std::string_view name, double& out) const {
+    for (const DeviceUnknown& u : unknowns())
+      if (u.name == name) return out = u.abstol, true;
+    return false;
+  }
+  // The rows of declMeta, in publication order. False with `why` if the device cannot say.
+  virtual bool declMeta(std::vector<DeclMeta>& out, std::string& why) const {
+    (void)out;
+    why = "the descriptions of this device's declarations";
     return false;
   }
 };

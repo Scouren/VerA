@@ -939,7 +939,8 @@ struct Lowering {
           HExprId e(h.extra[bb + 1 + i]);
           values.emplace_back(e.valid() ? expr(e) : b.zero(), e);
         }
-        b.effect(AOp::SysTask, a, argList(values, origin), kNone32, origin);
+        uint32_t task = b.effect(AOp::SysTask, a, argList(values, origin), kNone32, origin);
+        if (c == 1) b.inst(task).flags |= ir::kInitialTask;
         break;
       }
       case HStmtKind::Event: {

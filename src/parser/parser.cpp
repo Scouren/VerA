@@ -433,6 +433,7 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       advance();
       requireLang(NodeKind::AnalogBlock, t, "an `analog` block");
       if (at(TK::KwFunction)) return parseFunction(t);   // analog function (LRM 4.7.1)
+      if (at(TK::KwInitial)) advance();   // `analog initial` (LRM 5.2.1): the token after the main token says so
       return addNode(NodeKind::AnalogBlock, t, parseStatement());
     }
     case TK::KwAssign:

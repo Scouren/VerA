@@ -1,0 +1,22 @@
+//@ args: --run
+// analog initial (LRM 5.2.1, 8.2): runs before the analog blocks, concatenated in source
+// order, once per analysis and again for every new card (a psweep point).
+//! psweep gain = 1.0, 2.0
+//! analysis dc
+`include "disciplines.vams"
+module analog_initial(p);
+  inout p;
+  electrical p;
+  parameter real gain = 1.0;
+  real x, seeded;
+  analog begin
+    $strobe("x=%g seeded=%g", x, seeded);
+    I(p) <+ V(p) * x;
+  end
+  analog initial x = 1.0;
+  analog initial begin
+    x = x + 2.0;
+    seeded = 10.0 * gain;
+    $info("seeded");
+  end
+endmodule

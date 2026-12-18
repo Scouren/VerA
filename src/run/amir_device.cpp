@@ -71,6 +71,7 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
   std::vector<std::string> textIn(n);
   std::vector<uint8_t> given(n, 0);
   machine_.mfactor = 1.0;
+  machine_.analogInitialPending = true;   // a new card runs the analog initial blocks again (LRM 5.2.1)
   for (const ParamSetting& setting : settings)
     if (setting.name == "$mfactor") machine_.mfactor = setting.value;   // through `aliasparam m = $mfactor`
   for (const ParamSetting& setting : settings)

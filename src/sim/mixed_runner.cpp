@@ -410,6 +410,14 @@ struct Mixed {
     accInfo = pi;
     acc = t;
     publishProbes();
+    if (first) {   // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
+      std::span<const double> mem = cells.evaluated();
+      for (size_t k = 0; k < links.outputs.size(); ++k)
+        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && mem[l.cell] != lastOutput[k]) {
+          lastOutput[k] = mem[l.cell];
+          dig->writeNow(l.sig, mem[l.cell]);
+        }
+    }
     return true;
   }
 

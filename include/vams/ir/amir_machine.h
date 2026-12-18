@@ -74,6 +74,9 @@ class AmirMachine {
   std::vector<uint32_t> paramRangeFailures;
   double mfactor = 1.0;               // $mfactor: 1 unless the card sets it through an alias
   std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
+  // `$analog_initial$` (the guard of `analog initial`, LRM 5.2.1): set by reset() and by a
+  // new card (AmirDevice::bind), cleared by accept().
+  bool analogInitialPending = true;
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult
   uint64_t stepLimit = 200'000'000;   // instructions per evaluation, so a loop that never ends is an error

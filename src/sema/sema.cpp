@@ -44,6 +44,7 @@ struct Ctx {
   uint32_t loopTok = 0;     // the keyword of the innermost loop with a run-time trip count (0 = none)
   bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
+  uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
 };
 
 class Analyzer {
@@ -67,6 +68,14 @@ class Analyzer {
     if (ast_.kind(n) == NodeKind::Error) return;   // already reported by the parser
     c_.diags.report(DiagId::Unimplemented, span(n)).arg("this construct (`" + std::string(info(ast_.kind(n)).dumpName) + "`)")
         .label("parsed, but not supported by semantic analysis yet");
+  }
+  // LRM 5.2.1: what an analog initial block shall not contain. True (and reported) if `c` is
+  // inside one.
+  bool inAnalogInitial(const Ctx& c, DiagSpan at, const std::string& what) {
+    if (c.initialTok == 0) return false;
+    c_.diags.report(DiagId::SemaWrongContext, at).arg(what).arg("an analog initial block").secondary(DiagSpan::token(c.initialTok), "the analog initial block")
+        .note("an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)");
+    return true;
   }
   NodeId unwrap(NodeId n) const {   // attribute instances carry no meaning here
     while (ast_.kind(n) == NodeKind::Attributed) n = ast_.rhsNode(n);
@@ -1465,6 +1474,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what).arg("a digital process").label("only meaningful in an `analog` block");
         return errorExpr(n);
       }
+      if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise) && inAnalogInitial(c, DiagSpan::token(tok), what)) return errorExpr(n);
       if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc && bi.cls != BuiltinClass::Impure) {   // LRM 4.7.1, 4.5.15
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function").arg(bi.spelling)
             .label("not allowed in the body of an analog function");
@@ -1630,6 +1640,7 @@ class Analyzer {
           .help("read the signal in the analog block and pass its value in as an argument");
       return errorExpr(n);
     }
+    if (inAnalogInitial(c, span(n), "the access function `" + std::string(text(tok)) + "`")) return errorExpr(n);
     if (c.mode != Ctx::Analog) {
       if (c.mode == Ctx::Constant) c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("a branch access").label("its value is only known during simulation");
       else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
@@ -1778,6 +1789,7 @@ class Analyzer {
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
+        if (inAnalogInitial(c, DiagSpan::token(ast_.mainToken(n)), "a contribution statement (`<+`)")) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         if (c.eventTok != 0 || c.loopTok != 0) {   // LRM 5.10, 5.9
           bool event = c.eventTok != 0;
           c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement")
@@ -1980,6 +1992,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(atTok)).arg("an event control").arg("@").label("not allowed in the body of an analog function");
       bad = true;
     }
+    if (inAnalogInitial(c, DiagSpan::token(atTok), "an event control statement")) bad = true;
     if (c.eventTok != 0) {   // LRM 5.10: event control statements do not nest
       c_.diags.report(DiagId::SemaEventNested, DiagSpan::token(atTok)).label("this event control is inside another one")
           .secondary(DiagSpan::token(c.eventTok), "the enclosing event control");
@@ -2094,6 +2107,7 @@ class Analyzer {
       for (uint32_t a : argNodes) expr(NodeId(a), c);   // still check the arguments
       return err();
     }
+    if (static_cast<SysTask>(found) == SysTask::Stop && inAnalogInitial(c, DiagSpan::token(tok), "`$stop`")) return err();   // LRM 9.7.2
     SysTask task = static_cast<SysTask>(found);
     const SysTaskInfo& ti = info(task);
     // LRM 9.2: the tables say which tasks exist in the analog and in the digital context.
@@ -2134,7 +2148,7 @@ class Analyzer {
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-    return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), x, 0, n);
+    return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), x, c.initialTok != 0 ? 1 : 0, n);
   }
 
   bool isStringLiteral(HExprId e) const { return e.valid() && m_.op(e) == HOp::Const && m_.type(e) == Type::String; }
@@ -2781,6 +2795,30 @@ class Analyzer {
     m_.processes.push_back(std::move(p));
   }
 
+  // `analog initial statement` (LRM 5.2.1, 8.2): runs before the analog blocks, once per
+  // analysis and again when a parameter changes (the internal `$analog_initial$` is 1 until
+  // the first accepted point after a reset or a new card). Several such blocks run
+  // concatenated, in source order, before every analog block.
+  size_t initialBlocks_ = 0;
+  void analogInitial(NodeId n) {
+    Ctx c;
+    c.initialTok = ast_.mainToken(n) + 1;
+    HStmtId body = stmt(ast_.lhsNode(n), c);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(0);
+    HExprId first = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::AnalogInitial), x, n);
+    HProcess p;
+    p.kind = ProcessKind::Analog;
+    p.node = n;
+    p.body = addStmt(HStmtKind::If, first.v, body.v, kNone32, n);
+    size_t at = 0;
+    for (size_t k = 0, seen = 0; k < m_.processes.size() && seen < initialBlocks_; ++k, at = k)
+      if (m_.processes[k].kind == ProcessKind::Analog) ++seen;
+    if (initialBlocks_ == 0) at = 0;
+    m_.processes.insert(m_.processes.begin() + static_cast<std::ptrdiff_t>(at), std::move(p));
+    ++initialBlocks_;
+  }
+
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
@@ -3051,7 +3089,8 @@ class Analyzer {
           instanceDecl(n);
           break;
         case NodeKind::AnalogBlock:
-          process(ProcessKind::Analog, n, ast_.lhsNode(n), NodeId());
+          if (c_.ts.kind(ast_.mainToken(n) + 1) == TK::KwInitial) analogInitial(n);
+          else process(ProcessKind::Analog, n, ast_.lhsNode(n), NodeId());
           break;
         case NodeKind::InitialBlock:
           process(ProcessKind::Initial, n, ast_.lhsNode(n), NodeId());

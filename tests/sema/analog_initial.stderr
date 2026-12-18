@@ -1,0 +1,54 @@
+error[VA0318]: the access function `V` is not allowed in an analog initial block
+ --> tests/sema/analog_initial.va:9:9
+  |
+8 |   analog initial begin
+  |          ------- the analog initial block
+9 |     x = V(p);                           //~ ERROR VA0318
+  |         ^^^
+  |
+  = note: an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)
+
+error[VA0318]: a contribution statement (`<+`) is not allowed in an analog initial block
+  --> tests/sema/analog_initial.va:10:10
+   |
+ 8 |   analog initial begin
+   |          ------- the analog initial block
+  ...
+10 |     I(p) <+ 1.0;                        //~ ERROR VA0318
+   |          ^^
+   |
+   = note: an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)
+
+error[VA0318]: analog operator `transition` is not allowed in an analog initial block
+  --> tests/sema/analog_initial.va:11:9
+   |
+ 8 |   analog initial begin
+   |          ------- the analog initial block
+  ...
+11 |     x = transition(1.0, 0, 1n);         //~ ERROR VA0318
+   |         ^^^^^^^^^^
+   |
+   = note: an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)
+
+error[VA0318]: an event control statement is not allowed in an analog initial block
+  --> tests/sema/analog_initial.va:12:5
+   |
+ 8 |   analog initial begin
+   |          ------- the analog initial block
+  ...
+12 |     @(initial_step) x = 1;              //~ ERROR VA0318
+   |     ^
+   |
+   = note: an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)
+
+error[VA0318]: `$stop` is not allowed in an analog initial block
+  --> tests/sema/analog_initial.va:13:5
+   |
+ 8 |   analog initial begin
+   |          ------- the analog initial block
+  ...
+13 |     $stop;                              //~ ERROR VA0318
+   |     ^^^^^
+   |
+   = note: an analog initial block runs before any solution exists: it has no access functions, analog operators, contributions or event controls (LRM 5.2.1)
+

@@ -77,6 +77,7 @@ void AmirMachine::reset() {
   for (vams_op_state& s : opsNext_) vams_op_state_free(&s);
   tAccepted_ = 0.0;
   hasAccepted_ = false;
+  analogInitialPending = true;
   vams_ctx_reset(&ctx_);
   strs_ = m_.strings;
   if (strs_.empty()) strs_.emplace_back();   // handle 0 is the empty string
@@ -93,6 +94,7 @@ void AmirMachine::accept() {
   for (size_t k = 0; k < ops_.size(); ++k) vams_op_state_copy(&ops_[k], &opsNext_[k]);
   tAccepted_ = tEval_;
   hasAccepted_ = true;
+  analogInitialPending = false;
   vams_ctx_accept(&ctx_);
 }
 
@@ -210,7 +212,15 @@ struct AmirMachine::Impl {
     collectArgs(inst.b, cells);
     std::vector<vams_arg> args = argsOf(cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(inst.a));
-    if (task.fn) task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
+    if (!task.fn) return;
+    if (inst.flags & ir::kInitialTask) {   // in an analog initial block: the report names the phase
+      std::string at = std::move(self.ctx_.reportAt);
+      self.ctx_.reportAt = "initialization";
+      task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
+      self.ctx_.reportAt = std::move(at);
+      return;
+    }
+    task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
   }
 
   void run() {
@@ -584,6 +594,7 @@ struct AmirMachine::Impl {
         return;
       }
       case Builtin::Mfactor: val[i] = self.mfactor; return;
+      case Builtin::AnalogInitial: val[i] = self.analogInitialPending ? 1.0 : 0.0; return;
       case Builtin::Hflip:
       case Builtin::Vflip: val[i] = 1.0; return;
       case Builtin::Xposition:

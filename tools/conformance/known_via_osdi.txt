@@ -39,3 +39,10 @@ verilog-ams/ch07_mixed_signal/connect_supply_accepted.va  an OSDI device has ana
 verilog-ams/ch07_mixed_signal/connectmodule_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
 verilog-ams/ch07_mixed_signal/connectrules_accepted.va  an OSDI device has analog nets only: a module of the file with a digital net is VA0902 at --emit=osdi
 verilog-ams/digital/std_1364_ams_keywords_are_identifiers.v  --emit=osdi of a Verilog-AMS design without analog modules: VA0902
+verilog-a/ch04_expressions/absdelay_ac_phase.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_long_node_names.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_quadrature.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/zi_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")

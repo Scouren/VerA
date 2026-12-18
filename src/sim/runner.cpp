@@ -163,6 +163,8 @@ struct Runner {
     bool initialStep = false, finalStep = false;
     std::string reportAt;   // "t = 1e-09" or, in a dc sweep, "drive = 1.375"
     int iteration = 0;      // the Newton iteration, from 1 ($simparam("iteration"))
+    uint8_t smallSignal = 0;   // DevicePoint::smallSignal
+    double freq = 0.0;
   };
 
   // The simulation parameters of LRM 9.15, table 9-27, as this runner has them. The
@@ -205,7 +207,117 @@ struct Runner {
     p.finalStep = pi.finalStep;
     p.tangents = tangents;
     p.iteration = pi.iteration;
+    p.smallSignal = pi.smallSignal;
+    p.freq = pi.freq;
     device.eval(p, r);
+  }
+
+  // ---- small signal -------------------------------------------------------------------------------
+  // The device's small-signal admittance at the accepted point x (DevicePoint::smallSignal):
+  // n rows of 2 (n + 1) columns, real parts then imaginary parts, column n the stimulus.
+  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac) {
+    PointInfo pi;
+    pi.time = time;
+    pi.analysis = AnalysisKind::Ac;
+    pi.smallSignal = mode;
+    pi.freq = f;
+    pi.iteration = 1;
+    DeviceResult r;
+    evalAt(pi, r, true);
+    if (!checkEval(r)) return false;
+    if (r.jacobian.size() != x.size() * 2 * (x.size() + 1)) {
+      status = runUnsupported(err, "a small-signal evaluation of module `" + module + "`");
+      return false;
+    }
+    jac = std::move(r.jacobian);
+    return true;
+  }
+
+  // An ac analysis at each `//! frequencies` value around the accepted operating point: the
+  // free unknowns solve Y(j w) X = -stimulus (a held unknown is a source without ac part).
+  bool acSweep(double time) {
+    const size_t N = x.size(), W = N + 1;
+    std::vector<size_t> freeIdx;
+    for (size_t i = 0; i < N && tb.solve; ++i)
+      if (!held[i]) freeIdx.push_back(i);
+    const size_t n = freeIdx.size();
+    for (double f : tb.frequencies) {
+      std::vector<double> jac;
+      if (!smallSignalEval(time, f, 1, jac)) return false;
+      std::vector<double> a(4 * n * n, 0.0), b(2 * n, 0.0);
+      for (size_t i = 0; i < n; ++i) {
+        const double* row = jac.data() + freeIdx[i] * 2 * W;
+        for (size_t j = 0; j < n; ++j) {
+          double re = row[freeIdx[j]], im = row[W + freeIdx[j]];
+          a[i * 2 * n + j] = re;
+          a[i * 2 * n + n + j] = -im;
+          a[(n + i) * 2 * n + j] = im;
+          a[(n + i) * 2 * n + n + j] = re;
+        }
+        b[i] = -row[N];
+        b[n + i] = -row[W + N];
+      }
+      solveDense(a, b, 2 * n);
+      std::vector<double> re(N, 0.0), im(N, 0.0);
+      for (size_t j = 0; j < n; ++j) re[freeIdx[j]] = b[j], im[freeIdx[j]] = b[n + j];
+      if (tb.print == TbPrint::Residual) {
+        out += "--- ac f = " + formatShortest(f) + " ---\n";
+        for (size_t i = 0; i < N; ++i) out += "  x[" + unknowns[i].name + "] = (" + sci(re[i]) + ", " + sci(im[i]) + ")\n";
+      }
+      if (options.observer) options.observer->smallSignal(f, re, im);
+    }
+    return true;
+  }
+
+  // `//! acdyn` and `//! acstim` at the last accepted point: two `ok=` lines per acdyn row
+  // (real and imaginary part), one per acstim source.
+  bool acChecks(double time) {
+    if (tb.acdyn.empty() && tb.acstim.empty()) return true;
+    const size_t N = x.size(), W = N + 1;
+    auto index = [&](const std::string& name, size_t& k) {
+      for (k = 0; k < N; ++k)
+        if (unknowns[k].name == name || (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == name)) return true;
+      return false;
+    };
+    auto verdict = [](double got, double want, double tol) { return std::fabs(got - want) <= tol || (got == want); };
+    for (const TbAcRow& a : tb.acdyn) {
+      size_t row, col;
+      if (!index(a.row, row) || !index(a.col, col)) return status = usage("line " + std::to_string(a.line) + ": `acdyn " + a.head + "`: module `" + module + "` has no such unknown"), false;
+      std::vector<double> full, flat;
+      if (!smallSignalEval(time, a.f, 1, full) || !smallSignalEval(time, a.f, 2, flat)) return false;
+      double got[2] = {full[row * 2 * W + col] - flat[row * 2 * W + col], full[row * 2 * W + W + col] - flat[row * 2 * W + W + col]};
+      double want[2] = {a.re, a.im};
+      for (int part = 0; part < 2; ++part) {
+        double tol = a.tolGiven ? a.tol : 1e-9 * std::max(1.0, std::fabs(want[part]));
+        out += "acdyn " + a.head + " f=" + a.fText + (part ? " im" : " re") + " got=" + formatShortest(got[part]) + " want=" + formatShortest(want[part]) +
+               " ok=" + (verdict(got[part], want[part], tol) ? "1" : "0") + "\n";
+      }
+    }
+    if (!tb.acstim.empty()) {
+      std::vector<double> jac;
+      if (!smallSignalEval(time, 0.0, 1, jac)) return false;
+      std::vector<double> wantRe(N, 0.0), wantIm(N, 0.0);
+      std::vector<std::pair<size_t, size_t>> at;
+      for (const TbAcRow& a : tb.acstim) {
+        size_t row = SIZE_MAX, col = SIZE_MAX;
+        if (!index(a.row, row) && !index(a.col, col)) return status = usage("line " + std::to_string(a.line) + ": `acstim " + a.head + "`: module `" + module + "` has no such unknown"), false;
+        index(a.col, col);
+        double re = a.mag * std::cos(a.phase), im = a.mag * std::sin(a.phase);
+        if (row < N) wantRe[row] += re, wantIm[row] += im;
+        if (col < N) wantRe[col] -= re, wantIm[col] -= im;
+        at.emplace_back(row, col);
+      }
+      for (size_t k = 0; k < tb.acstim.size(); ++k) {
+        bool ok = true;
+        for (size_t i : {at[k].first, at[k].second}) {
+          if (i >= N) continue;
+          double gr = jac[i * 2 * W + N], gi = jac[i * 2 * W + W + N];
+          ok = ok && verdict(gr, wantRe[i], 1e-12 * std::max(1.0, std::fabs(wantRe[i]))) && verdict(gi, wantIm[i], 1e-12 * std::max(1.0, std::fabs(wantIm[i])));
+        }
+        out += "acstim[" + std::to_string(k) + "] got=" + tb.acstim[k].head + " name=" + tb.acstim[k].name + " ok=" + (ok ? "1" : "0") + "\n";
+      }
+    }
+    return true;
   }
 
   static bool finite(const std::vector<double>& v) {
@@ -323,6 +435,7 @@ struct Runner {
   // happens at its time and a rejected step backs up between it and the rejected time.
   // Without, the grid is the testbench's alone.
   double nextBreak = INFINITY;
+  double lastTime = 0.0;   // of the last accepted point
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult r;
@@ -467,8 +580,11 @@ struct Runner {
         pi.dt = ti == 0 ? 0.0 : times[ti] - times[ti - 1];
         pi.initialStep = grid ? ti == 0 : point == 0;
         pi.finalStep = grid ? ti + 1 == times.size() : point + 1 == points;
-        // The first point of a transient is the operating point it starts from.
+        // The first point of a transient is the operating point it starts from; with
+        // frequencies, an ac analysis is its operating point, then the small-signal sweep.
         pi.analysis = analysis == AnalysisKind::Tran && ti == 0 ? AnalysisKind::Ic : analysis;
+        bool acSweepHere = analysis == AnalysisKind::Ac && !tb.frequencies.empty();
+        if (acSweepHere) pi.analysis = AnalysisKind::AcOp;
         // What a report names: the time on a grid, else the innermost swept variable.
         if (grid) {
           pi.reportAt = "t = " + formatShortest(pi.time);
@@ -482,8 +598,11 @@ struct Runner {
         for (const auto* list : {&biases, &sweeps, &waves})
           for (const Held& h : *list) held[h.index] = 1;
         if (!advance(pi, ti == 0 ? pi.time : times[ti - 1], before, 0)) return status;
+        lastTime = pi.time;
+        if (acSweepHere && !stopRun && !acSweep(pi.time)) return status;
       }
     }
+    if (!acChecks(lastTime)) return status;
     return status;
   }
 };

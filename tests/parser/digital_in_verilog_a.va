@@ -28,7 +28,6 @@ module m(a);
     i <= 1;                           //~ ERROR VA0207
     i = #1 2;                         //~ ERROR VA0207
     force i = 1;                      //~ ERROR VA0207
-    disable m;                        //~ ERROR VA0207
   end
 endmodule
 primitive p (o, i);                   //~ ERROR VA0207

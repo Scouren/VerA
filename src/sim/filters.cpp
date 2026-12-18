@@ -18,6 +18,7 @@
 // consistent. A Z filter H(z) = N(1/z)/D(1/z) samples its input every T seconds from t0
 // and holds (or, with tau > 0, ramps to) the result; at a sample instant the output is
 // that sample's (no delay); a static solve gives H(1) times the input.
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdlib>
@@ -416,6 +417,47 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
 }  // namespace
 
 extern "C" {
+
+int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs, double omega, double* re, double* im) {
+  (void)step;
+  *re = *im = 0.0;
+  if (op == VAMS_AC_NONE) return 0;
+  if (omega < 0.0) return 1;   // the static part: no dynamic operator in it
+  cplx h;
+  switch (op) {
+    case VAMS_AC_IDT:
+      if (omega == 0.0) return 0;
+      h = 1.0 / cplx(0.0, omega);
+      break;
+    case VAMS_AC_ABSDELAY: {
+      double td = nargs > 1 && std::isfinite(args[1]) ? std::max(0.0, args[1]) : 0.0;   // as vams_op_absdelay freezes it
+      if (nargs > 2 && !std::isnan(args[2])) td = std::min(td, std::max(0.0, args[2]));
+      else if (acc && acc->valid) td = acc->b;
+      h = std::exp(cplx(0.0, -omega * td));
+      break;
+    }
+    default: {
+      Call c = parse(args, nargs);
+      if (!c.ok) return 0;
+      bool z = op >= VAMS_AC_ZI_ZP;
+      uint32_t form = z ? op - VAMS_AC_ZI_ZP : op - VAMS_AC_LAPLACE_ZP;   // zp, zd, np, nd
+      std::vector<double> num, den;
+      transfer(c, form == 0 || form == 1, form == 0 || form == 2, z, num, den);
+      double T = z && !c.rest.empty() ? c.rest[0] : 0.0;
+      cplx x = z ? std::exp(cplx(0.0, -omega * T)) : cplx(0.0, omega);   // X = 1/z, or s
+      cplx n(0.0), d(0.0), pw(1.0);
+      for (size_t k = 0; k < std::max(num.size(), den.size()); ++k, pw *= x) {
+        if (k < num.size()) n += num[k] * pw;
+        if (k < den.size()) d += den[k] * pw;
+      }
+      if (d == cplx(0.0)) return 0;
+      h = n / d;
+    }
+  }
+  *re = h.real();
+  *im = h.imag();
+  return 1;
+}
 
 double vams_op_laplace_zp(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, true, true); }
 double vams_op_laplace_zd(const vams_step* s, const vams_op_state* a, vams_op_state* n, const double* args, uint32_t nargs, double* p) { return laplace(s, a, n, args, nargs, p, true, false); }

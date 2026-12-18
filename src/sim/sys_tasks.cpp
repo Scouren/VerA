@@ -777,7 +777,7 @@ double vams_sys_simparam(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 // $simparam$str("name"). "analysis_type" is the step's; "analysis_name" the name the
 // simulator gave the analysis, or its type.
 vams_str vams_sys_simparam_str(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  static constexpr std::string_view kKinds[] = {"static", "ic", "nodeset", "dc", "tran", "ac", "noise"};
+  static constexpr std::string_view kKinds[] = {"static", "ic", "nodeset", "dc", "tran", "ac", "noise", "ac"};
   std::string_view name = text(args, nargs, 0);
   std::string_view kind = kKinds[ctx->step.analysis < std::size(kKinds) ? ctx->step.analysis : 0];
   if (name == "analysis_type") return ctx->intern(kind);

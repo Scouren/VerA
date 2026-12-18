@@ -27,7 +27,9 @@
 
 namespace vams {
 
-enum class AnalysisKind : uint8_t { Static, Ic, Nodeset, Dc, Tran, Ac, Noise };
+// AcOp: the operating point of an ac analysis (analysis("ac") and analysis("static") are
+// true, ac_stim is 0); the order is vams_analysis's (runtime/vams_sim.h).
+enum class AnalysisKind : uint8_t { Static, Ic, Nodeset, Dc, Tran, Ac, Noise, AcOp };
 
 // One unknown of the instance's system of equations, and the equation with the same index.
 struct DeviceUnknown {
@@ -86,6 +88,14 @@ struct DevicePoint {
   // Where the run is, for the reports of $finish, $stop and the severity tasks: the time,
   // or in a dc sweep the swept variable and its value (LRM 9.7). Empty: not reported.
   std::string_view reportAt;
+  // Small signal (analysis Ac, with tangents): 1 asks for the admittance at frequency `freq`
+  // (hertz) around this point, 2 for its static part only (every ddt, idt, absdelay,
+  // laplace_* and zi_* contributing 0). DeviceResult::jacobian then has 2 * (n + 1) columns
+  // per row (n unknowns): d residual / d x[0..n) and d residual / d stimulus (the ac_stim
+  // phasors mag e^(j phase), in column n), real parts, then the imaginary parts in the same
+  // order. The residual and the text are those of the operating point.
+  uint8_t smallSignal = 0;
+  double freq = 0.0;
 };
 
 // What one evaluation produced. Rows and columns are the unknowns.

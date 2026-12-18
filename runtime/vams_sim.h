@@ -59,7 +59,9 @@ typedef struct vams_arg {
   vams_str string; /* VAMS_ARG_STRING */
 } vams_arg;
 
-enum vams_analysis { VAMS_ANALYSIS_STATIC = 0, VAMS_ANALYSIS_IC, VAMS_ANALYSIS_NODESET, VAMS_ANALYSIS_DC, VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_NOISE };
+/* VAMS_ANALYSIS_AC_OP: the operating point of an ac analysis ("ac" and "static"; ac_stim 0). */
+enum vams_analysis { VAMS_ANALYSIS_STATIC = 0, VAMS_ANALYSIS_IC, VAMS_ANALYSIS_NODESET, VAMS_ANALYSIS_DC, VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_NOISE,
+                     VAMS_ANALYSIS_AC_OP };
 
 /* Where an evaluation is. Read-only for the model. */
 typedef struct vams_step {
@@ -140,6 +142,18 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
  * ac_stim([analysis [, mag [, phase]]]): in the small-signal analysis `analysis` names
  * ("ac" if empty), mag * cos(phase); else 0. args = (mag, phase), NaN if omitted. */
 double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs);
+/* Small signal (an ac analysis at angular frequency omega): the phasor of ac_stim (1 if it
+ * is active in `step`'s analysis: re + j im = mag e^(j phase)), and the frequency response of
+ * an operator whose small-signal transfer is not its large-signal partial: d(out) = (re + j
+ * im) d(argument 0). `op` is a vams_ac_op; `args` as the operator's own call (`acc`: the
+ * site's state at the operating point). omega < 0 asks for the static part only (0 + j0
+ * for every such operator). Returns 0 where the operator's partials stand (VAMS_AC_NONE,
+ * an idt at omega 0). idt, idtmod: 1/(j omega); absdelay: e^(-j omega td) (td frozen at the
+ * first point); laplace_*: H(j omega); zi_*: H(z) at z = e^(j omega T), no hold factor. */
+enum vams_ac_op { VAMS_AC_NONE = 0, VAMS_AC_IDT, VAMS_AC_ABSDELAY, VAMS_AC_LAPLACE_ZP, VAMS_AC_LAPLACE_ZD, VAMS_AC_LAPLACE_NP, VAMS_AC_LAPLACE_ND,
+                  VAMS_AC_ZI_ZP, VAMS_AC_ZI_ZD, VAMS_AC_ZI_NP, VAMS_AC_ZI_ND };
+int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im);
+int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs, double omega, double* re, double* im);
 double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);
 double vams_op_flicker_noise(const vams_step* step, const double* args, uint32_t nargs);
 

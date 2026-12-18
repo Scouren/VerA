@@ -31,6 +31,11 @@ struct RunObserver {
     (void)time, (void)dt, (void)analysis, (void)x;
     return 0;
   }
+  // An ac analysis (`//! analysis ac` with `//! frequencies`): the small-signal solution at
+  // `freq` around the operating point just accepted, per unknown its real and imaginary part.
+  virtual void smallSignal(double freq, const std::vector<double>& re, const std::vector<double>& im) {
+    (void)freq, (void)re, (void)im;
+  }
   virtual bool stopRequested() { return false; }   // the run ends after the current point
   virtual void end() {}
 };

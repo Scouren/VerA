@@ -1,0 +1,22 @@
+//@ args: --run
+// An ac analysis (`//! frequencies`): the operating point (ac_stim 0, analysis("static")
+// and analysis("ac") true), then Y(j w) X = -stimulus at each frequency; `//! acdyn` and
+// `//! acstim` read the small-signal admittance and the stimulus.
+//! analysis ac
+//! solve
+//! frequencies 0, 1k
+//! acdyn (a,a) f=1k re=0 im=1e-3
+//! acdyn (b,a) f=1M re=-0.7071067811865476 im=0.7071067811865476
+//! acstim (gnd,a) name=ac mag=1 phase=0
+`include "disciplines.vams"
+`include "constants.vams"
+module ac_sweep(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real c = 1.0e-3 / (2.0 * `M_PI * 1.0e3);
+  analog begin
+    $strobe("op: stim=%g static=%0d ac=%0d", ac_stim(), analysis("static"), analysis("ac"));
+    I(a) <+ -ac_stim("ac", 1.0, 0.0) + V(a) / 1.0e3 + c * ddt(V(a));
+    I(b) <+ V(b) - absdelay(V(a), 0.125u) + 0.5 * idt(V(b) - V(b));
+  end
+endmodule

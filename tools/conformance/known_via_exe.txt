@@ -1,0 +1,9 @@
+# run.py --compare-via --via=exe --known tools/conformance/known_via_exe.txt: fixtures whose verdict
+# differs between `vamsc --run` and the compiled program running its testbench.
+verilog-a/ch04_expressions/absdelay_ac_phase.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_long_node_names.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_quadrature.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/zi_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")

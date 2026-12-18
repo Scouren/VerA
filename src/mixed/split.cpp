@@ -68,6 +68,7 @@ TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* orig
     m.token = newIndex[std::min<uint32_t>(m.token, in_.size())];
     out.marks.push_back(m);
   }
+  out.markTexts = in_.markTexts;
   return out;
 }
 

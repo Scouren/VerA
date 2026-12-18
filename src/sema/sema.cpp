@@ -946,7 +946,8 @@ class Analyzer {
       else c_.diags.report(DiagId::SemaBadNatureAttribute, span(n)).arg(attr).arg("the nature attribute of a net: `net.potential." + attr + "`");
       return true;
     }
-    const HNet& net = m_.nets[e->index];
+    HNet& net = m_.nets[e->index];
+    defaultDiscipline(net);
     if (!net.discipline.valid()) {
       c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
       return true;
@@ -1378,6 +1379,37 @@ class Analyzer {
     if (!why) return true;
     c_.diags.report(DiagId::SemaMathDomain, span(n)).arg(formatReal(x)).arg(info(b).spelling).arg(why);
     return false;
+  }
+
+  // `default_discipline (Verilog-AMS 10.2): a net declared without a discipline (not
+  // declared at all, or declared `wire`) takes the default in force where it is declared:
+  // the one qualified by its net type, else the unqualified one. The bare directive and
+  // `resetall clear every default. True if it gave the net a discipline.
+  bool defaultDiscipline(HNet& net) {
+    if (net.discipline.valid() || (net.kind != NetKind::Unknown && net.kind != NetKind::Wire) || !net.node.valid()) return false;
+    uint32_t tok = ast_.mainToken(net.node);
+    std::string unqualified, wire;
+    bool any = false;
+    for (const TokenStream::Mark& mk : c_.ts.marks) {
+      if (mk.token > tok) break;
+      if (mk.kind == TokenStream::Mark::Resetall || (mk.kind == TokenStream::Mark::DefaultDiscipline && mk.a < 0)) {
+        unqualified.clear(), wire.clear();
+      } else if (mk.kind == TokenStream::Mark::DefaultDiscipline && static_cast<size_t>(mk.a) < c_.ts.markTexts.size() &&
+                 (mk.b < 0 || static_cast<size_t>(mk.b) < c_.ts.markTexts.size())) {
+        const std::string& d = c_.ts.markTexts[static_cast<size_t>(mk.a)];
+        if (mk.b < 0) unqualified = d;
+        else if (c_.ts.markTexts[static_cast<size_t>(mk.b)] == "wire") wire = d;
+        any = true;
+      }
+    }
+    if (!any) return false;
+    const std::string& name = net.kind == NetKind::Wire ? (wire.empty() ? unqualified : wire) : (unqualified.empty() ? wire : unqualified);
+    if (name.empty()) return false;
+    const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(name));
+    if (!d) return false;
+    net.kind = NetKind::Analog;
+    net.discipline = d->id;
+    return true;
   }
 
   bool digitalNet(const HNet& net) const {
@@ -2308,7 +2340,48 @@ class Analyzer {
     return true;
   }
 
+  // $limit(access, fn, args...) with fn an analog function (LRM 9.17.3): fn(vnew, vold,
+  // args...) limits the iterate. The reference runner does not limit (every $limit is the
+  // access itself at a converged point, the value fn returns when vnew == vold), so the
+  // call is the built-in's with the access alone, once the function is checked: an
+  // analog function with an input for vnew, vold and each further argument.
+  HExprId limitUserFunction(NodeId n, uint32_t fi, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    const HFunction& f = m_.functions[fi];
+    NodeId fnNode = unwrap(NodeId(args[1]));
+    if (c.mode != Ctx::Analog || c.function != kNone32) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`$limit`").arg(c.function != kNone32 ? "an analog function" : "this context");
+      return errorExpr(n);
+    }
+    if (inAnalogInitial(c, span(n), "`$limit`")) return errorExpr(n);
+    bool bad = false;
+    if (f.args.size() != args.size()) {
+      c_.diags.report(DiagId::SemaArgCount, span(fnNode)).arg(str(f.name)).arg(std::to_string(f.args.size()))
+          .arg(static_cast<long long>(args.size())).label("a limiting function takes the new value, the old value and each further argument of `$limit` (LRM 9.17.3)")
+          .secondary(DiagSpan::token(ast_.mainToken(f.node)), "function declared here");
+      bad = true;
+    }
+    for (const HFunction::Arg& a : f.args)
+      if (a.dir != PortDir::Input && !bad) {
+        c_.diags.report(DiagId::SemaWrongContext, span(fnNode)).arg("a limiting function with an `output` or `inout` argument").arg("`$limit` (LRM 9.17.3)");
+        bad = true;
+      }
+    HExprId access = builtinArg(Builtin::Limit, 0, NodeId(args[0]), c);
+    for (size_t k = 2; k < args.size(); ++k) {
+      HExprId e = expr(NodeId(args[k]), c);
+      bad = bad || isError(e) || !numeric(e);
+    }
+    if (bad || isError(access)) return errorExpr(n);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(1);
+    m_.extra.push_back(access.v);
+    return add(HOp::Call, Type::Real, static_cast<uint32_t>(Builtin::Limit), x, n);
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    if (b == Builtin::Limit && ast_.list(n).size() >= 2)
+      if (NodeId fn = unwrap(NodeId(ast_.list(n)[1])); ast_.kind(fn) == NodeKind::Ident)
+        if (const Entity* e = scope_.find(sym(ast_.mainToken(fn))); e && e->kind == Entity::Function) return limitUserFunction(n, e->index, c);
     if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) return noiseTableCall(n, b, c);
     if (b == Builtin::Simprobe) return simprobeCall(n, c);
     if (b == Builtin::TableModel) return tableModelCall(n, c);
@@ -2632,6 +2705,7 @@ class Analyzer {
       if (net == kNone32) continue;
       HNet& hn = m_.nets[net];
       if (hn.kind == NetKind::Analog && hn.discipline.valid()) continue;
+      if (defaultDiscipline(hn) && hn.kind == NetKind::Analog && c_.pool.discipline(hn.discipline).continuous) continue;
       if (!hn.reported) {
         auto d = c_.diags.report(DiagId::SemaNetNoDiscipline, span(n));
         d.arg(str(hn.name)).label("an access function needs a net with a discipline").secondary(span(hn.node), "net declared here");
@@ -4472,6 +4546,7 @@ class Analyzer {
       if (net.isPort && net.dir == PortDir::None)
         c_.diags.report(DiagId::SemaPortMissingDirection, span(net.node)).arg(str(net.name)).label("listed as a port here")
             .help("add `inout " + str(net.name) + ";` (or `input` / `output`) inside the module");
+      defaultDiscipline(net);
       if (net.kind != NetKind::Unknown) continue;
       if (c_.language == Language::VerilogA) {
         if (!net.reported)

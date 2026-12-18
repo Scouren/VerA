@@ -382,6 +382,7 @@ void prepend(Compilation& c, const std::string& name, const std::string& text) {
     m.token += shift;
     joined.marks.push_back(m);
   }
+  joined.markTexts = c.tokens.markTexts;
   c.tokens = std::move(joined);
   c.ast = Ast();
   parse(c.tokens, c.sm, c.language, c.diags, c.ast);

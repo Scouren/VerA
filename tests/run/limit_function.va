@@ -1,0 +1,20 @@
+//@ args: --run
+//! bias V(p) = 0.3
+// $limit(access, fn, args...) with an analog function as the limiter (LRM 9.17.3): the
+// reference runner does not limit, so the value is the access function's.
+`include "disciplines.vams"
+module limit_function(p, n);
+  inout p, n;
+  electrical p, n;
+  real limited;
+  analog function real clamp;
+    input vnew, vold, step;
+    real vnew, vold, step;
+    clamp = vold + max(-step, min(step, vnew - vold));
+  endfunction
+  analog begin
+    limited = $limit(V(p, n), clamp, 0.5);
+    $strobe("limited=%g", limited);
+    I(p, n) <+ exp(limited) - 1.0;
+  end
+endmodule

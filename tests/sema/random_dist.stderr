@@ -40,3 +40,12 @@ error[VA0308]: type mismatch: expected an integer, found a real
 25 |     r = $rdist_exponential(1.5, 1);             //~ ERROR VA0308
    |                            ^^^ the seed argument of `$rdist_exponential` shall be an integer
 
+error[VA0309]: `lim2` takes 2 argument(s), but 3 were given
+  --> tests/sema/random_dist.va:40:22
+   |
+34 |   analog function real lim2;
+   |                        ---- function declared here
+  ...
+40 |     r = $limit(V(p), lim2, 1.0);                //~ ERROR VA0309
+   |                      ^^^^ a limiting function takes the new value, the old value and each further argument of `$limit` (LRM 9.17.3)
+

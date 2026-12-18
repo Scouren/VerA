@@ -1,0 +1,34 @@
+//@ args: --run
+// A paramset selected by its parameter ranges (LRM 6.4.2), a SPICE primitive of
+// Table E.1, and a `//! spice` netlist: a subcircuit and a model card (Annex E).
+//! bias V(in) = 1.0, V(gnd) = 0.0
+//! solve
+//! print none
+//! spice .SUBCKT RDIV IN OUT GND
+//! spice R1 IN OUT 1K
+//! spice R2 OUT GND RMOD
+//! spice .ENDS RDIV
+//! spice .MODEL RMOD R R=3K
+`include "disciplines.vams"
+paramset gain_bin gain_cell;
+  parameter real g = 1 from [0:10);
+  .k = g;
+endparamset
+paramset gain_bin gain_cell;
+  parameter real g = 1 from [10:inf);
+  .k = g / 10;
+endparamset
+module gain_cell(a, b);
+  inout a, b; electrical a, b;
+  parameter real k = 0;
+  analog I(a, b) <+ k * V(a, b);
+endmodule
+module bench(in, gnd);
+  inout in, gnd; electrical in, gnd, out, x, y;
+  rDiv x1(in, out, gnd);
+  gain_bin #(.g(4)) lo(in, x);
+  gain_bin #(.g(40)) hi(in, y);
+  RESISTOR #(.r(2k)) rx(x, gnd);
+  resistor #(.r(1k)) ry(y, gnd);
+  analog $strobe("V(out)=%g lo.k=%g hi.k=%g x1.r2.r=%g", V(out), lo.k, hi.k, x1.r2.r);
+endmodule

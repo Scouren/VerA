@@ -1,0 +1,19 @@
+//@ stage: sema
+// Rules of the hierarchy that flattening checks (VA13xx).
+`include "disciplines.vams"
+module child(a);
+  inout a; rotational a;
+  real v;
+  analog v = 1;
+endmodule
+module load(a, b);
+  inout a, b; electrical a, b;
+  analog I(a, b) <+ V(a, b);
+endmodule
+module top(p, n);
+  inout p, n; electrical p, n;
+  real w;
+  child c1(p);                         //~ ERROR VA1301
+  load #(.$mfactor(0)) c2(p, n);       //~ ERROR VA1303
+  analog w = c1.v;                     //~ ERROR VA1303
+endmodule

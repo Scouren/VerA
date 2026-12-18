@@ -17,7 +17,7 @@
  *   eval              one evaluation at x: residuals, charges, Jacobian, limiting rhs
  *   checks            the contract's own rules, checked against itself (exit 1 on a failure):
  *                     version string, Jacobian against central differences, $mfactor scales
- *                     the nets' rows only, the resistive evaluation, constant entries,
+ *                     every row, the resistive evaluation, constant entries,
  *                     revert and commit of state
  *   newton N          N limited Newton iterates of the device alone at x (VAMS_EVAL_INIT_LIM
  *                     first, then VAMS_EVAL_LIMIT; advance_iteration between)
@@ -247,8 +247,8 @@ static void checks(void) {
     else printf("check const-jacobian: ok\n");
     free(g), free(c);
   }
-  /* $mfactor 3: the nets' rows times 3, flow and implicit rows unchanged (a model that
-   * reads $mfactor itself changes in other ways too) */
+  /* $mfactor 3: every row times 3 (a model that reads $mfactor itself changes in other
+   * ways too) */
   if (!(M->flags & VAMS_FLAG_MFACTOR)) {
     void* other = zalloc(M->instance_size);
     C->instance_create(M, other);
@@ -261,14 +261,14 @@ static void checks(void) {
       C->eval(other, x, sim, 0, RES, CHG, JR, JQ);
       int bad = 0;
       for (uint32_t i = 0; i < N; ++i) {
-        double f = i < M->num_nets ? 3.0 / mfactor : 1.0;
+        double f = 3.0 / mfactor;
         if (!near(RES[i], f * r0[i], 1e-12, 0) || !near(CHG[i], f * q0[i], 1e-12, 0)) {
           printf("  row %s: %.9g %.9g, expected %.9g %.9g\n", M->node_names[i], RES[i], CHG[i], f * r0[i], f * q0[i]);
           bad = 1;
         }
       }
       for (uint32_t k = 0; k < E; ++k) {
-        double f = M->jac_entries[k].row < M->num_nets ? 3.0 / mfactor : 1.0;
+        double f = 3.0 / mfactor;
         if (!near(JR[k], f * j0[k], 1e-12, 0) || !near(JQ[k], f * jq0[k], 1e-12, 0)) {
           printf("  entry (%s, %s): %.9g %.9g, expected %.9g %.9g\n", node_name(M->jac_entries[k].row), node_name(M->jac_entries[k].col), JR[k], JQ[k], f * j0[k], f * jq0[k]);
           bad = 1;

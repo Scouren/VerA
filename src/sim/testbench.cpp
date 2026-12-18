@@ -136,7 +136,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"spice", "discipline-resolution", "display", "noise", "acstim", "acdyn", "qsite", "seed", "meta", "abstol", "limit"};
+  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "noise", "acstim", "acdyn", "qsite", "seed", "meta", "abstol", "limit"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -183,6 +183,7 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
     size_t sp = line.find_first_of(" \t");
     std::string_view kw = line.substr(0, sp), rest = sp == std::string_view::npos ? std::string_view() : trim(line.substr(sp));
     if (harnessOnly(kw)) continue;
+    if (kw == "spice") continue;   // the netlist the source is compiled against: read by the compiler (src/hier/spice.cpp)
     tb.any = true;
     std::string why;
     if (kw == "param" || kw == "psweep") {

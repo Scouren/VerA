@@ -136,6 +136,7 @@ void Parser::run() {
       case TK::KwMacromodule: push(withAttributes(attrs, parseModule())); break;
       case TK::KwPrimitive: push(withAttributes(attrs, parsePrimitive())); break;
       case TK::KwConfig: push(withAttributes(attrs, parseConfig())); break;
+      case TK::KwParamset: push(withAttributes(attrs, parseParamset())); break;
       default: {
         uint32_t t = pos_;
         if (!otherLanguageKeyword(t)) error(DiagId::ParseExpectedItem, t).arg(describe(t)).label("not the start of a declaration");

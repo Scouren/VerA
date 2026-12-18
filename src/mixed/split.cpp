@@ -847,8 +847,8 @@ struct Splitter {
           if (kind(ch) == NodeKind::Delay) checkDelay(ch);
           if (kind(ch) != NodeKind::InstanceBody) continue;
           for (uint32_t conn : list(ch))
-            if (continuousNet(m, conn))
-              rule(conn, "a terminal of the primitive `" + text(mainTok(u)) + "` is connected to `" + text(lvalueName(conn)) + "`, a net of a continuous discipline (LRM 7.8: a primitive's terminals are discrete)");
+            if (continuousNet(m, conn) && defaultDisciplineAt(c, mainTok(m.node)).empty())
+              rule(conn, "a terminal of the primitive `" + text(mainTok(u)) + "` is connected to `" + text(lvalueName(conn)) + "`, a net of a continuous discipline: a primitive's terminals are discrete, and without a `default_discipline no connect module can be placed (LRM 3.9, 7.8)");
         }
       } else if (k == NodeKind::SpecifyBlock) {
         checkSpecify(u);
@@ -971,6 +971,16 @@ struct Splitter {
             continue;
           }
           blankDigitalConnections(rw, m, u);
+          continue;
+        }
+        if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
+          // `wire y; ddiscrete y;`: for the analog program the discipline declaration is the net
+          std::unordered_set<std::string> withDiscipline;
+          for (uint32_t v : m.items)
+            if (kind(v) == NodeKind::NetDecl)
+              for (uint32_t g : list(v))
+                if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) withDiscipline.insert(text(mainTok(g)));
+          dropNames(rw, u, a, b, [&](const std::string& name) { return withDiscipline.count(name) != 0; });
           continue;
         }
         if (k == NodeKind::VarDecl || (k == NodeKind::WireDecl && ts.kind(mainTok(u)) == TK::KwReg)) {

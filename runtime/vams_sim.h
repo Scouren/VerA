@@ -117,7 +117,7 @@ vams_op_fn vams_op_limit;         /* $limit(access, ...): the access itself; lim
 vams_op_fn vams_op_cross;         /* cross(x [, dir [, time_tol [, expr_tol [, enable]]]])  state: a = x */
 vams_op_fn vams_op_above;         /* above(x [, time_tol [, expr_tol [, enable]]])          state: a = x */
 vams_op_fn vams_op_timer;         /* timer(start [, period [, time_tol [, enable]]])        no state: reads step */
-vams_op_fn vams_op_absdelta;      /* absdelta(...): never occurs in an analog-only run */
+vams_op_fn vams_op_absdelta;      /* absdelta(x, delta [, time_tol [, expr_tol [, enable]]]): a digital process's event, run by the analog half (src/sim/analog_ops.cpp) */
 /* Laplace filters (LRM 4.5.11) and Z filters (4.5.12): x, then the two vectors, each as its
  * length followed by its elements (a null vector: length 0), then laplace: eps; zi: T [, tau
  * [, t0]]. zp: zeros, poles as (re, im) pairs; zd: zeros, denominator; np: numerator, poles;

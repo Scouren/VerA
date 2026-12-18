@@ -1,0 +1,5 @@
+event 1 at 0.0000 ns, V(p) = 0.0000
+event 2 at 2.5000 ns, V(p) = 0.2500
+event 3 at 5.0000 ns, V(p) = 0.5000
+event 4 at 8.0000 ns, V(p) = 0.3000
+n = 4, m = 2

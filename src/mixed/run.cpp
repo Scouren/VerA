@@ -284,8 +284,9 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     } else if (startsWith(base, "mx$f")) {
       l.sig = sig(path, "mx$n" + base.substr(4));
       links.flags.push_back(l);
-    } else if (startsWith(base, "mx$c")) {
+    } else if (startsWith(base, "mx$c") || startsWith(base, "mx$e")) {   // mx$e: an absdelta
       l.sig = sig(path, "mx$a" + base.substr(4));
+      l.sameTime = base[3] == 'e';
       links.events.push_back(l);
     } else if (startsWith(base, "mx$p")) {
       l.sig = sig(path, "mx$v" + base.substr(4));

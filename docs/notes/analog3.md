@@ -40,3 +40,23 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
 * Not done: concatenations as assignment targets, bit/part selects of integers, 64-bit
   integer parameters (`integer_parameter_precision*`), a zero replication's operand
   evaluated once.
+
+## absdelta (LRM 5.10.3.4), tasks that end an analog initial block
+
+* `absdelta` stays VA0318 in an analog block. In a digital process the splitter moves it
+  into the analog program as `@(absdelta$a2d(...)) mx$e<k> = mx$e<k> + 1;` (sema takes
+  `absdelta$a2d` as the builtin), the digital values in its arguments read through their
+  D2A cells, and a time_tol argument becomes `max(time_tol, <time precision>)`
+  (5.10.3.4:1002). Counters `mx$e<k>` (`MixedLinks::Link::sameTime`) are delivered also
+  from a solution again at the same time, so an enable that turns non-zero fires at once.
+* `vams_op_absdelta` (src/sim/analog_ops.cpp; state a = x at the last event, b = its
+  time, hist = direction, extreme, enable, last x): events at the first point, at dc
+  sweep points, when enable turns non-zero, when x moved by more than delta from its value
+  at the last event (not within time_tol of it; located inside the step by a retry at the
+  interpolated time, half an expr_tol past the threshold), and when x turns back by
+  expr_tol from its extreme; delta = 0: every point at which x changed. Only a change of
+  x triggers (changing delta or the tolerances does not). expr_tol absent or 0: 1e-12.
+* Value checks (constants): delta, time_tol, expr_tol >= 0, enable an integer (VA0622).
+* `$finish`, `$stop`, `$fatal` or `$error` in an analog initial block: the analog block's
+  `$strobe` output of that evaluation is dropped and the run ends after the point
+  (`$error`: as a failure, exit 1) (LRM 9.7.1:4, 9.7.3:7, 9.7.3:1003).

@@ -115,6 +115,7 @@ struct AmirMachine::Impl {
   };
   std::vector<BranchSum> branch;
   std::vector<Probe> probeSums;   // per probes_ entry: the flow contributed in this pass
+  bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (see sysTask)
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
   // reads it (a branch may be written in either direction). kNone32 if it has none.
@@ -216,8 +217,13 @@ struct AmirMachine::Impl {
     if (inst.flags & ir::kInitialTask) {   // in an analog initial block: the report names the phase
       std::string at = std::move(self.ctx_.reportAt);
       self.ctx_.reportAt = "initialization";
+      uint32_t errors = self.ctx_.errors;
       task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
       self.ctx_.reportAt = std::move(at);
+      // LRM 9.7.1, 9.7.3: $finish, $stop, $fatal or $error in an analog initial block: no
+      // simulation follows the initialization ($error lets the initialization finish).
+      if (self.ctx_.finish || self.ctx_.stop || self.ctx_.fatal) initialStop = true;
+      if (self.ctx_.errors != errors) initialError = true;
       return;
     }
     task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
@@ -799,6 +805,8 @@ struct AmirMachine::Impl {
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;
+    if (initialStop || initialError) ctx.strobeText.clear();   // the analog block's strobes belong to a simulation that does not happen
+    if (initialError && !ctx.finish && !ctx.stop) ctx.fatal = true;
     vams_ctx_end(&ctx);
     r.text = ctx.text;
     r.debugText = ctx.debugText;

@@ -187,6 +187,8 @@ so a rejected iteration or step needs no explicit revert.
 
 | `callop $str$repeat, (s, n), S` (Impure, analog3) | `{n{s}}` with a run-time count: s repeated n times, "" for n <= 0 | the `vams_ctx` (the result is interned) | - | `vams_sys_str_repeat` (table `runtimeFn`) |
 
+| `callop absdelta, args, S` (Event, analog3) | a digital process's `absdelta` run by the analog half (sema accepts it only as `absdelta$a2d`, which the splitter writes): see docs/notes/analog3.md | a, b, hist[0..3] | as every operator site | `vams_op_absdelta` (src/sim/analog_ops.cpp) |
+
 ### Parameter set-up code
 
 `AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,

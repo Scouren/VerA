@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <cstdio>
 
 #include "vams_sim.h"
 
@@ -197,10 +198,78 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   return enable != 0.0 && fire ? 1.0 : 0.0;
 }
 
-double vams_op_absdelta(const vams_step*, const vams_op_state*, vams_op_state* next, const double*, uint32_t nargs, double* partials) {
+// absdelta(x, delta, time_tol, expr_tol, enable) (LRM 5.10.3.4): an event at the first
+// point and at every dc sweep point, when enable turns non-zero, when x has moved by delta
+// from its value at the last event (not within time_tol of that event), and when x turns
+// back by expr_tol from its extreme. delta = 0: every point at which x changed. An event
+// that lies inside the step (x passed the threshold before this point) is located by a
+// retry at the interpolated time. expr_tol absent or 0: 1e-12.
+// State: a = x at the last event, b = time of the last event; hist = (direction, extreme
+// since the direction was set, enable at the last point, x at the last point).
+double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
+  next->flags = 0;
+  double x = arg(args, nargs, 0, 0.0), delta = arg(args, nargs, 1, 0.0), ttol = arg(args, nargs, 2, 0.0), etol = arg(args, nargs, 3, 0.0);
+  if (!(etol > 0.0)) etol = 1e-12;
+  if (!(ttol > 0.0)) ttol = 0.0;
+  bool enabled = arg(args, nargs, 4, 1.0) != 0.0;
+  const double t = step->abstime;
+  histReserve(next, 4);
+  next->hist_len = 4;
+  bool first = !acc->valid || acc->hist_len < 4;
+  double dir = first ? 0.0 : acc->hist[0], ext = first ? x : acc->hist[1];
+  bool wasEnabled = !first && acc->hist[2] != 0.0;
+  double xPrev = first ? x : acc->hist[3];
+  bool fire = false;
+  auto event = [&] {
+    fire = true;
+    next->a = x;
+    next->b = t;
+    dir = 0.0;
+    ext = x;
+  };
+  if (enabled && (first || !wasEnabled || (step->dt == 0.0 && step->analysis == VAMS_ANALYSIS_DC))) {
+    event();
+  } else if (enabled) {
+    double ref = acc->a, change = x - ref;
+    bool timeOk = t - acc->b >= ttol * (1.0 - 1e-9);
+    // The controls (delta, the tolerances, a changed enable aside) never trigger an event:
+    // only a change of x does (5.10.3.4).
+    if (x == xPrev) {
+    } else if (delta == 0.0) {
+      event();
+    } else if (std::fabs(change) > delta && timeOk) {
+      // Where x first passed ref +- delta inside the step (by half of expr_tol, so that the
+      // retried point is past the threshold), at the earliest time_tol after the last event.
+      double tc = t;
+      if (step->dt > 0.0 && std::fabs(change) > delta + etol) {
+        double target = ref + (change > 0 ? delta + 0.5 * etol : -delta - 0.5 * etol);
+        double f = (target - xPrev) / (x - xPrev);
+        if (f > 0.0 && f < 1.0) tc = (t - step->dt) + f * step->dt;
+      }
+      if (ttol > 0.0) tc = std::max(tc, acc->b + ttol);
+      if (step->dt > 0.0 && tc < t - 1e-9 * step->dt) requestRetry(next, tc);
+      else event();
+    } else {
+      // A turn of direction by more than expr_tol.
+      if (dir == 0.0) {
+        if (std::fabs(x - ref) >= etol * (1.0 - 1e-9)) dir = x > ref ? 1.0 : -1.0, ext = x;
+      } else if ((dir > 0.0 && x >= ext) || (dir < 0.0 && x <= ext)) {
+        ext = x;
+      } else if ((dir > 0.0) == (x < xPrev) && std::fabs(ext - x) >= etol * (1.0 - 1e-9)) {
+        double d = -dir;
+        event();
+        dir = d;
+      }
+    }
+  }
+  if (fire && dir == 0.0 && !first && wasEnabled && std::fabs(x - xPrev) > 0.0) dir = x > xPrev ? 1.0 : -1.0;
   next->valid = 1;
-  return 0.0;
+  next->hist[0] = dir;
+  next->hist[1] = ext;
+  next->hist[2] = enabled ? 1.0 : 0.0;
+  next->hist[3] = x;
+  return fire ? 1.0 : 0.0;
 }
 
 // ---- analog operators (LRM 4.5) -------------------------------------------------------------------

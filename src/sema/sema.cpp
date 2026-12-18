@@ -1346,6 +1346,7 @@ class Analyzer {
       }
     }
     uint32_t b = findBuiltin(name);
+    if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
     if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
@@ -1560,6 +1561,12 @@ class Analyzer {
         atLeast0(2, "time_tol");
         integral(3, "enable");
         break;
+      case Builtin::Absdelta:
+        atLeast0(1, "delta");
+        atLeast0(2, "time_tol");
+        atLeast0(3, "expr_tol");
+        integral(4, "enable");
+        break;
       default: break;
     }
     if (ids.size() > 1 && omitted(ids.size() - 1) && !(isFilter(b) && ids.size() - 1 <= 2)) {   // `timer(0, 1n, 1p, )`: a blank last argument
@@ -1680,7 +1687,7 @@ class Analyzer {
             .help("evaluate it unconditionally into a variable before the event control");
         return errorExpr(n);
       }
-      if (b == Builtin::Absdelta) {   // LRM 5.10.3.4: digital initial and always blocks only
+      if (b == Builtin::Absdelta && text(tok) != "absdelta$a2d") {   // LRM 5.10.3.4: digital initial and always blocks only
         c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("event function `absdelta`").arg("an analog block")
             .label("absdelta samples an analog signal for digital code");
         return errorExpr(n);

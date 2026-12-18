@@ -80,6 +80,11 @@ struct Evaluator {
         if (!x) return x;
         Result y = eval(HExprId(m.b(e)));
         if (!y) return y;
+        if (x->type == Type::String || y->type == Type::String) {   // strings: equal texts are one Symbol (LRM 4.2.14)
+          if (x->type == Type::String && y->type == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe))
+            return ConstValue::integer((x->s == y->s) == (op == HOp::CmpEq));
+          return fail(ConstEvalError::NotConstant, e);
+        }
         double a = x->asReal(), b = y->asReal();
         bool ints = x->type == Type::Integer && y->type == Type::Integer;
         ConstValue out;

@@ -150,7 +150,7 @@ then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
   is `AmirMachine::evaluatedMemory()[memory[m].first ...]`. Parser: `units` (a keyword) is
   accepted as an attribute name in analog languages.
 * Genvar loops (LRM 3.5, 5.9.3): `for (g = a; cond; g = step)` with a genvar `g` is
-  unrolled by sema (at most 4096 iterations), the body analysed once per value with `g`
+  unrolled by sema (at most 65536 iterations (analog3)), the body analysed once per value with `g`
   an integer constant, so analog operators, contributions and `V(b[g])` are allowed in
   it; VA0632 for a genvar assigned or read outside its loop, a loop nested on the same
   genvar, a step that does not assign it, a bound that is not constant. Note for the

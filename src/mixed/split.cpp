@@ -1898,7 +1898,8 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
   const Options& o = c.options;
   bool compiled = o.emit != EmitKind::None || o.dump == "hir" || o.dump == "amir" || o.dump == "dmir" || o.dump == "kernel" || o.dump == "llvm" ||
                   o.dump == "llvm-opt" || o.dump == "consts" || o.dump == "items";
-  if (!compiled || o.run) return true;
+  // An executable runs what `--run` runs: always split (backend-digital hook).
+  if (!compiled || o.run || o.emit == EmitKind::Executable) return true;
   Options po = o;
   po.dump.clear();
   po.emit = EmitKind::None;
@@ -1987,12 +1988,15 @@ void split(Compilation& c) {
 
 bool digitalOnly(Compilation& c) {
   if (!c.mixed || c.mixed->analogModules || c.diags.hasErrors()) return false;
-  if (c.options.emit != EmitKind::None) c.diags.report(DiagId::Unimplemented).arg("compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
+  // An executable runs the digital half alone (src/backend/digital_exe.cpp, backend-digital hook).
+  if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable)
+    c.diags.report(DiagId::Unimplemented).arg("compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
   return true;
 }
 
 bool digitalHalfDropped(const Compilation& c, std::string& why) {
   if (!c.mixed || !c.mixed->digitalBehaviour) return false;
+  if (c.options.emit == EmitKind::Executable) return false;   // compiled by src/backend/digital_exe.cpp (backend-digital hook)
   why = "the digital half of a mixed-signal design (it runs with --run)";
   return true;
 }

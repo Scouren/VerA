@@ -666,8 +666,8 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
 }
 
 // The device contract from a C host (tests/host/contract_host.c, `vamsc-contract-host`).
-// Every tests/host/*.cva (Verilog-A; an extension of its own so that vamsc-test leaves it
-// alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
+// Every tests/host/*.cva (Verilog-A) and *.cv (Verilog; extensions of their own so that
+// vamsc-test leaves them alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
 // ARGS and compares its stdout with <stem>.NAME.expected (`//@ host: ARGS`:
 // <stem>.expected); `//@ host-exit[NAME]: N` is the expected exit status (default 0).
 // VAMSC_BLESS=1 rewrites the expectation files.
@@ -689,7 +689,7 @@ TEST(the_device_contract_serves_a_c_host) {
   fs::create_directories(dir);
   std::vector<fs::path> sources;
   for (const auto& e : fs::directory_iterator(suite))
-    if (e.path().extension() == ".cva") sources.push_back(e.path());
+    if (e.path().extension() == ".cva" || e.path().extension() == ".cv") sources.push_back(e.path());   // .cv: Verilog (the event-driven digital model)
   std::ranges::sort(sources);
   CHECK(!sources.empty());
   int runs = 0;
@@ -717,7 +717,7 @@ TEST(the_device_contract_serves_a_c_host) {
     }
     std::string lib = (dir / ("lib" + src.stem().string() + ".so")).string();
     std::string out, err;
-    int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-x", "verilog-a", "-I", "stdlib", "-o", lib, src.string()}).value(), out, err);
+    int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-x", src.extension() == ".cv" ? "verilog" : "verilog-a", "-I", "stdlib", "-o", lib, src.string()}).value(), out, err);
     if (rc != 0) std::fprintf(stderr, "    %s: %s\n", src.c_str(), err.c_str());
     CHECK_EQ(rc, 0);
     for (auto& [name, args, want] : cases) {

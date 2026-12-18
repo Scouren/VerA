@@ -1,0 +1,5 @@
+model counter: 4 ports, tick 1e-09 s
+  clk [1] input
+  rst [1] input
+  q [4] output
+  wrapped [1] output

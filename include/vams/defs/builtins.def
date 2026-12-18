@@ -140,6 +140,8 @@ BUILTIN(DistPoisson, "$dist_poisson", 2, 3, Impure,  lang::Analog)
 BUILTIN(DistChiSquare, "$dist_chi_square", 2, 3, Impure, lang::Analog)
 BUILTIN(DistT,       "$dist_t",      2, 3, Impure,   lang::Analog)
 BUILTIN(DistErlang,  "$dist_erlang", 3, 4, Impure,   lang::Analog)
+BUILTIN(TestPlusargs, "$test$plusargs", 1, 1, Impure, lang::Analog)   // LRM 9.12
+BUILTIN(ValuePlusargs, "$value$plusargs", 2, 2, Impure, lang::Analog)
 // A call of an analog system task or function a VPI application registered (Verilog-AMS
 // 12.32): (site, mode, arguments...), made by sema only (src/vpi/analog_systf.h); its
 // spelling cannot be called by name.

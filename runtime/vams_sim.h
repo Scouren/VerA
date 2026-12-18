@@ -263,6 +263,8 @@ vams_sys_fn vams_sys_dist_t;            /* args = (seed, degrees) */
 vams_sys_fn vams_sys_dist_erlang;       /* args = (seed, k, mean). Every distribution: a mean or count outside its
                                            domain (LRM 9.13.2) or an unrepresentable integer draw fails the evaluation */
 vams_sys_fn vams_sys_simparam;          /* args = (name [, default]); no such parameter and no default: a failure */
+vams_sys_fn vams_sys_test_plusargs;     /* args = (name): 1 if a plusarg (simparam string "$plusargs", one per line) starts with it */
+vams_sys_fn vams_sys_value_plusargs;    /* args = (format): 1 and the converted rest as item 0 of the scan list, or 0 and no item */
 vams_sys_str_fn vams_sys_simparam_str;  /* args = (name) */
 vams_sys_str_fn vams_sys_str_repeat;    /* args = (string, count): the string count times, "" if count <= 0 ({n{s}}, LRM 4.2.13) */
 

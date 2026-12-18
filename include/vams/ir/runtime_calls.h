@@ -79,6 +79,8 @@ inline RuntimeFn runtimeFn(Builtin b) {
     case Builtin::DistT: return {"vams_sys_dist_t", vams_sys_dist_t, nullptr};
     case Builtin::DistErlang: return {"vams_sys_dist_erlang", vams_sys_dist_erlang, nullptr};
     case Builtin::Simparam: return {"vams_sys_simparam", vams_sys_simparam, nullptr};
+    case Builtin::TestPlusargs: return {"vams_sys_test_plusargs", vams_sys_test_plusargs, nullptr};
+    case Builtin::ValuePlusargs: return {"vams_sys_value_plusargs", vams_sys_value_plusargs, nullptr};
     case Builtin::SimparamStr: return {"vams_sys_simparam_str", nullptr, vams_sys_simparam_str};
     case Builtin::StrRepeat: return {"vams_sys_str_repeat", nullptr, vams_sys_str_repeat};
     default: return {};

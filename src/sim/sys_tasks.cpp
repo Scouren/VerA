@@ -713,6 +713,56 @@ double vams_sys_dist_erlang(vams_ctx* ctx, const vams_arg* args, uint32_t nargs)
   return rounded(ctx, "$dist_erlang", vams::dist::erlangR(d.seed, k, m));
 }
 
+// $test$plusargs("name") / $value$plusargs("name%d", var) (LRM 9.12, IEEE 1364 17.10):
+// the plusargs are the simulation parameter string "$plusargs" (one per line, without
+// the `+`), which a runner publishes with the others.
+namespace {
+std::vector<std::string_view> plusargs(vams_ctx* ctx) {
+  std::vector<std::string_view> out;
+  for (const auto& [key, value] : ctx->simparamStrings)
+    if (key == "$plusargs") {
+      std::string_view all = value;
+      while (!all.empty()) {
+        size_t nl = all.find('\n');
+        std::string_view one = all.substr(0, nl);
+        if (!one.empty() && one[0] == '+') one.remove_prefix(1);
+        out.push_back(one);
+        if (nl == std::string_view::npos) break;
+        all.remove_prefix(nl + 1);
+      }
+    }
+  return out;
+}
+}  // namespace
+
+double vams_sys_test_plusargs(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::string_view want = text(args, nargs, 0);
+  for (std::string_view p : plusargs(ctx))
+    if (p.starts_with(want)) return 1.0;
+  return 0.0;
+}
+
+double vams_sys_value_plusargs(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  std::string_view fmt = text(args, nargs, 0);
+  ctx->scanned.clear();
+  size_t pct = fmt.find('%');
+  if (pct == std::string_view::npos) return 0.0;
+  std::string_view prefix = fmt.substr(0, pct), conv = fmt.substr(pct);
+  for (std::string_view p : plusargs(ctx)) {
+    if (!p.starts_with(prefix)) continue;
+    std::string_view rest = p.substr(prefix.size());
+    ctx->scanned = vams::scanFormat(rest, conv);
+    if (ctx->scanned.empty()) {   // nothing to convert (`+empty=`): a zero, or the empty string
+      ScanItem item;
+      char c = conv.size() > 1 ? static_cast<char>(std::tolower(static_cast<unsigned char>(conv.back()))) : 'd';
+      item.kind = c == 's' ? ScanItem::String : (c == 'e' || c == 'f' || c == 'g') ? ScanItem::Real : ScanItem::Integer;
+      ctx->scanned.assign(1, item);
+    }
+    return 1.0;
+  }
+  return 0.0;
+}
+
 // $simparam("name" [, default]) (LRM 9.15). "iteration" is the step's.
 double vams_sys_simparam(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string_view name = text(args, nargs, 0);

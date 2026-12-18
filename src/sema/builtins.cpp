@@ -174,6 +174,8 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::DistT:
     case Builtin::DistErlang: return index == 0 ? ArgKind::Seed : index == randomTypeArg(b) ? ArgKind::Any : ArgKind::Real;
     case Builtin::PortConnected: return ArgKind::Port;
+    case Builtin::TestPlusargs: return ArgKind::String;
+    case Builtin::ValuePlusargs: return index == 0 ? ArgKind::String : ArgKind::Output;
     default: return ArgKind::Real;
   }
 }
@@ -231,7 +233,9 @@ bool builtinReturnsInteger(Builtin b) {
     case Builtin::DistPoisson:
     case Builtin::DistChiSquare:
     case Builtin::DistT:
-    case Builtin::DistErlang: return true;
+    case Builtin::DistErlang:
+    case Builtin::TestPlusargs:
+    case Builtin::ValuePlusargs: return true;
     default: return false;
   }
 }

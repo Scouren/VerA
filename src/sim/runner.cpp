@@ -186,6 +186,9 @@ struct Runner {
                                    number("simulatorVersion", 0.1), number("sourceScaleFactor", 1.0), number("tnom", 27.0),
                                    number("timeUnit", 1.0), number("timePrecision", 1.0),
                                    text("cwd", std::filesystem::current_path().string()), text("module", module), text("instance", module), text("path", module)};
+    std::string plus;   // $test$plusargs, $value$plusargs (LRM 9.12): one per line
+    for (const std::string& p : tb.plusargs) plus += (plus.empty() ? "" : "\n") + p;
+    table.push_back(text("$plusargs", plus));
     device.setSimParams(table);
   }
 
@@ -315,16 +318,17 @@ struct Runner {
   // `pi` is solved again from there. 16 levels at most. Returns false if the run ends in
   // a failure (status set).
   // The earliest breakpoint the last accepted point asked for (DeviceResult::breakpoint: a
-  // timer's next event, LRM 5.10.3.3): a step over it is cut there, as for an event the
-  // step located, so the event happens at its time and a rejected step backs up between
-  // it and the rejected time.
+  // timer's next event, LRM 5.10.3.3). With `//! breakpoints` (a VPI application's banner
+  // transient) a step over it is cut there, as for an event the step located, so the event
+  // happens at its time and a rejected step backs up between it and the rejected time.
+  // Without, the grid is the testbench's alone.
   double nextBreak = INFINITY;
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult r;
     if (!solvePoint(pi, r)) return false;
     bool atBreak = false;
-    if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
+    if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); tb.breakpoints && pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
       r.retryAt = nextBreak, atBreak = true;
     // VPI hook: an application may reject the solution (back up) or ask for it again.
     if (options.observer && !std::isfinite(r.retryAt) && depth < 16) {   // (not at a point that is cut short)

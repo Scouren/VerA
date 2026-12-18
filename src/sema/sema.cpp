@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,12 +30,12 @@ std::string aType(Type t) {
 using TK = TokenKind;
 
 struct Entity {
-  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar } kind;
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar, Const } kind;   // Const: a block's or function's parameter
   uint32_t index;
   uint32_t tok;   // declaring token, for "previous declaration here"
 };
 const char* kindName(Entity::Kind k) {
-  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar"};
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar", "parameter"};
   return names[k];
 }
 
@@ -443,7 +444,11 @@ class Analyzer {
   void varDecl(NodeId n, size_t mark, uint32_t function) {
     uint32_t mainTok = ast_.mainToken(n);
     TK k = c_.ts.kind(mainTok);
-    if (k != TK::KwInteger && k != TK::KwReal && k != TK::KwString) {   // time, realtime
+    if (c_.language != Language::Verilog) {   // (a Verilog design's are the digital lowering's: 64 bits)
+      if (k == TK::KwTime) k = TK::KwInteger;          // 1364 4.9: `time` holds integers (EXTEND: 64 bits, unsigned)
+      else if (k == TK::KwRealtime) k = TK::KwReal;    // 1364 4.9: `realtime` is `real`
+    }
+    if (k != TK::KwInteger && k != TK::KwReal && k != TK::KwString) {
       unimplemented(n);
       return;
     }
@@ -560,6 +565,7 @@ class Analyzer {
     for (size_t i = 0; i + 1 < children.size(); ++i) {
       NodeId cn = unwrap(NodeId(children[i]));
       if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
+      else if (ast_.kind(cn) == NodeKind::ParamGroup) localParamGroup(cn, mark, Symbol{});
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
     if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
@@ -901,9 +907,16 @@ class Analyzer {
       case NodeKind::Replicate:
         if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
         return concatExpr(n, c);
-      case NodeKind::Member:
+      case NodeKind::Member: {
         if (HExprId e; natureAttribute(n, c, e)) return e;
+        NodeId owner = ast_.lhsNode(n);   // block.name: a variable or parameter of a named block (LRM 6.7)
+        if (ast_.kind(owner) == NodeKind::Ident)
+          if (auto it = blockMembers_.find({sym(ast_.mainToken(owner)).v, sym(ast_.mainToken(n)).v}); it != blockMembers_.end()) {
+            Entity ent = it->second;
+            return identExpr(n, c, &ent);
+          }
         break;
+      }
       case NodeKind::EmptyArg:   // `'{1.0, , 3.0}`: only a nodeset of a bus may leave an element blank
         arrayError(n, "an element of an assignment pattern is blank", "a value is missing here");
         return errorExpr(n);
@@ -1378,9 +1391,9 @@ class Analyzer {
     return "write `" + pot + "(" + str(net.name) + ")` for its potential or `" + flow + "(" + str(net.name) + ")` for its flow";
   }
 
-  HExprId identExpr(NodeId n, Ctx& c) {
+  HExprId identExpr(NodeId n, Ctx& c, const Entity* named = nullptr) {
     uint32_t tok = ast_.mainToken(n);
-    const Entity* e = scope_.find(sym(tok));
+    const Entity* e = named ? named : scope_.find(sym(tok));
     if (!e) {
       // `initial_step` and `final_step` are event functions that may be written without parentheses.
       if (uint32_t b = findBuiltin(text(tok)); b != kNone32 && kBuiltins[b].cls == BuiltinClass::Event && kBuiltins[b].minArgs == 0 && (kBuiltins[b].langs & langBit(c_.language))) {
@@ -1402,6 +1415,8 @@ class Analyzer {
       return errorExpr(n);
     };
     switch (e->kind) {
+      case Entity::Const:   // a parameter of a named block or an analog function: its constant value
+        return localConsts_[e->index];
       case Entity::Param:
         if (m_.params[e->index].isArray()) {
           c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("array").arg(text(tok)).label("an array is read one element at a time").help("write `" + std::string(text(tok)) + "[i]`");
@@ -2666,8 +2681,9 @@ class Analyzer {
         size_t mark = scopeMark();
         std::vector<uint32_t> ids;
         bool named = false;
+        Symbol blockName;
         for (uint32_t s : ast_.list(n))
-          if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true;
+          if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true, blockName = sym(ast_.mainToken(unwrap(NodeId(s))));
         if (named && c.function != kNone32 && c.mode == Ctx::Analog)   // LRM 4.7.1: an analog function has no named blocks
           c_.diags.report(DiagId::SemaFunctionScope, span(n)).arg("a named block").arg(text(ast_.mainToken(n))).label("not allowed in the body of an analog function");
         for (uint32_t s : ast_.list(n)) {
@@ -2677,6 +2693,14 @@ class Analyzer {
             if (!named && c.mode == Ctx::Analog)   // LRM 5.3, A.6.3: declarations belong to a named block
               c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
             varDecl(child, mark, c.function);
+            if (named)
+              for (uint32_t id : ast_.list(child))
+                if (NodeKind k = ast_.kind(NodeId(id)); k == NodeKind::Ident || k == NodeKind::Declarator)
+                  if (const Entity* e = scope_.find(sym(ast_.mainToken(NodeId(id)))); e && e->kind == Entity::Var) blockMembers_[{blockName.v, sym(ast_.mainToken(NodeId(id))).v}] = *e;
+          } else if (ast_.kind(child) == NodeKind::ParamGroup) {
+            if (!named && c.mode == Ctx::Analog)
+              c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
+            localParamGroup(child, mark, blockName);
           } else if (ast_.kind(child) == NodeKind::Block && c_.ts.kind(ast_.mainToken(child)) == TK::Semi && c.mode == Ctx::Analog && c.condDepth == 0 && c.eventTok == 0 &&
                      c.loopTok == 0 && c.function == kNone32) {
             // LRM A.6.4: a null statement is the arm of a conditional or a case item, nothing else
@@ -3721,6 +3745,45 @@ class Analyzer {
   }
 
   // `typeTok` is the keyword of the group's type qualifier (real, integer, string), or Eof.
+  // Parameters of a named block or an analog function (LRM 3.4, A.2.8 block_item_declaration):
+  // constants of that scope, not parameters of the module (no card or instance sets them).
+  // `block` names the block, for `block.name` from outside it.
+  std::vector<HExprId> localConsts_;
+  std::map<std::pair<uint32_t, uint32_t>, Entity> blockMembers_;   // (block, name) -> entity
+  void localParamGroup(NodeId g, size_t mark, Symbol block) {
+    if (c_.ts.kind(ast_.mainToken(g)) == TK::KwSpecparam) {
+      unimplemented(g);
+      return;
+    }
+    TK typeTok = TK::Eof;
+    for (uint32_t pc : ast_.list(g)) {
+      NodeId pn(pc);
+      if (ast_.kind(pn) == NodeKind::Modifier) {
+        TK k = c_.ts.kind(ast_.mainToken(pn));
+        if (k == TK::KwReal || k == TK::KwInteger || k == TK::KwString) typeTok = k;
+        else if (k == TK::KwTime || k == TK::KwRealtime) typeTok = k == TK::KwTime ? TK::KwInteger : TK::KwReal;
+        else unimplemented(pn);
+        continue;
+      }
+      if (ast_.kind(pn) != NodeKind::ParamDecl) {
+        unimplemented(pn);
+        continue;
+      }
+      ParamDeclView v{ast_, pn};
+      if (v.hasRange()) unimplemented(v.range());   // EXTEND: ranges and arrays of local parameters
+      Ctx cc;
+      cc.mode = Ctx::Constant;
+      HExprId init = expr(v.init(), cc);
+      Type t = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String : m_.type(init);
+      if (!isError(init)) init = toType(init, t);
+      uint32_t tok = v.nameToken();
+      Entity ent{Entity::Const, static_cast<uint32_t>(localConsts_.size()), tok};
+      localConsts_.push_back(init);
+      declareLocal(sym(tok), ent, mark);
+      if (block.valid()) blockMembers_[{block.v, sym(tok).v}] = ent;
+    }
+  }
+
   void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();
@@ -4066,15 +4129,30 @@ class Analyzer {
           TK k = c_.ts.kind(mainTok);
           PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
           std::optional<HDim> range;
+          const HGlobals::Decl* portDisc = nullptr;   // `inout electrical p;` (LRM A.2.1.2: a discipline in the port declaration)
           for (uint32_t id : ast_.list(n)) {
             if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // inout [3:0] b;
               HDim dim;
               if (constDim(NodeId(id), dim)) range = dim;
               continue;
             }
+            if (ast_.kind(NodeId(id)) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(NodeId(id))) == TK::Identifier)
+              if (const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(NodeId(id))))) {
+                portDisc = d;
+                continue;
+              }
             if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
+            if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && !range && !buses_.count(sym(tok).v)) {
+              HNet& hn = m_.nets[e->index];
+              if (hn.kind != NetKind::Unknown)
+                c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
+              hn.kind = NetKind::Analog;
+              hn.discipline = portDisc->id;
+            } else if (portDisc) {
+              unimplemented(NodeId(id));   // EXTEND: a vector port with a discipline in its declaration
+            }
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
               if (range && !buses_.count(sym(tok).v)) portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
               if (auto b = buses_.find(sym(tok).v); b != buses_.end())
@@ -4216,8 +4294,14 @@ class Analyzer {
             if (ast_.kind(pn) == NodeKind::ParamDecl) {
               paramDecl(pn, typeTok);
             } else if (ast_.kind(pn) == NodeKind::Modifier && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwReal || c_.ts.kind(ast_.mainToken(pn)) == TK::KwInteger ||
-                                                               c_.ts.kind(ast_.mainToken(pn)) == TK::KwString)) {
-              typeTok = c_.ts.kind(ast_.mainToken(pn));
+                                                               c_.ts.kind(ast_.mainToken(pn)) == TK::KwString ||
+                                                               (c_.language != Language::Verilog && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwTime ||
+                                                                                                     c_.ts.kind(ast_.mainToken(pn)) == TK::KwRealtime)))) {
+              // `time` is an integer, `realtime` a real (1364 4.10.1, 12.2)
+              TK k = c_.ts.kind(ast_.mainToken(pn));
+              typeTok = k == TK::KwTime ? TK::KwInteger : k == TK::KwRealtime ? TK::KwReal : k;
+            } else if (ast_.kind(pn) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(pn)) == TK::KwSigned && typeTok == TK::Eof && c_.language != Language::Verilog) {
+              typeTok = TK::KwInteger;   // `parameter signed p = 5`: a signed integer (EXTEND: with a range, its width)
             } else {
               unimplemented(pn);   // signed, a range, time, realtime
             }

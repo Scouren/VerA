@@ -274,3 +274,22 @@ The runner (src/sim/runner.cpp) cuts a step at the breakpoint the last accepted 
 asked for (`DeviceResult::breakpoint`, e.g. a timer's next event, LRM 5.10.3.3), as it
 does for a located event: the event happens at its time, and a step rejected after it
 (VPI) backs up between the breakpoint and the rejected time.
+
+## Block and function parameters, typed declarations, plusargs
+
+* A `parameter` in a named block or an analog function is a constant of that scope
+  (`Entity::Const`, `localConsts_`): it shadows the module's and no card or instance sets
+  it; `block.name` reads a named block's variable or parameter from outside the block
+  (`blockMembers_`, LRM 6.7). EXTEND: ranges and arrays of such parameters.
+* `inout electrical p;` gives the port its discipline (scalar ports); `time` is an
+  integer and `realtime` a real (parameters and variables; EXTEND: 64-bit `time`);
+  `parameter signed p = 5` is an integer (EXTEND: with a range, its width). Verilog (.v)
+  files keep these for the digital lowering.
+* `$test$plusargs` / `$value$plusargs` (LRM 9.12) in analog blocks:
+  `vams_sys_test_plusargs` / `vams_sys_value_plusargs` read the simulation-parameter
+  string `$plusargs` (one per line) that the runner publishes from `//! plusargs`; the
+  value is item 0 of the scan list (the variable is left alone when nothing matched).
+* Testbench directive `//! breakpoints` (emitted by a VPI banner's `tran`): see
+  "Breakpoints in transient grids" — without it a grid's points are the testbench's alone.
+* Not done: `pow` and the other analog math functions in digital expressions (the digital
+  elaborator, src/elab/bind.cpp, does not know the source language).

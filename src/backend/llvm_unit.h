@@ -3,6 +3,7 @@
 // handful of types and helpers every emitter needs. Not a public header.
 #pragma once
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <format>
@@ -42,7 +43,21 @@ struct Unit {
   LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c),
               i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0), voidTy = LLVMVoidTypeInContext(c);
 
-  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) { LLVMSetTarget(mod, t.triple.c_str()); }
+  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) {
+    LLVMSetTarget(mod, t.triple.c_str());
+    // LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could
+    // not, cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are
+    // printed as LLVM prints them.
+    LLVMContextSetDiagnosticHandler(
+        c,
+        [](LLVMDiagnosticInfoRef di, void*) {
+          if (LLVMGetDiagInfoSeverity(di) != LLVMDSError) return;
+          char* text = LLVMGetDiagInfoDescription(di);
+          std::fprintf(stderr, "LLVM: %s\n", text ? text : "");
+          LLVMDisposeMessage(text);
+        },
+        nullptr);
+  }
   ~Unit() {
     LLVMDisposeBuilder(b);
     LLVMDisposeModule(mod);

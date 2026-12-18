@@ -477,6 +477,15 @@ struct Kernel : elab::ExprEval {
   std::vector<uint8_t> processIsAlways;
   std::vector<std::vector<Watch>> watchers;            // per object
   std::vector<std::vector<uint32_t>> objDrivers;       // per object: drivers
+  // Per object with many drivers: its drivers by element (a net array driven element by
+  // element, one port connection each), so that resolving one element does not walk the
+  // drivers of all of them. Built when first needed, again if objDrivers[obj] grew.
+  struct ElemDrivers {
+    size_t builtFor = 0;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> byElem;
+  };
+  std::unordered_map<uint32_t, ElemDrivers> elemDrivers_;
+  const std::vector<uint32_t>& driversOf(uint32_t obj, uint32_t elem);   // objDrivers[obj], or only element elem's
   bool settleFirst = true;   // continuous assignments settle at time 0 before processes start
   ObjRt& ort(uint32_t obj) {
     if (objRt.size() <= obj) objRt.resize(objects.size() > obj ? objects.size() : obj + 1);

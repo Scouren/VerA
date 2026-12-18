@@ -1657,8 +1657,27 @@ class CfgFn {
     std::string params = args == 2 ? "vv" : "v";
     std::string vname = std::format("_ZGV{}N{}{}_{}", isa, w, params, name);
     LLVMTypeRef vt;
-    x.mathDecl(vname, x.vec(w), args, &vt);   // the declaration must exist for the variant to be used
-    std::string value = std::format("_ZGV_LLVM_N{}{}_{}({})", w, params, name, vname);
+    LLVMValueRef vfn = x.mathDecl(vname, x.vec(w), args, &vt);   // the declaration must exist for the variant to be used
+    // A masked variant for a call in a branch (the vectoriser if-converts it): libmvec has
+    // none, and none is needed (the function has no effect): the unmasked one on every lane.
+    std::string mname = std::format("vamsc_masked_{}", vname);
+    if (!LLVMGetNamedFunction(x.mod, mname.c_str())) {
+      std::array<LLVMTypeRef, 3> mp{x.vec(w), x.vec(w), LLVMVectorType(x.i1, w)};
+      if (args == 1) mp[1] = mp[2];
+      LLVMValueRef mfn = LLVMAddFunction(x.mod, mname.c_str(), LLVMFunctionType(x.vec(w), mp.data(), args + 1, 0));
+      // weak_odr, hidden: kept until the vectoriser has looked for it (an internal function
+      // nobody calls yet is deleted before), one copy per output
+      LLVMSetLinkage(mfn, LLVMWeakODRLinkage);
+      LLVMSetVisibility(mfn, LLVMHiddenVisibility);
+      for (const char* a : {"alwaysinline", "nounwind", "willreturn"}) x.attr(mfn, LLVMAttributeFunctionIndex, a);
+      x.attr(mfn, LLVMAttributeFunctionIndex, "memory", 0);
+      LLVMBuilderRef mb = LLVMCreateBuilderInContext(x.c);
+      LLVMPositionBuilderAtEnd(mb, LLVMAppendBasicBlockInContext(x.c, mfn, "entry"));
+      std::array<LLVMValueRef, 2> pass{LLVMGetParam(mfn, 0), args == 2 ? LLVMGetParam(mfn, 1) : nullptr};
+      LLVMBuildRet(mb, LLVMBuildCall2(mb, vt, vfn, pass.data(), args, ""));
+      LLVMDisposeBuilder(mb);
+    }
+    std::string value = std::format("_ZGV_LLVM_N{0}{1}_{2}({3}),_ZGV_LLVM_M{0}{1}_{2}({4})", w, params, name, vname, mname);
     LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
                              LLVMCreateStringAttribute(x.c, "vector-function-abi-variant", 27, value.data(), static_cast<unsigned>(value.size())));
   }

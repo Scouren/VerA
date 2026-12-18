@@ -294,6 +294,65 @@ Known lists: `known_via_exe.txt` is empty; `known_via_lib.txt` keeps
 magnitude) and the dead `%`; the 7 small-signal fixtures in `known_via_osdi.txt` carry the
 OSDI rule. tests/run/ac_sweep.va: exe and lib equal to `--run`, osdi listed.
 
+## M7: performance (measured first)
+
+Conditions: the 2-core machine shared with other agents' builds (`uptime` load 1.4 to 4.5
+during the runs, given per row); the compiler is the dev build (-O1) of this branch; times
+of generated code are best of 3 to 4 runs of `./model --bench N` (`runtime/vams_main.c`:
+eval_nodes and eval_nodes_batch over 256 instances, AVX-512, 8 doubles per vector). The
+"before" of a row is the same build with the change switched off (`VAMSC_CFG_LANES=0`,
+`VAMSC_BIG_FUNCTION=1000000000`; measurement switches, not for normal use) or the earlier
+build where no switch exists.
+
+| What | Before | After | Load |
+|---|---|---|---|
+| (b) eval_nodes_batch of a CFG module without loops (/tmp nlcap.va: diode, `if`, `exp`, `tanh`, a nonlinear `ddt`), ns per instance | 15.8 (one instance after the other; scalar kernel 12.4) | 7.9 (8 per vector) | 3.3-3.7 |
+| (c) `--emit=shared` of a flattened RC-diode ladder, 600 instances (one module, ~60 000 LLVM instructions in its largest function) | 23.8 s | 15.5 s | 1.4-2.4 |
+| (c) the same, 1000 instances | 84.2 s | 56.7 s | 0.9-1.6 |
+| (c) the same, 200 instances (below the threshold) | 3.6 s | 3.6 s | 1.4 |
+| (c) `--emit=exe` of the 600-instance ladder; its model's eval_nodes | 24.9 s; 19.4 us | 18.0 s; 17.7 us | 1-2 |
+| (a) Verilog, 512 instances of a 32-bit LFSR on one clock, outputs into a 512-element wire array, 20 000 cycles: program / `--run` | 11.6 s / 17.1 s | 5.4 s / 10.8 s | 3.5 / 4.5 |
+| (a) the same with 64 instances | 0.73 s / 1.37 s | 0.60 s / 1.29 s | 3.5 / 4.5 |
+
+What changed:
+
+* (b) `cfgLanes` (cfg_kernel.cpp): a CFG module without loops in its control-flow graph,
+  without flow probes, run-time library, limits, noise, AC sources, absdelay or branch flows
+  gets eval_nodes_batch as a loop over the instances that calls the node form compiled for
+  one lane of the struct of arrays (`CfgFn(..., lanes)`: element k of instance i at
+  k * stride + i, alwaysinline), marked for the loop vectoriser at the target's width. The
+  vectoriser if-converts the branches. Math calls carry `vector-function-abi-variant`
+  (libmvec's `_ZGV<isa>N<w>v_<f>`) and a masked variant (`vamsc_masked_...`, weak_odr hidden:
+  the unmasked one, as the functions have no effect), which a call inside a branch needs.
+  `VAMS_NODES_ONE_BY_ONE` is cleared and `VAMS_FLAG_BATCH_OK` set for such a module;
+  `--dump=kernel` says "one instance per SIMD lane". LLVM's diagnostics other than errors
+  are no longer printed (a forced loop the vectoriser declines would warn on stderr).
+* (c) Measured with `VAMSC_LLVM_ARGS=-time-passes` and stack samples: at O2 the SLP vectoriser
+  took 68 % of the middle end on a large flattened function (and
+  `LLVMPassBuilderOptionsSetSLPVectorization` does not turn it off in LLVM 18's
+  `LLVMRunPasses`), the rest is instruction selection (DAG combine), the machine scheduler
+  (chain dependencies) and register allocation on one huge function. A unit whose largest
+  function has over 40 000 instructions (`kBigFunction`) now gets the O1 pipeline and the
+  `less` code generation level. Cutting the straight-line body into blocks did not help
+  (SimplifyCFG merges them again) and was removed. Still superlinear (600 -> 1000
+  instances: 15.5 s -> 56.7 s): what remains is in LLVM's code generation of one function;
+  splitting a flattened module's kernel into several functions is the next step.
+* (a) Profile of the program: most time in `Kernel::resolveNet`, which walked every driver of
+  a net to find the element's (512 drivers of the wire array for each of 512 updates per
+  edge). `Kernel::driversOf` (src/dig/kernel.cpp) indexes the drivers of an object with
+  more than 8 by element, built when first needed. Also `--run` (the same kernel).
+
+Not done (with the reason): (a) one compiled body per module shared by its instances, instance
+state in contiguous arrays and a batch entry over instances: the profile above put the
+time in the kernel's event and net machinery, not in the per-instance code (the process
+bodies are compiled already); sharing bodies needs the instance-relative addressing of
+storage slots and expression indices in digital_codegen.cpp and was not started. (b) CFG
+modules with loops, flow probes or the run-time library keep the one-by-one batch.
+
+Checks of the milestone: `./check.sh --dev` all passed (exe/lib/osdi vs `--run` 141 same, 4
+known); `run.py --compare-via --via=exe --filter verilog/`: 1142 pass through `--run` (the
+baseline's), 780 run again, 0 differ.
+
 ## Changes outside the files of this branch's ownership
 
 | File | Change |
@@ -309,4 +368,4 @@ OSDI rule. tests/run/ac_sweep.va: exe and lib equal to `--run`, osdi listed.
 | `CMakeLists.txt` | `VAMS_SANITIZE_LINK` on src/backend/link.cpp in a sanitizer build |
 | `src/driver/options.cpp`, `include/vams/backend/codegen.h` | `--small-signal` (`CodegenOptions::smallSignal`) |
 | `src/driver/compilation.cpp` | the small-signal kernels for a testbench with an ac analysis |
-| `include/vams/backend/llvm_c.h` | LLVM C declarations: call-site attributes, loop metadata, pass-builder SLP option, IR iteration |
+| `include/vams/backend/llvm_c.h` | LLVM C declarations: call-site attributes, loop metadata, IR iteration, diagnostic handler, weak_odr linkage |

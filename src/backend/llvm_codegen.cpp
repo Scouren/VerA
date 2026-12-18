@@ -1388,18 +1388,23 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
 }  // namespace
 
 // Verification, LLVM's optimisation pipeline, machine code.
-// Instructions in the largest basic block of the module.
-static size_t largestBlock(LLVMModuleRef mod) {
+// Instructions in the largest function of the module.
+static size_t largestFunction(LLVMModuleRef mod) {
   size_t most = 0;
-  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
-    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
-      size_t n = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
+    size_t n = 0;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb))
       for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) ++n;
-      most = std::max(most, n);
-    }
+    most = std::max(most, n);
+  }
   return most;
 }
-constexpr size_t kSlpBlockLimit = 20000;
+// A unit with a function this large (a module flattened from a hierarchy of hundreds of
+// instances) is optimised with the O1 pipeline and compiled to machine code at the `less`
+// level: at O2, the SLP vectoriser (superlinear in a block's size; the C API's pass-builder
+// option does not turn it off) and the machine passes took most of the time, and both grow
+// faster than the hierarchy (docs/notes/backend-lib.md, M7).
+constexpr size_t kBigFunction = 40000;
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
@@ -1408,7 +1413,10 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     out.ir = text;
     LLVMDisposeMessage(text);
   };
-  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 ? LLVMCodeGenLevelLess
+  size_t bigLimit = kBigFunction;
+  if (const char* v = std::getenv("VAMSC_BIG_FUNCTION")) bigLimit = std::strtoull(v, nullptr, 10);   // measurement switch
+  const bool big = x.opt.optLevel > 1 && largestFunction(x.mod) > bigLimit;
+  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 || big ? LLVMCodeGenLevelLess
                               : x.opt.optLevel == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
@@ -1430,15 +1438,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   LLVMDisposeMessage(message);
   if (x.opt.optLevel > 0) {
     LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
-    // The SLP vectoriser is superlinear in the size of a basic block (its dependence
-    // scheduling and spill cost walk the block for every candidate tree): on the one block
-    // of a module flattened from a hierarchy of 1000 instances it took most of a minute.
-    // Kernels vectorise across instances themselves (batch kernels), so a unit with a
-    // block that large goes without it.
-    size_t slpLimit = kSlpBlockLimit;
-    if (const char* v = std::getenv("VAMSC_SLP_BLOCK_LIMIT")) slpLimit = std::strtoull(v, nullptr, 10);   // measurement switch
-    if (largestBlock(x.mod) > slpLimit) LLVMPassBuilderOptionsSetSLPVectorization(pbo, 0);
-    std::string pipeline = std::format("default<O{}>", std::min(x.opt.optLevel, 3));
+    std::string pipeline = std::format("default<O{}>", big ? 1 : std::min(x.opt.optLevel, 3));
     if (LLVMErrorRef err = LLVMRunPasses(x.mod, pipeline.c_str(), tm, pbo)) {
       char* text = LLVMGetErrorMessage(err);
       out.error = std::string("LLVM optimisation failed: ") + text;

@@ -33,6 +33,9 @@ typedef struct LLVMOpaqueBuilder* LLVMBuilderRef;
 typedef struct LLVMOpaqueMemoryBuffer* LLVMMemoryBufferRef;
 typedef struct LLVMOpaqueAttributeRef* LLVMAttributeRef;
 typedef struct LLVMOpaqueMetadata* LLVMMetadataRef;
+typedef struct LLVMOpaqueDiagnosticInfo* LLVMDiagnosticInfoRef;
+typedef void (*LLVMDiagnosticHandler)(LLVMDiagnosticInfoRef, void*);
+typedef enum { LLVMDSError, LLVMDSWarning, LLVMDSRemark, LLVMDSNote } LLVMDiagnosticSeverity;
 typedef struct LLVMOpaquePassBuilderOptions* LLVMPassBuilderOptionsRef;
 typedef struct LLVMTarget* LLVMTargetRef;
 typedef struct LLVMOpaqueTargetMachine* LLVMTargetMachineRef;
@@ -41,7 +44,7 @@ typedef struct LLVMOpaqueError* LLVMErrorRef;
 typedef unsigned LLVMAttributeIndex;
 typedef unsigned LLVMFastMathFlags;
 
-typedef enum { LLVMExternalLinkage = 0, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
+typedef enum { LLVMExternalLinkage = 0, LLVMWeakODRLinkage = 6, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
 typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
 typedef enum { LLVMNoUnnamedAddr, LLVMLocalUnnamedAddr, LLVMGlobalUnnamedAddr } LLVMUnnamedAddr;
 typedef enum { LLVMIntEQ = 32, LLVMIntNE, LLVMIntUGT, LLVMIntUGE, LLVMIntULT, LLVMIntULE, LLVMIntSGT, LLVMIntSGE, LLVMIntSLT, LLVMIntSLE } LLVMIntPredicate;
@@ -59,6 +62,9 @@ enum { LLVMFastMathAllowContract = 1 << 5, LLVMFastMathAll = 0x7F };
 
 // Core.h
 LLVMContextRef LLVMContextCreate(void);
+void LLVMContextSetDiagnosticHandler(LLVMContextRef C, LLVMDiagnosticHandler Handler, void* DiagnosticContext);
+LLVMDiagnosticSeverity LLVMGetDiagInfoSeverity(LLVMDiagnosticInfoRef DI);
+char* LLVMGetDiagInfoDescription(LLVMDiagnosticInfoRef DI);
 void LLVMContextDispose(LLVMContextRef C);
 LLVMModuleRef LLVMModuleCreateWithNameInContext(const char* ModuleID, LLVMContextRef C);
 void LLVMDisposeModule(LLVMModuleRef M);

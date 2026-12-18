@@ -1,0 +1,7 @@
+module pn, node form: 2 nodes (2 terminals), 4 Jacobian entries
+  node a: I = 1.7728128676836693e-05, Q = 1.0999999999999998e-12
+  node c: I = -1.7728128676836693e-05, Q = -1.0999999999999998e-12
+  d(a)/dV(a): dI = 0.0006651476116632208 [bias] dQ = 2e-12 [param]
+  d(a)/dV(c): dI = -0.0006651476116632208 [bias] dQ = -2e-12 [param]
+  d(c)/dV(a): dI = -0.0006651476116632208 [bias] dQ = -2e-12 [param]
+  d(c)/dV(c): dI = 0.0006651476116632208 [bias] dQ = 2e-12 [param]

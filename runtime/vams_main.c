@@ -1,25 +1,33 @@
 /* libvamsrt: the runtime linked into executables produced by `vamsc --emit=exe`.
  * It provides main(), which evaluates the top model (vams_top) at an operating point:
  *
- *   ./model [name=value]... [--ddt X] [--nodes] [--batch N] [--bench N] [--raw] [--list]
+ *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--branch [--ddt X]] [--list]
  *
  *   name=value   a net potential or a parameter; $temperature and $abstime also work
- *   --ddt X      value of every ddt() state derivative (default 0: DC)
- *   --nodes      print the node form instead (eval_nodes): the current and the charge
- *                flowing into the device at every node, and the sparse Jacobian. Also
- *                runs eval_nodes_resist and checks it against the resistive part. With
- *                --batch N, N instances go through eval_nodes_batch and each is checked
- *                against eval_nodes; instance 0 is printed.
- *                With --raw: `R node value`, `Q node value`, `JR row col value`,
- *                `JQ row col value` lines. Exit status 4 if the model has no node form
- *   --batch N    evaluate N instances with the SIMD batch kernel (instance i gets every
- *                potential shifted by i * 1e-3), check each against the scalar kernel,
- *                and print instance 0
- *   --bench N    time N evaluations with the scalar and the batch kernel
- *   --raw        print C, JR and JQ as plain numbers, one per line (for tests)
+ *
+ * It prints the node form (eval_nodes): the current and the charge flowing into the
+ * device at every node, and the sparse Jacobian. It also runs eval_nodes_resist and
+ * checks it against the resistive part, and checks that no element outside the Jacobian
+ * pattern was written.
+ *
+ *   --batch N    N instances go through the SIMD kernel eval_nodes_batch (instance i gets
+ *                every potential shifted by i * 1e-3), each is checked against
+ *                eval_nodes, and instance 0 is printed
+ *   --bench N    time N evaluations with eval_nodes and with eval_nodes_batch
+ *   --raw        `R node value`, `Q node value`, `JR row col value`, `JQ row col value`
+ *                lines (for tests)
+ *   --nodes      insist on the node form: exit status 4 if the model has none (without
+ *                this flag such a model is evaluated in the branch form)
  *   --list       list the models linked into this program
  *
- * The default output has the same format as `vamsc --eval`.
+ * The branch form (eval, eval_batch: one value per contribution, dense Jacobian tables,
+ * the derivative of every ddt() given) exists in a program built with --branch-form, and
+ * for a module that has no node form yet:
+ *
+ *   --branch     evaluate, --batch and --bench in the branch form; the output has the
+ *                format of `vamsc --eval`, with --raw C, JR and JQ as plain numbers.
+ *                Exit status 4 if the program has no branch-form kernels
+ *   --ddt X      value of every ddt() state derivative (default 0: DC)
  *
  * A top module with digital processes and no analog contributions (or any module, with
  * --digital) is run as a compiled cycle-based model instead:
@@ -171,13 +179,51 @@ static int same_value(double a, double b, double scale, double tolerance) {
 }
 
 /* --nodes: the node form (vams_model.h). */
+/* --bench in the node form: eval_nodes against eval_nodes_batch, as bench_branch does for the branch form. */
+static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench) {
+  uint32_t nets = m->num_nets, entries = m->num_jac_entries, W = m->vector_width;
+  size_t n = 256, stride = (n + W - 1) / W * W; /* small enough that every array stays in the L1/L2 cache */
+  double* bV = xcalloc(nets * stride, sizeof(double));
+  double* bP = xcalloc(m->num_params * stride, sizeof(double));
+  double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
+  double* bRES = xcalloc(nets * stride, sizeof(double));
+  double* bCHG = xcalloc(nets * stride, sizeof(double));
+  double* bJR = xcalloc(entries * stride, sizeof(double));
+  double* bJQ = xcalloc(entries * stride, sizeof(double));
+  double* vi = xcalloc(nets, sizeof(double));
+  double* RES = xcalloc(nets, sizeof(double));
+  double* CHG = xcalloc(nets, sizeof(double));
+  double* JR = xcalloc(entries, sizeof(double));
+  double* JQ = xcalloc(entries, sizeof(double));
+  for (size_t i = 0; i < n; ++i) {
+    for (uint32_t k = 0; k < nets; ++k) bV[k * stride + i] = V[k] + 1e-3 * (double)i;
+    for (uint32_t k = 0; k < m->num_params; ++k) bP[k * stride + i] = P[k];
+    for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
+  }
+  long rounds = bench / (long)n + 1;
+  double t0 = now_seconds(), sink = 0.0;
+  for (long r = 0; r < rounds; ++r)
+    for (size_t i = 0; i < n; ++i) {
+      for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
+      m->eval_nodes(vi, P, cache, temperature, abstime, RES, CHG, JR, JQ);
+      sink += nets ? RES[0] : 0.0;
+    }
+  double scalar = now_seconds() - t0;
+  t0 = now_seconds();
+  for (long r = 0; r < rounds; ++r) {
+    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ);
+    sink += nets ? bRES[0] : 0.0;
+  }
+  double vector = now_seconds() - t0;
+  double evals = (double)rounds * (double)n;
+  printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
+         m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
+  return sink != sink ? 3 : 0; /* NaN check keeps the loops from being optimised away */
+}
+
 static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long batch) {
   static const char* const when[] = {"const", "param", "temp", "bias"};
   uint32_t nets = m->num_nets, entries = m->num_jac_entries;
-  if (!m->eval_nodes) {
-    fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
-    return 4;
-  }
   double* RES = xcalloc(nets, sizeof(double));
   double* CHG = xcalloc(nets, sizeof(double));
   double* JR = xcalloc(entries, sizeof(double));
@@ -310,12 +356,13 @@ int main(int argc, char** argv) {
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
   double temperature = 300.15, abstime = 0.0, ddt = 0.0;
   long batch = 0, bench = 0;
-  int raw = 0, node_form = 0;
+  int raw = 0, node_form = 0, branch_form = 0;
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
     const char* eq = strchr(arg, '=');
     if (strcmp(arg, "--raw") == 0) raw = 1;
     else if (strcmp(arg, "--nodes") == 0) node_form = 1;
+    else if (strcmp(arg, "--branch") == 0) branch_form = 1;
     else if (strcmp(arg, "--digital") == 0) {
     } else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
     else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batch = strtol(argv[++a], NULL, 10);
@@ -335,22 +382,38 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [name=value]... [--ddt X] [--nodes] [--batch N] [--bench N] [--raw] [--list]\n", argv[0]);
+      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N] [--raw] [--nodes] [--branch [--ddt X]] [--list]\n", argv[0]);
       return 2;
     }
   }
 
-  /* One instance: setup once, then eval. */
-  size_t jac = (size_t)contribs * nets;
+  /* One instance: setup once, then eval. The node form unless the branch form was asked
+   * for, or is all the model has. */
   double* cache = xcalloc(m->num_cache, sizeof(double));
+  m->setup(P, temperature, cache);
+  if (node_form && !m->eval_nodes) {
+    fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
+    return 4;
+  }
+  if (branch_form && !m->eval) {
+    fprintf(stderr, "module %s has no branch-form kernels (build with --branch-form)\n", m->name);
+    return 4;
+  }
+  if (!branch_form && m->eval_nodes) {
+    if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench);
+    return run_nodes(m, V, P, cache, temperature, abstime, raw, batch);
+  }
+  if (!m->eval) {
+    fprintf(stderr, "module %s has no analog kernels\n", m->name);
+    return 4;
+  }
+  size_t jac = (size_t)contribs * nets;
   double* DDT = xcalloc(states, sizeof(double));
   double* Q = xcalloc(states, sizeof(double));
   double* C = xcalloc(contribs, sizeof(double));
   double* JR = xcalloc(jac, sizeof(double));
   double* JQ = xcalloc(jac, sizeof(double));
   for (uint32_t i = 0; i < states; ++i) DDT[i] = ddt;
-  m->setup(P, temperature, cache);
-  if (node_form) return run_nodes(m, V, P, cache, temperature, abstime, raw, batch);
   m->eval(V, P, cache, DDT, temperature, abstime, Q, C, JR, JQ);
   if (batch <= 0 && bench <= 0) {
     print_result(m, C, JR, JQ, 1, raw);

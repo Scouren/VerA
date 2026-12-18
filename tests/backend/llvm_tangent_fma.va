@@ -1,6 +1,6 @@
 //@ check: filecheck
 //@ dump: llvm
-//@ args: --target-cpu=x86-64-v3 --pack=off
+//@ args: --target-cpu=x86-64-v3 --pack=off --branch-form
 // Derivative arithmetic may be contracted, the model's own arithmetic may not. The
 // instructions the autodiff pass created (ir::kTangent) get LLVM's `contract` flag, so a
 // tangent multiply feeding a tangent add becomes one fused multiply-add on a CPU that

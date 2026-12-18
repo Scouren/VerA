@@ -352,7 +352,13 @@ struct Lowering {
         if (inLoop) inMemory[a] = 1;
         outputsOf(HExprId(bb), inLoop);
         break;
+      case HStmtKind::AssignIndex:
+        if (inLoop) inMemory[a] = 1;
+        outputsOf(HExprId(bb), inLoop);
+        outputsOf(HExprId(c), inLoop);
+        break;
       case HStmtKind::If:
+        outputsOf(HExprId(a), inLoop);
         markLoopAssignments(HStmtId(bb), inLoop);
         if (c != kNone32) markLoopAssignments(HStmtId(c), inLoop);
         break;
@@ -360,19 +366,58 @@ struct Lowering {
         markLoopAssignments(HStmtId(bb), inLoop);
         break;
       case HStmtKind::While:
+        outputsOf(HExprId(a), true);
         markLoopAssignments(HStmtId(bb), true);
+        break;
+      case HStmtKind::Contribute:
+        outputsOf(HExprId(bb), inLoop);
+        break;
+      case HStmtKind::SysTask:
+        for (uint32_t i = 0; i < h.extra[bb]; ++i) outputsOf(HExprId(h.extra[bb + 1 + i]), inLoop);
         break;
       default:
         break;
     }
   }
-  // A call inside a loop assigns its `output` arguments there.
+  // A call inside a loop assigns its `output` arguments there: those of an analog
+  // function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
+  // of a random function. Calls anywhere in the expression count.
   void outputsOf(HExprId e, bool inLoop) {
-    if (!inLoop || !e.valid() || h.op(e) != HOp::UserCall) return;
-    const HFunction& f = h.functions[h.a(e)];
-    for (uint32_t i = 0; i < f.args.size(); ++i) {
-      HExprId actual(h.extra[h.b(e) + 1 + i]);
-      if (f.args[i].dir != PortDir::Input && h.op(actual) == HOp::VarRef) inMemory[h.a(actual)] = 1;
+    if (!inLoop || !e.valid()) return;
+    HOp op = h.op(e);
+    if (op == HOp::UserCall) {
+      const HFunction& f = h.functions[h.a(e)];
+      for (uint32_t i = 0; i < f.args.size(); ++i) {
+        HExprId actual(h.extra[h.b(e) + 1 + i]);
+        if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+      }
+    }
+    if (op == HOp::Call) {
+      Builtin bi = static_cast<Builtin>(h.a(e));
+      for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) {
+        HExprId actual(h.extra[h.b(e) + 1 + i]);
+        ArgKind kind = builtinArgKind(bi, i);
+        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+      }
+    }
+    switch (op) {
+      case HOp::Call:
+      case HOp::UserCall:
+        for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) outputsOf(HExprId(h.extra[h.b(e) + 1 + i]), inLoop);
+        break;
+      case HOp::Select:
+        outputsOf(HExprId(h.a(e)), inLoop);
+        outputsOf(HExprId(h.extra[h.b(e)]), inLoop);
+        outputsOf(HExprId(h.extra[h.b(e) + 1]), inLoop);
+        break;
+      case HOp::VarIndex: outputsOf(HExprId(h.b(e)), inLoop); break;
+      default:
+        if (info(op).shape == HShape::Unary) outputsOf(HExprId(h.a(e)), inLoop);
+        if (info(op).shape == HShape::Binary) {
+          outputsOf(HExprId(h.a(e)), inLoop);
+          outputsOf(HExprId(h.b(e)), inLoop);
+        }
+        break;
     }
   }
 

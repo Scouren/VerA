@@ -260,11 +260,13 @@ struct AmirMachine::Impl {
       if (!tangents) return;
       double* to = T(out);
       const double* ta = T(a);
+      // A zero tangent stays zero whatever the slope: an infinite or NaN slope must not
+      // reach a column the operand does not depend on.
       if (b == kNone32) {
-        for (size_t u = 0; u < nU; ++u) to[u] = ka * ta[u];
+        for (size_t u = 0; u < nU; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
       } else {
         const double* tb = T(b);
-        for (size_t u = 0; u < nU; ++u) to[u] = ka * ta[u] + kb * tb[u];
+        for (size_t u = 0; u < nU; ++u) to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
       }
     };
 
@@ -297,6 +299,9 @@ struct AmirMachine::Impl {
         const ir::Inst& inst = body.insts[i];
         AOp op = static_cast<AOp>(inst.op);
         if (self.trace) r.executed[i] = 1;
+        // An instruction in a loop runs more than once: its tangent starts from zero every
+        // time (several cases below add into it).
+        if (tangents) std::fill_n(T(i), nU, 0.0);
         if (++steps > self.stepLimit) {
           r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) + " instructions (a loop that never ends?)";
           return;
@@ -519,7 +524,8 @@ struct AmirMachine::Impl {
       for (size_t k = 0; k < cells.size(); ++k) {
         if (partials[k] == 0.0) continue;
         const double* from = T(cells[k]);
-        for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
+        for (size_t u = 0; u < nU; ++u)
+          if (from[u] != 0.0) to[u] += partials[k] * from[u];
       }
       return;
     }
@@ -560,7 +566,8 @@ struct AmirMachine::Impl {
         val[i] = vams_op_ac_stim(&step, vams_str{name.data(), name.size()}, args, 2);
         if (tangents && cells.size() > 1 && val[i] != 0.0) {   // d/d mag = cos(phase)
           double k = std::cos(cells.size() > 2 ? val[cells[2]] : 0.0);
-          for (size_t u = 0; u < nU; ++u) T(i)[u] += k * T(cells[1])[u];
+          for (size_t u = 0; u < nU; ++u)
+            if (T(cells[1])[u] != 0.0) T(i)[u] += k * T(cells[1])[u];
         }
         return;
       }
@@ -585,7 +592,7 @@ struct AmirMachine::Impl {
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
-    if (info(b).cls == BuiltinClass::Impure) return callImpure(i, inst, cells);
+    if (info(b).cls == BuiltinClass::Impure || b == Builtin::Simparam || b == Builtin::SimparamStr) return callImpure(i, inst, cells);
     const vams_op_state* acc = &self.ops_[inst.c];
     vams_op_state* next = &self.opsNext_[inst.c];
     switch (b) {
@@ -625,7 +632,8 @@ struct AmirMachine::Impl {
     for (size_t k = 0; k < cells.size(); ++k) {
       if (partials[k] == 0.0) continue;
       const double* from = T(cells[k]);
-      for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
+      for (size_t u = 0; u < nU; ++u)
+          if (from[u] != 0.0) to[u] += partials[k] * from[u];
     }
   }
 

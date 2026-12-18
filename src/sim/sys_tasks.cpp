@@ -207,6 +207,9 @@ void vams_ctx_accept(vams_ctx* ctx) {
           std::fclose(f);
         }
   ctx->files.dirty.clear();
+  for (const std::string& path : ctx->files.truncated)
+    if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
+  ctx->files.truncated.clear();
   ctx->filesAccepted = ctx->files;
 }
 
@@ -368,10 +371,13 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
   std::string* bytes = fileContent(ctx, path, kind != 'r');
   if (!bytes) return 0.0;   // "r" of a file that does not exist
-  if (kind == 'w') {
+  bool again = kind == 'w' && std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) != ctx->truncatedInRun.end();
+  if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
     bytes->clear();
     markDirty(ctx, path);
+    ctx->files.truncated.push_back(path);
   }
+  if (again) kind = 'a';
   o.read = kind == 'r' || plus;
   o.write = kind != 'r' || plus;
   o.pos = kind == 'a' ? bytes->size() : 0;

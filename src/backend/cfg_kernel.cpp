@@ -44,11 +44,9 @@
 // "a point was accepted since the reset".
 //
 // Exactness. Values: as the interpreter computes them (evalArith, evalBuiltin,
-// builtinPartials, operation for operation). Derivatives: the interpreter multiplies by
-// every tangent, a zero one included (0 * inf is NaN); so does the kernel, for every
-// unknown in the value's dependence set. Outside that set a tangent is a structural zero
-// and nothing is emitted: where the interpreter has NaN from `inf * 0` there, the kernel
-// has 0. No `contract` flag (no fused multiply-add) unless --fast-math.
+// builtinPartials, operation for operation). Derivatives: a zero tangent stays zero
+// whatever the slope (the interpreter's rule; `scaled`), so an infinite or NaN slope
+// never reaches a column the value does not depend on. No `contract` flag (no fused multiply-add) unless --fast-math.
 //
 // EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
 // CfgFn::inst, both mirroring the interpreter.
@@ -842,11 +840,14 @@ class CfgFn {
   // d(out)/dx = ka * d(a)/dx [+ kb * d(c)/dx]: the interpreter's `lin`.
   void lin(uint32_t i, uint32_t a, LLVMValueRef ka, uint32_t c = kNone32, LLVMValueRef kb = nullptr) {
     tangents(i, [&](uint32_t u) {
-      LLVMValueRef t = fmul(ka, tangent(a, u));
-      if (c != kNone32) t = fadd(t, fmul(kb, tangent(c, u)));
+      LLVMValueRef t = scaled(ka, tangent(a, u));
+      if (c != kNone32) t = fadd(t, scaled(kb, tangent(c, u)));
       return t;
     });
   }
+  // k * t, but 0 where t is 0 whatever k is: the interpreter keeps an infinite or NaN slope
+  // out of a column the operand does not depend on.
+  LLVMValueRef scaled(LLVMValueRef k, LLVMValueRef t) { return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t)); }
   void follow(uint32_t i, uint32_t a) {   // lin(i, a, 1.0): 1.0 * t is t
     tangents(i, [&](uint32_t u) { return tangent(a, u); });
   }
@@ -901,7 +902,7 @@ class CfgFn {
       case Builtin::Ln: r.v = libm("log", a); d([&] { r.dx = fdiv(one, a); }); break;
       case Builtin::Log: r.v = libm("log10", a); d([&] { r.dx = fdiv(one, fmul(a, c(std::log(10.0)))); }); break;
       case Builtin::Sqrt: r.v = intrinsic("llvm.sqrt", a); d([&] { r.dx = fdiv(c(0.5), r.v); }); break;
-      case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(less(a, zero), c(-1.0), one); }); break;
+      case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(greater(a, zero), one, c(-1.0)); }); break;
       case Builtin::Pow:
         r.v = libm("pow", a, y);
         d([&] {
@@ -938,8 +939,8 @@ class CfgFn {
           r.dy = select(nonZero, fdiv(y, r.v), zero);
         });
         break;
-      case Builtin::Asinh: r.v = libm("asinh", a); d([&] { r.dx = fdiv(one, intrinsic("llvm.sqrt", fadd(fmul(a, a), one))); }); break;
-      case Builtin::Acosh: r.v = libm("acosh", a); d([&] { r.dx = fdiv(one, intrinsic("llvm.sqrt", fsub(fmul(a, a), one))); }); break;
+      case Builtin::Asinh: r.v = libm("asinh", a); d([&] { r.dx = fdiv(one, libm("hypot", a, one)); }); break;
+      case Builtin::Acosh: r.v = libm("acosh", a); d([&] { r.dx = fdiv(one, fmul(intrinsic("llvm.sqrt", fsub(a, one)), intrinsic("llvm.sqrt", fadd(a, one)))); }); break;
       case Builtin::Atanh: r.v = libm("atanh", a); d([&] { r.dx = fdiv(one, fsub(one, fmul(a, a))); }); break;
       case Builtin::Floor: r.v = intrinsic("llvm.floor", a); break;
       case Builtin::Ceil: r.v = intrinsic("llvm.ceil", a); break;
@@ -1276,7 +1277,7 @@ class CfgFn {
       for (size_t k = 0; k < cells.size(); ++k) {
         LLVMValueRef p = partial(k);
         if (!p) continue;
-        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, p, zero, ""), t, fadd(t, fmul(p, tangent(cells[k], u))));
+        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, p, zero, ""), t, fadd(t, scaled(p, tangent(cells[k], u))));
       }
       return t;
     });
@@ -1394,7 +1395,7 @@ class CfgFn {
         for (size_t k = 0; k < cells.size() && k < 2; ++k) {
           LLVMValueRef partial = k == 0 ? r.dx : r.dy;
           if (!partial) continue;   // a constant 0: skipped by the interpreter as well
-          t = select(LLVMBuildFCmp(b, LLVMRealOEQ, partial, zero, ""), t, fadd(t, fmul(partial, tangent(cells[k], u))));
+          t = select(LLVMBuildFCmp(b, LLVMRealOEQ, partial, zero, ""), t, fadd(t, scaled(partial, tangent(cells[k], u))));
         }
         return t;
       });

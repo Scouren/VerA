@@ -87,12 +87,17 @@ $CC -std=c11 -O2 -fPIC -fvisibility=hidden -c runtime/vams_osdi.c -o "$out/obj/v
 rm -f "$out/libvamsosdi.a"
 ar rcs "$out/libvamsosdi.a" "$out/obj/vams_osdi.o"
 $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/osdi_host.c -o "$out/vamsc-osdi-host" -ldl -lm
+# 4c. the device contract linked into every library and program, and its C test host
+$CC -std=c11 -O2 -fPIC -fvisibility=hidden -D_POSIX_C_SOURCE=200809L -c runtime/vams_device.c -o "$out/obj/vams_device.o"
+rm -f "$out/libvamsdev.a"
+ar rcs "$out/libvamsdev.a" "$out/obj/vams_device.o"
+$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/contract_host.c -o "$out/vamsc-contract-host" -ldl -lm
 
 # 5. the tools
 LIBS="$LLVM_LIB -Wl,-rpath,$(dirname "$LLVM_LIB")"
 $CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS -o "$out/vamsc"
 $CXX $FLAGS -DVAMS_OSDI_HOST="\"$(pwd)/$out/vamsc-osdi-host\"" tools/vamsc-test/main.cpp $objs $LIBS -o "$out/vamsc-test"
 $CXX $FLAGS tools/vamsc-bench/main.cpp $objs $LIBS -o "$out/vamsc-bench"
-$CXX $FLAGS unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
+$CXX $FLAGS -DVAMS_CONTRACT_HOST="\"$(pwd)/$out/vamsc-contract-host\"" unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
 $CXX $FLAGS -DVAMS_FUZZ_STANDALONE tests/fuzz/fuzz_frontend.cpp $objs $LIBS -o "$out/vamsc-fuzz-smoke"
-echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a  $out/libvamsosdi.a  $out/vamsc-osdi-host"
+echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a  $out/libvamsosdi.a  $out/libvamsdev.a  $out/vamsc-osdi-host  $out/vamsc-contract-host"

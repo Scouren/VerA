@@ -113,7 +113,11 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
     if (auto ok = library(kind == EmitKind::Osdi ? "libvamsosdi.a" : "libvamsrt.a"); !ok) return std::unexpected(ok.error());
   if (kind == EmitKind::Executable)   // the testbench runner (runtime/vams_tb.cpp), taken only by a program that embeds a testbench
     if (auto ok = library("libvamstb.a"); !ok) return std::unexpected(ok.error());
-  if (kind == EmitKind::Executable || kind == EmitKind::SharedLib) {
+  // The device contract (runtime/vams_device.c): every descriptor points at its functions.
+  if (kind != EmitKind::StaticLib)
+    if (auto ok = library("libvamsdev.a"); !ok) return std::unexpected(ok.error());
+  if (kind == EmitKind::Osdi) args.push_back("-Wl,--exclude-libs,libvamssim.a:libvamsdev.a");   // the run-time libraries stay hidden: OSDI's symbols only
+  if (kind == EmitKind::Executable || kind == EmitKind::SharedLib || kind == EmitKind::Osdi) {
     if (auto ok = library("libvamssim.a"); !ok) return std::unexpected(ok.error());
     args.insert(args.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
   }

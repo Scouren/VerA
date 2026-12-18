@@ -173,6 +173,23 @@ struct NodeTable {
   bool constResist = true, constReact = true;
   std::vector<AmirModule::FlowBranch> flowBranches;
   uint32_t size() const { return nets + flows + implicit; }
+  // The device contract's tables (runtime/vams_model.h, ABI 5); CFG kernels only.
+  struct Limit {
+    std::string function;
+    uint32_t kind = 255, nargs = 0;   // vams_lim_kind
+  };
+  struct Source {                     // a noise or AC source: a call and the branch it reaches
+    std::string name;                 // noise: the label; AC: the analysis name
+    uint32_t pos = kNone32, neg = kNone32;   // nodes; kNone32 = ground
+    uint32_t kind = 0, site = 0;      // VAMS_NOISE_*; which call (its index among the calls of its kind)
+  };
+  struct Collapsible {
+    uint32_t node = 0, into = kNone32, flow = 0;
+  };
+  std::vector<Limit> limits;
+  std::vector<Source> noise, ac;
+  std::vector<Collapsible> collapsible;
+  std::vector<uint32_t> stringCells;  // per string memory variable: its first length cell in the node form's state
 };
 // The planned node form of `k` as a table.
 NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings);

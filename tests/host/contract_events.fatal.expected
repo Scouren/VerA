@@ -1,0 +1,13 @@
+display: fatal: mode zero
+t=0 count=          1 gmin=1e-12
+status fatal
+eval
+status fatal
+  RES p 0.000701999  CHG 0
+  RES n -0.000701999  CHG 0
+  RES q 0  CHG 0
+  J (p, p) G 0.001
+  J (p, n) G -0.001
+  J (n, p) G -0.001
+  J (n, n) G 0.001
+  J (q, q) G 0.001

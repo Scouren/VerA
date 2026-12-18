@@ -15,6 +15,7 @@
 #include <format>
 #include <mutex>
 
+#include "../../runtime/vams_device.h"
 #include "llvm_unit.h"
 
 namespace vams {
@@ -949,7 +950,8 @@ ParamInfo paramInfo_(const HModule* h, uint32_t i) {
   ParamInfo p;
   if (!h || i >= h->params.size()) return p;
   const HParam& hp = h->params[i];
-  if (hp.type == Type::Integer) p.flags |= 1u;
+  if (hp.type == Type::Integer) p.flags |= VAMS_PARAM_INTEGER;
+  if (hp.type == Type::String) p.flags |= VAMS_PARAM_STRING;
   if (hp.range.present) {
     p.flags |= 2u | (hp.range.loInclusive ? 4u : 0u) | (hp.range.hiInclusive ? 8u : 0u);
     p.lo = hp.range.lo;
@@ -968,6 +970,8 @@ struct AnalogPart {
   uint32_t pointState = 0;
   bool needsEnv = false;   // the CFG kernels call the run-time library
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
+  const std::vector<double>* abstol = nullptr;   // per net and flow (ModelInput)
+  const std::vector<double>* nodeset = nullptr;
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1068,8 +1072,14 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
       LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
       std::vector<LLVMValueRef> e;
+      // A parameter the compiled code never reads was used at compile time (an array
+      // bound, another parameter's default) or not at all: a card may not change it.
+      std::vector<uint8_t> read(am->params.size(), 0);
+      for (const ir::Inst& in : am->body.insts)
+        if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
       for (uint32_t i = 0; i < am->params.size(); ++i) {
         ParamInfo pi = paramInfo_(a.hir, i);
+        if (!read[i]) pi.flags |= VAMS_PARAM_SHAPE;
         std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
       }
@@ -1089,9 +1099,106 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       stateInit = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), ".state_init");
     }
   }
+  // ABI 5: the device contract's tables (runtime/vams_model.h).
+  LLVMValueRef abstolTable = null, nodesetTable = null, chargeSites = null, limits = null, collapsible = null, noise = null, ac = null, opvars = null, textDefaults = null;
+  uint32_t numChargeSites = 0, numLimits = 0, numCollapsible = 0, numNoise = 0, numAc = 0, numOpvars = 0, contractFlags = 0;
+  if (am) {
+    const NodeTable* t = a.nodeTable;
+    auto node = [](uint32_t n) { return n == kNone32 ? VAMS_GROUND : n; };
+    auto i32s = [&](std::initializer_list<LLVMValueRef> v) {
+      std::vector<LLVMValueRef> f(v);
+      return LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0);
+    };
+    auto array = [&](std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(e[0]), e.data(), e.size()), label); };
+    if (numNodes != 0) {
+      std::vector<LLVMValueRef> tol, set;
+      for (uint32_t i = 0; i < numNodes; ++i) {
+        bool flow = t && i >= t->nets && i < t->nets + t->flows, implicit = t && i >= t->nets + t->flows;
+        double v = a.abstol && i < a.abstol->size() && !implicit ? (*a.abstol)[i] : implicit ? 0.0 : flow ? 1e-12 : 1e-6;
+        double n = a.nodeset && i < a.nodeset->size() && !implicit ? (*a.nodeset)[i] : std::nan("");
+        tol.push_back(LLVMConstReal(x.f64, v));
+        set.push_back(LLVMConstReal(x.f64, n));
+      }
+      abstolTable = array(tol, ".node_abstol");
+      nodesetTable = array(set, ".node_nodeset");
+    }
+    if (t) {
+      std::vector<LLVMValueRef> e;
+      for (uint32_t i = 0; i < t->size(); ++i)
+        if (t->react[i]) e.push_back(i32s({x.ci32(i), x.ci32(1), x.ci32(VAMS_SITE_LTE), x.ci32(0)}));
+      numChargeSites = static_cast<uint32_t>(e.size());
+      chargeSites = array(e, ".charge_sites");
+      e.clear();
+      for (const NodeTable::Limit& l : t->limits) e.push_back(i32s({x.cstring(l.function), x.ci32(l.kind), x.ci32(l.nargs)}));
+      numLimits = static_cast<uint32_t>(e.size());
+      limits = array(e, ".limits");
+      e.clear();
+      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(0)}));
+      numCollapsible = static_cast<uint32_t>(e.size());
+      collapsible = array(e, ".collapsible");
+      e.clear();
+      for (const NodeTable::Source& n : t->noise) e.push_back(i32s({x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg)), x.ci32(n.kind), x.ci32(n.site)}));
+      numNoise = static_cast<uint32_t>(e.size());
+      noise = array(e, ".noise");
+      e.clear();
+      for (const NodeTable::Source& n : t->ac) e.push_back(i32s({x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg))}));
+      numAc = static_cast<uint32_t>(e.size());
+      ac = array(e, ".ac");
+      if (!t->general && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
+    }
+    // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
+    if (t) {
+      std::vector<LLVMValueRef> e;
+      for (const AmirModule::MemoryVar& mv : am->memory) {
+        if (mv.count != 1 || mv.type == Type::String || mv.first >= t->state) continue;
+        e.push_back(i32s({x.cstring(strings.str(mv.name)), x.cstring(""), x.cstring(""), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
+      }
+      numOpvars = static_cast<uint32_t>(e.size());
+      opvars = array(e, ".opvars");
+    }
+    if (a.hir) {
+      std::vector<LLVMValueRef> e;
+      bool any = false;
+      for (uint32_t i = 0; i < am->params.size(); ++i) {
+        const HParam* hp = i < a.hir->params.size() ? &a.hir->params[i] : nullptr;
+        bool text = hp && hp->type == Type::String && hp->value.type == Type::String;
+        e.push_back(text ? x.cstring(strings.str(hp->value.s)) : null);
+        any = any || text;
+      }
+      if (any) textDefaults = array(e, ".param_text_defaults");
+    }
+    for (const ir::Inst& in : am->body.insts) {
+      AOp op = static_cast<AOp>(in.op);
+      Builtin bi = static_cast<Builtin>(in.a);
+      if ((op == AOp::CallN || op == AOp::CallOp) && (bi == Builtin::Simparam || bi == Builtin::SimparamStr)) contractFlags |= VAMS_FLAG_SIMPARAM;
+      if ((op == AOp::SysQuery || op == AOp::CallN) && (bi == Builtin::Temperature || bi == Builtin::Vt)) contractFlags |= VAMS_FLAG_TEMPERATURE;
+      if (op == AOp::CallN && bi == Builtin::Mfactor) contractFlags |= VAMS_FLAG_MFACTOR;
+    }
+  }
+  vams_dev_counts counts{};
+  counts.params = am ? static_cast<uint32_t>(am->params.size()) : 0;
+  counts.cache = a.k ? a.L->numCache : 0;
+  counts.state = numState;
+  counts.limits = numLimits;
+  counts.nodes = numNodes;
+  counts.entries = numEntries;
+  counts.noise = numNoise;
+  counts.ac = numAc;
+  counts.flows = numFlows;
+  counts.collapsible = numCollapsible;
+  counts.op_sites = am && a.needsEnv ? am->numStates : 0;
+  counts.terminals = terminals;
+  counts.opvars = numOpvars;
+  const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
+  LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
+  if (!contract) {
+    contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
+    LLVMSetVisibility(contract, LLVMHiddenVisibility);
+  }
+
   static const std::vector<Symbol> kNoNames;
-  std::array<LLVMValueRef, 47> fields{
-      x.ci32(4),   // VAMS_ABI_VERSION
+  std::vector<LLVMValueRef> fields{
+      x.ci32(VAMS_ABI_VERSION),
       x.ci32(x.target.vectorWidth),
       x.cstring(name),
       x.ci32(numNets),
@@ -1099,7 +1206,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(am ? am->numStates : 0),
       x.ci32(numContribs),
       x.ci32(a.k ? a.L->numCache : 0),
-      x.ci32((x.opt.freezeParams ? 1u : 0u) | (a.needsEnv ? 2u : 0u)),   // VAMS_FLAG_*
+      x.ci32((x.opt.freezeParams ? 1u : 0u) | (a.needsEnv ? 2u : 0u) | contractFlags),   // VAMS_FLAG_*
       stringTable(am ? am->nets : kNoNames, ".nets"),
       stringTable(am ? am->params : kNoNames, ".params"),
       defaults,
@@ -1137,7 +1244,29 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(am && a.needsEnv ? am->numStates : 0),
       pointMissing,
       fnOrNull(a.point),
-      stateInit};
+      stateInit,
+      // ABI 5
+      x.cstring(VAMS_CONTRACT_VERSION),
+      am ? contract : null,
+      x.ci32(devLayout.card_size),
+      x.ci32(devLayout.inst_size),
+      x.ci32(numChargeSites),
+      x.ci32(numLimits),
+      x.ci32(numCollapsible),
+      x.ci32(numNoise),
+      x.ci32(numAc),
+      x.ci32(numOpvars),
+      abstolTable,
+      nodesetTable,
+      chargeSites,
+      limits,
+      collapsible,
+      noise,
+      ac,
+      opvars,
+      null,   // param_desc: no attributes from the front end yet
+      null,   // param_units
+      textDefaults};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1367,6 +1496,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       // the planned node form when it has one, else the CFG one.
       analog.source = in.analog;
       analog.hir = in.hir;
+      analog.abstol = &in.abstol;
+      analog.nodeset = &in.nodeset;
       analog.needsEnv = cfgNeedsEnv(*in.analog, o.skipSysTasks);
       std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks);
       bool planned = planGap.empty();

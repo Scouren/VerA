@@ -301,7 +301,8 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   ro.top = options.top;
   ro.elaborateOnly = true;
   std::string transcript;
-  Sim sim(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript);
+  elab::Options eo(ro.top);   // the simulator keeps a reference
+  Sim sim(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
   if (!sim.elaborate() || c.diags.hasErrors()) {
     renderCompilationDiagnostics(c, render, true, err);
     return 1;
@@ -355,7 +356,8 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
   ro.top = options.top;
   ro.elaborateOnly = true;
   std::string transcript;
-  Sim first(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript);
+  elab::Options eo(ro.top);   // the simulator keeps a reference
+  Sim first(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
   if (!first.elaborate() || c.diags.hasErrors()) {
     renderCompilationDiagnostics(c, render, true, err);
     return 1;
@@ -372,13 +374,14 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
   std::vector<std::string> tops;
   for (uint32_t t : first.design.topScopes) tops.emplace_back(first.symText(first.design.scopes[t].moduleName));
   for (const std::string& topName : tops) {
+    elab::Options eoOne(topName);   // declared before `own`, which keeps a reference
     std::unique_ptr<Sim> own;
     Sim* sim = &first;
     DiagSink quiet(&c.options.diag);
     if (tops.size() > 1) {   // the design under this module alone
       DigitalRunOptions one = ro;
       one.top = topName;
-      own = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, one, quiet, transcript);
+      own = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, one, quiet, transcript, eoOne);
       if (!own->elaborate() || quiet.hasErrors()) continue;
       sim = own.get();
     }
@@ -438,7 +441,9 @@ std::unique_ptr<Sim> elaborateHalf(Compilation& c, DiagSink& sink, std::string& 
   std::error_code ec;
   fs::path p = fs::absolute(c.options.inputs[0], ec);
   if (!ec) ro.sourceDir = p.parent_path().string();
-  auto sim = std::make_unique<Sim>(md.ast, md.tokens, c.sm, c.strings, md.values, ro, sink, transcript);
+  static thread_local elab::Options eoMixed;   // outlives `sim`, which may be returned
+  eoMixed = elab::Options(ro.top);
+  auto sim = std::make_unique<Sim>(md.ast, md.tokens, c.sm, c.strings, md.values, ro, sink, transcript, eoMixed);
   if (!sim->elaborate() || sink.hasErrors()) return nullptr;
   return sim;
 }

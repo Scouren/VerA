@@ -193,16 +193,51 @@ run-time error fixtures all say `//! exit any`; `cb_error_chk_error.c` wants 0.
 `@(arr[i])` of a named event array waits on one element: a change of `i` is no event
 (`Kernel::eventIndex`, `Waiter::lastIndex`).
 
-## Not done (largest groups first, `run.py --vpi-apps`)
+### The analog statement object model (Verilog-AMS 11.6.2-11.6.24, 2.9)
 
-* Analog statement object model (ch11 analog_behaviour, analog_objects; verilog/pli
-  analog_attributes: processes, contributions, access functions, natures and disciplines,
-  variables and ports of analog modules as objects, their attributes).
-* `*! library` / `*! instances` (two_libraries_two_instances: a second design in one run).
-* The ac sweep (ac_freq_and_imaginary): the reference runner has no small-signal solver.
-* `vpi_control(vpiReset)` (sim_control_reset_run): restarting the kernel at time 0.
-* `vpi_get_vlog_info`'s product is `vamsc`; vlog_info.c wants `VerA`.
-* Analog3's: an analog `$name` nobody registered (analog_objects, systf_domains and the
-  `.va` designs of ch11/ch12), `bounds` (VA0902), timer breakpoints
-  (reject_step_held_sformat_string, reject_step_table_capture), analog event arrays.
-* Protected envelopes.
+`AnalogHost` reads the design as written: with `--vpi` the flattener keeps the tokens and
+tree it replaces (`Compilation::sourceTokens`, `sourceAst`; hook in `src/hier/flatten.cpp`).
+A syntax object is `(type, node, instance, kSyn)`: processes (`vpiProcess` of a module:
+its `analog` blocks, `vpiAnalog`), statements (begin, if/else, while, repeat, event
+control, assignment, system task call), contributions (`vpiContrib`: `vpiBranch`,
+`vpiRhs`, no `vpiLhs`; `vpiDirect`, `vpiFlow`), expressions (operations, constants,
+function and system function calls, access functions with their `vpiBranch` and
+`vpiDiscipline`). Natures and disciplines (11.6.2): `vpi_iterate(vpiNature|vpiDiscipline,
+NULL)`, `vpiPotentialNature`/`vpiFlowNature`, a nature's `vpiParent` (its base) and
+`vpiChild`ren; a node's or a port's `vpiDiscipline`. Ports of analog modules
+(`vpiPort`: by name before the net of the same name, `vpiNode`), variables, branches by
+name (declared branches in declaration order, then the unnamed ones; an unnamed branch has
+an empty name). Attributes of all of these (`attrIterate`, as the digital half's). A
+net's `vpiPort` iteration: the ports of its module it is the low connection of (none: an
+empty iteration, no error). In a mixed run, `vpiBranch`/`vpiNode` of a digital-half
+module go to the analog half's module of the same name (`MixedHost::analogTwin`).
+
+### External hosts with libraries and instances
+
+`*! library <design>` (relative to the application's directory) and `*! instances <n>`
+with `*! external` points (`bannerExternalHost`, `runExternalPoints(libs, instances,
+points)`): `src/run/run.cpp` compiles each library as a unit of its own (its analog call
+sites are numbered after the main design's: each library calls only its own range) with
+a device and an `AnalogHost` of its own (`setSecondary`: no cbEndOfCompile/
+cbStartOfSimulation/cbEndOfSimulation of its own). Per point: each library in order (its
+host attached, so `vpi_iterate(vpiModule, NULL)` is its design), each instance in order
+(`setAnalogHostInstance`: the call objects carry the instance in `Obj::c`'s high half,
+so each instance's call has its own user data).
+
+### `vpi_control(vpiReset)` (Verilog-AMS 12.36, IEEE 1364-2005 C.7)
+
+A digital `vamsc --run` only (refused in a compiled program or a mixed-signal run): the
+current run ends (`Vpi::resetRequested`; no cbEndOfSimulation), and `simulateDigital`
+(hook in `src/run/digital_run.cpp`) elaborates the design again into a new `Sim` and runs
+it from time 0 (`Vpi::restarting`): its host fires no cbEndOfCompile, compiletf or
+cbStartOfSimulation, and re-registers the live callbacks on objects (value change,
+statement, force/release, assign/deassign, disable) on the new run; pending time
+callbacks are cancelled with the events. There is no interactive mode: a stop_value of 0
+also starts processing at once; `$reset_value` is not kept.
+
+## Not done (`run.py --vpi-apps`: 117 of 120)
+
+* The ac sweep (ac_freq_and_imaginary): the reference runner has no small-signal solver
+  (analog runtime's).
+* `vpi_get_vlog_info`'s product is `vamsc`; vlog_info.c wants `VerA` (not ours to claim).
+* Protected envelopes (protected_envelope.c).

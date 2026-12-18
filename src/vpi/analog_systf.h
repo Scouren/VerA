@@ -65,9 +65,12 @@ void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<do
 void compileAnalogSites();
 
 // The objects of a call while its calltf runs: the call (vpiSysFuncCall/vpiSysTaskCall),
-// its arguments and its derivatives. Obj::c == kSystfTag marks them.
+// its arguments and its derivatives. kSystfTag in Obj::c's low half marks them.
 constexpr uint64_t kSystfTag = 0x5379'7466;   // "Sytf"
 bool isSystfObj(const Obj* o);
+// An external host's instance (`*! instances`): the calls of each instance are objects of
+// their own (Obj::c's high half), so each has its own user data (27.31).
+void setAnalogHostInstance(uint32_t instance);
 Obj* systfCurrentCall();
 Obj* systfHandle(int32_t type, Obj* ref);
 Obj* systfHandleByIndex(Obj* ref, int32_t index);

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <tuple>
@@ -57,7 +58,7 @@ class AnalogHost final : public Host, public RunObserver {
       force(at);
     }
     next_.clear();
-    if (run_++ > 0) return;   // a later analysis of the run
+    if (secondary_ || run_++ > 0) return;   // another library's host, or a later analysis of the run
     compileAnalogSites();
     building_ = true;   // 12.18: no analysis runs yet
     v.fireReason(cbEndOfCompile);
@@ -121,7 +122,8 @@ class AnalogHost final : public Host, public RunObserver {
   bool stopRequested() override { return stop_; }
 
   // A point of an external host (`*! external`): nothing solved, every call called once.
-  void externalPoint(const ExternalPoint& p) {
+  void setSecondary(bool on) { secondary_ = on; }
+  void externalPoint(const ExternalPoint& p, uint32_t firstSite, uint32_t endSite) {
     noSolution_ = true;
     analysis_ = p.analysis;
     bool dc = p.analysis != AnalysisKind::Tran;
@@ -129,7 +131,7 @@ class AnalogHost final : public Host, public RunObserver {
     dt_ = dc ? 0.0 : p.dt;
     freq_ = p.analysis == AnalysisKind::Ac ? p.freq : 0.0;
     inPoint_ = true;
-    for (uint32_t s = 0; s < analogSiteCount(); ++s) {
+    for (uint32_t s = firstSite; s < endSite && s < analogSiteCount(); ++s) {
       const AnalogSite& site = analogSite(s);
       std::vector<double> args(site.args.size(), 0.0), outs, partials;
       for (size_t k = 0; k < site.args.size(); ++k)
@@ -139,7 +141,7 @@ class AnalogHost final : public Host, public RunObserver {
     inPoint_ = false;
   }
   void end() override {
-    if (run_ < analyses_) return;   // another analysis follows
+    if (secondary_ || run_ < analyses_) return;   // another analysis follows
     Vpi::get().fireReason(cbEndOfSimulation);
     std::fflush(stdout);
     Vpi::get().detach();
@@ -883,6 +885,14 @@ class AnalogHost final : public Host, public RunObserver {
       return true;
     }
     if (isSyn(ref)) return synIterate(type, ref, out);
+    if (ref && ref->type == vpiNet && type == vpiPort) {   // 11.6.8: the ports of its module it is the low connection of
+      uint32_t n = static_cast<uint32_t>(ref->a - 1), in = netInst(n);
+      std::string_view local = std::string_view(nets_[n]).substr(insts_[in].prefix.size());
+      std::vector<uint32_t> names = portNames(in);
+      for (size_t k = 0; k < names.size(); ++k)
+        if (tok(ast().mainToken(NodeId(names[k]))) == local) out.push_back(Vpi::get().make(vpiPort, in, k, kPort));
+      return true;
+    }
     if (ref && ref->type == vpiModule && type == vpiPort) {
       std::vector<uint32_t> names = portNames(static_cast<uint32_t>(ref->a));
       for (size_t k = 0; k < names.size(); ++k) out.push_back(Vpi::get().make(vpiPort, ref->a, k, kPort));
@@ -1402,6 +1412,7 @@ class AnalogHost final : public Host, public RunObserver {
   double time_ = 0.0, dt_ = 0.0;
   bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false, noSolution_ = false;
   double freq_ = 0.0;
+  bool secondary_ = false;   // an external host's later library: no simulator actions of its own
   int analyses_ = 1, run_ = 0;                           // the analyses of the run, and how many began
   std::vector<std::pair<double, uint32_t>> next_;        // time callbacks for the next analysis
   int verdict_ = 0;
@@ -1470,15 +1481,62 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
   return analyses;
 }
 
-void runExternalPoints(RunObserver& host, std::span<const DeviceUnknown> unknowns, const std::string& module, const std::vector<ExternalPoint>& points) {
-  auto& h = dynamic_cast<AnalogHost&>(host);
+void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances, const std::vector<ExternalPoint>& points) {
   std::vector<double> none;
-  h.begin(module, unknowns, points.empty() ? AnalysisKind::Dc : points[0].analysis, none);
-  for (const ExternalPoint& p : points) {
-    h.externalPoint(p);
-    if (h.stopRequested()) break;
+  AnalysisKind first = points.empty() ? AnalysisKind::Dc : points[0].analysis;
+  for (size_t i = libs.size(); i-- > 0;) {   // the first library's host begins last: it is the run's
+    auto& h = dynamic_cast<AnalogHost&>(*libs[i].host);
+    h.setSecondary(i > 0);
+    h.begin(libs[i].module, libs[i].unknowns, first, none);
   }
-  h.end();
+  bool stop = false;
+  for (const ExternalPoint& p : points) {
+    // Per point: each library in order, each of its instances in order (VerA's host).
+    for (const ExternalLibrary& lib : libs) {
+      auto& h = dynamic_cast<AnalogHost&>(*lib.host);
+      Vpi::get().attach(&h);
+      for (uint32_t k = 0; k < instances; ++k) {
+        setAnalogHostInstance(k);
+        h.externalPoint(p, lib.firstSite, lib.endSite);
+      }
+      setAnalogHostInstance(0);
+      stop = stop || h.stopRequested();
+    }
+    if (stop) break;
+  }
+  if (libs.empty()) return;
+  Vpi::get().attach(&dynamic_cast<AnalogHost&>(*libs[0].host));
+  libs[0].host->end();
+}
+
+ExternalHost bannerExternalHost(const std::string& app, std::string& err) {
+  ExternalHost r;
+  for (size_t at = 0, lineNo = 1; at < app.size(); ++lineNo) {
+    size_t eol = app.find('\n', at);
+    std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+    at = eol == std::string::npos ? app.size() : eol + 1;
+    size_t p = line.find_first_not_of(" \t");
+    if (p == std::string::npos || line.compare(p, 2, "*!") != 0) continue;
+    std::vector<std::string> w;
+    for (size_t i = p + 2; i < line.size();) {
+      size_t b = line.find_first_not_of(" \t\r", i);
+      if (b == std::string::npos) break;
+      size_t e = line.find_first_of(" \t\r", b);
+      w.push_back(line.substr(b, e == std::string::npos ? std::string::npos : e - b));
+      i = e == std::string::npos ? line.size() : e;
+    }
+    if (w.empty()) continue;
+    if (w[0] == "library") {
+      if (w.size() != 2) err += "line " + std::to_string(lineNo) + ": the form is `*! library <design file>`\n";
+      else r.libraries.push_back(w[1]);
+    } else if (w[0] == "instances") {
+      char* end = nullptr;
+      long n = w.size() == 2 ? std::strtol(w[1].c_str(), &end, 10) : 0;
+      if (w.size() != 2 || *end || n < 1 || n > 1024) err += "line " + std::to_string(lineNo) + ": the form is `*! instances <count>` (1 to 1024)\n";
+      else r.instances = static_cast<uint32_t>(n);
+    }
+  }
+  return r;
 }
 
 std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::string& err) {

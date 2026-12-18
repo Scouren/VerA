@@ -5,6 +5,8 @@
 #include "vams/run/runner.h"
 #include "vams/mixed/mixed.h"
 #include "../vpi/analog_host.h"
+#include "../vpi/analog_systf.h"
+#include "vams/driver/compilation.h"
 
 namespace vams {
 
@@ -23,6 +25,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   std::string tbText(c.sm.text(c.root));
   std::vector<std::string> more;   // the banner's later analyses, run one after the other
   std::vector<vpi::ExternalPoint> external;   // `*! external` points: no solve, the calls only
+  vpi::ExternalHost externalHost;             // ... `*! library`, `*! instances`
   if (!c.options.vpiTestbench.empty()) {
     std::string app;
     if (std::FILE* f = std::fopen(c.options.vpiTestbench.c_str(), "rb")) {
@@ -37,6 +40,9 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
       return kRunUsage;
     }
     if (!c.mixed) external = vpi::bannerExternalPoints(app, why);
+    if (!c.mixed && why.empty()) externalHost = vpi::bannerExternalHost(app, why);
+    if (why.empty() && external.empty() && (!externalHost.libraries.empty() || externalHost.instances != 1))
+      why = "`*! library` and `*! instances` are an external host's (`*! external`)\n";
     if (!why.empty()) {
       err += c.options.vpiTestbench + ": error: " + why;
       return kRunUsage;
@@ -93,7 +99,42 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   // the standard error (as the suite's VPI harness expects of an analog run).
   std::string transcript;
   if (!external.empty()) {
-    vpi::runExternalPoints(*vpiHost, device.unknowns(), std::string(device.moduleName()), external);
+    std::vector<vpi::ExternalLibrary> libs(1);
+    libs[0] = {vpiHost.get(), device.unknowns(), std::string(device.moduleName()), 0, static_cast<uint32_t>(vpi::analogSiteCount())};
+    // `*! library`: a further design, compiled here with the applications loaded (its calls
+    // are sites of its own), with a device and a host of its own.
+    std::vector<std::unique_ptr<Compilation>> more;
+    std::vector<std::unique_ptr<AmirDevice>> devices;
+    std::vector<std::unique_ptr<RunObserver>> hosts;
+    for (const std::string& lib : externalHost.libraries) {
+      std::filesystem::path path = std::filesystem::path(c.options.vpiTestbench).parent_path() / lib;
+      if (!std::filesystem::exists(path)) path = lib;
+      Options one = c.options;
+      one.inputs = {path.string()};
+      uint32_t firstSite = static_cast<uint32_t>(vpi::analogSiteCount());
+      auto unit = std::make_unique<Compilation>(one);
+      runPipeline(*unit, nullptr);
+      RenderOptions render;
+      render.color = false;
+      renderCompilationDiagnostics(*unit, render, false, err);
+      if (unit->diags.hasErrors()) return kRunUsage;
+      size_t libTop = SIZE_MAX;
+      for (const InstanceNode& node : unit->elab.nodes)
+        if (node.parent == kNone32)
+          for (size_t i = 0; i < unit->hir.modules.size(); ++i)
+            if (unit->hir.modules[i].name == node.moduleName) libTop = i;
+      if (libTop == SIZE_MAX) {
+        err += path.string() + ": error: the library has no module to run\n";
+        return kRunUsage;
+      }
+      devices.push_back(std::make_unique<AmirDevice>(*unit, libTop));
+      hosts.push_back(vpi::makeAnalogHost(*unit, libTop, devices.back().get()));
+      libs.push_back({hosts.back().get(), devices.back()->unknowns(), std::string(devices.back()->moduleName()), firstSite,
+                      static_cast<uint32_t>(vpi::analogSiteCount())});
+      more.push_back(std::move(unit));
+    }
+    vpi::runExternalPoints(libs, externalHost.instances, external);
+    hosts.clear();
     vpiHost.reset();
     err += transcript;
     return kRunOk;

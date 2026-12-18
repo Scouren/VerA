@@ -56,12 +56,14 @@ s_cb_data callbackData(const SiteState& s, Obj* call) {
   return d;
 }
 
+uint32_t hostInstance = 0;   // the external host's instance whose calls run (setAnalogHostInstance)
+uint64_t tag() { return kSystfTag | (static_cast<uint64_t>(hostInstance) << 32); }
 Obj* callObj(uint32_t site) {
   const SiteState& s = sites()[site];
-  return V().make(s.site.function ? vpiSysFuncCall : vpiSysTaskCall, site + 1, 0, kSystfTag);
+  return V().make(s.site.function ? vpiSysFuncCall : vpiSysTaskCall, site + 1, 0, tag());
 }
 Obj* argObj(uint32_t site, int32_t k) {
-  return V().make(sites()[site].site.args[static_cast<size_t>(k - 1)].type, site + 1, static_cast<uint64_t>(k), kSystfTag);
+  return V().make(sites()[site].site.args[static_cast<size_t>(k - 1)].type, site + 1, static_cast<uint64_t>(k), tag());
 }
 bool isCall(const Obj* o) { return o->type == vpiSysFuncCall || o->type == vpiSysTaskCall; }
 bool isDeriv(const Obj* o) { return o->type == vpiDerivative && o->b >= 0x10000; }
@@ -183,7 +185,9 @@ void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<do
   active = saved;
 }
 
-bool isSystfObj(const Obj* o) { return o && o->c == kSystfTag; }
+bool isSystfObj(const Obj* o) { return o && (o->c & 0xffff'ffffu) == kSystfTag; }
+
+void setAnalogHostInstance(uint32_t instance) { hostInstance = instance; }
 
 Obj* systfCurrentCall() { return active.site == UINT32_MAX ? nullptr : callObj(active.site); }
 
@@ -217,7 +221,7 @@ Obj* systfHandleMulti(int32_t type, Obj* a, Obj* b) {
   const SiteState& s = sites()[site];
   if (of == 0 && !s.site.function) return failObj("VPI-DERIV", "vpi_handle_multi(vpiDerivative): a system task returns no value (12.32.2)");
   for (auto [o, w] : s.declared)
-    if (o == of && w == wrt) return V().make(vpiDerivative, site + 1, 0x10000u * static_cast<uint32_t>(of) + 0x10000u * 0x100u + static_cast<uint32_t>(wrt), kSystfTag);
+    if (o == of && w == wrt) return V().make(vpiDerivative, site + 1, 0x10000u * static_cast<uint32_t>(of) + 0x10000u * 0x100u + static_cast<uint32_t>(wrt), tag());
   return failObj("VPI-DERIV", "vpi_handle_multi(vpiDerivative): d(" + std::string(of ? "argument " + std::to_string(of) : "the returned value") + ")/d(argument " +
                                   std::to_string(wrt) + ") of `" + s.site.name + "` was not declared by its derivtf (12.22.1)");
 }

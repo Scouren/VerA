@@ -138,11 +138,17 @@ class Vpi {
   }
   Host* maker = nullptr;   // a mixed-signal run: the half whose objects make() makes now
   Host* host() const { return host_; }
+  bool composite() const { return composite_ != nullptr; }
   bool inStartup() const { return startup_; }
   std::vector<std::string> argv;   // what vpi_get_vlog_info reports
   // The stdout channel: the transcript and vpi_printf, in the order they were written.
   void writeStdout(const std::string& text);
   bool endRequested = false;   // vpi_control(vpiFinish / vpiStop)
+  // vpi_control(vpiReset) (Verilog-AMS 12.36, IEEE 1364-2005 C.7): the digital run ends
+  // and a new one of the same design starts at time 0 (resetRequested); the new run's host
+  // fires no cbEndOfCompile/cbStartOfSimulation and re-arms the callbacks on objects
+  // (restarting).
+  bool resetRequested = false, restarting = false;
   int32_t finishCode = 0;
 
   // ---- for hosts ----

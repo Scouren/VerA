@@ -1,0 +1,6 @@
+t=0 r=1
+t=2 r=2
+t=0 r=1
+t=2 r=2
+t=6 r=3
+reset: 7 checks, 0 failed

@@ -72,6 +72,8 @@ static PLI_INT32 compiled(p_cb_data d) {
     CHECK(node && vpi_get(vpiType, node) == vpiNode && !strcmp(vpi_get_str(vpiName, vpi_handle(vpiDiscipline, node)), "electrical"));
     CHECK(vpi_get_str(vpiName, vpi_handle(vpiPotential, br)) == NULL);   /* a quantity has no name */
     ERROR();
+    CHECK(vpi_iterate(vpiPort, vpi_handle_by_name("analog_model.p", NULL)) == NULL);   /* 11.6.8: no port: an empty iteration */
+    NO_ERROR();
   }
   done("analog_model");
   return 0;

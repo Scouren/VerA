@@ -231,6 +231,8 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       } else {
         tb.waves.push_back(std::move(b));
       }
+    } else if (kw == "breakpoints") {
+      tb.breakpoints = true;
     } else if (kw == "solve") {
       if (!rest.empty()) return fail("`solve` takes no operands");
       tb.solve = true;

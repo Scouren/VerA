@@ -205,3 +205,91 @@ fails and `$ferror` then reports a nonzero code (and `$ferror(0, s)` after a fai
 a "no such file" error); `$fscanf` that finds the end of the input before any field
 returns EOF (-1) after consuming the white space; `$feof` of an unknown descriptor is 0.
 Lowering: string handle 0 is always "" (a string variable read before it is assigned).
+
+## `$simprobe`, `noise_table`
+
+* `$simprobe(inst, name [, fallback])` (LRM 9.16): the flattener resolves a call naming a
+  sibling instance (of the caller's parent) and its parameter or variable to that flat
+  name; what reaches sema is the fallback, an error without one.
+* `noise_table` / `noise_table_log` (LRM 4.6.4.3-4): sema checks the table (array
+  parameter, part-select of one, pattern, or a file named by a string literal or
+  parameter; pairs; no repeated frequency; positive frequencies for the log form; not in
+  an analog initial block) and makes the call 0.0, its value in every large-signal analysis.
+
+## Unregistered analog system tasks and functions (rule)
+
+LRM 2.8.3 makes any `$name` grammatical (a user-defined system task or function, which
+an application registers with `vpi_register_analog_systf`, 12.32); no clause makes an
+unregistered one an error or fixes a value for it. In an analog block, a `$name` that
+no loaded application registered (`vpi::findAnalogSystf`), that is not a built-in, and
+that no standard defines (`standardSystfName`: Verilog-AMS built-ins and analog tasks,
+IEEE 1364 clause 17 (`elab::sysTaskId/sysFuncId`), timing checks, `$driver_*`, 1364
+Annex C, and Verilog-A 1.0's `$limexp`) compiles with warning VA0636 naming it, once per
+call site (`-Werror=unregistered-systf` refuses it):
+
+* a function call is 0.0 (a stand-in: the warning says so); its arguments are checked;
+* a task enable does nothing; its arguments are checked, its variables keep their values,
+  and the block runs on past it (LRM 5.3.1).
+
+A standard name outside its context stays an error (VA0316/VA0600), and so does a name an
+application registered as a digital system task or function (`vpi::isDigitalSystf`).
+With an application loaded, the rule applies to the names it did not register. Digital
+processes are not covered (the digital elaborator's rule).
+
+## Operations that can fail are not dead code
+
+`runDce` pins (`ir::kPinned`) `mod`, `pow` and the domain-checked math calls before
+removing dead code, so an unused `11 % d` with `d == 0` fails the compiled program as it
+fails `--run` (LRM 4.2.4); tests/amir/dce_may_fail.va.
+
+## Rejected steps (VPI acbConvergenceTest / vpiRejectTransientStep)
+
+tests/vpi/reject_state.va: in the analog runner (`--run`), a rejected solution leaves no
+trace: a `$sformat`-held string, an event's counter, the first `$table_model` call's
+capture (9.21.1) and a `$fscanf` read position are the last accepted point's at the retry
+(the accept model: `Device::accept`, `vams_ctx_begin/accept`). The mixed runner
+(src/mixed/run.cpp) has no VPI observer yet, so no application can reject a step of a
+mixed design (reject_step_cross_event, reject_step_absdelta_events).
+
+## Random functions (LRM 9.13)
+
+All of Table 9-10 in the analog context: `$random`, `$arandom`, `$dist_*` (integers) and
+`$rdist_*` (reals: the listing's doubles before rounding, Table 9-26), on IEEE 1364
+17.9.3's algorithm (`vams::dist`, shared with the digital simulator; `vams_sys_random`,
+`vams_sys_rdist_*`, `vams_sys_dist_*`). A seed variable takes the advanced seed; a
+literal seed draws from a hidden integer of the call, initialised to it, and a
+parameter-expression seed from one assigned in an `analog initial` of its own (so a
+constant seed gives the stream a variable would). Sema: a count (degrees of freedom,
+Erlang's k) is an integer 32 bits hold, wherever the call is; a constant mean or count
+that is not positive is an error where the call surely runs (not in a dead operand or arm
+— a constant `if` condition now makes the other arm dead —, a conditional, a loop or an
+event); at run time it fails the evaluation (LRM 9.13.2), as does an `$dist_*` draw no
+integer holds. Not done: the random functions in paramset statements (evaluated by the
+digital elaborator, src/elab: `$arandom`/`$rdist_*` and the "global"/"instance" type
+strings there).
+
+## Breakpoints in transient grids
+
+The runner (src/sim/runner.cpp) cuts a step at the breakpoint the last accepted point
+asked for (`DeviceResult::breakpoint`, e.g. a timer's next event, LRM 5.10.3.3), as it
+does for a located event: the event happens at its time, and a step rejected after it
+(VPI) backs up between the breakpoint and the rejected time.
+
+## Block and function parameters, typed declarations, plusargs
+
+* A `parameter` in a named block or an analog function is a constant of that scope
+  (`Entity::Const`, `localConsts_`): it shadows the module's and no card or instance sets
+  it; `block.name` reads a named block's variable or parameter from outside the block
+  (`blockMembers_`, LRM 6.7). EXTEND: ranges and arrays of such parameters.
+* `inout electrical p;` gives the port its discipline (scalar ports); `time` is an
+  integer and `realtime` a real (parameters and variables; EXTEND: 64-bit `time`);
+  `parameter signed p = 5` is an integer (EXTEND: with a range, its width). Verilog (.v)
+  files keep these for the digital lowering.
+* `$test$plusargs` / `$value$plusargs` (LRM 9.12) in analog blocks:
+  `vams_sys_test_plusargs` / `vams_sys_value_plusargs` read the simulation-parameter
+  string `$plusargs` (one per line) that the runner publishes from `//! plusargs`; the
+  value is item 0 of the scan list (the variable is left alone when nothing matched).
+* Testbench directive `//! breakpoints` (emitted by a VPI banner's `tran`): see
+  "Breakpoints in transient grids" — without it a grid's points are the testbench's alone.
+* Not done: `pow` and the other analog math functions in digital expressions (the digital
+  elaborator, src/elab/bind.cpp, does not know the source language).

@@ -1,0 +1,52 @@
+warning[VA0636]: no VPI application registered the analog system function `$sampler`
+  --> tests/sema/unregistered_systf.va:11:9
+   |
+11 |     x = $sampler(V(p), 1m);                     //~ WARN VA0636
+   |         ^^^^^^^^ a user-defined system function (LRM 2.8.3): without an application its value is 0.0
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+warning[VA0636]: no VPI application registered the analog system task `$resistor`
+  --> tests/sema/unregistered_systf.va:12:5
+   |
+12 |     $resistor(x, V(p), 1k);                     //~ WARN VA0636
+   |     ^^^^^^^^^ a user-defined system task (LRM 2.8.3): without an application the call does nothing
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+error[VA0316]: unknown function `$limexp`
+  --> tests/sema/unregistered_systf.va:13:9
+   |
+13 |     x = $limexp(1.0);                           //~ ERROR VA0316
+   |         ^^^^^^^ no built-in or access function has this name
+   |
+   = help: the Verilog-A 1.0 name `$limexp` no longer exists: write `limexp`
+
+error[VA0600]: unknown system task `$fdisplayb`
+  --> tests/sema/unregistered_systf.va:15:5
+   |
+15 |     $fdisplayb(fd, x);                          //~ ERROR VA0600
+   |     ^^^^^^^^^^ not a system task this compiler knows
+   |
+   = help: did you mean `$displayb`?
+
+error[VA0600]: unknown system task `$q_initialize`
+  --> tests/sema/unregistered_systf.va:16:5
+   |
+16 |     $q_initialize(1, 1, 10, x);                 //~ ERROR VA0600
+   |     ^^^^^^^^^^^^^ not a system task this compiler knows
+
+error[VA0316]: unknown function `$sync$and$array`
+  --> tests/sema/unregistered_systf.va:17:9
+   |
+17 |     x = $sync$and$array(x);                     //~ ERROR VA0316
+   |         ^^^^^^^^^^^^^^^ no built-in or access function has this name
+
+error[VA0600]: unknown system task `$setup`
+  --> tests/sema/unregistered_systf.va:18:5
+   |
+18 |     $setup(x, x, 1);                            //~ ERROR VA0600
+   |     ^^^^^^ not a system task this compiler knows
+   |
+   = help: did you mean `$stop`?
+

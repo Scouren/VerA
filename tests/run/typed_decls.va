@@ -1,0 +1,19 @@
+//@ args: --run
+//! bias V(p) = 0.5
+// A discipline in a port declaration (`inout electrical p;`), `time` / `realtime`
+// parameters and variables (an integer, a real), and `parameter signed p = 5` (an integer).
+`include "disciplines.vams"
+module typed_decls(p);
+  inout electrical p;
+  parameter time delay = 1n;
+  parameter realtime ratio = 1.25;
+  parameter signed s = 5;
+  time ticks;
+  realtime value;
+  analog begin
+    value = ratio;
+    ticks = 2.6;
+    $strobe("V=%g value=%g ticks=%0d delay=%0d s=%0d", V(p), value, ticks, delay, s / 2);
+    I(p) <+ V(p);
+  end
+endmodule

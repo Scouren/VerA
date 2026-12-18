@@ -12,7 +12,7 @@ module m(p, n);
     k = 2;
     $strobe("r=%g k=%d name=%m lib=%l 100%%", r, k);
     $display("a=%0d", k, "b=%0d", k);
-    $strob("typo");                     //~ ERROR VA0600
+    $strob("typo");                     //~ WARN VA0636
     $displayh(k);                       //~ ERROR VA0601
     $display("%d %d", k);               //~ ERROR VA0602
     $strobe("as text: %s", r);          //~ ERROR VA0603

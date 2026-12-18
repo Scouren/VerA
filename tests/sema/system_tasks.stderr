@@ -1,8 +1,8 @@
-error[VA0600]: unknown system task `$strob`
+warning[VA0636]: no VPI application registered the analog system task `$strob`
   --> tests/sema/system_tasks.va:15:5
    |
-15 |     $strob("typo");                     //~ ERROR VA0600
-   |     ^^^^^^ not a system task this compiler knows
+15 |     $strob("typo");                     //~ WARN VA0636
+   |     ^^^^^^ a user-defined system task (LRM 2.8.3): without an application the call does nothing
    |
    = help: did you mean `$strobe`?
 

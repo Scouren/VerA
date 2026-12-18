@@ -161,9 +161,43 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::Arandom: return index == 0 ? ArgKind::Seed : ArgKind::Any;
     case Builtin::RdistUniform:
     case Builtin::RdistNormal:
-    case Builtin::RdistExponential: return index == 0 ? ArgKind::Seed : ArgKind::Real;
+    case Builtin::RdistExponential:
+    case Builtin::RdistPoisson:
+    case Builtin::RdistChiSquare:
+    case Builtin::RdistT:
+    case Builtin::RdistErlang:
+    case Builtin::DistUniform:
+    case Builtin::DistNormal:
+    case Builtin::DistExponential:
+    case Builtin::DistPoisson:
+    case Builtin::DistChiSquare:
+    case Builtin::DistT:
+    case Builtin::DistErlang: return index == 0 ? ArgKind::Seed : index == randomTypeArg(b) ? ArgKind::Any : ArgKind::Real;
     case Builtin::PortConnected: return ArgKind::Port;
+    case Builtin::TestPlusargs: return ArgKind::String;
+    case Builtin::ValuePlusargs: return index == 0 ? ArgKind::String : ArgKind::Output;
     default: return ArgKind::Real;
+  }
+}
+
+size_t randomTypeArg(Builtin b) {
+  switch (b) {
+    case Builtin::Arandom: return 1;
+    case Builtin::RdistExponential:
+    case Builtin::RdistPoisson:
+    case Builtin::RdistChiSquare:
+    case Builtin::RdistT:
+    case Builtin::DistExponential:
+    case Builtin::DistPoisson:
+    case Builtin::DistChiSquare:
+    case Builtin::DistT: return 2;
+    case Builtin::RdistUniform:
+    case Builtin::RdistNormal:
+    case Builtin::RdistErlang:
+    case Builtin::DistUniform:
+    case Builtin::DistNormal:
+    case Builtin::DistErlang: return 3;
+    default: return SIZE_MAX;
   }
 }
 
@@ -192,7 +226,16 @@ bool builtinReturnsInteger(Builtin b) {
     case Builtin::Rewind:
     case Builtin::Ferror:
     case Builtin::Random:
-    case Builtin::Arandom: return true;
+    case Builtin::Arandom:
+    case Builtin::DistUniform:
+    case Builtin::DistNormal:
+    case Builtin::DistExponential:
+    case Builtin::DistPoisson:
+    case Builtin::DistChiSquare:
+    case Builtin::DistT:
+    case Builtin::DistErlang:
+    case Builtin::TestPlusargs:
+    case Builtin::ValuePlusargs: return true;
     default: return false;
   }
 }

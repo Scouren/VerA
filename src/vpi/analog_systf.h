@@ -52,6 +52,8 @@ struct AnalogSite {
   std::vector<AnalogSiteArg> args;
 };
 uint32_t addAnalogSite(AnalogSite site);
+size_t analogSiteCount();
+const AnalogSite& analogSite(uint32_t site);
 
 // One call at `site`. `args` are the argument values (NaN for an omitted one). Fills
 // `outs` (1 + args.size(): [0] the returned value, [k] argument k as the application put

@@ -250,7 +250,21 @@ vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value. a
 vams_sys_fn vams_sys_rdist_uniform;     /* args = (seed, lo, hi) */
 vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
 vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */
+vams_sys_fn vams_sys_rdist_poisson;     /* args = (seed, mean); the IEEE 1364 17.9.3 listing's doubles (Table 9-26) */
+vams_sys_fn vams_sys_rdist_chi_square;  /* args = (seed, degrees) */
+vams_sys_fn vams_sys_rdist_t;           /* args = (seed, degrees) */
+vams_sys_fn vams_sys_rdist_erlang;      /* args = (seed, k, mean) */
+vams_sys_fn vams_sys_dist_uniform;      /* $dist_* (integer results, IEEE 1364 17.9.2): args = (seed, start, end) */
+vams_sys_fn vams_sys_dist_normal;       /* args = (seed, mean, deviation) */
+vams_sys_fn vams_sys_dist_exponential;  /* args = (seed, mean) */
+vams_sys_fn vams_sys_dist_poisson;      /* args = (seed, mean) */
+vams_sys_fn vams_sys_dist_chi_square;   /* args = (seed, degrees) */
+vams_sys_fn vams_sys_dist_t;            /* args = (seed, degrees) */
+vams_sys_fn vams_sys_dist_erlang;       /* args = (seed, k, mean). Every distribution: a mean or count outside its
+                                           domain (LRM 9.13.2) or an unrepresentable integer draw fails the evaluation */
 vams_sys_fn vams_sys_simparam;          /* args = (name [, default]); no such parameter and no default: a failure */
+vams_sys_fn vams_sys_test_plusargs;     /* args = (name): 1 if a plusarg (simparam string "$plusargs", one per line) starts with it */
+vams_sys_fn vams_sys_value_plusargs;    /* args = (format): 1 and the converted rest as item 0 of the scan list, or 0 and no item */
 vams_sys_str_fn vams_sys_simparam_str;  /* args = (name) */
 vams_sys_str_fn vams_sys_str_repeat;    /* args = (string, count): the string count times, "" if count <= 0 ({n{s}}, LRM 4.2.13) */
 

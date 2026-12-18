@@ -1,0 +1,6 @@
+=== block_params ===
+--- point 0 ---
+  x[p] = 0.000000e0
+y=99 k=2 outside=9 g=6
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 1.000000e0

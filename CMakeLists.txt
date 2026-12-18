@@ -28,6 +28,37 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION
 endif()
 find_package(Threads REQUIRED)
 
+# --- build speed ------------------------------------------------------------------------
+# lld links the compiler and the test tools several times faster than GNU ld. The runtime
+# libraries that generated programs link (C, by a plain `cc`) are unaffected.
+option(VAMS_LLD "Link with lld when the compiler accepts -fuse-ld=lld" ON)
+if(VAMS_LLD AND NOT VAMS_FUZZ)
+  include(CheckLinkerFlag)
+  check_linker_flag(CXX "-fuse-ld=lld" VAMS_HAVE_LLD)
+  if(VAMS_HAVE_LLD)
+    add_link_options($<$<LINK_LANGUAGE:CXX>:-fuse-ld=lld>)
+  endif()
+endif()
+# Precompiled standard headers. Off by default: measured with GCC 13, the time of the large
+# files is spent optimising, not parsing headers (sema.cpp 17.4 s with, 17.5 s without;
+# lexer.cpp 2.4 s with, 2.1 s without), so a precompiled header does not pay for itself.
+option(VAMS_PCH "Precompile the standard library headers the compiler uses" OFF)
+# A development build: -O1 compiles the large files about a third faster than -O3
+# (sema.cpp 11.5 s against 17.4 s) and the compiler it makes is fast enough for the tests.
+# `./check.sh --dev` uses it; releases and benchmarks use the default Release build.
+if(CMAKE_BUILD_TYPE STREQUAL "Dev")
+  set(CMAKE_CXX_FLAGS_DEV "-O1 -DNDEBUG")
+  set(CMAKE_C_FLAGS_DEV "-O1 -DNDEBUG")
+endif()
+set(VAMS_PCH_HEADERS <algorithm> <array> <bit> <cmath> <cstdint> <cstdio> <cstdlib> <cstring>
+    <deque> <expected> <filesystem> <format> <functional> <map> <memory> <set> <span>
+    <sstream> <string> <string_view> <unordered_map> <unordered_set> <utility> <vector>)
+function(vams_pch target)
+  if(VAMS_PCH)
+    target_precompile_headers(${target} PRIVATE ${VAMS_PCH_HEADERS})
+  endif()
+endfunction()
+
 # --- build-time generation: docs/diag/*.md -> vams_diag_explain.inc ------------------
 add_executable(embed_docs tools/gen/embed_docs.cpp)
 file(GLOB DIAG_DOCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/diag/*.md)
@@ -58,6 +89,7 @@ foreach(file ${VAMSSIM_SOURCES} ${VAMSSIM_HEADERS} ${CMAKE_SOURCE_DIR}/runtime/v
   endforeach()
 endforeach()
 add_library(vamssim STATIC ${VAMSSIM_SOURCES})
+vams_pch(vamssim)
 target_include_directories(vamssim PUBLIC include runtime)
 set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
 
@@ -90,11 +122,13 @@ foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${C
   endforeach()
 endforeach()
 add_library(vamsdig STATIC ${VAMSDIG_SOURCES})
+vams_pch(vamsdig)
 target_include_directories(vamsdig PUBLIC include runtime)
 target_link_libraries(vamsdig PUBLIC vamssim)
 set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
 
 add_library(vams STATIC ${VAMS_SOURCES})
+vams_pch(vams)
 target_include_directories(vams PUBLIC include ${GEN_DIR})
 target_link_libraries(vams PUBLIC Threads::Threads vamsdig vamssim)
 add_dependencies(vams vams_gen)
@@ -218,6 +252,7 @@ target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/st
 file(GLOB UNITTEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/unittests/*.cpp)
 if(UNITTEST_SOURCES)
   add_executable(vamsc-unittests ${UNITTEST_SOURCES})
+  vams_pch(vamsc-unittests)
   target_link_libraries(vamsc-unittests PRIVATE vams)
   # the device-contract tests build libraries and drive them with the C host
   add_dependencies(vamsc-unittests vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)

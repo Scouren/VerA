@@ -600,6 +600,7 @@ class Runner:
         self.cc = os.environ.get("CC", "cc")
         self.vpi_include = os.path.join(os.path.dirname(os.path.abspath(vamsc)), "..", "include", "vams", "vpi")
         self.isolate = []          # --vpi-apps: ["unshare", "-n", "--"] (no network for the applications)
+        self.vpi_log = None        # --vpi-log: a directory for each application's full output
 
     def base_argv(self, path, lang, files):
         d = os.path.dirname(path)
@@ -879,6 +880,9 @@ class Runner:
                      "--color=never", "-j", "1", "--run", "--vpi=" + so, "--vpi-testbench=" + cpath]
                     + std_options(design) + std_options(cpath) + [design])
         status, out, err = self.spawn(self.isolate + argv, work)
+        if self.vpi_log:
+            with open(os.path.join(self.vpi_log, stem + ".log"), "w") as f:
+                f.write("argv: %s\nstatus: %s\n--- stdout ---\n%s\n--- stderr ---\n%s" % (" ".join(argv), status, out, err))
         return RunOutcome(status, out, err, argv), ""
 
 
@@ -1170,6 +1174,9 @@ def run_suite(args, only=None):
         if subprocess.call(["unshare", "-n", "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
             sys.exit("run.py: --vpi-apps needs `unshare -n` (a network namespace) to run the suite's applications")
         runner.isolate = ["unshare", "-n", "--"]
+        if args.vpi_log:
+            os.makedirs(args.vpi_log, exist_ok=True)
+            runner.vpi_log = os.path.abspath(args.vpi_log)
     outcomes = {}
     done = [0]
     progress_lock = threading.Lock()
@@ -1431,6 +1438,9 @@ def main():
                          "run them in `vamsc --run --vpi=`; untrusted code, so off by default: each one in a scratch "
                          "directory, under --timeout and --mem-mib, without a network")
     ap.add_argument("--vpi-include", help="directory holding vpi_user.h (default: <vamsc>/../include/vams/vpi)")
+    ap.add_argument("--vpi-log", metavar="DIR",
+                    help="with --vpi-apps: write each application's command, exit status, standard output and "
+                         "standard error to DIR/<stem>.log")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     args = ap.parse_args()
     args.jobs = max(1, args.jobs)

@@ -7,11 +7,13 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "vams/ast/ast_views.h"
+#include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
 #include "vams/sim/format.h"
 #include "../vpi/analog_systf.h"   // VPI hook: calls of analog system tasks and functions an application registered
@@ -28,12 +30,12 @@ std::string aType(Type t) {
 using TK = TokenKind;
 
 struct Entity {
-  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar } kind;
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar, Const } kind;   // Const: a block's or function's parameter
   uint32_t index;
   uint32_t tok;   // declaring token, for "previous declaration here"
 };
 const char* kindName(Entity::Kind k) {
-  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar"};
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar", "parameter"};
   return names[k];
 }
 
@@ -442,7 +444,11 @@ class Analyzer {
   void varDecl(NodeId n, size_t mark, uint32_t function) {
     uint32_t mainTok = ast_.mainToken(n);
     TK k = c_.ts.kind(mainTok);
-    if (k != TK::KwInteger && k != TK::KwReal && k != TK::KwString) {   // time, realtime
+    if (c_.language != Language::Verilog) {   // (a Verilog design's are the digital lowering's: 64 bits)
+      if (k == TK::KwTime) k = TK::KwInteger;          // 1364 4.9: `time` holds integers (EXTEND: 64 bits, unsigned)
+      else if (k == TK::KwRealtime) k = TK::KwReal;    // 1364 4.9: `realtime` is `real`
+    }
+    if (k != TK::KwInteger && k != TK::KwReal && k != TK::KwString) {
       unimplemented(n);
       return;
     }
@@ -559,6 +565,7 @@ class Analyzer {
     for (size_t i = 0; i + 1 < children.size(); ++i) {
       NodeId cn = unwrap(NodeId(children[i]));
       if (ast_.kind(cn) == NodeKind::VarDecl) varDecl(cn, mark, fi);
+      else if (ast_.kind(cn) == NodeKind::ParamGroup) localParamGroup(cn, mark, Symbol{});
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
     if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
@@ -900,9 +907,16 @@ class Analyzer {
       case NodeKind::Replicate:
         if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
         return concatExpr(n, c);
-      case NodeKind::Member:
+      case NodeKind::Member: {
         if (HExprId e; natureAttribute(n, c, e)) return e;
+        NodeId owner = ast_.lhsNode(n);   // block.name: a variable or parameter of a named block (LRM 6.7)
+        if (ast_.kind(owner) == NodeKind::Ident)
+          if (auto it = blockMembers_.find({sym(ast_.mainToken(owner)).v, sym(ast_.mainToken(n)).v}); it != blockMembers_.end()) {
+            Entity ent = it->second;
+            return identExpr(n, c, &ent);
+          }
         break;
+      }
       case NodeKind::EmptyArg:   // `'{1.0, , 3.0}`: only a nodeset of a bus may leave an element blank
         arrayError(n, "an element of an assignment pattern is blank", "a value is missing here");
         return errorExpr(n);
@@ -1377,9 +1391,9 @@ class Analyzer {
     return "write `" + pot + "(" + str(net.name) + ")` for its potential or `" + flow + "(" + str(net.name) + ")` for its flow";
   }
 
-  HExprId identExpr(NodeId n, Ctx& c) {
+  HExprId identExpr(NodeId n, Ctx& c, const Entity* named = nullptr) {
     uint32_t tok = ast_.mainToken(n);
-    const Entity* e = scope_.find(sym(tok));
+    const Entity* e = named ? named : scope_.find(sym(tok));
     if (!e) {
       // `initial_step` and `final_step` are event functions that may be written without parentheses.
       if (uint32_t b = findBuiltin(text(tok)); b != kNone32 && kBuiltins[b].cls == BuiltinClass::Event && kBuiltins[b].minArgs == 0 && (kBuiltins[b].langs & langBit(c_.language))) {
@@ -1401,6 +1415,8 @@ class Analyzer {
       return errorExpr(n);
     };
     switch (e->kind) {
+      case Entity::Const:   // a parameter of a named block or an analog function: its constant value
+        return localConsts_[e->index];
       case Entity::Param:
         if (m_.params[e->index].isArray()) {
           c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("array").arg(text(tok)).label("an array is read one element at a time").help("write `" + std::string(text(tok)) + "[i]`");
@@ -1537,6 +1553,51 @@ class Analyzer {
     return call;
   }
 
+  // LRM 2.8.3: a `$name` is a user-defined system task or function unless a standard
+  // defines it. These are the names a standard defines that an analog block cannot call
+  // (or that are spelled the old way): calling one stays an error, not a user systf.
+  static bool standardSystfName(std::string_view name) {
+    if (findBuiltin(name) != kNone32 || findMathAlias(name) != kNone32 || findSysTask(name) != kNone32) return true;
+    if (elab::sysTaskId(name) != kNone32 || elab::sysFuncId(name) != kNone32) return true;   // IEEE 1364 clause 17
+    static constexpr std::string_view kOther[] = {
+        "$limexp",   // Verilog-A 1.0 (Annex G)
+        // IEEE 1364 15: timing checks
+        "$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange",
+        // Verilog-AMS 7.3.4: driver access (digital context)
+        "$driver_count", "$driver_state", "$driver_strength", "$driver_delay", "$driver_next_state", "$driver_next_strength", "$driver_type",
+        // IEEE 1364 Annex C (informative)
+        "$countdrivers", "$getpattern", "$input", "$key", "$nokey", "$list", "$log", "$nolog", "$reset", "$reset_count", "$reset_value",
+        "$save", "$restart", "$incsave", "$scale", "$scope", "$showscopes", "$showvars", "$sreadmemb", "$sreadmemh"};
+    return std::find(std::begin(kOther), std::end(kOther), name) != std::end(kOther);
+  }
+  // LRM 2.8.3, 12.32: an analog call of a `$name` no standard defines and no loaded VPI
+  // application registered (VA0636, a warning naming it, once per call site). The arguments
+  // are checked; a function's value is 0.0; a task enable does nothing (the caller drops it).
+  HExprId unregisteredSystf(NodeId n, Ctx& c, bool asTask) {
+    uint32_t tok = ast_.mainToken(n);
+    std::string_view name = text(tok);
+    bool bad = false;
+    for (uint32_t a : ast_.list(n))
+      if (NodeId an = unwrap(NodeId(a)); ast_.kind(an) != NodeKind::EmptyArg) bad = isError(expr(an, c)) || bad;
+    if (vpi::isDigitalSystf(name)) {   // registered, but for digital processes (vpi_register_systf)
+      if (asTask) c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok)).arg(name).label("registered as a digital system task: an analog block cannot call it (Verilog-AMS 12.32)");
+      else c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok)).arg(name).label("registered as a digital system function: an analog block cannot call it (Verilog-AMS 12.32)");
+      return errorExpr(n);
+    }
+    auto d = c_.diags.report(DiagId::SemaUnregisteredSystf, DiagSpan::token(tok));
+    d.arg(asTask ? "task" : "function").arg(name)
+        .label(asTask ? "a user-defined system task (LRM 2.8.3): without an application the call does nothing"
+                      : "a user-defined system function (LRM 2.8.3): without an application its value is 0.0");
+    std::vector<std::string_view> names;
+    for (const BuiltinInfo& bi : kBuiltins)
+      if (bi.spelling.starts_with("$")) names.push_back(bi.spelling);
+    for (const SysTaskInfo& ti : kSysTasks) names.push_back(ti.spelling);
+    if (std::string guess = closest(name, names); !guess.empty()) d.help("did you mean `" + guess + "`?");
+    else d.note("an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`");
+    if (bad) return errorExpr(n);
+    return realImm(0.0, n);
+  }
+
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
@@ -1561,6 +1622,7 @@ class Analyzer {
     if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
+    if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
     if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
       auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
       d.arg(name).label("no built-in or access function has this name");
@@ -1594,6 +1656,19 @@ class Analyzer {
       case ArgKind::Any: return expr(an, c);
       case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
         HExprId e = literalAsInt(expr(an, c));
+        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead)
+          if (auto v = quietConst(e); v && v->isNumeric() && (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm)) {
+            // A seed that is not a variable draws from a hidden one of this call, which
+            // starts at the given value and advances call after call (9.13.2: a constant
+            // seed gives the stream the same variable would).
+            uint32_t h = hiddenVar(Type::Integer, an, kNone32);
+            m_.vars[h].init = ConstValue::integer(static_cast<int64_t>(static_cast<int32_t>(static_cast<int64_t>(v->asReal()))));
+            return add(HOp::VarRef, Type::Integer, h, 0, an);
+          } else if (isConstant(e) && m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {   // a parameter: set when the analysis starts
+            uint32_t h = hiddenVar(Type::Integer, an, kNone32);
+            seedInits_.push_back({h, e.v, an});
+            return add(HOp::VarRef, Type::Integer, h, 0, an);
+          }
         if (isError(e) || m_.type(e) == Type::Integer) return e;
         c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
         return errorExpr(an);
@@ -2094,7 +2169,148 @@ class Analyzer {
     return add(HOp::Call, Type::Integer, static_cast<uint32_t>(b), x, n);
   }
 
+  // $simprobe(instance, name [, fallback]) (LRM 9.16): the flattener replaces a call that
+  // names an output variable or parameter of a sibling instance; what reaches sema names
+  // nothing of the design and is its fallback (an error without one).
+  HExprId simprobeCall(NodeId n, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    if (args.size() < 2 || args.size() > 3) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg("$simprobe").arg("2 or 3").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    for (size_t k = 0; k < 2; ++k) {
+      HExprId e = expr(NodeId(args[k]), c);
+      if (!isError(e) && m_.type(e) != Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(args[k]))).arg("a string").arg(aType(m_.type(e))).label(k == 0 ? "the instance name" : "the name of a parameter or output variable");
+        return errorExpr(n);
+      }
+    }
+    if (args.size() < 3) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a `$simprobe` that names no sibling's parameter or output variable and has no fallback").arg("a module (LRM 9.16)");
+      return errorExpr(n);
+    }
+    return toReal(expr(NodeId(args[2]), c));
+  }
+
+  // noise_table(vector | file [, name]), noise_table_log (LRM 4.6.4.3, 4.6.4.4): (frequency,
+  // power) pairs from an array parameter (or a part-select of one), an assignment pattern,
+  // or a file named by a string literal or string parameter. Zero in every large-signal
+  // analysis, like the other noise functions.
+  HExprId noiseTableCall(NodeId n, Builtin b, Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    std::span<const uint32_t> args = ast_.list(n);
+    auto bad = [&](NodeId at, const std::string& why) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, span(at)).arg(fname).arg("the table").arg(why);
+      return errorExpr(n);
+    };
+    if (args.empty() || args.size() > 2) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(fname).arg("1 or 2").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    NodeId a0 = unwrap(NodeId(args[0]));
+    std::vector<HExprId> elems;
+    bool file = false;
+    if (isPattern(a0)) {
+      ArrayVal v = arrayValue(a0, c);
+      if (!v.ok) return errorExpr(n);
+      elems = v.elems;
+    } else if (ast_.kind(a0) == NodeKind::RangeSelect && ast_.kind(ast_.lhsNode(a0)) == NodeKind::Ident) {   // tbl[2:7]
+      const Entity* e = scope_.find(sym(ast_.mainToken(ast_.lhsNode(a0))));
+      if (!e || e->kind != Entity::Param || !m_.params[e->index].isArray() || m_.params[e->index].dims.size() != 1) return bad(a0, "must select from a one-dimensional array parameter");
+      const HParam& p = m_.params[e->index];
+      Ctx cc;
+      cc.mode = Ctx::Constant;
+      uint32_t bounds = ast_.rhs(a0);
+      auto lo = quietConst(expr(ast_.pairFirst(bounds), cc)), hi = quietConst(expr(ast_.pairSecond(bounds), cc));
+      if (!lo || !hi || !lo->isNumeric() || !hi->isNumeric()) return bad(a0, "must have constant bounds");
+      int64_t l = static_cast<int64_t>(lo->asReal()), r = static_cast<int64_t>(hi->asReal());
+      int64_t cl = p.dims[0].cell(l), cr = p.dims[0].cell(r);
+      if (cl < 0 || cr < 0) return bad(a0, "must select elements inside the parameter's range");
+      for (int64_t k = std::min(cl, cr); k <= std::max(cl, cr); ++k) elems.push_back(p.elems[static_cast<size_t>(k)]);
+    } else if (ast_.kind(a0) == NodeKind::Ident && scope_.find(sym(ast_.mainToken(a0))) && scope_.find(sym(ast_.mainToken(a0)))->kind == Entity::Param &&
+               m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].isArray()) {
+      elems = m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].elems;
+    } else {
+      HExprId f = expr(a0, c);
+      if (isError(f)) return errorExpr(n);
+      if (m_.type(f) != Type::String || (!isStringLiteral(f) && m_.op(f) != HOp::ParamRef)) return bad(a0, "must be an array or a file name (a string literal or string parameter)");
+      file = true;
+    }
+    if (!file) {
+      if (elems.size() < 2 || elems.size() % 2 != 0) return bad(a0, "must hold (frequency, power) pairs");
+      std::vector<double> freqs;
+      for (size_t k = 0; k < elems.size(); k += 2)
+        if (auto v = quietConst(elems[k]); v && v->isNumeric()) {
+          double fq = v->asReal();
+          if (std::find(freqs.begin(), freqs.end(), fq) != freqs.end()) {
+            char buf[40];
+            std::snprintf(buf, sizeof buf, "%g", fq);
+            return bad(a0, std::string("must not list a frequency twice (") + buf + " appears twice)");
+          }
+          if (b == Builtin::NoiseTableLog && fq <= 0.0) return bad(a0, "must have positive frequencies (a logarithmic table)");
+          freqs.push_back(fq);
+        }
+    }
+    if (args.size() == 2) {
+      HExprId nm = expr(NodeId(args[1]), c);
+      if (!isError(nm) && m_.type(nm) != Type::String) return bad(NodeId(args[1]), "name must be a string");
+    }
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`" + std::string(fname) + "`").arg("this context");
+      return errorExpr(n);
+    }
+    if (inAnalogInitial(c, span(n), "the small-signal function `" + std::string(fname) + "`")) return errorExpr(n);
+    return realImm(0.0, n);   // no small-signal analysis evaluates the table
+  }
+
+  // LRM 9.13.2: the constant arguments of a distribution. A count (degrees of freedom,
+  // Erlang's k) is an integer that 32 bits hold, wherever the call is; a mean or count
+  // that is not greater than zero is an error where the call surely runs (not in a dead
+  // operand, a conditional or a loop: there it fails the run when it does).
+  bool randomArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    size_t countArg = SIZE_MAX, meanArg = SIZE_MAX;
+    switch (b) {
+      case Builtin::RdistExponential:
+      case Builtin::RdistPoisson:
+      case Builtin::DistExponential:
+      case Builtin::DistPoisson: meanArg = 1; break;
+      case Builtin::RdistChiSquare:
+      case Builtin::RdistT:
+      case Builtin::DistChiSquare:
+      case Builtin::DistT: countArg = 1; break;
+      case Builtin::RdistErlang:
+      case Builtin::DistErlang: countArg = 1, meanArg = 2; break;
+      default: return true;
+    }
+    bool sure = !c.dead && c.condDepth == 0 && c.loopTok == 0 && c.eventTok == 0;
+    auto value = [&](size_t k) -> std::optional<double> {
+      if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
+      auto v = quietConst(HExprId(ids[k]));
+      if (!v || !v->isNumeric()) return std::nullopt;
+      return v->asReal();
+    };
+    if (auto v = value(countArg)) {
+      const char* what = b == Builtin::RdistErlang || b == Builtin::DistErlang ? "k-stage count" : "degrees of freedom";
+      if (*v != std::floor(*v) || std::fabs(*v) > 2147483647.0) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg]))).arg(fname).arg(what).arg("shall be an integer: a fractional or out-of-range count (LRM 9.13.2)");
+        return false;
+      }
+      if (sure && *v <= 0.0) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[countArg]))).arg(fname).arg(what).arg("shall be greater than zero (LRM 9.13.2)");
+        return false;
+      }
+    }
+    if (auto v = value(meanArg); v && sure && *v <= 0.0) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[meanArg]))).arg(fname).arg("mean").arg("shall be greater than zero (LRM 9.13.2)");
+      return false;
+    }
+    return true;
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) return noiseTableCall(n, b, c);
+    if (b == Builtin::Simprobe) return simprobeCall(n, c);
     if (b == Builtin::TableModel) return tableModelCall(n, c);
     if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
     const BuiltinInfo& bi = info(b);
@@ -2158,13 +2374,14 @@ class Analyzer {
     if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
     if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
+    if (!bad && !randomArgsOk(b, ids, args, c)) return errorExpr(n);
     if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
       if (auto lo = quietConst(HExprId(ids[1])), hi = quietConst(HExprId(ids[2])); lo && hi && lo->isNumeric() && hi->isNumeric() && !(lo->asReal() < hi->asReal())) {
         c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[1]))).arg(bi.spelling).arg("start").arg("shall be smaller than the end value");
         return errorExpr(n);
       }
     if (!bad) {   // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset
-      size_t typeArg = b == Builtin::Arandom ? 1 : b == Builtin::RdistExponential ? 2 : b == Builtin::RdistUniform || b == Builtin::RdistNormal ? 3 : SIZE_MAX;
+      size_t typeArg = randomTypeArg(b);
       if (typeArg < args.size()) {
         c_.diags.report(DiagId::SemaWrongContext, span(NodeId(args[typeArg]))).arg("the type string of `" + std::string(bi.spelling) + "`").arg("a module: it is only allowed within a paramset")
             .label("\"global\" or \"instance\" selects the random sequence of a paramset");
@@ -2464,8 +2681,9 @@ class Analyzer {
         size_t mark = scopeMark();
         std::vector<uint32_t> ids;
         bool named = false;
+        Symbol blockName;
         for (uint32_t s : ast_.list(n))
-          if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true;
+          if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true, blockName = sym(ast_.mainToken(unwrap(NodeId(s))));
         if (named && c.function != kNone32 && c.mode == Ctx::Analog)   // LRM 4.7.1: an analog function has no named blocks
           c_.diags.report(DiagId::SemaFunctionScope, span(n)).arg("a named block").arg(text(ast_.mainToken(n))).label("not allowed in the body of an analog function");
         for (uint32_t s : ast_.list(n)) {
@@ -2475,6 +2693,14 @@ class Analyzer {
             if (!named && c.mode == Ctx::Analog)   // LRM 5.3, A.6.3: declarations belong to a named block
               c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
             varDecl(child, mark, c.function);
+            if (named)
+              for (uint32_t id : ast_.list(child))
+                if (NodeKind k = ast_.kind(NodeId(id)); k == NodeKind::Ident || k == NodeKind::Declarator)
+                  if (const Entity* e = scope_.find(sym(ast_.mainToken(NodeId(id)))); e && e->kind == Entity::Var) blockMembers_[{blockName.v, sym(ast_.mainToken(NodeId(id))).v}] = *e;
+          } else if (ast_.kind(child) == NodeKind::ParamGroup) {
+            if (!named && c.mode == Ctx::Analog)
+              c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a declaration").arg("an unnamed block").help("name the block: `begin : name`");
+            localParamGroup(child, mark, blockName);
           } else if (ast_.kind(child) == NodeKind::Block && c_.ts.kind(ast_.mainToken(child)) == TK::Semi && c.mode == Ctx::Analog && c.condDepth == 0 && c.eventTok == 0 &&
                      c.loopTok == 0 && c.function == kNone32) {
             // LRM A.6.4: a null statement is the arm of a conditional or a case item, nothing else
@@ -2509,8 +2735,11 @@ class Analyzer {
           inner.condTok = ast_.mainToken(n);
         }
         if (!isError(cond) && callsAnalysis(cond)) inner.analysisTok = ast_.mainToken(n);
-        HStmtId thenS = stmt(v.thenStmt(), inner);
-        uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), inner).v : kNone32;
+        Ctx thenC = inner, elseC = inner;   // the arm a constant condition never takes: no value checks
+        if (!dynamic)
+          if (auto k = quietConst(cond); k && k->isNumeric()) (k->asReal() != 0.0 ? elseC : thenC).dead = true;
+        HStmtId thenS = stmt(v.thenStmt(), thenC);
+        uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), elseC).v : kNone32;
         return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
       }
       case NodeKind::Contribution: {
@@ -2958,6 +3187,12 @@ class Analyzer {
         m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
         return addStmt(HStmtKind::Block, x, 0, 0, n);
       }
+    if (found == kNone32 && c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) {
+      if (isError(unregisteredSystf(call, c, true))) return err();
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(0);
+      return addStmt(HStmtKind::Block, x, 0, 0, n);   // nothing runs
+    }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");
@@ -3054,6 +3289,34 @@ class Analyzer {
     NodeId node;
   };
   std::vector<Monitor> monitors_;
+  // The hidden seed variables of calls whose seed is a parameter expression: assigned in
+  // an `analog initial` of their own, before every analog block.
+  struct SeedInit {
+    uint32_t var, value;
+    NodeId node;
+  };
+  std::vector<SeedInit> seedInits_;
+  void insertSeedInits() {
+    if (seedInits_.empty()) return;
+    NodeId n = seedInits_[0].node;
+    std::vector<uint32_t> ids;
+    for (const SeedInit& si : seedInits_) ids.push_back(addStmt(HStmtKind::Assign, si.var, si.value, 0, si.node).v);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(0);
+    HExprId first = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::AnalogInitial), x, n);
+    HProcess p;
+    p.kind = ProcessKind::Analog;
+    p.node = n;
+    for (const HProcess& q : m_.processes)   // a process names its block
+      if (q.kind == ProcessKind::Analog) {
+        p.node = q.node;
+        break;
+      }
+    p.body = addStmt(HStmtKind::If, first.v, blockOf(ids, n).v, kNone32, n);
+    m_.processes.insert(m_.processes.begin(), std::move(p));
+    seedInits_.clear();
+  }
+
   void appendMonitorChecks() {
     if (monitors_.empty()) return;
     for (size_t k = m_.processes.size(); k-- > 0;) {
@@ -3482,6 +3745,45 @@ class Analyzer {
   }
 
   // `typeTok` is the keyword of the group's type qualifier (real, integer, string), or Eof.
+  // Parameters of a named block or an analog function (LRM 3.4, A.2.8 block_item_declaration):
+  // constants of that scope, not parameters of the module (no card or instance sets them).
+  // `block` names the block, for `block.name` from outside it.
+  std::vector<HExprId> localConsts_;
+  std::map<std::pair<uint32_t, uint32_t>, Entity> blockMembers_;   // (block, name) -> entity
+  void localParamGroup(NodeId g, size_t mark, Symbol block) {
+    if (c_.ts.kind(ast_.mainToken(g)) == TK::KwSpecparam) {
+      unimplemented(g);
+      return;
+    }
+    TK typeTok = TK::Eof;
+    for (uint32_t pc : ast_.list(g)) {
+      NodeId pn(pc);
+      if (ast_.kind(pn) == NodeKind::Modifier) {
+        TK k = c_.ts.kind(ast_.mainToken(pn));
+        if (k == TK::KwReal || k == TK::KwInteger || k == TK::KwString) typeTok = k;
+        else if (k == TK::KwTime || k == TK::KwRealtime) typeTok = k == TK::KwTime ? TK::KwInteger : TK::KwReal;
+        else unimplemented(pn);
+        continue;
+      }
+      if (ast_.kind(pn) != NodeKind::ParamDecl) {
+        unimplemented(pn);
+        continue;
+      }
+      ParamDeclView v{ast_, pn};
+      if (v.hasRange()) unimplemented(v.range());   // EXTEND: ranges and arrays of local parameters
+      Ctx cc;
+      cc.mode = Ctx::Constant;
+      HExprId init = expr(v.init(), cc);
+      Type t = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String : m_.type(init);
+      if (!isError(init)) init = toType(init, t);
+      uint32_t tok = v.nameToken();
+      Entity ent{Entity::Const, static_cast<uint32_t>(localConsts_.size()), tok};
+      localConsts_.push_back(init);
+      declareLocal(sym(tok), ent, mark);
+      if (block.valid()) blockMembers_[{block.v, sym(tok).v}] = ent;
+    }
+  }
+
   void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();
@@ -3803,6 +4105,13 @@ class Analyzer {
       for (uint32_t p : ast_.list(mv.portList()))
         if (plainName(NodeId(p))) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
 
+    bool analogOnly = false, digital = false;   // analog blocks and no digital process
+    for (uint32_t child : mv.children()) {
+      NodeKind k = ast_.kind(unwrap(NodeId(child)));
+      if (k == NodeKind::AnalogBlock) analogOnly = true;
+      if (k == NodeKind::AlwaysBlock || k == NodeKind::InitialBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup || k == NodeKind::GateInst) digital = true;
+    }
+    analogOnly = analogOnly && !digital;
     for (uint32_t child : mv.children()) {
       NodeId n = unwrap(NodeId(child));
       size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
@@ -3820,15 +4129,30 @@ class Analyzer {
           TK k = c_.ts.kind(mainTok);
           PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
           std::optional<HDim> range;
+          const HGlobals::Decl* portDisc = nullptr;   // `inout electrical p;` (LRM A.2.1.2: a discipline in the port declaration)
           for (uint32_t id : ast_.list(n)) {
             if (ast_.kind(NodeId(id)) == NodeKind::Range) {   // inout [3:0] b;
               HDim dim;
               if (constDim(NodeId(id), dim)) range = dim;
               continue;
             }
+            if (ast_.kind(NodeId(id)) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(NodeId(id))) == TK::Identifier)
+              if (const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(NodeId(id))))) {
+                portDisc = d;
+                continue;
+              }
             if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
+            if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && !range && !buses_.count(sym(tok).v)) {
+              HNet& hn = m_.nets[e->index];
+              if (hn.kind != NetKind::Unknown)
+                c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
+              hn.kind = NetKind::Analog;
+              hn.discipline = portDisc->id;
+            } else if (portDisc) {
+              unimplemented(NodeId(id));   // EXTEND: a vector port with a discipline in its declaration
+            }
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
               if (range && !buses_.count(sym(tok).v)) portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
               if (auto b = buses_.find(sym(tok).v); b != buses_.end())
@@ -3943,6 +4267,10 @@ class Analyzer {
             break;
           }
           for (uint32_t id : ast_.list(n)) {
+            // In a module with analog behaviour and no digital process (one with processes
+            // is split, src/mixed): the digital side's range, `signed`, strength or delay.
+            // Analog code cannot read the net, so its width does not matter here.
+            if (NodeKind k = ast_.kind(NodeId(id)); analogOnly && (k == NodeKind::Range || k == NodeKind::Modifier || k == NodeKind::Strength || k == NodeKind::Delay)) continue;
             if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "signal");
             if (net == kNone32) continue;
@@ -3966,8 +4294,14 @@ class Analyzer {
             if (ast_.kind(pn) == NodeKind::ParamDecl) {
               paramDecl(pn, typeTok);
             } else if (ast_.kind(pn) == NodeKind::Modifier && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwReal || c_.ts.kind(ast_.mainToken(pn)) == TK::KwInteger ||
-                                                               c_.ts.kind(ast_.mainToken(pn)) == TK::KwString)) {
-              typeTok = c_.ts.kind(ast_.mainToken(pn));
+                                                               c_.ts.kind(ast_.mainToken(pn)) == TK::KwString ||
+                                                               (c_.language != Language::Verilog && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwTime ||
+                                                                                                     c_.ts.kind(ast_.mainToken(pn)) == TK::KwRealtime)))) {
+              // `time` is an integer, `realtime` a real (1364 4.10.1, 12.2)
+              TK k = c_.ts.kind(ast_.mainToken(pn));
+              typeTok = k == TK::KwTime ? TK::KwInteger : k == TK::KwRealtime ? TK::KwReal : k;
+            } else if (ast_.kind(pn) == NodeKind::Modifier && c_.ts.kind(ast_.mainToken(pn)) == TK::KwSigned && typeTok == TK::Eof && c_.language != Language::Verilog) {
+              typeTok = TK::KwInteger;   // `parameter signed p = 5`: a signed integer (EXTEND: with a range, its width)
             } else {
               unimplemented(pn);   // signed, a range, time, realtime
             }
@@ -4123,6 +4457,7 @@ class Analyzer {
 
     applyNodesets();
     appendMonitorChecks();
+    insertSeedInits();
     checkIndirect();
     if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
     // End-of-module checks.

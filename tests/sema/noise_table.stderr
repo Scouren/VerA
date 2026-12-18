@@ -1,0 +1,30 @@
+error[VA0622]: argument `the table` of `noise_table` must not list a frequency twice (1 appears twice)
+  --> tests/sema/noise_table.va:18:28
+   |
+18 |     I(p, n) <+ noise_table(dup);                    //~ ERROR VA0622
+   |                            ^^^
+
+error[VA0622]: argument `the table` of `noise_table` must hold (frequency, power) pairs
+  --> tests/sema/noise_table.va:19:28
+   |
+19 |     I(p, n) <+ noise_table(odd);                    //~ ERROR VA0622
+   |                            ^^^
+
+error[VA0622]: argument `the table` of `noise_table_log` must have positive frequencies (a logarithmic table)
+  --> tests/sema/noise_table.va:20:32
+   |
+20 |     I(p, n) <+ noise_table_log('{0.0, 1.0, 2.0, 1.0}); //~ ERROR VA0622
+   |                                ^^^^^^^^^^^^^^^^^^^^
+
+error[VA0622]: argument `the table` of `noise_table` must select elements inside the parameter's range
+  --> tests/sema/noise_table.va:21:28
+   |
+21 |     I(p, n) <+ noise_table(tbl[4:9]);               //~ ERROR VA0622
+   |                            ^^^^^^^
+
+error[VA0622]: argument `the table` of `noise_table` must be an array or a file name (a string literal or string parameter)
+  --> tests/sema/noise_table.va:22:28
+   |
+22 |     I(p, n) <+ noise_table(x);                      //~ ERROR VA0622
+   |                            ^
+

@@ -1,9 +1,9 @@
-next time 0
 r -> 0001 at 0 (callbacks.r)
 r[1] -> 0
 x -> 0.5
 w -> 14 at 0
 read-only at 0
+next time 5000
 r -> 0010 at 5000 (callbacks.r)
 r[1] -> 1
 w -> 13 at 5

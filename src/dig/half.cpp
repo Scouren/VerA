@@ -11,6 +11,7 @@ bool KernelHalf::nextTime(uint64_t& t) const { return !k_->finished && k_->sched
 
 void KernelHalf::end() {
   if (k_->finished) k_->checkMonitors();
+  if (k_->vpiOn) k_->vpiEndOfSimulation();   // cbEndOfSimulation of a mixed-signal run
   k_->flushFiles();
 }
 

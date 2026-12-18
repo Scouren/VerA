@@ -1,0 +1,40 @@
+module dce_may_fail  nets(p, n)  params()  states(0)
+  b0:
+    %0 = const 0
+    %1 = potential p, n
+    %2 = const 1
+    %3 = const -1
+    %4 = rtoi %1
+    %5 = const 11
+    %6 = mod %5, %4
+    %7 = call sqrt, %1
+    contrib_flow p, n, %1
+    jac_resist @8, p, %2
+    jac_resist @8, n, %3
+    ret
+--- diagnostics ---
+warning[VA0315]: variable `unused` is never read
+ --> tests/amir/dce_may_fail.va:9:14
+  |
+9 |   integer d, unused;
+  |              ^^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+warning[VA0315]: variable `r` is never read
+  --> tests/amir/dce_may_fail.va:10:8
+   |
+10 |   real r, dead;
+   |        ^ declared here
+   |
+   = help: remove it, or check for a misspelled use
+
+warning[VA0315]: variable `dead` is never read
+  --> tests/amir/dce_may_fail.va:10:11
+   |
+10 |   real r, dead;
+   |           ^^^^ declared here
+   |
+   = help: remove it, or check for a misspelled use
+
+warning: `tests/amir/dce_may_fail.va`: 3 warnings

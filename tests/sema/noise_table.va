@@ -1,0 +1,24 @@
+//@ stage: sema
+// noise_table / noise_table_log rules (LRM 4.6.4.3, 4.6.4.4).
+`include "disciplines.vams"
+module noise_table_rules(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real tbl[0:5] = '{1.0, 1e-20, 10.0, 1e-21, 100.0, 1e-22};
+  parameter real dup[0:3] = '{1.0, 1e-20, 1.0, 1e-21};
+  parameter real odd[0:2] = '{1.0, 1e-20, 10.0};
+  parameter string file = "noise.tbl";
+  real x;
+  analog begin
+    I(p, n) <+ noise_table(tbl, "a");
+    I(p, n) <+ noise_table('{1.0, 1e-20, 2.0, 2e-20});
+    I(p, n) <+ noise_table(tbl[2:5]);
+    I(p, n) <+ noise_table(file);
+    I(p, n) <+ noise_table_log("noise.tbl", "b");
+    I(p, n) <+ noise_table(dup);                    //~ ERROR VA0622
+    I(p, n) <+ noise_table(odd);                    //~ ERROR VA0622
+    I(p, n) <+ noise_table_log('{0.0, 1.0, 2.0, 1.0}); //~ ERROR VA0622
+    I(p, n) <+ noise_table(tbl[4:9]);               //~ ERROR VA0622
+    I(p, n) <+ noise_table(x);                      //~ ERROR VA0622
+  end
+endmodule

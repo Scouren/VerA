@@ -59,8 +59,10 @@ static PLI_INT32 walk(p_cb_data d) {
   CHECK(is(vpi_get_str(vpiDefName, u), "leaf") && vpi_get(vpiTopModule, u) == 0);
   CHECK(vpi_compare_objects(vpi_handle(vpiModule, u), top));
   CHECK(count(vpiPort, u) == 2);
-  h = by("objects.u.a");
-  CHECK(vpi_get(vpiType, h) == vpiNet && vpi_get(vpiSize, h) == 8 && vpi_get(vpiDirection, h) == vpiInput);
+  h = by("objects.u.a"); /* a port comes before its net of the same name */
+  CHECK(vpi_get(vpiType, h) == vpiPort && vpi_get(vpiSize, h) == 8 && vpi_get(vpiDirection, h) == vpiInput);
+  h = vpi_handle(vpiLowConn, h);
+  CHECK(vpi_get(vpiType, h) == vpiNet && is(vpi_get_str(vpiFullName, h), "objects.u.a"));
   CHECK(int_of(by("objects.u.W")) == 8 && int_of(by("objects.arr[0].W")) == 4);
   CHECK(vpi_get(vpiSize, by("objects.arr[0].a")) == 4);
   CHECK(vpi_handle_by_name((PLI_BYTE8 *)"leaf.a", NULL) == NULL);
@@ -70,7 +72,7 @@ static PLI_INT32 walk(p_cb_data d) {
   it = vpi_iterate(vpiPort, u);
   h = vpi_scan(it);
   CHECK(h && vpi_get(vpiType, h) == vpiPort && is(vpi_get_str(vpiName, h), "a") && vpi_get(vpiPortIndex, h) == 0 && vpi_get(vpiDirection, h) == vpiInput);
-  CHECK(vpi_compare_objects(vpi_handle(vpiLowConn, h), by("objects.u.a")));
+  CHECK(vpi_compare_objects(h, by("objects.u.a")));
   CHECK(vpi_compare_objects(vpi_handle(vpiHighConn, h), by("objects.bus")));
   h = vpi_scan(it);
   CHECK(h && vpi_get(vpiDirection, h) == vpiOutput && vpi_get(vpiSize, h) == 1);

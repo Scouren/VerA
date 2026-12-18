@@ -44,6 +44,7 @@ struct Testbench {
   // or, with the top bit set, into `psweeps`. The last column varies fastest.
   std::vector<uint32_t> sweepOrder;
   bool solve = false;
+  bool breakpoints = false;             // `//! breakpoints`: a step is cut at the breakpoint a point asks for (a timer's time)
   std::vector<double> times;            // empty: one point at t = 0
   double temperature = 300.15;
   bool analysisSet = false;

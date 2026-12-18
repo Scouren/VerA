@@ -127,6 +127,9 @@ struct Elaborator {
   std::string scopePath(uint32_t scope) const { return scopes[scope].path; }
   uint32_t implicitNet(uint32_t scope, uint32_t nameTok);
   void strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) const;   // (strong0, weak1) -> 6, 3
+  bool checkDriveStrength(uint32_t strengthNode, bool single);
+  bool paramContext = false;
+  bool eventContext = false;   // binding an event control or a trigger: a named event is allowed (9.7.3)   // evaluating a parameter's value: specparams are not allowed (4.10.3)
   bool evalRange(uint32_t scope, uint32_t rangeNode, Dim& out);
 
   // ---- hierarchy (elaborate.cpp) ----
@@ -200,6 +203,12 @@ struct Elaborator {
                     std::string_view name, bool constant);
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;   // the declarations an expression reads
   std::string unescape(std::string_view literal) const;
+  // System task and function arguments (systf_check.cpp): their number and kinds, and
+  // the format strings of the display family.
+  void checkSystemCall(uint32_t node, uint32_t sysId, const std::vector<uint32_t>& args);
+  void checkFormat(uint32_t node, const std::string& name, const std::vector<uint32_t>& args, size_t first, bool single);
+  bool isVariableArg(uint32_t expr) const;
+  bool formatLiteral(uint32_t expr, std::string& out) const;
   bool implicitNetsAllowed = false;   // an undeclared name becomes a scalar net (4.5): port connections, assign targets, gate terminals
   bool sysTaskArgs = false;           // binding the arguments of a system task: scopes and whole arrays may appear
   bool constantContext = false;

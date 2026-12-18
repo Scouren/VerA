@@ -1,0 +1,92 @@
+iterate 1: converged 0 lim0 0.73028972
+status limited
+  RES a 0  CHG 0
+  RES c -0.0182892644  CHG 0
+  RES ai 0.0182892644  CHG 0
+  RES I(a,ai) 0  CHG 0
+  RES ddt0 -0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 0.707106781
+  J (c, ai) G -0.707106781
+  J (c, ddt0) G -1
+  J (ai, c) G -0.707106781
+  J (ai, ai) G 0.707106781
+  J (ai, I(a,ai)) G -1
+  J (ai, ddt0) G 1
+  J (I(a,ai), a) G 1
+  J (I(a,ai), ai) G -1
+  J (I(a,ai), I(a,ai)) G 0
+  J (ddt0, c) C 0
+  J (ddt0, ai) C 0
+  J (ddt0, ddt0) G -1
+  lim_rhs c 0.12000329  0
+  lim_rhs ai -0.12000329  0
+iterate 2: converged 0 lim0 0.782615943
+status limited
+  RES a 0  CHG 0
+  RES c -0.138292554  CHG 0
+  RES ai 0.138292554  CHG 0
+  RES I(a,ai) 0  CHG 0
+  RES ddt0 -0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 5.34672147
+  J (c, ai) G -5.34672147
+  J (c, ddt0) G -1
+  J (ai, c) G -5.34672147
+  J (ai, ai) G 5.34672147
+  J (ai, I(a,ai)) G -1
+  J (ai, ddt0) G 1
+  J (I(a,ai), a) G 1
+  J (I(a,ai), ai) G -1
+  J (I(a,ai), I(a,ai)) G 0
+  J (ddt0, c) C 0
+  J (ddt0, ai) C 0
+  J (ddt0, ddt0) G -1
+  lim_rhs c 0.627619856  0
+  lim_rhs ai -0.627619856  0
+iterate 3: converged 0 lim0 0.826888844
+status limited
+  RES a 0  CHG 0
+  RES c -0.76591241  CHG 0
+  RES ai 0.76591241  CHG 0
+  RES I(a,ai) 0  CHG 0
+  RES ddt0 -0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 29.6120088
+  J (c, ai) G -29.6120088
+  J (c, ddt0) G -1
+  J (ai, c) G -29.6120088
+  J (ai, ai) G 29.6120088
+  J (ai, I(a,ai)) G -1
+  J (ai, ddt0) G 1
+  J (I(a,ai), a) G 1
+  J (I(a,ai), ai) G -1
+  J (I(a,ai), I(a,ai)) G 0
+  J (ddt0, c) C 0
+  J (ddt0, ai) C 0
+  J (ddt0, ddt0) G -1
+  lim_rhs c 2.16496819  0
+  lim_rhs ai -2.16496819  0
+iterate 4: converged 0 lim0 0.861599326
+status limited
+  RES a 0  CHG 0
+  RES c -2.9308806  CHG 0
+  RES ai 2.9308806  CHG 0
+  RES I(a,ai) 0  CHG 0
+  RES ddt0 -0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 113.314866
+  J (c, ai) G -113.314866
+  J (c, ddt0) G -1
+  J (ai, c) G -113.314866
+  J (ai, ai) G 113.314866
+  J (ai, I(a,ai)) G -1
+  J (ai, ddt0) G 1
+  J (I(a,ai), a) G 1
+  J (I(a,ai), ai) G -1
+  J (I(a,ai), I(a,ai)) G 0
+  J (ddt0, c) C 0
+  J (ddt0, ai) C 0
+  J (ddt0, ddt0) G -1
+  lim_rhs c 4.35136723  0
+  lim_rhs ai -4.35136723  0

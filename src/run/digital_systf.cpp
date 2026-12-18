@@ -74,7 +74,10 @@ uint32_t Sim::fdArg(uint32_t expr) {
 // standard output and error (sim/fileio.h).
 void Sim::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
 
-void Sim::flushFiles() { fio.closeAll(); }
+void Sim::flushFiles() {
+  fio.closeAll();
+  vcd.close();
+}
 
 // An output argument of a system task or function: a variable, an array element, or a
 // bit- or part-select of one.
@@ -111,9 +114,7 @@ bool Sim::assignToArg(uint32_t expr, const Value& v) {
       if (base.op != EOp::Read) return false;
       int64_t index = 0;
       if (!evalInt(e.b, index)) return true;
-      Dim d;
-      d.left = static_cast<int32_t>(extra[e.c]);
-      d.right = static_cast<int32_t>(extra[e.c + 1]);
+      Dim d = dimAt(extra, e.c);
       int64_t off = d.offset(index);
       if (off < 0) return true;
       store(base.a, 0, off, 1);
@@ -238,6 +239,7 @@ bool Sim::monitorDue(MonitorState& m, std::string& text) {
 }
 
 void Sim::checkMonitors() {
+  dumpStep();
   std::string text;
   if (monitor.active && monitor.enabled && monitorDue(monitor, text)) display(monitor.fd, text + "\n");
   for (MonitorState& m : fmonitors)
@@ -376,8 +378,19 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     case Sys::Dumpall:
     case Sys::Dumplimit:
     case Sys::Dumpflush:
-      return;   // value change dumps are not written yet
+      dumpTask(in);
+      return;
+    case Sys::QInitialize:
+    case Sys::QAdd:
+    case Sys::QRemove:
+    case Sys::QExam:
+      queueTask(in);
+      return;
     default:
+      if (in.a >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && in.a <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
+        plaTask(in);
+        return;
+      }
       runTimeError(in.node, "`" + std::string(kSysTable[in.a].name) + "` cannot be enabled as a task here");
       return;
   }
@@ -398,11 +411,6 @@ Value Sim::evalSysCall(const Expr& e) {
     r.isReal = true;
     r.r = d;
     return r;
-  };
-  auto realArg = [&](uint32_t i) -> double {
-    if (!present(i)) return 0.0;
-    uint32_t x = arg(i);
-    return exprs[x].isReal() ? evalReal(x) : lv::toReal(evalVec(x), exprs[x].isSigned());
   };
   auto intArg = [&](uint32_t i) -> int32_t {
     int64_t v = 0;
@@ -488,6 +496,18 @@ Value Sim::evalSysCall(const Expr& e) {
       uint32_t fd = present(1) ? fio.open(name, stringArg(arg(1))) : fio.openMcd(name);
       r.v = LogicVec(32, fd);
       return r;
+    }
+    case Sys::QFull: {
+      int64_t q = 0;
+      if (n > 0) evalInt(arg(0), q);
+      bool full = false;
+      sim::QueueSet::Status s = queues.full(static_cast<int32_t>(q), full);
+      if (n > 1) {
+        Value st;
+        st.v = LogicVec::fromInt(32, s);
+        assignToArg(arg(1), st);
+      }
+      return integer(full ? 1 : 0);
     }
     case Sys::TestPlusargs: {
       std::string want = present(0) ? stringArg(arg(0)) : std::string();

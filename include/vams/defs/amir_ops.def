@@ -59,10 +59,14 @@ AOP(JacReact,         "jac_react",         R, N, V, Effect)  // ... reactive par
 // kernels of the back end do not compile yet (amirKernelGap names the first one found):
 AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a branch that is an unknown of the system (AmirModule::flows)
 AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
-AOP(CallN,            "calln",             B, O, X, Pure)    // a pure built-in of any arity over an argument list (class MathN, SysFunc, Noise)
+AOP(CallN,            "calln",             B, O, X, Value)   // a built-in of any arity over an argument list (class MathN, SysFunc, Noise); Value: $simparam can fail, so a call is never removed
 AOP(CallOp,           "callop",            B, O, S, Value)   // an analog operator or event function with its state slot: idt, transition, cross, ...
 AOP(Load,             "load",              M, O, X, Value)   // a memory variable (AmirModule::memory), optionally indexed
 AOP(Store,            "store",             M, O, V, Effect)  // memory variable, optional index, value
 AOP(Arg,              "arg",               V, O, U, Pure)    // one cell of an argument list: value, the rest of the list, format class (ir/amir.h, argclass)
 AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $finish, ...: the task and its argument list
+// Parameter set-up code (AmirModule::setup, run once per card before any evaluation):
+AOP(ParamIn,          "param_in",          P, X, X, Pure)    // the value the card gives parameter P (meaningful where $param_given(P))
+AOP(ParamSet,         "param_set",         P, V, X, Effect)  // parameter P takes value V; a later `param P` reads it
+AOP(ParamCheck,       "param_check",       P, V, X, Effect)  // V == 0: the card is refused, parameter P is outside its declared range
 #undef AOP

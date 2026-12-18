@@ -1,4 +1,5 @@
-// $readmemb / $readmemh data files (sim/readmem.h).
+// $readmemb / $readmemh data files (sim/readmem.h). On an error the items read before it
+// stay in `items`: the load up to there stands (17.2.9: the load is terminated).
 #include "vams/sim/readmem.h"
 
 namespace vams::sim {
@@ -47,11 +48,12 @@ std::string parseReadmem(std::string_view t, bool hex, uint32_t width, std::vect
       continue;
     }
     size_t s = i;
-    while (i < n && isWordChar(t[i])) ++i;
+    while (i < n && (isWordChar(t[i]) || t[i] == '?')) ++i;
     if (i == s) return "line " + std::to_string(line) + ": unexpected character `" + std::string(1, c) + "`";
+    if (t[s] == '_') return "line " + std::to_string(line) + ": `" + std::string(t.substr(s, i - s)) + "`: a number cannot start with `_` (IEEE 1364-2005 3.5.1)";
     std::string digits;
     for (size_t k = s; k < i; ++k)
-      if (t[k] != '_') digits += t[k];
+      if (t[k] != '_') digits += t[k] == '?' ? 'z' : t[k];   // `?` is z, as in a literal (3.5.1)
     LogicVec v;
     char bad = 0;
     if (digits.empty() || !lv::parseDigits(digits, hex ? 16 : 2, v, bad))

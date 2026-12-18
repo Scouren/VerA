@@ -197,6 +197,21 @@ void Sim::checkWaiter(uint32_t wid) {
   if (fire) wake(w.thread);
 }
 
+// The strength of a net changed, its value not: only what reads strengths (MOS
+// switches and switch groups passing them on) looks again.
+void Sim::strengthChanged(uint32_t obj) {
+  obj = rep(obj);
+  if (elaborating || obj >= watchers.size()) return;
+  for (const Watch& w : watchers[obj])
+    if (w.kind == Watch::Gate && !gates[w.id].pending) {
+      gates[w.id].pending = true;
+      Event ev;
+      ev.kind = Event::EvalGate;
+      ev.a = w.id;
+      schedule(now, std::move(ev), 0);
+    }
+}
+
 void Sim::notify(uint32_t obj) {
   obj = rep(obj);
   if (obj >= watchers.size()) return;
@@ -232,6 +247,30 @@ void Sim::notify(uint32_t obj) {
         break;
       case Watch::Monitor:
         monitorDirty = true;
+        break;
+      case Watch::Timing:
+        timingEvent(w.id);
+        break;
+      case Watch::Switch:
+        switchControl(w.id);
+        break;
+      case Watch::Override:
+        if (overrides[w.id].live && !overrides[w.id].pending) {
+          overrides[w.id].pending = true;
+          Event ev;
+          ev.kind = Event::OverrideEval;
+          ev.a = w.id;
+          schedule(now, std::move(ev), 0);
+        }
+        break;
+      case Watch::Pla:
+        if (!plas[w.id].pending) {
+          plas[w.id].pending = true;
+          Event ev;
+          ev.kind = Event::PlaEval;
+          ev.a = w.id;
+          schedule(now, std::move(ev), 0);
+        }
         break;
     }
   }
@@ -621,15 +660,13 @@ bool Sim::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::ProcAssign:
-    case SOp::Force: {
-      // First cut: the value is assigned once; continuous re-evaluation is not modelled yet.
-      Value v = eval(in.b);
-      assign(in.a, v);
+    case SOp::Force:
+      startOverride(in, in.op == SOp::Force);
       ++th.pc;
       return true;
-    }
     case SOp::Deassign:
     case SOp::Release:
+      endOverride(in, in.op == SOp::Release);
       ++th.pc;
       return true;
     case SOp::Error:
@@ -690,10 +727,62 @@ sim::NetKind netKind(NetType t) {
 }
 }  // namespace
 
+// A net's bits from its own drivers and its net type (4.6, 7.9 to 7.13), as strength ranges.
+std::vector<sim::SRange> Sim::ownRanges(uint32_t obj, uint32_t elem) {
+  const Object& o = objects[obj];
+  if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
+  std::vector<std::vector<sim::SRange>> bits(o.width);
+  for (uint32_t d : objDrivers[obj]) {
+    const Driver& dr = drivers[d];
+    if (dr.elem != elem) continue;
+    for (uint32_t i = 0; i < dr.width; ++i) {
+      int64_t at = int64_t(dr.lo) + i;
+      if (at < 0 || at >= int64_t(o.width)) continue;
+      bits[static_cast<size_t>(at)].push_back(dr.strength.empty() ? sim::rangeOf(dr.value.bit(i), dr.str0, dr.str1) : sim::unpackRange(dr.strength[i]));
+    }
+  }
+  std::vector<sim::SRange> out(o.width);
+  sim::NetKind k = netKind(o.net);
+  for (uint32_t i = 0; i < o.width; ++i)   // a trireg keeps its charge only once nothing drives the node (the caller's)
+    out[i] = sim::resolveBit(bits[i], k == sim::NetKind::Trireg ? sim::NetKind::Wire : k, Bit::X, 0);
+  return out;
+}
+
+// A net with a delay: its new value is scheduled, inertially (7.14). True when it was
+// (the caller does not write the value).
+bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
+  auto it = netDelays.find(obj);
+  if (it == netDelays.end() || elaborating) return false;
+  const NetDelayRt& d = it->second;
+  NetPending& p = netPending[(uint64_t(obj) << 32) | elem];
+  const LogicVec& cur = objVal(obj, elem);
+  if (p.active && p.target == nv) return true;
+  if (nv == cur) {
+    if (p.active) ++p.gen, p.active = false;
+    return true;
+  }
+  uint64_t t = pickDelay(d.delay, d.n, d.scope, cur.bit(0), nv.bit(0), cur.width() > 1, &cur, &nv);
+  ++p.gen;
+  p.active = true;
+  p.target = nv;
+  Event ev;
+  ev.kind = Event::NetUpdate;
+  ev.a = obj;
+  ev.b = elem;
+  ev.gen = p.gen;
+  ev.value = nv;
+  schedule(now + t, std::move(ev), 0);
+  return true;
+}
+
 void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
   const Object& o = objects[obj];
   if (o.kind != ObjKind::Net) return;
+  if (obj < objSwitches.size() && !objSwitches[obj].empty()) {
+    solveSwitchGroup(obj, elem);
+    return;
+  }
   if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
   const std::vector<uint32_t>& list = objDrivers[obj];
   bool plain = o.net == NetType::Wire || o.net == NetType::Tri || o.net == NetType::Uwire || o.net == NetType::None;
@@ -706,47 +795,44 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   }
   LogicVec nv = LogicVec::filled(o.width, Bit::Z);
   uint64_t key = (uint64_t(obj) << 32) | elem;
+  bool strengthOnly = false;
   if (plain) {
-    netStrength.erase(key);
-    if (mine == 1) {
-      for (uint32_t d : list) {
-        const Driver& dr = drivers[d];
-        if (dr.elem == elem) lv::assignPart(nv, dr.lo, dr.value);
-      }
-    } else {
-      // Several strong drivers: equal values stand, different ones are x; z yields (Table 4-2... 4.6.1).
-      for (uint32_t d : list) {
-        const Driver& dr = drivers[d];
-        if (dr.elem != elem) continue;
-        for (uint32_t i = 0; i < dr.width; ++i) {
-          int64_t at = int64_t(dr.lo) + i;
-          if (at < 0 || at >= int64_t(o.width)) continue;
-          nv.setBit(static_cast<uint32_t>(at), sim::resolveWire(nv.bit(static_cast<uint32_t>(at)), dr.value.bit(i)));
-        }
-      }
-    }
-  } else {
-    std::vector<std::vector<sim::SRange>> bits(o.width);
+    strengthOnly = netStrength.erase(key) > 0;
     for (uint32_t d : list) {
       const Driver& dr = drivers[d];
       if (dr.elem != elem) continue;
+      if (mine == 1) {
+        lv::assignPart(nv, dr.lo, dr.value);
+        continue;
+      }
+      // Several strong drivers: equal values stand, different ones are x; z yields (4.6.1).
       for (uint32_t i = 0; i < dr.width; ++i) {
         int64_t at = int64_t(dr.lo) + i;
         if (at < 0 || at >= int64_t(o.width)) continue;
-        bits[static_cast<size_t>(at)].push_back(dr.strength.empty() ? sim::rangeOf(dr.value.bit(i), dr.str0, dr.str1) : sim::unpackRange(dr.strength[i]));
+        nv.setBit(static_cast<uint32_t>(at), sim::resolveWire(nv.bit(static_cast<uint32_t>(at)), dr.value.bit(i)));
       }
     }
+  } else {
+    std::vector<sim::SRange> own = ownRanges(obj, elem);
     const LogicVec& old = objVal(obj, elem);
     std::vector<uint8_t> packed(o.width);
     for (uint32_t i = 0; i < o.width; ++i) {
-      sim::SRange r = sim::resolveBit(bits[i], netKind(o.net), old.bit(i), o.chargeStrength);
+      sim::SRange r = own[i];
+      if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }
+    auto it = netStrength.find(key);
+    strengthOnly = it == netStrength.end() || it->second != packed;
     netStrength[key] = std::move(packed);
   }
+  if (!objOverrides.empty()) applyNetForces(obj, elem, nv);
+  if (!netDelays.empty() && delayNetUpdate(obj, elem, nv)) return;
   LogicVec& cur = objVal(obj, elem);
-  if (cur == nv) return;
+  if (cur == nv) {
+    if (strengthOnly) strengthChanged(obj);
+    return;
+  }
   cur = std::move(nv);
   changed(obj);
 }
@@ -906,17 +992,55 @@ Bit Sim::gateValue(Gate& g) {
   }
 }
 
+// The strength range of one bit an expression reads: a net's resolved strength, else a
+// strong drive of its value.
+sim::SRange Sim::exprStrength(uint32_t expr) {
+  Bit v = evalVec(expr).bit(0);
+  const Expr* e = &exprs[expr];
+  int64_t bit = 0;
+  if (e->op == EOp::PartSel && exprs[e->a].op == EOp::Read) bit = static_cast<int32_t>(e->b), e = &exprs[e->a];
+  if (e->op == EOp::Read && objects[e->a].kind == ObjKind::Net) {
+    auto it = netStrength.find(uint64_t(rep(e->a)) << 32);
+    if (it != netStrength.end() && bit >= 0 && bit < int64_t(it->second.size())) return sim::unpackRange(it->second[static_cast<size_t>(bit)]);
+  }
+  return sim::rangeOf(v, 6, 6);
+}
+
+// MOS switches pass the strength of their data input (7.11): a supply strength becomes
+// strong; a resistive one lowers it by Table 7-14. An x or z control gives a range
+// that reaches high impedance (7.13).
+uint8_t Sim::mosStrength(const Gate& g, Bit out) {
+  bool resistive = g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos || g.kind == GateKind::Rcmos;
+  sim::SRange r = exprStrength(g.inputs[0]);
+  if (out == Bit::Z) return sim::packRange(sim::SRange{0, 0});
+  auto cut = [&](int8_t s) -> int8_t {
+    int a = s < 0 ? -s : s;
+    if (resistive) a = a == 7 || a == 6 ? 5 : a == 5 ? 3 : a == 4 || a == 3 ? 2 : a == 2 || a == 1 ? 1 : 0;
+    else if (a == 7) a = 6;
+    return static_cast<int8_t>(s < 0 ? -a : a);
+  };
+  r = sim::SRange{cut(r.lo), cut(r.hi)};
+  // The control: unknown when the output is x while the data is known.
+  Bit data = evalVec(g.inputs[0]).bit(0);
+  if (out == Bit::X && data != Bit::X && data != Bit::Z) r = sim::SRange{std::min<int8_t>(r.lo, 0), std::max<int8_t>(r.hi, 0)};
+  return sim::packRange(r);
+}
+
 void Sim::evalGate(uint32_t id) {
   Gate& g = gates[id];
   g.pending = false;
   curScope = g.scope;
   curFrames = nullptr;
   Bit v = gateValue(g);
+  bool mos = g.kind == GateKind::Nmos || g.kind == GateKind::Pmos || g.kind == GateKind::Cmos || g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos ||
+             g.kind == GateKind::Rcmos;
+  if (mos) g.outStrength = mosStrength(g, v);
   if (g.delays == 0) {
     driveGate(id, v);
     return;
   }
-  if (g.hasLast && g.state == v) return;
+  if (g.hasLast && g.state == v && (!mos || g.lastStrength == g.outStrength)) return;
+  g.lastStrength = g.outStrength;
   uint64_t d = pickDelay(g.delay, g.delays, g.scope, g.state, v, false, nullptr, nullptr);
   g.state = v;
   g.hasLast = true;
@@ -936,7 +1060,12 @@ void Sim::driveGate(uint32_t id, Bit v) {
     Driver& dr = drivers[d];
     if (dr.obj == kNone32) continue;
     LogicVec nv = LogicVec::fromBit(v);
-    if (nv == dr.value) continue;
+    bool strengthChanged = false;
+    if (g.outStrength != 0xFF) {
+      strengthChanged = dr.strength.size() != 1 || dr.strength[0] != g.outStrength;
+      dr.strength.assign(1, g.outStrength);
+    }
+    if (nv == dr.value && !strengthChanged) continue;
     dr.value = std::move(nv);
     touched.emplace_back(dr.obj, dr.elem);
   }
@@ -975,6 +1104,28 @@ void Sim::execute(Event& ev) {
       return;
     case Event::Finish:
       finished = true;
+      return;
+    case Event::TimingTimer:
+      timingTimer(ev.a, ev.gen);
+      return;
+    case Event::NetUpdate: {
+      NetPending& p = netPending[(uint64_t(ev.a) << 32) | ev.b];
+      if (p.gen != ev.gen || !p.active) return;
+      p.active = false;
+      LogicVec& cur = objVal(ev.a, ev.b);
+      if (cur == ev.value) return;
+      cur = ev.value;
+      changed(ev.a);
+      return;
+    }
+    case Event::OverrideEval:
+      applyOverride(ev.a);
+      return;
+    case Event::PlaEval:
+      plaEvaluate(plas[ev.a]);
+      return;
+    case Event::SwitchState:
+      if (switches[ev.a].generation == ev.gen) applySwitchState(ev.a, static_cast<uint8_t>(ev.b));
       return;
   }
 }
@@ -1024,6 +1175,8 @@ int Sim::run() {
     ev.a = i;
     schedule(0, std::move(ev), 0);
   }
+  for (uint32_t i = 0; i < switches.size(); ++i)
+    if (switches[i].ctl != kNone32) switchControl(i);
   for (auto& [code, scope] : processes) {
     uint32_t t = spawnThread(code, 0, scope);
     ++threads[t].gen;
@@ -1048,6 +1201,9 @@ int Sim::run() {
     void endOfSlot() { s.checkMonitors(); }
   } client{*this};
   if (!finished) sched.run(client);
+  // $finish ends the time step: what $monitor and the dump would have seen at its end
+  // is still shown (17.1.3, 18.1).
+  if (finished) checkMonitors();
   flushFiles();
   return exitCode;
 }

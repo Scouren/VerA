@@ -1,0 +1,27 @@
+check version: ok
+check jacobian: ok
+check resist-only: ok
+check const-jacobian: ok
+check mfactor: ok
+check revert: ok
+eval
+status 0
+  RES a 0  CHG 0
+  RES c -0.000820469366  CHG 0
+  RES ai 0.000820469366  CHG 0
+  RES I(a,ai) -0.005  CHG 0
+  RES ddt0 -0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 0.0317213114
+  J (c, ai) G -0.0317213114
+  J (c, ddt0) G -1
+  J (ai, c) G -0.0317213114
+  J (ai, ai) G 0.0317213114
+  J (ai, I(a,ai)) G -1
+  J (ai, ddt0) G 1
+  J (I(a,ai), a) G -0.1
+  J (I(a,ai), ai) G 0.1
+  J (I(a,ai), I(a,ai)) G 1
+  J (ddt0, c) C 0
+  J (ddt0, ai) C 0
+  J (ddt0, ddt0) G -1

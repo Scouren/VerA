@@ -270,8 +270,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
       return errorExpr(node);
     }
     e.c = static_cast<uint32_t>(extra.size());
-    extra.push_back(static_cast<uint32_t>(range.left));
-    extra.push_back(static_cast<uint32_t>(range.right));
+    pushDim(extra, range);
     e.node = node;
     return addExpr(e);
   }
@@ -287,7 +286,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
                                                         std::to_string(range.left) + ":" + std::to_string(range.right) + "] (IEEE 1364-2005 5.2.1)");
       return errorExpr(node);
     }
-    int64_t lo = descending ? lsb - range.right : int64_t(range.right) - lsb;
+    int64_t lo = range.partLow(lsb);
     uint64_t w = static_cast<uint64_t>(msb > lsb ? msb - lsb : lsb - msb) + 1;
     if (w > (1u << 26)) {
       err(DiagId::DigBadSelect, rangeNode).arg(name).arg("the part-select is too wide");
@@ -297,7 +296,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
     e.op = EOp::PartSel;
     e.width = static_cast<uint32_t>(w);
     e.a = base;
-    e.b = static_cast<uint32_t>(static_cast<int32_t>(lo));
+    e.b = static_cast<uint32_t>(static_cast<int32_t>(std::clamp<int64_t>(lo, INT32_MIN / 2, INT32_MAX / 2)));
     e.node = node;
     return addExpr(e);
   }
@@ -314,8 +313,7 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
   e.a = base;
   e.b = bindExpr(scope, first, 0, constant);
   e.c = static_cast<uint32_t>(extra.size());
-  extra.push_back(static_cast<uint32_t>(range.left));
-  extra.push_back(static_cast<uint32_t>(range.right));
+  pushDim(extra, range);
   extra.push_back(op == TK::MinusColon ? 1 : 0);
   e.node = node;
   return addExpr(e);
@@ -342,7 +340,9 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     for (size_t i = 1; i < comps.size(); ++i) simple = simple && comps[i].isIndex;
     if (simple && used <= 1) {
       if (implicitNetsAllowed && !constant) {
-        ent = Entity{Entity::Object, implicitNet(scope, comps[0].tok)};
+        uint32_t id = implicitNet(scope, comps[0].tok);
+        if (id == kNone32) return errorExpr(node);
+        ent = Entity{Entity::Object, id};
         used = 1;
       } else {
         errTok(DiagId::SemaUnknownName, comps[0].tok).arg("name").arg(nameText).label("not declared");
@@ -367,6 +367,21 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       if (constant) {
         err(DiagId::ConstNotConstant, node).arg("`" + nameText + "`").label("a net or a variable has no value at compile time");
         return errorExpr(node);
+      }
+      if (o.kind == ObjKind::Event) {
+        if (!eventContext && !sysTaskArgs) {
+          err(DiagId::DigNotAllowed, node).arg("the named event `" + nameText + "` as a value").arg("(IEEE 1364-2005 9.7.3: a named event holds no data; it can only be triggered and waited on)");
+          return errorExpr(node);
+        }
+        if (o.declTok > ast.firstToken(NodeId(node)) && found != kNone32 && scopes[found].module == scopes[scope].module && comps.size() - (comps.size() - used) == 1)
+          err(DiagId::DigDeclRule, node).arg(nameText).arg("a named event is declared before it is used (IEEE 1364-2005 9.7.3)");
+        for (size_t i = used; i < comps.size() && i < used + o.dims.size(); ++i) {
+          uint32_t ix = bindSelf(scope, comps[i].node, false);
+          if (exprs[ix].isReal()) {
+            err(DiagId::DigBadSelect, comps[i].node).arg(nameText).arg("an event array index is integral, not a real (IEEE 1364-2005 9.7.3)");
+            return errorExpr(node);
+          }
+        }
       }
       size_t nIdx = comps.size() - used;
       Expr e;
@@ -405,10 +420,16 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     }
     case Entity::Param: {
       const Param p = params[ent.id];
+      if (p.specparam && paramContext) {
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a parameter's value cannot use a specify parameter (IEEE 1364-2005 4.10.3)");
+        return errorExpr(node);
+      }
+      if (p.specparam && ast.mainToken(NodeId(p.node)) > ast.firstToken(NodeId(node)) && scopes[found].kind == ScopeKind::Module)
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a specify parameter is declared before it is referenced (IEEE 1364-2005 4.10.3)");
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));
-      Dim range = p.hasRange ? p.range : Dim{static_cast<int32_t>(p.value.width()) - 1, 0};
+      Dim range = p.hasRange ? p.range : Dim{static_cast<int64_t>(p.value.width()) - 1, 0};
       return selectOf(scope, c, range, true, comps, used, rangeNode, node, nameText, constant);
     }
     case Entity::GenvarValue:
@@ -528,6 +549,11 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant) {
     bound.push_back(exprs[x].isReal() ? x : finish(x));
   }
   sysTaskArgs = savedArgs;
+  {
+    uint32_t before = sink().errorCount();
+    checkSystemCall(node, id, bound);
+    if (sink().errorCount() != before) return errorExpr(node);
+  }
   Expr e;
   e.op = EOp::SysCall;
   e.a = id;

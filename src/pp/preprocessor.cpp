@@ -1,4 +1,8 @@
+#include <bitset>
 #include "vams/pp/preprocessor.h"
+
+#include <bit>
+#include <cstdlib>
 
 #include <cstring>
 
@@ -105,14 +109,14 @@ class Preprocessor {
     } else {   // language mode: keywords the active language does not reserve are identifiers
       for (uint32_t t = 0; t < count; ++t) {
         TokenKind k = s.kinds[from + t];
-        kinds[t] = (isKeyword(k) && !(info(k).langs & activeLangs_)) ? TokenKind::Identifier : k;
+        kinds[t] = (isKeyword(k) && (!(info(k).langs & activeLangs_) || excluded_[static_cast<size_t>(k)])) ? TokenKind::Identifier : k;
       }
     }
     for (uint32_t t = 0; t < count; ++t) locs[t] = s.base + s.locs[from + t];
   }
   void emit(TokenKind k, SourceLoc loc) {
     // Language mode: keywords the active language does not reserve are identifiers.
-    if (isKeyword(k) && !(info(k).langs & activeLangs_)) k = TokenKind::Identifier;
+    if (isKeyword(k) && (!(info(k).langs & activeLangs_) || excluded_[static_cast<size_t>(k)])) k = TokenKind::Identifier;
     // `<+` is one token only where the language has contributions; in Verilog `a<+b`
     // is `a < +b` (IEEE 1364-2005 has no such operator).
     if (k == TokenKind::Contrib && !(activeLangs_ & lang::Analog)) [[unlikely]] {
@@ -258,6 +262,7 @@ class Preprocessor {
         if (!needName("a macro name")) return eol;
         uint32_t nameTok = i + 1;
         std::string name(textAt(s.loc(nameTok), s.kinds[nameTok]));
+        if (kDirectiveMap.find(name) != kNone32) return directiveError(s.loc(nameTok), dirName, "`" + name + "` is a compiler directive; it cannot be a macro name (IEEE 1364-2005 19.3.1)", eol);
         MacroDef def;
         def.nameLoc = SourceLoc{s.loc(nameTok)};
         uint32_t body = nameTok + 1;
@@ -329,6 +334,7 @@ class Preprocessor {
         return i + 1;
       }
       case Directive::BeginKeywords: {
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.11)", hasOperand ? i + 1 : i);
         if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
           diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a version string such as \"VAMS-2.4\"").arg(dirName);
           return eol;
@@ -338,8 +344,10 @@ class Preprocessor {
         Language l;
         if (languageFromKeywordsVersion(version, l)) {
           langStack_.push_back(activeLangs_);
+          versionStack_.push_back(excluded_);
           activeLangs_ = langBit(l);
-          allReserved_ = reservesAllKeywords(activeLangs_);
+          setVersionExclusions(version);
+          allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
         } else {
           diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
               .arg(version)
@@ -350,8 +358,10 @@ class Preprocessor {
       }
       case Directive::EndKeywords:
         if (!langStack_.empty()) {
+          excluded_ = versionStack_.back();
+          versionStack_.pop_back();
           activeLangs_ = langStack_.back();
-          allReserved_ = reservesAllKeywords(activeLangs_);
+          allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
           langStack_.pop_back();
         }
         return i;
@@ -395,14 +405,143 @@ class Preprocessor {
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Timescale, out_.toks.size(), unit, precision});
         return eol;
       }
+      case Directive::DefaultTransition: {
+        // `default_transition <time>: the rise and fall time of a transition() that gives
+        // none (LRM 10.3). The operand is read from the text, like the one of `timescale`;
+        // sema applies it (and refuses it inside a module).
+        uint32_t off = sm_.offsetOf(SourceLoc{dirLoc}) + static_cast<uint32_t>(dirName.size()) + 1;
+        size_t end = text.find('\n', off);
+        std::string_view rest = text.substr(off, end == std::string_view::npos ? std::string_view::npos : end - off);
+        if (size_t c = rest.find("//"); c != std::string_view::npos) rest = rest.substr(0, c);
+        while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
+        while (!rest.empty() && (rest.back() == ' ' || rest.back() == '\t' || rest.back() == '\r')) rest.remove_suffix(1);
+        double value = 0.0;
+        bool ok = !rest.empty();
+        if (ok) {
+          std::string num(rest);
+          double scale = 1.0;
+          static constexpr std::pair<char, double> scales[] = {{'T', 1e12}, {'G', 1e9}, {'M', 1e6}, {'K', 1e3}, {'k', 1e3}, {'m', 1e-3}, {'u', 1e-6}, {'n', 1e-9}, {'p', 1e-12}, {'f', 1e-15}, {'a', 1e-18}};
+          for (const auto& [ch, f] : scales)
+            if (num.size() > 1 && num.back() == ch) {
+              scale = f;
+              num.pop_back();
+              break;
+            }
+          std::erase(num, '_');
+          char* stop = nullptr;
+          value = std::strtod(num.c_str(), &stop);
+          ok = stop && *stop == 0 && !num.empty() && value >= 0.0;
+          value *= scale;
+        }
+        if (!ok) {
+          diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier))
+              .arg("a non-negative transition time such as `1n`").arg(dirName).label("the default rise and fall time of transition()");
+          return eol;
+        }
+        uint64_t bits = std::bit_cast<uint64_t>(value);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DefaultTransition, out_.toks.size(), static_cast<int32_t>(static_cast<uint32_t>(bits)), static_cast<int32_t>(static_cast<uint32_t>(bits >> 32))});
+        return eol;
+      }
       case Directive::Resetall:
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.6)", eol);
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Resetall, out_.toks.size(), 0, 0});
         return eol;
+      case Directive::DefaultNettype: {
+        // The operand may be on the next line (19.2).
+        uint32_t op = i + 1;
+        if (op >= s.n || s.kinds[op] == TokenKind::Eof) return directiveError(dirLoc, dirName, "a net type or `none` follows (IEEE 1364-2005 19.2)", i);
+        TokenKind k = s.kinds[op];
+        std::string_view word = textAt(s.loc(op), k);
+        bool ok = k == TokenKind::KwWire || k == TokenKind::KwTri || k == TokenKind::KwTri0 || k == TokenKind::KwTri1 || k == TokenKind::KwWand ||
+                  k == TokenKind::KwTriand || k == TokenKind::KwWor || k == TokenKind::KwTrior || k == TokenKind::KwTrireg || k == TokenKind::KwUwire ||
+                  (k == TokenKind::Identifier && word == "none");
+        if (!ok) return directiveError(s.loc(op), dirName, "`" + std::string(word) + "` is not a net type: wire, tri, tri0, tri1, wand, triand, wor, trior, trireg, uwire or none (IEEE 1364-2005 19.2)", op);
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.2)", op);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DefaultNettype, out_.toks.size(), static_cast<int32_t>(k == TokenKind::Identifier ? TokenKind::Identifier : k), 0});
+        return op;
+      }
+      case Directive::UnconnectedDrive: {
+        uint32_t op = i + 1;
+        TokenKind k = op < s.n ? s.kinds[op] : TokenKind::Eof;
+        if (k != TokenKind::KwPull0 && k != TokenKind::KwPull1) return directiveError(dirLoc, dirName, "`pull0` or `pull1` follows (IEEE 1364-2005 19.9)", k == TokenKind::Eof ? i : op);
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.9)", op);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::UnconnectedDrive, out_.toks.size(), static_cast<int32_t>(k), 0});
+        return op;
+      }
+      case Directive::NounconnectedDrive:
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.9)", i);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::NoUnconnectedDrive, out_.toks.size(), 0, 0});
+        return i;
+      case Directive::Celldefine:
+      case Directive::Endcelldefine:
+        out_.marks.push_back(TokenStream::Mark{d == Directive::Celldefine ? TokenStream::Mark::Celldefine : TokenStream::Mark::EndCelldefine, out_.toks.size(), 0, 0});
+        return i;
+      case Directive::Pragma: {
+        // `pragma name ...: a pragma this tool does not know has no effect (19.10). A
+        // protected envelope (`pragma protect begin_protected ... end_protected`) holds
+        // encoded text that is not source: it is skipped up to its end.
+        if (!hasOperand) return directiveError(dirLoc, dirName, "a pragma name follows (IEEE 1364-2005 19.10)", i);
+        std::string_view name = textAt(s.loc(i + 1), s.kinds[i + 1]);
+        if (name == "protect") {
+          // Envelopes (28.1) are encrypted or to be encrypted: this tool does neither, and
+          // an envelope's text is not source it may compile in clear.
+          for (uint32_t t = i + 2; t <= eol; ++t) {
+            std::string_view w = textAt(s.loc(t), s.kinds[t]);
+            if (w == "begin_protected" || w == "begin") {
+              diags_.report(DiagId::DigUnsupported, spanOf(s.loc(t), s.kinds[t])).arg("a protected envelope (IEEE 1364-2005 clause 28)");
+              return w == "begin_protected" ? skipProtected(raw, text, s, eol) : eol;
+            }
+          }
+        }
+        return eol;
+      }
+      case Directive::Line: {
+        // `line number "filename" level, alone on its line (19.7).
+        auto fail = [&](const char* why) { return directiveError(dirLoc, dirName, why, eol); };
+        if (eol < i + 3) return fail("it takes a line number, a file name in quotes and a level (IEEE 1364-2005 19.7)");
+        std::string_view num = textAt(s.loc(i + 1), s.kinds[i + 1]);
+        if (s.kinds[i + 1] != TokenKind::IntLiteral || num.find_first_not_of("0123456789") != std::string_view::npos || num.find_first_not_of('0') == std::string_view::npos)
+          return fail("the line number is a positive integer (IEEE 1364-2005 19.7)");
+        if (s.kinds[i + 2] != TokenKind::StringLiteral) return fail("the file name is a string in quotes (IEEE 1364-2005 19.7)");
+        std::string_view level = textAt(s.loc(i + 3), s.kinds[i + 3]);
+        if (s.kinds[i + 3] != TokenKind::IntLiteral || (level != "0" && level != "1" && level != "2")) return fail("the level is 0, 1 or 2 (IEEE 1364-2005 19.7)");
+        if (eol != i + 3) return fail("nothing follows the level on the line (IEEE 1364-2005 19.7)");
+        // Nor a comment: the rest of the line is blank.
+        uint32_t off = sm_.offsetOf(SourceLoc{s.loc(i + 3)}) + static_cast<uint32_t>(level.size());
+        for (uint32_t p = off; p < text.size() && text[p] != '\n'; ++p)
+          if (text[p] != ' ' && text[p] != '\t' && text[p] != '\r') return fail("nothing follows the level on the line, not even a comment (IEEE 1364-2005 19.7)");
+        return eol;
+      }
       default:
         // EXTEND(directive): recognised in tokens.def but marked not implemented.
         diags_.report(DiagId::PpUnsupportedDirective, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("ignored");
         return eol;
     }
+  }
+
+  uint32_t directiveError(uint32_t loc, std::string_view name, const std::string& why, uint32_t ret) {
+    diags_.report(DiagId::PpDirectiveRule, spanOf(loc, TokenKind::TickIdentifier)).arg(name).arg(why);
+    return ret;
+  }
+  // Whether the tokens emitted so far leave us inside a module or primitive.
+  bool insideModule() {
+    const TokenKind* k = out_.toks.col<TokenStream::Kind>();
+    for (uint32_t n = out_.toks.size(); scanned_ < n; ++scanned_) {
+      TokenKind t = k[scanned_];
+      if (t == TokenKind::KwModule || t == TokenKind::KwMacromodule || t == TokenKind::KwPrimitive) ++moduleDepth_;
+      else if ((t == TokenKind::KwEndmodule || t == TokenKind::KwEndprimitive) && moduleDepth_ > 0) --moduleDepth_;
+    }
+    return moduleDepth_ > 0;
+  }
+  // Past a protected envelope: up to the line with `pragma protect end_protected.
+  uint32_t skipProtected(const RawTokens& raw, std::string_view text, const Seq& s, uint32_t from) {
+    for (uint32_t t = from + 1; t < s.n && s.kinds[t] != TokenKind::Eof; ++t) {
+      if (s.kinds[t] != TokenKind::TickIdentifier || textAt(s.loc(t), s.kinds[t]) != "`pragma") continue;
+      uint32_t e = lineEnd(raw, text, t);
+      for (uint32_t u = t + 1; u <= e; ++u)
+        if (textAt(s.loc(u), s.kinds[u]) == "end_protected") return e;
+    }
+    return s.n - 2;
   }
 
   // ---- macro expansion ----------------------------------------------------------------
@@ -508,8 +647,33 @@ class Preprocessor {
   TokenStream& out_;
   std::map<std::string, MacroDef> macros_;   // cold: touched only at directives and macro calls
   uint8_t activeLangs_;
+  uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;   // every keyword is reserved in the active language (true for Verilog-AMS)
   std::vector<uint8_t> langStack_;
+  // The keywords an earlier 1364 version did not have are identifiers under its
+  // `begin_keywords (19.11, Tables 19-2 to 19-4).
+  std::bitset<256> excluded_;
+  std::vector<std::bitset<256>> versionStack_;
+  void setVersionExclusions(std::string_view version) {
+    excluded_.reset();
+    static constexpr std::string_view k2001[] = {"automatic", "cell", "config", "design", "endconfig", "endgenerate", "generate", "genvar", "incdir", "include",
+                                                 "instance", "liblist", "library", "localparam", "noshowcancelled", "pulsestyle_ondetect", "pulsestyle_onevent",
+                                                 "showcancelled", "signed", "unsigned", "use"};
+    static constexpr std::string_view kConfig[] = {"cell", "config", "design", "endconfig", "incdir", "include", "instance", "liblist", "library", "use"};
+    auto drop = [&](std::string_view w) {
+      for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
+        if (kTokenInfo[k].spelling == w) excluded_.set(k);
+    };
+    if (version == "1364-1995") {
+      for (std::string_view w : k2001) drop(w);
+      drop("uwire");
+    } else if (version == "1364-2001") {
+      drop("uwire");
+    } else if (version == "1364-2001-noconfig") {
+      for (std::string_view w : kConfig) drop(w);
+      drop("uwire");
+    }
+  }
 };
 
 }  // namespace

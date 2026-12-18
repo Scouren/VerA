@@ -11,7 +11,7 @@ module top;
   integer i;
   initial begin
     v = 12'hA5C; s = -8'sd5; i = 42; r = 3.14159;
-    $display("[%d] [%0d] [%6d] [%-6d] [%06d]", v, v, v, v, v);
+    $display("[%d] [%0d] [%6d] [%06d]", v, v, v, v);
     $display("[%d] [%0d] [%d]", s, s, i);
     $display("[%h] [%o] [%b] [%0h] [%x] [%H]", v, v, v, 12'h00f, v, v);
     $display("[%c] [%s] [%8s] [%0s]", 8'h41, "hi", "hi", "hi");

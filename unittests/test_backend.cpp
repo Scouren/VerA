@@ -6,6 +6,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <sstream>
+#include <sys/wait.h>
+#include <tuple>
 
 #include "../runtime/osdi_0_4.h"
 #include "../runtime/vams_model.h"
@@ -350,8 +354,8 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
           }
         }
       std::vector<double> RES(nets, 9.0), CHG(nets, 9.0), JR(entries, 0.0), JQ(entries, 0.0), RES2(nets, 9.0), JR2(entries, 0.0);
-      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
-      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr);
+      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
+      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr, nullptr);
       std::vector<double> gotG(nets * nets, 0.0), gotC(nets * nets, 0.0);
       for (size_t k = 0; k < entries; ++k) {
         const vams_jacobian_entry& e = m->jac_entries[k];
@@ -621,7 +625,7 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     for (uint32_t i = 0; i < m->num_nets; ++i)
       if (std::string(m->net_names[i]) == "out") V[outNode = i] = 2.5;
     m->setup(P.data(), 300.15, cache.data());
-    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr);
+    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
     CHECK(close(RES[outNode], 0.05));
     CHECK_EQ(m->num_jac_entries, 1u);
     CHECK(m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));
@@ -658,5 +662,92 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     }
     dlclose(handle);
   }
+  fs::remove_all(dir);
+}
+
+// The device contract from a C host (tests/host/contract_host.c, `vamsc-contract-host`).
+// Every tests/host/*.cva (Verilog-A; an extension of its own so that vamsc-test leaves it
+// alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
+// ARGS and compares its stdout with <stem>.NAME.expected (`//@ host: ARGS`:
+// <stem>.expected); `//@ host-exit[NAME]: N` is the expected exit status (default 0).
+// VAMSC_BLESS=1 rewrites the expectation files.
+TEST(the_device_contract_serves_a_c_host) {
+  namespace fs = std::filesystem;
+#ifdef VAMS_CONTRACT_HOST
+  std::string host = VAMS_CONTRACT_HOST;
+#else
+  std::string host = "build/vamsc-contract-host";
+#endif
+  if (const char* env = std::getenv("VAMSC_CONTRACT_HOST")) host = env;
+  fs::path suite = "tests/host";
+  if (!fs::exists(suite) || !fs::exists(host)) {
+    std::fprintf(stderr, "    skipped: no %s or no %s (run from the source tree)\n", suite.c_str(), host.c_str());
+    return;
+  }
+  const bool bless = std::getenv("VAMSC_BLESS") != nullptr;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-contract-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::vector<fs::path> sources;
+  for (const auto& e : fs::directory_iterator(suite))
+    if (e.path().extension() == ".cva") sources.push_back(e.path());
+  std::ranges::sort(sources);
+  CHECK(!sources.empty());
+  int runs = 0;
+  for (const fs::path& src : sources) {
+    std::ifstream in(src);
+    std::string line, text;
+    std::vector<std::tuple<std::string, std::string, int>> cases;   // name, args, exit
+    std::map<std::string, int> exits;
+    while (std::getline(in, line)) {
+      auto take = [&](const char* key, std::string& name, std::string& rest) {
+        if (!line.starts_with(key)) return false;
+        size_t at = std::strlen(key);
+        if (at < line.size() && line[at] == '[') {
+          size_t close = line.find(']', at);
+          name = line.substr(at + 1, close - at - 1);
+          at = close + 1;
+        }
+        if (at >= line.size() || line[at] != ':') return false;
+        rest = line.substr(at + 1);
+        return true;
+      };
+      std::string name, rest;
+      if (take("//@ host-exit", name, rest)) exits[name] = std::atoi(rest.c_str());
+      else if (take("//@ host", name, rest)) cases.emplace_back(name, rest, 0);
+    }
+    std::string lib = (dir / ("lib" + src.stem().string() + ".so")).string();
+    std::string out, err;
+    int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-x", "verilog-a", "-I", "stdlib", "-o", lib, src.string()}).value(), out, err);
+    if (rc != 0) std::fprintf(stderr, "    %s: %s\n", src.c_str(), err.c_str());
+    CHECK_EQ(rc, 0);
+    for (auto& [name, args, want] : cases) {
+      if (exits.contains(name)) want = exits[name];
+      fs::path golden = suite / (src.stem().string() + (name.empty() ? "" : "." + name) + ".expected");
+      std::string command = "'" + host + "' '" + lib + "'";
+      std::istringstream words(args);
+      for (std::string w; words >> w;) command += " '" + w + "'";
+      command += " 2>&1";
+      FILE* pipe = popen(command.c_str(), "r");
+      CHECK(pipe != nullptr);
+      if (!pipe) continue;
+      std::string got;
+      char buf[4096];
+      for (size_t n; (n = std::fread(buf, 1, sizeof buf, pipe)) > 0;) got.append(buf, n);
+      int status = pclose(pipe);
+      int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+      ++runs;
+      if (code != want) std::fprintf(stderr, "    %s [%s]: exit %d, expected %d\n%s", src.c_str(), name.c_str(), code, want, got.c_str());
+      CHECK_EQ(code, want);
+      if (bless) {
+        std::ofstream(golden, std::ios::binary) << got;
+        continue;
+      }
+      std::ifstream g(golden, std::ios::binary);
+      std::string expected((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+      if (got != expected) std::fprintf(stderr, "    %s [%s]: output differs from %s:\n%s", src.c_str(), name.c_str(), golden.c_str(), got.c_str());
+      CHECK(got == expected);
+    }
+  }
+  CHECK(runs > 0);
   fs::remove_all(dir);
 }

@@ -60,7 +60,9 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     bool simple = true;
     for (size_t i = 1; i < comps.size(); ++i) simple = simple && comps[i].isIndex;
     if (simple && used <= 1 && net && implicitNetsAllowed) {
-      ent = Entity{Entity::Object, implicitNet(scope, comps[0].tok)};
+      uint32_t id = implicitNet(scope, comps[0].tok);
+      if (id == kNone32) return bad();
+      ent = Entity{Entity::Object, id};
       used = 1;
     } else if (simple && used <= 1) {
       errTok(DiagId::SemaUnknownName, comps[0].tok).arg("name").arg(nameText).label("not declared");
@@ -84,6 +86,10 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     return bad();
   }
   const Object o = objects[ent.id];
+  if (o.kind == ObjKind::Event && !eventContext) {
+    err(DiagId::DigAssignTarget, node).arg("assignment").arg(nameText).arg("a named event: it holds no data; it cannot be assigned (IEEE 1364-2005 9.7.3)");
+    return bad();
+  }
   if (procedural && o.kind == ObjKind::Net) {
     err(DiagId::DigAssignTarget, node).arg("procedural assignment").arg(nameText).arg("a net: only a variable (reg, integer, time, real) can be assigned in a process (IEEE 1364-2005 9.2)");
     return bad();
@@ -140,8 +146,8 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
       return bad();
     }
     l.op = LOp::Part;
-    l.a = static_cast<uint32_t>(static_cast<int32_t>(descending ? lsb - o.range.right : int64_t(o.range.right) - lsb));
-    l.width = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(msb > lsb ? msb - lsb : lsb - msb) + 1, 1u << 26));
+    l.a = static_cast<uint32_t>(static_cast<int32_t>(std::clamp<int64_t>(o.range.partLow(lsb), INT32_MIN / 2, INT32_MAX / 2)));
+    l.width = static_cast<uint32_t>(std::min<elab::I128>((msb > lsb ? (elab::I128)msb - lsb : (elab::I128)lsb - msb) + 1, 1 << 26));
     lvals.push_back(l);
     return static_cast<uint32_t>(lvals.size() - 1);
   }

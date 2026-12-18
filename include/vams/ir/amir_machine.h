@@ -67,6 +67,11 @@ class AmirMachine {
   std::vector<double> params;         // the instance's parameter values (starts as the defaults)
   std::vector<uint8_t> paramGiven;    // per parameter: was it overridden for this instance ($param_given)
   std::vector<std::string> paramText; // per parameter: the value of a string parameter (else unused)
+  // Parameter set-up (AmirModule::setup): what the card gives (param_in) and, after a run
+  // of a set-up module, which parameters param_check refused.
+  std::vector<double> paramIn;
+  std::vector<std::string> paramTextIn;
+  std::vector<uint32_t> paramRangeFailures;
   std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult

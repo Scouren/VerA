@@ -1,0 +1,24 @@
+model ev  abi 5  version vamsc-contract-0.5.0  compatible 1
+flags needs-env simparam mfactor one-by-one
+unknowns 3 (ports 3)
+  0 p potential port abstol 1e-06
+  1 n potential port abstol 1e-06
+  2 q potential port abstol 1e-06
+params 3
+  0 g real default 0.001 range (0:inf)
+  1 mode integer default 1 range [0:2]
+  2 unused real default 3 shape
+entries 5
+  (p, p) G:bias
+  (p, n) G:bias
+  (n, p) G:bias
+  (n, n) G:bias
+  (q, q) G:bias
+charge sites 0
+limits 0
+collapsible 0
+noise 0
+ac 0
+opvars 2
+  count cell 0 integer
+  last cell 1

@@ -47,6 +47,11 @@ void Sim::bindBehaviour() {
         uint8_t s0 = 6, s1 = 6;
         if (p.aux2 != 0) strengthOf(p.aux2, s0, s1);
         makeContAssign(p.scope, lval, expr, p.node, s0, s1);
+        // The declaration's delay is this assignment's, not a net delay (6.1.3).
+        if (objects[p.aux].delayNode) {
+          ContAssign& a = assigns.back();
+          a.delays = static_cast<uint8_t>(delayExprs(objects[p.aux].delayScope, objects[p.aux].delayNode, a.delay));
+        }
         break;
       }
       case elab::Item::VarInit:
@@ -62,6 +67,15 @@ void Sim::bindBehaviour() {
   }
   for (uint32_t r = 0; r < routines.size(); ++r)
     if (!routines[r].analog) compileRoutine(r);
+  // Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
+  for (uint32_t i = 0; i < objects.size(); ++i) {
+    const Object& o = objects[i];
+    if (o.kind != ObjKind::Net || o.delayNode == 0 || o.initialised || ort(i).alias != kNone32) continue;
+    NetDelayRt d;
+    d.scope = o.delayScope;
+    d.n = static_cast<uint8_t>(delayExprs(o.delayScope, o.delayNode, d.delay));
+    if (d.n) netDelays[i] = d;
+  }
 }
 
 }  // namespace vams::dig

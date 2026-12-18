@@ -26,23 +26,50 @@
 
 namespace vams::elab {
 
+__extension__ typedef __int128 I128;   // exact range arithmetic on 64-bit bounds
+
 // ---- declarations -------------------------------------------------------------------------------
 enum class ObjKind : uint8_t { Net, Var, Real, Event };   // Real: a `real` / `realtime` variable
 enum class NetType : uint8_t { None, Wire, Tri, Tri0, Tri1, Wand, Triand, Wor, Trior, Trireg, Supply0, Supply1, Uwire };
 enum class VarType : uint8_t { Reg, Integer, Time, Real, Realtime };
 enum class PortDir : uint8_t { None, Input, Output, Inout };
 
-// A range [left:right] of a vector or of an array dimension.
+// A range [left:right] of a vector or of an array dimension. The bounds are any 64-bit
+// integers; the size is at most 2**26 (the elaborator checks).
 struct Dim {
-  int32_t left = 0, right = 0;
-  uint32_t size() const { return static_cast<uint32_t>(left >= right ? int64_t(left) - right : int64_t(right) - left) + 1; }
+  int64_t left = 0, right = 0;
+  uint32_t size() const { return static_cast<uint32_t>((left >= right ? (I128)left - right : (I128)right - left) + 1); }
   // Position of index `i` counted from `right` (bit 0 of the stored vector), or -1 outside.
   int64_t offset(int64_t i) const {
     int64_t lo = std::min(left, right), hi = std::max(left, right);
     if (i < lo || i > hi) return -1;
-    return left >= right ? i - right : right - i;
+    return static_cast<int64_t>(left >= right ? (I128)i - right : (I128)right - i);
+  }
+  // The offset from bit 0 of the lowest bit of the indexed part-select `base +: width`
+  // (or `-:` when `down`); far outside the vector it is clamped to +-2**40.
+  int64_t indexedLow(int64_t base, uint32_t width, bool down) const {
+    I128 low = down ? (I128)base - width + 1 : (I128)base;
+    I128 high = low + width - 1;
+    I128 off = left >= right ? low - right : (I128)right - high;
+    return clampOffset(off);
+  }
+  // The offset from bit 0 of index `lsb` of a part-select [msb:lsb].
+  int64_t partLow(int64_t lsb) const { return clampOffset(left >= right ? (I128)lsb - right : (I128)right - lsb); }
+  static int64_t clampOffset(I128 off) {
+    constexpr int64_t kFar = int64_t(1) << 40;
+    return off > kFar ? kFar : off < -kFar ? -kFar : static_cast<int64_t>(off);
   }
 };
+// A range in a list of uint32 (Design::extra): four words.
+inline void pushDim(std::vector<uint32_t>& v, Dim d) {
+  v.push_back(static_cast<uint32_t>(uint64_t(d.left)));
+  v.push_back(static_cast<uint32_t>(uint64_t(d.left) >> 32));
+  v.push_back(static_cast<uint32_t>(uint64_t(d.right)));
+  v.push_back(static_cast<uint32_t>(uint64_t(d.right) >> 32));
+}
+inline Dim dimAt(const std::vector<uint32_t>& v, uint32_t at) {
+  return Dim{static_cast<int64_t>(uint64_t(v[at]) | uint64_t(v[at + 1]) << 32), static_cast<int64_t>(uint64_t(v[at + 2]) | uint64_t(v[at + 3]) << 32)};
+}
 
 // A net or a variable; an array of them when `dims` is not empty. (`Object` in the
 // digital simulator, which keeps its storage beside it, indexed by the same id.)
@@ -131,6 +158,7 @@ struct Scope {
   bool automatic = false;
   int8_t timeUnit = 0, timePrec = 0;   // powers of ten, in seconds: `timescale 1ns/10ps -> -9, -11
   bool hasTimescale = false;
+  uint8_t unconnectedDrive = 0;   // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
   std::unordered_map<uint32_t, Entity> names;   // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name
@@ -209,9 +237,9 @@ enum class EOp : uint8_t {
   RealConst,   // a = real constant index
   Read,        // a = declaration
   ReadElem,    // a = declaration; b = extra -> [n, index expr...]
-  BitSel,      // a = base expr; b = index expr; c = extra -> [left, right] of the base's range
+  BitSel,      // a = base expr; b = index expr; c = extra -> the base's range (pushDim)
   PartSel,     // a = base expr; b = low bit offset (int32, may be negative)
-  IdxPartSel,  // a = base expr; b = base index expr; c = extra -> [left, right, down]
+  IdxPartSel,  // a = base expr; b = base index expr; c = extra -> the base's range (pushDim), then down
   Concat,      // a = extra -> [n, parts...]
   Repl,        // a = count; b = Concat expr
   Neg, BitNot, LogNot, RedAnd, RedNand, RedOr, RedNor, RedXor, RedXnor,   // a = operand

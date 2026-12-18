@@ -17,10 +17,10 @@ warning[VA0109]: macro `LIMIT` is redefined
   |
   = help: use `undef LIMIT first if the change is intended
 
-warning[VA0110]: directive `default_transition` is recognised but not implemented; the rest of its line is ignored
+warning[VA0110]: directive `default_discipline` is recognised but not implemented; the rest of its line is ignored
  --> tests/preproc/errors.va:6:1
   |
-6 | `default_transition 1n      //~ WARN VA0110
+6 | `default_discipline electrical //~ WARN VA0110
   | ^^^^^^^^^^^^^^^^^^^ ignored
 
 error[VA0101]: macro or directive `LIMT` is not defined

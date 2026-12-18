@@ -147,9 +147,9 @@ struct Tangents {
         return tv(AOp::Select, positive, steep, nb.zero());
       }
       case Builtin::Abs: {
-        uint32_t negative = test(AOp::CmpLt, x, nb.zero());
+        uint32_t positive = test(AOp::CmpGt, x, nb.zero());   // abs(x) = x > 0 ? x : -x: the -x arm at zero
         uint32_t minusOne = nb.constant(-1.0), one = nb.constant(1.0);
-        return tv(AOp::Select, negative, minusOne, one);
+        return tv(AOp::Select, positive, one, minusOne);
       }
       case Builtin::Pow: return arg == 0 ? powSlopeBase(x, y, v) : powSlopeExponent(x, v);
       case Builtin::Min:
@@ -268,6 +268,9 @@ struct Tangents {
       case AOp::Store:
       case AOp::Arg:
       case AOp::SysTask:
+      case AOp::ParamIn:      // set-up code (AmirModule::setup): no unknowns there
+      case AOp::ParamSet:
+      case AOp::ParamCheck:
       case AOp::Count_:
       case AOp::None_:
         return kNone32;

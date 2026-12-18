@@ -330,7 +330,8 @@ typedef struct vams_contract {
   uint32_t (*card_prepare)(void* card, char* report, uint32_t size);  /* defaults, shape and range checks; VAMS_CARD_* */
   /* the instance */
   void (*instance_create)(const struct vams_model* m, void* inst);    /* first: the bytes become an instance of m (no parameters bound yet) */
-  int (*instance_set)(void* inst, uint32_t param, double value);      /* an instance override; param == num_params: $mfactor */
+  int (*instance_set)(void* inst, uint32_t param, double value);      /* an instance override; num_params: $mfactor, num_params + 1: the temperature (K) */
+  int (*instance_set_text)(void* inst, uint32_t param, const char* text); /* a string override; the text must outlive the instance */
   uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size); /* VAMS_CARD_* */
   void (*instance_free)(void* inst);
   void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node it merges into (itself, another, VAMS_GROUND) */

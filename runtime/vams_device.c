@@ -8,10 +8,10 @@
  * evaluation produced for the host (limiting right-hand sides, noise and AC coefficients,
  * the flow modes that decide collapsing, the status latch).
  *
- * $mfactor: the rows of the nets (currents and charges, their Jacobian rows, the limiting
- * right-hand sides, AC stimuli and noise power) are multiplied by it; flow and implicit
- * rows are equations of the device itself and are not (as VerA does it). Op-vars are
- * reported without it.
+ * $mfactor: every row (currents and charges, the Jacobian, the limiting right-hand sides),
+ * AC stimuli and noise power are multiplied by it. A flow or implicit row is an equation
+ * of the device, which the factor does not change (VerA leaves those rows unscaled; the
+ * solution is the same). Op-vars are reported without it.
  */
 #include "vams_device.h"
 
@@ -175,9 +175,17 @@ static void instance_create(const vams_model* m, void* inst) {
 
 static int instance_set(void* inst, uint32_t i, double v) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
-  if (!d->m || i > d->m->num_params || (i < d->m->num_params && is_string(d->m, i))) return -1;
+  if (!d->m || i > d->m->num_params + 1 || (i < d->m->num_params && is_string(d->m, i))) return -1;
   vams_dev_layout l = inst_layout(d);
   AT(double, inst, l.inst_over)[i] = v;
+  AT(uint8_t, inst, l.inst_over_given)[i] = 1;
+  return 0;
+}
+static int instance_set_text(void* inst, uint32_t i, const char* text) {
+  vams_dev_instance* d = (vams_dev_instance*)inst;
+  if (!d->m || i >= d->m->num_params || !is_string(d->m, i)) return -1;
+  vams_dev_layout l = inst_layout(d);
+  AT(const char*, inst, l.inst_over_text)[i] = text;
   AT(uint8_t, inst, l.inst_over_given)[i] = 1;
   return 0;
 }
@@ -272,7 +280,7 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
   }
   if (result) return result;
   d->mfactor = over_given[m->num_params] ? over[m->num_params] : 1.0;
-  d->temperature = c->host[VAMS_HOST_TEMPERATURE];
+  d->temperature = over_given[m->num_params + 1] ? over[m->num_params + 1] : c->host[VAMS_HOST_TEMPERATURE];
   d->connected = connected;
   uint64_t mask = c->host[VAMS_HOST_PORTS] < 0 ? ~(uint64_t)0 : (uint64_t)c->host[VAMS_HOST_PORTS];
   uint8_t* ports = AT(uint8_t, inst, l.inst_ports);
@@ -370,8 +378,6 @@ static int set_simparam_text(void* inst, const char* name, const char* text) {
 
 /* ---- evaluation ----------------------------------------------------------------------------- */
 
-static int net_row(const vams_model* m, uint32_t row) { return row < m->num_nets; }
-
 /* One evaluation into the given arrays, $mfactor applied, status latched. */
 static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ) {
   const vams_model* m = d->m;
@@ -402,10 +408,10 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   uint32_t status;
   if ((flags & VAMS_EVAL_RESIST_ONLY) || !CHG || !JQ) status = m->eval_nodes_resist(x, row, cache, d->temperature, sim.t, RES, JR, prev, next, e);
   else status = m->eval_nodes(x, row, cache, d->temperature, sim.t, RES, CHG, JR, JQ, prev, next, e);
-  if (d->mfactor != 1.0) {
+  if (d->mfactor != 1.0) {   /* every row: the nets' (currents of mfactor devices) and the device's own equations alike */
     double mf = d->mfactor;
     int react = !(flags & VAMS_EVAL_RESIST_ONLY) && CHG && JQ;
-    for (uint32_t i = 0; i < m->num_nets; ++i) {
+    for (uint32_t i = 0; i < m->num_nodes; ++i) {
       RES[i] *= mf;
       e->lim_rhs[i] *= mf;
       e->lim_rhs_q[i] *= mf;
@@ -413,7 +419,6 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
     }
     for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
       const vams_jacobian_entry* en = &m->jac_entries[k];
-      if (!net_row(m, en->row)) continue;
       if (en->flags & VAMS_JAC_RESIST) JR[k] *= mf;
       if (react && (en->flags & VAMS_JAC_REACT)) JQ[k] *= mf;
     }
@@ -531,8 +536,7 @@ static void ac_stim(const void* inst, double* mag_phase) {
   const vams_model* m = d->m;
   const double* a = d->env.ac;
   for (uint32_t k = 0; k < m->num_ac; ++k) {
-    int net = m->ac[k].pos < m->num_nets || (m->ac[k].pos == VAMS_GROUND && m->ac[k].neg < m->num_nets);
-    mag_phase[2 * k] = a[3 * k] * a[3 * k + 1] * (net ? d->mfactor : 1.0);
+    mag_phase[2 * k] = a[3 * k] * a[3 * k + 1] * d->mfactor;
     mag_phase[2 * k + 1] = a[3 * k + 2];
   }
 }
@@ -565,7 +569,7 @@ static void const_jacobian(const void* inst, double* JR, double* JQ) {
 
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
-    instance_create, instance_set,  instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
+    instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
     eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,

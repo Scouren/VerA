@@ -38,9 +38,9 @@ typedef struct vams_dev_layout {
   uint32_t card_size;
   uint32_t inst_row;       /* double[params]: P, as the kernels read it */
   uint32_t inst_text;      /* const char*[params]: string parameters */
-  uint32_t inst_over;      /* double[params + 1]: instance overrides, then $mfactor */
+  uint32_t inst_over;      /* double[params + 2]: instance overrides, then $mfactor, the temperature */
   uint32_t inst_over_text; /* const char*[params] */
-  uint32_t inst_over_given;/* uint8_t[params + 1] */
+  uint32_t inst_over_given;/* uint8_t[params + 2] */
   uint32_t inst_given;     /* uint8_t[params]: given by the card or the instance ($param_given) */
   uint32_t inst_cache;     /* double[cache] */
   uint32_t inst_prev, inst_next;          /* double[state] */
@@ -109,9 +109,9 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
   VAMS_DEV_ARRAY(inst_row, 8u * c->params);
   VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 1u));
+  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 2u));
   VAMS_DEV_ARRAY(inst_over_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over_given, c->params + 1u);
+  VAMS_DEV_ARRAY(inst_over_given, c->params + 2u);
   VAMS_DEV_ARRAY(inst_given, c->params);
   VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
   VAMS_DEV_ARRAY(inst_prev, 8u * c->state);

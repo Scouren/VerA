@@ -978,7 +978,7 @@ struct DigitalPart {
   const DigitalLayout* L = nullptr;
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
-LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d) {
+LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1149,8 +1149,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
       std::vector<LLVMValueRef> e;
-      for (const AmirModule::MemoryVar& mv : am->memory) {
-        if (mv.count != 1 || mv.type == Type::String || mv.first >= t->state) continue;
+      for (const AmirModule::MemoryVar* v : opvarsOf(*am, *t)) {
+        const AmirModule::MemoryVar& mv = *v;
         e.push_back(i32s({x.cstring(strings.str(mv.name)), x.cstring(""), x.cstring(""), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
       }
       numOpvars = static_cast<uint32_t>(e.size());
@@ -1190,6 +1190,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.terminals = terminals;
   counts.opvars = numOpvars;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
+  if (devOut) *devOut = devLayout;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
   if (!contract) {
     contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
@@ -1508,7 +1509,6 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       const bool plannedNodes = planned && k.nodes.ok && in.analog->flows.empty();
       if (!planned && !cfgGap.empty()) return unsupported("code generation for " + cfgGap);
-      if (osdi && analog.needsEnv) return unsupported("an OSDI device from a module with analog operators, events or system tasks (they need the run-time library's state)");
       if (!plannedNodes && !cfgGap.empty()) {
         if (osdi) return unsupported("an OSDI device from a module with " + cfgGap);
         analog.nodesMissing = "the node form of a module with " + cfgGap;
@@ -1572,9 +1572,10 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       batch.emitEval();
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital);
+    vams_dev_layout devLayout{};
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, L.numCache, in.hir, descriptor);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout.card_size, devLayout.inst_size, analog.needsEnv, in.hir, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

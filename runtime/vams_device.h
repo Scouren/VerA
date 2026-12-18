@@ -35,6 +35,8 @@ typedef struct vams_dev_layout {
   uint32_t card_values; /* double[params]: given values, then (card_prepare) the values the model uses */
   uint32_t card_text;   /* const char*[params] */
   uint32_t card_given;  /* uint8_t[params] */
+  uint32_t card_out;      /* double[params]: after card_prepare, the values the model uses (dependent defaults evaluated) */
+  uint32_t card_out_text; /* const char*[params] */
   uint32_t card_size;
   uint32_t inst_row;       /* double[params]: P, as the kernels read it */
   uint32_t inst_text;      /* const char*[params]: string parameters */
@@ -105,6 +107,8 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(card_values, 8u * c->params);
   VAMS_DEV_ARRAY(card_text, sizeof(char*) * c->params);
   VAMS_DEV_ARRAY(card_given, c->params);
+  VAMS_DEV_ARRAY(card_out, 8u * c->params);
+  VAMS_DEV_ARRAY(card_out_text, sizeof(char*) * c->params);
   l.card_size = (at + 15u) & ~15u;
   at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
   VAMS_DEV_ARRAY(inst_row, 8u * c->params);
@@ -144,6 +148,10 @@ extern const vams_contract vams_dev_contract;
  * `site` as env says (lim_flags, lim_prev, lim_fns), recorded in env->lim_next. `kind` is
  * vams_lim_kind; args are the arguments after the access. */
 double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
+
+/* What the kernels call for the language's own arithmetic. */
+double vams_dev_pow_int32(double x, double y);
+int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
 
 /* The environment a kernel that needs one uses when it is called with env == NULL. */
 vams_env* vams_dev_scratch_env(uint32_t num_op_sites);

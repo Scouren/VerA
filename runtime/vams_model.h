@@ -315,6 +315,7 @@ enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYP
 #define VAMS_STATUS_FINISH 64u   /* $finish */
 #define VAMS_STATUS_STOP 128u    /* $stop */
 #define VAMS_STATUS_DISCONTINUITY 256u
+#define VAMS_STATUS_VETO 512u    /* $discontinuity with a negative degree: this iterate is not a solution (check_convergence says 0) */
 enum { VAMS_STATE_COMMIT = 0, VAMS_STATE_REVERT = 1, VAMS_STATE_QUERY = 2 };
 
 struct vams_model;
@@ -417,6 +418,14 @@ typedef struct vams_model {
   const char* const* param_desc;          /* [num_params] "" if none */
   const char* const* param_units;
   const char* const* param_text_defaults; /* [num_params] string parameters: the default; others null */
+  /* The card from the values given (the module's parameter set-up code): every
+   * parameter in declaration order takes its given value (given[i]) or its default,
+   * which may depend on earlier parameters; refused[i] = 1 if the value is outside its
+   * declared range. in[i] of an integer parameter is already a 32-bit integer. Writes
+   * P[num_params], text[num_params] (string parameters; NUL-terminated, valid while
+   * in_text's are) and refused[num_params]. Null: every default is the constant
+   * param_defaults holds. Returns 0, or VAMS_STATUS_* bits. */
+  uint32_t (*param_setup)(const double* in, const char* const* in_text, const uint8_t* given, double* P, const char** text, uint8_t* refused);
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

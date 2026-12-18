@@ -52,8 +52,10 @@ class CompiledDevice final : public Device {
     for (uint32_t i = 0; i < m->num_params; ++i) {
       DeviceParam p;
       p.name = m->param_names[i];
-      p.type = m->param_info && (m->param_info[i].flags & VAMS_PARAM_INTEGER) ? DeviceParam::Integer : DeviceParam::Real;
+      uint32_t f = m->param_info ? m->param_info[i].flags : 0u;
+      p.type = (f & VAMS_PARAM_STRING) ? DeviceParam::String : (f & VAMS_PARAM_INTEGER) ? DeviceParam::Integer : DeviceParam::Real;
       p.defaultValue = p.value = m->param_defaults[i];
+      if (m->param_text_defaults && m->param_text_defaults[i]) p.defaultText = p.text = m->param_text_defaults[i];
       params_.push_back(std::move(p));
     }
     P_.assign(m->param_defaults, m->param_defaults + m->num_params);
@@ -71,6 +73,12 @@ class CompiledDevice final : public Device {
     env_.op_acc = acc_.data();
     env_.op_next = nextOps_.data();
     env_.param_given = given_.data();
+    env_.mfactor = 1.0;
+    text_.assign(m->num_params, std::string());
+    for (uint32_t i = 0; i < m->num_params; ++i)
+      if (m->param_text_defaults && m->param_text_defaults[i]) text_[i] = m->param_text_defaults[i];
+    for (const std::string& t : text_) textPtr_.push_back(t.c_str());
+    env_.param_text = textPtr_.data();
   }
   ~CompiledDevice() override {
     for (auto* v : {&acc_, &nextOps_})
@@ -82,51 +90,95 @@ class CompiledDevice final : public Device {
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
 
-  // The card: the defaults, then the settings. A default that depends on another parameter
-  // keeps the value it has with the defaults (the descriptor holds constants only).
+  // The card: the defaults, then the settings. With the module's parameter set-up code
+  // (vams_model.param_setup) the defaults that depend on other parameters are evaluated
+  // again and the ranges checked, as the interpreter's device does it; without, a card
+  // the compiler bound (its dependent defaults evaluated) is used when the settings are
+  // exactly its own, and other dependent defaults keep their default-card values.
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
-    std::vector<double> values(m_->param_defaults, m_->param_defaults + m_->num_params);
-    std::vector<uint8_t> given(m_->num_params + 1, 0);
-    // A card the compiler bound: its values, dependent defaults included.
-    const double* bound = nullptr;
-    for (uint32_t k = 0, at = 0; k < tb_->num_cards; at += tb_->card_settings[k], ++k) {
-      bool same = tb_->card_settings[k] == settings.size();
-      for (uint32_t j = 0; same && j < settings.size(); ++j)
-        same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] && settings[j].value == tb_->card_setting_values[at + j];
-      if (same) bound = tb_->card_values + size_t(k) * m_->num_params;
-    }
+    const uint32_t n = m_->num_params;
+    std::vector<double> values(m_->param_defaults, m_->param_defaults + n);
+    std::vector<std::string> texts(n);
+    std::vector<uint8_t> given(n + 1, 0);
     for (const ParamSetting& s : settings)
-      for (uint32_t i = 0; i < m_->num_params; ++i) {
+      for (uint32_t i = 0; i < n; ++i) {
         if (s.name != m_->param_names[i]) continue;
-        if (s.isString) {
-          report += "error: parameter `" + s.name + "` takes a number\n";
+        if (s.isString != (params_[i].type == DeviceParam::String)) {
+          report += "error: parameter `" + s.name + "` takes " + (params_[i].type == DeviceParam::String ? "a string" : "a number") + "\n";
           return false;
         }
-        values[i] = params_[i].type == DeviceParam::Integer ? static_cast<double>(std::llround(s.value)) : s.value;
+        if (s.isString) texts[i] = s.text;
+        else if (params_[i].type == DeviceParam::Integer)   // a whole number keeps its low 32 bits; a fraction is rounded, saturating
+          values[i] = s.value == std::trunc(s.value) && std::fabs(s.value) < 9.2e18 ? static_cast<double>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<int64_t>(s.value))))
+                      : std::isnan(s.value)                                     ? 0.0
+                                                                                : std::clamp(std::round(s.value), -2147483648.0, 2147483647.0);
+        else values[i] = s.value;
         given[i] = 1;
       }
-    if (bound) values.assign(bound, bound + m_->num_params);
-    bool ok = true;
-    for (uint32_t i = 0; i < m_->num_params; ++i) {
-      if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE)) continue;
-      const vams_param_info& r = m_->param_info[i];
-      double v = values[i];
-      bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo, hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
-      if (lo && hi) continue;
-      std::string shown = params_[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : shortest(v);
-      report += "error[VA0403]: value " + shown + " of parameter `" + params_[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
-                shortest(r.lo) + ":" + shortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
-      ok = false;
+    std::vector<std::string> outText(n);
+    if (m_->param_setup) {
+      std::vector<const char*> inText(n, nullptr), out(n, nullptr);
+      for (uint32_t i = 0; i < n; ++i) {
+        if (given[i] && params_[i].type == DeviceParam::String) inText[i] = texts[i].c_str();
+        out[i] = m_->param_text_defaults ? m_->param_text_defaults[i] : nullptr;
+      }
+      std::vector<double> result(m_->param_defaults, m_->param_defaults + n);
+      std::vector<uint8_t> refused(n + 1, 0);
+      if (m_->param_setup(values.data(), inText.data(), given.data(), result.data(), out.data(), refused.data()) != 0) {
+        report += std::string("error: the parameters of module `") + m_->name + "` cannot be evaluated\n";
+        return false;
+      }
+      bool ok = true;
+      for (uint32_t i = 0; i < n; ++i) {
+        if (!refused[i]) continue;
+        report += rangeError(i, result[i]);
+        ok = false;
+      }
+      if (!ok) return false;
+      values = result;
+      for (uint32_t i = 0; i < n; ++i) outText[i] = out[i] ? out[i] : "";
+    } else {
+      // A card the compiler bound: its values, dependent defaults included.
+      const double* bound = nullptr;
+      for (uint32_t k = 0, at = 0; k < tb_->num_cards; at += tb_->card_settings[k], ++k) {
+        bool same = tb_->card_settings[k] == settings.size();
+        for (uint32_t j = 0; same && j < settings.size(); ++j)
+          same = !settings[j].isString && settings[j].name == tb_->card_setting_names[at + j] && settings[j].value == tb_->card_setting_values[at + j];
+        if (same) bound = tb_->card_values + size_t(k) * n;
+      }
+      if (bound) values.assign(bound, bound + n);
+      bool ok = true;
+      for (uint32_t i = 0; i < n; ++i) {
+        outText[i] = given[i] ? texts[i] : m_->param_text_defaults && m_->param_text_defaults[i] ? m_->param_text_defaults[i] : "";
+        if (!m_->param_info || !(m_->param_info[i].flags & VAMS_PARAM_RANGE) || params_[i].type == DeviceParam::String) continue;
+        const vams_param_info& r = m_->param_info[i];
+        double v = values[i];
+        bool lo = (r.flags & VAMS_PARAM_LO_INCLUSIVE) ? v >= r.lo : v > r.lo, hi = (r.flags & VAMS_PARAM_HI_INCLUSIVE) ? v <= r.hi : v < r.hi;
+        if (lo && hi) continue;
+        report += rangeError(i, v);
+        ok = false;
+      }
+      if (!ok) return false;
     }
-    if (!ok) return false;
     P_ = values;
     given_ = given;
+    text_ = outText;
+    textPtr_.assign(n, nullptr);
+    for (uint32_t i = 0; i < n; ++i) textPtr_[i] = text_[i].c_str();
     env_.param_given = given_.data();
-    for (uint32_t i = 0; i < m_->num_params; ++i) {
+    env_.param_text = textPtr_.data();
+    for (uint32_t i = 0; i < n; ++i) {
       params_[i].value = values[i];
+      params_[i].text = text_[i];
       params_[i].given = given[i] != 0;
     }
     return true;
+  }
+  std::string rangeError(uint32_t i, double v) const {
+    const vams_param_info& r = m_->param_info[i];
+    std::string shown = params_[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : shortest(v);
+    return "error[VA0403]: value " + shown + " of parameter `" + params_[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
+           shortest(r.lo) + ":" + shortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
   }
 
   void setSimParams(std::span<const SimParam> table) override {
@@ -166,6 +218,7 @@ class CompiledDevice final : public Device {
     r.stop = o.stop;
     r.fatal = o.fatal;
     r.discontinuity = o.discontinuity;
+    r.vetoed = o.veto;
     r.errors = o.errors;
     r.boundStep = o.bound_step;
     r.retryAt = env_.retry_at;
@@ -206,6 +259,8 @@ class CompiledDevice final : public Device {
   std::vector<DeviceParam> params_;
   std::vector<double> P_, prev_, next_;
   std::vector<uint8_t> given_;
+  std::vector<std::string> text_;      // string parameters of the card
+  std::vector<const char*> textPtr_;   // vams_env.param_text
   std::vector<vams_op_state> acc_, nextOps_;
   vams_ctx* ctx_ = nullptr;
   vams_env env_{};

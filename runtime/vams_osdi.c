@@ -367,7 +367,7 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
     log_message(handle, LOG_LVL_FATAL, text);
     ret |= EVAL_RET_FLAG_FATAL;
   }
-  if (s & VAMS_STATUS_LIMITED) ret |= EVAL_RET_FLAG_LIM;
+  if (s & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)) ret |= EVAL_RET_FLAG_LIM; /* not converged */
   if (s & VAMS_STATUS_FINISH) ret |= EVAL_RET_FLAG_FINISH; /* value UNCONFIRMED (U1) */
   if (s & VAMS_STATUS_STOP) ret |= EVAL_RET_FLAG_STOP;     /* value UNCONFIRMED (U1) */
   return ret;

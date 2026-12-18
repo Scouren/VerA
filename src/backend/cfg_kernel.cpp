@@ -146,13 +146,12 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
       case AOp::Store:
         if (m.memory[inst.a].type == Type::String) return "a string variable that keeps its value from one point to the next";
         break;
-      case AOp::Param:
-        if (inst.type == Type::String) return "a string parameter";
-        break;
+
       default:
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
-        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi) return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
+        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn)
+          return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
         break;
     }
   }
@@ -162,6 +161,9 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks) {
   for (const ir::Inst& inst : m.body.insts) {
     switch (static_cast<AOp>(inst.op)) {
+      case AOp::Param:   // a string parameter's text comes from vams_env.param_text
+        if (inst.type == Type::String) return true;
+        break;
       case AOp::SysTask:
         if (!skipSysTasks) return true;
         break;
@@ -478,6 +480,8 @@ struct CfgDeps {
         }
       case AOp::CallN: {
         if (auxOf[i] != kNone32) return unite(d, Set{auxOf[i]});   // a small-signal source: 0, with a unit tangent along its column
+        if (static_cast<Builtin>(in.a) == Builtin::AcStim)        // point form: mag cos(phase), along mag
+          return in.b != kNone32 && m.body.insts[in.b].b != kNone32 ? from(m.body.insts[in.b].b) : false;
         if (!real || !isPureMath(static_cast<Builtin>(in.a))) return false;
         bool changed = false;
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
@@ -793,14 +797,15 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   return t;
 }
 
-enum class Variant : uint8_t { Point, Nodes, NodesResist };
+enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup };
 
 class CfgFn {
  public:
   CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name)
-      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(module.memoryCells()) {
+      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()) {
     std::vector<LLVMTypeRef> params;
-    if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
@@ -809,7 +814,14 @@ class CfgFn {
     for (unsigned i = 0; i < params.size(); ++i)
       if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");
     unsigned p = 0;
-    if (point()) {
+    if (setup()) {   // (in, in_text, given, P, text, refused)
+      paramIn_ = LLVMGetParam(fn, p++);
+      paramInText_ = LLVMGetParam(fn, p++);
+      given = LLVMGetParam(fn, p++);
+      P = LLVMGetParam(fn, p++);
+      paramText_ = LLVMGetParam(fn, p++);
+      refused_ = LLVMGetParam(fn, p++);
+    } else if (point()) {
       X = LLVMGetParam(fn, p++);
       P = LLVMGetParam(fn, p++);
       temperature = LLVMGetParam(fn, p++);
@@ -844,7 +856,7 @@ class CfgFn {
       usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
     }
-    needsEnv_ = cfgNeedsEnv(m, x.opt.skipSysTasks);
+    needsEnv_ = !setup() && cfgNeedsEnv(m, x.opt.skipSysTasks);   // set-up code: $param_given reads its argument
     one = LLVMConstReal(x.f64, 1.0);
   }
 
@@ -1010,6 +1022,7 @@ class CfgFn {
 
  private:
   bool point() const { return v_ == Variant::Point; }
+  bool setup() const { return v_ == Variant::Setup; }
   bool reactive() const { return v_ == Variant::Nodes; }
   void fail(const std::string& why) {
     if (error.empty()) error = why;
@@ -1062,7 +1075,7 @@ class CfgFn {
     }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
-    if (!point()) {
+    if (!point() && !setup()) {
       auto array = [&](uint64_t n, const char* label) { return n ? LLVMBuildAlloca(b, LLVMArrayType2(x.f64, n), label) : nullptr; };
       if (D.numLimits) {
         limRhs_ = array(U, "lim_rhs");
@@ -1098,6 +1111,7 @@ class CfgFn {
   // Point: residual[U], jacobian[U * U] dense. Nodes: RES and CHG of every node, JR / JQ
   // of the entries that have the part.
   void clearOutputs() {
+    if (setup()) return;
     clear(RES, 0, U);
     if (limRhs_) clear(limRhs_, 0, U);
     if (limQ_) clear(limQ_, 0, U);
@@ -1286,6 +1300,13 @@ class CfgFn {
   LLVMValueRef less(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOLT, a, c, ""); }
   LLVMValueRef greater(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOGT, a, c, ""); }
   LLVMValueRef c(double v) { return LLVMConstReal(x.f64, v); }
+  // wrapInt32 (base/int_semantics.h): the low 32 bits of an integral value as a signed
+  // number; not finite or beyond 64 bits: 0.
+  LLVMValueRef wrap32(LLVMValueRef v) {
+    LLVMValueRef fits = LLVMBuildFCmp(b, LLVMRealOLT, intrinsic("llvm.fabs", v), c(9.2e18), "");
+    LLVMValueRef w = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, LLVMBuildFPToSI(b, select(fits, v, zero), x.i64, ""), x.i32, ""), x.f64, "");
+    return select(fits, w, zero);
+  }
   // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
   LLVMValueRef bits(LLVMValueRef v) {
     LLVMTypeRef types[2] = {x.i64, x.f64};
@@ -1423,7 +1444,13 @@ class CfgFn {
         }
         val_[i] = c(m.consts[in.a]);
         return;
-      case AOp::Param: val_[i] = loadAt(P, in.a); return;
+      case AOp::Param:
+        if (in.type == Type::String) {
+          val_[i] = paramText(in.a);
+          return;
+        }
+        val_[i] = loadAt(P, in.a);
+        return;
       case AOp::Potential: {   // V(pos) - V(neg); ground is 0
         LLVMValueRef pos = in.a == kNone32 ? zero : loadAt(X, in.a), neg = in.b == kNone32 ? zero : loadAt(X, in.b);
         val_[i] = fsub(pos, neg);
@@ -1447,7 +1474,7 @@ class CfgFn {
       }
       case AOp::Call: {
         Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real);
-        val_[i] = in.type == Type::Integer ? intrinsic("llvm.trunc", r.v) : r.v;
+        val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
         if (!real) return;
         if (in.c == kNone32) lin(i, in.b, r.dx ? r.dx : zero);
         else lin(i, in.b, r.dx ? r.dx : zero, in.c, r.dy ? r.dy : zero);
@@ -1521,8 +1548,8 @@ class CfgFn {
       case AOp::JacReact: return;   // the autodiff pass's view of the derivative; this kernel has its own
       // ---- arithmetic: evalArith for the value, the interpreter's rule for the derivative ------
       case AOp::Neg:
-        val_[i] = fneg(value(i, in.a));
-        tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
+        val_[i] = in.type == Type::Integer ? wrap32(fneg(value(i, in.a))) : fneg(value(i, in.a));
+        if (real) tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
         return;
       case AOp::IntToReal:
         val_[i] = value(i, in.a);
@@ -1534,13 +1561,21 @@ class CfgFn {
       case AOp::Mod:
       case AOp::Pow: {
         LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
+        const bool integer = in.type == Type::Integer;   // 32-bit two's complement (evalArith, base/int_semantics.h)
         switch (op) {
-          case AOp::Add: v = fadd(a, y); break;
-          case AOp::Sub: v = fsub(a, y); break;
-          case AOp::Mul: v = fmul(a, y); break;
-          case AOp::Div: v = in.type == Type::Integer ? intrinsic("llvm.trunc", fdiv(a, y)) : fdiv(a, y); break;
+          case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
+          case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
+          case AOp::Mul:
+            if (integer) {
+              LLVMValueRef p = LLVMBuildMul(b, LLVMBuildFPToSI(b, a, x.i64, ""), LLVMBuildFPToSI(b, y, x.i64, ""), "");
+              v = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, p, x.i32, ""), x.f64, "");
+            } else {
+              v = fmul(a, y);
+            }
+            break;
+          case AOp::Div: v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y)))) : fdiv(a, y); break;
           case AOp::Mod: v = x.fp(LLVMBuildFRem(b, a, y, "")); break;
-          default: v = libm("pow", a, y); break;
+          default: v = integer ? runtime("vams_dev_pow_int32", x.f64, {a, y}) : libm("pow", a, y); break;
         }
         val_[i] = v;
         if (!real) return;
@@ -1557,7 +1592,15 @@ class CfgFn {
       // ---- piecewise constant: no derivative ---------------------------------------------------
       case AOp::LogNot: val_[i] = number(LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.a), zero, "")); return;
       case AOp::BitNot: val_[i] = LLVMBuildSIToFP(b, LLVMBuildNot(b, bits(value(i, in.a)), ""), x.f64, ""); return;
-      case AOp::RealToInt: val_[i] = intrinsic("llvm.round", value(i, in.a)); return;
+      case AOp::RealToInt: {   // integer: rounded, saturating, NaN 0 (realToInt32)
+        LLVMValueRef r = intrinsic("llvm.round", value(i, in.a));
+        if (in.type == Type::Integer) {
+          r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
+          r = select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
+        }
+        val_[i] = r;
+        return;
+      }
       case AOp::CmpLt: return compare(i, in, LLVMRealOLT);
       case AOp::CmpLe: return compare(i, in, LLVMRealOLE);
       case AOp::CmpGt: return compare(i, in, LLVMRealOGT);
@@ -1579,9 +1622,28 @@ class CfgFn {
       case AOp::SysTask:
         if (!x.opt.skipSysTasks) sysTask(in);
         return;
-      case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
+      // Parameter set-up code (AmirModule::setup; Variant::Setup), as the interpreter runs it.
+      case AOp::ParamIn:
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        if (in.type == Type::String) val_[i] = textOf(paramInText_, in.a);
+        else val_[i] = loadAt(paramIn_, in.a);
+        return;
       case AOp::ParamSet:
-      case AOp::ParamCheck: ice("codegen: parameter set-up op in a main body");
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        if (body.insts[in.b].type == Type::String) {   // a NUL-terminated text: a constant, a card's text, another parameter's
+          LLVMValueRef ptr = LLVMBuildExtractValue(b, value(i, in.b), 0, "");
+          LLVMValueRef index = x.ci64(in.a);
+          LLVMSetAlignment(LLVMBuildStore(b, ptr, LLVMBuildGEP2(b, x.ptr, paramText_, &index, 1, "")), 8);
+        } else {
+          storeAt(value(i, in.b), P, in.a);
+        }
+        return;
+      case AOp::ParamCheck: {
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.b), zero, ""), x.i8, "");
+        LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
+        return;
+      }
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -1611,6 +1673,49 @@ class CfgFn {
     }
     std::vector<LLVMValueRef> v(args);
     return LLVMBuildCall2(b, fnTy, f, v.data(), static_cast<unsigned>(v.size()), "");
+  }
+  // Entry k of a table of NUL-terminated texts as a string ("" for a null table or entry).
+  LLVMValueRef textOf(LLVMValueRef table, uint32_t k, std::string_view fallback = {}) {
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("text"), join = block("texted");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef index = x.ci64(k);
+    LLVMValueRef entry = LLVMBuildLoad2(b, x.ptr, LLVMBuildGEP2(b, x.ptr, table, &index, 1, ""), "");
+    LLVMSetAlignment(entry, 8);
+    LLVMBasicBlockRef have = block("text_entry"), readEnd = nullptr;
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, entry, LLVMConstNull(x.ptr), ""), join, have);
+    readEnd = LLVMGetInsertBlock(b);
+    LLVMPositionBuilderAtEnd(b, have);
+    LLVMValueRef s = LLVMConstNull(strTy);
+    s = LLVMBuildInsertValue(b, s, entry, 0, "");
+    s = LLVMBuildInsertValue(b, s, runtime("strlen", x.i64, {entry}), 1, "");
+    LLVMBasicBlockRef haveEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, strTy, "");
+    LLVMValueRef dflt = stringConstant(fallback);
+    LLVMAddIncoming(phi, &dflt, &from, 1);
+    LLVMAddIncoming(phi, &dflt, &readEnd, 1);
+    LLVMAddIncoming(phi, &s, &haveEnd, 1);
+    return phi;
+  }
+  // A string parameter: the set-up code's text, else vams_env.param_text, else its default.
+  LLVMValueRef paramText(uint32_t k) {
+    if (setup()) return textOf(paramText_, k);
+    std::string_view fallback = k < textDefaults.size() ? std::string_view(textDefaults[k]) : std::string_view();
+    if (!env) return stringConstant(fallback);
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("param_text"), join = block("param_texted");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), join, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef v = textOf(loadField(env, offsetof(vams_env, param_text), x.ptr), k, fallback);
+    LLVMBasicBlockRef readEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, strTy, "");
+    LLVMValueRef dflt = stringConstant(fallback);
+    LLVMAddIncoming(phi, &dflt, &from, 1);
+    LLVMAddIncoming(phi, &v, &readEnd, 1);
+    return phi;
   }
   // A string: (pointer, length), as vams_str.
   LLVMValueRef stringConstant(std::string_view text) {
@@ -1790,7 +1895,17 @@ class CfgFn {
     runtime(task.symbol, x.voidTy, {ctx, x.ci32(task.what), args, x.ci32(n)});
   }
 
-  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) { val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), "")); }
+  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
+    if (body.insts[in.a].type == Type::String) {   // by their characters (std::string_view::compare)
+      LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
+      LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
+                                   {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sa, 1, ""), LLVMBuildExtractValue(b, sb, 0, ""), LLVMBuildExtractValue(b, sb, 1, "")});
+      LLVMIntPredicate q = p == LLVMRealOLT ? LLVMIntSLT : p == LLVMRealOLE ? LLVMIntSLE : p == LLVMRealOGT ? LLVMIntSGT : LLVMIntSGE;
+      val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
+      return;
+    }
+    val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
+  }
 
   void ddt(uint32_t i, const ir::Inst& in) {
     if (!point() && in.b < D.folded.size() && D.folded[in.b]) {   // a charge of the nets it is contributed to (stamp)
@@ -1839,7 +1954,7 @@ class CfgFn {
     const bool real = in.type == Type::Real;
     if (isPureMath(bi)) {
       Math r = math(bi, arg(0), arg(1), real);
-      val_[i] = in.type == Type::Integer ? intrinsic("llvm.trunc", r.v) : r.v;
+      val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
       if (!real) return;
       // to[u] += partial[k] * from[u], for the arguments whose partial is not 0.
       tangents(i, [&](uint32_t u) {
@@ -1883,11 +1998,23 @@ class CfgFn {
       case Builtin::WhiteNoise:
       case Builtin::FlickerNoise:
         if (!point() && D.auxOf[i] != kNone32) return smallSignal(i, bi, cells);
-        {
-        const char* name = bi == Builtin::AcStim ? "vams_op_ac_stim" : bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise";
-        val_[i] = runtime(name, x.f64, {step, LLVMConstNull(x.ptr), x.ci32(0)});
-        return;
+        if (bi == Builtin::AcStim) {   // ("name", mag, phase): mag cos(phase) in its small-signal analysis, else 0
+          LLVMValueRef name = cells.empty() || LLVMTypeOf(value(i, cells[0])) != strTy ? stringConstant("") : value(i, cells[0]);
+          LLVMValueRef args = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, 2), "ac_args");
+          LLVMValueRef mag = cells.size() > 1 ? value(i, cells[1]) : c(std::nan("")), phase = cells.size() > 2 ? value(i, cells[2]) : c(std::nan(""));
+          storeAt(mag, args, 0);
+          storeAt(phase, args, 1);
+          // a vams_str by value is two integer registers: pass it as (pointer, length)
+          val_[i] = runtime("vams_op_ac_stim", x.f64, {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2)});
+          if (cells.size() > 1) {   // d/d mag = cos(phase) where the source is on (the interpreter's rule)
+            LLVMValueRef on = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
+            LLVMValueRef k = libm("cos", cells.size() > 2 ? phase : zero);
+            tangents(i, [&](uint32_t u) { return select(on, scaled(k, tangent(cells[1], u)), zero); });
+          }
+          return;
         }
+        val_[i] = runtime(bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise", x.f64, {step, LLVMConstNull(x.ptr), x.ci32(0)});
+        return;
       case Builtin::Vt: val_[i] = fdiv(fmul(c(kBoltzmann), cells.empty() ? temperature : arg(0)), c(kCharge)); break;
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
@@ -2060,6 +2187,10 @@ class CfgFn {
   // Then the implicit rows, the memory the evaluation leaves, and another pass if a
   // probed flow has not settled.
   void finish(LLVMBasicBlockRef pass) {
+    if (setup()) {   // set-up code: its outputs are written where it sets them
+      LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+      return;
+    }
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       const uint32_t row = D.nets + k;
@@ -2188,6 +2319,11 @@ class CfgFn {
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
+  // Set-up code (Variant::Setup): the card's values and texts in, the parameter vector and texts out.
+  LLVMValueRef paramIn_ = nullptr, paramInText_ = nullptr, paramText_ = nullptr, refused_ = nullptr;
+ public:
+  std::vector<std::string> textDefaults;   // per parameter: a string parameter's default (main bodies)
+ private:
   std::vector<LLVMValueRef> delta_;   // per $limit site: lim - access of this pass
   LLVMValueRef X = nullptr, P = nullptr, temperature = nullptr, abstime = nullptr, dt = nullptr, prev = nullptr, next = nullptr, RES = nullptr, CHG = nullptr,
                JR = nullptr, JQ = nullptr, zero = nullptr, one = nullptr, status = nullptr, passes = nullptr, memory = nullptr;
@@ -2263,14 +2399,17 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
 
 }  // namespace
 
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch) {
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
+                                                              const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, true);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
   CfgFn nodes(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes");
+  nodes.textDefaults = textDefaults;
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   CfgFn resist(x, m, deps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
+  resist.textDefaults = textDefaults;
   resist.emit();
   if (!resist.error.empty()) return std::unexpected(resist.error);
   out.nodes = nodes.fn;
@@ -2279,12 +2418,29 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   return out;
 }
 
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name) {
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, false);
   CfgFn point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
+  point.textDefaults = textDefaults;
   point.emit();
   if (!point.error.empty()) return std::unexpected(point.error);
   return point.fn;
+}
+
+std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name) {
+  if (std::string gap = cfgKernelGap(setup, true); !gap.empty()) return std::unexpected("parameter set-up code with " + gap);
+  for (const ir::Inst& in : setup.body.insts) {   // the card only: no run-time library but the given flags
+    AOp op = static_cast<AOp>(in.op);
+    Builtin bi = static_cast<Builtin>(in.a);
+    if (op == AOp::SysTask || op == AOp::CallOp || op == AOp::Load || op == AOp::Store || op == AOp::Ddt || op == AOp::FlowUnknown || op == AOp::FlowProbe ||
+        op == AOp::Potential || (op == AOp::CallN && callNNeedsEnv(bi) && bi != Builtin::ParamGiven && bi != Builtin::PortConnected))
+      return std::unexpected("parameter set-up code that needs `" + std::string(kAmirOps[in.op].mnemonic) + "`");
+  }
+  CfgDeps deps(setup, false);
+  CfgFn fn(x, setup, deps, nullptr, Variant::Setup, name + "_param_setup");
+  fn.emit();
+  if (!fn.error.empty()) return std::unexpected(fn.error);
+  return fn.fn;
 }
 
 uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numStates != 0 ? m.numStates + 1 : 0); }

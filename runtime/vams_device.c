@@ -81,6 +81,8 @@ static void card_init(const vams_model* m, void* card) {
   for (uint32_t i = 0; i < m->num_params; ++i) {
     values[i] = m->param_defaults[i];
     text[i] = m->param_text_defaults ? m->param_text_defaults[i] : NULL;
+    AT(double, card, l.card_out)[i] = values[i];
+    AT(const char*, card, l.card_out_text)[i] = text[i];
   }
 }
 
@@ -110,12 +112,12 @@ static void card_set_host(void* card, uint32_t field, double v) {
 static double card_get(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
   if (i >= c->m->num_params) return NAN;
-  return CAT(double, card, layout_of(c->m).card_values)[i];
+  return CAT(double, card, layout_of(c->m).card_out)[i];
 }
 static const char* card_get_text(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
   if (i >= c->m->num_params) return NULL;
-  return CAT(const char*, card, layout_of(c->m).card_text)[i];
+  return CAT(const char*, card, layout_of(c->m).card_out_text)[i];
 }
 static int card_given(const void* card, uint32_t i) {
   const vams_dev_card* c = (const vams_dev_card*)card;
@@ -123,7 +125,8 @@ static int card_given(const void* card, uint32_t i) {
   return CAT(uint8_t, card, layout_of(c->m).card_given)[i] != 0;
 }
 
-/* Checks one value of parameter i (shape, type, range); 0 or VAMS_CARD_*. */
+/* Checks one value of parameter i (shape, type, and range unless the set-up code checks
+ * ranges); 0 or VAMS_CARD_*. */
 static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given, char* report, uint32_t size) {
   char text[400];
   if (is_string(m, i)) return VAMS_CARD_OK;
@@ -138,11 +141,56 @@ static uint32_t check_value(const vams_model* m, uint32_t i, double v, int given
     say(report, size, text);
     return VAMS_CARD_TYPE;
   }
-  if (!in_range(m, i, v)) {
+  if (!m->param_setup && !in_range(m, i, v)) {
     range_report(m, i, v, report, size);
     return VAMS_CARD_RANGE;
   }
   return VAMS_CARD_OK;
+}
+
+/* The values a model uses from the ones given: the module's set-up code (dependent
+ * defaults, range checks) if it has one, else the given values and constant defaults.
+ * An integer that is given is reduced to 32 bits as the interpreter does it (a whole
+ * number keeps its low 32 bits, a fraction rounds and saturates). */
+static uint32_t compute_card(const vams_model* m, const double* in, const char* const* in_text, const uint8_t* given, double* out, const char** out_text, char* report,
+                             uint32_t size) {
+  uint32_t n = m->num_params;
+  if (!m->param_setup) {
+    for (uint32_t i = 0; i < n; ++i) out[i] = in[i], out_text[i] = in_text[i];
+    return VAMS_CARD_OK;
+  }
+  double* reduced = (double*)calloc(n ? n : 1, sizeof(double));
+  uint8_t* refused = (uint8_t*)calloc(n ? n : 1, 1);
+  if (!reduced || !refused) {
+    free(reduced), free(refused);
+    say(report, size, "out of memory\n");
+    return VAMS_CARD_TYPE;
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    double v = in[i];
+    if (is_integer(m, i) && given[i]) {
+      if (v == trunc(v) && fabs(v) < 9.2e18) v = (double)(int32_t)(uint32_t)(uint64_t)(int64_t)v;
+      else v = isnan(v) ? 0.0 : round(v) >= 2147483647.0 ? 2147483647.0 : round(v) <= -2147483648.0 ? -2147483648.0 : round(v);
+    }
+    reduced[i] = v;
+    out[i] = m->param_defaults[i];
+    out_text[i] = m->param_text_defaults ? m->param_text_defaults[i] : NULL;
+  }
+  uint32_t status = m->param_setup(reduced, in_text, given, out, out_text, refused);
+  uint32_t result = VAMS_CARD_OK;
+  if (status) {
+    char text[300];
+    snprintf(text, sizeof text, "`%s`: the parameters cannot be evaluated\n", m->name);
+    say(report, size, text);
+    result = VAMS_CARD_RANGE;
+  }
+  for (uint32_t i = 0; i < n; ++i)
+    if (refused[i]) {
+      range_report(m, i, out[i], report, size);
+      result = VAMS_CARD_RANGE;
+    }
+  free(reduced), free(refused);
+  return result;
 }
 
 /* Prepare the card: (dependent defaults: the descriptor holds constants, see the notes),
@@ -160,6 +208,8 @@ static uint32_t card_prepare(void* card, char* report, uint32_t size) {
     uint32_t r = check_value(m, i, values[i], given[i], report, size);
     if (r && !result) result = r;
   }
+  if (!result)
+    result = compute_card(m, values, AT(const char*, card, l.card_text), given, AT(double, card, l.card_out), AT(const char*, card, l.card_out_text), report, size);
   c->prepared = result == VAMS_CARD_OK;
   return result;
 }
@@ -269,15 +319,23 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
   const uint8_t* over_given = AT(uint8_t, inst, l.inst_over_given);
   uint8_t* given = AT(uint8_t, inst, l.inst_given);
   uint32_t result = VAMS_CARD_OK;
+  double* in = (double*)malloc(8u * (m->num_params ? m->num_params : 1));
+  const char** in_text = (const char**)malloc(sizeof(char*) * (m->num_params ? m->num_params : 1));
+  if (!in || !in_text) {
+    free(in), free((void*)in_text);
+    return VAMS_CARD_TYPE;
+  }
   for (uint32_t i = 0; i < m->num_params; ++i) {
-    row[i] = over_given[i] ? over[i] : card_values[i];
-    row_text[i] = over_given[i] && over_text[i] ? over_text[i] : card_text[i];
+    in[i] = over_given[i] ? over[i] : card_values[i];
+    in_text[i] = over_given[i] && over_text[i] ? over_text[i] : card_text[i];
     given[i] = card_given[i] || over_given[i];
     if (over_given[i]) {
-      uint32_t r = check_value(m, i, row[i], 1, report, size);
+      uint32_t r = check_value(m, i, in[i], 1, report, size);
       if (r && !result) result = r;
     }
   }
+  if (!result) result = compute_card(m, in, in_text, given, row, row_text, report, size);
+  free(in), free((void*)in_text);
   if (result) return result;
   d->mfactor = over_given[m->num_params] ? over[m->num_params] : 1.0;
   d->temperature = over_given[m->num_params + 1] ? over[m->num_params + 1] : c->host[VAMS_HOST_TEMPERATURE];
@@ -433,6 +491,7 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
     if (o.finish) status |= VAMS_STATUS_FINISH;
     if (o.stop) status |= VAMS_STATUS_STOP;
     if (o.discontinuity) status |= VAMS_STATUS_DISCONTINUITY;
+    if (o.veto) status |= VAMS_STATUS_VETO;
     d->bound_step = o.bound_step;
   }
   d->retry_at = e->retry_at;
@@ -460,7 +519,7 @@ static void advance_iteration(void* inst) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   memcpy((void*)d->env.lim_prev, d->env.lim_next, 8u * d->m->num_limits);
 }
-static int check_convergence(const void* inst) { return !(((const vams_dev_instance*)inst)->last_status & VAMS_STATUS_LIMITED); }
+static int check_convergence(const void* inst) { return !(((const vams_dev_instance*)inst)->last_status & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)); }
 
 /* At the solution of a point: evaluate there (the state it leaves is what a commit keeps)
  * and say whether an event lies inside the step. */
@@ -747,4 +806,28 @@ vams_env* vams_dev_scratch_env(uint32_t num_op_sites) {
   env.op_acc = acc;
   env.op_next = next;
   return &env;
+}
+
+/* Integer `**` (base/int_semantics.h powInt32): a negative exponent gives 0 except for a
+ * base of 1 or -1; the result wraps to 32 bits. */
+double vams_dev_pow_int32(double xd, double yd) {
+  int64_t x = (int64_t)xd, y = (int64_t)yd;
+  if (y < 0) {
+    if (x == 1) return 1.0;
+    if (x == -1) return (y % 2) ? -1.0 : 1.0;
+    return 0.0;
+  }
+  uint32_t result = 1, base = (uint32_t)(uint64_t)x;
+  for (uint64_t e = (uint64_t)y; e != 0; e >>= 1) {
+    if (e & 1) result *= base;
+    base *= base;
+  }
+  return (double)(int32_t)result;
+}
+/* Strings by their characters, as std::string_view::compare: <0, 0, >0. */
+int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
+  size_t n = la < lb ? (size_t)la : (size_t)lb;
+  int r = n ? memcmp(a, b, n) : 0;
+  if (r != 0) return r < 0 ? -1 : 1;
+  return la < lb ? -1 : la > lb ? 1 : 0;
 }

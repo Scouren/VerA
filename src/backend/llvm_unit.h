@@ -217,9 +217,15 @@ struct CfgNodeKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
 };
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch);
+// textDefaults: per parameter, a string parameter's default text.
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
+                                                              const std::vector<std::string>& textDefaults);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name);
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults);
+// <name>_param_setup(in, in_text, given, P, text, refused): the module's parameter set-up
+// code (AmirModule::setup) compiled: the card's values in, every parameter out (dependent
+// defaults evaluated), refused[i] = 1 for a value outside its range.
+std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 

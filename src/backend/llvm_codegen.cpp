@@ -269,6 +269,15 @@ class KernelFn {
     LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
     return x.fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), f, &v, 1, ""));
   }
+  // wrapInt32 (base/int_semantics.h) lane by lane: the low 32 bits of an integral value
+  // as a signed number; not finite or beyond 64 bits: 0.
+  LLVMValueRef wrap32(LLVMValueRef v) {
+    LLVMTypeRef i64 = W == 1 ? x.i64 : LLVMVectorType(x.i64, W), i32 = W == 1 ? x.i32 : LLVMVectorType(x.i32, W);
+    LLVMValueRef zero = x.constF(0.0, W);
+    LLVMValueRef fits = LLVMBuildFCmp(b, LLVMRealOLT, intrinsic("llvm.fabs", v), x.constF(9.2e18, W), "");
+    LLVMValueRef w = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, LLVMBuildFPToSI(b, LLVMBuildSelect(b, fits, v, zero, ""), i64, ""), i32, ""), x.vec(W), "");
+    return LLVMBuildSelect(b, fits, w, zero, "");
+  }
   void accumulate(std::vector<LLVMValueRef>& sums, size_t at, LLVMValueRef v) { sums[at] = sums[at] ? x.fp(LLVMBuildFAdd(b, sums[at], v, "")) : v; }
   bool nodeForm() const { return kind_ == Kernel::Nodes || kind_ == Kernel::NodesResist || kind_ == Kernel::NodesBatch; }
   bool reactive() const { return kind_ != Kernel::NodesResist; }                     // also computes charges and dQ/dV
@@ -376,17 +385,44 @@ class KernelFn {
         store(num(in.a), Q, in.b);
         num_[id] = load(DDT, in.b);
         return;
-      case AOp::Neg: num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""), tangent); return;
+      case AOp::Neg:
+        num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""), tangent);
+        if (in.type == Type::Integer) num_[id] = wrap32(num_[id]);   // 32-bit two's complement (evalArith)
+        return;
       case AOp::LogNot: bool_[id] = x.fp(LLVMBuildFCmp(b, LLVMRealOEQ, num(in.a), x.constF(0.0, W), "")); return;
       case AOp::BitNot: num_[id] = LLVMBuildSIToFP(b, LLVMBuildNot(b, LLVMBuildFPToSI(b, num(in.a), intTy, ""), ""), x.vec(W), ""); return;
       case AOp::IntToReal: num_[id] = num(in.a); return;
-      case AOp::RealToInt: num_[id] = intrinsic("llvm.round", num(in.a)); return;
-      case AOp::Add: arith(LLVMBuildFAdd); return;
-      case AOp::Sub: arith(LLVMBuildFSub); return;
-      case AOp::Mul: arith(LLVMBuildFMul); return;
+      case AOp::RealToInt: {   // rounded; an integer saturates to 32 bits, NaN is 0 (realToInt32)
+        LLVMValueRef r = intrinsic("llvm.round", num(in.a));
+        if (in.type == Type::Integer) {
+          r = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), x.constF(0.0, W), r, "");
+          r = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOLT, r, x.constF(-2147483648.0, W), ""), x.constF(-2147483648.0, W), r, "");
+          r = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOGT, r, x.constF(2147483647.0, W), ""), x.constF(2147483647.0, W), r, "");
+        }
+        num_[id] = r;
+        return;
+      }
+      case AOp::Add:
+        arith(LLVMBuildFAdd);
+        if (in.type == Type::Integer) num_[id] = wrap32(num_[id]);
+        return;
+      case AOp::Sub:
+        arith(LLVMBuildFSub);
+        if (in.type == Type::Integer) num_[id] = wrap32(num_[id]);
+        return;
+      case AOp::Mul:
+        if (in.type == Type::Integer) {   // the 64-bit product's low 32 bits
+          LLVMTypeRef i32 = W == 1 ? x.i32 : LLVMVectorType(x.i32, W);
+          LLVMValueRef p = LLVMBuildMul(b, LLVMBuildFPToSI(b, num(in.a), intTy, ""), LLVMBuildFPToSI(b, num(in.b), intTy, ""), "");
+          num_[id] = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, p, i32, ""), x.vec(W), "");
+          return;
+        }
+        arith(LLVMBuildFMul);
+        return;
       case AOp::Div:
         arith(LLVMBuildFDiv);
-        if (in.type == Type::Integer) num_[id] = intrinsic("llvm.trunc", num_[id]);
+        if (in.type == Type::Integer)   // by 0: 0
+          num_[id] = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, num(in.b), x.constF(0.0, W), ""), x.constF(0.0, W), wrap32(intrinsic("llvm.trunc", num_[id])), "");
         return;
       case AOp::Mod: arith(LLVMBuildFRem); return;
       case AOp::Pow: num_[id] = x.callMath(Builtin::Pow, num(in.a), num(in.b), W); return;
@@ -402,7 +438,10 @@ class KernelFn {
       case AOp::BitOr: bitwise(LLVMBuildOr); return;
       case AOp::BitXor: bitwise(LLVMBuildXor); return;
       case AOp::Select: num_[id] = LLVMBuildSelect(b, cond(in.a), num(in.b), num(in.c), ""); return;
-      case AOp::Call: num_[id] = x.callMath(static_cast<Builtin>(in.a), num(in.b), in.c == kNone32 ? nullptr : num(in.c), W); return;
+      case AOp::Call:
+        num_[id] = x.callMath(static_cast<Builtin>(in.a), num(in.b), in.c == kNone32 ? nullptr : num(in.c), W);
+        if (in.type == Type::Integer) num_[id] = wrap32(intrinsic("llvm.trunc", num_[id]));
+        return;
       case AOp::ContribFlow:
       case AOp::ContribPotential:
         if (nodeForm()) contributeToNodes(in);
@@ -975,6 +1014,7 @@ struct AnalogPart {
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
   const std::vector<double>* abstol = nullptr;   // per net and flow (ModelInput)
   const std::vector<double>* nodeset = nullptr;
+  LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1080,6 +1120,9 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       std::vector<uint8_t> read(am->params.size(), 0);
       for (const ir::Inst& in : am->body.insts)
         if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
+      if (a.paramSetup)   // another parameter's default reads it: the set-up code follows a change
+        for (const ir::Inst& in : am->setup[0].body.insts)
+          if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
       for (uint32_t i = 0; i < am->params.size(); ++i) {
         ParamInfo pi = paramInfo_(a.hir, i);
         if (!read[i]) pi.flags |= VAMS_PARAM_SHAPE;
@@ -1270,7 +1313,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       opvars,
       null,   // param_desc: no attributes from the front end yet
       null,   // param_units
-      textDefaults};
+      textDefaults,
+      fnOrNull(a.paramSetup)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1410,6 +1454,20 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
 
 namespace be {
 
+// The planned kernels wrap 32-bit integer arithmetic lane by lane (base/int_semantics.h);
+// integer `**` is the CFG kernels' (cfg_kernel.cpp): a module with it takes those.
+bool hasIntegerArithmetic(const AmirModule& m) {
+  for (const ir::Inst& in : m.body.insts) {
+    if (in.type != Type::Integer) continue;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Pow:     // integer `**`: the CFG kernels call vams_dev_pow_int32
+      case AOp::CallN: return true;
+      default: break;
+    }
+  }
+  return false;
+}
+
 NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings) {
   NodeTable t;
   t.nets = static_cast<uint32_t>(k.m.nets.size());
@@ -1452,7 +1510,7 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
   std::string planGap = amirKernelGap(m), cfgGap = cfgKernelGap(m, o.skipSysTasks);
   if (planGap.empty()) {
     KernelPlan k = prepareKernel(m, o, t);
-    if (k.m.body.blocks.size() == 1) {
+    if (k.m.body.blocks.size() == 1 && !be::hasIntegerArithmetic(k.m)) {
       printKernelPlan(k.m, k.bt, k.packs, strings, out);
       if (k.nodes.ok && m.flows.empty()) {
         printNodeForm(k, strings, out);
@@ -1463,7 +1521,7 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
       out += describeCfgNodeForm(m, strings);
       return {};
     }
-    planGap = "analog control flow that cannot be if-converted (loops)";
+    planGap = k.m.body.blocks.size() == 1 ? "integer `**`" : "analog control flow that cannot be if-converted (loops)";
   }
   if (!cfgGap.empty()) return "code generation for " + cfgGap;
   printAmir(m, strings, out);
@@ -1488,6 +1546,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     const bool osdi = o.emit == EmitKind::Osdi;
     if (osdi && in.digital) return unsupported("an OSDI device from a module with digital processes");
     AnalogPart analog;
+    std::vector<std::string> textDefaults;
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
@@ -1502,13 +1561,21 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       analog.hir = in.hir;
       analog.abstol = &in.abstol;
       analog.nodeset = &in.nodeset;
+      for (uint32_t i = 0; i < in.analog->params.size(); ++i) {
+        const HParam* hp = in.hir && i < in.hir->params.size() ? &in.hir->params[i] : nullptr;
+        textDefaults.push_back(hp && hp->value.type == Type::String ? std::string(strings.str(hp->value.s)) : std::string());
+      }
+      // The parameter set-up code: dependent defaults and range checks at run time. A
+      // module whose set-up code needs more than the card keeps its constant defaults.
+      if (!in.analog->setup.empty())
+        if (auto fn = emitCfgSetupKernel(x, in.analog->setup[0], name)) analog.paramSetup = *fn;
       analog.needsEnv = cfgNeedsEnv(*in.analog, o.skipSysTasks);
       std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks);
       bool planned = planGap.empty();
       if (planned) {
         k = prepareKernel(*in.analog, o, t);
         if (!k.error.empty()) return failed(k.error);
-        planned = k.m.body.blocks.size() == 1;
+        planned = k.m.body.blocks.size() == 1 && !hasIntegerArithmetic(k.m);
       }
       const bool plannedNodes = planned && k.nodes.ok && in.analog->flows.empty();
       if (!planned && !cfgGap.empty()) return unsupported("code generation for " + cfgGap);
@@ -1546,7 +1613,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           analog.nodesBatch = nodesBatch.fn;
         }
       } else if (cfgGap.empty()) {
-        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi);
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults);
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;
@@ -1556,7 +1623,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       // The point form, for a runner that integrates in time itself (executables).
       if (cfgGap.empty() && !osdi && (o.pointKernel || o.emit == EmitKind::Executable)) {
-        auto point = emitCfgPointKernel(x, *in.analog, name);
+        auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults);
         if (!point) return failed("the point kernel: " + point.error());
         analog.point = *point;
         analog.pointState = cfgPointState(*in.analog);

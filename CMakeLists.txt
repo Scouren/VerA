@@ -152,9 +152,9 @@ add_dependencies(vams vamstb vamssim)
 # the four-state operators (src/base/logic.cpp) and the expression evaluator and system
 # task table of the elaborated design (src/elab/eval.cpp, systf.cpp) as sources of its own.
 add_library(vamsdig STATIC runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp
-            runtime/vams_dig_main.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp)
+            runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp)
 target_include_directories(vamsdig PRIVATE include runtime)
-set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
 add_dependencies(vams vamsdig vamssim)
 target_sources(vams PRIVATE runtime/vams_dig_image.cpp)   # the compiler writes the image
 target_include_directories(vams PRIVATE runtime)

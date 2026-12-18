@@ -217,7 +217,7 @@ void image(A& a, Image& m) {
   f(m.lvals, m.codes, m.eventControls, m.assigns, m.drivers, m.gates, m.messages, m.gateNames, m.processCode, m.processScope);
   f(m.switches, m.objSwitches, m.paths, m.portPaths, m.timingChecks, m.netDelays, m.watchers, m.objDrivers, m.settleFirst);
   f(m.nodeText, m.printTimescale, m.eventBudget, m.errorLimit, m.inputName, m.sourceDir, m.plusargs, m.diagSites, m.noSite);
-  f(m.compiled, m.compiledErrors, m.compiledWarnings);
+  f(m.compiled, m.compiledErrors, m.compiledWarnings, m.mixed, m.prefix);
 }
 
 }  // namespace

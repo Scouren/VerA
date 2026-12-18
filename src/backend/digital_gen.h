@@ -10,12 +10,25 @@
 
 namespace vams {
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 }
 
 namespace vams::be {
 // One object file: a state machine per body, a function per compiled continuous
 // assignment and event expression, the image, `vd_program` and `main`.
-ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& options, const TargetInfo& target, IrDump dump);
+// A model of the device contract library (vams_digital, ABI 6): its top module's ports.
+struct DigitalModelSpec {
+  std::string name;
+  double tick = 1e-9;
+  std::vector<std::string> portNames;
+  std::vector<uint32_t> portWidth, portDecl;
+  std::vector<uint8_t> portDir;
+  const StringInterner* strings = nullptr;
+};
+// `model`: a library model (vams_model_<name>); else `programName` null: a program with
+// `main`; else the vd_program is that exported global (a mixed design's digital half).
+ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& options, const TargetInfo& target, IrDump dump, const char* programName,
+                                 const DigitalModelSpec* model = nullptr);
 // Links it with libvamsdig.a and libvamssim.a.
 std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
                                                     const TargetInfo& target);

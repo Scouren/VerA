@@ -1040,7 +1040,8 @@ struct DigitalPart {
   const DigitalLayout* L = nullptr;
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
-LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut) {
+LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
+                            LLVMValueRef eventModel = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1367,7 +1368,9 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       fnOrNull(a.paramSetup),
       x.ci32(numAcDyn),
       x.ci32(numAcDynSites),
-      acDyn};
+      acDyn,
+      // ABI 6
+      eventModel ? eventModel : null};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1708,6 +1711,12 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
   return code;
 }
 
+// A model with nothing but the event-driven digital part (digital_codegen.cpp).
+LLVMValueRef be::emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital) {
+  vams_dev_layout layout{};
+  return emitDescriptor(x, name, strings, AnalogPart{}, DigitalPart{}, &layout, digital);
+}
+
 ObjectCode compileRegistry(std::span<const std::string> names, const std::string& top, const CodegenOptions& o, const TargetInfo& t, const TestbenchEmbed* tb) {
   initLlvm();
   Unit x(o, t);
@@ -1744,10 +1753,25 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       for (double v : card.values) cardValues.push_back(LLVMConstReal(x.f64, v));
     }
     auto table = [&](LLVMTypeRef ty, std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(ty, e.data(), e.size()), label); };
-    std::array<LLVMValueRef, 13> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+    LLVMValueRef mixed = null;
+    if (tb->mixed.present) {   // vams_mixed: the digital half's program and libvamsdig's entries (runtime/vams_dig_mixed.cpp)
+      const TestbenchEmbed::Mixed& mx = tb->mixed;
+      std::vector<LLVMValueRef> kind, cell, obj;
+      for (size_t i = 0; i < mx.kind.size(); ++i) kind.push_back(x.ci32(mx.kind[i])), cell.push_back(x.ci32(mx.cell[i])), obj.push_back(x.ci32(mx.obj[i]));
+      std::array<LLVMTypeRef, 1> p1{x.ptr};
+      std::array<LLVMTypeRef, 4> p3{x.ptr, x.ptr, x.i32, x.ptr};
+      LLVMValueRef program = LLVMAddGlobal(x.mod, x.i8, "vd_mixed_program");
+      LLVMValueRef sessionNew = LLVMAddFunction(x.mod, "vd_mixed_session_new", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
+      LLVMValueRef halfNew = LLVMAddFunction(x.mod, "vd_mixed_half_new", LLVMFunctionType(x.ptr, p3.data(), 4, 0));
+      LLVMValueRef sessionEnd = LLVMAddFunction(x.mod, "vd_mixed_session_end", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
+      std::array<LLVMValueRef, 9> mv{program, x.ci32(static_cast<uint32_t>(mx.kind.size())), x.ci32(mx.memoryCells), table(x.i32, kind, ".link_kind"),
+                                     table(x.i32, cell, ".link_cell"), table(x.i32, obj, ".link_obj"), sessionNew, halfNew, sessionEnd};
+      mixed = x.privateConstant(LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0), ".mixed");
+    }
+    std::array<LLVMValueRef, 14> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
                                    tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
-                                   table(x.f64, cardValues, ".card_values"), run};
+                                   table(x.f64, cardValues, ".card_values"), run, mixed};
     exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
   }
   return finish(x, IrDump::None, true);

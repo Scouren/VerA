@@ -19,22 +19,23 @@ void substitute(std::string& text, char mark, const std::string& with) {
 }  // namespace
 
 void Rt::report(uint32_t node, int severity, const std::string& text) {
+  DiagList& list = *diagList;
   if (severity >= 2) {
-    ++runErrors;
-    if (img.compiledErrors + runErrors > img.errorLimit) return;   // counted, not stored (DiagSink::commit)
+    ++list.errors;
+    if (img.compiledErrors + list.errors > img.errorLimit) return;   // counted, not stored (DiagSink::commit)
   } else if (severity == 1) {
-    ++runWarnings;
+    ++list.warnings;
   }
   auto it = node ? img.diagSites.find(node) : img.diagSites.end();
   const DiagSite& site = it != img.diagSites.end() ? it->second : img.noSite;
   CompiledDiag d;
   d.file = site.file;
   d.offset = site.offset;
-  d.seq = static_cast<uint32_t>(0x40000000u + runDiags.size());
+  d.seq = static_cast<uint32_t>(0x40000000u + list.diags.size());
   d.severity = static_cast<uint8_t>(severity);
   d.text = severity >= 2 ? site.error : site.warning;
   substitute(d.text, '\x01', text);
-  runDiags.push_back(std::move(d));
+  list.diags.push_back(std::move(d));
 }
 
 void Rt::runTimeError(uint32_t node, const std::string& what) {
@@ -45,23 +46,48 @@ void Rt::runTimeError(uint32_t node, const std::string& what) {
 void Rt::runTimeWarning(uint32_t node, const std::string& what) { report(node, 1, what); }
 
 void Rt::noProgress(uint32_t node) {
-  ++runErrors;
-  if (img.compiledErrors + runErrors > img.errorLimit) return;
+  DiagList& list = *diagList;
+  ++list.errors;
+  if (img.compiledErrors + list.errors > img.errorLimit) return;
   auto it = node ? img.diagSites.find(node) : img.diagSites.end();
   const DiagSite& site = it != img.diagSites.end() ? it->second : img.noSite;
   CompiledDiag d;
   d.file = site.file;
   d.offset = site.offset;
-  d.seq = static_cast<uint32_t>(0x40000000u + runDiags.size());
+  d.seq = static_cast<uint32_t>(0x40000000u + list.diags.size());
   d.severity = 2;
   d.text = site.noProgress;
   substitute(d.text, '\x01', std::to_string(img.eventBudget));
   substitute(d.text, '\x02', std::to_string(now));
-  runDiags.push_back(std::move(d));
+  list.diags.push_back(std::move(d));
+}
+
+// A run of a mixed design's digital half starts with its elaboration's diagnostics.
+void Rt::reportElaboration() {
+  for (const CompiledDiag& c : img.compiled) {
+    CompiledDiag d = c;
+    d.seq = static_cast<uint32_t>(0x40000000u + diagList->diags.size());
+    if (d.severity >= 2) ++diagList->errors;
+    else if (d.severity == 1) ++diagList->warnings;
+    diagList->diags.push_back(std::move(d));
+  }
+}
+
+// The digital half's diagnostics as src/mixed/run.cpp prints them: sorted, no summary.
+std::string renderSorted(std::vector<CompiledDiag> ds) {
+  std::stable_sort(ds.begin(), ds.end(), [](const CompiledDiag& a, const CompiledDiag& b) {
+    if (a.file != b.file) return a.file < b.file;
+    if (a.offset != b.offset) return a.offset < b.offset;
+    return a.seq < b.seq;
+  });
+  std::string err;
+  for (const CompiledDiag& d : ds) err += d.text;
+  return err;
 }
 
 namespace {
 std::string renderAll(const Image& img, const Rt& rt) {
+  if (img.mixed) return img.prefix + renderSorted(rt.diagList->diags);
   std::vector<const CompiledDiag*> all;
   for (const CompiledDiag& d : img.compiled) all.push_back(&d);
   for (const CompiledDiag& d : rt.runDiags) all.push_back(&d);
@@ -72,7 +98,7 @@ std::string renderAll(const Image& img, const Rt& rt) {
   });
   std::string err;
   for (const CompiledDiag* d : all) err += d->text;
-  uint32_t errors = img.compiledErrors + rt.runErrors, warnings = img.compiledWarnings + rt.runWarnings;
+  uint32_t errors = img.compiledErrors + rt.diagList->errors, warnings = img.compiledWarnings + rt.diagList->warnings;
   if (errors == 0 && warnings == 0) return err;
   auto plural = [](uint32_t n, const char* word) { return std::to_string(n) + " " + word + (n == 1 ? "" : "s"); };
   if (errors) {
@@ -93,19 +119,9 @@ std::string renderAll(const Image& img, const Rt& rt) {
 
 }  // namespace vams::vd
 
-using namespace vams;
-using namespace vams::vd;
-
-extern "C" {
-
-int vams_dig_main(const vd_program* program, int argc, char** argv) {
+vams::vd::Rt* vams::vd::makeRt(const vams::vd::vd_program* program) {
   Image img;
-  if (!img.deserialize(program->image, program->imageSize)) {
-    std::fputs("vamsc program: the design image is damaged\n", stderr);
-    return 70;
-  }
-  for (int i = 1; i < argc; ++i)
-    if (argv[i][0] == '+') img.plusargs.push_back(argv[i] + 1);
+  if (!img.deserialize(program->image, program->imageSize)) return nullptr;
   elab::Design d;
   d.exprs = img.exprs;
   d.extra = img.extra;
@@ -113,7 +129,23 @@ int vams_dig_main(const vd_program* program, int argc, char** argv) {
   d.realConsts = img.realConsts;
   d.objects = img.objects;
   d.precision = img.precision;
-  auto* rt = new Rt(std::move(img), std::move(d), program);
+  return new Rt(std::move(img), std::move(d), program);
+}
+
+using namespace vams;
+using namespace vams::vd;
+
+extern "C" {
+
+int vams_dig_main(const vd_program* program, int argc, char** argv) {
+  Rt* rt = makeRt(program);
+  if (!rt) {
+    std::fputs("vamsc program: the design image is damaged\n", stderr);
+    return 70;
+  }
+  for (int i = 1; i < argc; ++i)
+    if (argv[i][0] == '+') rt->img.plusargs.push_back(argv[i] + 1);
+  if (rt->img.mixed) rt->reportElaboration();
   int status = rt->run();
   // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.
   std::fputs(rt->out.c_str(), stdout);

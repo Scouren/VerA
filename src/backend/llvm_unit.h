@@ -149,6 +149,9 @@ struct Unit {
   }
 };
 
+// vams_model_<name> with only `digital` (ABI 6) set (llvm_codegen.cpp).
+LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital);
+
 // Verification, LLVM's optimisation pipeline, machine code (llvm_codegen.cpp).
 ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
 

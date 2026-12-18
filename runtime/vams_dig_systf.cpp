@@ -411,7 +411,7 @@ void Rt::execSysTask(const Instr& in, Thread*) {
       }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone) scope = scopes[scope].parent;
       if (name.empty()) name = scopes[scope].path;
-      out += "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n";
+      fio.toStdout("Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n");   // the transcript (Sim: `out +=`)
       return;
     }
     case Sys::Readmemb:

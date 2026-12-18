@@ -4,6 +4,7 @@
 //   source -> parse -> dig::Sim::elaborate (src/run: every compile-time check, the
 //   statements bound as instructions) -> the image (runtime/vams_dig.h) + machine code
 //   for every body (digital_codegen.cpp) -> linked with libvamsdig.a and libvamssim.a.
+#include <cmath>
 #include <filesystem>
 #include <format>
 
@@ -13,6 +14,7 @@
 #include "vams/diag/render.h"
 #include "vams/driver/compilation.h"
 #include "vams/sema/sema.h"
+#include "../mixed/mixed_impl.h"
 
 namespace vams {
 namespace {
@@ -70,10 +72,37 @@ vd::TimingCond conv(const dig::TimingCond& c) { return vd::TimingCond{c.full, c.
 
 // A diagnostic of kind `id` at `node`, rendered as `vamsc --run` renders it, with `args`
 // as its arguments (the run substitutes the marks \x01 and \x02).
-std::string renderAt(Sim& sim, const DiagContext& ctx, DiagId id, uint32_t node, std::initializer_list<std::string> args) {
+// Where diagnostics of the digital program are rendered: its own tokens, or (the digital
+// half of a split design) the source the split came from, as appendRebased does.
+struct Render {
+  DiagContext ctx;                     // what is rendered against
+  const TokenStream* own = nullptr;    // the digital program's tokens, when they are not ctx's
+  DiagSpan span(Sim& sim, uint32_t node) const {
+    DiagSpan sp = sim.span(node);
+    if (!own) return sp;
+    ResolvedSpan r = resolveSpan(sp, DiagContext{ctx.sm, own});
+    return r.valid ? DiagSpan::source(r.range) : DiagSpan{};
+  }
+  Diagnostic rebased(Diagnostic d) const {
+    if (!own) return d;
+    auto fix = [&](DiagSpan& sp) {
+      if (sp.kind != DiagSpan::Tokens && sp.kind != DiagSpan::AfterToken) return;
+      ResolvedSpan r = resolveSpan(sp, DiagContext{ctx.sm, own});
+      sp = r.valid ? DiagSpan::source(r.range) : DiagSpan{};
+    };
+    fix(d.primary.span);
+    for (Label& l : d.secondary) fix(l.span);
+    for (SubDiag& sd : d.subs) fix(sd.span);
+    for (FixIt& f : d.fixits) fix(f.span);
+    return d;
+  }
+};
+
+std::string renderAt(Sim& sim, const Render& rd, DiagId id, uint32_t node, std::initializer_list<std::string> args) {
+  const DiagContext& ctx = rd.ctx;
   DiagSink scratch;
   {
-    auto b = node ? scratch.report(id, sim.span(node)) : scratch.report(id);
+    auto b = node ? scratch.report(id, rd.span(sim, node)) : scratch.report(id);
     for (const std::string& a : args) b.arg(a);
   }
   std::string text;
@@ -82,20 +111,21 @@ std::string renderAt(Sim& sim, const DiagContext& ctx, DiagId id, uint32_t node,
   return text;
 }
 
-vd::DiagSite siteAt(Sim& sim, const DiagContext& ctx, uint32_t node, bool noProgress) {
+vd::DiagSite siteAt(Sim& sim, const Render& rd, uint32_t node, bool noProgress) {
   vd::DiagSite s;
   if (node) {
-    ResolvedSpan r = resolveSpan(sim.span(node), ctx);
-    if (r.valid) s.file = ctx.sm.fileOf(r.range.begin).v + 1, s.offset = ctx.sm.offsetOf(r.range.begin);
+    ResolvedSpan r = resolveSpan(rd.span(sim, node), rd.ctx);
+    if (r.valid) s.file = rd.ctx.sm.fileOf(r.range.begin).v + 1, s.offset = rd.ctx.sm.offsetOf(r.range.begin);
   }
-  s.error = renderAt(sim, ctx, DiagId::RunError, node, {"\x01"});
-  s.warning = renderAt(sim, ctx, DiagId::RunWarning, node, {"\x01"});
-  if (noProgress) s.noProgress = renderAt(sim, ctx, DiagId::RunNoProgress, node, {"\x01", "\x02"});
+  s.error = renderAt(sim, rd, DiagId::RunError, node, {"\x01"});
+  s.warning = renderAt(sim, rd, DiagId::RunWarning, node, {"\x01"});
+  if (noProgress) s.noProgress = renderAt(sim, rd, DiagId::RunNoProgress, node, {"\x01", "\x02"});
   return s;
 }
 
 // What the reference simulator bound, as the run time's image.
-vd::Image makeImage(Sim& sim, Compilation& c, const Options& options) {
+// `compiled`: the diagnostics of the elaboration (rendered into the image).
+vd::Image makeImage(Sim& sim, Compilation& c, const Options& options, const Render& rd, const DiagSink& compiled) {
   vd::Image m;
   elab::Design& d = sim.design;
   m.precision = d.precision;
@@ -181,12 +211,12 @@ vd::Image makeImage(Sim& sim, Compilation& c, const Options& options) {
   m.settleFirst = sim.settleFirst;
 
   // What the run time reads of the syntax: resolved here.
-  DiagContext ctx{c.sm, &c.tokens};
+  const DiagContext& ctx = rd.ctx;
   auto site = [&](uint32_t node, bool noProgress) {
     if (!node) return;
     auto it = m.diagSites.find(node);
     if (it != m.diagSites.end() && (!noProgress || !it->second.noProgress.empty())) return;
-    m.diagSites[node] = siteAt(sim, ctx, node, noProgress);
+    m.diagSites[node] = siteAt(sim, rd, node, noProgress);
   };
   for (const vd::Code& code : m.codes)
     for (const vd::Instr& in : code.ins) {
@@ -210,10 +240,11 @@ vd::Image makeImage(Sim& sim, Compilation& c, const Options& options) {
   for (const elab::Expr& e : d.exprs)
     if (e.op == elab::EOp::Call || e.op == elab::EOp::SysCall) site(e.node, false);
   for (const vd::TimingCheckRt& t : m.timingChecks) site(t.node, false);
-  m.noSite = siteAt(sim, ctx, 0, true);
+  m.noSite = siteAt(sim, rd, 0, true);
 
-  std::vector<Diagnostic> ds = c.diags.all();
-  for (const Diagnostic& dg : ds) {
+  std::vector<Diagnostic> ds = compiled.all();
+  for (const Diagnostic& original : ds) {
+    Diagnostic dg = rd.rebased(original);
     vd::CompiledDiag x;
     ResolvedSpan r = resolveSpan(dg.primary.span, ctx);
     if (r.valid) x.file = c.sm.fileOf(r.range.begin).v + 1, x.offset = c.sm.offsetOf(r.range.begin);
@@ -223,8 +254,8 @@ vd::Image makeImage(Sim& sim, Compilation& c, const Options& options) {
     renderDiagnostic(dg, ctx, render, x.text);
     m.compiled.push_back(std::move(x));
   }
-  m.compiledErrors = c.diags.errorCount();
-  m.compiledWarnings = c.diags.warningCount();
+  m.compiledErrors = compiled.errorCount();
+  m.compiledWarnings = compiled.warningCount();
   m.eventBudget = 50'000'000;
   m.errorLimit = options.diag.errorLimit;
   m.inputName = options.inputs.empty() ? std::string("<input>") : options.inputs[0];
@@ -275,7 +306,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
     renderCompilationDiagnostics(c, render, true, err);
     return 1;
   }
-  vd::Image image = makeImage(sim, c, options);
+  vd::Image image = makeImage(sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, c.diags);
 
   auto target = resolveTarget(options.codegen);
   if (!target) {
@@ -285,7 +316,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   CodegenOptions codegen = options.codegen;
   codegen.emit = EmitKind::Executable;
   IrDump dump = options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None;
-  ObjectCode obj = be::compileDigitalProgram(image, codegen, *target, dump);
+  ObjectCode obj = be::compileDigitalProgram(image, codegen, *target, dump, nullptr);
   out += obj.ir;
   if (!obj.error.empty()) {
     err += "vamsc: " + obj.error + "\n";
@@ -299,6 +330,235 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   }
   // The compiler's own warnings are the program's to print (after its transcript, as
   // `vamsc --run` prints them); nothing more is printed here.
+  return 0;
+}
+
+// ---- the device contract library (`--emit=shared|lib design.v`, vams_digital, ABI 6) ----------------
+// One model per top-level module: the design elaborated under it, its ports the host's.
+int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Options one = options;
+  one.stopAfter = Stage::Parse;
+  one.stopAfterSet = true;
+  one.dump.clear();
+  one.emit = EmitKind::None;
+  Compilation c(one);
+  runPipeline(c, nullptr);
+  RenderOptions render;
+  render.format = options.errorFormat;
+  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  if (c.diags.hasErrors()) {
+    renderCompilationDiagnostics(c, render, true, err);
+    return 1;
+  }
+  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+  DigitalRunOptions ro;
+  ro.top = options.top;
+  ro.elaborateOnly = true;
+  std::string transcript;
+  Sim first(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript);
+  if (!first.elaborate() || c.diags.hasErrors()) {
+    renderCompilationDiagnostics(c, render, true, err);
+    return 1;
+  }
+  renderCompilationDiagnostics(c, render, true, err);   // the compiler's warnings, as for any library
+  auto target = resolveTarget(options.codegen);
+  if (!target) {
+    err += "vamsc: " + target.error() + "\n";
+    return 2;
+  }
+  CodegenOptions codegen = options.codegen;
+  codegen.emit = options.emit;
+  std::vector<std::string> objects, names;
+  std::vector<std::string> tops;
+  for (uint32_t t : first.design.topScopes) tops.emplace_back(first.symText(first.design.scopes[t].moduleName));
+  for (const std::string& topName : tops) {
+    std::unique_ptr<Sim> own;
+    Sim* sim = &first;
+    DiagSink quiet(&c.options.diag);
+    if (tops.size() > 1) {   // the design under this module alone
+      DigitalRunOptions one = ro;
+      one.top = topName;
+      own = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, one, quiet, transcript);
+      if (!own->elaborate() || quiet.hasErrors()) continue;
+      sim = own.get();
+    }
+    if (sim->design.topScopes.empty()) continue;
+    uint32_t top = sim->design.topScopes[0];
+    vd::Image image = makeImage(*sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, quiet);
+    image.mixed = true;   // the library reports the run's diagnostics only
+    be::DigitalModelSpec spec;
+    spec.name = topName;
+    spec.tick = std::pow(10.0, sim->design.precision);
+    spec.strings = &c.strings;
+    auto ports = sim->design.modulePorts.find(top);
+    if (ports != sim->design.modulePorts.end())
+      for (const elab::PortInfo& p : ports->second) {
+        if (p.obj == kNone32) continue;
+        const elab::Decl& d = sim->design.objects[p.obj];
+        spec.portNames.emplace_back(sim->symText(p.name));
+        spec.portWidth.push_back(d.width);
+        spec.portDir.push_back(d.dir == elab::PortDir::Input ? 1 : d.dir == elab::PortDir::Output ? 2 : 3);
+        spec.portDecl.push_back(p.obj);
+      }
+    ObjectCode obj = be::compileDigitalProgram(image, codegen, *target, IrDump::None, nullptr, &spec);
+    if (!obj.error.empty()) {
+      err += "vamsc: " + obj.error + "\n";
+      return 70;
+    }
+    objects.push_back(std::move(obj.object));
+    names.push_back(topName);
+  }
+  if (names.empty()) {
+    err += "vamsc: no top-level module to build a model from\n";
+    return 1;
+  }
+  ObjectCode registry = compileRegistry(names, std::string(), codegen, *target);
+  if (!registry.error.empty()) {
+    err += "vamsc: " + registry.error + "\n";
+    return 1;
+  }
+  objects.push_back(std::move(registry.object));
+  std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
+  if (auto linked = linkOutput(options.emit, objects, output, codegen, *target); !linked) {
+    err += "vamsc: " + linked.error() + "\n";
+    return 1;
+  }
+  (void)out;
+  return 0;
+}
+
+// ---- the digital half of a split Verilog-AMS design (src/mixed) ----------------------------------
+namespace {
+// The digital program elaborated as src/mixed/run.cpp's DigitalAdapter elaborates it.
+std::unique_ptr<Sim> elaborateHalf(Compilation& c, DiagSink& sink, std::string& transcript) {
+  const mixed::MixedDesign& md = *c.mixed;
+  DigitalRunOptions ro;
+  ro.top = md.top;
+  ro.elaborateOnly = true;
+  std::error_code ec;
+  fs::path p = fs::absolute(c.options.inputs[0], ec);
+  if (!ec) ro.sourceDir = p.parent_path().string();
+  auto sim = std::make_unique<Sim>(md.ast, md.tokens, c.sm, c.strings, md.values, ro, sink, transcript);
+  if (!sim->elaborate() || sink.hasErrors()) return nullptr;
+  return sim;
+}
+
+vd::Image halfImage(Sim& sim, Compilation& c, const Options& options, const DiagSink& elaboration) {
+  Render rd{DiagContext{c.sm, &c.tokens}, &c.mixed->tokens};
+  vd::Image image = makeImage(sim, c, options, rd, elaboration);
+  image.mixed = true;
+  return image;
+}
+
+bool startsWith(std::string_view s, std::string_view p) { return s.substr(0, p.size()) == p; }
+}  // namespace
+
+bool mixedDigitalOnly(const Compilation& c) { return c.mixed && !c.mixed->analogModules; }
+bool mixedWithDigital(const Compilation& c) { return c.mixed && c.mixed->analogModules; }
+
+// The digital half of a split design with analog modules: its program (the object that
+// defines `vd_mixed_program`) and its links to the top model's memory cells, found by
+// name as src/mixed/run.cpp (runMixedDesign) finds them.
+bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed& tb, std::vector<std::string>& objects, std::string& err) {
+  DiagSink elaboration(&c.options.diag);
+  std::string transcript;
+  std::unique_ptr<Sim> sim = elaborateHalf(c, elaboration, transcript);
+  if (!sim) {
+    err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
+    return false;
+  }
+  size_t topModule = SIZE_MAX;
+  for (size_t i = 0; i < c.hir.modules.size(); ++i)
+    if (c.strings.str(c.hir.modules[i].name) == top) topModule = i;
+  if (topModule == SIZE_MAX) return false;
+  const AmirModule& am = c.amir.modules[topModule];
+  const mixed::MixedDesign& md = *c.mixed;
+  std::unordered_map<std::string, uint32_t> scopeByPath;
+  for (uint32_t s = 0; s < sim->design.scopes.size(); ++s) scopeByPath[sim->design.scopes[s].path] = s;
+  auto lookup = [&](const std::string& path, const std::string& name) -> uint32_t {
+    auto it = scopeByPath.find(path);
+    if (it == scopeByPath.end()) return kNone32;
+    Symbol sym = c.strings.find(name);
+    if (!sym.valid()) return kNone32;
+    const elab::Scope& s = sim->design.scopes[it->second];
+    auto e = s.names.find(sym.v);
+    if (e == s.names.end() || e->second.kind != elab::Entity::Object) return kNone32;
+    return e->second.id;
+  };
+  TestbenchEmbed::Mixed& mx = tb.mixed;
+  mx.present = true;
+  mx.memoryCells = am.memoryCells();
+  for (const AmirModule::MemoryVar& mv : am.memory) {
+    std::string full(c.strings.str(mv.name));
+    size_t dot = full.rfind('.');
+    std::string rel = dot == std::string::npos ? std::string() : full.substr(0, dot);
+    std::string base = dot == std::string::npos ? full : full.substr(dot + 1);
+    std::string path = rel.empty() ? top : top + "." + rel;
+    uint32_t kind, obj;
+    if (base.size() > 4 && base.ends_with("$mxd")) kind = 0, obj = lookup(path, base.substr(0, base.size() - 4));
+    else if (startsWith(base, "mx$f")) kind = 1, obj = lookup(path, "mx$n" + base.substr(4));
+    else if (startsWith(base, "mx$c")) kind = 4, obj = lookup(path, "mx$a" + base.substr(4));
+    else if (startsWith(base, "mx$p")) kind = 3, obj = lookup(path, "mx$v" + base.substr(4));
+    else {
+      // An analog variable a digital process reads: kept when the digital program declares
+      // it and an analog block assigns it (MixedDesign::outputs).
+      kind = 2, obj = lookup(path, base);
+      bool listed = false;
+      for (const auto& [module, names] : md.outputs)
+        for (const std::string& n : names) listed = listed || n == base;
+      if (!listed || obj == kNone32) continue;
+    }
+    mx.kind.push_back(kind);
+    mx.cell.push_back(mv.first);
+    mx.obj.push_back(obj);
+  }
+  vd::Image image = halfImage(*sim, c, options, elaboration);
+  auto target = resolveTarget(options.codegen);
+  if (!target) {
+    err += "vamsc: " + target.error() + "\n";
+    return false;
+  }
+  CodegenOptions codegen = options.codegen;
+  codegen.emit = EmitKind::Executable;
+  ObjectCode obj = be::compileDigitalProgram(image, codegen, *target, IrDump::None, "vd_mixed_program");
+  if (!obj.error.empty()) {
+    err += "vamsc: " + obj.error + "\n";
+    return false;
+  }
+  objects.push_back(std::move(obj.object));
+  return true;
+}
+
+// A split design without analog modules: the digital half alone, as a program. `prefix`:
+// what `vamsc --run` prints about the compilation before the run's own diagnostics.
+int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err) {
+  DiagSink elaboration(&c.options.diag);
+  std::string transcript;
+  std::unique_ptr<Sim> sim = elaborateHalf(c, elaboration, transcript);
+  if (!sim) {
+    err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
+    return 1;
+  }
+  vd::Image image = halfImage(*sim, c, options, elaboration);
+  image.prefix = prefix;
+  auto target = resolveTarget(options.codegen);
+  if (!target) {
+    err += "vamsc: " + target.error() + "\n";
+    return 2;
+  }
+  CodegenOptions codegen = options.codegen;
+  codegen.emit = EmitKind::Executable;
+  ObjectCode obj = be::compileDigitalProgram(image, codegen, *target, IrDump::None, nullptr);
+  if (!obj.error.empty()) {
+    err += "vamsc: " + obj.error + "\n";
+    return 70;
+  }
+  std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
+  std::vector<std::string> objects{std::move(obj.object)};
+  if (auto linked = be::linkDigitalProgram(objects, output, codegen, *target); !linked) {
+    err += "vamsc: " + linked.error() + "\n";
+    return 1;
+  }
   return 0;
 }
 

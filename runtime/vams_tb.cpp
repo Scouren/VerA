@@ -17,7 +17,11 @@
 #include <string>
 #include <vector>
 
+#include <memory>
+#include <span>
+
 #include "vams/sim/device.h"
+#include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/testbench.h"
 #include "vams_model.h"
@@ -207,6 +211,8 @@ class CompiledDevice final : public Device {
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     env_.index_name = nullptr;
+    env_.retry_at = NAN;          // a kernel without operators leaves them as they are
+    env_.breakpoint = INFINITY;
     uint32_t status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
     if (!p.tangents) r.jacobian.clear();
     vams_outcome o = vams_ctx_outcome(ctx_);
@@ -240,6 +246,11 @@ class CompiledDevice final : public Device {
     hasAccepted_ = true;
   }
 
+  // The memory cells of the point form (cfg_kernel.cpp: the state's first cells): what the
+  // next evaluation starts from, and what the last one left (AmirMachine's two memories).
+  std::span<double> accepted(uint32_t n) { return std::span<double>(prev_.data(), std::min<size_t>(n, prev_.size())); }
+  std::span<const double> evaluated(uint32_t n) const { return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size())); }
+
   void reset() override {
     std::fill(prev_.begin(), prev_.end(), 0.0);
     if (m_->state_init) std::copy_n(m_->state_init, m_->point_num_state, prev_.begin());
@@ -272,6 +283,51 @@ class CompiledDevice final : public Device {
   bool hasAccepted_ = false;
 };
 
+class CompiledCells final : public AnalogCells {
+ public:
+  CompiledCells(CompiledDevice& d, uint32_t n) : d_(d), n_(n) {}
+  std::span<double> accepted() override { return d_.accepted(n_); }
+  std::span<const double> evaluated() override { return d_.evaluated(n_); }
+
+ private:
+  CompiledDevice& d_;
+  uint32_t n_;
+};
+
+// A split Verilog-AMS design: vamssim's mixed-signal runner over the compiled device and
+// the compiled digital half, as src/mixed/run.cpp runs the interpreters.
+int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, std::string& out, std::string& err) {
+  const vams_mixed* mx = tb->mixed;
+  CompiledDevice device(m, tb);
+  CompiledCells cells(device, mx->memory_cells);
+  MixedLinks links;
+  std::vector<uint32_t> objs(mx->link_obj, mx->link_obj + mx->num_links);
+  for (uint32_t i = 0; i < mx->num_links; ++i) {
+    MixedLinks::Link l{mx->link_cell[i], i};
+    switch (mx->link_kind[i]) {
+      case 0: links.inputs.push_back(l); break;
+      case 1: links.flags.push_back(l); break;
+      case 2: links.outputs.push_back(l); break;
+      case 3: links.probes.push_back(l); break;
+      default: links.events.push_back(l); break;
+    }
+  }
+  void* session = mx->session_new(mx->program);
+  MixedOptions mo;
+  static_cast<RunOptions&>(mo) = ro;
+  bool failed = false;
+  mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
+    auto* h = static_cast<DigitalHalf*>(mx->half_new(session, objs.data(), static_cast<uint32_t>(objs.size()), &out));
+    if (!h) failed = true;
+    return std::unique_ptr<DigitalHalf>(h);
+  };
+  int status = runMixed(device, cells, links, parsed, mo, out, err);
+  char* diags = mx->session_end(session);
+  err += diags;
+  std::free(diags);
+  return failed ? 1 : status;
+}
+
 }  // namespace
 
 // `./model [--param NAME=VALUE]...`: the run of `vamsc --run model.va [--param ...]`.
@@ -291,9 +347,12 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
     ro.params.emplace_back(arg.substr(8, eq - 8), std::strtod(arg.c_str() + eq + 1, nullptr));
   }
   auto parsed = parseTestbench(tb->text);
+  if (parsed && tb->mixed) std::erase(parsed->unsupported, std::string("discipline-resolution"));   // src/mixed/run.cpp
   if (!parsed) {
     err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
     status = kRunUsage;
+  } else if (tb->mixed) {   // runMixed refuses unsupported directives itself
+    status = runMixedDesign(tb, m, *parsed, ro, out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
   } else if (tb->unsupported) {

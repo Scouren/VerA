@@ -261,6 +261,12 @@ struct Image {
   DiagSite noSite;                          // a run-time diagnostic without a location
   std::vector<CompiledDiag> compiled;
   uint32_t compiledErrors = 0, compiledWarnings = 0;
+  // The digital half of a split Verilog-AMS design (src/mixed): diagnostics are printed as
+  // `vamsc --run` prints the digital half's (src/mixed/run.cpp, flushDiags): `compiled`
+  // (its elaboration) again for every run of the half, then the run's, sorted, with no
+  // summary, after `prefix` (what the compiler printed).
+  bool mixed = false;
+  std::string prefix;
 
   std::string serialize() const;
   bool deserialize(const char* data, size_t size);
@@ -390,6 +396,7 @@ struct Rt final : elab::ExprEval {
   uint8_t& finished = hot.finished;
 
   Rt(Image&& image, elab::Design&& design, const vd_program* program);
+  ~Rt() override { delete &design; }
   Image img;
   elab::Design& design;   // the expression tables (ExprEval reads them)
   const vd_program* prog;
@@ -465,9 +472,15 @@ struct Rt final : elab::ExprEval {
     std::vector<DumpVar> vars;
   } dump;
   sim::VcdWriter vcd;
-  // run-time diagnostics: (file, offset, seq, severity, text)
-  std::vector<CompiledDiag> runDiags;
-  uint32_t runErrors = 0, runWarnings = 0;
+  // run-time diagnostics: (file, offset, seq, severity, text); several runs (a mixed
+  // design's analyses) may share one list.
+  struct DiagList {
+    std::vector<CompiledDiag> diags;
+    uint32_t errors = 0, warnings = 0;
+  };
+  DiagList ownDiags;
+  DiagList* diagList = &ownDiags;
+  std::vector<CompiledDiag>& runDiags = ownDiags.diags;
 
   uint32_t rep(uint32_t obj) const {
     while (obj < img.alias.size() && img.alias[obj] != kNone) obj = img.alias[obj];
@@ -544,6 +557,7 @@ struct Rt final : elab::ExprEval {
   void runTimeWarning(uint32_t node, const std::string& what);
   void noProgress(uint32_t node);
   void report(uint32_t node, int severity, const std::string& text);
+  void reportElaboration();
 
   // ---- system tasks and functions (vams_dig_systf.cpp) ----
   void execSysTask(const Instr& in, Thread* th);
@@ -586,6 +600,10 @@ struct Rt final : elab::ExprEval {
   void timingTimer(uint32_t id, uint64_t gen);
   void timingViolation(uint32_t id);
 };
+
+std::string renderSorted(std::vector<CompiledDiag> ds);
+// A design from its program (the image read, the expression tables set up), or null.
+Rt* makeRt(const vd_program* program);
 
 using elab::kSysTable;
 using elab::Sys;

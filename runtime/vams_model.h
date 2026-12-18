@@ -104,7 +104,10 @@
  * copy its bytes into the columns.
  *
  * A module can have both parts (Verilog-AMS); a count of zero means the part is absent
- * and its function pointers are null.
+ * and its function pointers are null. That digital part is the two-state cycle model
+ * (`--cycle-model`, DMIR). A Verilog library built by `vamsc --emit=shared design.v`
+ * has the event-driven four-state model instead: `digital` (ABI 6, vams_digital below),
+ * the design as `vamsc --run` simulates it, one model per top-level module.
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -114,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 5u
+#define VAMS_ABI_VERSION 6u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.5.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.6.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -440,6 +443,8 @@ typedef struct vams_model {
   uint32_t (*param_setup)(const double* in, const char* const* in_text, const uint8_t* given, double* P, const char** text, uint8_t* refused);
   uint32_t num_ac_dyn, num_ac_dyn_sites;
   const vams_ac_dyn* ac_dyn;              /* [num_ac_dyn] */
+  /* ABI 6 */
+  const struct vams_digital* digital;     /* null, or the event-driven digital model (below) */
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {
@@ -451,6 +456,55 @@ static inline int vams_contract_compatible(const vams_model* m) {
 
 /* An executable built from a source with a testbench (`//!` lines) runs it on its top
  * model, as `vamsc --run` does (runtime/vams_tb.cpp, libvamstb.a). */
+/* A split Verilog-AMS design (src/mixed): the digital half compiled by the digital back
+ * end (runtime/vams_dig.h, libvamsdig.a), linked to the top model's memory cells as
+ * `vamsc --run` links them (src/mixed/run.cpp). */
+/* ABI 6: a digital model compiled the event-driven, four-state way (runtime/vams_dig.h,
+ * libvamsdig.a): an instance is the design elaborated under its top-level module and
+ * simulated as `vamsc --run` simulates it (stratified event queue, IEEE 1364-2005 11).
+ * The host drives the top module's ports and advances time; values are two bit planes
+ * of (width + 63) / 64 words each, a = value, b = unknown (0 = 00, 1 = 10, z = 01, x = 11).
+ *   create              an instance before time 0 (its initial values; nothing ran yet)
+ *   set(port, a, b, at) the port takes the value at time `at` (<= now: at once, waking
+ *                       what waits on it; later: as an event at that time)
+ *   next_time(&t)       1 and the earliest time with pending events, or 0 (none, or $finish)
+ *   run_until(t)        runs every time slot at times <= t (time 0 first runs the
+ *                       initial and always constructs)
+ *   get(port, a, b)     the port's current value
+ *   transcript          what $display and friends printed so far ($fdisplay to files goes to the files)
+ *   diagnostics         the run-time diagnostics so far, rendered as vamsc renders them
+ * Times are in units of `tick` seconds (the design's simulation precision). */
+typedef struct vams_digital {
+  const void* program;          /* the design (runtime/vams_dig.h vd_program) */
+  double tick;
+  uint32_t num_ports, reserved;
+  const char* const* port_names;
+  const uint32_t* port_width;
+  const uint8_t* port_dir;      /* 1 input, 2 output, 3 inout */
+  const uint32_t* port_decl;    /* the declaration behind the port (the program's numbering) */
+  void* (*create)(const struct vams_digital* d);
+  void (*destroy)(void* inst);
+  void (*set)(void* inst, uint32_t port, const uint64_t* a, const uint64_t* b, uint64_t at);
+  void (*get)(void* inst, uint32_t port, uint64_t* a, uint64_t* b);
+  int (*next_time)(void* inst, uint64_t* t);
+  void (*run_until)(void* inst, uint64_t t);
+  uint64_t (*now)(void* inst);
+  int (*finished)(void* inst);   /* $finish ran; 3: a run-time error ended the run */
+  const char* (*transcript)(void* inst);
+  const char* (*diagnostics)(void* inst);
+} vams_digital;
+
+typedef struct vams_mixed {
+  const void* program;          /* the digital half: a vd_program */
+  uint32_t num_links, memory_cells;
+  const uint32_t* link_kind;    /* 0 a D2A value, 1 a D2A event flag, 2 an A2D value, 3 an A2D probe, 4 an A2D event */
+  const uint32_t* link_cell;    /* the analog memory cell */
+  const uint32_t* link_obj;     /* the digital declaration */
+  void* (*session_new)(const void* program);
+  void* (*half_new)(void* session, const uint32_t* objs, uint32_t n, void* out);   /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
+  char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
+} vams_mixed;
+
 typedef struct vams_testbench {
   const char* text;        /* the root source: its `//!` lines are the testbench */
   const char* input;       /* the input as named on the compiler's command line (for messages) */
@@ -468,6 +522,7 @@ typedef struct vams_testbench {
   const double* card_setting_values;
   const double* card_values;
   int (*run)(const struct vams_testbench* tb, const vams_model* m, int argc, char** argv);
+  const vams_mixed* mixed;  /* null, or the digital half of a split mixed-signal design */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

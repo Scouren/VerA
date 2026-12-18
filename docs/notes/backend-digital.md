@@ -74,6 +74,48 @@ RTLIL follows DMIR's two-state semantics.
   differs in verdict. Every one of the 783 Verilog fixtures that `--run` runs (status other
   than 1) gives byte-identical stdout, stderr and status through the program.
 
+## M3: split Verilog-AMS designs as executables
+
+`vamsc --emit=exe design.vams` of a design `--run` splits (src/mixed) prints what `--run`
+prints: vamssim's mixed-signal runner (`runMixed`, sim/mixed_runner.cpp) over the compiled
+analog device (runtime/vams_tb.cpp, as for Verilog-A testbenches) and the compiled digital
+half (`RtHalf` in runtime/vams_dig_mixed.cpp: the `DigitalHalf` of src/mixed/run.cpp's
+DigitalAdapter over `vd::Rt`).
+
+* The driver splits for `--emit=exe` as for `--run` (`mixed::wantsSplit`), and keeps the
+  digital half (`digitalHalfDropped`, `digitalOnly` refuse only libraries now).
+* `addMixedDigital` (digital_exe.cpp): the digital program elaborated as DigitalAdapter
+  elaborates it, its image (diagnostics rebased onto the source as `appendRebased` does,
+  `Image::mixed`), its code as an object defining `vd_mixed_program`, and the links: the
+  top model's memory cells by name (`d$mxd`, `mx$f`, `mx$c`, `mx$p`, outputs listed in
+  `MixedDesign::outputs`), as `runMixedDesign` finds them.
+* `vams_testbench.mixed` (vams_model.h, `vams_mixed`): the program, the links, the memory
+  cell count, and libvamsdig's entries (session, half, the session's diagnostics). Every
+  analysis gets a fresh half; their diagnostics (each half's elaboration warnings, then
+  the run's) are printed sorted after the runner's, as `flushDiags` prints them.
+* A split design without analog modules: a digital program (`buildMixedDigitalOnly`) that
+  prints the compiler's diagnostics (as `--run` does before running) then the half's.
+* vams_tb.cpp: `env.retry_at`/`breakpoint` are reset before every `eval_point` (a kernel
+  without analog operators never writes them; the mixed runner read a stale 0 as an event).
+
+Score (`run.py --filter verilog-ams/`): `--via=run` 249, `--via=exe` 250 (was 137); no
+fixture passing on `--run` fails via exe. Compiled and not interpreted:
+`verilog-ams/ch03_data_types/discrete_domain_with_natures.va` (not examined).
+
+## M4: digital models in the device contract library (ABI 6)
+
+`vamsc --emit=shared design.v` (and `--emit=lib`) builds one model per top-level module:
+`vams_model_<top>` with nothing analog and `digital` set (`vams_digital`,
+runtime/vams_model.h): the design elaborated under that module, simulated as `--run`
+simulates it (four-state, event-driven), driven by a host through the top module's ports:
+`create`, `set(port, a, b, at)` (two bit planes; at once or as an event), `run_until`,
+`next_time`, `get`, `transcript`, `diagnostics` (runtime/vams_dig_lib.cpp). ABI 6,
+`VAMS_CONTRACT_VERSION` "vamsc-contract-0.6.0" (the descriptor grew by one member).
+`vamsc-contract-host` drives it (`ports`, `set`, `run`, `next`, `get`, `transcript`,
+`diagnostics`); `tests/host/digital_counter.cv` (`.cv`: Verilog, built with `-x verilog`
+by the unit test). The two-state cycle model of DMIR (`digital_init`/`digital_eval`)
+stays for `--cycle-model`.
+
 ## Hooks in other tracks' files
 
 | File | Hook |
@@ -81,6 +123,9 @@ RTLIL follows DMIR's two-state semantics.
 | `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--emit=exe` |
 | `src/driver/compilation.cpp` | `--emit=exe` of Verilog -> `buildDigitalExecutable` (unless `--cycle-model`) |
 | `src/driver/options.cpp` | `--cycle-model` (sets `CodegenOptions::cycleModel`) |
+| `src/driver/compilation.cpp` | `--emit=shared/lib` of Verilog -> `buildDigitalLibrary`; split design without analog modules -> `buildMixedDigitalOnly`; `addMixedDigital` after `testbenchEmbed` |
+| `src/mixed/split.cpp` | `wantsSplit` splits for `--emit=exe`; `digitalOnly` / `digitalHalfDropped` do not refuse an executable |
+| `src/mixed/mixed_impl.h`, `src/mixed/run.cpp` (read only) | the back end reads `MixedDesign` and repeats `runMixedDesign`'s link naming (`addMixedDigital`): a change there needs the same change here |
 | `CMakeLists.txt` | `vamsdig` library; `runtime/vams_dig_image.cpp` also in `vams` |
 | `tools/rtlil_check.py` | builds the co-simulation model with `--cycle-model` |
 | `src/run/digital_sim.h` (read only) | the back end reads `dig::Sim`'s bound structures after `elaborate()`: a change there needs the copy in `runtime/vams_dig.h` and `conv` in `digital_exe.cpp` |

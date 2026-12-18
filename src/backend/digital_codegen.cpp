@@ -924,7 +924,8 @@ struct Gen {
 
 }  // namespace
 
-ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& options, const TargetInfo& target, IrDump dump) {
+ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& options, const TargetInfo& target, IrDump dump, const char* programName,
+                                 const DigitalModelSpec* model) {
   initLlvm();
   Unit x(options, target);
   Gen g(x, image);
@@ -948,7 +949,37 @@ ObjectCode compileDigitalProgram(const vd::Image& image, const CodegenOptions& o
   LLVMTypeRef progFields[] = {x.ptr, x.i64, x.i32, x.ptr, x.i32, x.ptr};
   LLVMTypeRef progTy = LLVMStructTypeInContext(x.c, progFields, 6, 0);
   LLVMValueRef progVals[] = {blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable};
-  LLVMValueRef prog = x.privateConstant(LLVMConstStructInContext(x.c, progVals, 6, 0), "vd_program");
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 6, 0);
+  if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
+    LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
+    std::vector<LLVMValueRef> names, widths, dirs, decls;
+    for (size_t i = 0; i < model->portNames.size(); ++i) {
+      names.push_back(x.cstring(model->portNames[i]));
+      widths.push_back(x.ci32(model->portWidth[i]));
+      dirs.push_back(LLVMConstInt(x.i8, model->portDir[i], 0));
+      decls.push_back(x.ci32(model->portDecl[i]));
+    }
+    LLVMValueRef null = LLVMConstNull(x.ptr);
+    auto table = [&](LLVMTypeRef ty, std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(ty, e.data(), e.size()), label); };
+    auto fn = [&](const char* name) {   // libvamsdig.a (runtime/vams_dig_lib.cpp); the types do not matter to a pointer
+      LLVMValueRef f = LLVMGetNamedFunction(x.mod, name);
+      return f ? f : LLVMAddFunction(x.mod, name, LLVMFunctionType(x.voidTy, nullptr, 0, 0));
+    };
+    std::vector<LLVMValueRef> fields{prog, LLVMConstReal(x.f64, model->tick), x.ci32(static_cast<uint32_t>(names.size())), x.ci32(0), table(x.ptr, names, ".port_names"),
+                                     table(x.i32, widths, ".port_width"), table(x.i8, dirs, ".port_dir"), table(x.i32, decls, ".port_decl"),
+                                     fn("vd_lib_create"), fn("vd_lib_destroy"), fn("vd_lib_set"), fn("vd_lib_get"), fn("vd_lib_next_time"), fn("vd_lib_run_until"),
+                                     fn("vd_lib_now"), fn("vd_lib_finished"), fn("vd_lib_transcript"), fn("vd_lib_diagnostics")};
+    LLVMValueRef digital = x.privateConstant(LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0), ".digital");
+    emitDigitalDescriptor(x, model->name, *model->strings, digital);
+    return finish(x, dump, true);
+  }
+  if (programName) {   // the digital half of a mixed design: the testbench's vams_mixed refers to it
+    LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(progInit), programName);
+    LLVMSetInitializer(g, progInit);
+    LLVMSetGlobalConstant(g, 1);
+    return finish(x, dump, true);
+  }
+  LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
 
   LLVMTypeRef mainParams[] = {x.i32, x.ptr};
   LLVMValueRef mainFn = LLVMAddFunction(x.mod, "main", LLVMFunctionType(x.i32, mainParams, 2, 0));

@@ -83,9 +83,9 @@ $CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
 ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o"
 # the run time of compiled digital Verilog (runtime/vams_dig.h)
 digobjs=""
-for src in runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp runtime/vams_dig_main.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp; do
+for src in runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp; do
   obj="$out/obj/dig_$(basename "$src" .cpp).o"
-  $CXX $FLAGS -Iruntime -c "$src" -o "$obj"
+  $CXX $FLAGS -Iruntime -fPIC -c "$src" -o "$obj"
   digobjs="$digobjs $obj"
 done
 rm -f "$out/libvamsdig.a"

@@ -52,7 +52,7 @@ std::string usageText() {
       "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
-      "  --cycle-model          --emit=exe of Verilog: the two-state cycle model (inputs per step on the command line)\n"
+      "  --cycle-model          --emit=exe/shared/lib of Verilog: the two-state cycle model of DMIR (RTLIL co-simulation)\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
       "                         branch flows, memory variables, loops) for modules that have the other kernels\n"
       "  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)\n"

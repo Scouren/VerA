@@ -54,7 +54,7 @@ struct CodegenOptions {
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
-  bool cycleModel = false;       // --cycle-model: `--emit=exe` of Verilog builds the two-state cycle model of DMIR (RTLIL co-simulation)
+  bool cycleModel = false;       // --cycle-model: `--emit=exe/shared/lib` of Verilog build the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
@@ -161,6 +161,13 @@ struct TestbenchEmbed {
     std::vector<double> values;   // every parameter
   };
   std::vector<Card> cards;
+  // A split Verilog-AMS design: the links of the digital half (vams_mixed); its program is
+  // the object that defines `vd_mixed_program` (src/backend/digital_exe.cpp).
+  struct Mixed {
+    bool present = false;
+    uint32_t memoryCells = 0;
+    std::vector<uint32_t> kind, cell, obj;
+  } mixed;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top
 // and, with a testbench, vams_top_testbench.
@@ -176,6 +183,17 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
 // a program that prints what `vamsc --run` prints. Returns the driver's exit status.
 struct Options;
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+// `--emit=shared|lib` of a Verilog design: one event-driven digital model per top module
+// (vams_digital, runtime/vams_model.h ABI 6).
+int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+// The digital half of a split Verilog-AMS design (src/mixed) in an executable: with analog
+// modules, its program object and the links the testbench embeds; without, a program of
+// its own (`prefix`: the compiler's diagnostics as `vamsc --run` prints them first).
+struct Compilation;
+bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed& tb, std::vector<std::string>& objects, std::string& err);
+int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err);
+bool mixedDigitalOnly(const Compilation& c);    // split, nothing analog
+bool mixedWithDigital(const Compilation& c);    // split, with analog modules (the runner runs the digital half, empty or not)
 
 std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects, const std::string& output,
                                             const CodegenOptions& options, const TargetInfo& target);

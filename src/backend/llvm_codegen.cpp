@@ -1036,6 +1036,8 @@ struct AnalogPart {
   const AmirModule* source = nullptr;   // the module as lowered: names, counts, defaults
   const NodeTable* nodeTable = nullptr; // the node form, from the plan or from the CFG kernels; null without one
   LLVMValueRef point = nullptr, smallSignal = nullptr;   // eval_point, eval_small_signal
+  LLVMValueRef noise = nullptr;                          // eval_noise (with noisePlan), or null
+  NoisePlan noisePlan;
   uint32_t pointState = 0;
   bool needsEnv = false;   // the CFG kernels call the run-time library
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
@@ -1384,6 +1386,31 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       eventModel ? eventModel : null,
       // ABI 10
       fnOrNull(a.smallSignal)};
+  {   // ABI 11: the noise generators (cfgNoisePlan) and eval_noise
+    const NoisePlan& np = a.noisePlan;
+    auto record = [&](std::initializer_list<LLVMValueRef> v) {
+      std::vector<LLVMValueRef> f(v);
+      return LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0);
+    };
+    std::vector<LLVMValueRef> gens, sites;
+    if (a.noise) {
+      for (const NoisePlan::Gen& g : np.gens) gens.push_back(record({x.cstring(g.row), x.cstring(g.col), x.ci32(g.key), x.ci32(g.source)}));
+      for (const NoisePlan::Site& st : np.sites) {
+        std::vector<LLVMValueRef> bytes;
+        for (uint8_t v : st.isString) bytes.push_back(LLVMConstInt(x.i8, v, 0));
+        LLVMValueRef kinds = bytes.empty() ? null : x.privateConstant(LLVMConstArray2(x.i8, bytes.data(), bytes.size()), ".noise_cell_string");
+        sites.push_back(record({x.ci32(st.kind), x.ci32(st.firstCell), x.ci32(static_cast<uint32_t>(st.isString.size())), x.ci32(0), kinds}));
+      }
+    }
+    auto table = [&](std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(e[0]), e.data(), e.size()), label); };
+    fields.push_back(x.ci32(a.noise ? static_cast<uint32_t>(np.gens.size()) : 0));
+    fields.push_back(x.ci32(a.noise ? static_cast<uint32_t>(np.keys.size()) : 0));
+    fields.push_back(x.ci32(a.noise ? static_cast<uint32_t>(np.sites.size()) : 0));
+    fields.push_back(x.ci32(a.noise ? np.cells : 0));
+    fields.push_back(table(gens, ".noise_gens"));
+    fields.push_back(table(sites, ".noise_sites"));
+    fields.push_back(fnOrNull(a.noise));
+  }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1703,8 +1730,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
   std::vector<OsdiModel> osdiModels;
   for (const ModelInput& in : models) {
     std::string name(strings.str(in.name()));
-    auto failed = [&](const std::string& why) { return ObjectCode{{}, {}, "module `" + name + "`: " + why, {}, {}}; };
-    auto unsupported = [&](const std::string& what) { return ObjectCode{{}, {}, {}, what + " (module `" + name + "`)", {}}; };
+    auto failed = [&](const std::string& why) { return ObjectCode{{}, {}, "module `" + name + "`: " + why, {}, {}, {}}; };
+    auto unsupported = [&](const std::string& what) { return ObjectCode{{}, {}, {}, what + " (module `" + name + "`)", {}, {}}; };
     // An OSDI library publishes the node form only; a module without one cannot be an
     // OSDI device (yet), and neither can one with a digital part (that needs bridges
     // between the two domains).
@@ -1808,6 +1835,16 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         auto ss = emitCfgSmallSignalKernel(x, *in.analog, name, textDefaults, strings);
         if (!ss) return failed("the small-signal kernel: " + ss.error());
         analog.smallSignal = *ss;
+      }
+      // The noise generators (Device::noise): eval_noise, in every kind of output.
+      if (pointGap.empty()) {
+        NoisePlan np = cfgNoisePlan(*in.analog, strings);
+        if (!np.empty()) {
+          auto nf = emitCfgNoiseKernel(x, *in.analog, name, textDefaults, strings, np);
+          if (!nf) return failed("the noise kernel: " + nf.error());
+          analog.noise = *nf;
+          analog.noisePlan = std::move(np);
+        }
       }
     }
     DigitalPart digital;

@@ -9,6 +9,7 @@
 // (vams_env): one context, two states per operator site, the instance state.
 //
 // Only the standard library, vamssim and the two runtime headers: no compiler code.
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -62,6 +63,130 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
   std::string shown = params[i].type == DeviceParam::Integer ? std::to_string(static_cast<long long>(v)) : formatShortest(v);
   return "error[VA0403]: value " + shown + " of parameter `" + params[i].name + "` is outside its declared range " + ((r.flags & VAMS_PARAM_LO_INCLUSIVE) ? "[" : "(") +
          formatShortest(r.lo) + ":" + formatShortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
+}
+
+// A noise_table file (LRM 4.6.4.3; AmirDevice::readNoiseTable): (frequency, power) pairs of
+// numbers separated by white space or commas; `#` starts a comment to the end of the line.
+static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why) {
+  FILE* f = std::fopen(file.c_str(), "r");
+  if (!f) {
+    why = "the noise_table file `" + file + "` (it cannot be opened)";
+    return false;
+  }
+  std::string text;
+  char buf[4096];
+  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+  std::fclose(f);
+  std::vector<double> nums;
+  size_t at = 0;
+  while (at < text.size()) {
+    char ch = text[at];
+    if (ch == '#') {
+      while (at < text.size() && text[at] != '\n') ++at;
+      continue;
+    }
+    if (std::isspace(static_cast<unsigned char>(ch)) || ch == ',') {
+      ++at;
+      continue;
+    }
+    size_t end = at;
+    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' && text[end] != ',') ++end;
+    double v = 0.0;
+    if (!parseTbNumber(std::string_view(text).substr(at, end - at), v)) {
+      why = "the noise_table file `" + file + "` (`" + text.substr(at, end - at) + "` is not a number)";
+      return false;
+    }
+    nums.push_back(v);
+    at = end;
+  }
+  if (nums.size() % 2) {
+    why = "the noise_table file `" + file + "` (an odd count of numbers)";
+    return false;
+  }
+  for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
+  return true;
+}
+
+// As AmirDevice::noise (src/run/amir_device.cpp) computes the values: the coefficient of a
+// generator is what its branch's contributions change by when its source is probed.
+bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why) {
+  out.clear();
+  if (m->abi_version < 11u || m->num_noise_gens == 0) return true;   // no noise call reaches a branch
+  if (!m->eval_noise) {
+    why = "noise generators of a compiled model without a point form";
+    return false;
+  }
+  const uint32_t K = m->num_noise_keys, S = m->num_noise_sites, C = m->num_noise_cells;
+  struct Run {
+    std::vector<double> sums, args;
+    std::vector<std::string> texts;   // per cell: a string argument's text (read before the next run)
+  };
+  auto run = [&](int32_t k, Run& r) {
+    r.sums.assign(K ? K : 1, 0.0);
+    r.args.assign(2 * size_t(C) + 1, 0.0);
+    if (!probe(k, r.sums.data(), r.args.data())) return false;
+    r.texts.assign(C, std::string());
+    for (uint32_t s = 0; s < S; ++s) {
+      const vams_noise_site& site = m->noise_sites[s];
+      for (uint32_t c = 0; c < site.num_cells; ++c) {
+        if (!site.is_string || !site.is_string[c]) continue;
+        size_t at = 2 * size_t(site.first_cell + c);
+        uint64_t bits;
+        std::memcpy(&bits, &r.args[at], sizeof bits);
+        const char* p = reinterpret_cast<const char*>(static_cast<uintptr_t>(bits));
+        size_t len = static_cast<size_t>(r.args[at + 1]);
+        r.texts[site.first_cell + c] = p ? std::string(p, len) : std::string();
+      }
+    }
+    return true;
+  };
+  Run base;
+  std::vector<Run> probed(S);
+  bool ok = run(-1, base);
+  for (uint32_t k = 0; ok && k < S; ++k) ok = run(static_cast<int32_t>(k), probed[k]);
+  if (!ok) {
+    why = "an evaluation at the operating point";
+    return false;
+  }
+  for (uint32_t i = 0; i < m->num_noise_gens; ++i) {
+    const vams_noise_gen& gi = m->noise_gens[i];
+    const vams_noise_site& site = m->noise_sites[gi.source];
+    const Run& r = probed[gi.source];
+    auto num = [&](uint32_t a) { return a < site.num_cells ? r.args[2 * size_t(site.first_cell + a)] : 0.0; };
+    auto text = [&](uint32_t a) { return a < site.num_cells ? r.texts[site.first_cell + a] : std::string(); };
+    auto isString = [&](uint32_t a) { return a < site.num_cells && site.is_string && site.is_string[a]; };
+    NoiseGen g;
+    g.coeff = r.sums[gi.key] - base.sums[gi.key];
+    double c2 = g.coeff * g.coeff;
+    g.row = gi.row;
+    g.col = gi.col;
+    g.source = gi.source;
+    if (site.kind == VAMS_NOISE_SITE_TABLE || site.kind == VAMS_NOISE_SITE_TABLE_LOG) {   // (name, file | f0, p0, f1, p1, ...)
+      g.kind = "table";
+      g.name = text(0);
+      g.logTable = site.kind == VAMS_NOISE_SITE_TABLE_LOG;
+      std::vector<std::pair<double, double>> points;
+      if (site.num_cells == 2 && isString(1)) {
+        if (!readNoiseTable(text(1), points, why)) return false;
+      } else {
+        for (uint32_t a = 1; a + 1 < site.num_cells; a += 2) points.emplace_back(num(a), num(a + 1));
+      }
+      std::ranges::sort(points, {}, &std::pair<double, double>::first);
+      for (auto& pt : points) pt.second *= c2;
+      g.points = std::move(points);
+    } else if (site.kind == VAMS_NOISE_SITE_FLICKER) {   // (power, exponent [, name])
+      g.kind = "flicker";
+      g.flicker = c2 * num(0);
+      g.ef = num(1);
+      g.name = site.num_cells > 2 ? text(2) : std::string();
+    } else {   // (power [, name])
+      g.kind = "thermal";
+      g.white = c2 * num(0);
+      g.name = site.num_cells > 1 ? text(1) : std::string();
+    }
+    out.push_back(std::move(g));
+  }
+  return true;
 }
 
 }  // namespace vams::tb
@@ -292,6 +417,36 @@ class CompiledDevice final : public Device {
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");
     if (!ss) tEval_ = p.abstime;
+  }
+
+  bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
+    step_.abstime = p.abstime;
+    step_.dt = p.dt;
+    step_.t_accepted = tAccepted_;
+    step_.temperature = p.temperature;
+    step_.has_accepted = hasAccepted_;
+    step_.initial_step = p.initialStep;
+    step_.final_step = p.finalStep;
+    step_.analysis = static_cast<uint8_t>(p.analysis);
+    step_.iteration = p.iteration;
+    std::vector<double> x(p.x.begin(), p.x.end());
+    x.resize(U_, 0.0);
+    std::vector<double> res(U_ + 1, 0.0), jac(size_t(U_) * U_ + 1, 0.0), scratch(next_.size() + 1, 0.0);
+    auto probe = [&](int32_t k, double* sums, double* args) {
+      env_.index_name = nullptr;
+      env_.retry_at = NAN;
+      env_.breakpoint = INFINITY;
+      uint32_t status = m_->eval_noise(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), scratch.data(), res.data(), jac.data(), &env_, k, sums, args);
+      return !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) && vams_ctx_failure(ctx_).len == 0;
+    };
+    std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});   // the operator sites are read, not changed
+    for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
+    bool ok = tb::compiledNoise(m_, probe, out, why);
+    for (size_t k = 0; k < keep.size(); ++k) {
+      vams_op_state_copy(&nextOps_[k], &keep[k]);
+      vams_op_state_free(&keep[k]);
+    }
+    return ok;
   }
 
   void accept() override {

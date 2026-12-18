@@ -46,6 +46,7 @@ size_t instructionCount(LLVMValueRef f) {
 constexpr uint64_t kStackFrame = 64 * 1024;   // a larger frame comes from the heap
 
 struct Splitter {
+  Splitter(Unit& u, LLVMTargetDataRef t) : x(u), td(t) {}
   Unit& x;
   LLVMTargetDataRef td;
   LLVMValueRef F = nullptr;
@@ -226,7 +227,7 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t c
     if (LLVMGetFirstBasicBlock(f) && instructionCount(f) > limit) big.push_back(f);
   size_t parts = 0;
   for (LLVMValueRef f : big) {
-    Splitter s{x, td};
+    Splitter s(x, td);
     s.F = f;
     size_t len = 0;
     const char* n = LLVMGetValueName2(f, &len);

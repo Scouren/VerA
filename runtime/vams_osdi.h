@@ -126,6 +126,17 @@ typedef struct vams_osdi_module {
  * not call it leaves the context to the library's unload and the histories to leak. */
 #define VAMS_OSDI_RELEASE_ID 0xFFFFFFFFu
 #define VAMS_OSDI_ACCESS_RELEASE 0x80000000u
+/* vamsc's extension of OSDI 0.4 for the noise generators (Device::noise; OSDI's load_noise
+ * gives densities only): access(inst, model, VAMS_OSDI_NOISE_ID, VAMS_OSDI_ACCESS_NOISE)
+ * returns a vams_osdi_noise (valid in the calling thread until its next such call): the
+ * module's vams_model (its noise_gens, noise_sites) and the contract's noise_probe for the
+ * instance (x: the point form's unknowns, the first num_nets + num_flows nodes). */
+#define VAMS_OSDI_NOISE_ID 0xFFFFFFFEu
+#define VAMS_OSDI_ACCESS_NOISE 0x40000000u
+typedef struct vams_osdi_noise {
+  const vams_model* model;
+  void* dev; /* the contract instance inside the OSDI instance */
+} vams_osdi_noise;
 #define VAMS_OSDI_CALC_ALL 1u /* --osdi-calc=all: eval ignores the CALC_* flags and always computes everything */
 
 /* The callbacks of OsdiDescriptor with the module in front (vams_osdi.c). */

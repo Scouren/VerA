@@ -156,6 +156,13 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
     if (dev && dev->m) m->contract->instance_free(dev);
     return NULL;
   }
+  if (id == VAMS_OSDI_NOISE_ID && flags == VAMS_OSDI_ACCESS_NOISE) { /* vamsc's extension (vams_osdi.h) */
+    static _Thread_local vams_osdi_noise ext;
+    if (!inst) return NULL;
+    ext.model = m;
+    ext.dev = dev_of(mod, inst);
+    return &ext;
+  }
   if (id == n || (id < n && (flags & ACCESS_FLAG_INSTANCE))) { /* the instance's own value; $mfactor exists only there */
     if (!inst) return NULL;
     if (set) AT(uint8_t, inst, l->inst_given)[id] = 1;

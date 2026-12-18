@@ -657,6 +657,46 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   return status;
 }
 
+/* The noise generators' values around x (vams_model.eval_noise through the instance's card,
+ * state and context): nothing is committed, the memory cells go to a scratch copy. */
+static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args) {
+  vams_dev_instance* d = (vams_dev_instance*)inst;
+  const vams_model* m = d->m;
+  if (!d->ready || m->abi_version < 11u || !m->eval_noise) return VAMS_STATUS_FATAL;
+  vams_dev_layout l = inst_layout(d);
+  vams_step* s = &d->step;
+  s->abstime = sim.t;
+  s->dt = 0.0;
+  s->t_accepted = d->t_accepted;
+  s->temperature = d->temperature;
+  s->has_accepted = (uint8_t)d->has_accepted;
+  s->initial_step = sim.initial_step;
+  s->final_step = sim.final_step;
+  s->analysis = sim.kind;
+  s->iteration = (int32_t)sim.iteration;
+  vams_env* e = d->ctx ? &d->env : NULL;
+  if (d->ctx) {
+    e->index_name = NULL;
+    e->retry_at = NAN;
+    e->breakpoint = INFINITY;
+  }
+  const uint32_t U = m->num_nets + m->num_flows, cells = (m->num_state > m->point_num_state ? m->num_state : m->point_num_state) + 1;
+  double* next = (double*)calloc(cells, sizeof(double));
+  double* res = (double*)calloc(U ? U : 1, sizeof(double));
+  double* jac = (double*)calloc((size_t)U * U + 1, sizeof(double));
+  if (!next || !res || !jac) {
+    free(next), free(res), free(jac);
+    return VAMS_STATUS_FATAL;
+  }
+  const double* row = AT(double, d, l.inst_row);
+  const double* prev = AT(double, d, l.inst_prev);
+  uint32_t status = m->eval_noise(x, row, d->temperature, sim.t, 0.0, 0, prev, next, res, jac, e, probe, sums, args);
+  free(next), free(res), free(jac);
+  if (status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) status |= VAMS_STATUS_FATAL;
+  if (d->ctx && vams_ctx_failure(d->ctx).len) status |= VAMS_STATUS_FATAL;
+  return status;
+}
+
 static void limit_rhs(const void* inst, double* resist, double* react) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   if (resist) memcpy(resist, d->env.lim_rhs, 8u * d->m->num_nodes);
@@ -831,7 +871,7 @@ const vams_contract vams_dev_contract = {
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
     noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
     instance_rebind, set_where,  eval_text,       retry_at,          state,
-    small_signal,
+    small_signal,  noise_probe,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */

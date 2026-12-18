@@ -51,6 +51,8 @@
 // EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
+#include <cctype>
+#include <functional>
 #include <bit>
 #include <cmath>
 #include <map>
@@ -1105,15 +1107,18 @@ class CfgFn {
   // contract is a struct of arrays, element k of this instance at k * stride + lane (two
   // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
   // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
-  CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name, bool lanes = false)
+  // `noise`: eval_noise (the point form probing the noise calls of the plan).
+  CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name, bool lanes = false,
+        const NoisePlan* noise = nullptr)
       : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()),
-        lanes_(lanes) {
+        lanes_(lanes), noise_(noise) {
     std::vector<LLVMTypeRef> params;
     if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     if (lanes_) params.insert(params.end(), {x.i64, x.i64});
+    if (noise_) params.insert(params.end(), {x.i32, x.ptr, x.ptr});   // probe, sums, args
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
     if (lanes_) {
       LLVMSetLinkage(fn, LLVMInternalLinkage);
@@ -1146,6 +1151,11 @@ class CfgFn {
       RES = LLVMGetParam(fn, p++);
       JR = LLVMGetParam(fn, p++);
       env = LLVMGetParam(fn, p++);
+      if (noise_) {
+        noiseProbe_ = LLVMGetParam(fn, p++);
+        noiseSums_ = LLVMGetParam(fn, p++);
+        noiseArgs_ = LLVMGetParam(fn, p++);
+      }
     } else {
       X = LLVMGetParam(fn, p++);
       P = LLVMGetParam(fn, p++);
@@ -1219,7 +1229,7 @@ class CfgFn {
     }
     store(x.ci32(0), passes);
     LLVMBuildStore(b, x.ci64(0), steps_);
-    if (point() && !ss() && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
+    if (point() && !ss() && !noise_ && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
       copy(next, H_, prev, H_, m.numStates);
       storeAt(one, next, H_ + m.numStates);   // "a point was accepted": true once this one is
     }
@@ -1989,6 +1999,10 @@ class CfgFn {
     const AOp op = static_cast<AOp>(in.op);
     const bool real = in.type == Type::Real;
     if (in.type == Type::Long && longArith(i, in)) return;
+    if (noise_ && noise_->keyOf[i] != kNone32) {   // eval_noise: what the contributions to each generator's branch add up to
+      LLVMValueRef ptr = atDynamic(noiseSums_, x.ci64(noise_->keyOf[i]));
+      store(fadd(load(ptr), value(i, in.c)), ptr);
+    }
     switch (op) {
       case AOp::Phi:
       case AOp::Br:
@@ -2042,7 +2056,10 @@ class CfgFn {
         else lin(i, in.b, r.dx ? r.dx : zero, in.c, r.dy ? r.dy : zero);
         return;
       }
-      case AOp::CallN: return callN(i, in);
+      case AOp::CallN:
+        callN(i, in);
+        if (noise_ && noise_->sourceOf[i] != kNone32) noiseSite(i, in);
+        return;
       case AOp::Arg:
         if (in.a == kNone32) {   // an omitted argument
           val_[i] = zero;
@@ -2686,6 +2703,10 @@ class CfgFn {
       }
       return;
     }
+    if (noise_) {   // eval_noise: at an operating point (the runner's dt is 0), no history read or written
+      val_[i] = zero;
+      return;
+    }
     if (ss()) {   // j omega times the operand (nothing in the static part): no value, no history
       val_[i] = zero;
       acGain(i, in.a, zero, select(LLVMBuildICmp(b, LLVMIntEQ, mode_, x.ci32(1), ""), dt, zero));
@@ -2700,6 +2721,25 @@ class CfgFn {
     tangents(i, [&](uint32_t u) { return select(stepping, fmul(k, tangent(in.a, u)), zero); });
   }
 
+  // eval_noise at a noise call: 1 when it is the probed source (AmirMachine::noiseProbe),
+  // else its large-signal value; its arguments go to args (a string as pointer bits and length).
+  void noiseSite(uint32_t i, const ir::Inst& in) {
+    const uint32_t k = noise_->sourceOf[i];
+    LLVMValueRef hit = LLVMBuildICmp(b, LLVMIntEQ, noiseProbe_, x.ci32(k), "");
+    val_[i] = select(hit, one, val_[i]);
+    const NoisePlan::Site& site = noise_->sites[k];
+    std::vector<uint32_t> cells = argCellsOf(m, in);
+    for (size_t j = 0; j < cells.size() && j < site.isString.size(); ++j) {
+      LLVMValueRef v = value(i, cells[j]);
+      LLVMValueRef first = atDynamic(noiseArgs_, x.ci64(2ull * (site.firstCell + j))), second = atDynamic(noiseArgs_, x.ci64(2ull * (site.firstCell + j) + 1));
+      if (LLVMTypeOf(v) == strTy) {
+        store(LLVMBuildBitCast(b, LLVMBuildPtrToInt(b, LLVMBuildExtractValue(b, v, 0, ""), x.i64, ""), x.f64, ""), first);
+        store(LLVMBuildUIToFP(b, LLVMBuildExtractValue(b, v, 1, ""), x.f64, ""), second);
+      } else {
+        store(v, first);
+      }
+    }
+  }
   void callN(uint32_t i, const ir::Inst& in) {
     Builtin bi = static_cast<Builtin>(in.a);
     std::vector<uint32_t> cells;
@@ -3192,12 +3232,14 @@ class CfgFn {
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
   bool lanes_ = false;
+  const NoisePlan* noise_ = nullptr;
   LLVMValueRef lane_ = nullptr, stride_ = nullptr;
   LLVMValueRef mode_ = nullptr;   // point form: the flags parameter (small signal: the mode)
   LLVMTypeRef strTy = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
+  LLVMValueRef noiseProbe_ = nullptr, noiseSums_ = nullptr, noiseArgs_ = nullptr;
   LLVMBasicBlockRef entry_ = nullptr;
   std::array<LLVMValueRef, 5> shared_{};
   LLVMValueRef dynCoef_ = nullptr, dynSite_ = nullptr, dynDx_ = nullptr, dynOut_ = nullptr;   // absdelay: [row][site], [site]{td, partial}, [entry]
@@ -3465,6 +3507,127 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   if (!point.error.empty()) return std::unexpected(point.error);
   if (m.body.insts.size() > kLargeBody) unoptimised(x, point.fn);
   return point.fn;
+}
+
+// The structure of the noise generators, exactly as AmirDevice::noise (src/run/amir_device.cpp)
+// finds it: each contribution, in body order, names the noise calls its value depends on,
+// left to right (through arguments, selects, phis and memory variables); a (branch, call)
+// pair is a generator, a call is a source numbered by its first appearance.
+NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings) {
+  NoisePlan plan;
+  const auto& insts = m.body.insts;
+  const uint32_t n = static_cast<uint32_t>(insts.size());
+  plan.keyOf.assign(n, kNone32);
+  plan.sourceOf.assign(n, kNone32);
+  auto isNoise = [&](uint32_t i) {
+    if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
+    Builtin b = static_cast<Builtin>(insts[i].a);
+    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable || b == Builtin::NoiseTableLog;
+  };
+  auto keyOf = [&](const ir::Inst& in) -> std::optional<NoisePlan::Key> {
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::ContribFlow: return NoisePlan::Key{true, in.a, in.b};
+      case AOp::ContribPotential: return NoisePlan::Key{false, in.a, in.b};
+      case AOp::ContribKeyed: return NoisePlan::Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
+      default: return std::nullopt;
+    }
+  };
+  struct Pair {
+    NoisePlan::Key key;
+    uint32_t site;
+  };
+  std::vector<Pair> pairs;
+  std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
+  for (uint32_t i = 0; i < n; ++i)
+    if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
+  std::vector<uint8_t> seen(n, 0);
+  for (uint32_t i = 0; i < n; ++i) {
+    std::optional<NoisePlan::Key> key = keyOf(insts[i]);
+    if (!key) continue;
+    std::fill(seen.begin(), seen.end(), 0);
+    std::function<void(uint32_t)> walk = [&](uint32_t v) {
+      if (v == kNone32 || v >= n || seen[v]) return;
+      seen[v] = 1;
+      if (isNoise(v)) {
+        if (!std::ranges::contains(plan.sources, v)) plan.sources.push_back(v);
+        if (!std::ranges::any_of(pairs, [&](const Pair& p) { return p.key == *key && p.site == v; })) pairs.push_back(Pair{*key, v});
+        return;
+      }
+      const ir::Inst& in = insts[v];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      if (static_cast<AOp>(in.op) == AOp::Load) {
+        for (uint32_t st : storesOf[in.a]) walk(insts[st].c);
+        return;
+      }
+      if (static_cast<AOp>(in.op) == AOp::Arg) {
+        walk(in.a);
+        walk(in.b);
+        return;
+      }
+      if (oi.a == ir::Operand::V) walk(in.a);
+      if (oi.b == ir::Operand::V || oi.b == ir::Operand::O) walk(in.b);
+      if (oi.c == ir::Operand::V) walk(in.c);
+    };
+    walk(insts[i].c);
+  }
+  if (plan.sources.empty()) return plan;
+  auto escape = [](std::string_view t) {
+    std::string r;
+    for (unsigned char ch : t) {
+      if (std::isalnum(ch) || ch == '_') {
+        r += static_cast<char>(ch);
+      } else {
+        char buf[4];
+        std::snprintf(buf, sizeof buf, "Z%02x", ch);
+        r += buf;
+      }
+    }
+    return r;
+  };
+  auto netName = [&](uint32_t net) { return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net])); };
+  for (const Pair& pr : pairs) {
+    auto it = std::ranges::find(plan.keys, pr.key);
+    uint32_t k = static_cast<uint32_t>(it - plan.keys.begin());
+    if (it == plan.keys.end()) plan.keys.push_back(pr.key);
+    NoisePlan::Gen g;
+    g.key = k;
+    g.source = static_cast<uint32_t>(std::ranges::find(plan.sources, pr.site) - plan.sources.begin());
+    if (pr.key.flow) {
+      g.row = escape(netName(pr.key.pos));
+      g.col = escape(netName(pr.key.neg));
+    } else {
+      g.row = g.col = escape("flow(" + netName(pr.key.pos) + (pr.key.neg == kNone32 ? std::string() : "," + netName(pr.key.neg)) + ")");
+    }
+    plan.gens.push_back(std::move(g));
+  }
+  for (uint32_t i = 0; i < n; ++i)
+    if (std::optional<NoisePlan::Key> key = keyOf(insts[i]))
+      if (auto it = std::ranges::find(plan.keys, *key); it != plan.keys.end()) plan.keyOf[i] = static_cast<uint32_t>(it - plan.keys.begin());
+  for (uint32_t k = 0; k < plan.sources.size(); ++k) {
+    const ir::Inst& call = insts[plan.sources[k]];
+    plan.sourceOf[plan.sources[k]] = k;
+    Builtin b = static_cast<Builtin>(call.a);
+    NoisePlan::Site site;
+    site.kind = b == Builtin::WhiteNoise ? VAMS_NOISE_SITE_WHITE : b == Builtin::FlickerNoise ? VAMS_NOISE_SITE_FLICKER : b == Builtin::NoiseTable ? VAMS_NOISE_SITE_TABLE
+                                                                                                                                                  : VAMS_NOISE_SITE_TABLE_LOG;
+    site.firstCell = plan.cells;
+    for (uint32_t cell : argCellsOf(m, call)) site.isString.push_back(insts[cell].type == Type::String ? 1 : 0);
+    plan.cells += static_cast<uint32_t>(site.isString.size());
+    plan.sites.push_back(std::move(site));
+  }
+  return plan;
+}
+
+std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                            const StringInterner& strings, const NoisePlan& plan) {
+  CfgDeps deps(m, false);
+  CfgFn fn(x, m, deps, nullptr, Variant::Point, name + "_eval_noise", false, &plan);
+  fn.textDefaults = textDefaults;
+  fn.strings_ = &strings;
+  fn.emit();
+  if (!fn.error.empty()) return std::unexpected(fn.error);
+  if (m.body.insts.size() > kLargeBody) unoptimised(x, fn.fn);
+  return fn.fn;
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -34,6 +35,11 @@ inline double longBits(double v) {
 }
 inline double longNumber(double slot) { return static_cast<double>(std::bit_cast<int64_t>(slot)); }
 bool readSettings(const vams_model* m, std::span<const DeviceParam> params, std::span<const ParamSetting> settings, CardValues& card, std::string& report);
+// Device::noise of a compiled model (vams_model ABI 11: noise_gens, noise_sites): the
+// generators as the interpreter's device reports them. `probe(k, sums, args)` evaluates the
+// model at the point with noise call k probed (-1: none) into sums[num_noise_keys] and
+// args[2 num_noise_cells] (zeroed by the caller); false: the evaluation failed.
+bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why);
 // "error[VA0403]: value V of parameter `p` is outside its declared range [lo:hi]", as the compiler words it.
 std::string rangeError(const vams_model* m, std::span<const DeviceParam> params, uint32_t i, double v);
 

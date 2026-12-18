@@ -273,6 +273,38 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 // defaults evaluated), refused[i] = 1 for a value outside its range.
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
+// The noise generators of a module (Device::noise, the interpreter's AmirDevice::noise):
+// their structure, fixed at compile time; eval_noise computes their values at a point.
+struct NoisePlan {
+  struct Key {
+    bool flow = false;
+    uint32_t pos = 0, neg = 0;
+    bool operator==(const Key&) const = default;
+  };
+  std::vector<Key> keys;              // the branches generators are on (sums[k] of eval_noise)
+  std::vector<uint32_t> keyOf;        // per instruction: the key a contribution adds to, or kNone32
+  std::vector<uint32_t> sources;      // the noise calls, by first appearance (the probe numbers)
+  std::vector<uint32_t> sourceOf;     // per instruction: its source number, or kNone32
+  struct Gen {
+    uint32_t key = 0, source = 0;
+    std::string row, col;             // VerA's names (Z-escaped)
+  };
+  std::vector<Gen> gens;              // in the interpreter's order
+  struct Site {
+    uint32_t kind = 0;                // VAMS_NOISE_SITE_*
+    uint32_t firstCell = 0;           // args[2 * cell]: its value (a string: pointer bits, then length)
+    std::vector<uint8_t> isString;    // per argument cell
+  };
+  std::vector<Site> sites;            // per source
+  uint32_t cells = 0;
+  bool empty() const { return sources.empty(); }
+};
+NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
+// <name>_eval_noise (vams_model.eval_noise): the point form with source `probe` 1 (the
+// others as in a large-signal evaluation), sums[k] what the contributions to key k add up
+// to, args[] the noise calls' arguments; the state is read, next is scratch.
+std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                            const StringInterner& strings, const NoisePlan& plan);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
 // instance after the other through eval_nodes (emitLaneLoop; numCache: a planned kernel's

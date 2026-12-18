@@ -523,7 +523,8 @@ struct Reader {
   void problem(ProblemKind k, size_t off, size_t len, std::string msg) {
     failed = true;
     if (keyBlock) {
-      problems.push_back(Problem{k, anchor, anchorLen, "in the cleartext of the key_block: " + msg});
+      (void)msg;   // it could quote the cleartext
+      problems.push_back(Problem{k, anchor, anchorLen, "the cleartext of the key_block is not valid: the details are withheld (IEEE 1364-2005 28.4.27)"});
       return;
     }
     problems.push_back(Problem{k, off, len, std::move(msg)});

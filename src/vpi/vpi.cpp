@@ -671,7 +671,7 @@ VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
   if (!V.valid(object, "vpi_get")) return vpiUndefined;
   Obj* o = V.obj(object);
   if (property == vpiType) return o->type;
-  if (property == vpiIsProtected) return 0;   // 26.3.5: every object has it; nothing is protected (clause 28 envelopes are refused)
+  if (property == vpiIsProtected) return V.host() ? (V.host()->protection(o) & vams::vpi::Host::kProtected) : 0;   // 26.3.5: the object is declared in a clause 28 envelope's cleartext
   if (o->type == vpiIterator) {
     if (property == vpiIteratorType) return o->iterType;
     V.error(vpiError, "VPI-PROP", "vpi_get: an iterator has no property " + std::to_string(property));
@@ -724,12 +724,20 @@ VPI_EXPORT void vpi_get_value(vpiHandle expr, p_vpi_value value_p) {
     return;
   }
   if (!needHost(V, "vpi_get_value")) return;
+  if (uint8_t p = V.host()->protection(V.obj(expr)); (p & vams::vpi::Host::kProtected) && !(p & vams::vpi::Host::kViewRead)) {
+    V.error(vpiError, "VPI-PROTECTED", "vpi_get_value: the object is protected (IEEE 1364-2005 clause 28) and no viewport of its envelope gives read access (28.4.32)");
+    return;
+  }
   V.host()->getValue(V.obj(expr), value_p);
 }
 
 VPI_EXPORT vpiHandle vpi_put_value(vpiHandle object, p_vpi_value value_p, p_vpi_time time_p, PLI_INT32 flags) {
   VPI_ENTRY;
   if (!V.valid(object, "vpi_put_value") || !needHost(V, "vpi_put_value")) return nullptr;
+  if (uint8_t p = V.host()->protection(V.obj(object)); (p & vams::vpi::Host::kProtected) && !(p & vams::vpi::Host::kViewWrite)) {
+    V.error(vpiError, "VPI-PROTECTED", "vpi_put_value: the object is protected (IEEE 1364-2005 clause 28) and no viewport of its envelope gives write access (28.4.32)");
+    return nullptr;
+  }
   return V.h(V.host()->putValue(V.obj(object), value_p, time_p, flags));
 }
 

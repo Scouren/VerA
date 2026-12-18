@@ -1,6 +1,7 @@
 #include "vams/diag/render.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace vams {
 
@@ -361,7 +362,45 @@ void renderShort(const Diagnostic& d, const DiagContext& ctx, std::string& out) 
 
 }  // namespace
 
+namespace {
+// Text decrypted from a protected envelope is not shown (IEEE 1364-2005 clause 28): a
+// diagnostic located there keeps its code and severity, but its message, labels and notes
+// are withheld, and it points at the envelope. Elsewhere, labels and notes located in
+// protected text are dropped.
+bool inProtected(const DiagSpan& span, const DiagContext& ctx, SourceLoc* envelope = nullptr) {
+  ResolvedSpan r = resolveSpan(span, ctx);
+  if (!r.valid) return false;
+  SourceLoc e = ctx.sm.protectedEnvelope(r.origin.valid() ? r.origin : r.range.begin);
+  if (!e.valid()) e = ctx.sm.protectedEnvelope(r.range.begin);
+  if (envelope) *envelope = e;
+  return e.valid();
+}
+std::optional<Diagnostic> redactProtected(const Diagnostic& d, const DiagContext& ctx) {
+  SourceLoc env;
+  Diagnostic r;
+  r.id = d.id;
+  r.severity = d.severity;
+  r.seq = d.seq;
+  if (inProtected(d.primary.span, ctx, &env)) {
+    r.message = "in protected text (the details are withheld: IEEE 1364-2005 clause 28)";
+    r.primary.span = DiagSpan::source(SourceRange{env, SourceLoc{env.raw + 15}});   // `begin_protected`
+    r.primary.text = "in the cleartext of this envelope";
+    return r;
+  }
+  bool changed = false;
+  r.message = d.message;
+  r.primary = d.primary;
+  for (const Label& l : d.secondary) inProtected(l.span, ctx) ? (void)(changed = true) : r.secondary.push_back(l);
+  for (const SubDiag& sd : d.subs) inProtected(sd.span, ctx) ? (void)(changed = true) : r.subs.push_back(sd);
+  for (const FixIt& f : d.fixits) inProtected(f.span, ctx) ? (void)(changed = true) : r.fixits.push_back(f);
+  if (!changed) return std::nullopt;
+  return r;
+}
+}  // namespace
+
 void renderDiagnostic(const Diagnostic& d, const DiagContext& ctx, const RenderOptions& options, std::string& out) {
+  if (ctx.sm.hasProtectedText())
+    if (std::optional<Diagnostic> r = redactProtected(d, ctx)) return renderDiagnostic(*r, ctx, options, out);
   switch (options.format) {
     case ErrorFormat::Human: renderHuman(d, ctx, options, out); break;
     case ErrorFormat::Json: renderJson(d, ctx, out); break;

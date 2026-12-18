@@ -86,7 +86,7 @@ META = {"lrm", "inherited", "lrm-reject", "inherited-reject", "neighbour",
 # The `//@` lines conform.c knows. Only `files` has a vamsc equivalent.
 AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timing"}
 # `//@` keys that become vamsc options (at_options); the others are reported unmapped.
-AT_MAPPED = {"negative-timing", "libmap", "liblist", "std"}
+AT_MAPPED = {"negative-timing", "libmap", "liblist", "std", "protect-keys"}
 
 
 def at_options(path):
@@ -105,6 +105,9 @@ def at_options(path):
             opts += ["--liblist=" + lib for lib in parts[1:]]
         elif parts and parts[0] == "std" and len(parts) > 1:
             opts.append("--std=" + parts[1])
+        elif parts and parts[0] == "protect-keys" and len(parts) > 1:
+            # Clause 28: the fixture's public test keys and host profile (IV, padding).
+            opts.append("--protect-keys=" + os.path.normpath(os.path.join(os.path.dirname(path), parts[1])))
     return opts
 
 

@@ -79,6 +79,16 @@ class SourceManager {
   SourceLoc makeExpansion(SourceLoc spelling, SourceRange call, SourceLoc macroName);
   uint32_t expansionCount() const { return static_cast<uint32_t>(expansions_.size()); }
 
+  // Text decrypted from a protected envelope (IEEE 1364-2005 clause 28, src/pp/protect.cpp).
+  // protectedEnvelope: the outermost envelope (its begin_protected) whose cleartext holds
+  // the text at `loc` or one of the macro calls that produced it; invalid for clear text.
+  void markProtected(FileId file, SourceLoc envelope);
+  SourceLoc protectedEnvelope(SourceLoc loc) const;
+  bool hasProtectedText() const { return hasProtected_; }
+  // 28.4.32: the access a viewport of the envelope gives to `object` ("" when none does).
+  void addViewport(FileId file, std::string object, std::string access) { files_[file.v].viewports.emplace_back(std::move(object), std::move(access)); }
+  std::string_view viewportAccess(SourceLoc loc, std::string_view object) const;
+
   void setIncludedFrom(FileId file, SourceLoc where) { files_[file.v].includedFrom = where; }
   SourceLoc includedFrom(FileId file) const { return files_[file.v].includedFrom; }
 
@@ -94,6 +104,8 @@ class SourceManager {
     uint32_t segment = 0;
     uint64_t hash = 0;
     SourceLoc includedFrom;
+    SourceLoc envelope;   // valid: the text was decrypted from the envelope there
+    std::vector<std::pair<std::string, std::string>> viewports;
   };
   const Segment& segmentOf(uint32_t raw) const;
   uint32_t newSegment(FileId file, std::string text);
@@ -102,6 +114,7 @@ class SourceManager {
   std::vector<File> files_;
   std::vector<ExpansionInfo> expansions_;
   uint32_t nextBase_ = 1;
+  bool hasProtected_ = false;
   // One-entry cache: lookups cluster in one file. Atomic because decoding is done from
   // several threads at once (parallel sema); a stale value only costs a binary search.
   mutable std::atomic<uint32_t> lastSegment_{0};

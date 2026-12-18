@@ -32,6 +32,11 @@ std::string usageText() {
       "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number)\n"
       "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
+      "  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON\n"
+      "                         {\"keys\":[{owner,name,key_hex}],\"profile\":{iv_hex}} or lines\n"
+      "                         `key <owner> <name> <hex>` / `iv <hex>`; repeatable\n"
+      "  --protect-key=[<owner>:]<name>=<hex>   one key (des-cbc: 8 bytes; 3des-cbc: 16 or 24)\n"
+      "  --protect-iv=<hex>     the CBC IV (default: the first ciphertext block)\n"
       "  --libmap=<file>        with --run of a Verilog design: its library map (IEEE 1364-2005 13.2)\n"
       "  --liblist=<library>    with --run of a Verilog design: search this library next (13.7.1; repeatable)\n"
       "  --std=<standard>       1364-1995, 1364-2001, 1364-2005 or VAMS-2023 (default): the default keyword set\n"
@@ -173,6 +178,9 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--eval", v)) o.evalPoint = v;
     else if (a == "--run") o.run = true;
     else if (a == "--negative-timing") o.negativeTiming = true;
+    else if (value(nullptr, "--protect-keys", v)) o.protectKeyFiles.push_back(v);
+    else if (value(nullptr, "--protect-key", v)) o.protectKeys.push_back(v);
+    else if (value(nullptr, "--protect-iv", v)) o.protectIv = v;
     else if (value(nullptr, "--libmap", v)) o.libmap = v;
     else if (value(nullptr, "--liblist", v)) o.liblist.push_back(v);
     else if (value(nullptr, "--std", v)) {

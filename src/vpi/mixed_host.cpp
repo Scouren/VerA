@@ -150,6 +150,7 @@ class MixedHost final : public Host, public RunObserver {
     As a(this, h);
     return h->get(prop, o);
   }
+  uint8_t protection(Obj* o) override { return o ? of(o)->protection(o) : 0; }
   bool getStr(int32_t prop, Obj* o, std::string& out) override {
     Host* h = o ? of(o) : first();
     As a(this, h);

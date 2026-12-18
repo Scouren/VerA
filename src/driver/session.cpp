@@ -150,6 +150,9 @@ struct PreprocessedQ {
     pp.includeDirs = s.options.includeDirs;
     pp.defines = s.options.defines;
     pp.std = s.options.std;
+    pp.protectKeyFiles = s.options.protectKeyFiles;
+    pp.protectKeys = s.options.protectKeys;
+    pp.protectIv = s.options.protectIv;
     PpHost host;
     host.tokens = [&](FileId f) -> const RawTokens& {
       if (!db.hasInput<SourceQ>(f.v)) s.registerInput(f);   // e.g. the -D pseudo-file
@@ -455,7 +458,8 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
     return r;
   }
   auto wants = [&](Stage st) { return static_cast<int>(st) <= static_cast<int>(o.stopAfter); };
-  auto dumping = [&](std::string_view what) { return o.dump == what; };
+  // No dump of text decrypted from a protected envelope (IEEE 1364-2005 clause 28).
+  auto dumping = [&](std::string_view what) { return o.dump == what && (what == "tokens" || !s.sm.hasProtectedText()); };
   uint64_t root = s.root.v;
   DiagSink all;   // diagnostics are replayed from the memos; options were applied when they were produced
 

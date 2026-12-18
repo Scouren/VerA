@@ -1,4 +1,5 @@
 #include "vams/lex/lexer.h"
+#include "vams/pp/protect.h"
 
 #include <charconv>
 #include <cstring>
@@ -273,6 +274,10 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           add(*start == '`' ? TokenKind::TickIdentifier : TokenKind::SystemIdentifier, start);
           // The operands of `timescale (1ns/1ps) are not expression syntax: skip its line.
           if (std::string_view(start, static_cast<size_t>(p - start)) == "`timescale") p = lineEnd(p);
+          // The encoded lines after `pragma protect data_block (key_block, ...) are not source
+          // text (IEEE 1364-2005 28.4.15): the preprocessor reads that line and them as text.
+          else if (std::string_view(start, static_cast<size_t>(p - start)) == "`pragma")
+            if (size_t e = protect::encodedDataEnd(text, static_cast<size_t>(p - base))) p = base + e;
           continue;
         }
         if (*start == '`') {   // the macro text forms `" `\`" `` (IEEE 1800-2017 22.5.1; src/pp)

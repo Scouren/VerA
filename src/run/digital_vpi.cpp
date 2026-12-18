@@ -184,8 +184,20 @@ struct Sim::VpiHost final : vpi::Host {
   // Source position of a token.
   void where(uint32_t tok, std::string& file, int32_t& line) const {
     SourceLoc loc = s.sm.spelling(s.ts.loc(tok));
+    // Protected text has no position of its own (IEEE 1364-2005 clause 28): its envelope's.
+    if (SourceLoc env = s.sm.protectedEnvelope(s.ts.loc(tok)); env.valid()) loc = s.sm.spelling(env);
     file = s.sm.path(s.sm.fileOf(loc));
     line = static_cast<int32_t>(s.sm.lineCol(loc).line);
+  }
+  uint8_t protection(Obj* o) override {
+    if (!s.sm.hasProtectedText()) return 0;
+    uint32_t tok = tokenOf(o);
+    if (!tok || !s.sm.protectedEnvelope(s.ts.loc(tok)).valid()) return 0;
+    uint8_t r = kProtected;
+    std::string_view access = s.sm.viewportAccess(s.sm.spelling(s.ts.loc(tok)), s.tokText(tok));
+    if (access == "read" || access == "readwrite") r |= kViewRead;
+    if (access == "write" || access == "readwrite") r |= kViewWrite;
+    return r;
   }
   uint32_t tokenOf(Obj* o) const {
     if (o->type == vpiOperation && o->c == 11) {   // a delay list: where its first delay is

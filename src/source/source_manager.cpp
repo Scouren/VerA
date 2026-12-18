@@ -35,6 +35,38 @@ FileId SourceManager::addVirtualFile(std::string path, std::string text) {
   return id;
 }
 
+void SourceManager::markProtected(FileId file, SourceLoc envelope) {
+  files_[file.v].envelope = envelope;
+  files_[file.v].includedFrom = envelope;
+  hasProtected_ = true;
+}
+
+SourceLoc SourceManager::protectedEnvelope(SourceLoc loc) const {
+  if (!hasProtected_) return SourceLoc{};
+  for (int guard = 0; loc.valid() && guard < 256; ++guard) {
+    SourceLoc found;
+    for (SourceLoc at = spelling(loc); at.valid();) {
+      const File& f = files_[fileOf(at).v];
+      if (!f.envelope.valid()) break;
+      found = f.envelope;
+      at = f.envelope;
+    }
+    if (found.valid()) return found;
+    const ExpansionInfo* e = expansion(loc);
+    if (!e) break;
+    loc = e->callBegin;
+  }
+  return SourceLoc{};
+}
+
+std::string_view SourceManager::viewportAccess(SourceLoc loc, std::string_view object) const {
+  if (!hasProtected_ || !loc.valid()) return {};
+  const File& f = files_[fileOf(loc).v];
+  for (const auto& [o, access] : f.viewports)
+    if (o == object) return access;
+  return {};
+}
+
 FileId SourceManager::findFile(const std::string& path) const {
   for (uint32_t i = 0; i < files_.size(); ++i)
     if (files_[i].path == path) return FileId(i);

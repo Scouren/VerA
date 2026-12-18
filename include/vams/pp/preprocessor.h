@@ -20,6 +20,10 @@ struct PpOptions {
   std::vector<std::string> includeDirs;   // -I
   std::vector<std::string> defines;       // -D NAME or NAME=VALUE
   std::string std;                        // --std: "1364-xxxx" sets the default keyword set (19.11) and refuses newer `begin_keywords sets
+  // Protected envelopes (IEEE 1364-2005 clause 28): key files (--protect-keys), keys
+  // [owner:]name=<hex> (--protect-key) and the CBC IV in hex (--protect-iv).
+  std::vector<std::string> protectKeyFiles, protectKeys;
+  std::string protectIv;
 };
 
 // How the preprocessor reaches the outside world. Batch mode lexes and loads directly;

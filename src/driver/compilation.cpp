@@ -99,10 +99,19 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     pp.includeDirs = o.includeDirs;
     pp.defines = o.defines;
     pp.std = o.std;
+    pp.protectKeyFiles = o.protectKeyFiles;
+    pp.protectKeys = o.protectKeys;
+    pp.protectIv = o.protectIv;
     PpHost host;
     host.tokens = rawFor;
     host.openFile = [&](const std::string& p) { return c.sm.loadFile(p).value_or(FileId()); };
     preprocess(c.sm, c.root, pp, host, c.diags, c.tokens);
+    // Text decrypted from a protected envelope is not printed (IEEE 1364-2005 clause 28);
+    // --dump=tokens shows the root file's raw tokens, which hold only the ciphertext.
+    if (c.sm.hasProtectedText() && ((!o.dump.empty() && o.dump != "tokens") || !o.passes.dumpAfter.empty())) {
+      c.diags.report(DiagId::ProtectNoDump).arg(!o.dump.empty() ? "--dump=" + o.dump : "--dump-after=" + o.passes.dumpAfter);
+      return;
+    }
     if (dumping("pp")) dumpTokenStream(c.tokens, c.sm, c.output);
   }
   if (!wants(Stage::Parse)) return;

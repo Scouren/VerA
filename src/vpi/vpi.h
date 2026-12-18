@@ -78,6 +78,10 @@ class Host {
   // A mixed-signal run (Vpi::setComposite): a half attached (adopt) or went away (drop).
   virtual void adopt(Host* half) { (void)half; }
   virtual void drop(Host* half) { (void)half; }
+  // IEEE 1364-2005 26.3.5, 28.4.32: kProtected if the object is declared in text decrypted
+  // from a protected envelope, with kViewRead / kViewWrite if a viewport opens it.
+  enum : uint8_t { kProtected = 1, kViewRead = 2, kViewWrite = 4 };
+  virtual uint8_t protection(Obj* obj) { (void)obj; return 0; }
   virtual Obj* handle(int32_t type, Obj* ref);
   virtual Obj* handleByName(const std::string& name, Obj* scope);
   virtual Obj* handleByIndex(Obj* obj, int32_t index);

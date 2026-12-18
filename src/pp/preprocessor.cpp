@@ -1,5 +1,6 @@
 #include <bitset>
 #include "vams/pp/preprocessor.h"
+#include "vams/pp/protect.h"
 
 #include <bit>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 
 namespace vams {
 namespace {
@@ -69,6 +71,14 @@ class Preprocessor {
     // text" (LRM 10.5); Verilog-A is its analog subset.
     // It is not a table entry: isDefined() and expandCall() know it (no file is read for it).
     vamsEnable_ = opts_.language != Language::Verilog;
+    // The keys of protected envelopes: from the command line only (clause 28 leaves key
+    // provisioning to the tool).
+    auto keyProblem = [&](const std::expected<void, std::string>& ok) {
+      if (!ok) diags_.report(DiagId::ProtectKeys).arg(ok.error());
+    };
+    for (const std::string& f : opts_.protectKeyFiles) keyProblem(keys_.loadFile(f));
+    for (const std::string& k : opts_.protectKeys) keyProblem(keys_.addOption(k));
+    if (!opts_.protectIv.empty()) keyProblem(keys_.setIv(opts_.protectIv));
     if (!opts_.defines.empty()) {
       std::string text;
       for (const std::string& d : opts_.defines) {
@@ -566,22 +576,14 @@ class Preprocessor {
         out_.marks.push_back(TokenStream::Mark{d == Directive::Celldefine ? TokenStream::Mark::Celldefine : TokenStream::Mark::EndCelldefine, out_.toks.size(), 0, 0});
         return i;
       case Directive::Pragma: {
-        // `pragma name ...: a pragma this tool does not know has no effect (19.10). A
-        // protected envelope (`pragma protect begin_protected ... end_protected`) holds
-        // encoded text that is not source: it is skipped up to its end.
+        // `pragma name ...: a pragma this tool does not know has no effect (19.10).
+        // `pragma protect is clause 28's (protected envelopes): src/pp/protect.cpp. Its
+        // operands are read from the text: the lexer does not tokenize a line that
+        // announces encoded data, nor the encoded lines after it.
+        size_t p = sm_.offsetOf(SourceLoc{dirLoc}) + dirName.size() + 1;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t')) ++p;
+        if (text.substr(p, 7) == "protect" && (p + 7 >= text.size() || !isIdentChar(text[p + 7]))) return protectDirective(text, s, i, p + 7, depth);
         if (!hasOperand) return directiveError(dirLoc, dirName, "a pragma name follows (IEEE 1364-2005 19.10)", i);
-        std::string_view name = textAt(s.loc(i + 1), s.kinds[i + 1]);
-        if (name == "protect") {
-          // Envelopes (28.1) are encrypted or to be encrypted: this tool does neither, and
-          // an envelope's text is not source it may compile in clear.
-          for (uint32_t t = i + 2; t <= eol; ++t) {
-            std::string_view w = textAt(s.loc(t), s.kinds[t]);
-            if (w == "begin_protected" || w == "begin") {
-              diags_.report(DiagId::DigUnsupported, spanOf(s.loc(t), s.kinds[t])).arg("a protected envelope (IEEE 1364-2005 clause 28)");
-              return w == "begin_protected" ? skipProtected(raw, text, s, eol) : eol;
-            }
-          }
-        }
         return eol;
       }
       case Directive::Line: {
@@ -717,15 +719,41 @@ class Preprocessor {
     }
     return moduleDepth_ > 0;
   }
-  // Past a protected envelope: up to the line with `pragma protect end_protected.
-  uint32_t skipProtected(const RawTokens& raw, std::string_view text, const Seq& s, uint32_t from) {
-    for (uint32_t t = from + 1; t < s.n && s.kinds[t] != TokenKind::Eof; ++t) {
-      if (s.kinds[t] != TokenKind::TickIdentifier || textAt(s.loc(t), s.kinds[t]) != "`pragma") continue;
-      uint32_t e = lineEnd(raw, text, t);
-      for (uint32_t u = t + 1; u <= e; ++u)
-        if (textAt(s.loc(u), s.kinds[u]) == "end_protected") return e;
+  // A `pragma protect directive (IEEE 1364-2005 clause 28): the interpreter reads it, and a
+  // decryption envelope up to its end_protected; the cleartext of the envelope's data blocks
+  // is preprocessed as a file of its own, marked protected in the SourceManager (diagnostics,
+  // dumps and VPI keep it hidden). Returns the index of the last token consumed.
+  uint32_t protectDirective(std::string_view text, const Seq& s, uint32_t i, size_t args, uint32_t depth) {
+    if (!protector_) protector_ = std::make_unique<protect::Protector>(&keys_);
+    std::vector<protect::Problem> problems;
+    protect::Protector::Action act = protector_->directive(text, args, problems);
+    reportProtect(problems, s.base);
+    uint32_t last = i;
+    while (last + 1 < s.n && s.kinds[last + 1] != TokenKind::Eof && s.locs[last + 1] < act.resume) ++last;
+    if (!act.envelope) return last;
+    SourceLoc envelope{s.base + static_cast<uint32_t>(act.envelopeBegin)};
+    if (act.decrypted && !act.cleartext.empty()) {
+      if (depth + 1 > kMaxIncludeDepth) {
+        diags_.report(DiagId::ProtectStructure, DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}})).arg("envelopes are nested more than " + std::to_string(kMaxIncludeDepth) + " deep");
+      } else {
+        FileId f = sm_.addVirtualFile("<protected>", std::move(act.cleartext));
+        sm_.markProtected(f, envelope);
+        for (protect::Viewport& v : act.viewports) sm_.addViewport(f, std::move(v.object), std::move(v.access));
+        processFile(f, depth + 1);
+      }
     }
-    return s.n - 2;
+    problems.clear();
+    protector_->leave(text, problems);
+    reportProtect(problems, s.base);
+    return last;
+  }
+  void reportProtect(const std::vector<protect::Problem>& problems, uint32_t base) {
+    static constexpr DiagId kIds[] = {DiagId::ProtectSyntax, DiagId::ProtectNoKey, DiagId::ProtectDecrypt, DiagId::ProtectMethod, DiagId::ProtectEncoding,
+                                      DiagId::ProtectDigest, DiagId::ProtectStructure, DiagId::ProtectNotLicensed, DiagId::ProtectViewport, DiagId::ProtectEncryption};
+    for (const protect::Problem& p : problems) {
+      uint32_t b = base + static_cast<uint32_t>(p.offset);
+      diags_.report(kIds[static_cast<size_t>(p.kind)], DiagSpan::source(SourceRange{SourceLoc{b}, SourceLoc{b + static_cast<uint32_t>(std::max<size_t>(p.length, 1))}})).arg(p.message);
+    }
   }
 
   // ---- macro expansion ----------------------------------------------------------------
@@ -926,7 +954,9 @@ class Preprocessor {
   TokenStream& out_;
   FileId curFile_;            // the file processFile is reading, and its include depth
   uint32_t curDepth_ = 0;
-  std::map<std::string, MacroDef> macros_;   // cold: touched only at directives and macro calls
+  std::map<std::string, MacroDef> macros_;
+  protect::KeyRing keys_;                         // --protect-keys, --protect-key, --protect-iv
+  std::unique_ptr<protect::Protector> protector_;   // made at the first `pragma protect   // cold: touched only at directives and macro calls
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;

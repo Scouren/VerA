@@ -55,6 +55,8 @@ struct Options {
   bool languageSet = false;     // -x given
   Language language = Language::VerilogAMS;
   std::vector<std::string> includeDirs, defines;
+  std::vector<std::string> protectKeyFiles, protectKeys;   // --protect-keys=<file>, --protect-key=[owner:]name=<hex> (IEEE 1364-2005 clause 28)
+  std::string protectIv;                                    // --protect-iv=<hex>: the CBC IV of protected envelopes
 
   bool stopAfterSet = false;
   Stage stopAfter = Stage::Emit;

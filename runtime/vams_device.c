@@ -368,6 +368,8 @@ static uint32_t instance_init(void* inst, const void* card, uint32_t connected, 
   e->noise = m->num_noise ? AT(double, inst, l.inst_noise) : NULL;
   e->ac = m->num_ac ? AT(double, inst, l.inst_ac) : NULL;
   e->flow_mode = m->num_flows ? AT(uint8_t, inst, l.inst_flow_mode) : NULL;
+  e->ac_dyn = m->num_ac_dyn ? AT(double, inst, l.inst_ac_dyn) : NULL;
+  e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, inst, l.inst_ac_dyn_site) : NULL;
   if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
   if (d->ctx) {
     for (int k = 0; k < 4; ++k) {
@@ -626,12 +628,25 @@ static void const_jacobian(const void* inst, double* JR, double* JQ) {
   }
 }
 
+/* absdelay in a small-signal analysis: what to add to G + j omega C at each ac_dyn entry,
+ * coefficient * (e^{-j omega td} - the large-signal partial the Jacobian already has). */
+static void ac_dyn(const void* inst, double omega, double* re, double* im) {
+  const vams_dev_instance* d = (const vams_dev_instance*)inst;
+  const vams_model* m = d->m;
+  for (uint32_t k = 0; k < m->num_ac_dyn; ++k) {
+    uint32_t s = m->ac_dyn[k].site;
+    double a = d->env.ac_dyn[k] * d->mfactor, td = d->env.ac_dyn_site[2 * s], p = d->env.ac_dyn_site[2 * s + 1];
+    re[k] = a * (cos(omega * td) - p);
+    im[k] = -a * sin(omega * td);
+  }
+}
+
 const vams_contract vams_dev_contract = {
     card_init,     card_set,     card_set_text,   card_set_host,     card_get,          card_get_text, card_given, card_prepare,
     instance_create, instance_set,  instance_set_text, instance_init, instance_free,  collapse,          set_simparam,      set_simparam_text, init_state,
     eval,          limit_rhs,    seed,            advance_iteration, check_convergence,
     update_state,  state_ctl,    next_breakpoint, bound_step,        display,           status,
-    noise_psd,     ac_stim,      op_vars,         const_jacobian,
+    noise_psd,     ac_stim,      op_vars,         const_jacobian,    ac_dyn,
 };
 
 /* ---- $limit --------------------------------------------------------------------------------- */
@@ -830,4 +845,49 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb) {
   int r = n ? memcmp(a, b, n) : 0;
   if (r != 0) return r < 0 ? -1 : 1;
   return la < lb ? -1 : la > lb ? 1 : 0;
+}
+
+/* System tasks and functions with an effect, called by the kernels (cfg_kernel.cpp
+ * argCells): the cells of the call are a constant template; a template cell's `reserved`
+ * says where its value is computed: 1 a number in num[k], 2 a string in str[k]. */
+static vams_arg* assemble(vams_arg* local, uint32_t room, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg* cells = n <= room ? local : (vams_arg*)malloc(sizeof(vams_arg) * n);
+  if (!cells) return NULL;
+  for (uint32_t k = 0; k < n; ++k) {
+    cells[k] = tmpl[k];
+    if (tmpl[k].reserved == 1) {
+      double v = num[k];
+      cells[k].real = v;
+      if (cells[k].kind == VAMS_ARG_INTEGER) /* finite: the saturating conversion of fptosi.sat; else 0 */
+        cells[k].integer = !isfinite(v) ? 0 : v >= 9.2233720368547758e18 ? INT64_MAX : v <= -9.2233720368547758e18 ? INT64_MIN : (int64_t)v;
+    } else if (tmpl[k].reserved == 2) {
+      cells[k].string = str[k];
+    }
+    cells[k].reserved = 0;
+  }
+  return cells;
+}
+void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return;
+  fn(ctx, what, cells, n);
+  if (cells != local) free(cells);
+}
+double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return NAN;
+  double r = fn(ctx, cells, n);
+  if (cells != local) free(cells);
+  return r;
+}
+vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  vams_str empty = {"", 0};
+  if (!cells) return empty;
+  vams_str r = fn(ctx, cells, n);
+  if (cells != local) free(cells);
+  return r;
 }

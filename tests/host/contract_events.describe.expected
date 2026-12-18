@@ -19,6 +19,7 @@ limits 0
 collapsible 0
 noise 0
 ac 0
+ac_dyn 0 (0 sites)
 opvars 2
   count cell 0 integer
   last cell 1

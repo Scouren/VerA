@@ -2,6 +2,7 @@
 // the context they act on (vams/sim/context.h): the text a model prints, its files, its
 // random sequence, what it asks of the simulator.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <span>
@@ -137,6 +138,7 @@ void fileWrite(vams_ctx* ctx, int64_t fd, const std::string& line, bool atEnd) {
     vams_files::Open* o = openFile(ctx, key);
     if (!o || !o->write) return;
     std::string* bytes = fileContent(ctx, o->path, true);
+    if (o->append) o->pos = bytes->size();   // "a": every write goes to the end (LRM 9.5.1, C's append mode)
     if (o->pos > bytes->size()) o->pos = bytes->size();
     bytes->replace(o->pos, std::min(line.size(), bytes->size() - o->pos), line);
     o->pos += line.size();
@@ -182,6 +184,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
+  ctx->initialStop = ctx->initialError = false;
   ctx->files = ctx->filesAccepted;
   ctx->text.clear();
   ctx->strobeText.clear();
@@ -194,6 +197,11 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
 }
 
 void vams_ctx_end(vams_ctx* ctx) {
+  // LRM 9.7.1, 9.7.3: after $finish, $stop, $fatal or $error in an analog initial block no
+  // simulation follows: the analog block's strobes of this evaluation are dropped, and an
+  // $error ends the run as a failure.
+  if (ctx->initialStop || ctx->initialError) ctx->strobeText.clear();
+  if (ctx->initialError && !ctx->finish && !ctx->stop) ctx->fatal = true;
   ctx->text += ctx->strobeText;
   ctx->strobeText.clear();
 }
@@ -262,7 +270,34 @@ vams_str vams_ctx_message(const vams_ctx* ctx, uint32_t index) { return index < 
 // $display, $write, $strobe, $monitor, $debug (LRM 9.4). $display prints when it is
 // executed, $strobe at the end of the evaluation, $write adds no newline; $debug output
 // is kept apart because it is wanted for every iteration, not only the accepted one.
+// A $monitor check (a site number in `what`): true if the arguments other than times
+// differ from what the site reported last; that is then remembered (LRM 9.4.1).
+static bool monitorChanged(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs, uint32_t first) {
+  uint32_t site = what >> 16;
+  if ((what & 0xff) != VAMS_MONITOR || site == 0) return true;
+  std::string key;
+  for (uint32_t k = first; k < nargs; ++k) {
+    const vams_arg& a = args[k];
+    if (a.flags & VAMS_ARG_TIME) continue;
+    char buf[64];
+    if (a.kind == VAMS_ARG_STRING) key.append(a.string.ptr, a.string.len);
+    else if (a.kind == VAMS_ARG_INTEGER) key += std::to_string(a.integer);
+    else if (a.kind == VAMS_ARG_REAL) key.append(buf, static_cast<size_t>(std::snprintf(buf, sizeof buf, "%.17g", a.real)));
+    key += '\x1f';
+  }
+  for (auto& [s, last] : ctx->files.monitors)
+    if (s == site) {
+      if (last == key) return false;
+      last = key;
+      return true;
+    }
+  ctx->files.monitors.emplace_back(site, key);
+  return true;
+}
+
 void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (!monitorChanged(ctx, what, args, nargs, 0)) return;
+  if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0) what = (what & 0xff00) | VAMS_STROBE;   // reported with the strobes
   uint32_t variant = what & 0xff;
   std::vector<FormatArg> fa = formatArgs(args, nargs);
   std::vector<FormatIssue> issues;
@@ -277,6 +312,7 @@ void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32
 
 // $fdisplay, $fwrite, $fstrobe, $fmonitor, $fdebug: the same text, to the file(s) the descriptor names (LRM 9.5.2).
 void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (!monitorChanged(ctx, what, args, nargs, 1)) return;
   uint32_t variant = what & 0xff;
   std::vector<FormatArg> fa = formatArgs(args, nargs, 1);
   std::vector<FormatIssue> issues;
@@ -285,6 +321,37 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   if (variant != VAMS_WRITE) line += '\n';
   if (nargs > 0) fileWrite(ctx, descriptor(args, nargs), line, variant == VAMS_STROBE);
   reportIssues(ctx, displayName(what, true), issues);
+}
+
+void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  std::string at = std::move(ctx->reportAt);
+  ctx->reportAt = "initialization";
+  uint32_t errors = ctx->errors;
+  fn(ctx, what, args, nargs);
+  ctx->reportAt = std::move(at);
+  if (ctx->finish || ctx->stop || ctx->fatal) ctx->initialStop = true;
+  if (ctx->errors != errors) ctx->initialError = true;
+}
+
+int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
+  if (std::isnan(x) || std::isnan(y)) return 0;
+  const char* bad = nullptr;
+  switch (fn) {
+    case VAMS_DOMAIN_SQRT: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;
+    case VAMS_DOMAIN_LN:
+    case VAMS_DOMAIN_LOG: bad = x <= 0.0 ? "the logarithm of a number that is not positive" : nullptr; break;
+    case VAMS_DOMAIN_LN1P: bad = x <= -1.0 ? "ln1p of a number at or below -1" : nullptr; break;
+    case VAMS_DOMAIN_POW: bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0) ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)" : nullptr; break;
+    case VAMS_DOMAIN_ASIN:
+    case VAMS_DOMAIN_ACOS: bad = std::fabs(x) > 1.0 ? "asin or acos of a number outside [-1, 1]" : nullptr; break;
+    case VAMS_DOMAIN_ACOSH: bad = x < 1.0 ? "acosh of a number below 1" : nullptr; break;
+    case VAMS_DOMAIN_ATANH: bad = std::fabs(x) >= 1.0 ? "atanh of a number outside (-1, 1)" : nullptr; break;
+    case VAMS_DOMAIN_MOD: bad = y == 0.0 ? "a modulus by zero" : nullptr; break;
+    default: break;
+  }
+  if (!bad) return 0;
+  if (ctx->failure.empty()) ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
+  return 1;
 }
 
 // $info, $warning, $error, $fatal (LRM 9.7.3): a line with the severity, the message and where the run is.
@@ -380,7 +447,10 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   char kind = mode.empty() ? 'x' : mode[0];
   if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
   std::string* bytes = fileContent(ctx, path, kind != 'r');
-  if (!bytes) return 0.0;   // "r" of a file that does not exist
+  if (!bytes) {   // "r" of a file that does not exist: $ferror(0, ...) reports it
+    ctx->files.lastError = 2;
+    return 0.0;
+  }
   bool again = kind == 'w' && std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) != ctx->truncatedInRun.end();
   if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
     bytes->clear();
@@ -390,10 +460,20 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (again) kind = 'a';
   o.read = kind == 'r' || plus;
   o.write = kind != 'r' || plus;
+  o.append = kind == 'a';
   o.pos = kind == 'a' ? bytes->size() : 0;
-  int64_t fd;
-  if (hasMode) fd = static_cast<int32_t>(0x80000000u | static_cast<uint32_t>(ctx->files.nextFd++));
-  else fd = int64_t(1) << ctx->files.nextChannel++;
+  // The lowest free descriptor or channel: closed ones are reused (LRM 9.5.1); channels
+  // are bits 1..30 of a multichannel descriptor (bit 31 marks an fd), so a 31st fails.
+  auto inUse = [&](int64_t fd) { return openFile(ctx, fd) != nullptr; };
+  int64_t fd = 0;
+  if (hasMode) {
+    for (uint32_t k = 3; k < 0x7fffffffu && fd == 0; ++k)
+      if (int64_t f = static_cast<int32_t>(0x80000000u | k); !inUse(f)) fd = f;
+  } else {
+    for (int bit = 1; bit < 31 && fd == 0; ++bit)
+      if (!inUse(int64_t(1) << bit)) fd = int64_t(1) << bit;
+    if (fd == 0) return 0.0;
+  }
   ctx->files.open.emplace_back(fd, o);
   return static_cast<double>(fd);
 }
@@ -402,6 +482,10 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 double vams_sys_fgets(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  if (o && !o->read) {   // a descriptor opened for writing only (LRM 9.5.4.1, 9.5.7)
+    o->error = 9;
+    return 0.0;
+  }
   std::string* bytes = o && o->read ? fileContent(ctx, o->path, false) : nullptr;
   if (!bytes || o->pos >= bytes->size()) {
     if (o) o->eof = true;
@@ -426,15 +510,21 @@ double vams_sys_fscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (!bytes) return -1.0;
   size_t used = 0;
   ctx->scanned = vams::scanFormat(std::string_view(*bytes).substr(std::min(o->pos, bytes->size())), text(args, nargs, 1), &used);
-  bool atEnd = o->pos >= bytes->size();
   o->pos += used;
+  if (ctx->scanned.empty()) {   // looking for a field consumes white space; the end of the input before any is EOF (9.5.4.2)
+    while (o->pos < bytes->size() && std::isspace(static_cast<unsigned char>((*bytes)[o->pos]))) ++o->pos;
+    if (o->pos >= bytes->size()) {
+      o->eof = true;
+      return -1.0;
+    }
+  }
   if (o->pos >= bytes->size()) o->eof = true;
-  return ctx->scanned.empty() && atEnd ? -1.0 : static_cast<double>(ctx->scanned.size());
+  return static_cast<double>(ctx->scanned.size());
 }
 
 double vams_sys_feof(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
-  return !o || o->eof ? 1.0 : 0.0;
+  return o && o->eof ? 1.0 : 0.0;   // no descriptor: nothing was read, no end of file seen (9.5.8)
 }
 
 double vams_sys_ftell(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
@@ -458,12 +548,14 @@ double vams_sys_rewind(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) { re
 
 double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   ctx->scanned.clear();
-  vams_files::Open* o = openFile(ctx, descriptor(args, nargs));
+  int64_t fd = descriptor(args, nargs);
+  vams_files::Open* o = openFile(ctx, fd);
+  int code = o ? o->error : fd == 0 && ctx->files.lastError ? ctx->files.lastError : 9;
   ScanItem message;
   message.kind = ScanItem::String;
-  message.s = o ? "" : "invalid file descriptor";
+  message.s = code == 0 ? "" : code == 2 ? "no such file or directory" : "bad file descriptor";
   ctx->scanned.push_back(std::move(message));
-  return o ? 0.0 : 1.0;
+  return static_cast<double>(code);
 }
 
 // The random functions (LRM 9.13). With a seed argument (an integer, inout) the value is

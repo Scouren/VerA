@@ -460,6 +460,7 @@ struct Lowering {
   }
 
   void placeVariables() {
+    internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     persistent.assign(h.vars.size(), 0);
     inMemory.assign(h.vars.size(), 0);
     std::vector<uint8_t> assigned(h.vars.size(), 0);
@@ -826,7 +827,9 @@ struct Lowering {
           }
           default: return argclass::kInteger;
         }
-      default: return 0;
+      default:
+        if (h.op(e) == HOp::Call && (static_cast<Builtin>(h.a(e)) == Builtin::Abstime || static_cast<Builtin>(h.a(e)) == Builtin::Realtime)) return argclass::kTime;
+        return 0;
     }
   }
 
@@ -956,6 +959,7 @@ struct Lowering {
         }
         uint32_t task = b.effect(AOp::SysTask, a, argList(values, origin), kNone32, origin);
         if (c == 1) b.inst(task).flags |= ir::kInitialTask;
+        if (c == 2) b.inst(task).flags |= ir::kMonitorEmit;
         break;
       }
       case HStmtKind::Event: {

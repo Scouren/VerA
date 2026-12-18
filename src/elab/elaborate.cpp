@@ -543,6 +543,20 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   }
 
   std::span<const uint32_t> items = ast.list(NodeId(moduleNode));
+  // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
+  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+    for (uint32_t child : items) {
+      uint32_t u = unwrap(child);
+      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+      Symbol alias = tokSym(ast.mainToken(NodeId(u))), target = tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))));
+      bool direct = false;
+      for (auto& named : it->second.named) direct = direct || named.first == target;
+      for (auto& named : it->second.named)
+        if (named.first == alias) {
+          if (direct) err(DiagId::DigParamRule, named.second).arg(symText(alias)).arg("parameter `" + std::string(symText(target)) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+          named.first = target;
+        }
+    }
   registerDefparams(scope, items);
   // The module_parameter_port_list comes first: a port's range may use its parameters (12.1).
   for (uint32_t child : items)

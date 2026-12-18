@@ -139,3 +139,69 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   renamed like any name, so a net aliased to a top port reads that port's flow.
   Not done: a whole local vector joined to a scalar node, re-resolution on a psweep of a
   parameter the path depends on.
+
+## Legality rules added in M8
+
+`$fopen` type outside table 9-24, `$limit` with a numeric algorithm or too few arguments
+for pnjlim (4) / fetlim (3), `$discontinuity` degree not a constant integer >= -1,
+`$bound_step` negative, `ddx` with respect to a two-node potential, `final_step()` /
+`initial_step()` with empty parentheses (VA0622, VA0309); a real file descriptor, a real
+`$clog2` argument (VA0308); `$realtime` in the analog context, a declaration in an
+unnamed block, a null statement executed unconditionally, a parameter that hides an
+access function (`parameter real V` then `V(p)`), reading the potential and the flow of
+one probe branch (LRM 5.4.2; checked only in a module without other errors) (VA0318);
+an upper-case scan conversion (VA0604); an analog function without formals, with an
+untyped formal, or with a named block (VA0614); a branch from a net to itself (VA0306);
+an untyped parameter with a string default (VA0308); a declaration named by an Annex B keyword (VA0635; escaped identifiers and an own function `expm1`/`ln1p` excepted). `tests/backend/point_calln.va`
+reads `$abstime` where it read `$realtime`.
+
+## Hierarchy: parameter aliases, genvar loops
+
+* Instance overrides through an alias (`#(.alias(v))`, LRM 3.4.7): the elaborator renames
+  the override to the alias's target (VA0812 when the target is overridden directly too).
+  The flattener copies the top's `aliasparam`s (with their keyword) and drops the
+  instances'.
+* The flattener re-emits a genvar that indexes an analog `for` as `genvar` (no longer
+  `integer`), so sema unrolls the loop (contributions and analog operators in it, `V(b[g])`);
+  the unroll limit is 65536 iterations. An access's index that is no elaboration constant
+  (such a genvar) is left to sema. Constant string `==`/`!=` fold (const_eval).
+
+## Run-time domain errors (LRM 4.2.4, 4.3.2)
+
+`vams_sys_domain_error(ctx, fn, x, y)` (vamssim) decides: sqrt, ln/log, ln1p, pow,
+asin/acos, acosh or atanh outside its domain, or a modulus by zero, sets the context's
+failure (the run ends) and returns 1. Rule: every evaluation a runner makes calls it before
+the operation (`vamsc --run`, an emitted testbench executable); OSDI and device-library
+evaluations do not. `AmirMachine::domainErrors` is that switch (the `--run` runners set it;
+the kernel-comparison tests leave it off). Only executed code counts (a `?:` arm with work
+in it is lowered as control flow).
+
+## Analog initial tasks in vamssim; `$monitor`
+
+* `vams_sys_initial_task(ctx, fn, what, args, n)`: the call of a task of an analog
+  initial block (AMIR `systask` with `ir::kInitialTask`): "initialization" in place of the
+  time; a $finish/$stop/$fatal or $error is recorded in the context, and `vams_ctx_end`
+  drops the evaluation's strobes and makes an $error fatal. The interpreter calls it.
+* `$monitor` / `$fmonitor` in an analog block (LRM 9.4.1): the statement arms a hidden
+  flag; sema appends to the (last) analog block `if (flag) <the task>` with HIR c = 2,
+  lowered as `systask` with `ir::kMonitorEmit`. The interpreter passes a site number in
+  bits 16..31 of `what`; `vams_sys_display`/`vams_sys_fdisplay` then print only when an
+  argument other than `$abstime`/`$realtime` (`VAMS_ARG_TIME`, argclass `kTime`) differs
+  from what the site printed last (kept with the files: accepted points only); `$monitor`
+  text comes with the strobes.
+
+## Branches to a ground net across instances
+
+`Flattener::isolateBranches` treats a branch to an explicit `ground` net as the branch to
+the reference: `(out, gnd)` and `(out)` are one pair (`pairKey`, `groundNets_`, computed
+per top), so one instance's potential source and another's flow contribution no longer
+meet on one branch; the other instance's ground side is its own net tied by a 0 V source.
+
+## File I/O (vamssim, LRM 9.5)
+
+Closed descriptors and channels are reused (the lowest free one); a 31st multichannel
+channel fails (0); `"a"` writes always go to the end; `$fgets` on a write-only descriptor
+fails and `$ferror` then reports a nonzero code (and `$ferror(0, s)` after a failed `$fopen`
+a "no such file" error); `$fscanf` that finds the end of the input before any field
+returns EOF (-1) after consuming the white space; `$feof` of an unknown descriptor is 0.
+Lowering: string handle 0 is always "" (a string variable read before it is assigned).

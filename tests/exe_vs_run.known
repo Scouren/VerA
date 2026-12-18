@@ -1,0 +1,4 @@
+# Sources whose compiled program (`vamsc --emit=exe`) does not print what `vamsc --run`
+# prints, with the reason. `vamsc-test --exe-vs-run` (check.sh) fails on any other
+# difference, and on a line here whose source no longer differs.
+tests/run/analog_initial.va   waiting on analog3: a task in an analog initial block reports "(at initialization)" in AmirMachine::sysTask only (no vamssim entry for compiled code yet)

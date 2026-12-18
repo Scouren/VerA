@@ -429,6 +429,7 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));
+      if (paramConstsOut) paramConstsOut->emplace_back(c, ent.id);
       Dim range = p.hasRange ? p.range : Dim{static_cast<int64_t>(p.value.width()) - 1, 0};
       return selectOf(scope, c, range, true, comps, used, rangeNode, node, nameText, constant);
     }
@@ -951,63 +952,6 @@ bool Elaborator::isConstExpr(uint32_t expr) const {
 }
 
 // ---- what an expression reads (for @* and for continuous assignments) ---------------------------------------
-void Elaborator::collectReads(uint32_t expr, std::vector<uint32_t>& objs) const {
-  const Expr& e = exprs[expr];
-  auto list = [&](uint32_t at) {
-    for (uint32_t i = 0; i < extra[at]; ++i) collectReads(extra[at + 1 + i], objs);
-  };
-  switch (e.op) {
-    case EOp::Const:
-    case EOp::RealConst:
-    case EOp::Scope:
-    case EOp::Empty: return;
-    case EOp::Read:
-      objs.push_back(e.a);
-      return;
-    case EOp::ReadElem:
-      objs.push_back(e.a);
-      list(e.b);
-      return;
-    case EOp::Concat:
-      list(e.a);
-      return;
-    case EOp::Repl:
-      collectReads(e.b, objs);
-      return;
-    case EOp::Call:
-    case EOp::SysCall:
-      list(e.b);
-      return;
-    case EOp::BitSel:
-    case EOp::IdxPartSel:
-      collectReads(e.a, objs);
-      collectReads(e.b, objs);
-      return;
-    case EOp::PartSel:
-    case EOp::Neg:
-    case EOp::BitNot:
-    case EOp::LogNot:
-    case EOp::RedAnd:
-    case EOp::RedNand:
-    case EOp::RedOr:
-    case EOp::RedNor:
-    case EOp::RedXor:
-    case EOp::RedXnor:
-    case EOp::Resize:
-    case EOp::ToReal:
-    case EOp::ToVec:
-      collectReads(e.a, objs);
-      return;
-    case EOp::Cond:
-      collectReads(e.a, objs);
-      collectReads(e.b, objs);
-      collectReads(e.c, objs);
-      return;
-    default:
-      collectReads(e.a, objs);
-      collectReads(e.b, objs);
-      return;
-  }
-}
+void Elaborator::collectReads(uint32_t expr, std::vector<uint32_t>& objs) const { design.collectReads(expr, objs); }
 
 }  // namespace vams::elab

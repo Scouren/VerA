@@ -1,10 +1,10 @@
 // The digital simulator: programmable logic arrays (IEEE 1364-2005 17.5, sim/pla.h) and
 // stochastic analysis queues (17.6, sim/queue.h).
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
-void Sim::plaTask(const Instr& in) {
+void Kernel::plaTask(const Instr& in) {
   uint32_t idx = in.a - static_cast<uint32_t>(Sys::PlaSyncAndArray);
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
@@ -34,7 +34,7 @@ void Sim::plaTask(const Instr& in) {
   plaEvaluate(plas[id]);
 }
 
-void Sim::plaEvaluate(PlaRt& p) {
+void Kernel::plaEvaluate(PlaRt& p) {
   p.pending = false;
   uint32_t savedScope = curScope;
   curScope = p.scope;
@@ -50,7 +50,7 @@ void Sim::plaEvaluate(PlaRt& p) {
   curScope = savedScope;
 }
 
-void Sim::queueTask(const Instr& in) {
+void Kernel::queueTask(const Instr& in) {
   Sys id = static_cast<Sys>(in.a);
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };

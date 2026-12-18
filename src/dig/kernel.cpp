@@ -4,27 +4,33 @@
 #include <algorithm>
 #include <cmath>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
-void Sim::runTimeError(uint32_t node, const std::string& what) {
-  if (node) diags.report(DiagId::RunError, span(node)).arg(what);
-  else diags.report(DiagId::RunError).arg(what);
+Kernel::Kernel(elab::Design& d, StringInterner& s, std::string& output) : elab::ExprEval(d), design(d), strings(s), out(output) {
+  hot.kernel = this;
+  fio.toStdout = [this](std::string_view text) { out += text; };
+}
+
+Kernel::~Kernel() = default;
+
+void Kernel::runTimeError(uint32_t node, const std::string& what) {
+  report(Severity::Error, node, what);
   if (exitCode == 0) exitCode = 3;
 }
 
-void Sim::runTimeWarning(uint32_t node, const std::string& what) {
-  if (node) diags.report(DiagId::RunWarning, span(node)).arg(what);
-  else diags.report(DiagId::RunWarning).arg(what);
-}
+void Kernel::runTimeWarning(uint32_t node, const std::string& what) { report(Severity::Warning, node, what); }
 
-void Sim::schedule(uint64_t time, Event ev, int region) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }
+Value Kernel::vpiCallFunction(const Expr&) { return Value{}; }
+void Kernel::vpiCallTask(const Instr&) {}
+
+void Kernel::schedule(uint64_t time, Event ev, int region) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }
 
 // ---- time ----------------------------------------------------------------------------------------
 // A delay written in a module is in that module's time unit; the queue counts steps of the
 // simulation precision (19.8). The value is rounded to the module's precision first.
-uint64_t Sim::delayTicks(double amount, uint32_t scope) const {
+uint64_t Kernel::delayTicks(double amount, uint32_t scope) const {
   if (!(amount > 0.0)) return 0;
   const Scope& s = scopes[scope];
   double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));   // in units of the module's precision
@@ -33,17 +39,32 @@ uint64_t Sim::delayTicks(double amount, uint32_t scope) const {
   return static_cast<uint64_t>(std::llround(ticks));
 }
 
-uint64_t Sim::delayOf(uint32_t expr, uint32_t scope) {
+uint64_t Kernel::delayOf(uint32_t expr, uint32_t scope) {
   if (exprs[expr].isReal()) return delayTicks(evalReal(expr), scope);
-  LogicVec v = evalVec(expr);
+  return vecDelayTicks(evalVec(expr), exprs[expr].isSigned(), scope);
+}
+
+uint64_t Kernel::vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope) {
   if (v.hasUnknown()) return 0;   // an unknown delay is no delay (9.7.1)
   // 9.7.1: a negative delay is read as a two's complement unsigned time (64 bits).
-  if (exprs[expr].isSigned() && v.width() > 0 && v.msb() == Bit::One) v = lv::resize(v, std::max<uint32_t>(64, v.width()), true);
+  if (isSigned && v.width() > 0 && v.msb() == Bit::One) v = lv::resize(v, std::max<uint32_t>(64, v.width()), true);
   return delayTicks(lv::toReal(v, false), scope);
 }
 
+// `#d`: the thread waits `ticks` and goes on at `nextPc` (#0: the inactive region, 11.3).
+void Kernel::delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc) {
+  th.pc = nextPc;
+  th.state = ThreadState::Waiting;
+  ++th.gen;
+  Event ev;
+  ev.kind = Event::Resume;
+  ev.a = tid;
+  ev.gen = th.gen;
+  schedule(now + ticks, std::move(ev), ticks == 0 ? 1 : 0);
+}
+
 // ---- threads ----------------------------------------------------------------------------------------
-uint32_t Sim::spawnThread(uint32_t code, uint32_t pc, uint32_t scope) {
+uint32_t Kernel::spawnThread(uint32_t code, uint32_t pc, uint32_t scope) {
   uint32_t id;
   if (!freeThreads.empty()) {
     id = freeThreads.back();
@@ -63,7 +84,7 @@ uint32_t Sim::spawnThread(uint32_t code, uint32_t pc, uint32_t scope) {
   return id;
 }
 
-void Sim::wake(uint32_t tid) {
+void Kernel::wake(uint32_t tid) {
   Thread& th = threads[tid];
   if (th.state != ThreadState::Waiting) return;
   for (uint32_t w : th.waiters) {
@@ -80,7 +101,7 @@ void Sim::wake(uint32_t tid) {
   schedule(now, std::move(ev), 0);
 }
 
-void Sim::endThread(uint32_t tid) {
+void Kernel::endThread(uint32_t tid) {
   Thread& th = threads[tid];
   for (uint32_t w : th.waiters) {
     waiters[w].live = false;
@@ -106,7 +127,7 @@ void Sim::endThread(uint32_t tid) {
   }
 }
 
-void Sim::registerWait(uint32_t tid, uint32_t ecId) {
+void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
   Thread& th = threads[tid];
   const EventControl& ec = eventControls[ecId];
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
@@ -139,7 +160,7 @@ void Sim::registerWait(uint32_t tid, uint32_t ecId) {
   curFrames = saved;
 }
 
-void Sim::registerCondWait(uint32_t tid, uint32_t cond) {
+void Kernel::registerCondWait(uint32_t tid, uint32_t cond) {
   Thread& th = threads[tid];
   uint32_t wid;
   if (!freeWaiters.empty()) {
@@ -167,7 +188,7 @@ void Sim::registerCondWait(uint32_t tid, uint32_t cond) {
 }
 
 // An object a waiter depends on changed: does its event occur (9.7.2, Table 9-2)?
-void Sim::checkWaiter(uint32_t wid) {
+void Kernel::checkWaiter(uint32_t wid) {
   Waiter& w = waiters[wid];
   if (notifyFrame) {   // an automatic variable changed: in this waiter's activation?
     Frame* mine = nullptr;
@@ -207,7 +228,7 @@ void Sim::checkWaiter(uint32_t wid) {
 
 // The strength of a net changed, its value not: only what reads strengths (MOS
 // switches and switch groups passing them on) looks again.
-void Sim::strengthChanged(uint32_t obj) {
+void Kernel::strengthChanged(uint32_t obj) {
   obj = rep(obj);
   if (elaborating || obj >= watchers.size()) return;
   for (const Watch& w : watchers[obj])
@@ -220,7 +241,7 @@ void Sim::strengthChanged(uint32_t obj) {
     }
 }
 
-void Sim::notify(uint32_t obj) {
+void Kernel::notify(uint32_t obj) {
   obj = rep(obj);
   if (obj >= watchers.size()) return;
   bool stale = false;
@@ -294,7 +315,7 @@ void Sim::notify(uint32_t obj) {
 }
 
 // disable <task or named block> (9.6.2): every thread executing inside it leaves it.
-void Sim::disableScope(uint32_t scope, uint32_t byThread) {
+void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
   for (uint32_t t = 0; t < threads.size(); ++t) {
     Thread& th = threads[t];
     if (th.state == ThreadState::Done) continue;
@@ -335,7 +356,7 @@ void Sim::disableScope(uint32_t scope, uint32_t byThread) {
 }
 
 // ---- executing statements ------------------------------------------------------------------------------
-void Sim::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time) {
+void Kernel::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time) {
   // The rightmost target takes the least significant bits.
   int64_t pos = 0;
   for (size_t i = parts.size(); i-- > 0;) {
@@ -360,7 +381,7 @@ void Sim::scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec&
 }
 
 // One instruction. Returns false when the thread stops: suspended, ended, or the run is over.
-bool Sim::step(Thread& th, uint32_t tid) {
+bool Kernel::step(Thread& th, uint32_t tid) {
   if (th.pc >= codes[th.code].ins.size()) {
     th.state = ThreadState::Done;
     return false;
@@ -481,15 +502,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       return true;
     case SOp::Delay: {
       if (tid == kNone32) return noTiming("a delay");
-      uint64_t ticks = delayOf(in.b, in.scope);
-      ++th.pc;
-      th.state = ThreadState::Waiting;
-      ++th.gen;
-      Event ev;
-      ev.kind = Event::Resume;
-      ev.a = tid;
-      ev.gen = th.gen;
-      schedule(now + ticks, std::move(ev), ticks == 0 ? 1 : 0);   // #0: the inactive region (11.3)
+      delayThread(th, tid, delayOf(in.b, in.scope), th.pc + 1);
       return false;
     }
     case SOp::WaitEvent:
@@ -520,7 +533,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::CallTask: {
-      if (!rrt(in.a).compiled) compileRoutine(in.a);
+      if (!rrt(in.a).compiled && !ensureCompiled(in.a, in.node)) return false;
       const Routine& r = routines[in.a];
       const RoutineRt& rt = rrt(in.a);
       uint32_t nIn = extra[in.b];
@@ -669,7 +682,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       uint32_t codeBefore = th.code, pcBefore = th.pc;
       size_t scopesBefore = th.scopes.size();
       disableScope(in.a, tid);
-      if (vpi) vpiDisabled(in);
+      if (vpiOn) vpiDisabled(in);
       Thread& self = threads[tid];
       if (self.state == ThreadState::Done) return false;
       if (self.code == codeBefore && self.pc == pcBefore && self.scopes.size() == scopesBefore) ++self.pc;   // it was not inside the scope
@@ -678,13 +691,13 @@ bool Sim::step(Thread& th, uint32_t tid) {
     case SOp::ProcAssign:
     case SOp::Force:
       startOverride(in, in.op == SOp::Force);
-      if (vpi) vpiOverride(in);
+      if (vpiOn) vpiOverride(in);
       ++th.pc;
       return true;
     case SOp::Deassign:
     case SOp::Release:
       endOverride(in, in.op == SOp::Release);
-      if (vpi) vpiOverride(in);
+      if (vpiOn) vpiOverride(in);
       ++th.pc;
       return true;
     case SOp::Error:
@@ -695,7 +708,41 @@ bool Sim::step(Thread& th, uint32_t tid) {
   return false;
 }
 
-void Sim::runThread(uint32_t tid) {
+// Runs the thread's code from th.pc until it stops: its compiled body when the program has
+// one, else `step`. 0: the thread stopped; 2: a statement left the budget spent
+// (statements > stepBudget). A function body (tid kNone32) stops when the run is over.
+int Kernel::runCode(Thread& th) {
+  for (;;) {
+    vd_code_fn fn = program && th.code < program->numCodes ? program->codes[th.code] : nullptr;
+    if (fn) {
+      int32_t st = fn(&hot, &th);
+      if (st == 1) continue;
+      return st;
+    }
+    if (th.tid == kNone32 && (finished || th.state != ThreadState::Ready)) return 0;
+    if (!step(th, th.tid)) return 0;
+    if (statements > stepBudget) return 2;
+  }
+}
+
+// The value of an expression through the function the program has for it, if any.
+bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
+  if (!program || expr >= program->numExprs || !program->exprs[expr]) return false;
+  uint64_t w[2];
+  program->exprs[expr](&hot, w);
+  v = LogicVec(exprs[expr].width);
+  v.a()[0] = w[0];
+  v.b()[0] = w[1];
+  return true;
+}
+
+LogicVec Kernel::evalNarrow(uint32_t expr) {
+  LogicVec v;
+  if (compiledVec(expr, v)) return v;
+  return evalVec(expr);
+}
+
+void Kernel::runThread(uint32_t tid) {
   Thread& th = threads[tid];
   if (th.detached) {
     // A non-blocking assignment whose event occurred.
@@ -711,15 +758,12 @@ void Sim::runThread(uint32_t tid) {
   curThread = tid;
   curFrames = &th.frames;
   th.state = ThreadState::Ready;
-  while (step(th, tid)) {
-    if (statements > stepBudget) {
-      diags.report(DiagId::RunNoProgress, span(codes[th.code].ins[std::min<size_t>(th.pc, codes[th.code].ins.size() - 1)].node))
-          .arg(static_cast<long long>(options.eventBudget))
-          .arg(static_cast<long long>(now));
-      exitCode = 3;
-      finished = true;
-      break;
-    }
+  th.tid = tid;
+  if (runCode(th) == 2) {
+    Thread& t = threads[tid];
+    reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
+    exitCode = 3;
+    finished = true;
   }
   curThread = kNone32;
   curFrames = nullptr;
@@ -746,7 +790,7 @@ sim::NetKind netKind(NetType t) {
 }  // namespace
 
 // A net's bits from its own drivers and its net type (4.6, 7.9 to 7.13), as strength ranges.
-std::vector<sim::SRange> Sim::ownRanges(uint32_t obj, uint32_t elem) {
+std::vector<sim::SRange> Kernel::ownRanges(uint32_t obj, uint32_t elem) {
   const Object& o = objects[obj];
   if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
   std::vector<std::vector<sim::SRange>> bits(o.width);
@@ -768,7 +812,7 @@ std::vector<sim::SRange> Sim::ownRanges(uint32_t obj, uint32_t elem) {
 
 // A net with a delay: its new value is scheduled, inertially (7.14). True when it was
 // (the caller does not write the value).
-bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
+bool Kernel::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
   auto it = netDelays.find(obj);
   if (it == netDelays.end() || elaborating) return false;
   const NetDelayRt& d = it->second;
@@ -795,7 +839,7 @@ bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
 
 // 7.14.2: a trireg's third delay is its charge decay time: stored charge turns to x that
 // long after the net stopped being driven, unless a driver returns first.
-void Sim::chargeState(uint32_t obj, uint32_t elem, bool storing) {
+void Kernel::chargeState(uint32_t obj, uint32_t elem, bool storing) {
   auto nd = netDelays.find(obj);
   if (nd == netDelays.end() || nd->second.n < 3 || nd->second.delay[2] == kNone32 || elaborating) return;
   DecayState& st = decays[(uint64_t(obj) << 32) | elem];
@@ -815,7 +859,7 @@ void Sim::chargeState(uint32_t obj, uint32_t elem, bool storing) {
   schedule(now + t, std::move(ev), 0);
 }
 
-void Sim::resolveNet(uint32_t obj, uint32_t elem) {
+void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
   const Object& o = objects[obj];
   if (o.kind != ObjKind::Net) return;
@@ -883,7 +927,7 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
 }
 
 // 6.1.3, 7.14: which of the rise, fall and turn-off delays a change takes.
-uint64_t Sim::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV) {
+uint64_t Kernel::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV) {
   if (n == 0) return 0;
   uint64_t d1 = delayOf(delay[0], scope);
   if (n == 1) return d1;
@@ -906,7 +950,7 @@ uint64_t Sim::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit 
   }
 }
 
-void Sim::evalAssign(uint32_t id) {
+void Kernel::evalAssign(uint32_t id) {
   ContAssign& a = assigns[id];
   a.pending = false;
   curScope = a.scope;
@@ -1016,7 +1060,7 @@ void Sim::evalAssign(uint32_t id) {
   schedule(now + d, std::move(ev), 0);
 }
 
-void Sim::driveAssign(uint32_t id, const LogicVec& v) {
+void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
   if (a.pathOut != kNone32) {
     a.driven = v;
@@ -1038,7 +1082,7 @@ void Sim::driveAssign(uint32_t id, const LogicVec& v) {
   for (auto& [obj, elem] : touched) resolveNet(obj, elem);
 }
 
-Bit Sim::gateValue(Gate& g) {
+Bit Kernel::gateValue(Gate& g) {
   if (g.kind == GateKind::Udp) {
     // 8.6: a combinational UDP looks up its inputs; a sequential one takes its input
     // changes one at a time, in terminal order, each from the state the last one left.
@@ -1128,7 +1172,7 @@ Bit Sim::gateValue(Gate& g) {
 
 // The strength range of one bit an expression reads: a net's resolved strength, else a
 // strong drive of its value.
-sim::SRange Sim::exprStrength(uint32_t expr) {
+sim::SRange Kernel::exprStrength(uint32_t expr) {
   Bit v = evalVec(expr).bit(0);
   const Expr* e = &exprs[expr];
   int64_t bit = 0;
@@ -1143,7 +1187,7 @@ sim::SRange Sim::exprStrength(uint32_t expr) {
 // MOS switches pass the strength of their data input (7.11): a supply strength becomes
 // strong; a resistive one lowers it by Table 7-14. An x or z control gives a range
 // that reaches high impedance (7.13).
-uint8_t Sim::mosStrength(const Gate& g, Bit out) {
+uint8_t Kernel::mosStrength(const Gate& g, Bit out) {
   bool resistive = g.kind == GateKind::Rnmos || g.kind == GateKind::Rpmos || g.kind == GateKind::Rcmos;
   sim::SRange r = exprStrength(g.inputs[0]);
   if (out == Bit::Z) return sim::packRange(sim::SRange{0, 0});
@@ -1160,7 +1204,7 @@ uint8_t Sim::mosStrength(const Gate& g, Bit out) {
   return sim::packRange(r);
 }
 
-void Sim::evalGate(uint32_t id) {
+void Kernel::evalGate(uint32_t id) {
   Gate& g = gates[id];
   g.pending = false;
   curScope = g.scope;
@@ -1198,7 +1242,7 @@ void Sim::evalGate(uint32_t id) {
   schedule(now + d, std::move(ev), 0);
 }
 
-void Sim::driveGate(uint32_t id, Bit v) {
+void Kernel::driveGate(uint32_t id, Bit v) {
   const Gate& g = gates[id];
   std::vector<std::pair<uint32_t, uint32_t>> touched;
   for (uint32_t d : g.outDrivers) {
@@ -1221,7 +1265,7 @@ void Sim::driveGate(uint32_t id, Bit v) {
 }
 
 // ---- the main loop ------------------------------------------------------------------------------------
-void Sim::execute(Event& ev) {
+void Kernel::execute(Event& ev) {
   switch (ev.kind) {
     case Event::Resume: {
       Thread& th = threads[ev.a];
@@ -1293,20 +1337,39 @@ void Sim::execute(Event& ev) {
       return;
     case Event::VpiPut:
     case Event::VpiMarker:
-      if (vpi) vpiExecute(ev);
+      if (vpiOn) vpiExecute(ev);
       return;
   }
 }
 
-int Sim::run() {
-  start();
+// Every time slot up to `horizon`, without the VPI: a host steps the run (a mixed-signal
+// run's digital half, a model of the device contract library).
+void Kernel::runUntil(uint64_t horizon) {
   struct Client {
-    Sim& s;
+    Kernel& s;
     void beginSlot(uint64_t t) {
       s.now = t;
       s.statements = 0;
-      s.stepBudget = s.options.eventBudget;
-      if (s.vpi) s.vpiBeginSlot();
+      s.stepBudget = s.eventBudget;
+    }
+    void execute(Event& ev) {
+      s.execute(ev);
+      if (s.finished) s.sched.stop();
+    }
+    void endOfSlot() { s.checkMonitors(); }
+  } client{*this};
+  if (!finished) sched.runUntil(client, horizon);
+}
+
+int Kernel::run() {
+  start();
+  struct Client {
+    Kernel& s;
+    void beginSlot(uint64_t t) {
+      s.now = t;
+      s.statements = 0;
+      s.stepBudget = s.eventBudget;
+      if (s.vpiOn) s.vpiBeginSlot();
       if (s.finished) s.sched.stop();
     }
     void execute(Event& ev) {
@@ -1314,13 +1377,13 @@ int Sim::run() {
       if (s.finished) s.sched.stop();
     }
     bool readWrite() {
-      bool ran = s.vpi && s.vpiReadWrite();
+      bool ran = s.vpiOn && s.vpiReadWrite();
       if (s.finished) s.sched.stop();
       return ran;
     }
     void endOfSlot() {
       s.checkMonitors();
-      if (s.vpi) s.vpiReadOnly();
+      if (s.vpiOn) s.vpiReadOnly();
       if (s.finished) s.sched.stop();
     }
   } client{*this};
@@ -1328,19 +1391,21 @@ int Sim::run() {
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).
   if (finished) checkMonitors();
-  if (vpi) vpiEndOfSimulation();
+  if (vpiOn) vpiEndOfSimulation();
   flushFiles();
   return exitCode;
 }
 
 // The state before time 0 and the events of time 0. A mixed-signal run (src/mixed) calls
 // this and then runs the scheduler itself, one time slot at a time.
-void Sim::start() {
+void Kernel::start() {
   elaborating = false;
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
   for (uint32_t i = 0; i < objects.size(); ++i)
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
+  hot.vals = vals.data();
+  hot.reals = reals.data();
   // A sequential UDP drives its initial value from the start, whatever its delay (8.5).
   for (Gate& g : gates) {
     if (g.kind != GateKind::Udp || !udps[g.udp].table.sequential()) continue;
@@ -1364,7 +1429,7 @@ void Sim::start() {
   }
   elaborating = false;
 
-  if (vpi) vpiStartOfSimulation();
+  if (vpiOn) vpiStartOfSimulation();
   // Time 0: every continuous assignment and primitive is evaluated, every process starts,
   // in source order.
   for (uint32_t i = 0; i < assigns.size(); ++i) {
@@ -1386,7 +1451,7 @@ void Sim::start() {
   // The continuous assignments and primitives settle at time 0 before the processes start
   // (the order of the two is the simulator's, 11.4.1).
   struct Settle {
-    Sim& s;
+    Kernel& s;
     void beginSlot(uint64_t t) { s.now = t; }
     void execute(Event& ev) { s.execute(ev); }
     void endOfSlot() {}

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "vams/driver/options.h"
+#include "vams/run/digital.h"
 
 namespace vams {
 
@@ -18,5 +19,11 @@ int runDigital(const Options& options, std::string& out, std::string& err, bool 
 // leaves what it reports in c.diags. Nothing is simulated. Returns false on errors.
 struct Compilation;
 bool elaborateDigital(Compilation& c);
+
+// What `vamsc --run` and `vamsc --emit=exe` of Verilog share: the options the parse runs
+// with (several files are one compilation unit, read in command-line order), and the
+// simulator's options from the command line's.
+Options digitalParseOptions(const Options& options);
+DigitalRunOptions digitalRunOptions(const Options& options);
 
 }  // namespace vams

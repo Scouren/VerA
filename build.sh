@@ -35,12 +35,14 @@ $CXX -std=c++23 -O1 -o "$out/embed_docs" tools/gen/embed_docs.cpp
 
 # 2. the SIMD kernels: the same source once per instruction set (see src/simd/dispatch.cpp)
 objs=""
+simdobjs=""
 simd_defs=""
 kernel() {   # name, flags...
   name=$1; shift
   obj="$out/obj/simd_kernels_$name.o"
-  if $CXX $FLAGS "$@" -DVAMS_SIMD_VARIANT=$name -c src/simd/kernels.cpp -o "$obj" 2> "$out/simd_$name.log"; then
+  if $CXX $FLAGS -fPIC "$@" -DVAMS_SIMD_VARIANT=$name -c src/simd/kernels.cpp -o "$obj" 2> "$out/simd_$name.log"; then
     objs="$objs $obj"
+    simdobjs="$simdobjs $obj"
     simd_defs="$simd_defs -DVAMS_SIMD_HAVE_$(echo $name | tr a-z A-Z)"
   else
     echo "  (the $name kernels do not compile with this compiler; skipped)"
@@ -55,7 +57,7 @@ case "$(uname -m)" in
 esac
 
 # 3. the library
-for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort) runtime/vams_dig_image.cpp; do
+for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
   obj="$out/obj/$(echo "$src" | tr '/' '_').o"
   if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
     echo "  $src"
@@ -81,13 +83,16 @@ rm -f "$out/libvamssim.a" "$out/libvamstb.a"
 ar rcs "$out/libvamssim.a" $simobjs
 $CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
 ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o"
-# the run time of compiled digital Verilog (runtime/vams_dig.h)
+# the digital kernel (vams/dig/kernel.h: the one `vamsc --run` runs) and the entries of
+# compiled digital programs (runtime/vams_dig.h), position-independent
 digobjs=""
-for src in runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp; do
-  obj="$out/obj/dig_$(basename "$src" .cpp).o"
-  $CXX $FLAGS -Iruntime -fPIC -c "$src" -o "$obj"
+for src in src/dig/*.cpp src/elab/design.cpp src/elab/eval.cpp src/elab/systf.cpp src/base/logic.cpp src/simd/dispatch.cpp \
+           runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp; do
+  obj="$out/obj/dig_$(echo "$src" | tr '/' '_').o"
+  $CXX $FLAGS -Iruntime -fPIC $simd_defs -c "$src" -o "$obj"
   digobjs="$digobjs $obj"
 done
+digobjs="$digobjs $simdobjs"   # the interner's hash
 rm -f "$out/libvamsdig.a"
 ar rcs "$out/libvamsdig.a" $digobjs
 

@@ -1,0 +1,99 @@
+// The functions generated code calls (`vd_*`, extern "C"; their declarations in the code
+// generator: src/backend/digital_codegen.cpp). Each is the kernel doing what `step` does
+// for the instruction the generated code compiled the rest of.
+#include <cmath>
+
+#include "vams/dig/kernel.h"
+
+using namespace vams;
+using namespace vams::dig;
+
+extern "C" {
+
+// The instruction at th->pc, interpreted (Kernel::step). 1: go on at th->code/th->pc.
+int32_t vd_step(vd_hot* h, Thread* th) { return h->kernel->step(*th, th->tid) ? 1 : 0; }
+// The end of a body (a pc past its last instruction).
+void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
+
+// An expression the compiler did not compile, at most 64 bits: its two planes.
+void vd_eval(vd_hot* h, uint32_t expr, uint64_t* out) {
+  LogicVec v = h->kernel->evalVec(expr);
+  out[0] = v.width() ? v.a()[0] : 0;
+  out[1] = v.width() ? v.b()[0] : 0;
+}
+double vd_eval_real(vd_hot* h, uint32_t expr) { return h->kernel->evalReal(expr); }
+// The truth of a condition (9.4): 1 only for a known nonzero value.
+uint32_t vd_cond(vd_hot* h, uint32_t expr) { return h->kernel->evalCond(expr) == Bit::One ? 1 : 0; }
+
+// lval = value
+void vd_assign_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width) {
+  Value v;
+  v.v = LogicVec(width);
+  if (width) {
+    v.v.a()[0] = a;
+    v.v.b()[0] = b;
+  }
+  h->kernel->assign(lval, v);
+}
+void vd_assign_real(vd_hot* h, uint32_t lval, double r) {
+  Value v;
+  v.isReal = true;
+  v.r = r;
+  h->kernel->assign(lval, v);
+}
+void vd_assign_expr(vd_hot* h, uint32_t lval, uint32_t expr) {
+  Kernel& rt = *h->kernel;
+  Value v = rt.eval(expr);
+  rt.assign(lval, v);
+}
+// A whole non-automatic vector variable of at most 64 bits, written with a new value:
+// the compiled code stored it, the kernel tells whoever waits on it.
+void vd_changed(vd_hot* h, uint32_t obj) { h->kernel->changed(obj); }
+// Writes the generated code may not do itself: a variable held by assign/force exists.
+uint32_t vd_overrides(vd_hot* h) { return h->kernel->objOverrides.empty() ? 0 : 1; }
+
+// lv::fromReal of at most 64 bits.
+void vd_from_real(double r, uint32_t width, uint64_t* out) {
+  LogicVec v = lv::fromReal(r, width);
+  out[0] = v.a()[0];
+  out[1] = v.b()[0];
+}
+// $time and $realtime in the unit of the executing statement's scope.
+uint64_t vd_time(vd_hot* h) { return static_cast<uint64_t>(std::llround(h->kernel->scaledTime(h->curScope))); }
+double vd_realtime(vd_hot* h) { return h->kernel->scaledTime(h->curScope); }
+// #d (Kernel::step, SOp::Delay) of a compiled delay value: the thread waits; it resumes at nextPc.
+void vd_delay(vd_hot* h, Thread* th, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn, uint32_t scope, uint32_t nextPc) {
+  Kernel& k = *h->kernel;
+  LogicVec v(width);
+  if (width) v.a()[0] = a, v.b()[0] = b;
+  v.normalize();
+  k.delayThread(*th, th->tid, k.vecDelayTicks(v, sgn != 0, scope), nextPc);
+}
+void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_t nextPc) {
+  Kernel& k = *h->kernel;
+  k.delayThread(*th, th->tid, k.delayTicks(amount, scope), nextPc);
+}
+// lval <= value (Sim::step, SOp::AssignNB without a timing control).
+static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real) {
+  std::vector<Kernel::ResolvedLval> resolved;
+  rt.resolveLval(lval, resolved);
+  std::vector<Thread::NbaPart> parts;
+  for (const Kernel::ResolvedLval& r : resolved) parts.push_back(Thread::NbaPart{r.obj, r.elem, r.lo, r.width, r.valid, r.isReal});
+  rt.scheduleNba(parts, bits, real, rt.now);
+}
+void vd_nba_bits(vd_hot* h, uint32_t lval, uint64_t a, uint64_t b, uint32_t width, uint32_t sgn) {
+  LogicVec v(width);
+  v.a()[0] = a;
+  v.b()[0] = b;
+  nba(*h->kernel, lval, v, lv::toReal(v, sgn != 0));
+}
+void vd_nba_real(vd_hot* h, uint32_t lval, double r) { nba(*h->kernel, lval, lv::fromReal(r, h->kernel->lvals[lval].width), r); }
+
+// casez (flags 1) / casex (2) of two values of at most 64 bits (lv::caseMatch).
+uint32_t vd_case_match(uint64_t xa, uint64_t xb, uint64_t ya, uint64_t yb, uint32_t flags) {
+  LogicVec x(64), y(64);
+  x.a()[0] = xa, x.b()[0] = xb, y.a()[0] = ya, y.b()[0] = yb;
+  return lv::caseMatch(x, y, true, flags == 2) ? 1 : 0;
+}
+
+}  // extern "C"

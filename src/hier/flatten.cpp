@@ -94,9 +94,29 @@ class Flattener {
     uint32_t loc;
   };
   std::map<std::pair<uint32_t, std::string>, Iso> iso_;
-  static std::string pairKey(const std::string& a, const std::string& b) {
+  // A branch to a `ground` net is the branch to the reference: (out, gnd) is (out).
+  std::set<std::string> groundNets_;   // flat names of ground nets
+  std::string pairKey(const std::string& a0, const std::string& b0) const {
+    std::string a = groundNets_.count(a0) ? std::string() : a0, b = groundNets_.count(b0) ? std::string() : b0;
+    if (a.empty()) std::swap(a, b);
     if (b.empty()) return a + "|";
     return a < b ? a + "|" + b : b + "|" + a;
+  }
+  void readGroundNets() {
+    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+      if (d.scopes[s].kind != elab::ScopeKind::Module) continue;
+      for (uint32_t item : ModuleView{ast, NodeId(d.scopes[s].defNode)}.children()) {
+        uint32_t node = el.unwrap(item);
+        if (ast.kind(NodeId(node)) != NodeKind::NetDecl || ts.kind(ast.mainToken(NodeId(node))) != TK::KwGround) continue;
+        for (uint32_t ch : ast.list(NodeId(node))) {
+          if (ast.kind(NodeId(ch)) != NodeKind::Ident) continue;
+          elab::Entity e = d.member(s, el.tokSym(ast.mainToken(NodeId(ch))));
+          if (e.kind != elab::Entity::Object) continue;
+          Alias t = netTarget(e.id);
+          groundNets_.insert(netName(t.obj) + (t.index >= 0 ? "[" + std::to_string(t.index) + "]" : ""));
+        }
+      }
+    }
   }
   void isolateBranches();
   std::unordered_map<uint32_t, uint32_t> accessOf_;   // nature Symbol -> access function Symbol
@@ -297,6 +317,7 @@ class Flattener {
         return f > 0 && ts.kind(f - 1) == TK::KwAnalog ? f - 1 : f;
       }
       case NodeKind::AnalogBlock: return backward(first, TK::KwAnalog);
+      case NodeKind::AliasParam: return backward(first, TK::KwAliasparam);
       case NodeKind::InitialBlock: return backward(first, TK::KwInitial);
       case NodeKind::AlwaysBlock: return backward(first, TK::KwAlways);
       case NodeKind::ContinuousAssign:
@@ -761,7 +782,10 @@ class Flattener {
       if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return false;
       int64_t index = -1;
       if (used + 1 == comps.size() && comps.back().isIndex) {
-        if (!el.constInt(netScope, comps.back().node, index, "an index")) return false;
+        ++el.quiet;   // an index that is no constant (an analog genvar loop's): left to sema
+        bool known = el.constInt(netScope, comps.back().node, index, "an index");
+        --el.quiet;
+        if (!known) return false;
       } else if (used != comps.size()) {
         return false;
       }
@@ -836,7 +860,8 @@ class Flattener {
     if (auto it = iso_.find({branchOwner, pairKey(fa, fb)}); it != iso_.end()) {
       std::string x = it->second.net;
       auto ex = [this, x](uint32_t loc) { name(x, loc); };
-      if (fb.empty()) eb = ex;
+      if (fb.empty() || (it->second.replaced.empty() && groundNets_.count(fb))) eb = ex;   // the ground side of (out) or (out, gnd)
+      else if (it->second.replaced.empty() && groundNets_.count(fa)) ea = ex;
       else if (it->second.replaced == fb) eb = ex;
       else ea = ex;
       isolated = true;
@@ -1370,14 +1395,18 @@ void Flattener::isolateBranches() {
     Symbol disc;
   };
   std::map<std::string, Info> pairs;
+  groundNets_.clear();
+  readGroundNets();   // flat names: top_ is the top being flattened
   for (Access& acc : accesses_)
     if (acc.hierProbe) acc.owner = writerContributes_.count({acc.writer, pairKey(acc.a, acc.b)}) ? acc.writer : acc.target;
   for (const Access& acc : accesses_) {
     std::string key = pairKey(acc.a, acc.b);
     Info& in = pairs[key];
     if (in.owners.empty()) {
-      if (acc.b.empty()) in.a = acc.a, in.b = "";
-      else in.a = std::min(acc.a, acc.b), in.b = std::max(acc.a, acc.b);
+      std::string a = groundNets_.count(acc.a) ? std::string() : acc.a, b = groundNets_.count(acc.b) ? std::string() : acc.b;
+      if (a.empty()) std::swap(a, b);
+      if (b.empty()) in.a = a, in.b = "";
+      else in.a = std::min(a, b), in.b = std::max(a, b);
       in.disc = acc.disc;
     }
     if (!std::ranges::contains(in.owners, acc.owner)) in.owners.push_back(acc.owner);
@@ -2014,7 +2043,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         for (uint32_t g : ast.list(n)) {
           Symbol gs = el.tokSym(ast.mainToken(NodeId(g)));
           if (!usedGenvars_.count({scope, gs.v})) continue;
-          push(TK::KwInteger, ast.mainToken(NodeId(g)));
+          push(TK::KwGenvar, ast.mainToken(NodeId(g)));   // sema unrolls the analog loops it indexes (LRM 5.9.3)
           name(flatName(scope, gs), ast.mainToken(NodeId(g)));
           push(TK::Semi, ast.mainToken(NodeId(g)));
         }
@@ -2023,6 +2052,9 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
     case NodeKind::Label:
     case NodeKind::Error:
     case NodeKind::Defparam:
+      return;
+    case NodeKind::AliasParam:   // the top's aliases name card parameters; an instance's were applied by the elaborator
+      if (pass == Pass::Params && isTopScope) copyNode(node, scope, itemStart(node), itemEnd(node));
       return;
     default:   // behaviour: analog blocks, processes, and what sema reports
       if (pass == Pass::Behaviour) {

@@ -5,11 +5,11 @@
 // is active its expression is re-evaluated whenever what it reads changes (9.3: "the
 // assignment is continuous"), and the target ignores procedural writes (a variable) or
 // its drivers (the forced bits of a net).
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
-bool Sim::variableHeld(uint32_t obj, uint32_t elem) const {
+bool Kernel::variableHeld(uint32_t obj, uint32_t elem) const {
   auto it = objOverrides.find(obj);
   if (it == objOverrides.end()) return false;
   for (uint32_t id : it->second)
@@ -17,7 +17,7 @@ bool Sim::variableHeld(uint32_t obj, uint32_t elem) const {
   return false;
 }
 
-void Sim::startOverride(const Instr& in, bool force) {
+void Kernel::startOverride(const Instr& in, bool force) {
   std::vector<ResolvedLval> parts;
   resolveLval(in.a, parts);
   uint32_t total = 0;
@@ -49,7 +49,7 @@ void Sim::startOverride(const Instr& in, bool force) {
 }
 
 // Evaluates an active override and puts its value on its target.
-void Sim::applyOverride(uint32_t id) {
+void Kernel::applyOverride(uint32_t id) {
   OverrideRt& ov = overrides[id];
   ov.pending = false;
   if (!ov.live) return;
@@ -80,7 +80,7 @@ void Sim::applyOverride(uint32_t id) {
   overrideWriting = false;
 }
 
-void Sim::endOverride(const Instr& in, bool force) {
+void Kernel::endOverride(const Instr& in, bool force) {
   std::vector<ResolvedLval> parts;
   resolveLval(in.a, parts);
   for (const ResolvedLval& r : parts) {
@@ -109,7 +109,7 @@ void Sim::endOverride(const Instr& in, bool force) {
 }
 
 // The forced bits of a net, over what its drivers give.
-void Sim::applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value) {
+void Kernel::applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value) {
   auto it = objOverrides.find(obj);
   if (it == objOverrides.end()) return;
   for (uint32_t id : it->second) {

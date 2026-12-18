@@ -79,6 +79,9 @@ class AmirMachine {
   bool analogInitialPending = true;
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult
+  // LRM 4.2.4, 4.3.2: a math function outside its domain or a modulus by zero fails the
+  // evaluation (the `--run` runners set it; the kernel comparisons compare values there).
+  bool domainErrors = false;
   uint64_t stepLimit = 200'000'000;   // instructions per evaluation, so a loop that never ends is an error
 
   // What the system tasks and functions act on (runtime/vams_sim.h): the text printed,

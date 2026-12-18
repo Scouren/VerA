@@ -150,7 +150,7 @@ then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
   is `AmirMachine::evaluatedMemory()[memory[m].first ...]`. Parser: `units` (a keyword) is
   accepted as an attribute name in analog languages.
 * Genvar loops (LRM 3.5, 5.9.3): `for (g = a; cond; g = step)` with a genvar `g` is
-  unrolled by sema (at most 4096 iterations), the body analysed once per value with `g`
+  unrolled by sema (at most 65536 iterations (analog3)), the body analysed once per value with `g`
   an integer constant, so analog operators, contributions and `V(b[g])` are allowed in
   it; VA0632 for a genvar assigned or read outside its loop, a loop nested on the same
   genvar, a step that does not assign it, a bound that is not constant. Note for the
@@ -183,7 +183,9 @@ so a rejected iteration or step needs no explicit revert.
 | `param_check P, ok` (set-up only) | ok == 0: the card is refused, P is outside its declared range | - | - | `AmirMachine::paramRangeFailures`; the device reports `error[VA0403]: value V of parameter `P` is outside its declared range R` |
 
 | `calln $analog_initial$` (analog3) | the guard of `analog initial` (LRM 5.2.1): 1 until the first accepted point after `reset()` or after a new card (`Device::bind`), else 0. Sema wraps each analog initial block as `if ($analog_initial$) body` and puts these blocks, in source order, before every analog block | `AmirMachine::analogInitialPending` (set by `reset()` and `AmirDevice::bind`, cleared by `accept()`) | - | interpreter (`AmirMachine::Impl`, `Builtin::AnalogInitial`) |
-| `systask` with `ir::kInitialTask` in `flags` (analog3) | a task inside an analog initial block: `$finish`, `$stop` and the severity tasks report `(at initialization)` in place of the time (LRM 9.7.1, 9.7.3) | - | - | the interpreter sets `vams_ctx::reportAt = "initialization"` around the call |
+| `systask` with `ir::kInitialTask` in `flags` (analog3) | a task inside an analog initial block: reports name initialization; a $finish/$stop/$fatal/$error there ends the run after the point (strobes dropped, $error fatal) (LRM 5.2.1, 9.7.1, 9.7.3) | the context | `vams_ctx_end` applies the rule | call `vams_sys_initial_task(ctx, fn, what, args, n)` in place of `fn(ctx, what, args, n)` |
+| `systask` with `ir::kMonitorEmit` (analog3) | the end-of-evaluation check of an armed `$monitor`/`$fmonitor`: prints when a non-time argument changed | the files (accepted points) | as files | the task's function with a site number (1..65535, stable per site) in bits 16..31 of `what`; time arguments flagged `VAMS_ARG_TIME` |
+| math call, `mod` (analog3) | in runner evaluations: `vams_sys_domain_error(ctx, fn, x, y)` before the operation (sqrt, ln, log, ln1p, pow, asin, acos, acosh, atanh, mod) | - | - | vamssim; not in OSDI / device-library evaluations |
 
 | `callop $str$repeat, (s, n), S` (Impure, analog3) | `{n{s}}` with a run-time count: s repeated n times, "" for n <= 0 | the `vams_ctx` (the result is interned) | - | `vams_sys_str_repeat` (table `runtimeFn`) |
 

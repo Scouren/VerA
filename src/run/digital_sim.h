@@ -43,430 +43,45 @@
 #include "vams/sim/vcd.h"
 #include "vams/sim/evcd.h"
 #include "vams/sema/sema.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
 using TK = TokenKind;
 
-// ---- the elaborated design (elab/design.h) ------------------------------------------------------------
-using elab::Dim;
-using elab::dimAt;
-using elab::pushDim;
-using elab::EOp;
-using elab::Entity;
-using elab::Expr;
-using elab::NetType;
-using elab::ObjKind;
-using elab::Param;
-using elab::PortDir;
-using elab::PortInfo;
-using elab::Routine;
-using elab::RoutineKind;
-using elab::Scope;
-using elab::ScopeKind;
-using elab::Value;
-using elab::VarType;
-using elab::EF_Signed;
-using elab::EF_Real;
-using elab::EF_String;
-using elab::EF_Unsized;
-using elab::EF_Lvalue;
-using Object = elab::Decl;
-
-// Run-time state beside a declaration and a routine (same ids as the design's).
-struct ObjRt {
-  uint32_t slot = kNone32;   // first value slot (vals or reals; frame-relative when isAuto)
-  bool ready = false;        // its storage holds an initial value
-  uint32_t alias = kNone32;  // an inout port collapsed onto the net it is connected to
-};
-struct RoutineRt {
-  bool compiled = false, compiling = false;
-  uint32_t code = kNone32;
-  uint32_t frameVals = 0, frameReals = 0;   // automatic: slots per frame
-};
-
-// ---- lvalues ---------------------------------------------------------------------------------------
-enum class LOp : uint8_t { Whole, Elem, Bit, Part, IdxPart, Concat };
-struct LVal {
-  LOp op = LOp::Whole;
-  uint32_t obj = 0;
-  uint32_t width = 1;
-  uint32_t index = kNone32;   // extra -> [n, element index expr...] for an array element (any op but Concat)
-  uint32_t a = 0;             // Bit: index expr.  Part: low bit offset (int32).  IdxPart: base expr.  Concat: extra -> [n, lvals...]
-  uint32_t b = 0;             // IdxPart: 1 = descending (-:)
-  bool isReal = false;
-  uint32_t node = 0;
-};
-
-// ---- statements as instructions --------------------------------------------------------------------
-enum class SOp : uint8_t {
-  Assign,       // a = lval; b = expr
-  AssignNB,     // a = lval; b = expr; c = extra -> timing [kind, expr/event, count expr] or kNone32
-  Eval,         // b = expr: push its value on the thread's temporaries (intra-assignment delay)
-  AssignTemp,   // a = lval: pop a temporary and assign it
-  Jump,         // a = target
-  JumpIfNot,    // a = target; b = condition (x and z are false, 9.4)
-  Case,         // a = selector expr; b = extra -> [n, (item expr, target)...]; c = default target; flags = 0 case, 1 casez, 2 casex
-  RepeatBegin,  // b = count expr: push the loop counter
-  RepeatTest,   // a = exit target: leave when the counter is 0, else count down
-  Delay,        // b = delay expr (in the time unit of the module)
-  WaitEvent,    // a = event control id
-  WaitCond,     // b = condition
-  Trigger,      // a = lval of the named event
-  CallTask,     // a = task id; b = extra -> [n, input argument exprs..., m, (formal object, actual lval)...]
-  Return,       // end of a task or function body
-  SysTask,      // a = system task id; b = extra -> [n, args...]; c = syntax node
-  Fork,         // a = extra -> [n, entry...]; b = target after the join
-  EndThread,    // end of a fork branch, of an initial construct, of a detached thread
-  ScopeEnter,   // a = scope; b = exit target (where a `disable` of that scope continues)
-  ScopeLeave,
-  Disable,      // a = scope
-  ProcAssign,   // a = lval; b = expr        (procedural continuous assignment, 9.3.1)
-  Deassign,     // a = lval
-  Force,        // a = lval; b = expr        (9.3.2)
-  Release,      // a = lval
-  Error,        // a run-time error: a = message index
-};
-struct Instr {
-  SOp op = SOp::Jump;
-  uint8_t flags = 0;
-  uint32_t a = 0, b = 0, c = 0;
-  uint32_t node = 0;
-  uint32_t scope = 0;   // the scope the statement is in (for %m, time units)
-};
-struct Code {
-  std::vector<Instr> ins;
-  std::vector<std::pair<uint32_t, uint32_t>> starts;   // (pc, statement node) where a statement begins: only with a VPI application (cbStmt)
-};
-
-struct EventItem {
-  uint32_t expr = 0;
-  uint8_t edge = 0;   // 0 any change, 1 posedge, 2 negedge
-};
-struct EventControl {
-  std::vector<EventItem> items;            // edge 4: fires whenever one of its objects changes (the implicit list @*)
-  std::vector<std::vector<uint32_t>> deps; // per item: the objects whose change makes the item worth evaluating
-};
-
-// ---- structure: processes, continuous assignments, primitives ---------------------------------------
-struct Driver {
-  uint32_t obj = 0, elem = 0;
-  int32_t lo = 0;                // low bit of the driven part
-  uint32_t width = 1;
-  LogicVec value;                // what this driver puts on its bits
-  uint8_t str0 = 6, str1 = 6;    // drive strengths (strong = 6)
-  std::vector<uint8_t> strength; // per bit, when the source carries strengths (gates, ports); else empty
-  uint32_t scope = 0;            // the scope of what drives (for $dumpports: inside or outside a port)
-};
-
-struct ContAssign {
-  uint32_t lval = 0;
-  uint32_t expr = 0;
-  uint32_t scope = 0;
-  uint32_t node = 0;
-  std::vector<uint32_t> drivers;      // one per leaf of the lvalue, msb part first
-  uint32_t delay[3] = {kNone32, kNone32, kNone32};   // rise, fall, turn-off (exprs)
-  uint8_t delays = 0;
-  uint8_t str0 = 6, str1 = 6;
-  bool pending = false;               // an evaluation is scheduled
-  bool isReal = false;
-  uint64_t generation = 0;            // cancels a scheduled update (inertial delay)
-  LogicVec last;                      // the value last scheduled or driven
-  bool hasLast = false;
-  bool isPort = false;                // a port connection: passes strengths through
-  uint32_t srcObj = kNone32;          // ... from this net
-  uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
-  bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks
-  uint64_t sdfTicks[3] = {0, 0, 0};
-  // Pulse handling of a path-delayed output (14.6): the newest transition in flight.
-  bool pendActive = false;
-  uint64_t pendAt = 0, pendSrc = 0;
-  LogicVec driven;                    // what the output drives now
-  bool hasDriven = false;
-};
-
-enum class GateKind : uint8_t {
-  And, Nand, Or, Nor, Xor, Xnor, Buf, Not, Bufif0, Bufif1, Notif0, Notif1,
-  Nmos, Pmos, Rnmos, Rpmos, Cmos, Rcmos, Tran, Rtran, Tranif0, Tranif1, Rtranif0, Rtranif1, Pullup, Pulldown, Udp
-};
-struct Gate {
-  GateKind kind = GateKind::And;
-  uint32_t scope = 0;
-  uint32_t node = 0;
-  std::vector<uint32_t> outputs;   // lvals (drivers are made for them)
-  std::vector<uint32_t> outDrivers;
-  std::vector<uint32_t> inputs;    // exprs
-  uint32_t delay[3] = {kNone32, kNone32, kNone32};
-  uint8_t delays = 0;
-  uint8_t str0 = 6, str1 = 6;
-  uint32_t udp = kNone32;
-  bool pending = false;
-  uint64_t generation = 0;
-  Bit state = Bit::X;              // the last scheduled output
-  Bit udpState = Bit::X;
-  uint8_t outStrength = 0xFF;      // a MOS switch: the packed strength range it drives (0xFF: its drive strengths)
-  uint8_t lastStrength = 0xFF;           // a UDP: its output as the table computes it (a sequential UDP's current state)
-  std::vector<Bit> lastInputs;     // a UDP: the input values it last saw (edge detection)
-  bool hasLast = false;
-  Symbol name;
-};
-
-struct Terminal {        // one bit of a net
-  uint32_t obj = 0, elem = 0;
-  int64_t lo = 0;
-};
-struct SwitchRt {        // a bidirectional pass switch (7.6, 7.7), one bit of an instance
-  Terminal a, b;
-  uint32_t ctl = kNone32;          // tranif: the control (one bit)
-  bool enable = false, activeHigh = true, resistive = false;
-  uint8_t state = 2;               // 0 off, 1 on, 2 unknown (control x or z); tran: always on
-  uint8_t pendingState = 2;
-  bool hasPending = false;
-  uint32_t delay[3] = {kNone32, kNone32, kNone32};
-  uint8_t delays = 0;
-  uint64_t generation = 0;
-  uint32_t scope = 0, node = 0;
-};
-struct OverrideRt {      // an active assign or force (9.3), one part of its target
-  uint32_t obj = 0, elem = 0;
-  int64_t lo = 0;
-  uint32_t width = 1;
-  uint32_t expr = 0, offset = 0, scope = 0;   // offset: where the part's bits are in the expression's value
-  bool force = false, net = false, isReal = false, live = false, pending = false;
-  LogicVec value;
-  double real = 0.0;
-};
-struct PlaRt {           // an asynchronous logic array (17.5)
-  uint32_t mem = 0, inputs = 0, outputs = 0, scope = 0;
-  sim::PlaGate gate = sim::PlaGate::And;
-  bool plane = false, pending = false;
-};
-struct PathRt {           // a module path (14.2): its delays by transition, in ticks
-  uint32_t dst = 0;                  // the output port
-  std::vector<uint32_t> srcs;        // the input ports (objects)
-  std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
-  uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
-  uint32_t delayNode = 0;            // where they came from (an SDF LABEL re-evaluates it)
-  uint32_t node = 0, condNode = 0;   // the PathDecl and its `if` condition (the VPI's view of the path)
-  uint32_t cond = kNone32;           // a state-dependent path's condition
-  bool ifnone = false;
-  bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
-  uint64_t reject = 0, error = 0;
-  uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
-  bool edgeSensitive = false;        // an edge or a data source
-  uint32_t scope = 0;
-  uint64_t srcTime = 0;              // when its source last changed (with its edge)
-  bool srcSeen = false;
-  std::vector<LogicVec> srcLast;
-};
-struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
-  uint32_t full = kNone32, sig = kNone32;
-  bool nondeterministic = false;   // == or !=: an x signal enables the check
-};
-struct TimingCheckRt {   // a system timing check (clause 15) and what the simulator keeps for it
-  sim::TimingCheck check{sim::TimingCheckSpec{}};
-  uint32_t scope = 0, node = 0;
-  uint32_t refExpr = 0, dataExpr = kNone32;
-  TimingCond refCond, dataCond;     // `&&&` conditions
-  TimingCond stampCond, checkCond;  // $setuphold / $recrem condition arguments
-  uint32_t notifier = kNone32;                          // lval
-  LogicVec lastRef, lastData;
-  bool seenRef = false, seenData = false;
-  uint64_t timerAt = sim::TimingCheck::kNever, timerGen = 0;
-  // Negative timing checks (15.5): the limits as written (ticks, signed), the signals
-  // they constrain, and the delays of the delayed signals the check then reads.
-  bool hasSigned = false;
-  int64_t rawLimit = 0, rawLimit2 = 0;
-  uint32_t refSig = kNone32, dataSig = kNone32;
-  uint64_t refDelay = 0, dataDelay = 0;
-};
-
-// ---- run time ------------------------------------------------------------------------------------------
-struct Frame {   // the storage of one activation of an automatic task or function
-  uint32_t routine = 0;
-  std::vector<LogicVec> vals;
-  std::vector<double> reals;
-};
-
-struct ScopeEntry {
-  uint32_t scope = 0;
-  uint32_t exit = 0;        // pc where a disable of the scope continues
-  uint32_t callDepth = 0, loopDepth = 0, tempDepth = 0, frameDepth = 0;
-  uint32_t code = 0;
-  bool inherited = false;   // entered by the thread that forked this one
-  bool isCall = false;      // the scope of a task activation: leaving it is a return
-};
-struct CallEntry {
-  uint32_t code = 0, pc = 0;
-  uint32_t outputs = kNone32;   // extra -> the copy-out list of the CallTask
-  uint32_t routine = 0;
-  bool pushedFrame = false;
-};
-
-enum class ThreadState : uint8_t { Ready, Waiting, Done };
-struct Thread {
-  uint32_t code = 0, pc = 0;
-  ThreadState state = ThreadState::Ready;
-  uint64_t gen = 0;                 // bumps on every wake-up: stale wake-ups are ignored
-  uint32_t parent = kNone32;        // the thread waiting at the join
-  uint32_t joinCount = 0;           // children still running
-  uint32_t joinTarget = 0;
-  bool waitingJoin = false;
-  bool detached = false;            // a non-blocking assignment waiting for its event control
-  std::vector<CallEntry> calls;
-  std::vector<ScopeEntry> scopes;
-  std::vector<int64_t> loops;
-  std::vector<Value> temps;
-  std::vector<std::shared_ptr<Frame>> frames;
-  std::vector<uint32_t> waiters;    // registrations to drop on wake-up
-  uint32_t homeScope = 0;
-  bool alwaysLoop = false;
-  // A detached thread carries a non-blocking assignment that waits for its event control (9.2.2).
-  struct NbaPart {
-    uint32_t obj, elem;
-    int64_t lo;
-    uint32_t width;
-    bool valid, isReal;
-  };
-  std::vector<NbaPart> nbaParts;
-  LogicVec nbaValue;
-  double nbaReal = 0.0;
-  uint32_t nbaEvent = 0;
-  int64_t nbaRepeat = 0;
-};
-
-struct Waiter {
-  uint32_t thread = kNone32;
-  uint64_t gen = 0;
-  uint32_t expr = 0;
-  uint8_t edge = 0;       // 0 any, 1 pos, 2 neg, 3 level (wait): true when the condition holds
-  bool live = false;
-  bool isReal = false;
-  uint32_t serial = 0;
-  LogicVec last;
-  double lastReal = 0.0;
-  std::vector<std::shared_ptr<Frame>> frames;   // the frames the expression reads (automatic variables)
-};
-
-struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override, PathSource } kind;
-  uint32_t id;
-  uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
-};
-
-struct Event {
-  enum Kind : uint8_t {
-    Resume,       // a = thread; gen
-    EvalAssign,   // a = continuous assignment
-    EvalGate,     // a = gate
-    DriveAssign,  // a = continuous assignment; gen; value
-    DriveGate,    // a = gate; gen; value (per-bit strengths in the low byte for 1-bit outputs)
-    Nba,          // lval resolved: obj, elem, lo, width; value
-    NbaReal,
-    Strobe,       // a = system task id; b = extra -> its arguments; lo = scope; width = syntax node
-    Finish,
-    TimingTimer,  // a = timing check; gen
-    SwitchState,  // a = switch; b = its new conduction state; gen
-    PlaEval,      // a = asynchronous logic array
-    OverrideEval, // a = procedural continuous assignment or force
-    NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
-    NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
-    TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
-    VpiPut,       // a = scheduled vpi_put_value (digital_vpi.cpp)
-    VpiMarker,    // nothing: makes a time slot exist for a VPI time callback
-  } kind = Resume;
-  uint32_t a = 0, b = 0;
-  int64_t lo = 0;
-  uint32_t width = 0;
-  uint64_t gen = 0;
-  LogicVec value;
-  double real = 0.0;
-  std::shared_ptr<Frame> frame;   // NBA to an automatic variable is illegal; kept for symmetry (unused)
-};
-
-
-struct MonitorState {
-  bool active = false, enabled = true;
-  uint32_t sysTask = 0;
-  uint32_t args = kNone32;     // extra -> [n, exprs...]
-  uint32_t firstArg = 0;       // 1 when the first argument is the file descriptor ($fmonitor)
-  uint32_t fd = 1;
-  uint32_t scope = 0;
-  uint32_t node = 0;
-  std::vector<Value> last;      // the values last displayed
-  std::vector<Value> seen;      // the values at the last change seen during the step
-  bool changed = false;         // an argument changed value during this step (even if it changed back)
-  uint32_t serial = 0;          // the watches registered for this monitor
-  bool first = true;
-  std::vector<std::shared_ptr<Frame>> frames;
-};
-
-
 // The library map of --libmap (13.2) into elaboration options; false after an error.
 bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags);
 
-struct Sim : elab::Elaborator, elab::ExprEval {
-  static constexpr uint32_t kMaxCallDepth = 50000;   // the run's stack (digital_run.cpp) holds this many calls
+// The elaborator and binder of `vamsc --run` (and of `vamsc --emit=exe`, which writes what it
+// bound as a program's image): an elab::Elaborator that binds the design's Items into the
+// tables of the Kernel it also is, and answers the Kernel's questions about the syntax.
+struct Sim : elab::Elaborator, Kernel {
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
       std::string& output, const elab::Options& eo);
+  ~Sim() override;
+
+  // Both bases name the design's tables; they are the same tables.
+  using elab::Elaborator::design;
+  using elab::Elaborator::strings;
+  using elab::Elaborator::scopes;
+  using elab::Elaborator::objects;
+  using elab::Elaborator::params;
+  using elab::Elaborator::routines;
+  using elab::Elaborator::exprs;
+  using elab::Elaborator::extra;
+  using elab::Elaborator::consts;
+  using elab::Elaborator::realConsts;
+  using elab::Elaborator::udps;
+  using elab::Elaborator::modulePorts;
+  using elab::Elaborator::topScopes;
+  using elab::Elaborator::symText;
+  using elab::Elaborator::collectReads;
+  using Kernel::callFunction;
 
   const DigitalRunOptions& options;
-  std::string& out;
-
-  // ---- what the simulator adds to the design ----
-  std::vector<ObjRt> objRt;            // per declaration
-  std::vector<RoutineRt> routineRt;    // per routine
-  std::vector<LVal> lvals;
-  std::vector<Code> codes;
-  std::vector<EventControl> eventControls;
-  std::vector<ContAssign> assigns;
-  std::vector<Driver> drivers;
-  std::vector<Gate> gates;
-  std::vector<std::string> messages;
-  int8_t& precision = design.precision;   // the simulation time step, a power of ten (seconds)
-  ObjRt& ort(uint32_t obj) {
-    if (objRt.size() <= obj) objRt.resize(objects.size() > obj ? objects.size() : obj + 1);
-    return objRt[obj];
-  }
-  RoutineRt& rrt(uint32_t r) {
-    if (routineRt.size() <= r) routineRt.resize(routines.size() > r ? routines.size() : r + 1);
-    return routineRt[r];
-  }
-
-  // ---- state ----
-  std::vector<LogicVec> vals;
-  std::vector<double> reals;
-  std::vector<std::vector<Watch>> watchers;            // per object
-  std::vector<std::vector<uint32_t>> objDrivers;       // per object: drivers
-  std::vector<Waiter> waiters;
-  std::vector<uint32_t> freeWaiters;
-  std::deque<Thread> threads;                           // a deque: references stay valid when a fork adds threads
-  std::vector<uint32_t> freeThreads;
-  uint32_t waiterSerial = 0;
-  sim::Scheduler<Event> sched;
-  uint64_t now = 0;
-  bool finished = false;
-  int exitCode = 0;
-  uint64_t stepBudget = 0;
-  uint32_t curThread = kNone32;
-  std::vector<std::shared_ptr<Frame>>* curFrames = nullptr;   // the frames expressions are evaluated against
-  uint32_t curScope = 0;                                       // the scope of the executing statement
-  MonitorState monitor;
-  std::vector<MonitorState> fmonitors;
-  sim::FileTable fio;                                          // $fopen and friends (17.2)
-  uint64_t randomSeed = 0;
-  int32_t timeFormatUnit = 127;   // $timeformat: 127 = not set
-  int32_t timeFormatPrecision = 0;
-  std::string timeFormatSuffix;
-  int32_t timeFormatWidth = 20;
-  std::pair<uint32_t, uint32_t> activeTimeformat{kNone32, 0};   // (scope, statement) of the last $timeformat run
-  uint32_t callDepth = 0;
-  bool elaborating = true;
-  bool settleFirst = true;   // continuous assignments settle at time 0 before processes start
 
   bool elaborate();      // the design, then every Item bound into run-time objects
   void bindBehaviour();
-  void initObject(uint32_t obj);
 
   // ---- digital_expr.cpp ----
   uint32_t bindLval(uint32_t scope, uint32_t node, bool net, bool procedural);
@@ -485,8 +100,6 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t bodyNode, uint32_t udpIndex);
   uint32_t makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
   void collectStmtReads(uint32_t scope, uint32_t node, std::vector<uint32_t>& objs);
-  std::vector<std::pair<uint32_t, uint32_t>> processes; // (code, scope) of initial/always, in order
-  std::vector<uint8_t> processIsAlways;
   uint32_t currentRoutine = kNone32;                    // the routine whose body is being compiled
   bool inFunction = false;                              // ... and it is a function: no timing controls (10.4.4)
   uint32_t emit(Code& code, SOp op, uint32_t scope, uint32_t node, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint8_t flags = 0) {
@@ -494,15 +107,6 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     in.op = op, in.a = a, in.b = b, in.c = c, in.flags = flags, in.node = node, in.scope = scope;
     code.ins.push_back(in);
     return static_cast<uint32_t>(code.ins.size() - 1);
-  }
-  uint32_t rep(uint32_t obj) const {   // the net an aliased port stands for
-    while (obj < objRt.size() && objRt[obj].alias != kNone32) obj = objRt[obj].alias;
-    return obj;
-  }
-  void watch(uint32_t obj, Watch w) {
-    obj = rep(obj);
-    if (watchers.size() <= obj) watchers.resize(objects.size());
-    watchers[obj].push_back(w);
   }
   bool hasSpecify(uint32_t scope) const {
     for (const elab::Item& it : design.items)
@@ -521,231 +125,49 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   bool timingAllowed(uint32_t node, const char* what);
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]);
   uint32_t readExpr(uint32_t obj, uint32_t node);
-
-  // ---- digital_eval.cpp ----
-  // ExprEval's hooks: storage, functions, system functions.
-  LogicVec readObject(uint32_t obj, uint32_t elem) override { return objVal(rep(obj), elem); }
-  double readReal(uint32_t obj, uint32_t elem) override { return objReal(rep(obj), elem); }
-  Value callFunction(const Expr& e) override { return callFunction(e.a, e.b, e.node); }
-  Value callSystem(const Expr& e) override { return evalSysCall(e); }
-  LogicVec& objVal(uint32_t obj, uint32_t elem);
-  double& objReal(uint32_t obj, uint32_t elem);
-  void assign(uint32_t lval, const Value& v);
-  void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
-  void writeReal(uint32_t obj, uint32_t elem, double r);
-  void changed(uint32_t obj);
-  void changedIn(uint32_t obj);   // changed(), for a variable that may be automatic
-  Frame* notifyFrame = nullptr;   // while an automatic variable's change is notified: its activation
-  uint32_t notifyRoutine = 0;
-  Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
-  bool runFunctionBody(uint32_t codeId);
-  struct ResolvedLval {
-    uint32_t obj, elem;
-    int64_t lo;
-    uint32_t width;
-    bool valid, isReal;
-  };
-  void resolveLval(uint32_t lval, std::vector<ResolvedLval>& out);
-  Value evalSysCall(const Expr& e);
-
-  // ---- digital_kernel.cpp ----
-  int run();
-  void start();   // run() is start() and the scheduler until no event is left
-  void schedule(uint64_t time, Event ev, int region = 0);   // 0 active, 1 inactive, 2 nba, 3 postponed
-  uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
-  void runThread(uint32_t t);
-  bool step(Thread& th, uint32_t tid);
-  void wake(uint32_t tid);
-  void endThread(uint32_t tid);
-  void registerWait(uint32_t tid, uint32_t eventControl);
-  void registerCondWait(uint32_t tid, uint32_t cond);
-  void notify(uint32_t obj);
-  void strengthChanged(uint32_t obj);
-  void checkWaiter(uint32_t wid);
-  void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);
-  void execute(Event& ev);
-  void strobe(const Event& ev);
-  uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV);
-  Bit gateValue(Gate& g);
-  sim::SRange exprStrength(uint32_t expr);
-  uint8_t mosStrength(const Gate& g, Bit out);
-  void disableScope(uint32_t scope, uint32_t byThread);
-  uint64_t delayTicks(double amount, uint32_t scope) const;
-  uint64_t delayOf(uint32_t expr, uint32_t scope);
-  void evalAssign(uint32_t id);
-  void driveAssign(uint32_t id, const LogicVec& v);
-  void evalGate(uint32_t id);
-  void driveGate(uint32_t id, Bit v);
-  void resolveNet(uint32_t obj, uint32_t elem);
-  void runTimeError(uint32_t node, const std::string& what);
-  void runTimeWarning(uint32_t node, const std::string& what);
-  std::unordered_map<uint64_t, std::vector<uint8_t>> netStrength;   // (obj, elem) -> per-bit strength of the resolved value
-  uint64_t statements = 0;
-
-  // ---- digital_systf.cpp ----
-  void execSysTask(const Instr& in, Thread* th);
-  // The text the display-family task `sysId` prints for the arguments from `first` on.
-  std::string formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint32_t scope, uint32_t node, bool sformat = false);
-  double scaledTime(uint32_t scope) const;            // $realtime in the scope's unit
-  void display(uint32_t fd, const std::string& text);
-  void flushFiles();
-  void checkMonitors();
-  bool monitorDue(MonitorState& m, std::string& text);
-  bool monitorValues(MonitorState& m, std::vector<Value>& cur);   // evaluates the arguments; true if they differ from m.seen
-  void monitorTouched(uint32_t which, uint32_t serial);
-  uint32_t monitorSerial = 0;
-  std::string stringArg(uint32_t expr);
-  bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
-  uint32_t fdArg(uint32_t expr);
-  int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument
-  void readmem(const Instr& in, bool hex);
-
-  // ---- digital_dump.cpp ----
-  struct DumpVar {
-    uint32_t obj = 0, vcd = 0;
-    uint64_t events = 0;   // an event's trigger count when it was last looked at
-  };
-  struct DumpState {
-    std::string file = "dump.vcd";
-    std::string fileText;   // the argument of $dumpfile as written
-    bool requested = false, started = false, off = false;
-    uint64_t time = 0, limit = 0;
-    std::vector<std::pair<uint32_t, int64_t>> scopes;   // (scope, levels)
-    std::vector<uint32_t> objs;
-    std::vector<DumpVar> vars;
-  } dump;
-  sim::VcdWriter vcd;
-  // $dumpports (18.3): one extended VCD file per call.
-  struct DumpPorts {
-    std::string file;
-    std::vector<uint32_t> scopes;
-    struct Port {
-      uint32_t obj, scope, code, width;
-      PortDir dir;
-    };
-    std::vector<Port> ports;
-    std::unique_ptr<sim::EvcdWriter> w = std::make_unique<sim::EvcdWriter>();
-    bool started = false, off = false;
-    uint64_t limit = 0;
-  };
-  std::vector<DumpPorts> dumpPorts;
-  void dumpPortsTask(const Instr& in);
-  void dumpPortsStart(DumpPorts& d);
-  void dumpPortsValues(DumpPorts& d, bool unknown);
-  void dumpPortsStep();
   uint32_t driverScope = 0;   // the scope of the drivers makeDrivers creates
-  void dumpTask(const Instr& in);
-  void dumpStart();
-  void dumpStep();
-  void dumpValues(bool all);
 
-  // Net delays (7.14): a net's resolved value reaches the net after its delay.
-  struct NetDelayRt {
-    uint32_t delay[3] = {kNone32, kNone32, kNone32};
-    uint8_t n = 0;
-    uint32_t scope = 0;
-  };
-  struct NetPending {
-    uint64_t gen = 0;
-    LogicVec target;
-    bool active = false;
-  };
-  std::unordered_map<uint32_t, NetDelayRt> netDelays;
-  std::unordered_map<uint64_t, NetPending> netPending;
-  bool delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv);
-  // A trireg in charge storage: when it started storing (the decay is cancelled when a driver returns).
-  struct DecayState {
-    uint64_t gen = 0;
-    bool storing = false;
-  };
-  std::unordered_map<uint64_t, DecayState> decays;
-  void chargeState(uint32_t obj, uint32_t elem, bool storing);
-
-  // ---- digital_force.cpp ----
-  std::vector<OverrideRt> overrides;
-  std::unordered_map<uint32_t, std::vector<uint32_t>> objOverrides;   // object -> its overrides
-  bool overrideWriting = false;
-  bool variableHeld(uint32_t obj, uint32_t elem) const;
-  void startOverride(const Instr& in, bool force);
-  void applyOverride(uint32_t id);
-  void endOverride(const Instr& in, bool force);
-  void applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value);
-
-  // ---- digital_pla.cpp ----
-  std::vector<PlaRt> plas;
-  sim::QueueSet queues;
-  void plaTask(const Instr& in);
-  void plaEvaluate(PlaRt& p);
-  void queueTask(const Instr& in);
-
-  // ---- digital_switch.cpp ----
-  std::vector<SwitchRt> switches;
-  std::vector<std::vector<uint32_t>> objSwitches;   // per object
+  // ---- digital_switch.cpp, digital_specify.cpp: binding ----
   void bindSwitch(uint32_t scope, uint32_t node, TK kw);
-  void switchControl(uint32_t id);
-  void applySwitchState(uint32_t id, uint8_t state);
-  void solveSwitchGroup(uint32_t obj, uint32_t elem);
-  std::vector<sim::SRange> ownRanges(uint32_t obj, uint32_t elem);   // a net's bits from its own drivers and type
-
-  // ---- digital_specify.cpp ----
-  std::vector<TimingCheckRt> timingChecks;
   void bindSpecify(uint32_t scope, uint32_t node);
   void bindTimingCheck(uint32_t scope, uint32_t node);
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
   void checkPathCondition(uint32_t node);
-  void pathSourceChanged(uint32_t path);
-  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen = nullptr, uint64_t* delay = nullptr);
-  struct PulseStyle {
-    bool onDetect = false, showCancelled = false;   // 14.6.4
-  };
-  std::unordered_map<uint32_t, PulseStyle> pulseStyles;   // output port object -> its style
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
-  static void spreadDelays(const std::vector<uint64_t>& v, uint64_t out[12]);
-  bool pathDelayValues(uint32_t scope, uint32_t delayNode, uint64_t out[12]);
-  void sdfAnnotate(const Instr& in);   // $sdf_annotate (clause 16), digital_sdf.cpp
   void negativeTimingDelays(size_t firstCheck);
-  void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);   // when a change of `port` reaches the outside
-  std::vector<PathRt> paths;
-  std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
   TimingCond timingCondition(uint32_t scope, uint32_t node);
-  bool timingCondTrue(const TimingCond& c);
-  void timingEvent(uint32_t id);
-  void armTimingTimer(uint32_t id);
-  void timingTimer(uint32_t id, uint64_t gen);
-  void timingViolation(uint32_t id);
-  Value fileFunction(const Expr& e);              // $fgetc ... $ferror
+
+  // ---- the Kernel's questions about the syntax (digital_elab.cpp) ----
+  void report(Severity s, uint32_t node, const std::string& what) override;
+  void reportNoProgress(uint32_t node) override;
+  bool isStringLiteral(uint32_t node) override;
+  std::string nodeText(uint32_t node) override;
+  bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) override;
+  bool ensureCompiled(uint32_t routine, uint32_t node) override;
 
   // ---- digital_vpi.cpp: the VPI of IEEE 1364-2005 clauses 26 and 27 (src/vpi) ----
   struct VpiHost;
   VpiHost* vpi = nullptr;                         // set when an application is loaded (--vpi)
-  ~Sim() override;
   void vpiCreate();                               // before elaboration: the registered system tasks are known
   const UserSys* userSystf(std::string_view name) override;
   void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) override;
   uint32_t vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t args);
   void vpiEndOfCompile();                         // compiletf of every call, cbEndOfCompile
-  void vpiStartOfSimulation();
-  void vpiEndOfSimulation();
-  Value vpiCallFunction(const Expr& e);
-  void vpiCallTask(const Instr& in);
-  void vpiChanged(uint32_t obj);
-  void vpiBeginSlot();
-  bool vpiReadWrite();                            // true: callbacks ran (they may have scheduled events)
-  void vpiReadOnly();
-  void vpiExecute(const Event& ev);
-  void vpiOverride(const Instr& in);   // VPI hooks: after a procedural assign/force/deassign/release,
-  void vpiDisabled(const Instr& in);   // a disable,
-  void vpiTchkViolation(uint32_t id);  // a timing violation
-  bool vpiWatching = false;                       // some value-change callback is registered
-  bool vpiStmtWatching = false;                   // some cbStmt callback is registered
-  void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope);
+  void vpiStartOfSimulation() override;
+  void vpiEndOfSimulation() override;
+  Value vpiCallFunction(const Expr& e) override;
+  void vpiCallTask(const Instr& in) override;
+  void vpiChanged(uint32_t obj) override;
+  void vpiBeginSlot() override;
+  bool vpiReadWrite() override;                   // true: callbacks ran (they may have scheduled events)
+  void vpiReadOnly() override;
+  void vpiExecute(const Event& ev) override;
+  void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) override;
+  void vpiOverride(const Instr& in) override;
+  void vpiDisabled(const Instr& in) override;
+  void vpiTchkViolation(uint32_t id) override;
 };
-
-using elab::kSysTable;
-using elab::Sys;
-using elab::sysFuncId;
-using elab::sysTaskId;
 
 }  // namespace vams::dig

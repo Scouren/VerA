@@ -429,24 +429,25 @@ class AnalogHost final : public Host, public RunObserver {
       if (n.ground && groundNet_ == kNone32) groundNet_ = static_cast<uint32_t>(nets_.size() - 1);
     }
     // hier::flatten gives an instance that shares a potential source's pair of nets a net
-    // of its own, `<instance>.branch(a,b)`, tied to b (to a, for `branch(a)`) by a 0 V
-    // source (isolateBranches): to the VPI that net is b, and the source is not there.
+    // of its own, `<scope>.branch(...)`, tied by a 0 V source `V(net[, other]) <+ 0` to the
+    // net it replaces (ground for the one-terminal form) (isolateBranches): to the VPI that
+    // net is the other one, and the tie is no branch. Found by its shape, not its name's.
     alias_.resize(nets_.size());
-    for (uint32_t i = 0; i < nets_.size(); ++i) {
-      alias_[i] = i;
-      const std::string& nm = nets_[i];
-      size_t at = nm.rfind("branch(");
-      if (at == std::string::npos || nm.back() != ')' || (at != 0 && nm[at - 1] != '.')) continue;
-      std::string inside = nm.substr(at + 7, nm.size() - at - 8);
-      size_t comma = inside.rfind(',');
-      std::string target = comma == std::string::npos ? inside : inside.substr(comma + 1);
-      for (uint32_t j = 0; j < nets_.size(); ++j)
-        if (nets_[j] == target) alias_[i] = j;
+    tie_.assign(m.stmts.size(), false);
+    for (uint32_t i = 0; i < nets_.size(); ++i) alias_[i] = i;
+    for (uint32_t st = 0; st < m.stmts.size(); ++st) {
+      if (m.stmts.at<HModule::SKind>(st) != HStmtKind::Contribute) continue;
+      HExprId target(m.stmts.at<HModule::SA>(st)), value(m.stmts.at<HModule::SB>(st));
+      if (m.op(target) != HOp::Potential || m.branchOf(target) != kNone32 || !isZero(m, value)) continue;
+      uint32_t p = m.a(target), q = m.b(target);
+      if (p >= nets_.size() || nets_[p].find("branch(") == std::string::npos || nets_[p].back() != ')') continue;
+      alias_[p] = q < nets_.size() ? q : (groundNet_ == kNone32 ? p : groundNet_);
+      tie_[st] = true;
     }
     // The contributions, in statement order.
     std::map<uint64_t, uint32_t> seen;   // a contribution's source location -> how many times it was seen
     for (uint32_t s = 0; s < m.stmts.size(); ++s) {
-      if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
+      if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute || tie_[s]) continue;
       HExprId target(m.stmts.at<HModule::SA>(s));
       HOp op = m.op(target);
       uint32_t pos = kNone32, neg = kNone32;
@@ -463,11 +464,9 @@ class AnalogHost final : public Host, public RunObserver {
         continue;
       }
       uint32_t namePos = pos < nets_.size() ? alias_[pos] : kNone32, nameNeg = neg < nets_.size() ? alias_[neg] : kNone32;
-      bool tie = (pos != kNone32 && pos < alias_.size() && alias_[pos] != pos) || (neg != kNone32 && neg < alias_.size() && alias_[neg] != neg);
       uint32_t rawPos = ground(pos), rawNeg = ground(neg);
       pos = node(pos);
       neg = node(neg);
-      if (tie && pos == neg) continue;   // the 0 V source of an isolated branch
       uint32_t inst = instanceOf(NodeId(m.stmts.at<HModule::SNode>(s)), seen);
       if (name.empty()) {
         const std::string& pre = insts_[inst].prefix;
@@ -489,6 +488,15 @@ class AnalogHost final : public Host, public RunObserver {
       branches_.push_back(br);
     }
     attributeContributions();
+  }
+  bool isZero(const HModule& m, HExprId e) const {
+    while (m.op(e) == HOp::IntToReal) e = HExprId(m.a(e));
+    if (m.op(e) == HOp::IntImm) return m.a(e) == 0;
+    if (m.op(e) == HOp::Const) {
+      ConstValue v = c_.pool.value(InternId(m.a(e)));
+      return v.isNumeric() && v.asReal() == 0.0;
+    }
+    return false;
   }
   // A net as a node of a branch: kNone32 for ground (a `ground` net, as the machine has it).
   uint32_t ground(uint32_t n) const { return n == kNone32 || n >= nets_.size() || c_.hir.modules[top_].nets[n].ground ? kNone32 : n; }
@@ -623,6 +631,7 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<Inst> insts_;
   std::vector<std::string> nets_;
   std::vector<uint32_t> alias_;   // a net hier::flatten made for an isolated branch -> the net it stands for
+  std::vector<bool> tie_;          // per statement: the 0 V source of an isolated branch
   uint32_t groundNet_ = kNone32;
   std::vector<Branch> branches_;
   std::vector<DeviceUnknown> unknowns_;

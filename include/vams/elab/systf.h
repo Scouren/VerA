@@ -9,6 +9,10 @@
 
 namespace vams::elab {
 
+// A system task or function an application registered (the VPI): EOp::SysCall and SOp::SysTask
+// carry kUserSys | its index (it takes precedence over a built-in of the same name, 20.4).
+inline constexpr uint32_t kUserSys = 0x4000'0000u;
+
 enum class Sys : uint32_t {
 #define DSYS(e, n, k, w, f) e,
 #include "vams/defs/digital_systf.def"

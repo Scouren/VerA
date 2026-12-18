@@ -29,6 +29,11 @@ echo "== unit tests (unittests/)"
 echo "== test suites (tests/)"
 "$dir/vamsc-test" --root . $bless
 
+echo "== compiled programs against the interpreter (vamsc-test --exe-vs-run)"
+# One digital kernel, one set of analog operators: every source that runs prints the same
+# through `vamsc --emit=exe` as through `vamsc --run`.
+"$dir/vamsc-test" --exe-vs-run --root .
+
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # Yosys is the real judge of an RTLIL file; without it, a second reader checks the
 # structure of every golden output and co-simulates it, and 60 random designs, with

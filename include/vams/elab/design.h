@@ -312,6 +312,8 @@ struct Design {
   }
   // The scope a hierarchical path names, e.g. "top.u1.genblk1[2]", or kNone32.
   uint32_t findScope(std::string_view path) const;
+  // The declarations an expression reads (for @*, continuous assignments, waits).
+  void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;
 };
 
 }  // namespace vams::elab

@@ -192,6 +192,9 @@ struct Elaborator {
   std::vector<uint32_t> instanceStack;                                             // module nodes being instantiated (recursion check)
   std::vector<int64_t> genvarVals;                                                 // genvar id -> value while its loop is evaluated
   std::vector<uint8_t> genvarLive;
+  std::unordered_map<uint64_t, uint32_t> genConstructOf;   // (scope, block name) -> the generate construct naming it (12.4.2)
+  bool nestedConditional = false;
+  uint32_t pendingArrayCount = 0;                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case
   std::unordered_map<uint32_t, uint32_t> genblkCounter;                            // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;                              // (parent scope, node) -> scope
 
@@ -205,6 +208,7 @@ struct Elaborator {
   uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal);   // right-hand side in an assignment context
   uint32_t bindCondition(uint32_t scope, uint32_t node);
   // A constant expression's value; optionally whether it is signed and whether it is a string.
+  bool replicationInConcat = false;   // the Replicate being bound is an operand of a concatenation (5.1.14)
   bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr, uint32_t ctxWidth = 0);
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
   bool isConstExpr(uint32_t expr) const;

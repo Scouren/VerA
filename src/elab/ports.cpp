@@ -106,7 +106,12 @@ void Elaborator::implicitNetsIn(uint32_t scope, uint32_t node) {
   switch (kind(node)) {
     case NodeKind::Ident: {
       uint32_t tok = ast.mainToken(NodeId(node));
-      if (lookupLexical(scope, tokSym(tok), nullptr).kind == Entity::None && design.upwardScope(scope, tokSym(tok)) == kNone32) implicitNet(scope, tok);
+      uint32_t found = kNone32;
+      Entity e = lookupLexical(scope, tokSym(tok), &found);
+      if (e.kind == Entity::None && design.upwardScope(scope, tokSym(tok)) == kNone32) implicitNet(scope, tok);
+      // 4.5: the name is an implicit net here, so a later declaration in the same scope declares it twice.
+      if (e.kind == Entity::Object && found == scope && !objects[e.id].isPort && objects[e.id].declTok > tok)
+        errTok(DiagId::DigDeclRule, objects[e.id].declTok).arg(tokText(tok)).arg("it is already an implicit net, from its earlier use as a connection or assignment target (IEEE 1364-2005 4.5)");
       return;
     }
     case NodeKind::Concat:

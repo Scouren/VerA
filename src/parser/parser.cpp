@@ -271,6 +271,10 @@ uint32_t Parser::parseModule() {
     uint32_t open = pos_;
     expect(TK::LParen);
     size_t pm = mark();
+    if (lang_ == Language::Verilog && at(TK::RParen))   // A.1.3: # ( parameter_declaration { , parameter_declaration } )
+      error(DiagId::ParseExpectedToken, pos_).arg("`parameter`").arg(describe(pos_)).label("a module parameter port list declares at least one parameter (IEEE 1364-2005 A.1.3)");
+    if (lang_ == Language::Verilog && at(TK::KwLocalparam))
+      error(DiagId::ParseExpectedToken, pos_).arg("`parameter`").arg(describe(pos_)).label("a module parameter port list holds parameter declarations, not localparams (IEEE 1364-2005 A.1.3)");
     if (!at(TK::RParen)) {
       do {
         if (!at(TK::KwParameter) && !at(TK::KwLocalparam)) {
@@ -299,11 +303,25 @@ uint32_t Parser::parseModule() {
 // per ANSI declaration) and consumes the `)`.
 void Parser::parsePortList(uint32_t open) {
   if (eat(TK::RParen)) return;
+  bool decls = false, plain = false, mixed = false;
   for (;;) {
     if (at(TK::AttrOpen)) skipAttributes();
     if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout)) {
+      if (plain && !mixed && lang_ == Language::Verilog) {
+        mixed = true;
+        error(DiagId::ParseExpectedToken, pos_).arg("a port name").arg(describe(pos_)).label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
+      }
+      decls = true;
       push(parsePortDecl(true));
-    } else if (at(TK::Dot)) {   // .name([expression])
+      if (!eat(TK::Comma)) break;
+      continue;
+    }
+    plain = true;
+    if (decls && !mixed && lang_ == Language::Verilog) {
+      mixed = true;
+      error(DiagId::ParseExpectedToken, pos_).arg("`input`, `output` or `inout`").arg(describe(pos_)).label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
+    }
+    if (at(TK::Dot)) {   // .name([expression])
       advance();
       if (!at(TK::Identifier)) {
         expect(TK::Identifier);
@@ -412,6 +430,8 @@ uint32_t Parser::parseModuleItemNoAttrs() {
     case TK::KwInitial: {
       advance();
       requireLang(NodeKind::InitialBlock, t, "an `initial` block");
+      if (lang_ == Language::Verilog && at(TK::Semi))   // 9.9.1: initial statement, not statement_or_null
+        error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("an `initial` construct needs a statement, not a null statement (IEEE 1364-2005 9.9.1)");
       return addNode(NodeKind::InitialBlock, t, parseStatement());
     }
     case TK::KwFunction:

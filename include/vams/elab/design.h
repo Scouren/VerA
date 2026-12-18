@@ -162,6 +162,7 @@ struct Scope {
   std::unordered_map<uint32_t, Entity> names;   // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name
+  bool unnamedGen = false;                      // a generate block without a name (genblk<n>): hidden from outside references (12.4.2)
   Symbol moduleName;                            // a module instance: the module's own name
   int64_t genvarValue = 0;                      // a generate-loop block: the value of its genvar
   Symbol genvarName;

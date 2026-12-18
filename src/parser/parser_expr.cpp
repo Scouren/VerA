@@ -71,6 +71,10 @@ uint32_t Parser::parseUnary() {
   uint32_t op = advance();
   if (!enter(op)) return addNode(NodeKind::Error, op);
   if (at(TK::AttrOpen)) skipAttributes();
+  // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
+  if (lang_ == Language::Verilog && kPrefixOps[idx(peek())]) {
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3)");
+  }
   uint32_t operand = parseUnary();
   leave();
   return k_[op] == TK::Plus ? operand : addNode(NodeKind::Unary, op, operand);

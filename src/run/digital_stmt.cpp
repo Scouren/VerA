@@ -46,8 +46,10 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
     case NodeKind::AssignGroup: {
       uint32_t strength = 0, delay = 0;
       for (uint32_t c : ast.list(NodeId(node))) {
-        if (kind(c) == NodeKind::Strength) strength = c;
-        else if (kind(c) == NodeKind::Delay) delay = c;
+        if (kind(c) == NodeKind::Strength) {
+          strength = c;
+          if (!checkDriveStrength(c, false)) return;
+        } else if (kind(c) == NodeKind::Delay) delay = c;
         else if (kind(c) == NodeKind::ContinuousAssign) bindContAssign(scope, c, strength, delay);
       }
       break;
@@ -882,6 +884,17 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       uint32_t self = bindSelf(parent, actualNode, false);
       uint32_t e;
       uint32_t aw = exprs[self].width;
+      if (!real && exprs[self].isReal() && arrayIndex == 0) {
+        err(DiagId::DigPortRule, actualNode).arg(symText(port.name)).arg("a real expression cannot be connected to a port: pass it with $realtobits and $bitstoreal (IEEE 1364-2005 12.3.7)");
+        implicitNetsAllowed = savedImplicit;
+        continue;
+      }
+      if (arrayCount > 1 && !real && !exprs[self].isReal() && aw != width && uint64_t(aw) != uint64_t(width) * arrayCount && !(exprs[self].op == EOp::Const && (exprs[self].flags & EF_Unsized))) {
+        if (arrayIndex == 0)
+          err(DiagId::DigPortRule, actualNode).arg(symText(port.name)).arg("a connection to an array of instances is as wide as the port (" + std::to_string(width) + ") or as the port times the array size (" + std::to_string(uint64_t(width) * arrayCount) + "), not " + std::to_string(aw) + " bits (IEEE 1364-2005 12.1.2)");
+        implicitNetsAllowed = savedImplicit;
+        continue;
+      }
       if (arrayCount > 1 && !exprs[self].isReal() && aw == width * arrayCount) {
         // An array of instances: each takes its slice, the leftmost instance the high bits (7.1.6).
         self = finish(self);
@@ -925,6 +938,12 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       uint32_t src;
       if (port.obj != kNone32) src = readExpr(port.obj, actualNode);
       else src = bindSelf(child, port.exprNode, false);
+      if (arrayCount > 1 && !lvals[l].isReal && lvals[l].width != width && uint64_t(lvals[l].width) != uint64_t(width) * arrayCount) {
+        if (arrayIndex == 0)
+          err(DiagId::DigPortRule, actualNode).arg(symText(port.name)).arg("a connection to an array of instances is as wide as the port (" + std::to_string(width) + ") or as the port times the array size (" + std::to_string(uint64_t(width) * arrayCount) + "), not " + std::to_string(lvals[l].width) + " bits (IEEE 1364-2005 12.1.2)");
+        implicitNetsAllowed = savedImplicit;
+        continue;
+      }
       if (arrayCount > 1 && lvals[l].width == width * arrayCount && lvals[l].op == LOp::Whole) {
         LVal part = lvals[l];
         part.op = LOp::Part;
@@ -1006,6 +1025,15 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
       continue;
     }
     if (kind(c) == NodeKind::Strength && !checkDriveStrength(c, pull)) continue;
+    if (kind(c) == NodeKind::Strength && pull && ast.lhs(NodeId(c)) == ast.rhs(NodeId(c))) {
+      // A.3.2: `pullup (strength1)`, `pulldown (strength0)`.
+      TK k = tokKind(ast.lhs(NodeId(c)));
+      bool one = k == TK::KwSupply1 || k == TK::KwStrong1 || k == TK::KwPull1 || k == TK::KwWeak1 || k == TK::KwHighz1;
+      if (one != (gk == GateKind::Pullup)) {
+        err(DiagId::DigNotAllowed, c).arg("this strength").arg("on `" + kwText + "`: a single strength names the value the gate drives, " + (gk == GateKind::Pullup ? "a 1-strength" : "a 0-strength") + " (IEEE 1364-2005 A.3.2)");
+        continue;
+      }
+    }
     if (kind(c) == NodeKind::Delay) {
       // 7.14: two delays (rise, fall) for logic gates, three for three-state gates and
       // MOS switches, none for pullup and pulldown.

@@ -754,6 +754,7 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       std::vector<uint32_t> parts;
       uint64_t width = 0;
       for (uint32_t p : ast.list(NodeId(node))) {
+        replicationInConcat = kind(p) == NodeKind::Replicate;
         uint32_t x = bindSelf(scope, p, constant);
         if (exprs[x].isReal()) {
           err(DiagId::DigRealOperand, p).arg("{ }").label("a concatenation cannot have a real operand (IEEE 1364-2005 5.1.3)");
@@ -779,6 +780,8 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       return addExpr(e);
     }
     case NodeKind::Replicate: {
+      bool inConcat = replicationInConcat;
+      replicationInConcat = false;
       Value count;
       bool countSigned = false;
       if (!constValue(scope, ast.lhs(NodeId(node)), count, false, &countSigned)) return errorExpr(node);
@@ -793,6 +796,10 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       }
       if (!lv::toUint64(count.v, n) || n > (1u << 26)) {
         err(DiagId::DigBadConcat, ast.lhs(NodeId(node))).arg("the replication count is too large");
+        return errorExpr(node);
+      }
+      if (n == 0 && !inConcat) {
+        err(DiagId::DigBadConcat, node).arg("a zero replication belongs in a concatenation with an operand of positive size (IEEE 1364-2005 5.1.14)");
         return errorExpr(node);
       }
       uint32_t inner = bindSelf(scope, ast.rhs(NodeId(node)), constant);

@@ -12,6 +12,8 @@ using TK = TokenKind;
 uint32_t Parser::parseAttributes() {
   if (!at(TK::AttrOpen)) return 0;
   uint32_t first = pos_;
+  if (attrDepth_)
+    error(DiagId::ParseExpectedExpr, pos_).arg("an attribute instance").label("attribute instances do not nest: an attribute value cannot hold one (IEEE 1364-2005 3.8)");
   size_t m = mark();
   while (at(TK::AttrOpen)) {   // several instances in a row: (* a *) (* b *)
     uint32_t open = advance();
@@ -21,7 +23,9 @@ uint32_t Parser::parseAttributes() {
         break;
       }
       uint32_t name = advance();
+      ++attrDepth_;
       uint32_t value = eat(TK::Assign) ? parseExpr() : 0;
+      --attrDepth_;
       push(addNode(NodeKind::AttrSpec, name, value));
     } while (eat(TK::Comma));
     if (!eat(TK::AttrClose)) {

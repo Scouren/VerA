@@ -134,9 +134,7 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 }  // namespace
 
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm) {
-  if (!pointForm)   // the point form has them; the node tables do not yet
-    for (const AmirModule::FlowBranch& f : m.flows)
-      if (f.port) return "a port branch flow `I(<p>)`";
+  (void)pointForm;   // the point form and the node form compile the same modules
   for (const ir::Inst& inst : m.body.insts) {
     AOp op = static_cast<AOp>(inst.op);
     switch (op) {
@@ -149,14 +147,6 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
-      case AOp::ContribKeyed:
-      case AOp::FlowProbeKeyed:
-        if (!pointForm) return "several branches over one pair of nets (LRM 3.12)";
-        break;
-      case AOp::ContribIndirect:
-        if (!pointForm) return "an indirect branch assignment (LRM 5.6.7)";
-        break;
-
       default:
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
@@ -664,11 +654,24 @@ uint32_t limitKind(std::string_view f) {
 // The branch a contribution reaches, as the rows of a source: a flow contribution to a
 // branch without a flow unknown: (pos, neg); a contribution to a branch whose flow is
 // unknown k: (nets + k, ground), its branch equation.
-std::pair<uint32_t, uint32_t> sourceRows(const CfgDeps& D, const ir::Inst& in) {
+std::pair<uint32_t, uint32_t> sourceRows(const AmirModule& m, const CfgDeps& D, const ir::Inst& in) {
   bool reversed = false;
+  switch (static_cast<AOp>(in.op)) {
+    case AOp::ContribKeyed: {   // a keyed branch (LRM 3.12): its flow unknown's equation, or its nets
+      const AmirModule::KeyedBranch& kb = m.keyed[in.a];
+      if (kb.flow != kNone32) return {D.nets + kb.flow, kNone32};
+      return {kb.pos, kb.neg};
+    }
+    case AOp::ContribIndirect:   // always the equation of the branch's flow unknown
+      if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) return {D.nets + k, kNone32};
+      return {kNone32, kNone32};
+    default: break;
+  }
   if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) return {D.nets + k, kNone32};
   return {in.a, in.b};
 }
+// A contribution of any kind (flow, potential, to a keyed branch, an indirect assignment).
+bool isContribution(AOp op) { return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect; }
 // The source of call `site` (of a kind) on rows (pos, neg), either orientation.
 uint32_t findSource(const std::vector<NodeTable::Source>& list, uint32_t site, uint32_t pos, uint32_t neg, bool* reversed) {
   for (uint32_t k = 0; k < list.size(); ++k) {
@@ -814,7 +817,8 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   const uint32_t N = t.size();
   auto netName = [&](uint32_t n) { return n == kNone32 ? std::string() : std::string(strings.str(m.nets[n])); };
   for (uint32_t i = 0; i < D.nets; ++i) t.names.push_back(netName(i));
-  for (const AmirModule::FlowBranch& f : m.flows) t.names.push_back(f.neg == kNone32 ? "I(" + netName(f.pos) + ")" : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
+  for (const AmirModule::FlowBranch& f : m.flows)
+    t.names.push_back(f.port ? "I(<" + netName(f.pos) + ">)" : f.neg == kNone32 ? "I(" + netName(f.pos) + ")" : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
   for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
   t.resist.assign(N, 0);
   t.react.assign(N, 0);
@@ -834,11 +838,18 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
     const ir::Inst& in = m.body.insts[i];
     AOp op = static_cast<AOp>(in.op);
-    if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
-    bool reversed = false;
-    if (D.flowOf(in.a, in.b, &reversed) != kNone32) continue;   // the branch equation, below
-    if (op != AOp::ContribFlow) continue;
-    for (uint32_t node : {in.a, in.b}) {
+    uint32_t pos = in.a, neg = in.b;
+    if (op == AOp::ContribKeyed) {   // a keyed flow contribution without a flow unknown: its nets
+      const AmirModule::KeyedBranch& kb = m.keyed[in.a];
+      if (kb.flow != kNone32 || in.b == 0) continue;
+      pos = kb.pos, neg = kb.neg;
+    } else {
+      if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
+      bool reversed = false;
+      if (D.flowOf(in.a, in.b, &reversed) != kNone32) continue;   // the branch equation, below
+      if (op != AOp::ContribFlow) continue;
+    }
+    for (uint32_t node : {pos, neg}) {
       if (node == kNone32 || node >= D.nets) continue;
       t.resist[node] = 1;
       for (uint32_t u : D.dep[in.c])
@@ -856,6 +867,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (uint32_t k = 0; k < D.flows; ++k) {
     const AmirModule::FlowBranch& f = m.flows[k];
     const uint32_t row = D.nets + k;
+    if (f.port) continue;   // below, once the node rows are complete
     t.resist[row] = 1;
     for (uint32_t node : {f.pos, f.neg})
       if (node != kNone32 && node < D.nets) {
@@ -878,6 +890,27 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       e.reactTime = BindingTime::Bias;
     }
   }
+  // Port branches (LRM 5.4.3): row nets + k is flow - (what the module sends out of p),
+  // resistive and reactive: the flow's own column, and minus every entry of p's row.
+  for (uint32_t k = 0; k < D.flows; ++k) {
+    const AmirModule::FlowBranch& f = m.flows[k];
+    if (!f.port || f.pos >= D.nets) continue;
+    const uint32_t row = D.nets + k;
+    t.resist[row] = 1;
+    t.react[row] = t.react[f.pos];
+    std::vector<NodeForm::Entry> of;
+    for (const NodeForm::Entry& e : entries)
+      if (e.row == f.pos) of.push_back(e);
+    resist(row, row, BindingTime::Const);
+    for (const NodeForm::Entry& e : of) {
+      if (e.resist) resist(row, e.col, e.resistTime);
+      if (e.react) {
+        NodeForm::Entry& r = entry(row, e.col);
+        r.react = true;
+        r.reactTime = std::max(r.reactTime, e.reactTime);
+      }
+    }
+  }
   std::ranges::sort(entries, [](const NodeForm::Entry& a, const NodeForm::Entry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
   t.entries = std::move(entries);
   t.dynSites = D.numDyn;
@@ -891,8 +924,8 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       for (uint32_t j = 0; j < m.body.insts.size(); ++j) {
         const ir::Inst& in = m.body.insts[j];
         AOp op = static_cast<AOp>(in.op);
-        if ((op != AOp::ContribFlow && op != AOp::ContribPotential) || !std::ranges::contains(D.dep[in.c], D.auxOf[a.inst])) continue;
-        auto [pos, neg] = sourceRows(D, in);
+        if (!isContribution(op) || !std::ranges::contains(D.dep[in.c], D.auxOf[a.inst])) continue;
+        auto [pos, neg] = sourceRows(m, D, in);
         for (uint32_t r : {pos, neg})
           if (r != kNone32 && !std::ranges::contains(rows, r)) rows.push_back(r);
       }
@@ -913,8 +946,8 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
     const ir::Inst& in = m.body.insts[i];
     AOp op = static_cast<AOp>(in.op);
-    if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
-    auto [pos, neg] = sourceRows(D, in);
+    if (!isContribution(op)) continue;
+    auto [pos, neg] = sourceRows(m, D, in);
     for (uint32_t u : D.dep[in.c]) {
       if (!D.isAux(u) || D.auxCol(u).kind == CfgDeps::Aux::Limit || D.auxCol(u).kind == CfgDeps::Aux::Dyn) continue;
       const CfgDeps::AuxCol& a = D.auxCol(u);
@@ -963,6 +996,10 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
         const ir::Inst& in = m.body.insts[i];
         AOp op = static_cast<AOp>(in.op);
         bool reversed = false;
+        if (op == AOp::ContribIndirect || op == AOp::ContribKeyed) {   // the branch is not a plain short
+          if (sourceRows(m, D, in).first == D.nets + k) zeroOnly = false;
+          continue;
+        }
         if ((op != AOp::ContribFlow && op != AOp::ContribPotential) || D.flowOf(in.a, in.b, &reversed) != k) continue;
         if (!cardControlled(i)) zeroOnly = false;
         if (op == AOp::ContribPotential) {
@@ -1041,12 +1078,16 @@ class CfgFn {
     zero = LLVMConstReal(x.f64, 0.0);
     std::array<LLVMTypeRef, 2> str{x.ptr, x.i64};
     strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
+    // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
+    // point form, and in the node form of a module that has the run-time library anyway (a
+    // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; OSDI does not).
+    const bool domainForm = point() || (!setup() && cfgNeedsEnv(m, x.opt.skipSysTasks));
     for (const ir::Inst& in : body.insts) {
       AOp op = static_cast<AOp>(in.op);
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && !std::ranges::contains(opSites_, in.c)) opSites_.push_back(in.c);
       usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
-      if (point() && domainChecked(in)) domainChecks_ = usesCtx_ = true;
+      if (domainForm && domainChecked(in)) domainChecks_ = usesCtx_ = true;
     }
     needsEnv_ = !setup() && (cfgNeedsEnv(m, x.opt.skipSysTasks) || domainChecks_);   // set-up code: $param_given reads its argument
     H_ = M + (setup() ? 0 : stringCellsOf(m));
@@ -2656,16 +2697,35 @@ class CfgFn {
         addJacobian(row, own[u], select(indirect, fneg(t), t), true);
       }
     }
-    // Port branches (LRM 5.4.3; point form only, cfgKernelGap): the flow into the module
+    // Port branches (LRM 5.4.3): the flow into the module
     // through port p is what the module sends out of p, the node equation of p:
     // flow - RES[p] = 0, its derivative the flow's column minus p's row.
-    for (uint32_t k = 0; k < D.flows && point(); ++k) {
+    for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       const uint32_t row = D.nets + k;
-      if (!f.port || f.pos >= U) continue;
+      if (!f.port || f.pos >= D.nets) continue;
       storeAt(fsub(loadAt(X, row), loadAt(RES, f.pos)), RES, row);
-      for (uint32_t u = 0; u < U; ++u) store(fneg(load(at(JR, uint64_t(f.pos) * U + u))), at(JR, uint64_t(row) * U + u));
-      add(at(JR, uint64_t(row) * U + row), one, false);
+      if (point()) {
+        for (uint32_t u = 0; u < U; ++u) store(fneg(load(at(JR, uint64_t(f.pos) * U + u))), at(JR, uint64_t(row) * U + u));
+        add(at(JR, uint64_t(row) * U + row), one, false);
+        continue;
+      }
+      // The node form: the entries of p's row, negated (cfgNodeTable gave the port row the same columns).
+      for (uint32_t e = 0; e < T_->entries.size(); ++e) {
+        const NodeForm::Entry& en = T_->entries[e];
+        if (en.row != f.pos) continue;
+        uint32_t own = entryOf(row, en.col);
+        if (own == kNone32) {
+          fail(std::format("no entry ({}, {}) for a port branch", row, en.col));
+          continue;
+        }
+        if (en.resist) storeAt(fneg(loadAt(JR, e)), JR, own);
+        if (reactive() && en.react) storeAt(fneg(loadAt(JQ, e)), JQ, own);
+      }
+      add(jacobian(row, row), one, false);
+      if (reactive()) storeAt(fneg(loadAt(CHG, f.pos)), CHG, row);
+      if (limRhs_) storeAt(fneg(loadAt(limRhs_, f.pos)), limRhs_, row);
+      if (limQ_) storeAt(fneg(loadAt(limQ_, f.pos)), limQ_, row);
     }
     if (!point())
       for (uint32_t s = 0; s < D.implicit; ++s) {   // d/dt(x_s) - y_s = 0
@@ -2769,7 +2829,7 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tan_;   // per instruction, parallel to its dependence set
   std::vector<LLVMBasicBlockRef> last_;
   LLVMBasicBlockRef finish_ = nullptr;
-  bool domainChecks_ = false;   // point form with math functions or `%`: vams_sys_domain_error
+  bool domainChecks_ = false;   // math functions or `%` (point form; node form with the run-time library): vams_sys_domain_error
   LLVMValueRef steps_ = nullptr;   // instructions run in loops in this evaluation (AmirMachine::stepLimit)
   // A back edge from block k to block `to`: the loop's instructions are counted, as the
   // interpreter counts every instruction it runs; past its limit the evaluation ends with

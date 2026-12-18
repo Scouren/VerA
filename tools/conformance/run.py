@@ -358,7 +358,7 @@ MERGED_STREAMS = {"verilog-a", "verilog-ams", "spice"}
 
 class RunOutcome:
     """One `vamsc --run`."""
-    __slots__ = ("status", "out", "err", "sig", "argv", "vcd_text")
+    __slots__ = ("status", "out", "err", "sig", "argv", "vcd_text", "na")
 
     def __init__(self, status, out, err, argv):
         self.status = status       # exit code, negative signal number, or "timeout"
@@ -367,6 +367,7 @@ class RunOutcome:
         self.argv = argv
         self.sig = ""
         self.vcd_text = None       # the `//! expect vcd` output file the run wrote
+        self.na = None             # --via=lib|osdi: why the fixture had no library route
         if isinstance(status, int) and status < 0:
             try:
                 self.sig = signal.Signals(-status).name
@@ -592,6 +593,7 @@ class Runner:
         self.scratch = scratch
         self.memo = {}
         self.run_memo = {}
+        self.na = {}               # --via=lib|osdi: path -> why the fixture had no library route
         self.lock = threading.Lock()
         self.counter = 0
         self.env = dict(os.environ, NO_COLOR="1", LC_ALL="C")
@@ -753,23 +755,54 @@ class Runner:
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--color=never", "-j", "1", "--run"] + (at_options(path) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
-        if self.via == "exe":
+        na = None
+        if self.via in ("exe", "lib", "osdi"):
             # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a
             # source with `//!` lines builds a program that runs it (runtime/vams_tb.cpp) and
             # prints what --run prints; a Verilog design becomes a program that runs it
             # (runtime/vams_dig.h). It is judged exactly as the --run transcript is. A
             # source the back end cannot compile is judged by the build's own output.
+            # --via=lib / --via=osdi: the program runs its testbench through a library built
+            # from the same source (`--emit=shared` / `--emit=osdi` with --testbench-device),
+            # loaded with dlopen and driven through the device contract / OSDI 0.4
+            # (`./model --device=...`, runtime/vams_tb_lib.cpp). A Verilog design or a split
+            # mixed-signal design has no such route: it runs as --via=exe and is noted.
             model = os.path.join(work, "model")
-            build = argv[:argv.index("--run")] + ["--emit=exe", "-o", model] + argv[argv.index("--run") + 1:]
+            at = argv.index("--run")
+            build = argv[:at] + ["--emit=exe", "-o", model] + argv[at + 1:]
             status, out, err = self.spawn(build, work, merge=lang in MERGED_STREAMS)
+            run_argv = [model]
+            if status == 0 and self.via != "exe":
+                if lang == "verilog":
+                    na = "a Verilog design: no library route"
+                else:
+                    lib = os.path.join(work, "libmodel.so" if self.via == "lib" else "model.osdi")
+                    lbuild = argv[:at] + ["--emit=shared" if self.via == "lib" else "--emit=osdi", "--testbench-device", "-o", lib] + argv[at + 1:]
+                    lstatus, lout, lerr = self.spawn(lbuild, work, merge=lang in MERGED_STREAMS)
+                    if lstatus == 0:
+                        run_argv = [model, "--device=%s:%s" % (self.via, lib)]
+                    elif "the digital half of a mixed-signal design" in (lout or "") + (lerr or ""):
+                        na = "a split mixed-signal design: no library route"
+                    elif "a Verilog-AMS design without analog modules" in (lout or "") + (lerr or ""):
+                        na = "a design without analog modules: no library route"
+                    else:
+                        status, out, err, build = lstatus, lout, lerr, lbuild
             if status == 0:
-                argv = [model]
+                argv = run_argv
                 status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
+                if len(argv) > 1 and "through a library device (--device)" in (out or "") + (err or ""):
+                    na = "a split mixed-signal design: no library route"
+                    argv = [model]
+                    status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
             else:
                 argv = build
         else:
             status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
         ro = RunOutcome(status, out, err, argv)
+        ro.na = na
+        if na:
+            with self.lock:
+                self.na[path] = na
         if vcd_out:
             # Read through a link only if the run replaced it: a file the suite
             # ships under that name is not what the run wrote.
@@ -1331,29 +1364,50 @@ def compare(rows, old_path):
 def compare_via(args):
     """The interpreter and the compiled program must agree fixture by fixture. A fixture
     the compiler does not accept is never run, so its verdict cannot differ: only the
-    accepted ones are built and run a second time."""
+    accepted ones are built and run a second time, through --via (exe unless given:
+    exe, lib or osdi). --known lists fixtures known to differ (one per line, then the
+    reason); a listed fixture that agrees again is reported as stale."""
+    other = args.via if args.via != "run" else "exe"
     args.via = "run"
     rows_run, total_found, _ = run_suite(args)
     accepted = {r["path"] for r in rows_run if r["got"] == "accepted"}
-    args.via = "exe"
-    rows_exe, _, _ = run_suite(args, only=accepted)
+    args.via = other
+    rows_exe, _, runner = run_suite(args, only=accepted)
     if args.tsv:
         write_tsv(args.tsv, rows_run)
         base = args.tsv[:-4] if args.tsv.endswith(".tsv") else args.tsv
-        write_tsv(base + ".exe.tsv", rows_exe)
+        write_tsv(base + "." + other + ".tsv", rows_exe)
+    na = {}
+    if runner is not None:
+        tests_root = os.path.join(os.path.abspath(args.suite), "tests")
+        na = {os.path.relpath(p, tests_root): why for p, why in runner.na.items()}
+    known = {}
+    if args.known:
+        for line in (read_text(args.known) or "").split("\n"):
+            line = line.strip()
+            if line and not line.startswith("#"):
+                parts = line.split(None, 1)
+                known[parts[0]] = parts[1] if len(parts) > 1 else ""
     exe = {r["path"]: r for r in rows_exe}
-    differ = []
+    differ, listed, stale = [], [], []
     for r in rows_run:
         e = exe.get(r["path"])
-        if e is not None and e["verdict"] != r["verdict"]:
-            differ.append((r, e))
+        if e is None or r["path"] in na:
+            continue
+        if e["verdict"] != r["verdict"]:
+            (listed if r["path"] in known else differ).append((r, e))
+        elif r["path"] in known:
+            stale.append(r["path"])
     passes = lambda rows: sum(1 for r in rows if r["verdict"] == "pass")
-    print("--via=run: %d fixtures, %d pass; --via=exe: %d of them run again, %d pass there" %
-          (len(rows_run), passes(rows_run), len(rows_exe), passes(rows_exe)))
-    print("%d fixture(s) differ between --run and the compiled program:" % len(differ))
+    print("--via=run: %d fixtures, %d pass; --via=%s: %d of them run again, %d pass there%s" %
+          (len(rows_run), passes(rows_run), other, len(rows_exe), passes(rows_exe),
+           "; %d with no library route (run as --via=exe, not compared)" % len(na) if na else ""))
+    print("%d fixture(s) differ between --run and --via=%s%s:" % (len(differ), other, ", %d more listed in %s" % (len(listed), args.known) if listed else ""))
     for r, e in differ:
-        print("  %s: run %s, exe %s  %s" % (r["path"], r["verdict"], e["verdict"], (e["detail"] or e["message"])[:200]))
-    return 1 if differ else 0
+        print("  %s: run %s, %s %s  %s" % (r["path"], r["verdict"], other, e["verdict"], (e["detail"] or e["message"])[:200]))
+    for p in stale:
+        print("  STALE %s: listed in %s, but agrees now" % (p, args.known))
+    return 1 if differ or stale else 0
 
 
 def main():
@@ -1369,13 +1423,16 @@ def main():
     ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vamsc>/../stdlib)")
     ap.add_argument("--no-emit", action="store_true", help="skip the --emit=lib step on accepted input (check only)")
     ap.add_argument("--no-run", action="store_true", help="do not execute fixtures with `vamsc --run` (compile only)")
-    ap.add_argument("--via", choices=("run", "exe"), default="run",
+    ap.add_argument("--via", choices=("run", "exe", "lib", "osdi"), default="run",
                     help="how an analog run fixture is executed: run = `vamsc --run` (the interpreter); "
-                         "exe = `vamsc --emit=exe` and the program it builds (the compiled code)")
+                         "exe = `vamsc --emit=exe` and the program it builds (the compiled code); "
+                         "lib / osdi = that program running its testbench through a library of the same source "
+                         "(`--emit=shared` / `--emit=osdi`, `./model --device=...`)")
+    ap.add_argument("--known", help="with --compare-via: fixtures known to differ, one per line with the reason")
     ap.add_argument("--compare-via", action="store_true",
                     help="run every fixture through `vamsc --run`, then every fixture that compiled through "
-                         "`vamsc --emit=exe` and its program, and list the fixtures whose verdict differs "
-                         "(exit 1 if one does); --tsv names the --via=run table, <name>.exe.tsv is the other")
+                         "--via (default exe), and list the fixtures whose verdict differs "
+                         "(exit 1 if one does); --tsv names the --via=run table, <name>.<via>.tsv is the other")
     ap.add_argument("--vpi-apps", action="store_true",
                     help="build the suite's VPI applications (.c) with the system C compiler ($CC, default cc) and "
                          "run them in `vamsc --run --vpi=`; untrusted code, so off by default: each one in a scratch "

@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 7u
+#define VAMS_ABI_VERSION 8u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.7.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.8.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -321,7 +321,12 @@ typedef struct vams_opvar {
 
 /* card_set_host fields: what VerA's Model carries for the host. */
 enum { VAMS_HOST_TEMPERATURE = 0 /* K, 300.15 */, VAMS_HOST_TNOM = 1 /* C, 27 */, VAMS_HOST_RELTOL = 2, VAMS_HOST_ABSTOL = 3, VAMS_HOST_VNTOL = 4,
-       VAMS_HOST_GMIN = 5, VAMS_HOST_SOURCE_SCALE = 6, VAMS_HOST_PORTS = 7 /* port_connected mask, bit i = port i */, VAMS_HOST_FIELDS = 8 };
+       VAMS_HOST_GMIN = 5, VAMS_HOST_SOURCE_SCALE = 6, VAMS_HOST_PORTS = 7 /* port_connected mask, bit i = port i */,
+       VAMS_HOST_DOMAIN_ERRORS = 8 /* ABI 8; 1: a math function outside its domain or a modulus by 0 fails the evaluation (LRM 4.2.4, 4.3.2), as the reference runner has it; default 0 */,
+       VAMS_HOST_FIELDS = 9 };
+/* eval_text kinds (ABI 8) */
+enum { VAMS_TEXT_DEBUG = 0 /* what $debug printed (LRM 9.4: every iteration) */, VAMS_TEXT_FAILURE = 1 /* why the evaluation could not be completed */,
+       VAMS_TEXT_MESSAGE = 2 /* run-time warning `index` (format/argument mismatch, ...) */ };
 /* card_prepare, instance_init: 0 or one of these */
 enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYPE = 3, VAMS_CARD_PORTS = 4, VAMS_CARD_UNPREPARED = 5 };
 /* eval flags */
@@ -378,6 +383,14 @@ typedef struct vams_contract {
   void (*op_vars)(const void* inst, double* values);                  /* [num_opvars] at the last accepted point (without $mfactor) */
   void (*const_jacobian)(const void* inst, double* JR, double* JQ);   /* the entries that are not VAMS_TIME_BIAS, for this card (others untouched) */
   void (*ac_dyn)(const void* inst, double omega, double* re, double* im); /* [num_ac_dyn] at the last evaluated point: to add to G + j omega C at ac_dyn[k] (with $mfactor) */
+  /* ABI 8: what a host needs to run a testbench as the reference runner does (vamsc --run) */
+  uint32_t (*instance_rebind)(void* inst, const void* card, char* report, uint32_t size); /* an initialised instance takes the card's (new) values and keeps its
+                                                                                          * state: a parameter sweep inside one analysis; VAMS_CARD_* */
+  void (*set_where)(void* inst, const char* report_at, const char* analysis_name);  /* where the host is: named by $finish, $stop and the severity tasks
+                                                                                      * ("t = 1e-09", "vin = 1.5"; LRM 9.7), and the name of the analysis
+                                                                                      * ($simparam$str("analysis_name")); null: none */
+  const char* (*eval_text)(const void* inst, uint32_t what, uint32_t index, uint32_t* length); /* VAMS_TEXT_* of the last eval; null: none */
+  double (*retry_at)(const void* inst);                                /* of the last eval: NaN, or an event lies inside the step (update_state's answer) */
 } vams_contract;
 
 typedef struct vams_model {

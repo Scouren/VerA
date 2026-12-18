@@ -1,0 +1,176 @@
+# backend-lib: the two libraries run the testbench as `--run` does
+
+Notes of the `backend-lib` branch, written to be merged into README.md.
+
+Executables (`--emit=exe`) print what `vamsc --run` prints on the whole suite. This branch
+gives the two library outputs the same guarantee, as far as each interface can carry it:
+the device-contract library (`--emit=shared|lib`, `vams_model`) and the OSDI 0.4 library
+(`--emit=osdi`). No SPICE simulator is installed, so the checker is ours: one runner,
+three device back ends.
+
+## M1: the node form is complete
+
+The node form (`eval_nodes`, `eval_nodes_resist`: what OSDI and the contract evaluate) now
+compiles everything the point form compiles. `cfgKernelGap` no longer takes a form: the
+three refusals of the node form are gone.
+
+| | node form (cfg_kernel.cpp) |
+|---|---|
+| port branch flow `I(<p>)` (LRM 5.4.3) | an unknown with row `flow - (what the module sends out of p)`: `RES = x - RES[p]`, `CHG = -CHG[p]`, the entries of p's row negated plus 1 on the diagonal, the limiting right-hand sides negated. `cfgNodeTable` gives the port row p's columns once p's row is complete; `finish` fills it last |
+| several branches over one pair of nets (LRM 3.12) | a keyed contribution stamps its nets (no flow unknown) or goes into its flow unknown's equation; its pattern entries and its noise, AC and absdelay rows (`sourceRows`) |
+| indirect branch assignment (LRM 5.6.7) | the equation of the branch's flow unknown (as the point form); a branch with one is never collapsible |
+| domain errors (LRM 4.2.4, 4.3.2) | also in the node form of a module that has the run-time library anyway (`vams_env.domain_errors`; a contract host asks for them with `VAMS_HOST_DOMAIN_ERRORS`) |
+
+`--dump=kernel` names a port flow node `I(<p>)`.
+
+## M2: library equals run
+
+### One runner, three device back ends
+
+    vamsc model.va --emit=exe -o model                                   # the testbench program
+    vamsc model.va --emit=shared --testbench-device -o libmodel.so       # the contract library
+    vamsc model.va --emit=osdi --testbench-device -o model.osdi          # the OSDI library
+    ./model                                # the program's own model (the point form)
+    ./model --device=lib:./libmodel.so     # the same runner over the contract library
+    ./model --device=osdi:./model.osdi     # the same runner over the OSDI library
+
+The program built from a source with a `//!` testbench runs it with vamssim's reference
+runner (`runtime/vams_tb.cpp`). With `--device` it loads a library built from the same
+source with `dlopen` and drives that library's model instead of its own point form
+(`runtime/vams_tb_lib.cpp`): `ContractDevice` through the device contract's function
+table only, `OsdiDevice` through the OSDI descriptor and callbacks only. The program's
+model names the unknowns and parameters (the library's must have the same nets and
+flows, checked). So the interpreter (`vamsc --run`), the compiled point form and a library
+run under the same runner and their transcripts are compared byte for byte.
+
+`--testbench-device` (driver): a library as the testbench sees the source: the structural
+`//! param` values (`addTestbenchOverrides`) and every analog module, contributions or
+not (an executable already takes them all).
+
+What the adapters do as a simulator would (the node form gives a residual and a charge
+per node and sparse Jacobians):
+
+* `ddt`: backward Euler on the charges against the charges of the last accepted point,
+  only when `dt > 0` and a point has been accepted since the reset (as `eval_point` does);
+* implicit unknowns (a `ddt` the node form could not fold into a charge): solved inside
+  the evaluation (`y = (q - q_accepted) / dt`, evaluated again until `y` stands still,
+  which also settles nested `ddt`s) and eliminated from the Jacobian (Schur complement):
+  the runner sees the point form's unknowns, nets then branch flows;
+* `$mfactor`: both libraries scale every row (LRM 6.3.6), the runner's device does not:
+  the rows are divided by it again;
+* a parameter the compiled code does not read (`VAMS_PARAM_SHAPE`) is given as its
+  default: the libraries refuse a card that changes it, the program's own model ignores
+  its value; it still counts as given (`$param_given`);
+* a refused card is reported in the program's words (`error[VA0403]: value ... is outside
+  its declared range ...`).
+
+### Contract ABI 8 (`vamsc-contract-0.8.0`, `VAMS_ABI_VERSION` 8)
+
+What a host needs to run a testbench as the reference runner does, added to
+`vams_contract` (runtime/vams_model.h, runtime/vams_device.c):
+
+| | |
+|---|---|
+| `instance_rebind(inst, card, report, size)` | an initialised instance takes a new card and keeps its state (a parameter sweep inside one analysis); the analog initial blocks run again |
+| `set_where(inst, report_at, analysis_name)` | what `$finish`, `$stop` and the severity tasks name (`t = 1e-09`, `vin = 1.5`), and `$simparam$str("analysis_name")` |
+| `eval_text(inst, what, index, &len)` | of the last eval: `VAMS_TEXT_DEBUG` ($debug), `VAMS_TEXT_FAILURE` (why it could not be completed, in the runner's words: domain error, index, runaway loop), `VAMS_TEXT_MESSAGE` k (run-time warnings) |
+| `retry_at(inst)` | of the last eval: an event inside the step (what `update_state` answers, without evaluating again) |
+| `VAMS_HOST_DOMAIN_ERRORS` (card_set_host field 8) | a math function outside its domain fails the evaluation, as in the runner (default 0: NaN, as a SPICE device gives it) |
+
+### OSDI: the accepted point is the evaluation with `CALC_OP`
+
+OSDI has no "point accepted" call. vams_osdi.c committed operator state, files and text
+as VerA does (a transient point when the time moves on, a static solve at every
+iterate), which loses the last point, every static point's text, and commits rejected
+static iterates. New rule (runtime/vams_osdi.c): an evaluation with `CALC_OP` (the
+simulator asks for the operating-point variables, which it does at an accepted solution;
+the flag's meaning is UNCONFIRMED, U1) is an accepted point: its display text goes to
+`osdi_log` at `LOG_LVL_DISPLAY`, its run-time warnings at `LOG_LVL_WARN`, and its state
+is committed. An instance that has seen one, or whose `setup_instance` got the simparam
+`vamsc_calc_op_accepts` = 1 (so that the first point is not committed iterate by iterate),
+commits only there; one that has not keeps VerA's rule. A `CALC_OP` evaluation at the
+point of the last evaluation (same unknowns, time, flags and state vectors) is not run
+again: that evaluation is the accepted one (a repeat would run `$fopen`, `$random`, file
+writes once more). `$simparam("iteration")` is the simulator's `iteration` simparam when
+it publishes one (else 1). The simparams are published to every model that has the
+run-time library (its `$simparam$str("module")`, `"path"`). Also: `$debug` text goes to `osdi_log` at `LOG_LVL_DEBUG` at every
+evaluation; a failed evaluation logs the runner's words for it (`LOG_LVL_FATAL`); until
+a point is committed the variables that keep their value start from their declared
+initial values (`state_init`), not from the simulator's zeroed state vectors; with
+`CALC_OP` commits `$initial_step` holds for every iterate of the first point.
+
+`OsdiDevice` evaluates the runner's points with the analysis flags (`ANALYSIS_DC`, `_IC`,
+`_TRAN`, ...), every `CALC_*` residual and Jacobian flag, the runner's simparams plus
+`iteration` and `vamsc_calc_op_accepts`, reads the results with
+`load_residual_*` and `load_jacobian_*` (one dense matrix slot per entry), keeps the
+state vectors (`prev_state`/`next_state`, committed at accept), and at each accepted
+point evaluates once more with `CALC_OP`. What the library logs goes into the transcript
+as it arrives.
+
+### What OSDI cannot show (the rules of `--device=osdi`)
+
+| Rule | Why |
+|---|---|
+| a point's text is printed after its numbers (in a `//! print` residual transcript) | it arrives with the `CALC_OP` evaluation at accept time; `vamsc-test --exe-vs-run` compares OSDI transcripts with each point's text moved behind its numbers (`osdiOrder`) |
+| no event location (`cross`/`above` with tolerances, `timer` retries: `retryAt`) | OSDI has no way for a device to reject a step and name the time to retry |
+| `$final_step` is never true | OSDI does not say which point is the last one |
+| no breakpoints (`next_breakpoint`): only `bound_step_offset` | as VerA |
+| a new card (a `//! psweep` without a time grid) starts the device afresh | `setup_instance` is the only way to give an instance new values |
+| `$simparam$str("analysis_name")`, the `(at t = ...)` of `$finish` and severity tasks | no field in `OsdiSimInfo` |
+| no domain errors | no host field (OSDI evaluations give NaN, as SPICE devices do) |
+| `$fatal` versus a failed evaluation | both are `EVAL_RET_FLAG_FATAL`; the adapter tells them apart by the log text |
+| a `$discontinuity(-1)` veto | `EVAL_RET_FLAG_LIM` (not converged); without limiting the adapter reads it as the veto |
+| an OSDI device needs its ports as its first nets, and analog disciplines on every net | VA0902 at `--emit=osdi` (a net declared between two ports; a digital net in a mixed module) |
+| `ac_stim` and the noise sources are small-signal sources | as in the contract library (below) |
+
+### What both libraries do differently from the runner (rules of `--device=lib` too)
+
+| Rule | Why |
+|---|---|
+| `ac_stim(...)` is 0 in every large-signal evaluation, also in an `//! analysis ac` run | in a library it is a small-signal source (`ac_stim()` of the contract, an auxiliary column of the node form); the reference runner, which has no small-signal analysis, evaluates it as a value |
+| an integer `%` by zero whose result nobody reads is not an error | the optimised AMIR has dropped it (dead code); the same for the executable (`modulo_integer_unused_zero.va`): the AMIR passes must keep an operation that can fail |
+
+### Comparing
+
+* `run.py --compare-via --via=lib` / `--via=osdi`: every fixture through `--run`, then every
+  accepted one through the program and a library (`--emit=shared|osdi --testbench-device`,
+  `./model --device=...`); a Verilog design and a split mixed-signal design have no library
+  route and are run as `--via=exe` and not compared. `--known FILE` lists fixtures known to
+  differ.
+* `vamsc-test --exe-vs-run` (check.sh): every analog testbench of tests/run, tests/backend,
+  tests/mixed, tests/vpi also through `--device=lib` and `--device=osdi`;
+  `tests/exe_vs_run.known` lists known differences as `lib:<source>` / `osdi:<source>`.
+
+## M3: `--vpi` with `--emit=exe`: not supported (why)
+
+`vamsc --emit=exe --vpi=app.so` is refused ("a compiled program cannot load one"). The VPI
+core (`src/vpi/vpi.cpp`) could be linked into a program, but both object-model hosts are
+built on compiler structures that a compiled program does not have:
+
+* the digital host (`Sim::VpiHost`, src/run/digital_vpi.cpp) answers from the syntax tree:
+  statements and expressions are bound on demand from the AST (26.6.27-26.6.38,
+  `vpiDecompile` is source text, `vpiLineNo`/`vpiFile`, call sites per syntax node), and
+  `cbStmt` uses the statement starts of the bound code. The program's image
+  (`dig::ProgramKernel`, src/dig/image.cpp) holds the kernel's tables and `elab::Design`,
+  not the AST, and its compiled bodies are state machines without statement boundaries;
+* the analog host (src/vpi/analog_host.cpp) maps VPI objects onto `Compilation`, the AMIR
+  module and `AmirDevice` (nets, branches, analog system functions through the machine).
+
+What it would take: an image of the object model (scopes, declarations, ports,
+primitives, statements and expressions as VPI sees them, with their text and lines)
+written by the compiler, a `VpiHost` over `dig::Kernel` + that image (the kernel's VPI
+hooks are already virtual and guarded by `Kernel::vpiOn`), statement boundaries kept in
+compiled bodies (`runCode` would stop at them when `cbStmt` is armed), the analog host
+over vams_model tables (names, unknowns) instead of AMIR, and the program exporting the
+`vpi_*` entry points (`--dynamic-list`, as vamsc does). That is src/vpi and
+digital_vpi.cpp (vpi2's) plus the image (here); not done.
+
+## Changes outside the files of this branch's ownership
+
+| File | Change |
+|---|---|
+| `src/driver/options.cpp`, `include/vams/backend/codegen.h` | `--testbench-device` (`CodegenOptions::testbenchDevice`) |
+| `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--testbench-device` |
+| `src/driver/compilation.cpp` | `--testbench-device` takes every analog module |
+| `CMakeLists.txt`, `build.sh` | `runtime/vams_tb_lib.cpp` in libvamstb |
+| `check.sh` | `VAMS_BUILD_DIR` (another compiler in a build directory of its own); the exe-vs-run step names the libraries |

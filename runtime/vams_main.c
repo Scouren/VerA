@@ -4,6 +4,8 @@
  *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--branch [--ddt X]] [--list]
  *   ./model [--param NAME=VALUE]...   a program built from a source with `//!` lines runs
  *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp)
+ *   ./model --device=lib:LIB.so | --device=osdi:LIB.osdi [--param ...]   the same testbench
+ *                through a library built from the same source (runtime/vams_tb_lib.cpp)
  *
  *   name=value   a node (a net potential, a branch flow `I(a,b)`, an implicit unknown)
  *                or a parameter; $temperature and $abstime also work
@@ -396,7 +398,7 @@ int main(int argc, char** argv) {
     int testbench = 1;
     for (int a = 1; a < argc; ++a) {
       if (strcmp(argv[a], "--param") == 0 && a + 1 < argc) ++a;
-      else if (strncmp(argv[a], "--param=", 8) != 0) testbench = 0;
+      else if (strncmp(argv[a], "--param=", 8) != 0 && strncmp(argv[a], "--device=", 9) != 0) testbench = 0;
     }
     if (testbench) return vams_top_testbench.run(&vams_top_testbench, m, argc, argv);
   }

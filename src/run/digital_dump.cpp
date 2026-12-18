@@ -215,4 +215,201 @@ void Sim::dumpStep() {
   dumpValues(false);
 }
 
+// ---- extended VCD (18.3, 18.4) -------------------------------------------------------------------------
+void Sim::dumpPortsTask(const Instr& in) {
+  Sys id = static_cast<Sys>(in.a);
+  uint32_t n = extra[in.b];
+  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
+  auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
+  // The files a control task names: its file argument, or every one (18.3.7).
+  auto each = [&](uint32_t fileArg, auto&& fn) {
+    if (present(fileArg)) {
+      std::string f = stringArg(arg(fileArg));
+      for (DumpPorts& d : dumpPorts)
+        if (d.file == f) fn(d);
+      return;
+    }
+    for (DumpPorts& d : dumpPorts) fn(d);
+  };
+  switch (id) {
+    case Sys::Dumpports: {
+      DumpPorts d;
+      d.file = "dumpports.vcd";
+      for (uint32_t i = 0; i < n; ++i) {
+        const Expr& e = exprs[arg(i)];
+        if (e.op == EOp::Scope) d.scopes.push_back(e.a);
+        else if (e.op != EOp::Empty) d.file = stringArg(arg(i));
+      }
+      if (d.scopes.empty()) d.scopes.push_back(scopes[in.scope].module);
+      for (const DumpPorts& o : dumpPorts)
+        if (o.file == d.file) {
+          runTimeError(in.node, "the file `" + d.file + "` is already written by another `$dumpports` (IEEE 1364-2005 18.3.1)");
+          finished = true;
+          return;
+        }
+      dumpPorts.push_back(std::move(d));
+      return;
+    }
+    case Sys::Dumpportsoff:
+      each(0, [&](DumpPorts& d) {
+        if (d.started && !d.off) {
+          d.w->time(now);
+          d.w->beginSection("$dumpportsoff");
+          dumpPortsValues(d, true);
+          d.w->endSection();
+        }
+        d.off = true;
+      });
+      return;
+    case Sys::Dumpportson:
+      each(0, [&](DumpPorts& d) {
+        if (d.started && d.off) {
+          d.w->time(now);
+          d.w->beginSection("$dumpportson");
+          dumpPortsValues(d, false);
+          d.w->endSection();
+        }
+        d.off = false;
+      });
+      return;
+    case Sys::Dumpportsall:
+      each(0, [&](DumpPorts& d) {
+        if (d.started && !d.off) {
+          d.w->time(now);
+          d.w->beginSection("$dumpportsall");
+          dumpPortsValues(d, false);
+          d.w->endSection();
+        }
+      });
+      return;
+    case Sys::Dumpportsflush:
+      dumpPortsStep();   // what this time step changed so far
+      each(0, [&](DumpPorts& d) { d.w->flush(); });
+      return;
+    case Sys::Dumpportslimit: {
+      int64_t v = 0;
+      if (!present(0) || !evalInt(arg(0), v) || v < 0) return;
+      each(1, [&](DumpPorts& d) {
+        d.limit = static_cast<uint64_t>(v);
+        d.w->limit(d.limit);
+      });
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+void Sim::dumpPortsStart(DumpPorts& d) {
+  d.started = true;
+  if (!d.w->open(fio.resolve(d.file, false))) {
+    runTimeWarning(0, "cannot open the extended VCD file `" + d.file + "`");
+    return;
+  }
+  if (d.limit) d.w->limit(d.limit);
+  std::time_t now_ = std::time(nullptr);
+  char date[64];
+  std::strftime(date, sizeof date, "%a %b %d %H:%M:%S %Y", std::localtime(&now_));
+  d.w->header(date, "vamsc $dumpports", unitText(precision));
+  for (uint32_t s : d.scopes) {
+    d.w->scope(scopes[s].path);
+    auto it = modulePorts.find(s);
+    if (it != modulePorts.end())
+      for (const PortInfo& p : it->second) {
+        if (p.obj == kNone32) continue;
+        const Object& o = objects[p.obj];
+        std::string size = o.hasRange ? "[" + std::to_string(o.range.left) + ":" + std::to_string(o.range.right) + "]" : "1";
+        uint32_t code = d.w->port(symText(o.name), size);
+        d.ports.push_back(DumpPorts::Port{p.obj, s, code, o.width, o.dir});
+      }
+    d.w->upscope();
+  }
+  d.w->endDefinitions();
+  d.w->time(now);
+  d.w->beginSection("$dumpports");
+  dumpPortsValues(d, false);
+  d.w->endSection();
+}
+
+// 18.4.3: each bit's state character from the drivers inside the instance and those
+// outside it, and the strengths of the resolved value's 0 and 1 components.
+void Sim::dumpPortsValues(DumpPorts& d, bool unknown) {
+  for (const DumpPorts::Port& p : d.ports) {
+    std::string states, s0, s1;
+    uint32_t net = rep(p.obj);
+    const Object& o = objects[net];
+    auto inside = [&](uint32_t sc) {
+      for (uint32_t u = sc; u != kNone32 && u != 0; u = scopes[u].parent)
+        if (u == p.scope) return true;
+      return false;
+    };
+    for (uint32_t k = p.width; k-- > 0;) {
+      if (unknown) {
+        states += 'X', s0 += '6', s1 += '6';
+        continue;
+      }
+      sim::SRange rin, rout;
+      bool anyIn = false, anyOut = false;
+      sim::NetKind nk = sim::NetKind::Wire;
+      if (o.kind == ObjKind::Net && net < objDrivers.size()) {
+        for (uint32_t di : objDrivers[net]) {
+          const Driver& dr = drivers[di];
+          int64_t at = int64_t(k) - dr.lo;
+          if (dr.elem != 0 || at < 0 || at >= int64_t(dr.width)) continue;
+          Bit b = dr.value.bit(static_cast<uint32_t>(at));
+          sim::SRange r = !dr.strength.empty() ? sim::unpackRange(dr.strength[dr.strength.size() == 1 ? 0 : static_cast<size_t>(at)]) : sim::rangeOf(b, dr.str0, dr.str1);
+          if (!dr.strength.empty() && b == Bit::Z) r = sim::SRange{0, 0};
+          if (inside(dr.scope)) rin = sim::combine(rin, r, nk), anyIn = anyIn || !(r.lo == 0 && r.hi == 0);
+          else rout = sim::combine(rout, r, nk), anyOut = anyOut || !(r.lo == 0 && r.hi == 0);
+        }
+      } else {   // a variable port: driven from inside
+        Bit b = objVal(net, 0).bit(k);
+        rin = sim::rangeOf(b, 6, 6);
+        anyIn = b != Bit::Z;
+      }
+      sim::SRange all = sim::combine(rin, rout, nk);
+      auto v = [](const sim::SRange& r) { return sim::valueOf(r); };
+      char c;
+      if (!anyIn && !anyOut) {
+        c = p.dir == PortDir::Input ? 'Z' : p.dir == PortDir::Output ? 'T' : 'f';
+      } else if (!anyIn) {
+        Bit b = v(rout);
+        c = b == Bit::Zero ? 'D' : b == Bit::One ? 'U' : b == Bit::Z ? 'Z' : 'N';
+      } else if (!anyOut) {
+        Bit b = v(rin);
+        c = b == Bit::Zero ? 'L' : b == Bit::One ? 'H' : b == Bit::Z ? 'T' : 'X';
+      } else {
+        Bit bi = v(rin), bo = v(rout);
+        int si = std::max(std::abs(int(rin.lo)), std::abs(int(rin.hi))), so = std::max(std::abs(int(rout.lo)), std::abs(int(rout.hi)));
+        if (bi == bo && bi != Bit::X) {
+          bool zero = bi == Bit::Zero;
+          c = si == so ? (zero ? '0' : '1') : si > so ? (zero ? 'l' : 'h') : (zero ? 'd' : 'u');
+        } else if (bo == Bit::Zero) {
+          c = bi == Bit::One ? 'A' : 'a';
+        } else if (bo == Bit::One) {
+          c = bi == Bit::Zero ? 'B' : 'b';
+        } else {
+          c = bi == Bit::Zero ? 'C' : bi == Bit::One ? 'c' : '?';
+        }
+      }
+      states += c;
+      s0 += static_cast<char>('0' + (all.lo < 0 ? -all.lo : 0));
+      s1 += static_cast<char>('0' + (all.hi > 0 ? all.hi : 0));
+    }
+    d.w->value(p.code, states, s0, s1);
+  }
+}
+
+void Sim::dumpPortsStep() {
+  for (DumpPorts& d : dumpPorts) {
+    if (!d.started) {
+      dumpPortsStart(d);
+      continue;
+    }
+    if (d.off || !d.w->isOpen() || d.w->stopped()) continue;
+    d.w->time(now);
+    dumpPortsValues(d, false);
+  }
+}
+
 }  // namespace vams::dig

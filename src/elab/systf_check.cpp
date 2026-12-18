@@ -39,6 +39,8 @@ constexpr Arity kArity[] = {
     {Sys::Atanh, 1, 1},
     {Sys::Dumpfile, 0, 1}, {Sys::Dumpvars, 0, kMany}, {Sys::Dumpoff, 0, 0}, {Sys::Dumpon, 0, 0}, {Sys::Dumpall, 0, 0}, {Sys::Dumplimit, 1, 1},
     {Sys::Dumpflush, 0, 0},
+    {Sys::Dumpports, 0, kMany}, {Sys::Dumpportsoff, 0, 1}, {Sys::Dumpportson, 0, 1}, {Sys::Dumpportsall, 0, 1}, {Sys::Dumpportsflush, 0, 1},
+    {Sys::Dumpportslimit, 1, 2},
     {Sys::QInitialize, 4, 4}, {Sys::QAdd, 4, 4}, {Sys::QRemove, 4, 4}, {Sys::QFull, 2, 2}, {Sys::QExam, 4, 4},
 };
 bool isDisplay(Sys s, uint32_t& first) {
@@ -178,6 +180,25 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       for (size_t i = 0; i < args.size(); ++i) {
         bool output = i == last || (s == Sys::QRemove && i >= 1) || (s == Sys::QExam && i == 2);
         if (output && !isVariableArg(args[i])) bad(exprs[args[i]].node, "this argument receives a value: it is a variable (IEEE 1364-2005 17.6)");
+      }
+      return;
+    }
+    case Sys::Dumpports: {
+      // 18.3.1: module instances, each once, then the file name.
+      size_t scopesEnd = args.size();
+      if (!args.empty() && exprs[args.back()].op != EOp::Scope) --scopesEnd;
+      for (size_t i = 0; i < scopesEnd; ++i) {
+        const Expr& e = exprs[args[i]];
+        if (e.op == EOp::Empty) continue;
+        if (e.op != EOp::Scope || scopes[e.a].kind != ScopeKind::Module) {
+          bad(e.node, "the scope list names module instances (IEEE 1364-2005 18.3.1)");
+          return;
+        }
+        for (size_t k = 0; k < i; ++k)
+          if (exprs[args[k]].op == EOp::Scope && exprs[args[k]].a == e.a) {
+            bad(e.node, "each module instance of the scope list is unique (IEEE 1364-2005 18.3.1)");
+            return;
+          }
       }
       return;
     }

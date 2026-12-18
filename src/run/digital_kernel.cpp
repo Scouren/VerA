@@ -987,13 +987,17 @@ void Sim::evalAssign(uint32_t id) {
     driveAssign(id, v);
     return;
   }
-  if (a.delays == 0) {
+  if (a.delays == 0 && !a.sdfDelay) {
     driveAssign(id, v);
     return;
   }
   if (a.hasLast && a.last == v) return;   // already on its way, or already there
   LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
   uint64_t d = pickDelay(a.delay, a.delays, a.scope, from.bit(0), v.bit(0), width > 1, &from, &v);
+  if (a.sdfDelay) {
+    Bit to = v.bit(0);
+    d = to == Bit::One ? a.sdfTicks[0] : to == Bit::Zero ? a.sdfTicks[1] : to == Bit::Z ? a.sdfTicks[2] : std::min({a.sdfTicks[0], a.sdfTicks[1], a.sdfTicks[2]});
+  }
   a.last = v;
   a.hasLast = true;
   ++a.generation;   // inertial: what was scheduled before is superseded

@@ -57,6 +57,7 @@ bool makeSpec(const std::string& text, const fs::path& dir, const std::string& l
 }
 
 struct Reader {
+  explicit Reader(DiagSink& d) : diags(d) {}
   DiagSink& diags;
   std::vector<Spec> specs;
   std::vector<std::string> order;
@@ -175,7 +176,7 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
     if (!o.liblist.empty()) diags.report(DiagId::DigLibraryMap).arg("<none>").arg("--liblist names libraries of a library map: give one with --libmap (IEEE 1364-2005 13.7.1)");
     return o.liblist.empty();
   }
-  Reader r{diags};
+  Reader r(diags);
   r.read(normal(o.libmap));
   if (!r.ok) return false;
   eo.libraryMap = true;

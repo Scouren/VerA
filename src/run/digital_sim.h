@@ -41,6 +41,7 @@
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
 #include "vams/sim/vcd.h"
+#include "vams/sim/evcd.h"
 #include "vams/sema/sema.h"
 
 namespace vams::dig {
@@ -154,6 +155,7 @@ struct Driver {
   LogicVec value;                // what this driver puts on its bits
   uint8_t str0 = 6, str1 = 6;    // drive strengths (strong = 6)
   std::vector<uint8_t> strength; // per bit, when the source carries strengths (gates, ports); else empty
+  uint32_t scope = 0;            // the scope of what drives (for $dumpports: inside or outside a port)
 };
 
 struct ContAssign {
@@ -173,6 +175,8 @@ struct ContAssign {
   bool isPort = false;                // a port connection: passes strengths through
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
+  bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks
+  uint64_t sdfTicks[3] = {0, 0, 0};
   // Pulse handling of a path-delayed output (14.6): the newest transition in flight.
   bool pendActive = false;
   uint64_t pendAt = 0, pendSrc = 0;
@@ -241,6 +245,7 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   std::vector<uint32_t> srcs;        // the input ports (objects)
   std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
+  uint32_t delayNode = 0;            // where they came from (an SDF LABEL re-evaluates it)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
   bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
@@ -605,6 +610,25 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     std::vector<DumpVar> vars;
   } dump;
   sim::VcdWriter vcd;
+  // $dumpports (18.3): one extended VCD file per call.
+  struct DumpPorts {
+    std::string file;
+    std::vector<uint32_t> scopes;
+    struct Port {
+      uint32_t obj, scope, code, width;
+      PortDir dir;
+    };
+    std::vector<Port> ports;
+    std::unique_ptr<sim::EvcdWriter> w = std::make_unique<sim::EvcdWriter>();
+    bool started = false, off = false;
+    uint64_t limit = 0;
+  };
+  std::vector<DumpPorts> dumpPorts;
+  void dumpPortsTask(const Instr& in);
+  void dumpPortsStart(DumpPorts& d);
+  void dumpPortsValues(DumpPorts& d, bool unknown);
+  void dumpPortsStep();
+  uint32_t driverScope = 0;   // the scope of the drivers makeDrivers creates
   void dumpTask(const Instr& in);
   void dumpStart();
   void dumpStep();
@@ -671,6 +695,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   };
   std::unordered_map<uint32_t, PulseStyle> pulseStyles;   // output port object -> its style
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
+  static void spreadDelays(const std::vector<uint64_t>& v, uint64_t out[12]);
+  bool pathDelayValues(uint32_t scope, uint32_t delayNode, uint64_t out[12]);
+  void sdfAnnotate(const Instr& in);   // $sdf_annotate (clause 16), digital_sdf.cpp
   void negativeTimingDelays(size_t firstCheck);
   void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);   // when a change of `port` reaches the outside
   std::vector<PathRt> paths;

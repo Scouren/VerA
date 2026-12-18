@@ -39,6 +39,8 @@ struct TokenValues;
 namespace vams::elab {
 
 struct Options {
+  Options() = default;
+  Options(std::string t) : top(std::move(t)) {}   // NOLINT: Options{top}
   std::string top;   // the top-level module (default: every module nobody instantiates)
   // A library map (13.2): the library of each source file (absolute, normalized paths;
   // a file not listed is in `work`), the libraries in declaration order, and the search

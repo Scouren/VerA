@@ -30,7 +30,8 @@ class DigitalAdapter final : public DigitalHalf {
       std::filesystem::path p = std::filesystem::absolute(c.options.inputs[0], ec);
       if (!ec) opts_.sourceDir = p.parent_path().string();
     }
-    sim_ = std::make_unique<dig::Sim>(md.ast, md.tokens, c.sm, const_cast<StringInterner&>(c.strings), md.values, opts_, diags, out);
+    eo_.top = opts_.top;
+    sim_ = std::make_unique<dig::Sim>(md.ast, md.tokens, c.sm, const_cast<StringInterner&>(c.strings), md.values, opts_, diags, out, eo_);
     ok_ = sim_->elaborate() && !diags.hasErrors();
     if (!ok_) return;
     for (const elab::Scope& s : sim_->design.scopes) scopeByPath_[s.path] = static_cast<uint32_t>(&s - sim_->design.scopes.data());
@@ -136,6 +137,7 @@ class DigitalAdapter final : public DigitalHalf {
   }
   DiagSink& diags_;
   DigitalRunOptions opts_;
+  elab::Options eo_;   // the simulator keeps a reference
   std::unique_ptr<dig::Sim> sim_;
   bool ok_ = false;
   std::unordered_map<std::string, uint32_t> scopeByPath_;

@@ -672,6 +672,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           proto.kind = ObjKind::Net;
           proto.net = netTypeOf(m);
           typeGiven = true;
+        } else if (m == TK::Identifier) {   // Verilog-AMS: `inout electrical p` names the net's discipline
+          proto.kind = ObjKind::Net;
+          proto.net = NetType::Wire;
+          proto.discipline = tokSym(ast.mainToken(NodeId(c)));
+          typeGiven = true;
         } else {
           err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a declaration");
         }

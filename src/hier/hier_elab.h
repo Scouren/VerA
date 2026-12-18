@@ -43,6 +43,7 @@ class HierElab : public elab::Elaborator {
     uint32_t paramset;
     uint32_t scope;        // its scope, parameters evaluated under the overrides
     uint32_t unoverridden;
+    uint32_t openPorts = 0;
   };
   // Selects among `candidates` the paramset for the overrides `ovNode` (read in `ovScope`)
   // and instantiates what it names; returns the module scope or kNone32 (reported).

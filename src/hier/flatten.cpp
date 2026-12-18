@@ -85,6 +85,7 @@ class Flattener {
     uint32_t writer, target;
   };
   std::set<std::pair<uint32_t, std::string>> writerContributes_;
+  std::set<std::pair<uint32_t, uint32_t>> usedGenvars_;   // (scope, genvar) read by analog behaviour
   std::vector<Access> accesses_;
   struct Iso {
     std::string net, replaced;   // the instance's own net, and the net of the pair it stands for
@@ -363,6 +364,11 @@ class Flattener {
         return nameEmitter(flatName(o.scope, o.name));
       }
       case elab::Entity::Param: return nameEmitter(flatName(d.params[e.id].scope, d.params[e.id].name));
+      case elab::Entity::Genvar: {   // a genvar as the index of an analog `for` (unrolled): an integer of the flat module
+        std::string nm = flatName(found, orig);
+        if (recordSources_) usedGenvars_.insert({found, orig.v});
+        return [this, nm](uint32_t loc) { name(nm, loc); };
+      }
       case elab::Entity::GenvarValue: {
         int64_t v = d.scopes[e.id].genvarValue;
         return [this, v](uint32_t loc) { intLit(v, loc); };
@@ -385,8 +391,13 @@ class Flattener {
     Symbol s = el.tokSym(tok);
     elab::Entity e = d.lookupLexical(scope, s, &found);
     checkBehaviouralNet(e, tok);
+    if (e.kind == elab::Entity::Genvar && !liveGenvars_.count(e.id)) {
+      sink().report(DiagId::HierRule, DiagSpan::token(tok)).arg("the genvar `" + std::string(c.strings.str(s)) + "` is used outside a loop that has it as its index (LRM 6.6)");
+      failed_ = true;
+    }
     replaceToken(tok, entityEmitter(e, found, s));
   }
+  std::multiset<uint32_t> liveGenvars_;   // genvars that index an analog `for` being collected
   // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
   // connection on) cannot be used in analog behaviour, whatever it is connected to.
   void checkBehaviouralNet(elab::Entity e, uint32_t tok) {
@@ -438,7 +449,20 @@ class Flattener {
           Symbol s = el.tokSym(tok);
           elab::Entity e = d.lookupLexical(scope, s, &found);
           if (e.kind == elab::Entity::Function) replaceToken(tok, entityEmitter(e, found, s));
-          else if (e.kind == elab::Entity::None && (potentialAccess_.count(s.v) || flowAccess_.count(s.v)) && accessCall(node, scope, nullptr)) return;
+          else if (e.kind == elab::Entity::None && (potentialAccess_.count(s.v) || flowAccess_.count(s.v))) {
+            // A flow probe in an instance with $mfactor m reads one copy's flow: 1/m of it (LRM 6.3.6).
+            if (double m = mOf(scope); m != 1.0 && flowAccess_.count(s.v)) {
+              auto [a, b] = exprExtent(node);
+              repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
+                                        push(TK::LParen, a);
+                                        emitRange(a, b, level + 1);
+                                        push(TK::Slash, a);
+                                        realLit(m, a);
+                                        push(TK::RParen, a);
+                                      }});
+            }
+            if (accessCall(node, scope, nullptr)) return;
+          }
         } else if (ts.kind(tok) == TK::SystemIdentifier && systemCall(node, scope)) {
           return;
         }
@@ -492,6 +516,18 @@ class Flattener {
       case NodeKind::Contribution:
         contribution(node, scope);
         return;
+      case NodeKind::For: {   // `for (i = ...)` with a genvar i: the loop is unrolled, i lives in it
+        std::span<const uint32_t> parts = ast.list(n);
+        uint32_t live = kNone32;
+        if (!parts.empty() && ast.kind(NodeId(parts[0])) == NodeKind::Assign && ast.kind(ast.lhsNode(NodeId(parts[0]))) == NodeKind::Ident) {
+          elab::Entity g = d.lookupLexical(scope, el.tokSym(ast.mainToken(ast.lhsNode(NodeId(parts[0])))));
+          if (g.kind == elab::Entity::Genvar) live = g.id;
+        }
+        if (live != kNone32) liveGenvars_.insert(live);
+        for (uint32_t ch : parts) collect(ch, scope);
+        if (live != kNone32) liveGenvars_.erase(liveGenvars_.find(live));
+        return;
+      }
       case NodeKind::AttrSpec:
       case NodeKind::NatureAttr:
       case NodeKind::PortConn:
@@ -635,6 +671,29 @@ class Flattener {
         src.named = true;
         src.hier = ast.kind(NodeId(args[0])) == NodeKind::Member;
         sources_.push_back(src);
+        // A contribution to a named branch is a use of its two nets, for isolateBranches.
+        const elab::Branch& br = d.branches[e.id];
+        std::string nets[2];
+        Symbol disc;
+        bool ok = true;
+        for (int side = 0; side < 2 && ok; ++side) {
+          uint32_t end = side ? ast.rhs(NodeId(br.node)) : ast.lhs(NodeId(br.node));
+          if (end == 0) continue;
+          if (ast.kind(NodeId(end)) != NodeKind::Ident) {
+            ok = false;
+            break;
+          }
+          elab::Entity ne = d.lookupLexical(br.scope, el.tokSym(ast.mainToken(NodeId(end))));
+          if (ne.kind != elab::Entity::Object || d.objects[ne.id].kind != elab::ObjKind::Net) {
+            ok = false;
+            break;
+          }
+          Alias t = netTarget(ne.id);
+          nets[side] = netName(t.obj) + (t.index >= 0 ? "[" + std::to_string(t.index) + "]" : "");
+          if (auto cd = classDisc_.find(t.obj); cd != classDisc_.end() && !disc.valid()) disc = cd->second;
+        }
+        if (ok && !nets[0].empty())
+          accesses_.push_back(Access{nets[0], nets[1], d.scopes[br.scope].module, src.potential, true, disc, false, src.owner, kNone32});
         return;
       }
     }
@@ -834,12 +893,17 @@ class Flattener {
       repl_[a].push_back(Repl{b, [this, m, a](size_t) { realLit(m, a); }});
       return true;
     }
-    if (s == "$simparam$str" && !isTop && ast.list(n).size() == 1 && ast.kind(NodeId(ast.list(n)[0])) == NodeKind::StringLit) {
+    if (s == "$simparam$str" && ast.list(n).size() == 1 && ast.kind(NodeId(ast.list(n)[0])) == NodeKind::StringLit) {
       std::string_view what = el.tokText(ast.mainToken(NodeId(ast.list(n)[0])));
       std::string value;
-      if (what == "\"module\"") value = c.strings.str(d.scopes[module].moduleName);
-      else if (what == "\"instance\"") value = d.scopes[module].path;
-      else return false;
+      if (what == "\"module\"" && !isTop) value = c.strings.str(d.scopes[module].moduleName);
+      else if (what == "\"instance\"" && !isTop) value = d.scopes[module].path;
+      else if (what == "\"path\"") {   // the hierarchical path of the scope the call is in: generate blocks included
+        uint32_t sc = scope;
+        while (inRoutine(sc) && d.scopes[sc].parent != kNone32) sc = d.scopes[sc].parent;
+        value = d.scopes[sc].path;
+        if (sc == module && isTop) return false;
+      } else return false;
       auto [a, b] = exprExtent(node);
       repl_[a].push_back(Repl{b, [this, value, a](size_t) { stringLit(value, a); }});
       return true;
@@ -1401,7 +1465,9 @@ bool Flattener::bindPorts() {
         ok = false;
         continue;
       }
-      if (net.kind != elab::ObjKind::Net) {
+      // A variable may drive a digital input port (IEEE 1364-2005 12.3.9.2): the port reads it.
+      bool digitalInput = d.objects[pi.obj].dir == elab::PortDir::Input && !declDisc(pi.obj).valid() && !net.discipline.valid();
+      if (net.kind != elab::ObjKind::Net && !digitalInput) {
         sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("it is connected to the variable `" + std::string(c.strings.str(net.name)) + "`, not to a net (LRM 6.5.4)");
         ok = false;
         continue;
@@ -1713,11 +1779,20 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
     case NodeKind::GenBlock:
       walkGenerate(scope, node, pass);
       return;
+    case NodeKind::GenvarDecl:
+      if (pass == Pass::Decls)
+        for (uint32_t g : ast.list(n)) {
+          Symbol gs = el.tokSym(ast.mainToken(NodeId(g)));
+          if (!usedGenvars_.count({scope, gs.v})) continue;
+          push(TK::KwInteger, ast.mainToken(NodeId(g)));
+          name(flatName(scope, gs), ast.mainToken(NodeId(g)));
+          push(TK::Semi, ast.mainToken(NodeId(g)));
+        }
+      return;
     case NodeKind::PortList:
     case NodeKind::Label:
     case NodeKind::Error:
     case NodeKind::Defparam:
-    case NodeKind::GenvarDecl:
       return;
     default:   // behaviour: analog blocks, processes, and what sema reports
       if (pass == Pass::Behaviour) {

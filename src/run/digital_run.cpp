@@ -2,6 +2,7 @@
 #include "vams/run/digital_run.h"
 
 #include <filesystem>
+#include <pthread.h>
 
 #include "digital_sim.h"
 #include "vams/driver/compilation.h"
@@ -30,7 +31,7 @@ bool elaborateDigital(Compilation& c) {
   return simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out).elaborated;
 }
 
-int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+static int runDigitalOnThisStack(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   Options one = options;
   one.stopAfter = Stage::Parse;
   one.stopAfterSet = true;
@@ -74,6 +75,30 @@ int runDigital(const Options& options, std::string& out, std::string& err, bool 
   renderCompilationDiagnostics(c, render, true, err);
   if (!r.elaborated) return 1;
   return r.exitCode;
+}
+
+// Recursive automatic functions and tasks recurse on the C++ stack (one interpreter frame
+// per call), so the run gets a stack of its own, large enough for Sim::kMaxCallDepth.
+int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  struct Job {
+    const Options& options;
+    std::string& out;
+    std::string& err;
+    bool tty;
+    int result = 1;
+  } job{options, out, err, stderrIsTerminal};
+  pthread_attr_t attr;
+  pthread_t thread;
+  bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
+            pthread_create(&thread, &attr, [](void* p) -> void* {
+              Job& j = *static_cast<Job*>(p);
+              j.result = runDigitalOnThisStack(j.options, j.out, j.err, j.tty);
+              return nullptr;
+            }, &job) == 0;
+  pthread_attr_destroy(&attr);
+  if (!ok) return runDigitalOnThisStack(options, out, err, stderrIsTerminal);
+  pthread_join(thread, nullptr);
+  return job.result;
 }
 
 }  // namespace vams

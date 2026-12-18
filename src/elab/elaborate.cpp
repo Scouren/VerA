@@ -148,6 +148,12 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     if (up != kNone32) cur = Entity{Entity::Scope, up};
     fs = kNone32;
   }
+  // A static task or function is a scope: its items have hierarchical names (12.5).
+  auto routineScope = [&](Entity& e) {
+    if ((e.kind == Entity::Task || e.kind == Entity::Function) && i < comps.size() && !comps[i].isIndex && !routines[e.id].automatic && routines[e.id].scope != 0)
+      e = Entity{Entity::Scope, routines[e.id].scope};
+  };
+  routineScope(cur);
   while (cur.kind == Entity::Scope && i < comps.size() && !comps[i].isIndex) {
     const Scope& sc = scopes[cur.id];
     Symbol name = tokSym(comps[i].tok);
@@ -169,6 +175,7 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     fs = cur.id;
     cur = it->second;
     i += step;
+    routineScope(cur);
   }
   used = i;
   if (foundScope) *foundScope = fs;
@@ -1123,6 +1130,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
 
 // ---- tasks and functions (clause 10) -----------------------------------------------------------------------
 void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
+  if (!routinesDeclared.insert((uint64_t(scope) << 32) | node).second) return;   // declared early, at a call before it (10.4.5)
   uint32_t nameTok = ast.mainToken(NodeId(node));
   Symbol name = tokSym(nameTok);
   uint32_t rid = static_cast<uint32_t>(routines.size());
@@ -1170,6 +1178,12 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
         declareData(rs, c, true);
         TK d = tokKind(ast.mainToken(NodeId(c)));
         PortDir dir = d == TK::KwInput ? PortDir::Input : d == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+        bool typed = false;   // `input real x`, `input integer x`, `input reg x`: complete
+        for (uint32_t n : ast.list(NodeId(c)))
+          if (kind(n) == NodeKind::Modifier) {
+            TK m = tokKind(ast.mainToken(NodeId(n)));
+            typed = typed || m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime;
+          }
         for (uint32_t n : ast.list(NodeId(c)))
           if (kind(n) == NodeKind::Ident || kind(n) == NodeKind::Declarator) {
             auto it = scopes[rs].names.find(tokSym(ast.mainToken(NodeId(n))).v);
@@ -1177,7 +1191,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
             Decl& o = objects[it->second.id];
             // A port of a task or function is a variable: `input [7:0] a` is a reg (10.2.1).
             if (o.kind == ObjKind::Net) o.kind = ObjKind::Var, o.var = VarType::Reg, o.net = NetType::None;
-            o.typeDecl = false;   // `input a; reg [3:0] a;` may still complete it
+            o.typeDecl = typed;   // `input a; reg [3:0] a;` may still complete it; `input real a; integer a;` may not
             routines[rid].ports.push_back(it->second.id);
             routines[rid].portDirs.push_back(dir);
             if (rk == RoutineKind::Function && dir != PortDir::Input)

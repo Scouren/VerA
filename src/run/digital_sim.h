@@ -379,6 +379,7 @@ struct MonitorState {
 
 
 struct Sim : elab::Elaborator, elab::ExprEval {
+  static constexpr uint32_t kMaxCallDepth = 50000;   // the run's stack (digital_run.cpp) holds this many calls
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
       std::string& output);
 
@@ -503,6 +504,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
   void writeReal(uint32_t obj, uint32_t elem, double r);
   void changed(uint32_t obj);
+  void changedIn(uint32_t obj);   // changed(), for a variable that may be automatic
+  Frame* notifyFrame = nullptr;   // while an automatic variable's change is notified: its activation
+  uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
   bool runFunctionBody(uint32_t codeId);
   struct ResolvedLval {

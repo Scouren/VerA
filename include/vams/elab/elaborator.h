@@ -204,6 +204,7 @@ struct Elaborator {
   std::unordered_map<uint64_t, uint32_t> genConstructOf;   // (scope, block name) -> the generate construct naming it (12.4.2)
   bool nestedConditional = false;
   uint32_t pendingArrayCount = 0;
+  std::unordered_set<uint64_t> routinesDeclared;   // (scope, FunctionDecl/TaskDecl node)
   bool strictTop = false;        // no top-level module is an error (a simulation needs one), not a warning
   bool hideUnnamedGen = false;   // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself leaves it off
   std::unordered_set<uint32_t> pendingTops;                 // the names of the top-level modules (12.2.1 defparam paths)                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case

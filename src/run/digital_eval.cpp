@@ -146,7 +146,7 @@ void Sim::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, 
     if (next == cur) return;
     cur = std::move(next);
   }
-  if (!o.isAuto) changed(obj);
+  changedIn(obj);
 }
 
 void Sim::writeReal(uint32_t obj, uint32_t elem, double r) {
@@ -156,7 +156,24 @@ void Sim::writeReal(uint32_t obj, uint32_t elem, double r) {
   // A change is a different value; the bits are stored either way (-0.0 and 0.0 differ in bits only).
   bool differs = cur != r && !(std::isnan(cur) && std::isnan(r));
   cur = r;
-  if (differs && !o.isAuto) changed(obj);
+  if (differs) changedIn(obj);
+}
+
+// A variable of an automatic task or function changed: only waiters of the same
+// activation can see it (9.7.3: each activation has its own copy).
+void Sim::changedIn(uint32_t obj) {
+  const Object& o = objects[obj];
+  if (!o.isAuto) {
+    changed(obj);
+    return;
+  }
+  Frame* saved = notifyFrame;
+  notifyFrame = frameOf(curFrames, o.routine);
+  if (notifyFrame) {
+    notifyRoutine = o.routine;
+    changed(obj);
+  }
+  notifyFrame = saved;
 }
 
 void Sim::changed(uint32_t obj) {
@@ -184,9 +201,9 @@ Value Sim::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);
   const Object& result = objects[r.result];
-  if (++callDepth > 2000) {
+  if (++callDepth > kMaxCallDepth) {
     --callDepth;
-    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed more than 2000 levels deep");
+    runTimeError(node, "function `" + std::string(symText(r.name)) + "` recursed more than " + std::to_string(kMaxCallDepth) + " levels deep");
     finished = true;
     return Value{LogicVec::filled(result.width, Bit::X), 0.0, result.kind == ObjKind::Real};
   }
@@ -195,7 +212,14 @@ Value Sim::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
   std::vector<Value> args(n);
   for (uint32_t i = 0; i < n; ++i) args[i] = eval(extra[argList + 1 + i]);
   Thread th;
-  if (curFrames) th.frames = *curFrames;
+  // Only the newest frame of each routine is ever looked up (frameOf), so a deep recursion
+  // copies a few frames per call, not the whole chain.
+  if (curFrames)
+    for (size_t i = 0; i < curFrames->size(); ++i) {
+      bool newest = true;
+      for (size_t k = i + 1; k < curFrames->size() && newest; ++k) newest = (*curFrames)[k]->routine != (*curFrames)[i]->routine;
+      if (newest) th.frames.push_back((*curFrames)[i]);
+    }
   if (r.automatic) {
     auto f = std::make_shared<Frame>();
     f->routine = rid;
@@ -204,7 +228,7 @@ Value Sim::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
     for (uint32_t oid : r.autoObjects) {
       const Object& o = objects[oid];
       if (o.kind != ObjKind::Real)
-        for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, Bit::X);
+        for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
     }
     th.frames.push_back(std::move(f));
   }

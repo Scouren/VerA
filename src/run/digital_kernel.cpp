@@ -37,6 +37,8 @@ uint64_t Sim::delayOf(uint32_t expr, uint32_t scope) {
   if (exprs[expr].isReal()) return delayTicks(evalReal(expr), scope);
   LogicVec v = evalVec(expr);
   if (v.hasUnknown()) return 0;   // an unknown delay is no delay (9.7.1)
+  // 9.7.1: a negative delay is read as a two's complement unsigned time (64 bits).
+  if (exprs[expr].isSigned() && v.width() > 0 && v.msb() == Bit::One) v = lv::resize(v, std::max<uint32_t>(64, v.width()), true);
   return delayTicks(lv::toReal(v, false), scope);
 }
 
@@ -167,6 +169,12 @@ void Sim::registerCondWait(uint32_t tid, uint32_t cond) {
 // An object a waiter depends on changed: does its event occur (9.7.2, Table 9-2)?
 void Sim::checkWaiter(uint32_t wid) {
   Waiter& w = waiters[wid];
+  if (notifyFrame) {   // an automatic variable changed: in this waiter's activation?
+    Frame* mine = nullptr;
+    for (size_t i = w.frames.size(); i-- > 0 && !mine;)
+      if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
+    if (mine != notifyFrame) return;
+  }
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &w.frames;
   bool fire = false;
@@ -504,7 +512,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       if (o.kind != ObjKind::Event) return true;
       LogicVec& count = objVal(r[0].obj, r[0].elem);
       count = lv::add(count, LogicVec(32, 1));
-      notify(r[0].obj);
+      changedIn(r[0].obj);
       return true;
     }
     case SOp::CallTask: {
@@ -541,7 +549,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
         for (uint32_t oid : r.autoObjects) {
           const Object& o = objects[oid];
           if (o.kind != ObjKind::Real)
-            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, Bit::X);
+            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
         }
         th.frames.push_back(std::move(f));
       }

@@ -178,8 +178,8 @@ foreach(tool vamsc vamsc-test vamsc-bench)
   endif()
 endforeach()
 # `check: osdi` tests run the host on the libraries they build.
-target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host")
-add_dependencies(vamsc-test vamsc-osdi-host)
+target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
+add_dependencies(vamsc-test vamsc-osdi-host vamsc)
 # The driver finds disciplines.vams / constants.vams without -I.
 target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib")
 
@@ -239,3 +239,12 @@ if(TARGET vamsc AND VAMS_PYTHON3)
   add_test(NAME rtlil-check COMMAND ${VAMS_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tools/rtlil_check.py
            --suite ${CMAKE_SOURCE_DIR}/tests/rtlil --vamsc $<TARGET_FILE:vamsc> --fuzz 60)
 endif()
+
+# VPI applications (--vpi=<lib.so>, src/vpi) resolve the vpi_* routines from the program
+# that loads them: those are exported from vamsc and vamsc-test.
+foreach(tool vamsc vamsc-test)
+  if(TARGET ${tool})
+    target_link_options(${tool} PRIVATE "LINKER:--dynamic-list=${CMAKE_SOURCE_DIR}/src/vpi/vpi.dynlist")
+    target_link_libraries(${tool} PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+endforeach()

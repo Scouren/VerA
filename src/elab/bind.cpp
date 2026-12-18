@@ -540,6 +540,42 @@ uint32_t Elaborator::bindCall(uint32_t scope, uint32_t node, bool constant) {
 uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant) {
   uint32_t nameTok = ast.mainToken(NodeId(node));
   std::string_view name = tokText(nameTok);
+  if (const UserSys* u = userSystf(name)) {
+    if (!u->isFunction) {
+      err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression (it was registered with vpi_register_systf as vpiSysTask)");
+      return errorExpr(node);
+    }
+    if (constant) {
+      errTok(DiagId::DigBadCall, nameTok).arg(name).arg("a system function of a VPI application is not a constant function");
+      return errorExpr(node);
+    }
+    std::vector<uint32_t> bound;
+    bool savedArgs = sysTaskArgs;
+    sysTaskArgs = true;
+    for (uint32_t a : ast.list(NodeId(node))) {
+      Expr ex;
+      ex.op = EOp::Empty;
+      ex.node = a;
+      if (kind(unwrap(a)) == NodeKind::EmptyArg) {
+        bound.push_back(addExpr(ex));
+        continue;
+      }
+      uint32_t x = bindSelf(scope, a, false);
+      bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
+    }
+    sysTaskArgs = savedArgs;
+    Expr e;
+    e.op = EOp::SysCall;
+    e.a = kUserSys | u->index;
+    e.b = addExtra(bound);
+    e.c = node;
+    e.node = node;
+    e.width = u->width;
+    e.flags = u->flags;
+    uint32_t id = addExpr(e);
+    userCallSite(scope, node, u->index, id);
+    return id;
+  }
   uint32_t id = sysFuncId(name);
   if (id == kNone32) {
     if (sysTaskId(name) != kNone32) err(DiagId::DigBadCall, node).arg(name).arg("a system task has no value; it cannot be used in an expression");

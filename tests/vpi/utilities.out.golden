@@ -1,0 +1,6 @@
+startup
+hdl line
+printf 7 ok
+mcd 1
+finishing at 5
+utilities: 35 checks, 0 failed

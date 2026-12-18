@@ -95,8 +95,10 @@ $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/contract_host.c -o "$out/v
 
 # 5. the tools
 LIBS="$LLVM_LIB -Wl,-rpath,$(dirname "$LLVM_LIB")"
-$CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS -o "$out/vamsc"
-$CXX $FLAGS -DVAMS_OSDI_HOST="\"$(pwd)/$out/vamsc-osdi-host\"" tools/vamsc-test/main.cpp $objs $LIBS -o "$out/vamsc-test"
+# VPI applications (--vpi) resolve the vpi_* routines from the program that loads them.
+VPI_EXPORT="-Wl,--dynamic-list=src/vpi/vpi.dynlist -ldl"
+$CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS $VPI_EXPORT -o "$out/vamsc"
+$CXX $FLAGS -DVAMS_OSDI_HOST="\"$(pwd)/$out/vamsc-osdi-host\"" -DVAMS_VAMSC="\"$(pwd)/$out/vamsc\"" tools/vamsc-test/main.cpp $objs $LIBS $VPI_EXPORT -o "$out/vamsc-test"
 $CXX $FLAGS tools/vamsc-bench/main.cpp $objs $LIBS -o "$out/vamsc-bench"
 $CXX $FLAGS -DVAMS_CONTRACT_HOST="\"$(pwd)/$out/vamsc-contract-host\"" unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
 $CXX $FLAGS -DVAMS_FUZZ_STANDALONE tests/fuzz/fuzz_frontend.cpp $objs $LIBS -o "$out/vamsc-fuzz-smoke"

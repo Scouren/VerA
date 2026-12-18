@@ -370,6 +370,8 @@ struct Event {
     NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
     NetDecay,     // a = trireg net; b = element; gen: its stored charge decays to x (7.14.2)
     TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
+    VpiPut,       // a = scheduled vpi_put_value (digital_vpi.cpp)
+    VpiMarker,    // nothing: makes a time slot exist for a VPI time callback
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -711,6 +713,26 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void timingTimer(uint32_t id, uint64_t gen);
   void timingViolation(uint32_t id);
   Value fileFunction(const Expr& e);              // $fgetc ... $ferror
+
+  // ---- digital_vpi.cpp: the VPI of IEEE 1364-2005 clauses 26 and 27 (src/vpi) ----
+  struct VpiHost;
+  VpiHost* vpi = nullptr;                         // set when an application is loaded (--vpi)
+  ~Sim() override;
+  void vpiCreate();                               // before elaboration: the registered system tasks are known
+  const UserSys* userSystf(std::string_view name) override;
+  void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) override;
+  uint32_t vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t args);
+  void vpiEndOfCompile();                         // compiletf of every call, cbEndOfCompile
+  void vpiStartOfSimulation();
+  void vpiEndOfSimulation();
+  Value vpiCallFunction(const Expr& e);
+  void vpiCallTask(const Instr& in);
+  void vpiChanged(uint32_t obj);
+  void vpiBeginSlot();
+  bool vpiReadWrite();                            // true: callbacks ran (they may have scheduled events)
+  void vpiReadOnly();
+  void vpiExecute(const Event& ev);
+  bool vpiWatching = false;                       // some value-change callback is registered
 };
 
 using elab::kSysTable;

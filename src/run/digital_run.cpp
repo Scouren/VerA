@@ -5,6 +5,7 @@
 #include <pthread.h>
 
 #include "digital_sim.h"
+#include "../vpi/vpi.h"
 #include "vams/driver/compilation.h"
 #include "vams/run/digital.h"
 
@@ -80,7 +81,19 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
     std::filesystem::path p = std::filesystem::absolute(options.inputs[0], ec);
     if (!ec) ro.sourceDir = p.parent_path().string();
   }
+  if (!ro.vpi.empty() && !ro.elaborateOnly) {
+    // IEEE 1364-2005 26.2.4: the applications' startup routines run before elaboration.
+    vpi::Vpi& v = vpi::Vpi::get();
+    v.argv = {"vamsc"};
+    for (const std::string& i : options.inputs) v.argv.push_back(i);
+    for (const std::string& p : options.plusargs) v.argv.push_back("+" + p);
+    std::fflush(stdout);
+    if (!v.load(ro.vpi, err)) return 1;
+  } else {
+    ro.vpi.clear();
+  }
   DigitalRunResult r = simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out);
+  std::fflush(stdout);
   renderCompilationDiagnostics(c, render, true, err);
   if (!r.elaborated) return 1;
   return r.exitCode;

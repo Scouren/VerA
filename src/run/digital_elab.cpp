@@ -16,9 +16,12 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
 }
 
 bool Sim::elaborate() {
+  if (!options.vpi.empty()) vpiCreate();
   Elaborator::elaborate();
   if (!built) return false;
   bindBehaviour();
+  if (diags.hasErrors()) return false;
+  if (vpi && !options.elaborateOnly) vpiEndOfCompile();
   return !diags.hasErrors();
 }
 

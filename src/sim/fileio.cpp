@@ -31,8 +31,45 @@ const FileTable::File* FileTable::find(uint32_t fd) const {
   return nullptr;
 }
 
+uint32_t FileTable::findMcd(const std::string& name) const {
+  for (const File& o : files_)
+    if (o.isMcd && o.f && o.name == name) return o.id;
+  return 0;
+}
+
+bool FileTable::name(uint32_t fd, std::string& out) const {
+  if (fd == 1 || fd == (kFdBit | 1)) return out = "stdout", true;
+  if ((vpiChannels && fd == 2) || fd == (kFdBit | 2)) return out = "stderr", true;
+  if (vpiChannels && fd == 4) return out = logName, true;
+  if (fd == kFdBit) return out = "stdin", true;
+  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;   // not one channel
+  const File* f = find(fd);
+  if (!f) return false;
+  out = f->name;
+  return true;
+}
+
+uint32_t FileTable::closeMcd(uint32_t mcd) {
+  if (mcd & kFdBit) {
+    if (!find(mcd)) return mcd;
+    close(mcd);
+    return 0;
+  }
+  uint32_t left = 0;
+  for (uint32_t bit = 0; bit < 31; ++bit) {
+    uint32_t m = 1u << bit;
+    if (!(mcd & m)) continue;
+    if (m == 1 || (vpiChannels && (m == 2 || m == 4)) || !find(m)) {
+      left |= m;
+      continue;
+    }
+    close(m);
+  }
+  return left;
+}
+
 uint32_t FileTable::openMcd(const std::string& name) {
-  uint32_t used = 1;
+  uint32_t used = vpiChannels ? 7 : 1;
   for (const File& o : files_)
     if (o.isMcd && o.f) used |= o.id;
   uint32_t bit = 1;
@@ -80,6 +117,10 @@ void FileTable::close(uint32_t fd) {
 }
 
 void FileTable::closeAll() {
+  if (log_) {
+    std::fclose(log_);
+    log_ = nullptr;
+  }
   for (File& f : files_)
     if (f.f) {
       std::fclose(f.f);
@@ -101,6 +142,11 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     return;
   }
   if ((fd & 1u) && toStdout) toStdout(text);
+  if (vpiChannels && (fd & 2u)) std::fwrite(text.data(), 1, text.size(), stderr);
+  if (vpiChannels && (fd & 4u)) {
+    if (!log_) log_ = std::fopen(resolve(logName, false).c_str(), "w");
+    if (log_) std::fwrite(text.data(), 1, text.size(), log_);
+  }
   for (File& f : files_)
     if (f.isMcd && f.f && (f.id & fd)) std::fwrite(text.data(), 1, text.size(), f.f);
 }

@@ -47,6 +47,15 @@ class FileTable {
   size_t read(uint32_t fd, uint8_t* dst, size_t n);
   std::string resolve(const std::string& name, bool forRead) const;
 
+  // The VPI view of the mcds (IEEE 1364-2005 27.22-27.26, Verilog-AMS 12.24): with
+  // `vpiChannels` set, mcd 2 is the standard error and mcd 4 the log file, and $fopen
+  // gives out neither.
+  bool vpiChannels = false;
+  std::string logName = "vamsc.log";
+  uint32_t findMcd(const std::string& name) const;   // the open mcd channel of that file, 0 if none
+  bool name(uint32_t fd, std::string& out) const;    // the file of one channel or descriptor
+  uint32_t closeMcd(uint32_t mcd);                   // the channels it could not close (0: all closed)
+
  private:
   struct File {
     uint32_t id = 0;
@@ -59,6 +68,7 @@ class FileTable {
   const File* find(uint32_t fd) const;
   std::vector<File> files_;
   uint32_t nextFd_ = 3;
+  std::FILE* log_ = nullptr;
   int stdinError_ = 0;
 };
 

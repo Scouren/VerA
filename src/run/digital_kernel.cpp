@@ -1284,6 +1284,10 @@ void Sim::execute(Event& ev) {
     case Event::SwitchState:
       if (switches[ev.a].generation == ev.gen) applySwitchState(ev.a, static_cast<uint8_t>(ev.b));
       return;
+    case Event::VpiPut:
+    case Event::VpiMarker:
+      if (vpi) vpiExecute(ev);
+      return;
   }
 }
 
@@ -1295,17 +1299,29 @@ int Sim::run() {
       s.now = t;
       s.statements = 0;
       s.stepBudget = s.options.eventBudget;
+      if (s.vpi) s.vpiBeginSlot();
+      if (s.finished) s.sched.stop();
     }
     void execute(Event& ev) {
       s.execute(ev);
       if (s.finished) s.sched.stop();
     }
-    void endOfSlot() { s.checkMonitors(); }
+    bool readWrite() {
+      bool ran = s.vpi && s.vpiReadWrite();
+      if (s.finished) s.sched.stop();
+      return ran;
+    }
+    void endOfSlot() {
+      s.checkMonitors();
+      if (s.vpi) s.vpiReadOnly();
+      if (s.finished) s.sched.stop();
+    }
   } client{*this};
   if (!finished) sched.run(client);
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).
   if (finished) checkMonitors();
+  if (vpi) vpiEndOfSimulation();
   flushFiles();
   return exitCode;
 }
@@ -1341,6 +1357,7 @@ void Sim::start() {
   }
   elaborating = false;
 
+  if (vpi) vpiStartOfSimulation();
   // Time 0: every continuous assignment and primitive is evaluated, every process starts,
   // in source order.
   for (uint32_t i = 0; i < assigns.size(); ++i) {

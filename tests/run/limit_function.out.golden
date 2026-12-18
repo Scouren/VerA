@@ -1,0 +1,11 @@
+=== limit_function ===
+--- point 0 ---
+  x[p] = 3.000000e-1
+  x[n] = 0.000000e0
+limited=0.3
+  res[p] = 3.498588e-1
+    d res[p]/d x[p] = 1.349859e0
+    d res[p]/d x[n] = -1.349859e0
+  res[n] = -3.498588e-1
+    d res[n]/d x[p] = -1.349859e0
+    d res[n]/d x[n] = 1.349859e0

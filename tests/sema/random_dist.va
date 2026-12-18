@@ -26,3 +26,18 @@ module random_dist_rules(p);
     I(p) <+ V(p) + r;
   end
 endmodule
+// $limit with an analog function: one input for vnew, vold and each further argument.
+module limit_rules(p);
+  inout p;
+  electrical p;
+  real r;
+  analog function real lim2;
+    input a, b;
+    real a, b;
+    lim2 = a;
+  endfunction
+  analog begin
+    r = $limit(V(p), lim2, 1.0);                //~ ERROR VA0309
+    I(p) <+ r;
+  end
+endmodule

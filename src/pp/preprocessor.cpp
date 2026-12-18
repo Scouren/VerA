@@ -14,8 +14,12 @@
 namespace vams {
 namespace {
 
-constexpr uint32_t kMaxIncludeDepth = 32;
-constexpr uint32_t kMaxMacroDepth = 64;
+constexpr uint32_t kMaxIncludeDepth = 1024;   // "finite" (IEEE 1364 19.5); bounded by the stack of the thread that preprocesses
+// LRM 10.5: "a predefined macro so that the module can conditionally include (or exclude)
+// portions of the source text specific to a particular simulator": vamsc's, defined (as 1)
+// in Verilog-A and Verilog-AMS like __VAMS_ENABLE__ (documented in docs/notes/analog3.md).
+constexpr std::string_view kToolMacro = "__VAMSC__";
+constexpr uint32_t kMaxMacroDepth = 4096;     // a chain of distinct macros (a macro that uses itself is refused at once)
 
 struct MacroDef {
   SourceLoc nameLoc;
@@ -142,6 +146,24 @@ class Preprocessor {
       }
       return;
     }
+    // A based number's digits from another macro than its base (`BASE `DIGITS, LRM 2.6.1:
+    // "It shall be legal to macro substitute these three tokens"): the base token, written
+    // without digits, and its digits become one token.
+    if ((k == TokenKind::Identifier || k == TokenKind::IntLiteral) && out_.toks.size() > 0 &&
+        out_.toks.at<TokenStream::Kind>(out_.toks.size() - 1) == TokenKind::BasedLiteral) [[unlikely]] {
+      uint32_t prev = sm_.spelling(SourceLoc{out_.toks.at<TokenStream::Loc>(out_.toks.size() - 1)}).raw;
+      std::string_view base = textAt(prev, TokenKind::BasedLiteral);
+      size_t baseEnd = (base.size() > 1 && (base[1] == 's' || base[1] == 'S')) ? 3 : 2;
+      if (base.size() <= baseEnd) {
+        std::vector<TokenKind> kinds;
+        std::vector<uint32_t> locs;
+        lexText(std::string(base) + std::string(textAt(sm_.spelling(loc).raw, k)), kinds, locs);
+        if (kinds.size() == 1 && kinds[0] == TokenKind::BasedLiteral) {
+          out_.toks.col<TokenStream::Loc>()[out_.toks.size() - 1] = locs[0];
+          return;
+        }
+      }
+    }
     out_.toks.push(k, loc.raw);
   }
   // True if no line break separates the two byte offsets (backslash-newline does not count).
@@ -185,6 +207,10 @@ class Preprocessor {
     Seq s{raw.toks.col<RawTokens::Kind>(), raw.toks.col<RawTokens::Offset>(), raw.size(), sm_.loc(file, 0).raw};
     std::vector<Cond> conds;
     ExpCtx fileCtx;
+    FileId outerFile = curFile_;
+    uint32_t outerDepth = curDepth_;
+    curFile_ = file;
+    curDepth_ = depth;
     for (uint32_t i = 0; i < s.n; ++i) {
       TokenKind k = s.kinds[i];
       if (k == TokenKind::Eof) break;
@@ -205,11 +231,38 @@ class Preprocessor {
       if (active) emitRun(s, i, j);
       i = j - 1;
     }
+    curFile_ = outerFile;
+    curDepth_ = outerDepth;
     for (const Cond& c : conds)
       diags_.report(DiagId::PpUnterminatedConditional, spanOf(c.loc, TokenKind::TickIdentifier))
           .arg(textAt(c.loc, TokenKind::TickIdentifier).substr(1))
           .label("opened here, never closed")
           .help("add `endif` before the end of this file");
+  }
+
+  // Opens and preprocesses the file an `include names (relative to `from`, then the -I
+  // directories); false after a diagnostic.
+  bool includeFile(FileId from, const std::string& name, DiagSpan nameSpan, SourceLoc dirLoc, uint32_t depth) {
+    std::vector<std::string> candidates;
+    const std::string& self = sm_.path(from);
+    size_t slash = self.find_last_of('/');
+    candidates.push_back((slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
+    for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
+    FileId inc;
+    for (const std::string& c : candidates) {
+      inc = host_.openFile(c);
+      if (inc.valid()) break;
+    }
+    if (!inc.valid()) {
+      std::string searched;
+      for (const std::string& c : candidates) searched += (searched.empty() ? "" : ", ") + c;
+      diags_.report(DiagId::PpIncludeNotFound, nameSpan).arg(name).label("no such file").note("tried: " + searched).help("add the directory that contains it with `-I <dir>`");
+      return false;
+    }
+    sm_.setIncludedFrom(inc, dirLoc);
+    if (!std::ranges::contains(out_.files, inc)) out_.files.push_back(inc);
+    processFile(inc, depth + 1);
+    return true;
   }
 
   // Returns the index of the last token the directive consumed.
@@ -273,13 +326,13 @@ class Preprocessor {
       case Directive::Define: {
         if (!needName("a macro name")) return eol;
         uint32_t nameTok = i + 1;
-        std::string name(textAt(s.loc(nameTok), s.kinds[nameTok]));
+        std::string name(identName(textAt(s.loc(nameTok), s.kinds[nameTok])));   // `define \n is `define n (3.7.1)
         if (kDirectiveMap.find(name) != kNone32) return directiveError(s.loc(nameTok), dirName, "`" + name + "` is a compiler directive; it cannot be a macro name (IEEE 1364-2005 19.3.1)", eol);
         MacroDef def;
         def.nameLoc = SourceLoc{s.loc(nameTok)};
         uint32_t body = nameTok + 1;
         // Function-like only if `(` touches the name: `define F(x) vs `define F (x)
-        if (body <= eol && s.kinds[body] == TokenKind::LParen && s.loc(body) == s.loc(nameTok) + name.size()) {
+        if (body <= eol && s.kinds[body] == TokenKind::LParen && s.loc(body) == s.loc(nameTok) + tokenLength(s.kinds[nameTok], sm_.ptr(SourceLoc{s.loc(nameTok)}))) {
           def.functionLike = true;
           ++body;
           bool wantName = true;   // formals are simple identifiers separated by commas (1364 19.3.1, A.9.3)
@@ -330,7 +383,7 @@ class Preprocessor {
       }
       case Directive::Undef:
         if (needName("a macro name")) {
-          auto m = macros_.find(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+          auto m = macros_.find(std::string(identName(textAt(s.loc(i + 1), s.kinds[i + 1]))));
           if (m != macros_.end() && !m->second.predefined) macros_.erase(m);   // a predefined macro stays (LRM 10.4)
         }
         return eol;
@@ -346,25 +399,7 @@ class Preprocessor {
           diags_.report(DiagId::PpIncludeDepth, nameSpan).arg(static_cast<long long>(kMaxIncludeDepth)).label("this include is nested too deeply").note("a file that includes itself, directly or through others, causes this");
           return i + 1;
         }
-        std::vector<std::string> candidates;
-        const std::string& self = sm_.path(file);
-        size_t slash = self.find_last_of('/');
-        candidates.push_back((slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
-        for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
-        FileId inc;
-        for (const std::string& c : candidates) {
-          inc = host_.openFile(c);
-          if (inc.valid()) break;
-        }
-        if (!inc.valid()) {
-          std::string searched;
-          for (const std::string& c : candidates) searched += (searched.empty() ? "" : ", ") + c;
-          diags_.report(DiagId::PpIncludeNotFound, nameSpan).arg(name).label("no such file").note("tried: " + searched).help("add the directory that contains it with `-I <dir>`");
-          return i + 1;
-        }
-        sm_.setIncludedFrom(inc, SourceLoc{dirLoc});
-        if (!std::ranges::contains(out_.files, inc)) out_.files.push_back(inc);
-        processFile(inc, depth + 1);
+        includeFile(file, name, nameSpan, SourceLoc{dirLoc}, depth);
         return i + 1;
       }
       case Directive::BeginKeywords: {
@@ -496,9 +531,10 @@ class Preprocessor {
         return eol;
       }
       case Directive::Resetall:
-        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.6)", eol);
+        // No operand: the rest of the line is source text (19.6 restricts nothing there).
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.6)", i);
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Resetall, out_.toks.size(), 0, 0});
-        return eol;
+        return i;
       case Directive::DefaultNettype: {
         // The operand may be on the next line (19.2).
         uint32_t op = i + 1;
@@ -657,7 +693,8 @@ class Preprocessor {
     locs.swap(l2);
   }
   bool isDefined(std::string_view name) const {
-    return macros_.contains(std::string(name)) || (vamsEnable_ && name == "__VAMS_ENABLE__");
+    name = identName(name);
+    return macros_.contains(std::string(name)) || (vamsEnable_ && (name == "__VAMS_ENABLE__" || name == kToolMacro));
   }
   static int keywordSetRank(std::string_view v) {
     if (v == "1364-1995") return 1;
@@ -695,7 +732,7 @@ class Preprocessor {
   // Expands the macro invoked at s[i]; returns the index of the last token of the call.
   uint32_t expandCall(const Seq& s, uint32_t i, const ExpCtx& ctx) {
     uint32_t tick = s.loc(i);
-    std::string name(textAt(tick, TokenKind::TickIdentifier).substr(1));
+    std::string name(identName(textAt(tick, TokenKind::TickIdentifier).substr(1)));
     auto it = macros_.find(name);
     if ((name == "__LINE__" || name == "__FILE__") && (it == macros_.end() || it->second.predefined)) {
       // LRM 10.7: the current line and file of the source (as `line renumbered them; the
@@ -721,8 +758,8 @@ class Preprocessor {
       it = macros_.find(name);
       if (it != macros_.end()) it->second.predefined = true;
     }
-    if (it == macros_.end() && vamsEnable_ && name == "__VAMS_ENABLE__") {   // used as text: 1
-      FileId f = sm_.addVirtualFile("<predefined>", "`define __VAMS_ENABLE__ 1\n");
+    if (it == macros_.end() && vamsEnable_ && (name == "__VAMS_ENABLE__" || name == kToolMacro)) {   // used as text: 1
+      FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " 1\n");
       processFile(f, 0);
       it = macros_.find(name);
       it->second.predefined = true;
@@ -746,13 +783,18 @@ class Preprocessor {
             .label("used without an argument list").secondary(defSpan, "macro defined with parameters here");
         return i;
       }
-      uint32_t j = i + 2, parens = 1;
+      // A comma inside parentheses, braces or brackets of an actual does not separate
+      // actuals: `F({a, b}, c[1:0]) has two (IEEE 1800-2017 22.5.1 states it; 1364 19.3.1
+      // names parentheses, and a concatenation is no less one expression).
+      uint32_t j = i + 2, parens = 1, nest = 0;
       args.emplace_back();
       for (; j < s.n && s.kinds[j] != TokenKind::Eof; ++j) {
         TokenKind k = s.kinds[j];
         if (k == TokenKind::LParen) ++parens;
         if (k == TokenKind::RParen && --parens == 0) break;
-        if (k == TokenKind::Comma && parens == 1) args.emplace_back();
+        if (k == TokenKind::LBrace || k == TokenKind::LBracket) ++nest;
+        if ((k == TokenKind::RBrace || k == TokenKind::RBracket) && nest > 0) --nest;
+        if (k == TokenKind::Comma && parens == 1 && nest == 0) args.emplace_back();
         else args.back().push_back(j);
       }
       if (j >= s.n || s.kinds[j] != TokenKind::RParen) {
@@ -776,6 +818,7 @@ class Preprocessor {
     // Substitute parameters, then rescan the result (so nested macro calls expand).
     std::vector<TokenKind> kinds;
     std::vector<uint32_t> locs;
+    std::vector<bool> fromArg;   // the token came from an actual argument
     auto paramOf = [&](size_t t) {
       if (def.functionLike && (def.kinds[t] == TokenKind::Identifier || isKeyword(def.kinds[t]))) {
         std::string_view txt = textAt(def.locs[t], def.kinds[t]);
@@ -816,13 +859,19 @@ class Preprocessor {
         for (uint32_t a : args[param]) {
           kinds.push_back(s.kinds[a]);
           locs.push_back(sm_.spelling(SourceLoc{s.loc(a)}).raw);
+          fromArg.resize(kinds.size(), false);
+          fromArg.back() = true;
         }
       } else {
         kinds.push_back(def.kinds[t]);
         locs.push_back(def.locs[t]);
       }
     }
-    if (pasted) joinPasted(kinds, locs);
+    if (pasted) {
+      joinPasted(kinds, locs);
+      fromArg.assign(kinds.size(), false);
+    }
+    fromArg.resize(kinds.size(), false);
     ExpCtx inner;
     inner.inMacro = true;
     inner.call.begin = mapLoc(tick, ctx);
@@ -836,9 +885,31 @@ class Preprocessor {
     for (uint32_t t = 0; t < body.n; ++t) {
       if (body.kinds[t] == TokenKind::TickIdentifier) {
         std::string_view inName = textAt(body.loc(t), TokenKind::TickIdentifier).substr(1);
+        if (inName == "include" && t + 1 < body.n && body.kinds[t + 1] == TokenKind::StringLiteral) {
+          // `include in a macro's text: the expansion is part of the text stream (IEEE 1364
+          // 19.3.1), so the file is included where the macro is used (LRM 10.7 then numbers
+          // its lines as its own).
+          std::string_view quoted = textAt(body.loc(t + 1), TokenKind::StringLiteral);
+          std::string incName(quoted.substr(1, quoted.size() >= 2 && quoted.back() == '"' ? quoted.size() - 2 : quoted.size() - 1));
+          DiagSpan nameSpan = spanOf(body.loc(t + 1), TokenKind::StringLiteral);
+          if (curDepth_ + 1 > kMaxIncludeDepth)
+            diags_.report(DiagId::PpIncludeDepth, nameSpan).arg(static_cast<long long>(kMaxIncludeDepth)).label("this include is nested too deeply");
+          else
+            includeFile(curFile_.valid() ? curFile_ : sm_.fileOf(SourceLoc{body.loc(t)}), incName, nameSpan, SourceLoc{body.loc(t)}, curDepth_);
+          ++t;
+          continue;
+        }
         if (kDirectiveMap.find(inName) != kNone32)   // EXTEND(directive): directives inside macro bodies
           diags_.report(DiagId::PpUnsupportedDirective, spanOf(body.loc(t), TokenKind::TickIdentifier)).arg(inName).label("directives inside a macro body are ignored");
-        else
+        else if (fromArg[t]) {
+          // A call written in an actual argument: the argument is expanded as it would be
+          // where it was written (IEEE 1364 19.3.1 takes the C preprocessor's model: each
+          // actual is macro-expanded before it is substituted), so this macro's own
+          // recursion guard does not apply to it: `MAX(`MAX(a, b), c) is no recursion.
+          def.expanding = false;
+          t = expandCall(body, t, inner);
+          def.expanding = true;
+        } else
           t = expandCall(body, t, inner);
         continue;
       }
@@ -853,6 +924,8 @@ class Preprocessor {
   const PpHost& host_;
   DiagSink& diags_;
   TokenStream& out_;
+  FileId curFile_;            // the file processFile is reading, and its include depth
+  uint32_t curDepth_ = 0;
   std::map<std::string, MacroDef> macros_;   // cold: touched only at directives and macro calls
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()

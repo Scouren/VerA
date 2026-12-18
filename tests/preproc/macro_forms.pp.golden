@@ -1,0 +1,87 @@
+Identifier `a`
+Assign `=`
+LParen `(`  <- MAX
+LParen `(`  <- MAX
+LParen `(`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `1`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Gt `>`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `2`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Question `?`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `1`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Colon `:`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `2`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+RParen `)`  <- MAX
+Gt `>`  <- MAX
+LParen `(`  <- MAX
+IntLiteral `3`  <- MAX
+RParen `)`  <- MAX
+Question `?`  <- MAX
+LParen `(`  <- MAX
+LParen `(`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `1`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Gt `>`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `2`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Question `?`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `1`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+Colon `:`  <- MAX <- MAX
+LParen `(`  <- MAX <- MAX
+IntLiteral `2`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+RParen `)`  <- MAX <- MAX
+RParen `)`  <- MAX
+Colon `:`  <- MAX
+LParen `(`  <- MAX
+IntLiteral `3`  <- MAX
+RParen `)`  <- MAX
+RParen `)`  <- MAX
+Semi `;`
+Identifier `b`
+Assign `=`
+LBrace `{`  <- TWO
+Identifier `c`  <- TWO
+Comma `,`  <- TWO
+Identifier `d`  <- TWO
+RBrace `}`  <- TWO
+Plus `+`  <- TWO
+Identifier `e`  <- TWO
+LBracket `[`  <- TWO
+IntLiteral `1`  <- TWO
+Colon `:`  <- TWO
+IntLiteral `0`  <- TWO
+RBracket `]`  <- TWO
+Semi `;`
+Identifier `f`
+Assign `=`
+RealLiteral `3.0`  <- 
+Semi `;`
+Identifier `g`
+Assign `=`
+IntLiteral `8`
+BasedLiteral `'hA5`
+Semi `;`
+Identifier `included_token`
+Semi `;`
+Identifier `h`
+Assign `=`
+IntLiteral `1`
+Semi `;`
+Identifier `i`
+Assign `=`
+IntLiteral `1`
+Semi `;`
+Eof

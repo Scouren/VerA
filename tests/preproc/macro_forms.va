@@ -1,0 +1,17 @@
+//@ dump: pp
+// analog3: a call in an actual argument (not recursion), commas inside braces and brackets,
+// an escaped macro name, a based number split over macros, `include in macro text,
+// `resetall followed by text on its line, the tool macro.
+`define MAX(a,b) ((a)>(b)?(a):(b))
+`define TWO(x, y) x + y
+`define \MY-GAIN 3.0
+`define BASE 'h
+`define DIGITS A5
+`define PROBE `include "inputs/defs.vams"
+a = `MAX(`MAX(1, 2), 3);
+b = `TWO({c, d}, e[1:0]);
+f = `\MY-GAIN ;
+g = 8 `BASE `DIGITS;
+`PROBE
+`resetall h = 1;
+`ifdef __VAMSC__ i = 1; `endif

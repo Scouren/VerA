@@ -721,3 +721,23 @@ stdlib/spice_primitives.vams declares `vpwl` and `ipwl`: (time, value) pairs in 
 linear between them, `wave[1]` before `wave[0]`, `wave[n-1]` after `wave[n-2]`, `dc` in a
 static analysis that is not a transient's. `nwave` (not in Table E.1) sizes `wave` (an array
 parameter has a range, LRM 3.4.4).
+
+## Preprocessor: macro arguments, escaped macro names, split numbers, tool macro (LRM 10, 2.6.1)
+
+* A macro call written in an actual argument is expanded as it would be where it was
+  written (IEEE 1364 19.3.1 follows the C preprocessor: actuals are expanded before they
+  are substituted), so the called macro's recursion guard does not apply to it:
+  `` `MAX(`MAX(a, b), c) `` expands; `` `define R `R `` is still VA0107.
+* Commas inside `{}` and `[]` of an actual do not separate actuals (`` `F({a, b}, c) ``).
+* `` `\name `` is a macro use by an escaped identifier (text_macro_identifier ::=
+  identifier); the lexer ends the name at white space; `` `define \n `` defines `n`.
+* A based number whose base and digits come from different macros (`` 8 `BASE `DIGITS ``,
+  LRM 2.6.1) is joined into one token when the digits are emitted after a digitless base.
+* `include in a macro's text includes the file where the macro is used (the file's
+  `` `__LINE__ `` numbers its own lines, LRM 10.7).
+* `` `resetall `` takes no operand: the rest of its line is source text.
+* Limits: includes nest up to 1024 levels, a chain of distinct macros up to 4096.
+* `__VAMSC__` (value 1) is vamsc's tool-specific predefined macro (LRM 10.5, last
+  paragraph), defined in Verilog-A and Verilog-AMS like `__VAMS_ENABLE__`.
+  `ch10_directives/the_tool_specific_predefined_macro.va` tests VerA's spelling
+  (`__VERA__`) and stays failing: vamsc does not claim to be VerA.

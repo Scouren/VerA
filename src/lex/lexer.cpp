@@ -85,8 +85,8 @@ uint32_t tokenLength(TokenKind k, const char* p) {
       return e ? static_cast<uint32_t>(e - p) : 1;
     }
     case TokenKind::UdpSymbol: return 1;
-    case TokenKind::SystemIdentifier:
-    case TokenKind::TickIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
+    case TokenKind::SystemIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
+    case TokenKind::TickIdentifier: return static_cast<uint32_t>((p[1] == '\\' ? scanEscaped(p + 1) : scanIdent(p + 1)) - p);
     case TokenKind::IntLiteral:
     case TokenKind::RealLiteral: return static_cast<uint32_t>(scanNumber(p).end - p);
     case TokenKind::StringLiteral: return static_cast<uint32_t>(scanString(p).end - p);
@@ -289,6 +289,13 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           if (p[1] == '\\' && p[2] == '`' && p[3] == '"') {
             p += 4;
             add(TokenKind::MacroEscQuote, start);
+            continue;
+          }
+          // `\name: a macro named by an escaped identifier (text_macro_identifier ::= identifier,
+          // IEEE 1364-2005 19.3.1, A.9.3); the name ends at white space (3.7.1).
+          if (p[1] == '\\' && static_cast<unsigned char>(p[2]) > ' ' && p[2] != 0x7f) {
+            p = scanEscaped(p + 1);
+            add(TokenKind::TickIdentifier, start);
             continue;
           }
         }

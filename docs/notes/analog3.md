@@ -895,3 +895,11 @@ compiled model through `ModelInput::abstol` as before. OSDI 0.4 has no place for
   Open: an `analog initial` `$fopen(..., "w")` runs again at every iterate until the first
   accepted point, so what earlier iterates wrote is truncated
   (`fdebug_writes_in_rejected_iterations.va` still fails).
+
+## Arrays of paramset instances (M56)
+
+`ps #(...) u[1:0](...)` (IEEE 1364 7.1.5 with LRM 6.4): each element `u[i]` selects its own
+paramset under its own defparams (`defparam u[0].w = ...`), as an element of an array of
+module instances (arrayIndex/arrayCount/arrayPos, `HierElab::externalInstance`). Open: a
+connect module for one element of such an array (connect.cpp rewrites whole instances):
+`paramset_outer_defparam_connect_array.va`.

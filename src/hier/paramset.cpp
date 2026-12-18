@@ -430,8 +430,40 @@ bool HierElab::externalInstance(uint32_t scope, uint32_t node) {
       continue;
     }
     std::span<const uint32_t> conns = ast.list(NodeId(b));
+    auto made = [&](uint32_t child, const std::vector<uint32_t>& chain) {
+      scopes[child].instNode = b;
+      scopes[child].instanceOf = node;
+      addItem(elab::Item::ModuleInstance, scope, b, child);
+      paramsetChain[child] = chain;
+      // A paramset's variables are output variables of the instance, and hide the module's
+      // of the same name (LRM 6.4.1).
+      for (uint32_t ps : chain)
+        for (const auto& [sym, ent] : scopes[ps].names)
+          if (ent.kind == elab::Entity::Object) scopes[child].names[sym] = ent;
+    };
     if (!conns.empty() && kind(conns[0]) == NodeKind::Range) {
-      err(DiagId::HierUnsupported, b).arg("an array of instances of a paramset");
+      // An array of instances (IEEE 1364 7.1.5, 12.1.2): name[i] for every index, each one
+      // selecting its own paramset (LRM 6.4.2) under its own defparams.
+      elab::Dim range;
+      if (!evalRange(scope, conns[0], range)) continue;
+      uint32_t n = range.size();
+      for (uint32_t k = 0; k < n; ++k) {
+        int64_t index = range.left >= range.right ? int64_t(range.left) - k : int64_t(range.left) + k;
+        Symbol elemName = strings.intern(std::string(symText(tokSym(nameTok))) + "[" + std::to_string(index) + "]");
+        if (scopes[scope].names.count(elemName.v)) {
+          errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(elemName)).label("already declared in this scope");
+          continue;
+        }
+        std::vector<uint32_t> chain;
+        pendingArrayCount = n;
+        uint32_t child = instantiateParamset(name, it->second, overrides, scope, scope, elemName, b, node, chain, 0);
+        pendingArrayCount = 0;
+        if (child == kNone32) continue;
+        scopes[child].arrayIndex = index;
+        scopes[child].arrayCount = n;
+        scopes[child].arrayPos = k;
+        made(child, chain);
+      }
       continue;
     }
     Symbol instName = tokSym(nameTok);
@@ -442,15 +474,7 @@ bool HierElab::externalInstance(uint32_t scope, uint32_t node) {
     std::vector<uint32_t> chain;
     uint32_t child = instantiateParamset(name, it->second, overrides, scope, scope, instName, b, node, chain, 0);
     if (child == kNone32) continue;
-    scopes[child].instNode = b;
-    scopes[child].instanceOf = node;
-    addItem(elab::Item::ModuleInstance, scope, b, child);
-    paramsetChain[child] = chain;
-    // A paramset's variables are output variables of the instance, and hide the module's
-    // of the same name (LRM 6.4.1).
-    for (uint32_t ps : chain)
-      for (const auto& [sym, ent] : scopes[ps].names)
-        if (ent.kind == elab::Entity::Object) scopes[child].names[sym] = ent;
+    made(child, chain);
   }
   return true;
 }

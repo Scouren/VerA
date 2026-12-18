@@ -738,6 +738,7 @@ uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0,
   d.width = l.width;
   d.str0 = s0;
   d.str1 = s1;
+  d.scope = driverScope;
   d.value = LogicVec::filled(l.width, Bit::X);   // a driver outputs x until its first update lands
   if (l.obj != kNone32) {
     const Object& o = objects[l.obj];
@@ -785,6 +786,7 @@ void Sim::makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t 
   a.str0 = s0;
   a.str1 = s1;
   a.isReal = lvals[lval].isReal;
+  driverScope = scope;
   makeDrivers(lval, a.drivers, s0, s1);
   uint32_t id = static_cast<uint32_t>(assigns.size());
   assigns.push_back(std::move(a));
@@ -1271,6 +1273,7 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
       }
       if (!ok) continue;
       if (delayNode) g.delays = static_cast<uint8_t>(delayExprs(scope, delayNode, g.delay));
+      driverScope = scope;
       for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
       uint32_t id = static_cast<uint32_t>(gates.size());
       std::vector<uint32_t> objs;
@@ -1403,6 +1406,7 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
     }
     if (!ok) continue;
     g.lastInputs.assign(g.inputs.size(), Bit::X);
+    driverScope = scope;
     for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
     uint32_t id = static_cast<uint32_t>(gates.size());
     std::vector<uint32_t> objs;

@@ -221,3 +221,44 @@ Not done yet (M3): value change dumps (clause 18), specify-block path delays and
 checks (clauses 14, 15; the AST-free timing-check state machines are to go to
 `sim/`), `$fscanf` `%v`, configurations (clause 13), `` `default_nettype ``,
 `` `celldefine ``, `` `unconnected_drive `` and `` `pragma `` in the preprocessor.
+
+## M3: closing the Verilog gaps
+
+Conformance (`--filter verilog/`): 788 at M2, 1140 of 1274 now (the 42 VPI fixtures are C programs, not vamsc inputs). Fixtures still failing are listed
+under "Limits after M3".
+
+### What was added, and where
+
+| Clause | What | Where |
+|---|---|---|
+| 13 | configurations, and library maps (`--libmap=<file>`, `--liblist=<lib>`): the library of each source file from the best file path specification (13.2.1.1), the search orders of 13.5.1 and 13.7.1, configuration liblists inherited downward, the parent cell's library, `%l` | `src/run/digital_libmap.cpp` (the map file), `src/elab/config.cpp`, `Elaborator::libraryOf`/`searchLibraries` |
+| 14 | path delays, `PATHPULSE$` reject and error limits, `pulsestyle_onevent`/`_ondetect`, `showcancelled` | `src/run/digital_specify.cpp` (`pathPulseLimits`), `Sim::evalAssign` |
+| 15 | timing checks; negative limits with `--negative-timing` (one delayed copy per signal, solved per module; the notifier toggles at the delayed detection) | `include/vams/sim/timing_check.h`, `Sim::negativeTimingDelays` |
+| 16 | `$sdf_annotate`: IOPATH, INTERCONNECT, PORT, PATHPULSE, timing checks, LABEL; ABSOLUTE and INCREMENT in file order; min:typ:max selection | `src/run/digital_sdf.cpp` |
+| 17 | `%u`/`%z` output, `%t` input scaling, scans of unknown input, `$ungetc`'s result, C flags on reals, field widths without limit, `$monitor` sees a change undone within the step | `src/sim/logic_format.cpp`, `src/sim/fileio.cpp`, `Sim::monitorTouched` |
+| 18 | VCD; extended VCD (`$dumpports` and its control tasks; state characters from the drivers inside and outside each port) | `src/run/digital_dump.cpp`, `include/vams/sim/evcd.h` |
+| 4, 7 | tri0/tri1 as pull drivers, trireg charge decay (third net delay) and charge sharing across switches, L/H from three-state gates with an unknown control | `src/sim/net.cpp`, `Sim::chargeState`, `Sim::solveSwitchGroup` |
+| 9, 10 | automatic events and variables wake only waiters of their own activation (`Sim::changedIn`); recursion to `Sim::kMaxCallDepth` on a 512 MB run stack (`runDigital`); negative delays as unsigned time | `src/run/digital_eval.cpp`, `src/run/digital_run.cpp` |
+| 12 | upward and cross-top defparam paths (12.5), defparam confinement to generate blocks and array elements, output port nets collapse (strengths and net types cross ports, 12.3.10), inout ports on selects, concatenations and port expressions (bit-to-bit pass connections), unnamed generate blocks hidden from outside (12.4.2) | `src/elab/elaborate.cpp`, `Sim::bindPortConnections`, `Sim::joinBits` |
+
+Legality rules were added alongside (attributes, unary operands, zero replication, drive
+strengths, `@name[i]`, null `initial`, empty `case`, implicit nets declared later,
+generate block names, parameters in generate blocks, instance array widths, headers of
+A.1.3 and A.4.1, port declarations).
+
+### API for other tracks
+
+* `TokenStream::defaultNettype(tok)` / `defaultNettypeNone(tok)`: the
+  `` `default_nettype `` in force at a token (19.2).
+* `elab::Options`: `libraryMap`, `fileLibrary`, `libraryOrder`, `searchOrder` (13.2).
+  `Elaborator::strictTop` (no top-level module is an error) and
+  `Elaborator::hideUnnamedGen` (12.4.2) are off for other clients.
+* Parser: `inst.branch(a[, b])` is a `Member` whose main token is the keyword `branch`,
+  followed by a `HierCall`; `<p>` is a `PortBranch` node (analog languages only).
+
+### Limits after M3
+
+Not done: protected envelopes (clause 28: decryption and `//@ protect-keys`), SystemVerilog
+macro text forms (`` `" ``, `` `\`" ``, ` `` `), a `--std` option for the default
+`begin_keywords` set, defparam resolution that would change once generate blocks are
+elaborated (12.8.2), and the Verilog-AMS rule that port and net widths match.

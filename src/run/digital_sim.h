@@ -41,6 +41,7 @@
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
 #include "vams/sim/vcd.h"
+#include "vams/sim/evcd.h"
 #include "vams/sema/sema.h"
 
 namespace vams::dig {
@@ -154,6 +155,7 @@ struct Driver {
   LogicVec value;                // what this driver puts on its bits
   uint8_t str0 = 6, str1 = 6;    // drive strengths (strong = 6)
   std::vector<uint8_t> strength; // per bit, when the source carries strengths (gates, ports); else empty
+  uint32_t scope = 0;            // the scope of what drives (for $dumpports: inside or outside a port)
 };
 
 struct ContAssign {
@@ -607,6 +609,25 @@ struct Sim : elab::Elaborator, elab::ExprEval {
     std::vector<DumpVar> vars;
   } dump;
   sim::VcdWriter vcd;
+  // $dumpports (18.3): one extended VCD file per call.
+  struct DumpPorts {
+    std::string file;
+    std::vector<uint32_t> scopes;
+    struct Port {
+      uint32_t obj, scope, code, width;
+      PortDir dir;
+    };
+    std::vector<Port> ports;
+    std::unique_ptr<sim::EvcdWriter> w = std::make_unique<sim::EvcdWriter>();
+    bool started = false, off = false;
+    uint64_t limit = 0;
+  };
+  std::vector<DumpPorts> dumpPorts;
+  void dumpPortsTask(const Instr& in);
+  void dumpPortsStart(DumpPorts& d);
+  void dumpPortsValues(DumpPorts& d, bool unknown);
+  void dumpPortsStep();
+  uint32_t driverScope = 0;   // the scope of the drivers makeDrivers creates
   void dumpTask(const Instr& in);
   void dumpStart();
   void dumpStep();

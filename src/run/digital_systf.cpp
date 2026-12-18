@@ -77,6 +77,8 @@ void Sim::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
 void Sim::flushFiles() {
   fio.closeAll();
   vcd.close();
+  for (DumpPorts& d : dumpPorts)
+    if (d.started) d.w->closeAt(now);
 }
 
 // An output argument of a system task or function: a variable, an array element, or a
@@ -262,6 +264,7 @@ bool Sim::monitorDue(MonitorState& m, std::string& text) {
 
 void Sim::checkMonitors() {
   dumpStep();
+  dumpPortsStep();
   std::string text;
   if (monitor.active && monitor.enabled && monitorDue(monitor, text)) display(monitor.fd, text + "\n");
   for (MonitorState& m : fmonitors)
@@ -422,6 +425,14 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     case Sys::Dumplimit:
     case Sys::Dumpflush:
       dumpTask(in);
+      return;
+    case Sys::Dumpports:
+    case Sys::Dumpportsoff:
+    case Sys::Dumpportson:
+    case Sys::Dumpportsall:
+    case Sys::Dumpportsflush:
+    case Sys::Dumpportslimit:
+      dumpPortsTask(in);
       return;
     case Sys::QInitialize:
     case Sys::QAdd:

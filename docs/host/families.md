@@ -43,6 +43,10 @@ keeps `Of(m)`; the comparisons return `Of(0)` (1.0 or 0.0, no lanes);
 `to(comptime m2)` widens and is a compile error unless `m ⊆ m2`; `val()`
 reads the value and `ddxAt(comptime u)` lane `u`. Device code never opens a
 value except through these, so your lanes may be narrower than `f64`.
+A value may also carry `partial(comptime u) Of(0)`, lane `u` as a value with
+no lanes: LRM §4.5.14 `ddx` reads it where it is present (`ddxAt` where it is
+not), and a family whose `V` holds several points must carry it, so that
+every point reads its own partial. `RefFamily` and `RefBatch` carry it.
 
 The numerics of each primitive are pinned in the comment above
 `family_fns` (values bit-exact except the transcendentals, whose last ulp is
@@ -60,7 +64,7 @@ A device publishes masks so you carry no lane it never reads:
 | `jac_const` | those constants, exact, as `JacConst(U)` entries `{ row, col, g, c, when }`: `g` is ∂eval/∂x, `c` is ∂q/∂x. Stamp them yourself (`contract.jacConst`, `jacConstApplies`) |
 | `jac_pattern`, `q_pattern` | per row, the columns whose partial can be nonzero (over-approximate: a set bit may be a zero, a clear bit is never a missing entry) |
 | `jac_rows`, `q_rows` | which rows `eval`/`q` ever write. A clear bit is the only licence to skip a row: a row can be written with no column in it (a constant current source) |
-| `ddx_reads` | the unknowns LRM §4.5.14 `ddx` reads, through `ddxAt` |
+| `ddx_reads` | the unknowns LRM §4.5.14 `ddx` reads, through `partial` (or `ddxAt`) |
 | `lane_masks` | every distinct mask the device declares values at, with a count (`LaneUse`): data for choosing a width, never a width |
 | `constant` | `.{ .g, .c }`: dF/dx (or dQ/dx) does not depend on x, so a stamp built once may be reused. A wrong promise freezes the Jacobian |
 

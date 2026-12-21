@@ -16,7 +16,8 @@
 //!   whose decls are `collapse_applied`, `V`, `con`, `probe`, `sel` and `Of(m)`,
 //!   a value with `mask` and the primitives `to`, `val`, `ddxAt`, `add`, `sub`,
 //!   `neg`, `mul`, `div`, `scale`, `addC`, `exp`, `log`, `expm1`, `log1p`,
-//!   `sqrt`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan`, `pow`, `lt`, `le`, `eq`
+//!   `sqrt`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan`, `pow`, `lt`, `le`, `eq`,
+//!   `partial`
 //! - `pub fn denseRow(comptime n: usize, a: anytype) [n]f64`
 
 const std = @import("std");
@@ -49,6 +50,7 @@ const testing = std.testing;
 //   lt le eq         IEEE compare → 1.0/0.0 (NaN gives 0), no lanes: `Of(0)`
 //   sel(c, a, b)     c ≠ 0 ? a : b (a NaN c picks a), the winner's lanes widened to both
 //   to(m)            the same value, lanes widened to `m`; the new ones are exactly +0
+//   partial(u)       lane u as a value with no lanes (§4.5.14 ddx), 0 off the mask
 //
 // §4.3.1 spells min, max and abs as conditionals, and so does the device:
 // min = (x < y) ? x : y, max = (x > y) ? x : y, abs = (x > 0) ? x : −x, the
@@ -66,6 +68,11 @@ const testing = std.testing;
 /// unknowns to one lane. Masks are `Mask(D)`, so past 64 unknowns too each
 /// unknown has its own bit. A `V` other than `f64` is sound only for a device
 /// that declares `batch_ok`.
+///
+/// A family whose `V` holds several points also gives every value
+/// `partial(comptime u) Of(0)`, its partial by unknown `u` per point (§4.5.14
+/// `ddx`); a one-point family may, and a generated device reads `ddxAt`
+/// where it does not.
 ///
 /// Optional trait: `collapse_applied: bool = true` promises the host applied
 /// the device's `collapse()` aliases to its gather and scatter maps; the
@@ -104,8 +111,9 @@ pub const RefOptions = struct {
 const lane_none: u32 = std.math.maxInt(u32);
 
 /// Whether the lanes' `mul` and `div` fuse (one rounding): the numerics table
-/// makes FMA optional, so the target decides.
-const fma_lanes = switch (@import("builtin").target.cpu.arch) {
+/// makes FMA optional, so the target decides. Every reference family
+/// (`RefFamily`, `RefBatch`) reads this one answer.
+pub const fma_lanes = switch (@import("builtin").target.cpu.arch) {
     .x86_64 => std.Target.x86.featureSetHas(@import("builtin").target.cpu.features, .fma),
     .aarch64, .nvptx64, .amdgcn => true,
     else => false,
@@ -320,6 +328,10 @@ fn RefSparse(comptime L: type, comptime lane: []const u32, comptime collapsed: b
                 pub fn ddxAt(a: T, comptime u: usize) f64 {
                     if ((m >> u) & 1 == 0) return 0.0;
                     return a.d[@popCount(m & ((@as(M, 1) << u) - 1))];
+                }
+                /// §4.5.14 lane `u` as a value with no lanes (`ddxAt`'s value).
+                pub fn partial(a: T, comptime u: usize) Of(0) {
+                    return con(a.ddxAt(u));
                 }
 
                 /// a + b; each operand's lanes on its own unknowns.

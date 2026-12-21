@@ -55,7 +55,7 @@ pub fn dcPattern(comptime D: type, comptime opts: family.RefOptions, model: *con
     var pattern: [n]Mask(D) = @splat(0);
     for ([_]*const [n]f64{ &seeded, &spread, &mirrored }) |point| {
         const result = D.eval(S, point, model, inst, .{});
-        for (&pattern, 0..) |*row, r| row.* |= result[r].d;
+        inline for (&pattern, 0..) |*row, r| row.* |= result[r].d;
     }
     inline for (pattern, 0..) |row, r| assert(row & ~(masks.rowMask(D, r) | constColumns(D, r)) == 0);
     return pattern;
@@ -216,7 +216,7 @@ const Gated = struct {
     pub const jac_pattern = [4]u64{ 0b1111, 0b0111, 0b1111, 0b1101 };
     pub const jac_rows: u64 = 0b1111;
 
-    pub fn eval(comptime S: type, x: *const [4]S.V, model: *const Model, _: *const Instance, _: sim_state.SimState) [4]S.Of(0b1111) {
+    pub fn eval(comptime S: type, x: *const [4]S.V, model: *const Model, _: *const Instance, _: sim_state.SimState) @Tuple(&@as([4]type, @splat(S.Of(0b1111)))) {
         const d = S.probe(0, x[0]);
         const g = S.probe(1, x[1]);
         const s = S.probe(2, x[2]);

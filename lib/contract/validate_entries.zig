@@ -161,7 +161,9 @@ pub fn derivReadsRuleError(comptime D: type) ?[]const u8 {
     return masks.derivReadsError(D, nU(D));
 }
 
-/// `seed` and `collapse` have their generic shapes, and `collapse_full`, the
+/// `seed` and `collapse` have their generic shapes, `seed_writes` (the
+/// unknowns `seed` sets) comes with `seed` as a mask inside `limit_writes`,
+/// and `collapse_full`, the
 /// collapse map with every retention flag set (for a host sizing a reduced
 /// derivative basis), comes with `collapse` and aliases downward to a root,
 /// never to another alias, so `root[u] = collapse_full[u] orelse u` is one
@@ -170,6 +172,11 @@ pub fn seedCollapseError(comptime D: type) ?[]const u8 {
     const name = @typeName(D);
     if (@hasDecl(D, "seed"))
         if (shape.genericError(D, "seed", 4, "fn (comptime S: type, *const Model, *const Instance, SimState) [n_u]?f64")) |m| return m;
+    if (@hasDecl(D, "seed_writes")) {
+        if (!@hasDecl(D, "seed")) return name ++ ".seed_writes without a `seed`";
+        if (@TypeOf(D.seed_writes) != Mask(D)) return name ++ ".seed_writes must be a " ++ @typeName(Mask(D)) ++ " mask over U (contract.Mask)";
+        if (D.seed_writes & ~masks.limitWrites(D) != 0) return name ++ ".seed_writes has a bit limit_writes does not";
+    }
     // Node collapse: per internal unknown, the index it merges into when its
     // separating parasitic resistance is 0, or null.
     if (@hasDecl(D, "collapse"))
@@ -263,4 +270,24 @@ pub fn iterationError(comptime D: type) ?[]const u8 {
     if (@hasDecl(D, "attempt"))
         if (shape.fnError(D, "attempt", fn (D.Model, f64) D.Model)) |m| return m;
     return null;
+}
+
+test "seed_writes: a seeded unknown outside limit_writes, or no seed beside it, is refused" {
+    // Oracle: the rule's own sentence, one mistake per device.
+    const mocks = @import("mock_devices.zig");
+    try std.testing.expect(seedCollapseError(mocks.MockAll) == null);
+    const Outside = struct {
+        pub const U = enum(u8) { p, n };
+        pub const limit_writes: u64 = 0b01;
+        pub fn seed(comptime _: type, _: *const struct {}, _: *const struct {}, _: sim_state.SimState) [2]?f64 {
+            return .{ 0.6, 0.1 };
+        }
+        pub const seed_writes: u64 = 0b11;
+    };
+    try std.testing.expect(std.mem.endsWith(u8, seedCollapseError(Outside).?, ".seed_writes has a bit limit_writes does not"));
+    const Alone = struct {
+        pub const U = enum(u8) { p, n };
+        pub const seed_writes: u64 = 0b01;
+    };
+    try std.testing.expect(std.mem.endsWith(u8, seedCollapseError(Alone).?, ".seed_writes without a `seed`"));
 }

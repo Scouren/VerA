@@ -6,11 +6,13 @@
 //!
 //! Contents:
 //! - `pub fn emit(g: *Gen) Error!void`
+//! - `pub fn emitNone(g: *Gen) Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Mir = @import("ir").Mir;
 const cg = @import("codegen.zig");
+const gen_mask = @import("codegen/mask.zig");
 const plan_limit = @import("codegen/plan/limit.zig");
 const args = @import("cg_limit_args.zig");
 const Gen = cg.Gen;
@@ -27,11 +29,7 @@ const none_u32 = cg.none_u32;
 pub fn emit(g: *Gen) Error!void {
     if (g.limits.seed_tree) return emitTree(g);
     assert(g.limits.seed_steps.len == 0);
-    var any = false;
-    for (g.limits.calls) |lc| {
-        if (lc.alg == .pnjlim and lc.argv[1] != .f_zero) any = true;
-    }
-    if (!any) return;
+    if (!seeds(g)) return;
     const len_before = g.out.items.len;
     const needs_core = args.seedUsesCore(g);
     const reads_model = needs_core or args.anyArg(g, args.paramLeaf) or args.anyArg(g, args.isRoot);
@@ -76,6 +74,27 @@ pub fn emit(g: *Gen) Error!void {
         });
     }
     try g.w("    return s;\n}}\n\n", .{});
+    try emitWrites(g);
+    assert(g.out.items.len > len_before);
+}
+
+/// Emits a `seed` that sets nothing and its empty `seed_writes`, for a
+/// device `emit` gave none: every device answers the cold start, and one
+/// with no seeded junction starts where the host does.
+/// Invalidates slices of `g.out.items`.
+pub fn emitNone(g: *Gen) Error!void {
+    if (seeds(g)) return;
+    const len_before = g.out.items.len;
+    try g.w(
+        \\/// SPICE `MODEINITJCT`: no branch of this device is seeded, so its cold
+        \\/// start is the host's own.
+        \\pub fn seed(comptime _: type, _: *const Model, _: *const Instance, _: contract.SimState) [n_u]?f64 {{
+        \\    return @splat(null);
+        \\}}
+        \\
+        \\
+    , .{});
+    try emitWrites(g);
     assert(g.out.items.len > len_before);
 }
 
@@ -136,7 +155,38 @@ fn emitTree(g: *Gen) Error!void {
         });
     }
     try g.w("    return s;\n}}\n\n", .{});
+    try emitWrites(g);
     assert(g.out.items.len > len_before);
+}
+
+/// Whether `emit` writes a `seed`: a seed tree with a step, or a pnjlim
+/// site with a vcrit.
+fn seeds(g: *const Gen) bool {
+    if (g.limits.seed_tree) return g.limits.seed_steps.len != 0;
+    for (g.limits.calls) |lc| {
+        if (lc.alg == .pnjlim and lc.argv[1] != .f_zero) return true;
+    }
+    return false;
+}
+
+/// Emits `seed_writes`, the unknowns `seed` sets (non-null), as `emit`
+/// places them: every node of the seed tree, else each seeded junction's
+/// writable end. Invalidates slices of `g.out.items`.
+fn emitWrites(g: *Gen) Error!void {
+    const writes = try gen_mask.zero(g.arena, g.mw);
+    for (g.limits.seed_steps) |st| gen_mask.set(writes, st.node);
+    if (!g.limits.seed_tree) for (g.limits.calls) |lc| {
+        if (lc.alg != .pnjlim or lc.argv[1] == .f_zero) continue;
+        gen_mask.set(writes, if (g.limits.writable(lc.lo)) lc.lo else lc.hi);
+    };
+    var tb: [16]u8 = undefined;
+    const ty = gen_mask.typeName(&tb, g.names.n_u);
+    try g.w(
+        \\/// The unknowns `seed` sets (non-null): a subset of `limit_writes`.
+        \\pub const seed_writes: {s} = 0x{f};
+        \\
+        \\
+    , .{ ty, gen_mask.hex(writes, false) });
 }
 
 /// Writes `seed`'s signature, the core call at x = 0 when a seed reads the

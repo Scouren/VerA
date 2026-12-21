@@ -15,7 +15,7 @@
 //!   `MockWide`, `MockLead = struct`; `pub fn MockN(comptime n: usize) type`
 //! - Each declares the contract members `validate` knows, among them:
 //!   `U`, `num_ports`, `vera_version`, `Model`, `Instance`, `State`, `Setup`,
-//!   `eval`, `q`, `evalQ`, `limit`, `limit_reads`, `limit_writes`, `seed`,
+//!   `eval`, `q`, `evalQ`, `limit`, `limit_reads`, `limit_writes`, `seed`, `seed_writes`,
 //!   `collapse`, `collapse_full`, `initState`, `updateState`, `stateCtl`,
 //!   `state_class`, `acceptQ`, `advanceIteration`, `checkConvergence`,
 //!   `attempt`, `setup`, `setupInstance`, `setup_simparams`, `setup_chunks`
@@ -348,6 +348,7 @@ pub const MockAll = struct {
     pub fn seed(comptime _: type, _: *const Model, _: *const Instance, _: SimState) [n_u]?f64 {
         return .{ 0.6, null };
     }
+    pub const seed_writes: u64 = 0b01;
     pub fn collapse(comptime _: type, _: *const Model, _: *const Instance) [n_u]?u8 {
         return .{ null, null };
     }

@@ -42,6 +42,7 @@ const AllowedPubDecl = enum {
     ddx_reads,
     jac_const,
     seed,
+    seed_writes,
     collapse,
     collapse_full,
     initState,

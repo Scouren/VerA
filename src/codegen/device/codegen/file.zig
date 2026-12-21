@@ -35,6 +35,7 @@ const gen_status = @import("status.zig");
 const gen_family = @import("family.zig");
 const gen_setup = @import("setup.zig");
 const cg_limit = @import("../cg_limit.zig");
+const cg_limit_seed = @import("../cg_limit_seed.zig");
 const assert = std.debug.assert;
 const Error = codegen.Error;
 
@@ -221,6 +222,7 @@ pub fn emitFile(self: *Gen) Error!void {
     // the residual non-deterministic and Newton never converges.
     if (f.stateful or self.lowered.rng_auto_seeds.items.len != 0 or gen_instance.pathLatches(self) or gen_status.hasStatus(self)) try gen_state.emitStateMachine(self);
     try cg_limit.emit(self);
+    try cg_limit_seed.emitNone(self);
     try gen_collapse.emitCollapse(self, cpairs);
     try gen_breakpoints.emitNextBreakpoint(self);
     try gen_breakpoints.emitDelays(self);

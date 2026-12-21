@@ -158,7 +158,16 @@ publishes:
 |---|---|
 | `limit(S, &model, &inst, cur, old, sim) LimitResult(n_u)` | every iterate: `cur` clamped against `old`, the previous iterate's limited point, and `converged`, false when you must iterate again (a large clamp, or the model at `old` executed `$discontinuity(-1)`) |
 | `limit_reads`, `limit_writes` | the unknowns the clamps load and may store (supersets). A clamp writes only internal nodes; a host that masks ports loses only that clamp, which LRM §9.17.3 permits |
-| `seed(S, &model, &inst, sim) [n_u]?f64` | before Newton iteration 1: the cold-start value of each limited unknown (SPICE `MODEINITJCT`), null elsewhere |
+| `seed(S, &model, &inst, sim) [n_u]?f64` | before Newton iteration 1: the cold-start value of each limited unknown (SPICE `MODEINITJCT`), null elsewhere. Every generated device declares it; one with no seeded junction returns all null |
+| `seed_writes` | the unknowns `seed` sets, a mask inside `limit_writes` (zero when it sets none) |
+
+`contract.dcPattern(D, opts, &model, &inst)` gives, per row of `eval`, the
+unknowns its current depends on at DC with that card: the device's own
+`eval` in a structure family, where a term the card multiplies by a
+constant zero (a gate current under `igcmod = 0`) leaves no dependence, and
+a term that merely vanishes at a probe point keeps it, unioned over the
+seed and two spread points. A host builds a DC graph from it without
+evaluating the circuit.
 
 Keep the limited image per instance, never on the shared solution vector.
 

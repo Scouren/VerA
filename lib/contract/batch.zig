@@ -133,7 +133,7 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
         /// Unknown `u` at `v`: its lane is exactly 1 at every point.
         fn probe(comptime u: usize, v: V) Of(@as(M, 1) << u) {
             var r: Of(@as(M, 1) << u) = .{ .v = v, .d = undefined };
-            for (&r.d) |*d| d.* = @splat(1.0);
+            inline for (&r.d) |*d| d.* = @splat(1.0);
             return r;
         }
         /// Per point `c ≠ 0 ? a : b` (a NaN `c` picks `a`), the winner's lanes widened to both masks.
@@ -143,7 +143,7 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
             const x = a.to(r);
             const y = b.to(r);
             var out: Of(r) = .{ .v = @select(f64, pick, x.v, y.v), .d = undefined };
-            for (&out.d, x.d, y.d) |*o, p, q| o.* = @select(L, pick, p, q);
+            inline for (&out.d, x.d, y.d) |*o, p, q| o.* = @select(L, pick, p, q);
             return out;
         }
 
@@ -163,7 +163,7 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
         fn decideI(a: anytype) i64 {
             const values: [W]f64 = a.v;
             var r: [W]i64 = undefined;
-            for (&r, values) |*i, v| i.* = std.math.lossyCast(i64, @round(v));
+            inline for (&r, values) |*i, v| i.* = std.math.lossyCast(i64, @round(v));
             return state.markI(r);
         }
         /// `a`'s values with no lanes.
@@ -187,7 +187,7 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
         /// Point `w` of `a` as a `RefFamily` value, lanes included.
         fn laneOf(a: anytype, comptime w: usize) Ref.Of(@TypeOf(a).mask) {
             var d: [@TypeOf(a).k]L = undefined;
-            for (&d, a.d) |*one, all| one.* = all[w];
+            inline for (&d, a.d) |*one, all| one.* = all[w];
             return .{ .v = a.v[w], .d = d };
         }
         /// The batch value whose point `w` is `points[w]`.
@@ -195,13 +195,13 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
             const T = Of(m);
             var v: [W]f64 = undefined;
             var d: [T.k][W]L = undefined;
-            for (points, 0..) |point, w| {
+            inline for (points, 0..) |point, w| {
                 v[w] = point.v;
                 const one: [T.k]L = point.d;
-                for (&d, one) |*all, x| all[w] = x;
+                inline for (&d, one) |*all, x| all[w] = x;
             }
             var r: T = .{ .v = v, .d = undefined };
-            for (&r.d, d) |*o, all| o.* = all;
+            inline for (&r.d, d) |*o, all| o.* = all;
             return r;
         }
         /// The partial of `a` by unknown `u` at every point; zero off its mask.
@@ -209,9 +209,10 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
             return a.partial(u).v;
         }
 
-        /// The value type of mask `m`: `RefFamily`'s lanes, each a vector of `W` points.
+        /// The value type of mask `m`: `RefFamily`'s lanes (merged as its
+        /// options merge them), each a vector of `W` points.
         fn Of(comptime m: M) type {
-            return OfCarried(m & carried);
+            return OfCarried(Ref.Of(m).mask);
         }
 
         fn OfCarried(comptime m: M) type {
@@ -237,7 +238,7 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
                 inline fn map(a: T, v: V, c: V) T {
                     var r: T = .{ .v = v, .d = undefined };
                     const s: LV = @floatCast(c);
-                    for (&r.d, a.d) |*o, d| o.* = d * s;
+                    inline for (&r.d, a.d) |*o, d| o.* = d * s;
                     return r;
                 }
                 fn Join(comptime B: type) type {
@@ -246,48 +247,56 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
 
                 /// The same value, lanes widened to `to_m`; the new ones are exactly +0.
                 pub fn to(a: T, comptime to_m: M) Of(to_m) {
-                    return .{ .v = a.v, .d = a.spread(to_m) };
+                    return .{ .v = a.v, .d = a.spread(Of(to_m).mask) };
+                }
+                /// The lane unknown `u`'s partial is read from, or null where `a` has none.
+                fn laneIndex(comptime u: usize) ?usize {
+                    const one = Ref.Of(@as(M, 1) << u).mask;
+                    if (one & m == 0) return null;
+                    return @popCount(m & (one - 1));
                 }
                 /// The leader's value (a domain check, a host's read).
                 pub fn val(a: T) f64 {
                     const values: [W]f64 = a.v;
                     return values[state.leader];
                 }
-                /// The leader's lane `u`; 0 off the mask.
+                /// The leader's lane `u` (its root's, merged); 0 off the mask.
                 pub fn ddxAt(a: T, comptime u: usize) f64 {
-                    if ((m >> u) & 1 == 0) return 0.0;
-                    const values: [W]L = a.d[@popCount(m & ((@as(M, 1) << u) - 1))];
+                    const index = comptime laneIndex(u);
+                    if (index == null) return 0.0;
+                    const values: [W]L = a.d[index.?];
                     return values[state.leader];
                 }
-                /// §4.5.14 lane `u` at every point as a value with no lanes; 0 off the mask.
+                /// §4.5.14 lane `u` (its root's, merged) at every point as a value with no lanes; 0 off the mask.
                 pub fn partial(a: T, comptime u: usize) Of(0) {
-                    if ((m >> u) & 1 == 0) return con(0.0);
-                    return .{ .v = @floatCast(a.d[@popCount(m & ((@as(M, 1) << u) - 1))]), .d = .{} };
+                    const index = comptime laneIndex(u);
+                    if (index == null) return con(0.0);
+                    return .{ .v = @floatCast(a.d[index.?]), .d = .{} };
                 }
                 /// Keeps `new` at the points `keep` names (`leadMergeInto`).
                 pub fn leadKeep(a: *T, new: T, keep: @Vector(W, bool)) void {
                     a.v = @select(f64, keep, new.v, a.v);
-                    for (&a.d, new.d) |*o, n| o.* = @select(L, keep, n, o.*);
+                    inline for (&a.d, new.d) |*o, n| o.* = @select(L, keep, n, o.*);
                 }
 
                 /// a + b; each operand's lanes on its own unknowns.
                 pub fn add(a: T, b: anytype) Join(@TypeOf(b)) {
                     const r = m | @TypeOf(b).mask;
                     var out: Of(r) = .{ .v = a.v + b.v, .d = undefined };
-                    for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = x + y;
+                    inline for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = x + y;
                     return out;
                 }
                 /// a − b; `b`'s lanes negated.
                 pub fn sub(a: T, b: anytype) Join(@TypeOf(b)) {
                     const r = m | @TypeOf(b).mask;
                     var out: Of(r) = .{ .v = a.v - b.v, .d = undefined };
-                    for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = x - y;
+                    inline for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = x - y;
                     return out;
                 }
                 /// −a, every lane negated.
                 pub fn neg(a: T) T {
                     var out: T = .{ .v = -a.v, .d = undefined };
-                    for (&out.d, a.d) |*o, d| o.* = -d;
+                    inline for (&out.d, a.d) |*o, d| o.* = -d;
                     return out;
                 }
                 /// a·b; lanes mulAdd(b.d, a.v, a.d·b.v), one product for a one-sided operand.
@@ -298,10 +307,10 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
                     const av: LV = @floatCast(a.v);
                     const bv: LV = @floatCast(b.v);
                     if (B.mask == 0) {
-                        for (&out.d, a.spread(r)) |*o, x| o.* = x * bv;
+                        inline for (&out.d, a.spread(r)) |*o, x| o.* = x * bv;
                     } else if (m == 0) {
-                        for (&out.d, b.spread(r)) |*o, y| o.* = y * av;
-                    } else for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = fma(y, av, x * bv);
+                        inline for (&out.d, b.spread(r)) |*o, y| o.* = y * av;
+                    } else inline for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = fma(y, av, x * bv);
                     return out;
                 }
                 /// a/b; lanes mulAdd(b.d, −q, a.d)·(1/b.v), a.d·(1/b.v) for an `Of(0)` divisor.
@@ -312,10 +321,10 @@ fn Points(comptime W: usize, comptime L: type, comptime lane: anytype, comptime 
                     const q = a.v / b.v;
                     var out: Of(r) = .{ .v = q, .d = undefined };
                     if (B.mask == 0) {
-                        for (&out.d, a.spread(r)) |*o, x| o.* = x * inv;
+                        inline for (&out.d, a.spread(r)) |*o, x| o.* = x * inv;
                     } else {
                         const nq: LV = @floatCast(-q);
-                        for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = fma(y, nq, x) * inv;
+                        inline for (&out.d, a.spread(r), b.spread(r)) |*o, x, y| o.* = fma(y, nq, x) * inv;
                     }
                     return out;
                 }
@@ -575,4 +584,34 @@ test "RefBatch: a lead device's batch is each point's own evaluation, divergent 
         try testing.expect(signatures[0] != signatures[1]);
         try testing.expectEqual(signatures[0], signatures[3]);
     }
+}
+
+test "RefBatch with merged unknowns: a merged unknown reads its root's lane, which carries the sum of both" {
+    // Oracle: the unmerged `RefFamily` on the same point, whose root and
+    // alias lanes, summed, are the merged lane's derivative along the
+    // direction both unknowns move together (worked: f = 3 p + 2 q + p q at
+    // p = q = 0.5, so df/dp + df/dq = 3 + 0.5 + 2 + 0.5 = 6). Unknown 1
+    // merges into unknown 0 (a collapse); unknown 2 stays.
+    const merged = [_]?u8{ null, 0, null };
+    const R = family.RefFamily(f64, &.{ 0, 1, 2 }, .{ .merged = &merged });
+    const Plain = family.RefFamily(f64, &.{ 0, 1, 2 }, .{});
+    const B = RefBatch(4, f64, &.{ 0, 1, 2 }, .{ .merged = &merged });
+    const p = R.probe(0, 0.5);
+    const q = R.probe(1, 0.5);
+    const f = p.scale(3).add(q.scale(2)).add(p.mul(q));
+    try testing.expectEqual(@as(u64, 0b001), @TypeOf(f).mask);
+    try testing.expectEqual(@as(f64, 6), f.ddxAt(0));
+    try testing.expectEqual(@as(f64, 6), f.ddxAt(1));
+    const pp = Plain.probe(0, 0.5);
+    const qq = Plain.probe(1, 0.5);
+    const g = pp.scale(3).add(qq.scale(2)).add(pp.mul(qq));
+    try testing.expectEqual(f.ddxAt(0), g.ddxAt(0) + g.ddxAt(1));
+    try testing.expectEqual(f.val(), g.val());
+    // The batch family merges the same lanes, point by point.
+    const bp = B.probe(0, @splat(0.5));
+    const bq = B.probe(1, @splat(0.5));
+    const bf = bp.scale(3).add(bq.scale(2)).add(bp.mul(bq)).add(B.probe(2, @splat(1.0)));
+    try testing.expectEqual(@as(u64, 0b101), @TypeOf(bf).mask);
+    try testing.expectEqual(@as(f64, 6), B.pointOf(bf, 3).ddxAt(1));
+    try testing.expectEqual(@as(f64, 6), B.partialOf(bf, 1)[2]);
 }

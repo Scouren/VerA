@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A device that reads `ddx` keeps `batch_ok`** (§4.5.14): the partial is
+  rendered as `zDdx`, a value per operating point (the family's `partial`),
+  so it no longer pins a lane; bsim4va and psp103 now declare `batch_ok`,
+  `batch_lead` and `batch_inst`.
+- **`contract.RefBatch`, the reference batch family**: `RefFamily` at `W`
+  points per call, bit for bit per point, with the lead protocol and
+  per-point instances.
+- **Every device declares `seed` and `seed_writes`** (§9.17.3, SPICE
+  `MODEINITJCT`): the unknowns its cold start sets, empty for a device with
+  no seeded junction.
+- **`contract.dcPattern`**: per row, the unknowns a device's current depends
+  on at DC with a given card.
+
 ## v0.23.0 — 2026-11-02
 
 On Suite VAMS-CONFORMANCE, we score Verilog-A 2452/2452, Verilog 3611/3611, Verilog-AMS 755/755, Cumulative: 6818/6818.

@@ -49,6 +49,7 @@
 //!   `RefOptions`, `checkFamily`, `RefFamily`, `denseRow`
 //! - from `contract/family_check.zig`: `expectFamily`
 //! - from `contract/batch.zig`: `RefBatch`
+//! - from `contract/dc_pattern.zig`: `dcPattern`
 //! - from `contract/lead.zig`: `leads`, `instLanes`, `LeadState`,
 //!   `leadMergeInto`, `region`
 //! - from `contract/validate.zig`: `validate`
@@ -69,6 +70,7 @@ const rows_file = @import("contract/rows.zig");
 const family = @import("contract/family.zig");
 const family_check = @import("contract/family_check.zig");
 const batch = @import("contract/batch.zig");
+const dc_pattern = @import("contract/dc_pattern.zig");
 const lead = @import("contract/lead.zig");
 const validate_file = @import("contract/validate.zig");
 
@@ -184,6 +186,7 @@ pub const checkFamily = family.checkFamily;
 pub const RefFamily = family.RefFamily;
 pub const denseRow = family.denseRow;
 pub const RefBatch = batch.RefBatch;
+pub const dcPattern = dc_pattern.dcPattern;
 pub const expectFamily = family_check.expectFamily;
 pub const leads = lead.leads;
 pub const instLanes = lead.instLanes;
@@ -226,6 +229,7 @@ test {
     _ = family;
     _ = family_check;
     _ = batch;
+    _ = dc_pattern;
     _ = lead;
     _ = validate_file;
     _ = @import("contract/c_format.zig");

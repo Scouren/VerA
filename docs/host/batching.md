@@ -100,6 +100,19 @@ second note's §1b, §2 and §5:
 Read the notes for the tables, the machine and the method before relying on
 a number.
 
+## The reference batch family
+
+`contract.RefBatch(W, L, lane, opts)` is `RefFamily(L, lane, opts)` at `W`
+points per call: each value is one `@Vector(W, f64)` beside one
+`@Vector(W, L)` per carried unknown, every point computes `RefFamily`'s bits
+for it alone (the primitives with no vector form run `RefFamily` on each
+point), and its `Inner` runs the lead protocol. Give each point its instance
+with `setInstances` before a `batch_inst` call and read each point's
+signature with `regions()` after a `batch_lead` one; both are thread-local,
+so one batched call per thread at a time. A device that reads LRM §4.5.14
+`ddx` keeps `batch_ok`: the partial is a value per point (`partial`), not
+one scalar for the call, so it no longer pins a lane.
+
 ## The testbench's batch family
 
 VerA's own testbench carries a W-point batch family with the protocol

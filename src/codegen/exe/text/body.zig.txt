@@ -226,6 +226,8 @@ const BatchCore = struct {
         pub fn val(a: B) f64 { const arr: [NL]f64 = a.v; return arr[batch_lead.leader]; }
         pub fn leadKeep(a: *B, n: B, keep: @Vector(NL, bool)) void { a.v = @select(f64, keep, n.v, a.v); }
         pub fn ddxAt(_: B, comptime _: usize) f64 { return 0.0; }
+        // §4.5.14 a partial per point: none, as `ddxAt` (a value-only family).
+        pub fn partial(_: B, comptime _: usize) B { return .{ .v = zeros }; }
         pub fn add(a: B, b: B) B { return .{ .v = a.v + b.v }; }
         pub fn sub(a: B, b: B) B { return .{ .v = a.v - b.v }; }
         pub fn neg(a: B) B { return .{ .v = -a.v }; }

@@ -229,10 +229,10 @@ pub fn emitPlain(self: *Gen, comptime c: Mir.Callee, args: []const Mir.Value) Er
         // `exp`'s own text (docs/specification/Vague_Decisions.md VD-121).
         .limexp => return render_op.renderOp(self, .exp, if (args.len > 0) args[0] else .f_zero, .f_zero, .real),
 
-        // §4.5.14 ddx(f, V(node)); the unknown index is an int literal. Pins:
-        // `.ddxAt` reads one scalar partial.
+        // §4.5.14 ddx(f, V(node)); the unknown index is an int literal. The
+        // partial is one value per operating point (`zDdx`), so a batch
+        // family carries it per point and no lane is pinned.
         .ddx => {
-            if (args.len > 0) float_lanes.pinLanes(self, args[0]);
             const u = if (args.len > 1) self.an.foldConst(args[1], true) else null;
             // Saturating cast: bad MIR must not panic the compiler.
             const lane = if (u) |x| std.math.lossyCast(i64, x) else 0;
@@ -240,9 +240,9 @@ pub fn emitPlain(self: *Gen, comptime c: Mir.Callee, args: []const Mir.Value) Er
             // The value reads a lane, so record it in `ddx_reads`.
             // An index outside the unknowns marks every lane: a superset.
             gen_mask.orIn(self.jac.ddx_reads, try gen_stamps.bits(self, &.{if (lane >= 0 and lane < self.names.n_u) @intCast(lane) else none_u32}, &.{}));
-            try self.b("S.con((", .{});
+            try self.b("zDdx(S, (", .{});
             try gen_render.renderVal(self, if (args.len > 0) args[0] else .f_zero, .real);
-            try self.b(").ddxAt({d}))", .{lane});
+            try self.b("), {d})", .{lane});
             return;
         },
         else => @compileError("emitPlain: `" ++ @tagName(c) ++ "` is not a stateless operator"), // else: `dispatch` routes only this family here

@@ -62,8 +62,8 @@ struct Gen {
   std::vector<int8_t> ok;   // per expression: compiled natively (1), not (0), unknown (-1)
   LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy;
   LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
-  LLVMTypeRef stepTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
-  LLVMValueRef stepFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
+  LLVMTypeRef stepTy, windowTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
+  LLVMValueRef stepFn, windowFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
   std::vector<uint8_t> staticCode;   // per code: a process the kernel runs without a thread (dig/plan.h): its event control is the end of a run
   uint32_t steppedOps[32] = {};
   uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
@@ -82,6 +82,7 @@ struct Gen {
       return f;
     };
     stepFn = decl("vd_step", x.i32, {x.ptr, x.ptr}, stepTy);
+    windowFn = decl("vd_window", x.i32, {x.ptr, x.ptr}, windowTy);
     doneFn = decl("vd_done", x.voidTy, {x.ptr, x.ptr}, doneTy);
     evalFn = decl("vd_eval", x.voidTy, {x.ptr, x.i32, x.ptr}, evalTy);
     evalRealFn = decl("vd_eval_real", x.f64, {x.ptr, x.i32}, evalRealTy);
@@ -828,6 +829,13 @@ struct Gen {
     ret(2);
   }
 
+  bool clocks = false;   // the program has components, whose cycles a clock's thread can run (Kernel::clockWindow)
+  bool clockHead(uint32_t code, uint32_t pc) const {
+    if (clocks)
+      for (const dig::Plan::Clock& c : img.plan.clocks)
+        if (c.code == code && c.head == pc) return true;
+    return false;
+  }
   LLVMValueRef relData = nullptr, relCode = nullptr, relExpr = nullptr;   // the tables of shared functions
   LLVMValueRef body(uint32_t k, const Canon* shared = nullptr) {
     const dig::Code& code = img.codes[k];
@@ -893,6 +901,16 @@ struct Gen {
         storePc(0);
         ret(0);
         continue;
+      }
+      if (clockHead(k, i)) {
+        storePc(i);
+        LLVMValueRef args[] = {h, th};
+        LLVMValueRef r = LLVMBuildCall2(B(), windowTy, windowFn, args, 2, "");
+        LLVMBasicBlockRef slept = block("slept"), awake = block("awake");
+        LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntNE, r, x.ci32(0), ""), slept, awake);
+        LLVMPositionBuilderAtEnd(B(), slept);
+        ret(0);
+        LLVMPositionBuilderAtEnd(B(), awake);
       }
       switch (in.op) {
         case dig::SOp::Delay: {
@@ -1652,6 +1670,10 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   Unit x(options, target);
   x.tag = model ? model->name : programName ? programName : "program";
   Gen g(x, image);
+  CycleTables cycles;
+  if (!model && !programName) cycles = emitCycles(x, image);
+  g.clocks = cycles.numComponents != 0;
+  if (std::getenv("VAMSC_DIG_STATS") && !model && !programName) std::fprintf(stderr, "vamsc digital components:%s%s\n", cycles.note.c_str(), cycles.urgent ? " (watched)" : "");
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
   const char* shareEnv = std::getenv("VAMSC_DIG_SHARE");
@@ -1664,7 +1686,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   std::unordered_map<std::string, uint32_t> byKey;
   auto classify = [&](uint32_t id, bool isCode) {
     auto c = std::make_unique<Canon>(image);
-    c->key.push_back(!isCode ? 'X' : g.staticCode[id] ? 'S' : 'C');
+    bool clock = false;   // a clock's thread is not shared: its code calls the kernel at the loop's head
+    for (const dig::Plan::Clock& x : image.plan.clocks) clock = clock || (isCode && x.code == id);
+    c->key.push_back(!isCode ? 'X' : g.staticCode[id] ? 'S' : clock ? 'K' : 'C');
     if (isCode) c->code(id);
     else c->expr(id);
     auto [it, isNew] = byKey.try_emplace(c->key, static_cast<uint32_t>(groups.size()));
@@ -1750,9 +1774,11 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef blob = x.privateConstant(LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");
   LLVMValueRef codeTable = x.privateConstant(LLVMConstArray2(x.ptr, codes.data(), codes.size()), "vd_codes");
   LLVMValueRef exprTable = x.privateConstant(LLVMConstArray2(x.ptr, exprs.data(), exprs.size()), "vd_exprs");
+  auto or0 = [&](LLVMValueRef v) { return v ? v : LLVMConstNull(x.ptr); };
   LLVMValueRef progVals[] = {blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
-                             x.ci32(0), x.ci32(0), x.ci64(0), LLVMConstNull(x.ptr), LLVMConstNull(x.ptr), LLVMConstNull(x.ptr)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 12, 0);
+                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.urgent),
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), LLVMConstNull(x.ptr)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 15, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

@@ -614,7 +614,8 @@ struct Planner {
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) scanWrites(k.codes[k.processes[i].first]);
     for (uint32_t o : written) threadWrites[o] = 1;
-    std::vector<uint8_t> threadReads(nObj, 0);
+    std::vector<uint8_t>& threadReads = p.threadReads;
+    threadReads.assign(nObj, 0);
     for (uint32_t c = 0; c < k.codes.size(); ++c) markReads(k.codes[c], threadReads, isProcCode[c]);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) markReads(k.codes[k.processes[i].first], threadReads, false);
@@ -708,6 +709,53 @@ struct Planner {
     p.on = true;
     order(sense);
     groups(sense);
+    for (uint32_t i = 0; i < nProc; ++i)
+      if (p.mode[i] == Plan::Mode::Thread) clocks(k.processes[i].first);
+  }
+
+  // The loops of a thread that only drive a clock (Plan::Clock).
+  void clocks(uint32_t code) {
+    const Code& c = k.codes[code];
+    for (uint32_t end = 0; end < c.ins.size(); ++end) {
+      if (c.ins[end].op != SOp::Jump || c.ins[end].a >= end || (c.ins[end].flags & 1)) continue;
+      Plan::Clock x;
+      x.code = code, x.head = c.ins[end].a, x.obj = kNone32;
+      uint32_t pc = x.head;
+      if (c.ins[pc].op == SOp::RepeatTest) x.counted = true, ++pc;
+      bool fits = (end - pc) % 2 == 0 && end > pc;
+      for (; fits && pc < end; pc += 2) {
+        const Instr &d = c.ins[pc], &a = c.ins[pc + 1];
+        std::vector<uint32_t> objs;
+        fits = d.op == SOp::Delay && a.op == SOp::Assign;
+        if (!fits) break;
+        k.collectReads(d.b, objs);
+        const LVal& l = k.lvals[a.a];
+        fits = objs.empty() && l.op == LOp::Whole && l.obj != kNone32 && l.width == 1 && !l.isReal && l.index == kNone32;
+        if (!fits) break;
+        uint32_t o = k.rep(l.obj);
+        fits = (x.obj == kNone32 || x.obj == o) && k.objects[o].kind == ObjKind::Var && !k.objects[o].isAuto && k.objects[o].dims.empty();
+        x.obj = o, x.scope = d.scope;
+        Plan::Clock::Step s;
+        s.delay = d.b;
+        k.collectReads(a.b, objs);
+        if (objs.empty()) {
+          Bit v = k.exprs[a.b].isReal() ? Bit::X : k.evalVec(a.b).bit(0);
+          fits = fits && (v == Bit::Zero || v == Bit::One);
+          s.value = v == Bit::One;
+        } else {
+          uint32_t e = a.b;
+          while (k.exprs[e].op == EOp::Resize && k.exprs[k.exprs[e].a].width == 1) e = k.exprs[e].a;
+          const Expr& inv = k.exprs[e];
+          fits = fits && (inv.op == EOp::BitNot || inv.op == EOp::LogNot) && k.exprs[inv.a].op == EOp::Read && k.rep(k.exprs[inv.a].a) == o;
+          s.value = 2;
+        }
+        x.steps.push_back(s);
+      }
+      if (!fits || p.objFan.begin(x.obj) != p.objFan.end(x.obj)) continue;
+      for (const Plan::Sense* s = p.senses.begin(x.obj); s != p.senses.end(x.obj); ++s)
+        fits = fits && s->target < p.groups.size() && s->target < 32 && s->edge != 0 && !p.groups[s->target].batches[0].alone;
+      if (fits && p.senses.begin(x.obj) != p.senses.end(x.obj)) p.clocks.push_back(std::move(x));
+    }
   }
 
   void observe(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense, const std::vector<uint8_t>& isProcCode) {

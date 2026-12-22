@@ -289,6 +289,12 @@ void Kernel::strengthChanged(uint32_t obj) {
 void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
   if (obj >= watchers.size()) return;
+  if (cycle.on && cycle.captured[obj]) [[unlikely]] {   // a thread writes a variable the components hold
+    if (cycle.pending) runPendingInCells(obj, elem);
+    cycle.on = false;
+    cycle.wait = cycle.backoff;
+    cycle.backoff = std::min<uint64_t>(cycle.backoff * 2, 1024);
+  }
   const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
   bool edges[3] = {true, false, false};   // any change, rising, falling
   if (plan.on) {
@@ -1452,6 +1458,9 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
+  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && (ev.kind != Event::RunGroup || plan.groups[ev.a].batches[0].alone)) {
+    settleForReaders();   // somebody may look (cycle.cpp)
+  }
   switch (ev.kind) {
     case Event::Resume: {
       Thread& th = threads[ev.a];
@@ -1528,7 +1537,7 @@ void Kernel::execute(Event& ev) {
     case Event::Sweep:
     case Event::EvalUnit:
     case Event::RunGroup:
-    case Event::CommitGroup:
+    case Event::Cycle:
     case Event::RunMember:
     case Event::RunExact:
     case Event::Arm:
@@ -1567,6 +1576,7 @@ void Kernel::runUntil(uint64_t horizon) {
       return ran;
     }
     void endOfSlot() {
+      if (s.cycle.stale && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
       s.checkMonitors();
       if (s.vpiOn) s.vpiReadOnly();
       if (s.finished) s.sched.stop();
@@ -1596,6 +1606,7 @@ int Kernel::run() {
       return ran;
     }
     void endOfSlot() {
+      if (s.cycle.stale && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
       s.checkMonitors();
       if (s.vpiOn) s.vpiReadOnly();
       if (s.finished) s.sched.stop();
@@ -1604,6 +1615,10 @@ int Kernel::run() {
   if (!finished) sched.run(client);
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).
+  if (cycle.stale) settleForReaders();
+  if (program && std::getenv("VAMSC_DIG_STATS"))
+    std::fprintf(stderr, "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n", static_cast<unsigned long long>(cycle.entered),
+                 static_cast<unsigned long long>(cycle.single), static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));
   if (finished) checkMonitors();
   if (vpiOn) vpiEndOfSimulation();
   flushFiles();

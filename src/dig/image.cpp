@@ -145,10 +145,12 @@ template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first
 template <class A, class Fn> void fields(A&, Plan::Fan& x, Fn&& f) { F(x.unit, x.mask); }
 template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches); }
 template <class A, class Fn> void fields(A&, Plan::Sense& s, Fn&& f) { F(s.target, s.edge); }
+template <class A, class Fn> void fields(A&, Plan::Clock::Step& s, Fn&& f) { F(s.delay, s.value); }
+template <class A, class Fn> void fields(A&, Plan::Clock& c, Fn&& f) { F(c.code, c.head, c.obj, c.scope, c.counted, c.steps); }
 template <class A, class Fn, class T> void fields(A&, Rows<T>& r, Fn&& f) { F(r.start, r.list); }
 template <class A, class Fn>
 void fields(A&, Plan& p, Fn&& f) {
-  F(p.on, p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.placeOf, p.mode, p.swept, p.observed);
+  F(p.on, p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.clocks, p.placeOf, p.mode, p.swept, p.observed, p.threadReads);
 }
 template <class A, class Fn> void fields(A&, DiagSite& d, Fn&& f) { F(d.file, d.offset, d.error, d.warning, d.noProgress); }
 template <class A, class Fn> void fields(A&, CompiledDiag& d, Fn&& f) { F(d.file, d.offset, d.seq, d.severity, d.text); }

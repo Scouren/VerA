@@ -85,11 +85,25 @@ struct Plan {
   };
   Rows<Sense> senses;                // per object
 
+  // A loop of a thread that does nothing but drive one variable, which only groups wait for:
+  // `repeat (n) begin #5 clk = 1; #5 clk = 0; end`, `forever #5 clk = ~clk`.
+  struct Clock {
+    struct Step {
+      uint32_t delay = 0;            // expression
+      uint8_t value = 0;             // 0, 1; 2: the opposite of what it is
+    };
+    uint32_t code = 0, head = 0, obj = 0, scope = 0;
+    bool counted = false;            // `repeat`: the head tests Thread::loops
+    std::vector<Step> steps;         // wait, then assign
+  };
+  std::vector<Clock> clocks;
+
   std::vector<uint32_t> placeOf;     // per process: its index in `members`, `units` or `exact` ...
   enum class Mode : uint8_t { Thread, Group, Sweep, Exact };
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt)
+  std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
 };
 
 struct Kernel;

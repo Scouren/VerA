@@ -75,8 +75,8 @@ class Flattener {
   struct Source {
     std::string branch;
     Symbol a, b;                // flat names; b invalid: ground
-    bool potential, hier, named;
-    uint32_t owner, node;
+    bool potential = false, hier = false, named = false;
+    uint32_t owner = 0, node = 0;
     bool resolved = false;      // accessCall knew its nets
   };
   std::vector<Source> sources_;

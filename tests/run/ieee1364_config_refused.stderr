@@ -1,0 +1,66 @@
+error[VA0818]: configuration: `other.u`: the name in an instance clause starts at a cell of the design statement, and `other` is none (IEEE 1364-2005 13.3.1.3)
+  --> tests/run/ieee1364_config_refused.v:11:12
+   |
+11 |   instance other.u liblist A;               //~ ERROR VA0818
+   |            ^^^^^^^
+
+warning[VA0815]: the design has no instance `top.u.v.w`: this instance clause has no effect (IEEE 1364-2005 13.3.1.3)
+  --> tests/run/ieee1364_config_refused.v:12:3
+   |
+12 |   instance top.u.v.w liblist A;             //~ WARN VA0815
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0818]: configuration: `x.y.z`: a cell is written `cell` or `library.cell` (IEEE 1364-2005 13.1.1)
+  --> tests/run/ieee1364_config_refused.v:13:8
+   |
+13 |   cell x.y.z use A.leaf;                    //~ ERROR VA0818
+   |        ^^^^^
+
+error[VA0813]: instance `top.m.x`: the instance is inside `top.m`, which another config configures (IEEE 1364-2005 13.3.2)
+  --> tests/run/ieee1364_config_refused.v:15:3
+   |
+15 |   instance top.m.x liblist B;               //~ ERROR VA0813
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0818]: configuration: `Nowhere`: the library map declares no library of this name (IEEE 1364-2005 13.2.1)
+  --> tests/run/ieee1364_config_refused.v:16:13
+   |
+16 |   cell leaf use Nowhere.leaf;               //~ ERROR VA0818
+   |             ^^^^^^^^^^^^^^^^
+
+error[VA0813]: instance `top.a`: there is no cell `A.nothing` (IEEE 1364-2005 13.3.1.6)
+  --> tests/run/ieee1364_config_refused.v:26:10
+   |
+26 |   only_a a();                               //~ ERROR VA0813
+   |          ^
+   |
+   = note: the configuration `main` binds it with a use clause
+
+error[VA0813]: instance `top.b`: there is no configuration `A.leaf` (IEEE 1364-2005 13.3.2)
+  --> tests/run/ieee1364_config_refused.v:27:10
+   |
+27 |   only_a b();                               //~ ERROR VA0813
+   |          ^
+   |
+   = note: the configuration `main` binds it with a use clause
+
+error[VA0813]: instance `top.c`: the design statement of configuration `work.two` names 2 cells: to bind an instance it names one (IEEE 1364-2005 13.3.2)
+  --> tests/run/ieee1364_config_refused.v:28:10
+   |
+28 |   only_a c();                               //~ ERROR VA0813
+   |          ^
+   |
+   = note: the configuration `main` binds it with a use clause
+
+error[VA0813]: instance `top.d`: none of the libraries searched (`A`) holds a cell `special` (IEEE 1364-2005 13.3.1.5)
+  --> tests/run/ieee1364_config_refused.v:29:11
+   |
+29 |   special d();                              //~ ERROR VA0813
+   |           ^
+
+warning[VA0815]: module `twice` is defined again in library `work`: the last definition is the one used (IEEE 1364-2005 13.2.1.1)
+  --> tests/run/ieee1364_config_refused.v:33:8
+   |
+33 | module twice; endmodule                     //~ WARN VA0815
+   |        ^^^^^
+

@@ -2,6 +2,7 @@
 // 28.4.9, Tables 28-3 and 28-4): base64 (RFC 4648), uuencode, quoted-printable (RFC 2045),
 // MD5 (RFC 1321), SHA-1 (FIPS 180-4), DES (FIPS 46-3) and 3DES in CBC mode with PKCS#7
 // padding. Standard library only; unittests/test_protect.cpp checks the published vectors.
+#include <cctype>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -86,6 +87,15 @@ std::string uuencode(std::string_view in) {
 }
 
 std::optional<std::string> uudecode(std::string_view text) {
+  // The utility's own frame, `begin <mode> <name>` ... `end`, may be there or not.
+  if (text.starts_with("begin ") && text.size() > 9 && std::isdigit(static_cast<unsigned char>(text[6]))) {
+    size_t nl = text.find('\n');
+    if (nl == std::string_view::npos) return std::nullopt;
+    text.remove_prefix(nl + 1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    if (!text.ends_with("\nend")) return std::nullopt;
+    text.remove_suffix(3);
+  }
   std::string out;
   bool ended = false;
   for (size_t at = 0; at < text.size();) {

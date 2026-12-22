@@ -12,6 +12,7 @@
 // the registered system tasks known, sets itself with attach(), fires cbEndOfCompile and
 // cbStartOfSimulation, runs, fires cbEndOfSimulation and detaches.
 #pragma once
+#include <csignal>
 #include <cstdarg>
 #include <cstdint>
 #include <deque>
@@ -70,7 +71,9 @@ struct Systf {
   int32_t funcType() const { return analog ? ad.sysfunctype : d.sysfunctype; }
 };
 
-const char* typeName(int32_t type);   // "vpiModule", ... (vpi_get_str(vpiType))
+const char* typeName(int32_t type);
+const char* typeConstantName(int32_t property, int32_t value);   // 26.3.2: vpiNetType, vpiOpType, ...
+extern volatile std::sig_atomic_t anySignal;                     // a signal with a cbSignal callback arrived   // "vpiModule", ... (vpi_get_str(vpiType))
 
 class Host {
  public:
@@ -187,6 +190,9 @@ class Vpi {
   Obj* obj(vpiHandle h) { return reinterpret_cast<Obj*>(h); }
   vpiHandle h(Obj* o) { return reinterpret_cast<vpiHandle>(o); }
   vpiHandle registerCb(p_cb_data d);
+  bool catchSignal(int32_t sig);   // cbSignal
+  void runSignals();
+  bool fireUnresolved(std::string name);   // cbUnresolvedSystf; false: no such callback
   int32_t removeCb(Obj* o);
   vpiHandle registerSystf(const s_vpi_systf_data* d, const s_vpi_analog_systf_data* ad);
   s_vpi_error_info err_{};

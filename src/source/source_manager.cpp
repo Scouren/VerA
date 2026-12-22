@@ -202,4 +202,12 @@ std::string_view SourceManager::lineText(SourceLoc loc) const {
   return std::string_view(seg.text.data() + b, e - b);
 }
 
+std::pair<std::string_view, uint64_t> SourceManager::presumed(FileId file, uint32_t line) const {
+  const File& f = files_[file.v];
+  std::pair<std::string_view, uint64_t> r{f.path, line};
+  for (const File::LineDirective& d : f.lines)
+    if (d.at < line) r = {d.name, d.number + (line - d.at - 1)};
+  return r;
+}
+
 }  // namespace vams

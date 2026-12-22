@@ -142,7 +142,7 @@ void Elaborator::declareImplicitNets() {
             for (uint32_t t : ast.list(NodeId(c))) implicitNetsIn(it.scope, t);
         break;
       case Item::UdpInstance: {
-        uint32_t body = ast.rhs(NodeId(it.node));
+        uint32_t body = it.aux2 ? it.aux2 : ast.rhs(NodeId(it.node));
         std::vector<uint32_t> bodies;
         if (kind(body) == NodeKind::InstanceBodies)
           for (uint32_t b : ast.list(NodeId(body))) bodies.push_back(b);

@@ -12,8 +12,19 @@ static PLI_INT32 compiled(p_cb_data d) {
   CHECK(vpi_get(vpiIsProtected, hidden) == 1);
   CHECK(vpi_get(vpiIsProtected, seen) == 1);
   /* the position of protected text is its envelope's (`pragma protect begin_protected, line 11) */
-  CHECK(vpi_get(vpiLineNo, hidden) == 11);
-  CHECK(strstr(vpi_get_str(vpiFile, hidden), "protected.v") != NULL);
+  CHECK(vpi_get(vpiLineNo, seen) == 11);
+  CHECK(strstr(vpi_get_str(vpiFile, seen), "protected.v") != NULL);
+  /* 26.3.5: of a protected object only its type and whether it is protected; 26.6.26 c: the size */
+  CHECK(vpi_get(vpiType, hidden) == vpiReg);
+  NO_ERROR();
+  CHECK(vpi_get(vpiLineNo, hidden) == vpiUndefined);
+  ERROR();
+  CHECK(vpi_get_str(vpiFullName, hidden) == NULL);
+  ERROR();
+  CHECK(vpi_handle(vpiModule, hidden) == NULL);
+  ERROR();
+  CHECK(vpi_get(vpiSize, hidden) == 1);
+  NO_ERROR();
   v.format = vpiIntVal;
   vpi_get_value(clear, &v);
   NO_ERROR();

@@ -122,6 +122,7 @@ DIAG(DigDeclRule,               "VA0814", Error,   "elab",  "", "invalid declara
 DIAG(DigWarning,                "VA0815", Warning, "elab",  "digital", "{0}")
 DIAG(DigUdpRule,                "VA0816", Error,   "elab",  "", "user-defined primitive `{0}`: {1}")
 DIAG(DigLibraryMap,             "VA0817", Error,   "elab",  "", "library map `{0}`: {1}")
+DIAG(DigConfigRule,             "VA0818", Error,   "elab",  "", "configuration: `{0}`: {1}")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

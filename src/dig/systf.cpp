@@ -69,6 +69,19 @@ uint32_t Kernel::fdArg(uint32_t expr) {
   return static_cast<uint32_t>(v);
 }
 
+// $finish and $stop (17.4), and the VPI's vpiFinish and vpiStop (27.3). A batch run has nobody
+// to hand control to: `$stop` ends it like `$finish`. Table 17-12: with a level other than 0 the
+// simulation time and the location, on standard error.
+void Kernel::endRun(int32_t level, bool stop, uint32_t scope) {
+  finished = true;
+  if (stop && vpiOn) vpiStopped();
+  if (vamsFormats || level == 0) return;
+  char t[64];
+  std::snprintf(t, sizeof t, "%.15g", static_cast<double>(now) * std::pow(10.0, precision - scopes[scope].timeUnit));
+  std::string unit = timeUnitText(scopes[scope].timeUnit);   // `10ns`: the time counts tens of them
+  endText = std::string(stop ? "$stop" : "$finish") + " in " + scopes[scope].path + " at time " + t + " (time unit " + unit + ")\n";
+}
+
 // 17.2.1: a multichannel descriptor writes to every channel whose bit is set (bit 0 is
 // the standard output); a file descriptor (bit 31 set) names one file, 1 and 2 being the
 // standard output and error (sim/fileio.h).
@@ -366,20 +379,12 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       return;
     case Sys::Finish:
     case Sys::Stop:
-      // A batch run has nobody to hand control to: `$stop` ends it like `$finish` (17.4).
-      finished = true;
-      // Table 17-12: with 1 (also the default) or 2 the simulation time and the location, on standard error.
-      if (!vamsFormats) {
-        Value v = present(0) ? eval(arg(0)) : Value{LogicVec::fromInt(32, 1), 0.0, false};
-        double level = v.isReal ? v.r : v.v.hasUnknown() ? 1.0 : lv::toReal(v.v, true);
-        if (level != 0.0) {
-          char t[64];
-          std::snprintf(t, sizeof t, "%.15g", static_cast<double>(now) * std::pow(10.0, precision - scopes[in.scope].timeUnit));
-          std::string unit = timeUnitText(scopes[in.scope].timeUnit);   // `10ns`: the time counts tens of them
-          endText = std::string(static_cast<Sys>(in.a) == Sys::Finish ? "$finish" : "$stop") + " in " + scopes[in.scope].path + " at time " + t + " (time unit " + unit + ")\n";
-        }
-      }
+    {
+      Value v = present(0) ? eval(arg(0)) : Value{LogicVec::fromInt(32, 1), 0.0, false};
+      double level = v.isReal ? v.r : v.v.hasUnknown() ? 1.0 : lv::toReal(v.v, true);
+      endRun(static_cast<int32_t>(level != 0.0), static_cast<Sys>(in.a) == Sys::Stop, in.scope);
       return;
+    }
     case Sys::Fclose:
       if (n == 0) return;
       {

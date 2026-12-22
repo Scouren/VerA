@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -91,9 +92,21 @@ struct Viewport {
   std::string object, access;
 };
 
+// A decrypt_license or runtime_license (28.4.28, 28.4.29): calls the entry function of the
+// library with the feature and gives what it returns, or says why it cannot.
+struct License {
+  std::string library, entry, feature, exit;
+  bool runtime = false;
+};
+using LicenseCheck = std::function<std::expected<long long, std::string>(const License&)>;
+// The check for the libraries the command line names (--license-library): only those are
+// loaded. Empty without any. `runs`: false when the output is a file, which carries no
+// runtime license. The exit functions run when vamsc exits.
+LicenseCheck licenseLibraries(std::vector<std::string> libraries, bool runs);
+
 class Protector {
  public:
-  explicit Protector(const KeyRing* keys);
+  explicit Protector(const KeyRing* keys, LicenseCheck license = {});
   ~Protector();
   Protector(const Protector&) = delete;
   Protector& operator=(const Protector&) = delete;
@@ -110,13 +123,16 @@ class Protector {
   // `text` is the whole text the directive is in, `args` the offset just past `protect`.
   Action directive(std::string_view text, size_t args, std::vector<Problem>& problems);
   // The preprocessor has processed an envelope's cleartext: the envelope's pragma values
-  // go out of scope (28.3), and the rest of the end_protected line applies.
-  void leave(std::string_view text, std::vector<Problem>& problems);
+  // go out of scope (28.3), and the rest of the end_protected line applies. If another
+  // envelope begins on that line: the offset of its keyword, to call directive() with; else npos.
+  size_t leave(std::string_view text, std::vector<Problem>& problems);
+  void reset();   // `pragma reset protect, `pragma resetall (19.10.1)
   uint32_t depth() const;
 
   struct State;
  private:
   const KeyRing* keys_;
+  LicenseCheck license_;
   std::vector<std::unique_ptr<State>> stack_;   // [0]: outside any envelope
   std::vector<std::pair<size_t, size_t>> trailing_;   // per open envelope: the rest of its end_protected line
 };

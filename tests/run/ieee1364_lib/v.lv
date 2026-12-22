@@ -1,0 +1,3 @@
+module from_v; localparam [15:0] L = "v1"; endmodule
+module mine; localparam [15:0] L = "no"; endmodule      // the source has one: this is not it
+module unused; initial $display("a library cell is no top-level module"); endmodule

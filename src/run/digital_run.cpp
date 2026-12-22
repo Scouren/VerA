@@ -36,22 +36,28 @@ bool elaborateDigital(Compilation& c) {
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
   DigitalRunOptions ro;
   ro.top = c.options.top;
+  ro.libmap = c.options.libmap;
+  ro.liblist = c.options.liblist;
+  ro.inputs = c.options.inputs;
   ro.elaborateOnly = true;
   std::string out;
   return simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out).elaborated;
 }
 
-Options digitalParseOptions(const Options& options) {
+namespace {
+Options parseOptionsFor(const Options& options, const std::vector<std::string>& inputs) {
   Options one = options;
   one.stopAfter = Stage::Parse;
   one.stopAfterSet = true;
   one.dump.clear();
   one.emit = EmitKind::None;
-  if (options.inputs.size() > 1) {
+  one.sourceFiles = inputs;
+  one.fileIncludeDirs = dig::libraryIncludeDirs(options.libmap, inputs);
+  if (inputs.size() > 1) {
     // Several files are one compilation unit, read in command-line order: a macro or a
     // `timescale of one file is in force in the next (IEEE 1364-2005 19.3.1, 19.8).
     std::string text;
-    for (const std::string& path : options.inputs) {
+    for (const std::string& path : inputs) {
       std::error_code ec;
       std::filesystem::path abs = std::filesystem::absolute(path, ec);
       text += "`include \"" + (ec ? path : abs.string()) + "\"\n";
@@ -64,8 +70,18 @@ Options digitalParseOptions(const Options& options) {
   }
   return one;
 }
+}  // namespace
 
-DigitalRunOptions digitalRunOptions(const Options& options) {
+Options digitalParseOptions(const Options& options) {
+  std::vector<std::string> library = dig::findLibraryFiles(options, [&](const std::vector<std::string>& in) { return parseOptionsFor(options, in); });
+  std::vector<std::string> inputs = options.inputs;
+  inputs.insert(inputs.end(), library.begin(), library.end());
+  Options one = parseOptionsFor(options, inputs);
+  one.libraryFiles = std::move(library);
+  return one;
+}
+
+DigitalRunOptions digitalRunOptions(const Options& options, const Options& parsed) {
   DigitalRunOptions ro;
   ro.top = options.top;
   ro.plusargs = options.plusargs;
@@ -74,7 +90,8 @@ DigitalRunOptions digitalRunOptions(const Options& options) {
   ro.liblist = options.liblist;
   ro.vamsRules = !options.std.starts_with("1364-");
   ro.vpi = options.vpi;
-  ro.inputs = options.inputs;
+  ro.inputs = parsed.sourceFiles;
+  ro.libraryFiles = parsed.libraryFiles;
   ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
   std::error_code ec;
   std::filesystem::path p = std::filesystem::absolute(options.inputs[0], ec);
@@ -95,7 +112,7 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   }
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
 
-  DigitalRunOptions ro = digitalRunOptions(options);
+  DigitalRunOptions ro = digitalRunOptions(options, c.options);
   if (!ro.vpi.empty() && !ro.elaborateOnly) {
     // IEEE 1364-2005 26.2.4: the applications' startup routines run before elaboration.
     vpi::Vpi& v = vpi::Vpi::get();

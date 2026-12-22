@@ -1,0 +1,121 @@
+$timescale 1ns $end
+$scope module top.u $end
+$var port 1 <0 a $end
+$var port [0:2] <1 b $end
+$var port 1 <2 q $end
+$var port [3:0] <3 y $end
+$var port 1 <4 z $end
+$var port 1 <5 nothing $end
+$upscope $end
+$scope module top.u2 $end
+$var port 1 <6 a $end
+$var port 1 <7 c $end
+$var port [3:0] <8 d $end
+$var port 1 <9 n $end
+$var port 1 <10 f $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpports
+pD 6 0 <0
+pDUN 606 066 <1
+pL 6 0 <2
+pLLHX 6606 0066 <3
+pf 0 0 <4
+pF 0 0 <5
+pD 6 0 <6
+pU 0 6 <7
+pDDZU 6600 0006 <8
+pL 6 0 <9
+pL 6 0 <10
+$end
+#1
+pD 5 0 <4
+#2
+pU 0 3 <4
+#3
+pN 5 3 <4
+#4
+pL 6 0 <4
+#5
+pH 0 6 <4
+#6
+pX 6 6 <4
+#7
+p0 6 0 <4
+#8
+pl 6 0 <4
+#9
+pC 6 0 <4
+#10
+pA 0 6 <4
+#11
+ph 0 6 <4
+#12
+pc 0 6 <4
+#13
+pa 6 6 <4
+#14
+pb 6 6 <4
+#15
+p? 6 6 <4
+#16
+pU 0 6 <4
+#17
+pf 0 0 <4
+#18
+pZ 0 0 <0
+pZZZ 000 000 <1
+pT 0 0 <2
+pTTTT 0000 0000 <3
+pZ 0 0 <6
+pT 0 0 <9
+pT 0 0 <10
+#19
+pN 6 6 <0
+pXTTT 6000 6000 <3
+pN 6 6 <6
+pX 6 6 <9
+pX 6 6 <10
+#20
+$dumpportsoff
+pX 6 6 <0
+pXXX 666 666 <1
+pX 6 6 <2
+pXXXX 6666 6666 <3
+pX 6 6 <4
+pX 6 6 <5
+pX 6 6 <6
+pX 6 6 <7
+pXXXX 6666 6666 <8
+pX 6 6 <9
+pX 6 6 <10
+$end
+#22
+$dumpportson
+pN 6 6 <0
+pZZZ 000 000 <1
+pT 0 0 <2
+pXTTT 6000 6000 <3
+pf 0 0 <4
+pF 0 0 <5
+pN 6 6 <6
+pD 6 0 <7
+pDDZU 6600 0006 <8
+pX 6 6 <9
+pX 6 6 <10
+$end
+#23
+$dumpportsall
+pN 6 6 <0
+pZZZ 000 000 <1
+pT 0 0 <2
+pXTTT 6000 6000 <3
+pf 0 0 <4
+pF 0 0 <5
+pN 6 6 <6
+pD 6 0 <7
+pDDZU 6600 0006 <8
+pX 6 6 <9
+pX 6 6 <10
+$end

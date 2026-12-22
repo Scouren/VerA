@@ -1,12 +1,16 @@
 // The library map of a Verilog design (IEEE 1364-2005 13.2): `--libmap` names a file of
 // `library` and `include` statements; each source file is compiled into the library
-// whose file path specification matches it best (13.2.1.1), else into `work`.
+// whose file path specification matches it best (13.2.1.1), else into `work`. `-y` and `-v`
+// name libraries without a map, as every Verilog tool has them: findLibraryFiles.
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <sstream>
 
 #include "digital_sim.h"
+#include "vams/ast/ast.h"
+#include "vams/driver/compilation.h"
+#include "vams/run/digital_run.h"
 
 namespace vams::dig {
 
@@ -18,6 +22,7 @@ struct Spec {
   std::string library;
   std::regex pattern;
   int rank = 0;   // 0 an explicit file name, 1 a wildcarded file name, 2 a directory (13.2.1.1)
+  size_t incdirs = 0;   // index in Reader::incdirs
 };
 
 std::string normal(const fs::path& p) {
@@ -31,6 +36,7 @@ std::string normal(const fs::path& p) {
 bool makeSpec(const std::string& text, const fs::path& dir, const std::string& library, Spec& out) {
   if (text.empty()) return false;
   bool directory = text.back() == '/';
+  if (text == "..." || text.ends_with("/...")) directory = true;   // every file below
   std::string full = normal(fs::path(text).is_absolute() ? fs::path(text) : dir / text);
   if (directory && (full.empty() || full.back() != '/')) full += '/';
   std::string name = directory ? std::string() : fs::path(full).filename().string();
@@ -61,6 +67,7 @@ struct Reader {
   DiagSink& diags;
   std::vector<Spec> specs;
   std::vector<std::string> order;
+  std::vector<std::vector<std::string>> incdirs;   // of each `library` statement
   bool ok = true;
   int depth = 0;
 
@@ -98,6 +105,26 @@ struct Reader {
   }
   static std::string unquote(const std::string& t) { return !t.empty() && t[0] == '"' ? t.substr(1) : t; }
 
+  static bool identifier(const std::string& t) {
+    if (t.empty()) return false;
+    if (t[0] == '\\') return t.size() > 1;
+    if (!std::isalpha(static_cast<unsigned char>(t[0])) && t[0] != '_') return false;
+    return std::ranges::all_of(t, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$'; });
+  }
+
+  // The specification that decides the library of a file (13.2.1.1), or null; `other`: a
+  // second library at that rank.
+  const Spec* match(const std::string& file, std::string& other) const {
+    const Spec* best = nullptr;
+    for (const Spec& sp : specs) {
+      if (best && sp.rank > best->rank) continue;
+      if (!std::regex_match(file, sp.pattern)) continue;
+      if (!best || sp.rank < best->rank) best = &sp, other.clear();
+      else if (sp.library != best->library) other = sp.library;
+    }
+    return best;
+  }
+
   void read(const std::string& path) {
     std::ifstream in(path);
     if (!in) {
@@ -123,18 +150,37 @@ struct Reader {
           return;
         }
         std::string lib = t[i + 1];
+        if (!identifier(lib)) {
+          fail(path, "`" + unquote(lib) + "` is no name of a library: that is an identifier (IEEE 1364-2005 A.1.1)");
+          return;
+        }
         i += 2;
         size_t n = 0;
-        bool incdir = false;
+        bool incdir = false, wanted = true;   // wanted: a specification comes next, not `,` or `-incdir`
+        incdirs.emplace_back();
         for (; i < t.size() && t[i] != ";"; ++i) {
-          if (t[i] == ",") continue;
-          if (t[i] == "-incdir") {
-            incdir = true;
+          if (t[i] == "," && !wanted) {
+            wanted = true;
             continue;
           }
-          if (incdir) continue;   // include directories: `include is resolved by -I
+          if (t[i] == "-incdir" && !wanted && !incdir) {
+            incdir = wanted = true;
+            continue;
+          }
+          if (!wanted || t[i] == "," || t[i] == "-incdir") {
+            if (n == 0) break;
+            fail(path, "in the declaration of library `" + lib + "` found `" + unquote(t[i]) + "`: file_path_specs are separated by single commas, and one `-incdir` may follow them (IEEE 1364-2005 A.1.1)");
+            return;
+          }
+          wanted = false;
+          std::string text = unquote(t[i]);
+          if (incdir) {
+            incdirs.back().push_back(normal(fs::path(text).is_absolute() ? fs::path(text) : dir / text));
+            continue;
+          }
           Spec sp;
-          if (makeSpec(unquote(t[i]), dir, lib, sp)) specs.push_back(std::move(sp)), ++n;
+          sp.incdirs = incdirs.size() - 1;
+          if (makeSpec(text, dir, lib, sp)) specs.push_back(std::move(sp)), ++n;
         }
         if (i >= t.size()) {
           fail(path, "the declaration of library `" + lib + "` ends with `;` (IEEE 1364-2005 A.1.1)");
@@ -142,6 +188,10 @@ struct Reader {
         }
         if (n == 0) {
           fail(path, "the declaration of library `" + lib + "` needs a file_path_spec (IEEE 1364-2005 13.2.1, Syntax 13-2)");
+          return;
+        }
+        if (wanted) {
+          fail(path, "the declaration of library `" + lib + "` ends with " + (incdir ? "`-incdir` or a comma" : "a comma") + " (IEEE 1364-2005 A.1.1)");
           return;
         }
         if (std::find(order.begin(), order.end(), lib) == order.end()) order.push_back(lib);
@@ -172,11 +222,13 @@ struct Reader {
 }  // namespace
 
 bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags) {
+  for (const std::string& f : o.libraryFiles) eo.libraryFiles.insert(normal(f));
   if (o.libmap.empty()) {
     if (!o.liblist.empty()) diags.report(DiagId::DigLibraryMap).arg("<none>").arg("--liblist names libraries of a library map: give one with --libmap (IEEE 1364-2005 13.7.1)");
     return o.liblist.empty();
   }
-  Reader r(diags);
+  auto map = std::make_shared<Reader>(diags);
+  Reader& r = *map;
   r.read(normal(o.libmap));
   if (!r.ok) return false;
   eo.libraryMap = true;
@@ -188,28 +240,80 @@ bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& dia
     }
     eo.searchOrder.push_back(lib);
   }
-  // Each source file: the best-ranked match; two libraries at that rank are an error.
+  eo.libraryOfFile = [map](const std::string& file, std::string& other) {
+    const Spec* sp = map->match(file, other);
+    return sp ? sp->library : std::string();
+  };
+  // Two libraries that match a source file equally well are an error.
   for (const std::string& input : o.inputs) {
-    std::string file = normal(input);
-    int best = 3;
-    std::string lib, other;
-    for (const Spec& sp : r.specs) {
-      if (!std::regex_match(file, sp.pattern)) continue;
-      if (sp.rank < best) {
-        best = sp.rank, lib = sp.library, other.clear();
-      } else if (sp.rank == best && sp.library != lib) {
-        other = sp.library;
-      }
-    }
+    std::string file = normal(input), other;
+    const Spec* sp = r.match(file, other);
     if (!other.empty()) {
       diags.report(DiagId::DigLibraryMap)
           .arg(o.libmap)
-          .arg("`" + input + "` matches libraries `" + lib + "` and `" + other + "` equally well (IEEE 1364-2005 13.2.1.1)");
+          .arg("`" + input + "` matches libraries `" + sp->library + "` and `" + other + "` equally well (IEEE 1364-2005 13.2.1.1)");
       return false;
     }
-    if (!lib.empty()) eo.fileLibrary[file] = lib;
   }
   return true;
+}
+
+// `-incdir` of the library map (Syntax 13-2): the directories `include searches for the
+// source files of that library, before the ones of -I.
+std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap, const std::vector<std::string>& inputs) {
+  std::unordered_map<std::string, std::vector<std::string>> out;
+  if (libmap.empty()) return out;
+  DiagSink quiet;   // loadLibraryMap reports what is wrong with the map
+  Reader r(quiet);
+  r.read(normal(libmap));
+  for (const std::string& input : inputs) {
+    std::string file = normal(input), other;
+    if (const Spec* sp = r.match(file, other); sp && !r.incdirs[sp->incdirs].empty()) out[file] = r.incdirs[sp->incdirs];
+  }
+  return out;
+}
+
+// The library files a design needs: every -v file, and for each module or primitive that is
+// instantiated and defined nowhere the file `<dir>/<name><ext>` of the first -y directory
+// that has one (extensions: +libext+, else none and `.v`). Those files' own instances count
+// too, so this repeats until nothing is missing that a directory has.
+std::vector<std::string> findLibraryFiles(const Options& options, const std::function<Options(const std::vector<std::string>&)>& parseOptions) {
+  std::vector<std::string> found = options.libraryFiles;
+  if (options.libraryDirs.empty()) return found;
+  std::vector<std::string> ext = options.libraryExtensions;
+  if (ext.empty()) ext = {"", ".v"};
+  std::unordered_set<std::string> tried;
+  for (bool more = true; more;) {
+    more = false;
+    std::vector<std::string> inputs = options.inputs;
+    inputs.insert(inputs.end(), found.begin(), found.end());
+    Compilation c(parseOptions(inputs));
+    runPipeline(c, nullptr);
+    std::unordered_set<std::string> defined;
+    std::vector<std::string> wanted;
+    for (uint32_t i = 1; i < c.ast.size(); ++i) {
+      NodeKind k = c.ast.kind(NodeId(i));
+      if (k != NodeKind::Module && k != NodeKind::Primitive && k != NodeKind::Instance) continue;
+      std::string name(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(i)))));
+      if (k == NodeKind::Instance) wanted.push_back(name);
+      else defined.insert(name);
+    }
+    for (const std::string& name : wanted) {
+      if (defined.count(name) || !tried.insert(name).second) continue;
+      [&] {
+        for (const std::string& dir : options.libraryDirs)
+          for (const std::string& e : ext) {
+            std::error_code ec;
+            fs::path file = fs::path(dir) / (name + e);
+            if (!fs::is_regular_file(file, ec)) continue;
+            found.push_back(file.string());
+            more = true;
+            return;
+          }
+      }();
+    }
+  }
+  return found;
 }
 
 }  // namespace vams::dig

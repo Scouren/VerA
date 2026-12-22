@@ -277,6 +277,7 @@ void Kernel::checkWaiter(uint32_t wid) {
 void Kernel::strengthChanged(uint32_t obj) {
   obj = rep(obj);
   if (elaborating || obj >= watchers.size()) return;
+  if (vpiWatching) vpiChanged(obj);   // a callback with vpiStrengthVal sees this, too (27.33.1)
   for (const Watch& w : watchers[obj]) {
     if (w.kind == Watch::Assign && assigns[w.id].isPort) {   // it hands the strengths on
       Event ev;
@@ -1597,6 +1598,13 @@ void Kernel::runUntil(uint64_t horizon) {
       if (s.finished) s.sched.stop();
       return ran;
     }
+    bool beforeNba() { return synch(false); }
+    bool beforeReadOnly() { return synch(true); }
+    bool synch(bool atEnd) {
+      bool ran = s.vpiOn && s.vpiSynch(atEnd);
+      if (s.finished) s.sched.stop();
+      return ran;
+    }
     void endOfSlot() {
       if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
       s.checkMonitors();
@@ -1624,6 +1632,13 @@ int Kernel::run() {
     }
     bool readWrite() {
       bool ran = s.vpiOn && s.vpiReadWrite();
+      if (s.finished) s.sched.stop();
+      return ran;
+    }
+    bool beforeNba() { return synch(false); }
+    bool beforeReadOnly() { return synch(true); }
+    bool synch(bool atEnd) {
+      bool ran = s.vpiOn && s.vpiSynch(atEnd);
       if (s.finished) s.sched.stop();
       return ran;
     }

@@ -509,11 +509,17 @@ struct Protector::State {
 namespace {
 // One envelope being read, or a key_block's cleartext being read.
 struct Reader {
-  Reader(Protector::State& s, const KeyRing* k, std::vector<Problem>& p, std::string_view t) : st(s), keys(k), problems(p), text(t) {}
+  Reader(Protector::State& s, const KeyRing* k, std::vector<Problem>& p, std::string_view t, const LicenseCheck* l = nullptr)
+      : st(s), keys(k), problems(p), text(t), license(l) {}
   Protector::State& st;
   const KeyRing* keys;
   std::vector<Problem>& problems;
   std::string_view text;
+  const LicenseCheck* license;
+  // Several key_blocks give the same session key under different keys (28.4.27.2): one that
+  // a key was provided for is enough. What the others lack is reported only if none has one.
+  std::vector<Problem> missingKeys;
+  bool haveSessionKey = false, skipDigest = false, decrypted = false;
   bool keyBlock = false;   // reading a key_block's cleartext: problems go to `anchor`, without quoting it
   size_t anchor = 0, anchorLen = 0;
   bool failed = false;
@@ -612,11 +618,15 @@ struct Reader {
         return true;
       }
       case KwKind::License:
+        if (license && *license) {   // --license-library
+          checkLicense(e, e.offset, e.length);
+          return true;
+        }
         // 28.4.28.2, 28.4.29.2: the application loads the library the pragma names and calls
-        // its entry function; vamsc loads no library a source file names, so it is never
-        // licensed: "no decryption shall be performed" / "execution shall not begin".
+        // its entry function; vamsc loads no library that only a source file names, so without
+        // --license-library it is not licensed: "no decryption shall be performed" / "execution shall not begin".
         problem(ProblemKind::NotLicensed, e.offset, e.length,
-                "`" + e.key + "`: vamsc does not load license libraries, so the model is not licensed to " + (e.key == "decrypt_license" ? "be decrypted" : "run") + " (IEEE 1364-2005 " +
+                "`" + e.key + "`: vamsc loads no license library that --license-library does not name, so the model is not licensed to " + (e.key == "decrypt_license" ? "be decrypted" : "run") + " (IEEE 1364-2005 " +
                     (e.key == "decrypt_license" ? "28.4.28" : "28.4.29") + ")");
         return true;
       case KwKind::Bare:
@@ -630,6 +640,32 @@ struct Reader {
         return false;
     }
     return false;
+  }
+
+  // 28.4.28.2, 28.4.29.2: calls the entry function; not licensed when it returns another value
+  // than `match` (absent: 0).
+  void checkLicense(const PExpr& e, size_t off, size_t len) {
+    License l;
+    l.runtime = e.key == "runtime_license";
+    bool ok = e.kind == PExpr::List;
+    long long match = 0;
+    if (ok)
+      for (const PExpr& item : e.list) {
+        if (item.key == "library" && item.kind == PExpr::Str) l.library = item.text;
+        else if (item.key == "entry" && item.kind == PExpr::Str) l.entry = item.text;
+        else if (item.key == "feature" && item.kind == PExpr::Str) l.feature = item.text;
+        else if (item.key == "exit" && item.kind == PExpr::Str) l.exit = item.text;
+        else if (item.key == "match" && item.kind == PExpr::Num) match = item.num;
+        else ok = false;
+      }
+    if (!ok || l.library.empty() || l.entry.empty()) {
+      problem(ProblemKind::Syntax, off, len, "`" + e.key + "` is a list `(library = \"...\", entry = \"...\", feature = \"...\", exit = \"...\", match = <number>)` (IEEE 1364-2005 28.4.28, 28.4.29)");
+      return;
+    }
+    auto got = (*license)(l);
+    if (!got) problem(ProblemKind::NotLicensed, off, len, "`" + e.key + "`: " + got.error());
+    else if (*got != match)
+      problem(ProblemKind::NotLicensed, off, len, "the license function returned " + std::to_string(*got) + ": the model is not licensed to " + (l.runtime ? "run (IEEE 1364-2005 28.4.29)" : "be decrypted (IEEE 1364-2005 28.4.28)"));
   }
 
   std::optional<std::string> decode(std::string_view encoded, size_t off, size_t len, std::string_view what) {
@@ -715,6 +751,21 @@ struct Reader {
     }
     if (kw == "data_block" || kw == "key_block") {
       bool data = kw == "data_block";
+      skipDigest = false;
+      if (data && !haveSessionKey && !st.dataDecryptKey && !missingKeys.empty() && !(keys && keys->find(st.dataKeyowner, st.dataKeyname))) {
+        for (const Problem& p : missingKeys) problem(p.kind, p.offset, p.length, p.message);
+        missingKeys.clear();
+        return;
+      }
+      if (!data && !st.keyKeyname.empty() && (!keys || !keys->find(st.keyKeyowner, st.keyKeyname))) {
+        const bool before = failed;
+        keyFor(std::nullopt, st.keyKeyowner, st.keyKeyname, kw, "key_keyname", off, len);
+        missingKeys.push_back(std::move(problems.back()));
+        problems.pop_back();
+        failed = before;
+        skipDigest = true;   // its digest cannot be checked either
+        return;
+      }
       const std::string* key = data ? keyFor(st.dataDecryptKey, st.dataKeyowner, st.dataKeyname, kw, "data_keyname", off, len)
                                      : keyFor(std::nullopt, st.keyKeyowner, st.keyKeyname, kw, "key_keyname", off, len);
       if (!key) return;
@@ -726,6 +777,7 @@ struct Reader {
       lastWhat = kw;
       haveLast = true;
       if (data) {
+        decrypted = true;
         licenseCheck(*clear, off, len);
         cleartext += *clear;
         if (!clear->empty() && clear->back() != '\n') cleartext += '\n';
@@ -738,9 +790,14 @@ struct Reader {
       inner.anchorLen = len;
       inner.lines(0);
       failed = failed || inner.failed;
+      haveSessionKey = haveSessionKey || st.dataDecryptKey.has_value();
       return;
     }
     // digest_block (28.4.22): the digest of the block before it, encrypted with the digest key.
+    if (skipDigest) {
+      skipDigest = false;
+      return;
+    }
     if (!haveLast) {
       problem(ProblemKind::Structure, off, len, "a digest_block follows a key_block or a data_block (IEEE 1364-2005 28.4.22)");
       return;
@@ -759,12 +816,18 @@ struct Reader {
                                       : "the digest_method `" + st.digestMethod + "` is not one vamsc has (sha1, md5; IEEE 1364-2005 Table 28-4)");
       return;
     }
+    // 28.4.16 to 28.4.20: what no digest_* keyword gives is what the data_* keywords give. A
+    // digest without any key of its own may also stand unencrypted.
     std::string got = *bytes;
-    bool keyed = st.digestDecryptKey || !st.digestKeyname.empty() || !st.digestKeyMethod.empty();
-    if (keyed) {
-      const std::string* key = keyFor(st.digestDecryptKey, st.digestKeyowner, st.digestKeyname, kw, "digest_keyname", off, len);
-      if (!key || !methodOk(st.digestKeyMethod, "digest_key_method", kw, off, len)) return;
-      auto clear = decrypt(*key, st.digestKeyMethod, *bytes, kw, off, len);
+    const bool keyed = st.digestDecryptKey || !st.digestKeyname.empty() || !st.digestKeyMethod.empty();
+    if (keyed || got != digest) {
+      const bool ownKey = st.digestDecryptKey || !st.digestKeyname.empty();
+      const std::optional<std::string>& session = ownKey ? st.digestDecryptKey : st.dataDecryptKey;
+      const std::string& method = st.digestKeyMethod.empty() ? st.dataMethod : st.digestKeyMethod;
+      const std::string* key = keyFor(session, st.digestKeyowner.empty() ? st.dataKeyowner : st.digestKeyowner, st.digestKeyname.empty() ? st.dataKeyname : st.digestKeyname, kw,
+                                      "digest_keyname", off, len);
+      if (!key || !methodOk(method, "digest_key_method", kw, off, len)) return;
+      auto clear = decrypt(*key, method, *bytes, kw, off, len);
       if (!clear) return;
       got = *clear;
     }
@@ -783,9 +846,11 @@ struct Reader {
           size_t at = 0;
           ExprParser(clear, a, le).parseLine(es, err, at);
           for (const PExpr& e : es)
-            if (e.key == "decrypt_license" || e.key == "runtime_license")
+            if (e.key != "decrypt_license" && e.key != "runtime_license") continue;
+            else if (license && *license) checkLicense(e, off, len);
+            else
               problem(ProblemKind::NotLicensed, off, len,
-                      "the data_block holds a `" + e.key + "` pragma: vamsc does not load license libraries, so the model is not licensed to " +
+                      "the data_block holds a `" + e.key + "` pragma: vamsc loads no license library that --license-library does not name, so the model is not licensed to " +
                           (e.key == "decrypt_license" ? "be decrypted (IEEE 1364-2005 28.4.28)" : "run (IEEE 1364-2005 28.4.29)"));
         }
       }
@@ -799,17 +864,20 @@ struct Reader {
     bool found = false;
     size_t trailingBegin = 0, trailingEnd = 0, resume = 0;
   };
-  End lines(size_t pos) {
+  // `first`: the expressions after begin_protected on its line (which ends at `firstEnd`):
+  // how expressions are spread over directives makes no difference (28.1).
+  End lines(size_t pos, std::vector<PExpr> first = {}, size_t firstEnd = 0) {
     End end;
+    if (!first.empty() && expressions(first, firstEnd, end, pos)) return end;
     while (pos < text.size()) {
       size_t le = lineEndOf(text, pos), after = 0;
-      size_t first = skipBlanks(text, pos, le);
-      if (first == le || text.substr(first, 2) == "//") {
+      size_t start = skipBlanks(text, pos, le);
+      if (start == le || text.substr(start, 2) == "//") {
         pos = nextLine(text, le);
         continue;
       }
       if (!startsWithPragma(text, pos, le, &after)) {
-        problem(ProblemKind::Structure, first, le - first,
+        problem(ProblemKind::Structure, start, le - start,
                 keyBlock ? std::string("text that is not a protect pragma") : "a decryption envelope holds only `pragma protect directives and their encoded blocks: this text is in clear (IEEE 1364-2005 28.1, 28.2.2)");
         pos = nextLine(text, le);
         continue;
@@ -827,54 +895,63 @@ struct Reader {
         pos = nextLine(text, le);
         continue;
       }
-      const PExpr* blockKw = nullptr;
-      bool ended = false;
-      size_t trailing = le;
-      for (const PExpr& e : es) {
-        if (ended) break;
-        if (e.key == "end_protected" && !keyBlock && e.kind == PExpr::Bare) {
-          ended = true;
-          trailing = e.offset + e.length;
-          continue;
-        }
-        if (e.key == "begin_protected" || e.key == "begin" || e.key == "end" || e.key == "end_protected") {
-          problem(ProblemKind::Structure, e.offset, e.length,
-                  keyBlock ? "`" + e.key + "` in the key_block" : "`" + e.key + "` inside a decryption envelope's directives: a nested envelope is part of the encrypted data_block (IEEE 1364-2005 28.1)");
-          continue;
-        }
-        if (setValue(e)) continue;
-        if (blockKw) {
-          problem(ProblemKind::Syntax, e.offset, e.length, "one block keyword to a directive");
-          continue;
-        }
-        blockKw = &e;
-      }
-      size_t next = nextLine(text, le);
-      if (blockKw) {
-        if (ended) {
-          problem(ProblemKind::Structure, blockKw->offset, blockKw->length, "the encoded lines of a block come before end_protected");
-        } else {
-          size_t to = keyword(blockKw->key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, next)) : encodedEnd(text, next);
-          block(blockKw->key, next, to, blockKw->offset, blockKw->length);
-          next = to;
-        }
-      }
-      if (ended) {
-        end.found = true;
-        end.trailingBegin = trailing;
-        end.trailingEnd = le;
-        end.resume = next;
-        return end;
-      }
-      pos = next;
+      if (expressions(es, le, end, pos)) return end;
     }
+    if (!haveSessionKey && !decrypted)
+      for (const Problem& p : missingKeys) problem(p.kind, p.offset, p.length, p.message);
     end.resume = text.size();
     return end;
+  }
+
+  // The expressions of one directive whose line ends at `le`, and the encoded lines a block
+  // keyword among them announces; `pos`: where reading goes on. True at end_protected.
+  bool expressions(const std::vector<PExpr>& es, size_t le, End& end, size_t& pos) {
+    const PExpr* blockKw = nullptr;
+    bool ended = false;
+    size_t trailing = le;
+    for (const PExpr& e : es) {
+      if (ended) break;
+      if (e.key == "end_protected" && !keyBlock && e.kind == PExpr::Bare) {
+        ended = true;
+        trailing = e.offset + e.length;
+        continue;
+      }
+      if (e.key == "begin_protected" || e.key == "begin" || e.key == "end" || e.key == "end_protected") {
+        problem(ProblemKind::Structure, e.offset, e.length,
+                keyBlock ? "`" + e.key + "` in the key_block" : "`" + e.key + "` inside a decryption envelope's directives: a nested envelope is part of the encrypted data_block (IEEE 1364-2005 28.1)");
+        continue;
+      }
+      if (setValue(e)) continue;
+      if (blockKw) {
+        problem(ProblemKind::Syntax, e.offset, e.length, "one block keyword to a directive");
+        continue;
+      }
+      blockKw = &e;
+    }
+    size_t next = nextLine(text, le);
+    if (blockKw) {
+      if (ended) {
+        problem(ProblemKind::Structure, blockKw->offset, blockKw->length, "the encoded lines of a block come before end_protected");
+      } else {
+        size_t to = keyword(blockKw->key)->kind == KwKind::NextLine ? nextLine(text, lineEndOf(text, next)) : encodedEnd(text, next);
+        block(blockKw->key, next, to, blockKw->offset, blockKw->length);
+        next = to;
+      }
+    }
+    pos = next;
+    if (!ended) return false;
+    if (!haveSessionKey && !decrypted)
+      for (const Problem& p : missingKeys) problem(p.kind, p.offset, p.length, p.message);
+    end.found = true;
+    end.trailingBegin = trailing;
+    end.trailingEnd = le;
+    end.resume = next;
+    return true;
   }
 };
 }  // namespace
 
-Protector::Protector(const KeyRing* keys) : keys_(keys) { stack_.push_back(std::make_unique<State>()); }
+Protector::Protector(const KeyRing* keys, LicenseCheck license) : keys_(keys), license_(std::move(license)) { stack_.push_back(std::make_unique<State>()); }
 Protector::~Protector() = default;
 uint32_t Protector::depth() const { return static_cast<uint32_t>(stack_.size() - 1); }
 
@@ -889,7 +966,7 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
     problems.push_back(Problem{ProblemKind::Syntax, errAt, 1, err});
     return act;
   }
-  Reader outer{*stack_.back(), keys_, problems, text};
+  Reader outer{*stack_.back(), keys_, problems, text, &license_};
   for (size_t i = 0; i < es.size(); ++i) {
     const PExpr& e = es[i];
     if (e.key == "begin_protected" && e.kind == PExpr::Bare) {
@@ -897,16 +974,8 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
       act.envelopeBegin = e.offset;
       stack_.push_back(std::make_unique<State>(*stack_.back()));
       stack_.back()->viewports.clear();
-      Reader r{*stack_.back(), keys_, problems, text};
-      // The rest of the line belongs to the envelope.
-      for (size_t k = i + 1; k < es.size(); ++k) {
-        if (es[k].key == "begin_protected" || es[k].key == "begin" || es[k].key == "end" || es[k].key == "end_protected" || (keyword(es[k].key) && keyword(es[k].key)->kind == KwKind::Block)) {
-          r.problem(ProblemKind::Structure, es[k].offset, es[k].length, "`" + es[k].key + "` on the line of begin_protected: each goes on a directive of its own");
-          continue;
-        }
-        if (!r.setValue(es[k])) r.problem(ProblemKind::Structure, es[k].offset, es[k].length, "`" + es[k].key + "` on the line of begin_protected");
-      }
-      Reader::End end = r.lines(act.resume);
+      Reader r{*stack_.back(), keys_, problems, text, &license_};
+      Reader::End end = r.lines(act.resume, std::vector<PExpr>(es.begin() + static_cast<long>(i) + 1, es.end()), le);
       if (!end.found) {
         r.problem(ProblemKind::Structure, e.offset, e.length, "this begin_protected has no end_protected (IEEE 1364-2005 28.4.3, 28.4.4)");
         trailing_.emplace_back(0, 0);
@@ -968,22 +1037,27 @@ Protector::Action Protector::directive(std::string_view text, size_t args, std::
   return act;
 }
 
-void Protector::leave(std::string_view text, std::vector<Problem>& problems) {
-  if (stack_.size() <= 1) return;
+void Protector::reset() { *stack_.back() = State{}; }
+
+size_t Protector::leave(std::string_view text, std::vector<Problem>& problems) {
+  if (stack_.size() <= 1) return std::string_view::npos;
   stack_.pop_back();
   auto [b, e] = trailing_.back();
   trailing_.pop_back();
-  if (b >= e) return;
+  if (b >= e) return std::string_view::npos;
   std::vector<PExpr> es;
   std::string err;
   size_t errAt = 0;
   if (!ExprParser(text, b, e).parseLine(es, err, errAt)) {
     problems.push_back(Problem{ProblemKind::Syntax, errAt, 1, err});
-    return;
+    return std::string_view::npos;
   }
-  Reader outer{*stack_.back(), keys_, problems, text};
-  for (const PExpr& x : es)
+  Reader outer{*stack_.back(), keys_, problems, text, &license_};
+  for (const PExpr& x : es) {
+    if (x.key == "begin_protected" || x.key == "begin") return x.offset;   // the next envelope, on the same line
     if (!outer.setValue(x)) problems.push_back(Problem{ProblemKind::Structure, x.offset, x.length, "`" + x.key + "` after end_protected on its line"});
+  }
+  return std::string_view::npos;
 }
 
 }  // namespace vams::protect

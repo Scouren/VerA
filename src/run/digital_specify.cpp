@@ -44,11 +44,12 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
     else if (kind(c) == NodeKind::PathCond) bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
   }
   pathPulseLimits(scope, node, firstPath);
-  if (options.negativeTiming) negativeTimingDelays(firstCheck);
+  negativeTiming = options.negativeTiming;
+  if (negativeTiming) negativeTimingDelays(firstCheck, timingChecks.size());
   // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
   for (size_t i = firstPath; i < paths.size(); ++i)
     for (size_t k = firstPath; k < paths.size(); ++k)
-      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].dstLo == paths[k].dstLo && paths[i].dstWidth == paths[k].dstWidth && paths[i].srcs == paths[k].srcs)
+      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].sameTerminals(paths[k]))
         err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
 }
 
@@ -119,7 +120,7 @@ void Sim::pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath
       for (uint32_t s : p.srcs) inMatch = inMatch || symText(objects[s].name) == l.in;
       if (inMatch && symText(objects[p.dst].name) == l.out) best = &l;
     }
-    if (best) p.hasLimits = true, p.reject = best->reject, p.error = std::max(best->reject, best->error);
+    if (best) setPathLimits(p, best->reject, std::max(best->reject, best->error));
   }
 }
 
@@ -151,6 +152,16 @@ void Sim::checkPathCondition(uint32_t n) {
     default:
       return;
   }
+}
+
+// A condition without blanks and parentheses: how an SDF COND is compared with it (16.2.1).
+std::string Sim::conditionText(uint32_t node) const {
+  std::string s;
+  for (uint32_t t = ast.firstToken(NodeId(node)); t <= ast.lastToken(NodeId(node)); ++t)
+    if (std::string_view x = tokText(t); x != "(" && x != ")")
+      for (char c : x)
+        if (c != '\\' && !std::isspace(static_cast<unsigned char>(c))) s += c;
+  return s;
 }
 
 void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
@@ -209,6 +220,10 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     width = exprs[ex].width;
     return true;
   };
+  auto lowBit = [&](uint32_t ex) -> uint32_t {   // a select has constant bounds (A.7.3)
+    const Expr& e = exprs[ex];
+    return e.op == EOp::PartSel ? static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(e.b), 0)) : 0;
+  };
   PathRt p;
   p.scope = scope;
   p.ifnone = ifnone;
@@ -220,6 +235,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     if (!terminal(t, true, o, w)) return;
     p.srcs.push_back(o);
     uint32_t ex = bindSelf(scope, t, false);
+    p.srcLo.push_back(lowBit(ex));
+    p.srcWidth.push_back(w);
     p.srcExprs.push_back(exprs[ex].isReal() ? ex : finish(ex));
     inW.push_back(w);
   }
@@ -228,8 +245,7 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     if (!terminal(t, false, o, w)) return;
     outObjs.push_back(o);
     outW.push_back(w);
-    const Expr& e = exprs[bindSelf(scope, t, false)];   // a select has constant bounds (A.7.3)
-    outLo.push_back(e.op == EOp::PartSel ? static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(e.b), 0)) : 0);
+    outLo.push_back(lowBit(bindSelf(scope, t, false)));
   }
   if (!full && inW[0] != outW[0]) {
     err(DiagId::DigNotAllowed, node).arg("a parallel path between terminals of different sizes").arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
@@ -265,7 +281,7 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     if (sink().errorCount() != errorsBefore) return;
   }
   if (!pathDelayValues(p)) return;
-  if (cond) p.cond = bindCondition(scope, cond);
+  if (cond) p.cond = bindCondition(scope, cond), p.condText = conditionText(cond);
   p.edgeSensitive = edge || dataSource;
   // 14.2.4.3: state-dependent paths between the same ports reference them in the same way.
   if (cond) {
@@ -304,6 +320,7 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
 // expression (its least significant bit).
 TimingCond Sim::timingCondition(uint32_t scope, uint32_t node) {
   TimingCond c;
+  c.text = conditionText(node);
   c.full = bindCondition(scope, node);
   uint32_t n = unwrap(node);
   uint32_t sigNode = n;
@@ -550,47 +567,6 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
   timingChecks.push_back(std::move(rt));
   for (uint32_t o : refObjs) watch(o, Watch{Watch::Timing, id, 0});
   for (uint32_t o : dataObjs) watch(o, Watch{Watch::Timing, id, 1});
-}
-
-// 15.5.1: with negative limits, each signal of the module's $setuphold and $recrem checks
-// gets one delayed copy, delayed so that every check's limits, adjusted by the delays,
-// are not negative. The window around the reference (setup or removal before it, hold or
-// recovery after it) is unchanged; only the moment the check sees it moves.
-void Sim::negativeTimingDelays(size_t firstCheck) {
-  bool any = false;
-  for (size_t i = firstCheck; i < timingChecks.size(); ++i)
-    any = any || (timingChecks[i].hasSigned && (timingChecks[i].rawLimit < 0 || timingChecks[i].rawLimit2 < 0));
-  if (!any) return;
-  std::unordered_map<uint32_t, int64_t> delay;
-  auto before = [](const TimingCheckRt& t) { return t.check.spec().kind == sim::TimingCheckKind::Setuphold ? t.rawLimit : t.rawLimit2; };
-  auto after = [](const TimingCheckRt& t) { return t.check.spec().kind == sim::TimingCheckKind::Setuphold ? t.rawLimit2 : t.rawLimit; };
-  for (int round = 0; round < 64; ++round) {
-    bool changed = false;
-    for (size_t i = firstCheck; i < timingChecks.size(); ++i) {
-      const TimingCheckRt& t = timingChecks[i];
-      if (!t.hasSigned || t.refSig == kNone32 || t.dataSig == kNone32) continue;
-      int64_t& dr = delay[t.refSig];
-      int64_t& dd = delay[t.dataSig];
-      if (before(t) + dr - dd < 0) dr = dd - before(t), changed = true;
-      if (after(t) - dr + dd < 0) dd = dr - after(t), changed = true;
-    }
-    if (!changed) break;
-  }
-  for (size_t i = firstCheck; i < timingChecks.size(); ++i) {
-    TimingCheckRt& t = timingChecks[i];
-    if (!t.hasSigned || t.refSig == kNone32 || t.dataSig == kNone32) continue;
-    int64_t dr = delay[t.refSig], dd = delay[t.dataSig];
-    int64_t b = before(t) + dr - dd, a = after(t) - dr + dd;
-    if (b < 0 || a < 0) continue;   // no consistent delays: the limits stay as clamped
-    sim::TimingCheckSpec spec = t.check.spec();
-    bool setuphold = spec.kind == sim::TimingCheckKind::Setuphold;
-    (setuphold ? spec.limit : spec.limit2) = static_cast<uint64_t>(b);
-    (setuphold ? spec.limit2 : spec.limit) = static_cast<uint64_t>(a);
-    spec.openAtReference = (b == 0 || a == 0) && (dr != 0 || dd != 0);
-    t.check = sim::TimingCheck(spec);
-    t.refDelay = static_cast<uint64_t>(std::max<int64_t>(dr, 0));
-    t.dataDelay = static_cast<uint64_t>(std::max<int64_t>(dd, 0));
-  }
 }
 
 }  // namespace vams::dig

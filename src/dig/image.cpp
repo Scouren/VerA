@@ -106,11 +106,16 @@ template <class A, class Fn> void fields(A&, Code& c, Fn&& f) { F(c.ins, c.start
 template <class A, class Fn> void fields(A&, EventItem& e, Fn&& f) { F(e.expr, e.edge); }
 template <class A, class Fn> void fields(A&, EventControl& e, Fn&& f) { F(e.items, e.deps); }
 template <class A, class Fn> void fields(A&, Driver& d, Fn&& f) { F(d.obj, d.elem, d.lo, d.width, d.value, d.str0, d.str1, d.strength, d.scope); }
+template <class A, class Fn>
+void fields(A&, LoadDelay& l, Fn&& f) {
+  F(l.src, l.lo, l.width, l.last);
+  for (uint64_t& t : l.ticks) F(t);
+}
 template <class A, class Fn> void fields(A&, PathBit& b, Fn&& f) { F(b.active, b.at, b.src, b.alive); }
 template <class A, class Fn>
 void fields(A&, ContAssign& c, Fn&& f) {
   F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.pending, c.isReal, c.generation);
-  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.sdfTicks[0], c.sdfTicks[1], c.sdfTicks[2]);
+  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.loads);
   F(c.pathBits, c.driven);
 }
 template <class A, class Fn>
@@ -126,11 +131,11 @@ void fields(A&, SwitchRt& s, Fn&& f) {
 }
 template <class A, class Fn>
 void fields(A&, PathRt& p, Fn&& f) {
-  F(p.dst, p.dstLo, p.dstWidth, p.full, p.srcs, p.srcExprs);
+  F(p.dst, p.dstLo, p.dstWidth, p.full, p.srcs, p.srcExprs, p.srcLo, p.srcWidth);
   for (uint64_t& d : p.delay) F(d);
-  F(p.delayNode, p.delayExprs, p.cond, p.ifnone, p.hasLimits, p.reject, p.error, p.edge, p.edgeSensitive, p.scope, p.srcTime, p.srcSeen, p.srcLast);
+  F(p.delayNode, p.delayExprs, p.cond, p.ifnone, p.condText, p.limits, p.edge, p.edgeSensitive, p.scope, p.srcTime, p.srcLast);
 }
-template <class A, class Fn> void fields(A&, TimingCond& c, Fn&& f) { F(c.full, c.sig, c.nondeterministic); }
+template <class A, class Fn> void fields(A&, TimingCond& c, Fn&& f) { F(c.full, c.sig, c.nondeterministic, c.text); }
 template <class A, class Fn>
 void fields(A&, TimingCheckRt& t, Fn&& f) {
   sim::TimingCheckSpec s = t.check.spec();
@@ -295,7 +300,7 @@ void image(A& a, Kernel& k, ProgramInfo& info) {
   f(d.scopes, d.topScopes, d.objects, d.params, d.routines, d.branches, d.items, d.udps, d.modulePorts, d.moduleDefs, d.udpDefs);
   f(d.precision, d.anyTimescale, d.exprs, d.extra, d.consts, d.realConsts);
   f(k.objRt, k.routineRt, k.lvals, k.codes, k.eventControls, k.assigns, k.drivers, k.gates, k.messages, k.processes, k.processIsAlways);
-  f(k.watchers, k.objDrivers, k.settleFirst, k.switches, k.objSwitches, k.timingChecks, k.paths, k.portPaths, k.pulseStyles, k.netDelays, k.paramConsts);
+  f(k.watchers, k.objDrivers, k.settleFirst, k.switches, k.objSwitches, k.timingChecks, k.paths, k.portPaths, k.negativeTiming, k.pulseStyles, k.netDelays, k.paramConsts);
   f(k.fio.sourceDir, k.plusargs, k.eventBudget, k.vamsFormats);
   f(k.plan);
   f(k.connectScope, k.driverUpdates, k.segregated);   // Verilog-AMS 9.22 (driver_access.cpp)

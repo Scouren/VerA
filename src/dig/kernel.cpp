@@ -277,7 +277,13 @@ void Kernel::checkWaiter(uint32_t wid) {
 void Kernel::strengthChanged(uint32_t obj) {
   obj = rep(obj);
   if (elaborating || obj >= watchers.size()) return;
-  for (const Watch& w : watchers[obj])
+  for (const Watch& w : watchers[obj]) {
+    if (w.kind == Watch::Assign && assigns[w.id].isPort) {   // it hands the strengths on
+      Event ev;
+      ev.kind = Event::EvalAssign;
+      ev.a = w.id;
+      schedule(now, std::move(ev), 0);
+    }
     if (w.kind == Watch::Gate && !gates[w.id].pending) {
       gates[w.id].pending = true;
       Event ev;
@@ -285,6 +291,7 @@ void Kernel::strengthChanged(uint32_t obj) {
       ev.a = w.id;
       schedule(now, std::move(ev), 0);
     }
+  }
 }
 
 // The value of `obj` (element `elem`, or kNone32: any; its bits `mask`) changed: whoever
@@ -401,6 +408,10 @@ void Kernel::disableScope(uint32_t scope, uint32_t byThread) {
         break;
       }
     if (at == th.scopes.size()) continue;
+    if (byThread == kNone32 && t == curThread) {
+      runTimeError(0, "a function disables `" + scopes[scope].path + "`, inside which it was called: the statement that called it goes on");
+      continue;
+    }
     ScopeEntry entry = th.scopes[at];
     if (entry.inherited) {
       // Forked inside the scope: the thread ends with it. Its parent is inside too and is unwound itself.
@@ -736,7 +747,8 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       return true;
     case SOp::Disable: {
       if (tid == kNone32) {
-        // In a function: only its own blocks can be left (10.4.4).
+        // In a function: one of its own blocks is left; another block or task is disabled in the
+        // threads that execute it (9.6.2), but not under the function itself.
         size_t at = th.scopes.size();
         for (size_t i = 0; i < th.scopes.size(); ++i)
           if (th.scopes[i].scope == in.a) {
@@ -744,6 +756,8 @@ bool Kernel::step(Thread& th, uint32_t tid) {
             break;
           }
         if (at == th.scopes.size()) {
+          disableScope(in.a, kNone32);
+          if (vpiOn) vpiDisabled(in);
           ++th.pc;
           return true;
         }
@@ -1165,13 +1179,13 @@ void Kernel::evalAssign(uint32_t id) {
     driveAssign(id, v);
     return;
   }
+  if (a.sdfDelay) {
+    evalLoad(id, v);
+    return;
+  }
   if (a.hasLast && a.last == v) return;   // already on its way, or already there
   LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
   uint64_t d = pickDelay(a.delay, a.delays, a.scope, from.bit(0), v.bit(0), width > 1, &from, &v);
-  if (a.sdfDelay) {
-    Bit to = v.bit(0);
-    d = to == Bit::One ? a.sdfTicks[0] : to == Bit::Zero ? a.sdfTicks[1] : to == Bit::Z ? a.sdfTicks[2] : std::min({a.sdfTicks[0], a.sdfTicks[1], a.sdfTicks[2]});
-  }
   a.last = v;
   a.hasLast = true;
   ++a.generation;   // inertial: what was scheduled before is superseded
@@ -1189,12 +1203,13 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   if (a.drivers.size() == 1) {   // one driver: no list of nets to collect
     Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32) return;
+    const bool strengths = a.isPort && passStrength(a.expr, v, pos - dr.width, dr);
     if (v.width() == dr.width) {
-      if (v == dr.value) return;
+      if (v == dr.value && !strengths) return;
       dr.value = v;
     } else {
       LogicVec slice = lv::select(v, pos - dr.width, dr.width);
-      if (slice == dr.value) return;
+      if (slice == dr.value && !strengths) return;
       dr.value = std::move(slice);
     }
     resolveNet(dr.obj, dr.elem);
@@ -1206,8 +1221,9 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     Driver& dr = drivers[d];
     pos -= dr.width;
     if (dr.obj == kNone32) continue;
-    LogicVec slice = a.drivers.size() == 1 && v.width() == dr.width ? v : lv::select(v, pos, dr.width);
-    if (slice == dr.value) continue;
+    LogicVec slice = lv::select(v, pos, dr.width);
+    const bool strengths = a.isPort && passStrength(a.expr, v, pos, dr);
+    if (slice == dr.value && !strengths) continue;
     dr.value = std::move(slice);
     touched.emplace_back(dr.obj, dr.elem);
   }
@@ -1306,32 +1322,48 @@ Bit Kernel::gateValue(Gate& g) {
   }
 }
 
-// The resolved strength of the one bit an expression names: a scalar net, a bit of a vector
-// net, an element of a net array or a bit of one. Null for anything else, and for a net
-// whose drivers are all strong.
-const uint8_t* Kernel::netBitStrength(uint32_t expr) {
+// The resolved strength of bit `bit` of an expression: of a net, of a select or a concatenation of
+// nets. Null for anything else, and for a net whose drivers are all strong.
+const uint8_t* Kernel::netBitStrength(uint32_t expr, int64_t bit) {
   if (netStrength.empty()) return nullptr;
-  const Expr* e = &exprs[expr];
-  int64_t bit = 0;
-  if (e->op == EOp::PartSel) {
-    bit = static_cast<int32_t>(e->b);
-    e = &exprs[e->a];
-  } else if (e->op == EOp::BitSel) {
-    elab::I128 i = 0;
-    if (!evalIndex(e->b, i)) return nullptr;
-    bit = elab::dimAt(extra, e->c).offset(i);
-    e = &exprs[e->a];
+  const Expr& e = exprs[expr];
+  elab::I128 i = 0;
+  switch (e.op) {
+    case EOp::PartSel: return netBitStrength(e.a, bit + static_cast<int32_t>(e.b));
+    case EOp::BitSel: return evalIndex(e.b, i) ? netBitStrength(e.a, elab::dimAt(extra, e.c).offset(i)) : nullptr;
+    case EOp::Resize: return bit < int64_t(exprs[e.a].width) ? netBitStrength(e.a, bit) : nullptr;
+    case EOp::Concat:
+      for (uint32_t n = extra[e.a]; n-- > 0;) {
+        uint32_t part = extra[e.a + 1 + n];
+        if (bit < int64_t(exprs[part].width)) return netBitStrength(part, bit);
+        bit -= exprs[part].width;
+      }
+      return nullptr;
+    case EOp::Read:
+    case EOp::ReadElem: {
+      uint32_t elem = 0;
+      if (objects[e.a].kind != ObjKind::Net || (e.op == EOp::ReadElem && !elemIndex(objects[e.a], e.b, elem))) return nullptr;
+      auto it = netStrength.find((uint64_t(rep(e.a)) << 32) | elem);
+      return it == netStrength.end() || bit < 0 || bit >= int64_t(it->second.size()) ? nullptr : &it->second[static_cast<size_t>(bit)];
+    }
+    default: return nullptr;
   }
-  uint32_t elem = 0;
-  if (e->op == EOp::ReadElem) {
-    if (!elemIndex(objects[e->a], e->b, elem)) return nullptr;
-  } else if (e->op != EOp::Read) {
-    return nullptr;
+}
+
+// A port connection does not reduce strengths (12.3.9.2): the driver behind it takes those of the
+// nets it reads. `lo`: the driver's place in the value `v`. True when they changed.
+bool Kernel::passStrength(uint32_t expr, const LogicVec& v, int64_t lo, Driver& dr) {
+  if (netStrength.empty() && dr.strength.empty()) return false;
+  std::vector<uint8_t> s;
+  for (uint32_t i = 0; i < dr.width; ++i) {
+    const uint8_t* from = netBitStrength(expr, lo + i);
+    if (from && s.empty())
+      for (uint32_t j = 0; j < dr.width; ++j) s.push_back(sim::packRange(sim::rangeOf(v.bit(static_cast<uint32_t>(lo + j)), 6, 6)));
+    if (from && sim::valueOf(sim::unpackRange(*from)) == v.bit(static_cast<uint32_t>(lo + i))) s[i] = *from;   // else a delayed value: strong
   }
-  if (objects[e->a].kind != ObjKind::Net) return nullptr;
-  auto it = netStrength.find((uint64_t(rep(e->a)) << 32) | elem);
-  if (it == netStrength.end() || bit < 0 || bit >= int64_t(it->second.size())) return nullptr;
-  return &it->second[static_cast<size_t>(bit)];
+  if (s == dr.strength) return false;
+  dr.strength = std::move(s);
+  return true;
 }
 
 // The strength range of one bit an expression reads: a net's resolved strength, else a

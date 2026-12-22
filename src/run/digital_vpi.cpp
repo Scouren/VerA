@@ -781,7 +781,6 @@ struct Sim::VpiHost final : vpi::Host {
     double x = t.real * std::pow(10.0, s.scopes[scope].timeUnit - s.precision);
     return x <= 0 ? 0 : static_cast<uint64_t>(std::llround(x));
   }
-  std::unordered_map<uint32_t, std::array<uint64_t, 24>> pathLimits;   // a path put with pulsere_flag: reject and error per transition
 
   // Inter-module paths (26.6.16, Verilog-AMS 12.22): an output port and an input port of
   // two instances that one net joins. They hold the delays an application puts (no
@@ -1335,14 +1334,12 @@ struct Sim::VpiHost final : vpi::Host {
         return true;
       }
       PathRt& p = s.paths[o->a];
-      auto limits = pathLimits.find(static_cast<uint32_t>(o->a));
       if (!put) {
         for (int i = 0; i < k; ++i)
           for (int j = 0; j < per; ++j) {
             int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;   // 0 delay, 1 reject, 2 error
             uint64_t ticks = p.delay[i];
-            if (which && limits != pathLimits.end()) ticks = limits->second[(which - 1) * 12 + i];
-            else if (which) ticks = p.hasLimits ? (which == 1 ? p.reject : p.error) : p.delay[i];
+            if (which && !p.limits.empty()) ticks = p.limits[static_cast<size_t>((which - 1) * 12 + i)];
             s_vpi_time& t = d->da[i * per + j];
             t.type = d->time_type;
             fillTime(t, ticks, p.scope);
@@ -1368,15 +1365,9 @@ struct Sim::VpiHost final : vpi::Host {
         PathRt& pq = s.paths[q];
         std::copy(d12, d12 + 12, pq.delay);
         if (d->pulsere_flag) {
-          pq.hasLimits = true;
-          pq.reject = r12[0];
-          pq.error = e12[0];
+          pq.limits.assign(r12, r12 + 12);
+          pq.limits.insert(pq.limits.end(), e12, e12 + 12);
         }
-      }
-      if (d->pulsere_flag) {
-        std::array<uint64_t, 24>& l = pathLimits[static_cast<uint32_t>(o->a)];
-        std::copy(r12, r12 + 12, l.begin());
-        std::copy(e12, e12 + 12, l.begin() + 12);
       }
       return true;
     }

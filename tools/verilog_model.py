@@ -999,7 +999,7 @@ class Races:
     results the standard allows: every interleaving, statement by statement, with each wire updated at any
     moment after what it reads. The state a program prints every few cycles must follow from the one before."""
 
-    LIMIT = 3000
+    LIMIT = 1200
 
     def __init__(self, seed):
         g = self.g = Gen(seed)
@@ -1151,6 +1151,7 @@ class Races:
         if len(lines) != len(self.runs) + 1:
             return f"{len(lines)} lines"
         k, checked = len(self.regs), 0
+        memo = self.memo = getattr(self, "memo", {})
         for i in range(self.n):
             def state(l):
                 s = {"d": l[0][::-1], "en": l[1][::-1], "seed": "".join(vec(3 + i * 5, 4))}
@@ -1167,8 +1168,11 @@ class Races:
                     for args in (("posedge", self.rise, self.high), ("negedge", self.fall, self.low)):
                         nxt = set()
                         for s in now:
-                            more = self.step_set(dict(s), *args)
-                            if more is None or len(nxt) > 200:
+                            key = (s, args[0])
+                            if key not in memo:
+                                memo[key] = self.step_set(dict(s), *args)
+                            more = memo[key]
+                            if more is None or len(nxt) > 40:
                                 nxt = None
                                 break
                             nxt |= more

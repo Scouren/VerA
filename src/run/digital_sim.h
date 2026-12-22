@@ -144,7 +144,8 @@ struct Sim : elab::Elaborator, Kernel {
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
   void checkPathCondition(uint32_t node);
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
-  void negativeTimingDelays(size_t firstCheck);
+  std::string conditionText(uint32_t node) const;
+  void pathOntoInout(uint32_t port);
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
   TimingCond timingCondition(uint32_t scope, uint32_t node);

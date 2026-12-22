@@ -9,6 +9,14 @@ statement by statement in four-state arithmetic. The designs aim at where the tw
 x and z from memories, selects out of range and divisions; registers without a reset;
 parts of vectors written by several blocks; loops, `casez`, signed arithmetic; test benches
 that look every cycle, sometimes or only at the end, and that write into the design.
+Every design also runs without the static schedule (VAMSC_DIG_PLAN=0: the event queue alone).
+
+--kind asks for other designs, which tools/verilog_model.py judges from the standard's rules alone:
+exprs   expressions and statements in every size, sign and x/z context, at run time and in constants
+clocks  several clocks, gated and derived ones, asynchronous resets, memories, wide values, writes
+        from outside in mid-cycle: without a race, so the transcript is known
+races   blocks and a bench that write with `=` what others read at the same edge: every printed state
+        must be one that some order of 11.4.2 gives
 Exit status 1 and the seeds when a design differs.
 """
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
@@ -318,12 +326,52 @@ def one(job):
         return seed, "none" if " none:" in note else "same", note
 
 
+def modelled(job):
+    """One design of verilog_model.py through every route: `--run`, the event queue, the program."""
+    import verilog_model as vm
+    seed, vamsc, keep, programs, kind = job
+    if kind == "exprs":
+        src, want = vm.program(seed)
+    elif kind == "clocks":
+        src, want = vm.Clocks(seed).program()
+    else:
+        races = vm.Races(seed)
+        src, want = races.source(), None
+
+    def judge(out):
+        if want is None:
+            return races.check(out)
+        if out == want:
+            return ""
+        a, b = out.splitlines(), want.splitlines()
+        at = next((i for i, (p, q) in enumerate(zip(a, b)) if p != q), min(len(a), len(b)))
+        return f"line {at + 1}: `{a[at] if at < len(a) else ''}`, the standard `{b[at] if at < len(b) else ''}`"
+    with tempfile.TemporaryDirectory() as t:
+        open(os.path.join(t, "d.v"), "w").write(src)
+
+        def run(cmd, **env):
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=t, env={**os.environ, **env})
+        sides = [("--run", [vamsc, "-w", "--run", "d.v"], {}), ("event queue", [vamsc, "-w", "--run", "d.v"], {"VAMSC_DIG_PLAN": "0"})]
+        if programs:
+            sides += [("build", [vamsc, "-w", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VAMSC_DIG_THREADS": "2"})]
+        for name, cmd, env in sides:
+            p = run(cmd, **(env or {}))
+            why = p.stderr[:400] if p.returncode else "" if env is None else judge(p.stdout)
+            if why:
+                if keep:
+                    os.makedirs(keep, exist_ok=True)
+                    open(os.path.join(keep, f"{kind}{seed}.v"), "w").write(src)
+                return seed, "DIFFERS", f"{name}: {why}"
+    return seed, "same", ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vamsc", required=True)
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
+    ap.add_argument("--kind", choices=["designs", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
@@ -331,7 +379,10 @@ def main():
     os.environ["VAMSC_DIG_STATS"] = "1"
     count, bad, why = {}, [], {}
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        for seed, verdict, text in ex.map(one, [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]):
+        jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
+        if a.kind != "designs":
+            jobs = [j + (a.kind,) for j in jobs]
+        for seed, verdict, text in ex.map(one if a.kind == "designs" else modelled, jobs):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)

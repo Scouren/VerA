@@ -170,6 +170,12 @@ struct PathBit {         // one bit of a path-delayed output (14.6): its newest 
   uint64_t at = 0, src = 0;           // when it arrives, when its cause was seen
   uint64_t alive = 0;                 // scheduled transitions of an earlier generation are cancelled
 };
+struct LoadDelay {       // the delay of one way into an input port (16.2.4)
+  uint32_t src = kNone32;             // the output port it comes from (INTERCONNECT); none: from any
+  uint32_t lo = 0, width = 0;         // the bits of the port; 0: all
+  LogicVec last;                      // the value of `src` when the port last looked
+  uint64_t ticks[12] = {};            // by transition, as a module path's
+};
 struct ContAssign {
   uint32_t lval = 0;
   uint32_t expr = 0;
@@ -188,8 +194,8 @@ struct ContAssign {
   bool collapsed = false;             // an input port collapsed onto its actual (12.3.10): never evaluated, drives nothing
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
-  bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks
-  uint64_t sdfTicks[3] = {0, 0, 0};
+  bool sdfDelay = false;              // SDF INTERCONNECT, PORT or NETDELAY delays of an input port (16.2.4): `loads`
+  std::vector<LoadDelay> loads;
   std::vector<PathBit> pathBits;      // a path-delayed output: each bit on its way (Kernel::evalPath)
   LogicVec driven;                    // ... and what the output drives now
 };
@@ -256,25 +262,27 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   bool full = true;                  // *>; else bit k of the source leads to bit k of the destination (14.2.5)
   std::vector<uint32_t> srcs;        // the input ports (objects)
   std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
+  std::vector<uint32_t> srcLo, srcWidth;   // ... and the bits of the ports these are
+  bool sameTerminals(const PathRt& o) const { return dst == o.dst && dstLo == o.dstLo && dstWidth == o.dstWidth && srcs == o.srcs && srcLo == o.srcLo && srcWidth == o.srcWidth; }
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
   uint32_t delayNode = 0;            // where they came from
   uint32_t node = 0, condNode = 0;   // the PathDecl and its `if` condition (the VPI's view of the path)
   std::vector<uint32_t> delayExprs;  // the delay values as constant expressions (an SDF LABEL re-evaluates them, 16.2.4)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
-  bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
-  uint64_t reject = 0, error = 0;
+  std::string condText;              // the condition as SDF COND has to match it (16.2.1): without blanks and parentheses
+  std::vector<uint64_t> limits;      // pulse limits by transition (14.6): 12 reject, 12 error; empty: the delays
   uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
   bool edgeSensitive = false;        // an edge or a data source
   uint32_t scope = 0;
   std::vector<uint64_t> srcTime;     // when its source last changed (with its edge), kNever before: one time, or one a bit of a vector `=>` path
-  bool srcSeen = false;
   static constexpr uint64_t kNever = UINT64_MAX;
   std::vector<LogicVec> srcLast;
 };
 struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
   bool nondeterministic = false;   // == or !=: an x signal enables the check
+  std::string text;                // as PathRt::condText
 };
 struct TimingCheckRt {   // a system timing check (clause 15) and what the simulator keeps for it
   sim::TimingCheck check{sim::TimingCheckSpec{}};
@@ -933,7 +941,8 @@ struct Kernel : elab::ExprEval {
   void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
-  const uint8_t* netBitStrength(uint32_t expr);   // null: not a net's bit, or all its drivers are strong
+  const uint8_t* netBitStrength(uint32_t expr, int64_t bit = 0);   // null: not a net's bit, or all its drivers are strong
+  bool passStrength(uint32_t expr, const LogicVec& v, int64_t lo, Driver& dr);
   sim::SRange exprStrength(uint32_t expr);
   uint8_t mosStrength(const Gate& g, Bit out);
   void disableScope(uint32_t scope, uint32_t byThread);
@@ -1061,6 +1070,7 @@ struct Kernel : elab::ExprEval {
   // ---- specify.cpp, sdf.cpp ----
   std::vector<TimingCheckRt> timingChecks;
   std::vector<PathRt> paths;
+  bool negativeTiming = false;   // --negative-timing (15.5.1)
   std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   struct PulseStyle {
     bool onDetect = false, showCancelled = false;   // 14.6.4
@@ -1075,6 +1085,16 @@ struct Kernel : elab::ExprEval {
   void activePaths(uint32_t port, std::vector<uint32_t>& active);
   bool pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit from, Bit to, uint64_t& at, uint32_t& chosen, uint64_t& delay);
   void evalPath(uint32_t assign, const LogicVec& v);
+  void evalLoad(uint32_t assign, const LogicVec& v);
+  bool within(uint32_t scope, uint32_t outer) const {   // `scope` is `outer` or lies in it
+    for (; scope != kNone32 && scope != 0; scope = scopes[scope].parent)
+      if (scope == outer) return true;
+    return false;
+  }
+  template <class Choose> void sendDelayed(uint32_t assign, const LogicVec& v, PulseStyle style, Choose&& choose);
+  void setPathLimits(PathRt& p, uint64_t reject, uint64_t error) { p.limits.assign(12, reject), p.limits.insert(p.limits.end(), 12, error); }
+  void splitPath(uint32_t id);
+  void negativeTimingDelays(size_t first, size_t last);
   void drivePath(const Event& ev);
   bool timingCondTrue(const TimingCond& c);
   void timingEvent(uint32_t id);

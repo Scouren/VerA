@@ -9,6 +9,9 @@
 //   dig-soc     N systems of one processor, a memory and eleven different peripherals (use N = 1)
 //   dig-small   N chains of tiny modules (flip-flop with enable, multiplexer, inverter), mostly idle
 //
+// `dig-obs-<kind>`: the bench reads q after every cycle, as a test bench does (sel = 0);
+// `dig-drv-<kind>`: and moves sel on before every edge.
+//
 // All are plain synthesisable Verilog-2005 with one clock and a synchronous reset, and nothing
 // they print depends on an x or z, so any simulator can run them, two-state ones included:
 //
@@ -22,8 +25,12 @@
 namespace vams::bench {
 namespace {
 
-std::string design(const char* parts, const std::string& module, size_t n, size_t cycles) {
+enum class Bench { Free, Watched, Driven };
+std::string design(const char* parts, const std::string& module, size_t n, size_t cycles, Bench bench) {
   std::string s = std::to_string(n), c = std::to_string(cycles);
+  const std::string loop = bench == Bench::Free      ? "    repeat (C) begin #5 clk = 1; #5 clk = 0; end\n    sum = 0;\n"
+                           : bench == Bench::Watched ? "    sum = 0;\n    repeat (C) begin #5 clk = 1; #5 clk = 0; sum = {sum[30:0], sum[31]} ^ q; end\n"
+                                                     : "    sum = 0;\n    repeat (C) begin #5 clk = 1; #5 clk = 0; sum = {sum[30:0], sum[31]} ^ q; sel = sel + 1 < N ? sel + 1 : 0; end\n";
   return parts +
          ("module bench #(parameter N = " + s + ")(input clk, input rst, input [31:0] sel, output [31:0] q);\n"
           "  wire [31:0] out [0:N-1];\n  genvar i;\n"
@@ -34,8 +41,7 @@ std::string design(const char* parts, const std::string& module, size_t n, size_
           "  reg clk, rst;\n  reg [31:0] sel, sum;\n  wire [31:0] q;\n  integer k;\n"
           "  bench #(.N(N)) dut(.clk(clk), .rst(rst), .sel(sel), .q(q));\n"
           "  initial begin\n    clk = 0; rst = 1; sel = 0;\n"
-          "    repeat (4) begin #5 clk = 1; #5 clk = 0; end\n    rst = 0;\n"
-          "    repeat (C) begin #5 clk = 1; #5 clk = 0; end\n    sum = 0;\n"
+          "    repeat (4) begin #5 clk = 1; #5 clk = 0; end\n    rst = 0;\n" + loop +
           "    for (k = 0; k < N; k = k + 1) begin\n      sel = k;\n      #1 sum = {sum[30:0], sum[31]} ^ q;\n    end\n"
           "    $display(\"%h\", sum);\n    $finish;\n  end\nendmodule\n");
 }
@@ -406,12 +412,14 @@ std::string digitalSource(const std::string& spec) {
   size_t a = spec.find(':'), b = a == std::string::npos ? a : spec.find(':', a + 1);
   std::string kind = spec.substr(0, a);
   size_t n = a == std::string::npos ? 64 : std::stoul(spec.substr(a + 1)), cycles = b == std::string::npos ? 2000 : std::stoul(spec.substr(b + 1));
-  if (kind == "dig-lfsr") return design(kLfsr, "lfsr", n, cycles);
-  if (kind == "dig-cpu") return design(kCpu, "cpu", n, cycles);
-  if (kind == "dig-fifo") return design(kFifo, "lane", n, cycles);
-  if (kind == "dig-gates") return design(kGates, "acc16", n, cycles);
-  if (kind == "dig-soc") return design(kSoc, "soc", n, cycles);
-  if (kind == "dig-small") return design(kSmall, "chain", n, cycles);
+  Bench bench = Bench::Free;
+  if (kind.starts_with("dig-obs-")) bench = Bench::Watched, kind.erase(4, 4);
+  else if (kind.starts_with("dig-drv-")) bench = Bench::Driven, kind.erase(4, 4);
+  const struct {
+    const char *kind, *text, *cell;
+  } designs[] = {{"dig-lfsr", kLfsr, "lfsr"}, {"dig-cpu", kCpu, "cpu"}, {"dig-fifo", kFifo, "lane"}, {"dig-gates", kGates, "acc16"}, {"dig-soc", kSoc, "soc"}, {"dig-small", kSmall, "chain"}};
+  for (const auto& d : designs)
+    if (kind == d.kind) return design(d.text, d.cell, n, cycles, bench);
   return {};
 }
 

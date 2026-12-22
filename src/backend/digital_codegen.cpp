@@ -1506,7 +1506,10 @@ struct Gen {
           LLVMTypeRef params2[] = {x.ptr, x.ptr, x.i64, x.i64}, ty = LLVMFunctionType(x.voidTy, params2, 4, 0);
           LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_repeat_begin");
           if (!f) f = LLVMAddFunction(x.mod, "vd_repeat_begin", ty);
-          LLVMValueRef args[] = {h, th, img.exprs[in.b].isSigned() ? sext(v.a, img.exprs[in.b].width) : v.a, v.b};
+          LLVMValueRef n = v.a;
+          if (img.exprs[in.b].isSigned()) n = sext(v.a, img.exprs[in.b].width);
+          else if (img.exprs[in.b].width == 64) n = sel(LLVMBuildICmp(B(), LLVMIntSLT, n, c64(0), ""), c64(INT64_MAX), n);   // as evalInt
+          LLVMValueRef args[] = {h, th, n, v.b};
           LLVMBuildCall2(B(), ty, f, args, 4, "");
           cont(i + 1, target(i + 1), false);
           ++compiledInstrs;

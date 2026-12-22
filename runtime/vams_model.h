@@ -442,7 +442,8 @@ typedef struct vams_contract {
 /* ABI 14: the node form as GPU kernels (vamsc --gpu=..., docs/gpu/README.md). An image is data for the
  * vendor's loader: PTX text (NUL-terminated; cuModuleLoadData) or an HSA code object
  * (hipModuleLoadData). Its kernels, by name, each launched over a one-dimensional grid of at least
- * n threads; thread i evaluates instance i, threads from n on do nothing:
+ * n threads, in blocks (work groups) of at most 256; thread i evaluates instance i, threads from n
+ * on do nothing:
  *   eval_nodes(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const uint32_t* card,
  *              double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
  *              const double* prev, double* next, uint32_t* status)

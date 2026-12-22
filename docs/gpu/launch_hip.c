@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
   void *status = upload(b.status, b.n * sizeof(uint32_t)), *none = NULL;
   uint64_t cards = CARDS;
   double abstime = 0.0;
-  const unsigned block = 256;   /* any size: threads from n on do nothing */
+  const unsigned block = 256;   /* at most 256; threads from n on do nothing */
   if (image->setup) {
     ok(hipModuleGetFunction(&setup, module, image->setup), image->setup);
     void* args[] = {&cards, &b.stride, &P, &b.T, &cache};

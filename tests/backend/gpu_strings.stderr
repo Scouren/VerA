@@ -1,0 +1,6 @@
+error[VA0905]: module `gpu_strings` cannot be a GPU kernel: it uses `$sformat`
+  --> tests/backend/gpu_strings.va:13:26
+   |
+13 |     if (V(a, c) > 0) s = {s, "c"};   //~ ERROR VA0905
+   |                          ^^^^^^^ needs the run-time library, which a GPU does not have
+

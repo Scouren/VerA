@@ -66,6 +66,16 @@ void initGpuTargets() {
       LLVMInitializeAMDGPUTarget();
       LLVMInitializeAMDGPUTargetMC();
       LLVMInitializeAMDGPUAsmPrinter();
+      // On straight-line kernels with all 256 registers the basic allocator is two to four times
+      // faster than the greedy one and spills less (docs/notes/gpu.md). The option is the AMDGPU
+      // target's own; no other target reads it.
+      unsigned major = 0, minor = 0, patch = 0;
+      LLVMGetVersion(&major, &minor, &patch);
+      const char* own = std::getenv("VAMSC_LLVM_ARGS");
+      if (major <= 20 && !(own && std::strstr(own, "vgpr-regalloc"))) {   // a name LLVM does not know would end the process
+        const char* args[] = {"vamsc", "-vgpr-regalloc=basic"};
+        LLVMParseCommandLineOptions(2, args, nullptr);
+      }
     }
   });
 }
@@ -114,6 +124,9 @@ class ImageBuilder {
       const std::string_view name(text, length);
       if (LLVMGetFirstBasicBlock(f)) {
         if (std::ranges::find(entries_, f) == entries_.end()) LLVMSetLinkage(f, LLVMInternalLinkage);
+        // At most 256 threads in a work group (vams_gpu_image). Unsaid, LLVM allows for 1,024, and to
+        // fit those gives each thread 64 of the 256 vector registers: a compact model spills hundreds.
+        if (kind_ == GpuTarget::Amdgcn) x.attr(f, "amdgpu-flat-work-group-size", "1,256");
       } else if (!name.starts_with("llvm.") && LLVMGetFirstUse(f)) {
         missing += (missing.empty() ? "`" : ", `") + std::string(name) + "`";
       }
@@ -339,7 +352,8 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
         if (!o.skipSysTasks) add("`" + std::string(kSysTasks[inst.a].spelling) + "`", origin);
         break;
       case AOp::CallOp:
-        if (static_cast<Builtin>(inst.a) != Builtin::Ddx) add("`" + std::string(info(static_cast<Builtin>(inst.a)).spelling) + "`", origin);
+        // (ScanItem is a part of the $sscanf, $fscanf or $fgets before it, which is named)
+        if (static_cast<Builtin>(inst.a) != Builtin::Ddx && static_cast<Builtin>(inst.a) != Builtin::ScanItem) add("`" + std::string(info(static_cast<Builtin>(inst.a)).spelling) + "`", origin);
         break;
       case AOp::CallN:
         if (cfgCallNeedsEnv(static_cast<Builtin>(inst.a))) add("`" + std::string(info(static_cast<Builtin>(inst.a)).spelling) + "`", origin);
@@ -351,9 +365,14 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
   if (std::string gap = cfgKernelGap(m, o.skipSysTasks); !gap.empty()) add(gap, 0);
   (void)strings;
   // What is left of strings (a comparison, a variable): the texts of system tasks are named above.
-  for (size_t i = 0; i < m.body.insts.size() && gaps.empty(); ++i)
-    if (m.body.insts[i].type == Type::String && static_cast<AOp>(m.body.insts[i].op) != AOp::Const && static_cast<AOp>(m.body.insts[i].op) != AOp::Arg)
-      add("a string value", i < m.body.origin.size() ? m.body.origin[i] : 0);
+  for (size_t i = 0; i < m.body.insts.size() && gaps.empty(); ++i) {
+    const ir::Inst& inst = m.body.insts[i];
+    const AOp op = static_cast<AOp>(inst.op);
+    const uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
+    const bool compares = op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt || op == AOp::CmpGe;
+    if (compares && m.body.insts[inst.a].type == Type::String) add("a comparison of strings", origin);
+    else if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg) add("a string value", origin);
+  }
   return gaps;
 }
 

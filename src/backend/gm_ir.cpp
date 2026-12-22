@@ -379,7 +379,7 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
 // A function with many math calls keeps them as calls: inlined, they gained nothing there
 // (docs/notes/mathlib.md) and took a third of the compile time.
 void limitMathInlining(Unit& x) {
-  constexpr size_t kInlinedCalls = 64;
+  const size_t kInlinedCalls = x.target.gpu ? 16 : 64;   // a GPU target inlines far larger functions than a CPU's
   std::vector<LLVMValueRef> calls;
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
     calls.clear();

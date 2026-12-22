@@ -8,12 +8,12 @@
 config main;
   design work.top;
   default liblist A;
-  instance other.u liblist A;               //~ ERROR VA0813
-  instance top.u.v.w liblist A;             //~ WARNING VA0815
-  cell x.y.z use A.leaf;                    //~ ERROR VA0813
+  instance other.u liblist A;               //~ ERROR VA0818
+  instance top.u.v.w liblist A;             //~ WARN VA0815
+  cell x.y.z use A.leaf;                    //~ ERROR VA0818
   cell mid use C.sub;
   instance top.m.x liblist B;               //~ ERROR VA0813
-  cell leaf use Nowhere.leaf;               //~ ERROR VA0813
+  cell leaf use Nowhere.leaf;               //~ ERROR VA0818
   instance top.a use A.nothing;
   instance top.b use A.leaf:config;
   instance top.c use two;
@@ -30,4 +30,4 @@ module top;
 endmodule
 module special; endmodule
 module twice; endmodule
-module twice; endmodule                     //~ WARNING VA0815
+module twice; endmodule                     //~ WARN VA0815

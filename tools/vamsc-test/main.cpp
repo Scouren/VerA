@@ -1518,7 +1518,13 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       if (a.starts_with("--emit")) compileOnly = true;
       if (a == "--param" && i + 1 < t.args.size()) params += " " + quote(a) + " " + quote(t.args[++i]);
       else if (a.starts_with("--param=")) params += " " + quote(a);
-      else if (a != "--run" && !a.starts_with("--vpi") && !a.starts_with("--stop-after") && !a.starts_with("--dump")) common += " " + quote(a);
+      else if (a != "--run" && !a.starts_with("--vpi") && !a.starts_with("--stop-after") && !a.starts_with("--dump")) {
+        // A path of the tree is written from the root; the two runs have their own directories.
+        size_t eq = a.starts_with("-") ? a.find('=') + 1 : 0;
+        std::error_code ec;
+        bool path = a.find('/', eq) != std::string::npos && fs::exists(root / a.substr(eq), ec);
+        common += " " + quote(path ? a.substr(0, eq) + (root / a.substr(eq)).string() : a);
+      }
     }
     if (compileOnly) {
       ++skipped;

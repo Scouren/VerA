@@ -61,7 +61,7 @@ bool Elaborator::cellRef(uint32_t n, Symbol& lib, Symbol& cell) {
   uint32_t l = unwrap(ast.lhs(NodeId(n)));
   lib = tokSym(ast.mainToken(NodeId(l)));
   if (kind(l) != NodeKind::Member) return true;
-  err(DiagId::DigInstanceRule, n).arg(shown(pathOf(*this, n))).arg("a cell is written `cell` or `library.cell` (IEEE 1364-2005 13.1.1)");
+  err(DiagId::DigConfigRule, n).arg(shown(pathOf(*this, n))).arg("a cell is written `cell` or `library.cell` (IEEE 1364-2005 13.1.1)");
   return false;
 }
 
@@ -73,7 +73,7 @@ void Elaborator::collectConfig(uint32_t node) {
   bool sawDefault = false;
   auto libOk = [&](Symbol lib, uint32_t at) {
     if (lib.v == 0 || libraryDeclared(lib)) return;
-    err(DiagId::DigInstanceRule, at).arg(symText(lib)).arg(elabOptions.libraryMap
+    err(DiagId::DigConfigRule, at).arg(symText(lib)).arg(elabOptions.libraryMap
         ? "the library map declares no library of this name (IEEE 1364-2005 13.2.1)"
         : "no library map declares this library: without one every cell is in library `work` (IEEE 1364-2005 13.2.1)");
   };
@@ -112,7 +112,7 @@ void Elaborator::collectConfig(uint32_t node) {
         }
       } else if (kind(p) == NodeKind::ConfigUse) {
         if (r.kind == 0) {
-          err(DiagId::DigInstanceRule, p).arg(symText(c.name)).arg("a default clause pairs with `liblist`, not with `use` (IEEE 1364-2005 13.3.1.2)");
+          err(DiagId::DigConfigRule, p).arg(symText(c.name)).arg("a default clause pairs with `liblist`, not with `use` (IEEE 1364-2005 13.3.1.2)");
           continue;
         }
         if (!cellRef(ast.lhs(NodeId(p)), r.useLib, r.useCell)) continue;
@@ -122,17 +122,17 @@ void Elaborator::collectConfig(uint32_t node) {
       }
     }
     if (r.kind == 0) {
-      if (sawDefault) err(DiagId::DigInstanceRule, ch).arg(symText(c.name)).arg("a configuration has at most one default liblist (IEEE 1364-2005 13.3.1.2: more than one default clause)");
+      if (sawDefault) err(DiagId::DigConfigRule, ch).arg(symText(c.name)).arg("a configuration has at most one default liblist (IEEE 1364-2005 13.3.1.2: more than one default clause)");
       sawDefault = true;
     }
     if (r.kind == 1 && !c.design.empty()) {
       std::string_view top = std::string_view(r.path).substr(0, r.path.find(kSep));
       r.matched = std::ranges::none_of(c.design, [&](Symbol s) { return symText(s) == top; });   // reported here
       if (r.matched)
-        err(DiagId::DigInstanceRule, parts[0]).arg(shown(r.path)).arg("the name in an instance clause starts at a cell of the design statement, and `" + std::string(top) + "` is none (IEEE 1364-2005 13.3.1.3)");
+        err(DiagId::DigConfigRule, parts[0]).arg(shown(r.path)).arg("the name in an instance clause starts at a cell of the design statement, and `" + std::string(top) + "` is none (IEEE 1364-2005 13.3.1.3)");
     }
     if (r.kind == 2 && r.lib.v != 0 && r.liblist)
-      err(DiagId::DigInstanceRule, ch).arg(symText(c.name)).arg("a cell clause with a library name takes `use`, not a liblist: the library name is already given (IEEE 1364-2005 13.3.1.4)");
+      err(DiagId::DigConfigRule, ch).arg(symText(c.name)).arg("a cell clause with a library name takes `use`, not a liblist: the library name is already given (IEEE 1364-2005 13.3.1.4)");
     c.rules.push_back(std::move(r));
   }
   // 13.3.2: below an instance bound to another configuration, that configuration's rules

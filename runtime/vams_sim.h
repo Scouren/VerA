@@ -194,6 +194,8 @@ typedef struct vams_outcome {
   uint8_t finish, stop, fatal; /* $finish, $stop were called; fatal: $fatal's exit status (1, or 2 for $fatal(2, ...)), 0 if not called */
   uint8_t discontinuity;       /* $discontinuity was called */
   uint8_t veto;                /* $discontinuity with a negative degree: this iterate is not a solution */
+  uint8_t unknown;             /* a digital value with x or z bits was used (LRM 7.3.2) */
+  uint8_t no_run;              /* finish was called in an analog initial block (LRM 9.7.1) */
   uint32_t errors;             /* number of $error calls */
   double bound_step;           /* smallest $bound_step argument; +inf if none */
 } vams_outcome;

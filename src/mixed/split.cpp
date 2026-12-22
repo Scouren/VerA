@@ -126,6 +126,7 @@ struct ModuleInfo {
   uint32_t headerSemi = 0, endTok = 0;
   std::vector<std::string> ports;          // in the order of the header
   std::unordered_set<std::string> analogFunctions, digitalFunctions;
+  std::unordered_map<std::string, std::vector<bool>> writes;   // task or function -> which arguments it assigns (output, inout)
   struct Leaf {
     uint32_t node, a, b;   // an item inside a generate construct and its tokens
     uint32_t scope = 0;    // the generate block it is in (its node; the item itself where it is written without begin-end), 0: the module's own scope
@@ -428,6 +429,20 @@ struct Splitter {
   static std::pair<std::string, std::string> splitRead(const std::string& name) {
     return name.ends_with(kAtEvent) ? std::pair(name.substr(0, name.size() - kAtEvent.size()), std::string(kAtEvent)) : std::pair(name, std::string());
   }
+  void markAssigned(DeclInfo* d, char ctx) {
+    if (!d) return;
+    (ctx == 'A' ? d->assignedA : d->assignedD) = true;
+    if (ctx == 'A' && eventDepth == 0) d->assignedAFree = true;
+  }
+  // A call assigns its output and inout arguments (LRM 4.7.2.3, IEEE 1364-2005 10.2.2), a
+  // system function its seed or its target.
+  static bool assignsArgument(const ModuleInfo& m, const std::string& callee, uint32_t index) {
+    if (auto w = m.writes.find(callee); w != m.writes.end()) return index < w->second.size() && w->second[index];
+    auto is = [&](std::initializer_list<std::string_view> names) { return std::ranges::any_of(names, [&](std::string_view n) { return callee.starts_with(n); }); };
+    if (is({"$random", "$arandom", "$dist_", "$rdist_", "$fgets", "$fread", "$swrite", "$sformat"})) return index == 0;
+    if (is({"$ferror", "$value$plusargs", "$readmem"})) return index == 1;
+    return is({"$fscanf", "$sscanf"}) && index >= 2;
+  }
   // Analog context (`ctx` 'A') or digital ('D'): records reads and writes.
   using Visit = std::function<void(uint32_t node)>;
   void walk(ModuleInfo& m, uint32_t n, char ctx, const Visit* onExpr = nullptr) {
@@ -465,8 +480,7 @@ struct Splitter {
         lvalues(lhs(n), targets);
         for (uint32_t t : targets)
           if (DeclInfo* d = find(m, t)) {
-            (ctx == 'A' ? d->assignedA : d->assignedD) = true;
-            if (ctx == 'A' && eventDepth == 0) d->assignedAFree = true;
+            markAssigned(d, ctx);
             if (onExpr && ctx == 'A') (*onExpr)(n);
           }
         // indices of the target are reads
@@ -486,7 +500,15 @@ struct Splitter {
       case NodeKind::Call: {
         if (onExpr) (*onExpr)(n);
         if (isAccess(n)) return;   // the arguments name nets and branches
-        for (uint32_t ch : list(n)) walk(m, ch, ctx, onExpr);
+        uint32_t index = 0;
+        for (uint32_t ch : list(n)) {
+          if (assignsArgument(m, text(mainTok(n)), index++)) {
+            std::vector<uint32_t> targets;
+            lvalues(ch, targets);
+            for (uint32_t t : targets) markAssigned(find(m, t), ctx);
+          }
+          walk(m, ch, ctx, onExpr);
+        }
         return;
       }
       case NodeKind::EventControl:
@@ -695,6 +717,11 @@ struct Splitter {
         for (uint32_t g : list(u))
           if (kind(g) == NodeKind::Modifier && ts.kind(mainTok(g)) == TK::KwAnalog) analogFn = true;
         if (!analogFn && k == NodeKind::TaskDecl) m.digital = true;
+        std::vector<bool>& outs = m.writes[text(mainTok(u))];
+        for (uint32_t g : list(u))
+          if (kind(unwrap(g)) == NodeKind::PortDecl)
+            for (uint32_t arg : list(unwrap(g)))
+              if (kind(arg) == NodeKind::Ident || kind(arg) == NodeKind::Declarator) outs.push_back(ts.kind(mainTok(unwrap(g))) != TK::KwInput);
         if (analogFn) m.analogFunctions.insert(text(mainTok(u)));
         else if (k == NodeKind::FunctionDecl) m.digitalFunctions.insert(text(mainTok(u)));
       }

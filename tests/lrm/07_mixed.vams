@@ -403,3 +403,21 @@ connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter 
 connectrules r; connect d2a; endconnectrules
 module src(o); output [2:0] o; ddiscrete [2:0] o; reg [2:0] o; initial begin o=5; #5 o=2; end endmodule
 module m(p); inout p; electrical p; electrical [0:3] w; src v({w[1:2],w[0]}); analog begin V(p)<+0; if($abstime>1n&&$abstime<4.9n) begin `C("w1",V(w[1]),1,1e-9) `C("w2",V(w[2]),0,1e-9) `C("w0",V(w[0]),1,1e-9) end end endmodule
+
+//= rej_var_both_output reject VA1401
+module m(p); inout p; electrical p; real s, d; analog function real grab; input x; output y; real x, y; begin y=x; grab=x; end endfunction
+initial s=1.25; analog begin d=grab(V(p),s); I(p)<+s+d; end endmodule
+
+//= rej_var_both_task reject VA1401
+module m(p); inout p; electrical p; real s; task t; input a; output b; real a, b; b=a; endtask
+initial t(1.0,s); analog begin s=V(p); I(p)<+s; end endmodule
+
+//= rej_var_both_seed reject VA1401
+module m(p); inout p; electrical p; integer s; initial s=3; analog I(p)<+$rdist_normal(s,0,1); endmodule
+
+//= task_output ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real s; task t; input a; output b; real a, b; b=2*a; endtask
+initial begin s=1; #1 t(3.0,s); end analog begin V(p)<+s; if ($abstime==0) `C("s0",s,1,0) if ($abstime>1.5n) `C("s1",s,6,0) end endmodule

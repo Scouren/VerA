@@ -117,6 +117,7 @@ bool callNNeedsEnv(Builtin b) {
     case Builtin::SimparamStr:
     case Builtin::ParamGiven:
     case Builtin::PortConnected:
+    case Builtin::KnownBits:   // an x or z bit read is an error of the run (LRM 7.3.2)
     case Builtin::AnalogInitial: return true;
     default: return false;
   }

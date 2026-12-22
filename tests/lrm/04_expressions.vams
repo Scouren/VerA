@@ -172,14 +172,14 @@ module m(q); inout q; electrical q; parameter integer s=1; analog if (s>0 && ana
 //= rej_op_tern reject VA0310 -x verilog-a
 module m(q); inout q; electrical q; analog I(q) <+ V(q)>1 ? ddt(V(q)) : 0; endmodule
 
-//= rej_op_while reject VA0625 -x verilog-a
-module m(q); inout q; electrical q; integer i; analog begin i=0; while (i<2) begin i=i+1; I(q) <+ ddt(V(q)); end end endmodule
+//= rej_op_while reject VA0310 -x verilog-a
+module m(q); inout q; electrical q; integer i; real x; analog begin i=0; while (i<2) begin i=i+1; x = ddt(V(q)); end I(q) <+ x; end endmodule
 
-//= rej_op_for reject VA0625 -x verilog-a
-module m(q); inout q; electrical q; integer i; analog begin for(i=0;i<2;i=i+1) I(q) <+ ddt(V(q)); end endmodule
+//= rej_op_for reject VA0310 -x verilog-a
+module m(q); inout q; electrical q; integer i; real x; analog begin for(i=0;i<2;i=i+1) x = ddt(V(q)); I(q) <+ x; end endmodule
 
-//= rej_op_repeat reject VA0625 -x verilog-a
-module m(q); inout q; electrical q; integer i; analog begin repeat(2) I(q) <+ ddt(V(q)); end endmodule
+//= rej_op_repeat reject VA0310 -x verilog-a
+module m(q); inout q; electrical q; integer i; real x; analog begin repeat(2) x = ddt(V(q)); I(q) <+ x; end endmodule
 
 //= rej_op_event reject VA0625 -x verilog-a
 module m(q); inout q; electrical q; real x; analog begin @(initial_step) x = ddt(V(q)); end endmodule

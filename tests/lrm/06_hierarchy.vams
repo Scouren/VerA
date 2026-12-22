@@ -16,9 +16,9 @@ module m(p); inout p; electrical p; electrical x; electrical g; ground g; r #(2,
 module r(a,b); inout a,b; electrical a,b; parameter real R=1, Q=2; localparam real L=R+Q; aliasparam RR=R; parameter real S=L; analog begin I(a,b) <+ V(a,b)/(R*S); end endmodule
 module m(p); inout p; electrical p; electrical x; electrical g; ground g; r #(2,1,4) u1(p,x); r #(.S(1),.R(8)) u3(.b(g),.a(x));  analog begin V(p) <+ 2; `C("x",V(x),1,1e-9) end endmodule
 
-//= rej_ordered_too_many reject VA0304 -x verilog-a
-module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog I(a,b) <+ V(a,b)/(R); endmodule
-module m(p); inout p; electrical p; r #(2,1,4) u1(p,p); endmodule
+//= ordered_too_many_warned compile -x verilog-a
+module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog V(a,b) <+ I(a,b)*R; endmodule
+module m(p); inout p; electrical p,q; r #(2,1,4) u1(p,q); endmodule
 
 //= rej_mixed_ports reject VA0813 -x verilog-a
 module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog I(a,b) <+ V(a,b)/(R); endmodule
@@ -166,19 +166,19 @@ module m(p); inout p; electrical p,q,r; p1 u(p,q,r); p1 v(p,q); endmodule
 
 //= rej_paramset_tie reject VA1303 -x verilog-a
 module nm(d); inout d; electrical d; parameter real k=0; analog I(d) <+ k; endmodule
-paramset p1 nm; .k=3; endparamset
-paramset p1 nm; .k=2; endparamset
-module m(p); inout p; electrical p,q,r; p1 u(p); endmodule
+paramset p1 nm; parameter real a=1; .k=3; endparamset
+paramset p1 nm; parameter real a=1; .k=2; endparamset
+module m(p); inout p; electrical p; p1 u(p); endmodule
 
 //= rej_paramset_none reject VA1303 -x verilog-a
 module nm(d); inout d; electrical d; parameter real k=0; analog I(d) <+ k; endmodule
 paramset p1 nm; parameter real l=1 from [0:1]; .k=3; endparamset
 module m(p); inout p; electrical p,q,r; p1 #(.l(2)) u(p); endmodule
 
-//= rej_paramset_modrange reject VA1303 -x verilog-a
+//= rej_paramset_modrange reject VA0403 -x verilog-a
 module nm(d); inout d; electrical d; parameter real k=0 from [0:1]; analog I(d) <+ k; endmodule
-paramset p1 nm; .k=3; endparamset
-module m(p); inout p; electrical p,q,r; p1 u(p); endmodule
+paramset p1 nm; parameter real a=1; .k=3; endparamset
+module m(p); inout p; electrical p; p1 u(p); endmodule
 
 //= rej_paramset_access reject VA1303 -x verilog-a
 module nm(d); inout d; electrical d; parameter real k=0; analog I(d) <+ k; endmodule

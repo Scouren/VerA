@@ -344,6 +344,8 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.fatal = ctx->fatal ? ctx->fatalCode : 0;
   o.discontinuity = ctx->discontinuity;
   o.veto = ctx->veto;
+  o.unknown = ctx->unknownRead;
+  o.no_run = ctx->initialStop;
   o.errors = ctx->errors;
   o.bound_step = ctx->boundStep;
   return o;

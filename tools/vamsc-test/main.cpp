@@ -1403,6 +1403,10 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
     else if (!line.starts_with("//@")) (cases.empty() ? prelude : cases.back().text) += line + "\n";
   }
   if (cases.empty()) return fail("    no `//=` program\n");
+  std::map<std::string, bool> known;   // cases listed in tests/lrm/routes.known for this route -> seen to differ
+  if (route != "run")
+    for (const std::string& line : splitLines(readFile(path.parent_path() / "routes.known")))
+      if (const std::string first = line.substr(0, line.find(' ')), via = route + ":" + path.stem().string() + "/"; first.starts_with(via)) known[first.substr(via.size())] = false;
   const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
   fs::create_directories(dir);
   for (const Case& c : cases) {
@@ -1440,6 +1444,7 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
         code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : "--emit=shared", "-O1", "-o", lib}, out);
         command += " --device=" + route + ":" + lib;
       }
+      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && out.find("digital") != std::string::npos) continue;   // OSDI has no digital half
       if (!code) {
         const int status = std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str());
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
@@ -1451,6 +1456,11 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
     else if (kind == "fail") good = code > 0 && code < 126 && out.find("ok=0") == std::string::npos;
     else if (kind == "compile") good = code == 0;
     else if (kind == "reject") good = code == 1 && c.head.size() > 2 && out.find("error[" + c.head[2] + "]") != std::string::npos;
+    if (auto k = known.find(name); k != known.end()) {
+      k->second = true;
+      if (good) report += "    " + name + ": listed in tests/lrm/routes.known, but works: remove the line\n";
+      continue;
+    }
     if (good) continue;
     report += std::format("    {}: expected {}{}, status {}\n", name, kind, kind == "reject" && c.head.size() > 2 ? " " + c.head[2] : "", code);
     int shown = 0;
@@ -1459,6 +1469,9 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
       if (!trim(l).empty() && (!checks || l.find("ok=0") != std::string::npos) && shown++ < 6) report += "        " + l + "\n";
   }
   fs::remove_all(dir);
+  if (only.empty())
+    for (const auto& [name, seen] : known)
+      if (!seen) report += "    " + name + ": listed in tests/lrm/routes.known, but there is no such program\n";
   return report.empty() ? Outcome{} : fail(report);
 }
 

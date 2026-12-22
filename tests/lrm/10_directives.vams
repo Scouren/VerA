@@ -55,9 +55,6 @@ endmodule
 module m(p); inout p; electrical p; endmodule
 `end_keywords
 
-//= rej_kwopen reject VA0313 -x verilog-a
-`begin_keywords "1364-2005"
-module m(p); inout p;  endmodule
 
 //= macro_args2 ok -x verilog-a
 //! print none

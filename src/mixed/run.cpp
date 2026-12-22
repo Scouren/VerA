@@ -80,7 +80,7 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
       const int64_t sign = down ? 1 : -1;
       l.first = o.range.right + sign * l.first, l.last = o.range.right + sign * l.last;
       l.offsets = 0;
-    } else if (!l.select && l.plane < 3 && o.width > 32 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
+    } else if (!l.select && l.plane < 3 && o.width > 31 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
       diags.report(DiagId::MixedRule, DiagSpan::token(o.declTok)).arg("the analog context reads `" + name + "`, a discrete bit grouping of " + std::to_string(o.width) + " bits, wider than 31 bits (LRM 7.3.2)");
     }
   }
@@ -169,15 +169,18 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
       links.inputs.push_back(l);
-    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod31`: 31 bits from offset 31; `$mxob...`: their x and z bits
+    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits
       const std::string_view at = std::string_view(base).substr(so + 4);
       l.plane = at.starts_with('b') ? 2 : 0;
       l.offsets = at.substr(l.plane ? 1 : 0).starts_with('d') ? 1 : -1;
       l.select = true;
       l.sig = sig(path, base.substr(0, so));
-      l.last = std::strtoll(at.data() + (l.plane ? 2 : 1), nullptr, 10);
-      l.first = l.last + 30;
-      links.inputs.push_back(l);
+      for (uint32_t j = 0; j < mv.count; ++j) {
+        l.cell = mv.first + j;
+        l.last = 31 * static_cast<int64_t>(j);
+        l.first = l.last + 30;
+        links.inputs.push_back(l);
+      }
     } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
       std::string range = base.substr(sp + 4);   // `7_4`, or a plane of these bits: `a7_4`, `b7_4`
       if (range.starts_with('a') || range.starts_with('b')) {

@@ -1565,7 +1565,18 @@ struct Splitter {
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
         }
-      rw.insertBefore(m.headerSemi + 1, e.declsA);
+      // The cells behind the parameters their dimensions may use, before the first analog block.
+      uint32_t cellsAt = m.headerSemi + 1;
+      for (const Item& it : items) {
+        if (it.scope != 0) continue;
+        const uint32_t u = unwrap(it.u);
+        if (kind(u) == NodeKind::AnalogBlock) break;
+        if (kind(u) != NodeKind::ParamGroup) continue;
+        uint32_t t = std::max(cellsAt, ast.firstToken(NodeId(u)));
+        while (ts.kind(t) != TK::Semi && t + 1 < ts.size()) ++t;
+        cellsAt = t + 1;
+      }
+      rw.insertBefore(cellsAt, e.declsA);
       for (auto& [scope, in] : scopes) {
         digitalAdds[m.name][scope] = {in.declsD, in.processesD};
         if (scope == 0) continue;
@@ -1931,12 +1942,17 @@ struct Splitter {
             copy(tail, down ? second : first);
             tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
           }
-          for (int low = 0; low < 4 * 31; low += 31)   // beyond 124 bits: x, an error of the run
-            for (const char* plane : {"", "b"}) {
-              const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + std::to_string(low) + atEvent();
-              if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-              tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
+          for (const char* plane : {"", "b"}) {   // arrays of cells, 31 bits each: `integer d$mxod[0:(left - right)/31];`
+            const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + atEvent();
+            if (e.selectCells.insert(cell).second) {
+              e.declsA.insert(e.declsA.end(), {rw.kw(TK::KwInteger), rw.ident(cell), rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.punct(TK::LParen)});
+              copy(e.declsA, down ? lhs(range) : rhs(range));
+              e.declsA.push_back(rw.punct(TK::Minus));
+              copy(e.declsA, down ? rhs(range) : lhs(range));
+              e.declsA.insert(e.declsA.end(), {rw.punct(TK::RParen), rw.punct(TK::Slash), rw.intLit(31), rw.punct(TK::RBracket), rw.punct(TK::Semi)});
             }
+            tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
+          }
           tail.push_back(rw.punct(TK::RParen));
           rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, head);
           rw.replace(exprEnd(idx) + 1, exprEnd(n), tail);
@@ -2617,7 +2633,7 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
                   o.dump == "llvm-opt" || o.dump == "consts" || o.dump == "items";
   // An executable runs what `--run` runs: always split (backend-digital hook); so does a
   // library built as the testbench sees the source (--testbench-device, backend-lib hook).
-  if (!compiled || o.run || o.emit == EmitKind::Executable || (o.emit == EmitKind::SharedLib && o.codegen.testbenchDevice)) return true;
+  if (!compiled || o.run || o.emit == EmitKind::Executable || ((o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib) && o.codegen.testbenchDevice)) return true;
   Options po = o;
   po.dump.clear();
   po.emit = EmitKind::None;
@@ -2708,14 +2724,14 @@ void split(Compilation& c) {
 bool digitalOnly(Compilation& c) {
   if (!c.mixed || c.mixed->analogModules || c.diags.hasErrors()) return false;
   // An executable runs the digital half alone (src/backend/digital_exe.cpp, backend-digital hook).
-  if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable && c.options.emit != EmitKind::SharedLib)
+  if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable && c.options.emit != EmitKind::SharedLib && c.options.emit != EmitKind::StaticLib)
     c.diags.report(DiagId::Unimplemented).arg("compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
   return true;
 }
 
 bool digitalHalfDropped(const Compilation& c, std::string& why) {
   if (!c.mixed || !c.mixed->digitalBehaviour) return false;
-  if (c.options.emit == EmitKind::Executable || c.options.emit == EmitKind::SharedLib) return false;   // compiled by src/backend/digital_exe.cpp (backend-digital, backend-lib hooks)
+  if (c.options.emit == EmitKind::Executable || c.options.emit == EmitKind::SharedLib || c.options.emit == EmitKind::StaticLib) return false;   // compiled by src/backend/digital_exe.cpp (backend-digital, backend-lib hooks)
   why = "the digital half of a mixed-signal design (it runs with --run)";
   return true;
 }

@@ -807,11 +807,12 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     // (src/backend/digital_exe.cpp, backend-digital hook).
     if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalOnly(*units[0], options, err, err);
     // ... and a shared library of it: one digital model (vams_digital).
-    if (options.emit == EmitKind::SharedLib && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
+    const bool library = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib;
+    if (library && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
     // and that is the executable's top unless --top says otherwise (and the analog half a
     // shared library's digital half links to).
-    const bool libraryMixed = options.emit == EmitKind::SharedLib && n == 1 && mixedWithDigital(*units[0]);
+    const bool libraryMixed = library && n == 1 && mixedWithDigital(*units[0]);
     if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() && units[0]->root.valid()) {
       const Compilation& c = *units[0];
       std::string_view text = c.sm.text(c.root);

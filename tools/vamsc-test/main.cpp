@@ -1369,7 +1369,7 @@ Outcome runIncremental(const fs::path& path) {
 //   compile  no error
 //   reject   the compiler reports CODE as an error
 // `@lin(a,b,n)` stands for n + 1 evenly spaced numbers. `route` is "run", or what a program that
-// runs is built as: "exe", or "lib" or "osdi" for its device with the executable as its simulator.
+// runs is built as: "exe", or "lib", "static" (an archive) or "osdi" for its device with the executable as its simulator.
 std::string expandGrids(const std::string& s) {
   std::string out;
   for (size_t i = 0;;) {
@@ -1447,8 +1447,15 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
       std::string command = (dir / "m").string();
       if (!code && route != "exe") {
         const std::string lib = (dir / ("m." + route)).string();
-        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : "--emit=shared", "-O1", "-o", lib}, out);
-        command += " --device=" + route + ":" + lib;
+        const bool isStatic = route == "static";   // an archive, linked into a library as a host would link it
+        const std::string built = isStatic ? lib + ".a" : lib;
+        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : isStatic ? "--emit=lib" : "--emit=shared", "-O1", "-o", built}, out);
+        if (!code && isStatic) {
+          const std::string at = fs::path(VAMS_VAMSC).parent_path().string();
+          code = std::system(std::format("c++ -shared -o {0} -Wl,--whole-archive {1} -Wl,--no-whole-archive {2}/libvamsdev.a {2}/libvamsdig.a {2}/libvamssim.a -lm > {3}/out.txt 2>&1", lib, built, at, dir.string()).c_str());
+          if (code) out += readFile(dir / "out.txt");
+        }
+        command += " --device=" + std::string(isStatic ? "lib" : route) + ":" + lib;
       }
       if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && out.find("digital") != std::string::npos) continue;   // OSDI has no digital half
       if (!code) {
@@ -1764,7 +1771,7 @@ int main(int argc, char** argv) {
     else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
     else if (a == "--case" && i + 1 < argc) only = argv[++i];
     else {
-      std::cerr << "usage: vamsc-test [--cases run|exe|lib|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
+      std::cerr << "usage: vamsc-test [--cases run|exe|lib|static|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
       return 2;
     }
   }

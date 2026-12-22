@@ -2349,16 +2349,41 @@ class Analyzer {
   // bit outside the vector is x.
   HExprId mixedBits(NodeId n, Ctx& c) {
     ScratchVec<HExprId> a;
+    uint32_t arrays[2] = {kNone32, kNone32};   // `$mx$bit(low, count, d$mxod, d$mxobd)`: the cells of a range that depends on parameters are two arrays
     for (uint32_t id : ast_.list(n)) {
+      if (const Entity* v = a.size() >= 2 && ast_.kind(NodeId(id)) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(NodeId(id)))) : nullptr;
+          v && v->kind == Entity::Var && m_.vars[v->index].isArray && a.size() < 4) {
+        m_.vars[v->index].read = true;
+        arrays[a.size() - 2] = v->index;
+        a.push_back(intImm(0, n));
+        continue;
+      }
       a.push_back(toInt(expr(NodeId(id), c)));
       if (isError(a.back())) return errorExpr(n);
     }
     ConstValue count;
     if (a.size() < 4 || !constValue(a[1], count)) return errorExpr(n);
+    if (count.i < 1 || count.i > 31) {
+      c_.diags.report(DiagId::MixedRule, span(n)).arg("the analog context reads a discrete bit grouping of " + std::to_string(count.i) + " bits: 1 to 31 are legal (LRM 7.3.1, Table 7-1)");
+      return errorExpr(n);
+    }
     auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
     auto imm = [&](int32_t v) { return intImm(v, n); };
     HExprId value, xz;
-    if (a.size() == 4) {
+    if (arrays[0] != kNone32 && arrays[1] != kNone32) {
+      const int32_t bits = 31 * static_cast<int32_t>(m_.vars[arrays[0]].count);
+      for (int32_t k = 0; k < count.i; ++k) {
+        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0];
+        HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(0)), op(HOp::CmpLt, at, imm(bits)));
+        HExprId safe = select(in, at, imm(0), Type::Integer, n), offset = op(HOp::Mod, safe, imm(31));
+        const uint32_t cell = op(HOp::Div, op(HOp::Sub, safe, offset), imm(31)).v;
+        HExprId bit = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[0], cell, n), offset, 1), imm(0), Type::Integer, n);
+        HExprId un = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[1], cell, n), offset, 1), imm(1), Type::Integer, n);
+        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        xz = k ? op(HOp::BitOr, xz, un) : un;
+      }
+      value = ofWidth(value, static_cast<uint32_t>(count.i));
+    } else if (a.size() == 4) {
       const uint32_t width = static_cast<uint32_t>(count.i);
       HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, a[0], imm(0)), op(HOp::CmpLe, a[0], imm(static_cast<int32_t>(32 - width))));
       value = selectBits(n, a[2], a[0], width);

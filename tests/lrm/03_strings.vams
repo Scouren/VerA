@@ -99,5 +99,5 @@ module m; string s; initial s = {s, 8'd65}; endmodule
 module m; integer k[0:2] = '{1,2}; initial k[0] = 1; endmodule
 //= rej_pattern_nest reject VA0814
 module m; integer k[0:1] = '{'{1,2},3}; initial k[0] = 1; endmodule
-//= rej_pattern_scalar reject VA0814 alone -x verilog
+//= rej_pattern_scalar reject VA0628 alone -x verilog
 module m; integer k[0:1] = 5; initial k[0] = 1; endmodule

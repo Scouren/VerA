@@ -13,8 +13,8 @@
 
 #include "vams/base/arena.h"
 #include "vams/base/int_semantics.h"
+#include "vams/base/pair_table.h"
 #include "vams/lower/lower.h"
-
 
 namespace vams {
 namespace {
@@ -688,13 +688,14 @@ struct Lowering {
     return sign > 0 ? d : b.value(AOp::Neg, Type::Real, d, kNone32, kNone32, origin);
   }
 
-  uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) const {
-    for (uint32_t k = 0; k < out.flows.size(); ++k) {
-      if (out.flows[k].port) continue;   // I(<p>) is no branch between nets
-      if (out.flows[k].pos == pos && out.flows[k].neg == neg) return sign = 1.0, k;
-      if (out.flows[k].pos == neg && out.flows[k].neg == pos) return sign = -1.0, k;
-    }
-    return kNone32;
+  // The flow unknown of the branch between two nets (its first, in AmirModule::flows), and
+  // whether it is written the other way round; I(<p>) is no branch between nets.
+  uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) {
+    uint32_t p = flowPairs.find(pos, neg);
+    if (p == PairTable::kNone) return kNone32;
+    uint32_t k = flowOfPair[p];
+    sign = out.flows[k].pos == pos && out.flows[k].neg == neg ? 1.0 : -1.0;
+    return k;
   }
 
   bool readsFlowOf(HExprId e, uint32_t pos, uint32_t neg) const {
@@ -753,13 +754,6 @@ struct Lowering {
       if (x < named.size()) named[x] = br;
     keyOfExpr.assign(h.exprs.size(), kNone32);
     keySign.assign(h.exprs.size(), 1);
-    struct Use {
-      uint32_t pos, neg;
-      uint32_t branch = kNone32;   // the named branch, or kNone32: the unnamed one
-      bool potential = false, flow = false, probed = false;
-      bool implicit = false;   // a flow contribution to it reads its own flow
-    };
-    auto samePair = [](uint32_t p1, uint32_t n1, uint32_t p2, uint32_t n2) { return (p1 == p2 && n1 == n2) || (p1 == n2 && n1 == p2); };
     ArenaVec<uint8_t> isTarget(arena, h.exprs.size(), 0);
     ArenaVec<uint32_t> accesses(arena);   // contribution targets and flow reads
     for (uint32_t s = 0; s < h.stmts.size(); ++s)
@@ -769,55 +763,68 @@ struct Lowering {
       }
     for (uint32_t e = 0; e < h.exprs.size(); ++e)
       if (h.op(HExprId(e)) == HOp::Flow && !isTarget[e]) accesses.push_back(e);
-    // Pairs used by more than one branch.
+    // What accesses each pair of nets: the unnamed branch, one named branch, or several.
     struct Pair {
-      uint32_t pos, neg;
-      std::vector<uint32_t> branches;   // distinct identities (kNone32 = unnamed)
+      bool unnamed = false, unnamedTarget = false, severalNamed = false;
+      uint32_t named = kNone32;      // the first named branch
+      uint32_t firstUse = kNone32;   // its uses, a list
+      bool ambiguous() const { return severalNamed || (unnamed && named != kNone32); }
     };
-    std::vector<Pair> pairs;
+    PairTable pairTable(accesses.size());
+    ArenaVec<Pair> pairs(arena);
+    auto pairOf = [&](uint32_t pos, uint32_t neg) {
+      uint32_t p = pairTable.add(pos, neg);
+      if (p == pairs.size()) pairs.push_back(Pair{});
+      return p;
+    };
     for (uint32_t e : accesses) {
-      HExprId x(e);
-      Pair* found = nullptr;
-      for (Pair& pr : pairs)
-        if (samePair(pr.pos, pr.neg, h.a(x), h.b(x))) found = &pr;
-      if (!found) {
-        pairs.push_back(Pair{h.a(x), h.b(x), {}});
-        found = &pairs.back();
-      }
-      if (std::find(found->branches.begin(), found->branches.end(), named[e]) == found->branches.end()) found->branches.push_back(named[e]);
+      Pair& pr = pairs[pairOf(h.a(HExprId(e)), h.b(HExprId(e)))];
+      if (named[e] == kNone32) pr.unnamed = true, pr.unnamedTarget |= isTarget[e] != 0;
+      else if (pr.named == kNone32) pr.named = named[e];
+      else pr.severalNamed |= pr.named != named[e];
     }
     // An access on nets is an alias of the one named branch over them, unless the module
     // contributes to the nets themselves (then that unnamed branch is a branch of its own).
-    for (Pair& pr : pairs) {
-      bool unnamedTarget = false;
-      uint32_t only = kNone32, namedCount = 0;
-      for (uint32_t br : pr.branches)
-        if (br != kNone32) ++namedCount, only = br;
-      for (uint32_t e : accesses)
-        if (isTarget[e] && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e)))) unnamedTarget = true;
-      if (unnamedTarget || namedCount != 1 || pr.branches.size() != 2) continue;
-      for (uint32_t e = 0; e < h.exprs.size(); ++e)
-        if ((h.op(HExprId(e)) == HOp::Flow || h.op(HExprId(e)) == HOp::Potential) && named[e] == kNone32 && samePair(pr.pos, pr.neg, h.a(HExprId(e)), h.b(HExprId(e))))
-          named[e] = only;
-      pr.branches = {only};
-    }
+    bool aliased = false;
+    for (Pair& pr : pairs)
+      if (pr.unnamed && !pr.unnamedTarget && pr.named != kNone32 && !pr.severalNamed) {
+        pr.unnamed = false;
+        aliased = true;
+      }
+    if (aliased)
+      for (uint32_t e = 0; e < h.exprs.size(); ++e) {
+        HExprId x(e);
+        if ((h.op(x) != HOp::Flow && h.op(x) != HOp::Potential) || named[e] != kNone32) continue;
+        uint32_t p = pairTable.find(h.a(x), h.b(x));
+        if (p != PairTable::kNone && !pairs[p].unnamed && !pairs[p].severalNamed) named[e] = pairs[p].named;
+      }
     auto ambiguous = [&](uint32_t pos, uint32_t neg) {
-      for (const Pair& pr : pairs)
-        if (samePair(pr.pos, pr.neg, pos, neg)) return pr.branches.size() > 1;
-      return false;
+      uint32_t p = pairTable.find(pos, neg);
+      return p != PairTable::kNone && pairs[p].ambiguous();
+    };
+    // The branches the module uses, in order of first use.
+    struct Use {
+      uint32_t pos, neg;
+      uint32_t branch = kNone32;   // the named branch, or kNone32: the unnamed one
+      bool potential = false, flow = false, probed = false;
+      bool implicit = false;       // a flow contribution to it reads its own flow
+      uint32_t next = kNone32;     // the next use of the same pair of nets
     };
     ArenaVec<Use> uses(arena);
     auto use = [&](HExprId x) -> Use& {
-      uint32_t pos = h.a(x), neg = h.b(x);
-      bool keyed = ambiguous(pos, neg);
-      uint32_t br = keyed ? named[x.v] : kNone32;
-      for (Use& u : uses)
-        if (samePair(u.pos, u.neg, pos, neg) && u.branch == br && (keyed || true)) return u;
+      uint32_t p = pairOf(h.a(x), h.b(x));
+      uint32_t br = pairs[p].ambiguous() ? named[x.v] : kNone32;
+      for (uint32_t u = pairs[p].firstUse; u != kNone32; u = uses[u].next)
+        if (uses[u].branch == br) return uses[u];
+      Use added{h.a(x), h.b(x), br};
       if (br != kNone32) {
-        pos = h.branches[br].pos.v;
-        neg = h.branches[br].neg.v;
+        added.pos = h.branches[br].pos.v;
+        added.neg = h.branches[br].neg.v;
+        p = pairOf(added.pos, added.neg);
       }
-      uses.push_back(Use{pos, neg, br});
+      added.next = pairs[p].firstUse;
+      pairs[p].firstUse = uses.size();
+      uses.push_back(added);
       return uses.back();
     };
     for (uint32_t e : accesses) {
@@ -854,6 +861,7 @@ struct Lowering {
       if (unknown) {
         flow = static_cast<uint32_t>(out.flows.size());
         out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
+        if (flowPairs.add(u.pos, u.neg) == flowOfPair.size()) flowOfPair.push_back(flow);
       }
       if (ambiguous(u.pos, u.neg)) {
         keyOfUse[i] = static_cast<uint32_t>(out.keyed.size());
@@ -865,14 +873,16 @@ struct Lowering {
       HExprId x(e);
       if (h.op(x) != HOp::Flow && h.op(x) != HOp::Potential) continue;
       if (!ambiguous(h.a(x), h.b(x))) continue;
-      uint32_t br = named[e];
-      for (size_t i = 0; i < uses.size(); ++i)
-        if (keyOfUse[i] != kNone32 && uses[i].branch == br && samePair(uses[i].pos, uses[i].neg, h.a(x), h.b(x))) {
+      for (uint32_t i = pairs[pairOf(h.a(x), h.b(x))].firstUse; i != kNone32; i = uses[i].next)
+        if (keyOfUse[i] != kNone32 && uses[i].branch == named[e]) {
           keyOfExpr[e] = keyOfUse[i];
           keySign[e] = uses[i].pos == h.a(x) && uses[i].neg == h.b(x) ? 1 : -1;
+          break;
         }
     }
   }
+  PairTable flowPairs;                   // the pairs of nets of a branch with a flow unknown ...
+  ArenaVec<uint32_t> flowOfPair{arena};  // ... and that unknown
   ArenaVec<uint32_t> portFlow{arena};    // per net: the flow unknown of its port branch, or kNone32
   ArenaVec<uint32_t> keyOfExpr{arena};   // per HIR expression: its keyed branch (kNone32: keyed by nets); empty if no pair has one
   ArenaVec<int8_t> keySign{arena};

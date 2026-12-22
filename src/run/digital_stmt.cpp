@@ -912,7 +912,8 @@ void Sim::collapseInputPorts() {
   if (inputCandidates.empty() || vpi || !options.vpi.empty()) return;
   if (const char* e = std::getenv("VAMSC_PORT_COLLAPSE"); e && e[0] == '0') return;
   std::vector<uint8_t> overridden(objects.size(), 0);
-  std::vector<uint32_t> stack, objs;
+  std::vector<uint32_t> stack;
+  bool any = false;
   auto targets = [&](uint32_t lval) {
     stack.assign(1, lval);
     while (!stack.empty()) {
@@ -944,20 +945,16 @@ void Sim::collapseInputPorts() {
     if (port >= objDrivers.size() || objDrivers[port].size() != 1 || objDrivers[port][0] != a.drivers[0]) continue;
     if ((port < objSwitches.size() && !objSwitches[port].empty()) || (ao.kind == ObjKind::Var && actual < objSwitches.size() && !objSwitches[actual].empty())) continue;
     if (portPaths.count(port)) continue;
-    // The assignment goes: no watch on what it read, no driver on the port.
-    objs.clear();
-    collectReads(a.expr, objs);
-    for (uint32_t o : objs) {
-      uint32_t r = rep(o);
-      if (r >= watchers.size()) continue;
-      std::vector<Watch>& list = watchers[r];
-      list.erase(std::remove_if(list.begin(), list.end(), [&](const Watch& w) { return w.kind == Watch::Assign && w.id == pc.assign; }), list.end());
-    }
+    // The assignment goes: no driver on the port, no watch on what it read (below).
     objDrivers[port].clear();
     drivers[a.drivers[0]].obj = kNone32;
     a.collapsed = true;
+    any = true;
     aliasNets(port, actual);
   }
+  // The watches of all of them in one pass: a clock has one per instance.
+  if (any)
+    for (std::vector<Watch>& list : watchers) std::erase_if(list, [&](const Watch& w) { return w.kind == Watch::Assign && assigns[w.id].collapsed; });
 }
 
 // The bits of a net lvalue, least significant first; an invalid part gives none.

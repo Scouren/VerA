@@ -408,11 +408,10 @@ struct Inserter {
     return false;
   }
 
-  void resolveScope(hier::HierElab& el, uint32_t scope) {
-    for (uint32_t ch : el.design.scopes[scope].children) resolveScope(el, ch);
-    for (uint32_t obj = 0; obj < el.design.objects.size(); ++obj) {
+  void resolveScope(hier::HierElab& el, const elab::ObjectsByScope& objects, uint32_t scope) {
+    for (uint32_t ch : el.design.scopes[scope].children) resolveScope(el, objects, ch);
+    for (uint32_t obj : objects.of(scope)) {
       const elab::Decl& d = el.design.objects[obj];
-      if (d.scope != scope) continue;
       auto it = segs.find(obj);
       if (it == segs.end() || it->second.declared) continue;
       auto lo = lowerOf.find(obj);
@@ -801,7 +800,8 @@ void insertConnectModules(Compilation& c) {
       }
     }
   }
-  for (uint32_t top : d.topScopes) ins.resolveScope(el, top);
+  const elab::ObjectsByScope objectsOf(d);
+  for (uint32_t top : d.topScopes) ins.resolveScope(el, objectsOf, top);
   if (c.diags.hasErrors()) return;
   // Detail mode (7.4.4.2): a continuous discipline goes down again into the undeclared
   // nets below, where they are not driven by a declared discrete port.

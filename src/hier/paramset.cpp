@@ -1,5 +1,6 @@
 // Paramsets (Verilog-AMS LRM 6.4): selection and elaboration, as instances of the
 // language-neutral elaborator's design (see hier_elab.h).
+#include <span>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -324,7 +325,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     for (uint32_t cn : ast.list(NodeId(body)))
       if (kind(cn) != NodeKind::Range && !(kind(cn) == NodeKind::PortConn && ast.lhs(NodeId(cn)) == 0) && kind(cn) != NodeKind::EmptyArg) ++connectedCount;
     uint32_t open = ports.size() > connectedCount ? static_cast<uint32_t>(ports.size()) - connectedCount : 0;
-    ok.push_back(Candidate{ps, scope, count - given, open, rangedLocals});
+    ok.push_back(Candidate{ps, scope, count - given, open, rangedLocals, firstParam, params.size()});
   }
   if (ok.empty()) {
     if (!anyTarget)
@@ -369,7 +370,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     else if (t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
     a->second.second = 0;
   }
-  for (const elab::Param& p : params) {
+  for (size_t k = c.firstParam; k < c.endParam; ++k) {
+    const elab::Param& p = params[k];
     if (p.scope != c.scope) continue;
     auto d = paramOverrides.find(instPath + "." + std::string(symText(p.name)));
     if (d == paramOverrides.end() || d->second.second == 0) continue;
@@ -377,7 +379,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     d->second.second = 0;
   }
   // The range of a paramset parameter is written low bound first (LRM 3.4.2).
-  for (const elab::Param& p : params) {
+  for (size_t k = c.firstParam; k < c.endParam; ++k) {
+    const elab::Param& p = params[k];
     if (p.scope != c.scope) continue;
     uint32_t range = ast.rhs(NodeId(p.node));
     if (range == 0 || kind(range) != NodeKind::ParamRange) continue;
@@ -397,8 +400,9 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
   Symbol target = tokSym(ast.mainToken(NodeId(items[0])));
   if (auto md = moduleDefs.find(target.v); md != moduleDefs.end()) {
     // The `.name = value;` statements, without the system parameters, override the module.
+    const size_t before = params.size();
     uint32_t child = instantiateModule(md->second, instName, parent, body, assigns && !ast.list(NodeId(assigns)).empty() ? assigns : 0, c.scope);
-    for (const elab::Param& p : params)
+    for (const elab::Param& p : std::span(params).subspan(before))
       if (p.scope == child && p.source == elab::Param::Defparam)
         err(DiagId::HierRule, p.valueNode).arg("`" + std::string(symText(p.name)) + "` is a parameter of the module behind a paramset, which only the paramset sets (LRM 6.4.3)");
     // No defparam in the hierarchy a paramset instantiates (LRM 6.4.3).
@@ -414,7 +418,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       for (uint32_t ch : scopes[s].children)
         walk(ch);
     };
-    walk(child);
+    if (ast.mayHave(NodeKind::Defparam)) walk(child);
     return child;
   }
   auto next = paramsets.find(target.v);

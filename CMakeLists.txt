@@ -336,6 +336,9 @@ target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR
 add_dependencies(vamsc-test vamsc-osdi-host vamsc)
 # The driver finds disciplines.vams / constants.vams without -I.
 target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib")
+# The speed gate (tools/vamsc-bench/gate.h) has a baseline per build type, compiler and LLVM.
+target_compile_definitions(vamsc-bench PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib" VAMS_BUILD_TYPE="${CMAKE_BUILD_TYPE}"
+  $<$<BOOL:${VAMS_SANITIZE}>:VAMS_SANITIZE>)
 
 file(GLOB UNITTEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/unittests/*.cpp)
 if(UNITTEST_SOURCES)

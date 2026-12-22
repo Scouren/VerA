@@ -1,0 +1,102 @@
+// The static schedule of a bound design (src/dig/plan.cpp): which processes, continuous
+// assignments and gates the kernel can run without a thread, a waiter or an event each.
+//
+// The event queue of clause 11 leaves the order of the events of one region open (11.4.1,
+// 11.4.2). The plan uses that freedom, nothing else:
+//
+//   * a *group* is every clocked process one edge list wakes (`always @(posedge clk) ...`
+//     whose body cannot suspend and writes only by non-blocking assignment, or variables no
+//     other process reads): one change, one event, one loop over the group's instances;
+//     their non-blocking writes are one event of the Nba region;
+//   * the *sweep* is the combinational logic (continuous assignments without a delay, and
+//     `always @*` blocks that are functions of what they read): units in dependency order
+//     with a dirty bit each. A change marks the units that read the changed bits; one event
+//     evaluates the marked units in that order, each at most once unless there is a loop
+//     (units that lead to a variable somebody waits for: an event each, Plan::queuedUnits);
+//   * an *exact* process is any other `always @(...)` whose body cannot suspend: an event of
+//     its own, in the order the thread would have had, but no thread and no waiter.
+//
+// Everything else stays as it was (threads, waiters, one event per evaluation). A process
+// is in a group or in the sweep only if nobody can tell the difference: a variable whose
+// every change somebody waits for (`observed`) is never written twice in a row there.
+//
+// `vamsc --run` and a compiled program use the same plan (the program reads it from its
+// image), so both run a design in the same order; a program has machine code for groups
+// and sweeps (src/backend/digital_plan_codegen.cpp), the interpreter walks them.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "vams/base/config.h"
+
+namespace vams::dig {
+
+// Compressed rows: the entries of row i are list[start[i] .. start[i + 1]).
+template <class T>
+struct Rows {
+  std::vector<uint32_t> start;
+  std::vector<T> list;
+  const T* begin(uint32_t i) const { return i + 1 < start.size() ? list.data() + start[i] : nullptr; }
+  const T* end(uint32_t i) const { return i + 1 < start.size() ? list.data() + start[i + 1] : nullptr; }
+};
+
+struct Plan {
+  bool on = false;   // false: every table is empty and the kernel runs threads and events only
+
+  // ---- the sweep ----
+  // Unit = a continuous assignment, or an `always` block that computes combinational values.
+  // Its number is its place in the order of evaluation.
+  struct Unit {
+    uint32_t id = kNone32;   // assigns[id] or processes[id]; kNone32: padding
+    bool proc = false;
+  };
+  std::vector<Unit> units;
+  // Units below `queuedUnits` lead to a variable somebody waits for, who could tell in how many
+  // steps it settled: each has an event of its own when marked, as in the event queue. The
+  // rest is evaluated to the end in one event.
+  uint32_t queuedUnits = 0;   // a multiple of 64
+  // Units [first, first + count) are instances of one shape (Canon): one function's work.
+  struct Batch {
+    uint32_t first = 0, count = 0;
+    bool constant = false;   // reads nothing: evaluated once, at time 0
+    bool alone = false;      // a process whose writes wake somebody: run by itself, before the others of its group
+  };
+  std::vector<Batch> batches;
+  // Who reads: a change of (object, element) marks unit `unit` when it touches `mask`.
+  struct Fan {
+    uint32_t unit = 0;
+    uint64_t mask = 0;
+  };
+  Rows<Fan> objFan;                  // per object: units that read any element of it
+  std::vector<uint32_t> cellBase;    // per object: its row 0 in cellFan, or kNone32 (no unit reads a fixed element of an array)
+  Rows<Fan> cellFan;                 // per element of those objects
+
+  // ---- groups and exact processes ----
+  struct Group {
+    std::vector<Batch> batches;      // of `members`
+  };
+  std::vector<Group> groups;
+  std::vector<uint32_t> members;     // processes, by group and batch
+  std::vector<uint32_t> exact;       // processes
+  // Who wakes: a change of an object fires `target` (a group, or groups.size() + an index of `exact`).
+  struct Sense {
+    uint32_t target = 0;
+    uint8_t edge = 0;   // 0 any change, 1 posedge, 2 negedge
+  };
+  Rows<Sense> senses;                // per object
+
+  std::vector<uint32_t> placeOf;     // per process: its index in `members`, `units` or `exact` ...
+  enum class Mode : uint8_t { Thread, Group, Sweep, Exact };
+  std::vector<Mode> mode;            // ... by this
+  std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
+  std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt)
+};
+
+struct Kernel;
+struct Code;
+// The body with its loops of constant length written out: forward jumps only. False: it has
+// a loop whose length the text does not give (or too long a one). A body without loops is
+// copied. (unroll.cpp)
+bool unrollLoops(const Kernel& k, const Code& c, Code& out);
+
+}  // namespace vams::dig

@@ -258,7 +258,7 @@ void ObjectCache::prune(bool force) {
   fs::path stamp = root_ / "stamp";
   struct stat st{};
   const time_t now = time(nullptr);
-  if (uint64_t units = writtenBytes_ / 65536; units != 0)
+  if (uint64_t units = (writtenBytes_ + 65535) / 65536; units != 0)
     if (int fd = ::open(stamp.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); fd >= 0) {
       const bool existed = ::fstat(fd, &st) == 0;
       const timespec keep[2] = {st.st_atim, st.st_mtim};

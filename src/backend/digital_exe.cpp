@@ -134,6 +134,7 @@ dig::ProgramInfo programInfo(Sim& sim, Compilation& c, const Options& options, c
 // The bound design as a program's image: its storage laid out first (the code addresses it).
 std::string imageOf(Sim& sim, const dig::ProgramInfo& info) {
   sim.allocateStorage();
+  sim.buildPlan();
   return dig::writeImage(sim, info);
 }
 

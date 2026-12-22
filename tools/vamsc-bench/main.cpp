@@ -18,6 +18,7 @@
 #include <map>
 #include <thread>
 
+#include "digital_sources.h"
 #include "gate.h"
 #include "sources.h"
 #include "vams/driver/compilation.h"
@@ -63,6 +64,11 @@ int main(int argc, char** argv) {
   unsigned jobs = 1;
   GateOptions gate;
   size_t codegenLines = 2000;   // size of the back-end measurement; 0 = skip it
+  if (argc == 3 && std::string(argv[1]) == "--source" && std::string(argv[2]).starts_with("dig-")) {   // digital_sources.h
+    std::string source = vams::bench::digitalSource(argv[2]);
+    std::cout << source;
+    return source.empty() ? 2 : 0;
+  }
   if (argc == 3 && std::string(argv[1]) == "--source") return printSource(argv[2]);
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];

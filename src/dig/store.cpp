@@ -201,16 +201,19 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
   if (!accessVarWatch.empty()) [[unlikely]]   // Verilog-AMS 9.22.5: an assignment is a driver update, a new value or not
     if (auto it = accessVarWatch.find(obj); it != accessVarWatch.end()) bumpDriverUpdates(it->second);
   LogicVec& cur = objVal(obj, elem);
+  uint64_t diff = ~uint64_t(0);
   if (lo == 0 && v.width() == cur.width()) {
     if (cur == v) return;
+    if (cur.isInline()) diff = (cur.a()[0] ^ v.a()[0]) | (cur.b()[0] ^ v.b()[0]);
     cur = v;
   } else {
     LogicVec next = cur;
     lv::assignPart(next, lo, v);
     if (next == cur) return;
+    if (cur.isInline()) diff = (cur.a()[0] ^ next.a()[0]) | (cur.b()[0] ^ next.b()[0]);
     cur = std::move(next);
   }
-  changedIn(obj);
+  changedIn(obj, elem, diff);
 }
 
 void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {
@@ -224,10 +227,10 @@ void Kernel::writeReal(uint32_t obj, uint32_t elem, double r) {
 
 // A variable of an automatic task or function changed: only waiters of the same
 // activation can see it (9.7.3: each activation has its own copy).
-void Kernel::changedIn(uint32_t obj) {
+void Kernel::changedIn(uint32_t obj, uint32_t elem, uint64_t mask) {
   const Object& o = objects[obj];
   if (!o.isAuto) {
-    changed(obj);
+    changed(obj, elem, mask);
     return;
   }
   Frame* saved = notifyFrame;
@@ -239,9 +242,9 @@ void Kernel::changedIn(uint32_t obj) {
   notifyFrame = saved;
 }
 
-void Kernel::changed(uint32_t obj) {
+void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
   if (elaborating) return;
-  notify(obj);
+  notify(obj, elem, mask);
   if (vpiWatching) vpiChanged(obj);
 }
 

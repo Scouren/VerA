@@ -15,6 +15,7 @@
 // The clock's own thread can do without events: `clockWindow` runs as many cycles as nobody
 // can observe in one call.
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -46,6 +47,7 @@ void Kernel::startCycles() {
   if (!plan.on || !program || !program->numComponents) return;
   const char* e = std::getenv("VAMSC_DIG_CYCLES");
   if (e && e[0] == '0') return;
+  if (const char* t = std::getenv("VAMSC_DIG_THREADS")) cycle.threads = static_cast<uint32_t>(std::clamp(std::atoi(t), 1, 256));
   for (uint32_t i = 0; i < program->numComponents; ++i) {
     const vd_component& c = program->components[i];
     CycleRun::Component x;
@@ -407,6 +409,21 @@ bool Kernel::cycleAllowed(uint32_t i, uint32_t fired) {
   return check(cycle.state + cycle.comps[i].at, cycle.uniforms.data(), tilesOf(c), 1, fired) != 0;
 }
 
+// `cycles` cycles of all the tiles of a component. The tiles know nothing of one another, so a
+// long run is shared out among VAMSC_DIG_THREADS threads (default: one, and no others are made).
+uint64_t Kernel::runTiles(const vd_component& c, vd_cycle_fn run, uint8_t* tiles, uint64_t cycles, uint32_t fired) {
+  const uint64_t count = tilesOf(c);
+  if (cycle.threads < 2 || count < 2 || double(cycles) * double(count) * c.tileBytes < 4e6) return run(tiles, cycle.uniforms.data(), count, cycles, fired);
+  if (!cycle.workers) cycle.workers = std::make_shared<Workers>(cycle.threads);
+  const uint64_t parts = cycle.workers->size();
+  std::vector<uint64_t> done(parts, cycles);   // how far each got: all do as many as the first to stop
+  cycle.workers->run([&](unsigned p) {
+    const uint64_t from = count * p / parts, to = count * (p + 1) / parts;
+    if (from < to) done[p] = run(tiles + from * c.tileBytes, cycle.uniforms.data(), to - from, cycles, fired);
+  });
+  return *std::min_element(done.begin(), done.end());
+}
+
 // Up to `cycles` cycles of component i; how many were done (the state is the one after that
 // many). The first one is known to be allowed.
 uint64_t Kernel::runCycles(uint32_t i, uint64_t cycles, uint32_t fired) {
@@ -421,7 +438,7 @@ uint64_t Kernel::runCycles(uint32_t i, uint64_t cycles, uint32_t fired) {
     std::memcpy(cycle.saved.data() + x.at, tiles, bytes);
   }
   for (uint64_t n = cycles;;) {
-    uint64_t done = run(tiles, cycle.uniforms.data(), tilesOf(c), n, fired);
+    uint64_t done = runTiles(c, run, tiles, n, fired);
     if (done == n) return n;
     std::memcpy(tiles, cycle.saved.data() + x.at, bytes);   // some tile stopped: all of them to that cycle
     n = done;

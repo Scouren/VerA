@@ -43,6 +43,9 @@ one, and then the four-state code takes over (`leaveCycles`), with an exponentia
 * The loop is split on the most used one-bit input that all lanes share (usually the reset).
 * A clock loop that nobody watches runs K cycles per call (`clockWindow`).
 
+* `VAMSC_DIG_THREADS=N` shares the tiles of long runs among N threads (default 1): only windows, where
+  threads meet once per call. The results are the same for any N.
+
 A process is refused, and runs on `vals` beside the kernels, when it writes a variable that a thread reads
 with `=`, a memory that another kind of process writes, or a watched variable several times a cycle.
 Designs with a value change dump, and libraries (`--emit=shared`, mixed-signal halves), have no

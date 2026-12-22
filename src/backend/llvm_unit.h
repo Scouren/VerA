@@ -323,6 +323,10 @@ std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strin
 NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);
 // --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
+// Masked gather and scatter over `ptrs`, elements aligned to `align`. LLVM 18 to 21 take the
+// alignment as an argument, newer ones as an attribute of the pointers: asked of the LLVM in use.
+LLVMValueRef maskedGather(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask, LLVMValueRef passThrough);
+void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask);
 // wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
 // its control-flow graph under masks: the lane kernel's parameters, then the number of
 // valid lanes; returns the statuses or'ed. Null (and why) when it cannot.

@@ -282,6 +282,7 @@ bool mixedWithDigital(const Compilation& c);    // split, with analog modules (t
 std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects, const std::string& output,
                                             const CodegenOptions& options, const TargetInfo& target);
 // The linker and whether LTO is possible for this output (services.lld, services.lto).
+std::string findLld();   // empty: none
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);

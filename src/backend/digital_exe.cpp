@@ -128,6 +128,10 @@ dig::ProgramInfo programInfo(Sim& sim, Compilation& c, const Options& options, c
   m.compiledWarnings = compiled.warningCount();
   m.errorLimit = options.diag.errorLimit;
   m.inputName = options.inputs.empty() ? std::string("<input>") : options.inputs[0];
+  if (options.diag.noWarnings) {   // -w holds for the program's run too: a site without a text is silent
+    m.noSite.warning.clear();
+    for (auto& [node, site] : m.diagSites) site.warning.clear();
+  }
   return m;
 }
 

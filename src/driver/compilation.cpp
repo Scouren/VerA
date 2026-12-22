@@ -603,7 +603,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  if (options.watch) return runWatch(options, render, out, err);
+  if (options.watch) return runWatch(options, render);
   if (!options.simd.empty() && !simd::selectKernels(options.simd)) {
     err += "vamsc: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
     for (const simd::Kernels* k : simd::usableKernels()) err += std::string(" ") + k->name;

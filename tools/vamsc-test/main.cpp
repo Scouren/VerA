@@ -1288,6 +1288,7 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
 //   not-ran: module_amir         these queries did not execute at all
 //   errors: 0                    number of errors reported
 //   output: text                 the dump contains this text
+//   diag: text                   the diagnostics contain this text
 Outcome runIncremental(const fs::path& path) {
   std::vector<std::string> lines = splitLines(readFile(path));
   std::vector<std::string> args = {"-I", "stdlib", "--verify-each"};
@@ -1337,6 +1338,8 @@ Outcome runIncremental(const fs::path& path) {
         if (r.errors != static_cast<uint32_t>(std::atoi(value.c_str()))) return fail(where() + std::format("{} error(s), expected {}\n{}", r.errors, value, r.diagnostics));
       } else if (key == "output") {
         if (r.output.find(value) == std::string::npos) return fail(where() + "output does not contain `" + value + "`\n" + r.output);
+      } else if (key == "diag") {
+        if (r.diagnostics.find(value) == std::string::npos) return fail(where() + "diagnostics do not contain `" + value + "`\n" + r.diagnostics);
       } else if (key == "ran" || key == "not-ran") {
         for (const std::string& w : splitWords(value)) {
           size_t eq = w.find('=');

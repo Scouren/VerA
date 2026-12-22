@@ -3304,9 +3304,11 @@ void dumpFlat(Compilation& c) {
 }  // namespace
 
 bool needsFlattening(const Compilation& c) {
-  if (c.language == Language::Verilog) return false;
-  if (c.root.valid() && hasSpiceNetlist(c.sm.text(c.root))) return true;
-  const Ast& ast = c.ast;
+  return needsFlattening(c.language, c.ast, c.tokens, c.sm, c.root.valid() ? c.sm.text(c.root) : std::string_view());
+}
+bool needsFlattening(Language language, const Ast& ast, const TokenStream& tokens, const SourceManager& sm, std::string_view source) {
+  if (language == Language::Verilog) return false;
+  if (hasSpiceNetlist(source)) return true;
   for (NodeKind k : {NodeKind::Instance, NodeKind::GenerateRegion, NodeKind::GenFor, NodeKind::GenIf, NodeKind::GenCase, NodeKind::GenvarDecl, NodeKind::Defparam,
                      NodeKind::Paramset, NodeKind::ParamPortList})
     if (ast.mayHave(k)) {   // (a tree whose kinds are not known is searched)
@@ -3325,10 +3327,10 @@ bool needsFlattening(const Compilation& c) {
       }))
     return true;
   // $mfactor: looked for among the system names first, of which there are few.
-  bool named = eachOf(c.tokens.toks.col<TokenStream::Kind>(), c.tokens.size(), TK::SystemIdentifier, [&](uint32_t t) { return tokenText(c.tokens, c.sm, t) == "$mfactor"; });
+  bool named = eachOf(tokens.toks.col<TokenStream::Kind>(), tokens.size(), TK::SystemIdentifier, [&](uint32_t t) { return tokenText(tokens, sm, t) == "$mfactor"; });
   if (!named) return false;
   for (uint32_t i = 1; i < ast.size(); ++i)
-    if (ast.kind(NodeId(i)) == NodeKind::Call && c.tokens.kind(ast.mainToken(NodeId(i))) == TK::SystemIdentifier && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "$mfactor") return true;
+    if (ast.kind(NodeId(i)) == NodeKind::Call && tokens.kind(ast.mainToken(NodeId(i))) == TK::SystemIdentifier && tokenText(tokens, sm, ast.mainToken(NodeId(i))) == "$mfactor") return true;
   return false;
 }
 

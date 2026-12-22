@@ -1,6 +1,11 @@
 // driver/: option parsing, language selection, exit codes, threads, incremental sessions.
 #include "helpers.h"
 
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <unistd.h>
+
 using namespace vams;
 
 static Options parse(std::vector<std::string> args, std::string_view argv0 = "vamsc") {
@@ -157,4 +162,108 @@ TEST(session_exposes_the_cache_serialisation_hook) {
   CHECK(s.serializeAst(bytes));
   Ast ast;
   CHECK(ast.deserialize(bytes) && ast.size() > 10);
+}
+
+// Whatever is edited, a session says what a compile from scratch says: modules that move,
+// change, appear and go; warnings and errors in and around them; directives between them.
+TEST(session_agrees_with_the_batch_compiler_after_random_edits) {
+  static const char* const kBodies[] = {
+      "real idle; analog I(a, b) <+ 1.0 * V(a, b);",
+      "analog I(a, b) <+ 2.0 * V(a, b);",
+      "parameter real g = 3.0 from (0:inf);\n analog begin\n  I(a, b) <+ g * V(a, b);\n end",
+      "real x, y;\n analog begin x = V(a, b); if (x > 0) y = x; I(a, b) <+ ddt(x * y); end",
+      "analog I(a, b) <+ transition(V(a, b) > 0 ? 1.0 : 0.0, 0, 1n);",
+      "analog I(a, b) <+ nosuch * V(a, b);",                  // an error
+      "analog V(a, b) <+ I(a, b) * 4.0 + white_noise(1.0, \"n\");",
+      "integer k; analog begin for (k = 0; k < 3; k = k + 1) I(a, b) <+ k * V(a, b); end",
+      "parameter integer n = 2.5;\n analog I(a, b) <+ n * V(a, b) / 0;",
+      "analog V(a) <+ Temp(b);",                              // another discipline's access function
+  };
+  static const char* const kBetween[] = {"", "\n\n", "// a comment\n", "`default_transition 1n\n", "`resetall\n", "(* note = 1 *) ", "nature Extra; units = \"x\"; access = E; abstol = 1; endnature\n"};
+  std::mt19937 rng(7);
+  auto pick = [&](size_t n) { return size_t(rng() % n); };
+  struct Mod {
+    int name;
+    size_t body, before;
+  };
+  std::vector<Mod> mods;
+  int names = 0;
+  for (; names < 6; ++names) mods.push_back({names, pick(5), pick(3)});
+  auto text = [&] {
+    std::string s = kPrelude;
+    for (const Mod& m : mods)
+      s += std::string(kBetween[m.before]) + "module m" + std::to_string(m.name) + "(a, b);\n inout a, b; electrical a, b;\n " + kBodies[m.body] + "\nendmodule\n";
+    return s;
+  };
+  for (const char* dump : {"--dump=hir", "--dump=amir"}) {
+    IncrementalSession s = makeSession(text(), {"-x", "verilog-a", dump});
+    size_t analysed = 0, modules = 0;
+    for (int step = 0; step < 150; ++step) {
+      BuildResult r = s.build({ErrorFormat::Short, false});
+      analysed += r.executed(QueryKind::ModuleHir), modules += mods.size();
+      auto c = compileText(text(), {"-x", "verilog-a", dump}, "unit.va");
+      std::string err;
+      renderCompilationDiagnostics(*c, {ErrorFormat::Short, false}, false, err);
+      CHECK_EQ(r.diagnostics, err);
+      if (!c->diags.hasErrors()) CHECK_EQ(r.output, c->output);
+      switch (size_t i = pick(mods.size()); pick(5)) {
+        case 0: mods[i].before = pick(std::size(kBetween)); break;
+        case 1: mods.insert(mods.begin() + static_cast<std::ptrdiff_t>(i), {names++, pick(std::size(kBodies)), 0}); break;
+        case 2:
+          if (mods.size() > 3) mods.erase(mods.begin() + static_cast<std::ptrdiff_t>(i));
+          break;
+        case 3: std::swap(mods[i], mods[0]); break;
+        default: mods[i].body = pick(std::size(kBodies)); break;
+      }
+      s.setSource("unit.va", text());
+    }
+    CHECK(analysed * 2 < modules);   // though a directive or a nature between them touches all that follow
+  }
+}
+
+// --watch with an output: an edit rebuilds it, and a design with a hierarchy is checked whole.
+TEST(watching_an_input_rebuilds_the_output) {
+  namespace fs = std::filesystem;
+  std::string name = (fs::temp_directory_path() / "vamsc-ut-watch-XXXXXX").string();
+  fs::path dir = mkdtemp(name.data());
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup{dir};
+  const std::string source = (dir / "unit.va").string(), library = (dir / "unit.a").string();
+  auto write = [&](const std::string& text) { std::ofstream(source) << text; };
+  auto read = [&] {
+    std::ifstream in(library, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  write(kTwoModules);
+  Watcher watcher(parse({"--watch", "--emit=lib", "--no-cache", "-o", library, source}), RenderOptions{});
+  Watcher::Build first = watcher.build();
+  CHECK(first.compiled && first.status == 0);
+  const std::string before = read();
+  CHECK(!before.empty());
+  CHECK(!watcher.refreshFromDisk());
+  std::string edited = kTwoModules;
+  edited.replace(edited.find("2.0"), 3, "5.0");
+  write(edited);
+  CHECK(watcher.refreshFromDisk());
+  Watcher::Build second = watcher.build();
+  CHECK(second.compiled && second.status == 0);
+  CHECK_EQ(second.front.executed(QueryKind::ModuleHir), 1u);
+  CHECK(read() != before);
+  edited.replace(edited.find("5.0"), 3, "nil");
+  write(edited);
+  CHECK(watcher.refreshFromDisk());
+  Watcher::Build broken = watcher.build();
+  CHECK(!broken.compiled && broken.status == 1 && broken.front.errors == 1);
+  // A rule only the whole design shows: the instance connects two incompatible widths.
+  write(std::string(kPrelude) + "module leaf(p); inout [0:1] p; electrical [0:1] p; analog I(p[0]) <+ V(p[0]); endmodule\n"
+                                "module top; electrical [0:2] n; leaf u(n); endmodule\n");
+  CHECK(watcher.refreshFromDisk());
+  Watcher::Build design = watcher.build();
+  CHECK(design.front.hierarchy && design.compiled && design.status == 1);
+  CHECK(design.diagnostics.find("bit(s) wide") != std::string::npos);
 }

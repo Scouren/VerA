@@ -88,12 +88,13 @@ const Kernel = struct {
         var held_columns: std.ArrayList(u32) = .empty;
         for (trace.held.items) |held| try held_columns.append(g.arena, k.columnOf(held));
         var constants: emit_file.Constants = try .init(k.graph, g.arena);
+        const computed = try std.mem.concat(g.arena, Node, &.{ both, try nodesOf(g.arena, &.{ conductances, capacitances, static_conductances }), accepted, limited });
         const body: emit_file.Body = .{ .graph = k.graph, .constants = &constants, .columns = .{
             .unknowns = @intCast(k.unknowns.len),
             .reference = k.net.reference,
             .floating = k.net.floating,
             .held = held_columns.items,
-        } };
+        }, .fusions = try .init(k.graph, g.arena, computed) };
 
         var bodies: std.Io.Writer.Allocating = .init(g.arena);
         const w = &bodies.writer;

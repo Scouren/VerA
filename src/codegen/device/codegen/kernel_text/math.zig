@@ -68,13 +68,11 @@ pub const math_txt =
     \\    return a.addC(-(k.val()));
     \\}
     \\/// §4.5.14 `ddx(a, V(u))`: `a`'s partial by unknown `u` at each point,
-    \\/// a value with no lanes. A one-point family reads its lane (`ddxAt`),
-    \\/// which is what the device always emitted; a batch family gives every
-    \\/// point its own (`partial`), and one that cannot is refused, since its
-    \\/// points would all read one point's lane.
+    \\/// a value with no lanes. A one-point family reads its lane (`ddxAt`); a
+    \\/// batch family gives every point its own and must declare `partial`,
+    \\/// since its points would otherwise all read one point's lane.
     \\fn zDdx(comptime S: type, a: anytype, comptime u: usize) @TypeOf(S.con(0.0)) {
-    \\    if (comptime @hasDecl(@TypeOf(a), "partial")) return a.partial(u);
-    \\    if (comptime @typeInfo(S.V) == .vector) @compileError("this device reads a partial per operating point (`ddx`): a batch family needs `partial(u)` on its values (contract.zig `family_primitives`)");
+    \\    if (comptime @typeInfo(S.V) == .vector or @hasDecl(@TypeOf(a), "partial")) return a.partial(u);
     \\    return S.con(a.ddxAt(u));
     \\}
     \\/// Field `f` of the `Instance`, as a value: per point in a batch, whose

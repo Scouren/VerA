@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const gm = @import("contract").gm;
+const Straight = @import("contract").Straight;
 
 const Q = f128;
 const inf = std.math.inf(f64);
@@ -106,6 +107,10 @@ const bound = struct {
     const asin = 0.817; // 0.8162 at -0.5042767798999156
     const acos = 0.864; // 0.8632 at -0.5232333655933563
     const atan2 = 1.441; // 1.4405 at y = 0.06365036518777245
+    // `contract.Straight`'s table-free functions, a kernel's arithmetic, over
+    // the arguments it defines them for.
+    const straight_exp = 0.991; // 0.9901 at -573.5749268432553
+    const straight_log = 0.799; // 0.7982 at 1.3982583659934338
 };
 
 // ---- private ----
@@ -330,6 +335,13 @@ fn logV(x: @Vector(4, f64)) @Vector(4, f64) {
     return gm.log(x);
 }
 
+fn straightExp(x: @Vector(4, f64)) @Vector(4, f64) {
+    return Straight(4).exp(x);
+}
+fn straightLog(x: @Vector(4, f64)) @Vector(4, f64) {
+    return Straight(4).log(x);
+}
+
 // ---- argument generators -------------------------------------------------
 
 /// ±2^u·(1 + frac), u uniform in [lo, hi]: every binade equally often.
@@ -357,6 +369,14 @@ fn genLog(r: std.Random) f64 {
         7 => 1 + std.math.ldexp(uniform(r, -1, 1), -r.intRangeAtMost(i32, 5, 60)),
         else => uniform(r, 0.5, 2),
     };
+}
+/// Within `Straight.exp`'s clamp and with a normal result.
+fn genStraightExp(r: std.Random) f64 {
+    return if (r.uintLessThan(u8, 10) < 2) binade(r, -1074, -1) else uniform(r, -708.3, 709.7);
+}
+/// The normal positive numbers, those around 1 more often.
+fn genStraightLog(r: std.Random) f64 {
+    return @max(genLog(r), std.math.floatMin(f64));
 }
 fn genExpm1(r: std.Random) f64 {
     return switch (r.uintLessThan(u8, 10)) {
@@ -544,6 +564,12 @@ test "L3 ulp: gm.log and its vector form" {
     // The negative half, zero and -inf: NaN and -inf, never a number.
     for ([_]f64{ -1, -0x1p-1074, -inf, -1e300 }) |x| try std.testing.expect(std.math.isNan(gm.log(x)));
     try std.testing.expectEqual(-inf, gm.log(-0.0));
+}
+
+test "L3 ulp: a straight-line kernel's exp and log over the range they are defined for" {
+    var ok = judgeV(straightExp, expQ, genStraightExp, 21).within("Straight.exp", bound.straight_exp);
+    ok = judgeV(straightLog, logQ, genStraightLog, 22).within("Straight.log", bound.straight_log) and ok;
+    try std.testing.expect(ok);
 }
 
 test "L3 ulp: gm.pow and powV, with C99 F.10.4.4's special cases bit for bit" {

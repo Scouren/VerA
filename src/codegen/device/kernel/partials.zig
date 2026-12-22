@@ -4,8 +4,8 @@
 //! on the linearised graph (each node a vertex, each local partial an edge
 //! weight) in greedy Markowitz order: fewest products first. `byUnknown`
 //! gives one value's partial by forward accumulation, for `ddx`. A select's
-//! edge is its arm's under its condition, kept outermost, so a dead arm's
-//! NaN never reaches a sum.
+//! edge is its arm's under its condition, kept outermost, and a value every
+//! select drops adds zero, so a dead arm's NaN never reaches a sum.
 //! Cites: §4.5.14; Griewank and Walther, Evaluating Derivatives, 2nd ed.,
 //! chapter 10 (vertex elimination, the Markowitz heuristic).
 //!
@@ -24,8 +24,9 @@ const Node = graph_file.Node;
 const Error = graph_file.Error;
 const Net = trace_file.Net;
 
-/// An operand of a node and the node's partial by it.
-const Local = struct { operand: Node, weight: Node };
+/// An operand of a node, the node's partial by it, and the condition
+/// outside which that partial is zero (null: none).
+const Local = struct { operand: Node, weight: Node, when: ?Node = null };
 
 /// The linearised graph under elimination: vertices are the nodes that lie
 /// between a leaf and an output, then one sink per output.
@@ -39,7 +40,9 @@ const Tape = struct {
     alive: []bool,
     arena: Allocator,
 
-    const Edge = struct { vertex: u32, weight: Node };
+    /// `when`: the condition outside which `weight` is exactly zero, since
+    /// no select there takes a path the edge stands for (null: none).
+    const Edge = struct { vertex: u32, weight: Node, when: ?Node };
     const Next = struct { cost: i32, vertex: u32 };
 
     fn sink(tape: *const Tape, output: usize) usize {
@@ -81,12 +84,12 @@ const Tape = struct {
             // A leaf stays, and so does a sink: only what lies between goes.
             tape.alive[vertex] = pair[0] != null or pair[1] != null;
             for (pair) |one| if (one) |local| {
-                if (varies[local.operand.index()]) try tape.connect(graph, vertex_of[local.operand.index()], @intCast(vertex), local.weight);
+                if (varies[local.operand.index()]) try tape.connect(graph, vertex_of[local.operand.index()], .{ .vertex = @intCast(vertex), .weight = local.weight, .when = local.when });
             };
         }
         for (outputs, 0..) |output, k| {
             tape.alive[tape.sink(k)] = false;
-            if (varies[output.index()]) try tape.connect(graph, vertex_of[output.index()], @intCast(tape.sink(k)), try graph.constant(1));
+            if (varies[output.index()]) try tape.connect(graph, vertex_of[output.index()], .{ .vertex = @intCast(tape.sink(k)), .weight = try graph.constant(1), .when = null });
         }
         return tape;
     }
@@ -115,7 +118,7 @@ const Tape = struct {
             for (incoming) |edge| remove(&tape.after[edge.vertex], next.vertex);
             for (outgoing) |edge| remove(&tape.before[edge.vertex], next.vertex);
             for (incoming) |from| for (outgoing) |to| {
-                try tape.connect(graph, from.vertex, to.vertex, try graph.mul(from.weight, to.weight));
+                try tape.connect(graph, from.vertex, .{ .vertex = to.vertex, .weight = try through(graph, from, to), .when = try bothOf(graph, from.when, to.when) });
             };
             for ([2][]const Edge{ incoming, outgoing }) |edges| for (edges) |edge| {
                 if (tape.alive[edge.vertex]) try queue.push(tape.arena, .{ .cost = tape.costOf(edge.vertex), .vertex = edge.vertex });
@@ -131,17 +134,37 @@ const Tape = struct {
         return 10 * in * out - 3 * (in + out);
     }
 
-    /// Adds `weight` to the edge `from` to `to`, which it makes when there is none.
-    fn connect(tape: *Tape, graph: *Graph, from: u32, to: u32, weight: Node) Error!void {
+    /// The product of `from`, the eliminated value's partial, and `to`,
+    /// its reader's partial by it. Where every reader's select drops the
+    /// value, `to` is zero but `from` may be the infinity or NaN of an arm
+    /// not taken, so the product is kept under `to.when`.
+    fn through(graph: *Graph, from: Edge, to: Edge) Error!Node {
+        const product = try graph.mul(from.weight, to.weight);
+        const when = to.when orelse return product;
+        if (graph.isUniform(from.weight)) return product;
+        return graph.pick(when, product, try graph.constant(0));
+    }
+
+    fn bothOf(graph: *Graph, a: ?Node, b: ?Node) Error!?Node {
+        const known = a orelse return b;
+        return try graph.both(known, b orelse return a);
+    }
+
+    /// Adds `edge.weight` to the edge from vertex `from` to `edge.vertex`,
+    /// which it makes when there is none.
+    fn connect(tape: *Tape, graph: *Graph, from: u32, edge: Edge) Error!void {
+        const to = edge.vertex;
         assert(from < to);
         if (edgeTo(tape.before[to].items, from)) |known| {
-            const sum = try graph.add(known.weight, weight);
-            known.weight = sum;
-            edgeTo(tape.after[from].items, to).?.weight = sum;
+            known.weight = try graph.add(known.weight, edge.weight);
+            known.when = if (known.when != null and edge.when != null) try graph.either(known.when.?, edge.when.?) else null;
+            const other = edgeTo(tape.after[from].items, to).?;
+            other.weight = known.weight;
+            other.when = known.when;
             return;
         }
-        try tape.before[to].append(tape.arena, .{ .vertex = from, .weight = weight });
-        try tape.after[from].append(tape.arena, .{ .vertex = to, .weight = weight });
+        try tape.before[to].append(tape.arena, .{ .vertex = from, .weight = edge.weight, .when = edge.when });
+        try tape.after[from].append(tape.arena, edge);
     }
 
     fn edgeTo(edges: []Edge, vertex: u32) ?*Edge {
@@ -231,8 +254,8 @@ fn locals(graph: *Graph, node: Node) Error![2]?Local {
         .exp => .{ .{ .operand = a.?, .weight = node }, null },
         .log => .{ .{ .operand = a.?, .weight = try graph.reciprocal(a.?) }, null },
         .pick => .{
-            .{ .operand = b.?, .weight = try graph.pick(a.?, one, try graph.constant(0)) },
-            .{ .operand = c.?, .weight = try graph.pick(a.?, try graph.constant(0), one) },
+            .{ .operand = b.?, .weight = try graph.pick(a.?, one, try graph.constant(0)), .when = a.? },
+            .{ .operand = c.?, .weight = try graph.pick(a.?, try graph.constant(0), one), .when = try graph.invert(a.?) },
         },
         .constant, .truth, .card, .less, .less_equal, .equal, .both, .invert, .whole => unreachable, // uniform or a condition
     };
@@ -292,6 +315,7 @@ fn valueAt(graph: *const Graph, values: []const f64, node: Node) f64 {
         .freeze => x[0],
         .less => @floatFromInt(@intFromBool(x[0] < x[1])),
         .less_equal => @floatFromInt(@intFromBool(x[0] <= x[1])),
+        .both => x[0] * x[1],
         .invert => 1 - x[0],
         .pick => if (x[0] != 0) x[1] else x[2],
         else => unreachable, // else: rows the tests' functions do not make
@@ -347,4 +371,24 @@ test "a dead arm's NaN reaches neither the value nor a partial" {
     const by_leaf = try eliminate(g, &.{f}, &.{x});
     try std.testing.expectApproxEqRel(@log(0.5) + 0.5 + 0.5 * (1 - 1 / 0.5), valueAt(g, &.{0.5}, by_leaf[0]), 1e-14);
     try std.testing.expectApproxEqRel(@as(f64, 2 + 2 * 3), valueAt(g, &.{3}, by_leaf[0]), 1e-14);
+}
+
+test "a dead value that two selects read adds zero, whatever its own partial" {
+    // Oracle: r = sqrt(x) is read under x > 1 and under y > 1 only; at
+    // x = 0, y = 0.5 the function is x + y, whose partial by x is 1, though
+    // r's own is infinite there. At x = 4 it is x + y + r, partial 1.25.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const y = try g.leaf(.branch, 1);
+    const one = try g.constant(1);
+    const r = try g.function(.sqrt, x);
+    const zero = try g.constant(0);
+    const first = try g.pick(try g.less(one, x), r, zero);
+    const second = try g.pick(try g.less(one, y), try g.mul(r, y), zero);
+    const by_leaf = try eliminate(g, &.{try g.add(try g.add(first, second), try g.add(x, y))}, &.{ x, y });
+    try std.testing.expectEqual(@as(f64, 1), valueAt(g, &.{ 0, 0.5 }, by_leaf[0]));
+    try std.testing.expectEqual(@as(f64, 1.25), valueAt(g, &.{ 4, 0.5 }, by_leaf[0]));
 }

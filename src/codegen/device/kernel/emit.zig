@@ -1,15 +1,16 @@
 //! Graph nodes -> a straight-line Zig body: one `const` per node in the
-//! order the outputs need them, a product used once fused into the sum that
-//! uses it, a card value read from the kernel's table. `Constants` gives
-//! every uniform node a body reads its table entry and writes the set-up
-//! program that fills the table from a prepared card and answers whether
-//! the card is of the shape.
+//! order the outputs need them, a product read once fused into the sum that
+//! reads it (`Fusions`, one plan a kernel), a card value read from the
+//! kernel's table. `Constants` gives every uniform node a body reads its
+//! table entry and writes the set-up program that fills the table from a
+//! prepared card and answers whether the card is of the shape.
 //! Cites: §4.2.4 (evaluation order is the graph's, not the source's).
 //!
 //! Contents:
 //! - `pub const Error`
 //! - `pub const Constants = struct`: `init`, `entry`, `writeSetup`
 //! - `pub const Columns = struct`: where a body's inputs lie.
+//! - `pub const Fusions = struct`: `init`
 //! - `pub const Body = struct`: `write`
 //! - members: `Number.format`
 
@@ -62,12 +63,14 @@ pub const Constants = struct {
         for (c.graph.checks.items) |check| try wanted.append(c.arena, check.node);
         const marks = try partials.reached(c.graph, c.arena, wanted.items);
         defer c.arena.free(marks);
+        var reads_card = false;
         for (marks, 0..) |marked, position| {
             if (!marked) continue;
             const node: Node = @fromBackingInt(@intCast(position));
             const row = c.graph.row(node);
             assert(row.uniform); // what a uniform node reads is uniform
             if (row.op == .constant or row.op == .truth) continue;
+            if (row.op == .card) reads_card = true;
             try writer.print("    const c{d}: {s} = ", .{ position, if (row.op.isCondition()) "bool" else "f64" });
             try c.writeUniform(writer, row);
             try writer.writeAll(";\n");
@@ -78,7 +81,10 @@ pub const Constants = struct {
             try c.writeOperand(writer, node);
             try writer.writeAll(",");
         }
-        try writer.writeAll("\n    };\n    var admitted = true;\n");
+        try writer.writeAll("\n    };\n");
+        if (!reads_card) try writer.writeAll("    _ = model;\n");
+        if (c.graph.checks.items.len == 0) return writer.writeAll("    return true;\n");
+        try writer.writeAll("    var admitted = true;\n");
         for (c.graph.checks.items) |check| {
             if (c.graph.row(check.node).op.isCondition()) {
                 try writer.print("    admitted = admitted and {s}c{d};\n", .{ if (check.expected != 0) "" else "!", check.node.index() });
@@ -142,11 +148,65 @@ pub const Columns = struct {
     held: []const u32,
 };
 
+/// A sum with a product folded into it: `±(product) ± rest`.
+const Fusion = struct { product: Node, rest: Node, negate_product: bool, negate_rest: bool };
+
+/// Which sums take a product into one rounding, decided once for every body
+/// of a kernel, so a value two bodies compute has the same bits in both.
+pub const Fusions = struct {
+    /// Per node, the product it takes and what it adds.
+    of: []const ?Fusion,
+    /// Per node, whether the one sum that reads it takes it.
+    absorbed: []const bool,
+
+    /// The plan for bodies that compute any of `outputs`: a product all of
+    /// them together read once goes into the sum that reads it.
+    pub fn init(graph: *const Graph, arena: Allocator, outputs: []const Node) Allocator.Error!Fusions {
+        const marks = try partials.reached(graph, arena, outputs);
+        defer arena.free(marks);
+        const uses = try arena.alloc(u32, graph.len());
+        defer arena.free(uses);
+        @memset(uses, 0);
+        for (outputs) |output| uses[output.index()] += 1;
+        for (marks, 0..) |marked, position| if (marked) {
+            for (graph.rows.get(position).operands()) |operand| if (operand) |read| {
+                uses[read.index()] += 1;
+            };
+        };
+        const of = try arena.alloc(?Fusion, graph.len());
+        const absorbed = try arena.alloc(bool, graph.len());
+        @memset(of, null);
+        @memset(absorbed, false);
+        for (marks, 0..) |marked, position| if (marked) {
+            of[position] = fusion(graph, @fromBackingInt(@intCast(position)), uses);
+            if (of[position]) |taken| absorbed[taken.product.index()] = true;
+        };
+        return .{ .of = of, .absorbed = absorbed };
+    }
+
+    // ---- private ----
+
+    fn fusion(graph: *const Graph, node: Node, uses: []const u32) ?Fusion {
+        const row = graph.row(node);
+        if (row.uniform or (row.op != .add and row.op != .sub)) return null;
+        const a: Node, const b: Node = .{ row.operands()[0].?, row.operands()[1].? };
+        if (fusible(graph, a, uses)) return .{ .product = a, .rest = b, .negate_product = false, .negate_rest = row.op == .sub };
+        if (fusible(graph, b, uses)) return .{ .product = b, .rest = a, .negate_product = row.op == .sub, .negate_rest = false };
+        return null;
+    }
+
+    fn fusible(graph: *const Graph, node: Node, uses: []const u32) bool {
+        const row = graph.row(node);
+        return row.op == .mul and !row.uniform and uses[node.index()] == 1;
+    }
+};
+
 /// One straight-line function over the finished graph.
 pub const Body = struct {
     graph: *const Graph,
     constants: *Constants,
     columns: Columns,
+    fusions: Fusions,
 
     /// Writes the statements that compute `outputs` and store output `j` in
     /// column `j`: scaled by the element's multiplier when `scaled`, and the
@@ -158,24 +218,6 @@ pub const Body = struct {
         assert(tainted == 0 or scaled);
         const order = try body.ordered(outputs);
         defer arena.free(order);
-        const uses = try arena.alloc(u32, graph.len());
-        defer arena.free(uses);
-        @memset(uses, 0);
-        for (order) |node| for (graph.row(node).operands()) |operand| if (operand) |read| {
-            uses[read.index()] += 1;
-        };
-        for (outputs) |output| uses[output.index()] += 1;
-        // The product each sum fuses, and which products are fused away.
-        const fused = try arena.alloc(?Fusion, graph.len());
-        defer arena.free(fused);
-        @memset(fused, null);
-        const absorbed = try arena.alloc(bool, graph.len());
-        defer arena.free(absorbed);
-        @memset(absorbed, false);
-        for (order) |node| {
-            fused[node.index()] = body.fusion(node, uses) orelse continue;
-            absorbed[fused[node.index()].?.product.index()] = true;
-        }
         const read = try body.writePotentials(writer, order);
         if (scaled) try writer.print("            const m = L.load(in[{d}], i);\n", .{body.columns.unknowns});
         if (tainted != 0) {
@@ -188,10 +230,10 @@ pub const Body = struct {
             try writer.writeAll(if (first) "L.con(0.0);\n" else ";\n");
         }
         for (order) |node| {
-            if (absorbed[node.index()]) continue;
+            if (body.fusions.absorbed[node.index()]) continue;
             const row = graph.row(node);
             try writer.print("            const v{d}: {s} = ", .{ node.index(), if (row.op.isCondition()) "L.M" else "L.V" });
-            if (fused[node.index()]) |fusion_| try body.writeFused(writer, fusion_) else try body.writeRow(writer, row);
+            if (body.fusions.of[node.index()]) |taken| try body.writeFused(writer, taken) else try body.writeRow(writer, row);
             try writer.writeAll(";\n");
         }
         for (outputs, 0..) |output, j| {
@@ -204,9 +246,6 @@ pub const Body = struct {
     }
 
     // ---- private ----
-
-    /// A sum with a product folded into it: `±(product) ± rest`.
-    const Fusion = struct { product: Node, rest: Node, negate_product: bool, negate_rest: bool };
 
     /// Every node the outputs read that varies per element, operands first,
     /// depth first from each output in turn: a value is made near its use.
@@ -239,20 +278,6 @@ pub const Body = struct {
         }
         assert(order.items.len <= graph.len());
         return order.toOwnedSlice(arena);
-    }
-
-    fn fusion(body: Body, node: Node, uses: []const u32) ?Fusion {
-        const row = body.graph.row(node);
-        if (row.op != .add and row.op != .sub) return null;
-        const a: Node, const b: Node = .{ row.operands()[0].?, row.operands()[1].? };
-        if (body.fusible(a, uses)) return .{ .product = a, .rest = b, .negate_product = false, .negate_rest = row.op == .sub };
-        if (body.fusible(b, uses)) return .{ .product = b, .rest = a, .negate_product = row.op == .sub, .negate_rest = false };
-        return null;
-    }
-
-    fn fusible(body: Body, node: Node, uses: []const u32) bool {
-        const row = body.graph.row(node);
-        return row.op == .mul and !row.uniform and uses[node.index()] == 1;
     }
 
     /// Loads each potential the nodes of `order` read, and returns which:

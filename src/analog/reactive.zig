@@ -23,6 +23,7 @@ const lower_analog_op = @import("analog_op.zig");
 const lower_constfold = @import("constfold.zig");
 const lower_expr = @import("expr.zig");
 const lower_node = @import("node.zig");
+const lower_static = @import("static.zig");
 const lower_accum = @import("accum.zig");
 const Oom = Lower.Oom;
 const ground = Lower.ground;
@@ -285,9 +286,12 @@ fn finishReactive(self: *Lower, t: ReactiveTerm) Oom!Mir.Value {
     assert(self.blockValid(self.cur));
     assert(self.valueValid(t.b));
     const c = t.coeff orelse return t.b; // plain ddt(B): q = B, exact
-    // Constant/param coefficient: dA ≡ 0, the plain product IS the
-    // capacitance form (and pq/pb with zero init would reproduce it).
-    if (!t.coeff_nonconst) return try self.emit(.fmul, &.{ c, t.b });
+    // Constant coefficient: dA ≡ 0, the plain product IS the capacitance form.
+    // So it is for one the card fixes, however it was computed: pq and pb start
+    // at zero and A never changes, so Σ A·ΔB = A·B and pq + A·(B − pb) is A·B at
+    // every point. A that differs between two analyses would leave A·B off by
+    // a constant, so `analysis()` and the temperature do not qualify.
+    if (!t.coeff_nonconst or try lower_static.isCardValue(self, c)) return try self.emit(.fmul, &.{ c, t.b });
     const pb = try self.emit(.path_prev, &.{t.b});
     const d = try self.emit(.fmul, &.{ c, try self.emit(.fsub, &.{ t.b, pb }) });
     return try self.emit(.fadd, &.{ try self.emit(.path_acc, &.{d}), d });

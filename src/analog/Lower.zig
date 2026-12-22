@@ -367,6 +367,7 @@ stmt_state: lower_stmt.State = .{},
 table_model_state: lower_table_model.State = .{},
 hier_name_state: lower_hier_name.State = .{},
 static_state: lower_static.State = .{},
+card_state: lower_static.State = .{},
 analog_op_state: lower_analog_op.State = .{},
 /// Accumulator places, parallel to `contributions`.
 accum: std.ArrayList(Accum) = .empty,

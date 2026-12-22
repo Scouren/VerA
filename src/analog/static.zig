@@ -10,6 +10,7 @@
 //! - `pub const State = struct`
 //! - `pub fn isAnalysisOrConst(self: *const Lower, e: Ast.ExprId) bool`
 //! - `pub fn isStaticValue(self: *Lower, v: Mir.Value) Oom!bool`
+//! - `pub fn isCardValue(self: *Lower, v: Mir.Value) Oom!bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -19,8 +20,9 @@ const Lower = @import("Lower.zig");
 const lower_shape = @import("shape.zig");
 const Oom = Lower.Oom;
 
-/// This file's private state on `Lower` (`Lower.static_state`): the scratch
-/// `isStaticValue` walks with, cleared at the start of each walk and reused, so
+/// This file's private state on `Lower` (`Lower.static_state`, and
+/// `Lower.card_state` for `isCardValue`, whose answers are not the other's):
+/// the scratch a walk uses, cleared at the start of each walk and reused, so
 /// a condition costs no arena allocation once the sets have grown to the
 /// largest walk (on psp103, ~5k conditions used to leave ~3 MB of dead sets).
 pub const State = struct {
@@ -53,6 +55,18 @@ const static_calls = std.StaticStringMap(void).initComptime(.{
     .{"$yposition"}, .{"$angle"},       .{"$hflip"}, .{"$vflip"},   .{"$idx"},
     .{"$idx$int"},   .{"$idx$str"},
 });
+
+/// Those of them that belong to the instance: §9.18's system parameters and
+/// the array read. `analysis()` differs between the analyses of a run, and a
+/// host may move `$temperature` and `$vt` between them.
+const card_calls = std.StaticStringMap(void).initComptime(.{
+    .{"$mfactor"}, .{"$xposition"}, .{"$yposition"}, .{"$angle"},   .{"$hflip"},
+    .{"$vflip"},   .{"$idx"},       .{"$idx$int"},   .{"$idx$str"},
+});
+
+/// What a value may depend on: whatever holds still for one simulation, or
+/// the parameters of the card and the instance alone.
+const Scope = enum { simulation, card };
 
 /// Reports whether `e` is an A.8.3 `analysis_or_constant_expression` (the §5.8.1
 /// carve-out): literals, parameters and `analysis()` calls combined with operators,
@@ -168,13 +182,35 @@ pub fn isAnalysisOrConst(self: *const Lower, e: Ast.ExprId) bool {
 /// variable is dynamic even when every write to it is static, for the same
 /// reason.
 pub fn isStaticValue(self: *Lower, v: Mir.Value) Oom!bool {
+    return judged(self, .simulation, v);
+}
+
+/// Reports whether `v` is computed from literals and parameters alone, by
+/// `isStaticValue`'s walk with fewer leaves: no `analysis()`, no temperature.
+/// Such a value is the same at every point of every analysis of one card.
+pub fn isCardValue(self: *Lower, v: Mir.Value) Oom!bool {
+    return judged(self, .card, v);
+}
+
+// ---- private ----
+
+/// The state one scope's walks use.
+fn stateOf(self: *Lower, scope: Scope) *State {
+    return switch (scope) {
+        .simulation => &self.static_state,
+        .card => &self.card_state,
+    };
+}
+
+/// Judges `v` under `scope`, keeping what a walk that answered true proves.
+fn judged(self: *Lower, scope: Scope, v: Mir.Value) Oom!bool {
     assert(self.valueValid(v));
-    assert(self.static_state.work.items.len == 0); // walks never nest
-    const st = &self.static_state;
+    assert(stateOf(self, scope).work.items.len == 0); // walks never nest
+    const st = stateOf(self, scope);
     st.seen.clearRetainingCapacity();
     st.blocks.clearRetainingCapacity();
     st.work.clearRetainingCapacity();
-    if (!try staticWalk(self, v)) return false;
+    if (!try staticWalk(self, scope, v)) return false;
     // Only a whole walk that answered static proves its blocks: a `false`
     // anywhere may have been met after a block was provisionally passed.
     var it = st.blocks.keyIterator();
@@ -184,14 +220,12 @@ pub fn isStaticValue(self: *Lower, v: Mir.Value) Oom!bool {
     return true;
 }
 
-// ---- private ----
-
 /// Judges `root` and everything it depends on, through operands and the
 /// branches deciding each phi's incoming edges: true when every one is static.
 /// The answer is the conjunction over the reachable set, so the visit order is
 /// free; `seen` and `blocks` keep each node judged once.
-fn staticWalk(self: *Lower, root: Mir.Value) Oom!bool {
-    const st = &self.static_state;
+fn staticWalk(self: *Lower, scope: Scope, root: Mir.Value) Oom!bool {
+    const st = stateOf(self, scope);
     assert(st.work.items.len == 0);
     // Every push is an operand, phi pair or predecessor edge of a node judged
     // once, so the walk ends within their total.
@@ -201,8 +235,8 @@ fn staticWalk(self: *Lower, root: Mir.Value) Oom!bool {
     while (st.work.pop()) |item| : (steps += 1) {
         assert(steps <= pushes_max);
         const ok = switch (item) {
-            .value => |v| try judgeValue(self, v),
-            .block => |b| try judgeBlock(self, b),
+            .value => |v| try judgeValue(self, scope, v),
+            .block => |b| try judgeBlock(self, scope, b),
         };
         if (!ok) {
             st.work.clearRetainingCapacity();
@@ -215,8 +249,8 @@ fn staticWalk(self: *Lower, root: Mir.Value) Oom!bool {
 
 /// Judges one value's definition and queues what it depends on. False when
 /// the definition itself moves between iterations.
-fn judgeValue(self: *Lower, v0: Mir.Value) Oom!bool {
-    const st = &self.static_state;
+fn judgeValue(self: *Lower, scope: Scope, v0: Mir.Value) Oom!bool {
+    const st = stateOf(self, scope);
     assert(self.valueValid(v0));
     const v = self.mir.resolveAlias(v0);
     if (st.static_values.contains(v)) return true;
@@ -238,7 +272,11 @@ fn judgeValue(self: *Lower, v0: Mir.Value) Oom!bool {
         .binary => |b| try work.appendSlice(self.arena, &.{ .{ .value = b.lhs }, .{ .value = b.rhs } }),
         .ternary => |t| try work.appendSlice(self.arena, &.{ .{ .value = t.cond }, .{ .value = t.then_val }, .{ .value = t.else_val } }),
         .call => |c| {
-            if (!static_calls.has(c.name)) return false;
+            const fixed = switch (scope) {
+                .simulation => &static_calls,
+                .card => &card_calls,
+            };
+            if (!fixed.has(c.name)) return false;
             // `args` borrows the payload pool; the walk appends nothing to it.
             for (c.args) |a| try work.append(self.arena, .{ .value = a });
         },
@@ -266,8 +304,8 @@ fn judgeValue(self: *Lower, v0: Mir.Value) Oom!bool {
 /// control reaches it must have a static condition, so its deciding branch
 /// and its predecessors are queued; see `isStaticValue` for the
 /// over-approximation. False when a predecessor may still arrive.
-fn judgeBlock(self: *Lower, blk: Mir.Block) Oom!bool {
-    const st = &self.static_state;
+fn judgeBlock(self: *Lower, scope: Scope, blk: Mir.Block) Oom!bool {
+    const st = stateOf(self, scope);
     assert(self.blockValid(blk));
     if (st.static_blocks.contains(blk)) return true;
     if ((try st.blocks.getOrPut(self.arena, blk)).found_existing) return true;

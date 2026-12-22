@@ -52,6 +52,8 @@ const Kernel = struct {
     /// The device unknown each kernel unknown is; ports first.
     unknowns: []u32 = &.{},
     net: Net = undefined,
+    /// The latches some body reads, of all the device's (`allLatches`), ascending.
+    kept: []const u32 = &.{},
 
     const Failure = graph_file.Error || emit_file.Error || Error;
 
@@ -74,7 +76,7 @@ const Kernel = struct {
         const settled = try guards.settle(k.graph, traced);
         for (currents, settled[0..currents.len]) |*current, node| current.node = node;
         for (charges, settled[currents.len..][0..charges.len]) |*charge, node| charge.node = node;
-        const accepted = settled[currents.len + charges.len ..];
+        const latched = settled[currents.len + charges.len ..];
         const limited = if (g.limits.calls.len == 0) &[_]Node{} else limits.point(&trace, @intCast(k.unknowns.len)) catch |failure| switch (failure) {
             error.OutOfMemory => |e| return e,
             error.Unsupported, error.CardsDisagree => &[_]Node{}, // the device's own `limit` serves
@@ -90,10 +92,14 @@ const Kernel = struct {
         const static_conductances = try k.staticPartials(conductances, currents, static_by_leaf);
         try k.floatsAlone(&.{ currents, charges, conductances, capacitances });
 
+        const evaluated = try std.mem.concat(g.arena, Node, &.{ both, try nodesOf(g.arena, &.{ conductances, capacitances, static_conductances }), limited });
+        k.kept = try k.readLatches(&trace, evaluated, latched);
+        const accepted = try g.arena.alloc(Node, k.kept.len);
+        for (accepted, k.kept) |*node, latch| node.* = latched[latch];
         var held_columns: std.ArrayList(u32) = .empty;
         for (trace.held.items) |held| try held_columns.append(g.arena, k.columnOf(held));
         var constants: emit_file.Constants = try .init(k.graph, g.arena);
-        const computed = try std.mem.concat(g.arena, Node, &.{ both, try nodesOf(g.arena, &.{ conductances, capacitances, static_conductances }), accepted, limited });
+        const computed = try std.mem.concat(g.arena, Node, &.{ evaluated, accepted });
         const body: emit_file.Body = .{ .graph = k.graph, .constants = &constants, .columns = .{
             .unknowns = @intCast(k.unknowns.len),
             .reference = k.net.reference,
@@ -261,19 +267,68 @@ const Kernel = struct {
         return list.items;
     }
 
-    /// The column a held value is read from: the multiplier after the
-    /// unknowns, then the latches in `latches` order.
-    fn columnOf(k: *const Kernel, held: trace_file.Held) u32 {
-        const g = k.g;
-        const first: u32 = @intCast(k.unknowns.len);
-        const prev: u32 = @intCast(g.core.prev_vals.len);
-        const acc: u32 = @intCast(g.core.acc_vals.len);
-        return switch (held.kind) {
-            .multiplier => first,
-            .path_prev => first + 1 + held.index,
-            .path_acc => first + 1 + prev + held.index,
-            .variable => first + 1 + prev + acc + held.index,
+    /// The latches an evaluation of this shape reads, or that a latch it
+    /// reads is made of, ascending: the rest a host would carry for nothing.
+    /// The noise densities stay the device's and read the `Instance`, so what
+    /// they read is kept as well, and everything where one cannot be followed.
+    fn readLatches(k: *Kernel, trace: *Trace, evaluated: []const Node, latched: []const Node) Failure![]const u32 {
+        const arena = k.g.arena;
+        var kept: std.ArrayList(u32) = .empty;
+        var outputs: std.ArrayList(Node) = .empty;
+        try outputs.appendSlice(arena, evaluated);
+        const followed = if (k.densities(trace, &outputs)) true else |failure| switch (failure) {
+            error.Unsupported, error.CardsDisagree => false,
+            else => |e| return e, // else: memory and the writer's own
         };
+        const read = try arena.alloc(bool, latched.len);
+        @memset(read, !followed);
+        // A latch joins once, so a pass that adds none ends it.
+        var grew = followed;
+        for (0..latched.len + 1) |_| {
+            if (!grew) break;
+            grew = false;
+            const marks = try partials.reached(k.graph, arena, outputs.items);
+            for (marks, k.graph.rows.items(.op), k.graph.rows.items(.a)) |marked, op, position| {
+                if (!marked or op != .held) continue;
+                const latch = k.latchOf(trace.held.items[position]) orelse continue;
+                if (read[latch]) continue;
+                read[latch] = true;
+                try outputs.append(arena, latched[latch]);
+                grew = true;
+            }
+        }
+        assert(!grew);
+        for (read, 0..) |is, latch| if (is) try kept.append(arena, @intCast(latch));
+        return kept.items;
+    }
+
+    /// Adds what every contribution's noise densities are computed from (§4.6.4).
+    fn densities(k: *Kernel, trace: *Trace, outputs: *std.ArrayList(Node)) Failure!void {
+        for (k.g.lowered.contributions.items) |c| for (c.noise_srcs) |source| {
+            for ([_]Mir.Value{ source.pwr, source.exp, source.coeff }) |value| try outputs.append(k.g.arena, try trace.node(value));
+            for (source.table) |value| try outputs.append(k.g.arena, try trace.node(value));
+        };
+    }
+
+    /// Which of the device's latches a held value is; null for the multiplier.
+    fn latchOf(k: *const Kernel, held: trace_file.Held) ?u32 {
+        const prev: u32 = @intCast(k.g.core.prev_vals.len);
+        const acc: u32 = @intCast(k.g.core.acc_vals.len);
+        return switch (held.kind) {
+            .multiplier => null,
+            .path_prev => held.index,
+            .path_acc => prev + held.index,
+            .variable => prev + acc + held.index,
+        };
+    }
+
+    /// The column a held value is read from: the multiplier after the
+    /// unknowns, then the kept latches in order; none for one no body reads.
+    fn columnOf(k: *const Kernel, held: trace_file.Held) u32 {
+        const first: u32 = @intCast(k.unknowns.len);
+        const latch = k.latchOf(held) orelse return first;
+        const position = std.mem.findScalar(u32, k.kept, latch) orelse return none_u32;
+        return first + 1 + @as(u32, @intCast(position));
     }
 
     /// The voltages the kernel differentiates by: every unknown but the reference.
@@ -361,10 +416,12 @@ const Kernel = struct {
             for (list) |output| try w.print(" .{{ {d}, {d} }},", .{ output.row, output.column });
             try w.writeAll(" };\n");
         }
-        try w.writeAll("/// The `Instance` fields an element holds, in the order of its input and `accept` columns.\npub const latches = [_][]const u8{");
-        for (0..g.core.prev_vals.len) |at| try w.print(" \"pb__{d}\",", .{at});
-        for (0..g.core.acc_vals.len) |at| try w.print(" \"pq__{d}\",", .{at});
-        for (g.names.held_names) |name| try w.print(" \"{s}\",", .{name});
+        try w.writeAll("/// The `Instance` fields an evaluation of this shape reads back, in the order of its input and `accept` columns.\npub const latches = [_][]const u8{");
+        const prev = g.core.prev_vals.len;
+        const latches_end = prev + g.core.acc_vals.len;
+        for (k.kept) |latch| {
+            if (latch < prev) try w.print(" \"pb__{d}\",", .{latch}) else if (latch < latches_end) try w.print(" \"pq__{d}\",", .{latch - prev}) else try w.print(" \"{s}\",", .{g.names.held_names[latch - latches_end]});
+        }
         try w.print(
             \\ }};
             \\/// Entries of the card's table.

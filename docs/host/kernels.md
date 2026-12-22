@@ -31,7 +31,7 @@ serves; without, it serves every card with these flags.
 | `reference`, `floating` | the unknown whose row and column are not computed: minus the sum of the others' over `floating`, one bit per unknown |
 | `currents`, `charges` | the unknowns whose current and charge are computed |
 | `conductances`, `capacitances` | the partials computed, row and column |
-| `latches` | the `Instance` fields an element holds between accepted points |
+| `latches` | the `Instance` fields a body of this shape, or a noise density, reads back at a later point; the device's others are left out, and with none there is no `accept` |
 | `constant_count`, `setup(model, k)` | the card's table, and the program that fills it and answers whether the kernel is this card's |
 | `limits` | whether `Kernel` has `limit` |
 | `Kernel(W)` | the bodies at `W` points at once |

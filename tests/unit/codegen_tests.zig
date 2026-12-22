@@ -4099,6 +4099,61 @@ test "codegen: a $prev-only model still gets latch staging and commit" {
     try std.testing.expect(std.mem.find(u8, s2, "pub fn stateCtl(") == null);
 }
 
+test "codegen: a ddt under a factor the card fixes keeps no path latch, one that can move keeps it" {
+    // Oracle: §5.6.1.2's `A*ddt(B)` is A·dB/dt. With A the same at every point of every
+    // analysis, Σ A·ΔB from zero is A·B, and no memory is needed; with an A that moves, A·B
+    // would add B·dA/dt, or for one that differs between analyses a jump, so the latches stay.
+    const Case = struct { declare: []const u8 = "", factor: []const u8, latched: bool };
+    for ([_]Case{
+        // What the card fixes, however it is computed.
+        .{ .factor = "2.0", .latched = false },
+        .{ .factor = "sign", .latched = false },
+        .{ .declare = "k = sign;", .factor = "k", .latched = false },
+        .{ .declare = "k = 1.0; if (sign < 0.0) k = -1.0;", .factor = "k", .latched = false },
+        .{ .declare = "k = c * exp(sign) + 1.0;", .factor = "k * c", .latched = false },
+        .{ .declare = "k = 1.0; for (i = 0; i < count; i = i + 1) k = k * c;", .factor = "k", .latched = false },
+        .{ .declare = "k = sign > 0.0 ? c : 2.0 * c;", .factor = "1.0 / k", .latched = false },
+        .{ .declare = "k = $mfactor;", .factor = "k", .latched = false },
+        // What moves with the voltage, in value or through a branch.
+        .{ .factor = "V(p, n)", .latched = true },
+        .{ .declare = "k = c * (1.0 + V(p, n));", .factor = "k", .latched = true },
+        .{ .declare = "k = c; if (V(p, n) > 0.0) k = 2.0 * c;", .factor = "k", .latched = true },
+        .{ .declare = "k = V(p, n) > 0.0 ? c : 2.0 * c;", .factor = "k", .latched = true },
+        .{ .declare = "k = sign;", .factor = "k * V(p, n)", .latched = true },
+        // What moves with time, an event, the step before, the analysis, the temperature or the host.
+        .{ .declare = "k = 1.0 + $abstime;", .factor = "k", .latched = true },
+        .{ .declare = "@(cross(V(p, n), 1)) k = c;", .factor = "k", .latched = true },
+        .{ .declare = "k = $prev(V(p, n));", .factor = "k", .latched = true },
+        .{ .declare = "k = analysis(\"tran\") ? c : 0.0;", .factor = "k", .latched = true },
+        .{ .declare = "k = c * $temperature;", .factor = "k", .latched = true },
+        .{ .declare = "k = c * $vt;", .factor = "k", .latched = true },
+        .{ .declare = "k = $simparam(\"gmin\", 1e-12);", .factor = "k", .latched = true },
+    }) |case| {
+        const gpa = std.testing.allocator;
+        const source = try std.fmt.allocPrintSentinel(gpa,
+            \\module charged(p, n);
+            \\  inout p, n; electrical p, n;
+            \\  parameter real sign = 1.0;
+            \\  parameter real c = 1e-12;
+            \\  parameter integer count = 3;
+            \\  real k; integer i;
+            \\  analog begin
+            \\    {s}
+            \\    I(p, n) <+ ({s}) * ddt(V(p, n) * V(p, n));
+            \\  end
+            \\endmodule
+        , .{ case.declare, case.factor }, 0);
+        defer gpa.free(source);
+        var h: Harness = undefined;
+        try Harness.run(gpa, source, &h);
+        defer h.deinit();
+        const s = try h.gen(gpa);
+        errdefer std.debug.print("factor `{s}` after `{s}`\n", .{ case.factor, case.declare });
+        try std.testing.expectEqual(case.latched, std.mem.find(u8, s, "    pq__0: f64") != null);
+        try std.testing.expect(std.mem.find(u8, s, "pub fn q(") != null or std.mem.find(u8, s, "q_stamps") != null);
+    }
+}
+
 test "codegen: a batch reads each point's own Instance, or the device is not batch_ok" {
     // The batch key is the Model row and the SimState; each point has its own
     // Instance. A held value or a `$prev` latch reads per point (`zInst`,

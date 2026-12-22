@@ -261,7 +261,10 @@ class Gen:
             s += "    repeat (80) begin #5 clk = 1; #5 clk = 0; end\n    show;\n"
         s += "    $finish;\n  end\n"
         if style == "driven":
-            s += f"  always @(posedge clk) begin d {self.pick('<=', '=', '<= #1')} d * 5 + 3; en {self.pick('<=', '=')} d[2]; end\n"
+            a, b = self.pick('<=', '=', '<= #1'), self.pick('<=', '=')
+            if "=" in (a, b):
+                s += "  // race: a block writes with `=` what blocks of the same edge read\n"
+            s += f"  always @(posedge clk) begin d {a} d * 5 + 3; en {b} d[2]; end\n"
             if r.random() < 0.5:
                 s += "  always @(posedge clk) if (d[1:0] == 0) show;\n"
         if style == "watch":
@@ -270,33 +273,44 @@ class Gen:
 
 
 def one(job):
-    seed, vamsc, keep = job
+    seed, vamsc, keep, programs = job
     src = Gen(seed).source()
     with tempfile.TemporaryDirectory(dir=keep and None) as t:
         v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
         open(v, "w").write(src)
 
-        def run(cmd):
+        def run(cmd, **env):
             try:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t)
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t, env={**os.environ, **env})
                 return p.returncode, p.stdout, p.stderr
             except subprocess.TimeoutExpired:
                 return 124, "", "timeout"
         a = run([vamsc, "-w", "--run", "d.v"])
         if a[0] == 1:
             return seed, "refused", a[2]
+
+        def differs(what, x, y):
+            if keep:
+                os.makedirs(keep, exist_ok=True)
+                open(os.path.join(keep, f"{seed}.v"), "w").write(src)
+            la, lb = x[1].splitlines(), y[1].splitlines()
+            at = next((i for i, (p, q) in enumerate(zip(la, lb)) if p != q), min(len(la), len(lb)))
+            return f"line {at + 1}: {what[0]} `{la[at] if at < len(la) else ''}` {what[1]} `{lb[at] if at < len(lb) else ''}` (status {x[0]} {y[0]})"
+        plain = run([vamsc, "-w", "--run", "d.v"], VAMSC_DIG_PLAN="0")   # the event queue alone, without the static schedule
+        if plain[:2] != a[:2] and "// race" not in src:   # 11.4.2 leaves the order of a race open
+            return seed, "DIFFERS", differs(("event queue", "schedule"), plain, a)
+        if not programs:
+            return seed, "same", ""
         c = run([vamsc, "-w", "--emit=exe", "-o", exe, "d.v"])
         note = next((l.split(":", 1)[1] for l in c[2].splitlines() if "digital components" in l), "")
         if c[0]:
             return seed, "build", c[2][-800:]
         b = run([exe])
         if a[:2] != b[:2]:
-            if keep:
-                os.makedirs(keep, exist_ok=True)
-                open(os.path.join(keep, f"{seed}.v"), "w").write(src)
-            la, lb = a[1].splitlines(), b[1].splitlines()
-            at = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
-            return seed, "DIFFERS", f"line {at + 1}: --run `{la[at] if at < len(la) else ''}` program `{lb[at] if at < len(lb) else ''}` (status {a[0]} {b[0]}){note}"
+            return seed, "DIFFERS", differs(("--run", "program"), a, b) + note
+        two = run([exe], VAMSC_DIG_THREADS="2")
+        if a[:2] != two[:2]:
+            return seed, "DIFFERS", differs(("--run", "program with 2 threads"), a, two) + note
         ran = next((l for l in b[2].splitlines() if l.startswith("digital run:")), "")
         note += " | " + ran
         if " none:" not in note and "entered 0 times" in ran:
@@ -310,13 +324,14 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
+    ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
     lo, hi = (a.seeds.split("..") + [a.seeds])[:2]
     os.environ["VAMSC_DIG_STATS"] = "1"
     count, bad, why = {}, [], {}
     with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
-        for seed, verdict, text in ex.map(one, [(s, os.path.abspath(a.vamsc), a.keep) for s in range(int(lo), int(hi) + 1)]):
+        for seed, verdict, text in ex.map(one, [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)

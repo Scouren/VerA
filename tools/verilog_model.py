@@ -80,6 +80,7 @@ class Env:
         self.vars = {v.name: v for v in vars}
         self.val = {}
         self.funcs = {}
+        self.nba = None            # a clocked block: what its non-blocking assignments will write
         for v in vars:
             self.val[v.name] = {i: ["x"] * v.w for i in range(min(v.words), max(v.words) + 1)} if v.words else ["x"] * v.w
 
@@ -312,8 +313,11 @@ class Env:
         return [(l[1], None, [-1] * self.size(l) if rng is None else rng)]
 
     def store(self, l, bits):
+        self.write(self.places(l), bits)
+
+    def write(self, places, bits):
         at = 0
-        for name, word, rng in self.places(l):
+        for name, word, rng in places:
             old = self.val[name]
             old = old if word is None else old[word]
             for p, c in zip(rng, bits[at:]):
@@ -326,6 +330,8 @@ class Env:
             k = s[0]
             if k == "=":
                 self.store(s[1], self.assigned(s[2], self.lsize(s[1])))
+            elif k == "<=":
+                self.nba.append((self.places(s[1]), self.assigned(s[2], self.lsize(s[1]))))
             elif k == "if":
                 self.run(s[2] if truth(self.self_(s[1])) == "1" else s[3])
             elif k == "case":
@@ -387,35 +393,37 @@ def text(e):
     raise ValueError(k)
 
 
-def stmts(body, pad, asg="="):
+def stmts(body, pad, asg=""):      # asg: the delay of the non-blocking assignments
     out = []
     for s in body:
         k = s[0]
         if k == "=":
-            out.append(f"{pad}{text(s[1])} {asg} {text(s[2])};")
+            out.append(f"{pad}{text(s[1])} = {text(s[2])};")
+        elif k == "<=":
+            out.append(f"{pad}{text(s[1])} <= {asg}{text(s[2])};")
         elif k == "if":
             out.append(f"{pad}if ({text(s[1])}) begin")
-            out += stmts(s[2], pad + "  ")
+            out += stmts(s[2], pad + "  ", asg)
             out.append(f"{pad}end else begin")
-            out += stmts(s[3], pad + "  ")
+            out += stmts(s[3], pad + "  ", asg)
             out.append(f"{pad}end")
         elif k == "case":
             out.append(f"{pad}{s[1]} ({text(s[2])})")
             for xs, b in s[3]:
                 out.append(f"{pad}  {', '.join(map(text, xs))}: begin")
-                out += stmts(b, pad + "    ")
+                out += stmts(b, pad + "    ", asg)
                 out.append(f"{pad}  end")
             out.append(f"{pad}  default: begin")
-            out += stmts(s[4], pad + "    ")
+            out += stmts(s[4], pad + "    ", asg)
             out.append(f"{pad}  end")
             out.append(f"{pad}endcase")
         elif k == "for":
             out.append(f"{pad}for ({s[1]} = 0; {s[1]} < {s[2]}; {s[1]} = {s[1]} + 1) begin")
-            out += stmts(s[3], pad + "  ")
+            out += stmts(s[3], pad + "  ", asg)
             out.append(f"{pad}end")
         elif k == "repeat":
             out.append(f"{pad}repeat ({text(s[1])}) begin")
-            out += stmts(s[2], pad + "  ")
+            out += stmts(s[2], pad + "  ", asg)
             out.append(f"{pad}end")
     return out
 
@@ -725,6 +733,468 @@ def program(seed, stimuli=6, exprs=10):
         o.append(f"    $display(\"{v.name} %b %b\", {v.name}, {v.name}q);")
     o += ["  end", "endmodule", ""]
     return "\n".join(o), "\n".join(want + late) + "\n"
+
+
+# ---- designs with clocks
+def clocked(body):
+    """The body with non-blocking assignments (a loop variable stays blocking)."""
+    out = []
+    for s in body:
+        k = s[0]
+        if k == "=":
+            out.append(("<=", s[1], s[2]))
+        elif k == "if":
+            out.append(("if", s[1], clocked(s[2]), clocked(s[3])))
+        elif k == "case":
+            out.append(("case", s[1], s[2], [(xs, clocked(b)) for xs, b in s[3]], clocked(s[4])))
+        elif k == "for":
+            out.append(("for", s[1], s[2], clocked(s[3])))
+        elif k == "repeat":
+            out.append(("repeat", s[1], clocked(s[2])))
+    return out
+
+
+def edge(a, b):
+    """Table 9-2: 1 a posedge, -1 a negedge, 0 neither."""
+    a, b = a.replace("z", "x"), b.replace("z", "x")
+    return 0 if a == b else 1 if a == "0" or b == "1" else -1
+
+
+class Clocks:
+    """A design of several clock domains without a race, and what the standard says it prints.
+
+    Clocks and the test bench write with `=` at different times; registers are written with `<=`. A
+    block on a clock that a register makes (`div`) reads registers, inputs and wires of its own
+    domain only: other wires still settle when it runs (11.4.2 would leave the order open)."""
+
+    def __init__(self, seed):
+        g = self.g = Gen(seed)
+        r = self.r = g.r
+        g.width = lambda w=r.choice([[1, 2, 4, 8, 13, 16], [1, 1, 3, 8, 20, 32], [1, 8, 32, 40, 64], [1, 5, 33, 65, 80, 128, 150]]): r.choice(w)
+        self.n = r.choice([1, 1, 2, 3, 5, 9, 17])
+        self.ins = [Var("en", 0, 0), Var("d", 7, 0), Var("s", 15, 0, r.random() < 0.3)]
+        self.seed = Var("seed", 15, 0)
+        self.clocks = [("c0", 10), ("c1", r.choice([10, 20, 30])), ("c2", r.choice([20, 40]))][: r.randrange(1, 4)]
+        doms = [(c, r.choice([1, 1, 1, -1])) for c, _ in self.clocks]
+        self.gated = r.random() < 0.45
+        self.div = r.random() < 0.45
+        if self.gated:
+            doms.append(("gck", r.choice([1, 1, -1])))
+        if self.div:
+            doms.append(("div", r.choice([1, -1])))
+        if r.random() < 0.3:
+            doms.append(("c0", -doms[0][1]))
+        self.regs, self.blocks, self.wires = [], [], []
+        by = []
+        for i, (c, e) in enumerate(doms):
+            mine = [g.var(f"r{i}{j}") for j in range(r.randrange(1, 4))]
+            mem = [Var(f"m{i}", r.choice([0, 7, 15]), 0, False, (0, r.choice([3, 7, 15, 31])))] if r.random() < 0.3 else []
+            by.append(mine + mem)
+            self.regs += mine + mem
+        fixed = self.ins + [self.seed]
+        def wires(k, env, tag):
+            out = []
+            for _ in range(k):
+                v = g.var(f"w{len(self.wires)}", kind="wire")
+                self.wires.append((v, g.expr(env + out, r.choice([1, 2, 3])), r.random() < 0.3))
+                out.append(v)
+            return out
+        dreg = [v for (c, _), vs in zip(doms, by) if c == "div" for v in vs]
+        dw = wires(1, dreg + fixed, "div") if dreg else []
+        aw = wires(r.randrange(1, 5), self.regs + fixed + dw, "all")
+        self.loop = Var("li", 31, 0, True, None, "integer")
+        for i, ((c, e), vs) in enumerate(zip(doms, by)):
+            env = self.regs + fixed + (dw if c == "div" else aw + dw)
+            tmp = [g.var(f"t{i}")] if r.random() < 0.35 else []
+            body = [("=", ("var", v.name), g.expr(env, 2)) for v in tmp]
+            work = clocked(g.block(vs, env + tmp, r.randrange(1, 4), 2, ("li",)))
+            plain = [v for v in vs if not v.words]
+            work += [("<=", ("var", v.name), g.expr(env + tmp, 2)) for v in plain if r.random() < 0.7]
+            reset = None
+            if r.random() < 0.85:                      # a reset: synchronous, or asynchronous of the same level
+                reset = r.choice(["sync", "async", "async"])
+                clear = [("<=", ("var", v.name), g.lit(v.w) if r.random() < 0.7 else ("var", "seed")) for v in plain]
+                clear += [("for", "li", max(v.words) + 1, [("<=", ("word", v.name, ("var", "li")), ("var", "seed"))]) for v in vs if v.words]
+                body = [("if", ("var", "rst"), clear, body + work)]
+            else:
+                body += work
+            self.blocks.append((c, e, reset == "async", body, tmp, "#3 " if r.random() < 0.12 else ""))
+        self.g_en = g.expr(self.regs + self.ins, 1, narrow=True) if self.gated else None
+        self.real = r.random() < 0.15
+        self.watch = r.choice(["", "", "strobe", "display", "monitor"])
+        self.look = r.choice(["each", "some", "some", "end"])
+
+    def cell(self):
+        o = ["module cell_t(input c0, c1, c2, rst, input [0:0] en, input [7:0] d, input%s [15:0] s, input [15:0] seed);" % (" signed" if self.ins[2].signed else ""), "  integer li;"]
+        o += [f"  {v.decl()};" for v in self.regs + [t for b in self.blocks for t in b[4]]]
+        for v, e, proc in self.wires:
+            if proc:
+                o += [f"  {v.decl('reg')}; reg {v.name}s;", f"  always @* begin {v.name}s = rst; {v.name} = {text(e)}; end"]   # rst: it runs at least once
+            else:
+                o.append(f"  {v.decl('wire')} = {text(e)};")
+        if self.gated:
+            o += ["  reg g_en; wire gck = c0 & g_en;", f"  always @(negedge c0) if (rst) g_en <= 1; else g_en <= {text(self.g_en)};"]
+        if self.div:
+            o += ["  reg div;", "  always @(posedge c0 or posedge rst) if (rst) div <= 0; else div <= ~div;"]
+        for c, e, asyn, body, _, delay in self.blocks:
+            o.append(f"  always @({'posedge' if e > 0 else 'negedge'} {c}{' or posedge rst' if asyn else ''}) begin")
+            o += stmts(body, "    ", delay) + ["  end"]
+        return o + ["endmodule"]
+
+    def run(self):
+        """The bench as text and the transcript, from a simulation of its own: time by time, blocks before updates."""
+        r, g = self.r, self.g
+        shown = self.regs + [v for v, _, _ in self.wires]
+        clk = {c: "x" for c, _ in self.clocks}
+        for c in ("c0", "c1", "c2"):
+            clk.setdefault(c, "z")
+        inst = []
+        for i in range(self.n):
+            e = Env(self.ins + [self.seed, Var("rst", 0, 0), Var("g_en", 0, 0), Var("div", 0, 0), self.loop] + self.regs + [v for v, _, _ in self.wires] + [t for b in self.blocks for t in b[4]])
+            e.val["seed"] = vec(0x1357 + i * 291, 16)
+            inst.append(e)
+        o, want, later = [], [], []
+
+        def settle(e):
+            for v, x, _ in self.wires:
+                e.val[v.name] = e.assigned(x, v.w)
+
+        def level(e, c):
+            return e.val["div"][0] if c == "div" else and1(clk["c0"], e.val["g_en"][0]) if c == "gck" else clk[c]
+
+        names = ["c0", "c1", "c2", "gck", "div"]
+
+        def react(e, before, rst0, now):
+            """Runs the blocks the edges since `before` wake, then their updates, until nothing moves."""
+            while True:
+                settle(e)
+                after = {c: level(e, c) for c in names}
+                rst1 = e.val["rst"][0]
+                e.nba = []
+                for c, dirn, asyn, body, _, delay in self.blocks:
+                    if edge(before[c], after[c]) == dirn or asyn and edge(rst0, rst1) == 1:
+                        k = len(e.nba)
+                        e.run(body)
+                        if delay:
+                            later.append((now + 3, e, e.nba[k:]))
+                            del e.nba[k:]
+                if self.gated and edge(before["c0"], after["c0"]) == -1:
+                    e.nba.append(([("g_en", None, range(1))], ["1"] if truth(e.val["rst"]) == "1" else self.gate_bit(e)))
+                if self.div and (edge(before["c0"], after["c0"]) == 1 or edge(rst0, rst1) == 1):
+                    e.nba.append(([("div", None, range(1))], ["0"] if truth(e.val["rst"]) == "1" else [not1(e.val["div"][0])]))
+                before, rst0 = after, rst1
+                if not e.nba:
+                    return
+                for places, bits in e.nba:
+                    e.write(places, bits)
+
+        def step(change, now):
+            was = [({c: level(e, c) for c in names}, e.val["rst"][0]) for e in inst]
+            change()
+            for e, (b, rst0) in zip(inst, was):
+                react(e, b, rst0, now)
+
+        def flush(at):   # the updates delayed to `at`, after what is shown at bench time and before the next edge
+            due = [x for x in later if x[0] == at]
+            later[:] = [x for x in later if x[0] != at]
+            for e in inst:
+                b, r0 = {c: level(e, c) for c in names}, e.val["rst"][0]
+                for places, bits in [w for x in due if x[1] is e for w in x[2]]:
+                    e.write(places, bits)
+                react(e, b, r0, at)
+
+        steps = r.randrange(12, 45)
+        o.append("  initial begin")
+        inputs = ["en", "d", "s"]
+        width = {"en": 1, "d": 8, "s": 16}
+        for t in range(0, steps):
+            now = t * 10 + 5
+            writes = []
+            if t == 0:
+                writes = [("rst", ["1"]), ("en", ["0"]), ("d", vec(0, 8)), ("s", vec(1, 16))]
+            elif t == 5:
+                writes = [("rst", ["0"])]
+            elif r.random() < 0.6:
+                writes = [(n, g.bits(width[n], 0.04)) for n in inputs if r.random() < 0.6]
+            elif r.random() < 0.08:
+                writes = [("rst", [r.choice("0011x")])]
+            pokes = []
+            if t > 5 and r.random() < 0.12:                    # a hierarchical write in mid-cycle
+                v = r.choice([v for v in self.regs if not v.words])
+                pokes = [(r.randrange(self.n), v.name, g.bits(v.w, 0.1))]
+            o.append(f"    #{5 if t == 0 else 10};")
+            o += [f"    {n} = {len(b)}'b{bits_text(b)};" for n, b in writes]
+            o += [f"    u[{i}].c.{n} = {len(b)}'b{bits_text(b)};" for i, n, b in pokes]
+
+            def bench():
+                for e in inst:
+                    for n, b in writes:
+                        e.val[n] = list(b)
+                for i, n, b in pokes:
+                    inst[i].val[n] = list(b)
+            step(bench, now)
+            if t and (self.look == "each" or self.look == "some" and r.random() < 0.2 or t == steps - 1):
+                i = r.randrange(self.n)
+                vs = [v for v in shown if not v.words]
+                o.append(f"    #1 $display(\"{t} {i}" + " %b" * len(vs) + "\", " + ", ".join(f"u[{i}].c.{v.name}" for v in vs) + "); #1;")
+                want.append(f"{t} {i} " + " ".join(bits_text(inst[i].val[v.name]) for v in vs))
+                for v in shown:
+                    if v.words and t == steps - 1:
+                        for k in inst[i].val[v.name]:
+                            o.append(f"    $display(\"%b\", u[{i}].c.{v.name}[{k}]);")
+                            want.append(bits_text(inst[i].val[v.name][k]))
+            else:
+                o.append("    #2;")
+            o[-1] += f"  // {now + 2}"
+            nxt = now + 5
+
+            def tick():
+                for c, half in self.clocks:
+                    if nxt == 10:
+                        clk[c] = "0"
+                    elif nxt > 10 and (nxt - 10) % half == 0:
+                        clk[c] = not1(clk[c])
+            if t < steps - 1:
+                flush(now + 3)
+                if self.watch and nxt > 60:
+                    self.seen(inst, clk, nxt, want, "before")
+                step(tick, nxt)
+                if self.watch and nxt > 60:
+                    self.seen(inst, clk, nxt, want, "after")
+                flush(nxt + 3)
+        o += ["    $finish;", "  end"]
+        # the waits above already used 2 of the 10 units
+        body = "\n".join(o).replace("    #10;", "    #8;")
+        return body, want
+
+    def gate_bit(self, e):
+        return e.assigned(self.g_en, 1)
+
+    def seen(self, inst, clk, now, want, when):
+        """A second process that looks at the registers at each edge of c0: before the updates, or at the end of the step."""
+        e, vs = inst[-1], [v for v in self.regs if not v.words]
+        line = f"w {now} " + " ".join(bits_text(e.val[v.name]) for v in vs)
+        if self.watch == "display" and when == "before" or self.watch == "strobe" and when == "after":
+            want.append(line)
+        if self.watch == "monitor" and when == "after":
+            pass
+
+    def program(self):
+        bench, want = self.run()
+        o = self.cell() + ["module top;", "  reg c0, c1, c2, rst; reg [0:0] en; reg [7:0] d; reg%s [15:0] s;" % (" signed" if self.ins[2].signed else "")]
+        o += ["  genvar j;", f"  generate for (j = 0; j < {self.n}; j = j + 1) begin : u",
+              "    cell_t c(.c0(c0), .c1(c1), .c2(c2), .rst(rst), .en(en), .d(d), .s(s), .seed(16'h1357 + j * 291));", "  end endgenerate"]
+        for c, half in self.clocks:
+            o.append(f"  initial begin #10 {c} = 0; forever #{half} {c} = ~{c}; end")
+        for c in ("c0", "c1", "c2")[len(self.clocks):]:
+            o.append(f"  initial {c} = 1'bz;")
+        if self.watch in ("strobe", "display"):
+            vs = [v for v in self.regs if not v.words]
+            o.append(f"  always @(c0) if ($time > 60) ${self.watch}(\"w %0d" + " %b" * len(vs) + "\", $time, " + ", ".join(f"u[{self.n - 1}].c.{v.name}" for v in vs) + ");")
+        return "\n".join(o + [bench, "endmodule", ""]), "\n".join(want) + "\n"
+
+
+class Races:
+    """Small designs where the order of the processes of one time step matters (11.4.2), and the set of
+    results the standard allows: every interleaving, statement by statement, with each wire updated at any
+    moment after what it reads. The state a program prints every few cycles must follow from the one before."""
+
+    LIMIT = 3000
+
+    def __init__(self, seed):
+        g = self.g = Gen(seed)
+        r = self.r = g.r
+        w = r.choice([1, 2, 3, 4])
+        g.width = lambda: r.choice([1, w])
+        self.n = r.choice([1, 2, 4, 9])
+        zero = lambda name, k=None: Var(name, (k or w) - 1, 0, False)
+        self.shared = [zero("d"), zero("en", 1)]
+        self.regs = [zero(f"r{i}") for i in range(r.randrange(2, 5))]
+        self.seed = zero("seed", 4)
+        env = self.regs + self.shared + [self.seed]
+        self.wires, seen = [], list(env)
+        for i in range(r.randrange(0, 4)):
+            v = Var(f"w{i}", w - 1, 0, False, None, "wire")
+            e = self.pure(seen, r.choice([1, 2]))
+            self.wires.append((v, e, r.random() < 0.3 and bool(names(e) & {x.name for x in self.regs + self.shared})))   # @* needs an event
+            seen.append(v)
+        # clocked blocks of a cell, each with registers of its own; a register written with `=` too
+        k = r.randrange(1, min(3, len(self.regs)) + 1)
+        self.blocks = []
+        for b in range(k):
+            mine = self.regs[b::k]
+            body = []
+            for v in mine:
+                op = "=" if r.random() < 0.25 else "<="
+                s = (op, ("var", v.name), self.pure(seen, r.choice([1, 2])))
+                body.append(("if", self.pure(seen, 1), [s], [(op, s[1], self.pure(seen, 1))] if r.random() < 0.5 else []) if r.random() < 0.4 else s)
+            self.blocks.append((r.choice(["posedge"] * 4 + ["negedge"]), body))
+        # who changes the inputs: a block of the same edge, or the bench around its edge
+        own = lambda: self.pure(self.shared, 2)
+        upd = lambda ops: [(r.choice(ops), ("var", v.name), own()) for v in r.sample(self.shared, r.randrange(1, 3)) for _ in range(r.choice([1, 1, 2]))]
+        self.drive = [("posedge", upd(["=", "=", "<="]))] if r.random() < 0.6 else []
+        some = lambda p: upd(["="]) if not self.drive and r.random() < p else []
+        self.rise, self.high, self.fall, self.low = some(0.5), some(0.6), some(0.3), some(0.4)
+        if not (self.drive or self.rise or self.high or self.fall or self.low):
+            self.high = upd(["="])
+        self.gaps = r.choice([("#5", "#5"), ("#1", "#1")])
+
+    def pure(self, env, d):
+        """An expression over whole variables, without x: small state spaces stay small."""
+        r = self.r
+        if d == 0 or r.random() < 0.15:
+            if r.random() < 0.2:
+                k = r.randrange(1, 5)
+                n = r.getrandbits(k)
+                return ("lit", k, False, vec(n, k), f"{k}'d{n}")
+            return ("var", r.choice(env).name)
+        q = r.random()
+        if q < 0.75:
+            return ("bin", r.choice(["+", "-", "^", "&", "|", "==", "<", "^", "+", ">>"]), self.pure(env, d - 1), self.pure(env, d - 1))
+        if q < 0.85:
+            return ("un", r.choice("~!^|&"), self.pure(env, d - 1))
+        return ("cond", self.pure(env, d - 1), self.pure(env, d - 1), self.pure(env, d - 1))
+
+    def source(self):
+        r = self.r
+        w = self.shared[0].msb
+        o = [f"module cell_t(input clk, input [{w}:0] d, input [0:0] en, input [3:0] seed);"]
+        o += [f"  {v.decl()};" for v in self.regs]
+        for v, e, proc in self.wires:
+            o += [f"  {v.decl('reg')}; always @* {v.name} = {text(e)};"] if proc else [f"  {v.decl('wire')}; assign {v.name} = {text(e)};"]
+        for e, body in self.blocks:
+            o += [f"  always @({e} clk) begin"] + stmts(body, "    ") + ["  end"]
+        o += ["endmodule", "module top;", f"  reg clk; reg [{w}:0] d; reg [0:0] en; integer i;", "  genvar j;",
+              f"  generate for (j = 0; j < {self.n}; j = j + 1) begin : u", "    cell_t c(clk, d, en, 4'd3 + j * 5);", "  end endgenerate"]
+        for e, body in self.drive:
+            o += [f"  always @({e} clk) begin"] + stmts(body, "    ") + ["  end"]
+        shown = ", ".join(f"u[{i}].c.{v.name}" for i in range(self.n) for v in self.regs)
+        show = "    $display(\"%b %b" + " %b" * (self.n * len(self.regs)) + "\", d, en, " + shown + ");"
+        o += ["  initial begin", "    clk = 0; d = 1; en = 0; #1;"]
+        o += [f"    u[{i}].c.{v.name} = {r.getrandbits(v.w)};" for i in range(self.n) for v in self.regs]
+        o += ["    #1;", show]
+        self.runs = [r.choice([1, 2, 3, 4]) for _ in range(10)]
+        for n in self.runs:
+            o.append(f"    repeat ({n}) begin")
+            o += stmts(self.rise, "      ") + ["      clk = 1;"] + stmts(self.high, "      ") + [f"      {self.gaps[0]};"]
+            o += stmts(self.fall, "      ") + ["      clk = 0;"] + stmts(self.low, "      ") + [f"      {self.gaps[1]};", "    end", show]
+        o += ["    $finish;", "  end", "endmodule", ""]
+        return "\n".join(o)
+
+    # A state: the values, the pending updates, the statements each process still has to run, the wires to update.
+    def step_set(self, start, edge_, before, after):
+        """Every state the design can settle in after `before; clk = edge_; after`."""
+        blocks = [b for e, b in self.blocks + self.drive if e == edge_]
+        reads = {v.name: names(e) for v, e, _ in self.wires}
+        exprs = {v.name: (e, v.w) for v, e, _ in self.wires}
+        bench = tuple(map(freeze, before)) + (("clk",),) + tuple(map(freeze, after))
+        first = (tuple(sorted(start.items())), (), (bench,), frozenset())
+        seen, todo, done = {first}, [first], set()
+        env = self.env
+        while todo:
+            vals, nba, procs, dirty = todo.pop()
+            if len(seen) > self.LIMIT:
+                return None
+            if not any(procs) and not dirty:
+                if not nba:
+                    done.add(vals)
+                    continue
+                procs, vals, nba, moved = (), dict(vals), (), nba   # the updates, in the order they were made
+                for name, bits in moved:
+                    if vals[name] != bits:
+                        vals[name] = bits
+                        dirty = dirty | {x for x in reads if name in reads[x]}
+                nxt = [(tuple(sorted(vals.items())), (), (), dirty)]
+            else:
+                nxt = []
+                table = dict(vals)
+                for k, v in table.items():
+                    env.val[k] = list(v)
+                for x in dirty:
+                    e, w = exprs[x]
+                    bits = "".join(env.assigned(e, w))
+                    t, more = dict(table), dirty - {x}
+                    if t[x] != bits:
+                        t[x] = bits
+                        more = more | {y for y in reads if x in reads[y]}
+                    nxt.append((tuple(sorted(t.items())), nba, procs, more))
+                for i, p in enumerate(procs):
+                    if not p:
+                        continue
+                    s, rest = p[0], p[1:]
+                    put = lambda q: tuple(sorted(q2 for q2 in procs[:i] + (q,) + procs[i + 1:] if q2))
+                    if s[0] == "clk":
+                        nxt.append((vals, nba, put(rest) + tuple(tuple(map(freeze, b)) for b in blocks), dirty))
+                    elif s[0] == "if":
+                        nxt.append((vals, nba, put((s[2] if truth(env.self_(s[1])) == "1" else s[3]) + rest), dirty))
+                    else:
+                        name = s[1][1]
+                        bits = "".join(env.assigned(s[2], env.vars[name].w))
+                        if s[0] == "<=":
+                            nxt.append((vals, nba + ((name, bits),), put(rest), dirty))
+                        elif table[name] == bits:
+                            nxt.append((vals, nba, put(rest), dirty))
+                        else:
+                            t = dict(table)
+                            t[name] = bits
+                            nxt.append((tuple(sorted(t.items())), nba, put(rest), dirty | {x for x in reads if name in reads[x]}))
+            for n in nxt:
+                if n not in seen:
+                    seen.add(n)
+                    todo.append(n)
+        return done
+
+    def check(self, out):
+        """'' when every printed state can follow from the one before, else what cannot."""
+        self.env = Env(self.regs + self.shared + [self.seed] + [v for v, _, _ in self.wires])
+        lines = [l.split() for l in out.splitlines()]
+        if len(lines) != len(self.runs) + 1:
+            return f"{len(lines)} lines"
+        k, checked = len(self.regs), 0
+        for i in range(self.n):
+            def state(l):
+                s = {"d": l[0][::-1], "en": l[1][::-1], "seed": "".join(vec(3 + i * 5, 4))}
+                s.update({v.name: l[2 + i * k + j][::-1] for j, v in enumerate(self.regs)})
+                for n, b in s.items():
+                    self.env.val[n] = list(b)
+                for v, e, _ in self.wires:
+                    self.env.val[v.name] = self.env.assigned(e, v.w)
+                    s[v.name] = "".join(self.env.val[v.name])
+                return s
+            for at, n in enumerate(self.runs):
+                now = {tuple(sorted(state(lines[at]).items()))}
+                for _ in range(n):
+                    for args in (("posedge", self.rise, self.high), ("negedge", self.fall, self.low)):
+                        nxt = set()
+                        for s in now:
+                            more = self.step_set(dict(s), *args)
+                            if more is None or len(nxt) > 200:
+                                nxt = None
+                                break
+                            nxt |= more
+                        now = nxt
+                        if now is None:
+                            break
+                    if now is None:
+                        break
+                if now is None:
+                    continue
+                checked += 1
+                if tuple(sorted(state(lines[at + 1]).items())) not in now:
+                    return f"instance {i}, line {at + 2}: `{' '.join(lines[at + 1])}` cannot follow `{' '.join(lines[at])}` in {n} cycles"
+        self.checked = checked
+        return ""
+
+
+def freeze(s):
+    """Statements and expressions as tuples only: hashable and ordered."""
+    return tuple(map(freeze, s)) if isinstance(s, (tuple, list)) else s
+
+
+def names(e):
+    if e[0] == "var":
+        return {e[1]}
+    return set().union(*[names(x) for x in e[1:] if isinstance(x, tuple)], set())
 
 
 def mentions(e, name):

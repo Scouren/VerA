@@ -281,9 +281,10 @@ struct AmirMachine::Impl {
     W = nU + 1;
     nT = ss ? 2 * W : nU;
     omega = 2.0 * M_PI * p.freq;
-    if (const size_t cells = tangents ? n * nT : 0; self.tan_.size() != cells || self.spanWidth_ != nT) {
-      self.tan_.assign(cells, 0.0);
-      self.spans_.assign(tangents ? n : 0, Span{0, 0});
+    const size_t rows = tangents ? n : 0;   // a module without nets has rows without columns
+    if (self.spans_.size() != rows || self.tan_.size() != rows * nT || self.spanWidth_ != nT) {
+      self.tan_.assign(rows * nT, 0.0);
+      self.spans_.assign(rows, Span{0, 0});
       self.spanWidth_ = nT;
     } else if (tangents) {   // an instruction this evaluation does not reach has a zero tangent
       for (uint32_t i = 0; i < n; ++i) clearT(i);

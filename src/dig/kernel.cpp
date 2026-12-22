@@ -1453,9 +1453,12 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a])) {
+  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
+  // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
+  // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
+  if (reader && planRun.sweepQueued) planEvent(sweepEvent_);
+  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)
-  }
   switch (ev.kind) {
     case Event::Resume: {
       Thread& th = threads[ev.a];

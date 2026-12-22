@@ -702,6 +702,11 @@ struct Kernel : elab::ExprEval {
   void runSweep();
   void evalUnit(uint32_t unit);
   void planEvent(const Event& ev);
+  const Event sweepEvent_ = [] {
+    Event e;
+    e.kind = Event::Sweep;
+    return e;
+  }();
   void initObject(uint32_t obj);
   void allocateStorage();   // a slot for every non-automatic declaration that has none (a compiled program's layout)
 

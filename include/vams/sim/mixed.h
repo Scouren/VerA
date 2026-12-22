@@ -56,10 +56,10 @@ class DigitalHalf {
   // Handles are indices the caller gave in MixedLinks.
   virtual double read(uint32_t sig) = 0;                      // the value as a double (Table 7-1)
   // A plane of the four-state value (bits 0..31): 1 = a (1 or x), 2 = b (x or z).
-  virtual double readPlane(uint32_t sig, int plane) { return plane == 1 ? read(sig) : 0.0; }
+  virtual double readPlane(uint32_t sig, int plane, uint32_t elem = 0) { return plane == 1 ? readElement(sig, elem) : 0.0; }
   // The bits [first:last] (declared indices, first the most significant) as an unsigned value.
   // `plane` as in readPlane; 0: the value.
-  virtual double readSelect(uint32_t sig, int64_t first, int64_t last, int plane = 0) { (void)first, (void)last; return plane ? readPlane(sig, plane) : read(sig); }
+  virtual double readSelect(uint32_t sig, int64_t first, int64_t last, int plane = 0, uint32_t elem = 0) { (void)first, (void)last; return plane ? readPlane(sig, plane, elem) : readElement(sig, elem); }
   // Element `elem` (from the left bound) of an array, as read() reads a whole object.
   virtual double readElement(uint32_t sig, uint32_t elem) { return elem == 0 ? read(sig) : 0.0; }
   // A variable of type string (LRM 3.3) is read and written as a number: textOf its characters.

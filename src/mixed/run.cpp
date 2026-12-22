@@ -168,7 +168,10 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
-      links.inputs.push_back(l);
+      for (uint32_t j = 0; j < mv.count; ++j) {   // an array: per element, from the left bound
+        l.cell = mv.first + j, l.elem = j;
+        links.inputs.push_back(l);
+      }
     } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits
       const std::string_view at = std::string_view(base).substr(so + 4);
       l.plane = at.starts_with('b') ? 2 : 0;
@@ -192,7 +195,10 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base.substr(0, sp));
       l.first = std::strtoll(range.c_str(), nullptr, 10);
       l.last = us == std::string::npos ? l.first : std::strtoll(range.c_str() + us + 1, nullptr, 10);
-      links.inputs.push_back(l);
+      for (uint32_t j = 0; j < mv.count; ++j) {
+        l.cell = mv.first + j, l.elem = j;
+        links.inputs.push_back(l);
+      }
     } else if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       if (mv.count > 1) {   // a discrete array an analog block indexes: cell j reads element j from the left bound

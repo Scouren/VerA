@@ -949,3 +949,26 @@ module c(p); inout p; electrical p; parameter W = 8; reg [W-1:0] d; initial d = 
 module m(p); inout p; electrical p; c #(32) x(p); endmodule
 //= rej_wide_part reject VA1400
 module m(p); inout p; electrical p; parameter W = 40; reg [W-1:0] d; integer i; initial d = 0; analog begin i = 0; V(p) <+ d[i+:33]; end endmodule
+
+//= word_bits ok
+// Words of discrete arrays and their bits (Table 7-1: `reg [0:9] r[0:7]`), constant and run-time, both directions, and === of them.
+//! solve
+//! print none
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; reg [0:7] u[1:2][0:1]; reg [8:1] d; reg [63:0] w[1:0]; integer im[0:3]; integer i,j;
+initial begin r[0]=8'h35; r[1]=8'hA6; r[2]=8'b1x0z0101; r[3]=2; u[1][0]=8'h12; u[2][1]=8'h81; u[1][1]=7; u[2][0]=9; im[2]=77; im[0]=0;im[1]=0;im[3]=0; d=8'h81; w[0]=64'hF000_0000_8000_0005; w[1]=3; end
+analog begin V(p)<+0; i=1; j=1; `C("w",r[1],166,0) `C("wi",r[i],166,0) `C("b",r[1][2],1,0) `C("p",r[1][7:4],10,0) `C("bi",r[i][j],1,0) `C("pi",r[i][j+:3],3,0) `C("pd",r[i][j+2-:3],3,0)
+`C("u",u[2][1],129,0) `C("ui",u[i+1][j],129,0) `C("ub",u[2][1][0],1,0) `C("up",u[1][0][3:6],9,0) `C("upi",u[1][j-1][j+2+:4],9,0) `C("im",im[2],77,0) `C("imb",im[2][0],1,0) `C("rr",r[r[3]-1],166,0)
+`C("eq",r[1]===8'hA6,1,0) `C("eqx",r[2]===8'b1x0z0101,1,0) `C("nex",r[i+1]!==8'b1x0z0100,1,0) `C("bitx",r[2][6]===1'bx,1,0) `C("bitz",r[2][5:4]===2'b0z,1,0) `C("known bits",r[2][3:0],5,0)
+`C("wide",w[0][63:60],15,0) `C("wide31",w[0][i*31],1,0) `C("wide62",w[0][i*62+:2],3,0) `C("low",w[i-1][3:0],5,0) `C("copy",(d[1]+d[8]+1)===3,1,0) end endmodule
+
+//= word_x fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[1]; endmodule
+//= word_out fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial begin r[0]=1;r[1]=1;r[2]=1;r[3]=1; end analog begin i = 4; V(p)<+ r[i]; end endmodule
+//= word_xbit fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial r[1]=8'b1x; analog begin i = 1; V(p)<+ r[i][0]; end endmodule
+//= rej_word_wide reject VA1400
+module m(p); inout p; electrical p; reg [39:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[0]; endmodule

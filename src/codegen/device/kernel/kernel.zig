@@ -70,13 +70,11 @@ const Kernel = struct {
         };
         const currents = try k.sumCurrents(&trace);
         const charges = try k.sumCharges(&trace);
-        const sites = try k.siteCharges(&trace);
-        const traced = try std.mem.concat(g.arena, Node, &.{ try nodesOf(g.arena, &.{ currents, charges, sites }), try k.latches(&trace) });
+        const traced = try std.mem.concat(g.arena, Node, &.{ try nodesOf(g.arena, &.{ currents, charges }), try k.latches(&trace) });
         const settled = try guards.settle(k.graph, traced);
         for (currents, settled[0..currents.len]) |*current, node| current.node = node;
         for (charges, settled[currents.len..][0..charges.len]) |*charge, node| charge.node = node;
-        for (sites, settled[currents.len + charges.len ..][0..sites.len]) |*site, node| site.node = node;
-        const accepted = settled[currents.len + charges.len + sites.len ..];
+        const accepted = settled[currents.len + charges.len ..];
         const limited = if (g.limits.calls.len == 0) &[_]Node{} else limits.point(&trace, @intCast(k.unknowns.len)) catch |failure| switch (failure) {
             error.OutOfMemory => |e| return e,
             error.Unsupported, error.CardsDisagree => &[_]Node{}, // the device's own `limit` serves
@@ -90,12 +88,12 @@ const Kernel = struct {
         const conductances = try k.partialsOf(currents, by_leaf[0 .. currents.len * leaves.len]);
         const capacitances = try k.partialsOf(charges, by_leaf[currents.len * leaves.len ..]);
         const static_conductances = try k.staticPartials(conductances, currents, static_by_leaf);
-        try k.floatsAlone(&.{ currents, charges, conductances, capacitances, sites });
+        try k.floatsAlone(&.{ currents, charges, conductances, capacitances });
 
         var held_columns: std.ArrayList(u32) = .empty;
         for (trace.held.items) |held| try held_columns.append(g.arena, k.columnOf(held));
         var constants: emit_file.Constants = try .init(k.graph, g.arena);
-        const computed = try std.mem.concat(g.arena, Node, &.{ both, try nodesOf(g.arena, &.{ conductances, capacitances, static_conductances, sites }), accepted, limited });
+        const computed = try std.mem.concat(g.arena, Node, &.{ both, try nodesOf(g.arena, &.{ conductances, capacitances, static_conductances }), accepted, limited });
         const body: emit_file.Body = .{ .graph = k.graph, .constants = &constants, .columns = .{
             .unknowns = @intCast(k.unknowns.len),
             .reference = k.net.reference,
@@ -108,9 +106,9 @@ const Kernel = struct {
         try w.writeAll("pub fn Kernel(comptime W: usize) type {\n    return struct {\n        const L = contract.Straight(W);\n");
         const Line = struct { name: []const u8, doc: []const u8, outputs: []const Node, scaled: bool, tainted: usize };
         for ([_]Line{
-            .{ .name = "transient", .doc = "Currents, conductances, charges, capacitances, the sites' charges.", .outputs = try nodesOf(g.arena, &.{ currents, conductances, charges, capacitances, sites }), .scaled = true, .tainted = currents.len },
+            .{ .name = "transient", .doc = "Currents, conductances, charges, capacitances.", .outputs = try nodesOf(g.arena, &.{ currents, conductances, charges, capacitances }), .scaled = true, .tainted = currents.len },
             .{ .name = "static", .doc = "Currents, conductances.", .outputs = try nodesOf(g.arena, &.{ currents, static_conductances }), .scaled = true, .tainted = currents.len },
-            .{ .name = "values", .doc = "Currents, charges, the sites' charges.", .outputs = try nodesOf(g.arena, &.{ currents, charges, sites }), .scaled = true, .tainted = currents.len },
+            .{ .name = "values", .doc = "Currents, charges.", .outputs = both, .scaled = true, .tainted = currents.len },
             .{ .name = "accept", .doc = "The latches an accepted point leaves, in `latches` order.", .outputs = accepted, .scaled = false, .tainted = 0 },
             .{ .name = "limit", .doc = "The point to evaluate at: the inputs are the iterate, then the previous point.", .outputs = limited, .scaled = false, .tainted = 0 },
         }) |line| {
@@ -122,7 +120,7 @@ const Kernel = struct {
             try w.writeAll("        }\n");
         }
         try w.writeAll("    };\n}\n");
-        try k.writeTables(shape, currents, conductances, charges, capacitances, sites, constants, limited.len != 0);
+        try k.writeTables(shape, currents, conductances, charges, capacitances, constants, limited.len != 0);
         try g.w("{s}", .{bodies.written()});
     }
 
@@ -235,25 +233,6 @@ const Kernel = struct {
         return k.rowsOf(sums);
     }
 
-    /// The device's own charges, one an output whose row is the site's
-    /// position: those that are not zero on this shape and join two of its
-    /// unknowns, or one and ground.
-    fn siteCharges(k: *Kernel, trace: *Trace) Failure![]Output {
-        const g = k.g;
-        const net = try g.arena.alloc(i32, k.unknowns.len);
-        var list: std.ArrayList(Output) = .empty;
-        for (g.qs.sites, 0..) |site, slot| {
-            @memset(net, 0);
-            for (g.qs.stamps) |given| {
-                if (given.slot == slot) net[k.net.position[given.row]] += if (given.sign > 0) 1 else -1;
-            }
-            if (std.mem.allEqual(i32, net, 0)) continue;
-            const node = try trace.node(g.lowered.charge_sites.items[site].final);
-            if (!k.graph.isZero(node)) try list.append(g.arena, .{ .node = node, .row = @intCast(slot) });
-        }
-        return list.items;
-    }
-
     /// The rows of `sums` that are not zero on this shape, but the reference's.
     fn rowsOf(k: *const Kernel, sums: []const Node) Failure![]Output {
         var rows: std.ArrayList(Output) = .empty;
@@ -344,7 +323,7 @@ const Kernel = struct {
 
     /// Writes what a host needs beside the bodies: the unknowns, the
     /// outputs' places, the latches and the set-up program.
-    fn writeTables(k: *Kernel, shape: Shape, rows: []const Output, conductances: []const Output, charges: []const Output, capacitances: []const Output, sites: []const Output, constants: emit_file.Constants, limited: bool) Failure!void {
+    fn writeTables(k: *Kernel, shape: Shape, rows: []const Output, conductances: []const Output, charges: []const Output, capacitances: []const Output, constants: emit_file.Constants, limited: bool) Failure!void {
         const g = k.g;
         var text: std.Io.Writer.Allocating = .init(g.arena);
         const w = &text.writer;
@@ -382,9 +361,7 @@ const Kernel = struct {
             for (list) |output| try w.print(" .{{ {d}, {d} }},", .{ output.row, output.column });
             try w.writeAll(" };\n");
         }
-        try w.writeAll("/// The device's charge sites computed one by one, for a host that bounds each charge's truncation error.\npub const sites = [_]u16{");
-        for (sites) |output| try w.print(" {d},", .{output.row});
-        try w.writeAll(" };\n/// The `Instance` fields an element holds, in the order of its input and `accept` columns.\npub const latches = [_][]const u8{");
+        try w.writeAll("/// The `Instance` fields an element holds, in the order of its input and `accept` columns.\npub const latches = [_][]const u8{");
         for (0..g.core.prev_vals.len) |at| try w.print(" \"pb__{d}\",", .{at});
         for (0..g.core.acc_vals.len) |at| try w.print(" \"pq__{d}\",", .{at});
         for (g.names.held_names) |name| try w.print(" \"{s}\",", .{name});

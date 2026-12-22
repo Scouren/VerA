@@ -5158,7 +5158,6 @@ test "--kernel: a switch on the solution becomes a select, and the reference's r
         "pub const currents = [_]u8{ 0, };",
         "pub const conductances = [_][2]u8{ .{ 0, 0 }, .{ 0, 1 }, };",
         "pub const charges = [_]u8{ 1, };",
-        "pub const sites = [_]u16{ 0, };",
         "pub const capacitances = [_][2]u8{ .{ 1, 1 }, };",
         "pub const reference: u8 = 2;",
         "L.pick(",

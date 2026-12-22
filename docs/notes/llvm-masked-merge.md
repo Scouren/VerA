@@ -1,7 +1,11 @@
-# Notes: LLVM 18 miscompiles a masked merge of bits (AVX-512)
+# Notes: LLVM before 23 miscompiles a masked merge of bits (AVX-512)
 
 `select(m, (a & ~C) | (b & C), b)` on vectors of 32- or 64-bit elements gives wrong bits: LLVM folds the constant as a broadcast into a masked
-`vpternlog` and swaps the operands without the constant. No diagnostic. Found by `tools/digital_fuzz.py`; LLVM 18.1.3.
+`vpternlog` and swaps the operands without the constant. No diagnostic. Found by `tools/digital_fuzz.py`.
+
+**Which LLVM.** 18.1.3 and 20.1.2 are wrong in the same 1,038 of 12,000 random cases (after LLVM's passes; 497 for the code generator alone), 23.1.8 in
+none. 19, 21 and 22 were not at hand. `wrongMaskedMerge` (`llvm_unit.h`) counts everything below 23 as wrong, asked at run time of the libLLVM that is
+loaded and, for a link, of the lld that is used.
 
 **When.** Random masked logic (and, or, xor, select, and the sign operations of floating point), compiled for x86-64-v4 and for plain x86-64 and
 run on the same inputs, over 40,000 functions:
@@ -17,5 +21,6 @@ run on the same inputs, over 40,000 functions:
    `link` looks at the machine code of an LTO link; if there is a masked merging `vpternlog`, it links again without LTO, where 1 applies.
    Of 48 programs built with `--lto=all` none had one.
 
-`masked_merges_of_bits_are_compiled_right` (unittests/test_masked_merge.cpp) compiles and runs 144 variants at four levels.
+`masked_merges_of_bits_are_compiled_right` (unittests/test_masked_merge.cpp) compiles and runs 144 variants at four levels (45 are wrong without the
+rewrite); `a_masked_merge_made_by_the_link_is_right` links the two modules (4 of 8 lanes wrong without the look at the code).
 Counted in what vamsc emits today: none in the math library, in the kernels of 149 models, or in 51 modules after the link optimiser.

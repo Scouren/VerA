@@ -79,8 +79,8 @@ struct Wfv {
       LLVMValueRef t = LLVMGetBasicBlockTerminator(blocks[k]);
       if (!t) return refuse("a block without a terminator");
       LLVMOpcode op = LLVMGetInstructionOpcode(t);
-      if (op != LLVMBr && op != LLVMRet && op != LLVMUnreachable) return refuse("a switch or another terminator");
-      if (op == LLVMBr)
+      if (!isBranch(op) && op != LLVMRet && op != LLVMUnreachable) return refuse("a switch or another terminator");
+      if (isBranch(op))
         for (unsigned s = 0; s < LLVMGetNumSuccessors(t); ++s) {
           uint32_t to = index[LLVMGetSuccessor(t, s)];
           if (std::find(succ[k].begin(), succ[k].end(), to) == succ[k].end()) succ[k].push_back(to), pred[to].push_back(k);
@@ -499,8 +499,8 @@ struct Wfv {
     for (LLVMValueRef in = LLVMGetFirstInstruction(blocks[k]); in; in = LLVMGetNextInstruction(in)) {
       LLVMOpcode op = LLVMGetInstructionOpcode(in);
       if (op == LLVMPHI && headerOf[k] >= 0) continue;
-      if (op == LLVMBr) {
-        if (!LLVMIsConditional(in)) {
+      if (isBranch(op)) {
+        if (LLVMGetNumSuccessors(in) == 1) {
           edge[{k, index[LLVMGetSuccessor(in, 0)]}] = m;
         } else {
           LLVMValueRef c = vec(LLVMGetCondition(in));

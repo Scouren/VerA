@@ -240,6 +240,10 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
 // none; 19, 21 and 22 were not at hand and count as wrong: the way round is right on any.
 constexpr bool wrongMaskedMerge(unsigned major) { return major < 23; }
 
+// Whether an opcode is a branch: LLVM 23 has a conditional and an unconditional one (71, 70) in
+// place of LLVMBr. How many successors it has tells them apart in every version.
+constexpr bool isBranch(LLVMOpcode op) { return op == LLVMBr || static_cast<int>(op) == 70 || static_cast<int>(op) == 71; }
+
 // ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
 struct CfgNodeKernels {
   NodeTable table;

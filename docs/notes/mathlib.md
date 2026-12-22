@@ -189,3 +189,30 @@ the prefetches and the aligned frame.
 
 Next, by what the numbers say: a large batch spends its time on memory, and most of its columns are parameters and cached values that instances of one
 card share. The GPU kernels have a `card` map for that; `eval_nodes_batch` does not.
+
+## The speed list: what is next, in order
+
+Conformance goes first; this is where speed goes on afterwards. The measurements are of LLVM 18 on a loaded machine; do them again with 23.
+
+1. **OSDI.** Branch `mathlib-osdi` has it working (its last gate: the OSDI and unit tests, not the whole of check.sh). The wrapper cost more than the model:
+   of some 3,000 instructions per iterate of mos1, 1,100 are the model, 500 compute the instance's layout again (constant for a model), 860 are the
+   `load_*` loops. There: `load_*` and `write_jacobian_array_*` as straight code per module, `eval` as well for modules without environment, state or
+   `$limit`, the layout in the descriptor (ABI 16). ns per iterate (`osdi_bench`: eval, residual, Jacobian, right-hand side), before / there: diode 265 / 95, mos1
+   600 / 330, `$limit` BJT 505 / 365, mos10 1,570 / 1,355, mosp60 2,700 / 2,530. Left: a direct `eval` for modules with `$limit`, noise or `$simparam` (most real
+   compact models); 576 bytes of text buffers in every instance, between the header and the numbers an iterate reads.
+2. **The scalar kernels** (`eval_nodes`, what OSDI and SPICE hosts call) do 9 to 16 % of their arithmetic in vectors. What is there to pack is found
+   by `planPacks` one level at a time and only where it pays at once. To try: packs over the tangents of one value (the same
+   operation along every unknown, already side by side in the derivative code), and whole Jacobian rows.
+3. **Spills**: half of a large kernel's instructions. LLVM's other schedulers changed the time by no more than 8 % either way (above). To try: an
+   order of the kernel's own that keeps few values alive, which only a scheduler that knows the tangents' structure can find.
+4. **Shared cards in batches**: `eval_nodes_batch` reads parameters and cached values per instance; at 100,000 instances memory is most of the time.
+   The GPU kernels take a `card` map.
+5. **8-lane `tan` and `hypot`**: 1.6 and 2.2 times libmvec's time.
+
+Settled on the way (correctness):
+* `osdi_bench` on `ops` did not end: every iterate of a static solve is an accepted point for OSDI, and `absdelay` added each to its history, which every
+  evaluation copies. Worse, the delayed waveform then started from the first iterate, not the converged one. Now a point takes the place of
+  what was there at its time, and history no delay can reach is dropped (`unittests/test_operators.cpp`).
+* The finite-difference check of mos10 fails at its default point (all potentials 0) by 9e-4: `abs(vds)` has a kink there. The two entries in question equal
+  the one-sided differences towards negative vds to 5 and 6 digits; at an operating point all entries agree with central differences, the error
+  falling with the square of the step down to 1.4e-9. The Jacobian is right.

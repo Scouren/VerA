@@ -13,7 +13,7 @@ std::string usageText() {
       "                         the aliases vlogc and vac default to verilog / verilog-a\n"
       "  -I <dir>               add an include directory\n"
       "  -D <name>[=<value>]    define a macro\n"
-      "  --top=<module>         elaborate from this module\n\n"
+      "  --top=<module>         elaborate from this module (Verilog: [<library>.]<cell>[:config])\n\n"
       "pipeline:\n"
       "  --stop-after=<stage>   ";
   for (size_t i = 0; i < kNumStages; ++i) s += std::string(i ? " | " : "") + std::string(kStageNames[i]);
@@ -39,8 +39,11 @@ std::string usageText() {
       "                         `key <owner> <name> <hex>` / `iv <hex>`; repeatable\n"
       "  --protect-key=[<owner>:]<name>=<hex>   one key (des-cbc: 8 bytes; 3des-cbc: 16 or 24)\n"
       "  --protect-iv=<hex>     the CBC IV (default: the first ciphertext block)\n"
-      "  --libmap=<file>        with --run of a Verilog design: its library map (IEEE 1364-2005 13.2)\n"
-      "  --liblist=<library>    with --run of a Verilog design: search this library next (13.7.1; repeatable)\n"
+      "  --license-library=<lib.so>  a library the decrypt_license and runtime_license pragmas may name (28.4.28; repeatable)\n"
+      "  --libmap=<file>        the library map of a Verilog design (IEEE 1364-2005 13.2)\n"
+      "  -L <library>, --liblist=<library>   search this library next when no configuration binds (13.7.1; repeatable)\n"
+      "  -v <file>, -y <dir>    a library file of a Verilog design; a directory with a file `<module>.v` a module\n"
+      "                         (+libext+.v+.vg: these extensions). Only what the sources do not define comes from there\n"
       "  --std=<standard>       1364-1995, 1364-2001, 1364-2005 or VAMS-2023 (default): the default keyword set\n"
       "                         (IEEE 1364-2005 19.11) and the rules a design is checked against\n"
       "  --vpi=<lib.so>         with --run: load a VPI application (vlog_startup_routines; repeatable)\n"
@@ -201,8 +204,18 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--protect-keys", v)) o.protectKeyFiles.push_back(v);
     else if (value(nullptr, "--protect-key", v)) o.protectKeys.push_back(v);
     else if (value(nullptr, "--protect-iv", v)) o.protectIv = v;
+    else if (value(nullptr, "--license-library", v)) o.licenseLibraries.push_back(v);
     else if (value(nullptr, "--libmap", v)) o.libmap = v;
-    else if (value(nullptr, "--liblist", v)) o.liblist.push_back(v);
+    else if (value("-L", "--liblist", v)) o.liblist.push_back(v);
+    else if (value("-y", nullptr, v)) o.libraryDirs.push_back(v);
+    else if (value("-v", nullptr, v)) o.libraryFiles.push_back(v);
+    else if (a.starts_with("+libext+")) {
+      for (size_t b = 8; b <= a.size();) {
+        size_t e = std::min(a.find('+', b), a.size());
+        if (e > b) o.libraryExtensions.push_back(a.substr(b, e - b));
+        b = e + 1;
+      }
+    }
     else if (value(nullptr, "--std", v)) {
       if (v != "1364-1995" && v != "1364-2001" && v != "1364-2001-noconfig" && v != "1364-2005" && v != "VAMS-2023")
         return std::unexpected("unknown standard `" + v + "` (expected 1364-1995, 1364-2001, 1364-2005 or VAMS-2023)");

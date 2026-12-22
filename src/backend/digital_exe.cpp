@@ -157,7 +157,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
     return 1;
   }
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
-  DigitalRunOptions ro = digitalRunOptions(options);
+  DigitalRunOptions ro = digitalRunOptions(options, c.options);
   if (!ro.vpi.empty()) {
     err += "vamsc: a VPI application (--vpi) runs inside `vamsc --run`; a compiled program cannot load one\n";
     return 2;
@@ -216,7 +216,7 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
     return 1;
   }
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
-  DigitalRunOptions ro = digitalRunOptions(options);
+  DigitalRunOptions ro = digitalRunOptions(options, c.options);
   ro.vpi.clear();
   ro.elaborateOnly = true;
   std::string transcript;

@@ -2761,6 +2761,8 @@ struct Sim::VpiHost final : vpi::Host {
           out = std::string(s.symText(s.scopes[sc].moduleName));
           return true;
         case vpiConfig:
+          if (o->type != vpiModule) break;
+          if (s.scopes[sc].configName.v) return out = std::string(s.symText(s.scopes[sc].configName)), true;
           return fail("VPI-PROP", "vpi_get_str: no configuration binds this module");
         default: break;
       }

@@ -1002,7 +1002,7 @@ struct Kernel : elab::ExprEval {
     std::string file;
     std::vector<uint32_t> scopes;
     struct Port {
-      uint32_t obj, scope, code, width;
+      uint32_t obj, lo, width, scope, code;   // bits [lo, lo + width) of a port of module instance `scope`
       PortDir dir;
     };
     std::vector<Port> ports;
@@ -1011,14 +1011,17 @@ struct Kernel : elab::ExprEval {
     uint64_t limit = 0;
   };
   std::vector<DumpPorts> dumpPorts;
+  uint64_t dumpPortsTime = 0;
   void dumpPortsTask(const Instr& in);
   void dumpPortsStart(DumpPorts& d);
   void dumpPortsValues(DumpPorts& d, bool unknown);
+  char portState(const DumpPorts::Port& p, uint32_t bit, sim::SRange& all);
   void dumpPortsStep();
   void dumpTask(const Instr& in);
   void dumpStart();
   void dumpStep();
-  void dumpValues(bool all);
+  void dumpValues(bool all, bool resume = false);
+  void dumpSection(const char* keyword);
 
   // Net delays (7.14): a net's resolved value reaches the net after its delay.
   struct NetDelayRt {

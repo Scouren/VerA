@@ -57,16 +57,6 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
     case NodeKind::GateInst:
       bindGate(scope, node);
       break;
-    case NodeKind::Instance: {   // a UDP instance
-      uint32_t udp = udpDefs[tokSym(ast.mainToken(NodeId(node))).v];
-      uint32_t body = ast.rhs(NodeId(node));
-      if (kind(body) == NodeKind::InstanceBodies) {
-        for (uint32_t b : ast.list(NodeId(body))) bindUdpInstance(scope, node, b, udp);
-      } else {
-        bindUdpInstance(scope, node, body, udp);
-      }
-      break;
-    }
     case NodeKind::SpecifyBlock:
       bindSpecify(scope, node);
       break;

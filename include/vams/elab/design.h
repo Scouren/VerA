@@ -105,11 +105,15 @@ struct Decl {
 };
 
 // One entry of a module's port list.
+struct PortPart {            // bits of a declaration a port expression names: [lo, lo + width)
+  uint32_t obj = kNone32, lo = 0, width = 0;
+};
 struct PortInfo {
   Symbol name;               // empty for an unnamed port expression
   uint32_t obj = kNone32;    // the port's declaration, when the port is a plain name
   uint32_t exprNode = 0;     // otherwise: the port expression (0 = none: `.name()` or a blank)
   uint32_t node = 0;
+  std::vector<PortPart> parts = {};   // of a port expression: what it is made of, as written (12.3.3)
 };
 
 // What an instance connects to one port of its module (12.3.5, 12.3.6), matched by name
@@ -245,7 +249,8 @@ struct Scope {
   std::vector<PortBinding> bindings;            // its port connections (12.3)
   Symbol library;                               // the library of its cell (13.2): `work` without a library map
   uint32_t config = kNone32;                    // the configuration that binds below it (13.3), if any
-  std::string configPath;                       // its name in that configuration (from the design cell)
+  std::string configPath;                       // its name in that configuration (from the design cell; names separated by blanks)
+  Symbol configName;                            // that configuration as `library.cell` (13.6, vpiConfig)
   std::vector<uint32_t> items;                  // ids of the Items of this scope, in source order
 };
 
@@ -280,7 +285,7 @@ struct Item {
     NetInit,      // node: the Declarator of `wire w = e;` (a continuous assignment, 6.1.1); aux: the Decl; aux2: its Strength node or 0
     VarInit,      // node: the Declarator of `reg r = e;` (assigned as by an initial construct, 6.2.1); aux: the Decl
     Gate,         // node: GateInst (clause 7)
-    UdpInstance,  // node: Instance of a primitive; aux: the Udp
+    UdpInstance,  // node: Instance of a primitive; aux: the Udp; aux2: its InstanceBody (0: every body of the statement)
     ModuleInstance,   // node: InstanceBody; aux: the child module scope (Scope::bindings say what connects where)
     Specify,      // node: SpecifyBlock
     Analog,       // node: AnalogBlock (Verilog-AMS)

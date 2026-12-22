@@ -3,6 +3,7 @@
 #pragma once
 #include <expected>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vams/backend/codegen.h"
@@ -58,6 +59,8 @@ struct Options {
   std::vector<std::string> protectKeyFiles, protectKeys;   // --protect-keys=<file>, --protect-key=[owner:]name=<hex> (IEEE 1364-2005 clause 28)
   std::string protectIv;                                    // --protect-iv=<hex>: the CBC IV of protected envelopes
 
+  std::vector<std::string> licenseLibraries;                // --license-library=<lib.so>: what a decrypt_license / runtime_license may load (28.4.28)
+
   bool stopAfterSet = false;
   Stage stopAfter = Stage::Emit;
   std::string dump;             // one of kDumps
@@ -69,6 +72,11 @@ struct Options {
   bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)
   std::string libmap;           // --libmap=<file>: the library map of a Verilog design (IEEE 1364-2005 13.2)
   std::vector<std::string> liblist;   // --liblist=<library>, repeatable: the library search order without a configuration (13.7.1)
+  std::vector<std::string> libraryFiles, libraryDirs, libraryExtensions;   // -v <file>, -y <dir>, +libext+.v+.vh: where undefined modules are looked up
+  // Of a parse the digital driver starts (src/run/digital_run.cpp): the files it reads, and the
+  // include directories of single files (`-incdir` of the library map).
+  std::vector<std::string> sourceFiles;
+  std::unordered_map<std::string, std::vector<std::string>> fileIncludeDirs;
   std::string std;              // --std=1364-1995|1364-2001|1364-2005|VAMS-2023: the default keyword set and the rules of that standard ("" = VAMS-2023)
   std::vector<std::string> vpi; // --vpi=<lib.so>, repeatable: VPI applications loaded into --run (IEEE 1364-2005 26.2)
   std::string vpiTestbench;     // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file

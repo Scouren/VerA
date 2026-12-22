@@ -1,0 +1,7 @@
+// The library map of ieee1364_config.v (IEEE 1364-2005 13.2). A name with a wildcard gives way
+// to an explicit one, a directory to both (13.2.1.1).
+library A a.lv;                      /* an explicit name */
+library B b*.lv, "./b2.lv" -incdir inc_b;
+library never ./;                    // every file here: the worst match
+include sub/more.map;
+library D .../d_?.lv;

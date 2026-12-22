@@ -2,7 +2,10 @@
 // Compiles the Verilog inputs up to the syntax tree, elaborates and simulates them
 // (include/vams/run/digital.h), renders the diagnostics and returns the exit status.
 #pragma once
+#include <functional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "vams/driver/options.h"
 #include "vams/run/digital.h"
@@ -21,9 +24,14 @@ struct Compilation;
 bool elaborateDigital(Compilation& c);
 
 // What `vamsc --run` and `vamsc --emit=exe` of Verilog share: the options the parse runs
-// with (several files are one compilation unit, read in command-line order), and the
-// simulator's options from the command line's.
+// with (several files are one compilation unit, read in command-line order; the files of -y
+// and -v libraries after them), and the simulator's options from the command line's and those.
 Options digitalParseOptions(const Options& options);
-DigitalRunOptions digitalRunOptions(const Options& options);
+DigitalRunOptions digitalRunOptions(const Options& options, const Options& parsed);
+
+namespace dig {   // src/run/digital_libmap.cpp
+std::unordered_map<std::string, std::vector<std::string>> libraryIncludeDirs(const std::string& libmap, const std::vector<std::string>& inputs);
+std::vector<std::string> findLibraryFiles(const Options& options, const std::function<Options(const std::vector<std::string>&)>& parseOptions);
+}  // namespace dig
 
 }  // namespace vams

@@ -1,0 +1,5 @@
+top.a all in one directive (28.1)
+top.b a digest under the data key (28.4.17, 28.4.18)
+top.c the second of two key blocks (28.4.27)
+top.d uuencode in its frame, then a second envelope on the line
+top.d uuencode in its frame, then a second envelope on the line

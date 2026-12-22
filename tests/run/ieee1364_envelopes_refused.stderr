@@ -1,0 +1,24 @@
+error[VA1501]: protected envelope: the data_block names no key: no `data_keyname` is in force (a `reset` restores the defaults, and no key is one; IEEE 1364-2005 28.3, 28.4.31)
+ --> tests/run/ieee1364_envelopes_refused.v:9:56
+  |
+9 | `pragma protect encoding=(enctype="base64", bytes=40), data_block   //~ ERROR VA1501
+  |                                                        ^^^^^^^^^^
+
+error[VA1501]: protected envelope: the data_block names no key: no `data_keyname` is in force (a `reset` restores the defaults, and no key is one; IEEE 1364-2005 28.3, 28.4.31)
+  --> tests/run/ieee1364_envelopes_refused.v:17:56
+   |
+17 | `pragma protect encoding=(enctype="base64", bytes=40), data_block   //~ ERROR VA1501
+   |                                                        ^^^^^^^^^^
+
+error[VA1501]: protected envelope: no key `O:other` for the key_block was provided (--protect-keys=<file> or --protect-key=O:other=<hex>)
+  --> tests/run/ieee1364_envelopes_refused.v:24:118
+   |
+24 | `pragma protect key_keyowner="O", key_keyname="other", key_method="des-cbc", encoding=(enctype="base64", bytes=112), key_block   //~ ERROR VA1501
+   |                                                                                                                      ^^^^^^^^^
+
+error[VA1501]: protected envelope: no key `O:another` for the key_block was provided (--protect-keys=<file> or --protect-key=O:another=<hex>)
+  --> tests/run/ieee1364_envelopes_refused.v:26:120
+   |
+26 | `pragma protect key_keyowner="O", key_keyname="another", key_method="des-cbc", encoding=(enctype="base64", bytes=112), key_block   //~ ERROR VA1501
+   |                                                                                                                        ^^^^^^^^^
+

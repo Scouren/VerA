@@ -214,6 +214,8 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       return;
     }
     case Sys::Dumpvars:
+      if (!args.empty() && (exprs[args[0]].op == EOp::Scope || exprs[args[0]].op == EOp::Empty || exprs[args[0]].isReal()))
+        bad(exprs[args[0]].node, "the first argument is the number of levels to dump; modules and variables follow it (IEEE 1364-2005 18.1.2)");
       for (size_t i = 1; i < args.size(); ++i) {
         const Expr& e = exprs[args[i]];
         if (e.op == EOp::Scope) continue;

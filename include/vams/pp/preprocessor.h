@@ -9,6 +9,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vams/lex/token_stream.h"
@@ -18,12 +19,15 @@ namespace vams {
 struct PpOptions {
   Language language = Language::VerilogAMS;
   std::vector<std::string> includeDirs;   // -I
+  std::unordered_map<std::string, std::vector<std::string>> fileIncludeDirs;   // a source file (absolute path) -> directories searched first for what it includes
   std::vector<std::string> defines;       // -D NAME or NAME=VALUE
   std::string std;                        // --std: "1364-xxxx" sets the default keyword set (19.11) and refuses newer `begin_keywords sets
   // Protected envelopes (IEEE 1364-2005 clause 28): key files (--protect-keys), keys
   // [owner:]name=<hex> (--protect-key) and the CBC IV in hex (--protect-iv).
   std::vector<std::string> protectKeyFiles, protectKeys;
   std::string protectIv;
+  std::vector<std::string> licenseLibraries;   // --license-library: the libraries a decrypt_license or runtime_license may name
+  bool runs = false;                           // the design is run, not written to a file (28.4.29)
 };
 
 // How the preprocessor reaches the outside world. Batch mode lexes and loads directly;

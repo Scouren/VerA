@@ -70,7 +70,7 @@ error[VA1509]: an encryption envelope (`pragma protect begin`): vamsc provides n
 50 | `pragma protect begin           //~ ERROR VA1509 encryption envelope
    |                 ^^^^^
 
-error[VA1507]: protected envelope: `runtime_license`: vamsc does not load license libraries, so the model is not licensed to run (IEEE 1364-2005 28.4.29)
+error[VA1507]: protected envelope: `runtime_license`: vamsc loads no license library that --license-library does not name, so the model is not licensed to run (IEEE 1364-2005 28.4.29)
   --> tests/preproc/protect_errors.v:53:17
    |
 53 | `pragma protect runtime_license=(library="x.so", entry="f", feature="g", match=1)   //~ ERROR VA1507 not licensed to run

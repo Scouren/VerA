@@ -450,20 +450,11 @@ struct Writer {
   void store(LLVMValueRef v, LLVMValueRef ptr, unsigned align) const { LLVMSetAlignment(LLVMBuildStore(b, v, ptr), align); }
   LLVMValueRef word(LLVMValueRef table, LLVMValueRef index) const { return LLVMBuildSExt(b, load(x.i32, at(x.i32, table, index), 4), x.i64, ""); }
   LLVMValueRef gather(LLVMValueRef base, LLVMValueRef index) const {   // base[index[lane]]
-    LLVMTypeRef ty = x.vec(W), ptrs = LLVMVectorType(x.ptr, W), over[2] = {ty, ptrs};
-    LLVMValueRef where = LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
-    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.masked.gather", 18), over, 2);
-    LLVMTypeRef mask = LLVMVectorType(x.i1, W), types[4] = {ptrs, x.i32, mask, ty};
-    LLVMValueRef args[4] = {where, x.ci32(8), LLVMConstAllOnes(mask), LLVMGetPoison(ty)};
-    return LLVMBuildCall2(b, LLVMFunctionType(ty, types, 4, 0), f, args, 4, "");
+    const LLVMTypeRef ty = x.vec(W);
+    return maskedGather(x, b, ty, LLVMBuildGEP2(b, x.f64, base, &index, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)), LLVMGetPoison(ty));
   }
   void scatter(LLVMValueRef v, LLVMValueRef base, LLVMValueRef index) const {
-    LLVMTypeRef ty = x.vec(W), ptrs = LLVMVectorType(x.ptr, W), over[2] = {ty, ptrs};
-    LLVMValueRef where = LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
-    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.masked.scatter", 19), over, 2);
-    LLVMTypeRef mask = LLVMVectorType(x.i1, W), types[4] = {ty, ptrs, x.i32, mask};
-    LLVMValueRef args[4] = {v, where, x.ci32(8), LLVMConstAllOnes(mask)};
-    LLVMBuildCall2(b, LLVMFunctionType(x.voidTy, types, 4, 0), f, args, 4, "");
+    maskedScatter(x, b, v, LLVMBuildGEP2(b, x.f64, base, &index, 1, ""), 8, LLVMConstAllOnes(LLVMVectorType(x.i1, W)));
   }
   LLVMBasicBlockRef block(const char* label) const { return LLVMAppendBasicBlockInContext(x.c, fn, label); }
   // for (i = from; i < to; i += step) body(i)

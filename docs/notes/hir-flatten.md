@@ -3,6 +3,17 @@
 1. [Emitted code](#emitted-code): instances of one module share one kernel (done).
 2. [Front end](#before): one analysis per module and shape, instances by index mapping (design; not merged).
 
+## What is left
+* **Templates** (the front end, below): on branch `hir-templates` as work in progress. Written: classes and clone marks in
+  the flattener, marks in sema, `src/sema/instantiate.cpp`, the driver with its way back to the token path. Not linked,
+  not run; `VAMSC_TEMPLATES=check` has to pass on the suites and the conformance suite first. Every instance is still
+  flattened as tokens here.
+* **Connect modules** (`insertConnectModules`, `src/mixed/connect.cpp`): still strings in hash tables; to become arrays by
+  object id, in the steps read, resolve, choose, write. Not started.
+* **Paramsets**: done. `instantiateParamset` undoes its overrides from a log instead of copying them all: the hier stage
+  of 500 / 2,000 / 8,000 instances with defparams went from 114 / 1,100 / 22,093 ms to 13.7 / 93 / 850 ms.
+* **Emitted code**: modules with a `vams_env` (SPICE `idt`) and `eval_point` are not re-rolled.
+
 ## Emitted code
 `src/backend/reroll.h`, `reroll.cpp`; the hook is in `compileModels` (llvm_codegen.cpp).
 
@@ -31,6 +42,7 @@ Same Dev binary, `VAMSC_REROLL=0` / default, -j1, AVX-512, load 4 to 7, least of
 | | 10,000 | 100.6 / 1.5 | 20,344 / 5,924 | 513 / 65 | 515 / 47 |
 | generate loop with two shorts | 200 | 4.2 / 0.47 | 565 / 460 | 2.3 / 1.1 | 2.1 / 0.89 |
 | | 2,000 | 27.0 / 1.1 | 2,911 / 1,432 | 22 / 11 | 22 / 8.4 |
+| | 10,000 | 87.5 / 2.9 | 15,609 / 5,852 | not measured | not measured |
 
 * **Small designs** keep the straight-line code: below 640 instructions, or where more than a third of the body is
   not repeated. A ladder breaks even at 32 cells (736 instructions), in time to compile and to run.
@@ -44,6 +56,9 @@ Same Dev binary, `VAMSC_REROLL=0` / default, -j1, AVX-512, load 4 to 7, least of
 * **Switches**: `VAMSC_REROLL=0` off, `all` whatever the size (tests); `VAMSC_ROLL_TILE=<results>`.
 * **Tests**: `unittests/test_reroll.cpp` (bits of every kernel against `VAMSC_REROLL=0`; widths, targets, tiles),
   `tools/reroll/ab_large.c` (the same and the times, for two libraries), a ladder of 200 cells in the IR gate.
+* **Conformance** (commit 22d08be, LLVM 18, `VAMSC_REROLL=all`, `run.py --compare-via --via lib`): `verilog-a/` 1,359 fixtures
+  through the library, 0 differ from `--run`; `verilog-ams/` 392, one differs, with and without re-rolling (the digital half
+  of a mixed design has no compiled form there, VA0902).
 
 Found on the way: an instance whose branch is isolated (`isolateBranches`) on a bit of a vector net was refused
 (`tests/run/isolated_bus_bit.va`).

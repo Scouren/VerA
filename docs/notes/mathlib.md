@@ -39,44 +39,65 @@ A function with more than 64 math calls keeps them as calls (`limitMathInlining`
 An exp or pow that underflows to 0 starts from an exact 0: the CPU's microcode assist for the underflow cost 500 ns per
 diode evaluation (`exp(-(vd + bv) / vt)`).
 
-**Error** (`gm_ulp`, 1,000,000 points per range, 40 ranges, against 113-bit libquadmath; ulp of the result): exp 0.54 (0.75
-for subnormal results), expm1 0.72, log 0.61, log10 0.61, log1p 0.63, pow 0.54 (0.72 for results near the ends of the
-range), sin 0.78, cos 0.77, tan 0.77, asin 0.63, acos 0.64, atan 0.63, atan2 0.80, sinh 0.63, cosh 0.55, tanh 0.61,
-asinh 0.61, acosh 0.60, atanh 0.61, hypot 0.63 (0.51 for normal results). fmod is exact. Special values: C99 annex F;
-a NaN result is always 0x7ff8000000000000. glibc's libmvec allows 4 ulp.
+**Error** (`gm_ulp`, 1,000,000 points per range, 40 ranges, against 113-bit libquadmath; largest error in ulp of the
+result): exp 0.54 (0.75 for subnormal results), expm1 0.71, log 0.61, log10 0.61, log1p 0.61, pow 0.55 (0.76 near the ends
+of the range), sin 0.78, cos 0.77, tan 0.76, asin 0.63, acos 0.61, atan 0.63, atan2 0.80, sinh 0.63, cosh 0.55, tanh 0.61,
+asinh 0.61, acosh 0.60, atanh 0.61, hypot 0.51 (0.63 for subnormal results). Largest seen, not proven bounds. fmod is exact. Special
+values: C99 annex F; a NaN result is always 0x7ff8000000000000. glibc's libmvec allows 4 ulp.
 
-**Speed**, ns per call (glibc 2.39 / own). Scalar latency-free loops, then 4 lanes (AVX2) and 8 lanes (AVX-512) against
-libmvec:
+**Speed**, ns per call, glibc 2.39 / own, one run each of `vamsc-gm --bench` and of the same loops over glibc and libmvec,
+one after the other at load 2 to 4 (another run differs by up to a fifth):
 
-| | scalar | 4 lanes | 8 lanes |
+| | scalar | 4 lanes (AVX2 / own) | 8 lanes (AVX-512 / own) |
 |---|---|---|---|
-| exp | 4.3 / 3.7 | 0.88 / 0.91 | 0.63 to 0.79 / 0.51 to 0.64 |
-| log | 4.7 / 6.2 | 1.34 / 1.68 | 0.97 to 1.2 / 0.93 to 1.1 |
-| log10 | 9.1 / 7.5 | 1.9 / 1.9 | 0.76 / 1.0 |
-| pow | 11.4 / 14.8 | 5.0 / 5.2 | 3.3 / 3.3 |
-| sin, cos | 6.4 / 5.7 | 1.0 to 1.5 / 1.2 | 0.96 / 0.88 |
-| tan | 7.2 / 10.2 | 1.2 / 2.5 | 1.0 / 2.2 |
-| asin, acos | 5.0 / 9.8 | 1.7 / 1.6 | 1.2 / 1.4 |
-| atan | 5.7 / 5.8 | 1.9 / 1.7 | 1.4 / 1.4 |
-| atan2 | 18.0 / 10.9 | 2.3 / 3.6 | 1.9 / 2.9 |
-| sinh, cosh | 12.1, 6.3 / 12.8, 8.4 | 1.5, 1.8 / 2.2, 2.0 | 1.0, 0.8 / 1.4, 1.2 |
-| tanh | 17.8 / 17.5 | 2.9 / 3.5 | 2.1 / 2.2 |
-| asinh, acosh, atanh | 12.6, 10.2, 12.2 / 18.6, 15.4, 11.1 | 5.4, 5.3, 4.5 / 4.6, 3.8, 3.0 | 2.2, 2.0, 1.4 / 3.2, 2.5, 2.0 |
-| log1p, expm1 | 7.1, 8.4 / 7.3, 7.4 | 2.3, 1.8 / 2.1, 2.0 | 1.1, 0.95 / 1.3, 1.1 to 1.4 |
-| hypot, fmod | 4.0, 3.4 / 8.8, 6.8 | 1.2, - / 1.5, 0.9 | 0.6, - / 1.3, 0.75 |
+| exp | 3.65 / 3.55 | 0.90 / 0.93 | 0.72 / 0.62 |
+| log | 3.38 / 4.63 | 1.26 / 1.69 | 0.96 / 0.92 |
+| log10 | 7.29 / 5.07 | 1.50 / 1.81 | 0.75 / 1.02 |
+| pow | 11.2 / 11.5 | 4.70 / 5.65 | 2.79 / 3.80 |
+| sin | 6.35 / 6.72 | 1.02 / 1.37 | 0.73 / 1.02 |
+| cos | 6.84 / 6.70 | 1.04 / 1.33 | 0.74 / 1.01 |
+| tan | 7.10 / 12.2 | 1.08 / 2.53 | 0.91 / 2.21 |
+| asin | 4.86 / 9.85 | 1.58 / 1.46 | 1.29 / 1.18 |
+| acos | 5.29 / 6.03 | 1.73 / 1.64 | 1.19 / 1.33 |
+| atan | 5.43 / 5.72 | 1.62 / 1.67 | 1.08 / 1.08 |
+| atan2 | 18.0 / 11.0 | 1.92 / 3.60 | 1.45 / 2.35 |
+| sinh | 12.4 / 6.57 | 1.49 / 2.23 | 1.03 / 1.37 |
+| cosh | 5.97 / 5.29 | 1.78 / 1.84 | 0.79 / 1.06 |
+| tanh | 11.6 / 10.1 | 2.64 / 2.95 | 1.59 / 1.81 |
+| asinh | 9.13 / 13.5 | 5.77 / 4.25 | 2.24 / 2.65 |
+| acosh | 7.53 / 11.8 | 5.28 / 3.78 | 2.10 / 2.41 |
+| atanh | 13.4 / 9.45 | 4.47 / 3.11 | 1.40 / 2.30 |
+| log1p | 7.17 / 6.94 | 1.99 / 2.03 | 0.95 / 1.19 |
+| expm1 | 6.34 / 5.30 | 1.25 / 1.94 | 0.79 / 1.12 |
+| hypot | 4.48 / 8.97 | 0.84 / 1.48 | 0.47 / 1.19 |
+| fmod | 4.35 / 4.42 | no libmvec version / 1.04 | none / 0.87 |
 
-**Not reached: "never slower".** exp, sin, cos, atan, pow in vectors, log10, atan2 scalar are as fast or faster; scalar log
-(1.1 to 1.3 times), scalar pow (1.3), scalar tan, asin, hypot, fmod (1.4 to 2.2) and the 8-lane forms of tan, atan2,
-sinh, cosh, asinh, hypot (1.4 to 2.1) are slower than a library with four times the error allowance and other bits per
-width. What counts is the kernel:
+**Not reached: "not slower than glibc and libmvec" per call.** At 8 lanes only exp, log, asin and atan are as fast; pow, sin
+and cos take 1.35 to 1.4 times libmvec's time, tan and hypot about 2.5 times. Scalar log, tan, asin, asinh, acosh and
+hypot are slower than glibc (1.4 to 2 times). The price of an error five times smaller and of one result at every width.
+In a kernel most of it comes back, since the inlined function spills no registers around a call:
 
-| ns per instance (before = main 8681f1a) | eval_nodes | eval_nodes_batch |
+| ns per instance, before (8681f1a) / now | eval_nodes | eval_nodes_batch |
 |---|---|---|
-| gpu_diode (exp, pow) | 34 / 37 to 45 | 17 to 21 / 8.4 |
-| gpu_mos (ln, exp, pow, log, sqrt) | 141 / 126 | 43 / 32 |
-| mosp60 | 1080 / 1096 | 276 to 304 / 230 to 240 |
-| gpu_loop (a Newton loop with exp) | 326 / 374 | 143 / 79 |
-| big25 | 1890 / 1700 | 361 / 375 |
+| gpu_diode (exp, pow) | 33.9 / 34.7 | 21.2 / 8.5 |
+| gpu_mos (ln, exp, pow, log, sqrt) | 143 / 105 | 44.7 / 31.4 |
+| mosp60 | 1089 / 1078 | 285 / 245 |
+| a loop of `pow` (the slow case of backend-perf.md M8) | 164 / 149 | 230 / 30.6 |
+| gpu_loop (a Newton loop with exp) | 326 / 351 (slower) | 143 / 78 |
+| tests/backend/simt_loops.va | 716 / 701 | 567 / 545 |
+| big25 | 1900 / 1910 | 355 to 373 / 364 to 394 (slower) |
 
-Compile time (`--emit=shared -j1 --no-cache`, CPU seconds, release before / dev build after): big25 1.46 / 1.54, ladder200
-2.2 / 2.4, many100 (100 modules: a copy of the 8-lane functions each) 3.9 / 5.0, mosp60 0.87 / 1.28.
+(256 instances, random bias in +-1 V, best of 1500 rounds; "before" is a Release build, "now" the dev build: the
+kernels are LLVM's work in both.) An integer `%` by a literal is now an integer remainder.
+
+Compile time, the 8-lane functions being compiled in every module that uses them (`--emit=shared -j1 --no-cache`, CPU
+seconds, Release before / dev build after, on a loaded machine): big25 1.46 / 1.54, ladder200 2.2 / 2.4, many100 (100
+modules) 3.9 / 5.0, mosp60 0.87 / 1.28. A library is 90 KB larger (the native functions, twice).
+
+Goldens: none of the tests' transcripts moved (0 re-blessed). Four FileCheck tests name the new callees, and
+`tests/bench/ir-llvm18.txt` was recorded again: the batch kernel of mos1 has 1030 instructions for 553, its math inlined.
+
+Checked on the merge with main 13818f9: `./check.sh --dev` passes up to its last step, the speed gate, which fails on
+`stages/run` (+64 % allocations). That is main's: a build without this branch gives the same count (133,631 against
+133,633 here); the baseline was recorded before digital-dod's kernel was merged. Conformance: 0 regressed outside the VPI
+applications; those (119 `.c` programs of the suite) were not built or run.

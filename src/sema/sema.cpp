@@ -16,6 +16,7 @@
 #include "vams/ast/ast_views.h"
 #include "vams/base/arena.h"
 #include "vams/base/int_semantics.h"
+#include "vams/base/pair_table.h"
 #include "vams/base/thread_pool.h"
 #include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
@@ -3924,35 +3925,40 @@ class Analyzer {
   IdSet targetExprs_;   // contribution targets (not reads)
   // LRM 5.4.2: a probe branch (no contribution) is read for its potential or its flow, not both.
   void checkProbeBranches() {
-    auto same = [](uint32_t a1, uint32_t b1, uint32_t a2, uint32_t b2) { return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2); };
     ScratchVec<BranchUse> pot, flo;
     for (uint32_t e = 0; e < m_.exprs.size(); ++e) {
       HExprId x(e);
-      if (targetExprs_.count(e) || (m_.op(x) != HOp::Potential && m_.op(x) != HOp::Flow)) continue;
+      if ((m_.op(x) != HOp::Potential && m_.op(x) != HOp::Flow) || targetExprs_.count(e)) continue;
       (m_.op(x) == HOp::Potential ? pot : flo).push_back(BranchUse{m_.a(x), m_.b(x), m_.nodeOf(x)});
     }
+    if (flo.empty() || pot.empty()) return;
+    PairTable contributed(directPairs_.size() + indirectPairs_.size()), potentials(pot.size());
+    for (const BranchUse& d : directPairs_) contributed.add(d.pos, d.neg);
+    for (const BranchUse& d : indirectPairs_) contributed.add(d.pos, d.neg);
+    ScratchVec<NodeId> firstRead;   // per pair of `potentials`
+    for (const BranchUse& p : pot)
+      if (potentials.add(p.pos, p.neg) == firstRead.size()) firstRead.push_back(p.node);
     for (const BranchUse& f : flo) {
-      bool contributed = false;
-      for (const BranchUse& d : directPairs_) contributed = contributed || same(d.pos, d.neg, f.pos, f.neg);
-      for (const BranchUse& d : indirectPairs_) contributed = contributed || same(d.pos, d.neg, f.pos, f.neg);
-      if (contributed) continue;
-      for (const BranchUse& p : pot)
-        if (same(p.pos, p.neg, f.pos, f.neg) && !(f.pos == kNone32 && f.neg == kNone32)) {
-          c_.diags.report(DiagId::SemaWrongContext, span(p.node)).arg("reading the potential of a probe branch whose flow is also read").arg("one module (LRM 5.4.2)")
-              .secondary(span(f.node), "its flow").note("a branch without contributions is a potential probe or a flow probe, not both");
-          return;
-        }
+      if (contributed.find(f.pos, f.neg) != PairTable::kNone || (f.pos == kNone32 && f.neg == kNone32)) continue;
+      uint32_t both = potentials.find(f.pos, f.neg);
+      if (both == PairTable::kNone) continue;
+      c_.diags.report(DiagId::SemaWrongContext, span(firstRead[both])).arg("reading the potential of a probe branch whose flow is also read").arg("one module (LRM 5.4.2)")
+          .secondary(span(f.node), "its flow").note("a branch without contributions is a potential probe or a flow probe, not both");
+      return;
     }
   }
   void checkIndirect() {   // LRM 5.6.7.2: a branch assigned indirectly has no direct contribution
-    auto same = [](const BranchUse& a, const BranchUse& b) { return (a.pos == b.pos && a.neg == b.neg) || (a.pos == b.neg && a.neg == b.pos); };
+    if (indirectPairs_.empty()) return;
+    PairTable indirect(indirectPairs_.size());
+    ScratchVec<NodeId> first;   // per pair of `indirect`
+    for (const BranchUse& i : indirectPairs_)
+      if (indirect.add(i.pos, i.neg) == first.size()) first.push_back(i.node);
     for (const BranchUse& d : directPairs_)
-      for (const BranchUse& i : indirectPairs_)
-        if (same(d, i)) {
-          c_.diags.report(DiagId::SemaContribTarget, span(d.node)).label("this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)")
-              .secondary(span(i.node), "the indirect assignment");
-          return;
-        }
+      if (uint32_t both = indirect.find(d.pos, d.neg); both != PairTable::kNone) {
+        c_.diags.report(DiagId::SemaContribTarget, span(d.node)).label("this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)")
+            .secondary(span(first[both]), "the indirect assignment");
+        return;
+      }
   }
 
   // Loops and case statements of an analog block (LRM 5.8.3, 5.9).

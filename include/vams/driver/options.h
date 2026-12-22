@@ -33,7 +33,7 @@ inline constexpr DumpInfo kDumps[] = {
     {"tokens", Stage::Lex, "raw tokens of the input file"},
     {"pp", Stage::Preprocess, "token stream after preprocessing, with macro provenance"},
     {"ast", Stage::Parse, "syntax tree"},
-    {"flat", Stage::Parse, "an analog hierarchy flattened into one module per top-level instance, as source text"},
+    {"flat", Stage::Hier, "an analog hierarchy flattened into one module per top-level instance, as source text"},
     {"items", Stage::Items, "item tree: declarations with stable ids and signature hashes"},
     {"hir", Stage::Sema, "typed HIR"},
     {"consts", Stage::Sema, "evaluated parameter values"},

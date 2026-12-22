@@ -324,7 +324,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     for (uint32_t cn : ast.list(NodeId(body)))
       if (kind(cn) != NodeKind::Range && !(kind(cn) == NodeKind::PortConn && ast.lhs(NodeId(cn)) == 0) && kind(cn) != NodeKind::EmptyArg) ++connectedCount;
     uint32_t open = ports.size() > connectedCount ? static_cast<uint32_t>(ports.size()) - connectedCount : 0;
-    ok.push_back(Candidate{ps, scope, count - given, open, rangedLocals});
+    ok.push_back(Candidate{ps, scope, count - given, open, rangedLocals, firstParam, params.size()});
   }
   if (ok.empty()) {
     if (!anyTarget)
@@ -369,7 +369,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     else if (t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
     a->second.second = 0;
   }
-  for (const elab::Param& p : params) {
+  for (size_t k = c.firstParam; k < c.endParam; ++k) {
+    const elab::Param& p = params[k];
     if (p.scope != c.scope) continue;
     auto d = paramOverrides.find(instPath + "." + std::string(symText(p.name)));
     if (d == paramOverrides.end() || d->second.second == 0) continue;
@@ -377,7 +378,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     d->second.second = 0;
   }
   // The range of a paramset parameter is written low bound first (LRM 3.4.2).
-  for (const elab::Param& p : params) {
+  for (size_t k = c.firstParam; k < c.endParam; ++k) {
+    const elab::Param& p = params[k];
     if (p.scope != c.scope) continue;
     uint32_t range = ast.rhs(NodeId(p.node));
     if (range == 0 || kind(range) != NodeKind::ParamRange) continue;

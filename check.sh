@@ -59,10 +59,10 @@ fi
 echo "== fuzz smoke (tests/fuzz/)"
 "$dir/vamsc-fuzz-smoke" --root . --iterations 3000
 
-echo "== benchmark (tests/bench/)"
-if [ -f tests/bench/baseline.txt ]; then
-  "$dir/vamsc-bench" --lines 20000 --repeat 3 -j "$jobs" --check tests/bench/baseline.txt --max-regression 25 | grep -E "lex\.\.opt|baseline|LLVM|-O"
-else
-  "$dir/vamsc-bench" --lines 20000 --repeat 3 -j "$jobs" | grep -E "lex\+pp\+parse|lex\.\.opt|LLVM|-O"
-fi
+echo "== speed gate (tests/bench/, tools/vamsc-bench/gate.h)"
+# Instructions and allocations per pipeline stage, LLVM instructions per kernel: counts, so
+# neither the machine nor its load matters. After a change that is meant to cost something:
+# "$dir/vamsc-bench" --write-baseline tests/bench
+"$dir/vamsc-bench" --check tests/bench
+
 echo "== all checks passed"

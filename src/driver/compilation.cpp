@@ -28,8 +28,11 @@ struct StageTimer {
   Compilation& c;
   Stage stage;
   double start = nowMs();
-  StageTimer(Compilation& comp, Stage s) : c(comp), stage(s) {}
+  StageTimer(Compilation& comp, Stage s) : c(comp), stage(s) {
+    if (c.onStage) c.onStage(stage, true);
+  }
   ~StageTimer() {
+    if (c.onStage) c.onStage(stage, false);
     c.stageMs[idx(stage)] += nowMs() - start;
     c.lastStage = static_cast<int>(stage);
   }
@@ -175,17 +178,22 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     if (o.passes.verifyEach)
       if (auto ok = verifyAst(c.ast, c.tokens.size()); !ok) c.diags.report(DiagId::IrVerifyFailed).arg("the syntax tree").arg("parse").arg(ok.error());
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
-    // An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h);
-    // `--dump=elab` shows the hierarchy itself.
-    // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
-    // the analog program goes on from here.
-    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && mixed::wantsSplit(c, threads)) {
+  }
+  if (!wants(Stage::Hier)) return;
+
+  // ---- hierarchy ----------------------------------------------------------------------
+  // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
+  // the analog program goes on from here. An analog hierarchy becomes one flat module per
+  // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
+  if (!c.diags.hasErrors() && !dumping("elab")) {
+    StageTimer t(c, Stage::Hier);
+    if (mixed::wantsSplit(c, threads)) {
       mixed::split(c);
       if (mixed::digitalOnly(c)) return;   // nothing analog: the digital simulator has checked it all
-    } else if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab")) {
+    } else {
       mixed::check(c);   // a Verilog-AMS design kept whole: the mixed-signal rules still apply
     }
-    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab")) {
+    if (!c.diags.hasErrors()) {
       if (hier::needsFlattening(c)) hier::flatten(c);
       else if (!c.mixed) hier::applyTestbenchOverrides(c);
     }

@@ -39,6 +39,7 @@ class HierElab : public elab::Elaborator {
     uint32_t unoverridden;
     uint32_t openPorts = 0;
     uint32_t rangedLocals = 0;   // local parameters with a value range (LRM 6.4.2:8)
+    size_t firstParam = 0, endParam = 0;   // its parameters are among params[firstParam, endParam)
   };
   // Selects among `candidates` the paramset for the overrides `ovNode` (read in `ovScope`)
   // and instantiates what it names; returns the module scope or kNone32 (reported).

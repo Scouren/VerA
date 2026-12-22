@@ -3,3 +3,8 @@ build-*/
 *.o
 *.a
 *.so
+# what $fopen of a test or fixture leaves in the directory it was run from
+/*.log
+/*.dat
+/*.evcd
+/*.vcd

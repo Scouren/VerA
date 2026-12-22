@@ -247,7 +247,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       auto d = c.diags.report(gpuOnly ? DiagId::GpuRefused : DiagId::GpuMissing, at(gaps[0]));
       d.arg(c.strings.str(models[i].name())).arg(gpuGapText(gaps)).label("needs the run-time library, which a GPU does not have");
       for (size_t g = 1; g < gaps.size(); ++g)
-        if (gaps[g].origin) d.secondary(at(gaps[g]), gaps[g].what + " too");
+        if (gaps[g].origin) d.secondary(at(gaps[g]), "and " + gaps[g].what);
     }
     if (gpuOnly) {
       if (refused) return;

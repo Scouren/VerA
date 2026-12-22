@@ -1,0 +1,15 @@
+//@ check: ui
+//@ args: --gpu=nvptx64
+// Without --emit the GPU image is the output, so a module that cannot be a GPU kernel is an
+// error. Every construct is named once, at its first use.
+`include "disciplines.vams"
+module gpu_refused(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real g = 1e-3;
+  analog begin
+    I(a, c) <+ g * idt(V(a, c), 0.0) + g * V(a, c);   //~ ERROR VA0905
+    I(a, c) <+ 2 * g * idt(V(a, c), 1.0) + white_noise(1e-20, "thermal");
+    if (V(a, c) > 3) $strobe("v = %g", V(a, c));
+  end
+endmodule

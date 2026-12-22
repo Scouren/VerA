@@ -28,6 +28,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../runtime/vams_model.h"
 #include "llvm_unit.h"
 #include "object_cache.h"
 #include "vams/sema/systasks.h"
@@ -330,7 +331,6 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
   for (size_t i = 0; i < m.body.insts.size(); ++i) {
     const ir::Inst& inst = m.body.insts[i];
     const uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
-    if (inst.type == Type::String && static_cast<AOp>(inst.op) != AOp::Const && static_cast<AOp>(inst.op) != AOp::Param && static_cast<AOp>(inst.op) != AOp::CallN) add("a string value", origin);
     switch (static_cast<AOp>(inst.op)) {
       case AOp::Param:
         if (inst.type == Type::String) add("a string parameter", origin);
@@ -350,6 +350,10 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
   if (!gaps.empty()) return gaps;
   if (std::string gap = cfgKernelGap(m, o.skipSysTasks); !gap.empty()) add(gap, 0);
   (void)strings;
+  // What is left of strings (a comparison, a variable): the texts of system tasks are named above.
+  for (size_t i = 0; i < m.body.insts.size() && gaps.empty(); ++i)
+    if (m.body.insts[i].type == Type::String && static_cast<AOp>(m.body.insts[i].op) != AOp::Const && static_cast<AOp>(m.body.insts[i].op) != AOp::Arg)
+      add("a string value", i < m.body.origin.size() ? m.body.origin[i] : 0);
   return gaps;
 }
 
@@ -478,6 +482,6 @@ ObjectCode compileGpuBlob(const ModelInput& in, size_t index, const StringIntern
   return code;
 }
 
-std::string gpuImageSymbol(std::string_view module, size_t index) { return std::format("vams_gpu_image_{}_{}", module, index); }
+std::string be::gpuImageSymbol(std::string_view module, size_t index) { return std::format("vams_gpu_image_{}_{}", module, index); }
 
 }  // namespace vams

@@ -87,16 +87,12 @@ struct Unit {
     e.fill(s);
     return LLVMConstVector(e.data(), lanes);
   }
-  // --fast-math: every floating-point instruction gets all fast-math flags. Otherwise
-  // arithmetic is strict IEEE, except that an instruction which computes nothing but a
-  // derivative (`tangent`: ir::kTangent) gets `contract`: LLVM may then fuse a tangent
-  // multiply with the tangent add or subtract it feeds into one multiply-add (one
-  // rounding instead of two). It fuses only when both carry the flag, so a value the
-  // model itself defines is never contracted and stays bit-identical to the interpreter.
-  LLVMValueRef fp(LLVMValueRef v, bool tangent = false) const {
-    if (!LLVMCanValueUseFastMathFlags(v)) return v;
-    if (opt.fastMath) LLVMSetFastMathFlags(v, LLVMFastMathAll);
-    else if (tangent) LLVMSetFastMathFlags(v, LLVMFastMathAllowContract);
+  // --fast-math: every floating-point instruction gets all fast-math flags. Otherwise none gets
+  // any: arithmetic is strict IEEE and nothing is contracted, a derivative's neither, so that
+  // eval_nodes, eval_nodes_batch, a GPU's kernel and the interpreter compute the same bits on
+  // every CPU and with every LLVM (docs/notes/mathlib.md, M2).
+  LLVMValueRef fp(LLVMValueRef v) const {
+    if (opt.fastMath && LLVMCanValueUseFastMathFlags(v)) LLVMSetFastMathFlags(v, LLVMFastMathAll);
     return v;
   }
   LLVMValueRef splat(LLVMValueRef scalar, unsigned lanes) const {

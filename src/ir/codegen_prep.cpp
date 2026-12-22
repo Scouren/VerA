@@ -118,8 +118,7 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
       uint32_t origin = body.origin[i];
       if (i == 0) remap[i] = nb.zero();
       else if (op == AOp::Const) remap[i] = nb.constant(old.consts[inst.a], inst.type);
-      // A re-emitted instruction keeps its tangent flag (ir_core.h: kTangent), which is
-      // what lets the back end contract derivative arithmetic into fused multiply-adds.
+      // A re-emitted instruction keeps its tangent flag (ir_core.h: kTangent).
       else if (op == AOp::Phi) remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin, inst.flags & ir::kTangent);
       else if (op == AOp::Ddt) remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);   // its state is written unconditionally
       else if (oi.flags & ir::Pure) remap[i] = nb.value(op, inst.type, a, bb, c, origin, inst.flags & ir::kTangent);

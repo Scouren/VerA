@@ -101,3 +101,26 @@ Checked on the merge with main 13818f9: `./check.sh --dev` passes up to its last
 `stages/run` (+64 % allocations). That is main's: a build without this branch gives the same count (133,631 against
 133,633 here); the baseline was recorded before digital-dod's kernel was merged. Conformance: 0 regressed outside the VPI
 applications; those (119 `.c` programs of the suite) were not built or run.
+
+## M2: nothing is contracted
+
+Planned kernels gave derivative arithmetic LLVM's `contract` flag; the scalar kernel, the batch, a CPU without the
+instruction and another LLVM fused differently, so the Jacobian had several values. Now no arithmetic gets a flag
+(`Unit::fp`; `--fast-math` still gives all of them, and then the kernels may differ). Bit for bit the same: eval_nodes,
+eval_nodes_resist and eval_nodes_batch, on `native`, `x86-64`, `x86-64-v3` and `-v4` (`every_kernel_of_a_model_computes_the_same_bits`,
+unittests/test_math.cpp: three planned models and one of the control-flow graph, 320 instances each). With the flag put back
+the test reports up to 1,323 differing doubles.
+
+The other choice was an emitter's rule that writes `llvm.fma` itself. It would give one Jacobian per kind of CPU (with or
+without the instruction) and one that is not the interpreter's, and it can gain no more than the flag did. The flag's gain,
+`contract` / none, ns per instance, best of 3 interleaved runs of 1500 rounds:
+
+| | eval_nodes | eval_nodes_resist | eval_nodes_batch |
+|---|---|---|---|
+| gpu_mos | 104.6 / 106.7 | 117.8 / 120.8 | 31.1 / 32.7 |
+| gpu_diode | 32.7 / 32.8 | 11.6 / 11.7 | 8.1 / 7.6 |
+| mosp60 | 813 / 862 | 816 / 861 | 178 / 180 |
+| big25 | 1418 / 1451 | 1450 / 1475 | 240 / 268 (runs of one library spread from 240 to 345) |
+| ladder200 | 2190 / 2191 | 2242 / 2249 | 2096 / 2123 |
+
+So the price is 0 to 6 % of the scalar kernels' time.

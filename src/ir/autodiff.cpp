@@ -11,8 +11,7 @@
 // operation (the table below). A derivative that is structurally zero is not an
 // instruction at all (kNone32, "no dependence"), so nothing here relies on folding
 // `x * 0` or `x + 0`, which the simplifier may not do. Every instruction the pass
-// creates carries ir::kTangent: the back end may contract exactly those into fused
-// multiply-adds.
+// creates carries ir::kTangent (ir_core.h).
 //
 //   a + b, a - b     da + db, da - db
 //   a * b            da * b + db * a

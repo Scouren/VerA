@@ -60,7 +60,7 @@ typedef enum { LLVMRelocDefault, LLVMRelocStatic, LLVMRelocPIC, LLVMRelocDynamic
 typedef enum { LLVMCodeModelDefault, LLVMCodeModelJITDefault, LLVMCodeModelTiny, LLVMCodeModelSmall, LLVMCodeModelKernel, LLVMCodeModelMedium, LLVMCodeModelLarge } LLVMCodeModel;
 typedef enum { LLVMAssemblyFile, LLVMObjectFile } LLVMCodeGenFileType;
 enum { LLVMAttributeReturnIndex = 0U, LLVMAttributeFunctionIndex = ~0U };
-enum { LLVMFastMathAllowContract = 1 << 5, LLVMFastMathAll = 0x7F };
+enum { LLVMFastMathAll = 0x7F };
 
 // Core.h
 LLVMContextRef LLVMContextCreate(void);

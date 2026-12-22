@@ -1,13 +1,10 @@
 //@ check: filecheck
 //@ dump: llvm
 //@ args: --target-cpu=x86-64-v3 --pack=off --branch-form
-// Derivative arithmetic may be contracted, the model's own arithmetic may not. The
-// instructions the autodiff pass created (ir::kTangent) get LLVM's `contract` flag, so a
-// tangent multiply feeding a tangent add becomes one fused multiply-add on a CPU that
-// has it; every value the model itself defines keeps strict IEEE arithmetic and stays
-// bit-identical to the interpreter. LLVM fuses only when both instructions carry the
-// flag. Below: the model's products `g * v`, `g * v * v` and its sum have no flag, the
-// tangents do.
+// Nothing is contracted: neither the model's arithmetic nor a derivative's gets LLVM's
+// `contract` flag or a fused multiply-add of the emitter's, on a CPU that has it. So every
+// kernel computes the same bits, on every CPU and with every LLVM (docs/notes/mathlib.md M2;
+// unittests/test_math.cpp compares them).
 `include "disciplines.vams"
 module fma(a, b);
   inout a, b;
@@ -20,15 +17,13 @@ module fma(a, b);
   end
 endmodule
 // CHECK: define void @fma_eval(
-// CHECK: = fmul double %[[#]], %[[#]]
-// CHECK-NEXT: = fmul double %[[#]], %[[#]]
-// CHECK: = fadd contract double %[[#]], %[[#]]
-// CHECK: = fmul contract double %[[#]], %[[#]]
+// CHECK-NOT: contract double
+// CHECK-NOT: @llvm.fma
 // CHECK: call double @vams_gm_fma_sin(
-// CHECK: = fadd double %[[#]], %[[#]]
-// CHECK-NEXT: = fadd contract double %[[#]], %[[#]]
+// CHECK-NOT: contract double
+// CHECK-NOT: @llvm.fma
 // CHECK: ret void
 // CHECK: define i32 @fma_eval_nodes(
-// CHECK: = fmul double %[[#]], %[[#]]
-// CHECK: = fmul contract double %[[#]], %[[#]]
+// CHECK-NOT: contract double
+// CHECK-NOT: @llvm.fma
 // CHECK: ret i32 0

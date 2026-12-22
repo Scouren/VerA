@@ -81,11 +81,8 @@ static_assert(sizeof(Inst) == 16, "an IR instruction is 16 bytes");
 // Inst::flags.
 constexpr uint16_t kPinned = 1;   // never removed (e.g. the canonical zero)
 // kTangent: the instruction was created by the autodiff pass and computes nothing but a
-// derivative; no value the model itself defines goes through it. Its rounding is
-// therefore not pinned by the language: the back end may give exactly these
-// instructions LLVM's `contract` flag, so that a tangent `mul` feeding a tangent
-// `add`/`sub` becomes one fused multiply-add (one rounding instead of two), while every
-// model value keeps strict IEEE arithmetic. The flag means "all requests for this
+// derivative; no value the model itself defines goes through it, so no domain error is
+// reported for it. (Its arithmetic is as strict as a value's: Unit::fp.) The flag means "all requests for this
 // instruction were tangents": when value numbering merges a tangent with an instruction
 // the model also computes, Builder::emit clears it. It takes no part in instruction
 // identity (two instructions that differ only in flags are the same value), passes

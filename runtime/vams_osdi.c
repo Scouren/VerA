@@ -141,10 +141,7 @@ static void find_lim_fns(void) {
 
 static void* card_of(const vams_osdi_module* mod, void* model) { return AT(char, model, mod->layout.model_card); }
 static vams_dev_instance* dev_of(const vams_osdi_module* mod, void* inst) { return AT(vams_dev_instance, inst, mod->layout.inst_dev); }
-static vams_dev_layout dev_layout(const vams_model* m) {
-  vams_dev_counts c = vams_dev_counts_of(m);
-  return vams_dev_layout_of(&c);
-}
+static vams_dev_layout dev_layout(const vams_model* m) { return *m->dev_layout; }
 
 void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uint32_t id, uint32_t flags) {
   const vams_model* m = mod->model;
@@ -320,7 +317,7 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
     return EVAL_RET_FLAG_FATAL;
   }
   vams_dev_instance* dev = dev_of(mod, inst);
-  vams_dev_layout dl = dev_layout(m);
+  const vams_dev_layout* const dl = m->dev_layout;
   const uint32_t* node_mapping = AT(uint32_t, inst, l->inst_node_mapping);
   double* x = AT(double, inst, l->inst_x);
   double* t_eval = AT(double, inst, l->inst_t_eval);
@@ -376,8 +373,8 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
    * each $limit's value at the previous iterate. */
   const uint32_t* state_idx = AT(uint32_t, inst, l->inst_state_idx);
   const uint32_t cells = m->num_state;
-  double* prev = AT(double, dev, dl.inst_prev);
-  double* lim_prev = AT(double, dev, dl.inst_lim_prev);
+  double* prev = AT(double, dev, dl->inst_prev);
+  double* lim_prev = AT(double, dev, dl->inst_lim_prev);
   /* Until a point has been committed the state is the instance's initial one (the
    * declarations' initial values, vams_model.state_init): the simulator's vectors start at 0. */
   for (uint32_t k = 0; k < cells; ++k) {
@@ -399,11 +396,11 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   double* jr = AT(double, inst, l->inst_jac);
   double* jq = AT(double, inst, l->inst_jac_q);
   uint32_t s = again ? dev->last_status : C->eval(dev, x, sim, flags, res, q, jr, jq);
-  if (!again) C->limit_rhs(dev, AT(double, inst, l->inst_lim_res), reactive ? AT(double, inst, l->inst_lim_q) : NULL);
+  if (!again && limits) C->limit_rhs(dev, AT(double, inst, l->inst_lim_res), reactive ? AT(double, inst, l->inst_lim_q) : NULL);
   *last_flags = f & ~(uint32_t)CALC_OP;
   if (info->next_state) {
-    const double* next = AT(double, dev, dl.inst_next);
-    const double* lim_next = AT(double, dev, dl.inst_lim_next);
+    const double* next = AT(double, dev, dl->inst_next);
+    const double* lim_next = AT(double, dev, dl->inst_lim_next);
     for (uint32_t k = 0; k < cells; ++k) info->next_state[state_idx[k]] = next[k];
     for (uint32_t k = 0; k < limits; ++k) info->next_state[state_idx[cells + k]] = lim_next[k];
   }

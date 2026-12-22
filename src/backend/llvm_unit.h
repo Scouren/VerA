@@ -18,6 +18,8 @@
 #include "vams/backend/llvm_c.h"
 #include "vams/sema/builtins.h"
 
+struct vams_dev_layout;   // runtime/vams_device.h
+
 namespace vams::be {
 
 void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
@@ -232,7 +234,7 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
+                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
                                                     LLVMValueRef vamsModel);
 
 // ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------

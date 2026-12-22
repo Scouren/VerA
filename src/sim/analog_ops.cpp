@@ -340,6 +340,17 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   next->valid = 1;
   next->a = maxdelay;
   next->b = td;
+  // A point takes the place of what was there at its time: a static solve is accepted iterate
+  // by iterate by some hosts (OSDI), and only the last one is where the waveform starts.
+  while (next->hist_len >= 2 && next->hist[next->hist_len - 2] >= step->abstime) next->hist_len -= 2;
+  // What no delay reaches any more goes, but for one point before it: every evaluation copies the rest.
+  const double oldest = step->abstime - (given(args, nargs, 2) ? maxdelay : td);
+  uint32_t gone = 0;
+  while (gone + 2 < next->hist_len && next->hist[gone + 2] < oldest) gone += 2;
+  if (gone != 0) {
+    std::memmove(next->hist, next->hist + gone, (next->hist_len - gone) * sizeof(double));
+    next->hist_len -= gone;
+  }
   histPush(next, step->abstime);
   histPush(next, x);
   if (!moving || td <= 0.0) {

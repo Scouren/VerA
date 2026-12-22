@@ -39,7 +39,7 @@ TEST(masked_merges_of_bits_are_compiled_right) {
   CodegenOptions options;
   auto target = resolveTarget(options);
   if (!target) return ut::fail(__FILE__, __LINE__, target.error());
-  for (int level : {0, 2}) {
+  for (int level : {0, 1, 2, 3}) {
     be::Unit x(options, *target);
     LLVMBuilderRef b = x.b;
     for (size_t k = 0; k < cases.size(); ++k) {   // void m<k>(a, b, mask, out)
@@ -55,7 +55,7 @@ TEST(masked_merges_of_bits_are_compiled_right) {
       auto in = [&](unsigned i) {
         LLVMValueRef l = LLVMBuildLoad2(b, v, LLVMGetParam(fn, i), "");
         LLVMSetAlignment(l, 1);
-        return LLVMBuildAdd(b, l, splat(i), "");   // in a register, not a memory operand
+        return LLVMBuildAdd(b, l, splat(i + 1), "");   // in a register, not a memory operand
       };
       LLVMValueRef p = in(0), q = in(1), m = LLVMBuildICmp(b, LLVMIntSLT, in(2), LLVMConstNull(v), "");
       LLVMValueRef merged = t.xorForm ? LLVMBuildXor(b, LLVMBuildAnd(b, LLVMBuildXor(b, p, q, ""), splat(t.c), ""), p, "")
@@ -90,7 +90,7 @@ TEST(masked_merges_of_bits_are_compiled_right) {
           std::memcpy(&v, from + l * bytes, bytes);
           return (v + add) & all;
         };
-        const uint64_t p = lane(in[0], 0), q = lane(in[1], 1), m = lane(in[2], 2), got = lane(out, 0);
+        const uint64_t p = lane(in[0], 1), q = lane(in[1], 2), m = lane(in[2], 3), got = lane(out, 0);
         const bool on = (m >> (t.bits - 1)) != 0;
         const uint64_t merged = ((p & ~t.c) | (q & t.c)) & all;
         bad = bad || got != (on == (t.arm == 1) ? merged : t.throughB ? q : p);

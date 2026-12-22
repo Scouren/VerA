@@ -1450,6 +1450,13 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     fields.push_back(why);
     fields.push_back(simparams.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, simparams.data(), simparams.size()), ".simparams"));
   }
+  {   // ABI 16: the layout of cards and instances, all of uint32_t
+    std::array<uint32_t, sizeof(vams_dev_layout) / sizeof(uint32_t)> words;
+    std::memcpy(words.data(), &devLayout, sizeof devLayout);
+    std::vector<LLVMValueRef> e;
+    for (uint32_t w : words) e.push_back(x.ci32(w));
+    fields.push_back(x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".dev_layout"));
+  }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1800,7 +1807,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     vams_dev_layout devLayout{};
     LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout.card_size, devLayout.inst_size, analog.needsEnv, in.hir, descriptor);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in.hir, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

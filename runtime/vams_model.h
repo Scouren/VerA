@@ -118,10 +118,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 15u
+#define VAMS_ABI_VERSION 16u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.15.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.16.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -607,6 +607,8 @@ typedef struct vams_model {
   const char* gpu_missing;
   /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam ("iteration" is a field there). Null without --gpu. */
   const char* const* simparams;
+  /* ABI 16: where the contract's functions keep what is in a card and an instance (runtime/vams_device.h); a host has no use for it. */
+  const struct vams_dev_layout* dev_layout;
 } vams_model;
 
 /* A good stride for the arrays of a batch of n instances: at least n rounded up to whole vectors, as

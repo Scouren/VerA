@@ -64,18 +64,24 @@ constexpr Callback kCallbacks[] = {
 LLVMTypeRef typeOf(const Unit& x, char c) { return c == 'p' ? x.ptr : c == 'i' ? x.i32 : c == 'd' ? x.f64 : x.voidTy; }
 
 // <m>_osdi_<callback>(args...) { return vams_osdi_<callback>(module, args...); }
-void emitCallback(Unit& x, const std::string& model, const Callback& cb, LLVMValueRef module) {
-  std::vector<LLVMTypeRef> own, runtime{x.ptr};
-  for (const char* a = cb.arguments; *a; ++a) own.push_back(typeOf(x, *a));
-  runtime.insert(runtime.end(), own.begin(), own.end());
-  LLVMTypeRef result = typeOf(x, cb.result);
-  LLVMTypeRef runtimeTy = LLVMFunctionType(result, runtime.data(), static_cast<unsigned>(runtime.size()), 0);
-  std::string runtimeName = std::string("vams_osdi_") + cb.name;
-  LLVMValueRef callee = LLVMGetNamedFunction(x.mod, runtimeName.c_str());
+LLVMValueRef runtimeCallback(Unit& x, const Callback& cb, LLVMTypeRef& runtimeTy) {
+  std::vector<LLVMTypeRef> types{x.ptr};
+  for (const char* a = cb.arguments; *a; ++a) types.push_back(typeOf(x, *a));
+  runtimeTy = LLVMFunctionType(typeOf(x, cb.result), types.data(), static_cast<unsigned>(types.size()), 0);
+  std::string name = std::string("vams_osdi_") + cb.name;
+  LLVMValueRef callee = LLVMGetNamedFunction(x.mod, name.c_str());
   if (!callee) {
-    callee = LLVMAddFunction(x.mod, runtimeName.c_str(), runtimeTy);
+    callee = LLVMAddFunction(x.mod, name.c_str(), runtimeTy);
     x.exported(callee);   // defined in libvamsosdi.a, inside the same library: a direct call
   }
+  return callee;
+}
+void emitCallback(Unit& x, const std::string& model, const Callback& cb, LLVMValueRef module) {
+  if (LLVMGetNamedFunction(x.mod, (model + "_osdi_" + cb.name).c_str())) return;   // made for the module (Direct)
+  std::vector<LLVMTypeRef> own;
+  for (const char* a = cb.arguments; *a; ++a) own.push_back(typeOf(x, *a));
+  LLVMTypeRef result = typeOf(x, cb.result), runtimeTy = nullptr;
+  LLVMValueRef callee = runtimeCallback(x, cb, runtimeTy);
   LLVMValueRef fn = LLVMAddFunction(x.mod, (model + "_osdi_" + cb.name).c_str(), LLVMFunctionType(result, own.data(), static_cast<unsigned>(own.size()), 0));
   x.exported(fn);
   LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
@@ -85,6 +91,179 @@ void emitCallback(Unit& x, const std::string& model, const Callback& cb, LLVMVal
   if (cb.result == 'v') LLVMBuildRetVoid(x.b);
   else LLVMBuildRet(x.b, r);
 }
+
+// The callbacks a simulator calls at every iterate, made for the module instead: what vams_osdi.c does
+// in loops over tables, as straight code with the module's offsets, rows and flags in it (the same
+// operations in the same order per node, so the same bits). `eval` as well for a module whose kernels
+// read and write nothing but numbers; whatever is out of the ordinary goes to vams_osdi_eval.
+struct Direct {
+  Unit& x;
+  const std::string& model;
+  const NodeTable& t;
+  const vams_osdi_layout& l;
+  LLVMBuilderRef b = x.b;
+  LLVMValueRef fn = nullptr, inst = nullptr;
+
+  static constexpr size_t kEntries = 1024;   // a flattened circuit keeps the loops
+
+  void begin(const char* callback, const char* arguments, char result) {
+    std::vector<LLVMTypeRef> types;
+    for (const char* a = arguments; *a; ++a) types.push_back(typeOf(x, *a));
+    fn = LLVMAddFunction(x.mod, (model + "_osdi_" + callback).c_str(), LLVMFunctionType(typeOf(x, result), types.data(), static_cast<unsigned>(types.size()), 0));
+    x.exported(fn);
+    x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
+    inst = LLVMGetParam(fn, 0);
+  }
+  LLVMValueRef bytes(LLVMValueRef base, uint64_t offset) {
+    LLVMValueRef at = x.ci64(offset);
+    return LLVMBuildGEP2(b, x.i8, base, &at, 1, "");
+  }
+  LLVMValueRef load(LLVMTypeRef ty, LLVMValueRef ptr) {
+    LLVMValueRef v = LLVMBuildLoad2(b, ty, ptr, "");
+    LLVMSetAlignment(v, ty == x.i32 ? 4 : 8);
+    return v;
+  }
+  void store(LLVMValueRef v, LLVMValueRef ptr) { LLVMSetAlignment(LLVMBuildStore(b, v, ptr), LLVMTypeOf(v) == x.i32 ? 4 : 8); }
+  LLVMValueRef number(uint32_t array, uint32_t k) { return load(x.f64, bytes(inst, array + 8ull * k)); }
+  LLVMValueRef add(LLVMValueRef a, LLVMValueRef c) { return x.fp(LLVMBuildFAdd(b, a, c, "")); }
+  LLVMValueRef mul(LLVMValueRef a, LLVMValueRef c) { return x.fp(LLVMBuildFMul(b, a, c, "")); }
+  LLVMValueRef target(LLVMValueRef dst, uint32_t node) {   // &dst[node_mapping[node]]
+    LLVMValueRef at = LLVMBuildZExt(b, load(x.i32, bytes(inst, l.inst_node_mapping + 4ull * node)), x.i64, "");
+    return LLVMBuildGEP2(b, x.f64, dst, &at, 1, "");
+  }
+
+  // dst[row of i] += sign * array[i], for the rows that can have a value
+  void perNode(const char* callback, uint32_t array, const std::vector<uint8_t>* rows, bool negative) {
+    begin(callback, "ppp", 'v');
+    for (uint32_t i = 0; rows && i < t.size(); ++i) {
+      if (!(*rows)[i]) continue;
+      LLVMValueRef to = target(LLVMGetParam(fn, 2), i), v = number(array, i);
+      store(add(load(x.f64, to), negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v), to);
+    }
+    LLVMBuildRetVoid(b);
+  }
+  // J x - I(x) + lim_rhs per node; with alpha, plus alpha (Jq x + lim_rhs_q)
+  void spiceRhs(const char* callback, bool tran) {
+    begin(callback, tran ? "ppppd" : "pppp", 'v');
+    LLVMValueRef dst = LLVMGetParam(fn, 2), alpha = tran ? LLVMGetParam(fn, 4) : nullptr;
+    uint32_t e = 0;
+    for (uint32_t row = 0; row < t.size(); ++row) {   // the entries are sorted by row
+      if (!t.resist[row] && !t.react[row]) continue;
+      LLVMValueRef to = target(dst, row), sum = load(x.f64, to);
+      for (; e < t.entries.size() && t.entries[e].row == row; ++e) {
+        LLVMValueRef g = t.entries[e].resist ? number(l.inst_jac, e) : nullptr;
+        if (tran && t.entries[e].react) {
+          LLVMValueRef c = mul(alpha, number(l.inst_jac_q, e));
+          g = g ? add(g, c) : c;
+        }
+        if (g) sum = add(sum, mul(g, number(l.inst_x, t.entries[e].col)));
+      }
+      LLVMValueRef v = x.fp(LLVMBuildFNeg(b, number(l.inst_res, row), ""));
+      if (!t.limits.empty()) v = add(number(l.inst_lim_res, row), v);
+      if (tran && !t.limits.empty()) v = add(v, mul(alpha, number(l.inst_lim_q, row)));
+      store(add(sum, v), to);
+    }
+    LLVMBuildRetVoid(b);
+  }
+  // *pointer[k] += resist[k] and / or alpha * react[k]; a null pointer: nothing wants the entry
+  void jacobian(const char* callback, uint32_t pointers, bool resist, bool react) {
+    begin(callback, react ? "ppd" : "pp", 'v');
+    LLVMValueRef nowhere = LLVMBuildAlloca(b, x.f64, "nowhere");
+    store(LLVMConstReal(x.f64, 0.0), nowhere);
+    for (uint32_t k = 0; k < t.entries.size(); ++k) {
+      LLVMValueRef g = resist && t.entries[k].resist ? number(l.inst_jac, k) : nullptr;
+      if (react && t.entries[k].react) {
+        LLVMValueRef c = mul(LLVMGetParam(fn, 2), number(l.inst_jac_q, k));
+        g = g ? add(g, c) : c;
+      }
+      if (!g) continue;
+      LLVMValueRef p = load(x.ptr, bytes(inst, pointers + sizeof(double*) * k));
+      p = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, p, LLVMConstNull(x.ptr), ""), nowhere, p, "");
+      store(add(load(x.f64, p), g), p);
+    }
+    LLVMBuildRetVoid(b);
+  }
+  void array(const char* callback, uint32_t from, bool react) {   // the entries that have the part, one after the other
+    begin(callback, "ppp", 'v');
+    uint64_t n = 0;
+    std::vector<LLVMValueRef> values;
+    for (uint32_t k = 0; k < t.entries.size(); ++k)
+      if (react ? t.entries[k].react : t.entries[k].resist) values.push_back(number(from, k));
+    for (LLVMValueRef v : values) store(v, bytes(LLVMGetParam(fn, 2), 8 * n++));
+    LLVMBuildRetVoid(b);
+  }
+
+  // eval(handle, inst, model, info) of a module without a vams_env, a state or a $limit.
+  void eval(LLVMValueRef module, LLVMValueRef general, const vams_dev_layout& dev) {
+    begin("eval", "pppp", 'i');
+    LLVMValueRef handle = LLVMGetParam(fn, 0), info = LLVMGetParam(fn, 3);
+    inst = LLVMGetParam(fn, 1);
+    auto block = [&](const char* name) { return LLVMAppendBasicBlockInContext(x.c, fn, name); };
+    LLVMBasicBlockRef given = block("given"), ready = block("ready"), full = block("full"), resistive = block("resistive"), judged = block("evaluated"), good = block("good"),
+                      scale = block("scale"), kept = block("kept"), other = block("general");
+    LLVMValueRef null = LLVMConstNull(x.ptr);
+    LLVMBuildCondBr(b, LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, inst, null, ""), LLVMBuildICmp(b, LLVMIntEQ, info, null, ""), ""), other, given);
+    LLVMPositionBuilderAtEnd(b, given);
+    LLVMValueRef statusAt = bytes(inst, l.inst_status), state = load(x.i32, statusAt), solve = load(x.ptr, bytes(info, offsetof(OsdiSimInfo, prev_solve)));
+    LLVMValueRef usable = LLVMBuildAnd(b, LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, state, x.ci32(VAMS_OSDI_READY), ""), x.ci32(0), ""), LLVMBuildICmp(b, LLVMIntNE, solve, null, ""), "");
+    LLVMBuildCondBr(b, usable, ready, other);
+    LLVMPositionBuilderAtEnd(b, ready);
+    LLVMValueRef flags = load(x.i32, bytes(info, offsetof(OsdiSimInfo, flags))), time = load(x.f64, bytes(info, offsetof(OsdiSimInfo, abstime)));
+    std::vector<LLVMValueRef> v;
+    for (uint32_t i = 0; i < t.size(); ++i) v.push_back(load(x.f64, target(solve, i)));
+    for (uint32_t i = 0; i < t.size(); ++i) store(v[i], bytes(inst, l.inst_x + 8ull * i));
+    LLVMValueRef d = bytes(inst, l.inst_dev), T = load(x.f64, bytes(d, offsetof(vams_dev_instance, temperature)));
+    LLVMValueRef X = bytes(inst, l.inst_x), P = bytes(d, dev.inst_row), cache = bytes(d, dev.inst_cache), RES = bytes(inst, l.inst_res), CHG = bytes(inst, l.inst_q), JR = bytes(inst, l.inst_jac),
+                 JQ = bytes(inst, l.inst_jac_q);
+    constexpr uint32_t kResist = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS, kReact = CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS;
+    LLVMValueRef calc = LLVMBuildAnd(b, flags, x.ci32(kResist | kReact), "");
+    LLVMValueRef reactive = x.opt.osdiCalcAll ? LLVMConstInt(x.i1, 1, 0)
+                                              : LLVMBuildOr(b, LLVMBuildICmp(b, LLVMIntEQ, calc, x.ci32(0), ""), LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, calc, x.ci32(kReact), ""), x.ci32(0), ""), "");
+    LLVMBuildCondBr(b, reactive, full, resistive);
+    auto call = [&](const char* kernel, std::vector<LLVMValueRef> args) {
+      LLVMValueRef k = LLVMGetNamedFunction(x.mod, (model + kernel).c_str());
+      return LLVMBuildCall2(b, LLVMGlobalGetValueType(k), k, args.data(), static_cast<unsigned>(args.size()), "");
+    };
+    LLVMPositionBuilderAtEnd(b, full);
+    LLVMValueRef s1 = call("_eval_nodes", {X, P, cache, T, time, RES, CHG, JR, JQ, null, null, null});
+    LLVMBuildBr(b, judged);
+    LLVMPositionBuilderAtEnd(b, resistive);
+    LLVMValueRef s2 = call("_eval_nodes_resist", {X, P, cache, T, time, RES, JR, null, null, null});
+    LLVMBuildBr(b, judged);
+    LLVMPositionBuilderAtEnd(b, judged);
+    LLVMValueRef s = LLVMBuildPhi(b, x.i32, "status");
+    LLVMAddIncoming(s, &s1, &full, 1);
+    LLVMAddIncoming(s, &s2, &resistive, 1);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, s, x.ci32(0), ""), good, other);   // an index error, a branch that did not settle: said there
+    LLVMPositionBuilderAtEnd(b, good);
+    LLVMValueRef m = load(x.f64, bytes(d, offsetof(vams_dev_instance, mfactor))), one = LLVMConstReal(x.f64, 1.0);
+    LLVMBuildCondBr(b, LLVMBuildFCmp(b, LLVMRealUEQ, m, one, ""), kept, scale);
+    LLVMPositionBuilderAtEnd(b, scale);
+    auto scaled = [&](uint32_t from, uint32_t k, LLVMValueRef by) { store(mul(number(from, k), by), bytes(inst, from + 8ull * k)); };
+    LLVMValueRef mq = LLVMBuildSelect(b, reactive, m, one, "");   // the charges of a resistive evaluation are the last one's, scaled then
+    for (uint32_t i = 0; i < t.size(); ++i) scaled(l.inst_res, i, m), scaled(l.inst_q, i, mq);
+    for (uint32_t k = 0; k < t.entries.size(); ++k) {
+      if (t.entries[k].resist) scaled(l.inst_jac, k, m);
+      if (t.entries[k].react) scaled(l.inst_jac_q, k, mq);
+    }
+    LLVMBuildBr(b, kept);
+    LLVMPositionBuilderAtEnd(b, kept);
+    LLVMValueRef op = LLVMBuildAnd(b, flags, x.ci32(CALC_OP), "");
+    LLVMValueRef commits = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntNE, op, x.ci32(0), ""), x.ci32(VAMS_OSDI_EVALUATED | VAMS_OSDI_OP_COMMITS), x.ci32(VAMS_OSDI_EVALUATED), "");
+    store(LLVMBuildOr(b, state, commits, ""), statusAt);
+    store(LLVMBuildAnd(b, flags, x.ci32(~uint32_t(CALC_OP)), ""), bytes(inst, l.inst_flags));
+    store(time, bytes(inst, l.inst_t_eval));
+    store(time, bytes(d, offsetof(vams_dev_instance, t_eval)));
+    store(x.ci32(0), bytes(d, offsetof(vams_dev_instance, last_status)));
+    LLVMBuildRet(b, x.ci32(0));
+    LLVMPositionBuilderAtEnd(b, other);
+    std::array<LLVMValueRef, 5> args{module, handle, inst, LLVMGetParam(fn, 2), info};
+    LLVMValueRef r = LLVMBuildCall2(b, LLVMGlobalGetValueType(general), general, args.data(), 5, "");
+    LLVMSetTailCall(r, 1);
+    LLVMBuildRet(b, r);
+  }
+};
 
 // A table other objects refer to by name. Writable: the C header declares the
 // descriptor's members as pointers to non-const data.
@@ -98,7 +277,7 @@ LLVMValueRef table(Unit& x, LLVMValueRef init, const std::string& name) {
 }  // namespace
 
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& t, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
+                                                    const NodeTable& t, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
                                                     LLVMValueRef vamsModel) {
   const uint32_t nets = t.nets, nodes = t.size(), params = static_cast<uint32_t>(m.params.size());
   const uint32_t entries = static_cast<uint32_t>(t.entries.size());
@@ -110,7 +289,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, t.state + limits, collapsible, cardSize, instanceSize);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, t.state + limits, collapsible, devLayout.card_size, devLayout.inst_size);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
   auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
@@ -206,6 +385,26 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   for (uint32_t w : words) layout.push_back(x.ci32(w));
   std::array<LLVMValueRef, 3> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32(x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u)};
   LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 3, 0), ".osdi_module");
+  if (entries <= Direct::kEntries && !std::getenv("VAMSC_OSDI_GENERAL")) {   // measurement switch
+    Direct d{x, name, t, l};
+    const std::vector<uint8_t> all(nodes, 1);
+    d.perNode("load_residual_resist", l.inst_res, &t.resist, false);
+    d.perNode("load_residual_react", l.inst_q, &t.react, false);
+    d.perNode("load_limit_rhs_resist", l.inst_lim_res, t.limits.empty() ? nullptr : &all, true);
+    d.perNode("load_limit_rhs_react", l.inst_lim_q, t.limits.empty() ? nullptr : &all, true);
+    d.spiceRhs("load_spice_rhs_dc", false);
+    d.spiceRhs("load_spice_rhs_tran", true);
+    d.jacobian("load_jacobian_resist", l.inst_jac_ptr, true, false);
+    d.jacobian("load_jacobian_react", l.inst_react_ptr, false, true);
+    d.jacobian("load_jacobian_tran", l.inst_jac_ptr, true, true);
+    d.array("write_jacobian_array_resist", l.inst_jac, false);
+    d.array("write_jacobian_array_react", l.inst_jac_q, true);
+    if (!needsEnv && t.limits.empty() && t.state == 0) {
+      const Callback* general = std::ranges::find_if(kCallbacks, [](const Callback& c) { return std::string_view(c.name) == "eval"; });
+      LLVMTypeRef ty = nullptr;
+      d.eval(module, runtimeCallback(x, *general, ty), devLayout);
+    }
+  }
   for (const Callback& cb : kCallbacks) emitCallback(x, name, cb, module);
   (void)null;
 

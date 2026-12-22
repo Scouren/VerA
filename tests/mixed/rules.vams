@@ -10,7 +10,7 @@ module mixed(clk, a, w, q);
   electrical a;
   wire w;
   reg q;
-  real x;                             //~ ERROR VA1401
+  real x;
   assign q = clk;                     //~ ERROR VA0801
   always @(posedge clk) begin
     w <= 1;                           //~ ERROR VA0801
@@ -22,7 +22,7 @@ module mixed(clk, a, w, q);
   always @(x) q <= 1;                 //~ ERROR VA1400
   initial x = 2.0;
   analog begin
-    x = V(a);
+    x = V(a);                         //~ ERROR VA1401
     I(a) <+ x;
   end
 endmodule

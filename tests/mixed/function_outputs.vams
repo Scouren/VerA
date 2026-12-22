@@ -9,19 +9,19 @@ module function_outputs(p);
   inout p; electrical p;
   real twice, sum, d;
   reg r;
-  analog function real split;
+  analog function real parts;
     input x; output y; inout z;
     real x, y, z;
     begin
       y = 2.0 * x;
       z = z + x;
-      split = -x;
+      parts = -x;
     end
   endfunction
   initial r = 1'b1;
   analog begin
     sum = 1.0;
-    d = split(V(p), twice, sum);
+    d = parts(V(p), twice, sum);
     $strobe("d=%g twice=%g sum=%g r=%b", d, twice, sum, r);
     I(p) <+ d;
   end

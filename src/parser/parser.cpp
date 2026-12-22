@@ -70,7 +70,9 @@ std::string Parser::describe(uint32_t tok) const {
 
 bool Parser::expect(TK k, uint32_t opener) {
   if (eat(k)) return true;
-  if (errorTok_ == pos_) return false;   // this token is reported already: one error for one mistake
+  // This token is reported already: one error for one mistake. (The end of the file is not
+  // one token too many: every block that is still open is reported there.)
+  if (errorTok_ == pos_ && !at(TK::Eof)) return false;
   errorTok_ = pos_;
   bool afterPrev = (k == TK::Semi || k == TK::RParen || k == TK::RBracket || k == TK::RBrace) && pos_ > 0;
   DiagSpan where = afterPrev ? DiagSpan::afterToken(pos_ - 1) : DiagSpan::token(pos_);

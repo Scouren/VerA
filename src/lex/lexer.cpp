@@ -264,7 +264,10 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
           continue;
         }
-        if (kw == TokenKind::KwTable) {
+        const char* afterTable = p;   // `real table;` is a misused keyword: a state table does not start with `;`
+        if (kw == TokenKind::KwTable) [[unlikely]]
+          while (afterTable < end && (*afterTable == ' ' || *afterTable == '\t')) ++afterTable;
+        if (kw == TokenKind::KwTable && *afterTable != ';') {
           inUdpTable = true;
           if (!whole) {
             st.givenUp = true;
@@ -290,6 +293,16 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         if (inUdpTable || inEdgeList) [[unlikely]] {
           p = identEnd(p);
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
+          continue;
+        }
+        if (count > 0 && start > base && start[-1] == '.' && offsets[count - 1] + 1 == static_cast<size_t>(start - base)) [[unlikely]] {
+          // `.2e-7`: one malformed number, not a point and a number (LRM 2.6.2)
+          --start;
+          --count;
+          p = scanNumber(start).end;
+          diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
+              .label("no digit before the decimal point").help("write `0" + std::string(start, static_cast<size_t>(p - start)) + "`");
+          add(TokenKind::RealLiteral, start);
           continue;
         }
         // Most numbers are a few digits and nothing else.
@@ -398,13 +411,6 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
             trivia.push_back(static_cast<uint32_t>(start - base));
             trivia.push_back(static_cast<uint32_t>(p - base));
           }
-          continue;
-        }
-        if (*p == '.' && isDigit(p[1])) [[unlikely]] {   // `.2e-7`: one malformed number, not a point and a number
-          p = scanNumber(p).end;
-          diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
-              .label("no digit before the decimal point").help("write `0" + std::string(start, static_cast<size_t>(p - start)) + "`");
-          add(TokenKind::RealLiteral, start);
           continue;
         }
         if (*p == '/' && p[1] == '*') {

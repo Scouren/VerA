@@ -6,7 +6,7 @@ module m;
   initial begin
     a = 8'h;            //~ ERROR VA0004
     a = 'b ;            //~ ERROR VA0004
-    a = 4'b12;          //~ ERROR VA0201
+    a = 4'b12;          //~ ERROR VA0004
     a = 1k;             //~ ERROR VA0207 scale factor
   end
 endmodule

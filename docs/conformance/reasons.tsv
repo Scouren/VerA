@@ -108,7 +108,7 @@ verilog-a/ch04_expressions/select_on_probe_call_rejected.va	LRM A.8.4	an access 
 verilog-a/ch04_expressions/transition_six_arguments_rejected.va	LRM 4.5.8, A.8.2	transition takes at most five arguments	VA0309@19	[[19, "1p, 1.0", "1p"]]
 verilog-a/ch05_analog_behavior/cross_tolerance_without_direction_rejected.va	LRM 5.10.3.1	a cross with a tolerance needs its direction	VA0624@46	[[46, ", , 1n", ", 1, 1n"]]
 verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va	LRM 5.3.2, A.6.5	`disable` names a block	VA0318@45	[[45, "disable r", "disable work"]]
-verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va	LRM 5.6.8.2	no hierarchical direct contribution to a branch that has an indirect one	VA0637@17	[[17, "V(child.p, child.n) <+ 0.5;", ""]]
+verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va	LRM 5.6.8.2	no hierarchical direct contribution to a branch that has an indirect one	VA0637@17	[[17, "V(child.p, child.n) <+ 0.5;", ""], [19, "I(p, n) <+ 0.0;", ""]]
 verilog-a/ch05_analog_behavior/indirect_and_direct.va	LRM 5.6.7.2	no direct contribution across nets that have an indirect one	VA0637@13	[[13, "I(p,n)<+1u;", ""]]
 verilog-a/ch05_analog_behavior/reject_5_5_1_unnamed_branch_mixed_disciplines.va	LRM 5.5.1	the two nets of an unnamed branch have the same discipline	VA0305@22	[[22, "potential(p, t)", "potential(p)"]]
 verilog-a/ch06_hierarchy/duplicate_named_connection_rejected.va	LRM 6.2.2, IEEE 1364 12.3.6	a port is connected once	VA0808@21	[[21, ".a(n), ", ""]]

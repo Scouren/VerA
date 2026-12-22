@@ -1,0 +1,36 @@
+error[VA0635]: `cos` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared
+ --> tests/parser/reserved_names.va:6:8
+  |
+6 |   real cos;         //~ ERROR VA0635
+  |        ^^^ a reserved word
+
+error[VA0201]: expected an identifier, found keyword `endcase`
+ --> tests/parser/reserved_names.va:7:8
+  |
+7 |   real endcase;     //~ ERROR VA0201
+  |        ^^^^^^^ expected an identifier here
+
+error[VA0201]: expected an identifier, found keyword `table`
+ --> tests/parser/reserved_names.va:8:8
+  |
+8 |   real table;       //~ ERROR VA0201
+  |        ^^^^^ expected an identifier here
+
+error[VA0635]: `tan` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared
+ --> tests/parser/reserved_names.va:9:8
+  |
+9 |   real tan, x;      //~ ERROR VA0635
+  |        ^^^ a reserved word
+
+error[VA0201]: expected an identifier, found keyword `endmodule`
+  --> tests/parser/reserved_names.va:10:8
+   |
+10 |   real endmodule;   //~ ERROR VA0201
+   |        ^^^^^^^^^ expected an identifier here
+
+error[VA0635]: `wreal` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared
+  --> tests/parser/reserved_names.va:11:8
+   |
+11 |   real wreal;       //~ ERROR VA0635
+   |        ^^^^^ a reserved word
+

@@ -681,7 +681,8 @@ class Runner:
                                  "severity": sev, "message": d.get("message", ""),
                                  "file": span.get("file", ""), "line": span.get("line", 0),
                                  "column": span.get("column", 0),
-                                 "macro": exp[0].get("macro", "") if exp else ""})
+                                 "macro": exp[0].get("macro", "") if exp else "",
+                                 "use": exp[-1].get("line", 0) if exp else 0})   # the macro call in the source
             elif sev == "warning":
                 o.nwarn += 1
         o.stderr_head = plain[0] if plain else ""
@@ -1212,8 +1213,11 @@ def check_reason(runner, name, path, lang, o, ro, entry, no_run=False):
     clause, rule, want, edits = entry
     base = os.path.basename(path)
     if o.kind == "rejected":
-        got = [(e["code"], e["line"]) for e in o.errors if os.path.basename(e["file"]) == base]
-        first = (o.errors[0]["code"], o.errors[0]["line"]) if o.errors else None
+        # An error in a macro's text is at the text and at the call: either may be the line.
+        def place(e):
+            return (e["code"], e["use"] if (e["code"], e["use"]) in want else e["line"])
+        got = [place(e) for e in o.errors if os.path.basename(e["file"]) == base]
+        first = place(o.errors[0]) if o.errors else None
     else:                          # accepted by the compiler, refused by its run
         got = [(c, int(n)) for c, f, n in RUN_ERROR.findall(ro.out + "\n" + ro.err) if os.path.basename(f) == base]
         first = got[0] if got else None

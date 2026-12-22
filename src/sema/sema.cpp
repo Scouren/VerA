@@ -6648,7 +6648,7 @@ TokenValues::NameInfo TokenValues::nameInfo(std::string_view t) {
   if (uint32_t b = findBuiltin(t); b != kNone32) r.builtin = static_cast<uint8_t>(b);
   if (uint32_t b = findMathAlias(t); b != kNone32) r.mathAlias = static_cast<uint8_t>(b);
   r.newKeyword = t == "expm1" || t == "ln1p";
-  r.reserved = t == "break" || t == "continue" || t == "return" || (r.builtin != NameInfo::kNoBuiltin && t.find('$') == std::string_view::npos);
+  r.reserved = t == "wreal" || t == "break" || t == "continue" || t == "return" || (r.builtin != NameInfo::kNoBuiltin && t.find('$') == std::string_view::npos);
   return r;
 }
 
@@ -6660,7 +6660,7 @@ void fillNames(const StringInterner& strings, std::vector<TokenValues::NameInfo>
   auto known = [&](std::string_view t) {
     if (Symbol s = strings.find(t); s.valid()) names[s.v] = TokenValues::nameInfo(t);
   };
-  for (std::string_view t : {"break", "continue", "return", "$log10"}) known(t);
+  for (std::string_view t : {"wreal", "break", "continue", "return", "$log10"}) known(t);
   char alias[64] = "$";
   static_assert(kNumBuiltins < TokenValues::NameInfo::kNoBuiltin);
   for (const BuiltinInfo& b : kBuiltins) {

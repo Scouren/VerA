@@ -6,6 +6,7 @@ module m;
   real a, b;
   analog begin
     a = `SQ(2.0] * 3.0;      //~ ERROR VA0102
+                             //~| ERROR VA0202
     b = ;                    //~ ERROR VA0202
   end
 endmodule

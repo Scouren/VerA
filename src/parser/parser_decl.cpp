@@ -54,7 +54,14 @@ uint32_t Parser::parseRange() {
 
 bool Parser::parseDeclarators(bool allowInit) {
   do {
-    if (!at(TK::Identifier)) return expect(TK::Identifier);
+    if (!at(TK::Identifier)) {
+      expect(TK::Identifier);
+      // `real endcase;`: a keyword where the name belongs. It is the name that was meant, so
+      // it opens or closes nothing, and the next declaration is checked too.
+      if (!isKeyword(peek()) || (peek(1) != TK::Semi && peek(1) != TK::Comma)) return false;
+      advance();
+      continue;
+    }
     uint32_t name = advance();
     if (!at(TK::LBracket) && !(allowInit && at(TK::Assign))) {
       push(addNode(NodeKind::Ident, name));

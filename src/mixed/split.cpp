@@ -106,6 +106,7 @@ struct DeclInfo {
   bool mergedWreal = false;      // a `wire` or `tri` joined to a wreal port: it is a wreal (LRM 3.7:1001)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
+  uint32_t assignTokA = 0, assignTokD = 0;   // the first assignment in each context (0: none, or in the declaration)
   uint32_t netDeclTok = 0;       // the main token of its net declaration (`wire p;`), if any
 };
 
@@ -423,6 +424,38 @@ struct Splitter {
   }
   // Analog context (`ctx` 'A') or digital ('D'): records reads and writes.
   using Visit = std::function<void(uint32_t node)>;
+  void noteAssigned(DeclInfo& d, char ctx, uint32_t tok) {
+    (ctx == 'A' ? d.assignedA : d.assignedD) = true;
+    uint32_t& first = ctx == 'A' ? d.assignTokA : d.assignTokD;
+    if (first == 0) first = tok;
+    if (ctx == 'A' && eventDepth == 0) d.assignedAFree = true;
+  }
+  // The variables an analog call assigns through its arguments: those of the `output` and
+  // `inout` formals of an analog function (LRM 4.7.2.3, 4.7.2.4).
+  void noteOutputs(ModuleInfo& m, uint32_t call) {
+    if (ts.kind(mainTok(call)) != TK::Identifier) return;
+    for (uint32_t item : m.items) {
+      if (kind(item) != NodeKind::FunctionDecl || text(mainTok(item)) != text(mainTok(call))) continue;
+      std::span<const uint32_t> args = list(call);
+      size_t at = 0;
+      for (uint32_t ch : list(item)) {
+        uint32_t pd = unwrap(ch);
+        if (kind(pd) != NodeKind::PortDecl) continue;
+        for (uint32_t formal : list(pd)) {
+          if (kind(formal) != NodeKind::Ident) continue;
+          if (at < args.size() && ts.kind(mainTok(pd)) != TK::KwInput) {
+            std::vector<uint32_t> targets;
+            uint32_t actual = unwrap(args[at]);
+            if (kind(actual) == NodeKind::Ident || kind(actual) == NodeKind::Index) lvalues(actual, targets);
+            for (uint32_t t : targets)
+              if (DeclInfo* d = find(m, t)) noteAssigned(*d, 'A', t);
+          }
+          ++at;
+        }
+      }
+      return;
+    }
+  }
   void walk(ModuleInfo& m, uint32_t n, char ctx, const Visit* onExpr = nullptr) {
     if (!n) return;
     NodeKind k = kind(n);
@@ -458,8 +491,7 @@ struct Splitter {
         lvalues(lhs(n), targets);
         for (uint32_t t : targets)
           if (DeclInfo* d = find(m, t)) {
-            (ctx == 'A' ? d->assignedA : d->assignedD) = true;
-            if (ctx == 'A' && eventDepth == 0) d->assignedAFree = true;
+            noteAssigned(*d, ctx, t);
             if (onExpr && ctx == 'A') (*onExpr)(n);
           }
         // indices of the target are reads
@@ -479,6 +511,7 @@ struct Splitter {
       case NodeKind::Call: {
         if (onExpr) (*onExpr)(n);
         if (isAccess(n)) return;   // the arguments name nets and branches
+        if (ctx == 'A') noteOutputs(m, n);
         for (uint32_t ch : list(n)) walk(m, ch, ctx, onExpr);
         return;
       }
@@ -1128,7 +1161,8 @@ struct Splitter {
     }
     for (auto& [name, d] : m.decls) {
       if (d.kind == DeclInfo::Var && d.assignedA && d.assignedD)
-        c.diags.report(DiagId::MixedBothContexts, DiagSpan::token(d.tok)).arg(name).label("assigned in both contexts");
+        c.diags.report(DiagId::MixedBothContexts, DiagSpan::token(d.assignTokA)).arg(name).label("assigned in the analog context here")
+            .secondary(DiagSpan::token(d.assignTokD ? d.assignTokD : d.tok), "and in the digital context here");
     }
     std::vector<uint32_t> all = m.items;   // with the items inside generate constructs
     for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
@@ -2189,6 +2223,9 @@ bool digitalContent(const Compilation& c) {
   for (uint32_t i = 1; i < ast.size(); ++i) {
     NodeKind k = ast.kind(NodeId(i));
     if (k == NodeKind::WireDecl && continuousByDefault(c, i)) continue;
+    // `wreal x;` and `input wreal x;`: a real-valued net is a digital one (LRM 3.7), and
+    // `wreal` is an identifier to the parser.
+    if ((k == NodeKind::NetDecl || k == NodeKind::Modifier) && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "wreal") return true;
     if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) return true;
     if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) return true;
   }

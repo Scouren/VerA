@@ -256,6 +256,33 @@ TEST(llvm_objects_do_not_depend_on_the_thread_count) {
   CHECK(serial->objects[0].starts_with("\x7f" "ELF"));
 }
 
+TEST(an_executable_does_not_embed_the_timing_report) {
+  // --time and --stats print to the standard error; the testbench embeds the compiler's
+  // diagnostics only, so the executable is the same bytes with and without them.
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-time-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::string src = (dir / "tb.va").string(), exe = (dir / "tb").string();
+  {
+    std::ofstream f(src);
+    f << "//! bias V(a) = 1\n" << kPrelude << "module tb(a);\n  inout a;\n  electrical a;\n  real unused;\n  analog I(a) <+ V(a);\nendmodule\n";
+  }
+  auto bytes = [&](std::vector<std::string> extra) {
+    std::vector<std::string> args{"--emit=exe", "-O0", "-o", exe, src};
+    args.insert(args.begin(), extra.begin(), extra.end());
+    std::string out, err;
+    int rc = runCompiler(parseArgs(args).value(), out, err);
+    if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
+    CHECK_EQ(rc, 0);
+    std::ifstream f(exe, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+  };
+  std::string plain = bytes({}), timed = bytes({"--time", "--stats"});
+  CHECK(!plain.empty());
+  CHECK(plain == timed);
+  fs::remove_all(dir);
+}
+
 TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
   namespace fs = std::filesystem;
   fs::path dir = fs::temp_directory_path() / ("vamsc-ut-" + std::to_string(getpid()));

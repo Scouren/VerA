@@ -5454,6 +5454,11 @@ class Analyzer {
         p.longShape = shape;
       }
       p.init = toType(init, p.type);
+      // A parameter without a type or a range takes the width of its value (IEEE 1364
+      // 12.2): `parameter p = 4'shf;` is 4 bits, so a self-determined use ($clog2, `%s`)
+      // sees 4'hf, not a 32-bit -1.
+      if (typeTok == TK::Eof && !rangeWidth_ && p.type == Type::Integer && !isError(init) && m_.type(init) == Type::Integer)
+        if (uint32_t sh = shapeOf(init); (sh & 0xffff) < 32 && !(sh & kUnsizedShape)) p.longShape = sh;
       if (p.type == Type::Long && !p.longShape) p.longShape = shapeOf(init);
       p.local = localGroup_;
       // A default that divides by zero only through a parameter: an error only if the default

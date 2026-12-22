@@ -120,7 +120,7 @@ extern "C" {
 #define VAMS_ABI_VERSION 13u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.12.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.13.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */

@@ -37,6 +37,15 @@ uint32_t FileTable::findMcd(const std::string& name) const {
   return 0;
 }
 
+bool FileTable::file(uint32_t fd, std::string& path, bool& write) const {
+  if (!(fd & kFdBit) && (fd == 0 || (fd & (fd - 1)) != 0)) return false;   // not one channel
+  const File* f = find(fd);
+  if (!f || !f->f || (vpiChannels && fd == 4)) return false;
+  path = resolve(f->name, !f->write);
+  write = f->write;
+  return true;
+}
+
 bool FileTable::name(uint32_t fd, std::string& out) const {
   if (fd == 1 || fd == (kFdBit | 1)) return out = "stdout", true;
   if ((vpiChannels && fd == 2) || fd == (kFdBit | 2)) return out = "stderr", true;
@@ -78,6 +87,7 @@ uint32_t FileTable::openMcd(const std::string& name) {
   File f;
   f.name = name;
   f.isMcd = true;
+  f.write = true;
   f.id = 1u << bit;
   f.f = std::fopen(resolve(name, false).c_str(), "w");
   if (!f.f) return 0;
@@ -95,6 +105,7 @@ uint32_t FileTable::open(const std::string& name, const std::string& type) {
   f.id = kFdBit | nextFd_;
   f.f = std::fopen(resolve(name, type[0] == 'r').c_str(), type.c_str());
   if (!f.f) return 0;
+  f.write = type[0] != 'r' || type.find('+') != std::string::npos;
   ++nextFd_;
   files_.push_back(std::move(f));
   return files_.back().id;

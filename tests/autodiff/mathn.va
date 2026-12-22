@@ -1,0 +1,18 @@
+//@ check: numeric
+//@ eval: a=0.4 b=-0.3 c=1.6
+// The MathN built-ins (an AMIR `calln`): the autodiff pass gives their slopes too, so
+// `--eval` and the Jacobian check see d sinh(x)/dx = cosh(x), not 0.
+`include "disciplines.vams"
+module mathn(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  real u, v, w;
+  analog begin
+    u = V(a);
+    v = V(b);
+    w = V(c);
+    I(a) <+ sinh(u) + 2 * u + cosh(v) + asinh(w) + acosh(w) + atanh(u);
+    I(b) <+ asin(u) + acos(v) + ln1p(w) + expm1(u) + floor(w) + ceil(u);
+    I(c) <+ atan2(u, w) + atan2(w, v) + hypot(u, v) + hypot(w, u);
+  end
+endmodule

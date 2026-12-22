@@ -651,6 +651,45 @@ void insertConnectModules(Compilation& c) {
     s.declared = !s.disc.empty();
     ins.segs[obj] = s;
   }
+  // Out-of-context declarations (LRM 3.10, F.2.1): `cuo_d l1.port;` gives an instance's net
+  // that discipline, as if declared there (the discipline resolution starts from it).
+  for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
+    const elab::Scope& s = d.scopes[sc];
+    if (s.kind != elab::ScopeKind::Module || !s.defNode) continue;
+    for (uint32_t it : a1.list(NodeId(s.defNode))) {
+      uint32_t u = it;
+      while (u && a1.kind(NodeId(u)) == NodeKind::Attributed) u = a1.rhs(NodeId(u));
+      if (a1.kind(NodeId(u)) != NodeKind::NetDecl) continue;
+      std::string disc(tokenText(t1, c.sm, a1.mainToken(NodeId(u))));
+      if (disc.size() > 1 && disc[0] == '\\') disc.erase(0, 1);
+      if (!ins.discs.count(disc)) continue;
+      for (uint32_t ch : a1.list(NodeId(u))) {
+        NodeId x(ch);
+        if (a1.kind(x) == NodeKind::Declarator && !a1.list(x).empty()) x = NodeId(a1.list(x)[0]);
+        if (a1.kind(x) != NodeKind::Member) continue;
+        std::vector<uint32_t> toks;   // inst, ..., net
+        for (NodeId m = x;;) {
+          toks.insert(toks.begin(), a1.mainToken(m));
+          if (a1.kind(m) != NodeKind::Member) break;
+          m = a1.lhsNode(m);
+          if (a1.kind(m) != NodeKind::Member && a1.kind(m) != NodeKind::Ident) break;
+        }
+        uint32_t cur = sc;
+        bool ok = true;
+        for (size_t k = 0; ok && k < toks.size(); ++k) {
+          elab::Entity e = d.member(cur, el.tokSym(toks[k]));
+          if (k + 1 < toks.size()) {
+            ok = e.kind == elab::Entity::Scope;
+            if (ok) cur = e.id;
+          } else if (e.kind == elab::Entity::Object && ins.segs.count(e.id)) {
+            Inserter::Seg& sg = ins.segs[e.id];
+            sg.disc = disc;
+            sg.declared = true;
+          }
+        }
+      }
+    }
+  }
   // Edges: port connections whose actual is a net by name.
   for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
     const elab::Scope& s = d.scopes[sc];

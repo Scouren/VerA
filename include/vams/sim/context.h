@@ -6,6 +6,7 @@
 #pragma once
 #include <cmath>
 #include <deque>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,6 +32,7 @@ struct vams_files {
   std::vector<std::string> truncated;                         // paths a "w" open emptied in this evaluation
   int64_t nextFd = 3, nextChannel = 1;
   int lastError = 0;                                          // of the last $fopen that failed (for $ferror(0, ...))
+  std::vector<int64_t> foreignClosing;                        // descriptors of the other half closed in this evaluation (closed there on accept)
   std::vector<std::pair<uint32_t, std::string>> monitors;     // $monitor site -> what it reported last (its non-time arguments)
   uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
@@ -59,6 +61,13 @@ struct vams_ctx {
   // so a later analysis that opens one with "w" again appends to what the run wrote.
   std::vector<std::string> truncatedInRun;
   std::vector<vams::ScanItem> scanned;   // what the last scan read (vams_sys_scan_*)
+  // A mixed design (LRM 9.5.1, 9.5.1.2): the descriptors the digital half opened are the
+  // analog half's too. foreignFile(fd, path, write) names the file of one it has open;
+  // foreignClose(fd) closes it there (when the $fclose is accepted). foreignSeen: the
+  // ones taken over so far (a rejected iterate takes them over again).
+  std::function<bool(int64_t, std::string&, bool&)> foreignFile;
+  std::function<void(int64_t)> foreignClose;
+  std::vector<std::pair<int64_t, std::pair<std::string, bool>>> foreignSeen;
 
   // Strings handed out through the C interface: each distinct text once, at a stable address.
   std::deque<std::string> strings;

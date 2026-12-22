@@ -1539,6 +1539,36 @@ class Flattener {
   // $analog_node_alias / $analog_port_alias (LRM 9.20) in analog initial blocks: the call's
   // value per (scope, call node), and the nets they join to the node the path names.
   std::map<std::pair<uint32_t, uint32_t>, int64_t> aliasCalls_;
+  // A condition an alias call is under: `cond` read in `scope`, taken when `then`.
+  struct AliasCond {
+    uint32_t cond = 0, scope = 0;
+    bool then = true;
+  };
+  // A call under conditions that read parameters (a card or a psweep point may change
+  // them, LRM 9.20:10): the local net is tied to its target by a 0 V source under them.
+  struct CondTie {
+    uint32_t local = 0, target = 0;
+    std::vector<AliasCond> conds;
+  };
+  std::vector<CondTie> condTies_;
+  std::vector<AliasCond> aliasConds_;
+  bool readsName(uint32_t node) const {
+    if (!node) return false;
+    NodeKind k = ast.kind(NodeId(node));
+    if (k == NodeKind::Ident || k == NodeKind::Member) return true;
+    bool any = false;
+    ast.forEachChild(NodeId(node), [&](NodeId ch) { any = any || readsName(ch.v); });
+    return any;
+  }
+  // Writes an expression of `scope` (renamed as the flat module names things).
+  void emitExprOf(uint32_t node, uint32_t scope) {
+    auto saved = std::move(repl_);
+    repl_.clear();
+    auto [a, b] = exprExtent(node);
+    collect(node, scope);
+    emitRange(a, b);
+    repl_ = std::move(saved);
+  }
   void aliasCallsIn(uint32_t scope, uint32_t node, std::vector<std::pair<uint32_t, Alias>>& joins) {
     if (!node) return;
     NodeId n(node);
@@ -1550,6 +1580,14 @@ class Flattener {
       bool known = el.constValue(scope, v.cond().v, cv, true);
       --el.quiet;
       if (!known) return;
+      if (readsName(v.cond().v)) {   // a parameter's: both arms, each under its condition
+        aliasConds_.push_back(AliasCond{v.cond().v, scope, true});
+        aliasCallsIn(scope, v.thenStmt().v, joins);
+        aliasConds_.back().then = false;
+        aliasCallsIn(scope, v.elseStmt().v, joins);
+        aliasConds_.pop_back();
+        return;
+      }
       bool taken = cv.isReal ? cv.r != 0.0 : lv::truth(cv.v) == Bit::One;
       aliasCallsIn(scope, taken ? v.thenStmt().v : v.elseStmt().v, joins);
       return;
@@ -1624,7 +1662,8 @@ class Flattener {
           }
           if (ok) {
             result = 1;
-            joins.emplace_back(local.id, Alias{obj, index});   // the last call for a net wins
+            if (!aliasConds_.empty() && index < 0 && !d.objects[local.id].hasRange) condTies_.push_back(CondTie{local.id, obj, aliasConds_});
+            else joins.emplace_back(local.id, Alias{obj, index});   // the last call for a net wins
           }
         }
         aliasCalls_[{scope, node}] = result;
@@ -1645,6 +1684,7 @@ class Flattener {
     }
     std::unordered_map<uint32_t, Alias> last;
     for (const auto& [local, target] : joins) last[local] = target;
+    std::erase_if(condTies_, [&](const CondTie& t) { return last.count(t.local) != 0; });   // an unconditional call wins
     for (const auto& [local, target] : last) {
       if (d.objects[local].hasRange) {   // a whole vector: every bit joins the node (LRM 9.20)
         elems_[local].assign(static_cast<size_t>(d.objects[local].range.size()), target);
@@ -3041,6 +3081,35 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       push(TK::Contrib, iso.loc);
       realLit(0.0, iso.loc);
       push(TK::Semi, iso.loc);
+    }
+    for (const CondTie& t : condTies_) {   // `$analog_node_alias` under a parameter's condition (LRM 9.20:10)
+      const std::string& path = d.scopes[d.objects[t.local].scope].path;
+      if (path != topPath_ && !path.starts_with(topPath_ + ".")) continue;
+      Symbol disc = declDisc(t.local);
+      if (Symbol cd = netClassDisc(t.local); cd.valid()) disc = cd;
+      auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
+      Symbol pot = di != discs_.end() && di->second.potentialAccess.valid() ? di->second.potentialAccess : c.strings.intern("V");
+      uint32_t loc = ast.mainToken(NodeId(t.conds[0].cond));
+      push(TK::KwAnalog, loc);
+      push(TK::KwIf, loc);
+      push(TK::LParen, loc);
+      for (size_t k = 0; k < t.conds.size(); ++k) {
+        if (k) push(TK::AndAnd, loc);
+        if (!t.conds[k].then) push(TK::Bang, loc);
+        push(TK::LParen, loc);
+        emitExprOf(t.conds[k].cond, t.conds[k].scope);
+        push(TK::RParen, loc);
+      }
+      push(TK::RParen, loc);
+      name(c.strings.str(pot), loc);
+      push(TK::LParen, loc);
+      name(netName(netTarget(t.local).obj), loc);
+      push(TK::Comma, loc);
+      name(netName(netTarget(t.target).obj), loc);
+      push(TK::RParen, loc);
+      push(TK::Contrib, loc);
+      realLit(0.0, loc);
+      push(TK::Semi, loc);
     }
     push(TK::KwEndmodule, forward(ast.lastToken(NodeId(moduleNode)), TK::KwEndmodule));
   }

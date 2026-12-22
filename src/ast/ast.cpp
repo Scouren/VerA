@@ -3,6 +3,7 @@
 namespace vams {
 
 uint32_t Ast::firstToken(NodeId n) const {
+  if (kind(n) == NodeKind::SizedLit) return lhs(n);   // `8'hFF`: the size token comes first
   uint32_t best = mainToken(n);
   forEachChild(n, [&](NodeId c) {
     uint32_t t = firstToken(c);

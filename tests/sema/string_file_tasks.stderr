@@ -105,8 +105,8 @@ error[VA0308]: type mismatch: expected a number, found a string
    |                 ^^^ this is not numeric
 
 error[VA0902]: this construct (`sized`) is not implemented yet
-  --> tests/sema/string_file_tasks.va:35:20
+  --> tests/sema/string_file_tasks.va:35:19
    |
 35 |     $strobe("%d", 8'bxx);               //~ ERROR VA0902
-   |                    ^^^^ parsed, but not supported by semantic analysis yet
+   |                   ^^^^^ parsed, but not supported by semantic analysis yet
 

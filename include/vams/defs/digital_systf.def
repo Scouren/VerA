@@ -6,8 +6,8 @@
 //   resultWidth  bits of a function's value (64 for a real)
 //   resultFlags  S = signed, R = real, U = unsigned
 //
-// To add one: a row here, a case in Sim::execSysTask or Sim::evalSysCall
-// (src/run/digital_systf.cpp), and a test in tests/run/.
+// To add one: a row here, a case in Kernel::execSysTask or Kernel::evalSysCall
+// (src/dig/systf.cpp), and a test in tests/run/.
 
 // 17.1 display and write
 DSYS(Display,        "$display",        T, 0, U)

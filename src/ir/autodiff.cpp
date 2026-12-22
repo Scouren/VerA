@@ -165,6 +165,33 @@ struct Tangents {
     return nb.zero();
   }
 
+  // d f / d(argument `arg`) of a MathN built-in (v = its value), or kNone32 for a
+  // piecewise-constant one (floor, ceil, $rtoi, $clog2).
+  uint32_t mathNSlope(Builtin b, int arg, uint32_t x, uint32_t y, uint32_t v) {
+    uint32_t one = nb.constant(1.0);
+    auto sq = [&](uint32_t a) { return tv(AOp::Mul, a, a); };
+    auto inv = [&](uint32_t a) { return tv(AOp::Div, one, a); };
+    auto half = [&](uint32_t a) { return tv(AOp::Mul, nb.constant(0.5), a); };
+    switch (b) {
+      case Builtin::Sinh: return half(tv(AOp::Add, call(Builtin::Exp, x), call(Builtin::Exp, tv(AOp::Neg, x))));   // cosh
+      case Builtin::Cosh: return half(tv(AOp::Sub, call(Builtin::Exp, x), call(Builtin::Exp, tv(AOp::Neg, x))));   // sinh
+      case Builtin::Asin: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x)))));
+      case Builtin::Acos: return finiteOrZero(tv(AOp::Neg, inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x))))));
+      case Builtin::Asinh: return inv(call(Builtin::Sqrt, tv(AOp::Add, sq(x), one)));
+      case Builtin::Acosh: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, sq(x), one))));
+      case Builtin::Atanh: return finiteOrZero(inv(tv(AOp::Sub, one, sq(x))));
+      case Builtin::Ln1p: return finiteOrZero(inv(tv(AOp::Add, one, x)));
+      case Builtin::Expm1: return call(Builtin::Exp, x);
+      case Builtin::Atan2: {   // atan2(y = x, x = y): d/dfirst = second / r2, d/dsecond = -first / r2
+        uint32_t r2 = tv(AOp::Add, sq(x), sq(y));
+        return finiteOrZero(arg == 0 ? tv(AOp::Div, y, r2) : tv(AOp::Neg, tv(AOp::Div, x, r2)));
+      }
+      case Builtin::Hypot: return finiteOrZero(tv(AOp::Div, arg == 0 ? x : y, v));
+      case Builtin::Itor: return one;
+      default: return kNone32;
+    }
+  }
+
   // Tangent of v = f(x, y), given the tangents tx, ty of its arguments.
   uint32_t builtinTangent(Builtin b, uint32_t x, uint32_t y, uint32_t v, uint32_t tx, uint32_t ty) {
     if (tx == kNone32 && ty == kNone32) return kNone32;
@@ -337,6 +364,25 @@ void runAutoDiff(AmirModule& m, PassContext& ctx) {
         case AOp::Ddt:
           q[u, i] = r[u, inst.a];   // d/dt: the resistive tangent of the operand becomes reactive
           break;
+        case AOp::CallN: {   // a MathN function (sinh, atan2, ...): its slopes in Math-class ops
+          Builtin b = static_cast<Builtin>(inst.a);
+          if (!isPureMath(b)) break;
+          std::vector<uint32_t> args;
+          for (uint32_t cell = inst.b; cell != kNone32 && cell < old.body.insts.size() && args.size() < 3; cell = old.body.insts[cell].b) args.push_back(old.body.insts[cell].a);
+          if (args.empty() || args.size() > 2 || std::ranges::contains(args, kNone32)) break;
+          for (TangentTable* channel : {&r, &q}) {
+            uint32_t tx = (*channel)[u, args[0]], ty = args.size() > 1 ? (*channel)[u, args[1]] : kNone32;
+            if (tx == kNone32 && ty == kNone32) continue;
+            uint32_t x = remap[args[0]], y = args.size() > 1 ? remap[args[1]] : kNone32;
+            uint32_t result = kNone32;
+            if (tx != kNone32)
+              if (uint32_t slope = t.mathNSlope(b, 0, x, y, id); slope != kNone32) result = t.mul(tx, slope);
+            if (ty != kNone32)
+              if (uint32_t slope = t.mathNSlope(b, 1, x, y, id); slope != kNone32) result = t.add(result, t.mul(ty, slope));
+            (*channel)[u, i] = result;
+          }
+          break;
+        }
         case AOp::ContribFlow:
         case AOp::ContribPotential:
           if (r[u, inst.c] != kNone32) nb.effect(AOp::JacResist, id, nets[u], r[u, inst.c], old.body.origin[i]);

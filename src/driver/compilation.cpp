@@ -507,7 +507,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 0;
   }
   if (options.version) {
-    out += "vamsc 0.1 (skeleton): Verilog, Verilog-A, Verilog-AMS\n";
+    out += "vamsc 0.1: Verilog, Verilog-A, Verilog-AMS\n";
     return 0;
   }
   if (!options.explain.empty()) {
@@ -592,9 +592,12 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
 
   bool failed = false;
   std::string emitted;
+  std::string diagnosticsOnly;   // what an executable's testbench embeds: the diagnostics, not --time or --stats (reproducible builds)
   for (size_t i = 0; i < n; ++i) {   // results are reported in input order
     Compilation& c = *units[i];
+    size_t before = err.size();
     renderCompilationDiagnostics(c, render, true, err);
+    diagnosticsOnly.append(err, before, std::string::npos);
     failed = failed || c.diags.hasErrors();
     if (!c.usageError.empty()) {
       err += "vamsc: " + c.usageError + "\n";
@@ -668,7 +671,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       // and prints what `vamsc --run` prints: the testbench text, the unknowns' tolerances
       // as the interpreter's device has them, and what the compiler printed.
       std::optional<TestbenchEmbed> tb;
-      if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, err);
+      if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, diagnosticsOnly);
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
       if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
       TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)

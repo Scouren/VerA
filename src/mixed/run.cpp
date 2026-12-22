@@ -78,6 +78,7 @@ class DigitalAdapter final : public dig::KernelHalf {
     sim_->start();
     attach(sim_.get(), std::move(handles), std::move(wreal));
   }
+  dig::Sim* sim() { return ok_ ? sim_.get() : nullptr; }
   bool ok() const { return ok_; }
 
  private:
@@ -273,6 +274,14 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
     auto d = std::make_unique<DigitalAdapter>(c, md, out, runDiags, sigs, withVpi);
     if (!d->ok()) failed = true;
+    // One table of file descriptors (LRM 9.5.1): the analog half writes, reads and closes
+    // what the digital half opened.
+    if (dig::Sim* sim = d->sim()) {
+      vams_ctx& ctx = device.machine().context();
+      ctx.foreignSeen.clear();
+      ctx.foreignFile = [sim](int64_t fd, std::string& path, bool& write) { return sim->fio.file(static_cast<uint32_t>(fd), path, write); };
+      ctx.foreignClose = [sim](int64_t fd) { sim->fio.close(static_cast<uint32_t>(fd)); };
+    }
     return d;
   };
   // With an application the standard output is the application's: the analog transcript

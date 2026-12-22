@@ -1,0 +1,26 @@
+//@ args: --passes=simplify,if-convert
+//@ dump: amir
+// if-conversion is the back end's preparation: a body with an op only the interpreter
+// runs (here a variable kept from point to point, and $strobe) keeps its blocks, its
+// loads and its stores. (It once lost the module's variables and crashed the printer.)
+`include "disciplines.vams"
+module if_convert_memory(p, n);
+  inout p, n;
+  electrical p, n;
+  real peak;
+  integer count;
+  analog begin
+    if (V(p, n) > 0.5) begin
+      peak = V(p, n);
+      count = count + 1;
+    end
+    $strobe("V=%g peak=%g count=%0d", V(p, n), peak, count);
+    I(p, n) <+ V(p, n);
+  end
+endmodule
+// CHECK: load $peak
+// CHECK: condbr
+// CHECK: phi
+// CHECK: systask $strobe
+// CHECK: store $peak
+// CHECK: store $count

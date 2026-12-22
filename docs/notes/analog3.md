@@ -1010,3 +1010,43 @@ component a found scope does not declare, e.g. a deselected generate block (VA08
   tables) and that sema consults for a constant `$simparam("name", default)`.
 - sema `callExpr` takes an identifier's name from its symbol (a name the flattener wrote has
   the text of another token at its location); an escaped identifier keeps its spelling.
+
+## M64: damped Newton, files across iterates and halves, conditional aliases, parameter widths; loose ends
+
+- Runners (`solvePoint`, sim/runner.cpp and sim/mixed_runner.cpp): a Newton step whose residual
+  is non-finite or more than 1e6 times the last good iterate's (max norm over the solved rows)
+  is halved back towards that iterate (up to 60 times; a finite one is then taken). An
+  exponential junction driven from 0 V (`strobe_writes_once_per_accepted_solution.va`) now
+  converges in a few iterations; `limexp` stays exp at every point (LRM 4.5.13:
+  `limexp_is_exp_at_a_converged_point.va` asserts e^100).
+- `$fopen(f, "w")`: the first "w" of the run empties the file at once and for good (also in
+  the accepted state), so an `analog initial` / `@(initial_step)` open that runs again at
+  every iterate until the first accepted point appends instead of emptying what `$fdebug`
+  wrote at the rejected ones; a second "w" in one evaluation empties it again. `$fdebug`
+  appends to the file each descriptor names in the accepted state even when that state does
+  not have the descriptor open yet (LRM 9.5.9).
+- Mixed designs: one descriptor table (LRM 9.5.1). `vams_ctx::foreignFile/foreignClose`
+  (include/vams/sim/context.h): a descriptor the analog half does not have is looked up in
+  the digital half's `FileTable` (`FileTable::file`), taken over (writes at the end), and
+  an analog `$fclose` of it closes it there when the point is accepted. Not done: the
+  digital half using a descriptor the analog half opened. The compiled program has no
+  digital half (known_via_exe.txt).
+- `$analog_node_alias` under an `if` whose condition reads a parameter (LRM 9.20:10): both
+  arms are resolved, and each call that resolves ties its local net to the target with
+  `analog if (cond...) V(local, target) <+ 0.0;` (flattener `condTies_`), so a card or a
+  psweep point that changes the parameter changes the node; an unconditional call for the
+  same net wins. A literal condition still picks its arm and joins the nodes.
+- `Ast::firstToken` of a sized literal is its size token: the flattener copied `64'h...` as
+  `'h...` (an unsized value) into the flat module. A parameter without a type or range takes
+  its value's width when the value is a sized integer narrower than 32 bits (IEEE 1364 12.2:
+  `parameter p = 4'shf;` is 4'hf to `$clog2`). For a module run without flattening, a card
+  value does not widen such a parameter (flattened designs take the card as the default).
+- The autodiff pass gives the MathN built-ins (sinh, cosh, asin, acos, asinh, acosh, atanh,
+  atan2, hypot, ln1p, expm1, $itor) their slopes in Math-class ops (`--eval` printed
+  d/dV = 2 for sinh(V) + 2V); `runIfConvert` leaves a body with an interpreter-only op
+  (amirKernelGap) alone (`--passes=simplify,if-convert` crashed on load/store).
+- `--help` lists `--vpi-testbench` and `--keep-trivia`, says what `--emit=exe` and `--run` do
+  with a testbench, and that RTLIL goes to standard output unless `-o`; `--version` drops
+  "(skeleton)"; `VAMS_CONTRACT_VERSION` is `vamsc-contract-0.13.0` with ABI 13 (README.md
+  still names 0.12.0: the main session owns it). An executable's testbench embeds the
+  diagnostics only, not the `--time`/`--stats` report (unit test: the same bytes).

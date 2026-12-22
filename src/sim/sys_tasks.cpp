@@ -116,11 +116,31 @@ std::string* fileContent(vams_ctx* ctx, const std::string& path, bool create) {
 int64_t descriptor(int64_t fd) { return fd > INT32_MAX && fd <= UINT32_MAX ? static_cast<int32_t>(static_cast<uint32_t>(fd)) : fd; }
 int64_t descriptor(const vams_arg* args, uint32_t nargs) { return descriptor(static_cast<int64_t>(number(args, nargs, 0, 0.0))); }
 
+std::string* fileContent(vams_ctx* ctx, const std::string& path, bool create);
 vams_files::Open* openFile(vams_ctx* ctx, int64_t fd) {
   fd = descriptor(fd);
   for (auto& [key, o] : ctx->files.open)
     if (key == fd) return &o;
-  return nullptr;
+  // One the digital half of a mixed design opened (LRM 9.5.1): taken over, writes at the end.
+  if (!ctx->foreignFile || std::ranges::contains(ctx->files.foreignClosing, fd)) return nullptr;
+  const std::pair<std::string, bool>* seen = nullptr;
+  for (const auto& [key, f] : ctx->foreignSeen)
+    if (key == fd) seen = &f;
+  if (!seen) {
+    std::string path;
+    bool write = false;
+    if (!ctx->foreignFile(fd, path, write)) return nullptr;
+    ctx->foreignSeen.emplace_back(fd, std::make_pair(path, write));
+    seen = &ctx->foreignSeen.back().second;
+  }
+  vams_files::Open o;
+  o.path = seen->first;
+  o.write = seen->second;
+  o.read = !seen->second;
+  o.append = seen->second;
+  if (std::string* bytes = fileContent(ctx, o.path, seen->second)) o.pos = o.append ? bytes->size() : 0;
+  ctx->files.open.emplace_back(fd, o);
+  return &ctx->files.open.back().second;
 }
 
 void markDirty(vams_ctx* ctx, const std::string& path) {
@@ -220,6 +240,11 @@ void vams_ctx_accept(vams_ctx* ctx) {
           std::fclose(f);
         }
   ctx->files.dirty.clear();
+  for (int64_t fd : ctx->files.foreignClosing) {
+    if (ctx->foreignClose) ctx->foreignClose(fd);
+    std::erase_if(ctx->foreignSeen, [&](const auto& f) { return f.first == fd; });
+  }
+  ctx->files.foreignClosing.clear();
   for (const std::string& path : ctx->files.truncated)
     if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
   ctx->files.truncated.clear();
@@ -327,8 +352,23 @@ void vams_sys_fdisplay(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint3
   if (nargs > 0 && variant == VAMS_DEBUG) {
     // $fdebug writes at every iteration (LRM 9.5.9, 9.4.6): its text survives a rejected
     // iterate, so it goes into the accepted files too (they are what the next evaluation starts from).
+    // The accepted files may not have the descriptor open (an `analog initial` $fopen of
+    // this iterate): the text goes to the end of the file each open of it names.
+    std::vector<std::string> paths;
+    int64_t fd = descriptor(descriptor(args, nargs));
+    auto named = [&](int64_t key) {
+      if (key == kStdout || key == kStderr || key == 1) return;
+      if (vams_files::Open* o = openFile(ctx, key); o && o->write && !std::ranges::contains(paths, o->path)) paths.push_back(o->path);
+    };
+    if (fd < 0) named(fd);
+    else
+      for (int bit = 0; bit < 31; ++bit)
+        if (fd >> bit & 1) named(int64_t(1) << bit);
     std::swap(ctx->files, ctx->filesAccepted);
-    fileWrite(ctx, descriptor(args, nargs), line, false);
+    for (const std::string& path : paths) {
+      fileContent(ctx, path, true)->append(line);
+      markDirty(ctx, path);
+    }
     std::swap(ctx->files, ctx->filesAccepted);
   }
   if (nargs > 0) fileWrite(ctx, descriptor(args, nargs), line, variant == VAMS_STROBE);
@@ -397,6 +437,10 @@ void vams_sys_control(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32
 void vams_sys_file(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if (what != VAMS_FCLOSE || nargs == 0) return;
   int64_t fd = descriptor(args, nargs);
+  bool foreign = false;
+  if (ctx->foreignFile && openFile(ctx, fd))   // the digital half's: closed there when this point is accepted
+    for (const auto& f : ctx->foreignSeen) foreign = foreign || f.first == descriptor(fd);
+  if (foreign) ctx->files.foreignClosing.push_back(descriptor(fd));
   std::erase_if(ctx->files.open, [&](const auto& o) { return o.first == fd; });
 }
 
@@ -469,11 +513,21 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
     ctx->files.lastError = 2;
     return 0.0;
   }
-  bool again = kind == 'w' && std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) != ctx->truncatedInRun.end();
+  // A "w" of a file the run has emptied before appends, unless this evaluation emptied it
+  // (a second "w" in one evaluation empties it again).
+  bool again = kind == 'w' && std::ranges::contains(ctx->truncatedInRun, path) && !std::ranges::contains(ctx->files.truncated, path);
   if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
     bytes->clear();
     markDirty(ctx, path);
     ctx->files.truncated.push_back(path);
+    // ... whether or not this iterate is accepted: an `analog initial` block (or an
+    // `@(initial_step)`) runs again at every iterate until the first accepted point, and its
+    // "w" must not empty what $fdebug wrote at the rejected ones (LRM 9.5.9).
+    ctx->truncatedInRun.push_back(path);
+    std::swap(ctx->files, ctx->filesAccepted);
+    fileContent(ctx, path, true)->clear();
+    markDirty(ctx, path);
+    std::swap(ctx->files, ctx->filesAccepted);
   }
   if (again) kind = 'a';
   o.read = kind == 'r' || plus;

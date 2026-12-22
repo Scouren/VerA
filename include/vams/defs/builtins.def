@@ -3,9 +3,9 @@
 // BUILTIN(Name, "spelling", minArgs, maxArgs, Class, LangMask)        maxArgs 255 = any number
 //   Math      pure function of one or two reals; allowed in constant expressions; compiled
 //             by the kernels of the back end (an AMIR `call`)
-//   MathN     pure function, allowed in constant expressions, of any arity; executed by
-//             the reference interpreter only (an AMIR `calln`). Moving a row from MathN
-//             to Math is how the back end takes a function over: see below
+//   MathN     pure function, allowed in constant expressions, of any arity (an AMIR
+//             `calln`): the interpreter and the compiled kernels both compute it
+//             (evalBuiltinN; cfg_kernel.cpp cfgCallN), with its derivative in autodiff
 //   AnalogOp  carries state across time steps (LRM "analog operators"): only inside
 //             analog blocks, never in constant expressions, and not in conditionally
 //             executed statements (VA0310)

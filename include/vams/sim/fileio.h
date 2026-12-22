@@ -54,6 +54,7 @@ class FileTable {
   std::string logName = "vamsc.log";
   uint32_t findMcd(const std::string& name) const;   // the open mcd channel of that file, 0 if none
   bool name(uint32_t fd, std::string& out) const;    // the file of one channel or descriptor
+  bool file(uint32_t fd, std::string& path, bool& write) const;   // the file a descriptor or channel has open (not stdout), and whether it writes
   uint32_t closeMcd(uint32_t mcd);                   // the channels it could not close (0: all closed)
 
  private:
@@ -61,7 +62,7 @@ class FileTable {
     uint32_t id = 0;
     std::FILE* f = nullptr;
     std::string name;
-    bool isMcd = false;
+    bool isMcd = false, write = false;
     int lastError = 0;
   };
   File* find(uint32_t fd);

@@ -204,6 +204,11 @@ struct Mixed {
     p.iteration = pi.iteration;
     device.eval(p, r);
   }
+  static double residualNorm(const DeviceResult& r, const std::vector<size_t>& rows) {
+    double m = 0.0;
+    for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
+    return m;
+  }
   static bool finite(const std::vector<double>& v) {
     for (double d : v)
       if (!std::isfinite(d)) return false;
@@ -228,25 +233,36 @@ struct Mixed {
     }
     const size_t n = freeIdx.size(), nU = x.size();
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
+    constexpr double kGrowth = 1e6;
     std::vector<double> good = x;
+    double goodNorm = 0.0;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       pi.iteration = iteration + 1;
       evalAt(pi, r);
       out += r.debugText;
       if (!checkEval(r)) return false;
-      bool ok = finite(r.residual) && finite(r.jacobian);
+      // A step that makes the residual non-finite, or a million times larger than at the
+      // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
+      // is halved back towards that iterate. Past the halvings a finite one is taken.
+      auto acceptable = [&] {
+        if (!finite(r.residual) || !finite(r.jacobian)) return false;
+        return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
+      };
+      bool ok = acceptable();
       for (int h = 0; !ok && h < kMaxHalvings; ++h) {
         for (size_t i : freeIdx) x[i] = 0.5 * (x[i] + good[i]);
         evalAt(pi, r);
         if (!checkEval(r)) return false;
-        ok = finite(r.residual) && finite(r.jacobian);
+        ok = acceptable();
       }
+      if (!ok) ok = finite(r.residual) && finite(r.jacobian);
       if (!ok) {
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
         status = kRunFailed;
         return false;
       }
       good = x;
+      goodNorm = residualNorm(r, freeIdx);
       std::vector<double> a(n * n), b(n);
       for (size_t i = 0; i < n; ++i) {
         b[i] = -r.residual[freeIdx[i]];

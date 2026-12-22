@@ -49,6 +49,10 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
   for (uint32_t b = 0; b < numBlocks; ++b)
     for (uint32_t p : m.body.blocks[b].pred)
       if (p != kNone32 && p >= b) return;
+  // Only a body the kernels compile (amirKernelGap): one with an op of the interpreter
+  // alone (load, store, a system task, ...) keeps its blocks, as `--passes=if-convert` on
+  // any module must not lose them.
+  if (!amirKernelGap(m).empty()) return;
   std::vector<std::vector<uint64_t>> dom = ir::dominators(m.body);
 
   AmirModule old = std::move(m);

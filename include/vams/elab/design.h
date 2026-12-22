@@ -15,6 +15,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -315,6 +316,24 @@ struct Design {
   uint32_t findScope(std::string_view path) const;
   // The declarations an expression reads (for @*, continuous assignments, waits).
   void collectReads(uint32_t expr, std::vector<uint32_t>& objs) const;
+};
+
+// The declarations of each scope, in declaration order: for a client that walks the scopes
+// and wants those of one (searching Design::objects per scope is quadratic in the
+// instances). Valid until declarations are added.
+class ObjectsByScope {
+ public:
+  ObjectsByScope() = default;
+  explicit ObjectsByScope(const Design& d) : first_(d.scopes.size() + 1, 0), ids_(d.objects.size()) {
+    for (const Decl& o : d.objects) ++first_[o.scope + 1];
+    for (size_t s = 1; s < first_.size(); ++s) first_[s] += first_[s - 1];
+    std::vector<uint32_t> at(first_.begin(), first_.end() - 1);
+    for (uint32_t o = 0; o < d.objects.size(); ++o) ids_[at[d.objects[o].scope]++] = o;
+  }
+  std::span<const uint32_t> of(uint32_t scope) const { return std::span(ids_).subspan(first_[scope], first_[scope + 1] - first_[scope]); }
+
+ private:
+  std::vector<uint32_t> first_, ids_;   // scope s: ids_[first_[s] .. first_[s + 1])
 };
 
 }  // namespace vams::elab

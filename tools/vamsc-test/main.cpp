@@ -1615,6 +1615,20 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // ... but not in it: a test may write files ($fopen, $dumpfile). The working directory is
+  // a scratch one with a link to every entry of the root.
+  struct Scratch {
+    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
+    ~Scratch() {
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);   // the links, not what they name
+    }
+  } scratch;
+  fs::remove_all(scratch.dir);
+  fs::create_directories(scratch.dir);
+  for (const auto& entry : fs::directory_iterator(fs::current_path())) fs::create_symlink(entry.path(), scratch.dir / entry.path().filename());
+  fs::current_path(scratch.dir);
+
   std::vector<fs::path> tests;
   for (const auto& entry : fs::recursive_directory_iterator("tests")) {
     const fs::path& p = entry.path();

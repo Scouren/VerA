@@ -1,10 +1,15 @@
-Benchmarks are generated, not stored: `vamsc-bench` writes synthetic Verilog-A of the
-requested size in memory and times every pipeline stage on it.
+The speed gate, the last step of `./check.sh` (tools/vamsc-bench/gate.h): counts that are the
+same whatever else the machine is doing.
 
-    build/vamsc-bench --lines 1000 --lines 100000        # report
-    build/vamsc-bench --write-baseline tests/bench/baseline.txt
-    build/vamsc-bench --check tests/bench/baseline.txt --max-regression 25
+| File | Counts |
+|---|---|
+| `counts-<build type>-<compiler>.txt` | per pipeline stage and kind of design: instructions executed (callgrind; skipped without valgrind) and allocations |
+| `ir-llvm<version>.txt` | per function of the models in `ir/`: LLVM instructions as emitted, and after LLVM's passes |
 
-A baseline is specific to the machine that recorded it, so `baseline.txt` is not part of
-the repository: record one on the CI machine. When it exists, `check.sh` compares
-against it and fails on a slowdown of more than 25 %.
+    build/vamsc-bench --check tests/bench              # fails when a count grew by more than 4 %
+    build/vamsc-bench --write-baseline tests/bench     # after a change that is worth its cost: review the diff
+
+The designs are generated (tools/vamsc-bench/sources.h; `vamsc-bench --source ladder:500` prints
+one). Times are measured by `vamsc-bench` without these options, and compared by hand:
+
+    build/vamsc-bench --lines 1000 --lines 100000 -j 2

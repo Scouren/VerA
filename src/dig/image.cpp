@@ -140,6 +140,16 @@ void fields(A&, TimingCheckRt& t, Fn&& f) {
 template <class A, class Fn> void fields(A&, Kernel::NetDelayRt& d, Fn&& f) { F(d.delay[0], d.delay[1], d.delay[2], d.n, d.scope); }
 template <class A, class Fn> void fields(A&, Kernel::PulseStyle& p, Fn&& f) { F(p.onDetect, p.showCancelled); }
 template <class A, class Fn> void fields(A&, Watch& w, Fn&& f) { F(w.kind, w.id, w.serial); }
+template <class A, class Fn> void fields(A&, Plan::Unit& u, Fn&& f) { F(u.id, u.proc); }
+template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first, b.count, b.constant); }
+template <class A, class Fn> void fields(A&, Plan::Fan& x, Fn&& f) { F(x.unit, x.mask); }
+template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches); }
+template <class A, class Fn> void fields(A&, Plan::Sense& s, Fn&& f) { F(s.target, s.edge); }
+template <class A, class Fn, class T> void fields(A&, Rows<T>& r, Fn&& f) { F(r.start, r.list); }
+template <class A, class Fn>
+void fields(A&, Plan& p, Fn&& f) {
+  F(p.on, p.units, p.queuedUnits, p.batches, p.objFan, p.cellBase, p.cellFan, p.groups, p.members, p.exact, p.senses, p.placeOf, p.mode, p.swept, p.observed);
+}
 template <class A, class Fn> void fields(A&, DiagSite& d, Fn&& f) { F(d.file, d.offset, d.error, d.warning, d.noProgress); }
 template <class A, class Fn> void fields(A&, CompiledDiag& d, Fn&& f) { F(d.file, d.offset, d.seq, d.severity, d.text); }
 template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.cell, l.sig, l.plane, l.first, l.last, l.sameTime, l.elem, l.atEvent); }
@@ -227,9 +237,9 @@ void io(A& a, T& v) {
 template <class A>
 void image(A& a, Kernel& k, ProgramInfo& info) {
   auto f = [&](auto&... xs) { (io(a, xs), ...); };
-  uint32_t magic = 0x56444933;   // "VDI3"
+  uint32_t magic = 0x56444934;   // "VDI4"
   f(magic);
-  if (magic != 0x56444933) {
+  if (magic != 0x56444934) {
     if constexpr (A::reading) a.ok = false;
     return;
   }
@@ -250,6 +260,7 @@ void image(A& a, Kernel& k, ProgramInfo& info) {
   f(k.objRt, k.routineRt, k.lvals, k.codes, k.eventControls, k.assigns, k.drivers, k.gates, k.messages, k.processes, k.processIsAlways);
   f(k.watchers, k.objDrivers, k.settleFirst, k.switches, k.objSwitches, k.timingChecks, k.paths, k.portPaths, k.pulseStyles, k.netDelays, k.paramConsts);
   f(k.fio.sourceDir, k.plusargs, k.eventBudget, k.vamsFormats);
+  f(k.plan);
   f(k.connectScope, k.driverUpdates, k.segregated);   // Verilog-AMS 9.22 (driver_access.cpp)
   // storage: the slots' sizes, and the values of the declarations elaboration initialised
   uint64_t nv = k.vals.size(), nr = k.reals.size();

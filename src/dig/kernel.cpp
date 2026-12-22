@@ -282,9 +282,32 @@ void Kernel::strengthChanged(uint32_t obj) {
     }
 }
 
-void Kernel::notify(uint32_t obj) {
+// The value of `obj` (element `elem`, or kNone32: any; its bits `mask`) changed: whoever
+// waits for it is told. First what the static schedule knows (dig/plan.h): the readers in the
+// sweep are marked, the clocked processes and the others with an edge list are woken where
+// their thread would have been: before every waiter registered after them.
+void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
   if (obj >= watchers.size()) return;
+  const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
+  bool edges[3] = {true, false, false};   // any change, rising, falling
+  if (plan.on) {
+    markReaders(obj, elem, mask);
+    sense = plan.senses.begin(obj), senseEnd = plan.senses.end(obj);
+    if (sense != senseEnd && objects[obj].kind != ObjKind::Real) {
+      Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
+      planRun.last[obj] = static_cast<uint8_t>(to);
+      if (from != to && !((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z))) {   // Table 9-2
+        edges[1] = from == Bit::Zero || to == Bit::One;
+        edges[2] = from == Bit::One || to == Bit::Zero;
+      }
+    }
+  }
+  auto fireBefore = [&](uint32_t serial) {   // the targets that began to wait before `serial`
+    for (const Plan::Sense* s = sense; s != senseEnd; ++s)
+      if (edges[s->edge] && planRun.serial[s->target] < serial) fire(s->target);
+  };
+  uint32_t fired = 0;
   bool stale = false;
   size_t n = watchers[obj].size();
   for (size_t i = 0; i < n; ++i) {
@@ -295,6 +318,7 @@ void Kernel::notify(uint32_t obj) {
           stale = true;
           break;
         }
+        if (sense != senseEnd && w.serial > fired) fireBefore(fired = w.serial);
         checkWaiter(w.id);
         break;
       case Watch::Assign:
@@ -348,6 +372,7 @@ void Kernel::notify(uint32_t obj) {
         break;
     }
   }
+  if (sense != senseEnd) fireBefore(UINT32_MAX);
   if (stale) {
     std::vector<Watch>& list = watchers[obj];
     list.erase(std::remove_if(list.begin(), list.end(),
@@ -1500,6 +1525,15 @@ void Kernel::execute(Event& ev) {
     case Event::VpiMarker:
       if (vpiOn) vpiExecute(ev);
       return;
+    case Event::Sweep:
+    case Event::EvalUnit:
+    case Event::RunGroup:
+    case Event::CommitGroup:
+    case Event::RunMember:
+    case Event::RunExact:
+    case Event::Arm:
+      planEvent(ev);
+      return;
   }
 }
 
@@ -1580,6 +1614,7 @@ int Kernel::run() {
 // this and then runs the scheduler itself, one time slot at a time.
 void Kernel::start() {
   elaborating = false;
+  if (!program) buildPlan();   // a program's image has it
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
   bindDriverAccess();   // Verilog-AMS 9.22 (driver_access.cpp): nothing without connect modules
@@ -1613,19 +1648,22 @@ void Kernel::start() {
   }
   elaborating = false;
   buildFastAssigns();
+  startPlan();
 
   if (vpiOn) vpiStartOfSimulation();
   // Time 0: every continuous assignment and primitive is evaluated, every process starts,
   // in source order.
   assignPending_.assign(assigns.size(), 0);
   for (uint32_t i = 0; i < assigns.size(); ++i) {
-    if (assigns[i].collapsed) continue;   // an input port collapsed onto its actual (Sim::collapseInputPorts)
+    if (assigns[i].collapsed || (plan.on && plan.swept[i])) continue;   // an input port collapsed onto its actual (Sim::collapseInputPorts), or a unit of the sweep
     assignPending_[i] = 1;
     Event ev;
     ev.kind = Event::EvalAssign;
     ev.a = i;
     schedule(0, std::move(ev), 0);
   }
+  for (uint32_t u = 0; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && !plan.units[u].proc) mark(u);
   for (uint32_t i = 0; i < gates.size(); ++i) {
     gates[i].pending = true;
     Event ev;
@@ -1644,7 +1682,15 @@ void Kernel::start() {
     void endOfSlot() {}
   } settle{*this};
   if (settleFirst) sched.run(settle, 0);
-  for (auto& [code, scope] : processes) {
+  for (uint32_t i = 0; i < processes.size(); ++i) {
+    auto [code, scope] = processes[i];
+    if (plan.on && plan.mode[i] != Plan::Mode::Thread) {
+      Event ev;
+      ev.kind = Event::Arm;
+      ev.a = i;
+      schedule(0, std::move(ev), 0);
+      continue;
+    }
     uint32_t t = spawnThread(code, 0, scope);
     ++threads[t].gen;
     Event ev;

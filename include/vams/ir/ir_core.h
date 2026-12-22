@@ -11,13 +11,15 @@
 // generated from a .def file. The verifier, printer, dead-code elimination and the
 // dataflow solver below work from that table, so they serve every dialect unchanged.
 #pragma once
+#include <array>
+#include <bit>
 #include <expected>
 #include <functional>
 #include <string>
 #include <vector>
 
-#include "vams/base/flat_index.h"
 #include "vams/base/hash.h"
+#include "vams/base/id_table.h"
 #include "vams/base/types.h"
 
 namespace vams {
@@ -45,6 +47,29 @@ struct OpInfo {
   Operand a, b, c;
   uint8_t flags;
 };
+
+// What the passes ask about an op, as one byte per op: computed from the op table by the
+// C++ compiler, so that a loop over instructions indexes a table instead of comparing
+// operand kinds.
+enum OpTrait : uint8_t {
+  kRefA = 1, kRefB = 2, kRefC = 4,   // this slot names an instruction (V, O or R)
+  kNumbered = 8,                     // takes part in value numbering: pure, and not a phi
+  kLeaf = 16,                        // has no value operand
+  kRoot = 32,                        // not pure: dead-code elimination keeps it
+};
+template <size_t N>
+consteval std::array<uint8_t, N> opTraits(const OpInfo (&ops)[N], size_t phi) {
+  std::array<uint8_t, N> t{};
+  auto ref = [](Operand k) { return k == Operand::V || k == Operand::O || k == Operand::R; };
+  for (size_t i = 0; i < N; ++i) {
+    const OpInfo& oi = ops[i];
+    bool pure = (oi.flags & Pure) != 0;
+    bool leaf = oi.a != Operand::V && oi.b != Operand::V && oi.c != Operand::V && oi.b != Operand::O && oi.c != Operand::O;
+    t[i] = static_cast<uint8_t>((ref(oi.a) ? kRefA : 0) | (ref(oi.b) ? kRefB : 0) | (ref(oi.c) ? kRefC : 0) | (pure && i != phi ? kNumbered : 0) |
+                                (leaf ? kLeaf : 0) | (pure ? 0 : kRoot));
+  }
+  return t;
+}
 
 struct Inst {
   uint8_t op = 0;
@@ -91,6 +116,7 @@ struct Dialect {
   std::string_view name;
   const OpInfo* ops;
   uint8_t numOps;
+  const uint8_t* traits;   // OpTrait bits per op
   const OpInfo& info(uint8_t op) const { return ops[op]; }
   bool isValue(const Inst& i) const { return (ops[i.op].flags & (Pure | Value)) != 0; }
 };
@@ -98,35 +124,80 @@ struct Dialect {
 // Appends blocks in layout order. With `cse`, structurally identical pure instructions
 // in the same block (or leaf instructions of the entry block) are merged on the fly.
 // A merge keeps kTangent only if both the existing instruction and the request have it.
+//
+// Value numbering is one table for the whole body (IdTable: hash of {op, type, a, b, c} ->
+// instruction id; the instruction array is the key storage). Whether an entry may be
+// reused follows from its id: it is in the current block, or it is a leaf of the entry
+// block, which dominates everything. An entry of an earlier block is overwritten in
+// place, so starting a block costs nothing.
 class Builder {
  public:
-  Builder(Body& body, const Dialect& dialect, bool cse);
-  // The value-numbering tables go back to a per-thread pool: every pass rebuilds every
-  // module through a new Builder, and growing two tables from nothing each time cost
-  // more than the numbering itself.
-  ~Builder();
-  Builder(Builder&&) = default;
-  Builder(const Builder&) = default;
+  // `expected`: about how many instructions will be emitted (sizes the table).
+  Builder(Body& body, const Dialect& dialect, bool cse, size_t expected = 128);
+  Builder(const Builder&) = delete;
+  Builder& operator=(const Builder&) = delete;
   uint32_t startBlock(uint32_t pred0 = kNone32, uint32_t pred1 = kNone32);
   uint32_t currentBlock() const { return static_cast<uint32_t>(body_.blocks.size() - 1); }
   uint32_t emit(uint8_t op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
-                uint16_t flags = 0);
+                uint16_t flags = 0) {
+    const Key key = keyOf(op, type, a, b, c);
+    const uint8_t traits = traits_[op];
+    const uint32_t id = static_cast<uint32_t>(body_.insts.size());
+    if (traits & numbered_) {
+      Inst* insts = body_.insts.data();
+      uint32_t& slot = table_.probe(hashOf(key), [&](uint32_t i) { return keyOf(insts[i]) == key; });
+      const uint32_t found = slot;
+      if (found != IdTable::kEmpty && (found >= blockFirst_ || (found < entryEnd_ && (traits & kLeaf)))) {
+        // One instruction now serves both requests: it stays a tangent only if both are.
+        insts[found].flags &= static_cast<uint16_t>(flags | static_cast<uint16_t>(~kTangent));
+        return found;
+      }
+      slot = id;
+      append(key, flags, origin);
+      if (found == IdTable::kEmpty) table_.added([this](uint32_t i) { return hashOf(keyOf(body_.insts[i])); });
+      return id;
+    }
+    append(key, flags, origin);
+    return id;
+  }
   Body& body() { return body_; }
 
  private:
-  // Value numbering: hash of {op, type, a, b, c} -> instruction id. The instruction
-  // array itself is the key storage, so a table entry is one control byte and one id.
-  static uint64_t keyHash(uint8_t op, Type type, uint32_t a, uint32_t b, uint32_t c) {
-    return mix64((((uint64_t(op) << 40) | (uint64_t(type) << 32) | a) * 0x9e3779b97f4a7c15ull) ^ ((uint64_t(b) << 32) | c));
+  // An instruction as two machine words without its flags, which are not part of its identity.
+  struct Key {
+    uint64_t lo, hi;
+    bool operator==(const Key& o) const { return ((lo ^ o.lo) | (hi ^ o.hi)) == 0; }
+  };
+  using Words = std::array<uint64_t, 2>;
+  // Built with shifts, not by writing the fields and reading them back as words: a load
+  // that spans several smaller stores still in flight waits for all of them.
+  static Key keyOf(uint8_t op, Type type, uint32_t a, uint32_t b, uint32_t c) {
+    if constexpr (std::endian::native == std::endian::little)
+      return Key{uint64_t(op) | (uint64_t(static_cast<uint8_t>(type)) << 8) | (uint64_t(a) << 32), uint64_t(b) | (uint64_t(c) << 32)};
+    else return keyOf(Inst{.op = op, .type = type, .flags = 0, .a = a, .b = b, .c = c});
   }
-  uint64_t hashOf(uint32_t id) const {
-    const Inst& i = body_.insts[id];
-    return keyHash(i.op, i.type, i.a, i.b, i.c);
+  static constexpr uint64_t flagWord(uint16_t flags) { return std::bit_cast<Words>(Inst{.op = 0, .type = Type{}, .flags = flags, .a = 0, .b = 0, .c = 0})[0]; }
+  static Key keyOf(const Inst& i) {
+    static constexpr uint64_t kIdentity = ~flagWord(0xFFFF);
+    Words w;
+    std::memcpy(&w, &i, sizeof(w));
+    return Key{w[0] & kIdentity, w[1]};
+  }
+  static uint64_t hashOf(const Key& k) { return ((k.lo * 0x9e3779b97f4a7c15ull) ^ k.hi) * 0xd6e8feb86659fd93ull; }
+  void append(const Key& key, uint16_t flags, uint32_t origin) {
+    uint64_t extra = 0;
+    if constexpr (std::endian::native == std::endian::little) extra = uint64_t(flags) << 16;
+    else extra = flagWord(flags);
+    body_.insts.push_back(std::bit_cast<Inst>(Words{key.lo | extra, key.hi}));
+    body_.origin.push_back(origin);
+    ++body_.blocks.back().count;
   }
   Body& body_;
-  const Dialect& dialect_;
-  bool cse_;
-  FlatIndex local_, entry_;   // current block, and entry-block leaves
+  const uint8_t* traits_;
+  uint8_t numbered_;          // kNumbered, or 0 without cse
+  uint32_t blockFirst_ = 0;   // first instruction of the current block
+  uint32_t entryEnd_ = 0;     // end of the entry block, once it has ended
+  IdTable table_;
 };
 
 // Successors of a block, read from its terminator. Returns how many (0..2).
@@ -146,8 +217,11 @@ struct DialectHooks {
 // SSA dominance. The error names the offending instruction and the rule it breaks.
 std::expected<void, std::string> verify(const Body& body, const Dialect& dialect, const DialectHooks& hooks);
 void print(const Body& body, const Dialect& dialect, const DialectHooks& hooks, int indent, std::string& out);
-// Removes pure instructions nothing depends on; compacts and renumbers. Returns the count.
+// Removes pure instructions nothing depends on (kPinned ones stay); compacts and
+// renumbers. Returns the count.
 uint32_t removeDeadCode(Body& body, const Dialect& dialect);
+// The same from `body` into `out`, another body, whose tables get exactly the size they need.
+uint32_t removeDeadCode(const Body& body, const Dialect& dialect, Body& out);
 uint64_t fingerprint(const Body& body);
 
 }  // namespace ir

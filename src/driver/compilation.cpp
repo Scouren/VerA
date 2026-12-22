@@ -78,7 +78,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::unique_ptr<RawTokens>& slot = c.rawTokens[f.v];
     if (!slot) {
       slot = std::make_unique<RawTokens>();
-      lex(c.sm, f, lexOptions, c.diags, *slot);
+      lex(c.sm, f, lexOptions, c.diags, *slot, threads);
     }
     return *slot;
   };
@@ -119,7 +119,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   // ---- parse --------------------------------------------------------------------------
   {
     StageTimer t(c, Stage::Parse);
-    parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+    parse(c.tokens, c.sm, c.language, c.diags, c.ast, threads);
     if (o.passes.verifyEach)
       if (auto ok = verifyAst(c.ast, c.tokens.size()); !ok) c.diags.report(DiagId::IrVerifyFailed).arg("the syntax tree").arg("parse").arg(ok.error());
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
@@ -144,7 +144,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   // ---- items --------------------------------------------------------------------------
   {
     StageTimer t(c, Stage::Items);
-    buildItemTree(c.ast, c.tokens, c.sm, c.strings, path, c.items);
+    buildItemTree(c.ast, c.tokens, c.sm, c.strings, path, c.items, !wants(Stage::Sema) || dumping("items"));
     if (dumping("items")) dumpItemTree(c.items, c.strings, c.output);
   }
   if (!wants(Stage::Sema)) return;
@@ -153,7 +153,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   {
     StageTimer t(c, Stage::Sema);
     // Serial part: names and literals become ids, natures and disciplines are declared.
-    resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+    resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
     hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
     SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
     analyzeGlobals(ctx, c.hir.globals);
@@ -168,9 +168,27 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues};
       analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
     };
-    if (threads) threads->parallelFor(moduleItems.size(), analyze);
-    else
+    if (threads) {
+      // The analysis makes new names and constants now and then (a folded constant, the
+      // nets of a bus): those modules are analysed again, in order (base/interner.h).
+      std::vector<uint8_t> again(moduleItems.size(), 0);
+      c.strings.freeze(true);
+      c.pool.freeze(true);
+      threads->parallelFor(moduleItems.size(), [&](size_t k) {
+        const uint32_t before = internMisses;
+        analyze(k);
+        again[k] = internMisses != before;
+      });
+      c.strings.freeze(false);
+      c.pool.freeze(false);
+      for (size_t k = 0; k < moduleItems.size(); ++k)
+        if (again[k]) {
+          semaSinks[k] = DiagSink(&c.options.diag);
+          analyze(k);
+        }
+    } else {
       for (size_t k = 0; k < moduleItems.size(); ++k) analyze(k);
+    }
     for (DiagSink& sink : semaSinks) c.diags.append(sink.all());
     if (dumping("hir")) {
       dumpGlobals(c.hir.globals, c.strings, c.pool, c.output);

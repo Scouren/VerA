@@ -94,9 +94,10 @@ uint32_t Parser::parseNumber() {
       checkBased(t);
       return addNode(NodeKind::BasedLit, t);
     case TK::RealLiteral: {
+      if (lang_ != Language::Verilog) return addNode(NodeKind::RealLit, t);
       std::string_view s = text(t);
       char last = s.empty() ? '0' : s.back();
-      if (lang_ == Language::Verilog && !(last >= '0' && last <= '9') && last != '.')
+      if (!(last >= '0' && last <= '9') && last != '.')
         error(DiagId::ParseNotInLanguage, t).arg("a scale factor (`" + std::string(1, last) + "`) on a number").arg(displayName(lang_))
             .label("scale factors belong to Verilog-A and Verilog-AMS").help("write the value out, e.g. `1e3` for `1k`");
       return addNode(NodeKind::RealLit, t);
@@ -179,7 +180,7 @@ void Parser::parseCallArgs(uint32_t open) {
 
 // What may follow a name: .member, [index], [msb:lsb], [base+:width], [base-:width], (arguments).
 uint32_t Parser::parsePostfix(uint32_t base) {
-  for (;;) {
+  while (kPostfixStart.has(k_[pos_])) {
     if (at(TK::Dot) && peek(1) == TK::Identifier) {
       advance();
       base = addNode(NodeKind::Member, advance(), base);
@@ -238,6 +239,7 @@ uint32_t Parser::parsePostfix(uint32_t base) {
     }
     return base;
   }
+  return base;
 }
 
 // The target of an assignment or a name: an identifier with selects, or a concatenation.

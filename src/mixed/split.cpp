@@ -2201,10 +2201,7 @@ bool digitalContent(const Compilation& c) {
 bool isMixed(const Compilation& c) {
   if (c.language != Language::VerilogAMS) return false;
   if (digitalContent(c)) return true;
-  const Ast& ast = c.ast;
-  for (uint32_t i = 1; i < ast.size(); ++i)
-    if (ast.kind(NodeId(i)) == NodeKind::Instance) return true;
-  return false;
+  return c.ast.mayHave(NodeKind::Instance);
 }
 
 void check(Compilation& c) {

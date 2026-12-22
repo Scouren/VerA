@@ -2,9 +2,11 @@
 // 5 bytes per token. Token length and text are not stored; they are recomputed from the
 // source on demand (tokenLength), which is cheap and keeps the hot arrays small.
 #pragma once
+#include <bit>
 #include <string>
 #include <vector>
 
+#include "vams/base/simd.h"
 #include "vams/base/soa.h"
 #include "vams/diag/diagnostic.h"
 #include "vams/lex/token.h"
@@ -69,6 +71,18 @@ inline std::string_view identName(std::string_view tokenText) {
   return (!tokenText.empty() && tokenText[0] == '\\') ? tokenText.substr(1) : tokenText;
 }
 
+// scanIdent for text that is followed by padding (source text is: kSourcePadding), 16
+// characters at a time: how many identifier characters stand at p.
+inline uint32_t identLength(const char* p) {
+  using V = simd::VecN<uint8_t, 16>;
+  for (uint32_t n = 0;; n += 16) {
+    const V c = simd::load<V>(p + n);
+    const auto ident = (((c | uint8_t{0x20}) - uint8_t{'a'}) < uint8_t{26}) || ((c - uint8_t{'0'}) < uint8_t{10}) || (c == uint8_t{'_'}) || (c == uint8_t{'$'});
+    const uint64_t other = ~simd::bits(ident) & 0xFFFF;
+    if (other != 0) [[likely]] return n + static_cast<uint32_t>(std::countr_zero(other));
+  }
+}
+
 // Length in bytes of the token of kind `k` whose first character is at `p`.
 uint32_t tokenLength(TokenKind k, const char* p);
 
@@ -88,7 +102,8 @@ struct LexOptions {
   bool keepTrivia = false;   // record comments for formatters / language servers
 };
 
-void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out);
+class ThreadPool;
+void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out, ThreadPool* threads = nullptr);
 uint64_t fingerprint(const RawTokens& toks, std::string_view text);
 void dumpRawTokens(const RawTokens& toks, const SourceManager& sm, std::string& out);
 

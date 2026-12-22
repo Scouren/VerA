@@ -3179,29 +3179,28 @@ bool needsFlattening(const Compilation& c) {
   if (c.language == Language::Verilog) return false;
   if (c.root.valid() && hasSpiceNetlist(c.sm.text(c.root))) return true;
   const Ast& ast = c.ast;
-  for (uint32_t i = 1; i < ast.size(); ++i) {
-    switch (ast.kind(NodeId(i))) {
-      case NodeKind::Instance:
-      case NodeKind::GenerateRegion:
-      case NodeKind::GenFor:
-      case NodeKind::GenIf:
-      case NodeKind::GenCase:
-      case NodeKind::GenvarDecl:
-      case NodeKind::Defparam:
-      case NodeKind::Paramset:
-      case NodeKind::ParamPortList:
-        return true;
-      case NodeKind::Call:
-        if (c.tokens.kind(ast.mainToken(NodeId(i))) == TK::SystemIdentifier && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "$mfactor") return true;
-        break;
-      case NodeKind::PortList:
-        for (uint32_t p : ast.list(NodeId(i)))
-          if (ast.kind(NodeId(p)) == NodeKind::PortDecl) return true;
-        break;
-      default:
-        break;
+  for (NodeKind k : {NodeKind::Instance, NodeKind::GenerateRegion, NodeKind::GenFor, NodeKind::GenIf, NodeKind::GenCase, NodeKind::GenvarDecl, NodeKind::Defparam,
+                     NodeKind::Paramset, NodeKind::ParamPortList})
+    if (ast.mayHave(k)) {   // (a tree whose kinds are not known is searched)
+      const std::span<const NodeKind> kinds = ast.nodes.column<Ast::Kind>();
+      if (std::ranges::contains(kinds, k)) return true;
     }
-  }
+  // Ports declared in the module header.
+  auto eachOf = [](const auto* column, size_t n, auto kind, auto&& f) {   // f(index) for every row of this kind until one says true
+    static_assert(sizeof(kind) == 1);
+    for (const auto *p = column, *end = column + n; (p = static_cast<decltype(p)>(std::memchr(p, static_cast<int>(kind), static_cast<size_t>(end - p)))) != nullptr; ++p)
+      if (f(static_cast<uint32_t>(p - column))) return true;
+    return false;
+  };
+  if (ast.mayHave(NodeKind::PortDecl) && ast.mayHave(NodeKind::PortList) && eachOf(ast.nodes.col<Ast::Kind>(), ast.size(), NodeKind::PortList, [&](uint32_t i) {
+        return std::ranges::any_of(ast.list(NodeId(i)), [&](uint32_t p) { return ast.kind(NodeId(p)) == NodeKind::PortDecl; });
+      }))
+    return true;
+  // $mfactor: looked for among the system names first, of which there are few.
+  bool named = eachOf(c.tokens.toks.col<TokenStream::Kind>(), c.tokens.size(), TK::SystemIdentifier, [&](uint32_t t) { return tokenText(c.tokens, c.sm, t) == "$mfactor"; });
+  if (!named) return false;
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (ast.kind(NodeId(i)) == NodeKind::Call && c.tokens.kind(ast.mainToken(NodeId(i))) == TK::SystemIdentifier && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "$mfactor") return true;
   return false;
 }
 
@@ -3336,7 +3335,7 @@ void resolveSpiceNames(Compilation& c, const SpiceNames& names, TokenValues& val
 }  // namespace
 
 void applyTestbenchOverrides(Compilation& c) {
-  if (c.language == Language::Verilog) return;
+  if (c.language == Language::Verilog || !c.ast.mayHave(NodeKind::Declarator)) return;
   // Only the parameters an array dimension names: the rest the run sets when it binds the
   // card, which also checks the declared ranges.
   std::unordered_set<std::string> dims;

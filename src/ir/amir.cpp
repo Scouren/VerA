@@ -2,6 +2,8 @@
 
 #include "vams/base/int_semantics.h"
 
+#include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -110,35 +112,26 @@ double evalArith(AOp op, Type type, double x, double y) {
 namespace {
 bool isPosZero(double v) { return v == 0.0 && !std::signbit(v); }
 bool isNegZero(double v) { return v == 0.0 && std::signbit(v); }
-uint64_t constHash(double v) { return mix64(std::bit_cast<uint64_t>(v)); }
+uint64_t constHash(uint64_t bits) { return (bits ^ (bits >> 32)) * 0x9e3779b97f4a7c15ull; }   // the top bits are used
 }  // namespace
 
-AmirBuilder::AmirBuilder(AmirModule& m, bool simplify, FpModel fp) : m_(m), b_(m.body, kAmirDialect, true), simplify_(simplify), fp_(fp) {
+AmirBuilder::AmirBuilder(AmirModule& m, bool simplify, FpModel fp, size_t expected)
+    : m_(m), b_(m.body, kAmirDialect, true, expected), simplify_(simplify), fp_(fp), constIndex_(32) {
   m_.consts.clear();
-  m_.consts.push_back(0.0);
-  b_.emit(static_cast<uint8_t>(AOp::Const), Type::Real, 0, kNone32, kNone32, 0, ir::kPinned);   // %0 = const 0
+  constant(0.0);   // %0 = const 0
+  inst(0).flags = ir::kPinned;
 }
 
-// The constant table is keyed by bit pattern, so -0.0 and each NaN stay distinct. Most
-// modules have a handful of constants, and scanning those is faster than any hash
-// table; past kScanLimit the table is indexed, so a module with n distinct literals
-// costs O(n) instead of O(n^2).
+// The constant table is keyed by bit pattern, so -0.0 and each NaN stay distinct.
 uint32_t AmirBuilder::constant(double v, Type type) {
-  constexpr size_t kScanLimit = 16;
-  uint64_t bits = std::bit_cast<uint64_t>(v);
-  uint32_t index = FlatIndex::kAbsent;
-  if (m_.consts.size() <= kScanLimit) {
-    for (uint32_t i = 0; i < m_.consts.size() && index == FlatIndex::kAbsent; ++i)
-      if (std::bit_cast<uint64_t>(m_.consts[i]) == bits) index = i;
-  } else {
-    if (constIndex_.size() == 0)   // first time past the limit: index what is there
-      for (uint32_t i = 0; i < m_.consts.size(); ++i) constIndex_.insert(constHash(m_.consts[i]), i, [this](uint32_t k) { return constHash(m_.consts[k]); });
-    index = constIndex_.find(mix64(bits), [&](uint32_t i) { return std::bit_cast<uint64_t>(m_.consts[i]) == bits; });
-  }
-  if (index == FlatIndex::kAbsent) {
-    index = static_cast<uint32_t>(m_.consts.size());
+  const uint64_t bits = std::bit_cast<uint64_t>(v);
+  const double* consts = m_.consts.data();
+  uint32_t& slot = constIndex_.probe(constHash(bits), [&](uint32_t i) { return std::bit_cast<uint64_t>(consts[i]) == bits; });
+  uint32_t index = slot;
+  if (index == IdTable::kEmpty) {
+    slot = index = static_cast<uint32_t>(m_.consts.size());
     m_.consts.push_back(v);
-    if (constIndex_.size() != 0) constIndex_.insert(mix64(bits), index, [this](uint32_t k) { return constHash(m_.consts[k]); });
+    constIndex_.added([this](uint32_t k) { return constHash(std::bit_cast<uint64_t>(m_.consts[k])); });
   }
   return b_.emit(static_cast<uint8_t>(AOp::Const), type, index);
 }
@@ -344,15 +337,25 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
   return kNone32;
 }
 
+namespace {
+// Which instructions the simplifier has a rule for, per op: one without a constant
+// operand (bit 0), or one with a constant in slot a (bit 1) or b (bit 2).
+constexpr auto kRules = [] {
+  std::array<uint8_t, idx(AOp::Count_)> t{};
+  for (size_t i = 0; i < t.size(); ++i) t[i] = static_cast<uint8_t>((kAmirOps[i].a == Operand::V ? 2 : 0) | (kAmirOps[i].b == Operand::V ? 4 : 0));
+  for (AOp op : {AOp::Phi, AOp::Neg, AOp::Select, AOp::LogAnd, AOp::LogOr, AOp::LogNot}) t[idx(op)] |= 1;
+  return t;
+}();
+}  // namespace
+
 uint32_t AmirBuilder::value(AOp op, Type type, uint32_t a, uint32_t b, uint32_t c, uint32_t origin, uint16_t flags) {
   if (simplify_) {
-    // The common case first: an instruction without a constant operand has a rule only
-    // if it is one of these.
-    constexpr uint64_t kRuleWithoutConstant = (1ull << idx(AOp::Phi)) | (1ull << idx(AOp::Neg)) | (1ull << idx(AOp::Select)) |
-                                              (1ull << idx(AOp::LogAnd)) | (1ull << idx(AOp::LogOr)) | (1ull << idx(AOp::LogNot));
-    static_assert(idx(AOp::Count_) <= 64);
-    const ir::OpInfo& oi = kAmirOps[idx(op)];
-    if ((kRuleWithoutConstant >> idx(op) & 1) != 0 || (oi.a == Operand::V && isConst(a)) || (oi.b == Operand::V && isConst(b)))
+    const uint32_t rules = kRules[idx(op)];
+    const ir::Inst* insts = m_.body.insts.data();
+    auto constant = [&](uint32_t id) { return static_cast<uint32_t>(static_cast<AOp>(insts[id].op) == AOp::Const); };
+    // Slots that hold no value look at instruction 0 instead: one test, no chain of branches.
+    const uint32_t constA = constant(rules & 2 ? a : 0) << 1, constB = constant(rules & 4 ? b : 0) << 2;
+    if (rules & (1 | constA | constB))
       if (uint32_t replacement = simplified(op, type, a, b, c, flags); replacement != kNone32) return replacement;
   }
   return b_.emit(static_cast<uint8_t>(op), type, a, b, c, origin, flags);

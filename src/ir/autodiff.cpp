@@ -31,24 +31,17 @@
 //   min, max         the tangent of the operand the value came from (same comparison)
 //   select, phi      the same choice between the tangents
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 #include "amir_rebuild.h"
+#include "vams/base/arena.h"
 
 namespace vams {
 namespace {
-
-// tangent[unknown, instruction] -> id of the tangent value, kNone32 = "no dependence".
-class TangentTable {
- public:
-  TangentTable(size_t unknowns, size_t insts) : insts_(insts), ids_(unknowns * insts, kNone32) {}
-  uint32_t& operator[](size_t unknown, size_t inst) { return ids_[unknown * insts_ + inst]; }
-
- private:
-  size_t insts_;
-  std::vector<uint32_t> ids_;
-};
 
 // One builder call per statement throughout: C++ leaves the order of argument
 // evaluation open, and instruction numbering must not depend on which compiler built
@@ -316,86 +309,161 @@ struct Tangents {
 
 }  // namespace
 
-void runAutoDiff(AmirModule& m, PassContext& ctx) {
-  // The unknowns: every net some `potential` reads.
-  std::vector<uint32_t> nets;
-  for (const ir::Inst& inst : m.body.insts)
-    if (static_cast<AOp>(inst.op) == AOp::Potential)
-      for (uint32_t n : {inst.a, inst.b})
-        if (n != kNone32 && !std::ranges::contains(nets, n)) nets.push_back(n);
-  std::ranges::sort(nets);
+namespace {
+// Per op: which slots hold a value a tangent can come from (V or O operands), and
+// whether the instruction is differentiated by Tangents::of.
+enum : uint8_t { kValueA = 1, kValueB = 2, kValueC = 4, kByRule = 8 };
+constexpr auto kDiff = [] {
+  std::array<uint8_t, idx(AOp::Count_)> t{};
+  auto value = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+  for (size_t i = 0; i < t.size(); ++i) {
+    const ir::OpInfo& oi = kAmirOps[i];
+    bool rule = (oi.flags & ir::Pure) != 0 && i != idx(AOp::Potential) && i != idx(AOp::Ddt);
+    t[i] = static_cast<uint8_t>((value(oi.a) ? kValueA : 0) | (value(oi.b) ? kValueB : 0) | (value(oi.c) ? kValueC : 0) | (rule ? kByRule : 0));
+  }
+  return t;
+}();
 
-  size_t unknowns = nets.size();
-  TangentTable r(unknowns, m.body.insts.size()), q(unknowns, m.body.insts.size());   // resistive and reactive channels
+// The tangents of every instruction: channel 2 * u is the resistive tangent for unknown
+// u, channel 2 * u + 1 the reactive one. Row i of `mask` has a bit per channel in which
+// instruction i depends on the unknown, and only those entries of row i of `ids` mean
+// anything. Most values depend on few unknowns or none, so the work per instruction is
+// that of its set bits: an instruction without any costs one test, whatever the size of
+// the system.
+struct TangentTable {
+  size_t channels, words;
+  uint64_t* masks;
+  uint32_t* ids;
+  uint64_t* mask(size_t inst) { return masks + inst * words; }
+  uint32_t* row(size_t inst) { return ids + inst * channels; }
+  uint32_t get(size_t inst, size_t channel) {
+    // All ones (kNone32) where the bit is clear.
+    return row(inst)[channel] | (static_cast<uint32_t>(mask(inst)[channel >> 6] >> (channel & 63) & 1) - 1);
+  }
+  void set(size_t inst, size_t channel, uint32_t id) {
+    row(inst)[channel] = id;
+    mask(inst)[channel >> 6] |= uint64_t(id != kNone32) << (channel & 63);
+  }
+};
+}  // namespace
 
-  rebuildAmir(m, [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const std::vector<uint32_t>& remap) {
+void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
+  static thread_local Arena arena;
+  arena.reset();
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+
+  // The unknowns: every net some `potential` reads, in the order of the nets.
+  uint32_t numNets = static_cast<uint32_t>(m.nets.size()), potentials = 0;
+  for (const ir::Inst& inst : m.body.insts) potentials += static_cast<AOp>(inst.op) == AOp::Potential;
+  uint8_t* reads = arena.array<uint8_t>(numNets + 1);   // [numNets]: ground
+  std::memset(reads, 0, numNets + 1);
+  uint32_t* nets = arena.array<uint32_t>(numNets);
+  uint32_t* unknownOf = arena.array<uint32_t>(numNets + 1);
+  uint32_t unknowns = 0;
+  if (potentials != 0) {
+    for (const ir::Inst& inst : m.body.insts)
+      if (static_cast<AOp>(inst.op) == AOp::Potential) reads[std::min(inst.a, numNets)] = reads[std::min(inst.b, numNets)] = 1;
+    for (uint32_t net = 0; net < numNets; ++net) {
+      nets[unknowns] = net;
+      unknownOf[net] = unknowns;
+      unknowns += reads[net];
+    }
+  }
+
+  TangentTable t{2 * size_t(unknowns), (2 * size_t(unknowns) + 63) / 64, nullptr, nullptr};
+  t.masks = arena.array<uint64_t>((size_t(n) + 1) * t.words);
+  t.ids = arena.array<uint32_t>((size_t(n) + 1) * t.channels);   // not initialised: the masks say what is there
+  if (t.words != 0) std::memset(t.mask(n), 0, t.words * sizeof(uint64_t));   // row n: a slot without a value
+  constexpr uint64_t kResistive = 0x5555555555555555ull;   // the even channels
+
+  auto after = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const uint32_t* remap) {
+    if (unknowns == 0) return;
     const ir::Inst& inst = old.body.insts[i];
-    const ir::OpInfo& oi = kAmirOps[inst.op];
-    AOp op = static_cast<AOp>(inst.op);
-    Tangents t{nb};
-    auto isValue = [](ir::Operand k, uint32_t v) { return (k == ir::Operand::V || k == ir::Operand::O) && v != kNone32; };
-    uint32_t A = isValue(oi.a, inst.a) ? remap[inst.a] : kNone32;
-    uint32_t B = isValue(oi.b, inst.b) ? remap[inst.b] : kNone32;
-    uint32_t C = isValue(oi.c, inst.c) ? remap[inst.c] : kNone32;
-    // The tangent follows the value: where the simplifier replaced the instruction by a
-    // constant or by one of its operands (x * 1, pow(x, 1), a select on a constant), the
-    // derivative is none, or that operand's. Together with "a tangent that is the
-    // constant 0 is no dependence" below, this keeps structural zeros structural without
-    // ever folding `t * 0`.
-    bool pure = (oi.flags & ir::Pure) != 0 && op != AOp::Potential && op != AOp::Ddt;
-    if (pure && nb.isConst(id)) return;
-    int follows = id == A ? 0 : id == B ? 1 : id == C ? 2 : -1;
-    for (size_t u = 0; u < unknowns; ++u) {
-      auto tangent = [&](TangentTable& channel) -> uint32_t {
-        auto tan = [&](ir::Operand k, uint32_t v) { return isValue(k, v) ? channel[u, v] : kNone32; };
-        uint32_t ta = tan(oi.a, inst.a), tb = tan(oi.b, inst.b), tc = tan(oi.c, inst.c);
-        if (ta == kNone32 && tb == kNone32 && tc == kNone32) return kNone32;
-        if (follows >= 0) return follows == 0 ? ta : follows == 1 ? tb : tc;
-        uint32_t result = t.of(inst, id, A, B, C, ta, tb, tc);
-        double constant = 1.0;
-        return nb.isConst(result, &constant) && constant == 0.0 ? kNone32 : result;   // identically zero
-      };
-      switch (op) {
-        case AOp::Potential: {
-          double sign = (inst.a == nets[u] ? 1.0 : 0.0) - (inst.b == nets[u] ? 1.0 : 0.0);
-          if (sign != 0.0) r[u, i] = nb.constant(sign);
-          break;
+    const AOp op = static_cast<AOp>(inst.op);
+    const uint32_t kind = kDiff[inst.op];
+    const uint32_t ia = kind & kValueA ? std::min(inst.a, n) : n, ib = kind & kValueB ? std::min(inst.b, n) : n, ic = kind & kValueC ? std::min(inst.c, n) : n;
+    uint64_t* own = t.mask(i);
+    if (kind & kByRule) {
+      const uint64_t *ma = t.mask(ia), *mb = t.mask(ib), *mc = t.mask(ic);
+      uint64_t any = 0;
+      for (size_t w = 0; w < t.words; ++w) any |= ma[w] | mb[w] | mc[w];
+      std::memset(own, 0, t.words * sizeof(uint64_t));
+      // The tangent follows the value: where the simplifier replaced the instruction by a
+      // constant or by one of its operands (x * 1, pow(x, 1), a select on a constant), the
+      // derivative is none, or that operand's. Together with "a tangent that is the
+      // constant 0 is no dependence" below, this keeps structural zeros structural without
+      // ever folding `t * 0`.
+      if (any == 0 || nb.isConst(id)) return;
+      const uint32_t A = remap[ia], B = remap[ib], C = remap[ic];
+      const uint32_t follows = id == A ? ia : id == B ? ib : id == C ? ic : kNone32;
+      Tangents rule{nb};
+      for (size_t w = 0; w < t.words; ++w)
+        for (uint64_t bits = ma[w] | mb[w] | mc[w]; bits != 0; bits &= bits - 1) {
+          const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
+          if (follows != kNone32) {
+            t.set(i, channel, t.get(follows, channel));
+            continue;
+          }
+          uint32_t result = rule.of(inst, id, A, B, C, t.get(ia, channel), t.get(ib, channel), t.get(ic, channel));
+          double constant = 1.0;
+          if (nb.isConst(result, &constant) && constant == 0.0) result = kNone32;   // identically zero
+          t.set(i, channel, result);
         }
-        case AOp::Ddt:
-          q[u, i] = r[u, inst.a];   // d/dt: the resistive tangent of the operand becomes reactive
-          break;
-        case AOp::CallN: {   // a MathN function (sinh, atan2, ...): its slopes in Math-class ops
-          Builtin b = static_cast<Builtin>(inst.a);
-          if (!isPureMath(b)) break;
-          std::vector<uint32_t> args;
-          for (uint32_t cell = inst.b; cell != kNone32 && cell < old.body.insts.size() && args.size() < 3; cell = old.body.insts[cell].b) args.push_back(old.body.insts[cell].a);
-          if (args.empty() || args.size() > 2 || std::ranges::contains(args, kNone32)) break;
-          for (TangentTable* channel : {&r, &q}) {
-            uint32_t tx = (*channel)[u, args[0]], ty = args.size() > 1 ? (*channel)[u, args[1]] : kNone32;
-            if (tx == kNone32 && ty == kNone32) continue;
-            uint32_t x = remap[args[0]], y = args.size() > 1 ? remap[args[1]] : kNone32;
+      return;
+    }
+    std::memset(own, 0, t.words * sizeof(uint64_t));
+    switch (op) {
+      case AOp::Potential: {   // d V(p, n) / d V(p) = 1, / d V(n) = -1, in the order of the unknowns
+        if (inst.a == inst.b) break;
+        auto seed = [&](uint32_t net, double sign) {
+          if (net != kNone32) t.set(i, 2 * size_t(unknownOf[net]), nb.constant(sign));
+        };
+        if (inst.a < inst.b) seed(inst.a, 1.0), seed(inst.b, -1.0);
+        else seed(inst.b, -1.0), seed(inst.a, 1.0);
+        break;
+      }
+      case AOp::Ddt:   // d/dt: the resistive tangent of the operand becomes reactive
+        for (size_t w = 0; w < t.words; ++w)
+          for (uint64_t bits = t.mask(ia)[w] & kResistive; bits != 0; bits &= bits - 1) {
+            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
+            t.set(i, channel + 1, t.get(ia, channel));
+          }
+        break;
+      case AOp::CallN: {   // a MathN function (sinh, atan2, ...): its slopes in Math-class ops
+        Builtin b = static_cast<Builtin>(inst.a);
+        if (!isPureMath(b)) break;
+        uint32_t args[3], count = 0;
+        for (uint32_t cell = inst.b; cell != kNone32 && cell < n && count < 3; cell = old.body.insts[cell].b) args[count++] = old.body.insts[cell].a;
+        if (count == 0 || count > 2 || args[0] == kNone32 || (count > 1 && args[1] == kNone32)) break;
+        const uint32_t first = args[0], second = count > 1 ? args[1] : n;
+        Tangents rule{nb};
+        for (size_t w = 0; w < t.words; ++w)
+          for (uint64_t bits = t.mask(first)[w] | t.mask(second)[w]; bits != 0; bits &= bits - 1) {
+            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
+            uint32_t tx = t.get(first, channel), ty = t.get(second, channel);
+            uint32_t x = remap[first], y = remap[second];
             uint32_t result = kNone32;
             if (tx != kNone32)
-              if (uint32_t slope = t.mathNSlope(b, 0, x, y, id); slope != kNone32) result = t.mul(tx, slope);
+              if (uint32_t slope = rule.mathNSlope(b, 0, x, y, id); slope != kNone32) result = rule.mul(tx, slope);
             if (ty != kNone32)
-              if (uint32_t slope = t.mathNSlope(b, 1, x, y, id); slope != kNone32) result = t.add(result, t.mul(ty, slope));
-            (*channel)[u, i] = result;
+              if (uint32_t slope = rule.mathNSlope(b, 1, x, y, id); slope != kNone32) result = rule.add(result, rule.mul(ty, slope));
+            t.set(i, channel, result);
           }
-          break;
-        }
-        case AOp::ContribFlow:
-        case AOp::ContribPotential:
-          if (r[u, inst.c] != kNone32) nb.effect(AOp::JacResist, id, nets[u], r[u, inst.c], old.body.origin[i]);
-          if (q[u, inst.c] != kNone32) nb.effect(AOp::JacReact, id, nets[u], q[u, inst.c], old.body.origin[i]);
-          break;
-        default:
-          if (!pure) break;
-          r[u, i] = tangent(r);
-          q[u, i] = tangent(q);
-          break;
+        break;
       }
+      case AOp::ContribFlow:
+      case AOp::ContribPotential:
+        for (size_t w = 0; w < t.words; ++w)
+          for (uint64_t bits = t.mask(ic)[w]; bits != 0; bits &= bits - 1) {
+            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
+            nb.effect(channel & 1 ? AOp::JacReact : AOp::JacResist, id, nets[channel / 2], t.get(ic, channel), old.body.origin[i]);
+          }
+        break;
+      default: break;
     }
-  }, ctx.fp);
+  };
+  // Every unknown adds a share of the body again: a guess, only used to size tables.
+  rebuildInto(m, out, after, kNoReplacement, fp, n + n * std::min<size_t>(unknowns, 6) / 3);
 }
 
 }  // namespace vams

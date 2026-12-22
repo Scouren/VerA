@@ -1,10 +1,14 @@
 #include "vams/lex/lexer.h"
 #include "vams/pp/protect.h"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <charconv>
 #include <cstring>
 #include <cmath>
 
+#include "vams/base/thread_pool.h"
 #include "vams/lex/token_stream.h"
 #include "vams/simd/kernels.h"
 
@@ -132,39 +136,62 @@ double parseNumber(std::string_view text) {
 }
 
 // ---- lexer ------------------------------------------------------------------------------
-void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out) {
-  std::string_view text = sm.text(file);
-  const char* const base = text.data();   // followed by kSourcePadding NUL bytes
+namespace {
+// The characters that are a token by themselves whatever follows (`(`, `;`, `,`, ...):
+// the token; Eof for every other character. (`]` also ends an edge list: not here.)
+constexpr auto kSingle = [] {
+  std::array<TokenKind, 256> t{};
+  t.fill(TokenKind::Eof);
+  for (size_t c = 1; c < 256; ++c) {
+    const uint32_t i = kPunctTable.first[c];
+    if (kCharClass[c] == CC_Punct && kPunctTable.count[c] == 1 && kPunctTable.length[i] == 1 && kPunctTable.kinds[i] != TokenKind::RBracket && c != '/') t[c] = kPunctTable.kinds[i];
+  }
+  return t;
+}();
+
+// Are these len <= 8 characters all decimal digits? (Reads 8 bytes: the text is padded.)
+bool allDigits(const char* p, size_t len) {
+  uint64_t w;
+  std::memcpy(&w, p, 8);
+  const uint64_t used = len >= 8 ? ~0ull : std::endian::native == std::endian::little ? (1ull << (8 * len)) - 1 : ~(~0ull >> (8 * len));
+  constexpr uint64_t kHigh = 0xF0F0F0F0F0F0F0F0ull, kThrees = 0x3030303030303030ull;
+  // 0x30..0x3F by the high half, and still so after adding 6: 0x30..0x39.
+  return ((((w & kHigh) ^ kThrees) | (((w + 0x0606060606060606ull) & kHigh) ^ kThrees)) & used) == 0;
+}
+
+// Where the lexer is and what it remembers. Between two tokens, outside the two modes
+// below, it remembers nothing but the position: that is what lets a text be lexed in
+// parts.
+struct LexState {
+  TokenKind* kinds = nullptr;
+  uint32_t* offsets = nullptr;
+  uint32_t count = 0;    // tokens written
+  size_t tokenEnd = 0;   // offset just past the previous token (or comment)
+  // Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the
+  // characters 0 1 x ? b r f p n * - are level and edge symbols, written with or
+  // without white space between them (`01:x`, `(01) 0`). There every letter and digit
+  // is one UdpSymbol token of its own, so `0x` is not a malformed number.
+  bool inUdpTable = false;
+  // The same holds for the edge descriptors of a timing check, `edge [01, 0x, x1]` (15.4):
+  // from an `edge` that is followed by `[` up to the `]`.
+  bool inEdgeList = false;
+  bool givenUp = false;   // a part met something only the whole text can be lexed with
+};
+
+// Lexes the tokens that start in [from, to). `whole`: the output of a lexer that has the
+// text to itself (nullptr: a part, which gives up where it would need more than its share).
+void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm, const LexOptions& options, DiagSink& diags,
+             RawTokens* whole, size_t from, size_t to, LexState& st) {
+  const char* const base = text.data();
   const size_t n = text.size();
   const char* const end = base + n;
-  const char* p = base;
-
-  // Stage 1 (SIMD, simd/kernels.h): one pass turns the text into a structural index, a
-  // bitmap of the positions where a token can start, plus bitmaps for the ends of
-  // identifiers, lines and block comments.
-  // Stage 2 (below) visits tokens by iterating the set bits. The position of the next
-  // token no longer depends on having scanned the previous one, so the CPU works on
-  // several tokens at once, and white space is never looked at. The bitmaps are
-  // scratch: one allocation per thread, reused for every file.
-  static thread_local std::vector<uint64_t> scratch;
-  const size_t words = simd::bitmapWords(n);
-  if (scratch.size() < 4 * words) scratch.resize(4 * words);
-  const simd::CharBitmaps bm{scratch.data(), scratch.data() + words, scratch.data() + 2 * words, scratch.data() + 3 * words};
-  simd::kernels().classify(base, n, bm);
   auto identEnd = [&](const char* q) { return base + simd::nextZero(bm.ident, static_cast<size_t>(q - base)); };
   auto lineEnd = [&](const char* q) { return base + simd::nextOne(bm.newline, static_cast<size_t>(q - base), n); };
-
-  out.file = file;
-  out.toks.clear();
-  out.trivia.clear();
-  // Every token starts at a set bit of the index, so the bit count bounds the token
-  // count: reserve once and write the two columns directly, with no capacity check.
-  size_t candidates = 1;   // + Eof
-  for (size_t i = 0; i <= n / 64; ++i) candidates += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));
-  out.toks.reserve(static_cast<uint32_t>(candidates));
-  TokenKind* kinds = out.toks.col<RawTokens::Kind>();
-  uint32_t* offsets = out.toks.col<RawTokens::Offset>();
-  uint32_t count = 0;
+  TokenKind* kinds = st.kinds;
+  uint32_t* offsets = st.offsets;
+  uint32_t count = st.count;
+  size_t tokenEnd = st.tokenEnd;
+  bool inUdpTable = st.inUdpTable, inEdgeList = st.inEdgeList;
   auto add = [&](TokenKind k, const char* start) {
     kinds[count] = k;
     offsets[count++] = static_cast<uint32_t>(start - base);
@@ -177,43 +204,38 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   auto widen = [&](const char* at) {
     if (perCharacterBound) return;
     perCharacterBound = true;
-    out.toks.grow(count);   // keep the rows written so far across the reallocation
-    out.toks.reserve(static_cast<uint32_t>(count + static_cast<size_t>(end - at) + 2));
-    out.toks.clear();
-    kinds = out.toks.col<RawTokens::Kind>();
-    offsets = out.toks.col<RawTokens::Offset>();
+    whole->toks.grow(count);   // keep the rows written so far across the reallocation
+    whole->toks.reserve(static_cast<uint32_t>(count + static_cast<size_t>(end - at) + 2));
+    whole->toks.clear();
+    kinds = whole->toks.col<RawTokens::Kind>();
+    offsets = whole->toks.col<RawTokens::Offset>();
   };
   auto range = [&](const char* b, const char* e) {
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
   };
-  // A vertical tab is no white space (IEEE 1364 3.2, LRM A.9.4), but the classifier
-  // skips it as one: it is reported here (memchr: nothing to pay when there is none).
-  for (const void* v = std::memchr(base, '\v', n); v; v = std::memchr(static_cast<const char*>(v) + 1, '\v', static_cast<size_t>(end - static_cast<const char*>(v) - 1))) {
-    const char* q = static_cast<const char*>(v);
-    diags.report(DiagId::LexInvalidChar, range(q, q + 1)).arg("U+000B (a vertical tab)").label("a vertical tab is not white space (LRM A.9.4)");
-  }
+  std::vector<uint32_t> noTrivia;
+  std::vector<uint32_t>& trivia = whole ? whole->trivia : noTrivia;
 
-  // Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the
-  // characters 0 1 x ? b r f p n * - are level and edge symbols, written with or
-  // without white space between them (`01:x`, `(01) 0`). There every letter and digit
-  // is one UdpSymbol token of its own, so `0x` is not a malformed number.
-  bool inUdpTable = false;
-  // The same holds for the edge descriptors of a timing check, `edge [01, 0x, x1]` (15.4):
-  // from an `edge` that is followed by `[` up to the `]`.
-  bool inEdgeList = false;
+  const char* p = base;
   const size_t lastWord = n / 64;
-  size_t w = 0, tokenEnd = 0;   // tokenEnd: offset just past the previous token (or comment)
-  uint64_t m = bm.starts[0];
+  size_t w = from >> 6;
+  uint64_t m = bm.starts[w] & (~0ull << (from & 63));
   for (;;) {
     while (m == 0 && w < lastWord) m = bm.starts[++w];
     if (m == 0) break;
     size_t off = (w << 6) + static_cast<size_t>(__builtin_ctzll(m));
+    if (off >= to) break;
     m &= m - 1;
     if (off < tokenEnd) {   // inside the previous token: `<+`, 1.5e-3, "a string", a comment
       if (tokenEnd - off >= 64) {   // a long one: jump instead of visiting every bit
         w = tokenEnd >> 6;
         m = bm.starts[w] & (~0ull << (tokenEnd & 63));
       }
+      continue;
+    }
+    if (const TokenKind single = kSingle[static_cast<uint8_t>(base[off])]; single != TokenKind::Eof) {
+      add(single, base + off);
+      tokenEnd = off + 1;
       continue;
     }
     p = base + off;
@@ -237,6 +259,10 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
         }
         if (kw == TokenKind::KwTable) {
           inUdpTable = true;
+          if (!whole) {
+            st.givenUp = true;
+            return;
+          }
           widen(p);
         } else if (kw == TokenKind::KwEndtable) {
           inUdpTable = false;
@@ -244,6 +270,10 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           const char* q = p;
           while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') ++q;
           inEdgeList = *q == '[';
+          if (inEdgeList && !whole) {
+            st.givenUp = true;
+            return;
+          }
           if (inEdgeList) widen(p);
         }
         add(kw, start);
@@ -253,6 +283,12 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
         if (inUdpTable || inEdgeList) [[unlikely]] {
           p = identEnd(p);
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
+          continue;
+        }
+        // Most numbers are a few digits and nothing else.
+        if (const char* q = identEnd(p); *q != '.' && q - p <= 8 && allDigits(p, static_cast<size_t>(q - p))) {
+          p = q;
+          add(TokenKind::IntLiteral, start);
           continue;
         }
         NumberScan n = scanNumber(p);
@@ -350,8 +386,8 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
         if (*p == '/' && p[1] == '/') {
           p = lineEnd(p);
           if (options.keepTrivia) {
-            out.trivia.push_back(static_cast<uint32_t>(start - base));
-            out.trivia.push_back(static_cast<uint32_t>(p - base));
+            trivia.push_back(static_cast<uint32_t>(start - base));
+            trivia.push_back(static_cast<uint32_t>(p - base));
           }
           continue;
         }
@@ -366,8 +402,8 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
             p += 2;
           }
           if (options.keepTrivia) {
-            out.trivia.push_back(static_cast<uint32_t>(start - base));
-            out.trivia.push_back(static_cast<uint32_t>(p - base));
+            trivia.push_back(static_cast<uint32_t>(start - base));
+            trivia.push_back(static_cast<uint32_t>(p - base));
           }
           continue;
         }
@@ -405,8 +441,120 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
     diags.report(DiagId::LexInvalidChar, range(start, p)).arg(shown).label("not valid here");
     add(TokenKind::Invalid, start);
   }
-  add(TokenKind::Eof, end);
+  st.count = count;
+  st.tokenEnd = tokenEnd;
+  st.inUdpTable = inUdpTable;
+  st.inEdgeList = inEdgeList;
+}
+
+// Lexes the text in parts, one task each. The cuts are line starts before a `module`, and
+// each part is lexed as if nothing of an earlier token, comment or mode reached into it.
+// The parts before it tell whether that was so; if it was not, or if anything is to be
+// reported, the answer is no, and the text is lexed in one go. So the tokens are the
+// same for any number of threads.
+bool lexInParts(const SourceManager& sm, FileId file, std::string_view text, const simd::CharBitmaps& bm, ThreadPool& threads, RawTokens& out) {
+  constexpr size_t kMinPart = 64 * 1024;   // bytes: some 100 us of work
+  const size_t n = text.size(), target = std::max(kMinPart, n / (threads.size() * 4));
+  struct Part {
+    size_t from = 0, to = 0;
+    uint32_t first = 0, bound = 0;   // its rows of the table: at most one token per set bit
+    LexState state;
+    bool clean = false;
+  };
+  std::vector<Part> parts;
+  for (size_t from = 0; from < n;) {
+    size_t to = n;
+    if (n - from > target + target / 2)
+      if (size_t at = text.find("\nmodule ", from + target); at != std::string_view::npos) to = at + 1;
+    parts.push_back(Part{.from = from, .to = to, .state = {}});
+    from = to;
+  }
+  if (parts.size() < 2) return false;
+  threads.parallelFor(parts.size(), [&](size_t k) {
+    Part& p = parts[k];
+    const size_t a = p.from >> 6, z = p.to >> 6;
+    size_t bits = 0;
+    for (size_t i = a; i <= z; ++i) bits += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));   // the shared words at both ends count twice
+    p.bound = static_cast<uint32_t>(bits);
+  }, 1);
+  uint32_t rows = 1;   // + Eof
+  for (Part& p : parts) {
+    p.first = rows - 1;
+    rows += p.bound;
+  }
+  out.toks.reserve(rows);
+  TokenKind* kinds = out.toks.col<RawTokens::Kind>();
+  uint32_t* offsets = out.toks.col<RawTokens::Offset>();
+  threads.parallelFor(parts.size(), [&](size_t k) {
+    Part& p = parts[k];
+    DiagSink sink;
+    p.state.kinds = kinds + p.first;
+    p.state.offsets = offsets + p.first;
+    p.state.tokenEnd = p.from;
+    lexSpan(sm, file, text, bm, LexOptions{}, sink, nullptr, p.from, p.to, p.state);
+    p.clean = !p.state.givenUp && sink.all().empty() && p.state.tokenEnd <= p.to;
+  }, 1);
+  for (const Part& p : parts)
+    if (!p.clean) return false;
+  uint32_t count = 0;
+  for (const Part& p : parts) {   // close the gaps between the parts
+    if (count != p.first) {
+      std::memmove(kinds + count, kinds + p.first, p.state.count * sizeof(TokenKind));
+      std::memmove(offsets + count, offsets + p.first, p.state.count * sizeof(uint32_t));
+    }
+    count += p.state.count;
+  }
+  kinds[count] = TokenKind::Eof;
+  offsets[count++] = static_cast<uint32_t>(n);
   out.toks.grow(count);
+  return true;
+}
+}  // namespace
+
+void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSink& diags, RawTokens& out, ThreadPool* threads) {
+  std::string_view text = sm.text(file);
+  const char* const base = text.data();   // followed by kSourcePadding NUL bytes
+  const size_t n = text.size();
+
+  // Stage 1 (SIMD, simd/kernels.h): one pass turns the text into a structural index, a
+  // bitmap of the positions where a token can start, plus bitmaps for the ends of
+  // identifiers, lines and block comments.
+  // Stage 2 (lexSpan) visits tokens by iterating the set bits. The position of the next
+  // token no longer depends on having scanned the previous one, so the CPU works on
+  // several tokens at once, and white space is never looked at. The bitmaps are
+  // scratch: one allocation per thread, reused for every file.
+  static thread_local std::vector<uint64_t> scratch;
+  const size_t words = simd::bitmapWords(n);
+  if (scratch.size() < 4 * words) scratch.resize(4 * words);
+  const simd::CharBitmaps bm{scratch.data(), scratch.data() + words, scratch.data() + 2 * words, scratch.data() + 3 * words};
+  simd::kernels().classify(base, n, bm);
+
+  out.file = file;
+  out.toks.clear();
+  out.trivia.clear();
+  // A vertical tab is no white space (IEEE 1364 3.2, LRM A.9.4), but the classifier
+  // skips it as one: it is reported here (memchr: nothing to pay when there is none).
+  for (const void* v = std::memchr(base, '\v', n); v; v = std::memchr(static_cast<const char*>(v) + 1, '\v', static_cast<size_t>(base + n - static_cast<const char*>(v) - 1))) {
+    const uint32_t at = static_cast<uint32_t>(static_cast<const char*>(v) - base);
+    diags.report(DiagId::LexInvalidChar, DiagSpan::source(SourceRange{sm.loc(file, at), sm.loc(file, at + 1)}))
+        .arg("U+000B (a vertical tab)").label("a vertical tab is not white space (LRM A.9.4)");
+  }
+  constexpr size_t kParallelBytes = 128 * 1024;
+  if (threads != nullptr && threads->size() > 1 && n >= kParallelBytes && !options.keepTrivia && lexInParts(sm, file, text, bm, *threads, out)) return;
+
+  // Every token starts at a set bit of the index, so the bit count bounds the token
+  // count: reserve once and write the two columns directly, with no capacity check.
+  size_t candidates = 1;   // + Eof
+  for (size_t i = 0; i <= n / 64; ++i) candidates += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));
+  out.toks.reserve(static_cast<uint32_t>(candidates));
+  LexState st;
+  st.kinds = out.toks.col<RawTokens::Kind>();
+  st.offsets = out.toks.col<RawTokens::Offset>();
+  lexSpan(sm, file, text, bm, options, diags, &out, 0, n, st);
+  // (lexSpan may have moved the table)
+  out.toks.col<RawTokens::Kind>()[st.count] = TokenKind::Eof;
+  out.toks.col<RawTokens::Offset>()[st.count] = static_cast<uint32_t>(n);
+  out.toks.grow(st.count + 1);
 }
 
 uint64_t fingerprint(const RawTokens& toks, std::string_view text) {

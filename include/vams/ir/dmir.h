@@ -25,7 +25,8 @@ inline constexpr ir::OpInfo kDmirOps[] = {
 static_assert(static_cast<uint8_t>(DOp::Phi) == ir::kOpPhi && static_cast<uint8_t>(DOp::Br) == ir::kOpBr &&
               static_cast<uint8_t>(DOp::CondBr) == ir::kOpCondBr && static_cast<uint8_t>(DOp::Ret) == ir::kOpRet,
               "dmir_ops.def must start with Phi, Br, CondBr, Ret");
-inline constexpr ir::Dialect kDmirDialect{"DMIR", kDmirOps, static_cast<uint8_t>(DOp::Count_)};
+inline constexpr auto kDmirTraits = ir::opTraits(kDmirOps, ir::kOpPhi);
+inline constexpr ir::Dialect kDmirDialect{"DMIR", kDmirOps, static_cast<uint8_t>(DOp::Count_), kDmirTraits.data()};
 
 struct DmirProcess {
   ProcessKind kind;

@@ -458,6 +458,16 @@ fn expectSoundDevice(src: []const u8, display: codegen.Display) !void {
 // Tests
 // ---------------------------------------------------------------------------
 
+/// A shape file for a device with nets alone and no setup value: `unknowns`
+/// of them, the last the reference, one card.
+fn plainShape(arena: std.mem.Allocator, unknowns: u32) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(arena, "units\nreference {d}\n", .{unknowns - 1});
+    for (0..unknowns) |u| try text.print(arena, "root {d} {d}\n", .{ u, u });
+    try text.appendSlice(arena, "card\ngmin 0x1p-40\ntemperature 300\n");
+    return text.items;
+}
+
 test "codegen: an unused integer remainder keeps its artifact-specific zero check" {
     var h: Harness = undefined;
     try Harness.run(std.testing.allocator,
@@ -5122,16 +5132,6 @@ test "generate: degenerate legal devices generate, or refuse with a code, never 
             return e;
         };
     };
-}
-
-/// A shape file for a device with nets alone and no setup value: `unknowns`
-/// of them, the last the reference, one card.
-fn plainShape(arena: std.mem.Allocator, unknowns: u32) ![]const u8 {
-    var text: std.ArrayList(u8) = .empty;
-    try text.print(arena, "units\nreference {d}\n", .{unknowns - 1});
-    for (0..unknowns) |u| try text.print(arena, "root {d} {d}\n", .{ u, u });
-    try text.appendSlice(arena, "card\ngmin 0x1p-40\ntemperature 300\n");
-    return text.items;
 }
 
 test "--kernel: a switch on the solution becomes a select, and the reference's row is left to the host" {

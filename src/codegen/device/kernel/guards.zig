@@ -23,6 +23,9 @@ const Error = graph_file.Error;
 /// `parent`, `depth` conditions in all.
 const Region = struct { parent: u32, condition: Node, holds: bool, depth: u32 };
 
+/// What is known of a value at every finite point.
+const Sign = enum { unknown, not_negative, positive };
+
 /// The region every output is in, which has no condition.
 const everywhere: u32 = 0;
 /// The most regions a value is followed in. Needed in more, the innermost
@@ -219,9 +222,6 @@ fn guard(graph: *Graph, settled: []const Node, needs: *const Needs, node: Node) 
     }
     return any;
 }
-
-/// What is known of a value at every finite point.
-const Sign = enum { unknown, not_negative, positive };
 
 /// The sign of `node` from its operands', which lie below it.
 fn signOf(graph: *const Graph, signs: []const Sign, node: Node, row: Row) Sign {

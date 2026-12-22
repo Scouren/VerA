@@ -148,9 +148,6 @@ pub const Columns = struct {
     held: []const u32,
 };
 
-/// A sum with a product folded into it: `±(product) ± rest`.
-const Fusion = struct { product: Node, rest: Node, negate_product: bool, negate_rest: bool };
-
 /// Which sums take a product into one rounding, decided once for every body
 /// of a kernel, so a value two bodies compute has the same bits in both.
 pub const Fusions = struct {
@@ -346,6 +343,9 @@ pub const Body = struct {
         try writer.print("L.con(k[{d}])", .{try body.constants.entry(node)});
     }
 };
+
+/// A sum with a product folded into it: `±(product) ± rest`.
+const Fusion = struct { product: Node, rest: Node, negate_product: bool, negate_rest: bool };
 
 const none_u32 = std.math.maxInt(u32);
 

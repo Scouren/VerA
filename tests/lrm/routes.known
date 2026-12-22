@@ -12,12 +12,8 @@ osdi:05_behaviour/above_tol OSDI cannot locate an event inside a step (no way to
 osdi:05_behaviour/cross_tol the same
 osdi:10_directives/kw95 OSDI nodes need an analog discipline (VA0902)
 osdi:10_directives/kw1364sin the same
-osdi:10_directives/res_two the executable's testbench is a mixed-signal one
-osdi:10_directives/kwbranch the same
 osdi:10_directives/ac_rc OSDI has no small-signal sources: ac_stim is 0
 osdi:10_directives/spice_ac the same
 osdi:10_directives/ac_lap OSDI has no frequency response but a charge's (G + j omega C)
 osdi:05_behaviour/sw_event OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
 osdi:04_expressions/ac_ops OSDI has no frequency response but a charge's (G + j omega C)
-osdi:05_behaviour/resolve3 the executable's testbench is a mixed-signal one
-osdi:07_mixed/gb_resolve the same

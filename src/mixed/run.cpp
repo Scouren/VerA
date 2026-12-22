@@ -32,6 +32,20 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
   for (const elab::Scope& s : sim.design.scopes) scopeByPath[s.path] = static_cast<uint32_t>(&s - sim.design.scopes.data());
   auto lookup = [&](const std::string& scopePath, const std::string& name) -> uint32_t {
     auto it = scopeByPath.find(scopePath);
+    if (auto h = md.hierReads.find(name); h != md.hierReads.end()) {   // from the reading scope, a scope around it, or the top
+      const size_t dot = h->second.rfind('.');
+      const std::string way = h->second.substr(0, dot);
+      const Symbol member = sim.strings.find(h->second.substr(dot + 1));
+      auto in = [&](const std::string& path) -> uint32_t {
+        auto s = scopeByPath.find(path);
+        if (s == scopeByPath.end() || !member.valid()) return kNone32;
+        auto e = sim.design.scopes[s->second].names.find(member.v);
+        return e != sim.design.scopes[s->second].names.end() && e->second.kind == elab::Entity::Object ? e->second.id : kNone32;
+      };
+      for (uint32_t at = it == scopeByPath.end() ? kNone32 : it->second; at != kNone32; at = sim.design.scopes[at].parent)
+        if (uint32_t o = in(sim.design.scopes[at].path + "." + way); o != kNone32) return o;
+      return in(way);
+    }
     if (it == scopeByPath.end()) return kNone32;
     Symbol sym = sim.strings.find(name);
     if (!sym.valid()) return kNone32;

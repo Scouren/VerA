@@ -1252,6 +1252,14 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       if (!proto.dims.empty() && !analogArgument) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
       return it->second.id;
     }
+    // `wire [1:0] c; ddiscrete [1:0] c;`: a net's type and its discipline in two declarations (LRM 3.6.3).
+    if (!portDecl && o.kind == ObjKind::Net && proto.kind == ObjKind::Net && !o.implicit && o.discipline.valid() != proto.discipline.valid() && proto.dims.empty() && o.hasRange == proto.hasRange &&
+        o.range.left == proto.range.left && o.range.right == proto.range.right) {
+      if (proto.discipline.valid()) o.discipline = proto.discipline;
+      else o.net = proto.net, o.chargeStrength = proto.chargeStrength, o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      o.isSigned = o.isSigned || proto.isSigned;
+      return it->second.id;
+    }
     if (o.implicit) {
       errTok(DiagId::DigDeclRule, nameTok).arg(symText(name)).arg("the name was already used as an implicitly declared net (IEEE 1364-2005 4.5)");
       return kNone32;

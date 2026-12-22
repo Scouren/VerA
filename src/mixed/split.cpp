@@ -276,6 +276,18 @@ struct Splitter {
       return;
     }
     DeclInfo& e = it->second;   // `input d; wire d; ddiscrete d;` and `output q; reg q;`
+    if (d.kind != DeclInfo::Param && e.scope == declScope && !e.port && !d.port && d.node != e.node) {
+      auto range = [&](const DeclInfo& x, int64_t& left, int64_t& right) {   // -1: not constant, 0: none
+        if (!x.node || (kind(x.node) != NodeKind::NetDecl && kind(x.node) != NodeKind::WireDecl)) return -1;
+        for (uint32_t ch : list(x.node))
+          if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right) ? 1 : -1;
+        return 0;
+      };
+      int64_t l1 = 0, r1 = 0, l2 = 0, r2 = 0;
+      const int one = range(e, l1, r1), two = range(d, l2, r2);
+      if (one >= 0 && two >= 0 && (one != two || l1 != l2 || r1 != r2))
+        c.diags.report(DiagId::SemaRedefinition, DiagSpan::token(nameTok)).arg("net").arg(name).label("declared with another range before").secondary(DiagSpan::token(e.tok), "previous declaration");
+    }
     if (d.kind == DeclInfo::Var) {
       e.kind = DeclInfo::Var;
       e.type = d.type;
@@ -520,6 +532,9 @@ struct Splitter {
           if (DeclInfo* d = find(m, mainTok(lhs(lhs(n)))); d && d->kind == DeclInfo::Event) walk(m, rhs(lhs(n)), 'D', nullptr);
         break;
       case NodeKind::EventTrigger:
+        if (onExpr) (*onExpr)(n);
+        return;
+      case NodeKind::Member:
         if (onExpr) (*onExpr)(n);
         return;
       case NodeKind::Binary:
@@ -1695,6 +1710,76 @@ struct Splitter {
       }
   }
 
+  std::map<std::string, std::string> hierIds;   // reading module and path -> the name of its cells
+  std::unordered_set<uint32_t> hierSelected;
+  std::unordered_map<std::string, std::unordered_set<std::string>> blockLabels;   // per module: its generate blocks
+  // Whether the hierarchical name `n`, read in module m, is a digital object: through
+  // instances and generate blocks, from here or from a module above (LRM 6.7). `path` as the
+  // digital program spells it.
+  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, std::string& path) {
+    std::vector<std::pair<std::string, std::string>> comps;   // name, `[k]`
+    for (uint32_t x = n; x;) {
+      std::string index;
+      if (kind(x) == NodeKind::Index) {
+        int64_t k = 0;
+        if (!constInt(rhs(x), k)) return false;
+        index = "[" + std::to_string(k) + "]";
+        x = lhs(x);
+      }
+      if (kind(x) != NodeKind::Member && kind(x) != NodeKind::Ident) return false;
+      comps.insert(comps.begin(), {text(mainTok(x)), index});
+      x = kind(x) == NodeKind::Member ? lhs(x) : 0;
+    }
+    auto labels = [&](const ModuleInfo& of) -> const std::unordered_set<std::string>& {
+      auto [it, fresh] = blockLabels.try_emplace(of.name);
+      if (fresh) {
+        std::function<void(uint32_t)> collect = [&](uint32_t x) {
+          if (!x) return;
+          if (kind(x) == NodeKind::Label) it->second.insert(text(mainTok(x)));
+          if (const NodeKind k = kind(x); k == NodeKind::AnalogBlock || isDigitalBehaviour(k) || k == NodeKind::TaskDecl || k == NodeKind::FunctionDecl) return;
+          ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
+        };
+        for (uint32_t u : of.items) collect(u);
+      }
+      return it->second;
+    };
+    auto instanceOf = [&](const ModuleInfo& of, const std::string& name) -> ModuleInfo* {
+      ModuleInfo* target = nullptr;
+      auto look = [&](uint32_t u) {
+        if (kind(u) != NodeKind::Instance) return;
+        const uint32_t r = rhs(u);
+        auto body = [&](uint32_t b) {
+          if (text(mainTok(b)) != name) return;
+          if (auto mi = moduleIndex.find(text(mainTok(u))); mi != moduleIndex.end()) target = &modules[mi->second];
+        };
+        if (kind(r) == NodeKind::InstanceBodies)
+          for (uint32_t b : list(r)) body(b);
+        else body(r);
+      };
+      for (uint32_t u : of.items) look(u);
+      for (const ModuleInfo::Leaf& l : of.genLeaves) look(l.node);
+      return target;
+    };
+    ModuleInfo* cur = &m;
+    for (size_t k = 0; k + 1 < comps.size(); ++k) {
+      if (labels(*cur).contains(comps[k].first)) {
+      } else if (ModuleInfo* below = instanceOf(*cur, comps[k].first)) {
+        cur = below;
+      } else if (auto top = moduleIndex.find(comps[k].first); k == 0 && top != moduleIndex.end()) {
+        cur = &modules[top->second];
+      } else {
+        return false;
+      }
+      path += comps[k].first + comps[k].second + ".";
+    }
+    if (!comps.back().second.empty()) return false;
+    path += comps.back().first;
+    auto d = cur->decls.find(comps.back().first);
+    if (d == cur->decls.end() || !discreteRead(d->second) || d->second.array) return false;
+    found = &d->second;
+    return true;
+  }
+
   // A read of a discrete value: `$mx$known(<value>, <its x and z bits>)`, an error where a
   // solution uses it with any (LRM 7.3.2).
   std::vector<Rewriter::Tok> known(Rewriter& rw, const std::vector<Rewriter::Tok>& value, const std::string& unknownBits) {
@@ -1722,6 +1807,27 @@ struct Splitter {
         rw.replace(mainTok(n), mainTok(n), knownRead(rw, *d, text(mainTok(n)), {rw.ident(text(mainTok(n)) + "$mxd" + atEvent())}));
         return;
       }
+      if (k == NodeKind::Member) {   // a digital object of another scope
+        const DeclInfo* d = nullptr;
+        std::string path;
+        if (rw.covered(ast.firstToken(NodeId(n))) || !hierDigital(m, n, d, path)) return;
+        std::string& id = hierIds[m.name + ":" + path];
+        if (id.empty()) {
+          id = "mx$h" + std::to_string(md->hierReads.size());
+          md->hierReads[id] = path;
+        }
+        const std::string cell = id + "$mxd" + atEvent(), xz = id + "$mxb" + atEvent();
+        const TK type = varTypeFor(*d);
+        if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, type, cell);
+        std::vector<Rewriter::Tok> with{rw.ident(cell)};
+        if (type != TK::KwReal && !hierSelected.contains(n)) {
+          if (e.selectCells.insert(xz).second) addDecl(rw, e.declsA, TK::KwInteger, xz);
+          with = known(rw, with, xz);
+        }
+        rw.replace(exprStart(n), exprEnd(n), with);
+        return;
+      }
+      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Member) hierSelected.insert(lhs(n));   // bits of the cell itself
       if (k == NodeKind::Assign) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
         uint32_t t = lvalueName(lhs(n));
         DeclInfo* d = t == kNone32 ? nullptr : find(m, t);

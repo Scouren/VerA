@@ -282,3 +282,15 @@ module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; 
 //! solve
 module r(a,b); inout a,b; electrical a,b; analog I(b,a)<+V(b,a)-1; endmodule
 module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; r u(g[1],q); analog begin V(p)<+0; `C("q",V(q),1,1e-9) end endmodule
+
+//= vd1 ok
+//! solve
+module m(p); inout p; electrical p; wire [1:0] c; ddiscrete [1:0] c; assign c=2; analog begin V(p)<+0; if (analysis("tran")) $strobe("x"); `C("c",c,2,0) end endmodule
+
+//= vd2 ok
+//! solve
+module m(p); inout p; electrical p; wire c; ddiscrete c; assign c=1; analog begin V(p)<+0; `C("c",c,1,0) end endmodule
+
+//= vd3 ok
+//! solve
+module m(p); inout p; electrical p; ddiscrete [1:0] c; wire [1:0] c;  assign c=2; analog begin V(p)<+0;  `C("c",c,2,0) end endmodule

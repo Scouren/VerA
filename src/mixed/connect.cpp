@@ -667,12 +667,8 @@ void insertConnectModules(Compilation& c) {
       s.disc = std::string(el.symText(o.discipline));
       if (s.disc.size() > 1 && s.disc[0] == '\\') s.disc.erase(0, 1);
     }
-    else if (o.kind != elab::ObjKind::Net) {
-      auto m = varDisc.find(moduleOf(o.scope));
-      if (m == varDisc.end()) continue;
-      auto v = m->second.find(std::string(el.symText(o.name)));
-      if (v == m->second.end()) continue;
-      s.disc = v->second;
+    else if (auto m = varDisc.find(moduleOf(o.scope)); m != varDisc.end()) {   // `reg q; ddiscrete q;`, `wire q; ddiscrete q;`
+      if (auto v = m->second.find(std::string(el.symText(o.name))); v != m->second.end()) s.disc = v->second;
     }
     if (o.kind != elab::ObjKind::Net && s.disc.empty()) continue;
     if (!s.disc.empty() && !ins.discs.count(s.disc)) s.disc.clear();   // `wreal` and the like
@@ -1030,6 +1026,27 @@ void insertConnectModules(Compilation& c) {
       if (ins.edges[ei].stmt) first = std::min(first, origin[a1.firstToken(NodeId(ins.edges[ei].stmt))]);
     return first != kNone32 && first > 0 && (c.tokens.kind(first - 1) == TK::Semi || c.tokens.kind(first - 1) == TK::KwBegin || c.tokens.kind(first - 1) == TK::Identifier || c.tokens.kind(first - 1) == TK::KwEnd) ? first : kNone32;
   };
+  // `<discipline> [range] <name>;`: the range as the net's declaration has it.
+  auto declaration = [&](const std::string& disc, const elab::Decl& o, const std::string& name) {
+    std::vector<Rewriter::Tok> t = lexAll(ins.spell(disc) + " ");
+    uint32_t from = kNone32, to = kNone32;
+    if (o.hasRange && o.declTok < t1.size()) {   // back from the name to the `[` of its declaration
+      uint32_t k = o.declTok;
+      while (k > 0 && t1.kind(k) != TK::RBracket && t1.kind(k) != TK::Semi) --k;
+      if (t1.kind(k) == TK::RBracket) {
+        to = origin[k];
+        for (int depth = 0; k > 0; --k) {
+          if (t1.kind(k) == TK::RBracket) ++depth;
+          else if (t1.kind(k) == TK::LBracket && --depth == 0) break;
+        }
+        from = origin[k];
+      }
+    }
+    if (from != kNone32 && to != kNone32)
+      for (uint32_t k = from; k <= to; ++k) t.push_back(rw.orig(k));
+    append(t, lexAll(name + ";"));
+    return t;
+  };
   for (auto& [obj, s] : ins.segs) {
     if (!s.resolved) continue;
     const elab::Decl& o = d.objects[obj];
@@ -1038,11 +1055,12 @@ void insertConnectModules(Compilation& c) {
     std::string name(el.symText(o.name));
     if (d.scopes[o.scope].kind != elab::ScopeKind::Module) {
       const uint32_t at = s.disc == "$discrete" ? kNone32 : blockPlace(obj);
-      if (at != kNone32 && inBlocks.insert({at, name}).second) rw.insertBefore(at, lexAll(ins.spell(s.disc) + " " + name + ";"));
+      if (at != kNone32 && inBlocks.insert({at, name}).second) rw.insertBefore(at, declaration(s.disc, o, name));
       continue;
     }
     if (s.disc == "$discrete" || !declared.insert({mod, name}).second) continue;
-    append(byModule[mod].decls, lexAll(ins.spell(s.disc) + " " + name + ";"));
+    if (const uint32_t at = o.implicit || !o.hasRange ? kNone32 : blockPlace(obj); at != kNone32) rw.insertBefore(at, declaration(s.disc, o, name)), anyInBlock = true;   // its range may name parameters
+    else append(byModule[mod].decls, declaration(s.disc, o, name));
   }
   for (const Insert& in : inserts) {
     std::string net = in.name + "$n";

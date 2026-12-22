@@ -16,6 +16,7 @@
 #include "vams/sim/context.h"
 #include "vams/sim/dense_solve.h"
 #include "vams/sim/mixed.h"
+#include "vams/sim/small_signal.h"
 
 namespace vams {
 namespace {
@@ -640,6 +641,9 @@ struct Mixed {
     return true;
   }
 
+  double lastTime = 0.0;   // of the last accepted point
+  SmallSignal smallSignal() { return SmallSignal{device, tb, options, module, unknowns, x, fixed, out, err, status}; }
+
   bool analysisRun() {
     dig = options.makeDigital();
     macroFailed = false;
@@ -733,6 +737,10 @@ struct Mixed {
       if (*acc != target && !accept(target)) return false;
     }
     if (acc && !finish()) return false;
+    if (acc) {   // a small-signal analysis around the operating point, with the digital values it has
+      lastTime = *acc;
+      if (analysis == AnalysisKind::AcOp && !stopRun && !smallSignal().acSweep(lastTime)) return false;
+    }
     acc.reset();
     dig->end();
     if (dig->status() != 0) status = kRunFailed;
@@ -763,6 +771,7 @@ struct Mixed {
     times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     finalTime = times.back();
     analysis = tb.analysisSet ? tb.analysis : times.size() >= 2 ? AnalysisKind::Tran : AnalysisKind::Dc;
+    if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;   // the operating point, then the sweep
 
     // psweep points: each an analysis of its own (a fresh digital half).
     size_t points = 1;
@@ -783,6 +792,7 @@ struct Mixed {
       if (!card(psweep)) return status;
       if (!analysisRun()) return status == kRunOk ? kRunFailed : status;
     }
+    if (!stopRun && (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime))) return status;
     std::string why;
     if (!stopRun && !publishedChecks(device, tb, out, why)) return runUnsupported(err, why);
     return status;

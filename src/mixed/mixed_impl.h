@@ -39,6 +39,9 @@ struct MixedDesign {
   // The variables the statements of explicit D2A events assign (LRM 8.5.3.6): what the
   // statement leaves in them outlives a second event of the same time slot.
   std::unordered_set<std::string> latched;
+  // The digital objects analog blocks read by a hierarchical name: the name their cells have
+  // (`mx$h0`) and the path from the module that reads (`u1.q`, `g[2].n`).
+  std::unordered_map<std::string, std::string> hierReads;
   std::string top;                 // --top
   std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };

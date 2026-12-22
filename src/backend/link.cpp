@@ -357,10 +357,29 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 
 }  // namespace
 
+// lld, the one of our own LLVM first: older ones cannot read our bitcode. $VAMSC_LD_LLD, then
+// ld.lld in the directories an installation of libLLVM has beside it, ld.lld-<major>, ld.lld.
+std::string findLld() {
+  static const std::string found = [] {
+    if (const char* env = std::getenv("VAMSC_LD_LLD")) return findProgram(env);
+    unsigned major = 0, minor = 0, patch = 0;
+    LLVMGetVersion(&major, &minor, &patch);
+    const std::string number = std::to_string(major);
+    if (Dl_info info{}; dladdr(reinterpret_cast<const void*>(&LLVMGetVersion), &info) && info.dli_fname) {
+      const fs::path lib = fs::path(info.dli_fname).parent_path();   // .../lib or .../lib/x86_64-linux-gnu
+      for (const fs::path& dir : {lib / "../bin", lib / ("../llvm-" + number + "/bin"), lib / ("llvm-" + number + "/bin")})
+        if (std::string at = findProgram((dir / "ld.lld").string()); !at.empty() && lldMajor(at, nullptr) == major) return at;
+    }
+    std::string own = findProgram("ld.lld-" + number);
+    return own.empty() ? findProgram("ld.lld") : own;
+  }();
+  return found;
+}
+
 // Which linker, and whether LTO can be used: it needs the run-time libraries as bitcode
 // (built when clang was there, CMakeLists.txt) and an lld that reads that bitcode and ours.
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services) {
-  services.lld = std::getenv("VAMSC_NO_LLD") ? std::string() : findProgram("ld.lld");
+  services.lld = std::getenv("VAMSC_NO_LLD") ? std::string() : findLld();
   services.lto = LtoMode::Off;
   if (options.lto == LtoMode::Off || options.optLevel < 2 || services.lld.empty()) return;
   if (emit != EmitKind::Executable && emit != EmitKind::SharedLib && emit != EmitKind::Osdi) return;

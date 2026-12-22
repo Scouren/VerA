@@ -1,4 +1,26 @@
 # LLVM instructions per kernel, written by `vamsc-bench --write-baseline tests/bench` (tools/vamsc-bench/gate.h)
+ladder200/emitted/top_class0_nodes 41
+ladder200/emitted/top_class0_resist 41
+ladder200/emitted/top_class0_setup 15
+ladder200/emitted/top_class1_nodes 51
+ladder200/emitted/top_class1_resist 38
+ladder200/emitted/top_class1_setup 8
+ladder200/emitted/top_class2_nodes 41
+ladder200/emitted/top_class2_resist 41
+ladder200/emitted/top_class2_setup 15
+ladder200/emitted/top_eval_nodes 693
+ladder200/emitted/top_eval_nodes_batch 86
+ladder200/emitted/top_eval_nodes_resist 512
+ladder200/emitted/top_param_class0 19
+ladder200/emitted/top_param_class1 19
+ladder200/emitted/top_param_setup 100
+ladder200/emitted/top_setup 139
+ladder200/emitted/vamsc_gm_exp_v4 45
+ladder200/optimised/top_eval_nodes 515
+ladder200/optimised/top_eval_nodes_batch 998
+ladder200/optimised/top_eval_nodes_resist 413
+ladder200/optimised/top_param_setup 176
+ladder200/optimised/top_setup 229
 mos1/emitted/mosx_eval_nodes 526
 mos1/emitted/mosx_eval_nodes_batch 687
 mos1/emitted/mosx_eval_nodes_resist 406

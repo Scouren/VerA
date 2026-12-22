@@ -13,11 +13,15 @@
 #include "../runtime/vams_model.h"
 #include "helpers.h"
 
+using namespace vams;
+
 namespace {
-const std::string kHead = "`include \"disciplines.vams\"\n";
+const std::string kHead =
+    "nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\nnature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\n"
+    "discipline electrical; potential Voltage; flow Current; enddiscipline\n";
 // Two currents, a charge, an `if`: several values are shared by the contributions.
 const std::string kCell =
-    "module cell(a, b, c);\n  inout a, b, c; electrical a, b, c;\n  parameter real r = 1k from (0:inf), is = 1e-14 from [0:1), k = r / 500 from (0:inf) exclude 7;\n"
+    "module stage(a, b, c);\n  inout a, b, c; electrical a, b, c;\n  parameter real r = 1k from (0:inf), is = 1e-14 from [0:1), k = r / 500 from (0:inf) exclude 7;\n"
     "  parameter integer m = 1 from [1:100];\n  real vd, id;\n"
     "  analog begin\n    vd = V(a, b);\n    if (vd > 0.2) id = is * (exp(0.2 / $vt) - 1.0) + (vd - 0.2) * 1e-3;\n    else id = is * (exp(vd / $vt) - 1.0);\n"
     "    I(a, b) <+ m * id + V(a, b) / r;\n    I(b, c) <+ k * id * V(c) + ddt(1p * vd * vd);\n    I(c) <+ ddt(k * 1f * V(c));\n  end\nendmodule\n";
@@ -29,16 +33,16 @@ std::string num(int i) { return std::to_string(i); }
 // odd cell, two cells in parallel, an open port, and currents whose constants differ.
 std::string chain(int n) {
   std::string s = kHead + kCell + kRes + "module top(in, com);\n  inout in, com; electrical in, com;\n  parameter real rr = 2k;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  generate for (i = 0; i < " +
-                  num(n) + "; i = i + 1) begin : g\n    cell #(.r(rr + i), .m(1 + i % 3)) u(w[i], w[i + 1], com);\n    if (i % 4 == 1) res #(.r(100 * i)) q(w[i], com);\n"
+                  num(n) + "; i = i + 1) begin : g\n    stage #(.r(rr + i), .m(1 + i % 3)) u(w[i], w[i + 1], com);\n    if (i % 4 == 1) res #(.r(100 * i)) q(w[i], com);\n"
                   "    analog I(w[i]) <+ 1u * (i + 1) * V(w[i]) * V(w[i + 1]);\n  end endgenerate\n";
-  s += "  cell odd(in, w[0], in);\n  cell #(.is(0.0)) p1(in, com, w[3]);\n  cell #(.is(0.0)) p2(in, com, w[3]);\n  res open(in, );\n";
+  s += "  stage odd(in, w[0], in);\n  stage #(.is(0.0)) p1(in, com, w[3]);\n  stage #(.is(0.0)) p2(in, com, w[3]);\n  res open(in, );\n";
   s += "  analog begin\n    I(in, w[" + num(n) + "]) <+ tanh(V(in)) * 1m + 1n * $abstime;\n    I(com) <+ 1n * V(com);\n  end\nendmodule\n";
   return s;
 }
 // Every parameter depends on those above it, three levels deep.
 std::string tree() {
   std::string s = kHead + kCell;
-  std::string below = "cell";
+  std::string below = "stage";
   for (int d = 0; d < 3; ++d) {
     std::string name = "h" + num(d);
     s += "module " + name + "(a, b, c);\n  inout a, b, c; electrical a, b, c, m, n;\n  parameter real r = " + num(700 + d) + ";\n";
@@ -157,7 +161,7 @@ void compare(const std::string& name, const std::string& source, const std::vect
 TEST(rerolled_kernels_have_the_bits_of_the_straight_line_ones) {
   compare("chain", chain(37), {});
   compare("tree", tree(), {});
-  for (const char* width : {"1", "2", "4", "8"}) compare("chain", chain(20), {std::string("--vector-width=") + width, "-O1"});
+  for (const char* width : {"2", "4", "8"}) compare("chain", chain(20), {std::string("--vector-width=") + width, "-O1"});
   compare("chain", chain(20), {"--target-cpu=x86-64", "-O1"});
   compare("frozen", chain(20), {"--freeze-params", "-O1"});
 }

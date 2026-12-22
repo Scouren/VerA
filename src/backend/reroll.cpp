@@ -307,10 +307,14 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
 
 }  // namespace
 
+// A smaller body is as fast as straight-line code, whose tables and loops cost nothing (an
+// RC-diode ladder breaks even, in time to compile and to run, at 32 cells of 23 instructions).
+constexpr uint32_t kLeast = 640;
+
 std::optional<RollPlan> planRoll(const AmirModule& m) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
-  if (body.blocks.size() != 1) return std::nullopt;
+  if (body.blocks.size() != 1 || n < kLeast) return std::nullopt;
   // What depends on an unknown ties the contributions that use it together; what does not
   // (parameters, temperature, time, constants) is computed for each component again, as is
   // the difference of two potentials.
@@ -347,7 +351,6 @@ std::optional<RollPlan> planRoll(const AmirModule& m) {
     plan.component[i] = c;
     ++first[c];
   }
-  if (comps < 8) return std::nullopt;
   first.push_back(0);
   std::exclusive_scan(first.begin(), first.end(), first.begin(), 0u);
   std::vector<uint32_t> effects(first.back());
@@ -941,7 +944,7 @@ LLVMValueRef emitRolledBatch(Unit& x, const NodeForm& nodes, uint32_t numNets, c
 LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, const ValuesEmitter& emitClass) {
   const ir::Body& body = setup.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), P = static_cast<uint32_t>(setup.params.size());
-  if (body.blocks.size() != 1 || P < 16) return nullptr;
+  if (body.blocks.size() != 1 || P < 128) return nullptr;   // a compact model: its straight-line code is the smaller one
   // One component per parameter: its value, and whether the value is allowed. The parameters
   // it reads come first: `level` is the length of that chain.
   std::vector<uint32_t> first(P + 1, 0), level(P, 0), reads(n, 0);   // reads: 1 + the highest level of the parameters an instruction depends on

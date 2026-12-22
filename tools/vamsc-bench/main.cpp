@@ -19,6 +19,7 @@
 #include <map>
 #include <thread>
 
+#include "digital_sources.h"
 #include "vams/driver/compilation.h"
 
 using namespace vams;
@@ -101,6 +102,11 @@ int main(int argc, char** argv) {
   std::string writeBaseline, checkBaseline;
   double maxRegression = 25.0;
   size_t codegenLines = 2000;   // size of the back-end measurement; 0 = skip it
+  if (argc == 3 && std::string(argv[1]) == "--source" && std::string(argv[2]).starts_with("dig-")) {   // digital_sources.h
+    std::string source = vams::bench::digitalSource(argv[2]);
+    std::cout << source;
+    return source.empty() ? 2 : 0;
+  }
   if (argc == 3 && std::string(argv[1]) == "--source") {   // ladder:N or lfsr:N:C
     std::string spec = argv[2];
     size_t a = spec.find(':'), b = a == std::string::npos ? a : spec.find(':', a + 1);

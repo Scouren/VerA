@@ -26,10 +26,12 @@
 
 #include "digital_gen.h"
 #include "llvm_unit.h"
+#include "vams/dig/canon.h"
 
 namespace vams::be {
 namespace {
 
+using dig::Canon;
 using dig::EOp;
 using dig::Expr;
 
@@ -52,160 +54,6 @@ size_t planeOffset() {
   return off;
 }
 
-// ---- bodies shared by instances ----------------------------------------------------------------------------
-// The instances of a module are bound into codes and expressions of their own, identical up to
-// the ids they use. Canon writes everything the generator reads of a body (or of an
-// expression function) as a key, every id renamed by its first appearance (objects after
-// their port aliases), and lists the actual ids in that order. Equal keys: one function
-// serves them all, reading the ids it needs (storage slots, object, lvalue, expression and
-// scope ids) from a table per body (vd_rel_data at vd_rel_code[code] / vd_rel_expr[expr]).
-struct Canon {
-  const dig::Kernel& img;
-  std::string key;
-  std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
-  std::unordered_map<uint32_t, uint32_t> objN, lvalN, exprN, scopeN, routineN;
-  explicit Canon(const dig::Kernel& k) : img(k) {}
-
-  void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
-  void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
-  static bool fresh(std::unordered_map<uint32_t, uint32_t>& m, std::vector<uint32_t>& list, uint32_t id, uint32_t& n) {
-    auto [it, isNew] = m.try_emplace(id, static_cast<uint32_t>(list.size()));
-    if (isNew) list.push_back(id);
-    n = it->second;
-    return isNew;
-  }
-  void dim(uint32_t at) {
-    for (uint32_t i = 0; i < 4; ++i) u32(img.extra[at + i]);
-  }
-  void obj(uint32_t o) {
-    o = img.rep(o);
-    uint32_t n;
-    if (!fresh(objN, objs, o, n)) return u32(n);
-    u32(0xFFFF0001u);
-    const elab::Decl& d = img.objects[o];
-    u32(static_cast<uint32_t>(d.kind) | uint32_t(d.isAuto) << 8 | uint32_t(d.isSigned) << 9 | uint32_t(d.net) << 16);
-    u32(d.width);
-    u32(d.count);
-    u32(static_cast<uint32_t>(d.dims.size()));
-    for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
-    u32(o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
-  }
-  void scope(uint32_t sc) {
-    uint32_t n;
-    fresh(scopeN, scopes, sc, n);
-    u32(n);
-  }
-  void list(uint32_t at) {   // [n, exprs...]
-    uint32_t n = img.extra[at];
-    u32(n);
-    for (uint32_t i = 0; i < n; ++i) expr(img.extra[at + 1 + i]);
-  }
-  void expr(uint32_t id) {
-    uint32_t n;
-    if (!fresh(exprN, exprs, id, n)) return u32(n);
-    u32(0xFFFF0002u);
-    const Expr& e = img.exprs[id];
-    u32(static_cast<uint32_t>(e.op) | uint32_t(e.flags) << 8);
-    u32(e.width);
-    switch (e.op) {
-      case EOp::Const: {
-        const LogicVec& c = img.consts[e.a];
-        u32(c.width());
-        for (uint32_t i = 0; i < c.words(); ++i) u64(c.a()[i]), u64(c.b()[i]);
-        break;
-      }
-      case EOp::RealConst: u64(std::bit_cast<uint64_t>(img.realConsts[e.a])); break;
-      case EOp::Read: obj(e.a); break;
-      case EOp::ReadElem: obj(e.a), list(e.b); break;
-      case EOp::BitSel: expr(e.a), expr(e.b), dim(e.c); break;
-      case EOp::PartSel: expr(e.a), u32(e.b); break;
-      case EOp::IdxPartSel: expr(e.a), expr(e.b), dim(e.c), u32(img.extra[e.c + 4]); break;
-      case EOp::Concat: list(e.a); break;
-      case EOp::Repl: u32(e.a), expr(e.b); break;
-      case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: expr(e.a); break;
-      case EOp::Cond: expr(e.a), expr(e.b), expr(e.c); break;
-      case EOp::Call: {
-        uint32_t r;
-        fresh(routineN, routines, e.a, r);
-        u32(r);
-        list(e.b);
-        break;
-      }
-      case EOp::SysCall: {
-        u32(e.a);
-        uint32_t k = img.extra[e.b];
-        u32(k);
-        for (uint32_t i = 0; i < k; ++i) expr(img.extra[e.b + 1 + i]);
-        break;
-      }
-      case EOp::Scope: scope(e.a); break;
-      case EOp::Empty: break;
-      default: expr(e.a), expr(e.b), u32(e.c); break;   // the binary operators (c: signed, real, Pow's exponent)
-    }
-  }
-  void lval(uint32_t id) {
-    uint32_t n;
-    if (!fresh(lvalN, lvals, id, n)) return u32(n);
-    u32(0xFFFF0003u);
-    const dig::LVal& l = img.lvals[id];
-    u32(static_cast<uint32_t>(l.op) | uint32_t(l.isReal) << 8);
-    u32(l.width);
-    if (l.op == dig::LOp::Concat) {
-      uint32_t k = img.extra[l.a];
-      u32(k);
-      for (uint32_t i = 0; i < k; ++i) lval(img.extra[l.a + 1 + i]);
-      return;
-    }
-    if (l.obj == kNone32) u32(0xFFFF0004u);
-    else obj(l.obj);
-    if (l.index == kNone32) u32(0xFFFF0005u);
-    else list(l.index);
-    switch (l.op) {
-      case dig::LOp::Bit: expr(l.a); break;
-      case dig::LOp::Part: u32(l.a); break;
-      case dig::LOp::IdxPart: expr(l.a), u32(l.b); break;
-      default: break;
-    }
-  }
-  void code(uint32_t k) {
-    const dig::Code& c = img.codes[k];
-    u32(0xFFFF0006u);
-    u32(static_cast<uint32_t>(c.ins.size()));
-    for (const dig::Instr& in : c.ins) {
-      u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
-      scope(in.scope);
-      switch (in.op) {
-        case dig::SOp::Assign: lval(in.a), expr(in.b); break;
-        case dig::SOp::AssignNB:
-          if (in.c != kNone32) u32(1);   // a timing control: the kernel's
-          else u32(0), lval(in.a), expr(in.b);
-          break;
-        case dig::SOp::Jump: u32(in.a); break;
-        case dig::SOp::JumpIfNot: u32(in.a), expr(in.b); break;
-        case dig::SOp::Delay: expr(in.b); break;
-        case dig::SOp::Case: {
-          expr(in.a);
-          uint32_t m = img.extra[in.b];
-          u32(m);
-          for (uint32_t i = 0; i < m; i += 2) expr(img.extra[in.b + 1 + i]), u32(img.extra[in.b + 2 + i]);
-          u32(in.c);
-          break;
-        }
-        default: break;   // the kernel takes it (vd_step reads the thread's own code)
-      }
-    }
-  }
-  // The ids a shared function reads, in table order: slots, objects, lvalues, expressions, scopes.
-  void table(std::vector<uint32_t>& out) const {
-    for (uint32_t o : objs) out.push_back(o < img.objRt.size() ? img.objRt[o].slot : kNone32);
-    for (uint32_t o : objs) out.push_back(o);
-    for (uint32_t l : lvals) out.push_back(l);
-    for (uint32_t e : exprs) out.push_back(e);
-    for (uint32_t sc : scopes) out.push_back(sc);
-  }
-};
-
 struct Gen {
   Unit& x;
   const dig::Kernel& img;   // the bound design: its expressions, instructions, storage slots
@@ -216,11 +64,15 @@ struct Gen {
   LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
   LLVMTypeRef stepTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
   LLVMValueRef stepFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
+  std::vector<uint8_t> staticCode;   // per code: a process the kernel runs without a thread (dig/plan.h): its event control is the end of a run
   uint32_t steppedOps[32] = {};
   uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
 
   Gen(Unit& u, const dig::Kernel& k) : x(u), img(k), ok(k.exprs.size(), -1) {
     vt = x.i64;
+    staticCode.assign(k.codes.size(), 0);
+    if (k.plan.on)
+      for (uint32_t i = 0; i < k.processes.size(); ++i) staticCode[k.processes[i].first] = k.plan.mode[i] != dig::Plan::Mode::Thread;
     auto decl = [&](const char* name, LLVMTypeRef ret, std::initializer_list<LLVMTypeRef> params, LLVMTypeRef& ty) {
       std::vector<LLVMTypeRef> p(params);
       ty = LLVMFunctionType(ret, p.data(), static_cast<unsigned>(p.size()), 0);
@@ -1037,6 +889,11 @@ struct Gen {
     for (uint32_t i = 0; i < n; ++i) {
       const dig::Instr& in = code.ins[i];
       LLVMPositionBuilderAtEnd(B(), bb[i]);
+      if (i == 0 && staticCode[k]) {
+        storePc(0);
+        ret(0);
+        continue;
+      }
       switch (in.op) {
         case dig::SOp::Delay: {
           const Expr& d = img.exprs[in.b];
@@ -1807,7 +1664,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   std::unordered_map<std::string, uint32_t> byKey;
   auto classify = [&](uint32_t id, bool isCode) {
     auto c = std::make_unique<Canon>(image);
-    c->key.push_back(isCode ? 'C' : 'X');
+    c->key.push_back(!isCode ? 'X' : g.staticCode[id] ? 'S' : 'C');
     if (isCode) c->code(id);
     else c->expr(id);
     auto [it, isNew] = byKey.try_emplace(c->key, static_cast<uint32_t>(groups.size()));
@@ -1835,7 +1692,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   bool anyShared = false, anySharedExpr = false;
   for (const Group& gr : groups) {
     if (gr.members.size() < 2) continue;
-    bool isCode = gr.canon->key[0] == 'C';
+    bool isCode = gr.canon->key[0] != 'X';
     if (!isCode && exprOff.empty()) exprOff.assign(image.exprs.size(), 0);
     for (uint32_t m : gr.members) {
       Canon c(image);
@@ -1893,8 +1750,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef blob = x.privateConstant(LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");
   LLVMValueRef codeTable = x.privateConstant(LLVMConstArray2(x.ptr, codes.data(), codes.size()), "vd_codes");
   LLVMValueRef exprTable = x.privateConstant(LLVMConstArray2(x.ptr, exprs.data(), exprs.size()), "vd_exprs");
-  LLVMValueRef progVals[] = {blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 6, 0);
+  LLVMValueRef progVals[] = {blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
+                             x.ci32(0), x.ci32(0), x.ci64(0), LLVMConstNull(x.ptr), LLVMConstNull(x.ptr), LLVMConstNull(x.ptr)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 12, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

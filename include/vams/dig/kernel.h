@@ -31,6 +31,7 @@
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
 #include "vams/dig/event_queue.h"
+#include "vams/dig/plan.h"
 #include "vams/elab/design.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
@@ -140,6 +141,7 @@ struct Instr {
 struct Code {
   std::vector<Instr> ins;
   std::vector<std::pair<uint32_t, uint32_t>> starts;   // (pc, statement node) where a statement begins: only with a VPI application (cbStmt)
+  std::vector<std::vector<uint32_t>> caseTables;   // of an unrolled copy only (unrollLoops): a Case's b is an index here, of [n, (item, target)...]
 };
 
 struct EventItem {
@@ -386,6 +388,14 @@ struct Event {
     TimingDelayed,// a = timing check; b = 0 reference, 1 data; lo = from * 4 + to; width = condition: a delayed signal's transition (15.5.1)
     VpiPut,       // a = scheduled vpi_put_value (digital_vpi.cpp)
     VpiMarker,    // nothing: makes a time slot exist for a VPI time callback
+    // the static schedule (dig/plan.h, planrun.cpp)
+    Sweep,        // the marked units of the combinational logic
+    EvalUnit,     // a = unit: one of the first Plan::queuedUnits
+    RunGroup,     // a = group: the clocked processes one edge woke
+    CommitGroup,  // a = group: their non-blocking writes (a compiled program)
+    RunMember,    // a = index in Plan::members: one of them, while the others have not started yet
+    RunExact,     // a = index in Plan::exact
+    Arm,          // a = process: it starts, and waits for its event control
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -424,12 +434,16 @@ struct vd_hot {
   uint8_t finished;                  // $finish, or a run-time error that ends the run
   Kernel* kernel;
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
+  uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
+  uint64_t* shadow;                  // ... the groups' non-blocking writes until their commit
+  uint32_t sweepDirty;               // ... a unit was marked
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
 typedef int32_t (*vd_code_fn)(vd_hot* h, Thread* th);
 // A narrow expression (at most 64 bits): its two planes into out[0], out[1].
 typedef void (*vd_narrow_fn)(vd_hot* h, uint64_t* out);
+typedef void (*vd_plan_fn)(vd_hot* h);
 struct vd_program {
   const char* image;
   uint64_t imageSize;
@@ -437,6 +451,12 @@ struct vd_program {
   const vd_code_fn* codes;     // per Code (null: interpreted)
   uint32_t numExprs;
   const vd_narrow_fn* exprs;   // per expression the compiler compiled on its own (continuous assignments, event controls); null elsewhere
+  // The static schedule (Plan) as code; null or 0: the kernel walks the tables.
+  uint32_t numSweeps, numGroups;
+  uint64_t shadowWords;
+  const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order
+  const vd_plan_fn* groupRun;     // per group: its processes, their non-blocking writes into vd_hot::shadow
+  const vd_plan_fn* groupCommit;  // per group: those writes into the storage
 };
 }
 
@@ -521,6 +541,7 @@ struct Kernel : elab::ExprEval {
   void watch(uint32_t obj, Watch w) {
     obj = rep(obj);
     if (watchers.size() <= obj) watchers.resize(objects.size());
+    if (plan.on && !elaborating && !plan.observed[obj]) [[unlikely]] planMissed(obj);
     watchers[obj].push_back(w);
   }
 
@@ -555,6 +576,30 @@ struct Kernel : elab::ExprEval {
   uint32_t callDepth = 0;
   bool elaborating = true;
 
+  // ---- the static schedule (dig/plan.h; planrun.cpp runs it) ----
+  Plan plan;
+  void buildPlan();             // plan.cpp: before start(); a program finds it in its image
+  struct PlanRun {
+    std::vector<uint64_t> dirty, armed, shadow;   // per unit of the sweep, a bit; the groups' shadow words
+    std::vector<uint8_t> memberArmed, queued, commitPending;   // per member; per target of a Sense; per group
+    std::vector<uint32_t> armedMembers;           // per group: how many of its processes wait
+    std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
+    std::vector<uint8_t> last;                    // per object with a Sense: bit 0 when last looked at
+    uint32_t unarmed = 0;                         // processes that have not started
+    bool sweepQueued = false, inSweep = false, generated = false;
+    Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
+  } planRun;
+  std::deque<Thread> planThread_;
+  void startPlan();
+  [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
+  void mark(uint32_t unit);
+  void requestSweep();
+  void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
+  void fire(uint32_t target);
+  void runBody(uint32_t code);
+  void runSweep();
+  void evalUnit(uint32_t unit);
+  void planEvent(const Event& ev);
   void initObject(uint32_t obj);
   void allocateStorage();   // a slot for every non-automatic declaration that has none (a compiled program's layout)
 
@@ -617,8 +662,8 @@ struct Kernel : elab::ExprEval {
   void assign(uint32_t lval, const Value& v);
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
   void writeReal(uint32_t obj, uint32_t elem, double r);
-  void changed(uint32_t obj);
-  void changedIn(uint32_t obj);   // changed(), for a variable that may be automatic
+  void changed(uint32_t obj, uint32_t elem = kNone32, uint64_t mask = ~uint64_t(0));   // element (kNone32: any) and bits that changed
+  void changedIn(uint32_t obj, uint32_t elem = kNone32, uint64_t mask = ~uint64_t(0));   // changed(), for a variable that may be automatic
   Frame* notifyFrame = nullptr;   // while an automatic variable's change is notified: its activation
   uint32_t notifyRoutine = 0;
   Value callFunction(uint32_t routine, uint32_t argList, uint32_t node);
@@ -645,7 +690,7 @@ struct Kernel : elab::ExprEval {
   void endThread(uint32_t tid);
   void registerWait(uint32_t tid, uint32_t eventControl);
   void registerCondWait(uint32_t tid, uint32_t cond);
-  void notify(uint32_t obj);
+  void notify(uint32_t obj, uint32_t elem = kNone32, uint64_t mask = ~uint64_t(0));
   void strengthChanged(uint32_t obj);
   void checkWaiter(uint32_t wid);
   void scheduleNba(const std::vector<Thread::NbaPart>& parts, const LogicVec& value, double real, uint64_t time);

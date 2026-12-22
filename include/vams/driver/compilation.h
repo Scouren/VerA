@@ -54,6 +54,7 @@ struct Compilation {
 
   int lastStage = -1;                       // index of the last stage that ran
   double stageMs[kNumStages] = {};
+  std::function<void(Stage, bool begin)> onStage;   // called as each stage begins and ends (vamsc-bench counts between them)
   std::string output;                       // dumps and --eval results
   TargetInfo target;                        // resolved when code is generated
   std::vector<std::string> objects;         // the relocatable objects of every codegen unit, in order

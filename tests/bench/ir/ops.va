@@ -1,0 +1,22 @@
+// A module heavy in analog operators: each is a call into the run-time library (vams_op_*).
+`include "disciplines.vams"
+module opsx(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real gain = 2.0;
+  parameter real tau = 1n from (0:inf);
+  real q1, q2, s1, s2, s3, s4, d1, y;
+  analog begin
+    q1 = idt(gain * V(a), 0.0);
+    q2 = idt(V(b) - V(c), 0.0);
+    s1 = slew(V(a), 1e9, -1e9);
+    s2 = slew(V(b), 2e9, -2e9);
+    s3 = slew(V(c) * gain, 1e8);
+    s4 = slew(V(a) - V(b), 5e8, -5e8);
+    d1 = absdelay(V(a), tau);
+    y = transition(V(b) > 0.5 ? 1.0 : 0.0, 0, 1n, 1n);
+    I(a, b) <+ 1m * q1 + 1u * s1 + 1u * s4 + 1n * y;
+    I(b, c) <+ 1m * q2 + 1u * s2 + 1u * d1;
+    I(c) <+ 1u * s3 + V(c) * 1m;
+  end
+endmodule

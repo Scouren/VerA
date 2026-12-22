@@ -1,0 +1,108 @@
+`include "disciplines.vams"
+`include "constants.vams"
+module mosx(d, g, s, b);
+  inout d, g, s, b;
+  electrical d, g, s, b, di, si;
+  parameter real w = 1u from (0:inf);
+  parameter real l = 100n from (0:inf);
+  parameter real vth0 = 0.4;
+  parameter real u0 = 0.04 from (0:inf);
+  parameter real tox = 2n from (0:inf);
+  parameter real rsd = 50 from (0:inf);
+  parameter real nfac = 1.3 from (1:inf);
+  parameter real lam = 0.05 from [0:inf);
+  parameter real cj = 1f from [0:inf);
+  parameter real theta = 0.2 from [0:inf);
+  parameter real gam = 0.3 from [0:inf);
+  parameter real phi = 0.8 from (0:inf);
+  parameter real k0 = 0.500;
+  parameter real k1 = 0.510;
+  parameter real k2 = 0.520;
+  parameter real k3 = 0.530;
+  parameter real k4 = 0.540;
+  parameter real k5 = 0.550;
+  parameter real k6 = 0.560;
+  parameter real k7 = 0.570;
+  parameter real k8 = 0.580;
+  parameter real k9 = 0.590;
+  real vgs, vds, vbs, vt, cox, beta, vth, vov, veff, vdsat, vdse, ids, qg, qd, qb, qs, t0, t1, t2, t3, acc, qacc;
+  analog begin
+    vt = $vt;
+    vgs = V(g, si);
+    vds = V(di, si);
+    vbs = V(b, si);
+    cox = 3.45e-11 / tox;
+    beta = u0 * cox * w / l;
+    t0 = sqrt(phi - 0.5 * (vbs - sqrt(vbs * vbs + 0.01)) + 1e-3);
+    vth = vth0 + gam * (t0 - sqrt(phi));
+    vov = vgs - vth;
+    veff = 2.0 * nfac * vt * ln(1.0 + exp(vov / (2.0 * nfac * vt)));
+    vdsat = veff / (1.0 + theta * veff);
+    vdse = vdsat - 0.5 * (vdsat - vds - 0.02 + sqrt((vdsat - vds - 0.02) * (vdsat - vds - 0.02) + 0.08 * vdsat));
+    ids = beta * (veff - 0.5 * vdse) * vdse * (1.0 + lam * vds) / (1.0 + theta * veff);
+    acc = 0.0;
+    qacc = 0.0;
+    t1 = k0 * tanh((vgs - vth) * 1.0) * exp(-vdse / (vt * 10.0));
+    t2 = pow(1.0 + veff * veff, 0.25) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k1 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k1;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k2 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.2) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t3 = atan(k3 * vov) * cosh(0.1 * vdse) / (1.0 + abs(vds) * 0.8);
+    t2 = t3 * ln(1.0 + exp(vgs - 0.36)) * 1e-1;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = k4 * tanh((vgs - vth) * 1.4) * exp(-vdse / (vt * 14.0));
+    t2 = pow(1.0 + veff * veff, 0.29) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = sqrt(1.0 + k5 * vds * vds) / (1.0 + exp(-(vov - 0.25) / vt));
+    if (vds > 0.5)
+      t2 = t1 * (vds - 0.5) * k5;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k6 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 1.0) + min(veff, 1.6) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t3 = atan(k7 * vov) * cosh(0.1 * vdse) / (1.0 + abs(vds) * 0.8);
+    t2 = t3 * ln(1.0 + exp(vgs - 0.44)) * 1e-1;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k8 * tanh((vgs - vth) * 1.3) * exp(-vdse / (vt * 11.0));
+    t2 = pow(1.0 + veff * veff, 0.33) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = sqrt(1.0 + k9 * vds * vds) / (1.0 + exp(-(vov - 0.00) / vt));
+    if (vds > 0.3)
+      t2 = t1 * (vds - 0.3) * k9;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    ids = ids + acc;
+    qg = cox * w * l * (vgs - vth - 0.5 * vdse) + qacc;
+    qb = -cox * w * l * gam * t0;
+    qd = -0.4 * (qg + qb);
+    qs = -0.6 * (qg + qb);
+    I(di, si) <+ ids;
+    I(d, di) <+ V(d, di) / rsd;
+    I(s, si) <+ V(s, si) / rsd;
+    I(g, si) <+ ddt(qg);
+    I(di, si) <+ ddt(qd);
+    I(b, si) <+ ddt(qb);
+    I(b, di) <+ 1e-14 * (exp(V(b, di) / vt) - 1.0) + ddt(cj * V(b, di));
+    I(b, si) <+ 1e-14 * (exp(V(b, si) / vt) - 1.0) + ddt(cj * V(b, si));
+  end
+endmodule

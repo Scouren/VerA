@@ -56,6 +56,7 @@ class Flattener {
   std::vector<TokenPatch>* patches_ = nullptr;
   uint32_t top_ = 0;
   std::string topPath_;
+  elab::ObjectsByScope objectsOf_;
 
   // Port binding: a child's port net is the net its parent connects to it.
   struct Alias {
@@ -574,8 +575,8 @@ class Flattener {
     // A paramset variable of the same name hides the module's own from outside only (LRM
     // 6.4.3): inside the module the name is the module's declaration.
     if (e.kind == elab::Entity::Object && found != kNone32 && d.objects[e.id].scope != found && d.scopes[found].kind == elab::ScopeKind::Module)
-      for (uint32_t o = 0; o < d.objects.size(); ++o)
-        if (d.objects[o].scope == found && d.objects[o].name == s) {
+      for (uint32_t o : objectsOf_.of(found))
+        if (d.objects[o].name == s) {
           e.id = o;
           break;
         }
@@ -586,6 +587,7 @@ class Flattener {
     }
     replaceToken(tok, entityEmitter(e, found, s));
   }
+  std::unordered_map<uint32_t, uint32_t> psModuleOf_;   // paramset scope -> the module instance it leads to
   uint32_t psModule_ = kNone32;   // walking a paramset's statements: the module instance (`.name`)
   std::multiset<uint32_t> liveGenvars_;   // genvars that index an analog `for` being collected
   // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
@@ -625,8 +627,8 @@ class Flattener {
         if (uint32_t tok = ast.mainToken(n); psModule_ != kNone32 && tok > 0 && ts.kind(tok - 1) == TK::Dot) {   // `.gm`: the module's output variable (LRM 6.4.1)
           Symbol s = el.tokSym(tok);
           uint32_t obj = kNone32;
-          for (uint32_t o = 0; o < d.objects.size() && obj == kNone32; ++o)
-            if (d.objects[o].scope == psModule_ && d.objects[o].name == s && d.objects[o].kind != elab::ObjKind::Net) obj = o;
+          for (uint32_t o : objectsOf_.of(psModule_))
+            if (obj == kNone32 && d.objects[o].name == s && d.objects[o].kind != elab::ObjKind::Net) obj = o;
           if (obj == kNone32) {
             rule(node, "`." + std::string(c.strings.str(s)) + "` names no variable of the module `" + std::string(c.strings.str(d.scopes[psModule_].moduleName)) + "` (LRM 6.4.1)");
             return;
@@ -2514,9 +2516,9 @@ void Flattener::netDecl(uint32_t obj, uint32_t locTok) {
 // The nets a scope declares that are nets of their own (not a child's port).
 void Flattener::netsOfScope(uint32_t scope) {
   bool topModule = scope == top_;
-  for (uint32_t o = 0; o < d.objects.size(); ++o) {
+  for (uint32_t o : objectsOf_.of(scope)) {
     const elab::Decl& decl = d.objects[o];
-    if (decl.scope != scope || decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32 || elems_.count(o)) continue;
+    if (decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32 || elems_.count(o)) continue;
     uint32_t loc = decl.declTok ? decl.declTok : ast.mainToken(NodeId(decl.node));
     if (topModule && ansiPorts_.count(o)) {
       push(decl.dir == elab::PortDir::Input ? TK::KwInput : decl.dir == elab::PortDir::Output ? TK::KwOutput : TK::KwInout, loc);
@@ -2867,9 +2869,8 @@ void Flattener::walkParamset(uint32_t scope, Pass pass) {
     }
   }
   if (pass != Pass::Behaviour || stmts.empty()) return;
-  psModule_ = kNone32;   // the module instance the paramset leads to
-  for (const auto& [child, chain] : el.paramsetChain)
-    if (std::ranges::contains(chain, scope)) psModule_ = child;
+  auto leadsTo = psModuleOf_.find(scope);
+  psModule_ = leadsTo != psModuleOf_.end() ? leadsTo->second : kNone32;
   uint32_t loc = ast.mainToken(p);
   push(TK::KwAnalog, loc);
   push(TK::KwBegin, loc);
@@ -2950,6 +2951,9 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     if (sc.kind == elab::ScopeKind::GenBlock) byDef_[(uint64_t(sc.parent) << 32) | sc.defNode].push_back(s);
     if (sc.kind == elab::ScopeKind::Module && sc.instNode) byInst_[(uint64_t(sc.parent) << 32) | sc.instNode].push_back(s);
   }
+  objectsOf_ = elab::ObjectsByScope(d);
+  for (const auto& [child, chain] : el.paramsetChain)
+    for (uint32_t ps : chain) psModuleOf_[ps] = child;
   primitiveAttributes();
   for (uint32_t o = 0; o < d.objects.size(); ++o)
     if (d.objects[o].kind != elab::ObjKind::Net && !inRoutine(d.objects[o].scope)) declByTok_[(uint64_t(d.objects[o].scope) << 32) | d.objects[o].declTok] = o;

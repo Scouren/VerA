@@ -352,3 +352,17 @@ TEST(a_burst_of_builds_does_not_outgrow_the_cache) {   // the hourly prune comes
   for (const fs::path& p : filesIn(d.path)) bytes += p.filename() == "stamp" ? 0 : fs::file_size(p);
   CHECK(bytes <= (11u << 20));
 }
+
+TEST(small_builds_count_towards_the_prune_too) {   // each writes less than the 64 KiB unit of the stamp
+  Dir d;
+  std::string why;
+  const std::string blob(40 << 10, 'y');
+  for (int run = 0; run < 300; ++run) {   // 12 MiB in all, a limit of 4 MiB
+    auto cache = ObjectCache::open({.enabled = true, .dir = d / "c", .maxBytes = 4u << 20}, why);
+    std::string own = blob + std::to_string(run);
+    cache->put(Kind::Module, hashOf(own), own);
+  }
+  uint64_t bytes = 0;
+  for (const fs::path& p : filesIn(d.path)) bytes += p.filename() == "stamp" ? 0 : fs::file_size(p);
+  CHECK(bytes <= (6u << 20));
+}

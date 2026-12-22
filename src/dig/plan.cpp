@@ -1,0 +1,986 @@
+// The static schedule (dig/plan.h): Kernel::buildPlan decides which processes and
+// continuous assignments need no thread, waiter or event of their own, and in which order
+// the combinational ones are evaluated.
+//
+// The conditions are the ones under which nobody can tell the plan from the event queue
+// (every one is checked here, on the bound tables, before anything runs):
+//
+//   assignment in the sweep   no delay, plain net, one strong driver per bit, at most 64 bits, no real
+//   `always` in the sweep     woken by any change of everything it reads; forward jumps only; blocking
+//                             writes of variables that nothing else writes, none read before it is
+//                             written: running it once more or once less cannot show
+//   `always` in a group       woken by edges of whole variables; forward jumps only; non-blocking writes
+//                             of variables no other such process writes the same bits of, blocking ones
+//                             only of variables nothing else reads
+//   both                      a variable whose every change somebody waits for is written at most once per
+//                             run (r <= 0; r <= 1 is two changes to `@(r)`)
+//   exact                     any other `always @(...)` on whole variables that cannot suspend
+//
+// Designs with force/assign, SDF annotation, $dumpports, driver access functions or a VPI
+// application (they look at drivers and threads) have no plan.
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+
+#include "vams/dig/canon.h"
+#include "vams/dig/kernel.h"
+
+namespace vams::dig {
+namespace {
+
+constexpr uint32_t kAny = kNone32;   // any element of an array
+
+struct Bits {   // bits of one element (or of any: kAny) of an object
+  uint32_t obj, elem;
+  uint64_t mask;
+};
+uint64_t maskOf(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1; }
+bool overlap(const Bits& x, const Bits& y) { return x.obj == y.obj && (x.elem == y.elem || x.elem == kAny || y.elem == kAny) && (x.mask & y.mask); }
+
+struct Write {
+  Bits to;
+  uint32_t pc;
+  bool nba;
+  bool exactBits;   // a constant place: these bits are written, not some of them
+};
+struct Body {
+  std::vector<Write> writes;
+  std::vector<std::pair<uint32_t, Bits>> reads;   // (pc, what)
+};
+
+struct Planner {
+  Kernel& k;
+  Plan& p;
+  std::vector<int8_t> known;   // per expression: fusable (1), not (0), not asked (-1)
+
+  explicit Planner(Kernel& kernel) : k(kernel), p(kernel.plan), known(kernel.exprs.size(), -1) {}
+
+  // ---- expressions: values of at most 64 bits of static vectors, no calls ----
+  bool cell(uint32_t o) const {
+    const Object& d = k.objects[o];
+    return !d.isAuto && (d.kind == ObjKind::Net || d.kind == ObjKind::Var) && d.width >= 1 && d.width <= 64;
+  }
+  bool fusable(uint32_t id) {
+    if (known[id] < 0) {
+      known[id] = 0;
+      known[id] = decide(id);
+    }
+    return known[id];
+  }
+  bool index(uint32_t id) { return fusable(id) && (k.exprs[id].isSigned() || k.exprs[id].width < 64); }
+  bool decide(uint32_t id) {
+    const Expr e = k.exprs[id];
+    if (e.isReal() || e.width < 1 || e.width > 64) return false;
+    switch (e.op) {
+      case EOp::Const: return true;
+      case EOp::Read: {
+        uint32_t o = k.rep(e.a);
+        return cell(o) && k.objects[o].dims.empty() && k.objects[o].width == e.width;
+      }
+      case EOp::ReadElem: {
+        uint32_t o = k.rep(e.a), n = k.extra[e.b];
+        if (!cell(o) || k.objects[o].width != e.width || k.objects[o].dims.size() != n) return false;
+        for (uint32_t i = 0; i < n; ++i)
+          if (!index(k.extra[e.b + 1 + i])) return false;
+        return true;
+      }
+      case EOp::BitSel:
+      case EOp::IdxPartSel: return fusable(e.a) && index(e.b);
+      case EOp::PartSel:
+      case EOp::Neg:
+      case EOp::BitNot:
+      case EOp::LogNot:
+      case EOp::RedAnd:
+      case EOp::RedNand:
+      case EOp::RedOr:
+      case EOp::RedNor:
+      case EOp::RedXor:
+      case EOp::RedXnor:
+      case EOp::Resize: return fusable(e.a);
+      case EOp::Repl: return fusable(e.b);
+      case EOp::Concat:
+        for (uint32_t i = 0; i < k.extra[e.a]; ++i)
+          if (!fusable(k.extra[e.a + 1 + i])) return false;
+        return true;
+      case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod:
+      case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr:
+      case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return fusable(e.a) && fusable(e.b);
+      case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
+        return e.c != 2 && fusable(e.a) && fusable(e.b);
+      case EOp::Cond: return fusable(e.a) && fusable(e.b) && fusable(e.c);
+      case EOp::SysCall: {
+        auto s = static_cast<Sys>(e.a);
+        return (s == Sys::Signed || s == Sys::Unsigned) && k.extra[e.b] == 1 && k.exprs[k.extra[e.b + 1]].op != EOp::Empty && fusable(k.extra[e.b + 1]);
+      }
+      default: return false;
+    }
+  }
+  // The value of an index that reads nothing. `constant`: it reads nothing.
+  bool constIndex(uint32_t id, elab::I128& v, bool& constant) {
+    std::vector<uint32_t> objs;
+    k.collectReads(id, objs);
+    constant = objs.empty();
+    return constant && k.evalIndex(id, v);
+  }
+  bool constElem(uint32_t o, uint32_t indexList, uint32_t& elem, bool& constant) {   // false: no such element
+    constant = true;
+    for (uint32_t i = 0; i < k.extra[indexList] && constant; ++i) {
+      std::vector<uint32_t> objs;
+      k.collectReads(k.extra[indexList + 1 + i], objs);
+      constant = objs.empty();
+    }
+    return constant && k.elemIndex(k.objects[o], indexList, elem);
+  }
+  // The bits of storage `id` reads, when only `mask` of its value matters.
+  void reads(uint32_t id, uint64_t mask, std::vector<Bits>& out) {
+    const Expr e = k.exprs[id];
+    auto all = [&](uint32_t c) { reads(c, maskOf(k.exprs[c].width), out); };
+    auto direct = [&](uint32_t c) { return k.exprs[c].op == EOp::Read || k.exprs[c].op == EOp::ReadElem; };
+    switch (e.op) {
+      case EOp::Const:
+      case EOp::Scope:
+      case EOp::Empty: return;
+      case EOp::Read: {
+        uint32_t o = k.rep(e.a);
+        if (mask) out.push_back(Bits{o, 0, mask});
+        return;
+      }
+      case EOp::ReadElem: {
+        uint32_t o = k.rep(e.a), elem = 0;
+        bool constant = false;
+        bool good = constElem(o, e.b, elem, constant);
+        if (constant && !good) return;   // always x
+        if (mask) out.push_back(Bits{o, good ? elem : kAny, mask});
+        if (!constant)
+          for (uint32_t i = 0; i < k.extra[e.b]; ++i) all(k.extra[e.b + 1 + i]);
+        return;
+      }
+      case EOp::PartSel: {
+        int64_t lo = static_cast<int32_t>(e.b);
+        if (!direct(e.a)) return all(e.a);
+        uint64_t m = mask & maskOf(e.width);
+        m = lo >= 64 || lo <= -64 ? 0 : lo >= 0 ? m << lo : m >> -lo;
+        return reads(e.a, m & maskOf(k.exprs[e.a].width), out);
+      }
+      case EOp::BitSel: {
+        elab::I128 v = 0;
+        bool constant = false;
+        bool good = constIndex(e.b, v, constant);
+        if (!constant || !direct(e.a)) return all(e.a), all(e.b);
+        if (!good) return;
+        int64_t at = elab::dimAt(k.extra, e.c).offset(v);
+        if (at >= 0 && at < 64) reads(e.a, uint64_t(1) << at, out);
+        return;
+      }
+      case EOp::Concat:
+        for (uint32_t i = 0; i < k.extra[e.a]; ++i) all(k.extra[e.a + 1 + i]);
+        return;
+      case EOp::SysCall:
+        for (uint32_t i = 0; i < k.extra[e.b]; ++i) all(k.extra[e.b + 1 + i]);
+        return;
+      case EOp::Repl: return all(e.b);
+      case EOp::Cond: all(e.c); [[fallthrough]];
+      case EOp::IdxPartSel: case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::BitAnd: case EOp::BitOr:
+      case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr: case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr:
+      case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
+        all(e.a), all(e.b);
+        return;
+      default: return all(e.a);   // the unary operators
+    }
+  }
+
+  // ---- bodies ----
+  bool target(uint32_t lval, uint32_t pc, bool nba, Body& b) {
+    const LVal l = k.lvals[lval];
+    if (l.op == LOp::Concat) {
+      if (l.width > 64) return false;
+      for (uint32_t i = 0; i < k.extra[l.a]; ++i)
+        if (!target(k.extra[l.a + 1 + i], pc, nba, b)) return false;
+      return true;
+    }
+    if (l.isReal || l.obj == kNone32) return false;
+    uint32_t o = k.rep(l.obj);
+    const Object& d = k.objects[o];
+    if (!cell(o) || d.kind != ObjKind::Var) return false;
+    Write w{Bits{o, 0, 0}, pc, nba, true};
+    auto readIdx = [&](uint32_t e) {
+      std::vector<Bits> r;
+      reads(e, maskOf(k.exprs[e].width), r);
+      for (const Bits& x : r) b.reads.emplace_back(pc, x);
+    };
+    if (l.index != kNone32) {
+      if (!nba) return false;   // a blocking write of a memory word: in order with every reader
+      if (k.extra[l.index] != d.dims.size()) return false;
+      for (uint32_t i = 0; i < k.extra[l.index]; ++i)
+        if (!index(k.extra[l.index + 1 + i])) return false;
+      bool constant = false;
+      if (!constElem(o, l.index, w.to.elem, constant)) {
+        if (constant) return false;
+        w.to.elem = kAny;
+        w.exactBits = false;
+        for (uint32_t i = 0; i < k.extra[l.index]; ++i) readIdx(k.extra[l.index + 1 + i]);
+      }
+    } else if (!d.dims.empty()) {
+      return false;
+    }
+    switch (l.op) {
+      case LOp::Whole:
+      case LOp::Elem:
+        if (l.width != d.width) return false;
+        w.to.mask = maskOf(d.width);
+        break;
+      case LOp::Part: {
+        int64_t lo = static_cast<int32_t>(l.a);
+        if (lo < 0 || lo + l.width > d.width) return false;
+        w.to.mask = maskOf(l.width) << lo;
+        break;
+      }
+      case LOp::Bit:
+      case LOp::IdxPart: {
+        if (!index(l.a)) return false;
+        elab::I128 v = 0;
+        bool constant = false;
+        bool good = constIndex(l.a, v, constant);
+        if (constant) {
+          int64_t lo = !good ? -1 : l.op == LOp::Bit ? d.range.offset(v) : d.range.indexedLow(v, l.width, l.b != 0);
+          if (lo < 0 || lo + l.width > d.width) return false;
+          w.to.mask = maskOf(l.width) << lo;
+        } else {
+          w.to.mask = maskOf(d.width);
+          w.exactBits = false;
+          readIdx(l.a);
+        }
+        break;
+      }
+      default: return false;
+    }
+    b.writes.push_back(w);
+    return true;
+  }
+  // The body of `always @(...) body` (unrolled): instructions 1 .. n - 2, forward jumps, values the plan can hold.
+  bool body(const Code& c, Body& b) {
+    const uint32_t last = static_cast<uint32_t>(c.ins.size() - 1);
+    auto read = [&](uint32_t e, uint32_t pc) {
+      if (!fusable(e)) return false;
+      std::vector<Bits> r;
+      reads(e, maskOf(k.exprs[e].width), r);
+      for (const Bits& x : r) b.reads.emplace_back(pc, x);
+      return true;
+    };
+    for (uint32_t pc = 1; pc < last; ++pc) {
+      const Instr& in = c.ins[pc];
+      auto forward = [&](uint32_t to) { return to > pc && to <= last; };
+      switch (in.op) {
+        case SOp::Assign:
+          if (!read(in.b, pc) || !target(in.a, pc, false, b)) return false;
+          break;
+        case SOp::AssignNB:
+          if (in.c != kNone32 || !read(in.b, pc) || !target(in.a, pc, true, b)) return false;
+          break;
+        case SOp::JumpIfNot:
+          if (!forward(in.a) || !read(in.b, pc)) return false;
+          break;
+        case SOp::Jump:
+          if ((in.flags & 1) || !forward(in.a)) return false;
+          break;
+        case SOp::Case: {
+          if (!read(in.a, pc) || !forward(in.c)) return false;
+          const std::vector<uint32_t>& items = c.caseTables[in.b];
+          for (uint32_t i = 0; i < items[0]; i += 2)
+            if (!read(items[1 + i], pc) || k.exprs[items[1 + i]].width != k.exprs[in.a].width || !forward(items[2 + i])) return false;
+          break;
+        }
+        case SOp::ScopeEnter:
+        case SOp::ScopeLeave: break;
+        default: return false;
+      }
+    }
+    return true;
+  }
+  template <class Fn>
+  void successors(const Code& c, uint32_t pc, Fn&& to) {
+    const Instr& in = c.ins[pc];
+    switch (in.op) {
+      case SOp::Jump: to(in.a); break;
+      case SOp::JumpIfNot: to(pc + 1), to(in.a); break;
+      case SOp::Case:
+        for (uint32_t i = 0; i < c.caseTables[in.b][0]; i += 2) to(c.caseTables[in.b][2 + i]);
+        to(in.c);
+        break;
+      default: to(pc + 1);
+    }
+  }
+  // No path writes an observed variable twice, and every path writes the observed ones in
+  // one order (that of their first statement): what `@(r)` sees is then the same whether the
+  // writes are applied as they come or at the end.
+  bool onceInOrder(const Code& c, const Body& b) {
+    std::vector<uint32_t> rank;   // observed objects by first write
+    for (const Write& w : b.writes)
+      if (p.observed[w.to.obj] && std::find(rank.begin(), rank.end(), w.to.obj) == rank.end()) rank.push_back(w.to.obj);
+    if (rank.empty()) return true;
+    std::vector<uint32_t> done(c.ins.size(), 0);   // the highest rank (+ 1) written on a path to here
+    for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
+      for (const Write& w : b.writes) {
+        if (w.pc != pc || !p.observed[w.to.obj]) continue;
+        uint32_t r = static_cast<uint32_t>(std::find(rank.begin(), rank.end(), w.to.obj) - rank.begin()) + 1;
+        if (r <= done[pc]) return false;
+        done[pc] = r;
+      }
+      successors(c, pc, [&](uint32_t to) { done[to] = std::max(done[to], done[pc]); });
+    }
+    return true;
+  }
+  // Nothing the body writes (or only `obj`) is read before every path to the read has written it.
+  // `latch`: a path to the end leaves some of it unwritten.
+  bool writesFirst(const Code& c, const Body& b, uint32_t obj = kNone32, bool* latch = nullptr) {
+    std::vector<uint32_t> own;
+    for (const Write& w : b.writes)
+      if (std::find(own.begin(), own.end(), w.to.obj) == own.end()) own.push_back(w.to.obj);
+    const size_t n = own.size();
+    std::vector<uint64_t> def(c.ins.size() * n, ~uint64_t(0));
+    std::fill_n(def.begin() + static_cast<ptrdiff_t>(n), n, 0);   // pc 1
+    std::vector<uint8_t> reached(c.ins.size(), 0);
+    reached[1] = 1;
+    for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
+      if (!reached[pc]) continue;
+      for (auto& [at, r] : b.reads) {
+        if (at != pc || (obj != kNone32 && r.obj != obj)) continue;
+        auto it = std::find(own.begin(), own.end(), r.obj);
+        if (it != own.end() && (r.mask & ~def[pc * n + static_cast<size_t>(it - own.begin())])) return false;
+      }
+      std::vector<uint64_t> after(def.begin() + static_cast<ptrdiff_t>(pc * n), def.begin() + static_cast<ptrdiff_t>((pc + 1) * n));
+      for (const Write& w : b.writes)
+        if (w.pc == pc && w.exactBits) after[static_cast<size_t>(std::find(own.begin(), own.end(), w.to.obj) - own.begin())] |= w.to.mask;
+      successors(c, pc, [&](uint32_t to) {
+        reached[to] = 1;
+        for (size_t i = 0; i < n; ++i) def[to * n + i] &= after[i];
+      });
+    }
+    if (latch)
+      for (size_t i = 0; i < n; ++i) *latch = *latch || (maskOf(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
+    return true;
+  }
+  // A body that runs to its end whatever happens: no timing control, no task call.
+  bool runsThrough(const Code& c) {
+    for (size_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
+      const Instr& in = c.ins[pc];
+      switch (in.op) {
+        case SOp::Assign: case SOp::Eval: case SOp::AssignTemp: case SOp::Jump: case SOp::JumpIfNot: case SOp::Case:
+        case SOp::RepeatBegin: case SOp::RepeatTest: case SOp::ScopeEnter: case SOp::ScopeLeave: case SOp::Trigger: break;
+        case SOp::AssignNB:
+          if (in.c != kNone32 && k.extra[in.c + 1] != 1) return false;
+          break;
+        case SOp::SysTask:
+          if (in.a & kUserSys) return false;
+          break;
+        default: return false;
+      }
+    }
+    return true;
+  }
+
+  bool possible() {
+    const char* e = std::getenv("VAMSC_DIG_PLAN");
+    if (e && e[0] == '0') return false;
+    if (k.vpiOn || !k.driverUpdates.empty() || !k.segregated.empty() || !k.accessOf.empty()) return false;
+    for (uint8_t c : k.connectScope)
+      if (c) return false;
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins) {
+        if (in.op == SOp::Force || in.op == SOp::Release || in.op == SOp::ProcAssign || in.op == SOp::Deassign) return false;
+        if (in.op == SOp::SysTask && !(in.a & kUserSys) && (static_cast<Sys>(in.a) == Sys::SdfAnnotate || static_cast<Sys>(in.a) == Sys::Dumpports)) return false;
+      }
+    for (const Expr& x : k.exprs)
+      if (x.op == EOp::SysCall && ((x.a & kUserSys) || (x.a >= static_cast<uint32_t>(Sys::DriverCount) && x.a < static_cast<uint32_t>(Sys::Count)))) return false;
+    return true;
+  }
+
+  // A logic gate without delay and with the default strengths is a continuous assignment of
+  // its function (7.2, 7.3: a z input reads as x, which the bitwise operators do too).
+  void lowerGates() {
+    std::vector<uint32_t> now(k.gates.size(), kNone32);
+    uint32_t kept = 0;
+    auto add = [&](EOp op, uint32_t a, uint32_t b, uint32_t node) {
+      Expr e;
+      e.op = op, e.width = 1, e.a = a, e.b = b, e.node = node;
+      k.exprs.push_back(e);
+      return static_cast<uint32_t>(k.exprs.size() - 1);
+    };
+    std::vector<Gate> rest;
+    for (uint32_t i = 0; i < k.gates.size(); ++i) {
+      Gate& g = k.gates[i];
+      bool logic = g.kind <= GateKind::Not && g.delays == 0 && g.str0 == 6 && g.str1 == 6 && g.outputs.size() == g.outDrivers.size() && !g.inputs.empty();
+      for (uint32_t e : g.inputs) logic = logic && k.exprs[e].width == 1;
+      if (!logic) {
+        now[i] = kept++;
+        rest.push_back(std::move(g));
+        continue;
+      }
+      bool one = g.kind == GateKind::Buf || g.kind == GateKind::Not;
+      EOp op = g.kind == GateKind::And || g.kind == GateKind::Nand ? EOp::BitAnd : g.kind == GateKind::Or || g.kind == GateKind::Nor ? EOp::BitOr : EOp::BitXor;
+      bool inverted = g.kind == GateKind::Nand || g.kind == GateKind::Nor || g.kind == GateKind::Xnor || g.kind == GateKind::Not;
+      uint32_t e = g.inputs[0];
+      for (size_t n = 1; n < g.inputs.size() && !one; ++n) e = add(op, e, g.inputs[n], g.node);
+      if (inverted) e = add(EOp::BitNot, e, 0, g.node);
+      else if (one || g.inputs.size() == 1) e = add(EOp::BitNot, add(EOp::BitNot, e, 0, g.node), 0, g.node);
+      for (size_t o = 0; o < g.outputs.size(); ++o) {
+        ContAssign a;
+        a.lval = g.outputs[o], a.expr = e, a.scope = g.scope, a.node = g.node;
+        a.drivers.push_back(g.outDrivers[o]);
+        const uint32_t id = static_cast<uint32_t>(k.assigns.size());
+        k.assigns.push_back(std::move(a));
+        std::vector<uint32_t> objs;
+        k.collectReads(e, objs);
+        std::sort(objs.begin(), objs.end());
+        objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+        for (uint32_t r : objs) k.watch(r, Watch{Watch::Assign, id});
+      }
+    }
+    const bool all = rest.size() == k.gates.size();
+    k.gates = std::move(rest);
+    if (all) return;
+    for (std::vector<Watch>& ws : k.watchers) {
+      std::erase_if(ws, [&](const Watch& w) { return w.kind == Watch::Gate && now[w.id] == kNone32; });
+      for (Watch& w : ws)
+        if (w.kind == Watch::Gate) w.id = now[w.id];
+    }
+  }
+
+  // ---- the plan ----
+  std::vector<Body> bodies;              // per process that has one
+  std::vector<Code> flat;                // ... its code with the loops written out
+  std::vector<uint8_t> latches;          // a process of the sweep that may keep an old value
+  std::vector<std::vector<Bits>> assignReads, assignWrites;
+
+  bool assignOk(uint32_t id) {
+    const ContAssign& a = k.assigns[id];
+    if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !k.portPaths.empty())) return false;
+    if (k.lvals[a.lval].width > 64 || !fusable(a.expr)) return false;
+    for (uint32_t d : a.drivers) {
+      const Driver& dr = k.drivers[d];
+      if (dr.obj == kNone32 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty() || dr.lo < 0) return false;
+      uint32_t o = k.rep(dr.obj);
+      const Object& t = k.objects[o];
+      bool plain = t.net == NetType::Wire || t.net == NetType::Tri || t.net == NetType::Uwire || t.net == NetType::None;
+      if (t.kind != ObjKind::Net || !plain || !cell(o) || dr.elem >= t.count || uint64_t(dr.lo) + dr.width > t.width || k.netDelays.count(o)) return false;
+      if (o < k.objSwitches.size() && !k.objSwitches[o].empty()) return false;
+    }
+    return true;
+  }
+
+  // Every variable the statements of `c` read.
+  void markReads(const Code& c, std::vector<uint8_t>& read, bool skip) {
+    if (skip) return;
+    std::vector<uint32_t> objs;
+    for (const Instr& in : c.ins) {
+      switch (in.op) {
+        case SOp::Case:
+          k.collectReads(in.a, objs);
+          for (uint32_t i = 0; i < k.extra[in.b]; i += 2) k.collectReads(k.extra[in.b + 1 + i], objs);
+          break;
+        case SOp::Assign: case SOp::AssignNB: case SOp::Eval: case SOp::JumpIfNot: case SOp::RepeatBegin: case SOp::Delay: case SOp::WaitCond:
+          k.collectReads(in.b, objs);
+          break;
+        case SOp::SysTask:
+          for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+          break;
+        case SOp::CallTask:
+          for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 2 + 2 * i], objs);
+          break;
+        default: break;
+      }
+    }
+    for (uint32_t o : objs) read[k.rep(o)] = 1;
+  }
+
+  void build() {
+    p = Plan();
+    if (!possible()) return;
+    const uint32_t nObj = static_cast<uint32_t>(k.objects.size()), nProc = static_cast<uint32_t>(k.processes.size());
+    k.watchers.resize(nObj);
+    lowerGates();
+    known.assign(k.exprs.size(), -1);
+    // Assignments: every driver of an element they drive is one of them, no bit twice.
+    p.swept.assign(k.assigns.size(), 0);
+    assignReads.resize(k.assigns.size()), assignWrites.resize(k.assigns.size());
+    std::vector<uint32_t> ownerOf(k.drivers.size(), kNone32);
+    for (uint32_t i = 0; i < k.assigns.size(); ++i) {
+      for (uint32_t d : k.assigns[i].drivers) ownerOf[d] = i;
+      p.swept[i] = assignOk(i);
+    }
+    for (bool again = true; again;) {
+      again = false;
+      for (uint32_t o = 0; o < nObj && o < k.objDrivers.size(); ++o) {
+        const std::vector<uint32_t>& ds = k.objDrivers[o];
+        if (ds.empty()) continue;
+        std::map<uint32_t, std::pair<uint64_t, bool>> elems;   // element -> bits driven, all well
+        for (uint32_t d : ds) {
+          const Driver& dr = k.drivers[d];
+          auto [it, isNew] = elems.try_emplace(dr.elem, 0, true);
+          bool in = ownerOf[d] != kNone32 && p.swept[ownerOf[d]];
+          uint64_t m = in ? maskOf(dr.width) << dr.lo : 0;
+          if (!in || (it->second.first & m)) it->second.second = false;
+          it->second.first |= m;
+        }
+        for (uint32_t d : ds)
+          if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]] && !elems[k.drivers[d].elem].second) p.swept[ownerOf[d]] = 0, again = true;
+      }
+    }
+    for (uint32_t i = 0; i < k.assigns.size(); ++i) {
+      if (!p.swept[i]) continue;
+      const ContAssign& a = k.assigns[i];
+      reads(a.expr, maskOf(k.exprs[a.expr].width), assignReads[i]);
+      for (uint32_t d : a.drivers) {
+        const Driver& dr = k.drivers[d];
+        assignWrites[i].push_back(Bits{k.rep(dr.obj), dr.elem, maskOf(dr.width) << dr.lo});
+      }
+    }
+
+    // Processes: what their form allows; then what the rest of the design leaves of it.
+    p.mode.assign(nProc, Plan::Mode::Thread);
+    bodies.resize(nProc), flat.resize(nProc), latches.assign(nProc, 0);
+    std::vector<std::vector<std::pair<uint32_t, uint8_t>>> sense(nProc);   // (object, edge)
+    for (uint32_t i = 0; i < nProc; ++i) {
+      if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
+      const Code& c = k.codes[k.processes[i].first];
+      if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
+      const EventControl& ec = k.eventControls[c.ins[0].a];
+      bool whole = !ec.items.empty(), edges = true, levels = true;
+      for (const EventItem& it : ec.items) {
+        const Expr& x = k.exprs[it.expr];
+        if (x.op != EOp::Read) {
+          whole = false;
+          break;
+        }
+        uint32_t o = k.rep(x.a);
+        const Object& d = k.objects[o];
+        if (d.isAuto || (it.edge != 4 && (!d.dims.empty() || d.kind == ObjKind::Real))) whole = false;
+        bool edge = it.edge == 1 || it.edge == 2;
+        edges = edges && edge, levels = levels && !edge;
+        std::pair<uint32_t, uint8_t> s{o, edge ? it.edge : uint8_t(0)};
+        if (std::find(sense[i].begin(), sense[i].end(), s) == sense[i].end()) sense[i].push_back(s);
+      }
+      if (!whole || !runsThrough(c)) continue;
+      p.mode[i] = Plan::Mode::Exact;
+      if (!unrollLoops(k, c, flat[i]) || !body(flat[i], bodies[i])) {
+        bodies[i] = Body();
+        continue;
+      }
+      if (edges) {
+        p.mode[i] = Plan::Mode::Group;
+      } else if (levels) {
+        bool latch = false, fits = writesFirst(flat[i], bodies[i], kNone32, &latch);
+        latches[i] = latch;
+        for (const Write& w : bodies[i].writes) fits = fits && !w.nba;
+        for (auto& [pc, r] : bodies[i].reads) {   // the list names everything it reads
+          bool named = false;
+          for (auto& [o, e] : sense[i]) named = named || o == r.obj;
+          for (const Write& w : bodies[i].writes) named = named || w.to.obj == r.obj;
+          fits = fits && named;
+        }
+        if (fits) p.mode[i] = Plan::Mode::Sweep;
+      }
+    }
+    // What the remaining threads, tasks and functions wait for, write and read.
+    std::vector<uint8_t> threadWrites(nObj, 0);
+    std::vector<uint32_t> written;
+    std::vector<uint8_t> isProcCode(k.codes.size(), 0);
+    for (auto& pr : k.processes) isProcCode[pr.first] = 1;
+    auto writesOf = [&](uint32_t lval, auto&& self) -> void {
+      const LVal& l = k.lvals[lval];
+      if (l.op == LOp::Concat) {
+        for (uint32_t i = 0; i < k.extra[l.a]; ++i) self(k.extra[l.a + 1 + i], self);
+      } else if (l.obj != kNone32) {
+        written.push_back(k.rep(l.obj));
+      }
+    };
+    auto scanWrites = [&](const Code& c) {
+      for (const Instr& in : c.ins) {
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) writesOf(in.a, writesOf);
+        if (in.op == SOp::CallTask) {
+          uint32_t nIn = k.extra[in.b], at = in.b + 1 + 2 * nIn;
+          for (uint32_t i = 0; i < k.extra[at]; ++i) writesOf(k.extra[at + 2 + 2 * i], writesOf);
+        }
+        if (in.op == SOp::SysTask) {   // an output argument
+          std::vector<uint32_t> objs;
+          for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+          for (uint32_t o : objs) written.push_back(k.rep(o));
+        }
+      }
+    };
+    for (uint32_t c = 0; c < k.codes.size(); ++c)
+      if (!isProcCode[c]) scanWrites(k.codes[c]);
+    for (uint32_t i = 0; i < nProc; ++i)
+      if (p.mode[i] == Plan::Mode::Thread) scanWrites(k.codes[k.processes[i].first]);
+    for (uint32_t o : written) threadWrites[o] = 1;
+    std::vector<uint8_t> threadReads(nObj, 0);
+    for (uint32_t c = 0; c < k.codes.size(); ++c) markReads(k.codes[c], threadReads, isProcCode[c]);
+    for (uint32_t i = 0; i < nProc; ++i)
+      if (p.mode[i] == Plan::Mode::Thread) markReads(k.codes[k.processes[i].first], threadReads, false);
+
+    for (bool again = true; again;) {
+      again = false;
+      observe(sense, isProcCode);
+      // Who writes and who reads each variable, among the processes the plan would run.
+      std::vector<std::vector<std::pair<uint32_t, Bits>>> writers(nObj);
+      std::vector<std::vector<uint32_t>> readers(nObj);   // processes, or kOther
+      constexpr uint32_t kOther = kNone32;
+      auto reads1 = [&](uint32_t o, uint32_t who) {
+        if (readers[o].empty() || readers[o].back() != who) readers[o].push_back(who);
+      };
+      std::vector<uint32_t> objs;
+      auto readsExpr = [&](uint32_t e) {
+        objs.clear();
+        k.collectReads(e, objs);
+        for (uint32_t o : objs) reads1(k.rep(o), kOther);
+      };
+      auto readsCode = [&](const Code& c) {
+        for (const Instr& in : c.ins) {
+          switch (in.op) {
+            case SOp::Case:
+              readsExpr(in.a);
+              for (uint32_t i = 0; i < k.extra[in.b]; i += 2) readsExpr(k.extra[in.b + 1 + i]);
+              break;
+            case SOp::Assign: case SOp::AssignNB: case SOp::Eval: case SOp::JumpIfNot: case SOp::RepeatBegin: readsExpr(in.b); break;
+            case SOp::SysTask:
+              for (uint32_t i = 0; i < k.extra[in.b]; ++i) readsExpr(k.extra[in.b + 1 + i]);
+              break;
+            default: break;
+          }
+        }
+      };
+      for (uint32_t c = 0; c < k.codes.size(); ++c)
+        if (!isProcCode[c]) readsCode(k.codes[c]);   // tasks and functions
+      for (const ContAssign& a : k.assigns)
+        if (!a.collapsed) readsExpr(a.expr);
+      for (const Gate& g : k.gates)
+        for (uint32_t e : g.inputs) readsExpr(e);
+      for (uint32_t i = 0; i < nProc; ++i) {
+        if (p.mode[i] == Plan::Mode::Exact) {
+          const Code& c = k.codes[k.processes[i].first];
+          readsCode(c);
+          written.clear();
+          scanWrites(c);
+          for (uint32_t o : written) writers[o].emplace_back(i, Bits{o, kAny, ~uint64_t(0)});
+        }
+        if (p.mode[i] != Plan::Mode::Group && p.mode[i] != Plan::Mode::Sweep) continue;
+        for (auto& [pc, r] : bodies[i].reads) reads1(r.obj, i);
+        for (const Write& w : bodies[i].writes) writers[w.to.obj].emplace_back(i, w.to);
+      }
+      for (uint32_t i = 0; i < nProc; ++i) {
+        if (p.mode[i] != Plan::Mode::Group && p.mode[i] != Plan::Mode::Sweep) continue;
+        const Code& c = flat[i];
+        const Body& b = bodies[i];
+        bool sweep = p.mode[i] == Plan::Mode::Sweep, ok = onceInOrder(c, b);
+        // A variable written before it is read by everyone who reads it (the loop variable two
+        // blocks share) carries nothing from one to the other.
+        auto scratch = [&](uint32_t o) {
+          if (threadReads[o] || p.observed[o]) return false;
+          for (uint32_t r : readers[o]) {
+            if (r == kOther || (p.mode[r] != Plan::Mode::Group && p.mode[r] != Plan::Mode::Sweep)) return false;
+            if (!writesFirst(flat[r], bodies[r], o)) return false;
+            bool own = false;
+            for (const Write& w : bodies[r].writes) own = own || (w.to.obj == o && !w.nba);
+            if (!own) return false;
+          }
+          for (auto& [who, bits] : writers[o])
+            if (p.mode[who] == Plan::Mode::Exact) return false;
+          return true;
+        };
+        for (const Write& w : b.writes) {
+          bool shared = false, alone = true;
+          for (auto& [who, bits] : writers[w.to.obj]) shared = shared || (who != i && overlap(bits, w.to));
+          for (uint32_t r : readers[w.to.obj]) alone = alone && r == i;
+          if (!w.nba && (shared || (!sweep && !alone)) && scratch(w.to.obj)) continue;
+          ok = ok && !shared;
+          if (sweep) {
+            // woken by its own output: only its own writes may change it (they do not wake it)
+            for (auto& [o, e] : sense[i]) ok = ok && !(o == w.to.obj && threadWrites[o]);
+          } else if (!w.nba) {
+            ok = ok && !p.observed[w.to.obj] && alone;
+            for (const Write& v : b.writes) ok = ok && !(v.nba && v.to.obj == w.to.obj);   // = and <= of one variable
+          }
+        }
+        if (!ok) p.mode[i] = Plan::Mode::Exact, again = true;
+      }
+    }
+    p.on = true;
+    order(sense);
+    groups(sense);
+  }
+
+  void observe(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense, const std::vector<uint8_t>& isProcCode) {
+    const uint32_t nObj = static_cast<uint32_t>(k.objects.size());
+    p.observed.assign(nObj, 0);
+    for (uint32_t o = 0; o < nObj && o < k.watchers.size(); ++o)
+      for (const Watch& w : k.watchers[o])
+        if (w.kind != Watch::Assign || !p.swept[w.id]) p.observed[k.rep(o)] = 1;
+    std::vector<uint32_t> objs;
+    auto scan = [&](const Code& c) {
+      for (const Instr& in : c.ins) {
+        auto control = [&](uint32_t ec) {
+          for (const std::vector<uint32_t>& ds : k.eventControls[ec].deps)
+            for (uint32_t o : ds) p.observed[k.rep(o)] = 1;
+        };
+        objs.clear();
+        if (in.op == SOp::WaitEvent) control(in.a);
+        else if (in.op == SOp::AssignNB && in.c != kNone32 && k.extra[in.c + 1] != 1) control(k.extra[in.c + 2]);
+        else if (in.op == SOp::WaitCond) k.collectReads(in.b, objs);
+        else if (in.op == SOp::SysTask)   // a monitor, a logic array: they watch their arguments
+          for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+        for (uint32_t o : objs) p.observed[k.rep(o)] = 1;
+      }
+    };
+    // $display and its kin read their arguments once; what stays registered is watched.
+    auto quiet = [&](const Instr& in) {
+      auto s = static_cast<Sys>(in.a);
+      bool monitor = (s >= Sys::Monitor && s <= Sys::Monitoroff) || (s >= Sys::Fmonitor && s <= Sys::Fmonitorh);
+      bool pla = s >= Sys::PlaSyncAndArray && s <= Sys::PlaAsyncNorPlane;
+      return !(in.a & kUserSys) && !monitor && !pla;
+    };
+    Code one;
+    for (uint32_t c = 0; c < k.codes.size(); ++c) {
+      if (isProcCode[c]) continue;
+      one.ins.clear();
+      for (const Instr& in : k.codes[c].ins)
+        if (in.op != SOp::SysTask || !quiet(in)) one.ins.push_back(in);
+      scan(one);
+    }
+    for (uint32_t i = 0; i < k.processes.size(); ++i) {
+      if (p.mode[i] == Plan::Mode::Sweep) continue;
+      for (auto& [o, e] : sense[i])
+        if (p.mode[i] != Plan::Mode::Thread) p.observed[o] = 1;
+      if (p.mode[i] == Plan::Mode::Group) continue;
+      one.ins.clear();
+      for (const Instr& in : k.codes[k.processes[i].first].ins)
+        if (in.op != SOp::SysTask || !quiet(in)) one.ins.push_back(in);
+      scan(one);
+    }
+  }
+
+  // The units: those with an event each in the order they were bound, then the others in dependency
+  // order (longest path from the inputs; a loop is entered at its first member), equal shapes
+  // of one level next to each other.
+  void order(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+    struct Node {
+      Plan::Unit unit;
+      std::vector<Bits> in, out;
+    };
+    std::vector<Node> nodes;
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      if (p.swept[i]) nodes.push_back(Node{{i, false}, assignReads[i], assignWrites[i]});
+    for (uint32_t i = 0; i < p.mode.size(); ++i) {
+      if (p.mode[i] != Plan::Mode::Sweep) continue;
+      Node n{{i, true}, {}, {}};
+      for (const Write& w : bodies[i].writes) n.out.push_back(w.to);
+      for (auto& [o, e] : sense[i]) {
+        bool own = false;
+        for (const Bits& w : n.out) own = own || w.obj == o;
+        if (!own) n.in.push_back(Bits{o, kAny, ~uint64_t(0)});
+      }
+      nodes.push_back(std::move(n));
+    }
+    const uint32_t n = static_cast<uint32_t>(nodes.size()), nObj = static_cast<uint32_t>(k.objects.size());
+    // object -> its writers, by element; readers of any element go through one node per object
+    std::vector<std::vector<std::pair<Bits, uint32_t>>> writers(nObj);
+    for (uint32_t i = 0; i < n; ++i)
+      for (const Bits& w : nodes[i].out) writers[w.obj].emplace_back(w, i);
+    for (auto& w : writers) std::sort(w.begin(), w.end(), [](const auto& x, const auto& y) { return x.first.elem != y.first.elem ? x.first.elem < y.first.elem : x.second < y.second; });
+    std::vector<std::vector<uint32_t>> next(n);
+    std::vector<uint32_t> indeg(n, 0), via(nObj, kNone32);
+    auto edge = [&](uint32_t from, uint32_t to) { next[from].push_back(to), ++indeg[to]; };
+    for (uint32_t i = 0; i < n; ++i)
+      for (const Bits& r : nodes[i].in) {
+        const auto& w = writers[r.obj];
+        if (w.empty()) continue;
+        if (r.elem == kAny && k.objects[r.obj].count > 1) {
+          if (via[r.obj] == kNone32) {
+            via[r.obj] = static_cast<uint32_t>(next.size());
+            next.emplace_back(), indeg.push_back(0);
+            for (auto& [bits, who] : w) edge(who, via[r.obj]);
+          }
+          edge(via[r.obj], i);
+          continue;
+        }
+        auto it = std::lower_bound(w.begin(), w.end(), r.elem == kAny ? 0 : r.elem, [](const auto& x, uint32_t e) { return x.first.elem < e; });
+        for (; it != w.end() && (r.elem == kAny || it->first.elem == r.elem); ++it)
+          if (overlap(it->first, r) && it->second != i) edge(it->second, i);
+      }
+    const uint32_t total = static_cast<uint32_t>(next.size());
+    std::vector<uint32_t> level(total, 0), ready;
+    std::vector<uint8_t> done(total, 0);
+    for (uint32_t i = 0; i < total; ++i)
+      if (!indeg[i]) ready.push_back(i);
+    uint32_t left = total, scan = 0;
+    while (left) {
+      if (ready.empty()) {   // a loop: its first member goes next
+        while (done[scan]) ++scan;
+        ready.push_back(scan);
+        indeg[scan] = 0;
+      }
+      std::vector<uint32_t> now;
+      now.swap(ready);
+      for (uint32_t i : now) {
+        if (done[i]) continue;
+        done[i] = 1, --left;
+        for (uint32_t j : next[i]) {
+          if (done[j]) continue;
+          level[j] = std::max(level[j], level[i] + 1);
+          if (indeg[j] && --indeg[j] == 0) ready.push_back(j);
+        }
+      }
+    }
+    // What leads to an observed variable is evaluated one event at a time.
+    std::vector<uint8_t> queued(total, 0);
+    std::vector<uint32_t> todo;
+    std::vector<std::vector<uint32_t>> before(total);
+    for (uint32_t i = 0; i < total; ++i)
+      for (uint32_t j : next[i]) before[j].push_back(i);
+    auto leads = [&](uint32_t i) {
+      if (!queued[i]) queued[i] = 1, todo.push_back(i);
+    };
+    for (uint32_t i = 0; i < n; ++i)
+      for (const Bits& w : nodes[i].out)
+        if (p.observed[w.obj]) leads(i);
+    for (uint32_t i = 0; i < n; ++i)
+      if (nodes[i].unit.proc && latches[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
+    while (!todo.empty()) {
+      uint32_t i = todo.back();
+      todo.pop_back();
+      for (uint32_t j : before[i]) leads(j);
+    }
+    // shapes
+    std::unordered_map<std::string, uint32_t> shapes;
+    std::vector<uint32_t> shape(n), at(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      at[i] = i;
+      if (nodes[i].in.empty() && !nodes[i].unit.proc) {
+        shape[i] = kNone32, level[i] = 0, queued[i] = 1;
+        continue;
+      }
+      Canon c(k, false);
+      if (nodes[i].unit.proc) {
+        c.key.push_back('P');
+        c.code(k.processes[nodes[i].unit.id].first);
+      } else {
+        const ContAssign& a = k.assigns[nodes[i].unit.id];
+        c.key.push_back('A');
+        c.expr(a.expr);
+        c.u32(k.lvals[a.lval].width);
+        for (uint32_t d : a.drivers) c.obj(k.drivers[d].obj), c.u32(static_cast<uint32_t>(k.drivers[d].lo)), c.u32(k.drivers[d].width);
+      }
+      shape[i] = shapes.try_emplace(std::move(c.key), i).first->second;
+    }
+    std::sort(at.begin(), at.end(), [&](uint32_t x, uint32_t y) {
+      if ((shape[x] == kNone32) != (shape[y] == kNone32)) return shape[x] == kNone32;   // constants first
+      if (queued[x] != queued[y]) return queued[x] > queued[y];
+      if (queued[x]) return x < y;   // in the order they were bound
+      if (level[x] != level[y]) return level[x] < level[y];
+      return shape[x] != shape[y] ? shape[x] < shape[y] : x < y;
+    });
+    std::vector<uint32_t> number(n);
+    p.placeOf.assign(k.processes.size(), kNone32);
+    bool head = true;
+    for (uint32_t i = 0; i < n;) {
+      uint32_t j = i;
+      while (j < n && shape[at[j]] == shape[at[i]] && (queued[at[i]] || level[at[j]] == level[at[i]]) && queued[at[j]] == queued[at[i]]) ++j;
+      if (head && !queued[at[i]]) {
+        while (p.units.size() % 64) p.units.push_back({});
+        p.queuedUnits = static_cast<uint32_t>(p.units.size());
+        head = false;
+      }
+      if (j - i >= 8)
+        while (p.units.size() % 64) p.units.push_back({});
+      p.batches.push_back(Plan::Batch{static_cast<uint32_t>(p.units.size()), j - i, shape[at[i]] == kNone32});
+      for (; i < j; ++i) {
+        number[at[i]] = static_cast<uint32_t>(p.units.size());
+        if (nodes[at[i]].unit.proc) p.placeOf[nodes[at[i]].unit.id] = number[at[i]];
+        p.units.push_back(nodes[at[i]].unit);
+      }
+    }
+    if (head) {
+      while (p.units.size() % 64) p.units.push_back({});
+      p.queuedUnits = static_cast<uint32_t>(p.units.size());
+    }
+    // fans: who reads
+    std::vector<uint32_t> cells(nObj, 0);
+    uint32_t rows = 0;
+    p.cellBase.assign(nObj, kNone32);
+    auto perCell = [&](const Bits& r) { return r.elem != kAny && k.objects[r.obj].count > 1; };
+    for (const Node& x : nodes)
+      for (const Bits& r : x.in)
+        if (perCell(r) && p.cellBase[r.obj] == kNone32) p.cellBase[r.obj] = rows, rows += k.objects[r.obj].count;
+    p.objFan.start.assign(nObj + 1, 0), p.cellFan.start.assign(size_t(rows) + 1, 0);
+    std::vector<std::pair<uint32_t, Plan::Fan>> byObj, byCell;
+    for (uint32_t i = 0; i < n; ++i) {
+      std::vector<Bits> in = nodes[i].in;   // one entry per (object, element)
+      std::sort(in.begin(), in.end(), [](const Bits& x, const Bits& y) { return x.obj != y.obj ? x.obj < y.obj : x.elem < y.elem; });
+      for (size_t a = 0; a < in.size();) {
+        Bits r = in[a];
+        for (++a; a < in.size() && in[a].obj == r.obj && in[a].elem == r.elem; ++a) r.mask |= in[a].mask;
+        if (perCell(r)) byCell.push_back({p.cellBase[r.obj] + r.elem, {number[i], r.mask}});
+        else byObj.push_back({r.obj, {number[i], r.mask}});
+      }
+    }
+    auto pack = [](std::vector<std::pair<uint32_t, Plan::Fan>>& in, Rows<Plan::Fan>& out) {
+      std::stable_sort(in.begin(), in.end(), [](const auto& x, const auto& y) { return x.first != y.first ? x.first < y.first : x.second.unit < y.second.unit; });
+      for (auto& [row, f] : in) ++out.start[row + 1], out.list.push_back(f);
+      for (size_t i = 1; i < out.start.size(); ++i) out.start[i] += out.start[i - 1];
+    };
+    pack(byObj, p.objFan);
+    pack(byCell, p.cellFan);
+  }
+
+  void groups(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+    std::map<std::vector<std::pair<uint32_t, uint8_t>>, uint32_t> byList;
+    std::vector<std::vector<std::vector<uint32_t>>> members;   // group -> shape -> processes
+    std::vector<std::unordered_map<std::string, uint32_t>> shapes;
+    std::vector<const std::vector<std::pair<uint32_t, uint8_t>>*> lists;
+    std::map<std::vector<std::pair<uint32_t, uint8_t>>, std::vector<uint32_t>> alone;
+    for (uint32_t i = 0; i < p.mode.size(); ++i) {
+      if (p.mode[i] == Plan::Mode::Exact) p.placeOf[i] = static_cast<uint32_t>(p.exact.size()), p.exact.push_back(i);
+      if (p.mode[i] != Plan::Mode::Group) continue;
+      auto [it, isNew] = byList.try_emplace(sense[i], static_cast<uint32_t>(members.size()));
+      if (isNew) members.emplace_back(), shapes.emplace_back(), lists.push_back(&sense[i]);
+      bool observed = false;   // its writes wake somebody: in the order of the processes, so not in a batch
+      for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj];
+      if (observed) {
+        alone[it->first].push_back(i);
+        continue;
+      }
+      Canon c(k, false);
+      c.code(k.processes[i].first);
+      auto [s, newShape] = shapes[it->second].try_emplace(std::move(c.key), static_cast<uint32_t>(members[it->second].size()));
+      if (newShape) members[it->second].emplace_back();
+      members[it->second][s->second].push_back(i);
+    }
+    std::vector<std::pair<uint32_t, Plan::Sense>> all;
+    for (uint32_t g = 0; g < members.size(); ++g) {
+      Plan::Group gr;
+      std::vector<std::vector<uint32_t>> batches;
+      for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
+      batches.insert(batches.end(), members[g].begin(), members[g].end());
+      size_t lone = alone[*lists[g]].size();
+      for (const std::vector<uint32_t>& ms : batches) {
+        gr.batches.push_back(Plan::Batch{static_cast<uint32_t>(p.members.size()), static_cast<uint32_t>(ms.size()), false, lone != 0});
+        if (lone) --lone;
+        for (uint32_t m : ms) p.placeOf[m] = static_cast<uint32_t>(p.members.size()), p.members.push_back(m);
+      }
+      p.groups.push_back(std::move(gr));
+      for (auto& [o, e] : *lists[g]) all.push_back({o, {g, e}});
+    }
+    for (uint32_t x = 0; x < p.exact.size(); ++x)
+      for (auto& [o, e] : sense[p.exact[x]]) all.push_back({o, {static_cast<uint32_t>(p.groups.size()) + x, e}});
+    std::stable_sort(all.begin(), all.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+    p.senses.start.assign(k.objects.size() + 1, 0);
+    for (auto& [o, s] : all) ++p.senses.start[o + 1], p.senses.list.push_back(s);
+    for (size_t i = 1; i < p.senses.start.size(); ++i) p.senses.start[i] += p.senses.start[i - 1];
+  }
+};
+
+}  // namespace
+
+void Kernel::buildPlan() { Planner(*this).build(); }
+
+}  // namespace vams::dig

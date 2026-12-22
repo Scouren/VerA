@@ -2,6 +2,9 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "helpers.h"
 #include "vams/ir/dataflow.h"
@@ -585,3 +588,31 @@ TEST(ddx_of_a_flow_that_is_no_unknown_is_zero) {
   auto c = lowerModel("I(a, b) <+ V(a, b); $strobe(\"%g\", ddx(V(a, b), I(a, b)));");
   CHECK(!hasDiag(*c, DiagId::Unimplemented));
 }
+
+// The tangents of a flattened design are few per instruction, however many unknowns the
+// design has: 5,000 cells must not need memory for every (instruction, unknown) pair (4 GB).
+#if !defined(__SANITIZE_ADDRESS__)   // reserves more address space than the limit by itself
+TEST(autodiff_memory_follows_the_tangents_not_the_system) {
+  constexpr int kCells = 5000;
+  std::string src = std::string(kPrelude) +
+                    "module cell_(a, b);\n inout a, b; electrical a, b;\n parameter real r = 1k;\n"
+                    " analog begin I(a, b) <+ V(a, b) / r; I(b) <+ exp(V(b)) + ddt(1p * V(b)); end\nendmodule\n"
+                    "module top(a);\n inout a; electrical a;\n electrical [0:" + std::to_string(kCells) + "] n;\n genvar i;\n"
+                    " generate for (i = 0; i < " + std::to_string(kCells) + "; i = i + 1) begin : g cell_ u(n[i], n[i + 1]); end endgenerate\n"
+                    " analog V(a, n[0]) <+ 0;\nendmodule\n";
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (child == 0) {
+    rlimit limit{rlim_t(3) << 29, rlim_t(3) << 29};   // 1.5 GB of address space
+    if (setrlimit(RLIMIT_AS, &limit) != 0) _exit(3);
+    auto c = compileText(src, {"--stop-after=opt"});
+    size_t jacobian = 0;
+    for (const AmirModule& m : c->amir.modules)
+      for (const ir::Inst& i : m.body.insts) jacobian += i.op == op(AOp::JacResist) || i.op == op(AOp::JacReact);
+    _exit(!c->diags.hasErrors() && jacobian >= 4 * size_t(kCells) ? 0 : 2);
+  }
+  int status = 0;
+  CHECK_EQ(waitpid(child, &status, 0), child);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+#endif

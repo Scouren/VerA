@@ -71,6 +71,7 @@ const Switch = enum {
     emit_zig,
     emit_verilog,
     emit_rtlil,
+    kernel,
     digital_pins,
     power_pins,
     check,
@@ -104,27 +105,28 @@ const Switch = enum {
 };
 
 const switches = std.StaticStringMap(Switch).initComptime(.{
-    .{ "--help", .help },                       .{ "-h", .help },
-    .{ "--version", .version },                 .{ "-v", .version },
-    .{ "-V", .version },                        .{ "--explain", .explain },
-    .{ "--lint", .lint },                       .{ "--elab", .elab },
-    .{ "--lsp", .lsp },                         .{ "--emit-zig", .emit_zig },
-    .{ "--emit-verilog", .emit_verilog },       .{ "--emit-rtlil", .emit_rtlil },
-    .{ "--digital-pins", .digital_pins },       .{ "--power-pins", .power_pins },
-    .{ "--check", .check },                     .{ "--emit-so", .emit_so },
-    .{ "--emit-osdi", .emit_osdi },             .{ "--emit-exe", .emit_exe },
-    .{ "--run", .run },                         .{ "--validate-contract", .validate_contract },
-    .{ "--jac-f32", .jac_f32 },                 .{ "--jac-f32-host", .jac_f32_host },
-    .{ "--contract", .contract },               .{ "--param", .param },
-    .{ "--dyn", .dyn },                         .{ "--work-dir", .work_dir },
-    .{ "--debug-info", .debug_info },           .{ "--zig", .zig },
-    .{ "--negative-timing", .negative_timing }, .{ "--two-state", .two_state },
-    .{ "-o", .out },                            .{ "--spice", .spice },
-    .{ "--libmap", .libmap },                   .{ "--protect-keys", .protect_keys },
-    .{ "-L", .library },                        .{ "-I", .include },
-    .{ "--no-std-defs", .no_std_defs },         .{ "--diagnostics=json", .json },
-    .{ "--diagnostics=text", .text },           .{ "--color=always", .color_always },
-    .{ "--color=never", .color_never },         .{ "--color=auto", .color_auto },
+    .{ "--help", .help },                 .{ "-h", .help },
+    .{ "--version", .version },           .{ "-v", .version },
+    .{ "-V", .version },                  .{ "--explain", .explain },
+    .{ "--lint", .lint },                 .{ "--elab", .elab },
+    .{ "--lsp", .lsp },                   .{ "--emit-zig", .emit_zig },
+    .{ "--emit-verilog", .emit_verilog }, .{ "--emit-rtlil", .emit_rtlil },
+    .{ "--digital-pins", .digital_pins }, .{ "--power-pins", .power_pins },
+    .{ "--check", .check },               .{ "--emit-so", .emit_so },
+    .{ "--emit-osdi", .emit_osdi },       .{ "--emit-exe", .emit_exe },
+    .{ "--run", .run },                   .{ "--validate-contract", .validate_contract },
+    .{ "--jac-f32", .jac_f32 },           .{ "--jac-f32-host", .jac_f32_host },
+    .{ "--contract", .contract },         .{ "--param", .param },
+    .{ "--kernel", .kernel },             .{ "--dyn", .dyn },
+    .{ "--work-dir", .work_dir },         .{ "--debug-info", .debug_info },
+    .{ "--zig", .zig },                   .{ "--negative-timing", .negative_timing },
+    .{ "--two-state", .two_state },       .{ "-o", .out },
+    .{ "--spice", .spice },               .{ "--libmap", .libmap },
+    .{ "--protect-keys", .protect_keys }, .{ "-L", .library },
+    .{ "-I", .include },                  .{ "--no-std-defs", .no_std_defs },
+    .{ "--diagnostics=json", .json },     .{ "--diagnostics=text", .text },
+    .{ "--color=always", .color_always }, .{ "--color=never", .color_never },
+    .{ "--color=auto", .color_auto },
 });
 
 /// A `--name=value` flag, keyed by its text through the `=`.
@@ -345,6 +347,10 @@ pub fn resolve(cli: *Cli, err: *Io.Writer) Io.Writer.Error!?u8 {
         try err.writeAll("error: `--emit-verilog` builds no device: it takes neither --check, --emit-so, --emit-exe nor --run\n");
         return 2;
     };
+    if (cli.kernel_path != null) if (!cli.emit_zig or cli.check or cli.emit_so or cli.exe_flag != null or cli.emit_verilog or cli.emit_rtlil) {
+        try err.writeAll("error: `--kernel` makes --emit-zig write a kernel and builds nothing else\n");
+        return 2;
+    };
     if (cli.emit_rtlil) {
         if (cli.check or cli.emit_so or cli.emit_zig_typed or cli.exe_flag != null or cli.emit_verilog) {
             try err.writeAll("error: `--emit-rtlil` builds no device: it takes neither --check, --emit-zig, --emit-so, --emit-verilog, --emit-exe nor --run\n");
@@ -450,6 +456,7 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .jac_f32 => cli.jac_f32 = true,
         .jac_f32_host => cli.jac_f32_host = true,
         .contract => cli.contract_path = try pathValue(args, err, arg, "a path") orelse return 2,
+        .kernel => cli.kernel_path = try pathValue(args, err, arg, "a shape file") orelse return 2,
         .param => {
             const kv = args.next() orelse return try missing(err, "--param", "NAME=VALUE");
             const eq = std.mem.findScalar(u8, kv, '=') orelse return try missing(err, "--param", "NAME=VALUE");

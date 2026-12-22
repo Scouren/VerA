@@ -43,6 +43,10 @@ pub fn run(
     assert(cli.paths.items.len == 1);
     assert(!cli.lsp);
     const in_path = cli.paths.items[0];
+    const shape = if (cli.kernel_path) |path| Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |e| {
+        try err.print("error: cannot read the shape file `{s}`: {t}\n", .{ path, e });
+        return 1;
+    } else null;
     var bag: diag.Bag = .init(gpa);
     defer bag.deinit(gpa);
     var o: vera.Outcome = .{};
@@ -62,7 +66,7 @@ pub fn run(
             .display = cli.display,
             .param_overrides = cli.overrides.items,
         },
-        .codegen = .{ .jac_f32 = cli.jac_f32, .jac_f32_host = cli.jac_f32_host },
+        .codegen = .{ .jac_f32 = cli.jac_f32, .jac_f32_host = cli.jac_f32_host, .kernel = shape },
         .spice_path = cli.spice_path,
         .verilog = if (cli.emit_verilog) .{ .digital_pins = cli.digital_pins, .power_pins = cli.power_pins, .vdd = cli.vdd } else null,
         .osdi = cli.emit_osdi,

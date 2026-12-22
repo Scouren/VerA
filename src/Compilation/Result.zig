@@ -73,6 +73,9 @@ pub const Codegen = struct {
     /// Also emits `vpiContribs` and `vpiShares`, the §5.6 contribution rows a
     /// Clause 12 analog host reads.
     vpi_contribs: bool = false,
+    /// A shape file's text (`device.Options.kernel`): the straight-line
+    /// kernel of that card shape instead of the device.
+    kernel: ?[]const u8 = null,
 };
 
 /// A generated device.zig. `output.text` is the caller's (gpa); the per-unit
@@ -122,6 +125,7 @@ pub fn generate(r: *const Result, gpa: Allocator, opts: Codegen, bag: ?*diag.Bag
             .jac_f32_host = opts.jac_f32_host,
             .vpi_contribs = opts.vpi_contribs,
             .diags = bag,
+            .kernel = opts.kernel,
         },
     }) catch |err| switch (err) {
         // The analysis already ran a stack this deep, so this is rare.

@@ -25,6 +25,8 @@ pub const usage_text =
     \\                          the options here, then the workspace's .vera-flags
     \\  --emit-zig              generate the device; to stdout unless -o is given
     \\  -o PATH                 write the generated device.zig here
+    \\  --kernel SHAPE          --emit-zig: the straight-line vector kernel of the
+    \\                          card shape in the file SHAPE, not the device
     \\  --expect-module=NAME    fail unless the compiled module is called NAME
     \\  --emit-verilog          a behavioural Verilog module of the .va for digital
     \\                          simulation (same name and ports; -o PATH, else stdout)

@@ -52,7 +52,7 @@ pub const emitCore = args.emitCore;
 /// partner leg and a claimed `limvds`, which that ladder or rung speaks for
 /// (`Collect` kept only complete ones). `liveSets`, `emitSigns` and `emit`
 /// all walk this, so the live masks mirror the emitted clamps site for site.
-const Site = union(enum) { clamp: LimitCall, ladder: Ladder, rung: Rung };
+pub const Site = union(enum) { clamp: LimitCall, ladder: Ladder, rung: Rung };
 
 /// Returns the `limit_reads`/`limit_writes` masks, `g.mw` words each and
 /// arena-owned; every unknown is read when a clamp reads the core, and every
@@ -209,7 +209,8 @@ pub fn emit(g: *Gen) Error!void {
 
 // ---- private ----
 
-fn siteAt(g: *const Gen, i: usize) ?Site {
+/// What call `i` emits (`Site`), or null for a leg another call speaks for.
+pub fn siteAt(g: *const Gen, i: usize) ?Site {
     assert(i < g.limits.calls.len);
     const lc = g.limits.calls[i];
     switch (lc.alg) {

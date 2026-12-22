@@ -49,6 +49,8 @@
 //!   `RefOptions`, `checkFamily`, `RefFamily`, `denseRow`
 //! - from `contract/family_check.zig`: `expectFamily`
 //! - from `contract/dc_pattern.zig`: `dcPattern`
+//! - from `contract/straight.zig`: `Straight`
+//! - from `contract/shape.zig`: `writeShape`
 //! - from `contract/lead.zig`: `leads`, `instLanes`, `LeadState`,
 //!   `leadMergeInto`, `region`
 //! - from `contract/validate.zig`: `validate`
@@ -69,6 +71,8 @@ const rows_file = @import("contract/rows.zig");
 const family = @import("contract/family.zig");
 const family_check = @import("contract/family_check.zig");
 const dc_pattern = @import("contract/dc_pattern.zig");
+const straight = @import("contract/straight.zig");
+const shape = @import("contract/shape.zig");
 const lead = @import("contract/lead.zig");
 const validate_file = @import("contract/validate.zig");
 
@@ -184,6 +188,8 @@ pub const checkFamily = family.checkFamily;
 pub const RefFamily = family.RefFamily;
 pub const denseRow = family.denseRow;
 pub const dcPattern = dc_pattern.dcPattern;
+pub const Straight = straight.Straight;
+pub const writeShape = shape.writeShape;
 pub const expectFamily = family_check.expectFamily;
 pub const leads = lead.leads;
 pub const instLanes = lead.instLanes;
@@ -225,8 +231,9 @@ test {
     _ = rows_file;
     _ = family;
     _ = family_check;
-    _ = batch;
     _ = dc_pattern;
+    _ = straight;
+    _ = shape;
     _ = lead;
     _ = validate_file;
     _ = @import("contract/c_format.zig");

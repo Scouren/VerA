@@ -90,6 +90,8 @@ codegen_flag: ?[]const u8 = null,
 exe_flag: ?[]const u8 = null,
 /// `--contract`; `main` fills in this vera's own when it needs one.
 contract_path: ?[]const u8 = null,
+/// `--kernel`: the shape file `--emit-zig` writes a straight-line kernel of.
+kernel_path: ?[]const u8 = null,
 dyn_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",

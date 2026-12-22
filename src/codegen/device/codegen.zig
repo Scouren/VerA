@@ -27,6 +27,7 @@ const proof = @import("prove").proof;
 const diag = @import("diag");
 const plan_args = @import("codegen/plan/args.zig");
 const prepare = @import("prepare.zig");
+const kernel = @import("kernel/kernel.zig");
 
 /// The generated device and its per-unit ranges: the value `zigbuild` writes
 /// and builds, defined there (`zigbuild.Output`) so the build never imports
@@ -85,6 +86,9 @@ pub const Options = struct {
     /// share a row, `vpiShares` and `vpi_share_row`: each one's own share
     /// (`Lowered.contrib_shares`).
     vpi_contribs: bool = false,
+    /// A card shape's file (`kernel/shape.zig`): the text is that shape's
+    /// straight-line kernel (`kernel/kernel.zig`), not the device.
+    kernel: ?[]const u8 = null,
 };
 
 /// What `generate` returns: the device and whether any part of it was refused.
@@ -134,7 +138,7 @@ pub fn generate(
     };
     errdefer g.out.deinit(gpa);
     try prepare.prepare(&g);
-    try g.emitFile();
+    if (opts.kernel) |shape| try kernel.emit(&g, shape) else try g.emitFile();
     assert(g.out.items.len != 0);
     const files = g.files.slice();
     assert(files.items(.lo).len == files.items(.hi).len);
@@ -163,6 +167,13 @@ pub fn generate(
 test {
     _ = Gen;
     _ = prepare;
+    _ = kernel;
+    _ = @import("kernel/graph.zig");
+    _ = @import("kernel/shape.zig");
+    _ = @import("kernel/partials.zig");
+    _ = @import("kernel/limits.zig");
+    _ = @import("kernel/trace.zig");
+    _ = @import("kernel/emit.zig");
     _ = @import("codegen/plan/names.zig");
     _ = @import("codegen/plan/topology.zig");
     _ = @import("codegen/plan/limit.zig");

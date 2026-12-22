@@ -336,6 +336,19 @@ pub const rows = .{
         \\    laplace_zp(V(in), '{-1, 1, -1, -1}, '{-1, 0})  // yes: a pair
         ,
     },
+    .E0541 = .{
+        .title = "device has no straight-line kernel for this card shape",
+        .lrm = "5.6",
+        .explain =
+        \\`vera --emit-zig --kernel SHAPE` writes one branch-free vector body
+        \\for the cards of a shape. It needs a device whose unknowns are nets,
+        \\whose loops the card fixes, whose functions are arithmetic, `sqrt`,
+        \\`exp`, `ln` and `pow`, and whose cards all take the same arm of every
+        \\branch the card decides. The message names what stands in the way;
+        \\nothing is approximated. The device `--emit-zig` alone writes serves
+        \\every card, so a host keeps it for the ones no kernel admits.
+        ,
+    },
     .E0572 = .{
         .title = "filter coefficient argument is not an array",
         .lrm = "4.5.1",

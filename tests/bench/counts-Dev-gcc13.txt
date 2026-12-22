@@ -46,7 +46,7 @@ allocations spice/opt 3
 allocations spice/parse 9
 allocations spice/pp 48
 allocations spice/sema 2260
-allocations stages/run 81483
+allocations stages/run 133635
 allocations tree/elab 23
 allocations tree/hier 169173
 allocations tree/items 12
@@ -112,7 +112,7 @@ instructions spice/opt 4122792
 instructions spice/parse 43716
 instructions spice/pp 163854
 instructions spice/sema 11162519
-instructions stages/run 115306531
+instructions stages/run 138091115
 instructions tree/elab 505368
 instructions tree/hier 128519094
 instructions tree/items 21343

@@ -16,6 +16,7 @@ namespace vams {
 struct TokenValues {
   std::vector<uint32_t> value;   // per token: Symbol (names, keywords) or InternId (literals); 0 otherwise
   InternId inf;                  // the constant of the `inf` keyword
+  bool attributes = false;       // some token is `(*`: the tree may hold attribute instances
 };
 void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out);
 

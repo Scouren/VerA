@@ -837,16 +837,18 @@ class Analyzer {
   // `return` are keywords of Verilog-A/AMS (spelled without `$`): no declaration takes them.
   bool reservedName(Symbol s, uint32_t tok) {
     if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
-    if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
-    int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
-    for (const TokenStream::Mark& mk : c_.ts.marks)
-      if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-    if (!keywordSet) return false;
+    // The name first (one table lookup); the source text and the directives only for a
+    // name that would be reserved.
     std::string_view t = c_.strings.str(s);
     bool reserved = t == "break" || t == "continue" || t == "return";
     if (!reserved && !t.empty() && t[0] != '$')
       if (uint32_t b = findBuiltin(t); b != kNone32 && t.find('$') == std::string_view::npos) reserved = true;
     if (!reserved) return false;
+    if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
+    int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
+    for (const TokenStream::Mark& mk : c_.ts.marks)
+      if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
+    if (!keywordSet) return false;
     c_.diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(t).label("a reserved word");
     return true;
   }
@@ -2935,7 +2937,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`" + std::string(fname) + "`").arg("this context");
       return errorExpr(n);
     }
-    if (inAnalogInitial(c, span(n), "the small-signal function `" + std::string(fname) + "`")) return errorExpr(n);
+    if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the small-signal function `" + std::string(fname) + "`")) return errorExpr(n);
     // 0 in every large-signal analysis; the call (name, then the file name or the
     // (frequency, power) elements) is a noise generator of the module (AmirDevice::noise).
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
@@ -3003,7 +3005,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`$limit`").arg(c.function != kNone32 ? "an analog function" : "this context");
       return errorExpr(n);
     }
-    if (inAnalogInitial(c, span(n), "`$limit`")) return errorExpr(n);
+    if (c.initialTok != 0 && inAnalogInitial(c, span(n), "`$limit`")) return errorExpr(n);
     bool bad = false;
     if (f.args.size() != args.size()) {
       c_.diags.report(DiagId::SemaArgCount, span(fnNode)).arg(str(f.name)).arg(std::to_string(f.args.size()))
@@ -3347,16 +3349,16 @@ class Analyzer {
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
                          : bi.cls == BuiltinClass::Noise ? "small-signal function `" : "system function `";
-      std::string what = std::string(kind) + std::string(bi.spelling) + "`";
+      auto what = [&] { return std::string(kind) + std::string(bi.spelling) + "`"; };   // built only for a diagnostic
       if (c.mode == Ctx::Constant) {
-        c_.diags.report(DiagId::ConstNotConstant, span(n)).arg(what).label("its value is only known during simulation");
+        c_.diags.report(DiagId::ConstNotConstant, span(n)).arg(what()).label("its value is only known during simulation");
         return errorExpr(n);
       }
       if (c.mode == Ctx::Digital) {
-        c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what).arg("a digital process").label("only meaningful in an `analog` block");
+        c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what()).arg("a digital process").label("only meaningful in an `analog` block");
         return errorExpr(n);
       }
-      if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise) && inAnalogInitial(c, DiagSpan::token(tok), what)) return errorExpr(n);
+      if ((bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event || bi.cls == BuiltinClass::Noise) && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), what())) return errorExpr(n);
       if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc && bi.cls != BuiltinClass::Impure) {   // LRM 4.7.1, 4.5.15
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function").arg(bi.spelling)
             .label("not allowed in the body of an analog function");
@@ -3524,7 +3526,7 @@ class Analyzer {
           .help("read the signal in the analog block and pass its value in as an argument");
       return errorExpr(n);
     }
-    if (inAnalogInitial(c, span(n), "the access function `" + std::string(text(tok)) + "`")) return errorExpr(n);
+    if (c.initialTok != 0 && inAnalogInitial(c, span(n), "the access function `" + std::string(text(tok)) + "`")) return errorExpr(n);
     if (c.mode != Ctx::Analog) {
       if (c.mode == Ctx::Constant) c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("a branch access").label("its value is only known during simulation");
       else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
@@ -3774,7 +3776,7 @@ class Analyzer {
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
-        if (inAnalogInitial(c, DiagSpan::token(ast_.mainToken(n)), "a contribution statement (`<+`)")) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        if (c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(ast_.mainToken(n)), "a contribution statement (`<+`)")) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         if (c.eventTok != 0 || c.loopTok != 0) {   // LRM 5.10, 5.9
           bool event = c.eventTok != 0;
           c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement")
@@ -3883,7 +3885,7 @@ class Analyzer {
   HStmtId indirectStmt(NodeId n, Ctx& c) {
     uint32_t colon = ast_.mainToken(n);
     auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
-    if (inAnalogInitial(c, DiagSpan::token(colon), "an indirect branch assignment")) return err();
+    if (c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(colon), "an indirect branch assignment")) return err();
     if (c.mode != Ctx::Analog) {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(colon)).arg("an indirect branch assignment").arg("a digital process");
       return err();
@@ -4332,7 +4334,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(atTok)).arg("an event control").arg("@").label("not allowed in the body of an analog function");
       bad = true;
     }
-    if (inAnalogInitial(c, DiagSpan::token(atTok), "an event control statement")) bad = true;
+    if (c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(atTok), "an event control statement")) bad = true;
     if (c.eventTok != 0) {   // LRM 5.10: event control statements do not nest
       c_.diags.report(DiagId::SemaEventNested, DiagSpan::token(atTok)).label("this event control is inside another one")
           .secondary(DiagSpan::token(c.eventTok), "the enclosing event control");
@@ -4478,7 +4480,7 @@ class Analyzer {
       for (uint32_t a : argNodes) expr(NodeId(a), c);   // still check the arguments
       return err();
     }
-    if (static_cast<SysTask>(found) == SysTask::Stop && inAnalogInitial(c, DiagSpan::token(tok), "`$stop`")) return err();   // LRM 9.7.2
+    if (static_cast<SysTask>(found) == SysTask::Stop && c.initialTok != 0 && inAnalogInitial(c, DiagSpan::token(tok), "`$stop`")) return err();   // LRM 9.7.2
     SysTask task = static_cast<SysTask>(found);
     const SysTaskInfo& ti = info(task);
     // LRM 9.2: the tables say which tasks exist in the analog and in the digital context.
@@ -5483,9 +5485,10 @@ class Analyzer {
       break;
     }
     uint32_t index = static_cast<uint32_t>(m_.params.size());
-    m_.params.push_back(p);
+    Symbol name = p.name;
     paramValues_.push_back(p.value);
-    declare(p.name, Entity{Entity::Param, index, nameTok}, "parameter");
+    m_.params.push_back(std::move(p));
+    declare(name, Entity{Entity::Param, index, nameTok}, "parameter");
   }
 
   // The value-range clauses of a parameter (LRM 3.4.2): intervals and single values for a
@@ -6073,8 +6076,9 @@ class Analyzer {
     insertSeedInits();
     checkIndirect();
     if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
-    // End-of-module checks.
-    checkAttributes(node);
+    // End-of-module checks. Attribute instances start with a `(*` token: without one in
+    // the token stream there is nothing to check, and the walk over the module is skipped.
+    if (c_.values.attributes) checkAttributes(node);
     for (HNet& net : m_.nets) {
       if (net.isPort && net.dir == PortDir::Inout && net.kind == NetKind::Analog && net.discipline.valid()) {   // LRM 1.3.4.1
         InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
@@ -6525,6 +6529,7 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
   uint32_t n = ts.size();
   out.value.assign(n, 0);
   out.inf = pool.getReal(std::numeric_limits<double>::infinity());
+  out.attributes = false;
   // Keywords have a fixed spelling: one Symbol per kind, looked up by kind.
   std::array<uint32_t, kNumTokens> keywordSymbol{};
   for (size_t k = kFirstKeyword; k < kNumTokens; ++k) keywordSymbol[k] = strings.intern(kTokenInfo[k].spelling).v;
@@ -6568,6 +6573,7 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
     TokenKind k = kinds[i];
     if (!kTokenInfo[idx(k)].spelling.empty()) {   // punctuation and keywords: nothing to read
       if (isKeyword(k)) out.value[i] = keywordSymbol[idx(k)];
+      else if (k == TokenKind::AttrOpen) out.attributes = true;
       continue;
     }
     if (k != TokenKind::Identifier && k != TokenKind::SystemIdentifier && k != TokenKind::TickIdentifier && k != TokenKind::IntLiteral &&

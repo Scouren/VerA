@@ -18,19 +18,39 @@ struct StrEntry {
   uint32_t value = 0;
 };
 
-// Sorted string -> u32 map; sorted and checked for duplicates at compile time.
+// String -> u32 map built at compile time: the entries sorted and checked for
+// duplicates, plus an open-addressing index over them (load <= 1/2), so a lookup hashes
+// the key once and compares it with, nearly always, one entry. (The binary search it
+// replaced did about seven string comparisons per lookup; sema looks up every call.)
 template <size_t N>
 struct StaticStringMap {
+  static constexpr size_t kSlots = std::bit_ceil(2 * N + 2);
   std::array<StrEntry, N> entries{};
+  std::array<uint16_t, kSlots> slots{};   // entry index + 1; 0 = empty
+  static_assert(N < 65535, "StaticStringMap: too many entries for 16-bit slots");
+
+  static constexpr uint64_t keyHash(std::string_view key) {   // FNV-1a, usable at compile time
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (char c : key) h = (h ^ static_cast<uint8_t>(c)) * 0x100000001b3ull;
+    return h ^ (h >> 29);
+  }
 
   consteval explicit StaticStringMap(const std::array<StrEntry, N>& in) : entries(in) {
     std::ranges::sort(entries, {}, &StrEntry::key);
     for (size_t i = 1; i < N; ++i)
       if (entries[i].key == entries[i - 1].key) throw "StaticStringMap: duplicate key in a .def table";
+    for (size_t i = 0; i < N; ++i) {
+      size_t s = keyHash(entries[i].key) & (kSlots - 1);
+      while (slots[s] != 0) s = (s + 1) & (kSlots - 1);
+      slots[s] = static_cast<uint16_t>(i + 1);
+    }
   }
   constexpr uint32_t find(std::string_view key, uint32_t notFound = kNone32) const {
-    auto it = std::ranges::lower_bound(entries, key, {}, &StrEntry::key);
-    return (it != entries.end() && it->key == key) ? it->value : notFound;
+    for (size_t s = keyHash(key) & (kSlots - 1);; s = (s + 1) & (kSlots - 1)) {
+      uint16_t e = slots[s];
+      if (e == 0) return notFound;
+      if (entries[e - 1].key == key) return entries[e - 1].value;
+    }
   }
 };
 

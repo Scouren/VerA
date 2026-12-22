@@ -204,9 +204,9 @@ One row per language as the suite's own report files a fixture (`tools/report.py
 
 | language | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 1849 | 1 | 195 | 20 | 0 | 0 | 0 |
+| Verilog-A | 2065 | 1857 | 1 | 191 | 16 | 0 | 0 | 0 |
 | Verilog | 1274 | 1193 | 0 | 80 | 1 | 0 | 0 | 0 |
-| Verilog-AMS | 739 | 667 | 7 | 52 | 13 | 0 | 0 | 0 |
+| Verilog-AMS | 739 | 673 | 7 | 52 | 7 | 0 | 0 | 0 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
@@ -216,8 +216,8 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 | netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 | spice | 91 | 79 | 7 | 5 | 0 | 0 | 0 | 0 |
 | verilog | 1232 | 1151 | 0 | 80 | 1 | 0 | 0 | 0 |
-| verilog-a | 2065 | 1849 | 1 | 195 | 20 | 0 | 0 | 0 |
-| verilog-ams | 570 | 511 | 0 | 47 | 12 | 0 | 0 | 0 |
+| verilog-a | 2065 | 1857 | 1 | 191 | 16 | 0 | 0 | 0 |
+| verilog-ams | 570 | 517 | 0 | 47 | 6 | 0 | 0 | 0 |
 | vpi | 120 | 119 | 0 | 0 | 1 | 0 | 0 | 0 |
 
 What the 3958 fixtures vamsc can be given expect, and what vamsc did:
@@ -225,7 +225,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | expected | fixtures | accepted | refused | crashed | timed out |
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
-| run | 2580 | 2575 | 5 | 0 | 0 |
+| run | 2580 | 2577 | 3 | 0 | 0 |
 | reject | 1365 | 20 | 1345 | 0 | 0 |
 | reject-run | 13 | 13 | 0 | 0 | 0 |
 
@@ -242,12 +242,12 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-a/annex_h_glossary | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/ch01_intro | 30 | 28 | 0 | 2 | 0 | 0 | 0 | 0 |
 | verilog-a/ch02_lexical | 95 | 85 | 0 | 10 | 0 | 0 | 0 | 0 |
-| verilog-a/ch03_data_types | 234 | 213 | 0 | 20 | 1 | 0 | 0 | 0 |
+| verilog-a/ch03_data_types | 234 | 214 | 0 | 19 | 1 | 0 | 0 | 0 |
 | verilog-a/ch04_expressions | 386 | 354 | 0 | 32 | 0 | 0 | 0 | 0 |
 | verilog-a/ch05_analog_behavior | 263 | 253 | 0 | 5 | 5 | 0 | 0 | 0 |
 | verilog-a/ch06_hierarchy | 288 | 264 | 0 | 24 | 0 | 0 | 0 | 0 |
 | verilog-a/ch08_scheduling | 18 | 17 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog-a/ch09_system_tasks | 364 | 320 | 1 | 32 | 11 | 0 | 0 | 0 |
+| verilog-a/ch09_system_tasks | 364 | 327 | 1 | 29 | 7 | 0 | 0 | 0 |
 | verilog-a/ch10_directives | 112 | 81 | 0 | 30 | 1 | 0 | 0 | 0 |
 | verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/exhaustive | 45 | 44 | 0 | 0 | 1 | 0 | 0 | 0 |
@@ -260,11 +260,11 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-ams/ch02_lexical | 10 | 7 | 0 | 3 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch03_data_types | 15 | 14 | 0 | 1 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch04_expressions | 7 | 5 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch05_analog_behavior | 29 | 28 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/ch05_analog_behavior | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch06_hierarchy | 14 | 11 | 0 | 2 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch07_mixed_signal | 213 | 192 | 0 | 15 | 6 | 0 | 0 | 0 |
+| verilog-ams/ch07_mixed_signal | 213 | 193 | 0 | 15 | 5 | 0 | 0 | 0 |
 | verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch09_system_tasks | 48 | 44 | 0 | 0 | 4 | 0 | 0 | 0 |
+| verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch10_directives | 19 | 17 | 0 | 2 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch11_vpi | 58 | 55 | 0 | 2 | 1 | 0 | 0 | 0 |
 | verilog-ams/ch12_vpi_routines | 60 | 59 | 0 | 1 | 0 | 0 | 0 | 0 |
@@ -303,31 +303,29 @@ Legal fixtures vamsc refused, grouped by the feature its **first** diagnostic st
 
 | # | legal | +reject | missing feature | Verilog-A | Verilog | Verilog-AMS |
 |---:|---:|---:|---|---:|---:|---:|
-| 1 | 2 | 2 | VA0201 expected `=`, found `.`  [in a statement starting with `defparam`] | 2 + 2 | - | - |
-| 2 | 1 | 0 | VA0301 redefinition of discipline `electrical` | 1 + 0 | - | - |
-| 3 | 1 | 0 | VA1300 a vector port whose bits connect to different nets (or another range) used as a whole is not supported in an analog hierarchy yet | - | - | 1 + 0 |
-| 4 | 1 | 0 | VA1301 port `<id>` of instance `u[<n>]` has discipline `ddiscrete`, which is not compatible with discipline `electrical` of the net connected to it | - | - | 1 + 0 |
+| 1 | 1 | 0 | VA0301 redefinition of discipline `electrical` | 1 + 0 | - | - |
+| 2 | 1 | 0 | VA1300 a vector port whose bits connect to different nets (or another range) used as a whole is not supported in an analog hierarchy yet | - | - | 1 + 0 |
+| 3 | 1 | 0 | VA1301 port `<id>` of instance `u[<n>]` has discipline `ddiscrete`, which is not compatible with discipline `electrical` of the net connected to it | - | - | 1 + 0 |
 
 Per-language cells are `legal + reject`. The tables below give clauses, examples and messages.
 
 ### Verilog-A
 
-3 legal fixtures refused, in 2 groups; 2 reject fixtures refused at one of the same gaps, 193 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 191 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
-| 1 | 2 | 2 | VA0201 expected `=`, found `.`  [in a statement starting with `defparam`] | LRM 3.4 (2), LRM 6.3 (2), LRM 9.18 (2) | `verilog-a/ch09_system_tasks/geometry_defparam_alias.va`<br>`verilog-a/ch09_system_tasks/geometry_paramset.va` | `` VA0201 expected `=`, found `.` `` |
 
 1 more group(s) with fewer than 3 fixtures each (1 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (17 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (15 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog-a/ch09_system_tasks | 9 | LRM 9.4 (2), LRM 9.18 (2), LRM 9.14 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_mixed_width_rejected.va` |
+| verilog-a/ch09_system_tasks | 7 | LRM 9.4 (2), LRM 9.14 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` |
 | verilog-a/ch05_analog_behavior | 5 | - | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` |
-| verilog-a/ch03_data_types | 1 | LRM 3.4 (1), LRM 4.2 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
+| verilog-a/ch03_data_types | 1 | LRM 4.2 (1), LRM 3.4 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
 | verilog-a/ch10_directives | 1 | LRM 10.5 (1) | `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
 | verilog-a/exhaustive | 1 | - | `verilog-a/exhaustive/bit_conversions.va` |
 
@@ -354,13 +352,11 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 2 more group(s) with fewer than 3 fixtures each (2 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (10 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (4 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog-ams/ch07_mixed_signal | 5 | LRM 7.8 (2), LRM 8.5 (2), LRM F.2 (1), LRM 7.6 (1) | `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va`<br>`verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va` |
-| verilog-ams/ch09_system_tasks | 4 | LRM 9.5 (3), LRM 3.4 (1), LRM 9.14 (1), LRM 5.7 (1) | `verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va`<br>`verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va` |
-| verilog-ams/ch05_analog_behavior | 1 | LRM 9.20 (1), LRM 5.2 (1) | `verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va` |
+| verilog-ams/ch07_mixed_signal | 4 | LRM 8.5 (2), LRM 8.4 (1), LRM 3.9 (1), LRM 7.8 (1) | `verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va`<br>`verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va` |
 
 <!-- generated:end -->
 

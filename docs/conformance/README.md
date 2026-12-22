@@ -242,25 +242,25 @@ The directive reference is `docs/using/testbenches.md` (identical on `main` and 
 <!-- generated:start -->
 ## Baseline score
 
-One row per language as the suite's own report files a fixture (`tools/report.py`: by its directory under `tests/`, Annex E `tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that is a pass.
+One row per language as the suite's own report files a fixture (`tools/report.py`: by its directory under `tests/`, Annex E `tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that is a pass. *Of them by our table*: refusals the suite names no usable legal twin for, whose reason was checked by our own table (`reasons.tsv`: rule, code, line and a legal twin of ours); they are part of `pass`, and nothing in the suite confirms them.
 
-| language | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 1858 | 0 | 191 | 16 | 0 | 0 | 0 |
-| Verilog | 1274 | 1194 | 0 | 79 | 1 | 0 | 0 | 0 |
-| Verilog-AMS | 739 | 678 | 7 | 52 | 2 | 0 | 0 | 0 |
-| SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
+| language | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Verilog-A | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
+| Verilog | 1274 | 1273 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
+| Verilog-AMS | 739 | 730 | 52 | 7 | 0 | 2 | 0 | 0 | 0 |
+| SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
 
-| suite language | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
-| spice | 91 | 79 | 7 | 5 | 0 | 0 | 0 | 0 |
-| verilog | 1232 | 1152 | 0 | 79 | 1 | 0 | 0 | 0 |
-| verilog-a | 2065 | 1858 | 0 | 191 | 16 | 0 | 0 | 0 |
-| verilog-ams | 570 | 522 | 0 | 47 | 1 | 0 | 0 | 0 |
-| vpi | 120 | 119 | 0 | 0 | 1 | 0 | 0 | 0 |
+| suite language | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
+| spice | 91 | 84 | 5 | 7 | 0 | 0 | 0 | 0 | 0 |
+| verilog | 1232 | 1231 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-a | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
+| verilog-ams | 570 | 569 | 47 | 0 | 0 | 1 | 0 | 0 | 0 |
+| vpi | 120 | 119 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 
 What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 
@@ -273,65 +273,65 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 
 ### By chapter
 
-| chapter directory | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| spice/(top) | 91 | 79 | 7 | 5 | 0 | 0 | 0 | 0 |
-| verilog-a/annex_a_syntax | 93 | 81 | 0 | 12 | 0 | 0 | 0 | 0 |
-| verilog-a/annex_b_keywords | 30 | 14 | 0 | 16 | 0 | 0 | 0 | 0 |
-| verilog-a/annex_c_analog_subset | 19 | 17 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-a/annex_d_standard_definitions | 31 | 25 | 0 | 5 | 1 | 0 | 0 | 0 |
-| verilog-a/annex_g_change_history | 26 | 22 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog-a/annex_h_glossary | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-a/ch01_intro | 30 | 28 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-a/ch02_lexical | 95 | 85 | 0 | 10 | 0 | 0 | 0 | 0 |
-| verilog-a/ch03_data_types | 234 | 214 | 0 | 19 | 1 | 0 | 0 | 0 |
-| verilog-a/ch04_expressions | 386 | 354 | 0 | 32 | 0 | 0 | 0 | 0 |
-| verilog-a/ch05_analog_behavior | 263 | 253 | 0 | 5 | 5 | 0 | 0 | 0 |
-| verilog-a/ch06_hierarchy | 288 | 264 | 0 | 24 | 0 | 0 | 0 | 0 |
-| verilog-a/ch08_scheduling | 18 | 17 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog-a/ch09_system_tasks | 364 | 328 | 0 | 29 | 7 | 0 | 0 | 0 |
-| verilog-a/ch10_directives | 112 | 81 | 0 | 30 | 1 | 0 | 0 | 0 |
-| verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-a/exhaustive | 45 | 44 | 0 | 0 | 1 | 0 | 0 | 0 |
-| verilog-ams/annex_a_syntax | 73 | 69 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog-ams/annex_b_keywords | 6 | 1 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog-ams/annex_c_analog_subset | 22 | 17 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog-ams/annex_f_resolution | 24 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/annex_g_change_history | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch01_intro | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch02_lexical | 10 | 7 | 0 | 3 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch03_data_types | 15 | 14 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch04_expressions | 7 | 5 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch05_analog_behavior | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch06_hierarchy | 14 | 12 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch07_mixed_signal | 213 | 197 | 0 | 15 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch10_directives | 19 | 17 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch11_vpi | 58 | 55 | 0 | 2 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch12_vpi_routines | 60 | 59 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog-ams/digital | 24 | 19 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog/03_lexical_conventions | 60 | 57 | 0 | 3 | 0 | 0 | 0 | 0 |
-| verilog/04_data_types | 73 | 64 | 0 | 9 | 0 | 0 | 0 | 0 |
-| verilog/05_expressions | 74 | 70 | 0 | 3 | 1 | 0 | 0 | 0 |
-| verilog/06_assignments | 41 | 38 | 0 | 3 | 0 | 0 | 0 | 0 |
-| verilog/07_gate_switch_level | 69 | 65 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog/08_udp | 47 | 43 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog/09_behavioral_modeling | 102 | 98 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog/10_tasks_functions | 68 | 64 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog/11_scheduling | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog/12_hierarchy | 123 | 103 | 0 | 20 | 0 | 0 | 0 | 0 |
-| verilog/13_configuration | 46 | 46 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog/14_specify_blocks | 41 | 39 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog/15_timing_checks | 39 | 38 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog/16_sdf | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog/17_system_tasks | 181 | 172 | 0 | 9 | 0 | 0 | 0 | 0 |
-| verilog/18_vcd | 34 | 31 | 0 | 3 | 0 | 0 | 0 | 0 |
-| verilog/19_compiler_directives | 56 | 53 | 0 | 3 | 0 | 0 | 0 | 0 |
-| verilog/28_protected_envelopes | 20 | 15 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog/A_formal_syntax | 133 | 131 | 0 | 2 | 0 | 0 | 0 | 0 |
-| verilog/B_keywords | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog/pli | 42 | 42 | 0 | 0 | 0 | 0 | 0 | 0 |
+| chapter directory | total | pass | of them by our table | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| spice/(top) | 91 | 84 | 5 | 7 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/annex_a_syntax | 93 | 93 | 12 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/annex_b_keywords | 30 | 30 | 16 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/annex_c_analog_subset | 19 | 19 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/annex_d_standard_definitions | 31 | 30 | 5 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-a/annex_g_change_history | 26 | 26 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/annex_h_glossary | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch01_intro | 30 | 30 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch02_lexical | 95 | 95 | 10 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch03_data_types | 234 | 233 | 19 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-a/ch04_expressions | 386 | 386 | 32 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch05_analog_behavior | 263 | 258 | 5 | 0 | 0 | 5 | 0 | 0 | 0 |
+| verilog-a/ch06_hierarchy | 288 | 288 | 24 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch08_scheduling | 18 | 18 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch09_system_tasks | 364 | 351 | 23 | 0 | 6 | 7 | 0 | 0 | 0 |
+| verilog-a/ch10_directives | 112 | 111 | 30 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/exhaustive | 45 | 44 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/annex_a_syntax | 73 | 73 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/annex_b_keywords | 6 | 6 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/annex_c_analog_subset | 22 | 22 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/annex_f_resolution | 24 | 24 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/annex_g_change_history | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch01_intro | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch02_lexical | 10 | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch03_data_types | 15 | 15 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch04_expressions | 7 | 7 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch05_analog_behavior | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch06_hierarchy | 14 | 14 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch07_mixed_signal | 213 | 212 | 15 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch10_directives | 19 | 19 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch11_vpi | 58 | 57 | 2 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/ch12_vpi_routines | 60 | 60 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/digital | 24 | 24 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/03_lexical_conventions | 60 | 60 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/04_data_types | 73 | 73 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/05_expressions | 74 | 73 | 3 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog/06_assignments | 41 | 41 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/07_gate_switch_level | 69 | 69 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/08_udp | 47 | 47 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/09_behavioral_modeling | 102 | 102 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/10_tasks_functions | 68 | 68 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/11_scheduling | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/12_hierarchy | 123 | 123 | 20 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/13_configuration | 46 | 46 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/14_specify_blocks | 41 | 41 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/15_timing_checks | 39 | 39 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/16_sdf | 7 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/17_system_tasks | 181 | 181 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/18_vcd | 34 | 34 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/19_compiler_directives | 56 | 56 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/28_protected_envelopes | 20 | 20 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/A_formal_syntax | 133 | 133 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/B_keywords | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog/pli | 42 | 42 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 ## Bugs to fix first: crashes, hangs and internal errors
 
@@ -351,7 +351,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ### Verilog-A
 
-1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 191 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+1 legal fixtures refused, in 1 groups; 0 reject fixtures refused at one of the same gaps, 6 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
@@ -365,13 +365,13 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 |---|---:|---|---|
 | verilog-a/ch09_system_tasks | 7 | LRM 9.4 (2), LRM 9.14 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` |
 | verilog-a/ch05_analog_behavior | 5 | - | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` |
-| verilog-a/ch03_data_types | 1 | LRM 4.2 (1), LRM 3.4 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
+| verilog-a/ch03_data_types | 1 | LRM 3.4 (1), LRM 4.2 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
 | verilog-a/ch10_directives | 1 | LRM 10.5 (1) | `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
 | verilog-a/exhaustive | 1 | - | `verilog-a/exhaustive/bit_conversions.va` |
 
 ### Verilog
 
-0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 79 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 0 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
@@ -384,7 +384,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ### Verilog-AMS
 
-0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 52 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 0 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|

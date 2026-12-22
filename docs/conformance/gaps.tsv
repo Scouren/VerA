@@ -1,2 +1,2 @@
 section	rank	legal	reject	feature	clauses	example1	example2	message	merged_diagnostics
-Verilog-A	1	1	0	VA0301 redefinition of discipline `electrical`	LRM D (1), LRM 3.13 (1), LRM 3.6 (1)	verilog-a/annex_d_standard_definitions/user_declared_electrical.va		VA0301 redefinition of discipline `electrical`	1 x VA0301 redefinition of discipline `electrical`
+Verilog-A	1	1	0	VA0301 redefinition of discipline `electrical`	LRM 3.13 (1), LRM 3.6 (1), LRM E.3 (1)	verilog-a/annex_d_standard_definitions/user_declared_electrical.va		VA0301 redefinition of discipline `electrical`	1 x VA0301 redefinition of discipline `electrical`

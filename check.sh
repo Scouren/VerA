@@ -66,5 +66,7 @@ echo "== speed gate (tests/bench/, tools/vamsc-bench/gate.h)"
 # neither the machine nor its load matters. After a change that is meant to cost something:
 # "$dir/vamsc-bench" --write-baseline tests/bench
 "$dir/vamsc-bench" --check tests/bench
+# Compiled digital programs: tools/digital_speed.py --build "$dir" --write-baseline
+if command -v python3 > /dev/null 2>&1; then python3 -I tools/digital_speed.py --build "$dir"; fi
 
 echo "== all checks passed"

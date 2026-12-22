@@ -94,7 +94,7 @@ ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o" "$out/obj/vams_tb_lib.o"
 # compiled digital programs (runtime/vams_dig.h), position-independent
 digobjs=""
 for src in src/dig/*.cpp src/elab/design.cpp src/elab/eval.cpp src/elab/systf.cpp src/base/logic.cpp src/simd/dispatch.cpp \
-           runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp; do
+           runtime/vams_dig_main.cpp runtime/vams_dig_program.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp; do
   obj="$out/obj/dig_$(echo "$src" | tr '/' '_').o"
   $CXX $FLAGS -Iruntime -fPIC $simd_defs -c "$src" -o "$obj"
   digobjs="$digobjs $obj"

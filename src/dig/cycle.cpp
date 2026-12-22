@@ -85,112 +85,15 @@ void Kernel::startCycles() {
         }
     cycle.viewed.resize(cycle.viewed.size() + c.numViews * tilesOf(c), 0);
   }
-  std::vector<std::pair<uint32_t, uint32_t>> drives;   // (object, unit)
-  for (uint32_t u = 0; u < plan.units.size(); ++u) {
-    const Plan::Unit& un = plan.units[u];
-    if (un.id == kNone32 || u < plan.queuedUnits) continue;
-    if (!un.proc) {
-      for (uint32_t d : assigns[un.id].drivers) drives.emplace_back(rep(drivers[d].obj), u);
-      continue;
-    }
-    std::vector<uint32_t> stack;
-    for (const Instr& in : codes[processes[un.id].first].ins)
-      if (in.op == SOp::Assign) stack.push_back(in.a);
-    while (!stack.empty()) {
-      const LVal& l = lvals[stack.back()];
-      stack.pop_back();
-      if (l.op == LOp::Concat)
-        for (uint32_t i = 0; i < extra[l.a]; ++i) stack.push_back(extra[l.a + 1 + i]);
-      else drives.emplace_back(rep(l.obj), u);
-    }
-  }
-  std::sort(drives.begin(), drives.end());
-  drives.erase(std::unique(drives.begin(), drives.end()), drives.end());
-  for (auto& [o, u] : drives) cycle.derived[o] = 2;
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32) eachDriven(u, [&](uint32_t o, uint32_t) { cycle.derived[o] = 2; });
   cycle.recipeOf.assign(vals.size(), 0);
-  tieKnots(drives);
+  cycle.knot.assign(objects.size(), kNone32);
   cycle.apart.assign(plan.groups.size(), 0);
   for (uint32_t g = 0; g < plan.groups.size(); ++g)
     for (const Plan::Batch& b : plan.groups[g].batches)
       for (uint32_t m = b.first; m < b.first + b.count; ++m) cycle.apart[g] |= !cycle.member[m];
   findPlain();
-}
-
-// The nets of the sweep by their dependence on one another (Tarjan's components, without
-// recursion): a net alone is evaluated from what it reads; nets in a knot together.
-void Kernel::tieKnots(const std::vector<std::pair<uint32_t, uint32_t>>& drives) {
-  const uint32_t n = static_cast<uint32_t>(objects.size());
-  auto unitsOf = [&](uint32_t o) {
-    return std::equal_range(drives.begin(), drives.end(), std::make_pair(o, 0u), [](const auto& x, const auto& y) { return x.first < y.first; });
-  };
-  std::vector<std::vector<uint32_t>> reads(n);   // net -> the nets its logic reads
-  std::vector<uint32_t> objs;
-  for (auto& [o, u] : drives) {
-    objs.clear();
-    const Plan::Unit& un = plan.units[u];
-    if (un.proc) {
-      for (const std::vector<uint32_t>& ds : eventControls[codes[processes[un.id].first].ins[0].a].deps) objs.insert(objs.end(), ds.begin(), ds.end());
-    } else {
-      collectReads(assigns[un.id].expr, objs);
-    }
-    for (uint32_t r : objs)
-      if (cycle.derived[rep(r)] == 2) reads[o].push_back(rep(r));
-  }
-  cycle.knot.assign(n, kNone32);
-  std::vector<uint32_t> index(n, 0), low(n, 0), stack, at(n, 0);
-  std::vector<uint8_t> on(n, 0);
-  std::vector<std::vector<uint32_t>> knots;
-  uint32_t next = 0;
-  for (uint32_t root = 0; root < n; ++root) {
-    if (cycle.derived[root] != 2 || index[root]) continue;
-    std::vector<uint32_t> path{root};
-    while (!path.empty()) {
-      const uint32_t o = path.back();
-      if (!index[o]) index[o] = low[o] = ++next, on[o] = 1, stack.push_back(o);
-      if (at[o] < reads[o].size()) {
-        const uint32_t r = reads[o][at[o]++];
-        if (!index[r]) path.push_back(r);
-        else if (on[r]) low[o] = std::min(low[o], index[r]);
-        continue;
-      }
-      path.pop_back();
-      if (!path.empty()) low[path.back()] = std::min(low[path.back()], low[o]);
-      if (low[o] != index[o]) continue;
-      knots.emplace_back();
-      for (uint32_t m = kNone32; m != o;) {
-        m = stack.back();
-        stack.pop_back();
-        on[m] = 0;
-        cycle.knot[m] = static_cast<uint32_t>(knots.size() - 1);
-        knots.back().push_back(m);
-      }
-    }
-  }
-  std::vector<std::pair<uint32_t, uint32_t>> cells;   // (cell, unit)
-  for (auto& [o, u] : drives) {
-    if (plan.units[u].proc)
-      for (uint32_t i = 0; i < objects[o].count; ++i) cells.emplace_back(staticSlot_[o] + i, u);
-    else
-      for (uint32_t d : assigns[plan.units[u].id].drivers)
-        if (rep(drivers[d].obj) == o) cells.emplace_back(staticSlot_[o] + drivers[d].elem, u);
-  }
-  std::sort(cells.begin(), cells.end());
-  cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-  cycle.cellUnits.start.assign(vals.size() + 1, 0);
-  for (auto& [c, u] : cells) ++cycle.cellUnits.start[c + 1], cycle.cellUnits.list.push_back(u);
-  for (size_t i = 1; i < cycle.cellUnits.start.size(); ++i) cycle.cellUnits.start[i] += cycle.cellUnits.start[i - 1];
-  cycle.nets.start.assign(1, 0), cycle.units.start.assign(1, 0);
-  for (const std::vector<uint32_t>& k : knots) {
-    std::vector<uint32_t> us;
-    for (uint32_t o : k)
-      for (auto [i, e] = unitsOf(o); i != e; ++i) us.push_back(i->second);
-    std::sort(us.begin(), us.end());
-    us.erase(std::unique(us.begin(), us.end()), us.end());
-    cycle.nets.list.insert(cycle.nets.list.end(), k.begin(), k.end());
-    cycle.units.list.insert(cycle.units.list.end(), us.begin(), us.end());
-    cycle.nets.start.push_back(static_cast<uint32_t>(cycle.nets.list.size()));
-    cycle.units.start.push_back(static_cast<uint32_t>(cycle.units.list.size()));
-  }
 }
 
 // What component i reads from outside, from vals: for its processes, or (net) for the

@@ -74,6 +74,98 @@ void Kernel::view(const CycleRun::Net& n) {
   c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms.data(), 1, 1, 0);
 }
 
+// ---- which logic is behind a net ----
+// Per object, and per cell, the units that drive it: made when the first net is asked for.
+void Kernel::findDrivers() {
+  auto rows = [&](Rows<uint32_t>& r, size_t n, auto&& each) {   // in the order of the sweep, each unit once
+    r.start.assign(n + 1, 0);
+    std::vector<uint32_t> last(n, kNone32);
+    auto all = [&](auto&& take) {
+      std::fill(last.begin(), last.end(), kNone32);
+      for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+        if (plan.units[u].id != kNone32)
+          each(u, [&](uint32_t row) {
+            if (std::exchange(last[row], u) != u) take(row, u);
+          });
+    };
+    all([&](uint32_t row, uint32_t) { ++r.start[row + 1]; });
+    for (size_t i = 0; i < n; ++i) r.start[i + 1] += r.start[i];
+    r.list.resize(r.start[n]);
+    std::vector<uint32_t> at(r.start.begin(), r.start.end() - 1);
+    all([&](uint32_t row, uint32_t u) { r.list[at[row]++] = u; });
+  };
+  rows(cycle.driven, objects.size(), [&](uint32_t u, auto&& put) { eachDriven(u, [&](uint32_t o, uint32_t) { put(o); }); });
+  rows(cycle.cellUnits, vals.size(), [&](uint32_t u, auto&& put) {
+    eachDriven(u, [&](uint32_t o, uint32_t e) {
+      if (staticSlot_[o] == kNone32) return;
+      for (uint32_t i = e == kNone32 ? 0 : e, n = e == kNone32 ? objects[o].count : e + 1; i < n; ++i) put(staticSlot_[o] + i);
+    });
+  });
+  cycle.seen.assign(objects.size(), 0);
+  cycle.low.assign(objects.size(), 0);
+  cycle.nets.start.assign(1, 0), cycle.units.start.assign(1, 0);
+}
+
+// The nets of the sweep by their dependence on one another (Tarjan's components, without
+// recursion): a net alone is evaluated from what it reads; nets in a knot together. Found for
+// a net, and all it depends on, when it is first asked for.
+void Kernel::tieKnots(uint32_t root) {
+  CycleRun& c = cycle;
+  if (c.driven.start.empty()) findDrivers();
+  struct Node {
+    uint32_t net;
+    size_t at = 0;
+    std::vector<uint32_t> reads;   // the nets its logic reads
+  };
+  std::vector<Node> path;
+  std::vector<uint32_t> stack, objs;
+  auto enter = [&](uint32_t o) {
+    Node n{o, 0, {}};
+    for (const uint32_t *u = c.driven.begin(o), *e = c.driven.end(o); u != e; ++u) {
+      objs.clear();
+      const Plan::Unit& un = plan.units[*u];
+      if (un.proc) {
+        for (const std::vector<uint32_t>& ds : eventControls[codes[processes[un.id].first].ins[0].a].deps) objs.insert(objs.end(), ds.begin(), ds.end());
+      } else {
+        collectReads(assigns[un.id].expr, objs);
+      }
+      for (uint32_t r : objs)
+        if (c.derived[rep(r)] == 2) n.reads.push_back(rep(r));
+    }
+    c.seen[o] = c.low[o] = ++c.seenCount;
+    stack.push_back(o);
+    path.push_back(std::move(n));
+  };
+  enter(root);
+  while (!path.empty()) {
+    Node& n = path.back();
+    if (n.at < n.reads.size()) {
+      const uint32_t r = n.reads[n.at++];
+      if (!c.seen[r]) enter(r);
+      else if (c.knot[r] == kNone32) c.low[n.net] = std::min(c.low[n.net], c.seen[r]);   // on the stack
+      continue;
+    }
+    const uint32_t o = n.net;
+    path.pop_back();
+    if (!path.empty()) c.low[path.back().net] = std::min(c.low[path.back().net], c.low[o]);
+    if (c.low[o] != c.seen[o]) continue;
+    const uint32_t number = static_cast<uint32_t>(c.nets.start.size() - 1);
+    objs.clear();
+    for (uint32_t m = kNone32; m != o;) {
+      m = stack.back();
+      stack.pop_back();
+      c.knot[m] = number;
+      c.nets.list.push_back(m);
+      objs.insert(objs.end(), c.driven.begin(m), c.driven.end(m));
+    }
+    std::sort(objs.begin(), objs.end());
+    objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+    c.units.list.insert(c.units.list.end(), objs.begin(), objs.end());
+    c.nets.start.push_back(static_cast<uint32_t>(c.nets.list.size()));
+    c.units.start.push_back(static_cast<uint32_t>(c.units.list.size()));
+  }
+}
+
 // ---- while every component is in: cells on demand ----
 // Object `obj` of a component, or a net of the sweep, in vals: from its tile, or computed now, from
 // what its logic reads (which is touched in turn). The logic is what it was when it last settled:
@@ -108,6 +200,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
   const uint32_t savedScope = curScope;
+  if (cycle.knot[obj] == kNone32) tieKnots(obj);
   const uint32_t knot = cycle.knot[obj];
   const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[obj].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
   if (!alone)
@@ -254,6 +347,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
       steps.push_back(s);
       return;
     }
+    if (cycle.knot[o] == kNone32) tieKnots(o);
     const uint32_t knot = cycle.knot[o];
     const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[o].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
     if (!alone)

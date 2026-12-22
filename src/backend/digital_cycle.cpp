@@ -534,6 +534,7 @@ struct Emitter {
   struct Out {
     uint32_t ref, part;
     bool mayX = false;
+    bool partly = false;    // some of its bits can be unknown in a way only the four-state code gives
     uint32_t field = kNone32, plane = kNone32;
   };
   std::vector<Out> outs;
@@ -2146,9 +2147,12 @@ struct Emitter {
     for (Out& o : outs) {
       if (part != kNone32 && o.part != part) continue;
       const Ref& r = c.refs[o.ref];
+      if (measuring) nets.clear(), evaluated.clear(), inverse.clear(), factors.clear();   // each for itself
+      forced = nullptr;
       const V v = netBits(r.obj, r.elem, 0, k.objects[r.obj].width);
       if (measuring) {
         o.mayX = o.mayX || v.b;
+        o.partly = forced;
         continue;
       }
       if (v.b && !o.mayX) throw Refuse{"an unknown bit the trial run did not meet"};
@@ -2314,6 +2318,7 @@ struct Emitter {
       try {
         view("vd_measure", kNone32, true);
         wide = std::max(elem, sizeOf(widest));
+        std::erase_if(outs, [](const Out& o) { return o.partly; });
       } catch (const Refuse& r) {
         if (std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital: no views: %s\n", r.why.c_str());
         outs.clear(), viewConstants.clear();

@@ -43,6 +43,8 @@ struct ProgramKernel final : ProgramStore, Kernel {
 
 // The design of `program` (its image read), or null when the image is damaged.
 ProgramKernel* makeKernel(const vd_program* program);
+// What the program prints to standard error after its run.
+std::string renderAll(const ProgramKernel& k);
 // Diagnostics as src/mixed/run.cpp prints the digital half's: sorted by place, no summary.
 std::string renderSorted(std::vector<CompiledDiag> ds);
 

@@ -677,8 +677,11 @@ struct Kernel : elab::ExprEval {
     // Per net of the sweep: a number shared by the nets that depend on one another, seen as whole
     // vectors (the carries and sums of an adder); per number, those nets and the units that
     // drive them, in the order of the sweep.
-    std::vector<uint32_t> knot;
+    std::vector<uint32_t> knot;                   // kNone32: not looked at yet (Kernel::tieKnots)
     Rows<uint32_t> nets, units;
+    Rows<uint32_t> driven;                        // per object: the units that drive it
+    std::vector<uint32_t> seen, low;              // per object: the search of the knots
+    uint32_t seenCount = 0;
     Rows<uint32_t> cellUnits;                     // per cell of vals: the units that drive it, in the order of the sweep
     struct Net {                                  // a net that a component computes on demand (vd_field::Out)
       uint32_t comp = 0, field = 0, lane = 0, viewed = 0;   // viewed: the epoch of its view of its tile, in `viewed`
@@ -734,7 +737,10 @@ struct Kernel : elab::ExprEval {
   void unhide();
   void touch(uint32_t obj, uint32_t elem);        // brings a cell up to date (while `hide`)
   void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);   // obj kNone32: all it drives
-  void tieKnots(const std::vector<std::pair<uint32_t, uint32_t>>& drives);
+  template <class Fn>
+  void eachDriven(uint32_t unit, Fn&& fn) const;
+  void findDrivers();
+  void tieKnots(uint32_t net);
   void keepForLogic(uint32_t obj, uint32_t elem);
   CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
@@ -1082,5 +1088,22 @@ using elab::kUserSys;
 using elab::Sys;
 using elab::sysFuncId;
 using elab::sysTaskId;
+
+// What unit u of the sweep drives: fn(object, element), the element kNone32 when any of them.
+template <class Fn>
+void Kernel::eachDriven(uint32_t u, Fn&& fn) const {
+  const Plan::Unit& un = plan.units[u];
+  if (!un.proc) {
+    for (uint32_t d : assigns[un.id].drivers) fn(rep(drivers[d].obj), drivers[d].elem);
+    return;
+  }
+  auto leaves = [&](auto&& self, uint32_t lval) -> void {
+    const LVal& l = lvals[lval];
+    if (l.op != LOp::Concat) return fn(rep(l.obj), kNone32);
+    for (uint32_t i = 0; i < extra[l.a]; ++i) self(self, extra[l.a + 1 + i]);
+  };
+  for (const Instr& in : codes[processes[un.id].first].ins)
+    if (in.op == SOp::Assign) leaves(leaves, in.a);
+}
 
 }  // namespace vams::dig

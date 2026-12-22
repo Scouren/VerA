@@ -66,7 +66,6 @@ class QueryDb {
   Revision revision() const { return revision_; }
   const Stats& stats() const { return stats_; }
   void resetStats() { stats_ = Stats(); }
-  size_t memoCount() const { return memos_.size(); }
 
   // Reads a query, computing or revalidating it as needed, and records the dependency.
   template <Query Q>

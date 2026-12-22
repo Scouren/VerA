@@ -1288,6 +1288,7 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
 //   not-ran: module_amir         these queries did not execute at all
 //   errors: 0                    number of errors reported
 //   output: text                 the dump contains this text
+//   diag: text                   the diagnostics contain this text
 Outcome runIncremental(const fs::path& path) {
   std::vector<std::string> lines = splitLines(readFile(path));
   std::vector<std::string> args = {"-I", "stdlib", "--verify-each"};
@@ -1337,6 +1338,8 @@ Outcome runIncremental(const fs::path& path) {
         if (r.errors != static_cast<uint32_t>(std::atoi(value.c_str()))) return fail(where() + std::format("{} error(s), expected {}\n{}", r.errors, value, r.diagnostics));
       } else if (key == "output") {
         if (r.output.find(value) == std::string::npos) return fail(where() + "output does not contain `" + value + "`\n" + r.output);
+      } else if (key == "diag") {
+        if (r.diagnostics.find(value) == std::string::npos) return fail(where() + "diagnostics do not contain `" + value + "`\n" + r.diagnostics);
       } else if (key == "ran" || key == "not-ran") {
         for (const std::string& w : splitWords(value)) {
           size_t eq = w.find('=');
@@ -1356,6 +1359,26 @@ Outcome runIncremental(const fs::path& path) {
   }
   return step ? Outcome{} : fail("    script has no `=== build` step\n");
 }
+
+// The working directory of the tests: a scratch one with a link to every entry of the project
+// root (the current directory), so that paths relative to the root work and what a test writes
+// ($fopen, $dumpfile) does not land there.
+struct ScratchRoot {
+  fs::path root = fs::current_path(), dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
+  ScratchRoot() {
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    for (const auto& entry : fs::directory_iterator(root)) fs::create_symlink(entry.path(), dir / entry.path().filename());
+    fs::current_path(dir);
+  }
+  ~ScratchRoot() {
+    std::error_code ignored;
+    fs::current_path(root, ignored);
+    fs::remove_all(dir, ignored);   // the links, not what they name
+  }
+  ScratchRoot(const ScratchRoot&) = delete;
+  ScratchRoot& operator=(const ScratchRoot&) = delete;
+};
 
 bool isTestSource(const fs::path& p) {
   std::string ext = p.extension().string();
@@ -1436,6 +1459,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     return 2;
   }
   fs::path root = fs::absolute(".");
+  const ScratchRoot scratch;
   std::vector<fs::path> sources;
   for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi"})
     for (const auto& entry : fs::recursive_directory_iterator(d))
@@ -1615,19 +1639,8 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  // ... but not in it: a test may write files ($fopen, $dumpfile). The working directory is
-  // a scratch one with a link to every entry of the root.
-  struct Scratch {
-    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
-    ~Scratch() {
-      std::error_code ignored;
-      fs::remove_all(dir, ignored);   // the links, not what they name
-    }
-  } scratch;
-  fs::remove_all(scratch.dir);
-  fs::create_directories(scratch.dir);
-  for (const auto& entry : fs::directory_iterator(fs::current_path())) fs::create_symlink(entry.path(), scratch.dir / entry.path().filename());
-  fs::current_path(scratch.dir);
+  // ... but not in it: a test may write files.
+  const ScratchRoot scratch;
 
   std::vector<fs::path> tests;
   for (const auto& entry : fs::recursive_directory_iterator("tests")) {

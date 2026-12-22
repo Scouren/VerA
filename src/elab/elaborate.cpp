@@ -696,7 +696,7 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
     std::erase_if(out, [&](const SysAssign& a) { return a.which == w; });
     out.push_back(SysAssign{static_cast<uint8_t>(w), ast.lhs(NodeId(node)), valueScope});
   }
-  if (defparams)
+  if (defparams && !paramOverrides.empty())
     for (int w = 0; w < 6; ++w) {
       // The defparams of this instance's system parameter, by its name or an alias (3.4.7:
       // one spelling across the mechanisms; a defparam takes precedence over the instance, 6.3).
@@ -1305,7 +1305,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
           }
       }
     }
-    std::string full = scopes[scope].path + "." + std::string(symText(p.name));
+    std::string full;   // only a defparam names it
+    if (!presetDefparams.empty() || !paramOverrides.empty()) full = scopes[scope].path + "." + std::string(symText(p.name));
     const PresetDefparam* preset = nullptr;
     if (auto pr = presetDefparams.find(full); pr != presetDefparams.end() && overridable && (paramOverrides.find(full) == paramOverrides.end() || paramOverrides[full].second == 0)) {
       preset = &pr->second;

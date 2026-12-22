@@ -1,8 +1,6 @@
-// Running the static schedule (dig/plan.h): marks, the sweep, groups and exact processes.
-// A compiled program has code for the sweep and for the groups (vd_program::sweeps,
-// groupRun, groupCommit); it takes over once every process has started (time 0 starts them
-// one at a time, in source order). Until then, and under `vamsc --run`, the tables are
-// walked here: the same units and members in the same order.
+// Running the static schedule (dig/plan.h): marks, the sweep, groups and exact processes, by
+// walking the tables. A compiled program's kernels take over most of it (cycle.cpp), to the
+// same effect, once every process has started (time 0 starts them one at a time, in source order).
 #include <algorithm>
 #include <bit>
 
@@ -13,21 +11,18 @@ namespace vams::dig {
 // The nets have their first values, nothing has run yet.
 void Kernel::startPlan() {
   planRun = PlanRun();
-  hot.dirty = hot.shadow = nullptr;
+  hot.dirty = nullptr;
   hot.sweepDirty = 0;
   if (!plan.on) return;
   PlanRun& r = planRun;
   const size_t targets = plan.groups.size() + plan.exact.size();
   r.dirty.assign(plan.units.size() / 64 + 2, 0);
   r.armed.assign(r.dirty.size(), 0);
-  r.shadow.assign(program ? program->shadowWords : 0, 0);
   r.memberArmed.assign(plan.members.size(), 0);
   r.queued.assign(targets, 0);
-  r.commitPending.assign(plan.groups.size(), 0);
   r.armedMembers.assign(plan.groups.size(), 0);
   r.serial.assign(targets, 0);
   hot.dirty = r.dirty.data();
-  hot.shadow = r.shadow.data();
   for (uint32_t u = 0; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && !plan.units[u].proc) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
   for (Plan::Mode m : plan.mode) r.unarmed += m != Plan::Mode::Thread;
@@ -35,9 +30,10 @@ void Kernel::startPlan() {
   for (uint32_t o = 0; o < objects.size(); ++o)
     for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)
       if (s->edge) r.last[o] = static_cast<uint8_t>(objVal(o, 0).bit(0));
-  r.generated = program && (program->numSweeps || program->numGroups);
+  r.generated = program && program->numSweeps;
   if (planThread_.empty()) planThread_.emplace_back();
   r.thread = &planThread_.front();
+  startCycles();
   // What the plan watches is not watched one by one.
   for (std::vector<Watch>& ws : watchers) std::erase_if(ws, [&](const Watch& w) { return w.kind == Watch::Assign && plan.swept[w.id]; });
 }
@@ -207,6 +203,8 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
+      if (cycle.on && cycle.pending) cycle.netLater = true;
+      else if (cycle.on && !loadExternal(true, false)) leaveCycles();
       runSweep();
       return;
     case Event::EvalUnit:
@@ -215,25 +213,16 @@ void Kernel::planEvent(const Event& ev) {
       return;
     case Event::RunGroup: {
       const Plan::Group& g = plan.groups[ev.a];
-      if (r.generated && !r.unarmed && !r.commitPending[ev.a] && program->groupRun[ev.a]) {
-        program->groupRun[ev.a](&hot);
-        r.commitPending[ev.a] = 1;
-        Event c;
-        c.kind = Event::CommitGroup;
-        c.a = ev.a;
-        schedule(now, std::move(c), 2);
-      } else {
-        for (const Plan::Batch& b : g.batches)
-          for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m) runBody(processes[plan.members[m]].first);
-      }
+      const bool taken = cycleGroup(ev.a);   // by the components, which have most of the processes
+      for (const Plan::Batch& b : g.batches)
+        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
+          if (!taken || !cycle.member[m]) runBody(processes[plan.members[m]].first);
       r.queued[ev.a] = 0;
       r.serial[ev.a] = ++waiterSerial;
       return;
     }
-    case Event::CommitGroup:
-      r.commitPending[ev.a] = 0;
-      program->groupCommit[ev.a](&hot);
-      if (hot.sweepDirty) requestSweep();
+    case Event::Cycle:
+      if (cycle.pending && ev.gen == cycle.generation) cycleEvent();
       return;
     case Event::RunMember:
       runBody(processes[plan.members[ev.a]].first);

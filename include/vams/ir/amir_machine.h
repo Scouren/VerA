@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "vams/base/pair_table.h"
 #include "vams/ir/amir.h"
 #include "vams/sim/context.h"
 #include "vams/sim/device.h"
@@ -114,7 +115,14 @@ class AmirMachine {
   struct Impl;
   const AmirModule& m_;
   const StringInterner& names_;
-  std::vector<double> val_, tan_;
+  std::vector<double> val_, tan_;            // per instruction: its value; its tangent (spanWidth_ columns)
+  struct TangentSpan {
+    uint32_t lo, hi;   // the columns [lo, hi) of a tangent that may not be zero
+  };
+  std::vector<TangentSpan> spans_;           // per instruction
+  size_t spanWidth_ = 0;
+  PairTable flowPairs_;                      // the pairs of nets whose branch has a flow unknown ...
+  std::vector<uint32_t> flowOfPair_;         // ... and the first such unknown (AmirModule::flows)
   std::vector<double> q_, qAccepted_;        // per ddt state: the charge of this evaluation / of the last accepted point
   std::vector<uint8_t> qValid_;              // per ddt state: was it evaluated since the last reset
   std::vector<std::string> strs_;            // string values: constants first, then what was built at run time

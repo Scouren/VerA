@@ -137,7 +137,6 @@ class DiagSink {
     Builder& label(std::string text);                    // text under the primary span
     Builder& secondary(DiagSpan where, std::string text);    // an additional labelled span
     Builder& note(std::string text);
-    Builder& noteAt(DiagSpan where, std::string text);
     Builder& help(std::string text);
     Builder& fixit(DiagSpan where, std::string replacement, Applicability a = Applicability::MachineApplicable);
 
@@ -156,7 +155,6 @@ class DiagSink {
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }
   bool hasErrors() const { return errors_ != 0; }
-  void setOptions(const DiagOptions* o) { options_ = o; }
 
  private:
   friend class Builder;

@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Random clocked designs: the compiled program must print what `vamsc --run` prints.
+
+    tools/digital_fuzz.py --vamsc build/vamsc [--seeds 1..100] [--keep DIR] [-j N]
+
+The program runs most of such a design through the kernels of src/backend/digital_cycle.cpp
+(two-state, instances as vector lanes, many cycles at a time); `--run` walks the same plan
+statement by statement in four-state arithmetic. The designs aim at where the two could part:
+x and z from memories, selects out of range and divisions; registers without a reset;
+parts of vectors written by several blocks; loops, `casez`, signed arithmetic; test benches
+that look every cycle, sometimes or only at the end, and that write into the design.
+Exit status 1 and the seeds when a design differs.
+"""
+import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
+
+
+class Gen:
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.seed = seed
+        self.up = set()    # vectors declared [0:n]
+
+    def pick(self, *a):
+        return self.r.choice(a)
+
+    def const(self, w):
+        v = self.r.getrandbits(w) if self.r.random() < 0.7 else self.pick(0, 1, (1 << w) - 1)
+        if self.r.random() < 0.02 and w <= 16:
+            return f"{w}'b" + "".join(self.pick("0", "1", "x", "z") for _ in range(w))
+        return f"{w}'{self.pick('', 's') if self.r.random() < 0.2 else ''}h{v:x}"
+
+    def span(self, n, hi, lo):
+        return f"[{lo}:{hi}]" if n in self.up else f"[{hi}:{lo}]"
+
+    def leaf(self, sc):
+        n, w, kind = self.r.choice(sc)
+        if kind == "mem":
+            return f"{n}[{self.index(sc)}]"
+        if w > 1 and self.r.random() < 0.3:
+            q = self.r.random()
+            if q < 0.4:
+                return f"{n}[{self.r.randrange(w)}]"
+            if q < 0.6:
+                return f"{n}[{self.index(sc)}]"
+            if q < 0.8:
+                lo = self.r.randrange(w)
+                return n + self.span(n, self.r.randrange(lo, w), lo)
+            k = self.r.randrange(1, w + 1)
+            return f"{n}[{self.index(sc)} {self.pick('+:', '-:')} {k}]"
+        return n
+
+    def index(self, sc):
+        small = [s for s in sc if s[1] <= 6 and s[2] != "mem"]
+        if small and self.r.random() < 0.8:
+            return self.r.choice(small)[0]
+        return self.expr(sc, 1) if self.r.random() < 0.3 else str(self.r.randrange(8))
+
+    def expr(self, sc, d):
+        if d <= 0 or self.r.random() < 0.15:
+            return self.leaf(sc) if self.r.random() < 0.8 else self.const(self.pick(1, 3, 8, 16, 32, 40))
+        e = lambda: self.expr(sc, d - 1)
+        q = self.r.random()
+        if q < 0.5:
+            op = self.pick("+", "-", "&", "|", "^", "~^", "+", "^", "*", "<<", ">>", ">>>", "<<<")
+            if op in ("<<", ">>", ">>>", "<<<"):
+                return f"({e()} {op} {self.index(sc)})"
+            return f"({e()} {op} {e()})"
+        if q < 0.6:
+            return f"({e()} {self.pick('<', '<=', '>', '>=', '==', '!=', '===', '!==', '&&', '||')} {e()})"
+        if q < 0.7:
+            return f"({self.pick('~', '-', '!', '&', '|', '^', '~&', '~|', '~^')}{e()})"
+        if q < 0.82:
+            return f"({e()} ? {e()} : {e()})"
+        if q < 0.9:
+            return "{" + ", ".join(f"({self.leaf(sc)})" for _ in range(self.r.randrange(1, 3))) + "}"
+        if q < 0.93:
+            return "{" + str(self.r.randrange(1, 4)) + "{" + self.leaf(sc) + "}}"
+        if q < 0.97:
+            return f"$signed({e()})" if self.r.random() < 0.6 else f"$unsigned({e()})"
+        return f"({e()} {self.pick('/', '%')} {e()})"
+
+    def total(self, sc):  # total width of an expression stays within 64: leaves of at most 20 bits mostly
+        return self.expr(sc, self.r.randrange(1, 4))
+
+    def stmt(self, sc, targets, d, op):
+        q = self.r.random()
+        ind = "      "
+        if d > 0 and q < 0.35:
+            s = f"{ind}if ({self.expr(sc, 2)}) begin\n{self.stmts(sc, targets, d - 1, op)}{ind}end\n"
+            if self.r.random() < 0.6:
+                s += f"{ind}else begin\n{self.stmts(sc, targets, d - 1, op)}{ind}end\n"
+            return s
+        if d > 0 and q < 0.5:
+            n, w, k = self.r.choice([s for s in sc if s[2] != "mem"])
+            kw = self.pick("case", "case", "casez", "casex")
+            w = min(w, 4)
+            s = f"{ind}{kw} ({n}{self.span(n, w - 1, 0) if self.wide(n, sc) > w else ''})\n"
+            for _ in range(self.r.randrange(1, 5)):
+                lab = f"{w}'b" + "".join(self.pick("0", "1", "0", "1", "?" if kw != "case" else "0") for _ in range(w))
+                s += f"{ind}{lab}: begin\n{self.stmts(sc, targets, d - 1, op)}{ind}end\n"
+            if self.r.random() < 0.7:
+                s += f"{ind}default: begin\n{self.stmts(sc, targets, d - 1, op)}{ind}end\n"
+            return s + f"{ind}endcase\n"
+        n, w, kind = self.r.choice(targets)
+        if kind == "mem":
+            if self.r.random() < 0.15 and op == "<=":
+                return f"{ind}for (i = 0; i < {self.r.randrange(2, 9)}; i = i + 1) {n}[i] {op} {self.expr(sc, 1)} + i;\n"
+            return f"{ind}{n}[{self.index(sc)}] {op} {self.total(sc)};\n"
+        t = n
+        if w > 1 and self.r.random() < 0.25:
+            q = self.r.random()
+            if q < 0.4:
+                t = f"{n}[{self.r.randrange(w)}]"
+            elif q < 0.7:
+                lo = self.r.randrange(w)
+                t = n + self.span(n, self.r.randrange(lo, w), lo)
+            elif q < 0.85:
+                t = f"{n}[{self.index(sc)}]"
+            else:
+                t = f"{n}[{self.index(sc)} +: {self.r.randrange(1, w + 1)}]"
+        return f"{ind}{t} {op} {self.total(sc)};\n"
+
+    def wide(self, n, sc):
+        return next(s[1] for s in sc if s[0] == n)
+
+    def stmts(self, sc, targets, d, op):
+        return "".join(self.stmt(sc, targets, d, op) for _ in range(self.r.randrange(1, 4)))
+
+    def cell(self):
+        r = self.r
+        self.regs = [(f"r{i}", self.pick(1, 1, 2, 3, 4, 5, 8, 8, 13, 16, 20, 32), "reg") for i in range(r.randrange(2, 7))]
+        self.mems = [(f"m{i}", self.pick(1, 4, 8, 16), "mem", self.pick(3, 4, 8, 16, 20, 32)) for i in range(self.pick(0, 0, 1, 2))]
+        self.wires = [(f"w{i}", self.pick(1, 1, 3, 4, 8, 16, 32), "wire") for i in range(r.randrange(1, 5))]
+        self.combs = [(f"c{i}", self.pick(1, 2, 4, 8, 16), "reg") for i in range(self.pick(0, 1, 1, 2))]
+        ins = [("d", 8, "in"), ("en", 1, "in"), ("rst", 1, "in"), ("seed", 16, "in")]
+        ident = [(n, w, k) for n, w, k, _ in self.mems]
+        state = self.regs + ident + ins
+        s = "module cell_t(input clk, input rst, input en, input [7:0] d, input [15:0] seed, output [31:0] q);\n  integer i;\n"
+        sg = lambda: "signed " if r.random() < 0.25 else ""
+        for n, w, _ in self.regs + self.combs:
+            if w > 1 and r.random() < 0.15:
+                self.up.add(n)
+            s += f"  reg {sg()}{self.span(n, w - 1, 0)} {n};\n"
+        for n, w, _, dep in self.mems:
+            s += f"  reg [{w-1}:0] {n} [0:{dep-1}];\n"
+        for n, w, _ in self.wires:
+            s += f"  wire {sg()}[{w-1}:0] {n};\n"
+        seen = list(state)
+        for n, w, _ in self.wires:
+            if w > 1 and r.random() < 0.3:  # by parts
+                cut = r.randrange(1, w)
+                s += f"  assign {n}[{w-1}:{cut}] = {self.total(seen)};\n  assign {n}[{cut-1}:0] = {self.total(seen)};\n"
+            elif w == 1 and r.random() < 0.4:
+                s += f"  {self.pick('and', 'or', 'xor', 'nand', 'nor', 'xnor')} ({n}, {', '.join(self.bit(seen) for _ in range(2))});\n"
+            else:
+                s += f"  assign {n} = {self.total(seen)};\n"
+            seen.append((n, w, "wire"))
+        for n, w, k in self.combs:
+            s += f"  always @* begin\n      {n} = {self.total(seen)};\n{self.stmts(seen, [(n, w, k)], 1, '=')}  end\n"
+            seen.append((n, w, k))
+        owned = self.regs + ident
+        r.shuffle(owned)
+        blocks = r.randrange(1, 4)
+        for b in range(blocks):
+            t = owned[b::blocks]
+            if not t:
+                continue
+            ev = self.pick("posedge clk", "posedge clk", "posedge clk", "posedge clk or posedge rst", "negedge clk")
+            reset = r.random() < 0.93
+            s += f"  always @({ev}) begin\n"
+            if reset:
+                s += "      if (rst) begin\n"
+                for n, w, k in t:
+                    if k != "mem":
+                        s += f"      {n} <= {self.pick('0', 'seed', self.const(w))};\n"
+                    elif r.random() < 0.85:
+                        dep = next(m[3] for m in self.mems if m[0] == n)
+                        s += f"      for (i = 0; i < {dep}; i = i + 1) {n}[i] <= seed + i;\n"
+                s += "      end else begin\n"
+            s += self.stmts(seen, t, 2, "<=") + ("      end\n" if reset else "") + "  end\n"
+        parts = [n for n, w, k in self.regs + self.wires + self.combs]
+        s += "  assign q = " + " ^ ".join(f"({p})" for p in parts) + ";\nendmodule\n"
+        return s
+
+    def bit(self, sc):
+        n, w, k = self.r.choice([s for s in sc if s[2] != "mem"])
+        return n if w == 1 else f"{n}[{self.r.randrange(w)}]"
+
+    def source(self):
+        r = self.r
+        n = self.pick(1, 1, 2, 3, 5, 8, 17, 40)
+        s = self.cell()
+        s += f"module top;\n  parameter N = {n};\n  reg clk, rst, en;\n  reg [7:0] d;\n  reg [31:0] s;\n  wire [31:0] q [0:N-1];\n  genvar g;\n"
+        same = r.random() < 0.3
+        s += f"  generate for (g = 0; g < N; g = g + 1) begin : u\n    cell_t c(.clk(clk), .rst(rst), .en(en), .d(d), .seed(16'h1357 + {'0' if same else 'g * 291'}), .q(q[g]));\n  end endgenerate\n"
+        s += "  integer k; reg [31:0] sum;\n"
+        s += "  task show; begin sum = 0; for (k = 0; k < N; k = k + 1) sum = {sum[30:0], sum[31]} ^ q[k]; $display(\"%0t %h %h %h\", $time, sum, q[0], q[N-1]); end endtask\n"
+        s += "  task draw; begin s = {s[30:0], s[31] ^ s[21] ^ s[1] ^ s[0]}; d = s[7:0]; en = s[9]; end endtask\n"
+        style = self.pick("windows", "windows", "each", "driven", "watch", "poke")
+        s += "  initial begin\n    clk = 0; rst = 1; en = 0; d = 0; s = 32'h%x;\n" % (r.getrandbits(32) | 1)
+        s += "    repeat (3) begin #5 clk = 1; #5 clk = 0; end\n    rst = 0;\n"
+        if style == "each":
+            s += "    repeat (60) begin draw; #5 clk = 1; #5 clk = 0; show; end\n"
+        elif style in ("windows", "poke"):
+            for i in range(r.randrange(2, 7)):
+                s += f"    draw; repeat ({r.randrange(1, 90)}) begin #5 clk = 1; #5 clk = 0; end\n    show;\n"
+                if style == "poke":
+                    reg = r.choice(self.regs)
+                    s += f"    u[{r.randrange(n)}].c.{reg[0]} = {self.const(reg[1])}; show;\n"
+                if r.random() < 0.3:
+                    s += "    rst = 1; #1 show; rst = 0;\n"
+        else:
+            s += "    repeat (80) begin #5 clk = 1; #5 clk = 0; end\n    show;\n"
+        s += "    $finish;\n  end\n"
+        if style == "driven":
+            s += f"  always @(posedge clk) begin d {self.pick('<=', '=', '<= #1')} d * 5 + 3; en {self.pick('<=', '=')} d[2]; end\n"
+            if r.random() < 0.5:
+                s += "  always @(posedge clk) if (d[1:0] == 0) show;\n"
+        if style == "watch":
+            s += f"  always @({self.pick('q[0]', 'posedge q[0][0]', 'negedge clk')}) $display(\"w %0t %h\", $time, q[0]);\n"
+        return s + "endmodule\n"
+
+
+def one(job):
+    seed, vamsc, keep = job
+    src = Gen(seed).source()
+    with tempfile.TemporaryDirectory(dir=keep and None) as t:
+        v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
+        open(v, "w").write(src)
+
+        def run(cmd):
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t)
+                return p.returncode, p.stdout, p.stderr
+            except subprocess.TimeoutExpired:
+                return 124, "", "timeout"
+        a = run([vamsc, "-w", "--run", "d.v"])
+        if a[0] == 1:
+            return seed, "refused", a[2]
+        c = run([vamsc, "-w", "--emit=exe", "-o", exe, "d.v"])
+        note = next((l.split(":", 1)[1] for l in c[2].splitlines() if "digital components" in l), "")
+        if c[0]:
+            return seed, "build", c[2][-800:]
+        b = run([exe])
+        if a[:2] != b[:2]:
+            if keep:
+                os.makedirs(keep, exist_ok=True)
+                open(os.path.join(keep, f"{seed}.v"), "w").write(src)
+            la, lb = a[1].splitlines(), b[1].splitlines()
+            at = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
+            return seed, "DIFFERS", f"line {at + 1}: --run `{la[at] if at < len(la) else ''}` program `{lb[at] if at < len(lb) else ''}` (status {a[0]} {b[0]}){note}"
+        ran = next((l for l in b[2].splitlines() if l.startswith("digital run:")), "")
+        note += " | " + ran
+        if " none:" not in note and "entered 0 times" in ran:
+            return seed, "idle", note
+        return seed, "none" if " none:" in note else "same", note
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--vamsc", required=True)
+    ap.add_argument("--seeds", default="1..60")
+    ap.add_argument("--keep", default="")
+    ap.add_argument("-j", type=int, default=2)
+    ap.add_argument("--verbose", action="store_true")
+    a = ap.parse_args()
+    lo, hi = (a.seeds.split("..") + [a.seeds])[:2]
+    os.environ["VAMSC_DIG_STATS"] = "1"
+    count, bad, why = {}, [], {}
+    with concurrent.futures.ThreadPoolExecutor(a.j) as ex:
+        for seed, verdict, text in ex.map(one, [(s, os.path.abspath(a.vamsc), a.keep) for s in range(int(lo), int(hi) + 1)]):
+            count[verdict] = count.get(verdict, 0) + 1
+            if verdict in ("DIFFERS", "build"):
+                bad.append(seed)
+                print(f"seed {seed}: {verdict}: {text}")
+            elif verdict == "none":
+                why[text.strip()] = why.get(text.strip(), 0) + 1
+            elif a.verbose:
+                print(f"seed {seed}: {verdict}{text[:300]}")
+    # idle: it has kernels, but its state never was without x and z (or something watches it)
+    print("digital fuzz: " + ", ".join(f"{n} {v}" for v, n in sorted(count.items())) + (" (none: no kernels)" if "none" in count else ""))
+    for t, n in sorted(why.items(), key=lambda x: -x[1]):
+        print(f"  {n:4} {t}")
+    return 1 if bad else 0
+
+
+sys.exit(main())

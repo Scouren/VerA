@@ -114,10 +114,17 @@ void Sim::bindBehaviour() {
       case elab::Item::Process:
       case elab::Item::Assign:
       case elab::Item::Gate:
-      case elab::Item::UdpInstance:
       case elab::Item::Specify:
         bindItem(p.scope, p.node);
         break;
+      case elab::Item::UdpInstance: {
+        uint32_t body = p.aux2 ? p.aux2 : ast.rhs(NodeId(p.node));
+        if (kind(body) == NodeKind::InstanceBodies)
+          for (uint32_t b : ast.list(NodeId(body))) bindUdpInstance(p.scope, p.node, b, p.aux);
+        else
+          bindUdpInstance(p.scope, p.node, body, p.aux);
+        break;
+      }
       case elab::Item::ModuleInstance:
         bindPortConnections(p.scope, p.aux, p.node);
         break;

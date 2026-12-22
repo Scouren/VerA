@@ -20,6 +20,7 @@
 // Source: src/elab/elaborate.cpp (hierarchy), src/elab/bind.cpp (expressions),
 // src/elab/eval.cpp (evaluation), src/elab/const_func.cpp (constant functions).
 #pragma once
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -41,13 +42,17 @@ namespace vams::elab {
 struct Options {
   Options() = default;
   Options(std::string t) : top(std::move(t)) {}   // NOLINT: Options{top}
-  std::string top;   // the top-level module (default: every module nobody instantiates)
-  // A library map (13.2): the library of each source file (absolute, normalized paths;
-  // a file not listed is in `work`), the libraries in declaration order, and the search
-  // order the command line gives (13.7.1; empty: the declaration order, then `work`).
+  std::string top;   // the top-level module or configuration (`[library.]cell[:config]`; default: every module nobody instantiates)
+  // A library map (13.2): the library of a source file (an absolute, normalized path; "": the
+  // map names none; `other`: a second library that matches as well), the libraries in
+  // declaration order, and the search order the command line gives (13.7.1; empty: the
+  // declaration order, then `work`).
   bool libraryMap = false;
-  std::unordered_map<std::string, std::string> fileLibrary;
+  std::function<std::string(const std::string& path, std::string& other)> libraryOfFile;
   std::vector<std::string> libraryOrder, searchOrder;
+  // Files the command line gives as libraries (-y, -v): their cells define what the design
+  // needs and the sources do not define; they are not top-level modules (absolute, normalized paths).
+  std::unordered_set<std::string> libraryFiles;
   // Verilog-AMS: the analog math functions (`pow`, `sqrt`, `ln`, ...) are also functions of
   // digital expressions (LRM 4.3), as the 1364 system functions of the same meaning.
   bool analogMath = false;
@@ -169,6 +174,7 @@ struct Elaborator {
   void declareData(uint32_t scope, uint32_t node, bool ansiPort = false);
   uint32_t declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
   void checkPortExpr(uint32_t scope, uint32_t node);
+  void portParts(uint32_t scope, uint32_t node, std::vector<PortPart>& out);
   uint32_t declareName(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
   void predeclareBlocks(uint32_t scope, uint32_t stmt);
   uint32_t blockScope(uint32_t scope, uint32_t node, ScopeKind kind);
@@ -185,6 +191,7 @@ struct Elaborator {
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
   void declareRoutine(uint32_t scope, uint32_t node, RoutineKind kind);
   void elabInstance(uint32_t scope, uint32_t node);
+  bool selectTops(std::vector<uint32_t>& tops, uint32_t& config);
   // An instance of a name that is no module and no UDP: a client may elaborate it (true)
   // before it is reported as unknown. The analog hierarchy (src/hier/) elaborates
   // paramsets and SPICE models here.
@@ -210,29 +217,46 @@ struct Elaborator {
     Symbol useLib, useCell;
     std::vector<Symbol> libs;   // the liblist
     uint32_t node = 0;
+    mutable bool matched = false;   // instance: the design has it
   };
   struct ConfigDef {
-    Symbol name;
+    Symbol name, library;
     uint32_t node = 0;
-    std::vector<Symbol> design, designLibs;   // the design cells, and their libraries (0 when not written)
+    std::vector<Symbol> design, designLibs;   // the design cells, and their libraries
     std::vector<uint32_t> designNodes;
     std::vector<ConfigRule> rules;
   };
   std::vector<ConfigDef> configs;
-  uint32_t pendingConfig = kNone32;   // for the next instantiateModule
+  // For the next instantiateModule: the configuration that applies below it, its name there, its library list.
+  uint32_t pendingConfig = kNone32;
   std::string pendingConfigPath;
+  const ConfigRule* pendingLiblist = nullptr;
+  std::unordered_map<uint32_t, const ConfigRule*> scopeLiblist;         // configured module, generate block -> the rule whose liblist it was given
+  std::vector<std::pair<uint32_t, std::string>> configBoundElsewhere;   // (config, path): instances it binds to another config
+  struct Cell {   // a module (its node) or a primitive (its index in udps)
+    uint32_t module = 0, udp = kNone32;
+    Symbol library;
+    explicit operator bool() const { return module != 0 || udp != kNone32; }
+  };
+  bool cellRef(uint32_t node, Symbol& lib, Symbol& cell);
   void collectConfig(uint32_t node);
-  uint32_t findConfig(Symbol name) const;
+  void definedTwice(uint32_t node, const char* what, Symbol name);
+  uint32_t findConfig(Symbol lib, Symbol name) const;        // lib 0: in any library
   uint32_t designCell(const ConfigDef& c, size_t i) const;   // the module of a design statement's cell (0: none)
-  // Libraries (13.2): a module's library from its source file, the search order without a
+  const ConfigRule* ownLiblist(const ConfigDef& c, const std::string& path, Symbol cell) const;
+  const ConfigRule* rootLiblist(const ConfigDef& c, const std::string& path, Symbol cell) const;
+  Cell bindCell(uint32_t parent, Symbol modName, Symbol instName, uint32_t at, bool& reported);
+  void checkConfigRules();
+  // Libraries (13.2): a cell's library from its source file, the search order without a
   // configuration, the first of `libs` that holds `cell`.
-  std::unordered_map<uint64_t, uint32_t> libCells;   // (library, cell) -> its module
+  std::unordered_map<uint64_t, uint32_t> libCells, libUdps;   // (library, cell) -> its module; its primitive
   std::unordered_map<uint32_t, Symbol> moduleLibrary;
-  Symbol libraryOf(uint32_t moduleNode) const;
+  mutable std::unordered_map<uint32_t, Symbol> fileLibraries;   // FileId -> the library its cells are in
+  Symbol libraryOf(uint32_t node) const;
+  std::string fileOf(uint32_t node) const;
   std::vector<Symbol> searchOrder() const;
-  uint32_t searchLibraries(const std::vector<Symbol>& libs, Symbol cell) const;
+  Cell findCell(std::span<const Symbol> libs, Symbol cell) const;
   bool libraryDeclared(Symbol lib) const;
-  uint32_t bindCell(uint32_t parent, Symbol modName, Symbol instName, uint32_t at, uint32_t& config, std::string& configPath);
 
   struct OverrideSet {   // the parameter overrides of one module instance
     uint32_t scope = 0;  // where the values are evaluated

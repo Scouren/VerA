@@ -1,0 +1,8 @@
+module leaf; localparam [15:0] L = "Cl"; endmodule
+module plain; localparam [15:0] L = "Cp"; endmodule
+module mid; localparam [15:0] L = "Cm"; plain x(); plain y(); endmodule
+config sub;
+  design mid;                 // the config's library: C.mid (13.3.1.1)
+  default liblist A;
+  instance mid.y liblist B;   // relative to its own design cell (13.5.5)
+endconfig

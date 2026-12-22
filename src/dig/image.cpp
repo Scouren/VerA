@@ -69,7 +69,8 @@ void fields(A&, elab::Decl& o, Fn&& f) {
   F(o.name, o.scope, o.kind, o.net, o.var, o.dir, o.isSigned, o.hasRange, o.isAuto, o.implicit, o.initialised, o.isPort, o.portDecl, o.typeDecl);
   F(o.range, o.width, o.dims, o.count, o.routine, o.node, o.declTok, o.chargeStrength, o.delayNode, o.delayScope, o.discipline);
 }
-template <class A, class Fn> void fields(A&, elab::PortInfo& p, Fn&& f) { F(p.name, p.obj, p.exprNode, p.node); }
+template <class A, class Fn> void fields(A&, elab::PortPart& p, Fn&& f) { F(p.obj, p.lo, p.width); }
+template <class A, class Fn> void fields(A&, elab::PortInfo& p, Fn&& f) { F(p.name, p.obj, p.exprNode, p.node, p.parts); }
 template <class A, class Fn> void fields(A&, elab::PortBinding& p, Fn&& f) { F(p.port, p.actual); }
 template <class A, class Fn>
 void fields(A&, elab::Param& p, Fn&& f) {
@@ -81,7 +82,7 @@ template <class A, class Fn>
 void fields(A&, elab::Scope& s, Fn&& f) {
   F(s.kind, s.name, s.parent, s.module, s.defNode, s.routine, s.automatic, s.timeUnit, s.timePrec, s.hasTimescale, s.unconnectedDrive, s.names);
   F(s.children, s.path, s.unnamedGen, s.moduleName, s.genvarValue, s.genvarName, s.instNode, s.instanceOf, s.arrayIndex, s.arrayCount, s.arrayPos);
-  F(s.bindings, s.library, s.config, s.configPath, s.items);
+  F(s.bindings, s.library, s.config, s.configPath, s.configName, s.items);
 }
 template <class A, class Fn>
 void fields(A&, elab::Routine& r, Fn&& f) { F(r.kind, r.name, r.scope, r.node, r.automatic, r.analog, r.result, r.ports, r.portDirs, r.autoObjects); }

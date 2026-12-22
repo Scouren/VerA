@@ -113,6 +113,9 @@ class EventQueue {
         if constexpr (requires { client.readWrite(); }) {
           if (client.readWrite()) continue;
         }
+        if constexpr (requires { client.beforeNba(); }) {   // cbNBASynch (IEEE 1364-2005 27.33.2)
+          if (client.beforeNba()) continue;
+        }
         if (!slots_[id].nba.done()) {
           Slot& s = slots_[id];
           s.active.take(s.nba);
@@ -120,6 +123,9 @@ class EventQueue {
         }
         if constexpr (requires { client.macroProcess(); }) {   // Verilog-AMS 8.5.1 region 3b
           if (client.macroProcess()) continue;
+        }
+        if constexpr (requires { client.beforeReadOnly(); }) {   // cbAtEndOfSimTime (27.33.2)
+          if (client.beforeReadOnly()) continue;
         }
         if (!slots_[id].postponed.done()) {
           std::vector<Event> postponed;

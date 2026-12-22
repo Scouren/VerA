@@ -1,0 +1,6 @@
+module leaf; localparam [15:0] L = "Al"; endmodule
+module plain; localparam [15:0] L = "Ap"; endmodule
+module mid; localparam [15:0] L = "Am"; plain x(); endmodule
+module only_a; localparam [15:0] L = "Ao"; endmodule
+module other2; localparam [15:0] L = "A2"; endmodule
+primitive p(q, a); output q; input a; table 0 : 0; 1 : 1; endtable endprimitive

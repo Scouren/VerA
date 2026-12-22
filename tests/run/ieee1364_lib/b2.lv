@@ -1,0 +1,3 @@
+module from_include;
+`include "name.vh"
+endmodule

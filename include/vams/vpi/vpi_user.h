@@ -529,6 +529,9 @@ typedef PLI_UINT32 *vpiHandle;
 #define cbDisable                    27
 #define cbPLIError                   28
 #define cbSignal                     29
+/* 27.33.2 describes these two; Annex G gives them no number: IEEE 1800's. */
+#define cbNBASynch                   30
+#define cbAtEndOfSimTime             31
 
 /* ---- Verilog-AMS (LRM 2023 clauses 11 and 12): numbers chosen by vamsc */
 #define vpiAnalogTime                4     /* s_vpi_time.type: the analog time in seconds, in `real` (12.15) */

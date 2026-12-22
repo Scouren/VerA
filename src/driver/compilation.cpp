@@ -355,11 +355,14 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     PpOptions pp;
     pp.language = c.language;
     pp.includeDirs = o.includeDirs;
+    pp.fileIncludeDirs = o.fileIncludeDirs;
     pp.defines = o.defines;
     pp.std = o.std;
     pp.protectKeyFiles = o.protectKeyFiles;
     pp.protectKeys = o.protectKeys;
     pp.protectIv = o.protectIv;
+    pp.licenseLibraries = o.licenseLibraries;
+    pp.runs = o.run;
     PpHost host;
     host.tokens = rawFor;
     host.openFile = [&](const std::string& p) { return c.sm.loadFile(p).value_or(FileId()); };

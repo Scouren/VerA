@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <bitset>
 #include "vams/pp/preprocessor.h"
 #include "vams/pp/protect.h"
@@ -91,7 +92,12 @@ class Preprocessor {
       }
       processFile(sm_.addVirtualFile("<command line>", text), 0);
     }
+    if (!opts_.fileIncludeDirs.empty()) {
+      std::error_code ec;
+      if (auto it = opts_.fileIncludeDirs.find(std::filesystem::absolute(sm_.path(root), ec).lexically_normal().string()); it != opts_.fileIncludeDirs.end()) fileDirs_ = &it->second;
+    }
     processFile(root, 0);
+    // A `begin_keywords still open here held to the end, across files (IEEE 1364-2005 19.11, LRM 10.6).
     out_.toks.push(TokenKind::Eof, sm_.loc(root, static_cast<uint32_t>(sm_.text(root).size())).raw);
   }
 
@@ -261,6 +267,8 @@ class Preprocessor {
     const std::string& self = sm_.path(from);
     size_t slash = self.find_last_of('/');
     candidates.push_back((slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
+    if (fileDirs_)
+      for (const std::string& dir : *fileDirs_) candidates.push_back(dir + "/" + name);
     for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
     FileId inc;
     for (const std::string& c : candidates) {
@@ -275,7 +283,10 @@ class Preprocessor {
     }
     sm_.setIncludedFrom(inc, dirLoc);
     if (!std::ranges::contains(out_.files, inc)) out_.files.push_back(inc);
+    const std::vector<std::string>* outer = fileDirs_;
+    if (auto it = opts_.fileIncludeDirs.find(sm_.path(inc)); it != opts_.fileIncludeDirs.end()) fileDirs_ = &it->second;
     processFile(inc, depth + 1);
+    fileDirs_ = outer;
     return true;
   }
 
@@ -602,6 +613,13 @@ class Preprocessor {
         while (p < text.size() && (text[p] == ' ' || text[p] == '\t')) ++p;
         if (text.substr(p, 7) == "protect" && (p + 7 >= text.size() || !isIdentChar(text[p + 7]))) return protectDirective(text, s, i, p + 7, depth);
         if (!hasOperand) return directiveError(dirLoc, dirName, "a pragma name follows (IEEE 1364-2005 19.10)", i);
+        // The standard pragmas `reset <names>` and `resetall` (19.10.1): `protect` is the only
+        // pragma name with a state here.
+        if (std::string_view name = textAt(s.loc(i + 1), s.kinds[i + 1]); protector_ && (name == "reset" || name == "resetall")) {
+          bool affected = name == "resetall";
+          for (uint32_t k = i + 2; k <= eol; ++k) affected = affected || textAt(s.loc(k), s.kinds[k]) == "protect";
+          if (affected) protector_->reset();
+        }
         return eol;
       }
       case Directive::Line: {
@@ -622,7 +640,7 @@ class Preprocessor {
         // The lines after it are numbered from `num`, in the file named (`__LINE__, `__FILE__).
         std::string_view fname = textAt(s.loc(i + 2), s.kinds[i + 2]);
         if (fname.size() >= 2) fname = fname.substr(1, fname.size() - 2);
-        lineRemaps_[sm_.fileOf(SourceLoc{dirLoc}).v].push_back(LineRemap{sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname)});
+        sm_.addLineDirective(sm_.fileOf(SourceLoc{dirLoc}), sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname));
         return eol;
       }
       case Directive::DefaultDiscipline: {
@@ -733,7 +751,8 @@ class Preprocessor {
     for (uint32_t n = out_.toks.size(); scanned_ < n; ++scanned_) {
       TokenKind t = k[scanned_];
       if (t == TokenKind::KwModule || t == TokenKind::KwMacromodule || t == TokenKind::KwPrimitive || t == TokenKind::KwParamset) ++moduleDepth_;
-      else if ((t == TokenKind::KwEndmodule || t == TokenKind::KwEndprimitive || t == TokenKind::KwEndparamset) && moduleDepth_ > 0) --moduleDepth_;
+      else if (t == TokenKind::KwConfig && (scanned_ == 0 || k[scanned_ - 1] != TokenKind::Colon)) ++moduleDepth_;   // not the `:config` of a use clause
+      else if ((t == TokenKind::KwEndmodule || t == TokenKind::KwEndprimitive || t == TokenKind::KwEndparamset || t == TokenKind::KwEndconfig) && moduleDepth_ > 0) --moduleDepth_;
     }
     return moduleDepth_ > 0;
   }
@@ -742,27 +761,29 @@ class Preprocessor {
   // is preprocessed as a file of its own, marked protected in the SourceManager (diagnostics,
   // dumps and VPI keep it hidden). Returns the index of the last token consumed.
   uint32_t protectDirective(std::string_view text, const Seq& s, uint32_t i, size_t args, uint32_t depth) {
-    if (!protector_) protector_ = std::make_unique<protect::Protector>(&keys_);
-    std::vector<protect::Problem> problems;
-    protect::Protector::Action act = protector_->directive(text, args, problems);
-    reportProtect(problems, s.base);
+    if (!protector_) protector_ = std::make_unique<protect::Protector>(&keys_, protect::licenseLibraries(opts_.licenseLibraries, opts_.runs));
     uint32_t last = i;
-    while (last + 1 < s.n && s.kinds[last + 1] != TokenKind::Eof && s.locs[last + 1] < act.resume) ++last;
-    if (!act.envelope) return last;
-    SourceLoc envelope{s.base + static_cast<uint32_t>(act.envelopeBegin)};
-    if (act.decrypted && !act.cleartext.empty()) {
-      if (depth + 1 > kMaxIncludeDepth) {
-        diags_.report(DiagId::ProtectStructure, DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}})).arg("envelopes are nested more than " + std::to_string(kMaxIncludeDepth) + " deep");
-      } else {
-        FileId f = sm_.addVirtualFile("<protected>", std::move(act.cleartext));
-        sm_.markProtected(f, envelope);
-        for (protect::Viewport& v : act.viewports) sm_.addViewport(f, std::move(v.object), std::move(v.access));
-        processFile(f, depth + 1);
+    while (args != std::string_view::npos) {
+      std::vector<protect::Problem> problems;
+      protect::Protector::Action act = protector_->directive(text, args, problems);
+      reportProtect(problems, s.base);
+      while (last + 1 < s.n && s.kinds[last + 1] != TokenKind::Eof && s.locs[last + 1] < act.resume) ++last;
+      if (!act.envelope) return last;
+      SourceLoc envelope{s.base + static_cast<uint32_t>(act.envelopeBegin)};
+      if (act.decrypted && !act.cleartext.empty()) {
+        if (depth + 1 > kMaxIncludeDepth) {
+          diags_.report(DiagId::ProtectStructure, DiagSpan::source(SourceRange{envelope, SourceLoc{envelope.raw + 15}})).arg("envelopes are nested more than " + std::to_string(kMaxIncludeDepth) + " deep");
+        } else {
+          FileId f = sm_.addVirtualFile("<protected>", std::move(act.cleartext));
+          sm_.markProtected(f, envelope);
+          for (protect::Viewport& v : act.viewports) sm_.addViewport(f, std::move(v.object), std::move(v.access));
+          processFile(f, depth + 1);
+        }
       }
+      problems.clear();
+      args = protector_->leave(text, problems);
+      reportProtect(problems, s.base);
     }
-    problems.clear();
-    protector_->leave(text, problems);
-    reportProtect(problems, s.base);
     return last;
   }
   void reportProtect(const std::vector<protect::Problem>& problems, uint32_t base) {
@@ -787,9 +808,7 @@ class Preprocessor {
       FileId file = sm_.fileOf(at);
       uint64_t line = sm_.lineCol(at).line;
       std::string path = sm_.path(file);
-      if (auto r = lineRemaps_.find(file.v); r != lineRemaps_.end())
-        for (const LineRemap& m : r->second)
-          if (m.directiveLine < line) line = m.number + (line - m.directiveLine - 1), path = m.file;
+      if (auto [name2, number] = sm_.presumed(file, static_cast<uint32_t>(line)); true) line = number, path = std::string(name2);
       std::string body;
       if (name == "__LINE__") {
         body = std::to_string(line);
@@ -969,6 +988,7 @@ class Preprocessor {
 
   SourceManager& sm_;
   const PpOptions& opts_;
+  const std::vector<std::string>* fileDirs_ = nullptr;   // PpOptions::fileIncludeDirs of the source file being read
   const PpHost& host_;
   DiagSink& diags_;
   TokenStream& out_;
@@ -980,12 +1000,6 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
-  struct LineRemap {
-    uint32_t directiveLine;   // the physical line of the `line directive
-    uint64_t number;          // the number of the line after it
-    std::string file;
-  };
-  std::unordered_map<uint32_t, std::vector<LineRemap>> lineRemaps_;   // FileId -> `line directives, in order
   uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
   std::vector<bool> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)

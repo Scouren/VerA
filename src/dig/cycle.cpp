@@ -74,6 +74,17 @@ void Kernel::startCycles() {
       for (uint32_t l = 0; l < c.lanes * per; ++l) cycle.derived[f.objs[l]] = 1, cycle.place[f.objs[l]] = {i, k, l / per};
     }
   }
+  cycle.outOf.assign(vals.size(), 0);
+  for (uint32_t i = 0; i < program->numComponents; ++i) {
+    const vd_component& c = program->components[i];
+    for (uint32_t k = 0; k < c.numFields; ++k)
+      if (const vd_field& f = c.fields[k]; f.kind == vd_field::Out)
+        for (uint32_t l = 0; l < c.lanes; ++l) {
+          cycle.outs.push_back({i, k, l, static_cast<uint32_t>(cycle.viewed.size()) + f.depth * tilesOf(c) + l / c.tileLanes});
+          cycle.outOf[f.slots[l]] = static_cast<uint32_t>(cycle.outs.size());
+        }
+    cycle.viewed.resize(cycle.viewed.size() + c.numViews * tilesOf(c), 0);
+  }
   std::vector<std::pair<uint32_t, uint32_t>> drives;   // (object, unit)
   for (uint32_t u = 0; u < plan.units.size(); ++u) {
     const Plan::Unit& un = plan.units[u];

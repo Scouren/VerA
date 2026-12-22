@@ -125,6 +125,30 @@ struct Design {
       default: scanExpr(e.a), scanExpr(e.b);
     }
   }
+  // What expression `id` reads: fn(object, element), the element kNone32 when some index varies.
+  template <class Fn>
+  void eachRead(uint32_t id, Fn&& fn) const {
+    const Expr& e = k.exprs[id];
+    auto list = [&](uint32_t at) {
+      for (uint32_t i = 0; i < k.extra[at]; ++i) eachRead(k.extra[at + 1 + i], fn);
+    };
+    switch (e.op) {
+      case EOp::Const: case EOp::RealConst: case EOp::Scope: case EOp::Empty: return;
+      case EOp::Read: fn(k.rep(e.a), 0u); return;
+      case EOp::ReadElem: {
+        uint32_t elem;
+        fn(k.rep(e.a), element(k.rep(e.a), e.b, elem) ? elem : kNone32);
+        return list(e.b);
+      }
+      case EOp::Concat: return list(e.a);
+      case EOp::Call: case EOp::SysCall: return list(e.b);
+      case EOp::Repl: return eachRead(e.b, fn);
+      case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
+      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return eachRead(e.a, fn);
+      case EOp::Cond: eachRead(e.c, fn); [[fallthrough]];
+      default: eachRead(e.a, fn), eachRead(e.b, fn);
+    }
+  }
   template <class Fn>
   void leaves(uint32_t lval, Fn&& fn) const {
     const LVal& l = k.lvals[lval];
@@ -285,6 +309,7 @@ struct Shape {
   std::vector<uint64_t> consts;
   std::map<uint32_t, uint32_t> constN, exprN, unitN;
   uint32_t groups = 0;
+  std::vector<uint32_t> outs;   // refs: nets that somebody outside reads, computed on demand (Emitter::view)
 
   Shape(Design& design, std::vector<std::pair<uint32_t, uint32_t>> ps) : d(design), k(design.k), procs(std::move(ps)) {
     for (auto& [pi, g] : procs) {
@@ -313,6 +338,9 @@ struct Shape {
   // Bits [lo, lo + w) of a net: the units that drive them.
   void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (d.memory[o]) throw Refuse{"a net array read with a variable index"};
+    netOf(o, elem, lo, w);
+  }
+  void netOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     ref(o, elem);
     u64(static_cast<uint64_t>(lo)), u32(w);
     for (uint32_t u : d.drivers[o]) {
@@ -496,10 +524,22 @@ struct Emitter {
     uint32_t kind, offset, bytes, width, depth;
     uint32_t ref = kNone32, row = 0;
     std::array<uint32_t, 3> constant{};
+    bool ofViews = false;   // a constant only the views use
   };
   std::vector<Field> fields;
   std::vector<uint32_t> regField, memField, extField[2];   // per ref: its field, or kNone32
   std::map<std::array<uint32_t, 3>, V> constants;          // (constant, low bit, width) that differ between the lanes: found by the trial run, loaded per tile
+  // The nets others read (Shape::outs), computed when somebody looks: a function per `part` of
+  // them, from the state as it is. Their values may be wider than the cycle's: `wide` bits.
+  struct Out {
+    uint32_t ref, part;
+    bool mayX = false;
+    uint32_t field = kNone32, plane = kNone32;
+  };
+  std::vector<Out> outs;
+  uint32_t parts = 0;
+  unsigned narrow = 64, wide = 64;
+  std::map<std::array<uint32_t, 3>, V> viewConstants;
   bool measuring = false;
   uint32_t tileBytes = 0;
 
@@ -888,6 +928,17 @@ struct Emitter {
   }
   LLVMValueRef gather(const Field& f, LLVMValueRef at) {
     LLVMValueRef p = wordPtr(f, at);
+    if (f.bytes * 8 != T) {   // a view's elements are wider
+      LLVMTypeRef have = LLVMIntTypeInContext(x.c, f.bytes * 8), all1 = W > 1 ? LLVMVectorType(have, W) : have;
+      std::swap(elemTy, have), std::swap(laneTy, all1);
+      const unsigned t = std::exchange(T, f.bytes * 8);
+      LLVMValueRef v = gather(f, p, true);
+      std::swap(elemTy, have), std::swap(laneTy, all1), T = t;
+      return LLVMBuildZExt(B(), v, laneTy, "");
+    }
+    return gather(f, p, true);
+  }
+  LLVMValueRef gather(const Field&, LLVMValueRef p, bool) {
     if (W == 1) return LLVMBuildLoad2(B(), elemTy, p, "");
     const char* name = "llvm.masked.gather";
     LLVMTypeRef over[] = {laneTy, LLVMTypeOf(p)};
@@ -1920,8 +1971,8 @@ struct Emitter {
     fields.clear();
     const uint32_t bytes = T / 8;
     uint32_t at = 0;
-    auto add = [&](uint32_t kind, uint32_t w, uint32_t depth, uint32_t ref, uint32_t row) {
-      const uint32_t b = w == 1 && kind != vd_field::Memory && kind != vd_field::Unknown ? 0 : bytes;
+    auto add = [&](uint32_t kind, uint32_t w, uint32_t depth, uint32_t ref, uint32_t row, uint32_t of = 0) {
+      const uint32_t b = w == 1 && kind != vd_field::Memory && kind != vd_field::Unknown ? 0 : of ? of : bytes;
       const uint32_t size = b ? W * b * depth : std::max(1u, W / 8);
       const uint32_t align = std::min(64u, std::bit_ceil(size));
       at = (at + align - 1) / align * align;
@@ -1962,6 +2013,16 @@ struct Emitter {
       memField[r] = add(vd_field::Memory, o.width, o.count, r, 0);
       add(vd_field::Unknown, o.width, o.count, r, 0);
     }
+    for (auto& [part, v] : viewConstants) {
+      add(vd_field::Const, part[2], 1, kNone32, 0, wide / 8);
+      fields.back().constant = part;
+      fields.back().ofViews = true;
+    }
+    for (Out& o : outs) {
+      const uint32_t w = k.objects[c.refs[o.ref].obj].width;
+      o.field = add(vd_field::Out, w, 1, o.ref, o.part, wide / 8);
+      o.plane = o.mayX ? add(vd_field::OutX, w, 1, o.ref, o.part, wide / 8) : kNone32;
+    }
     tileBytes = (at + 63) / 64 * 64;
   }
   // ---- the function ----
@@ -1969,9 +2030,10 @@ struct Emitter {
     note(f.width);
     LLVMValueRef p = bytePtr(base, f.offset);
     if (f.bytes) {
-      LLVMValueRef v = LLVMBuildLoad2(B(), laneTy, p, "");
+      LLVMTypeRef have = LLVMIntTypeInContext(x.c, f.bytes * 8);
+      LLVMValueRef v = LLVMBuildLoad2(B(), W > 1 ? LLVMVectorType(have, W) : have, p, "");
       LLVMSetAlignment(v, f.bytes);
-      return V{v, nullptr, f.width};
+      return V{f.bytes * 8 == T ? v : LLVMBuildZExt(B(), v, laneTy, ""), nullptr, f.width};
     }
     if (W < 8) {
       LLVMValueRef v = LLVMBuildLoad2(B(), x.i8, p, "");
@@ -1984,6 +2046,10 @@ struct Emitter {
   void storeField(const Field& f, LLVMValueRef base, LLVMValueRef v) {
     LLVMValueRef p = bytePtr(base, f.offset);
     if (!f.bytes && W < 8) v = LLVMBuildZExt(B(), v, x.i8, "");
+    if (f.bytes && f.bytes * 8 != T) {
+      LLVMTypeRef have = LLVMIntTypeInContext(x.c, f.bytes * 8);
+      v = LLVMBuildTrunc(B(), v, W > 1 ? LLVMVectorType(have, W) : have, "");
+    }
     LLVMSetAlignment(LLVMBuildStore(B(), v, p), f.bytes ? f.bytes : 1);
   }
   LLVMTypeRef typeOf(uint32_t w) const { return w == 1 ? bitTy : laneTy; }
@@ -2000,28 +2066,7 @@ struct Emitter {
     unknownWords = unknownPlanes;
     LLVMValueRef tiles = LLVMGetParam(fn, 0), uni = LLVMGetParam(fn, 1);
     LLVMPositionBuilderAtEnd(B(), LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
-    const size_t nr = c.refs.size();
-    LLVMValueRef which = nullptr;
-    ext[0].assign(nr, V{}), ext[1].assign(nr, V{});
-    for (uint32_t r = 0; r < nr; ++r) {
-      const Ref& ref = c.refs[r];
-      if (d.cls[ref.obj] != Class::Ext || !uniform(r)) continue;
-      const uint32_t w = k.objects[ref.obj].width;
-      note(w);
-      for (int net = 0; net < 2; ++net) {
-        const uint32_t u = uniforms.of(k.objRt[ref.obj].slot + ref.elem, ref.obj, w, net);
-        reads.insert(u);
-        LLVMValueRef i = x.ci64(u), v = LLVMBuildLoad2(B(), x.i64, LLVMBuildGEP2(B(), x.i64, uni, &i, 1, ""), "");
-        if (w == 1) {
-          LLVMValueRef bit = LLVMBuildTrunc(B(), v, x.i1, "");
-          if (r == split && net == 0) which = bit;
-          ext[net][r] = V{W == 1 ? bit : LLVMBuildSelect(B(), bit, all(), none(), ""), nullptr, 1};
-        } else {
-          LLVMValueRef e = T == 64 ? v : LLVMBuildTrunc(B(), v, elemTy, "");
-          ext[net][r] = V{W == 1 ? e : splat(e, laneTy, W), nullptr, w};
-        }
-      }
-    }
+    LLVMValueRef which = loadUniforms(uni, 0, split);
     assumed.clear();
     if (which) {
       LLVMBasicBlockRef on = LLVMAppendBasicBlockInContext(x.c, fn, "set"), off = LLVMAppendBasicBlockInContext(x.c, fn, "clear");
@@ -2038,6 +2083,105 @@ struct Emitter {
     }
     return fn;
   }
+  // The inputs every lane reads alike: what the processes read (not from 1 on), and the logic.
+  LLVMValueRef loadUniforms(LLVMValueRef uni, int from, uint32_t split) {
+    const size_t nr = c.refs.size();
+    LLVMValueRef which = nullptr;
+    ext[0].assign(nr, V{}), ext[1].assign(nr, V{});
+    for (uint32_t r = 0; r < nr; ++r) {
+      const Ref& ref = c.refs[r];
+      if (d.cls[ref.obj] != Class::Ext || !uniform(r)) continue;
+      const uint32_t w = k.objects[ref.obj].width;
+      note(w);
+      for (int net = from; net < 2; ++net) {
+        const uint32_t u = uniforms.of(k.objRt[ref.obj].slot + ref.elem, ref.obj, w, net);
+        reads.insert(u);
+        LLVMValueRef i = x.ci64(u), v = LLVMBuildLoad2(B(), x.i64, LLVMBuildGEP2(B(), x.i64, uni, &i, 1, ""), "");
+        if (w == 1) {
+          LLVMValueRef bit = LLVMBuildTrunc(B(), v, x.i1, "");
+          if (r == split && net == 0) which = bit;
+          ext[net][r] = V{W == 1 ? bit : LLVMBuildSelect(B(), bit, all(), none(), ""), nullptr, 1};
+        } else {
+          LLVMValueRef e = T == 64 ? v : LLVMBuildTrunc(B(), v, elemTy, "");
+          ext[net][r] = V{W == 1 ? e : splat(e, laneTy, W), nullptr, w};
+        }
+      }
+    }
+    return which;
+  }
+  // Tiles [0, count): the outs of `part` (kNone32: all, the trial run) as the state and the
+  // logic's inputs make them.
+  LLVMValueRef view(const std::string& name, uint32_t part, bool unknownPlanes) {
+    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
+    LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i64, params, 5, 0));
+    making = fn;
+    LLVMSetLinkage(fn, LLVMInternalLinkage);
+    x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    unknownWords = unknownPlanes;
+    std::swap(constants, viewConstants);
+    struct Back {
+      Emitter& e;
+      ~Back() { std::swap(e.constants, e.viewConstants); }
+    } back{*this};
+    auto block = [&](const char* n1) { return LLVMAppendBasicBlockInContext(x.c, fn, n1); };
+    LLVMValueRef tiles = LLVMGetParam(fn, 0), count = LLVMGetParam(fn, 2), zero64 = x.ci64(0);
+    LLVMBasicBlockRef entry = block("entry"), head = block("tile"), out = block("out");
+    LLVMPositionBuilderAtEnd(B(), entry);
+    assumed.clear();
+    loadUniforms(LLVMGetParam(fn, 1), 1, kNone32);
+    LLVMBuildBr(B(), head);
+    LLVMPositionBuilderAtEnd(B(), head);
+    LLVMValueRef t = LLVMBuildPhi(B(), x.i64, "t"), off = LLVMBuildMul(B(), t, x.ci64(tileBytes), "");
+    tile = LLVMBuildGEP2(B(), x.i8, tiles, &off, 1, "tile");
+    std::vector<V> now(fields.size());
+    for (size_t i = 0; i < fields.size(); ++i) {
+      const Field& f = fields[i];
+      if (f.kind == vd_field::Reg || f.kind == vd_field::Bits) now[i] = loadField(f, tile);
+      if (f.kind == vd_field::Const && f.ofViews) constants[f.constant] = loadField(f, tile);
+      if (f.kind == vd_field::ExtNet) ext[1][f.ref] = loadField(f, tile);
+    }
+    setState(now);
+    nets.clear(), evaluated.clear(), evaluating.clear(), inverse.clear(), factors.clear();
+    scope = Scope{InNet, nullptr};
+    for (Out& o : outs) {
+      if (part != kNone32 && o.part != part) continue;
+      const Ref& r = c.refs[o.ref];
+      const V v = netBits(r.obj, r.elem, 0, k.objects[r.obj].width);
+      if (measuring) {
+        o.mayX = o.mayX || v.b;
+        continue;
+      }
+      if (v.b && !o.mayX) throw Refuse{"an unknown bit the trial run did not meet"};
+      storeField(fields[o.field], tile, v.a);
+      if (o.mayX) storeField(fields[o.plane], tile, v.b ? v.b : plane(0, v.w));
+    }
+    scope = Scope{};
+    LLVMBasicBlockRef last = LLVMGetInsertBlock(B());
+    LLVMValueRef t1 = LLVMBuildAdd(B(), t, x.ci64(1), "");
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntULT, t1, count, ""), head, out);
+    LLVMAddIncoming(t, &zero64, &entry, 1);
+    LLVMAddIncoming(t, &t1, &last, 1);
+    LLVMPositionBuilderAtEnd(B(), out);
+    LLVMBuildRet(B(), count);
+    return fn;
+  }
+  // The variables of the tile, per field, for what reads them.
+  void setState(const std::vector<V>& now) {
+    cur.assign(c.refs.size(), V{});
+    rows.clear();
+    for (size_t i = 0; i < fields.size(); ++i) {
+      const Field& f = fields[i];
+      if (f.kind == vd_field::Bits) packs[f.ref].word = now[i].a;
+      if (f.kind != vd_field::Reg) continue;
+      if (c.refs[f.ref].elem == kNone32) rows[{f.ref, f.row}] = now[i];
+      else cur[f.ref] = now[i];
+    }
+    for (uint32_t r = 0; r < c.refs.size(); ++r)
+      if (packOf[r].first != kNone32) {
+        const Pack& p = packs[packOf[r].first];
+        cur[r] = this->part(V{p.word, nullptr, static_cast<uint32_t>(p.refs.size())}, packOf[r].second, 1);
+      }
+  }
   void loops(LLVMValueRef fn, LLVMValueRef tiles, Mode mode) {
     auto block = [&](const char* name) { return LLVMAppendBasicBlockInContext(x.c, fn, name); };
     LLVMValueRef count = LLVMGetParam(fn, 2), cycles = LLVMGetParam(fn, 3), fired = LLVMGetParam(fn, 4);
@@ -2051,7 +2195,7 @@ struct Emitter {
     for (size_t i = 0; i < fields.size(); ++i) {
       const Field& f = fields[i];
       if (f.kind == vd_field::Reg || f.kind == vd_field::Bits) start[i] = loadField(f, tile);
-      if (f.kind == vd_field::Const) constants[f.constant] = loadField(f, tile);
+      if (f.kind == vd_field::Const && !f.ofViews) constants[f.constant] = loadField(f, tile);
       if (f.kind == vd_field::ExtRun) ext[0][f.ref] = loadField(f, tile);
       if (f.kind == vd_field::ExtNet) ext[1][f.ref] = loadField(f, tile);
     }
@@ -2059,22 +2203,14 @@ struct Emitter {
     LLVMPositionBuilderAtEnd(B(), loop);
     LLVMValueRef n0 = LLVMBuildPhi(B(), x.i64, "k");
     std::vector<LLVMValueRef> phis(fields.size(), nullptr);
-    cur.assign(c.refs.size(), V{});
-    rows.clear();
+    std::vector<V> now(fields.size());
     for (size_t i = 0; i < fields.size(); ++i) {
       const Field& f = fields[i];
-      if (f.kind == vd_field::Bits) packs[f.ref].word = phis[i] = LLVMBuildPhi(B(), laneTy, "");
-      if (f.kind != vd_field::Reg) continue;
-      phis[i] = LLVMBuildPhi(B(), typeOf(f.width), "");
-      V v{phis[i], nullptr, f.width};
-      if (c.refs[f.ref].elem == kNone32) rows[{f.ref, f.row}] = v;
-      else cur[f.ref] = v;
+      if (f.kind != vd_field::Bits && f.kind != vd_field::Reg) continue;
+      phis[i] = LLVMBuildPhi(B(), f.kind == vd_field::Bits ? laneTy : typeOf(f.width), "");
+      now[i] = V{phis[i], nullptr, f.width};
     }
-    for (uint32_t r = 0; r < c.refs.size(); ++r)
-      if (packOf[r].first != kNone32) {
-        const Pack& p = packs[packOf[r].first];
-        cur[r] = part(V{p.word, nullptr, static_cast<uint32_t>(p.refs.size())}, packOf[r].second, 1);
-      }
+    setState(now);
     Writes w;
     LLVMValueRef stop = cycle(fired, w);
     mayStop = mayStop || stop;
@@ -2142,6 +2278,7 @@ struct Emitter {
     for (;;) {
       findPacks();
       constants.clear();
+      outs.clear();
       layout();
       measuring = true;
       widest = 1;
@@ -2158,7 +2295,8 @@ struct Emitter {
     }
     LLVMDeleteFunction(making);
     mayStop = measuring = false;
-    const unsigned t = widest == 1 ? 8 : widest <= 8 ? 8 : widest <= 16 ? 16 : widest <= 32 ? 32 : 64;
+    auto sizeOf = [](uint32_t w) { return w <= 8 ? 8u : w <= 16 ? 16u : w <= 32 ? 32u : 64u; };
+    const unsigned t = sizeOf(widest);
     bool memories = false;
     for (const Ref& r : c.refs) memories = memories || (d.cls[r.obj] == Class::State && r.elem == kNone32 && !small(r.obj));
     const unsigned elem = memories && n > 1 ? std::max(t, 32u) : t;   // there is no gather of bytes
@@ -2166,10 +2304,126 @@ struct Emitter {
     unsigned w = widest == 1 ? bits : bits / elem;
     if (widest > 1 && bits > 64) w *= laneRegs <= 4 ? 4 : laneRegs <= 8 ? 2 : 1;   // several vectors a step hide the latency of a chain
     w = std::min(w, static_cast<unsigned>(std::bit_ceil(n)));
+    // The views: the same, apart. What they cannot do nobody misses: src/dig evaluates it.
+    wide = elem;
+    if (!c.outs.empty()) {
+      const uint32_t before = std::exchange(widest, 1);
+      parts = std::min<uint32_t>(static_cast<uint32_t>(c.outs.size()), 16);
+      for (size_t i = 0; i < c.outs.size(); ++i) outs.push_back(Out{c.outs[i], static_cast<uint32_t>(i * parts / c.outs.size())});
+      measuring = true;
+      try {
+        view("vd_measure", kNone32, true);
+        wide = std::max(elem, sizeOf(widest));
+      } catch (const Refuse& r) {
+        if (std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital: no views: %s\n", r.why.c_str());
+        outs.clear(), viewConstants.clear();
+        parts = 0;
+      }
+      LLVMDeleteFunction(making);
+      measuring = false;
+      widest = before;
+    }
+    narrow = elem;
     setLanes(n == 1 ? 1 : w, elem);
     layout();
   }
 };
+
+// The nets that somebody other than the kernels reads (Kernel::touch), as far as one lane has all
+// they come from: Shape::outs. Of the others, what their logic reads. The lanes of a kind get
+// the same ones, or none.
+void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
+  const Kernel& k = d.k;
+  std::map<uint32_t, Shape*> holder;   // variable -> its lane
+  for (const std::vector<Shape*>& lanes : kinds)
+    for (Shape* s : lanes)
+      for (const Ref& r : s->refs)
+        if (d.cls[r.obj] == Class::State && !d.rom[r.obj]) holder[r.obj] = s;
+  std::vector<Ref> todo;
+  std::set<Ref> seen;
+  auto want = [&](uint32_t o, uint32_t elem) {
+    if (d.cls[o] != Class::Net || k.objects[o].width > 64 || k.objects[o].kind == elab::ObjKind::Real) return;
+    const uint32_t from = elem == kNone32 ? 0 : elem, to = elem == kNone32 ? k.objects[o].count : std::min(elem + 1, k.objects[o].count);
+    for (uint32_t i = from; i < to; ++i)
+      if (seen.insert(Ref{o, i}).second) todo.push_back(Ref{o, i});
+  };
+  for (uint32_t o = 0; o < k.objects.size(); ++o)
+    if (k.plan.threadReads[o]) want(o, kNone32);
+  std::map<Shape*, std::map<std::string, std::vector<Ref>>> found;   // by what it computes from which of the lane's variables
+  size_t work = 0;
+  while (!todo.empty() && work < 4'000'000) {
+    const Ref r = todo.back();
+    todo.pop_back();
+    Shape cone(d, {});
+    Shape* lane = nullptr;
+    bool good = true;
+    try {
+      cone.netOf(r.obj, r.elem, 0, k.objects[r.obj].width);
+    } catch (const Refuse&) {
+      good = false;
+    }
+    work += cone.refs.size() + d.drivers[r.obj].size();
+    for (const Ref& x : cone.refs) {
+      if (!good) break;
+      if (d.cls[x.obj] == Class::Local) good = false;
+      if (d.cls[x.obj] != Class::State || d.rom[x.obj]) continue;
+      auto it = holder.find(x.obj);
+      good = it != holder.end() && (!lane || lane == it->second);
+      if (good) lane = it->second;
+    }
+    good = good && lane;
+    for (const Ref& x : cone.refs) {
+      if (!good) break;
+      if (d.cls[x.obj] == Class::Net) continue;
+      auto it = lane->refN.find(x);   // nothing the cycle does not load
+      good = it != lane->refN.end();
+      if (good) cone.u32(it->second);
+    }
+    if (good) {
+      found[lane][cone.key].push_back(r);
+      continue;
+    }
+    for (uint32_t u : d.drivers[r.obj]) {
+      const Plan::Unit& un = k.plan.units[u];
+      if (un.proc) {
+        for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+          for (uint32_t o : ds) want(k.rep(o), kNone32);
+      } else if (cone.drives(u, r.obj, r.elem, 0, k.objects[r.obj].width)) {
+        d.eachRead(k.assigns[un.id].expr, want);
+      }
+    }
+  }
+  for (const std::vector<Shape*>& lanes : kinds) {
+    std::map<std::string, size_t> every;   // what each lane has: how many of it
+    for (size_t l = 0; l < lanes.size(); ++l) {
+      const auto& mine = found[lanes[l]];
+      if (l == 0)
+        for (auto& [key, cells] : mine) every[key] = cells.size();
+      else
+        std::erase_if(every, [&](auto& e) {
+          auto it = mine.find(e.first);
+          if (it != mine.end()) e.second = std::min(e.second, it->second.size());
+          return it == mine.end();
+        });
+    }
+    if (every.empty()) continue;
+    std::vector<std::vector<Ref>> cells(lanes.size());
+    for (size_t l = 0; l < lanes.size(); ++l)
+      for (auto& [key, n] : every) cells[l].insert(cells[l].end(), found[lanes[l]][key].begin(), found[lanes[l]][key].begin() + static_cast<std::ptrdiff_t>(n));
+    bool same = true;
+    const size_t refs = lanes[0]->refs.size(), consts = lanes[0]->consts.size();
+    for (size_t l = 0; l < lanes.size(); ++l) {
+      Shape& s = *lanes[l];
+      for (const Ref& r : cells[l]) {
+        s.netOf(r.obj, r.elem, 0, k.objects[r.obj].width);
+        s.outs.push_back(s.refN.at(r));
+      }
+      same = same && s.key == lanes[0]->key && s.outs == lanes[0]->outs;
+    }
+    if (!same)
+      for (Shape* s : lanes) s->outs.clear(), s->refs.resize(refs), s->consts.resize(consts);   // as if they had never been asked for
+  }
+}
 
 LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name) {
   if (v.empty()) return LLVMConstNull(x.ptr);
@@ -2259,6 +2513,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (isNew) kinds.emplace_back();
       kinds[it->second].push_back(shapes.back().get());
     }
+    findOuts(d, kinds);
     for (const std::vector<Shape*>& lanes : kinds) {
       emitters.push_back(std::make_unique<Emitter>(x, d, lanes, uniforms));
       try {
@@ -2289,6 +2544,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     for (size_t i = 0; i < kinds.size(); ++i) {
       Emitter& e = *emitters[i];
       LLVMValueRef run = null, check = null, runU = null, checkU = null;
+      std::vector<LLVMValueRef> views;
       const uint32_t number = static_cast<uint32_t>(comps.size());
       try {
         uint32_t split = kNone32, most = 0;
@@ -2303,6 +2559,13 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
           check = e.function(name + "_check", Emitter::Check, false, split);
           if (memories) checkU = e.function(name + "_check_unknown", Emitter::Check, true, split);
         }
+        e.setLanes(e.W, e.wide);
+        for (uint32_t p = 0; p < e.parts; ++p) {
+          LLVMValueRef v1 = e.view(std::format("vd_view_{}_{}", number, p), p, false), v2 = memories ? e.view(std::format("vd_view_{}_{}_unknown", number, p), p, true) : v1;
+          LLVMValueRef both[] = {v1, v2};
+          views.push_back(LLVMConstArray2(x.ptr, both, 2));
+        }
+        e.setLanes(e.W, e.narrow);
       } catch (const Emitter::PackFail&) {   // the trial run accepted it: not expected
         LLVMDeleteFunction(e.making);
         throw Refuse{"a word of registers the trial run accepted"};
@@ -2325,12 +2588,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
             continue;
           }
           const Ref& r = s->refs[f.ref];
-          slots.push_back(k.objRt[r.obj].slot + (r.elem == kNone32 ? f.row : r.elem));
+          slots.push_back(k.objRt[r.obj].slot + (r.elem == kNone32 ? f.row : r.elem));   // (of an out: its row is its view)
           objs.push_back(r.obj);
           if (f.kind == vd_field::Reg && r.elem != kNone32) where[r] = {number, static_cast<uint32_t>(fs.size()), l};
         }
         const uint32_t kind = f.kind == vd_field::Memory && d.rom[kinds[i][0]->refs[f.ref].obj] ? uint32_t(vd_field::Rom) : f.kind;
-        LLVMValueRef v[] = {x.ci32(kind), x.ci32(f.offset), x.ci32(f.bytes), x.ci32(f.width), x.ci32(f.kind == vd_field::Bits ? f.width : f.depth), u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"),
+        LLVMValueRef v[] = {x.ci32(kind), x.ci32(f.offset), x.ci32(f.bytes), x.ci32(f.width), x.ci32(f.kind == vd_field::Bits ? f.width : f.kind == vd_field::Out || f.kind == vd_field::OutX ? f.row : f.depth), u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"),
                             consts.empty() ? null : x.privateConstant(LLVMConstArray2(x.i64, consts.data(), consts.size()), ".consts")};
         fs.push_back(LLVMConstStructInContext(x.c, v, 8, 0));
       }
@@ -2341,9 +2604,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
       LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(e.mayStop), x.ci32(static_cast<uint32_t>(e.reads.size())),
                           u32Table(x, std::vector<uint32_t>(e.reads.begin(), e.reads.end()), ".uniforms"),
-                          x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU};
-      comps.push_back(LLVMConstStructInContext(x.c, v, 13, 0));
-      out.note += std::format(" [{} lanes, {} x i{} a tile, {} bytes, {} fields{}]", e.n, e.W, e.widest == 1 ? 1 : e.T, e.tileBytes, fs.size(), e.mayStop ? ", may stop" : "");
+                          x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
+                          views.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(views[0]), views.data(), views.size()), ".views")};
+      comps.push_back(LLVMConstStructInContext(x.c, v, 15, 0));
+      out.note += std::format(" [{} lanes, {} x i{} a tile, {} bytes, {} fields{}{}]", e.n, e.W, e.widest == 1 ? 1 : e.T, e.tileBytes, fs.size(), e.mayStop ? ", may stop" : "", e.outs.empty() ? "" : std::format(", {} nets on demand", e.outs.size()));
     }
     // The leading registers in the order of the processes in their groups.
     std::vector<std::pair<uint32_t, uint32_t>> order;   // (place, index in d.procs)

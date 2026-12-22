@@ -26,6 +26,15 @@ int32_t vd_step(vd_hot* h, Thread* th) {
 int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
 // A cell the components may be ahead of is about to be read (vd_hot::lazy).
 void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) { h->kernel->touch(obj, static_cast<uint32_t>(elem)); }
+// The head of a `repeat`: 1 while there is another turn to do (Kernel::step, SOp::RepeatTest).
+int32_t vd_repeat(vd_hot*, Thread* th) {
+  if (!th->loops.empty() && th->loops.back() > 0) {
+    --th->loops.back();
+    return 1;
+  }
+  if (!th->loops.empty()) th->loops.pop_back();
+  return 0;
+}
 // The end of a body (a pc past its last instruction).
 void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
 

@@ -62,8 +62,8 @@ struct Gen {
   std::vector<int8_t> ok;   // per expression: compiled natively (1), not (0), unknown (-1)
   LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy;
   LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
-  LLVMTypeRef stepTy, windowTy, waitTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
-  LLVMValueRef stepFn, windowFn, waitFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
+  LLVMTypeRef stepTy, windowTy, waitTy, repeatTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
+  LLVMValueRef stepFn, windowFn, waitFn, repeatFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
   std::vector<uint8_t> staticCode;   // per code: a process the kernel runs without a thread (dig/plan.h): its event control is the end of a run
   uint32_t steppedOps[32] = {};
   uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
@@ -84,6 +84,7 @@ struct Gen {
     stepFn = decl("vd_step", x.i32, {x.ptr, x.ptr}, stepTy);
     touchFn = decl("vd_touch", x.voidTy, {x.ptr, x.i32, x.i64}, touchTy);
     windowFn = decl("vd_window", x.i32, {x.ptr, x.ptr}, windowTy);
+    repeatFn = decl("vd_repeat", x.i32, {x.ptr, x.ptr}, repeatTy);
     waitFn = decl("vd_wait", x.i32, {x.ptr, x.ptr, x.i64, x.i32}, waitTy);
     doneFn = decl("vd_done", x.voidTy, {x.ptr, x.ptr}, doneTy);
     evalFn = decl("vd_eval", x.voidTy, {x.ptr, x.i32, x.ptr}, evalTy);
@@ -992,6 +993,20 @@ struct Gen {
           cont(in.a, target(in.a), false);
           ++compiledInstrs;
           continue;
+        case dig::SOp::RepeatTest: {
+          count();
+          setScope(in.scope);
+          LLVMValueRef args[] = {h, th};
+          LLVMValueRef more = LLVMBuildICmp(B(), LLVMIntNE, LLVMBuildCall2(B(), repeatTy, repeatFn, args, 2, ""), x.ci32(0), "");
+          LLVMBasicBlockRef t = block("turn"), f = block("leave");
+          LLVMBuildCondBr(B(), more, t, f);
+          LLVMPositionBuilderAtEnd(B(), t);
+          cont(i + 1, target(i + 1), false);
+          LLVMPositionBuilderAtEnd(B(), f);
+          cont(in.a, target(in.a), false);
+          ++compiledInstrs;
+          continue;
+        }
         case dig::SOp::JumpIfNot: {
           count();
           setScope(in.scope);

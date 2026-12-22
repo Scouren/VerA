@@ -39,23 +39,39 @@ Kernel::CycleRun::Cell Kernel::cellPlace(uint32_t obj, uint32_t elem) const {
   CycleRun::Cell r;
   if (f->kind == vd_field::Bits) {
     while (f->objs[size_t(p.lane) * f->depth + r.shift] != obj) ++r.shift;
-    r.mask = 1;
     row = 0;
   } else if (f->depth == 1 && objects[obj].count > 1) {   // an array is one field of `depth` words, or a field per element, which lie together
     const uint32_t slot = staticSlot_[obj] + elem;
     while (f->kind != vd_field::Reg || f->slots[p.lane] != slot) ++f;
     row = 0;
   }
-  if (f->bytes == 0) {
-    r.at = tile + f->offset + lane / 8;
-    r.shift = lane % 8;
-    r.mask = 1;
-    return r;
-  }
-  r.at = tile + f->offset + (size_t(row) * c.tileLanes + lane) * f->bytes;
-  if (!r.mask) r.mask = lowBits(f->bytes * 8);
-  if (f->kind == vd_field::Memory) r.unknown = tile + f[1].offset + (size_t(row) * c.tileLanes + lane) * f->bytes;
+  const uint32_t shift = r.shift;
+  r = elementAt(tile, *f, c.tileLanes, row, lane);
+  if (f->kind == vd_field::Bits) r.shift += shift, r.mask = 1;
+  if (f->kind == vd_field::Memory) r.unknown = elementAt(tile, f[1], c.tileLanes, row, lane).at;
   return r;
+}
+Kernel::CycleRun::Cell Kernel::elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane) {
+  CycleRun::Cell r;
+  r.at = f.bytes ? tile + f.offset + (size_t(row) * lanes + lane) * f.bytes : tile + f.offset + lane / 8;
+  r.shift = f.bytes ? 0 : lane % 8;
+  r.mask = f.bytes ? lowBits(f.bytes * 8) : 1;
+  return r;
+}
+Kernel::CycleRun::Cell Kernel::outPlace(const CycleRun::Net& n) const {
+  const vd_component& c = program->components[n.comp];
+  const vd_field* f = c.fields + n.field;
+  const uint8_t* tile = cycle.state + cycle.comps[n.comp].at + size_t(n.lane / c.tileLanes) * c.tileBytes;
+  CycleRun::Cell r = elementAt(tile, *f, c.tileLanes, 0, n.lane % c.tileLanes);
+  if (n.field + 1 < c.numFields && f[1].kind == vd_field::OutX) r.unknown = elementAt(tile, f[1], c.tileLanes, 0, n.lane % c.tileLanes).at;
+  return r;
+}
+// The nets of the view that `n` is in, for its tile, as the state is now.
+void Kernel::view(const CycleRun::Net& n) {
+  if (std::exchange(cycle.viewed[n.viewed], cycle.epoch) == cycle.epoch) return;
+  const vd_component& c = program->components[n.comp];
+  const CycleRun::Component& x = cycle.comps[n.comp];
+  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms.data(), 1, 1, 0);
 }
 
 // ---- while every component is in: cells on demand ----
@@ -78,11 +94,13 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     }
     if (cycle.recipeOf[slot] > 3) return runRecipe(cycle.recipeOf[slot] - 4);
   }
-  if (cycle.derived[obj] == 1) {
-    const CycleRun::Cell c = cellPlace(obj, elem);
+  const uint32_t out = cycle.outOf[slot];
+  if (cycle.derived[obj] == 1 || out) {
+    if (out) view(cycle.outs[out - 1]);
+    const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
     LogicVec& cell = vals[slot];
     cell.a()[0] = load64(c.at) >> c.shift & c.mask;
-    cell.b()[0] = c.unknown && cycle.comps[cycle.place[obj].comp].unknown ? load64(c.unknown) & c.mask : 0;
+    cell.b()[0] = c.unknown ? load64(c.unknown) >> c.shift & c.mask : 0;
     return;
   }
   const bool outer = !std::exchange(cycle.touching, true);
@@ -220,18 +238,19 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     Step s;
     s.slot = slot;
     s.cell = vals[slot].a();
-    if (cycle.derived[o] == 1) {
-      const CycleRun::Cell c = cellPlace(o, at);
-      if (c.unknown) {   // the plane of its unknown bits comes and goes
-        s.kind = Step::Touch;
-        s.id = o;
-        s.expr = at;
-      } else {
-        s.kind = Step::Load;
-        s.from = c.at;
-        s.pos = c.shift;
-        s.mask = c.mask;
+    const uint32_t out = cycle.outOf[slot];
+    if (cycle.derived[o] == 1 || out) {
+      if (out) {
+        s.kind = Step::View;
+        s.id = out - 1;
+        steps.push_back(s);
       }
+      const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(o, at);
+      s.kind = Step::Load;
+      s.from = c.at;
+      s.plane = c.unknown;
+      s.pos = c.shift;
+      s.mask = c.mask;
       steps.push_back(s);
       return;
     }
@@ -301,8 +320,9 @@ void Kernel::runRecipe(uint32_t number) {
     switch (s->kind) {
       case Step::Load:
         s->cell[0] = load64(s->from) >> s->pos & s->mask;
-        s->cell[1] = 0;
+        s->cell[1] = s->plane ? load64(s->plane) >> s->pos & s->mask : 0;
         break;
+      case Step::View: view(cycle.outs[s->id]); break;
       case Step::Eval:
         hot.xid = s->expr;
         curScope = s->id;
@@ -325,7 +345,6 @@ void Kernel::runRecipe(uint32_t number) {
         touch(s->id, elem);
         break;
       }
-      case Step::Touch: touch(s->id, s->expr); break;
       case Step::Run: {
         std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
         const Thread& th = *planRun.thread;

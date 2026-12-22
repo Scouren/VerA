@@ -447,7 +447,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -470,6 +470,8 @@ struct vd_component {
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
   vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
+  uint64_t numViews;
+  const vd_cycle_fn (*views)[2];   // compute Out fields of `count` tiles; [1]: while a memory has unknown words
 };
 struct vd_program {
   uint64_t layout;             // programLayout() of the compiler that made it
@@ -497,7 +499,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 2;
+  constexpr uint64_t kVersion = 3;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -678,24 +680,31 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> knot;
     Rows<uint32_t> nets, units;
     Rows<uint32_t> cellUnits;                     // per cell of vals: the units that drive it, in the order of the sweep
-    struct Cell {                                 // a cell of a component's variable: the bits `mask` of the eight bytes at `at`, `shift` down
-      const uint8_t *at = nullptr, *unknown = nullptr;   // unknown: the x and z bits of a memory's word
+    struct Net {                                  // a net that a component computes on demand (vd_field::Out)
+      uint32_t comp = 0, field = 0, lane = 0, viewed = 0;   // viewed: the epoch of its view of its tile, in `viewed`
+    };
+    std::vector<Net> outs;
+    std::vector<uint32_t> outOf;                  // per cell of vals: its place in `outs` + 1, or 0
+    std::vector<uint32_t> viewed;                 // per view of a tile: the epoch it is of
+    struct Cell {                                 // where a cell of a tile lies: the bits `mask` of the eight bytes at `at`, `shift` down
+      const uint8_t *at = nullptr, *unknown = nullptr;   // unknown: its x and z bits, if it can have any
       uint32_t shift = 0;
       uint64_t mask = 0;
     };
     // How a cell somebody keeps asking for is brought up to date (Kernel::runRecipe).
     struct Step {
       enum Kind : uint32_t {
-        Load,    // cell = the bits `mask` of the eight bytes at `from`, `pos` down
+        Load,    // cell = the bits `mask` of the eight bytes at `from`, `pos` down; those at `plane` are its x and z bits
+        View,    // the tile's nets, unless they are of this epoch: outs[id]
         Eval,    // the value of `expr`, in scope `id`
         Store,   // ... its bits [pos, pos + width) into the cell at `lo`
         Pick,    // the element of net or variable `id` that index list `expr` (cell: a variable) names
-        Touch,   // Kernel::touch(id, expr)
         Run,     // the body of an `always` block, code `id`
       } kind = Load;
       uint32_t id = 0, expr = 0, slot = 0, pos = 0, lo = 0;
       uint64_t mask = 0;
       uint64_t* cell = nullptr;                   // the two planes of vals[slot]
+      const uint8_t* plane = nullptr;
       union {
         const uint8_t* from = nullptr;
         vd_narrow_fn fn;
@@ -728,6 +737,9 @@ struct Kernel : elab::ExprEval {
   void tieKnots(const std::vector<std::pair<uint32_t, uint32_t>>& drives);
   void keepForLogic(uint32_t obj, uint32_t elem);
   CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
+  CycleRun::Cell outPlace(const CycleRun::Net& n) const;
+  static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
+  void view(const CycleRun::Net& n);
   uint32_t makeRecipe(uint32_t obj, uint32_t elem);
   void runRecipe(uint32_t number);
   // What the running thread woke, while nothing else is waiting: done when it stops, without events.

@@ -241,7 +241,7 @@ TEST(cache_verify_finds_a_wrong_entry) {
 TEST(an_edit_compiles_what_it_changed) {
   Dir d;
   std::string src = d / "pdk.va";
-  constexpr int kModels = 40;
+  constexpr int kModels = 120;   // enough for a dozen units
   std::string dir = "--cache-dir=" + (d / "c");
   write(src, library(kModels));
   Counts cold;

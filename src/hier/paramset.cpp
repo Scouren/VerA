@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <unordered_set>
 
 #include "hier_elab.h"
@@ -289,7 +290,22 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       os.namedUsed.assign(cnamed.size(), 0);
       overrideSets[scope] = std::move(os);
     }
-    auto saved = paramOverrides;   // a candidate that is not selected uses no defparam
+    // A candidate that is not selected uses no defparam: what its parameters may change is put
+    // back afterwards.
+    std::vector<std::pair<std::string, std::optional<std::pair<uint32_t, uint32_t>>>> undo;
+    auto remember = [&](Symbol param) {
+      std::string full = instPath + "." + std::string(symText(param));
+      auto d = paramOverrides.find(full);
+      undo.emplace_back(std::move(full), d == paramOverrides.end() ? std::nullopt : std::optional(d->second));
+    };
+    if (!paramOverrides.empty())
+      for (uint32_t it : items) {
+        uint32_t u = unwrap(it);
+        if (kind(u) == NodeKind::AliasParam && kind(ast.lhs(NodeId(u))) == NodeKind::Ident) remember(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))));
+        if (kind(u) != NodeKind::ParamGroup) continue;
+        for (uint32_t pd : ast.list(NodeId(u)))
+          if (kind(pd) == NodeKind::ParamDecl) remember(tokSym(ast.mainToken(NodeId(pd))));
+      }
     // A defparam of `inst.alias` (an `aliasparam` of this paramset) sets its parameter (LRM
     // 3.4.7, 6.4.3), before the selection looks at the values.
     for (uint32_t it : items) {
@@ -305,7 +321,9 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       uint32_t g = unwrap(it);
       if (kind(g) == NodeKind::ParamGroup) declareParams(scope, g, false);
     }
-    paramOverrides = std::move(saved);
+    for (auto& [full, was] : undo)
+      if (was) paramOverrides[full] = *was;
+      else paramOverrides.erase(full);
     --quiet;
     (void)defparams;
     for (size_t p = firstParam; p < params.size() && fits; ++p)

@@ -1,6 +1,7 @@
 // Whole-function vectorisation of a lane kernel: <m>_eval_nodes_batch with one instance per
-// SIMD lane for a module whose control-flow graph has loops or flow probes (the passes of a
-// flow probe are a loop too), which LLVM's loop vectoriser does not take.
+// SIMD lane for a module compiled from its control-flow graph: branches, loops, the passes of a
+// flow probe. (LLVM's loop vectoriser, the fallback, takes no loop inside the instance loop, no call
+// and so no kernel that llvm_split.cpp has cut, and adds a scalar copy for the last instances.)
 //
 // The lane kernel (cfg_kernel.cpp, CfgFn with `lanes`) computes instance `lane` of a struct
 // of arrays: element k of an array at k * stride + lane. vectorizeLaneKernel reads its LLVM
@@ -452,6 +453,15 @@ struct Wfv {
         vmap[in] = r;
         return true;
       }
+    if (name.starts_with("llvm.fptosi.sat.")) {
+      LLVMValueRef v = vec(LLVMGetOperand(in, 0));
+      vmap[in] = intrinsic("llvm.fptosi.sat", {vecTy(ret), LLVMTypeOf(v)}, {v}, vecTy(ret));
+      return true;
+    }
+    if (name.starts_with("llvm.ctlz.")) {
+      vmap[in] = intrinsic("llvm.ctlz", {vecTy(ret)}, {vec(LLVMGetOperand(in, 0)), LLVMGetOperand(in, 1)}, vecTy(ret));
+      return true;
+    }
     if (std::string_view fn = mathCallee(name); !fn.empty()) {   // the math library: its function of W lanes (gm_ir.cpp)
       vmap[in] = callMath(x, fn, vec(LLVMGetOperand(in, 0)), nargs == 2 ? vec(LLVMGetOperand(in, 1)) : nullptr, W);
       return true;
@@ -716,6 +726,8 @@ struct Wfv {
     V = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
     LLVMSetLinkage(V, LLVMInternalLinkage);
     x.attr(V, LLVMAttributeFunctionIndex, "nounwind");
+    for (unsigned i = 0; i < np; ++i)
+      if (params[i] == x.ptr) x.attr(V, i + 1, "noalias");   // the arrays of a batch do not overlap
     laneArg = LLVMGetParam(F, np - 2);
     strideArg = LLVMGetParam(F, np - 1);
     for (unsigned i = 0; i < np; ++i) vmap[LLVMGetParam(F, i)] = LLVMGetParam(V, i);
@@ -750,7 +762,11 @@ struct Wfv {
     result = LLVMBuildAlloca(b, stTy, "statuses");
     LLVMBuildStore(b, LLVMConstNull(stTy), result);
     mask.assign(blocks.size(), nullptr);
-    LLVMValueRef start = LLVMBuildICmp(b, LLVMIntULT, laneIds(x.i64), splat(countArg), "");   // the lanes of instances (not the padding)
+    // The lanes of instances. Without a loop every lane runs, the padding too (the batch's contract:
+    // it holds finite numbers, and its results are ignored), so that no store has to keep what a lane
+    // had; a loop could keep the padding busy for long.
+    LLVMValueRef valid = LLVMBuildICmp(b, LLVMIntULT, laneIds(x.i64), splat(countArg), "");
+    LLVMValueRef start = loops.empty() ? LLVMConstAllOnes(LLVMTypeOf(valid)) : valid;
     // The entry block runs under the valid lanes; the order puts it first (no edge into it).
     if (headerOf[0] >= 0) return fail("a loop at the entry");
     mask[0] = start;
@@ -766,10 +782,12 @@ struct Wfv {
       mask[which] = entryMask(which);
       if (!block(which)) return fail("");
     }
-    LLVMBuildRet(b, intrinsic("llvm.vector.reduce.or", {stTy}, {LLVMBuildLoad2(b, stTy, result, "")}, x.i32));
-    // bail: every lane through the scalar kernel.
+    LLVMBuildRet(b, intrinsic("llvm.vector.reduce.or", {stTy}, {LLVMBuildSelect(b, valid, LLVMBuildLoad2(b, stTy, result, ""), LLVMConstNull(stTy), "")}, x.i32));
+    // bail: every lane through the scalar kernel, if anything goes there.
     LLVMPositionBuilderAtEnd(b, bail);
-    {
+    if (!LLVMGetFirstUse(LLVMBasicBlockAsValue(bail))) {
+      LLVMDeleteBasicBlock(bail);
+    } else {
       LLVMBasicBlockRef loopBB = newBlock("one"), done = newBlock("done");
       LLVMBasicBlockRef from = bail;
       LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, countArg, x.ci64(0), ""), done, loopBB);

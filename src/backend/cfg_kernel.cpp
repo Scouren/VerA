@@ -215,11 +215,17 @@ namespace {
 
 // A body this large is compiled without LLVM's optimisation passes (see unoptimised).
 constexpr size_t kLargeBody = 16384;
-// A body this large (a module flattened from a hierarchy of hundreds of instances) gets one
-// copy of its computation in machine code, not three: eval_nodes_resist calls eval_nodes,
-// and eval_nodes_batch takes its instances one after the other through eval_nodes (a batch
-// of whole flattened circuits gains little from lanes, and LLVM's time is per instruction).
-constexpr size_t kHugeBody = 4096;
+// A module flattened from a hierarchy of hundreds of instances gets one copy of its computation
+// in machine code, not three: eval_nodes_resist calls eval_nodes, and eval_nodes_batch takes its
+// instances one after the other through eval_nodes (a batch of whole flattened circuits gains
+// little from lanes, and LLVM's time is per instruction). It has a long body and many unknowns; a
+// compact model as long has few, and all its kernels: that is what batches and a DC iteration are for.
+constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536;
+bool flattened(const AmirModule& m) {
+  static const char* off = std::getenv("VAMSC_FLAT");   // measurement switch: 1: by the body's length alone
+  if (off && off[0] == '1') return m.body.insts.size() > kFlatBody;
+  return m.body.insts.size() > kHugeBody || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
+}
 constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 using Set = std::vector<uint32_t>;   // sorted unknown indices
@@ -3952,7 +3958,7 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
   // after the other with the struct of arrays read in place (no copies). measurement switch
   // VAMSC_CFG_LANES_LOOPS=0: the old rule (no loops, no probes).
   const bool loops = !(std::getenv("VAMSC_CFG_LANES_LOOPS") && std::string_view(std::getenv("VAMSC_CFG_LANES_LOOPS")) == "0");
-  if (m.body.insts.size() > kHugeBody || cfgNeedsEnv(m, skipSysTasks) || (!loops && !D.probes.empty()) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
+  if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || (!loops && !D.probes.empty()) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;
   for (uint32_t k = 0; k < m.body.blocks.size() && !loops; ++k) {
@@ -3974,7 +3980,7 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // something no array says (operators with a history, strings, files, random numbers: cfgDeviceGap).
 bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
   if (const char* off = std::getenv("VAMSC_BATCH_GROUPS"); off && off[0] == '0') return false;   // measurement switch: the old lane loop
-  if (m.body.insts.size() > kHugeBody || D.numDyn || !cfgGiven(m)) return false;
+  if (flattened(m) || D.numDyn || !cfgGiven(m)) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {
     const AOp op = static_cast<AOp>(in.op);
@@ -4053,7 +4059,7 @@ LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes,
   return fn;
 }
 
-bool hugeBody(const AmirModule& m) { return m.body.insts.size() > kHugeBody; }
+bool hugeBody(const AmirModule& m) { return flattened(m); }
 
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults) {
@@ -4066,7 +4072,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   out.nodes = nodes.fn;
-  if (m.body.insts.size() > kHugeBody) {
+  if (flattened(m)) {
     if (m.body.insts.size() > kLargeBody) unoptimised(x, nodes.fn);
     out.resist = resistThroughNodes(x, out.table, nodes.fn, name + "_eval_nodes_resist");
   } else {
@@ -4095,21 +4101,15 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     lane.strings_ = &strings;
     lane.emit();
     if (!lane.error.empty()) return std::unexpected(lane.error);
-    // A loop, the passes of a flow probe, or a call of the run-time library (integer `**`): the
-    // loop vectoriser leaves the instance loop scalar, so the lane kernel is vectorised as a
-    // whole (wfv.cpp), the graph under masks.
-    bool cyclic = !deps.probes.empty() || std::ranges::any_of(m.body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::Pow && in.type != Type::Real; });
-    for (uint32_t k = 0; k < m.body.blocks.size() && !cyclic; ++k) {
-      const ir::Block& blk = m.body.blocks[k];
-      if (blk.count == 0) continue;
-      const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
-      cyclic = (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) || (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k));
-    }
+    // The lane kernel is vectorised as a whole (wfv.cpp), the graph under masks: loops, the passes
+    // of a flow probe and calls of the run-time library too, at any size, and no scalar copy for
+    // the last instances. What it does not know is left to LLVM's loop vectoriser.
     LLVMValueRef simt = nullptr;
-    const char* wfvOff = std::getenv("VAMSC_WFV");
-    if (cyclic && !(wfvOff && wfvOff[0] == '0')) {
+    const char* wfvOff = std::getenv("VAMSC_WFV");   // measurement switch: 0: the loop vectoriser
+    if (!(wfvOff && wfvOff[0] == '0')) {
       std::string why;
       simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
+      if (simt && !LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
       if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
     }
     const std::string loopName = name + (group ? "_eval_nodes_group" : "_eval_nodes_batch");

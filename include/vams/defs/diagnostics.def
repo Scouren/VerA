@@ -126,6 +126,8 @@ DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not impl
 
 DIAG(BackendFailed,             "VA0903", Fatal,   "emit",  "", "code generation failed: {0}")
 DIAG(EmitNothing,               "VA0904", Error,   "emit",  "", "nothing to generate code for: the input has no analog contributions and no digital processes")
+DIAG(GpuRefused,                "VA0905", Error,   "emit",  "", "module `{0}` cannot be a GPU kernel: it uses {1}")
+DIAG(GpuMissing,                "VA0906", Warning, "emit",  "gpu", "the library has no GPU kernel for module `{0}`: it uses {1}")
 
 DIAG(DriverCannotOpen,          "VA1001", Fatal,   "driver","", "cannot open `{0}`: {1}")
 

@@ -3,24 +3,26 @@
 #include <cmath>
 #include <cstdint>
 
+#include "vams_gm.h"
+
 namespace vams {
 
 // EXTEND(builtin): the value of a new Math built-in goes here. The switch is exhaustive
 // over the Math rows (-Werror=switch), so a new one does not compile until it is handled.
 double evalBuiltin(Builtin b, double x, double y) {
   switch (b) {
-    case Builtin::Sin: return std::sin(x);
-    case Builtin::Cos: return std::cos(x);
-    case Builtin::Tan: return std::tan(x);
-    case Builtin::Tanh: return std::tanh(x);
-    case Builtin::Atan: return std::atan(x);
-    case Builtin::Exp: return std::exp(x);
-    case Builtin::Limexp: return std::exp(x);   // EXTEND: convergence limiting is a simulator-side concern
-    case Builtin::Ln: return std::log(x);
-    case Builtin::Log: return std::log10(x);
+    case Builtin::Sin: return vams_gm_sin(x);
+    case Builtin::Cos: return vams_gm_cos(x);
+    case Builtin::Tan: return vams_gm_tan(x);
+    case Builtin::Tanh: return vams_gm_tanh(x);
+    case Builtin::Atan: return vams_gm_atan(x);
+    case Builtin::Exp: return vams_gm_exp(x);
+    case Builtin::Limexp: return vams_gm_exp(x);   // EXTEND: convergence limiting is a simulator-side concern
+    case Builtin::Ln: return vams_gm_log(x);
+    case Builtin::Log: return vams_gm_log10(x);
     case Builtin::Sqrt: return std::sqrt(x);
     case Builtin::Abs: return std::fabs(x);
-    case Builtin::Pow: return std::pow(x, y);
+    case Builtin::Pow: return vams_gm_pow(x, y);
     case Builtin::Min: return x < y ? x : y;
     case Builtin::Max: return x > y ? x : y;
     // Not Math-class: MathN functions are evaluated by evalBuiltinN; the rest have no
@@ -40,19 +42,19 @@ double evalBuiltinN(Builtin b, std::span<const double> a) {
   auto arg = [&](size_t i) { return i < a.size() ? a[i] : 0.0; };
   double x = arg(0), y = arg(1);
   switch (b) {
-    case Builtin::Sinh: return std::sinh(x);
-    case Builtin::Cosh: return std::cosh(x);
-    case Builtin::Asin: return std::asin(x);
-    case Builtin::Acos: return std::acos(x);
-    case Builtin::Atan2: return std::atan2(x, y);
-    case Builtin::Hypot: return std::hypot(x, y);
-    case Builtin::Asinh: return std::asinh(x);
-    case Builtin::Acosh: return std::acosh(x);
-    case Builtin::Atanh: return std::atanh(x);
+    case Builtin::Sinh: return vams_gm_sinh(x);
+    case Builtin::Cosh: return vams_gm_cosh(x);
+    case Builtin::Asin: return vams_gm_asin(x);
+    case Builtin::Acos: return vams_gm_acos(x);
+    case Builtin::Atan2: return vams_gm_atan2(x, y);
+    case Builtin::Hypot: return vams_gm_hypot(x, y);
+    case Builtin::Asinh: return vams_gm_asinh(x);
+    case Builtin::Acosh: return vams_gm_acosh(x);
+    case Builtin::Atanh: return vams_gm_atanh(x);
     case Builtin::Floor: return std::floor(x);
     case Builtin::Ceil: return std::ceil(x);
-    case Builtin::Ln1p: return std::log1p(x);
-    case Builtin::Expm1: return std::expm1(x);
+    case Builtin::Ln1p: return vams_gm_log1p(x);
+    case Builtin::Expm1: return vams_gm_expm1(x);
     case Builtin::Clog2: {   // LRM 9.14 / 1364 17.11.1: ceil(log2(n)), 0 for n = 0 and n = 1; the argument is unsigned
       // Sema passes an argument wider than 32 bits as two integers: its low and its high half.
       auto half = [](double v) { return static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int64_t>(v))); };
@@ -75,20 +77,20 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
   double x = arg(0), y = arg(1);
   double dx = 0.0, dy = 0.0;
   switch (b) {
-    case Builtin::Sin: dx = std::cos(x); break;
-    case Builtin::Cos: dx = -std::sin(x); break;
+    case Builtin::Sin: dx = vams_gm_cos(x); break;
+    case Builtin::Cos: dx = -vams_gm_sin(x); break;
     case Builtin::Tan: dx = 1.0 + v * v; break;
     case Builtin::Tanh: dx = 1.0 - v * v; break;
     case Builtin::Atan: dx = 1.0 / (1.0 + x * x); break;
     case Builtin::Exp:
     case Builtin::Limexp: dx = v; break;
     case Builtin::Ln: dx = 1.0 / x; break;
-    case Builtin::Log: dx = 1.0 / (x * std::log(10.0)); break;
+    case Builtin::Log: dx = 1.0 / (x * vams_gm_log(10.0)); break;
     case Builtin::Sqrt: dx = 0.5 / v; break;
     case Builtin::Abs: dx = x > 0.0 ? 1.0 : -1.0; break;   // abs(x) = x > 0 ? x : -x: the -x arm at zero
     case Builtin::Pow:
-      dx = y * std::pow(x, y - 1.0);
-      dy = x > 0.0 ? v * std::log(x) : 0.0;
+      dx = y * vams_gm_pow(x, y - 1.0);
+      dy = x > 0.0 ? v * vams_gm_log(x) : 0.0;
       break;
     case Builtin::Min:
       dx = x < y ? 1.0 : 0.0;
@@ -98,8 +100,8 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
       dx = x > y ? 1.0 : 0.0;
       dy = 1.0 - dx;
       break;
-    case Builtin::Sinh: dx = std::cosh(x); break;
-    case Builtin::Cosh: dx = std::sinh(x); break;
+    case Builtin::Sinh: dx = vams_gm_cosh(x); break;
+    case Builtin::Cosh: dx = vams_gm_sinh(x); break;
     case Builtin::Asin: dx = 1.0 / std::sqrt(1.0 - x * x); break;
     case Builtin::Acos: dx = -1.0 / std::sqrt(1.0 - x * x); break;
     case Builtin::Atan2:   // atan2(x, y): the angle of the point (y, x)
@@ -110,7 +112,7 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
       dx = v != 0.0 ? x / v : 0.0;
       dy = v != 0.0 ? y / v : 0.0;
       break;
-    case Builtin::Asinh: dx = 1.0 / std::hypot(x, 1.0); break;   // no overflow of x * x
+    case Builtin::Asinh: dx = 1.0 / vams_gm_hypot(x, 1.0); break;   // no overflow of x * x
     case Builtin::Acosh: dx = 1.0 / (std::sqrt(x - 1.0) * std::sqrt(x + 1.0)); break;
     case Builtin::Atanh: dx = 1.0 / (1.0 - x * x); break;
     case Builtin::Ln1p: dx = 1.0 / (1.0 + x); break;

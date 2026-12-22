@@ -42,6 +42,7 @@ struct vams_ctx {
   // What the simulator told the model.
   std::string hierName, libraryCell, reportAt, analysisName;
   std::vector<std::pair<std::string, double>> simparams;
+  uint64_t simparamsId = 0;   // a 64-bit hash of them (vams_ctx_simparams_id)
   std::vector<std::pair<std::string, std::string>> simparamStrings;
 
   // What the evaluation in progress produced.

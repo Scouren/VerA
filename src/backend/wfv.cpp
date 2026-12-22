@@ -452,8 +452,12 @@ struct Wfv {
         vmap[in] = r;
         return true;
       }
+    if (std::string_view fn = mathCallee(name); !fn.empty()) {   // the math library: its function of W lanes (gm_ir.cpp)
+      vmap[in] = callMath(x, fn, vec(LLVMGetOperand(in, 0)), nargs == 2 ? vec(LLVMGetOperand(in, 1)) : nullptr, W);
+      return true;
+    }
     // Pure functions, once per lane: the C library's math, the run-time library's integer
-    // power, vamsc's own helpers.
+    // power, vamsc's own helpers: every lane computes what the scalar kernel computes.
     bool pure = name == "vams_dev_pow_int32" || name.starts_with("vamsc_") || !name.starts_with("vams");
     if (!pure || name.starts_with("llvm.")) return refuse("a call of `" + name + "`");
     if (LLVMGetTypeKind(ret) == LLVMVoidTypeKind) return refuse("a call of `" + name + "` without a result");
@@ -461,9 +465,6 @@ struct Wfv {
       LLVMTypeKind k = LLVMGetTypeKind(LLVMTypeOf(LLVMGetOperand(in, i)));
       if (k != LLVMDoubleTypeKind && k != LLVMIntegerTypeKind) return refuse("a call of `" + name + "` with an argument that is no number");
     }
-    // Not libmvec's vector versions: they differ from the C library in the last bits, and a
-    // loop (a Newton iteration, the passes of a flow probe) can carry that into another
-    // number of turns; once per lane, every lane computes what the scalar kernel computes.
     std::vector<LLVMValueRef> vargsv;
     std::vector<LLVMTypeRef> types;
     for (unsigned i = 0; i < nargs; ++i) vargsv.push_back(vec(LLVMGetOperand(in, i))), types.push_back(LLVMTypeOf(LLVMGetOperand(in, i)));

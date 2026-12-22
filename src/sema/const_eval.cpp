@@ -1,6 +1,7 @@
 #include "vams/sema/const_eval.h"
 
 #include "vams/base/int_semantics.h"
+#include "vams_gm.h"
 
 #include <cmath>
 
@@ -157,9 +158,9 @@ struct Evaluator {
             break;
           case HOp::Mod:
             if (b == 0.0) return fail(ConstEvalError::DivByZero, e);
-            out = ints ? ConstValue::integer(x->i % y->i) : ConstValue::real(std::fmod(a, b));
+            out = ints ? ConstValue::integer(x->i % y->i) : ConstValue::real(vams_gm_fmod(a, b));
             break;
-          case HOp::Pow: out = ints ? ConstValue::integer(powInt32(x->i, y->i)) : ConstValue::real(std::pow(a, b)); break;
+          case HOp::Pow: out = ints ? ConstValue::integer(powInt32(x->i, y->i)) : ConstValue::real(vams_gm_pow(a, b)); break;
           case HOp::CmpLt: out = ConstValue::integer(a < b); break;
           case HOp::CmpLe: out = ConstValue::integer(a <= b); break;
           case HOp::CmpGt: out = ConstValue::integer(a > b); break;

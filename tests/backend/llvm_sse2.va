@@ -2,8 +2,8 @@
 //@ dump: llvm
 //@ args: --target-cpu=x86-64
 // The three kernels and the descriptor, straight into LLVM IR. On a baseline x86-64 target (SSE2) the
-// batch kernel works on <2 x double> and calls the 2-lane exp of
-// the vector math library; the scalar kernel calls the ordinary exp.
+// batch kernel works on <2 x double>. The target has no fused multiply-add, so the kernels
+// call vamsc's math library in the run-time library (runtime/vams_gm.h), once per lane.
 `include "disciplines.vams"
 module diode(a, c);
   inout a, c;
@@ -14,8 +14,8 @@ endmodule
 // CHECK: @vams_model_diode = constant
 // CHECK: define void @diode_setup(ptr noalias
 // CHECK: define i32 @diode_eval_nodes(ptr noalias
-// CHECK: call double @exp(double
+// CHECK: call double @vams_gm_exp(double
 // CHECK: define i32 @diode_eval_nodes_batch(i64
 // CHECK: load <2 x double>
-// CHECK: call <2 x double> @_ZGVbN2v_exp(<2 x double>
+// CHECK: call double @vams_gm_exp(double
 // CHECK: store <2 x double>

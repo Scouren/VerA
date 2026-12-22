@@ -1,6 +1,7 @@
 // The reference runner (see sim/runner.h for what it does). It knows a device only
 // through sim/device.h.
 #include "vams/sim/runner.h"
+#include "vams/sim/dense_solve.h"
 
 #include <algorithm>
 #include <charconv>
@@ -22,46 +23,6 @@ std::string sci(double v) {
   std::string mantissa = s.substr(0, e);
   int exponent = std::atoi(s.c_str() + e + 1);
   return mantissa + "e" + std::to_string(exponent);
-}
-
-// Solves A dx = b for the n unknowns in place (the solution is left in b, indexed by
-// column). Each row is first divided by its largest entry; pivoting is partial; a column
-// without a usable pivot keeps dx = 0.
-void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n) {
-  for (size_t r = 0; r < n; ++r) {
-    double big = 0.0;
-    for (size_t c = 0; c < n; ++c) big = std::max(big, std::fabs(a[r * n + c]));
-    if (big == 0.0 || !std::isfinite(big)) continue;
-    for (size_t c = 0; c < n; ++c) a[r * n + c] /= big;
-    b[r] /= big;
-  }
-  std::vector<size_t> pivotRow(n, SIZE_MAX);
-  size_t row = 0;
-  for (size_t col = 0; col < n && row < n; ++col) {
-    size_t best = row;
-    for (size_t r = row + 1; r < n; ++r)
-      if (std::fabs(a[r * n + col]) > std::fabs(a[best * n + col])) best = r;
-    double pivot = a[best * n + col];
-    if (!(std::fabs(pivot) > 1e-13)) continue;   // no usable pivot: this unknown is not determined
-    if (best != row) {
-      for (size_t c = 0; c < n; ++c) std::swap(a[row * n + c], a[best * n + c]);
-      std::swap(b[row], b[best]);
-    }
-    for (size_t c = 0; c < n; ++c) a[row * n + c] /= pivot;
-    b[row] /= pivot;
-    for (size_t r = 0; r < n; ++r) {
-      if (r == row) continue;
-      double f = a[r * n + col];
-      if (f == 0.0) continue;
-      for (size_t c = 0; c < n; ++c) a[r * n + c] -= f * a[row * n + c];
-      b[r] -= f * b[row];
-    }
-    pivotRow[col] = row++;
-  }
-  std::vector<double> dx(n, 0.0);
-  for (size_t col = 0; col < n; ++col)
-    if (pivotRow[col] != SIZE_MAX) dx[col] = b[pivotRow[col]];
-  b = dx;
 }
 
 struct Runner {

@@ -108,6 +108,209 @@ std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const Strin
 }
 }  // namespace
 
+namespace {
+bool dumping(const Compilation& c, std::string_view what) { return c.options.dump == what; }
+
+// AST -> HIR: names, types and constants of every module of the unit.
+void analyzeUnit(Compilation& c, ThreadPool* threads) {
+  StageTimer t(c, Stage::Sema);
+  // Serial part: names and literals become ids, natures and disciplines are declared.
+  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
+  hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
+  SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
+  analyzeGlobals(ctx, c.hir.globals);
+  // Parallel part: one task per module. A task reads the shared tables and writes
+  // its own HModule and its own diagnostic sink, merged in module order below.
+  std::vector<size_t> moduleItems;
+  for (size_t i = 0; i < c.items.items.size(); ++i)
+    if (c.items.items[i].kind == ItemKind::Module) moduleItems.push_back(i);
+  c.hir.modules.resize(moduleItems.size());
+  std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
+  auto analyze = [&](size_t k) {
+    SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues};
+    analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
+  };
+  if (threads) {
+    // The analysis makes new names and constants now and then (a folded constant, the
+    // nets of a bus): those modules are analysed again, in order (base/interner.h).
+    std::vector<uint8_t> again(moduleItems.size(), 0);
+    c.strings.freeze(true);
+    c.pool.freeze(true);
+    threads->parallelFor(moduleItems.size(), [&](size_t k) {
+      const uint32_t before = internMisses;
+      analyze(k);
+      again[k] = internMisses != before;
+    });
+    c.strings.freeze(false);
+    c.pool.freeze(false);
+    for (size_t k = 0; k < moduleItems.size(); ++k)
+      if (again[k]) {
+        semaSinks[k] = DiagSink(&c.options.diag);
+        analyze(k);
+      }
+  } else {
+    for (size_t k = 0; k < moduleItems.size(); ++k) analyze(k);
+  }
+  for (DiagSink& sink : semaSinks) c.diags.append(sink.all());
+  if (dumping(c, "hir")) {
+    dumpGlobals(c.hir.globals, c.strings, c.pool, c.output);
+    for (const HModule& m : c.hir.modules) dumpModule(m, c.strings, c.pool, c.output);
+  }
+  if (dumping(c, "consts"))
+    for (const HModule& m : c.hir.modules) dumpParamValues(m, c.strings, c.output);
+}
+
+// AMIR and DMIR -> LLVM -> object code, one task per codegen unit; or an IR dump.
+void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
+  const Options& o = c.options;
+  const bool kernelDump = dumping(c, "kernel"), irDump = dumping(c, "llvm") || dumping(c, "llvm-opt");
+  const bool analog = !c.amir.modules.empty(), digital = !c.dmir.modules.empty();
+  const size_t n = c.hir.modules.size();
+  StageTimer t(c, Stage::Emit);
+  auto target = resolveTarget(o.codegen);
+  if (!target) {
+    c.diags.report(DiagId::BackendFailed).arg(target.error());
+    return;
+  }
+  c.target = *target;
+  CodegenOptions codegen = o.codegen;
+  codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
+  // The small-signal kernels (eval_small_signal, backend-lib hook): what a testbench's ac
+  // or noise analysis asks of the device. Its `//!` lines name one.
+  if ((o.emit == EmitKind::Executable || o.codegen.testbenchDevice) && c.root.valid()) {
+    std::string_view text = c.sm.text(c.root);
+    for (size_t at = 0; at < text.size() && !codegen.smallSignal;) {
+      size_t end = std::min(text.find('\n', at), text.size());
+      std::string_view line = text.substr(at, end - at);
+      at = end + 1;
+      if (!line.starts_with("//!")) continue;
+      for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim"})
+        if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
+    }
+  }
+  // A model is a module with something to compute: analog contributions, digital
+  // processes, or both. Both parts of a module go into the same descriptor.
+  std::vector<ModelInput> models;
+  for (size_t i = 0; i < n; ++i) {
+    ModelInput in;
+    // An executable takes every analog module, with contributions or not: its testbench
+    // runs the module as `vamsc --run` does, whatever the module does.
+    if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
+    if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
+    in.hir = &c.hir.modules[i];
+    if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
+      AmirDevice device(c, i);
+      for (const DeviceUnknown& u : device.unknowns()) {
+        in.abstol.push_back(u.abstol);
+        in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
+      }
+      in.ddtAbstol = device.ddtAbstols();
+      std::vector<DeclMeta> rows;
+      std::string why;
+      if (device.declMeta(rows, why))
+        for (const DeclMeta& r : rows) in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
+    }
+    if (in.analog || in.digital) models.push_back(in);
+  }
+  if (kernelDump) {
+    for (const ModelInput& in : models)
+      if (in.analog) {
+        if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+          c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
+      }
+    return;
+  }
+  if (models.empty()) {
+    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    return;
+  }
+  // --gpu: the modules that can be GPU kernels; the others are named, each construct once at
+  // its first use. Without --emit the image is all there is, so a refusal is an error.
+  const bool gpuOnly = !o.codegen.gpu.empty() && o.emit == EmitKind::None;
+  std::vector<size_t> onGpu;
+  if (!o.codegen.gpu.empty()) {
+    bool refused = false;
+    for (const GpuTarget& gpu : o.codegen.gpu)
+      if (std::string why = gpuTargetError(gpu); !why.empty()) {
+        c.diags.report(DiagId::BackendFailed).arg("--gpu=" + gpu.name() + ": " + why);
+        return;
+      }
+    for (size_t i = 0; i < models.size(); ++i) {
+      if (!models[i].analog) continue;
+      const std::vector<GpuGap> gaps = gpuGaps(*models[i].analog, codegen, c.strings);
+      if (gaps.empty()) {
+        onGpu.push_back(i);
+        continue;
+      }
+      refused = true;
+      auto at = [&](const GpuGap& g) { return g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}; };
+      auto d = c.diags.report(gpuOnly ? DiagId::GpuRefused : DiagId::GpuMissing, at(gaps[0]));
+      d.arg(c.strings.str(models[i].name())).arg(gpuGapText(gaps)).label("needs the run-time library, which a GPU does not have");
+      for (size_t g = 1; g < gaps.size(); ++g)
+        if (gaps[g].origin) d.secondary(at(gaps[g]), "and " + gaps[g].what);
+    }
+    if (gpuOnly) {
+      if (refused) return;
+      if (onGpu.empty()) {
+        c.diags.report(DiagId::EmitNothing);
+        return;
+      }
+      std::vector<ModelInput> kernels;
+      for (size_t i : onGpu) kernels.push_back(models[i]);
+      std::string error, ir;
+      std::string image = compileGpuImage(kernels, c.strings, codegen, o.codegen.gpu[0], c.target, irDump ? &ir : nullptr, error);
+      if (!error.empty()) c.diags.report(DiagId::BackendFailed).arg(error);
+      c.output += irDump ? ir : image;
+      return;
+    }
+  }
+  // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
+  // (src/backend/llvm_compile.cpp) to the same queue. An IR dump uses one unit.
+  auto job = std::make_shared<EmitJob>();
+  job->codegen = codegen;
+  job->begin = irDump ? std::vector<size_t>{0, models.size()} : codegenUnits(models, c.strings, o.codegen.units);
+  job->models = std::move(models);
+  const size_t units = job->begin.size() - 1;
+  job->results.resize(units + (o.emit == EmitKind::None ? 0 : onGpu.size() * o.codegen.gpu.size()));   // then one object per GPU image
+  const IrDump dumpKind = !irDump ? IrDump::None : dumping(c, "llvm") ? IrDump::Emitted : IrDump::Optimized;
+  WorkQueue own;
+  WorkQueue& work = queue ? *queue : own;
+  for (size_t k = units; k < job->results.size(); ++k)
+    work.add(WorkQueue::kFirst - 2, [&c, job, k, units, model = onGpu[(k - units) / o.codegen.gpu.size()], index = (k - units) % o.codegen.gpu.size()] {
+      job->results[k].code = compileGpuBlob(job->models[model], index, c.strings, job->codegen, job->codegen.gpu[index], c.target);
+    });
+  for (size_t u = 0; u < units; ++u)
+    work.add(WorkQueue::kFirst - 1, [&c, &work, job, u, dumpKind, wantObject = o.emit != EmitKind::None] {
+      EmitJob::Unit& r = job->results[u];
+      r.code = compileModels(std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings, job->codegen, c.target, dumpKind, wantObject);
+      r.errors.resize(r.code.deferred.size());
+      for (size_t k = 0; k < r.code.deferred.size(); ++k)
+        work.add(r.code.deferred[k].weight, [job, &r, k] {
+          r.code.objects[k] = r.code.deferred[k].compile(r.errors[k]);
+          r.code.deferred[k].compile = nullptr;
+        });
+    });
+  // Once the queue is empty: results in unit order, whatever thread made them.
+  c.finishEmit = [&c, job] {
+    for (EmitJob::Unit& r : job->results) {
+      if (!r.code.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.code.error);
+      if (!r.code.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.code.unimplemented);
+      for (const std::string& e : r.errors)
+        if (!e.empty()) c.diags.report(DiagId::BackendFailed).arg(e);
+      c.output += r.code.ir;
+      for (std::string& object : r.code.objects) c.objects.push_back(std::move(object));
+      for (OsdiModel& m : r.code.osdi) c.osdiModels.push_back(std::move(m));
+    }
+    for (const ModelInput& in : job->models) c.modelNames.emplace_back(c.strings.str(in.name()));
+  };
+  if (!queue) {
+    own.run(threads);
+    c.finishEmit();
+    c.finishEmit = nullptr;
+  }
+}
+}  // namespace
+
 void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   const Options& o = c.options;
   auto wants = [&](Stage s) { return static_cast<int>(s) <= static_cast<int>(o.stopAfter); };
@@ -210,53 +413,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   if (!wants(Stage::Sema)) return;
 
   // ---- sema ---------------------------------------------------------------------------
-  {
-    StageTimer t(c, Stage::Sema);
-    // Serial part: names and literals become ids, natures and disciplines are declared.
-    resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
-    hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
-    SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
-    analyzeGlobals(ctx, c.hir.globals);
-    // Parallel part: one task per module. A task reads the shared tables and writes
-    // its own HModule and its own diagnostic sink, merged in module order below.
-    std::vector<size_t> moduleItems;
-    for (size_t i = 0; i < c.items.items.size(); ++i)
-      if (c.items.items[i].kind == ItemKind::Module) moduleItems.push_back(i);
-    c.hir.modules.resize(moduleItems.size());
-    std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
-    auto analyze = [&](size_t k) {
-      SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues};
-      analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
-    };
-    if (threads) {
-      // The analysis makes new names and constants now and then (a folded constant, the
-      // nets of a bus): those modules are analysed again, in order (base/interner.h).
-      std::vector<uint8_t> again(moduleItems.size(), 0);
-      c.strings.freeze(true);
-      c.pool.freeze(true);
-      threads->parallelFor(moduleItems.size(), [&](size_t k) {
-        const uint32_t before = internMisses;
-        analyze(k);
-        again[k] = internMisses != before;
-      });
-      c.strings.freeze(false);
-      c.pool.freeze(false);
-      for (size_t k = 0; k < moduleItems.size(); ++k)
-        if (again[k]) {
-          semaSinks[k] = DiagSink(&c.options.diag);
-          analyze(k);
-        }
-    } else {
-      for (size_t k = 0; k < moduleItems.size(); ++k) analyze(k);
-    }
-    for (DiagSink& sink : semaSinks) c.diags.append(sink.all());
-    if (dumping("hir")) {
-      dumpGlobals(c.hir.globals, c.strings, c.pool, c.output);
-      for (const HModule& m : c.hir.modules) dumpModule(m, c.strings, c.pool, c.output);
-    }
-    if (dumping("consts"))
-      for (const HModule& m : c.hir.modules) dumpParamValues(m, c.strings, c.output);
-  }
+  analyzeUnit(c, threads);
   if (!wants(Stage::Elab) || c.diags.hasErrors()) return;
 
   // ---- elaborate ----------------------------------------------------------------------
@@ -338,107 +495,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     emitRtlil(c.hir, c.dmir, c.elab, c.ast, c.strings, c.diags, c.output);
     return;
   }
-  bool kernelDump = dumping("kernel"), irDump = dumping("llvm") || dumping("llvm-opt");
-  if (o.emit == EmitKind::None && !kernelDump && !irDump) return;
-  {
-    StageTimer t(c, Stage::Emit);
-    auto target = resolveTarget(o.codegen);
-    if (!target) {
-      c.diags.report(DiagId::BackendFailed).arg(target.error());
-      return;
-    }
-    c.target = *target;
-    CodegenOptions codegen = o.codegen;
-    codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
-    // The small-signal kernels (eval_small_signal, backend-lib hook): what a testbench's ac
-    // or noise analysis asks of the device. Its `//!` lines name one.
-    if ((o.emit == EmitKind::Executable || o.codegen.testbenchDevice) && c.root.valid()) {
-      std::string_view text = c.sm.text(c.root);
-      for (size_t at = 0; at < text.size() && !codegen.smallSignal;) {
-        size_t end = std::min(text.find('\n', at), text.size());
-        std::string_view line = text.substr(at, end - at);
-        at = end + 1;
-        if (!line.starts_with("//!")) continue;
-        for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim"})
-          if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
-      }
-    }
-    // A model is a module with something to compute: analog contributions, digital
-    // processes, or both. Both parts of a module go into the same descriptor.
-    std::vector<ModelInput> models;
-    for (size_t i = 0; i < n; ++i) {
-      ModelInput in;
-      // An executable takes every analog module, with contributions or not: its testbench
-      // runs the module as `vamsc --run` does, whatever the module does.
-      if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
-      if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
-      in.hir = &c.hir.modules[i];
-      if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
-        AmirDevice device(c, i);
-        for (const DeviceUnknown& u : device.unknowns()) {
-          in.abstol.push_back(u.abstol);
-          in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
-        }
-        in.ddtAbstol = device.ddtAbstols();
-        std::vector<DeclMeta> rows;
-        std::string why;
-        if (device.declMeta(rows, why))
-          for (const DeclMeta& r : rows) in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
-      }
-      if (in.analog || in.digital) models.push_back(in);
-    }
-    if (kernelDump) {
-      for (const ModelInput& in : models)
-        if (in.analog) {
-          if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
-            c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
-        }
-      return;
-    }
-    if (models.empty()) {
-      if (o.emit != EmitKind::None) c.diags.report(DiagId::EmitNothing);
-      return;
-    }
-    // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
-    // (src/backend/llvm_compile.cpp) to the same queue. An IR dump uses one unit.
-    auto job = std::make_shared<EmitJob>();
-    job->codegen = codegen;
-    job->begin = irDump ? std::vector<size_t>{0, models.size()} : codegenUnits(models, c.strings, o.codegen.units);
-    job->models = std::move(models);
-    job->results.resize(job->begin.size() - 1);
-    const IrDump dumpKind = !irDump ? IrDump::None : dumping("llvm") ? IrDump::Emitted : IrDump::Optimized;
-    WorkQueue own;
-    WorkQueue& work = queue ? *queue : own;
-    for (size_t u = 0; u < job->results.size(); ++u)
-      work.add(WorkQueue::kFirst - 1, [&c, &work, job, u, dumpKind, wantObject = o.emit != EmitKind::None] {
-        EmitJob::Unit& r = job->results[u];
-        r.code = compileModels(std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings, job->codegen, c.target, dumpKind, wantObject);
-        r.errors.resize(r.code.deferred.size());
-        for (size_t k = 0; k < r.code.deferred.size(); ++k)
-          work.add(r.code.deferred[k].weight, [job, &r, k] {
-            r.code.objects[k] = r.code.deferred[k].compile(r.errors[k]);
-            r.code.deferred[k].compile = nullptr;
-          });
-      });
-    // Once the queue is empty: results in unit order, whatever thread made them.
-    c.finishEmit = [&c, job] {
-      for (EmitJob::Unit& r : job->results) {
-        if (!r.code.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.code.error);
-        if (!r.code.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.code.unimplemented);
-        for (const std::string& e : r.errors)
-          if (!e.empty()) c.diags.report(DiagId::BackendFailed).arg(e);
-        c.output += r.code.ir;
-        for (std::string& object : r.code.objects) c.objects.push_back(std::move(object));
-        for (OsdiModel& m : r.code.osdi) c.osdiModels.push_back(std::move(m));
-      }
-      for (const ModelInput& in : job->models) c.modelNames.emplace_back(c.strings.str(in.name()));
-    };
-    if (!queue) {
-      own.run(threads);
-      c.finishEmit();
-      c.finishEmit = nullptr;
-    }
-  }
+  if (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping("kernel") || dumping("llvm") || dumping("llvm-opt")) emitMachineCode(c, threads, queue);
 }
 
 void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err) {
@@ -603,7 +660,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   RenderOptions render;
   render.format = options.errorFormat;
   render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  if (options.watch) return runWatch(options, render, out, err);
+  if (options.watch) return runWatch(options, render);
   if (!options.simd.empty() && !simd::selectKernels(options.simd)) {
     err += "vamsc: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
     for (const simd::Kernels* k : simd::usableKernels()) err += std::string(" ") + k->name;
@@ -804,11 +861,12 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     if (options.time) err += std::format("link     {:>9.3f} ms   -> {}\n", nowMs() - linkStart, output);
   } else if (!options.output.empty() && !failed) {
     std::ofstream file(options.output, std::ios::binary);
+    file << emitted;
+    file.close();   // a full disk shows here
     if (!file) {
       err += "vamsc: cannot write `" + options.output + "`\n";
       return 2;
     }
-    file << emitted;
   } else {
     out += emitted;
   }

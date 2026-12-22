@@ -11,8 +11,7 @@
 // operation (the table below). A derivative that is structurally zero is not an
 // instruction at all (kNone32, "no dependence"), so nothing here relies on folding
 // `x * 0` or `x + 0`, which the simplifier may not do. Every instruction the pass
-// creates carries ir::kTangent: the back end may contract exactly those into fused
-// multiply-adds.
+// creates carries ir::kTangent (ir_core.h).
 //
 //   a + b, a - b     da + db, da - db
 //   a * b            da * b + db * a
@@ -39,6 +38,7 @@
 
 #include "amir_rebuild.h"
 #include "vams/base/arena.h"
+#include "vams_gm.h"
 
 namespace vams {
 namespace {
@@ -130,7 +130,7 @@ struct Tangents {
         return tv(AOp::Div, one, x);
       }
       case Builtin::Log: {
-        uint32_t scale = nb.constant(1.0 / std::log(10.0));
+        uint32_t scale = nb.constant(1.0 / vams_gm_log(10.0));
         return tv(AOp::Div, scale, x);
       }
       case Builtin::Sqrt: {   // 0.5 / v is infinite at v == 0 and NaN below it: the slope is 0 unless v > 0

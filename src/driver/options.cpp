@@ -67,7 +67,7 @@ std::string usageText() {
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
-      "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
+      "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
       "  --cycle-model          --emit=exe/shared/lib of Verilog: the two-state cycle model of DMIR (RTLIL co-simulation)\n"
@@ -84,6 +84,10 @@ std::string usageText() {
       "  --lto=<mode>           inline the run-time library into the models at link time (needs lld and a vamsc\n"
       "                         built with clang): auto (default; the modules that call it, at -O2 and above) | all | off\n"
       "  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>\n"
+      "\nGPU kernels (docs/gpu/README.md):\n"
+      "  --gpu=<target>[:<processor>],...   the node form as kernels for nvptx64 (PTX text; default sm_75) or amdgcn (a\n"
+      "                         code object; default gfx906). With --emit=shared|lib: images inside the library, and a\n"
+      "                         warning (-Wno-gpu) for a module that cannot have one. Alone: the image is the output (-o)\n"
       "\nobject cache (what LLVM and the linker made of an input is kept and reused; docs/notes/objcache.md):\n"
       "  --cache-dir=<dir>      where (default: $VAMSC_CACHE_DIR, else $XDG_CACHE_HOME/vamsc or ~/.cache/vamsc)\n"
       "  --no-cache             neither read nor write it\n"
@@ -244,6 +248,15 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       if (v != "auto" && v != "all" && v != "off") return std::unexpected("unknown --lto mode `" + v + "` (expected auto, all or off)");
       o.codegen.lto = v == "all" ? LtoMode::All : v == "off" ? LtoMode::Off : LtoMode::Auto;
     }
+    else if (value(nullptr, "--gpu", v)) {
+      for (size_t at = 0; at <= v.size();) {
+        const size_t comma = std::min(v.find(',', at), v.size());
+        auto gpu = parseGpuTarget(std::string_view(v).substr(at, comma - at));
+        if (!gpu) return std::unexpected(gpu.error());
+        o.codegen.gpu.push_back(std::move(*gpu));
+        at = comma + 1;
+      }
+    }
     else if (value(nullptr, "--linker", v)) o.codegen.linker = v;
     else if (value(nullptr, "--ar", v)) o.codegen.archiver = v;
     else if (value(nullptr, "--runtime-dir", v)) o.codegen.runtimeDir = v;
@@ -316,6 +329,14 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
   }
   if (o.cache.dir.empty())
     if (const char* env = std::getenv("VAMSC_CACHE_DIR")) o.cache.dir = env;
+  if (!o.codegen.gpu.empty()) {
+    const bool library = o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib, host = std::ranges::contains(o.codegen.gpu, GpuTarget::Host, &GpuTarget::kind);
+    if (o.emit != EmitKind::None && !library) return std::unexpected("--gpu makes a GPU image, or with --emit=shared or --emit=lib a library that holds images; it has no meaning with another --emit");
+    if (library && host) return std::unexpected("--gpu=host is an object of its own for tests; it cannot go into a library");
+    if (o.run) return std::unexpected("--run and --gpu cannot be combined");
+    if (o.emit == EmitKind::None && o.codegen.gpu.size() != 1) return std::unexpected("--gpu with several targets needs --emit=shared or --emit=lib");
+    if (o.emit == EmitKind::None && o.codegen.gpu[0].kind != GpuTarget::Nvptx64 && o.output.empty() && o.dump.empty()) return std::unexpected("--gpu=amdgcn writes a binary file: name it with -o");
+  }
   if (!o.runParams.empty() && !o.run) return std::unexpected("--param needs --run");
   return o;
 }

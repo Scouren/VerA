@@ -112,10 +112,6 @@ DiagSink::Builder& DiagSink::Builder::note(std::string text) {
   d_.subs.push_back(SubDiag{Severity::Note, std::move(text), DiagSpan{}});
   return *this;
 }
-DiagSink::Builder& DiagSink::Builder::noteAt(DiagSpan where, std::string text) {
-  d_.subs.push_back(SubDiag{Severity::Note, std::move(text), where});
-  return *this;
-}
 DiagSink::Builder& DiagSink::Builder::help(std::string text) {
   d_.subs.push_back(SubDiag{Severity::Help, std::move(text), DiagSpan{}});
   return *this;

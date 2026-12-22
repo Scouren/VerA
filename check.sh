@@ -24,6 +24,8 @@ done
 # The object cache of the compilers the checks run (docs/notes/objcache.md): in the build
 # directory, not the user's. A second run compiles only what changed.
 export VAMSC_CACHE_DIR="${VAMSC_CACHE_DIR:-$PWD/$dir/vamsc-cache}"
+# With --sanitize: undefined behaviour ends the program, so that a check fails on it.
+export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 echo "== build ($dir)"

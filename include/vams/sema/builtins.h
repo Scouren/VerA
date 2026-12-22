@@ -93,6 +93,5 @@ bool builtinReturnsInteger(Builtin b);
 // Does a call of `b` assign variables named as arguments?
 // Does the call assign this argument (so it is not part of the values passed in)?
 constexpr bool isOutput(ArgKind k) { return k == ArgKind::Output || k == ArgKind::OutputString; }
-constexpr bool builtinHasOutputs(Builtin b) { return b == Builtin::SScanf || b == Builtin::Fscanf || b == Builtin::Fgets || b == Builtin::Ferror; }
 
 }  // namespace vams

@@ -24,9 +24,12 @@
 #include <string>
 #include <vector>
 
+#include "vams/base/language.h"
+#include "vams/lex/token_stream.h"
 #include "vams/base/ids.h"
 
 namespace vams {
+struct Ast;
 struct Compilation;
 struct TokenValues;
 }  // namespace vams
@@ -64,6 +67,7 @@ struct TokenPatch {
 
 // Whether `c.ast` has anything only flattening gives meaning to. Never for Verilog.
 bool needsFlattening(const Compilation& c);
+bool needsFlattening(Language language, const Ast& ast, const TokenStream& tokens, const SourceManager& sm, std::string_view source);
 
 // Elaborates and flattens: on success c.tokens and c.ast are replaced by the flat design
 // and c.tokenPatches holds the patches. On an elaboration error the diagnostics are in

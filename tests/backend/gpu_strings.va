@@ -1,0 +1,17 @@
+//@ check: ui
+//@ args: --gpu=amdgcn -o none.hsaco
+// Strings are the run-time library's too: a comparison is refused by name, not left as a call.
+`include "disciplines.vams"
+module gpu_strings(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real g = 1e-3;
+  string s;
+  real k;
+  analog begin
+    s = "ab";
+    if (V(a, c) > 0) s = "abc";
+    k = s == "abc" ? 2.0 : 1.0;   //~ ERROR VA0905
+    I(a, c) <+ g * k * V(a, c);
+  end
+endmodule

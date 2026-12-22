@@ -64,8 +64,9 @@
  * layout and the stride rule of eval_batch (below): element k of instance i of every
  * array, RES, CHG, JR, JQ, prev and next included, is X[k * stride + i]. It returns the
  * OR of the instances' statuses. With VAMS_NODES_ONE_BY_ONE it evaluates one instance
- * after the other (the module has control flow that if-conversion could not remove,
- * memory or branch flows), otherwise one per SIMD lane.
+ * after the other (the module has operators with a history, strings, files or random
+ * numbers, or is a flattened circuit), otherwise one per SIMD lane; env is then an array
+ * of n vams_env, and every instance finds in its own what eval_nodes would have left there.
  *
  * Point form (eval_point): one evaluation of one instance with the meaning the
  * reference interpreter gives it (`vamsc --run`), for a runner that integrates in time
@@ -117,10 +118,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 13u
+#define VAMS_ABI_VERSION 15u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.13.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.15.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -363,6 +364,8 @@ enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYP
 #define VAMS_STATUS_DISCONTINUITY 256u
 #define VAMS_STATUS_VETO 512u    /* $discontinuity with a negative degree: this iterate is not a solution (check_convergence says 0) */
 #define VAMS_STATUS_FATAL2 2048u /* with VAMS_STATUS_FATAL: $fatal's finish number was 2 (the run's exit status) */
+#define VAMS_STATUS_TEXT 4096u   /* GPU kernels only (ABI 15): the evaluation called a task that writes text ($strobe, $error, $finish, ...).
+                                  * The text is not there: the same evaluation on the CPU (vams_contract.eval) writes it */
 enum { VAMS_STATE_COMMIT = 0, VAMS_STATE_REVERT = 1, VAMS_STATE_QUERY = 2 };
 
 struct vams_model;
@@ -438,6 +441,64 @@ typedef struct vams_contract {
                              double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ, const double* prev, double* next,
                              vams_env* envs);
 } vams_contract;
+
+/* ABI 14: the node form as GPU kernels (vamsc --gpu=..., docs/gpu/README.md). An image is data for the
+ * vendor's loader: PTX text (NUL-terminated; cuModuleLoadData) or an HSA code object
+ * (hipModuleLoadData). Its kernels, by name, each launched over a one-dimensional grid of at least
+ * n threads, in blocks (work groups) of at most 256; thread i evaluates instance i, threads from n
+ * on do nothing:
+ *   eval_nodes(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const uint32_t* card,
+ *              double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
+ *              const double* prev, double* next, uint32_t* status, const vams_lane_env* env)
+ *   eval_nodes_resist(the same without CHG and JQ)
+ *   setup(uint64_t n, uint64_t stride, const double* P, const uint32_t* card, double temperature,
+ *         const double* temperatures, double* cache)
+ * All pointers are device addresses. The arrays are eval_nodes_batch's: element k of instance i at
+ * X[k * stride + i], and the kernels write the elements it writes, with the same bits. card: null, or
+ * for each instance the lane of P and cache it uses (P[k * stride + card[i]]), so that instances can
+ * share cards. cache comes from setup here (lane i from card lane card[i], or i if card is null, at
+ * temperatures[i], or temperature if that is null) or from vams_model.setup; prev and next as
+ * there, null where num_state is 0; status: null, or the VAMS_STATUS_* bits per instance, those
+ * vams_contract.eval adds from the system tasks and $limit included (a host takes INDEX and RUNAWAY
+ * as fatal, as eval does). As in eval_nodes, $mfactor scales nothing: the host does that.
+ *
+ * vams_lane_env (ABI 15): what else the kernels read and write, a structure in device memory whose
+ * pointers are device addresses. env may be null for an image without VAMS_GPU_NEEDS_ENV; any
+ * pointer may be null: an input then has the value named below, an output is not wanted. */
+typedef struct vams_lane_env {
+  /* of the launch: the same for every instance (vams_sim_state) */
+  uint32_t analysis;             /* VAMS_SIM_*: analysis(), the names of @(initial_step("tran")) */
+  uint32_t initial_step, final_step, analog_initial;   /* 0 or 1 */
+  int32_t iteration;             /* $simparam("iteration") */
+  uint32_t lim_flags;            /* VAMS_LIM_INIT, VAMS_LIM_ENABLE. The limiting functions are the built-in ones */
+  uint32_t flags;                /* VAMS_LANE_* */
+  uint32_t reserved;
+  const double* simparam;        /* [num_simparams] $simparam by index (vams_model.simparams); NaN or no array: not published */
+  /* of the instance i */
+  const double* temperature;     /* [i], K; null: the kernel's argument. With a cache: VAMS_LANE_OWN_CACHE */
+  const double* mfactor;         /* [i] what $mfactor reads; 0 or null: 1 */
+  const uint8_t* param_given;    /* [k * stride + card[i]], as P: $param_given of parameter k; null: none was given */
+  const uint8_t* port_connected; /* [k * stride + i], terminal k; null: every port is */
+  const double* lim_prev;        /* [k * stride + i], k < num_limits: each $limit's value at the previous iterate; null: 0 */
+  double* lim_next;              /* ... at this one */
+  double *lim_rhs, *lim_rhs_q;   /* [k * stride + i], k < num_nodes, as in vams_env */
+  double* noise;                 /* [k * stride + i], k < 3 num_noise */
+  double* ac;                    /* [k * stride + i], k < 3 num_ac */
+  double* bound_step;            /* [i]: the smallest $bound_step argument; +inf: none */
+  uint8_t* flow_mode;            /* [k * stride + i], k < num_flows */
+} vams_lane_env;
+#define VAMS_LANE_OWN_CACHE 1u   /* flags: instance i's cache is lane i, whatever card says (setup with card and temperatures makes them) */
+#define VAMS_GPU_NEEDS_ENV 1u    /* vams_gpu_image.flags: env must not be null */
+enum { VAMS_GPU_NVPTX64 = 1, VAMS_GPU_AMDGCN = 2 };           /* target */
+enum { VAMS_GPU_PTX = 1, VAMS_GPU_HSACO = 2 };                 /* format */
+typedef struct vams_gpu_image {
+  uint32_t target, format;
+  const char* cpu;               /* "sm_75": the oldest processor (NVIDIA); "gfx906": the only one (AMD) */
+  const void* image;
+  uint64_t image_size;           /* bytes, without the NUL that ends a text */
+  const char *eval_nodes, *eval_nodes_resist, *setup;   /* kernel names; setup null: the module has no cache */
+  uint32_t flags, reserved;      /* VAMS_GPU_NEEDS_ENV */
+} vams_gpu_image;
 
 typedef struct vams_model {
   uint32_t abi_version;
@@ -539,6 +600,13 @@ typedef struct vams_model {
   uint32_t num_ddt_abstol, num_meta;
   const double* ddt_abstol;
   const char* const* meta;
+  /* ABI 14: the images --gpu asked for, in its order (above), and what keeps the module off a GPU:
+   * null, or the constructs, as the compiler's warning names them. Both null without --gpu. */
+  uint32_t num_gpu_images, num_simparams;
+  const vams_gpu_image* const* gpu_images;
+  const char* gpu_missing;
+  /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam ("iteration" is a field there). Null without --gpu. */
+  const char* const* simparams;
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

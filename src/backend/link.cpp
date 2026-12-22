@@ -405,6 +405,7 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
       args.push_back(std::format("unit{}.o", i));
       std::ofstream out(dir.path / args.back(), std::ios::binary);
       out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
+      out.close();   // a full disk shows here
       if (!out) return std::unexpected("cannot write " + (dir.path / args.back()).string());
     }
     int status = run(args, dir.path, dir.path / "link.log");
@@ -432,7 +433,6 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
 #ifdef VAMS_SANITIZE_LINK
   plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif
-  if (target.libmvec) plan.after.push_back("-lmvec");   // the vector math the kernels call
   plan.after.push_back("-lm");
   return link(plan, objects, output, options, target);
 }

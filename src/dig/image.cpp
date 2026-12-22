@@ -39,6 +39,7 @@ template <class T> struct IsVector<std::vector<T>> : std::true_type {};
 template <class T> struct IsMap : std::false_type {};
 template <class K, class V> struct IsMap<std::map<K, V>> : std::true_type {};
 template <class K, class V> struct IsMap<std::unordered_map<K, V>> : std::true_type {};
+template <> struct IsMap<elab::ScopeNames> : std::true_type {};
 template <class T> struct IsSet : std::false_type {};
 template <class K> struct IsSet<std::set<K>> : std::true_type {};
 template <class T> struct IsPair : std::false_type {};

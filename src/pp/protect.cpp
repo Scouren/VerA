@@ -4,6 +4,7 @@
 // end_protected: decodes and decrypts its key_block, data_block and digest_block, checks
 // the digests, and returns the data blocks' cleartext. Nothing it reports quotes
 // decrypted text. docs/notes/protect.md.
+#include <charconv>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -314,7 +315,9 @@ class JsonReader {
         case 'f': s += '\f'; break;
         case 'u': {
           if (p_ + 4 > t_.size()) return false;
-          unsigned v = static_cast<unsigned>(std::stoul(std::string(t_.substr(p_, 4)), nullptr, 16));
+          unsigned v = 0;
+          const char* digits = t_.data() + p_;
+          if (std::from_chars(digits, digits + 4, v, 16).ptr != digits + 4) return false;
           p_ += 4;
           if (v < 0x80) s += static_cast<char>(v);
           else if (v < 0x800) s += static_cast<char>(0xC0 | v >> 6), s += static_cast<char>(0x80 | (v & 63));

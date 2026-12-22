@@ -58,30 +58,7 @@ void initLlvm() {
   });
 }
 
-// EXTEND(builtin): how a Math built-in is computed. `libm` functions have vector
-// versions in libmvec (_ZGV<isa>N<lanes>v_<name>); `intrinsic` ones are single machine
-// instructions at any width. Min and Max are a compare and a select (below).
-MathFn mathFn(Builtin b) {
-  switch (b) {
-    case Builtin::Sin: return {"sin", nullptr};
-    case Builtin::Cos: return {"cos", nullptr};
-    case Builtin::Tan: return {"tan", nullptr};
-    case Builtin::Tanh: return {"tanh", nullptr};
-    case Builtin::Atan: return {"atan", nullptr};
-    case Builtin::Exp:
-    case Builtin::Limexp: return {"exp", nullptr};
-    case Builtin::Ln: return {"log", nullptr};
-    case Builtin::Log: return {"log10", nullptr};
-    case Builtin::Pow: return {"pow", nullptr};
-    case Builtin::Sqrt: return {nullptr, "llvm.sqrt"};
-    case Builtin::Abs: return {nullptr, "llvm.fabs"};
-    case Builtin::Min:
-    case Builtin::Max:
-#include "vams/sema/builtin_non_math_cases.inc"
-      return {};
-  }
-  return {};
-}
+const char* mathIntrinsic(Builtin b) { return b == Builtin::Sqrt ? "llvm.sqrt" : b == Builtin::Abs ? "llvm.fabs" : nullptr; }
 
 }  // namespace be
 
@@ -134,7 +111,9 @@ enum class Kernel : uint8_t { Setup, Eval, Batch, Nodes, NodesResist, NodesBatch
 
 class KernelFn {
  public:
-  KernelFn(Unit& unit, const KernelPlan& plan, const Layout& layout, Kernel kind, const std::string& name)
+  // `lane` (Setup, Nodes, NodesResist): one instance of a struct of arrays, as CfgFn's: two more
+  // parameters, the instance and the stride; an internal function (a GPU's thread calls it).
+  KernelFn(Unit& unit, const KernelPlan& plan, const Layout& layout, Kernel kind, const std::string& name, bool lane = false)
       : x(unit), b(unit.b), k(plan), body(plan.m.body), L(layout), kind_(kind), W(kind == Kernel::Batch || kind == Kernel::NodesBatch ? unit.target.vectorWidth : 1) {
     num_.assign(body.insts.size(), nullptr);
     bool_.assign(body.insts.size(), nullptr);
@@ -151,8 +130,17 @@ class KernelFn {
       if (kind == Kernel::Batch) params = {x.i64, x.i64};
       params.insert(params.end(), {x.ptr, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr});
     }
+    if (lane) params.insert(params.end(), {x.i64, x.i64});
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(nodeForm() ? x.i32 : x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
-    x.exported(fn);
+    if (lane) {
+      LLVMSetLinkage(fn, LLVMInternalLinkage);
+      x.attr(fn, LLVMAttributeFunctionIndex, "alwaysinline");
+      index = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 2);
+      stride = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 1);
+      soa_ = true;
+    } else {
+      x.exported(fn);
+    }
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
       if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");   // the ABI forbids overlapping arrays
@@ -231,7 +219,7 @@ class KernelFn {
   // ---- memory: element k of an array (of this instance group, in batch mode) -----------------
   LLVMValueRef slot(LLVMValueRef base, uint64_t element) {
     LLVMValueRef at = x.ci64(element);
-    if (batch()) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
+    if (batch() || soa_) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
     return LLVMBuildGEP2(b, x.f64, base, &at, 1, "");
   }
   LLVMValueRef load(LLVMValueRef base, uint64_t element) {
@@ -374,8 +362,7 @@ class KernelFn {
   void inst(uint32_t id) {
     const ir::Inst& in = body.insts[id];
     using Build = LLVMValueRef (*)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef, const char*);
-    const bool tangent = (in.flags & ir::kTangent) != 0;   // derivative arithmetic: may be contracted (Unit::fp)
-    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), ""), tangent); };
+    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), "")); };
     auto compare = [&](LLVMRealPredicate p) { bool_[id] = x.fp(LLVMBuildFCmp(b, p, num(in.a), num(in.b), "")); };
     LLVMTypeRef intTy = W == 1 ? x.i64 : LLVMVectorType(x.i64, W);
     auto bitwise = [&](Build build) {
@@ -404,7 +391,7 @@ class KernelFn {
         num_[id] = load(DDT, in.b);
         return;
       case AOp::Neg:
-        num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""), tangent);
+        num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""));
         if (in.type == Type::Integer) num_[id] = wrap32(num_[id]);   // 32-bit two's complement (evalArith)
         return;
       case AOp::LogNot: bool_[id] = x.fp(LLVMBuildFCmp(b, LLVMRealOEQ, num(in.a), x.constF(0.0, W), "")); return;
@@ -442,7 +429,7 @@ class KernelFn {
         if (in.type == Type::Integer)   // by 0: 0
           num_[id] = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, num(in.b), x.constF(0.0, W), ""), x.constF(0.0, W), wrap32(intrinsic("llvm.trunc", num_[id])), "");
         return;
-      case AOp::Mod: arith(LLVMBuildFRem); return;
+      case AOp::Mod: num_[id] = callMath(x, "fmod", num(in.a), num(in.b), W); return;
       case AOp::Pow: num_[id] = x.callMath(Builtin::Pow, num(in.a), num(in.b), W); return;
       case AOp::CmpLt: compare(LLVMRealOLT); return;
       case AOp::CmpLe: compare(LLVMRealOLE); return;
@@ -543,14 +530,12 @@ class KernelFn {
       return which == 1 && unary ? nullptr : gather(std::span<const uint32_t>(src.data(), pk.lanes));
     };
     LLVMValueRef a = operand(0), c = operand(1), r = nullptr;
-    bool tangent = true;   // a pack is derivative arithmetic only if every lane is
-    for (uint32_t id : ids) tangent = tangent && (body.insts[id].flags & ir::kTangent) != 0;
     switch (op) {   // EXTEND(amir-op): keep in step with packable() in ir/codegen_prep.cpp
-      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, ""), tangent); break;
-      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, ""), tangent); break;
-      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, ""), tangent); break;
+      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, "")); break;
+      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, "")); break;
+      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, "")); break;
       case AOp::Div: r = x.fp(LLVMBuildFDiv(b, a, c, "")); break;
-      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, ""), tangent); break;
+      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, "")); break;
       case AOp::Call: r = x.callMath(static_cast<Builtin>(head.a), a, c, pk.lanes); break;
       default: ice("codegen: this op cannot be packed");
     }
@@ -658,6 +643,7 @@ class KernelFn {
   std::vector<uint8_t> onDemand_;
   LLVMValueRef V = nullptr, P = nullptr, cache = nullptr, DDT = nullptr, temperature = nullptr, abstime = nullptr, Q = nullptr, C = nullptr,
                JR = nullptr, JQ = nullptr, RES = nullptr, CHG = nullptr, count = nullptr, stride = nullptr, index = nullptr;
+  bool soa_ = false;   // one instance (`index`) of a struct of arrays
 
  public:
   LLVMValueRef fn = nullptr;
@@ -1428,6 +1414,28 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     fields.push_back(tol.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.f64, tol.data(), tol.size()), ".ddt_abstol"));
     fields.push_back(meta.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, meta.data(), meta.size()), ".meta"));
   }
+  {   // ABI 14: the GPU images are objects of their own (compileGpuBlob); here, their addresses
+    std::vector<LLVMValueRef> images;
+    LLVMValueRef why = LLVMConstNull(x.ptr);
+    if (am && !x.opt.gpu.empty()) {
+      const std::vector<GpuGap> gaps = gpuGaps(*am, x.opt, strings);
+      if (!gaps.empty()) why = x.cstring(gpuGapText(gaps));
+      else
+        for (size_t k = 0; k < x.opt.gpu.size(); ++k) {
+          LLVMValueRef image = LLVMAddGlobal(x.mod, x.i8, gpuImageSymbol(name, k).c_str());
+          LLVMSetVisibility(image, LLVMHiddenVisibility);
+          images.push_back(image);
+        }
+    }
+    std::vector<LLVMValueRef> simparams;   // ABI 15
+    if (!images.empty())
+      for (const std::string& s : cfgSimparams(*am)) simparams.push_back(x.cstring(s));
+    fields.push_back(x.ci32(static_cast<uint32_t>(images.size())));
+    fields.push_back(x.ci32(static_cast<uint32_t>(simparams.size())));
+    fields.push_back(images.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, images.data(), images.size()), ".gpu_images"));
+    fields.push_back(why);
+    fields.push_back(simparams.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, simparams.data(), simparams.size()), ".simparams"));
+  }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1445,11 +1453,8 @@ uint32_t contributionCount(const AmirModule& m) {
 }
 
 bool hasVectorMath(const TargetInfo& target, Builtin b, unsigned lanes) {
-  if (b == Builtin::Min || b == Builtin::Max) return true;
-  MathFn m = mathFn(b);
-  if (m.intrinsic) return true;
-  if (!m.libm || !target.libmvec) return false;
-  return lanes == 2 || (lanes == 4 && target.avx2) || (lanes == 8 && target.avx512);
+  if (b == Builtin::Min || b == Builtin::Max || mathIntrinsic(b)) return true;
+  return !mathName(b).empty() && target.fma && (lanes == 2 || (lanes == 4 && target.avx2) || (lanes == 8 && target.avx512));
 }
 
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
@@ -1465,20 +1470,19 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
     auto has = [&](std::string_view f) { return ("," + t.features + ",").find("," + std::string(f) + ",") != std::string::npos; };
     t.avx2 = has("+avx2");
     t.avx512 = has("+avx512f") && has("+avx512dq") && has("+avx512vl");
+    t.fma = has("+fma");
   } else {
     t.cpu = o.cpu;   // EXTEND(target): vector capabilities of other named CPUs
     t.avx512 = o.cpu == "x86-64-v4";
-    t.avx2 = t.avx512 || o.cpu == "x86-64-v3";
+    t.avx2 = t.fma = t.avx512 || o.cpu == "x86-64-v3";
   }
+  if (t.triple.starts_with("aarch64") || t.triple.starts_with("arm64")) t.fma = true;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
   if (LLVMGetTargetFromTriple(t.triple.c_str(), &target, &message)) return std::unexpected("LLVM has no target for `" + t.triple + "`: " + takeMessage(message));
   unsigned widest = t.avx512 ? 8 : t.avx2 ? 4 : 2;
   t.vectorWidth = o.vectorWidth != 0 ? o.vectorWidth : widest;
   if (t.vectorWidth != 2 && t.vectorWidth != 4 && t.vectorWidth != 8) return std::unexpected(std::format("--vector-width must be 2, 4 or 8 (got {})", t.vectorWidth));
-#if defined(__x86_64__) && defined(__GLIBC__)
-  t.libmvec = o.vectorMath;   // glibc's vector math library
-#endif
   return t;
 }
 
@@ -1506,7 +1510,7 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   PackOptions po;
   po.mode = o.pack;
   po.maxLanes = t.vectorWidth;
-  po.vectorMath = [&t](Builtin b, unsigned lanes) { return hasVectorMath(t, b, lanes); };
+  po.vectorMath = [&t, own = o.vectorMath](Builtin b, unsigned lanes) { return (own || mathName(b).empty()) && hasVectorMath(t, b, lanes); };
   k.packs = planPacks(k.m, k.bt, po);
   if (auto ok = verifyPackPlan(k.m, k.packs); !ok) k.error = "pack plan: " + ok.error();
   k.nodes = planNodeForm(k.m, k.bt);
@@ -1565,6 +1569,48 @@ std::string describeNodeTable(const NodeTable& t) {
   return out;
 }
 
+}  // namespace be
+
+namespace be {
+namespace {
+// Does the module get the planned kernels (else those of the control-flow graph)?
+bool plannedNodeForm(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, KernelPlan& k, std::string& error) {
+  if (!amirKernelGap(m).empty()) return false;
+  k = prepareKernel(m, o, t);
+  error = k.error;
+  return error.empty() && k.m.body.blocks.size() == 1 && !hasIntegerArithmetic(k.m) && k.nodes.ok && m.flows.empty();
+}
+}  // namespace
+
+bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target) {
+  KernelPlan k;
+  std::string error;
+  return plannedNodeForm(m, options, target, k, error);
+}
+
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name) {
+  GpuLaneKernels out;
+  KernelPlan k;
+  std::string error;
+  if (plannedNodeForm(m, x.opt, x.target, k, error)) {
+    const Layout L = makeLayout(k);
+    for (auto [kind, suffix, into] : {std::tuple{Kernel::Nodes, "_eval_nodes_lane", &out.nodes}, std::tuple{Kernel::NodesResist, "_eval_nodes_resist_lane", &out.resist},
+                                      std::tuple{Kernel::Setup, "_setup_lane", &out.setup}}) {
+      KernelFn f(x, k, L, kind, name + suffix, true);
+      f.emit();
+      *into = f.fn;
+    }
+    return out;
+  }
+  if (!error.empty()) return std::unexpected(error);
+  out.cfg = true;
+  for (bool resist : {false, true}) {
+    auto f = emitCfgLaneKernel(x, m, strings, name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), resist);
+    if (!f) return std::unexpected(f.error());
+    (resist ? out.resist : out.nodes) = *f;
+  }
+  return out;
+}
 }  // namespace be
 
 std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, const StringInterner& strings, std::string& out) {

@@ -597,7 +597,8 @@ std::string_view tokenText(const TokenStream& ts, const SourceManager& sm, uint3
   return std::string_view(p, tokenLength(ts.kind(tok), p));
 }
 
-uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm) {
+uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm, std::vector<uint32_t>* content) {
+  if (content) content->resize(ts.size());
   uint64_t h = hashBytes(ts.toks.col<TokenStream::Kind>(), ts.size(), ts.size());
   for (const TokenStream::Mark& m : ts.marks)   // directives are part of what later stages see
     h = hashCombine(hashCombine(h, (uint64_t(m.kind) << 32) | m.token), (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
@@ -607,7 +608,12 @@ uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm) {
     SourceLoc sp = sm.spelling(ts.loc(i));
     h = hashCombine(h, (uint64_t(sm.fileOf(sp).v) << 32) | sm.offsetOf(sp));
     h = hashCombine(h, ts.loc(i).isExpansion());
-    if (info(ts.kind(i)).spelling.empty()) h = hashString(tokenText(ts, sm, i), h);
+    uint64_t text = static_cast<uint64_t>(ts.kind(i));
+    if (info(ts.kind(i)).spelling.empty()) {
+      text = hashString(tokenText(ts, sm, i), text);
+      h = hashCombine(h, text);
+    }
+    if (content) (*content)[i] = static_cast<uint32_t>(text ^ (text >> 32));
   }
   return h;
 }

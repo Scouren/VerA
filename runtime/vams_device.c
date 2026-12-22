@@ -14,6 +14,7 @@
  * solution is the same). Op-vars are reported without it.
  */
 #include "vams_device.h"
+#include "vams_gm.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -781,7 +782,7 @@ static void noise_psd(const void* inst, double freq, double* psd) {
   const double* n = d->env.noise;
   for (uint32_t k = 0; k < m->num_noise; ++k) {
     double c = n[3 * k], p = n[3 * k + 1], v = c * c * p;
-    if (m->noise[k].kind == VAMS_NOISE_FLICKER) v = freq > 0.0 ? v / pow(freq, n[3 * k + 2]) : 0.0;
+    if (m->noise[k].kind == VAMS_NOISE_FLICKER) v = freq > 0.0 ? v / vams_gm_pow(freq, n[3 * k + 2]) : 0.0;
     psd[k] = v * d->mfactor;
   }
 }
@@ -829,8 +830,8 @@ static void ac_dyn(const void* inst, double omega, double* re, double* im) {
   for (uint32_t k = 0; k < m->num_ac_dyn; ++k) {
     uint32_t s = m->ac_dyn[k].site;
     double a = d->env.ac_dyn[k] * d->mfactor, td = d->env.ac_dyn_site[2 * s], p = d->env.ac_dyn_site[2 * s + 1];
-    re[k] = a * (cos(omega * td) - p);
-    im[k] = -a * sin(omega * td);
+    re[k] = a * (vams_gm_cos(omega * td) - p);
+    im[k] = -a * vams_gm_sin(omega * td);
   }
 }
 
@@ -1000,9 +1001,9 @@ double vams_dev_pnjlim(bool init, bool* check, double vnew, double vold, double 
   if (vnew > vcrit && fabs(vnew - vold) > vt + vt) {
     if (vold > 0.0) {
       double arg = 1.0 + (vnew - vold) / vt;
-      vnew = arg > 0.0 ? vold + vt * log(arg) : vcrit;
+      vnew = arg > 0.0 ? vold + vt * vams_gm_log(arg) : vcrit;
     } else {
-      vnew = vt * log(vnew / vt);
+      vnew = vt * vams_gm_log(vnew / vt);
     }
     *check = true;
   }
@@ -1078,10 +1079,10 @@ double vams_dev_limitlog(bool init, bool* check, double vnew, double vold, doubl
     return 0.0;
   }
   if (vnew > vold + lim_tol) {
-    vnew = vold + lim_tol + log10((vnew - vold) / lim_tol);
+    vnew = vold + lim_tol + vams_gm_log10((vnew - vold) / lim_tol);
     *check = true;
   } else if (vnew < vold - lim_tol) {
-    vnew = vold - lim_tol - log10((vold - vnew) / lim_tol);
+    vnew = vold - lim_tol - vams_gm_log10((vold - vnew) / lim_tol);
     *check = true;
   }
   return vnew;

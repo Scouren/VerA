@@ -175,7 +175,8 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
     attribute("target-cpu", cfg.target.cpu);
     if (!cfg.target.features.empty()) attribute("target-features", cfg.target.features);
     // The masked vector-math variants (cfg_kernel.cpp) are named only in a call's
-    // attribute: the link would delete them before its loop vectoriser looks for them.
+    // attribute (and they alone call the unmasked ones): the link would delete them before
+    // its loop vectoriser looks for them.
     size_t len = 0;
     const char* name = LLVMGetValueName2(f, &len);
     if (std::string_view(name, len).starts_with("vamsc_masked_")) used.push_back(f);
@@ -304,6 +305,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     LLVMDisposeMessage(message);
     return true;
   };
+  limitMathInlining(x);
   if (dump == IrDump::Emitted) print();
   const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
 
@@ -391,6 +393,22 @@ std::string compileDeferred(ObjectCode& code, const CodegenOptions& options, std
     if (!e.empty()) return e;
   for (std::string& o : code.objects) objects.push_back(std::move(o));
   return {};
+}
+
+std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int optLevel, std::string& error) {
+  LLVMTargetMachineRef tm = targetMachine(target, LLVMCodeGenLevelDefault, error);
+  if (!tm) return {};
+  LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
+  LLVMSetModuleDataLayout(mod, layout);
+  LLVMDisposeTargetData(layout);
+  std::string object;
+  char* message = nullptr;
+  if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message)) error = "invalid LLVM IR: " + takeMessage(message);
+  else LLVMDisposeMessage(message);
+  if (error.empty()) error = runPasses(mod, std::format("default<O{}>", optLevel).c_str(), tm);
+  if (error.empty()) object = emitObject(mod, tm, error);
+  LLVMDisposeTargetMachine(tm);
+  return object;
 }
 
 // An LTO link that failed (link.cpp) falls back to machine code: the bitcode of a module

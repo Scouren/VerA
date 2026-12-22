@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "vams/sim/context.h"
+#include "vams/sim/dense_solve.h"
 #include "vams/sim/mixed.h"
 
 namespace vams {
@@ -28,44 +29,6 @@ std::string sci(double v) {
   size_t e = s.find('e');
   if (e == std::string::npos) return s;
   return s.substr(0, e) + "e" + std::to_string(std::atoi(s.c_str() + e + 1));
-}
-
-// As the reference runner's: rows scaled, partial pivoting, an undetermined unknown keeps dx = 0.
-void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n) {
-  for (size_t r = 0; r < n; ++r) {
-    double big = 0.0;
-    for (size_t c = 0; c < n; ++c) big = std::max(big, std::fabs(a[r * n + c]));
-    if (big == 0.0 || !std::isfinite(big)) continue;
-    for (size_t c = 0; c < n; ++c) a[r * n + c] /= big;
-    b[r] /= big;
-  }
-  std::vector<size_t> pivotRow(n, SIZE_MAX);
-  size_t row = 0;
-  for (size_t col = 0; col < n && row < n; ++col) {
-    size_t best = row;
-    for (size_t r = row + 1; r < n; ++r)
-      if (std::fabs(a[r * n + col]) > std::fabs(a[best * n + col])) best = r;
-    double pivot = a[best * n + col];
-    if (!(std::fabs(pivot) > 1e-13)) continue;
-    if (best != row) {
-      for (size_t c = 0; c < n; ++c) std::swap(a[row * n + c], a[best * n + c]);
-      std::swap(b[row], b[best]);
-    }
-    for (size_t c = 0; c < n; ++c) a[row * n + c] /= pivot;
-    b[row] /= pivot;
-    for (size_t r = 0; r < n; ++r) {
-      if (r == row) continue;
-      double f = a[r * n + col];
-      if (f == 0.0) continue;
-      for (size_t c = 0; c < n; ++c) a[r * n + c] -= f * a[row * n + c];
-      b[r] -= f * b[row];
-    }
-    pivotRow[col] = row++;
-  }
-  std::vector<double> dx(n, 0.0);
-  for (size_t col = 0; col < n; ++col)
-    if (pivotRow[col] != SIZE_MAX) dx[col] = b[pivotRow[col]];
-  b = dx;
 }
 
 struct Mixed {
@@ -568,7 +531,7 @@ struct Mixed {
 
   // A2D events of the tentative solution: an analog counter above what the last final
   // solution had (and not delivered yet) is an event at the tick nearest the solution.
-  void deliverEvents(bool sameTime = false) {
+  void deliverEvents() {
     std::span<const double> now = cells.evaluated();
     std::span<double> base = cells.accepted();
     for (size_t k = 0; k < links.events.size(); ++k) {
@@ -599,7 +562,7 @@ struct Mixed {
       }
       if (digitalChanged() && acc) {
         if (!solve(*acc)) return false;
-        deliverEvents(true);   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
+        deliverEvents();   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
       }
     }
     if (interpolated && acc) readAt(*acc);
@@ -662,7 +625,7 @@ struct Mixed {
       macroFailed = true;
       return false;
     }
-    deliverEvents(true);
+    deliverEvents();
     return true;
   }
 

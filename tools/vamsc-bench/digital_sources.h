@@ -3,6 +3,6 @@
 #include <string>
 
 namespace vams::bench {
-// `dig-<kind>:N:CYCLES` (kind: lfsr, cpu, fifo, gates, small). Empty: no such kind.
+// `dig-<kind>:N:CYCLES` (kind: lfsr, cpu, fifo, gates, small, soc). Empty: no such kind.
 std::string digitalSource(const std::string& spec);
 }  // namespace vams::bench

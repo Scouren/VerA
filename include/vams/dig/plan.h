@@ -59,6 +59,7 @@ struct Plan {
   struct Batch {
     uint32_t first = 0, count = 0;
     bool constant = false;   // reads nothing: evaluated once, at time 0
+    bool alone = false;      // a process whose writes wake somebody: run by itself, before the others of its group
   };
   std::vector<Batch> batches;
   // Who reads: a change of (object, element) marks unit `unit` when it touches `mask`.
@@ -90,5 +91,12 @@ struct Plan {
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt)
 };
+
+struct Kernel;
+struct Code;
+// The body with its loops of constant length written out: forward jumps only. False: it has
+// a loop whose length the text does not give (or too long a one). A body without loops is
+// copied. (unroll.cpp)
+bool unrollLoops(const Kernel& k, const Code& c, Code& out);
 
 }  // namespace vams::dig

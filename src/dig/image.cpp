@@ -141,7 +141,7 @@ template <class A, class Fn> void fields(A&, Kernel::NetDelayRt& d, Fn&& f) { F(
 template <class A, class Fn> void fields(A&, Kernel::PulseStyle& p, Fn&& f) { F(p.onDetect, p.showCancelled); }
 template <class A, class Fn> void fields(A&, Watch& w, Fn&& f) { F(w.kind, w.id, w.serial); }
 template <class A, class Fn> void fields(A&, Plan::Unit& u, Fn&& f) { F(u.id, u.proc); }
-template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first, b.count, b.constant); }
+template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first, b.count, b.constant, b.alone); }
 template <class A, class Fn> void fields(A&, Plan::Fan& x, Fn&& f) { F(x.unit, x.mask); }
 template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches); }
 template <class A, class Fn> void fields(A&, Plan::Sense& s, Fn&& f) { F(s.target, s.edge); }

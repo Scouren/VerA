@@ -141,6 +141,7 @@ struct Instr {
 struct Code {
   std::vector<Instr> ins;
   std::vector<std::pair<uint32_t, uint32_t>> starts;   // (pc, statement node) where a statement begins: only with a VPI application (cbStmt)
+  std::vector<std::vector<uint32_t>> caseTables;   // of an unrolled copy only (unrollLoops): a Case's b is an index here, of [n, (item, target)...]
 };
 
 struct EventItem {

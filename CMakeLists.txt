@@ -131,9 +131,9 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 file(GLOB VAMSDIG_KERNEL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/dig/*.cpp)
 set(VAMSDIG_SOURCES ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/src/elab/design.cpp ${CMAKE_SOURCE_DIR}/src/elab/eval.cpp
     ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/base/logic.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
-    ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+    ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
 foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp
-        ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+        ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
     if(NOT line MATCHES "\"(vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams_model\\.h|vams_dig\\.h)\"")

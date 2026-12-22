@@ -436,6 +436,21 @@ struct vd_hot {
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
   uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
   uint32_t sweepDirty;               // ... a unit was marked
+  uint32_t lazy;                     // the components hold everything (CycleRun::hide): vd_touch before a cell of theirs is read
+};
+// A loop of a bench's thread with the kernels of the components in it (the compiler writes it
+// beside the body: digital_codegen.cpp, Express), while the thread is all there is.
+struct vd_loop {
+  uint8_t* state;                    // the tiles
+  uint64_t* uniforms;
+  uint64_t now, until;               // nothing else is scheduled before `until`
+  uint64_t cycles, steps;            // edges the kernels ran; statements since the last delay
+  uint32_t pending;                  // groups whose edge has come: they run when the thread waits
+  uint32_t unsettled, netFirst;      // which of the inputs were written since then; before the first of those edges
+  uint32_t pad;
+  const uint32_t* objs;              // the variables the loop writes: first the `inputs` the design reads
+  uint32_t inputs, count;
+  uint64_t before[2 * 32];           // per input: the value the logic goes by
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
@@ -446,7 +461,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -464,11 +479,17 @@ struct vd_component {
   uint32_t lanes, tileLanes, tileBytes, numFields;
   uint32_t groups;             // the groups its processes belong to, a bit each
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
+  uint32_t numUniforms;
+  const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
   vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
+  uint64_t numViews;
+  const vd_cycle_fn (*views)[2];   // compute Out fields of `count` tiles; [1]: while a memory has unknown words
 };
 struct vd_program {
+  uint64_t layout;             // programLayout() of the compiler that made it
+  const void* abi;             // ProgramAbi<layout>::tag: only a library of the same layout has it
   const char* image;
   uint64_t imageSize;
   uint32_t numCodes;
@@ -482,12 +503,31 @@ struct vd_program {
   uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
   const vd_component* components;
   const vd_uniform* uniforms;
-  const uint32_t* captured;    // the objects whose values the components hold
+  const uint32_t* captured;    // (object, component): whose values the components hold
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
-  const uint32_t* members;     // the processes the components run, as indices in Plan::members
+  const uint32_t* members;     // (index in Plan::members, component): the processes the components run
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
+
+// What a program and its run-time library must agree on: the layouts generated code uses, and
+// a version to raise when their meaning changes without their size (the image: image.cpp).
+constexpr uint64_t programLayout() {
+  constexpr uint64_t kVersion = 4;
+  uint64_t h = kVersion;
+  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
+                     uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
+                     uint64_t(vd_field::ExtNet), uint64_t(offsetof(vd_field, slots)), uint64_t(offsetof(vd_hot, vals)), uint64_t(offsetof(vd_hot, reals)),
+                     uint64_t(offsetof(vd_hot, curScope)), uint64_t(offsetof(vd_hot, finished)), uint64_t(offsetof(vd_hot, xid))})
+    h = (h ^ v) * 0x100000001B3ull;
+  return h;
+}
+// Defined by the library for its own layout only: a program made for another does not link.
+template <uint64_t Layout>
+struct ProgramAbi {
+  static const char tag;
+};
+extern template struct ProgramAbi<programLayout()>;
 
 // ---- the kernel ---------------------------------------------------------------------------------------
 struct Kernel : elab::ExprEval {
@@ -610,6 +650,8 @@ struct Kernel : elab::ExprEval {
   void buildPlan();             // plan.cpp: before start(); a program finds it in its image
   struct PlanRun {
     std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
+    std::vector<uint8_t> ran;                     // per unit: an `always` block that has run: from then on what it computes is a function of what it reads
+    uint32_t unran = 0;
     std::vector<uint8_t> memberArmed, queued;     // per member; per target of a Sense
     std::vector<uint32_t> armedMembers;           // per group: how many of its processes wait
     std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
@@ -619,40 +661,149 @@ struct Kernel : elab::ExprEval {
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
-  // The components' state (cycle.cpp). While `on`, it is what the groups' processes read and
-  // write, and vals holds what it was when last settled.
+  // The components' state (cycle.cpp). While a component is `in`, it holds the variables its
+  // processes read and write, and vals has what they were when last settled.
   struct CycleRun {
-    bool on = false, stale = false;               // stale: vals is behind
-    bool pending = false;                         // a Cycle event waits in the Nba region
-    bool unknown = false;                         // a memory has unknown words
+    struct Component {
+      size_t at = 0;                              // its first tile in `state`
+      bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
+      uint32_t fired = 0;                         // ... for these groups
+      bool unknown = false, memories = false;     // a memory has unknown words
+      bool leads = false;                         // it has registers whose every change is an event
+      uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
+    };
+    std::vector<Component> comps;
+    uint32_t active = 0;                          // components that are in
+    bool stale = false;                           // vals is behind
+    bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
+    std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
+    bool queued = false;                          // the Cycle event is in the queue
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
-    uint32_t fired = 0;                           // the groups it will run
-    uint64_t generation = 0;                      // of the Cycle event that counts
-    uint64_t wait = 0, backoff = 1;               // runs of a group before the next attempt to start
+    // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
+    // it was touched in this epoch; a cycle, or new inputs of the logic, start another.
+    uint32_t epoch = 1;
+    std::vector<uint32_t> touched;                // per cell of vals: the epoch
+    std::vector<uint8_t> derived;                 // per object: 1 a component's variable, 2 a net of the sweep
+    struct Place {
+      uint32_t comp = kNone32, field = 0, lane = 0;
+    };
+    std::vector<Place> place;                     // per object of kind 1
+    // Per net of the sweep: a number shared by the nets that depend on one another, seen as whole
+    // vectors (the carries and sums of an adder); per number, those nets and the units that
+    // drive them, in the order of the sweep.
+    std::vector<uint32_t> knot;                   // kNone32: not looked at yet (Kernel::tieKnots)
+    Rows<uint32_t> nets, units;
+    Rows<uint32_t> driven;                        // per object: the units that drive it
+    std::vector<uint32_t> seen, low;              // per object: the search of the knots
+    uint32_t seenCount = 0;
+    Rows<uint32_t> cellUnits;                     // per cell of vals: the units that drive it, in the order of the sweep
+    struct Net {                                  // a net that a component computes on demand (vd_field::Out)
+      uint32_t comp = 0, field = 0, lane = 0, viewed = 0;   // viewed: the epoch of its view of its tile, in `viewed`
+    };
+    std::vector<Net> outs;
+    std::vector<uint32_t> outOf;                  // per cell of vals: its place in `outs` + 1, or 0
+    std::vector<uint32_t> viewed;                 // per view of a tile: the epoch it is of
+    struct Cell {                                 // where a cell of a tile lies: the bits `mask` of the eight bytes at `at`, `shift` down
+      const uint8_t *at = nullptr, *unknown = nullptr;   // unknown: its x and z bits, if it can have any
+      uint32_t shift = 0;
+      uint64_t mask = 0;
+    };
+    // How a cell somebody keeps asking for is brought up to date (Kernel::runRecipe).
+    struct Step {
+      enum Kind : uint32_t {
+        Load,    // cell = the bits `mask` of the eight bytes at `from`, `pos` down; those at `plane` are its x and z bits
+        View,    // the tile's nets, unless they are of this epoch: outs[id]
+        Eval,    // the value of `expr`, in scope `id`
+        Store,   // ... its bits [pos, pos + width) into the cell at `lo`
+        Pick,    // the element of net or variable `id` that index list `expr` (cell: a variable) names
+        Run,     // the body of an `always` block, code `id`
+      } kind = Load;
+      uint32_t id = 0, expr = 0, slot = 0, pos = 0, lo = 0;
+      uint64_t mask = 0;
+      uint64_t* cell = nullptr;                   // the two planes of vals[slot]
+      const uint8_t* plane = nullptr;
+      union {
+        const uint8_t* from = nullptr;
+        vd_narrow_fn fn;
+      };
+    };
+    std::vector<uint32_t> recipeOf;               // per cell of vals: how often it was asked for (0..2), 3: no recipe, else its recipe + 4
+    std::vector<std::vector<Step>> recipes;
+    std::vector<uint8_t> plain;                   // per object: Kernel::findPlain
+    uint32_t fresh = 0;                           // the groups whose components have loaded what they read from outside as it is
+    struct Before {
+      uint32_t obj, elem, slot;
+      LogicVec value;
+    };
+    std::vector<Before> before;                   // cells the logic reads that were written since it settled: what it still goes by
+    bool touching = false;
     uint64_t span = 32;                           // the last window with unknown words: twice as long the next time, then they are looked for again
-    uint64_t runs = 0, settles = 0;               // lately: is it worth it?
     uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;   // VAMSC_DIG_STATS
     uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;
     std::vector<uint8_t> store, saved;
-    std::vector<size_t> at;                       // per component: its first tile in `state`
     std::vector<uint64_t> uniforms;
-    std::vector<uint8_t> captured, member;        // per object; per index in Plan::members
+    std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
   } cycle;
   void startCycles();
-  bool enterCycles();
-  void leaveCycles();
-  bool loadExternal(bool net, bool compare);      // false: an x or z (or, `compare`: a change)
+  bool enterCycles(uint32_t comp);
+  void leaveCycles(uint32_t comp);
+  void unhide();
+  void touch(uint32_t obj, uint32_t elem);        // brings a cell up to date (while `hide`)
+  void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);   // obj kNone32: all it drives
+  template <class Fn>
+  void eachDriven(uint32_t unit, Fn&& fn) const;
+  void findDrivers();
+  void tieKnots(uint32_t net);
+  void keepForLogic(uint32_t obj, uint32_t elem);
+  CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
+  CycleRun::Cell outPlace(const CycleRun::Net& n) const;
+  static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
+  void view(const CycleRun::Net& n);
+  uint32_t makeRecipe(uint32_t obj, uint32_t elem);
+  void runRecipe(uint32_t number);
+  // What the running thread woke, while nothing else is waiting: done when it stops, without events.
+  std::vector<uint32_t> direct_;                  // groups in order, kNone32: the sweep
+  bool segment_ = false;                          // a thread runs, and may leave things there
+  bool free_ = false;                             // Kernel::run: time is nobody else's
+  uint64_t sleep_ = 0;                            // the running thread sleeps so long (0: it does not)
+  // A quiet stretch (ondemand.cpp): nothing is scheduled before quietUntil_, and `now` may be ahead of the queue.
+  bool quiet_ = false;
+  uint64_t quietUntil_ = 0;
+  void beginQuiet();
+  void endQuiet() {
+    if (!quiet_) return;
+    quiet_ = false;
+    if (sched.now() != now) sched.advance(now);
+  }
+  bool quietWait(uint64_t ticks);
+  vd_loop loop_ = {};
+  uint32_t loopWait_ = 0, loopBackoff_ = 1;       // tries to let pass before the next loopEnter that may succeed
+  vd_loop* loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired);
+  void loopLeave();
+  bool quickCycle(uint32_t group);
+  void findPlain();
+  bool notifyPlain(uint32_t obj);
+  void flushDirect();
+  void runDirect();
+  bool skipAhead(uint64_t ticks);
+  void settleAll(uint32_t comp);
+  bool loadExternal(uint32_t comp, bool net, bool compare);
+  void loadNets();
   void settleCycles();
-  void settleLeads();
-  void settleLane(const vd_component& c, size_t at, uint32_t field, uint32_t lane);
   void settleForReaders();
-  void runPendingInCells(uint32_t obj, uint32_t elem);
-  bool cycleAllowed(uint32_t fired);
-  void lookForUnknown();
-  bool cycleGroup(uint32_t group);                // RunGroup: true when the components take it
+  void settleLeads();
+  void settleLane(uint32_t comp, uint32_t field, uint32_t lane);
+  void runPendingInCells(uint32_t comp);
+  void capturedWrite(uint32_t obj, uint32_t elem);
+  bool cycleAllowed(uint32_t comp, uint32_t fired);
+  void lookForUnknown(uint32_t comp);
+  void cycleGroup(uint32_t group, bool direct = false);                // RunGroup: the components take their processes
+  bool cycleTook(uint32_t member) const {         // ... this one
+    return !cycle.member.empty() && cycle.member[member] && cycle.comps[cycle.member[member] - 1].in;
+  }
   void cycleEvent();
-  uint64_t runCycles(uint64_t cycles, uint32_t fired);
+  uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
@@ -660,10 +811,15 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
   void fire(uint32_t target);
-  void runBody(uint32_t code);
+  void runBody(uint32_t code, bool interpret = false);
   void runSweep();
   void evalUnit(uint32_t unit);
   void planEvent(const Event& ev);
+  const Event sweepEvent_ = [] {
+    Event e;
+    e.kind = Event::Sweep;
+    return e;
+  }();
   void initObject(uint32_t obj);
   void allocateStorage();   // a slot for every non-automatic declaration that has none (a compiled program's layout)
 
@@ -705,6 +861,7 @@ struct Kernel : elab::ExprEval {
   // The cell of element elem of a declaration (inline: a static vector declaration's slot
   // from staticSlot_, which start() fills once every such declaration has its storage).
   LogicVec& objVal(uint32_t obj, uint32_t elem) {
+    if (hot.lazy) [[unlikely]] touch(obj, elem);
     if (obj < staticSlot_.size() && staticSlot_[obj] != kNone32) return vals[staticSlot_[obj] + elem];
     return objValSlow(obj, elem);
   }
@@ -745,7 +902,11 @@ struct Kernel : elab::ExprEval {
   int run();
   void start();   // run() is start() and the scheduler until no event is left
   void runUntil(uint64_t horizon);   // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
-  void schedule(uint64_t time, Event&& ev, int region = 0) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }   // 0 active, 1 inactive, 2 nba, 3 postponed
+  void schedule(uint64_t time, Event&& ev, int region = 0) {
+    if (quiet_) [[unlikely]] endQuiet();
+    if (!direct_.empty()) [[unlikely]] flushDirect();
+    sched.schedule(time, std::move(ev), static_cast<sim::Region>(region));
+  }   // 0 active, 1 inactive, 2 nba, 3 postponed
   uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
   void runThread(uint32_t t);
   int runCode(Thread& th);   // the thread's compiled body (or step) until it stops (0) or the budget is spent (2)
@@ -945,5 +1106,22 @@ using elab::kUserSys;
 using elab::Sys;
 using elab::sysFuncId;
 using elab::sysTaskId;
+
+// What unit u of the sweep drives: fn(object, element), the element kNone32 when any of them.
+template <class Fn>
+void Kernel::eachDriven(uint32_t u, Fn&& fn) const {
+  const Plan::Unit& un = plan.units[u];
+  if (!un.proc) {
+    for (uint32_t d : assigns[un.id].drivers) fn(rep(drivers[d].obj), drivers[d].elem);
+    return;
+  }
+  auto leaves = [&](auto&& self, uint32_t lval) -> void {
+    const LVal& l = lvals[lval];
+    if (l.op != LOp::Concat) return fn(rep(l.obj), kNone32);
+    for (uint32_t i = 0; i < extra[l.a]; ++i) self(self, extra[l.a + 1 + i]);
+  };
+  for (const Instr& in : codes[processes[un.id].first].ins)
+    if (in.op == SOp::Assign) leaves(leaves, in.a);
+}
 
 }  // namespace vams::dig

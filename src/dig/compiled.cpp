@@ -8,13 +8,41 @@
 using namespace vams;
 using namespace vams::dig;
 
+namespace vams::dig {
+template <uint64_t Layout>
+const char ProgramAbi<Layout>::tag = 1;
+template struct ProgramAbi<programLayout()>;
+}  // namespace vams::dig
+
 extern "C" {
 
 // The instruction at th->pc, interpreted (Kernel::step). 1: go on at th->code/th->pc.
-int32_t vd_step(vd_hot* h, Thread* th) { return h->kernel->step(*th, th->tid) ? 1 : 0; }
+int32_t vd_step(vd_hot* h, Thread* th) {
+  h->kernel->endQuiet();
+  return h->kernel->step(*th, th->tid) ? 1 : 0;
+}
 // The head (th->pc) of a loop that only drives a clock (Plan::Clock). 1: the thread waits,
 // cycles later (Kernel::clockWindow).
-int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.on && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
+int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
+// A cell the components may be ahead of is about to be read (vd_hot::lazy).
+void vd_touch(vd_hot* h, uint32_t obj, uint64_t elem) { h->kernel->touch(obj, static_cast<uint32_t>(elem)); }
+// The head of a `repeat`: 1 while there is another turn to do (Kernel::step, SOp::RepeatTest).
+int32_t vd_repeat(vd_hot*, Thread* th) {
+  if (!th->loops.empty() && th->loops.back() > 0) {
+    --th->loops.back();
+    return 1;
+  }
+  if (!th->loops.empty()) th->loops.pop_back();
+  return 0;
+}
+// `repeat (n)`: Kernel::step, SOp::RepeatBegin, its count evaluated.
+void vd_repeat_begin(vd_hot*, Thread* th, uint64_t a, uint64_t b) { th->loops.push_back(b || static_cast<int64_t>(a) < 0 ? 0 : static_cast<int64_t>(a)); }
+// Kernel::loopEnter: null while the loop must go on statement by statement.
+vd_loop* vd_loop_enter(vd_hot* h, const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired) {
+  Kernel& k = *h->kernel;
+  return k.quiet_ && k.cycle.hide ? k.loopEnter(objs, inputs, count, fired) : nullptr;
+}
+void vd_loop_leave(vd_hot* h) { h->kernel->loopLeave(); }
 // The end of a body (a pc past its last instruction).
 void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
 
@@ -71,6 +99,13 @@ void vd_delay(vd_hot* h, Thread* th, uint64_t a, uint64_t b, uint32_t width, uin
   if (width) v.a()[0] = a, v.b()[0] = b;
   v.normalize();
   k.delayThread(*th, th->tid, k.vecDelayTicks(v, sgn != 0, scope), nextPc);
+}
+// #d of a constant number of ticks. 1: they have passed, the thread goes on at nextPc.
+int32_t vd_wait(vd_hot* h, Thread* th, uint64_t ticks, uint32_t nextPc) {
+  Kernel& k = *h->kernel;
+  if (k.quietWait(ticks)) return 1;
+  k.delayThread(*th, th->tid, ticks, nextPc);
+  return 0;
 }
 void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_t nextPc) {
   Kernel& k = *h->kernel;

@@ -179,6 +179,16 @@ class Gen:
                 s += "      end else begin\n"
             s += self.stmts(seen, t, 2, "<=") + ("      end\n" if reset else "") + "  end\n"
         parts = [n for n, w, k in self.regs + self.wires + self.combs]
+        if r.random() < 0.4:  # a flip-flop module per bit
+            w = self.pick(3, 4, 8, 16, 32, 40)
+            a, b = r.randrange(w), r.randrange(w)
+            bit = lambda: self.pick(f"t[j]", f"t[(j + {a}) % {w}]", f"t[(j + {b}) % {w}]", "seed[j % 16]", "d[j % 8]", "en", "t[0]", f"t[{w-1}]", "d[0]", "x[j]")
+            op = lambda: self.pick("^", "&", "|", "~^")
+            s += f"  wire [{w-1}:0] t, x;\n  genvar j;\n  generate for (j = 0; j < {w}; j = j + 1) begin : b\n    wire n;\n"
+            s += f"    assign x[j] = {self.pick('t[j]', '~t[j]', f't[(j + {a}) % {w}]')} {op()} {self.pick('seed[j % 16]', 'en', 'd[2]', f't[(j + {b}) % {w}]')};\n"
+            s += f"    assign n = {self.pick('', '~')}({bit()} {op()} {bit()}) {op()} ({bit()} ? {bit()} : {bit()});\n"
+            s += f"    ff f(.clk(clk), .rst(rst), .en({self.pick('en', 'd[1]', 'seed[j % 16]', 'x[j]', 'd[1:0] == 0')}), .d(n), .q(t[j]));\n  end endgenerate\n"
+            parts.append("t")
         s += "  assign q = " + " ^ ".join(f"({p})" for p in parts) + ";\nendmodule\n"
         return s
 
@@ -186,21 +196,59 @@ class Gen:
         n, w, k = self.r.choice([s for s in sc if s[2] != "mem"])
         return n if w == 1 else f"{n}[{self.r.randrange(w)}]"
 
+    def looking(self, n):
+        """A statement of a bench that reads the design, or drives it, between two edges."""
+        r = self.r
+        at = self.pick("0", str(r.randrange(n)), "sel", f"i % {n}")
+        reg = r.choice(self.regs)
+        what = self.pick(f"q[{at}]", f"q[{at}]", "qs", "qs", f"q[{at}][{r.randrange(8)}:0]", f"u[{r.randrange(n)}].c.{reg[0]}" if reg[0] not in self.up else "qs", f"{{qs[3:0], q[{at}][7:4]}}")
+        return self.pick(
+            f"sum = {{sum[30:0], sum[31]}} ^ {what};",
+            f"sum = {{sum[30:0], sum[31]}} ^ {what};",
+            f"sum = sum + {what};",
+            f"if ({what} & 1) cnt = cnt + 1;",
+            f"if ({what} == 0) cnt = cnt + 3; else sum = sum ^ cnt;",
+            f"sel = (sel + 1) % {n};",
+            f"sel = sum[7:0] % {n};",
+            f"d = d * 5 + {what};",
+            f"en = sum[{r.randrange(32)}];",
+            "draw;",
+            f"if (sum[{r.randrange(32)}:0] == {r.randrange(4)}) show;",
+            f"if (i == {r.randrange(60)}) $display(\"%0t %h %h\", $time, sum, {what});",
+            f"rst = (i == {r.randrange(60)});")
+
+    def watching_loop(self, n):
+        r = self.r
+        few = [self.looking(n) for _ in range(r.randrange(1, 4))]   # the same few statements at up to four places
+        some = lambda: " ".join(r.choice(few) for _ in range(self.pick(0, 0, 1, 1, 2)))
+        up, down = self.pick("#5", "#5", "#1", "#0", ""), self.pick("#5", "#5", "#3")
+        body = f"{some()} {up} clk = 1; {some()} {self.pick('', '', '#1', '#2')} {some()} {down} clk = 0; {some()}"
+        if r.random() < 0.2:
+            body = f"{some()} #5 clk = ~clk; {some()}"
+        times = r.randrange(1, 90)
+        head = self.pick(f"i = 0; repeat ({times})", f"for (i = 0; i < {times}; i = i + 1)", f"i = 0; while (i < {times} && cnt < {r.randrange(1, 200)})")
+        count = "" if head.startswith("for") else " i = i + 1;"
+        return f"    {head} begin {body}{count} end\n    $display(\"%0t %h %h\", $time, sum, cnt); clk = 0; {self.pick('#1', '#0', '')} show;\n"
+
     def source(self):
         r = self.r
         n = self.pick(1, 1, 2, 3, 5, 8, 17, 40)
-        s = self.cell()
+        cell = self.cell()
+        s = cell if "    ff f(" not in cell else cell + "module ff(input clk, input rst, input en, input d, output reg q);\n  always @(posedge clk) if (rst) q <= 1'b%d; else if (en) q <= d;\nendmodule\n" % r.getrandbits(1)
         s += f"module top;\n  parameter N = {n};\n  reg clk, rst, en;\n  reg [7:0] d;\n  reg [31:0] s;\n  wire [31:0] q [0:N-1];\n  genvar g;\n"
         same = r.random() < 0.3
         s += f"  generate for (g = 0; g < N; g = g + 1) begin : u\n    cell_t c(.clk(clk), .rst(rst), .en(en), .d(d), .seed(16'h1357 + {'0' if same else 'g * 291'}), .q(q[g]));\n  end endgenerate\n"
-        s += "  integer k; reg [31:0] sum;\n"
+        s += "  integer k, i, sel; reg [31:0] sum, cnt;\n  wire [31:0] qs = q[sel];\n"
         s += "  task show; begin sum = 0; for (k = 0; k < N; k = k + 1) sum = {sum[30:0], sum[31]} ^ q[k]; $display(\"%0t %h %h %h\", $time, sum, q[0], q[N-1]); end endtask\n"
         s += "  task draw; begin s = {s[30:0], s[31] ^ s[21] ^ s[1] ^ s[0]}; d = s[7:0]; en = s[9]; end endtask\n"
-        style = self.pick("windows", "windows", "each", "driven", "watch", "poke")
-        s += "  initial begin\n    clk = 0; rst = 1; en = 0; d = 0; s = 32'h%x;\n" % (r.getrandbits(32) | 1)
+        style = self.pick("windows", "windows", "each", "driven", "watch", "poke", "observe", "observe", "observe")
+        s += "  initial begin\n    clk = 0; rst = 1; en = 0; d = 0; s = 32'h%x; sel = 0; sum = 0; cnt = 0;\n" % (r.getrandbits(32) | 1)
         s += "    repeat (3) begin #5 clk = 1; #5 clk = 0; end\n    rst = 0;\n"
         if style == "each":
             s += "    repeat (60) begin draw; #5 clk = 1; #5 clk = 0; show; end\n"
+        elif style == "observe":
+            for i in range(r.randrange(1, 5)):
+                s += self.watching_loop(n)
         elif style in ("windows", "poke"):
             for i in range(r.randrange(2, 7)):
                 s += f"    draw; repeat ({r.randrange(1, 90)}) begin #5 clk = 1; #5 clk = 0; end\n    show;\n"
@@ -284,4 +332,5 @@ def main():
     return 1 if bad else 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

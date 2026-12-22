@@ -159,6 +159,16 @@ template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.
 template <class A, class Fn> void fields(A&, MixedLinks& m, Fn&& f) { F(m.inputs, m.flags, m.outputs, m.probes, m.events, m.latched); }
 #undef F
 
+// A vector of these is its bytes: one copy to read it. (Written member by member over the
+// bytes of a default one, for the padding to be the same in every image.)
+template <class T>
+constexpr bool kFlat = std::is_trivially_copyable_v<T> && !std::is_same_v<T, bool>;
+template <class T>
+void flat(Writer& w, char* bytes, const char* from, T& v) {
+  if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) std::memcpy(bytes + (reinterpret_cast<const char*>(&v) - from), &v, sizeof v);
+  else fields(w, v, [&](auto&... xs) { (flat(w, bytes, from, xs), ...); });
+}
+
 template <class A, class T>
 void io(A& a, T& v) {
   if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
@@ -187,6 +197,27 @@ void io(A& a, T& v) {
   } else if constexpr (IsVector<T>::value) {
     uint64_t n = v.size();
     if (!count(a, n)) return;
+    if constexpr (kFlat<typename T::value_type>) {
+      using E = typename T::value_type;
+      if constexpr (A::reading) {
+        if (n > uint64_t(a.end - a.p) / sizeof(E)) {
+          a.ok = false;
+          return;
+        }
+        v.resize(n);
+        if (n) std::memcpy(static_cast<void*>(v.data()), a.p, n * sizeof(E));
+        a.p += n * sizeof(E);
+      } else {
+        static const E plain{};
+        for (E& e : v) {
+          char bytes[sizeof(E)];
+          std::memcpy(bytes, &plain, sizeof bytes);
+          flat(a, bytes, reinterpret_cast<const char*>(&e), e);
+          a.out.append(bytes, sizeof bytes);
+        }
+      }
+      return;
+    } else {
     if constexpr (A::reading) v.resize(n);
     for (size_t i = 0; i < n && a.ok; ++i) {
       if constexpr (std::is_same_v<typename T::value_type, bool>) {
@@ -197,11 +228,13 @@ void io(A& a, T& v) {
         io(a, v[i]);
       }
     }
+    }
   } else if constexpr (IsMap<T>::value) {
     uint64_t n = v.size();
     if (!count(a, n)) return;
     if constexpr (A::reading) {
       v.clear();
+      if constexpr (requires { v.reserve(n); }) v.reserve(n);
       for (uint64_t i = 0; i < n && a.ok; ++i) {
         typename T::key_type k{};
         typename T::mapped_type m{};
@@ -240,9 +273,9 @@ void io(A& a, T& v) {
 template <class A>
 void image(A& a, Kernel& k, ProgramInfo& info) {
   auto f = [&](auto&... xs) { (io(a, xs), ...); };
-  uint32_t magic = 0x56444934;   // "VDI4"
+  uint32_t magic = 0x56444935;   // "VDI5"
   f(magic);
-  if (magic != 0x56444934) {
+  if (magic != 0x56444935) {
     if constexpr (A::reading) a.ok = false;
     return;
   }

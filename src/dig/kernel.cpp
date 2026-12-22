@@ -3,6 +3,7 @@
 // by sim/net.h).
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "vams/dig/kernel.h"
 
@@ -62,6 +63,10 @@ void Kernel::delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t next
   th.pc = nextPc;
   th.state = ThreadState::Waiting;
   ++th.gen;
+  if (segment_ && free_ && ticks) {   // it may be all there is to do: runThread
+    sleep_ = ticks;
+    return;
+  }
   Event ev;
   ev.kind = Event::Resume;
   ev.a = tid;
@@ -288,13 +293,9 @@ void Kernel::strengthChanged(uint32_t obj) {
 // their thread would have been: before every waiter registered after them.
 void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
-  if (obj >= watchers.size()) return;
-  if (cycle.on && cycle.captured[obj]) [[unlikely]] {   // a thread writes a variable the components hold
-    if (cycle.pending) runPendingInCells(obj, elem);
-    cycle.on = false;
-    cycle.wait = cycle.backoff;
-    cycle.backoff = std::min<uint64_t>(cycle.backoff * 2, 1024);
-  }
+  if (obj >= watchers.size() || cycle.touching) return;
+  cycle.fresh = 0;
+  if (cycle.active && cycle.captured[obj]) [[unlikely]] capturedWrite(obj, elem);
   const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
   bool edges[3] = {true, false, false};   // any change, rising, falling
   if (plan.on) {
@@ -832,16 +833,35 @@ void Kernel::runThread(uint32_t tid) {
     endThread(tid);
     return;
   }
-  curThread = tid;
-  curFrames = &th.frames;
-  th.state = ThreadState::Ready;
-  th.tid = tid;
-  if (runCode(th) == 2) {
-    Thread& t = threads[tid];
-    reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
-    exitCode = 3;
-    finished = true;
+  for (;;) {
+    curThread = tid;
+    curFrames = &th.frames;
+    th.state = ThreadState::Ready;
+    th.tid = tid;
+    segment_ = !vpiOn;
+    const int status = runCode(th);
+    segment_ = false;
+    if (!direct_.empty()) runDirect();
+    if (status == 2) {
+      Thread& t = threads[tid];
+      reportNoProgress(codes[t.code].ins[std::min<size_t>(t.pc, codes[t.code].ins.size() - 1)].node);
+      exitCode = 3;
+      finished = true;
+    }
+    const uint64_t ticks = std::exchange(sleep_, 0);
+    if (!ticks) break;
+    if (skipAhead(ticks)) {
+      beginQuiet();
+      continue;
+    }
+    Event ev;
+    ev.kind = Event::Resume;
+    ev.a = tid;
+    ev.gen = th.gen;
+    schedule(now + ticks, std::move(ev), 0);
+    break;
   }
+  endQuiet();
   curThread = kNone32;
   curFrames = nullptr;
 }
@@ -1458,9 +1478,12 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || plan.groups[ev.a].batches[0].alone)) {
+  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
+  // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
+  // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
+  if (reader && planRun.sweepQueued) planEvent(sweepEvent_);
+  if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)
-  }
   switch (ev.kind) {
     case Event::Resume: {
       Thread& th = threads[ev.a];
@@ -1546,6 +1569,19 @@ void Kernel::execute(Event& ev) {
   }
 }
 
+// The running thread is all there is: time goes on to where it wakes up, in the same call.
+bool Kernel::skipAhead(uint64_t ticks) {
+  uint64_t next;
+  if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty()) return false;
+  if (sched.nextAfterNow(next) && next <= now + ticks) return false;
+  quiet_ = false;
+  now += ticks;
+  sched.advance(now);
+  statements = 0;
+  stepBudget = eventBudget;
+  return true;
+}
+
 // Every time slot up to `horizon`, without the VPI: a host steps the run (a mixed-signal
 // run's digital half, a model of the device contract library).
 void Kernel::runUntil(uint64_t horizon) {
@@ -1576,7 +1612,7 @@ void Kernel::runUntil(uint64_t horizon) {
       return ran;
     }
     void endOfSlot() {
-      if (s.cycle.stale && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
+      if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
       s.checkMonitors();
       if (s.vpiOn) s.vpiReadOnly();
       if (s.finished) s.sched.stop();
@@ -1606,16 +1642,18 @@ int Kernel::run() {
       return ran;
     }
     void endOfSlot() {
-      if (s.cycle.stale && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
+      if (s.cycle.stale && !s.cycle.hide && (s.monitor.active || !s.fmonitors.empty())) s.settleForReaders();
       s.checkMonitors();
       if (s.vpiOn) s.vpiReadOnly();
       if (s.finished) s.sched.stop();
     }
   } client{*this};
+  free_ = !vpiOn;
   if (!finished) sched.run(client);
+  free_ = false;
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).
-  if (cycle.stale) settleForReaders();
+  if (cycle.stale && !cycle.hide) settleForReaders();
   if (program && std::getenv("VAMSC_DIG_STATS"))
     std::fprintf(stderr, "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n", static_cast<unsigned long long>(cycle.entered),
                  static_cast<unsigned long long>(cycle.single), static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));

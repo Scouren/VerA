@@ -1,0 +1,349 @@
+// From an emitted unit to object files: verification, the cut of huge functions
+// (llvm_split.cpp), the partition into modules (llvm_partition.cpp), LLVM's passes and code
+// generation, and the object cache around all of it (object_cache.h).
+//
+//   finish(unit)      unit key (its bitcode as emitted) -> known: every object, from the cache
+//                     else cut, partition: one bitcode image per module, one task per image
+//   compileImage      module key (the image) -> known: the object
+//                     else a context, a target machine, the passes, the object
+//
+// A module is always compiled from its image, never from the unit it was built in, with a
+// cache or without: an object is a function of the bytes its key is the hash of, so cached
+// and fresh objects are the same bytes, and any thread may compile any image.
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <mutex>
+
+#include "llvm_unit.h"
+#include "object_cache.h"
+
+namespace vams {
+namespace {
+using namespace be;
+
+// Instructions in the largest function of the module.
+size_t largestFunction(LLVMModuleRef mod) {
+  size_t most = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) most = std::max(most, instructionCount(f));
+  return most;
+}
+// A unit with a function this large (a module flattened from a hierarchy of hundreds of
+// instances) is optimised with the O1 pipeline and compiled to machine code at the `less`
+// level: at O2, the SLP vectoriser (superlinear in a block's size; the C API's pass-builder
+// option does not turn it off) and the machine passes took most of the time, and both grow
+// faster than the hierarchy (docs/notes/backend-lib.md, M7).
+constexpr size_t kBigFunction = 40000;
+
+// Functions of more than kSplitLimit instructions are cut into parts of about kSplitChunk
+// (llvm_split.cpp).
+constexpr size_t kSplitLimit = 8000, kSplitChunk = 128;
+
+// The partition (llvm_partition.cpp), in LLVM instructions of a unit; the measurements are in
+// docs/notes/objcache.md.
+constexpr size_t kModuleTarget = 5000;   // a module of code
+constexpr size_t kWholeUnit = 8000;      // below: all code in one module
+constexpr size_t kDataApart = 1500;      // below: one module, tables and code
+
+size_t envSize(const char* name, size_t fallback) {
+  const char* v = std::getenv(name);
+  return v ? std::strtoull(v, nullptr, 10) : fallback;
+}
+// The settings above, with their measurement switches (VAMSC_SPLIT_LIMIT=0: no cut;
+// VAMSC_SPLIT_MODULES=0: no partition).
+struct CutSettings {
+  size_t limit = envSize("VAMSC_SPLIT_LIMIT", kSplitLimit);
+  size_t chunk = std::max<size_t>(envSize("VAMSC_SPLIT_CHUNK", kSplitChunk), 64);
+  size_t big = envSize("VAMSC_BIG_FUNCTION", kBigFunction);
+  PartitionOptions partition{envSize("VAMSC_SPLIT_MODULES", kModuleTarget), envSize("VAMSC_SPLIT_WHOLE", kWholeUnit), envSize("VAMSC_SPLIT_APART", kDataApart)};
+  std::string text() const { return std::format("{} {} {} {} {} {}", limit, chunk, big, partition.target, partition.whole, partition.apart); }
+};
+
+// Everything besides the bitcode that decides what LLVM makes of a module.
+struct ModuleConfig {
+  TargetInfo target;
+  LLVMCodeGenOptLevel level = LLVMCodeGenLevelDefault;
+  std::string pipeline;   // empty: no passes
+  bool bitcode = false;   // the result is ThinLTO bitcode (link.cpp), not machine code
+  std::string text() const {
+    static const std::string llvm = [] {   // LLVM itself: its version, its build, its command line
+      const char* extra = std::getenv("VAMSC_LLVM_ARGS");
+      return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
+    }();
+    return std::format("vamsc-module-1|{}|{}|{}|{}|{}|cg{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
+                       bitcode ? "thinlto" : "object");
+  }
+};
+
+std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachineRef tm) {
+  std::string error;
+  LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
+  if (LLVMErrorRef err = LLVMRunPasses(mod, pipeline, tm, pbo)) {
+    char* text = LLVMGetErrorMessage(err);
+    error = std::string("LLVM optimisation failed: ") + text;
+    LLVMDisposeErrorMessage(text);
+  }
+  LLVMDisposePassBuilderOptions(pbo);
+  return error;
+}
+
+LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel level, std::string& error) {
+  LLVMTargetRef target = nullptr;
+  char* message = nullptr;
+  if (LLVMGetTargetFromTriple(t.triple.c_str(), &target, &message)) {
+    error = "LLVM has no target for `" + t.triple + "`: " + takeMessage(message);
+    return nullptr;
+  }
+  return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
+}
+
+std::string emitObject(LLVMModuleRef mod, LLVMTargetMachineRef tm, std::string& error) {
+  LLVMMemoryBufferRef buffer = nullptr;
+  char* message = nullptr;
+  if (LLVMTargetMachineEmitToMemoryBuffer(tm, mod, LLVMObjectFile, &message, &buffer)) {
+    error = "LLVM code generation failed: " + takeMessage(message);
+    return {};
+  }
+  std::string object(LLVMGetBufferStart(buffer), LLVMGetBufferSize(buffer));
+  LLVMDisposeMemoryBuffer(buffer);
+  return object;
+}
+
+// The module as ThinLTO bitcode, after the pre-link pipeline. The back ends of an LTO link
+// know nothing about the target but what the functions say, so each gets the CPU and the
+// features as attributes. The C API has no writer for ThinLTO bitcode (module summary, hash);
+// the pass embed-bitcode<thinlto;emit-summary> (clang -ffat-lto-objects) writes it into the
+// initialiser of @llvm.embedded.object, which is read back here.
+std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const ModuleConfig& cfg, std::string& error) {
+  LLVMContextRef c = LLVMGetModuleContext(mod);
+  std::vector<LLVMValueRef> used;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
+    if (!LLVMGetFirstBasicBlock(f)) continue;
+    auto attribute = [&](std::string_view k, const std::string& v) {
+      LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex, LLVMCreateStringAttribute(c, k.data(), static_cast<unsigned>(k.size()), v.data(), static_cast<unsigned>(v.size())));
+    };
+    attribute("target-cpu", cfg.target.cpu);
+    if (!cfg.target.features.empty()) attribute("target-features", cfg.target.features);
+    // The masked vector-math variants (cfg_kernel.cpp) are named only in a call's
+    // attribute: the link would delete them before its loop vectoriser looks for them.
+    size_t len = 0;
+    const char* name = LLVMGetValueName2(f, &len);
+    if (std::string_view(name, len).starts_with("vamsc_masked_")) used.push_back(f);
+  }
+  if (!used.empty()) {
+    LLVMTypeRef ptr = LLVMPointerTypeInContext(c, 0);
+    LLVMValueRef g = LLVMAddGlobal(mod, LLVMArrayType2(ptr, used.size()), "llvm.used");
+    LLVMSetInitializer(g, LLVMConstArray2(ptr, used.data(), used.size()));
+    LLVMSetLinkage(g, LLVMAppendingLinkage);
+    LLVMSetSection(g, "llvm.metadata");
+  }
+  error = runPasses(mod, cfg.pipeline.c_str(), tm);
+  if (!error.empty()) return {};
+  LLVMValueRef g = LLVMGetNamedGlobal(mod, "llvm.embedded.object");
+  LLVMValueRef init = g ? LLVMGetInitializer(g) : nullptr;
+  if (!init) {
+    error = "LLVM wrote no ThinLTO bitcode (a compiler bug)";
+    return {};
+  }
+  size_t n = 0;
+  const char* bytes = LLVMGetAsString(init, &n);
+  return std::string(bytes, n);
+}
+
+// A bitcode image through LLVM, in a context of its own.
+std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std::string& error) {
+  LLVMContextRef c = LLVMContextCreate();
+  quietDiagnostics(c);
+  LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(image.data(), image.size(), "vamsc");
+  LLVMModuleRef mod = nullptr;
+  std::string object;
+  if (LLVMParseBitcodeInContext2(c, buffer, &mod)) {
+    error = "LLVM could not read a module back (a compiler bug)";
+  } else {
+    char* message = nullptr;
+    if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &message)) error = "the LLVM IR of a module is invalid (a compiler bug): " + takeMessage(message);
+    else LLVMDisposeMessage(message);
+    LLVMTargetMachineRef tm = error.empty() ? targetMachine(cfg.target, cfg.level, error) : nullptr;
+    if (tm) {
+      if (cfg.bitcode) {
+        object = emitThinBitcode(mod, tm, cfg, error);
+      } else {
+        if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
+        if (error.empty()) object = emitObject(mod, tm, error);
+      }
+      LLVMDisposeTargetMachine(tm);
+    }
+    LLVMDisposeModule(mod);
+  }
+  LLVMDisposeMemoryBuffer(buffer);
+  LLVMContextDispose(c);
+  return object;
+}
+
+// The object of an image, from the cache or from LLVM; `ref`: what the cache calls it.
+std::string compileImage(const std::string& image, const ModuleConfig& cfg, ObjectCache* cache, ObjectCache::Blob& ref, std::string& error) {
+  if (!cache) return compileFresh(image, cfg, error);
+  Hash256 key = Hasher().field(cfg.text()).field(image).finish();
+  std::vector<std::string> known;
+  std::vector<ObjectCache::Blob> refs;
+  bool hit = cache->get(ObjectCache::Kind::Module, key, known, &refs) && known.size() == 1;
+  if (hit && !cache->verifying()) {
+    ref = refs[0];
+    return std::move(known[0]);
+  }
+  std::string object = compileFresh(image, cfg, error);
+  if (!error.empty()) return object;
+  if (hit && known[0] != object) cache->mismatch("module " + key.hex());
+  ref = cache->putBlob(object);
+  if (!hit || !(refs[0].hash == ref.hash)) cache->putRecord(ObjectCache::Kind::Module, key, {&ref, 1});
+  return object;
+}
+
+// The unit's record: the objects of its modules, written when the last one is there.
+struct UnitRecord {
+  ObjectCache* cache = nullptr;
+  Hash256 key;
+  std::vector<ObjectCache::Blob> old;   // --cache-verify: what the cache had
+  std::mutex lock;
+  std::vector<ObjectCache::Blob> blobs;
+  size_t missing = 0;
+  void set(size_t i, const ObjectCache::Blob& b) {
+    std::lock_guard<std::mutex> guard(lock);
+    blobs[i] = b;
+    if (--missing != 0) return;
+    auto same = [](const ObjectCache::Blob& a, const ObjectCache::Blob& c) { return a.hash == c.hash; };
+    if (!old.empty() && !std::ranges::equal(old, blobs, same)) cache->mismatch("unit " + key.hex());
+    cache->putRecord(ObjectCache::Kind::Unit, key, blobs);
+  }
+};
+
+}  // namespace
+
+ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
+  ObjectCode out;
+  const CutSettings cut;
+  const int opt = x.opt.optLevel;
+  const bool willSplit = cut.limit != 0;
+  // A unit whose large functions are cut into parts (below) is compiled as any other.
+  const bool big = !willSplit && opt > 1 && largestFunction(x.mod) > cut.big;
+  LLVMCodeGenOptLevel level = opt <= 0 || (x.largeBody && !willSplit) ? LLVMCodeGenLevelNone : opt == 1 || big ? LLVMCodeGenLevelLess
+                              : opt == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
+  LLVMTargetMachineRef tm = targetMachine(x.target, level, out.error);
+  if (!tm) return out;
+  LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
+  LLVMSetModuleDataLayout(x.mod, layout);
+  struct Cleanup {
+    LLVMTargetMachineRef& tm;
+    LLVMTargetDataRef layout;
+    ~Cleanup() {
+      LLVMDisposeTargetData(layout);
+      LLVMDisposeTargetMachine(tm);
+    }
+  } cleanup{tm, layout};
+  auto print = [&] {
+    char* text = LLVMPrintModuleToString(x.mod);
+    out.ir = text;
+    LLVMDisposeMessage(text);
+  };
+  auto valid = [&](const char* what) {
+    char* message = nullptr;
+    if (LLVMVerifyModule(x.mod, LLVMReturnStatusAction, &message)) {
+      out.error = std::string(what) + " is invalid (a compiler bug): " + takeMessage(message);
+      return false;
+    }
+    LLVMDisposeMessage(message);
+    return true;
+  };
+  if (dump == IrDump::Emitted) print();
+  const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
+
+  // The unit as emitted, if the cache knows what became of it. The cut and the partition are
+  // vamsc's own code, so the key holds vamsc's build; a unit of one module needs no record of
+  // its own (its module's key is as good).
+  BackendServices* services = x.opt.services;
+  ObjectCache* cache = images && services ? services->cache : nullptr;
+  const bool lto = images && services && services->lto != LtoMode::Off && opt >= 2 && (x.opt.emit == EmitKind::Executable || x.opt.emit == EmitKind::SharedLib || x.opt.emit == EmitKind::Osdi);
+  std::shared_ptr<UnitRecord> record;
+  if (cache) {
+    size_t total = 0;
+    for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) total += instructionCount(f);
+    if (total >= cut.partition.apart) {
+      static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
+      ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto};
+      LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
+      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(cut.text()).field(x.tag).field(x.largeBody ? "large" : "").field(lto && services->lto == LtoMode::All ? "all" : "")
+                        .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)}).finish();
+      LLVMDisposeMemoryBuffer(bc);
+      record = std::make_shared<UnitRecord>();
+      std::vector<std::string> objects;
+      if (cache->get(ObjectCache::Kind::Unit, key, objects, &record->old) && !cache->verifying()) {
+        out.objects = std::move(objects);
+        return out;
+      }
+      record->cache = cache;
+      record->key = key;
+    }
+  }
+
+  if (!valid("the generated LLVM IR")) return out;
+  // A function too large for LLVM to compile in linear time is cut into parts (llvm_split.cpp).
+  if (willSplit && splitLargeFunctions(x, layout, cut.limit, cut.chunk) != 0 && !valid("the LLVM IR of a function cut into parts")) return out;
+  // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
+  // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
+  if (willSplit && x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > cut.limit * 4) level = LLVMCodeGenLevelNone;
+  const std::string pipeline = opt > 0 ? std::format("default<O{}>", big ? 1 : std::min(opt, 3)) : std::string();
+
+  if (!images) {
+    if (dump != IrDump::Optimized) return out;
+    if (!pipeline.empty()) out.error = runPasses(x.mod, pipeline.c_str(), tm);
+    print();
+    if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
+    return out;
+  }
+
+  std::vector<ModuleImage> modules = partitionUnit(x, layout, cut.partition);
+  out.objects.resize(modules.size());
+  if (record) {
+    record->blobs.resize(modules.size());
+    record->missing = modules.size();
+  }
+  for (size_t i = 0; i < modules.size(); ++i) {
+    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false};
+    if (modules[i].code && lto && (services->lto == LtoMode::All || modules[i].callsRuntime)) {
+      cfg.bitcode = true;
+      cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
+    }
+    out.deferred.push_back({modules[i].bitcode.size(), [image = std::move(modules[i].bitcode), cfg = std::move(cfg), cache, record, i](std::string& error) {
+                              ObjectCache::Blob ref;
+                              std::string object = compileImage(image, cfg, cache, ref, error);
+                              if (record && error.empty()) record->set(i, ref);
+                              return object;
+                            }});
+  }
+  return out;
+}
+
+std::string compileDeferred(ObjectCode& code, const CodegenOptions& options, std::vector<std::string>& objects) {
+  std::vector<std::string> errors(code.deferred.size());
+  WorkQueue queue;
+  for (size_t i = 0; i < code.deferred.size(); ++i)
+    queue.add(code.deferred[i].weight, [&, i] { code.objects[i] = code.deferred[i].compile(errors[i]); });
+  queue.run(options.services ? options.services->threads : nullptr);
+  if (!code.error.empty()) return code.error;
+  for (const std::string& e : errors)
+    if (!e.empty()) return e;
+  for (std::string& o : code.objects) objects.push_back(std::move(o));
+  return {};
+}
+
+// An LTO link that failed (link.cpp) falls back to machine code: the bitcode of a module
+// through the rest of the pipeline, here.
+std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error) {
+  ModuleConfig cfg{target, optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault, std::format("default<O{}>", std::min(optLevel, 3)), false};
+  ObjectCache::Blob ref;
+  return compileImage(bitcode, cfg, cache, ref, error);
+}
+
+}  // namespace vams

@@ -9,6 +9,8 @@
 #include <format>
 #include <functional>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/backend/codegen.h"
@@ -18,6 +20,20 @@
 namespace vams::be {
 
 void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
+// LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could not,
+// cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are printed as LLVM
+// prints them.
+inline void quietDiagnostics(LLVMContextRef c) {
+  LLVMContextSetDiagnosticHandler(
+      c,
+      [](LLVMDiagnosticInfoRef di, void*) {
+        if (LLVMGetDiagInfoSeverity(di) != LLVMDSError) return;
+        char* text = LLVMGetDiagInfoDescription(di);
+        std::fprintf(stderr, "LLVM: %s\n", text ? text : "");
+        LLVMDisposeMessage(text);
+      },
+      nullptr);
+}
 
 inline std::string takeMessage(char* message) {
   std::string s = message ? message : "";
@@ -35,6 +51,8 @@ MathFn mathFn(Builtin b);
 
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
+  std::string tag = "unit";                  // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
+  std::unordered_set<LLVMValueRef> parts;    // the functions cut out of large ones (llvm_split.cpp)
   bool largeBody = false;   // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -46,18 +64,7 @@ struct Unit {
 
   Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) {
     LLVMSetTarget(mod, t.triple.c_str());
-    // LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could
-    // not, cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are
-    // printed as LLVM prints them.
-    LLVMContextSetDiagnosticHandler(
-        c,
-        [](LLVMDiagnosticInfoRef di, void*) {
-          if (LLVMGetDiagInfoSeverity(di) != LLVMDSError) return;
-          char* text = LLVMGetDiagInfoDescription(di);
-          std::fprintf(stderr, "LLVM: %s\n", text ? text : "");
-          LLVMDisposeMessage(text);
-        },
-        nullptr);
+    quietDiagnostics(c);
   }
   ~Unit() {
     LLVMDisposeBuilder(b);
@@ -168,21 +175,31 @@ struct Unit {
 // vams_model_<name> with only `digital` (ABI 6) set (llvm_codegen.cpp).
 LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital);
 
-// Verification, LLVM's optimisation pipeline, machine code (llvm_codegen.cpp).
-// allowParts: the caller runs ObjectCode::deferred (compileModels: the driver does).
-ObjectCode finish(Unit& x, IrDump dump, bool wantObject, bool allowParts = false);
+// Verification, the cut and the partition into modules (llvm_compile.cpp): the objects'
+// tasks, or the objects themselves when the cache has them all.
+ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
+// A module's ThinLTO bitcode to an object, for a link without LTO.
+std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error);
+
+size_t instructionCount(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
-// into parts of about `chunk` instructions (functions of their own). Returns the parts made.
+// into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
+// parts made.
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
-// The parts (functions cut out by splitLargeFunctions) of a unit as modules of their own:
-// up to maxModules, about perModule instructions each (the count depends on the module
-// only). This module keeps everything else; each function returned compiles one module
-// (`compile`: optimise and generate code for a module of its own context).
-struct PartOptions {
-  size_t maxModules = 8, perModule = 12000;
-  std::function<std::string(LLVMModuleRef, std::string& error)> compile;
+// llvm_partition.cpp: the unit as modules, each as bitcode. Image 0 is what stays in the
+// unit's own module. The count and the contents depend on the unit only (never on -j).
+struct PartitionOptions {
+  size_t target = 5000;   // instructions of a module of code; 0: one module
+  size_t whole = 8000;    // a smaller unit: all its code in one module
+  size_t apart = 1500;    // a smaller unit: one module, tables and code
 };
-std::vector<std::function<std::string(std::string&)>> partitionModule(Unit& x, const PartOptions& po);   // finish() cuts large functions (not switched off by VAMSC_SPLIT_LIMIT=0)
+struct ModuleImage {
+  std::string bitcode;
+  size_t weight = 0;          // instructions
+  bool code = false;          // has functions (else: tables only)
+  bool callsRuntime = false;  // calls functions of the run-time library
+};
+std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
 
 // The number of leading nets that are ports: the terminals of the module, in port-list
 // order (sema declares the ports first). 0 without declarations.

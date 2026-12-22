@@ -1793,6 +1793,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
                                  const char* programName, const DigitalModelSpec* model) {
   initLlvm();
   Unit x(options, target);
+  x.tag = model ? model->name : programName ? programName : "program";
   Gen g(x, image);
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.

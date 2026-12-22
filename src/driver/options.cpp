@@ -80,8 +80,16 @@ std::string usageText() {
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
-      "  --codegen-units=<n>    LLVM modules compiled in parallel (default 16)\n"
+      "  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)\n"
+      "  --lto=<mode>           inline the run-time library into the models at link time (needs lld and a vamsc\n"
+      "                         built with clang): auto (default; the modules that call it, at -O2 and above) | all | off\n"
       "  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>\n"
+      "\nobject cache (what LLVM and the linker made of an input is kept and reused; docs/notes/objcache.md):\n"
+      "  --cache-dir=<dir>      where (default: $VAMSC_CACHE_DIR, else $XDG_CACHE_HOME/vamsc or ~/.cache/vamsc)\n"
+      "  --no-cache             neither read nor write it\n"
+      "  --cache-size=<MiB>     its size limit (default 1024); entries unused for two weeks go too\n"
+      "  --cache-stats          hits and misses of this run, and what the directory holds\n"
+      "  --cache-verify         compile everything again and compare with the cache; a difference is an error\n"
       "\ndiagnostics:\n"
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
@@ -122,6 +130,7 @@ std::string warningGroups() {
 
 std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0) {
   Options o;
+  o.cache.enabled = true;
   std::string error;
   // gcc/g++-style aliases: the name the binary was invoked as picks a default language.
   size_t slash = argv0.find_last_of('/');
@@ -220,6 +229,21 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;
     else if (value(nullptr, "--vector-width", v)) o.codegen.vectorWidth = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
     else if (value(nullptr, "--codegen-units", v)) o.codegen.units = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (a == "--no-cache") o.cache.enabled = false;
+    else if (a == "--cache-stats") o.cache.stats = true;
+    else if (a == "--cache-verify") o.cache.verify = true;
+    else if (value(nullptr, "--cache-dir", v)) {
+      if (v.empty()) return std::unexpected("--cache-dir needs a directory");
+      o.cache.dir = v;
+    } else if (value(nullptr, "--cache-size", v)) {
+      char* end = nullptr;
+      unsigned long long mib = std::strtoull(v.c_str(), &end, 10);
+      if (v.empty() || *end != 0 || mib > (1ull << 30)) return std::unexpected("--cache-size expects a number of MiB, got `" + v + "`");
+      o.cache.maxBytes = mib << 20;
+    } else if (value(nullptr, "--lto", v)) {
+      if (v != "auto" && v != "all" && v != "off") return std::unexpected("unknown --lto mode `" + v + "` (expected auto, all or off)");
+      o.codegen.lto = v == "all" ? LtoMode::All : v == "off" ? LtoMode::Off : LtoMode::Auto;
+    }
     else if (value(nullptr, "--linker", v)) o.codegen.linker = v;
     else if (value(nullptr, "--ar", v)) o.codegen.archiver = v;
     else if (value(nullptr, "--runtime-dir", v)) o.codegen.runtimeDir = v;
@@ -290,6 +314,8 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     if (o.emit != EmitKind::None) return std::unexpected("--run and --emit cannot be combined");
     if (!o.stopAfterSet) o.stopAfter = Stage::Lower;
   }
+  if (o.cache.dir.empty())
+    if (const char* env = std::getenv("VAMSC_CACHE_DIR")) o.cache.dir = env;
   if (!o.runParams.empty() && !o.run) return std::unexpected("--param needs --run");
   return o;
 }

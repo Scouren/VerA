@@ -2,6 +2,7 @@
 // A Compilation owns every artefact of one compilation unit, so tools and tests can run
 // the pipeline up to any stage and inspect what it produced.
 #pragma once
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -55,7 +56,8 @@ struct Compilation {
   double stageMs[kNumStages] = {};
   std::string output;                       // dumps and --eval results
   TargetInfo target;                        // resolved when code is generated
-  std::vector<std::string> objects;         // one relocatable object per codegen unit
+  std::vector<std::string> objects;         // the relocatable objects of every codegen unit, in order
+  std::function<void()> finishEmit;         // the emit stage left tasks on a caller's queue: collects their results
   std::vector<std::string> modelNames;      // the analog modules those objects define
   std::vector<OsdiModel> osdiModels;        // --emit=osdi: what the OSDI registry needs per module
   std::string usageError;                   // e.g. an --eval point that names no net of any module
@@ -66,8 +68,10 @@ struct Compilation {
 };
 
 // Runs the pipeline for options.inputs[0] up to options.stopAfter. Diagnostics are left
-// in c.diags (unsorted); `threads` may be null.
-void runPipeline(Compilation& c, ThreadPool* threads);
+// in c.diags (unsorted); `threads` may be null. With a `queue`, the emit stage only adds its
+// tasks to it (several inputs share one queue): when the queue has run empty, the caller
+// calls c.finishEmit, if it is set.
+void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue = nullptr);
 
 // The whole command: every input, diagnostics rendered, exit code.
 //   0 success   1 compile errors   2 usage error

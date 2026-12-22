@@ -73,6 +73,7 @@ struct Options {
   std::vector<std::string> vpi; // --vpi=<lib.so>, repeatable: VPI applications loaded into --run (IEEE 1364-2005 26.2)
   std::string vpiTestbench;     // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
+  CacheOptions cache;           // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats
   CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
   std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)
   std::string output;           // -o

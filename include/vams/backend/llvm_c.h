@@ -312,5 +312,39 @@ LLVMValueRef LLVMGetUndef(LLVMTypeRef Ty);
 LLVMMemoryBufferRef LLVMWriteBitcodeToMemoryBuffer(LLVMModuleRef M);
 LLVMMemoryBufferRef LLVMCreateMemoryBufferWithMemoryRangeCopy(const char* InputData, size_t InputDataLength, const char* BufferName);
 LLVMBool LLVMParseBitcodeInContext2(LLVMContextRef ContextRef, LLVMMemoryBufferRef MemBuf, LLVMModuleRef* OutModule);
+// Functions moved between modules (llvm_partition.cpp)
+void LLVMRemoveBasicBlockFromParent(LLVMBasicBlockRef BB);
+void LLVMAppendExistingBasicBlock(LLVMValueRef Fn, LLVMBasicBlockRef BB);
+LLVMValueRef LLVMInstructionClone(LLVMValueRef Inst);
+LLVMValueRef LLVMGetBasicBlockParent(LLVMBasicBlockRef BB);
+LLVMBool LLVMValueIsBasicBlock(LLVMValueRef Val);
+LLVMBasicBlockRef LLVMValueAsBasicBlock(LLVMValueRef Val);
+LLVMValueRef LLVMBasicBlockAsValue(LLVMBasicBlockRef BB);
+unsigned LLVMGetAttributeCountAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx);
+void LLVMGetAttributesAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, LLVMAttributeRef* Attrs);
+LLVMAttributeRef LLVMGetCallSiteStringAttribute(LLVMValueRef C, LLVMAttributeIndex Idx, const char* K, unsigned KLen);
+const char* LLVMGetStringAttributeValue(LLVMAttributeRef A, unsigned* Length);
+LLVMValueRef LLVMIsACallInst(LLVMValueRef Val);
+LLVMValueRef LLVMIsAGlobalValue(LLVMValueRef Val);
+LLVMValueRef LLVMIsAGlobalVariable(LLVMValueRef Val);
+LLVMValueRef LLVMIsAConstantExpr(LLVMValueRef Val);
+LLVMValueRef LLVMIsABlockAddress(LLVMValueRef Val);
+LLVMBool LLVMIsConstant(LLVMValueRef Val);
+LLVMOpcode LLVMGetConstOpcode(LLVMValueRef ConstantVal);
+LLVMBool LLVMIsInBounds(LLVMValueRef GEP);
+LLVMValueRef LLVMConstGEP2(LLVMTypeRef Ty, LLVMValueRef ConstantVal, LLVMValueRef* ConstantIndices, unsigned NumIndices);
+LLVMValueRef LLVMConstInBoundsGEP2(LLVMTypeRef Ty, LLVMValueRef ConstantVal, LLVMValueRef* ConstantIndices, unsigned NumIndices);
+LLVMValueRef LLVMConstNamedStruct(LLVMTypeRef StructTy, LLVMValueRef* ConstantVals, unsigned Count);
+LLVMTypeRef LLVMGlobalGetValueType(LLVMValueRef Global);
+LLVMBool LLVMIsGlobalConstant(LLVMValueRef GlobalVar);
+LLVMVisibility LLVMGetVisibility(LLVMValueRef Global);
+LLVMUnnamedAddr LLVMGetUnnamedAddress(LLVMValueRef Global);
+unsigned LLVMGetAlignment(LLVMValueRef V);
+unsigned LLVMGetFunctionCallConv(LLVMValueRef Fn);
+void LLVMSetFunctionCallConv(LLVMValueRef Fn, unsigned CC);
+// ThinLTO bitcode read back from @llvm.embedded.object (llvm_compile.cpp)
+const char* LLVMGetAsString(LLVMValueRef C, size_t* Length);
+LLVMContextRef LLVMGetModuleContext(LLVMModuleRef M);
+void LLVMSetSection(LLVMValueRef Global, const char* Section);
 }
 #endif

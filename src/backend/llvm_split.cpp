@@ -23,8 +23,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
-#include <functional>
-#include <memory>
 #include <string_view>
 #include <string>
 #include <unordered_map>
@@ -35,13 +33,6 @@
 
 namespace vams::be {
 namespace {
-
-size_t instructionCount(LLVMValueRef f) {
-  size_t n = 0;
-  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb))
-    for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) ++n;
-  return n;
-}
 
 constexpr uint64_t kStackFrame = 64 * 1024;   // a larger frame comes from the heap
 
@@ -115,6 +106,7 @@ struct Splitter {
     LLVMTypeRef params[] = {x.ptr};
     LLVMTypeRef fnTy = LLVMFunctionType(x.voidTy, params, 1, 0);
     LLVMValueRef G = LLVMAddFunction(x.mod, std::format("{}.part{}", name, parts++).c_str(), fnTy);
+    x.parts.insert(G);
     LLVMSetLinkage(G, LLVMInternalLinkage);
     x.attr(G, LLVMAttributeFunctionIndex, "nounwind");
     x.attr(G, LLVMAttributeFunctionIndex, "noinline");
@@ -240,117 +232,6 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t c
                    static_cast<unsigned long long>(s.frameSize));
   }
   return parts;
-}
-
-namespace {
-bool isPart(LLVMValueRef f) {
-  size_t len = 0;
-  const char* n = LLVMGetValueName2(f, &len);
-  return n && std::string_view(n, len).find(".part") != std::string_view::npos && LLVMGetFirstBasicBlock(f);
-}
-// A definition becomes a declaration: every instruction goes (its uses, all in the
-// function, see poison first), then every block.
-void dropBody(LLVMValueRef f) {
-  std::vector<LLVMBasicBlockRef> blocks;
-  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) blocks.push_back(bb);
-  LLVMContextRef c = nullptr;
-  (void)c;
-  for (LLVMBasicBlockRef bb : blocks)
-    for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i))
-      if (LLVMGetFirstUse(i)) LLVMReplaceAllUsesWith(i, LLVMGetUndef(LLVMTypeOf(i)));
-  for (LLVMBasicBlockRef bb : blocks)
-    for (LLVMValueRef i = LLVMGetLastInstruction(bb); i;) {
-      LLVMValueRef prev = LLVMGetPreviousInstruction(i);
-      LLVMInstructionEraseFromParent(i);
-      i = prev;
-    }
-  for (LLVMBasicBlockRef bb : blocks) LLVMDeleteBasicBlock(bb);
-  LLVMSetLinkage(f, LLVMExternalLinkage);
-}
-}  // namespace
-
-std::vector<std::function<std::string(std::string&)>> partitionModule(Unit& x, const PartOptions& po) {
-  std::vector<std::function<std::string(std::string&)>> out;
-  // The parts' sizes; nothing to do without parts.
-  std::vector<std::pair<LLVMValueRef, size_t>> parts;
-  size_t total = 0;
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (isPart(f)) {
-      parts.emplace_back(f, instructionCount(f));
-      total += parts.back().second;
-    }
-  // The count depends on the module only (never on -j), so the objects do not either.
-  size_t n = std::min<size_t>(po.maxModules, total / po.perModule);
-  if (parts.empty() || n < 1) return out;
-  // Local symbols become hidden global ones with names of the unit's own, so that the
-  // modules can refer to each other's.
-  std::string tag;
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f && tag.empty(); f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f) && LLVMGetLinkage(f) == LLVMExternalLinkage) {
-      size_t len = 0;
-      const char* nm = LLVMGetValueName2(f, &len);
-      tag.assign(nm, len);
-    }
-  unsigned k = 0;
-  auto globalize = [&](LLVMValueRef g) {
-    LLVMLinkage l = LLVMGetLinkage(g);
-    if (l != LLVMInternalLinkage && l != LLVMPrivateLinkage) return;
-    std::string name = std::format("vamsc.{}.l{}", tag, k++);
-    LLVMSetValueName2(g, name.c_str(), name.size());
-    LLVMSetLinkage(g, LLVMExternalLinkage);
-    LLVMSetVisibility(g, LLVMHiddenVisibility);
-  };
-  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f)) globalize(f);
-  for (LLVMValueRef g = LLVMGetFirstGlobal(x.mod); g; g = LLVMGetNextGlobal(g))
-    if (LLVMGetInitializer(g)) globalize(g);
-  // Module m (1..n) takes a contiguous run of parts of about total / n instructions.
-  std::vector<std::vector<std::string>> owned(n + 1);
-  for (size_t i = 0, m = 1, acc = 0; i < parts.size(); ++i) {
-    size_t len = 0;
-    const char* nm = LLVMGetValueName2(parts[i].first, &len);
-    owned[m].emplace_back(nm, len);
-    acc += parts[i].second;
-    if (acc * n >= total * m && m < n) ++m;
-  }
-  LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-  auto bitcode = std::make_shared<std::string>(LLVMGetBufferStart(bc), LLVMGetBufferSize(bc));
-  LLVMDisposeMemoryBuffer(bc);
-  // This module keeps everything but the parts.
-  for (auto& [f, size] : parts) dropBody(f);
-  for (size_t m = 1; m <= n; ++m) {
-    auto mine = std::make_shared<std::unordered_set<std::string>>(owned[m].begin(), owned[m].end());
-    PartOptions o = po;
-    out.push_back([bitcode, mine, o](std::string& error) -> std::string {
-      LLVMContextRef c = LLVMContextCreate();
-      LLVMMemoryBufferRef buf = LLVMCreateMemoryBufferWithMemoryRangeCopy(bitcode->data(), bitcode->size(), "vamsc-part");
-      LLVMModuleRef mod = nullptr;
-      std::string object;
-      if (LLVMParseBitcodeInContext2(c, buf, &mod)) {
-        error = "LLVM could not read a part of a module back (a compiler bug)";
-      } else {
-        std::vector<LLVMValueRef> drop, globals;
-        for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-          size_t len = 0;
-          const char* nm = LLVMGetValueName2(f, &len);
-          if (LLVMGetFirstBasicBlock(f) && !mine->count(std::string(nm, len))) drop.push_back(f);
-        }
-        for (LLVMValueRef f : drop) dropBody(f);
-        for (LLVMValueRef g = LLVMGetFirstGlobal(mod); g; g = LLVMGetNextGlobal(g)) globals.push_back(g);
-        for (LLVMValueRef g : globals) {
-          if (!LLVMGetInitializer(g)) continue;
-          if (LLVMGetLinkage(g) == LLVMAppendingLinkage) LLVMDeleteGlobal(g);
-          else LLVMSetLinkage(g, LLVMAvailableExternallyLinkage);   // the first module emits it; this one may read its value
-        }
-        object = o.compile(mod, error);
-        LLVMDisposeModule(mod);
-      }
-      LLVMDisposeMemoryBuffer(buf);
-      LLVMContextDispose(c);
-      return object;
-    });
-  }
-  return out;
 }
 
 }  // namespace vams::be

@@ -182,13 +182,13 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   codegen.emit = EmitKind::Executable;
   IrDump dump = options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None;
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, dump, nullptr);
+  std::vector<std::string> objects;
   out += obj.ir;
-  if (!obj.error.empty()) {
-    err += "vamsc: " + obj.error + "\n";
+  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return 70;
   }
   std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
-  std::vector<std::string> objects{std::move(obj.object)};
   if (auto linked = be::linkDigitalProgram(objects, output, codegen, *target); !linked) {
     err += "vamsc: " + linked.error() + "\n";
     return 1;
@@ -270,23 +270,21 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
         spec.portDecl.push_back(p.obj);
       }
     ObjectCode obj = be::compileDigitalProgram(*sim, bytes, codegen, *target, IrDump::None, nullptr, &spec);
-    if (!obj.error.empty()) {
-      err += "vamsc: " + obj.error + "\n";
+    if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
+      err += "vamsc: " + error + "\n";
       return 70;
     }
-    objects.push_back(std::move(obj.object));
-    names.push_back(topName);
+      names.push_back(topName);
   }
   if (names.empty()) {
     err += "vamsc: no top-level module to build a model from\n";
     return 1;
   }
   ObjectCode registry = compileRegistry(names, std::string(), codegen, *target);
-  if (!registry.error.empty()) {
-    err += "vamsc: " + registry.error + "\n";
+  if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return 1;
   }
-  objects.push_back(std::move(registry.object));
   std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
   if (auto linked = linkOutput(options.emit, objects, output, codegen, *target); !linked) {
     err += "vamsc: " + linked.error() + "\n";
@@ -365,11 +363,10 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
   CodegenOptions codegen = options.codegen;
   codegen.emit = options.emit == EmitKind::SharedLib ? EmitKind::SharedLib : EmitKind::Executable;
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, "vd_mixed_program");
-  if (!obj.error.empty()) {
-    err += "vamsc: " + obj.error + "\n";
+  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return false;
   }
-  objects.push_back(std::move(obj.object));
   return true;
 }
 
@@ -394,12 +391,12 @@ int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::str
   CodegenOptions codegen = options.codegen;
   codegen.emit = EmitKind::Executable;
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, nullptr);
-  if (!obj.error.empty()) {
-    err += "vamsc: " + obj.error + "\n";
+  std::vector<std::string> objects;
+  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return 70;
   }
   std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
-  std::vector<std::string> objects{std::move(obj.object)};
   if (auto linked = be::linkDigitalProgram(objects, output, codegen, *target); !linked) {
     err += "vamsc: " + linked.error() + "\n";
     return 1;
@@ -448,17 +445,17 @@ int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string
       spec.portDecl.push_back(p.obj);
     }
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, nullptr, &spec);
-  if (!obj.error.empty()) {
-    err += "vamsc: " + obj.error + "\n";
+  std::vector<std::string> objects;
+  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return 70;
   }
-  std::vector<std::string> objects{std::move(obj.object)}, names{spec.name};
+  std::vector<std::string> names{spec.name};
   ObjectCode registry = compileRegistry(names, std::string(), codegen, *target);
-  if (!registry.error.empty()) {
-    err += "vamsc: " + registry.error + "\n";
+  if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
+    err += "vamsc: " + error + "\n";
     return 1;
   }
-  objects.push_back(std::move(registry.object));
   std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
   if (auto linked = linkOutput(options.emit, objects, output, codegen, *target); !linked) {
     err += "vamsc: " + linked.error() + "\n";

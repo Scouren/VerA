@@ -9,6 +9,7 @@
 #include <optional>
 #include <thread>
 
+#include "../backend/object_cache.h"
 #include "vams/driver/session.h"
 #include "vams/run/amir_device.h"
 #include "vams/run/digital_run.h"
@@ -53,7 +54,56 @@ ElabHost Compilation::elabHost() const {
   return host;
 }
 
-void runPipeline(Compilation& c, ThreadPool* threads) {
+namespace {
+// The emit stage of one compilation, alive until the last of its tasks has run.
+struct EmitJob {
+  CodegenOptions codegen;
+  std::vector<ModelInput> models;
+  std::vector<size_t> begin;   // unit u: models [begin[u], begin[u + 1])
+  struct Unit {
+    ObjectCode code;
+    std::vector<std::string> errors;   // per object
+  };
+  std::vector<Unit> results;
+};
+
+// Consecutive models as codegen units. `count` (--codegen-units) asks for so many of about
+// equal size. By default the units are local: a large model is a unit, smaller ones form
+// groups of about kUnitSize that end where a model's own name and size say so
+// (be::boundaryAfter), so that growing, adding or removing a model changes its own unit
+// and no other. Never derived from -j: the objects are the same whatever the threads.
+constexpr size_t kUnitSize = 1200;   // AMIR and DMIR instructions
+std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const StringInterner& strings, size_t count) {
+  auto size = [](const ModelInput& in) {
+    size_t insts = in.analog ? in.analog->body.insts.size() : 0;
+    if (in.digital)
+      for (const DmirProcess& p : in.digital->processes) insts += p.body.insts.size();
+    return insts;
+  };
+  std::vector<size_t> begin{0};
+  if (count != 0) {
+    count = std::min(count, models.size());
+    size_t total = 0;
+    for (const ModelInput& in : models) total += size(in);
+    for (size_t i = 0, seen = 0; i + 1 < models.size(); ++i) {
+      seen += size(models[i]);
+      if (begin.size() < count && seen * count >= total * begin.size()) begin.push_back(i + 1);
+    }
+  } else {
+    for (size_t i = 0, filled = 0; i + 1 < models.size(); ++i) {
+      filled += size(models[i]);
+      if (size(models[i + 1]) >= kUnitSize || filled >= 2 * kUnitSize || be::boundaryAfter(strings.str(models[i].name()), size(models[i]), kUnitSize)) {
+        begin.push_back(i + 1);
+        filled = 0;
+      }
+    }
+  }
+  begin.push_back(models.size());
+  return begin;
+}
+}  // namespace
+
+void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   const Options& o = c.options;
   auto wants = [&](Stage s) { return static_cast<int>(s) <= static_cast<int>(o.stopAfter); };
   auto dumping = [&](std::string_view what) { return o.dump == what; };
@@ -321,59 +371,45 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       if (o.emit != EmitKind::None) c.diags.report(DiagId::EmitNothing);
       return;
     }
-    // Codegen units: consecutive modules, cut so that units hold about the same number
-    // of instructions. The unit count is fixed (not derived from -j), so the objects are
-    // the same whatever the thread count. An IR dump uses one unit: one LLVM module.
-    size_t unitCount = irDump ? 1 : std::min<size_t>(models.size(), o.codegen.units != 0 ? o.codegen.units : 16);
-    size_t totalInsts = 0;
-    auto size = [](const ModelInput& in) {
-      size_t insts = in.analog ? in.analog->body.insts.size() : 0;
-      if (in.digital)
-        for (const DmirProcess& p : in.digital->processes) insts += p.body.insts.size();
-      return insts;
-    };
-    for (const ModelInput& in : models) totalInsts += size(in);
-    std::vector<size_t> begin{0};
-    for (size_t i = 0, seen = 0; i < models.size(); ++i) {
-      seen += size(models[i]);
-      if (begin.size() < unitCount && seen * unitCount >= totalInsts * begin.size() && i + 1 < models.size()) begin.push_back(i + 1);
-    }
-    begin.push_back(models.size());
-    unitCount = begin.size() - 1;
-    std::vector<ObjectCode> results(unitCount);
-    IrDump dumpKind = !irDump ? IrDump::None : dumping("llvm") ? IrDump::Emitted : IrDump::Optimized;
-    auto compile = [&](size_t u) {
-      results[u] = compileModels(std::span<const ModelInput>(models.data() + begin[u], begin[u + 1] - begin[u]), c.strings, codegen,
-                                 c.target, dumpKind, o.emit != EmitKind::None);
-    };
-    if (threads) threads->parallelFor(unitCount, compile, 1);
-    else
-      for (size_t u = 0; u < unitCount; ++u) compile(u);
-    // Modules a unit cut off for later (the parts of its largest functions), all at once.
-    std::vector<std::pair<size_t, size_t>> later;
-    for (size_t u = 0; u < unitCount; ++u)
-      for (size_t k = 0; k < results[u].deferred.size(); ++k) later.emplace_back(u, k);
-    std::vector<std::string> laterObjects(later.size()), laterErrors(later.size());
-    auto compileLater = [&](size_t i) { laterObjects[i] = results[later[i].first].deferred[later[i].second](laterErrors[i]); };
-    auto laterStart = std::chrono::steady_clock::now();
-    if (threads) threads->parallelFor(later.size(), compileLater, 1);
-    else
-      for (size_t i = 0; i < later.size(); ++i) compileLater(i);
-    if (std::getenv("VAMSC_TIME_FINISH") && !later.empty())
-      std::fprintf(stderr, "vamsc: %zu part modules compiled in %.3f s\n", later.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - laterStart).count());
-    for (size_t u = 0, i = 0; u < unitCount; ++u) {
-      ObjectCode& r = results[u];
-      if (!r.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.error);
-      if (!r.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.unimplemented);
-      c.output += r.ir;
-      if (o.emit != EmitKind::None) c.objects.push_back(std::move(r.object));
-      for (size_t k = 0; k < r.deferred.size(); ++k, ++i) {
-        if (!laterErrors[i].empty()) c.diags.report(DiagId::BackendFailed).arg(laterErrors[i]);
-        else if (o.emit != EmitKind::None) c.objects.push_back(std::move(laterObjects[i]));
+    // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
+    // (src/backend/llvm_compile.cpp) to the same queue. An IR dump uses one unit.
+    auto job = std::make_shared<EmitJob>();
+    job->codegen = codegen;
+    job->begin = irDump ? std::vector<size_t>{0, models.size()} : codegenUnits(models, c.strings, o.codegen.units);
+    job->models = std::move(models);
+    job->results.resize(job->begin.size() - 1);
+    const IrDump dumpKind = !irDump ? IrDump::None : dumping("llvm") ? IrDump::Emitted : IrDump::Optimized;
+    WorkQueue own;
+    WorkQueue& work = queue ? *queue : own;
+    for (size_t u = 0; u < job->results.size(); ++u)
+      work.add(WorkQueue::kFirst - 1, [&c, &work, job, u, dumpKind, wantObject = o.emit != EmitKind::None] {
+        EmitJob::Unit& r = job->results[u];
+        r.code = compileModels(std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings, job->codegen, c.target, dumpKind, wantObject);
+        r.errors.resize(r.code.deferred.size());
+        for (size_t k = 0; k < r.code.deferred.size(); ++k)
+          work.add(r.code.deferred[k].weight, [job, &r, k] {
+            r.code.objects[k] = r.code.deferred[k].compile(r.errors[k]);
+            r.code.deferred[k].compile = nullptr;
+          });
+      });
+    // Once the queue is empty: results in unit order, whatever thread made them.
+    c.finishEmit = [&c, job] {
+      for (EmitJob::Unit& r : job->results) {
+        if (!r.code.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.code.error);
+        if (!r.code.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.code.unimplemented);
+        for (const std::string& e : r.errors)
+          if (!e.empty()) c.diags.report(DiagId::BackendFailed).arg(e);
+        c.output += r.code.ir;
+        for (std::string& object : r.code.objects) c.objects.push_back(std::move(object));
+        for (OsdiModel& m : r.code.osdi) c.osdiModels.push_back(std::move(m));
       }
-      for (OsdiModel& m : r.osdi) c.osdiModels.push_back(std::move(m));
+      for (const ModelInput& in : job->models) c.modelNames.emplace_back(c.strings.str(in.name()));
+    };
+    if (!queue) {
+      own.run(threads);
+      c.finishEmit();
+      c.finishEmit = nullptr;
     }
-    for (const ModelInput& in : models) c.modelNames.emplace_back(c.strings.str(in.name()));
   }
 }
 
@@ -501,6 +537,10 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
 }
 }  // namespace
 
+namespace {
+int compileInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal);
+}
+
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   if (options.help) {
     out += usageText();
@@ -520,6 +560,12 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 0;
   }
   if (options.inputs.empty()) {
+    if (options.cache.stats) {   // `vamsc --cache-stats`: what the directory holds
+      std::string why;
+      auto cache = be::ObjectCache::open(options.cache, why);
+      out += cache ? cache->statsReport() : "object cache: none (" + why + ")\n";
+      return 0;
+    }
     err += "vamsc: no input files (see --help)\n";
     return 2;
   }
@@ -541,17 +587,45 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
 
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
+  if (options.emit == EmitKind::None || options.emit == EmitKind::Rtlil) return compileInputs(options, pool.get(), out, err, stderrIsTerminal);
 
+  // Machine code: the object cache, the threads and the link tools (BackendServices).
+  std::string whyNoCache;
+  std::unique_ptr<be::ObjectCache> cache = be::ObjectCache::open(options.cache, whyNoCache);
+  BackendServices services;
+  services.cache = cache.get();
+  services.threads = pool.get();
+  resolveTools(options.codegen, options.emit, services);
+  Options with = options;
+  with.codegen.services = &services;
+  int status = compileInputs(with, pool.get(), out, err, stderrIsTerminal);
+  if (cache)
+    for (const std::string& m : cache->mismatches()) {
+      err += "vamsc: --cache-verify: " + m + ": the cache held something else than LLVM and the linker make now (replaced)\n";
+      status = std::max(status, 1);
+    }
+  if (options.cache.stats) err += cache ? cache->statsReport() : "object cache: none (" + whyNoCache + ")\n";
+  return status;
+}
+
+namespace {
+int compileInputs(const Options& options, ThreadPool* pool, std::string& out, std::string& err, bool stderrIsTerminal) {
+  RenderOptions render;
+  render.format = options.errorFormat;
+  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
   // Every input is its own compilation unit with its own tables, so units share nothing
-  // and can be compiled on separate threads. With a single unit the threads are used
-  // inside it instead (one task per module).
+  // and can be compiled on separate threads: one queue takes every input's front end, and
+  // from it their codegen units and LLVM modules (base/work_queue.h), so all threads are
+  // busy until the last module of the last input. With a single input the front end uses
+  // the threads inside instead (one task per module).
   size_t n = options.inputs.size();
   std::vector<std::unique_ptr<Compilation>> units(n);
+  WorkQueue queue;
   auto compileUnit = [&](size_t i) {
     Options one = options;
     one.inputs = {options.inputs[i]};
     units[i] = std::make_unique<Compilation>(one);
-    runPipeline(*units[i], n == 1 ? pool.get() : nullptr);
+    runPipeline(*units[i], n == 1 ? pool : nullptr, n == 1 ? nullptr : &queue);
   };
   // `--run` of a Verilog design does not go through sema and AMIR (see below).
   // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
@@ -566,9 +640,14 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   // analog system tasks and functions they register are known (Verilog-AMS 12.32).
   if (options.run && !digitalRun && !options.vpi.empty() && !loadVpiApplications(options, err)) return 1;
   if (digitalRun) {
-  } else if (pool && n > 1) pool->parallelFor(n, compileUnit);
-  else
-    for (size_t i = 0; i < n; ++i) compileUnit(i);
+  } else if (n == 1) {
+    compileUnit(0);
+  } else {
+    for (size_t i = 0; i < n; ++i) queue.add(WorkQueue::kFirst, [&compileUnit, i] { compileUnit(i); });
+    queue.run(pool);
+    for (auto& unit : units)
+      if (unit->finishEmit) unit->finishEmit();
+  }
 
   if (options.run) {
     // A Verilog design runs on the digital reference simulator, which elaborates the syntax
@@ -682,11 +761,10 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       if (libraryMixed && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
       registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr, &half);
     }
-    if (!registry.error.empty()) {
-      err += "vamsc: " + registry.error + "\n";
+    if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
+      err += "vamsc: " + error + "\n";
       return 1;
     }
-    objects.push_back(std::move(registry.object));
     std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
     if (auto linked = linkOutput(options.emit, objects, output, options.codegen, target); !linked) {
       err += "vamsc: " + linked.error() + "\n";
@@ -705,5 +783,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   }
   return failed ? 1 : 0;
 }
+
+}  // namespace
 
 }  // namespace vams

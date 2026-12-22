@@ -33,14 +33,41 @@
 #include <string>
 #include <vector>
 
+#include "vams/base/work_queue.h"
 #include "vams/ir/amir.h"
 #include "vams/ir/dmir.h"
 
 namespace vams {
+namespace be {
+class ObjectCache;
+}
 
 // Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
 // digital-only design (written by src/backend/rtlil.cpp, not through LLVM).
 enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
+
+// The persistent object cache (src/backend/object_cache.h). Off unless the driver switches
+// it on: a Compilation made by a tool or a test writes nothing to disk.
+struct CacheOptions {
+  bool enabled = false;        // --no-cache
+  std::string dir;             // --cache-dir, $VAMSC_CACHE_DIR; empty: $XDG_CACHE_HOME/vamsc or ~/.cache/vamsc
+  uint64_t maxBytes = 1ull << 30;   // --cache-size
+  bool verify = false;         // --cache-verify: compile on a hit too, and compare
+  bool stats = false;          // --cache-stats
+};
+
+// Link-time optimisation with the run-time library (link.cpp): Auto: the modules that call it
+// at -O2 and above; All: every module; Off.
+enum class LtoMode : uint8_t { Off, Auto, All };
+
+// What a run of the compiler gives the back end besides the options: none of it changes what
+// a model computes, and only `lto` changes the bytes of an output.
+struct BackendServices {
+  be::ObjectCache* cache = nullptr;
+  ThreadPool* threads = nullptr;   // null: this thread only
+  LtoMode lto = LtoMode::Off;      // Off also when the tools for it are missing
+  std::string lld;                 // the linker `cc -fuse-ld=lld` finds, or empty
+};
 
 struct CodegenOptions {
   int optLevel = 2;              // -O0 .. -O3: LLVM's pipeline on top of the AMIR passes
@@ -53,6 +80,8 @@ struct CodegenOptions {
   unsigned units = 0;            // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
   std::string linker = "cc";     // --linker: the driver used to link executables and shared libraries
   std::string archiver = "ar";   // --ar
+  LtoMode lto = LtoMode::Auto;   // --lto
+  BackendServices* services = nullptr;   // the driver's; null: no cache, one thread, no LTO
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
@@ -157,18 +186,29 @@ struct OsdiModel {
   uint32_t boundStepOffset = 0xffffffffu;
 };
 
+// What the back end makes of one unit: LLVM modules, still to be compiled (each in an
+// LLVMContext of its own, so on any thread), or the finished objects when the cache had them.
 struct ObjectCode {
-  std::string object;   // a relocatable object file, in memory
+  std::vector<std::string> objects;   // relocatable object files (or LTO bitcode), one per module; empty until its task ran
+  struct Deferred {
+    uint64_t weight = 0;              // how long it will take, relative to others
+    std::function<std::string(std::string& error)> compile;   // the bytes of objects[k]
+  };
+  std::vector<Deferred> deferred;     // one per object, or none: the objects are there
   std::string ir;       // --dump=llvm / llvm-opt
   std::string error;
   std::string unimplemented;   // the input uses something the back end does not support yet (not a bug)
   std::vector<OsdiModel> osdi; // EmitKind::Osdi: one per model of the unit
-  // Further objects of the unit, to be compiled after it (each with its own LLVMContext, so
-  // in parallel with everything else): a unit whose large functions were cut into parts
-  // compiles the parts as modules of their own (src/backend/llvm_split.cpp). Each returns
-  // the object, or sets `error`. Their objects follow `object`, in this order.
-  std::vector<std::function<std::string(std::string& error)>> deferred;
 };
+// Runs what `code` still has to compile on the threads of options.services and moves
+// the objects to the end of `objects`. Returns the first error, or nothing.
+std::string compileDeferred(ObjectCode& code, const CodegenOptions& options, std::vector<std::string>& objects);
+namespace be {
+// Consecutive members (models of a codegen unit, functions of an LLVM module) grouped into
+// about `target`: does a group end after this one? It depends on this member's name and
+// size alone, so that an edit moves no other boundary (llvm_partition.cpp).
+bool boundaryAfter(std::string_view name, size_t weight, size_t target);
+}
 enum class IrDump : uint8_t { None, Emitted, Optimized };
 // Compiles one codegen unit. Thread-safe: every call uses its own LLVMContext.
 ObjectCode compileModels(std::span<const ModelInput> models, const StringInterner& strings, const CodegenOptions& options,
@@ -228,6 +268,8 @@ bool mixedWithDigital(const Compilation& c);    // split, with analog modules (t
 
 std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects, const std::string& output,
                                             const CodegenOptions& options, const TargetInfo& target);
+// The linker and whether LTO is possible for this output (services.lld, services.lto).
+void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 

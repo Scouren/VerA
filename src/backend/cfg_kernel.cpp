@@ -2734,9 +2734,9 @@ class CfgFn {
   }
   // Whether the analysis is one of those `names` are (constant texts: gpuGaps): analysisIs, asked
   // now for every analysis there is.
-  LLVMValueRef analysisIn(const std::vector<uint32_t>& cells, size_t count, uint32_t among = ~0u) {
+  LLVMValueRef analysisIn(const std::vector<uint32_t>& cells) {
     uint32_t mask = 0;
-    for (size_t k = 0; k < count && k < cells.size(); ++k) {
+    for (size_t k = 0; k < cells.size(); ++k) {
       const std::string name = constantText(m, cells[k]).value_or("");
       const vams_str text{name.data(), name.size()};
       vams_step at{};
@@ -2746,7 +2746,7 @@ class CfgFn {
       }
     }
     LLVMValueRef kind = LLVMBuildAnd(b, laneWord(offsetof(vams_lane_env, analysis)), x.ci32(31), "");
-    return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, LLVMBuildLShr(b, x.ci32(mask & among), kind, ""), x.ci32(1), ""), x.ci32(0), "");
+    return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, LLVMBuildLShr(b, x.ci32(mask), kind, ""), x.ci32(1), ""), x.ci32(0), "");
   }
   LLVMValueRef flagWord(size_t field) { return LLVMBuildICmp(b, LLVMIntNE, laneWord(field), x.ci32(0), ""); }
 
@@ -2754,11 +2754,11 @@ class CfgFn {
     auto arg = [&](size_t k) { return k < cells.size() ? value(i, cells[k]) : zero; };
     auto omitted = [&](size_t k) { return k >= cells.size() || body.insts[cells[k]].a == kNone32 || body.insts[cells[k]].type == Type::String; };
     switch (bi) {
-      case Builtin::Analysis: val_[i] = number(analysisIn(cells, cells.size())); return;
+      case Builtin::Analysis: val_[i] = number(analysisIn(cells)); return;
       case Builtin::InitialStep:
       case Builtin::FinalStep: {
         LLVMValueRef on = flagWord(bi == Builtin::InitialStep ? offsetof(vams_lane_env, initial_step) : offsetof(vams_lane_env, final_step));
-        val_[i] = number(cells.empty() ? on : LLVMBuildAnd(b, on, analysisIn(cells, cells.size()), ""));
+        val_[i] = number(cells.empty() ? on : LLVMBuildAnd(b, on, analysisIn(cells), ""));
         return;
       }
       case Builtin::AnalogInitial: val_[i] = number(flagWord(offsetof(vams_lane_env, analog_initial))); return;
@@ -2794,19 +2794,6 @@ class CfgFn {
         }
         return;
       }
-      case Builtin::AcStim: {   // vams_op_ac_stim, where the source reaches no contribution linearly
-        LLVMValueRef on = analysisIn(cells, 1, 1u << VAMS_ANALYSIS_AC | 1u << VAMS_ANALYSIS_NOISE), phase = omitted(2) ? zero : arg(2);
-        LLVMValueRef mag = omitted(1) ? one : arg(1), k = libm("cos", phase);
-        auto unlessNan = [&](LLVMValueRef v, LLVMValueRef made, double fallback) { return select(LLVMBuildFCmp(b, LLVMRealUNO, v, v, ""), c(fallback), made); };
-        val_[i] = select(on, fmul(unlessNan(mag, mag, 1.0), unlessNan(phase, k, 1.0)), zero);   // an argument that is NaN counts as omitted
-        if (cells.size() > 1) {
-          LLVMValueRef live = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
-          tangents(i, [&](uint32_t u) { return select(live, scaled(k, tangent(cells[1], u)), zero); });
-        }
-        return;
-      }
-      case Builtin::WhiteNoise:
-      case Builtin::FlickerNoise: val_[i] = zero; return;   // 0 in every large-signal evaluation
       default: fail("`" + std::string(kBuiltins[idx(bi)].spelling) + "` in a GPU kernel"); val_[i] = zero; return;
     }
   }
@@ -4025,9 +4012,9 @@ std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv
   if (op == AOp::CallN && !callNNeedsEnv(bi)) return {};
   switch (bi) {
     case Builtin::Ddx: return {};
-    case Builtin::WhiteNoise:
-    case Builtin::FlickerNoise: return {};
-    case Builtin::AcStim: needsEnv = true; return constantNames(1) ? "" : name + " with an analysis name that is not constant";
+    case Builtin::WhiteNoise:   // a column of the node form each: written to arrays, if the caller has any
+    case Builtin::FlickerNoise:
+    case Builtin::AcStim: return {};
     case Builtin::Analysis:
     case Builtin::InitialStep:
     case Builtin::FinalStep: needsEnv = true; return constantNames(~size_t(0)) ? "" : name + " with a name that is not constant";

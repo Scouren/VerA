@@ -20,6 +20,8 @@ typedef struct batch {
   uint32_t* card;                          /* [n]: the lane of P and cache an instance uses */
   double *RES, *CHG, *JR, *JQ;             /* what the GPU gives */
   uint32_t* status;
+  vams_lane_env env;                       /* the point eval_nodes takes without a vams_env: a dc analysis, no limiting, nothing given.
+                                            * The pointers a host fills in are device addresses */
 } batch;
 
 static double* rows(uint64_t count, uint64_t stride) { return (double*)calloc((count ? count : 1) * stride, sizeof(double)); }
@@ -43,6 +45,9 @@ static batch make_batch(const char* library, uint64_t n) {
   b.n = n;
   b.stride = (n > CARDS ? n : CARDS) + 3; /* need not be n */
   b.T = 300.15;
+  b.env.analysis = VAMS_SIM_DC;
+  b.env.initial_step = 1;
+  b.env.iteration = 1;
   b.V = rows(b.m->num_nodes, b.stride);
   b.P = rows(b.m->num_params, b.stride);
   b.cache = rows(b.m->num_cache, b.stride);

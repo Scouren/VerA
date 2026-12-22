@@ -34,16 +34,16 @@ int main(int argc, char** argv) {
   const size_t column = b.stride * sizeof(double);
   void *V = upload(b.V, m->num_nodes * column), *P = upload(b.P, m->num_params * column), *cache = upload(b.cache, m->num_cache * column), *card = upload(b.card, b.n * sizeof(uint32_t));
   void *RES = upload(b.RES, m->num_nodes * column), *CHG = upload(b.CHG, m->num_nodes * column), *JR = upload(b.JR, m->num_jac_entries * column), *JQ = upload(b.JQ, m->num_jac_entries * column);
-  void *status = upload(b.status, b.n * sizeof(uint32_t)), *none = NULL;
+  void *status = upload(b.status, b.n * sizeof(uint32_t)), *none = NULL, *env = upload(&b.env, sizeof b.env);
   uint64_t cards = CARDS;
   double abstime = 0.0;
   const unsigned block = 256;   /* at most 256; threads from n on do nothing */
   if (image->setup) {
     ok(hipModuleGetFunction(&setup, module, image->setup), image->setup);
-    void* args[] = {&cards, &b.stride, &P, &b.T, &cache};
+    void* args[] = {&cards, &b.stride, &P, &none, &b.T, &none, &cache};   /* lane j of the cache from card j, one temperature */
     ok(hipModuleLaunchKernel(setup, 1, 1, 1, CARDS, 1, 1, 0, NULL, args, NULL), "setup");
   }
-  void* args[] = {&b.n, &b.stride, &V, &P, &cache, &card, &b.T, &abstime, &RES, &CHG, &JR, &JQ, &none, &none, &status};
+  void* args[] = {&b.n, &b.stride, &V, &P, &cache, &card, &b.T, &abstime, &RES, &CHG, &JR, &JQ, &none, &none, &status, &env};
   ok(hipModuleLaunchKernel(eval, (unsigned)((b.n + block - 1) / block), 1, 1, block, 1, 1, 0, NULL, args, NULL), "eval_nodes");
   ok(hipDeviceSynchronize(), "the kernel");
   ok(hipMemcpy(b.RES, RES, m->num_nodes * column, hipMemcpyDeviceToHost), "copy");

@@ -66,5 +66,5 @@ inline const char* const kEnvModels[][2] = {
     {"kprobe",
      "module kprobe(a, c); inout a, c; electrical a, c; parameter real r = 3.0 from (0:inf); real v, w;\n"
      "  analog begin v = $limit(V(a, c), \"pnjlim\", $vt, 0.6); w = I(a, c); I(a, c) <+ 1e-3 * v + 0.2 * w + $simparam(\"needed\") * 1e-6;\n"
-     "    if (w > 1e-3) $info(\"w\"); if (v > 1.0) $finish(0); end endmodule\n"},
+     "    if (w > 1e-3) $info(\"w\"); if (w == 0.0) $error(\"only the first pass\"); if (v > 1.0) $finish(0); end endmodule\n"},
 };

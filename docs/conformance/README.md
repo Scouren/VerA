@@ -174,14 +174,31 @@ holds one row each:
 `run.py` counts `pass` only when the first error is the expected one, every other listed error is reported, and vamsc
 accepts the edited source (and it passes its run, where it has checks). The edit is applied in the scratch directory.
 **Such a pass is ours, not the suite's**: it is marked `reason checked by our table` in `detail`, counted in a column of
-its own below, and `--no-reasons` turns the table off. It says that a person's reading of the clause and vamsc agree; it
+its own below, and `--no-reasons` turns the table off. It says that one reading of the clause and vamsc agree; it
 is weaker evidence than a twin the suite wrote, because the same project wrote the row and the compiler.
 
-How the rows were written: rule, code, line and edit were written down from the fixture and the clause before vamsc was
-run on them. 200 of 316 agreed at once. For the others, each message was read against the rule. Where it named another
-reason, or a worse place, the compiler was changed; where it named the rule itself and only the code belonged to another
-family than guessed (`VA0809` instead of `VA0201`, say), the row was given vamsc's code. So the **code** of those rows is
-not independent evidence; the rule, the line and the twin are. A new row is written the same way: the rule first.
+How the rows were written: rule, code, line and edit were written down from the fixture and the clause before vamsc's
+output for them was looked at. 200 of the 316 rows agreed at once. For the others each message was read against the rule.
+Where it gave another reason, or none a reader could use, the compiler was changed (`docs/notes/conf-reasons.md` lists
+them). Where it named the rule itself and only the number of the code differed (`VA0809` where `VA0201` was guessed), the
+row was given vamsc's code. In the end 216 rows stand as first written and **100 took a code (98) or a line (5) from
+vamsc's output**, so for those the code is not independent evidence: the rule, the fact that the message was read against
+it, and the twin are. The twins of 7 rows were corrected as well (they left a second error in the source, or named a file
+that is not there). A new row is written the same way: the rule first.
+
+Three rows need a remark. `verilog-a/ch08_scheduling/digital_assignment_unsupported.va` (a
+variable driven by `assign`) is compiled as Verilog-A, where any `assign` is refused first (Annex C.7); the row says so.
+`verilog/28_protected_envelopes/protected_{decrypt,runtime}_license_unlicensed_rejected.v` have the source without its
+envelope as their twin, because no license can be granted here.
+
+**No row, with the reason** (6 fixtures, all still `rejected-unverified`): nothing in the standards forbids the source,
+so there is no rule to check, and the refusal is a limit of vamsc.
+
+| fixture | |
+|---|---|
+| `reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | analog integers of more than 64 bits are not held (`VA0902`); IEEE 1364 17.11.1 requires 63 |
+| `rng_fractional_count_rejected.va`, `rng_paramset_fractional_rejected.va`, `rng_count_range_rejected.va` | a degree of freedom or `k_stage` that is fractional or above 2^31-1: the reference algorithm (IEEE 1364 17.9.3) takes a 32-bit integer and the LRM does not say what a real one means |
+| `rng_paramset_nonfinite_integer_rejected.va` | vamsc refuses the call for its fourth argument; the fixture is about a result that is not finite |
 
 **Not run.**
 
@@ -381,6 +398,10 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 <!-- generated:end -->
 
 ## Fixtures that pin a VerA implementation limit (not mirrored)
+
+The 19 `fail`s in this table and the next were judged again on 2026-12-22 against the sentences of `spec/vams.tsv`; every
+earlier decision held. (`spec/ieee1364.tsv` has headings only, so for IEEE 1364 the judgement rests on the clause as
+known, not on its text.)
 
 These fixtures expect a rejection that their own header calls a limit of VerA (the
 reference compiler), not a rule of the language. vamsc accepts the source and gives it

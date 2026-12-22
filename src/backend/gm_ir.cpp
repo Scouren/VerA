@@ -218,6 +218,11 @@ struct IrOps {
   static K::Reduced reduceRare(M large, const K::Reduced& fast, F arg);
   // Every lane runs the special cases too: no branch, on a GPU's threads neither.
   static bool branches() { return false; }
+  // Several lanes: the ordinary arguments in line, and where any lane is `rare`, a call of the whole
+  // function (every special case) for those.
+  static bool several() { return cur->W > 1; }
+  template <class... A>
+  static F rareLanes(M rare, F fast, const char* name, F (*full)(A...), A... args);
   template <class A, class B>
   static F choose(M, A&&, B&&) {
     ice("gm_ir: a branch");
@@ -269,6 +274,32 @@ LLVMValueRef define(Unit& x, const std::string& name, LLVMTypeRef ty, unsigned W
   cur = outer;
   LLVMDisposeBuilder(b);
   return fn;
+}
+
+template <class... A>
+IrF IrOps::rareLanes(M rare, F fast, const char* name, F (*full)(A...), A... args) {
+  LLVMBuilderRef b = cur->b;
+  Unit& x = cur->x;
+  std::array<LLVMTypeRef, sizeof...(A)> types;
+  types.fill(cur->f);
+  LLVMTypeRef ty = LLVMFunctionType(cur->f, types.data(), sizeof...(A), 0);
+  LLVMValueRef slow = define(x, laneName(name, cur->W), ty, cur->W, [&](LLVMValueRef fn) {
+    x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+    x.attr(fn, LLVMAttributeFunctionIndex, "cold");
+    if constexpr (sizeof...(A) == 1) return full(F::of(LLVMGetParam(fn, 0))).v;
+    else return full(F::of(LLVMGetParam(fn, 0)), F::of(LLVMGetParam(fn, 1))).v;
+  });
+  LLVMBasicBlockRef from = LLVMGetInsertBlock(b), some = block("rare"), on = block("common");
+  LLVMBuildCondBr(b, any(rare), some, on);
+  LLVMPositionBuilderAtEnd(b, some);
+  std::array<LLVMValueRef, sizeof...(A)> v{args.v...};
+  LLVMValueRef merged = LLVMBuildSelect(b, rare.v, LLVMBuildCall2(b, ty, slow, v.data(), sizeof...(A), ""), fast.v, "");
+  LLVMBuildBr(b, on);
+  LLVMPositionBuilderAtEnd(b, on);
+  LLVMValueRef r = LLVMBuildPhi(b, cur->f, "");
+  LLVMAddIncoming(r, &fast.v, &from, 1);
+  LLVMAddIncoming(r, &merged, &some, 1);
+  return F::of(r);
 }
 
 // The reduction of large arguments is a function of its own, called when a lane needs it.

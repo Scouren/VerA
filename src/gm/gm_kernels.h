@@ -99,12 +99,12 @@ struct Kernels {
     F high = fnma(kd, F(tab::kLn2o16Hi), x);   // exact
     return {kd, tail ? high + fnma(kd, F(tab::kLn2o16Lo), xl) : fnma(kd, F(tab::kLn2o16Lo), high), ki};
   }
-  VAMS_GM_INLINE static F expm1Tail(F r) {   // (e^r - 1 - r) / r^2
+  // e^r - 1 + t. The low terms join r at once: one step less to wait for than r^2 expm1Tail(r).
+  VAMS_GM_INLINE static F expm1Small(F r, F t) {
     using tab::kExpP;
-    F r2 = r * r;
-    return fma(r2 * r2, fma(r, F(kExpP[5]), F(kExpP[4])), fma(r2, fma(r, F(kExpP[3]), F(kExpP[2])), fma(r, F(kExpP[1]), F(kExpP[0]))));
+    F r2 = r * r, high = fma(r2, fma(r, F(kExpP[5]), F(kExpP[4])), fma(r, F(kExpP[3]), F(kExpP[2])));
+    return fma(r2 * r2, high, fma(r2, fma(r, F(kExpP[1]), F(kExpP[0])), r + t));
   }
-  VAMS_GM_INLINE static F expm1Small(F r, F t) { return fma(r * r, expm1Tail(r), r + t); }   // e^r - 1 + t
   // One lane on a CPU: a branch (ordinary arguments) and the special cases out of line cost less
   // than carrying both; several lanes, or a GPU's threads, take no branch. The bits are the same.
   static F exp(F x) {
@@ -225,6 +225,11 @@ struct Kernels {
   }
   // x^2 is x * x (gm_ir.cpp knows it of a literal 2).
   static F pow(F x, F y) {
+    if (O::several()) {   // x normal and positive, the result normal (|y| beyond 2^65 only at x = 1: 1)
+      Exponent p = powLog(x, y, false);
+      M rare = !(ordinaryLog(x) & (abs(p.e) <= F(708.0)));
+      return O::rareLanes(rare, O::sel(y == F(2.0), x * x, expCore(p.e, p.el, true, false)), "pow_full", &powFull, x, y);
+    }
     if (!O::branches()) return powFull(x, y);
     auto full = [&] { return O::outOfLine("pow_full", &powFull, x, y); };
     return O::choose(y != F(2.0), [&] {
@@ -296,17 +301,18 @@ struct Kernels {
     n = O::sel(x < F(0.0), I(4) - n, n);
     return {flip(y.hi, sign), flip(y.lo, sign), n};
   }
-  VAMS_GM_INLINE static Reduced reduce(F x) {
+  VAMS_GM_INLINE static Reduced reduceFast(F x) {   // |x| <= kTrigFast
     F fn = fma(x, F(tab::k2oPi), F(kShift));
     I n = O::bits(fn);
     fn = fn - kShift;
     F a = fnma(fn, F(tab::kPio2_1), x);   // exact: a multiple of 2^-53 below 1
     F r = fnma(fn, F(tab::kPio2_2), a);
-    Reduced fast{r, fnma(fn, F(tab::kPio2_3), fnma(fn, F(tab::kPio2_2), a - r)), n};
-    return O::reduceRare(!(abs(x) <= F(kTrigFast)), fast, x);
+    return {r, fnma(fn, F(tab::kPio2_3), fnma(fn, F(tab::kPio2_2), a - r)), n};
   }
+  static M largeAngle(F x) { return !(abs(x) <= F(kTrigFast)); }   // or no number
+  VAMS_GM_INLINE static Reduced reduce(F x) { return O::reduceRare(largeAngle(x), reduceFast(x), x); }
   // sin(r + rl + n pi / 2)
-  VAMS_GM_INLINE static F sinCos(F x, const Reduced& q, I n) {
+  VAMS_GM_INLINE static F sinCos(const Reduced& q, I n) {
     using tab::kCosP;
     using tab::kSinP;
     F r = q.r, z = r * r, z2 = z * z, w = fnma(F(0.5), z, F(1.0));
@@ -317,19 +323,20 @@ struct Kernels {
     // sin: r + (r z p + rl w);  cos: w + ((1 - w) - z / 2 + z z p - r rl)
     F base = O::sel(c, w, r), rest = O::sel(c, fnma(r, q.rl, fnma(F(0.5), z, 1.0 - w)), q.rl * w);
     F y = base + fma(z * O::sel(c, z, r), p, rest);
-    return O::sel(abs(x) < F(kInf), flip(y, (n >> 1) << 63), nan());
+    return flip(y, (n >> 1) << 63);
   }
-  static F sin(F x) {
-    Reduced q = reduce(x);
-    return O::sel(abs(x) < F(0x1p-27), x, sinCos(x, q, q.n));
-  }
-  static F cos(F x) {
-    Reduced q = reduce(x);
-    return sinCos(x, q, q.n + I(1));
-  }
-  static F tan(F x) {   // with t = tan(r / 2): 2 t / (1 - t^2), or minus its inverse
+  static F unlessInf(F x, F y) { return O::sel(abs(x) < F(kInf), y, nan()); }   // or NaN
+  static F unlessTiny(F x, F y) { return O::sel(abs(x) < F(0x1p-27), x, y); }
+  VAMS_GM_INLINE static F sinOf(F x, const Reduced& q) { return unlessTiny(x, sinCos(q, q.n)); }
+  VAMS_GM_INLINE static F cosOf(F, const Reduced& q) { return sinCos(q, q.n + I(1)); }
+  static F sinFull(F x) { return unlessInf(x, sinOf(x, reduce(x))); }
+  static F cosFull(F x) { return unlessInf(x, cosOf(x, reduce(x))); }
+  static F tanFull(F x) { return unlessInf(x, tanOf(x, reduce(x))); }
+  static F sin(F x) { return O::several() ? O::rareLanes(largeAngle(x), sinOf(x, reduceFast(x)), "sin_full", &sinFull, x) : sinFull(x); }
+  static F cos(F x) { return O::several() ? O::rareLanes(largeAngle(x), cosOf(x, reduceFast(x)), "cos_full", &cosFull, x) : cosFull(x); }
+  static F tan(F x) { return O::several() ? O::rareLanes(largeAngle(x), tanOf(x, reduceFast(x)), "tan_full", &tanFull, x) : tanFull(x); }
+  VAMS_GM_INLINE static F tanOf(F x, const Reduced& q) {   // with t = tan(r / 2): 2 t / (1 - t^2), or minus its inverse
     using tab::kTanP;
-    Reduced q = reduce(x);
     F h = 0.5 * q.r, z = h * h, z2 = z * z, z4 = z2 * z2;
     F a = fma(z2, fma(z, F(kTanP[3]), F(kTanP[2])), fma(z, F(kTanP[1]), F(kTanP[0])));
     F b = fma(z4, F(kTanP[8]), fma(z2, fma(z, F(kTanP[7]), F(kTanP[6])), fma(z, F(kTanP[5]), F(kTanP[4]))));
@@ -340,8 +347,7 @@ struct Kernels {
     F d = 1.0 - sq, dl = fnma(n, t.lo, ((1.0 - d) - sq) - mulErr(t.hi, t.hi, sq));
     M inv = O::odd(q.n);
     DD y = quotient(O::sel(inv, -d, n), O::sel(inv, -dl, nl), O::sel(inv, n, d), O::sel(inv, nl, dl));
-    F v = O::sel(abs(x) < F(kInf), y.hi + y.lo, nan());
-    return O::sel(abs(x) < F(0x1p-27), x, v);
+    return unlessTiny(x, y.hi + y.lo);
   }
 
   // ---- asin, acos ----

@@ -40,55 +40,52 @@ An exp or pow that underflows to 0 starts from an exact 0: the CPU's microcode a
 diode evaluation (`exp(-(vd + bv) / vt)`).
 
 **Error** (`gm_ulp`, 1,000,000 points per range, 40 ranges, against 113-bit libquadmath; largest error in ulp of the
-result): exp 0.54 (0.75 for subnormal results), expm1 0.71, log 0.61, log10 0.61, log1p 0.61, pow 0.55 (0.76 near the ends
+result): exp 0.54 (0.75 for subnormal results), expm1 0.77, log 0.61, log10 0.61, log1p 0.61, pow 0.55 (0.76 near the ends
 of the range), sin 0.78, cos 0.77, tan 0.76, asin 0.63, acos 0.61, atan 0.63, atan2 0.80, sinh 0.63, cosh 0.55, tanh 0.61,
 asinh 0.61, acosh 0.60, atanh 0.61, hypot 0.51 (0.63 for subnormal results). Largest seen, not proven bounds. fmod is exact. Special
 values: C99 annex F; a NaN result is always 0x7ff8000000000000. glibc's libmvec allows 4 ulp.
 
-**Speed**, ns per call, glibc 2.39 / own, one run each of `vamsc-gm --bench` and of the same loops over glibc and libmvec,
-one after the other at load 2 to 4 (another run differs by up to a fifth):
+**Speed.** The machine is shared, and two runs differ by a fifth or more. So two versions run in turns in one process, slices of
+microseconds, and the figure is the median of the ratios of neighbours (`tools/gm/ab_kernels.c` for kernels). One library against
+itself gives 0.996 to 1.004. Function calls, own time / the C library's (glibc 2.39 and its libmvec), best twentieth of 6,000 slices:
 
-| | scalar | 4 lanes (AVX2 / own) | 8 lanes (AVX-512 / own) |
+| | scalar | scalar, each call waiting for the last | 4 lanes | 8 lanes | 8 lanes, ns, own / libmvec |
+|---|---|---|---|---|---|
+| exp | 0.67 | 1.05 | 0.72 to 1.08 | 0.66 to 0.99 | 0.65 / 0.96 |
+| log | 1.11 | 1.10 | 0.95 | 0.96 | 0.97 / 0.99 |
+| log10 | 0.66 | 0.84 | 0.99 | 1.27 | 1.24 / 0.95 |
+| pow | 0.91 | 0.97 | 0.67 | 0.76 | 1.95 / 2.61 |
+| sin | 0.60 | 0.77 | 1.12 | 1.12 | 0.72 / 0.63 |
+| cos | 0.63 | 0.76 | 1.07 | 1.11 | 0.91 / 0.82 |
+| tan | 0.96 to 1.45 | 1.07 | 1.63 | 1.57 | 2.22 / 1.37 |
+| atan | 0.89 | 0.85 | 0.84 | 0.84 | 1.38 / 1.61 |
+| sinh | 0.53 | 0.51 | 1.28 | 1.23 | 1.73 / 1.41 |
+| tanh | 0.77 | 0.73 | 1.26 | 1.04 | 2.54 / 2.42 |
+| hypot | 1.5 | 1.05 | 1.36 | 2.22 | 1.56 / 0.57 |
+
+Slower than libmvec per call: sin, cos, sinh, tanh, log10 by up to a quarter, tan and hypot by more. libmvec allows itself 4 ulp; `tan` here
+divides once with a corrected quotient (a 512-bit division alone is 16 cycles, about 1 ns per lane), `hypot` corrects its root. Replacing the division
+by Newton steps would make the scalar tan slower, since every form must do the same arithmetic. Not done.
+
+How several lanes treat special cases: `pow`, `sin`, `cos`, `tan` compute the ordinary arguments in line and, if any lane has another one, call the
+whole function once for those lanes (`rareLanes`; `pow`: base not normal and positive, or a result out of the normal range; the others: beyond 2^30).
+That took pow from 2.88 to 1.95 ns. A batch in which some lane always has a base of 0 pays for both. `exp` keeps its selects: compact models
+underflow it at every evaluation.
+
+Kernels against the ones before this branch (8681f1a, contraction and libm), time now / before, 2,500 slices, bias in +-0.5 V:
+
+| | eval_nodes | eval_nodes_resist | eval_nodes_batch |
 |---|---|---|---|
-| exp | 3.65 / 3.55 | 0.90 / 0.93 | 0.72 / 0.62 |
-| log | 3.38 / 4.63 | 1.26 / 1.69 | 0.96 / 0.92 |
-| log10 | 7.29 / 5.07 | 1.50 / 1.81 | 0.75 / 1.02 |
-| pow | 11.2 / 11.5 | 4.70 / 5.65 | 2.79 / 3.80 |
-| sin | 6.35 / 6.72 | 1.02 / 1.37 | 0.73 / 1.02 |
-| cos | 6.84 / 6.70 | 1.04 / 1.33 | 0.74 / 1.01 |
-| tan | 7.10 / 12.2 | 1.08 / 2.53 | 0.91 / 2.21 |
-| asin | 4.86 / 9.85 | 1.58 / 1.46 | 1.29 / 1.18 |
-| acos | 5.29 / 6.03 | 1.73 / 1.64 | 1.19 / 1.33 |
-| atan | 5.43 / 5.72 | 1.62 / 1.67 | 1.08 / 1.08 |
-| atan2 | 18.0 / 11.0 | 1.92 / 3.60 | 1.45 / 2.35 |
-| sinh | 12.4 / 6.57 | 1.49 / 2.23 | 1.03 / 1.37 |
-| cosh | 5.97 / 5.29 | 1.78 / 1.84 | 0.79 / 1.06 |
-| tanh | 11.6 / 10.1 | 2.64 / 2.95 | 1.59 / 1.81 |
-| asinh | 9.13 / 13.5 | 5.77 / 4.25 | 2.24 / 2.65 |
-| acosh | 7.53 / 11.8 | 5.28 / 3.78 | 2.10 / 2.41 |
-| atanh | 13.4 / 9.45 | 4.47 / 3.11 | 1.40 / 2.30 |
-| log1p | 7.17 / 6.94 | 1.99 / 2.03 | 0.95 / 1.19 |
-| expm1 | 6.34 / 5.30 | 1.25 / 1.94 | 0.79 / 1.12 |
-| hypot | 4.48 / 8.97 | 0.84 / 1.48 | 0.47 / 1.19 |
-| fmod | 4.35 / 4.42 | no libmvec version / 1.04 | none / 0.87 |
+| gpu_diode (exp, pow) | 0.91 | 0.85 | 0.43 |
+| gpu_mos (ln, exp, pow, log, sqrt) | 0.75 | 0.99 | 0.77 |
+| mosp60 | 0.91 | 0.93 | 0.87 |
+| big25 | 0.97 | 0.97 | 0.93 |
+| gpu_loop (a Newton loop with exp) | 0.99 | 0.99 | 0.50 |
+| a loop of `pow` | 0.90 | 0.90 | 0.17 |
+| tests/backend/simt_loops.va | 0.96 | 0.98 | 0.74 |
 
-**Not reached: "not slower than glibc and libmvec" per call.** At 8 lanes only exp, log, asin and atan are as fast; pow, sin
-and cos take 1.35 to 1.4 times libmvec's time, tan and hypot about 2.5 times. Scalar log, tan, asin, asinh, acosh and
-hypot are slower than glibc (1.4 to 2 times). The price of an error five times smaller and of one result at every width.
-In a kernel most of it comes back, since the inlined function spills no registers around a call:
-
-| ns per instance, before (8681f1a) / now | eval_nodes | eval_nodes_batch |
-|---|---|---|
-| gpu_diode (exp, pow) | 33.9 / 34.7 | 21.2 / 8.5 |
-| gpu_mos (ln, exp, pow, log, sqrt) | 143 / 105 | 44.7 / 31.4 |
-| mosp60 | 1089 / 1078 | 285 / 245 |
-| a loop of `pow` (the slow case of backend-perf.md M8) | 164 / 149 | 230 / 30.6 |
-| gpu_loop (a Newton loop with exp) | 326 / 351 (slower) | 143 / 78 |
-| tests/backend/simt_loops.va | 716 / 701 | 567 / 545 |
-| big25 | 1900 / 1910 | 355 to 373 / 364 to 394 (slower) |
-
-(256 instances, random bias in +-1 V, best of 1500 rounds; "before" is a Release build, "now" the dev build: the
-kernels are LLVM's work in both.) An integer `%` by a literal is now an integer remainder.
+(The first report of this branch had big25's batch 3 to 9 % slower and the Newton loop 8 %. Measured in turns it was 1.6 to 2 % and 3 to 4 %; the
+shorter chain of `exp` and the new `pow` removed both.) An integer `%` by a literal is now an integer remainder.
 
 Compile time, the 8-lane functions being compiled in every module that uses them (`--emit=shared -j1 --no-cache`, CPU
 seconds, Release before / dev build after, on a loaded machine): big25 1.46 / 1.54, ladder200 2.2 / 2.4, many100 (100

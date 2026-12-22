@@ -61,6 +61,11 @@ struct Native {
   using K = vams::gm::Kernels<Native>;
   static K::Reduced reduceRare(M large, const K::Reduced& fast, F x) { return __builtin_expect(large, 0) ? K::reduceLarge(x) : fast; }
   static bool branches() { return true; }
+  static bool several() { return false; }
+  template <class... A>
+  static F rareLanes(M, F fast, const char*, F (*)(A...), A...) {   // of several lanes only
+    return fast;
+  }
   template <class... A>
   __attribute__((noinline, cold)) static F outOfLine(const char*, F (*f)(A...), A... a) { return f(a...); }
   template <class A, class B>

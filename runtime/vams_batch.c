@@ -93,7 +93,7 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
         for (uint64_t c = 0; c < L; ++c) lim_prev[c * GROUP + l] = e->lim_prev ? e->lim_prev[c] : 0.0;
       }
     }
-    k->group(count, stride, V + from, P + from, cache, temperature, abstime, RES + from, CHG + from, JR + from, JQ + from, prev + from, next + from, GROUP, step->analysis,
+    k->group(count, stride, V + from, P + from, cache, temperature, abstime, RES + from, CHG + from, JR + from, JQ + from, prev + from, next + from, GROUP, n, step->analysis,
              step->initial_step != 0, step->final_step != 0, initial != 0, (uint32_t)step->iteration, lim_flags, simparam, mfactor, given, ports, lim_prev, lim_next, rhs, rhs_q, noise,
              ac, bound, mode, status);
     for (uint64_t l = 0; l < count; ++l) {

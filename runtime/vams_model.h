@@ -61,7 +61,7 @@
  * eval_nodes_resist() computes RES and JR only, and none of the work that only CHG and
  * JQ need: what a DC iteration asks for.
  * eval_nodes_batch() is eval_nodes for n instances at once, with the struct-of-arrays
- * layout and the stride rule of eval_batch (below): element k of instance i of every
+ * layout and the stride rule of eval_batch (below; vams_batch_stride gives a good one): element k of instance i of every
  * array, RES, CHG, JR, JQ, prev and next included, is X[k * stride + i]. It returns the
  * OR of the instances' statuses. With VAMS_NODES_ONE_BY_ONE it evaluates one instance
  * after the other (the module has operators with a history, strings, files or random
@@ -608,6 +608,14 @@ typedef struct vams_model {
   /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam ("iteration" is a field there). Null without --gpu. */
   const char* const* simparams;
 } vams_model;
+
+/* A good stride for the arrays of a batch of n instances: at least n rounded up to whole vectors, as
+ * eval_nodes_batch asks, and no multiple of 256. Columns 2 or 4 KiB apart share the sets of the first
+ * cache and look alike to its load and store queues: 5 to 45 % slower where it was measured. */
+static inline uint64_t vams_batch_stride(uint64_t n, uint32_t vector_width) {
+  const uint64_t w = vector_width > 8u ? vector_width : 8u, s = (n + w - 1u) / w * w;
+  return s != 0u && s % 256u == 0u ? s + w : s;
+}
 
 static inline int vams_contract_compatible(const vams_model* m) {
   const char *a = m->abi_version >= 5u ? m->version : 0, *b = VAMS_CONTRACT_VERSION;

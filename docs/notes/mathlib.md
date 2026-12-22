@@ -148,3 +148,44 @@ ns per instance, 256 instances, 8 lanes, before / now (the same compiler with `V
 
 Some 50 ns per instance go into the environments: every one is its own set of small arrays in memory, and so is each context. A host that lays out
 arrays per batch would save that; the contract has no such call yet (`vams_lane_env` is the layout it would take).
+
+## Audit of the emitted CPU code
+
+Looked at: machine code of mos1, mos10, mosp60, big25, big100, ops (counts of spills, scalar operations, calls), then timed in turns
+(`tools/gm/ab_kernels.c`). What was wrong, and what it cost:
+
+| Found | Now | Measured |
+|---|---|---|
+| 64-byte spills on a stack aligned to 16: each of the thousands of spills and reloads touched two cache lines. LLVM learns of the slots after it gave up the frame pointer that aligning needs | functions on vectors wider than 16 bytes get `stackrealign` (`alignWideFrames`, llvm_compile.cpp) | mosp60, mos10, big25: batches 3 to 10 % faster |
+| 50 to 180 columns are more streams than a CPU prefetches; beyond L2 every group waited for memory | from 2 MiB of columns on, the loop prefetches four groups ahead what the kernel reads and writes (`prefetch.cpp`) | 100,000 instances: mosp60 864 -> 416 ns, mos10 259 -> 146, mos1 62 -> 55, gpu_mos 56 -> 41 |
+| Columns 2 or 4 KiB apart (a stride of 512, 1024, ...) share cache sets | `vams_batch_stride` (vams_model.h) for hosts | mosp60 at 1,024 instances: stride 1,024 460 ns, 1,032 317 ns; other models 0 to 17 % |
+| "Large body" (4,096 AMIR instructions) meant flattened circuits and hit compact models: no `eval_nodes_resist` of their own, no lanes on the control-flow path | only with more than 64 unknowns as well, or over 65,536 instructions | `eval_nodes_resist`: big25 0.52, big100 0.40 of the time; big25 with a `$finish`: batch 2,433 -> 663 ns. Compile time +10 to +170 % |
+| LLVM's loop vectoriser: a scalar copy of the kernel for the last instances, and no lanes for a kernel that llvm_split.cpp has cut | every control-flow batch through `wfv.cpp`; without loops all lanes run, so stores keep nothing | mos10 0.84, kflow 0.38, kprobe 0.55; the scalar copy (1,264 operations in mos10) is gone |
+| `eval_nodes_resist` did not use packs; and a long kernel with few packs was emitted level by level for nothing | packs in both, if there is one for every 200 instructions | resist: mosp60 0.78, gpu_mos 0.76; eval_nodes: big25 0.92, big100 0.73 |
+
+Not a loss, or not worth it:
+* **Spills** are half of a large kernel's instructions and stay. LLVM's other schedulers (`-pre-RA-sched=list-ilp`, `list-burr`, no machine scheduler)
+  spill up to a third less; the kernels ran within +-8 % of the same time, 3 % faster on average with `list-ilp`, for 7 % more compile time and a
+  process-wide option. Not taken.
+* **ops** is calls of the operators' run-time functions; nothing in it can go into lanes.
+* Emitting a pack's operands on demand in the order of the body: large kernels 20 % faster, small ones up to 37 % slower. The density rule gives the first without the second.
+
+Before (d39f5ae) / now, ns per instance of the batch, bias in +-0.5 V, one library after the other in turns, dev build, load 4 to 6:
+
+| | 256 instances | 100,000 instances | eval_nodes | eval_nodes_resist | compile, CPU s |
+|---|---|---|---|---|---|
+| mos1 | 31.7 / 28.7 | 168 / 105 | 0.99 | 1.00 | 0.16 / 0.17 |
+| mos10 | 219 / 186 | 400 / 308 | 1.00 | 1.00 | 0.88 / 0.73 |
+| mosp60 | 235 / 226 | 1,199 / 750 | 0.95 | 0.78 | 0.84 / 1.17 |
+| big25 | 370 / 308 | 1,353 / 1,022 | 0.86 | 0.52 | 1.08 / 1.83 |
+| big100 | not resolved (1,700 to 2,900 for each) | 5,731 / 3,637 | 0.67 | 0.40 | 5.2 / 5.8 |
+| gpu_mos | 32.1 / 33.3 | 105 / 81 | 0.99 | 0.76 | 0.15 / 0.16 |
+| gpu_diode | 8.9 / 8.2 | 12.0 / 12.2 | 1.00 | 1.00 | 0.07 / 0.08 |
+| kbjt (`$limit`, noise; no environments) | 177 / 20.9 | 400 / 31.0 | 0.99 | 0.99 | 0.26 / 0.35 |
+| big25 with a `$finish` | 2,433 / 663 | 4,274 / 999 | 1.04 | 0.68 | 1.04 / 2.84 |
+
+So that it stays: `tests/bench/ir` has mosp60 (an own resistive kernel, packs) and bjt (a batch in groups) as well; `tests/backend/llvm_batch_memory.va` checks
+the prefetches and the aligned frame.
+
+Next, by what the numbers say: a large batch spends its time on memory, and most of its columns are parameters and cached values that instances of one
+card share. The GPU kernels have a `card` map for that; `eval_nodes_batch` does not.

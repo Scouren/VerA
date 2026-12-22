@@ -1,14 +1,12 @@
-// The entry of a compiled digital design and its diagnostics. The functions generated
+// The kernel of a compiled digital design, made from its image, and its diagnostics (its entry:
+// vams_dig_program.cpp). The functions generated
 // code calls (`vd_*`) are the kernel's (src/dig/compiled.cpp).
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
-#include <dlfcn.h>
-#include <pthread.h>
 
 #include "vams_dig.h"
-#include "vams_model.h"
 
 namespace vams::dig {
 
@@ -95,7 +93,6 @@ std::string renderSorted(std::vector<CompiledDiag> ds) {
   return err;
 }
 
-namespace {
 std::string renderAll(const ProgramKernel& k) {
   const ProgramInfo& info = k.info;
   if (info.mixed) return info.prefix + renderSorted(k.diagList->diags);
@@ -126,9 +123,11 @@ std::string renderAll(const ProgramKernel& k) {
   }
   return err;
 }
-}  // namespace
-
 ProgramKernel* makeKernel(const vd_program* program) {
+  if (program->layout != programLayout()) {   // (linked statically it does not get here: ProgramAbi)
+    std::fputs("vamsc program: compiled for another version of the run-time library (libvamsdig): build both with one vamsc\n", stderr);
+    return nullptr;
+  }
   auto* k = new ProgramKernel;
   if (!readImage(program->image, program->imageSize, *k, k->info)) {
     delete k;
@@ -140,107 +139,3 @@ ProgramKernel* makeKernel(const vd_program* program) {
 }
 
 }  // namespace vams::dig
-
-using namespace vams;
-using namespace vams::dig;
-
-namespace {
-// `./design --device=lib:PATH`: the run through the digital model (vams_digital) of a
-// shared library built from the same source (`vamsc --emit=shared`), driven through the
-// device contract only, as a host drives it: create, next_time / run_until until nothing
-// is pending or $finish, transcript, diagnostics. The program's own image gives what the
-// compiler printed (`prefix`). Only the digital half of a split Verilog-AMS design (a
-// Verilog design's library reports its run's diagnostics apart from the compiler's).
-int runThroughLibrary(const ProgramKernel& k, const std::string& spec) {
-  auto fail = [&](const std::string& why) {
-    std::fprintf(stderr, "vamsc program: --device=%s: %s\n", spec.c_str(), why.c_str());
-    return 70;
-  };
-  if (!k.info.mixed) return fail("a Verilog design through a library device (--device) is not supported");
-  if (!spec.starts_with("lib:")) return fail("expected lib:PATH (a digital design has no OSDI library)");
-  std::string path = spec.substr(4);
-  if (path.find('/') == std::string::npos) path = "./" + path;
-  void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!h) return fail(dlerror());
-  auto* models = static_cast<const vams_model* const*>(dlsym(h, "vams_models"));
-  auto* count = static_cast<const uint32_t*>(dlsym(h, "vams_model_count"));
-  if (!models || !count) return fail("no vams_models table (not a library built by vamsc --emit=shared)");
-  if (k.design.topScopes.empty()) return fail("the design has no top-level module");
-  std::string top(k.symText(k.design.scopes[k.design.topScopes[0]].moduleName));
-  for (uint32_t i = 0; i < *count; ++i) {
-    const vams_model* m = models[i];
-    if (top != m->name) continue;
-    if (!vams_contract_compatible(m)) return fail(std::string("the library's model `") + m->name + "` has another contract version; this program expects " + VAMS_CONTRACT_VERSION);
-    const vams_digital* d = m->digital;
-    if (!d) return fail(std::string("the library's model `") + m->name + "` is not a digital model");
-    void* inst = d->create(d);
-    if (!inst) return fail("the library's design image is damaged");
-    for (uint64_t t = 0; d->next_time(inst, &t);) d->run_until(inst, t);
-    int status = d->finished(inst) == 3 ? 3 : 0;
-    std::fputs(d->transcript(inst), stdout);
-    std::fflush(stdout);
-    std::string err = k.info.prefix + d->diagnostics(inst);
-    d->destroy(inst);   // flushes the files
-    std::fputs(err.c_str(), stderr);
-    std::fflush(stderr);
-    return status;
-  }
-  return fail("the library has no model `" + top + "`");
-}
-
-struct MainJob {
-  const vd_program* program;
-  int argc;
-  char** argv;
-  int status = 0;
-};
-
-int runProgram(const vd_program* program, int argc, char** argv) {
-  ProgramKernel* k = makeKernel(program);
-  if (!k) {
-    std::fputs("vamsc program: the design image is damaged\n", stderr);
-    return 70;
-  }
-  std::string device;
-  for (int i = 1; i < argc; ++i)
-    if (argv[i][0] == '+') k->plusargs.push_back(argv[i] + 1);
-    else if (std::strncmp(argv[i], "--device=", 9) == 0) device = argv[i] + 9;
-  if (!device.empty()) {
-    int status = runThroughLibrary(*k, device);
-    delete k;
-    return status;
-  }
-  if (k->info.mixed) k->reportElaboration();
-  int status = k->run();
-  // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.
-  std::fputs(k->out.c_str(), stdout);
-  std::fflush(stdout);
-  std::string err = renderAll(*k);
-  std::fputs(err.c_str(), stderr);
-  std::fflush(stderr);
-  delete k;
-  return status;
-}
-}  // namespace
-
-extern "C" {
-
-// Recursive automatic functions and tasks recurse on the C stack (one kernel frame per
-// call), so the run gets a stack of its own, as `vamsc --run` does (src/run/digital_run.cpp).
-int vams_dig_main(const vd_program* program, int argc, char** argv) {
-  MainJob job{program, argc, argv};
-  pthread_attr_t attr;
-  pthread_t thread;
-  bool ok = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
-            pthread_create(&thread, &attr, [](void* p) -> void* {
-              auto& j = *static_cast<MainJob*>(p);
-              j.status = runProgram(j.program, j.argc, j.argv);
-              return nullptr;
-            }, &job) == 0;
-  pthread_attr_destroy(&attr);
-  if (!ok) return runProgram(program, argc, argv);
-  pthread_join(thread, nullptr);
-  return job.status;
-}
-
-}  // extern "C"

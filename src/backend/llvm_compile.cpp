@@ -100,7 +100,54 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
   return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
 }
 
+// LLVM 18 selects a masked vpternlog with its constant inverted for
+//   select(m, (a & ~C) | (b & C), a)      (or with the arms the other way round)
+// over 32- and 64-bit elements and a constant C, when the target has AVX-512: wrong bits, no
+// diagnostic (found by tools/digital_fuzz.py; llc -mcpu=x86-64-v4 on those four
+// instructions shows it). The same value as a ^ select(m, (a ^ b) & C, 0) is compiled right.
+void avoidMaskedMerge(LLVMModuleRef mod) {
+  auto operandOf = [](LLVMValueRef v, LLVMOpcode op, unsigned i) -> LLVMValueRef {
+    return LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == op ? LLVMGetOperand(v, i) : nullptr;
+  };
+  auto opposite = [](LLVMValueRef c, LLVMValueRef d) {
+    LLVMTypeRef ty = LLVMTypeOf(c);
+    if (!LLVMIsAConstant(c) || !LLVMIsAConstant(d)) return false;
+    for (unsigned i = 0; i < LLVMGetVectorSize(ty); ++i) {
+      LLVMValueRef x = LLVMGetAggregateElement(c, i), y = LLVMGetAggregateElement(d, i);
+      if (!x || !y || !LLVMIsAConstantInt(x) || !LLVMIsAConstantInt(y)) return false;
+      const unsigned w = LLVMGetIntTypeWidth(LLVMGetElementType(ty));
+      const unsigned long long all = w >= 64 ? ~0ull : (1ull << w) - 1;
+      if (((LLVMConstIntGetZExtValue(x) ^ LLVMConstIntGetZExtValue(y)) & all) != all) return false;
+    }
+    return true;
+  };
+  std::vector<LLVMValueRef> selects;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+    for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b; b = LLVMGetNextBasicBlock(b))
+      for (LLVMValueRef v = LLVMGetFirstInstruction(b); v; v = LLVMGetNextInstruction(v))
+        if (LLVMGetInstructionOpcode(v) == LLVMSelect && LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMVectorTypeKind && LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMIntegerTypeKind)
+          selects.push_back(v);
+  if (selects.empty()) return;
+  LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(mod));
+  for (LLVMValueRef v : selects)
+    for (unsigned arm = 1; arm <= 2; ++arm) {
+      LLVMValueRef merged = LLVMGetOperand(v, arm), a = LLVMGetOperand(v, 3 - arm);
+      LLVMValueRef x = operandOf(merged, LLVMOr, 0), y = operandOf(merged, LLVMOr, 1);
+      if (!x) continue;
+      if (operandOf(x, LLVMAnd, 0) != a) std::swap(x, y);
+      if (operandOf(x, LLVMAnd, 0) != a || !operandOf(y, LLVMAnd, 0) || !opposite(LLVMGetOperand(x, 1), LLVMGetOperand(y, 1))) continue;
+      LLVMPositionBuilderBefore(b, v);
+      LLVMValueRef bits = LLVMBuildAnd(b, LLVMBuildXor(b, a, LLVMGetOperand(y, 0), ""), LLVMGetOperand(y, 1), ""), none = LLVMConstNull(LLVMTypeOf(v));
+      LLVMValueRef r = LLVMBuildXor(b, a, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? bits : none, arm == 1 ? none : bits, ""), "");
+      LLVMReplaceAllUsesWith(v, r);
+      LLVMInstructionEraseFromParent(v);
+      break;
+    }
+  LLVMDisposeBuilder(b);
+}
+
 std::string emitObject(LLVMModuleRef mod, LLVMTargetMachineRef tm, std::string& error) {
+  avoidMaskedMerge(mod);
   LLVMMemoryBufferRef buffer = nullptr;
   char* message = nullptr;
   if (LLVMTargetMachineEmitToMemoryBuffer(tm, mod, LLVMObjectFile, &message, &buffer)) {
@@ -221,6 +268,28 @@ struct UnitRecord {
   }
 };
 
+// Functions that work on vectors wider than the 16 bytes a call keeps the stack aligned to: aligned
+// from the start. LLVM finds out about the slots of spilled vectors in register allocation, too late to
+// reserve the frame pointer that aligning takes, and then every spill and reload of 64 bytes touched two
+// cache lines (docs/notes/mathlib.md).
+void alignWideFrames(Unit& x) {
+  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
+    size_t length = 0;
+    const char* name = LLVMGetValueName2(f, &length);
+    if (std::string_view(name, length).starts_with("vamsc_")) continue;   // the math library: small, called often, and spills around rare lanes only
+    bool wide = false;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb && !wide; bb = LLVMGetNextBasicBlock(bb))
+      for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in && !wide; in = LLVMGetNextInstruction(in)) {
+        LLVMTypeRef t = LLVMTypeOf(in);
+        if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) continue;
+        LLVMTypeRef e = LLVMGetElementType(t);
+        const unsigned bits = LLVMGetTypeKind(e) == LLVMDoubleTypeKind ? 64 : LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 0;
+        wide = LLVMGetVectorSize(t) * bits > 128;
+      }
+    if (wide) x.attr(f, "stackrealign", "");
+  }
+}
+
 }  // namespace
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
@@ -259,6 +328,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     return true;
   };
   limitMathInlining(x);
+  if (!std::getenv("VAMSC_NO_REALIGN")) alignWideFrames(x);   // measurement switch
   if (dump == IrDump::Emitted) print();
   const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
 

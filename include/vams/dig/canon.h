@@ -11,6 +11,44 @@
 
 namespace vams::dig {
 
+// The element a list of constant indices selects of declaration o: false when some index varies;
+// kNone32 - 1 when it selects none.
+inline bool constantElement(const Kernel& k, uint32_t o, uint32_t list, uint32_t& elem) {
+  for (uint32_t i = 0; i < k.extra[list]; ++i) {
+    uint32_t e = k.extra[list + 1 + i];
+    while (k.exprs[e].op == EOp::Resize) e = k.exprs[e].a;
+    if (k.exprs[e].op != EOp::Const) return false;
+  }
+  if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;
+  return true;
+}
+// What expression `id` reads: read(object, element), the element kNone32 when some index varies;
+// call(expression) for a function or a system function.
+template <class Read, class Call>
+void eachRead(const Kernel& k, uint32_t id, Read&& read, Call&& call) {
+  const Expr& e = k.exprs[id];
+  auto list = [&](uint32_t at) {
+    for (uint32_t i = 0; i < k.extra[at]; ++i) eachRead(k, k.extra[at + 1 + i], read, call);
+  };
+  switch (e.op) {
+    case EOp::Const: case EOp::RealConst: case EOp::Scope: case EOp::Empty: return;
+    case EOp::Read: read(k.rep(e.a), 0u); return;
+    case EOp::ReadElem: {
+      uint32_t elem;
+      if (!constantElement(k, k.rep(e.a), e.b, elem)) read(k.rep(e.a), kNone32);
+      else if (elem != kNone32 - 1) read(k.rep(e.a), elem);
+      return list(e.b);
+    }
+    case EOp::Concat: return list(e.a);
+    case EOp::Call: case EOp::SysCall: call(e); return list(e.b);
+    case EOp::Repl: return eachRead(k, e.b, read, call);
+    case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
+    case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return eachRead(k, e.a, read, call);
+    case EOp::Cond: eachRead(k, e.c, read, call); [[fallthrough]];
+    default: eachRead(k, e.a, read, call), eachRead(k, e.b, read, call);
+  }
+}
+
 // The instances of a module are bound into codes and expressions of their own, identical up to
 // the ids they use. Canon writes everything the generator reads of a body (or of an
 // expression function) as a key, every id renamed by its first appearance (objects after
@@ -20,6 +58,7 @@ namespace vams::dig {
 struct Canon {
   const Kernel& img;
   bool slots = true;   // the key says which objects have static storage (the code generator); the plan is made before storage
+  const std::vector<uint8_t>* marks = nullptr;   // per object: what else the generator distinguishes
   std::string key;
   std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
   std::unordered_map<uint32_t, uint32_t> objN, lvalN, exprN, scopeN, routineN;
@@ -48,6 +87,7 @@ struct Canon {
     u32(static_cast<uint32_t>(d.dims.size()));
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
     u32(slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
+    if (marks && o < marks->size()) u32((*marks)[o]);
   }
   void scope(uint32_t sc) {
     uint32_t n;

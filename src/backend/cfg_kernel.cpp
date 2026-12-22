@@ -902,13 +902,13 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
   t.resist.assign(N, 0);
   t.react.assign(N, 0);
-  // (row, col) -> entry, built as a map and sorted at the end.
+  // (row, col) -> entry, found by hash and sorted at the end.
   std::vector<NodeForm::Entry> entries;
+  std::unordered_map<uint64_t, uint32_t> entryAt;
   auto entry = [&](uint32_t row, uint32_t col) -> NodeForm::Entry& {
-    for (NodeForm::Entry& e : entries)
-      if (e.row == row && e.col == col) return e;
-    entries.push_back(NodeForm::Entry{row, col, false, false, BindingTime::Const, BindingTime::Const});
-    return entries.back();
+    auto [it, fresh] = entryAt.try_emplace(uint64_t(row) << 32 | col, static_cast<uint32_t>(entries.size()));
+    if (fresh) entries.push_back(NodeForm::Entry{row, col, false, false, BindingTime::Const, BindingTime::Const});
+    return entries[it->second];
   };
   auto resist = [&](uint32_t row, uint32_t col, BindingTime time) {
     NodeForm::Entry& e = entry(row, col);
@@ -4357,6 +4357,8 @@ std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings,
   return cfgLanes(m, deps, t, skipSysTasks) ? "  batch: one instance per SIMD lane (eval_nodes_batch: the node form inlined into a vectorised loop over the instances)\n"
                                             : "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
 }
+
+NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings) { return cfgNodeTable(m, CfgDeps(m, true), strings); }
 
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings) {
   CfgDeps deps(m, true);

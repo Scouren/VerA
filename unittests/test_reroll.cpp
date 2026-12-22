@@ -1,0 +1,196 @@
+// Repeated instances share one kernel (src/backend/reroll.h): the kernels over tables give the
+// bits of the straight-line ones (VAMSC_REROLL=0), at every vector width.
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <random>
+
+#include "../runtime/vams_model.h"
+#include "helpers.h"
+
+using namespace vams;
+
+namespace {
+const std::string kHead =
+    "nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\nnature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\n"
+    "discipline electrical; potential Voltage; flow Current; enddiscipline\n";
+// Two currents, a charge, an `if`: several values are shared by the contributions.
+const std::string kCell =
+    "module stage(a, b, c);\n  inout a, b, c; electrical a, b, c;\n  parameter real r = 1k from (0:inf), is = 1e-14 from [0:1), k = r / 500 from (0:inf) exclude 7;\n"
+    "  parameter integer m = 1 from [1:100];\n  real vd, id;\n"
+    "  analog begin\n    vd = V(a, b);\n    if (vd > 0.2) id = is * (exp(0.2 / $vt) - 1.0) + (vd - 0.2) * 1e-3;\n    else id = is * (exp(vd / $vt) - 1.0);\n"
+    "    I(a, b) <+ m * id + V(a, b) / r;\n    I(b, c) <+ k * id * V(c) + ddt(1p * vd * vd);\n    I(c) <+ ddt(k * 1f * V(c));\n  end\nendmodule\n";
+const std::string kRes = "module res(p, n);\n  inout p, n; electrical p, n;\n  parameter real r = 1k;\n  analog I(p, n) <+ V(p, n) / r;\nendmodule\n";
+
+std::string num(int i) { return std::to_string(i); }
+
+// A chain of cells on one common node (a row of many terms), a resistor grid across it, one
+// odd cell, two cells in parallel, an open port, and currents whose constants differ.
+std::string chain(int n) {
+  std::string s = kHead + kCell + kRes + "module top(in, com);\n  inout in, com; electrical in, com;\n  parameter real rr = 2k;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  generate for (i = 0; i < " +
+                  num(n) + "; i = i + 1) begin : g\n    stage #(.r(rr + i), .m(1 + i % 3)) u(w[i], w[i + 1], com);\n    if (i % 4 == 1) res #(.r(100 * i)) q(w[i], com);\n"
+                  "    analog I(w[i]) <+ 1u * (i + 1) * V(w[i]) * V(w[i + 1]);\n  end endgenerate\n";
+  s += "  stage odd(in, w[0], in);\n  stage #(.is(0.0)) p1(in, com, w[3]);\n  stage #(.is(0.0)) p2(in, com, w[3]);\n  res open(in, );\n";
+  s += "  analog begin\n    I(in, w[" + num(n) + "]) <+ tanh(V(in)) * 1m + 1n * $abstime;\n    I(com) <+ 1n * V(com);\n  end\nendmodule\n";
+  return s;
+}
+// Every parameter depends on those above it, three levels deep.
+std::string tree() {
+  std::string s = kHead + kCell;
+  std::string below = "stage";
+  for (int d = 0; d < 3; ++d) {
+    std::string name = "h" + num(d);
+    s += "module " + name + "(a, b, c);\n  inout a, b, c; electrical a, b, c, m, n;\n  parameter real r = " + num(700 + d) + ";\n";
+    s += "  " + below + " #(.r(r * 1.5)) u0(a, m, c);\n  " + below + " #(.r(r + 3)) u1(m, n, c);\n  " + below + " u2(n, b, c);\n  " + below + " #(.r(r)) u3(b, a, c);\nendmodule\n";
+    below = name;
+  }
+  return s;
+}
+
+// Branch flows and ddt()s that are unknowns: voltage sources, inductors, a branch whose
+// current another instance and its own contribution read, beside cells that have none.
+std::string sources(int n) {
+  std::string s = kHead + kCell + kRes +
+                  "module vsrc(p, n);\n  inout p, n; electrical p, n;\n  parameter real dc = 1;\n  analog V(p, n) <+ dc + 0.1 * tanh(V(p));\nendmodule\n"
+                  "module coil(p, n);\n  inout p, n; electrical p, n;\n  parameter real l = 1u, r = 1;\n  analog V(p, n) <+ l * ddt(I(p, n)) + r * I(p, n);\nendmodule\n"
+                  "module mirror(p, n, o);\n  inout p, n, o; electrical p, n, o;\n  parameter real g = 3;\n  branch (p, n) s;\n  real i;\n"
+                  "  analog begin\n    V(s) <+ 0;\n    if (I(s) > 0) i = g * I(s);\n    else i = 0.5 * I(s) * I(s);\n    I(o) <+ i + V(o) * 1u;\n  end\nendmodule\n"
+                  "module self(p, n);\n  inout p, n; electrical p, n;\n  parameter real g = 2m;\n  analog I(p, n) <+ g * (V(p, n) - 10 * I(p, n)) + ddt(1p * V(p, n));\nendmodule\n"
+                  "module top(in, com);\n  inout in, com; electrical in, com;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  generate for (i = 0; i < " + num(n) +
+                  "; i = i + 1) begin : g\n    stage #(.r(900 + i)) u(w[i], w[i + 1], com);\n    if (i % 5 == 0) vsrc #(.dc(0.1 * i)) v(w[i], com);\n    if (i % 3 == 0) coil l(w[i + 1], in);\n"
+                  "    if (i % 4 == 0) mirror m(in, w[i], com);\n    if (i % 4 == 1) self f(w[i], com);\n    res q(w[i], w[i + 1]);\n  end endgenerate\n  analog V(in, com) <+ 0;\nendmodule\n";
+  return s;
+}
+
+struct Library {
+  std::string path;
+  void* handle = nullptr;
+  const vams_model* model = nullptr;
+  Library(const std::string& dir, const std::string& name, const std::string& source, std::vector<std::string> args, bool rolled) {
+    std::string src = dir + "/" + name + ".va";
+    std::ofstream(src) << source;
+    path = dir + "/" + name + (rolled ? ".rolled" : ".plain") + ".so";
+    args.insert(args.end(), {"--emit=shared", "-o", path, src});
+    setenv("VAMSC_REROLL", rolled ? "1" : "0", 1);
+    std::string out, err;
+    if (runCompiler(parseArgs(args).value(), out, err) != 0) std::fprintf(stderr, "%s\n", err.c_str());
+    unsetenv("VAMSC_REROLL");
+    handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return;
+    auto models = static_cast<const vams_model* const*>(dlsym(handle, "vams_models"));
+    const uint32_t count = *static_cast<const uint32_t*>(dlsym(handle, "vams_model_count"));
+    for (uint32_t i = 0; i < count; ++i)
+      if (!model || models[i]->num_nets > model->num_nets) model = models[i];
+  }
+  ~Library() {
+    if (handle) dlclose(handle);
+  }
+};
+
+using Vec = std::vector<double>;
+bool sameBits(const Vec& a, const Vec& b) {
+  for (size_t i = 0; i < a.size(); ++i)
+    if (std::memcmp(&a[i], &b[i], sizeof(double)) != 0 && !(std::isnan(a[i]) && std::isnan(b[i]))) {
+      std::fprintf(stderr, "element %zu: %.17g and %.17g\n", i, a[i], b[i]);
+      return false;
+    }
+  return true;
+}
+
+struct Outputs {
+  Vec RES, CHG, JR, JQ;
+  explicit Outputs(const vams_model& m, size_t n = 1) : RES(m.num_nodes * n, 9.0), CHG(m.num_nodes * n, 9.0), JR(m.num_jac_entries * n, 9.0), JQ(m.num_jac_entries * n, 9.0) {}
+  bool operator==(const Outputs& o) const { return sameBits(RES, o.RES) && sameBits(CHG, o.CHG) && sameBits(JR, o.JR) && sameBits(JQ, o.JQ); }
+};
+
+void compare(const std::string& name, const std::string& source, const std::vector<std::string>& args) {
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-reroll-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  {
+    Library plain(dir.string(), name, source, args, false), rolled(dir.string(), name, source, args, true);
+    CHECK(plain.model && rolled.model);
+    if (!plain.model || !rolled.model) return;
+    const vams_model &p = *plain.model, &r = *rolled.model;
+    CHECK(fs::file_size(rolled.path) < fs::file_size(plain.path));   // it was re-rolled
+    CHECK(p.num_nodes == r.num_nodes && p.num_jac_entries == r.num_jac_entries && std::memcmp(p.jac_entries, r.jac_entries, p.num_jac_entries * sizeof *p.jac_entries) == 0);
+    std::mt19937 random(7);
+    auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(random); };
+    for (int point = 0; point < 12; ++point) {
+      const double t = point == 0 ? 300.15 : uniform(220, 420), now = point * 1e-9;
+      Vec V(p.num_nodes), P(p.param_defaults, p.param_defaults + p.num_params), pc(p.num_cache + 1), rc(r.num_cache + 1);
+      for (double& v : V) v = point == 0 ? 0.0 : uniform(-1.2, 1.2) * (point % 3 == 0 ? 1e-3 : 1.0);
+      if (p.param_setup) {   // a card: some values given, some of them refused
+        Vec in(P), pOut(P), rOut(P);
+        std::vector<uint8_t> given(p.num_params), pNo(p.num_params), rNo(p.num_params);
+        std::vector<const char*> none(p.num_params), text(p.num_params);
+        for (uint32_t i = 0; i < p.num_params; ++i) given[i] = uniform(0, 1) < 0.1 * point, in[i] = std::floor(P[i] * uniform(-0.2, 4) * 8) / 8;
+        for (uint32_t i = 0; i < p.num_params; ++i)
+          if (p.param_info[i].flags & VAMS_PARAM_INTEGER) in[i] = std::floor(in[i]);
+        CHECK_EQ(p.param_setup(in.data(), none.data(), given.data(), pOut.data(), text.data(), pNo.data()), 0u);
+        CHECK(r.param_setup != nullptr);
+        CHECK_EQ(r.param_setup(in.data(), none.data(), given.data(), rOut.data(), text.data(), rNo.data()), 0u);
+        CHECK(sameBits(pOut, rOut));
+        CHECK(pNo == rNo);
+        if (point % 2 == 0) P = pOut;
+      }
+      if (p.setup) p.setup(P.data(), t, pc.data());
+      if (r.setup) r.setup(P.data(), t, rc.data());
+      Outputs a(p), b(p), a2(p), b2(p);
+      vams_env pe{}, re{};
+      std::vector<uint8_t> pm(p.num_flows + 1, 7), rm(p.num_flows + 1, 7);
+      pe.flow_mode = pm.data(), re.flow_mode = rm.data();
+      p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(), nullptr, nullptr, &pe);
+      r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), nullptr, nullptr, &re);
+      CHECK(a == b);
+      CHECK(pm == rm);
+      p.eval_nodes_resist(V.data(), P.data(), pc.data(), t, now, a2.RES.data(), a2.JR.data(), nullptr, nullptr, nullptr);
+      r.eval_nodes_resist(V.data(), P.data(), rc.data(), t, now, b2.RES.data(), b2.JR.data(), nullptr, nullptr, nullptr);
+      CHECK(a2 == b2);
+      if (point % 4 != 1) continue;
+      const size_t W = r.vector_width, n = 3, stride = (n + W - 1) / W * W;
+      Vec bV(V.size() * stride), bP(P.size() * stride), bC(rc.size() * stride);
+      for (size_t i = 0; i < stride; ++i) {
+        for (size_t k = 0; k < V.size(); ++k) bV[k * stride + i] = V[k] * (1.0 + 0.1 * double(i));
+        for (size_t k = 0; k < P.size(); ++k) bP[k * stride + i] = P[k];
+        for (size_t k = 0; k < rc.size(); ++k) bC[k * stride + i] = rc[k];
+      }
+      Outputs all(r, stride);
+      r.eval_nodes_batch(n, stride, bV.data(), bP.data(), bC.data(), t, now, all.RES.data(), all.CHG.data(), all.JR.data(), all.JQ.data(), nullptr, nullptr, nullptr);
+      for (size_t i = 0; i < n; ++i) {
+        Vec one(V.size());
+        for (size_t k = 0; k < V.size(); ++k) one[k] = bV[k * stride + i];
+        Outputs want(r), got(r);
+        r.eval_nodes(one.data(), P.data(), rc.data(), t, now, want.RES.data(), want.CHG.data(), want.JR.data(), want.JQ.data(), nullptr, nullptr, nullptr);
+        for (size_t k = 0; k < got.RES.size(); ++k) got.RES[k] = all.RES[k * stride + i], got.CHG[k] = all.CHG[k * stride + i];
+        for (size_t k = 0; k < got.JR.size(); ++k) got.JR[k] = all.JR[k * stride + i], got.JQ[k] = all.JQ[k * stride + i];
+        CHECK(want == got);
+      }
+    }
+  }
+  fs::remove_all(dir);
+}
+}  // namespace
+
+TEST(rerolled_kernels_have_the_bits_of_the_straight_line_ones) {
+  compare("chain", chain(37), {});
+  compare("tree", tree(), {});
+  compare("sources", sources(40), {});
+  for (const char* width : {"2", "4", "8"}) compare("chain", chain(20), {std::string("--vector-width=") + width, "-O1"});
+  compare("chain", chain(20), {"--target-cpu=x86-64", "-O1"});
+  for (const char* width : {"2", "4"}) compare("sources", sources(20), {std::string("--vector-width=") + width, "-O1"});
+  compare("frozen", chain(20), {"--freeze-params", "-O1"});
+}
+TEST(rerolling_does_not_depend_on_where_a_tile_ends) {
+  for (const char* tile : {"1", "40", "100000"}) {
+    setenv("VAMSC_ROLL_TILE", tile, 1);
+    compare("chain", chain(24), {"-O1"});
+    compare("sources", sources(20), {"-O1"});
+    unsetenv("VAMSC_ROLL_TILE");
+  }
+}

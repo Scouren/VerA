@@ -622,7 +622,16 @@ class Flattener {
   std::string netName(uint32_t obj) const { return std::string(c.strings.str(netSym(obj))); }
   NetRef netRef(const Alias& t) const { return NetRef{netSym(t.obj), t.index}; }
   Symbol bitSym(const Alias& t) const {   // `net` or `net[index]` as one name
-    return t.index < 0 ? netSym(t.obj) : c.strings.intern(netName(t.obj) + "[" + std::to_string(t.index) + "]");
+    if (t.index < 0) return netSym(t.obj);
+    const Symbol bit = c.strings.intern(netName(t.obj) + "[" + std::to_string(t.index) + "]");
+    bits_[bit.v] = netRef(t);
+    return bit;
+  }
+  mutable std::unordered_map<uint32_t, NetRef> bits_;   // what bitSym() made a name for
+  // A net or a bit by the name bitSym() gives it.
+  void netNamed(Symbol s, uint32_t locTok) {
+    auto bit = bits_.find(s.v);
+    net(bit == bits_.end() ? NetRef{s, -1} : bit->second, locTok);
   }
 
   static Emit nameUnless(Symbol orig, Symbol s) { return s == orig ? Emit{} : Emit{Emit::Name, s, 0}; }
@@ -3102,6 +3111,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     top_ = top;
     topPath_ = d.scopes[top].path;
     netSyms_.clear();
+    bits_.clear();
     uint32_t moduleNode = d.scopes[top].defNode;
     // A first walk of the behaviour collects the contributions for the rules across
     // instances; its tokens are thrown away, and the second walk reports nothing again.
@@ -3202,7 +3212,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       name(iso.net, iso.loc);
       if (iso.replaced.valid()) {
         push(TK::Comma, iso.loc);
-        name(iso.replaced, iso.loc);
+        netNamed(iso.replaced, iso.loc);
       }
       push(TK::RParen, iso.loc);
       push(TK::Contrib, iso.loc);

@@ -147,15 +147,18 @@ void countIr(const std::string& ir, const std::string& prefix, Counts& counts) {
 }
 
 bool irCounts(const std::string& dir, Counts& counts) {
-  std::vector<fs::path> files;
-  for (const auto& entry : fs::directory_iterator(dir + "/ir")) files.push_back(entry.path());
-  std::ranges::sort(files);
-  for (const fs::path& path : files)
+  std::vector<std::pair<fs::path, std::string>> sources;
+  for (const auto& entry : fs::directory_iterator(dir + "/ir")) {
+    std::ifstream in(entry.path());
+    std::ostringstream text;
+    text << in.rdbuf();
+    sources.emplace_back(entry.path(), text.str());
+  }
+  sources.emplace_back("ladder200.va", ladderSource(200));   // a hierarchy: its instances share their kernels (src/backend/reroll.h)
+  std::ranges::sort(sources);
+  for (const auto& [path, text] : sources)
     for (const char* dump : {"llvm", "llvm-opt"}) {
-      std::ifstream in(path);
-      std::ostringstream text;
-      text << in.rdbuf();
-      Options o = optionsFor(path.filename().string(), text.str());
+      Options o = optionsFor(path.filename().string(), text);
       o.dump = dump;
       o.codegen.cpu = "x86-64-v3";   // the same code on every machine
       Compilation c(o);

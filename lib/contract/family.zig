@@ -105,13 +105,6 @@ pub const no_lane: u8 = std.math.maxInt(u8);
 pub const RefOptions = struct {
     /// The family's `collapse_applied` trait (see `family_fns`).
     collapse_applied: bool = false,
-    /// Per unknown, the unknown it merges into, or null: a device's
-    /// `collapse_full`, for a host whose card collapses every branch it
-    /// can, which gives the two equal values. A merged unknown shares its
-    /// root's lane, so a value carries one lane per root and its partial by
-    /// the root (and by the merged unknown) is the sum of both: the
-    /// reduced derivative basis `collapse_full` sizes. Empty: no merging.
-    merged: []const ?u8 = &.{},
 };
 
 /// `RefFamily`'s internal "not carried": `lane` normalized by `laneTable`.
@@ -159,7 +152,7 @@ pub fn checkFamily(comptime S: type) void {
 /// `gm`, so the family compiles for NVPTX and AMDGCN too.
 pub fn RefFamily(comptime L: type, comptime lane: anytype, comptime opts: RefOptions) type {
     comptime assert(@typeInfo(L) == .float);
-    return RefSparse(L, comptime laneTable(lane), opts);
+    return RefSparse(L, comptime laneTable(lane), opts.collapse_applied);
 }
 
 /// Value `a` of a `RefFamily` family as one column per unknown, `n` of them:
@@ -237,35 +230,11 @@ fn sqrtSlope(s: f64) f64 {
     return slope;
 }
 
-/// Mask `m` with every merged unknown in place of its root: the identity
-/// without merges. Linear in the merges, not in the unknowns, because `Of`
-/// calls it at every call site (see `Of`).
-fn remap(comptime M: type, comptime merges: []const [2]u32, comptime m: M) M {
-    var r = m;
-    for (merges) |pair| {
-        if ((m >> @intCast(pair[0])) & 1 != 0) r = (r & ~(@as(M, 1) << @intCast(pair[0]))) | (@as(M, 1) << @intCast(pair[1]));
-    }
-    return r;
-}
-
-/// `merged`'s pairs `{alias, root}`, an alias per pair.
-fn mergePairs(comptime merged: []const ?u8) []const [2]u32 {
-    var pairs: []const [2]u32 = &.{};
-    for (merged, 0..) |into, u| if (into) |root| {
-        assert(root < u);
-        assert(merged[root] == null);
-        pairs = pairs ++ .{[2]u32{ @intCast(u), root }};
-    };
-    return pairs;
-}
-
-fn RefSparse(comptime L: type, comptime lane: []const u32, comptime opts: RefOptions) type {
+fn RefSparse(comptime L: type, comptime lane: []const u32, comptime collapsed: bool) type {
     const M = MaskOf(lane.len);
-    const merges = comptime mergePairs(opts.merged);
-    comptime assert(opts.merged.len == 0 or opts.merged.len == lane.len);
     return struct {
         /// The family's `collapse_applied` trait (`RefOptions`).
-        pub const collapse_applied = opts.collapse_applied;
+        pub const collapse_applied = collapsed;
         /// One unknown's value: one operating point.
         pub const V = f64;
 
@@ -283,15 +252,14 @@ fn RefSparse(comptime L: type, comptime lane: []const u32, comptime opts: RefOpt
             return if (c.v != 0.0) a.to(r) else b.to(r);
         }
 
-        /// The unknowns `lane` carries, one bit each, merged unknowns at
-        /// their roots: computed once per family.
+        /// The unknowns `lane` carries, one bit each: computed once per family.
         const carried: M = blk: {
             @setEvalBranchQuota(10 * lane.len + 1000);
             var c: M = 0;
             for (lane, 0..) |l, u| if (l != lane_none) {
                 c |= @as(M, 1) << @intCast(u);
             };
-            break :blk remap(M, merges, c);
+            break :blk c;
         };
 
         /// The value type of mask `m`: it carries `m`'s lanes that `lane`
@@ -303,13 +271,7 @@ fn RefSparse(comptime L: type, comptime lane: []const u32, comptime opts: RefOpt
         /// device), not once per mask; the 64-step check loop it replaced was
         /// 39% of psp103's `eval` object build (23.4 -> 14.3 Gi).
         pub fn Of(comptime m: M) type {
-            return OfCarried((if (merges.len == 0) m else remap(M, merges, m)) & carried);
-        }
-
-        /// The lane unknown `u`'s partial is read from: its root's, or its own.
-        fn rootOf(comptime u: usize) usize {
-            for (merges) |pair| if (pair[0] == u) return pair[1];
-            return u;
+            return OfCarried(m & carried);
         }
 
         fn OfCarried(comptime m: M) type {
@@ -356,17 +318,16 @@ fn RefSparse(comptime L: type, comptime lane: []const u32, comptime opts: RefOpt
 
                 /// The same value, lanes widened to `to_m`; the new lanes are exactly +0. A compile error unless `m ⊆ to_m`.
                 pub fn to(a: T, comptime to_m: M) Of(to_m) {
-                    return .{ .v = a.v, .d = a.spread(Of(to_m).mask) };
+                    return .{ .v = a.v, .d = a.spread(to_m) };
                 }
                 /// The value half.
                 pub fn val(a: T) f64 {
                     return a.v;
                 }
-                /// Lane `u`, the partial by unknown `u` (by its root, merged); 0 off the mask.
+                /// Lane `u`, the partial by unknown `u`; 0 off the mask.
                 pub fn ddxAt(a: T, comptime u: usize) f64 {
-                    const r = comptime rootOf(u);
-                    if ((m >> r) & 1 == 0) return 0.0;
-                    return a.d[@popCount(m & ((@as(M, 1) << r) - 1))];
+                    if ((m >> u) & 1 == 0) return 0.0;
+                    return a.d[@popCount(m & ((@as(M, 1) << u) - 1))];
                 }
                 /// §4.5.14 lane `u` as a value with no lanes (`ddxAt`'s value).
                 pub fn partial(a: T, comptime u: usize) Of(0) {

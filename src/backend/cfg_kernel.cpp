@@ -1196,6 +1196,7 @@ class CfgFn {
     LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
     entry_ = entry;
     LLVMPositionBuilderAtEnd(b, entry);
+    computeLiveness();
     computeSpills();
     allocate();
     if (needsEnv_) {   // the fields of vams_env, read once; a null env: libvamsdev's scratch one
@@ -1285,8 +1286,10 @@ class CfgFn {
           for (uint32_t p = blk.first; p < phiEnd; ++p) spillStore(p);   // after the group of phis
         switch (static_cast<AOp>(in.op)) {
           case AOp::Phi:
+            if (!live_[i]) break;
             val_[i] = LLVMBuildPhi(b, in.type == Type::String ? strTy : x.f64, "");
-            for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
+            if (tanNeeded_[i])
+              for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
             break;
           case AOp::Br:
             if (in.a <= k) backEdge(k, in.a);
@@ -1312,6 +1315,7 @@ class CfgFn {
             terminated = true;
             break;
           default:
+            if (!live_[i]) break;   // nothing this kernel computes reads it
             inst(i, in);
             spillStore(i);
             break;
@@ -1329,6 +1333,7 @@ class CfgFn {
       const ir::Block& blk = body.blocks[k];
       for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i) {
         const ir::Inst& in = body.insts[i];
+        if (!live_[i]) continue;
         for (int side = 0; side < 2; ++side) {
           uint32_t pred = blk.pred[side], source = side == 0 ? in.a : in.b;
           if (pred == kNone32 || (side == 1 && pred == blk.pred[0])) continue;
@@ -1340,7 +1345,7 @@ class CfgFn {
           auto pre = phiIn_.find({i, side});
           LLVMValueRef v = pre != phiIn_.end() ? pre->second[0] : value(i, source);
           LLVMAddIncoming(val_[i], &v, &from, 1);
-          for (size_t u = 0; u < D.dep[i].size(); ++u) {
+          for (size_t u = 0; u < tan_[i].size(); ++u) {
             LLVMValueRef t = pre != phiIn_.end() ? pre->second[1 + u] : tangent(source, D.dep[i][u]);
             LLVMAddIncoming(tan_[i][u], &t, &from, 1);
           }
@@ -1367,6 +1372,7 @@ class CfgFn {
 
   // ---- memory -----------------------------------------------------------------------------------
   LLVMValueRef at(LLVMValueRef base, uint64_t element) {
+    if (element == 0 && !soa(base)) return base;   // `gep base, 0` is base
     LLVMValueRef index = x.ci64(element);
     if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
     return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
@@ -1467,7 +1473,8 @@ class CfgFn {
     for (uint32_t i = 0; i < body.insts.size(); ++i) {
       if (!spilled_[i]) continue;
       valSlot_[i] = LLVMBuildAlloca(b, valueType(i), "spill");
-      for (size_t k = 0; k < D.dep[i].size(); ++k) tanSlot_[i].push_back(slot());
+      if (tanNeeded_[i])
+        for (size_t k = 0; k < D.dep[i].size(); ++k) tanSlot_[i].push_back(slot());
     }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
@@ -1602,6 +1609,10 @@ class CfgFn {
     auto it = std::ranges::lower_bound(d, u);
     if (it == d.end() || *it != u) return zero;
     size_t k = static_cast<size_t>(it - d.begin());
+    if (!tanNeeded_[id]) {   // the liveness analysis missed a reader of this tangent (a bug in it)
+      fail(std::format("the tangent of %{} is read but was not marked as needed", id));
+      return zero;
+    }
     if (spilled_[id]) return load(tanSlot_[id][k]);
     return k < tan_[id].size() && tan_[id][k] ? tan_[id][k] : zero;
   }
@@ -1627,6 +1638,7 @@ class CfgFn {
     for (uint32_t i = 0; i < n; ++i) {
       const ir::Inst& in = body.insts[i];
       const ir::OpInfo& oi = kAmirOps[in.op];
+      if (!live_[i]) continue;
       if (in.op == ir::kOpPhi) {
         const ir::Block& blk = body.blocks[blockOf[i]];
         if (blk.pred[0] != kNone32) use(in.a, blk.pred[0], kNone32);
@@ -1650,9 +1662,10 @@ class CfgFn {
     for (uint32_t i = blk.first; i < blk.first + blk.count && body.insts[i].op == ir::kOpPhi; ++i)
       for (int side = 0; side < 2; ++side) {
         uint32_t source = side == 0 ? body.insts[i].a : body.insts[i].b;
-        if (blk.pred[side] != from || source >= spilled_.size() || !spilled_[source]) continue;
+        if (blk.pred[side] != from || source >= spilled_.size() || !spilled_[source] || !live_[i]) continue;
         std::vector<LLVMValueRef> v{value(i, source)};
-        for (uint32_t u : D.dep[i]) v.push_back(tangent(source, u));
+        if (tanNeeded_[i])
+          for (uint32_t u : D.dep[i]) v.push_back(tangent(source, u));
         phiIn_[{i, side}] = std::move(v);
       }
   }
@@ -1661,10 +1674,12 @@ class CfgFn {
   template <class F>
   void tangents(uint32_t i, F&& make) {
     tan_[i].clear();
+    if (!tanNeeded_[i]) return;   // nothing reads a tangent of this value
     for (uint32_t u : D.dep[i]) tan_[i].push_back(make(u));
   }
   LLVMValueRef truth(uint32_t user, uint32_t id) {   // C's `v != 0.0`; a 64-bit integer's bits not all 0
     if (isLong(id)) return LLVMBuildICmp(b, LLVMIntNE, longOf(value(user, id)), x.ci64(0), "");
+    if (id < flag_.size() && flag_[id] && !spilled_[id]) return flag_[id];   // the i1 the 0.0/1.0 was made from
     return LLVMBuildFCmp(b, LLVMRealUNE, value(user, id), zero, "");
   }
   // Type::Long: the 64 bits of a two's complement integer in the double slot (base/int_semantics.h).
@@ -1683,7 +1698,19 @@ class CfgFn {
   }
   // k * t, but 0 where t is 0 whatever k is: the interpreter keeps an infinite or NaN slope
   // out of a column the operand does not depend on.
-  LLVMValueRef scaled(LLVMValueRef k, LLVMValueRef t) { return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t)); }
+  LLVMValueRef scaled(LLVMValueRef k, LLVMValueRef t) {
+    {   // what LLVM would fold is not emitted in the first place (the same IEEE results)
+      if (LLVMIsAConstantFP(t)) {
+        LLVMBool lost = 0;
+        double v = LLVMConstRealGetDouble(t, &lost);
+        if (v == 0.0) return zero;          // t == 0: 0 whatever k is
+        if (v == 1.0) return k;             // k * 1.0 is k
+        if (v == v) return fmul(k, t);      // a non-zero constant: no test
+      }
+      if (k == one) return LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, t, "");   // 1.0 * t is t; -0.0 still becomes 0.0
+    }
+    return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t));
+  }
   void follow(uint32_t i, uint32_t a) {   // lin(i, a, 1.0): 1.0 * t is t
     tangents(i, [&](uint32_t u) { return tangent(a, u); });
   }
@@ -1741,7 +1768,11 @@ class CfgFn {
   LLVMValueRef fadd(LLVMValueRef a, LLVMValueRef c) { return x.fp(LLVMBuildFAdd(b, a, c, "")); }
   LLVMValueRef fsub(LLVMValueRef a, LLVMValueRef c) { return x.fp(LLVMBuildFSub(b, a, c, "")); }
   LLVMValueRef fneg(LLVMValueRef a) { return x.fp(LLVMBuildFNeg(b, a, "")); }
-  LLVMValueRef select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) { return LLVMBuildSelect(b, c, a, e, ""); }
+  LLVMValueRef select(LLVMValueRef c, LLVMValueRef a, LLVMValueRef e) {
+    if (a == e) return a;
+    if (LLVMIsAConstantInt(c)) return LLVMConstIntGetZExtValue(c) != 0 ? a : e;
+    return LLVMBuildSelect(b, c, a, e, "");
+  }
   LLVMValueRef less(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOLT, a, c, ""); }
   LLVMValueRef greater(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOGT, a, c, ""); }
   LLVMValueRef c(double v) { return LLVMConstReal(x.f64, v); }
@@ -2049,9 +2080,9 @@ class CfgFn {
       }
       case AOp::Call: {
         if (!(in.flags & ir::kTangent)) domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
-        Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real);
+        Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real && tanNeeded_[i]);
         val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
-        if (!real) return;
+        if (!real || !tanNeeded_[i]) return;
         if (in.c == kNone32) lin(i, in.b, r.dx ? r.dx : zero);
         else lin(i, in.b, r.dx ? r.dx : zero, in.c, r.dy ? r.dy : zero);
         return;
@@ -2102,12 +2133,12 @@ class CfgFn {
         }
         if (!cell.dynamic) {
           val_[i] = loadAt(memory, cell.fixed);
-          for (uint32_t k = 0; k < mv.deps; ++k) tan_[i].push_back(load(memTangent(in.a, cell, k)));
+          for (uint32_t k = 0; k < mv.deps && tanNeeded_[i]; ++k) tan_[i].push_back(load(memTangent(in.a, cell, k)));
           return;
         }
         LLVMValueRef v = load(atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")));
         val_[i] = select(cell.inBounds, v, zero);
-        for (uint32_t k = 0; k < mv.deps; ++k) tan_[i].push_back(select(cell.inBounds, load(memTangent(in.a, cell, k)), zero));
+        for (uint32_t k = 0; k < mv.deps && tanNeeded_[i]; ++k) tan_[i].push_back(select(cell.inBounds, load(memTangent(in.a, cell, k)), zero));
         return;
       }
       case AOp::Store: {
@@ -2176,7 +2207,7 @@ class CfgFn {
           default: v = integer ? runtime("vams_dev_pow_int32", x.f64, {a, y}) : libm("pow", a, y); break;
         }
         val_[i] = v;
-        if (!real) return;
+        if (!real || !tanNeeded_[i]) return;
         switch (op) {
           case AOp::Add: lin(i, in.a, one, in.b, one); break;
           case AOp::Sub: lin(i, in.a, one, in.b, c(-1.0)); break;
@@ -2188,7 +2219,7 @@ class CfgFn {
         return;
       }
       // ---- piecewise constant: no derivative ---------------------------------------------------
-      case AOp::LogNot: val_[i] = number(LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.a), zero, "")); return;
+      case AOp::LogNot: val_[i] = flagNumber(i, flag_[in.a] && !spilled_[in.a] ? LLVMBuildNot(b, flag_[in.a], "") : LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.a), zero, "")); return;
       case AOp::BitNot: val_[i] = LLVMBuildSIToFP(b, LLVMBuildNot(b, bits(value(i, in.a)), ""), x.f64, ""); return;
       case AOp::RealToInt:   // integer: rounded, saturating, NaN 0 (realToInt32)
         val_[i] = in.type == Type::Integer ? realToInt32(value(i, in.a)) : intrinsic("llvm.round", value(i, in.a));
@@ -2203,8 +2234,8 @@ class CfgFn {
       case AOp::CmpNe:
         if (body.insts[in.a].type == Type::String) return stringsEqual(i, in, true);
         return compare(i, in, LLVMRealUNE);
-      case AOp::LogAnd: val_[i] = number(LLVMBuildAnd(b, truth(i, in.a), truth(i, in.b), "")); return;
-      case AOp::LogOr: val_[i] = number(LLVMBuildOr(b, truth(i, in.a), truth(i, in.b), "")); return;
+      case AOp::LogAnd: val_[i] = flagNumber(i, LLVMBuildAnd(b, truth(i, in.a), truth(i, in.b), "")); return;
+      case AOp::LogOr: val_[i] = flagNumber(i, LLVMBuildOr(b, truth(i, in.a), truth(i, in.b), "")); return;
       case AOp::BitAnd: val_[i] = LLVMBuildSIToFP(b, LLVMBuildAnd(b, bits(value(i, in.a)), bits(value(i, in.b)), ""), x.f64, ""); return;
       case AOp::BitOr: val_[i] = LLVMBuildSIToFP(b, LLVMBuildOr(b, bits(value(i, in.a)), bits(value(i, in.b)), ""), x.f64, ""); return;
       case AOp::BitXor: val_[i] = LLVMBuildSIToFP(b, LLVMBuildXor(b, bits(value(i, in.a)), bits(value(i, in.b)), ""), x.f64, ""); return;
@@ -2670,7 +2701,7 @@ class CfgFn {
       val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
       return;
     }
-    val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
+    val_[i] = flagNumber(i, LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
   }
 
   void ddt(uint32_t i, const ir::Inst& in) {
@@ -3204,6 +3235,109 @@ class CfgFn {
   const uint32_t U, M;
   std::vector<LLVMValueRef> val_;
   std::vector<std::vector<LLVMValueRef>> tan_;   // per instruction, parallel to its dependence set
+  // What this kernel emits at all (live_), the values whose tangents something reads
+  // (tanNeeded_), and the i1 a 0.0/1.0 was made from (flag_). LLVM would delete the rest,
+  // but only after paying for it: a kernel over the split limit (llvm_split.cpp) is cut or
+  // optimised less, so unread derivatives cost run time too.
+  std::vector<uint8_t> live_, tanNeeded_;
+  std::vector<LLVMValueRef> flag_;
+  LLVMValueRef flagNumber(uint32_t i, LLVMValueRef flag) {
+    flag_[i] = flag;
+    return number(flag);
+  }
+  // Ops with nothing but a value: left out when no live instruction reads the value.
+  static bool skippable(AOp op) {
+    switch (op) {
+      case AOp::Phi: case AOp::Const: case AOp::Param: case AOp::Potential: case AOp::SysQuery: case AOp::Neg: case AOp::LogNot: case AOp::BitNot:
+      case AOp::IntToReal: case AOp::RealToInt: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
+      case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
+      case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Select: case AOp::Call: case AOp::Arg: case AOp::Shl: case AOp::LShr:
+      case AOp::AShr: case AOp::Cvt: case AOp::Bitcast: return true;
+      default: return false;
+    }
+  }
+  void computeLiveness() {
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    live_.assign(n, 0);
+    tanNeeded_.assign(n, 0);
+    flag_.assign(n, nullptr);
+    auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+    std::vector<uint32_t> work;
+    {
+      auto mark = [&](uint32_t v) {
+        if (v < n && !live_[v]) {
+          live_[v] = 1;
+          work.push_back(v);
+        }
+      };
+      for (uint32_t i = 0; i < n; ++i) {
+        const ir::Inst& in = body.insts[i];
+        AOp op = static_cast<AOp>(in.op);
+        if (op == AOp::JacResist || op == AOp::JacReact) continue;   // inst() ignores them
+        // An effect, a terminator, a value read from elsewhere; a pinned value; an operation the
+        // kernel checks the domain of (the check is an effect).
+        if (!skippable(op) || (in.flags & ir::kPinned) || (domainChecks_ && domainChecked(in))) mark(i);
+      }
+      while (!work.empty()) {
+        uint32_t i = work.back();
+        work.pop_back();
+        const ir::Inst& in = body.insts[i];
+        const ir::OpInfo& oi = kAmirOps[in.op];
+        if (isValue(oi.a)) mark(in.a);
+        if (isValue(oi.b)) mark(in.b);
+        if (isValue(oi.c)) mark(in.c);
+      }
+    }
+    {
+      auto need = [&](uint32_t v) {
+        if (v < n && !tanNeeded_[v]) {
+          tanNeeded_[v] = 1;
+          work.push_back(v);
+        }
+      };
+      // Which operands' tangents an instruction reads: all of them unless the op is known.
+      auto operands = [&](uint32_t i, bool self) {
+        const ir::Inst& in = body.insts[i];
+        const ir::OpInfo& oi = kAmirOps[in.op];
+        switch (static_cast<AOp>(in.op)) {
+          // no derivative, or no reader in this emitter
+          case AOp::Const: case AOp::Param: case AOp::Potential: case AOp::SysQuery: case AOp::LogNot: case AOp::BitNot: case AOp::RealToInt:
+          case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
+          case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt: case AOp::Bitcast:
+          case AOp::CondBr: case AOp::Br: case AOp::Ret: case AOp::JacResist: case AOp::JacReact: case AOp::SysTask: case AOp::ParamSet:
+          case AOp::ParamCheck: case AOp::ParamIn: return;
+          // the result's tangent is made of the operands' tangents
+          case AOp::Phi: case AOp::Neg: case AOp::IntToReal: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
+          case AOp::Arg:
+            if (!self) return;
+            if (isValue(oi.a)) need(in.a);
+            if (isValue(oi.b)) need(in.b);
+            return;
+          case AOp::Select:
+          case AOp::Call:
+            if (!self) return;
+            need(in.b);
+            if (in.c != kNone32) need(in.c);
+            return;
+          default:   // an effect or an operator of the run-time library: every operand
+            if (isValue(oi.a)) need(in.a);
+            if (isValue(oi.b)) need(in.b);
+            if (isValue(oi.c)) need(in.c);
+            return;
+        }
+      };
+      for (uint32_t i = 0; i < n; ++i)
+        if (live_[i] && !skippable(static_cast<AOp>(body.insts[i].op))) {
+          tanNeeded_[i] = 1;   // a root keeps its own tangents (a load, an operator's result)
+          operands(i, true);
+        }
+      while (!work.empty()) {
+        uint32_t i = work.back();
+        work.pop_back();
+        if (live_[i]) operands(i, true);
+      }
+    }
+  }
   std::vector<LLVMBasicBlockRef> last_;
   LLVMBasicBlockRef finish_ = nullptr;
   bool domainChecks_ = false;   // math functions or `%` (point form; node form with the run-time library): vams_sys_domain_error

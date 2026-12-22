@@ -228,6 +228,8 @@ uint64_t LLVMGetArrayLength2(LLVMTypeRef ArrayTy);
 LLVMTypeRef LLVMGetReturnType(LLVMTypeRef FunctionTy);
 LLVMValueRef LLVMIsAConstant(LLVMValueRef Val);
 LLVMValueRef LLVMIsAConstantInt(LLVMValueRef Val);
+LLVMValueRef LLVMIsAConstantFP(LLVMValueRef Val);
+double LLVMConstRealGetDouble(LLVMValueRef ConstantVal, LLVMBool* losesInfo);
 LLVMValueRef LLVMIsAFunction(LLVMValueRef Val);
 unsigned long long LLVMConstIntGetZExtValue(LLVMValueRef ConstantVal);
 LLVMBasicBlockRef LLVMGetInstructionParent(LLVMValueRef Inst);

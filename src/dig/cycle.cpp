@@ -368,7 +368,8 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
       }
     }
     const uint32_t fired = (x.pending ? x.fired : 0) | 1u << group;
-    const bool loaded = loadExternal(i, false, x.pending);
+    // The logic has settled anew while the cycle of a group that ran before waits: this one goes by it.
+    const bool loaded = (!cycle.netLater || loadExternal(i, true, x.pending)) && loadExternal(i, false, x.pending);
     if (!loaded || !cycleAllowed(i, fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
       cycle.stopped += loaded;
       leaveCycles(i);

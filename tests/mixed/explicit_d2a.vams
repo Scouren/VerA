@@ -1,0 +1,54 @@
+//@ args: --run
+// Explicit D2A events (LRM 8.5.3.6, region 1b): the statement of `@(posedge clk)` runs with
+// the digital values after region 1 of the event's cycle (da is 3, not the 9 of the
+// non-blocking update), once per event: `@(d)` happens in three cycles of the slot at 10 ns
+// (the write, the #0 write, the non-blocking update) and sees 2, 3 and 4. What the
+// statement printed for the earlier events is printed too. Outside such a statement the
+// analog block reads the settled values. The digital half shares its open file with the
+// analog one (9.5.1.2), and $simparam sees the module's `timescale (9.15).
+//! print none
+//! analysis tran
+//! time 0, 4n, 10n, 12n
+`timescale 1ns/1ns
+`include "disciplines.vams"
+module explicit_d2a(vo);
+  inout vo; electrical vo;
+  reg clk;
+  reg [7:0] bus;
+  integer da, db, d, fd, code;
+  integer k, seen, s, low;
+  initial begin
+    clk = 0; da = 0; db = 0; d = 1; bus = 8'h5a;
+    fd = $fopen("explicit_d2a.log", "w");
+    #4 clk = 1;
+    #6 d = 2;
+    d <= 4;
+    #0 d = 3;
+  end
+  always @(posedge clk) begin
+    da = 3;
+    db = 4;
+    da <= 9;
+    bus <= 8'hff;
+  end
+  analog begin
+    @(posedge clk) begin
+      s = da + db;
+      low = bus[3:0];
+      $fwrite(fd, "%0d", s);
+    end
+    @(d) if ($abstime > 5n) begin
+      k = k + 1;
+      seen = 10 * seen + d;
+      $strobe("  event %0d: d=%0d", k, d);
+    end
+    @(final_step) begin
+      $fclose(fd);
+      code = $fopen("explicit_d2a.log", "r");
+      if (code != 0) $fclose(code);
+    end
+    $strobe("t=%g da+db=%0d s=%0d low=%0d k=%0d seen=%0d d=%0d", $abstime, da + db, s, low, k, seen, d);
+    @(initial_step) $strobe("unit %g", $simparam("timeUnit"));
+    V(vo) <+ d;
+  end
+endmodule

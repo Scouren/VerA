@@ -88,6 +88,7 @@ class LibraryDevice : public Device {
   std::string_view moduleName() const override { return top_->name; }
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
+  bool callsLimit() const override { return top_->num_limits != 0; }
 
   void eval(const DevicePoint& p, DeviceResult& r) override {
     if (p.smallSignal && p.tangents) return smallSignal(p, r);

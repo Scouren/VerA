@@ -1816,12 +1816,12 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       for (const std::string& s : names3) unknownNames.push_back(cstr(s));
     std::vector<LLVMValueRef> nodesets;
     for (double v : tb->nodeset) nodesets.push_back(LLVMConstReal(x.f64, v));
-    std::array<LLVMValueRef, 20> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+    std::array<LLVMValueRef, 22> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
                                    tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
                                    table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(0),
                                    table(x.ptr, aliasNames, ".alias_names"), table(x.ptr, aliasTargets, ".alias_targets"), table(x.ptr, unknownNames, ".unknown_names"),
-                                   table(x.f64, nodesets, ".nodeset")};
+                                   table(x.f64, nodesets, ".nodeset"), LLVMConstReal(x.f64, tb->timeUnit), LLVMConstReal(x.f64, tb->timePrecision)};
     exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
   }
   return finish(x, IrDump::None, true);

@@ -36,6 +36,9 @@ struct MixedDesign {
   // Per module: the analog variables a digital process reads (written into the digital
   // half when a solution is final).
   std::unordered_map<std::string, std::vector<std::string>> outputs;
+  // The variables the statements of explicit D2A events assign (LRM 8.5.3.6): what the
+  // statement leaves in them outlives a second event of the same time slot.
+  std::unordered_set<std::string> latched;
   std::string top;                 // --top
   std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };

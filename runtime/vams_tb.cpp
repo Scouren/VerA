@@ -21,6 +21,7 @@
 #include <memory>
 #include <span>
 
+#include "vams/sim/context.h"
 #include "vams/sim/device.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
@@ -269,6 +270,7 @@ class CompiledDevice final : public Device {
   std::span<const DeviceUnknown> unknowns() const override { return unknowns_; }
   std::span<const DeviceParam> params() const override { return params_; }
   bool abstolOf(std::string_view name, double& out) const override { return tb::modelDdtAbstol(m_, name, out) || Device::abstolOf(name, out); }
+  bool callsLimit() const override { return m_->num_limits != 0; }
   bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
     tb::modelDeclMeta(m_, out);
     return true;
@@ -400,23 +402,13 @@ class CompiledDevice final : public Device {
       status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
     }
     if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
-    vams_outcome o = vams_ctx_outcome(ctx_);
-    r.text = text(vams_ctx_text(ctx_));
-    r.debugText = text(vams_ctx_debug_text(ctx_));
     r.messages.clear();
-    for (uint32_t k = 0; k < vams_ctx_message_count(ctx_); ++k) r.messages.push_back(text(vams_ctx_message(ctx_, k)));
+    r.failure.clear();
+    takeOutcome(*ctx_, r);
     if (status & VAMS_STATUS_UNSETTLED) r.messages.push_back("a branch flow that is read depends on itself: its value did not settle in 8 passes");
-    r.finish = o.finish;
-    r.stop = o.stop;
-    r.fatal = o.fatal;
-    r.discontinuity = o.discontinuity;
-    r.vetoed = o.veto;
-    r.errors = o.errors;
-    r.boundStep = o.bound_step;
     r.retryAt = env_.retry_at;
     r.breakpoint = env_.breakpoint;
     r.limited = false;
-    r.failure = text(vams_ctx_failure(ctx_));
     if ((status & VAMS_STATUS_RUNAWAY) && r.failure.empty()) r.failure = "evaluation did not finish within 200000000 instructions (a loop that never ends?)";
     if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
@@ -467,6 +459,7 @@ class CompiledDevice final : public Device {
   // next evaluation starts from, and what the last one left (AmirMachine's two memories).
   std::span<double> accepted(uint32_t n) { return std::span<double>(prev_.data(), std::min<size_t>(n, prev_.size())); }
   std::span<const double> evaluated(uint32_t n) const { return std::span<const double>(next_.data(), std::min<size_t>(n, next_.size())); }
+  vams_ctx& context() { return *ctx_; }
 
   void reset() override {
     env_.analog_initial = 1;
@@ -554,6 +547,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
     auto* h = static_cast<DigitalHalf*>(mx->half_new(session, &out));
     if (!h) failed = true;
+    else shareFiles(own.context(), *h);
     return std::unique_ptr<DigitalHalf>(h);
   };
   int status = runMixed(*device, cells, links, parsed, mo, out, err);
@@ -571,6 +565,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   int status = 0;
   RunOptions ro;
   ro.title = tb->title;
+  if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;   // runTimescale, src/run/run.cpp
   std::string deviceSpec;   // --device=lib:PATH | osdi:PATH: the model of a library instead of the program's own
   for (int a = 1; a < argc; ++a) {
     std::string arg = argv[a];

@@ -410,6 +410,17 @@ struct Splitter {
   }
 
   int eventDepth = 0;   // inside an event statement (walk)
+  // Inside the statement of an explicit D2A event (`@(posedge d) s` of an analog block):
+  // its discrete reads have cells of their own, which hold the values after region 1 of
+  // the cycle the event happened in (LRM 8.5.3.6; mixedLinkPlan, sim/mixed_runner.cpp).
+  int explicitDepth = 0;
+  static constexpr std::string_view kAtEvent = "$1b";
+  std::string atEvent() const { return explicitDepth ? std::string(kAtEvent) : std::string(); }
+  std::string readName(uint32_t t) const { return text(t) + atEvent(); }
+  // A read's name into its declaration's and the suffix of its cells.
+  static std::pair<std::string, std::string> splitRead(const std::string& name) {
+    return name.ends_with(kAtEvent) ? std::pair(name.substr(0, name.size() - kAtEvent.size()), std::string(kAtEvent)) : std::pair(name, std::string());
+  }
   // Analog context (`ctx` 'A') or digital ('D'): records reads and writes.
   using Visit = std::function<void(uint32_t node)>;
   void walk(ModuleInfo& m, uint32_t n, char ctx, const Visit* onExpr = nullptr) {
@@ -488,12 +499,16 @@ struct Splitter {
       case NodeKind::RangeSelect:
         if (onExpr) (*onExpr)(n);
         break;
-      case NodeKind::EventStmt:
+      case NodeKind::EventStmt: {
         walk(m, lhs(n), ctx, onExpr);
+        const bool d2a = ctx == 'A' && lhs(n) && kind(lhs(n)) == NodeKind::EventControl && std::ranges::any_of(list(lhs(n)), [&](uint32_t item) { return digitalEventItem(m, item); });
         ++eventDepth;
+        explicitDepth += d2a;
         walk(m, rhs(n), ctx, onExpr);
+        explicitDepth -= d2a;
         --eventDepth;
         return;
+      }
       default:
         break;
     }
@@ -1397,21 +1412,23 @@ struct Splitter {
       // Digital probes and analog events of digital processes: evaluated by the analog program.
       for (uint32_t u : m.items)
         if (isDigitalBehaviour(kind(u))) linkDigitalItem(rw, m, e, u, inputs, true);
-      for (const std::string& name : planeCells) {
-        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxa");
-        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb");
+      for (const std::string& read : planeCells) {
+        auto [name, at] = splitRead(read);
+        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxa" + at);
+        addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb" + at);
       }
-      for (const std::string& name : inputs) {
+      for (const std::string& read : inputs) {
+        auto [name, at] = splitRead(read);
         // A one-dimensional array: the cell array `name$mxd` with the array's dimension.
         const DeclInfo& di = m.decls[name];
         uint32_t dimOpen = di.array && di.tok ? di.tok + 1 : 0;
         if (dimOpen && ts.kind(dimOpen) == TK::LBracket && ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
           e.declsA.push_back(rw.kw(varTypeFor(di)));
-          e.declsA.push_back(rw.ident(name + "$mxd"));
+          e.declsA.push_back(rw.ident(name + "$mxd" + at));
           copyRange(rw, e.declsA, dimOpen, matching(dimOpen));
           e.declsA.push_back(rw.punct(TK::Semi));
         } else {
-          addDecl(rw, e.declsA, varTypeFor(di), name + "$mxd");
+          addDecl(rw, e.declsA, varTypeFor(di), name + "$mxd" + at);
         }
         if (isWreal(m.decls[name])) md->wreals.insert(m.name + "." + name);
       }
@@ -1551,14 +1568,14 @@ struct Splitter {
         if (rw.covered(mainTok(n))) return;
         DeclInfo* d = find(m, mainTok(n));
         if (!d || !discreteRead(*d)) return;
-        std::string name = text(mainTok(n));
-        inputs.insert(name);
-        rw.replace(mainTok(n), mainTok(n), {rw.ident(name + "$mxd")});
+        inputs.insert(readName(mainTok(n)));
+        rw.replace(mainTok(n), mainTok(n), {rw.ident(text(mainTok(n)) + "$mxd" + atEvent())});
         return;
       }
       if (k == NodeKind::Assign) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
         uint32_t t = lvalueName(lhs(n));
         DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
+        if (d && explicitDepth) md->latched.insert(text(t));
         if (d && d->digitalEvent) {
           std::string cnt = text(t) + "$ev$mxe";
           if (events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
@@ -1579,7 +1596,7 @@ struct Splitter {
         if (ok && k == NodeKind::Index) ok = constInt(rhs(n), a), b = a;
         if (ok && k == NodeKind::RangeSelect) ok = ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, a) && constInt(ast.pairSecond(rhs(n)).v, b);
         if (ok && a >= 0 && b >= 0) {
-          std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b);
+          std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
           if (selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
           rw.replace(exprStart(n), exprEnd(n), {rw.ident(cell)});
           return;
@@ -1682,10 +1699,10 @@ struct Splitter {
     if (kind(n) == NodeKind::Ident) {
       DeclInfo* d = find(m, mainTok(n));
       if (d && discreteRead(*d)) {
-        std::string name = text(mainTok(n));
-        planeCells.insert(name);
-        a = {rw.ident(name + "$mxa")};
-        b = {rw.ident(name + "$mxb")};
+        std::string name = text(mainTok(n)), at = atEvent();
+        planeCells.insert(name + at);
+        a = {rw.ident(name + "$mxa" + at)};
+        b = {rw.ident(name + "$mxb" + at)};
         return;
       }
     }
@@ -1710,8 +1727,8 @@ struct Splitter {
     collect(n);
     for (uint32_t t = exprStart(n), e = exprEnd(n); t <= e; ++t) {
       if (reads.count(t)) {
-        a.push_back(rw.ident(text(t) + "$mxd"));
-        if (curInputs) curInputs->insert(text(t));
+        a.push_back(rw.ident(text(t) + "$mxd" + atEvent()));
+        if (curInputs) curInputs->insert(readName(t));
       } else {
         a.push_back(rw.orig(t));
       }
@@ -2184,10 +2201,7 @@ bool digitalContent(const Compilation& c) {
 bool isMixed(const Compilation& c) {
   if (c.language != Language::VerilogAMS) return false;
   if (digitalContent(c)) return true;
-  const Ast& ast = c.ast;
-  for (uint32_t i = 1; i < ast.size(); ++i)
-    if (ast.kind(NodeId(i)) == NodeKind::Instance) return true;
-  return false;
+  return c.ast.mayHave(NodeKind::Instance);
 }
 
 void check(Compilation& c) {

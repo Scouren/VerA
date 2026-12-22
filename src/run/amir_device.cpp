@@ -67,7 +67,7 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
   };
   auto segmentMin = [&](const std::string& net, bool potential, double& tol) {
     for (const hier::NetSegments& ns : c_.netSegments) {
-      if (ns.module != name_ || ns.net != net) continue;
+      if (ns.module != name_ || !(ns.net == net || (net.starts_with(ns.net) && net[ns.net.size()] == '['))) continue;
       for (Symbol d : ns.disciplines)
         if (double t = discAbstol(d, potential); std::isfinite(t)) tol = std::min(tol, t);
     }
@@ -440,6 +440,10 @@ bool AmirDevice::readNoiseTable(const std::string& file, std::vector<std::pair<d
   }
   for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
   return true;
+}
+
+bool AmirDevice::callsLimit() const {
+  return std::ranges::any_of(amir_.body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit; });
 }
 
 bool AmirDevice::abstolOf(std::string_view name, double& out) const {

@@ -229,6 +229,9 @@ class Device {
       if (u.name == name) return out = u.abstol, true;
     return false;
   }
+  // The model calls $limit (LRM 9.17.3). The runners apply no limiting: every such call
+  // returns its access function, so they can say nothing about a limiting algorithm.
+  virtual bool callsLimit() const { return false; }
   // The rows of declMeta, in publication order. False with `why` if the device cannot say.
   virtual bool declMeta(std::vector<DeclMeta>& out, std::string& why) const {
     (void)out;

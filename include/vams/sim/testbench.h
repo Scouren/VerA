@@ -76,6 +76,15 @@ struct Testbench {
   // publishes (LRM 2.9.2); metaNamed when any meta line was given.
   std::vector<std::string> meta;
   bool metaNamed = false;
+  // `//! limit [UNKNOWN = v, ...] -> [UNKNOWN = v, ...][, converged = 0|1]`: the iterate the
+  // runner goes on from when `old` (the bias with the entries before `->`) was evaluated last
+  // and the bias is proposed next, and whether the model let `old` be the solution
+  // ($discontinuity(-1), LRM 9.17.1). One verdict per entry after `->`.
+  struct Limit {
+    std::vector<TbBinding> old, want;
+    int converged = -1;   // -1: not asked
+  };
+  std::vector<Limit> limits;
   double temperature = 300.15;
   bool analysisSet = false;
   AnalysisKind analysis = AnalysisKind::Dc;

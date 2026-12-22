@@ -1964,8 +1964,9 @@ class CfgFn {
       case Builtin::Ceil: r.v = intrinsic("llvm.ceil", a); break;
       case Builtin::Ln1p: r.v = libm("log1p", a); d([&] { r.dx = fdiv(one, fadd(one, a)); }); break;
       case Builtin::Expm1: r.v = libm("expm1", a); d([&] { r.dx = fadd(r.v, one); }); break;
-      case Builtin::Clog2: {   // ceil(log2(n)) of the argument as an unsigned 32-bit number; 0 for 0 and 1
-        LLVMValueRef n = LLVMBuildZExt(b, LLVMBuildTrunc(b, bits(a), x.i32, ""), x.i64, "");
+      case Builtin::Clog2: {   // ceil(log2(n)) of an unsigned number, 32 bits in a (and its high 32 in y); 0 for 0 and 1
+        auto half = [&](LLVMValueRef v) { return LLVMBuildZExt(b, LLVMBuildTrunc(b, bits(v), x.i32, ""), x.i64, ""); };
+        LLVMValueRef n = LLVMBuildOr(b, half(a), LLVMBuildShl(b, half(y), x.ci64(32), ""), "");
         LLVMValueRef below = LLVMBuildSub(b, n, x.ci64(1), "");
         LLVMTypeRef types[1] = {x.i64};
         const char* name = "llvm.ctlz";

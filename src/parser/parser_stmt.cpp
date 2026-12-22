@@ -162,8 +162,9 @@ uint32_t Parser::parseStatementNoAttrs() {
       else if (peek() == TK::KwBranch)
         error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block");
       else if (isKeyword(peek()) && !kStmtStop.has(peek()))
-        error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")
-            .note("see README.md, \"Where to change what\", for the checklist to add a construct");
+        // Every statement of the three languages is handled above, so another keyword starts none.
+        error(DiagId::ParseExpectedStatement, t).arg(describe(t))
+            .label(kNetTypeKw.has(peek()) ? "a net declaration is a module item (A.2.1.3), not a block item (A.2.8)" : "this keyword starts neither a statement nor a block item (A.2.8, A.6.4)");
       else
         error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a statement was expected here");
       if (!at(TK::Eof) && !kBlockClosers.has(peek())) {   // never consume a closer: the caller needs it

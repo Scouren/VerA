@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <optional>
 
+#include "vams/sim/context.h"
 #include "vams/sim/mixed.h"
 
 namespace vams {
@@ -100,6 +101,9 @@ struct Mixed {
   bool newPoint = true;              // the next solve is the first after a final solution
   std::vector<double> lastCount;     // per flag: the digital counter as last seen
   std::vector<double> lastInput;     // per input: the digital value as last seen
+  std::vector<double> atEvent;       // per input the statement of an explicit D2A event reads: its value after region 1 of the event's cycle
+  std::vector<uint8_t> hits;         // per flag: explicitEvents' scratch
+  double target = 0.0;               // the declared time being worked towards
   std::vector<double> lastOutput;    // per output: the value last written into the digital half
   std::vector<double> delivered;     // per event: the analog counter value whose events reached the digital half
   struct Held {
@@ -300,6 +304,8 @@ struct Mixed {
       for (size_t i = 0; i < xAcc.size(); ++i) out += "  x[" + unknowns[i].name + "] = " + sci(xAcc[i]) + "\n";
       if (pi.time != 0.0 || pi.dt != 0.0) out += "  t = " + sci(pi.time) + "  dt = " + sci(pi.dt) + "\n";
     }
+    out += eventText;
+    eventText.clear();
     out += r.text;
     for (const std::string& m : r.messages) out += "warning: " + m + "\n";
     if (tb.print == TbPrint::Residual) {
@@ -340,8 +346,9 @@ struct Mixed {
   }
   void setInputs() {
     std::span<double> mem = cells.accepted();
+    const bool anyFired = std::ranges::contains(fired, uint8_t(1));
     for (size_t k = 0; k < links.inputs.size(); ++k) {
-      double v = inputValue(links.inputs[k]);
+      double v = links.inputs[k].atEvent && anyFired ? atEvent[k] : inputValue(links.inputs[k]);
       if (links.inputs[k].cell < mem.size()) mem[links.inputs[k].cell] = v;
     }
     for (size_t k = 0; k < links.flags.size(); ++k)
@@ -349,8 +356,9 @@ struct Mixed {
   }
   // After digital activity: did a value or an event the analog block reads change?
   bool digitalChanged() {
-    bool any = false;
+    bool any = std::ranges::contains(pending, uint8_t(1));   // seen in region 1b (explicitEvents)
     for (size_t k = 0; k < links.inputs.size(); ++k) {
+      if (links.inputs[k].atEvent) continue;   // no implicit sensitivity (LRM 8.4.3.2)
       double v = inputValue(links.inputs[k]);
       if (!(v == lastInput[k] || (std::isnan(v) && std::isnan(lastInput[k])))) any = true;
       lastInput[k] = v;
@@ -365,6 +373,84 @@ struct Mixed {
     }
     return any;
   }
+  static bool same(double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); }
+  // LRM 8.5.3.6, region 1b: the active events of a cycle are done. An explicit D2A event
+  // (a flag's counter moved) is noted with the digital values its statement reads: the
+  // solutions of this time evaluate the statement with those, not with what the inactive
+  // and non-blocking update events make of them. Where the statement of an earlier event of
+  // the same time slot would be lost (the same event again, or other values), that event is
+  // evaluated here and what its statement assigned is kept.
+  bool explicitEvents() {
+    if (macroFailed || stopRun) return false;
+    bool any = false, again = false, ran = false;
+    hits.assign(links.flags.size(), 0);
+    for (size_t k = 0; k < links.flags.size(); ++k) {
+      double v = dig->read(links.flags[k].sig);
+      if (v == lastCount[k]) continue;
+      lastCount[k] = v;
+      hits[k] = 1;
+      any = true;
+    }
+    if (!any) return false;
+    double t = timeOf(dig->now(), target);
+    if (acc) t = timeOf(dig->now(), *acc) == *acc ? *acc : t;
+    const bool waiting = std::ranges::contains(pending, uint8_t(1));
+    const bool solved = !newPoint && acc && t <= *acc && std::ranges::contains(fired, uint8_t(1));   // an event of this time is in the tentative solution
+    if (waiting || solved) {
+      for (size_t k = 0; k < hits.size(); ++k) again = again || (hits[k] && (pending[k] || (solved && fired[k])));
+      for (size_t k = 0; k < links.inputs.size(); ++k)
+        if (links.inputs[k].atEvent && !same(atEvent[k], inputValue(links.inputs[k]))) again = true;
+    }
+    if (again && acc) {
+      if (waiting && !(t <= *acc ? solve(*acc) : accept(t))) {
+        macroFailed = true;
+        return false;
+      }
+      if (stopRun) return true;
+      keepEventState();
+      ran = true;
+    }
+    for (size_t k = 0; k < hits.size(); ++k) pending[k] |= hits[k];
+    for (size_t k = 0; k < links.inputs.size(); ++k)
+      if (links.inputs[k].atEvent) atEvent[k] = inputValue(links.inputs[k]);
+    return ran;
+  }
+  // The statements of the events in the tentative solution have run for good: what they
+  // assigned (the latched cells that differ from an evaluation without the events) is what
+  // the next evaluation of this time starts from, and what they printed comes before it.
+  void keepEventState() {
+    std::vector<double> with(cells.evaluated().begin(), cells.evaluated().end());
+    std::string text = result.text;
+    std::ranges::fill(fired, uint8_t(0));
+    DeviceResult r;
+    x = xAcc;
+    setInputs();
+    evalAt(accInfo, r);
+    std::span<const double> without = cells.evaluated();
+    std::span<double> base = cells.accepted();
+    for (uint32_t c : links.latched)
+      if (c < with.size() && c < without.size() && !same(with[c], without[c])) base[c] = with[c];
+    evalAt(accInfo, r);   // the same values as with the events, without their statements: the rest of `text` is theirs
+    eventText += extraLines(text, r.text);
+  }
+  std::string eventText;   // what the statements of those events printed
+  // The lines of `text` beyond those of `common`, if `common` is `text` with lines left out; else none.
+  static std::string extraLines(std::string_view text, std::string_view common) {
+    std::string extra;
+    auto take = [](std::string_view& s) {
+      size_t n = s.find('\n');
+      std::string_view line = s.substr(0, n == std::string_view::npos ? s.size() : n + 1);
+      s.remove_prefix(line.size());
+      return line;
+    };
+    while (!text.empty()) {
+      std::string_view line = take(text), rest = common;
+      if (!common.empty() && take(rest) == line) common = rest;
+      else extra += line;
+    }
+    return common.empty() ? extra : std::string();
+  }
+
   uint64_t tickAtOrBefore(double t) const {
     double k = std::floor(t / tick * (1 + 1e-12) + 1e-9);
     return k < 0 ? 0 : static_cast<uint64_t>(k);
@@ -585,6 +671,7 @@ struct Mixed {
     macroFailed = false;
     lastProbe.clear();
     dig->setMacroProcess([this] { return macroProcess(); });
+    if (!links.flags.empty()) dig->setExplicitEvents([this] { return explicitEvents(); });
     tick = dig->tick();
     if (!(tick > 0)) tick = 1e-9;
     publishSimParams();
@@ -596,6 +683,8 @@ struct Mixed {
     newPoint = true;
     lastCount.assign(links.flags.size(), 0.0);
     lastInput.assign(links.inputs.size(), NAN);
+    atEvent.assign(links.inputs.size(), NAN);
+    eventText.clear();
     lastOutput.assign(links.outputs.size(), NAN);
     delivered.assign(links.events.size(), 0.0);
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
@@ -611,7 +700,7 @@ struct Mixed {
     } endObserver{options.observer};
     bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
-      double target = times[i];
+      target = times[i];
       uint64_t horizon = tickAtOrBefore(target);
       if (i == 0) {
         // 8.4.1, 8.4.2: activity at or before the first time settles into its DC point.
@@ -655,6 +744,7 @@ struct Mixed {
       uint64_t k;
       while (!stopRun && dig->nextTime(k) && k <= horizon) {
         dig->runUntil(k);
+        if (macroFailed) return false;
         if (dig->finished()) stopRun = true;
         if (digitalChanged()) {
           double t = timeOf(k, target);
@@ -677,6 +767,7 @@ struct Mixed {
 
   int run() {
     if (!tb.unsupported.empty()) return runUnsupported(err, "directive `//! " + tb.unsupported[0] + "`");
+    if (!tb.limits.empty()) return runUnsupported(err, "directive `//! limit` of a mixed-signal design");
     module = std::string(device.moduleName());
     unknowns = device.unknowns();
     x.assign(unknowns.size(), 0.0);
@@ -725,6 +816,12 @@ struct Mixed {
 };
 
 }  // namespace
+
+void shareFiles(vams_ctx& ctx, DigitalHalf& half) {
+  ctx.foreignSeen.clear();
+  ctx.foreignFile = [&half](int64_t fd, std::string& path, bool& write) { return half.file(fd, path, write); };
+  ctx.foreignClose = [&half](int64_t fd) { half.closeFile(fd); };
+}
 
 int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const Testbench& tb, const MixedOptions& options, std::string& out,
              std::string& err) {

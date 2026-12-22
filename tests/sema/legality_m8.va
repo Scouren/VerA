@@ -21,6 +21,7 @@ module legality(p, n);
     x = $realtime;                             //~ ERROR VA0318
     k = $sscanf("42", "%D", k);                //~ ERROR VA0604
     $discontinuity(-2);                        //~ ERROR VA0622
+    $fatal(3, "x");                            //~ ERROR VA0622
     $bound_step(-1n);                          //~ ERROR VA0622
     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
     ;                                          //~ ERROR VA0318

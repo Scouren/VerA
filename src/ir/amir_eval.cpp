@@ -988,19 +988,7 @@ struct AmirMachine::Impl {
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;
     vams_ctx_end(&ctx);
-    r.text = ctx.text;
-    r.debugText = ctx.debugText;
-    r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
-    r.finish = ctx.finish;
-    r.stop = ctx.stop;
-    r.fatal = ctx.fatal;
-    r.fatalCode = ctx.fatalCode;
-    r.fatalText = ctx.fatalText;
-    r.discontinuity = ctx.discontinuity;
-    r.vetoed = ctx.veto;
-    r.errors = ctx.errors;
-    r.boundStep = ctx.boundStep;
-    if (r.failure.empty()) r.failure = ctx.failure;
+    takeOutcome(ctx, r);
     if (self.trace) r.values = self.val_;
   }
 };

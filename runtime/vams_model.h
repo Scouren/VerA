@@ -641,6 +641,7 @@ typedef struct vams_testbench {
   const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
   const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
   const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
+  double time_unit, time_precision;  /* the module's `timescale in seconds ($simparam "timeUnit", LRM 9.15) */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

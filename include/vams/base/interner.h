@@ -11,6 +11,14 @@
 
 namespace vams {
 
+// Interning from several threads. While tasks run in parallel the interners are frozen:
+// looking up is a read and safe, and a text or value that is not there yet is not added
+// (ids would depend on scheduling); the lookup returns id 0 and counts a miss for the
+// thread. A task that missed anything throws its result away and is run again after the
+// others, one at a time and in order, with the interners thawed. So ids are assigned in
+// the order a single thread would have assigned them.
+inline thread_local uint32_t internMisses = 0;
+
 class StringInterner {
  public:
   StringInterner() { intern(""); }   // Symbol(0) is always the empty string
@@ -19,6 +27,10 @@ class StringInterner {
     uint64_t h = hashString(s);
     uint32_t found = lookup(s, h);
     if (found != FlatIndex::kAbsent) return Symbol(found);
+    if (frozen_) [[unlikely]] {
+      ++internMisses;
+      return Symbol(0);
+    }
     uint32_t idx = static_cast<uint32_t>(strs_.size());
     strs_.push_back(arena_.copy(s));
     hashes_.push_back(h);
@@ -35,12 +47,14 @@ class StringInterner {
   std::string_view str(Symbol s) const { return s.v < strs_.size() ? strs_[s.v] : std::string_view("<invalid>"); }
   uint32_t size() const { return static_cast<uint32_t>(strs_.size()); }
   size_t bytesUsed() const { return arena_.bytesUsed(); }
+  void freeze(bool on) { frozen_ = on; }
 
  private:
   uint32_t lookup(std::string_view s, uint64_t h) const {
     return index_.find(h, [&](uint32_t i) { return hashes_[i] == h && strs_[i] == s; });
   }
 
+  bool frozen_ = false;
   Arena arena_;
   std::vector<std::string_view> strs_;
   std::vector<uint64_t> hashes_;

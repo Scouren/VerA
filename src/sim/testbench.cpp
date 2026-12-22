@@ -139,7 +139,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"qsite", "seed", "limit"};
+  static constexpr std::string_view kLater[] = {"qsite", "seed"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -288,6 +288,28 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
         if (name.empty() || !parseTbNumber(item.substr(eq + 1), v)) return fail("`abstol " + name + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
         tb.abstols.emplace_back(std::move(name), v);
       }
+    } else if (kw == "limit") {
+      size_t arrow = rest.find("->");
+      if (arrow == std::string_view::npos) return fail("`limit`: expected [UNKNOWN = value, ...] -> [UNKNOWN = value, ...][, converged = 0 or 1]");
+      Testbench::Limit l;
+      for (bool after : {false, true})
+        for (std::string_view item : splitTopLevel(after ? rest.substr(arrow + 2) : rest.substr(0, arrow))) {
+          if (item.empty()) continue;
+          size_t eq = item.find('=');
+          double v;
+          if (eq == std::string_view::npos || !parseTbNumber(item.substr(eq + 1), v)) return fail("`limit`: expected UNKNOWN = value, found `" + std::string(item) + "`");
+          if (after && trim(item.substr(0, eq)) == "converged") {
+            if (v != 0.0 && v != 1.0) return fail("`limit`: `converged` is 0 or 1");
+            l.converged = static_cast<int>(v);
+            continue;
+          }
+          TbBinding b;
+          b.line = lineNo;
+          if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`limit`: " + why);
+          b.values.push_back(v);
+          (after ? l.want : l.old).push_back(std::move(b));
+        }
+      tb.limits.push_back(std::move(l));
     } else if (kw == "discipline-resolution") {
       // LRM 7.4.4's mode, read by connect-module insertion (src/mixed/connect.cpp). A design
       // the analog runner runs has no discrete half, and for continuous disciplines both

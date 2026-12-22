@@ -37,7 +37,7 @@ uint64_t hashSubtreeText(const Ast& ast, const TokenStream& ts, const SourceMana
 }  // namespace
 
 void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& sm, StringInterner& strings,
-                   std::string_view unit, ItemTree& out) {
+                   std::string_view unit, ItemTree& out, bool signatures) {
   out.items.clear();
   out.modules.clear();
   out.nodes.clear();
@@ -54,6 +54,11 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
     }
     std::string_view name = identName(tokenText(ts, sm, ast.mainToken(n)));
     Item item{kind, strings.intern(name), stableItemId(unit, kind, name), 0};
+    if (!signatures) {
+      out.items.push_back(item);
+      out.nodes.push_back(n);
+      continue;
+    }
     if (kind == ItemKind::Module) {
       // The signature covers what other modules can observe: ports and parameters.
       ModuleSig sig;

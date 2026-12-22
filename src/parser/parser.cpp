@@ -3,7 +3,12 @@
 // the productions are split over files.
 #include <pthread.h>
 
+#include <algorithm>
+#include <array>
+#include <cstring>
+
 #include "parser_impl.h"
+#include "vams/base/thread_pool.h"
 
 namespace vams {
 
@@ -135,13 +140,23 @@ uint32_t Parser::identNode() {
 
 // ---- compilation unit -----------------------------------------------------------------------
 void Parser::run() {
+  runItems(0, n_);
+  auto r = commit(0);
+  ast_.nodes.at<Ast::Lhs>(0) = r.first;
+  ast_.nodes.at<Ast::Rhs>(0) = r.second;
+}
+
+// The items that start in [begin, end): their nodes behind a Root of their own, the items
+// themselves left on the scratch stack.
+void Parser::runItems(uint32_t begin, uint32_t end) {
   ast_.nodes.clear();
   ast_.extra.clear();
-  ast_.nodes.reserve(n_ / 2 + 8);   // empirically about one node per two tokens
+  ast_.sideAttributes.clear();
+  ast_.nodes.reserve((end - begin) / 2 + 8);   // empirically about one node per two tokens
+  ast_.extra.reserve((end - begin) / 4 + 8);
   ast_.nodes.push(NodeKind::Root, 0u, 0u, 0u);
-  if (n_ == 0) return;
-  size_t m = mark();
-  while (!at(TK::Eof)) {
+  pos_ = begin;
+  while (pos_ < end && !at(TK::Eof)) {
     uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
     switch (peek()) {
       case TK::KwNature: push(withAttributes(attrs, parseNature())); break;
@@ -162,9 +177,6 @@ void Parser::run() {
       }
     }
   }
-  auto r = commit(m);
-  ast_.nodes.at<Ast::Lhs>(0) = r.first;
-  ast_.nodes.at<Ast::Rhs>(0) = r.second;
 }
 
 // ---- natures and disciplines ------------------------------------------------------------------
@@ -520,8 +532,8 @@ uint32_t Parser::parseModuleItemNoAttrs() {
         // keyword it names no module to instantiate.
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("a configuration keyword (Annex B): not a module item, and not a module name");
       } else if (isKeyword(peek()) && !kStmtStop.has(peek()))
-        error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")
-            .note("see README.md, \"Where to change what\", for the checklist to add a construct");
+        // Every module item of the three languages is handled above, so another keyword starts none.
+        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("this keyword does not start a module item (A.1.4)");
       else
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("not the start of a module item");
       if (kBlockClosers.has(peek())) {   // a stray `end`, `endcase`, ...: drop it alone, what follows may be fine
@@ -628,8 +640,133 @@ uint32_t Parser::parseDisciplineNetDecl() {
   return addList(NodeKind::NetDecl, t, m);
 }
 
-void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out) {
-  Parser(ts, sm, language, diags, out).run();
+// ---- parallel parsing -------------------------------------------------------------------------
+//
+// The top level of a source is a list of items, and at the start of an item the parser
+// has no memory of the ones before it (if they had no errors). So the token stream is cut
+// between modules, every part is parsed into a tree of its own, and the trees are put
+// behind one another: the node ids and list positions of a part move by what the parts
+// before it hold, which is exactly what they would have been in one parse.
+//
+// A part that reports anything, or does not end where the next one starts, makes the
+// result worthless: then the whole stream is parsed again in one go. The tree and the
+// diagnostics are therefore the same for any number of threads and parts.
+namespace {
+struct ParsePart {
+  uint32_t begin = 0, end = 0;
+  Ast ast;
+  std::vector<uint32_t> items;
+  bool ok = false;
+  uint32_t firstNode = 0, firstExtra = 0;   // where the part's own nodes and lists go
+};
+
+// How the two operand columns of a node move with its part: 0xFFFFFFFF where the column
+// is a node id, or an index into `extra`.
+struct Relocation {
+  uint32_t lhsNode, rhsNode, lhsExtra, rhsExtra;
+};
+constexpr auto kRelocation = [] {
+  std::array<Relocation, kNumNodeKinds> t{};
+  auto node = [](Slot s) { return s == Slot::N ? ~0u : 0u; };
+  auto extra = [](Slot s) { return s == Slot::P || s == Slot::RB || s == Slot::RE ? ~0u : 0u; };
+  for (size_t i = 0; i < kNumNodeKinds; ++i) t[i] = {node(kNodeInfo[i].lhs), node(kNodeInfo[i].rhs), extra(kNodeInfo[i].lhs), extra(kNodeInfo[i].rhs)};
+  return t;
+}();
+// A node id of the part: 0 stays "none".
+uint32_t moved(uint32_t node, uint32_t by) { return node + (by & (0u - static_cast<uint32_t>(node != 0))); }
+
+void place(const ParsePart& p, Ast& out) {
+  const uint32_t n = p.ast.size() - 1;   // without the part's Root
+  const uint32_t byNode = p.firstNode - 1, byExtra = p.firstExtra;
+  std::memcpy(out.nodes.col<Ast::Kind>() + p.firstNode, p.ast.nodes.col<Ast::Kind>() + 1, n * sizeof(NodeKind));
+  std::memcpy(out.nodes.col<Ast::MainToken>() + p.firstNode, p.ast.nodes.col<Ast::MainToken>() + 1, n * sizeof(uint32_t));
+  const NodeKind* kind = p.ast.nodes.col<Ast::Kind>() + 1;
+  const uint32_t *lhs = p.ast.nodes.col<Ast::Lhs>() + 1, *rhs = p.ast.nodes.col<Ast::Rhs>() + 1;
+  uint32_t *toLhs = out.nodes.col<Ast::Lhs>() + p.firstNode, *toRhs = out.nodes.col<Ast::Rhs>() + p.firstNode;
+  for (uint32_t i = 0; i < n; ++i) {
+    const Relocation& r = kRelocation[idx(kind[i])];
+    toLhs[i] = moved(lhs[i], byNode & r.lhsNode) + (byExtra & r.lhsExtra);
+    toRhs[i] = moved(rhs[i], byNode & r.rhsNode) + (byExtra & r.rhsExtra);
+  }
+  uint32_t* extra = out.extra.data() + p.firstExtra;
+  for (size_t i = 0; i < p.ast.extra.size(); ++i) extra[i] = moved(p.ast.extra[i], byNode);
+}
+
+// Cuts [0, n) at `module` keywords that follow an `endmodule`, into parts of at least
+// `target` tokens.
+std::vector<ParsePart> cut(const TokenStream& ts, uint32_t target) {
+  const TokenKind* k = ts.toks.col<TokenStream::Kind>();
+  const uint32_t n = ts.size();
+  std::vector<ParsePart> parts;
+  uint32_t begin = 0;
+  while (begin < n) {
+    uint32_t at = n;
+    if (n - begin > target + target / 2)
+      for (const TokenKind *p = k + begin + target, *last = k + n - 1;;) {
+        p = static_cast<const TokenKind*>(std::memchr(p, static_cast<int>(TokenKind::KwEndmodule), static_cast<size_t>(last - p)));
+        if (p == nullptr) break;
+        ++p;
+        if (*p == TokenKind::KwModule) {
+          at = static_cast<uint32_t>(p - k);
+          break;
+        }
+      }
+    ParsePart part;
+    part.begin = begin;
+    part.end = at;
+    parts.push_back(std::move(part));
+    begin = at;
+  }
+  return parts;
+}
+
+bool parseInParts(const TokenStream& ts, const SourceManager& sm, Language language, ThreadPool& threads, Ast& out) {
+  constexpr uint32_t kMinPart = 4096;   // tokens: some 100 us of work
+  if (ts.size() < 2 * kMinPart) return false;
+  std::vector<ParsePart> parts = cut(ts, std::max(kMinPart, ts.size() / (threads.size() * 4)));
+  if (parts.size() < 2) return false;
+  threads.parallelFor(parts.size(), [&](size_t i) {
+    DiagSink sink;
+    ParsePart& p = parts[i];
+    p.ok = Parser(ts, sm, language, sink, p.ast).runPart(p.begin, p.end, p.items) && sink.all().empty();
+  }, 1);
+  uint32_t nodes = 1, extra = 0;
+  size_t items = 0;
+  for (ParsePart& p : parts) {
+    if (!p.ok) return false;
+    p.firstNode = nodes;
+    p.firstExtra = extra;
+    nodes += p.ast.size() - 1;
+    extra += static_cast<uint32_t>(p.ast.extra.size());
+    items += p.items.size();
+  }
+  out.nodes.clear();
+  out.sideAttributes.clear();
+  out.nodes.grow(nodes);
+  out.extra.resize(extra + items);
+  threads.parallelFor(parts.size(), [&](size_t i) { place(parts[i], out); }, 1);
+  uint32_t at = extra;
+  for (const ParsePart& p : parts) {
+    for (uint32_t item : p.items) out.extra[at++] = moved(item, p.firstNode - 1);
+    for (auto [node, attrs] : p.ast.sideAttributes) out.sideAttributes.emplace_back(moved(node, p.firstNode - 1), moved(attrs, p.firstNode - 1));
+  }
+  out.nodes.at<Ast::Kind>(0) = NodeKind::Root;
+  out.nodes.at<Ast::MainToken>(0) = 0;
+  out.nodes.at<Ast::Lhs>(0) = extra;
+  out.nodes.at<Ast::Rhs>(0) = at;
+  return true;
+}
+}  // namespace
+
+bool Parser::runPart(uint32_t begin, uint32_t end, std::vector<uint32_t>& items) {
+  runItems(begin, end);
+  items = std::move(scratch_);
+  return pos_ == end || (end == n_ && at(TK::Eof));
+}
+
+void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads) {
+  if (threads == nullptr || !parseInParts(ts, sm, language, *threads, out)) Parser(ts, sm, language, diags, out).run();
+  out.noteKinds();
 }
 
 }  // namespace vams

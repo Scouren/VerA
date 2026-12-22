@@ -78,7 +78,6 @@ class DigitalAdapter final : public dig::KernelHalf {
     sim_->start();
     attach(sim_.get(), std::move(handles), std::move(wreal));
   }
-  dig::Sim* sim() { return ok_ ? sim_.get() : nullptr; }
   bool ok() const { return ok_; }
 
  private:
@@ -120,6 +119,9 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     std::string path = rel.empty() ? topName : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
+    if ((l.atEvent = base.ends_with("$1b"))) base.resize(base.size() - 3);   // read by the statement of an explicit D2A event
+    if (c.mixed->latched.contains(base))
+      for (uint32_t j = 0; j < mv.count; ++j) links.latched.push_back(mv.first + j);
     if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
@@ -248,6 +250,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
 
   MixedOptions mo;
   static_cast<RunOptions&>(mo) = options;
+  runTimescale(c, top, mo);
   if (mo.title.empty()) mo.title = std::filesystem::path(c.options.inputs[0]).stem().string();
   bool failed = false;
   // Which output candidates are digital objects: those the digital program declares
@@ -276,12 +279,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     if (!d->ok()) failed = true;
     // One table of file descriptors (LRM 9.5.1): the analog half writes, reads and closes
     // what the digital half opened.
-    if (dig::Sim* sim = d->sim()) {
-      vams_ctx& ctx = device.machine().context();
-      ctx.foreignSeen.clear();
-      ctx.foreignFile = [sim](int64_t fd, std::string& path, bool& write) { return sim->fio.file(static_cast<uint32_t>(fd), path, write); };
-      ctx.foreignClose = [sim](int64_t fd) { sim->fio.close(static_cast<uint32_t>(fd)); };
-    }
+    else shareFiles(device.machine().context(), *d);
     return d;
   };
   // With an application the standard output is the application's: the analog transcript

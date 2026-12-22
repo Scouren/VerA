@@ -5,6 +5,7 @@
 // One HModule is self-contained: analysing or lowering module A never reads module B.
 // That is what makes modules the unit of incremental and parallel compilation.
 #pragma once
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -242,6 +243,32 @@ struct HModule {
   enum : size_t { SKind, SA, SB, SC, SNode };
   MultiArray<HStmtKind, uint32_t, uint32_t, uint32_t, uint32_t> stmts;
   std::vector<uint32_t> extra;
+
+  // Takes the contents of `from` into tables of exactly their size; `from` is empty
+  // afterwards and keeps the memory of its own. A new field of the module goes here too.
+  void takeExact(HModule& from) {
+    name = from.name;
+    node = from.node;
+    stableId = from.stableId;
+    auto take = [](auto& to, auto& have) {
+      to.assign(std::make_move_iterator(have.begin()), std::make_move_iterator(have.end()));
+      have.clear();
+    };
+    take(nets, from.nets);
+    take(params, from.params);
+    take(vars, from.vars);
+    take(branches, from.branches);
+    take(instances, from.instances);
+    take(processes, from.processes);
+    take(functions, from.functions);
+    take(aliases, from.aliases);
+    take(accessBranch, from.accessBranch);
+    take(extra, from.extra);
+    exprs.assignExact(from.exprs);
+    from.exprs.clear();
+    stmts.assignExact(from.stmts);
+    from.stmts.clear();
+  }
 
   HOp op(HExprId e) const { return exprs.at<EOp>(e.v); }
   Type type(HExprId e) const { return exprs.at<EType>(e.v); }

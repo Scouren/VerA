@@ -55,6 +55,16 @@ struct Ast {
   // compiler sees them as before (not at all).
   std::vector<std::pair<uint32_t, uint32_t>> sideAttributes;
 
+  // Which kinds of node occur, so that work only a rare construct needs can be skipped
+  // with one test. Known once the parser has finished the tree (noteKinds); a tree made in
+  // another way may hold anything.
+  bool mayHave(NodeKind k) const { return !kindsKnown_ || kinds_[idx(k)] != 0; }
+  void noteKinds() {
+    kinds_.fill(0);
+    for (NodeKind k : nodes.column<Kind>()) kinds_[idx(k)] = 1;
+    kindsKnown_ = true;
+  }
+
   uint32_t size() const { return nodes.size(); }
   NodeKind kind(NodeId n) const { return nodes.at<Kind>(n.v); }
   uint32_t mainToken(NodeId n) const { return nodes.at<MainToken>(n.v); }
@@ -94,6 +104,10 @@ struct Ast {
   size_t bytesUsed() const { return nodes.bytesUsed() + extra.size() * 4; }
   void serialize(std::string& out) const;
   bool deserialize(std::string_view in);
+
+ private:
+  std::array<uint8_t, kNumNodeKinds> kinds_{};
+  bool kindsKnown_ = false;
 };
 static_assert(decltype(Ast::nodes)::kBytesPerRow == 13, "an AST node is 13 bytes");
 

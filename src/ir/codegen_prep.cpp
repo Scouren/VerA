@@ -148,7 +148,7 @@ void freezeParams(AmirModule& m) {
 void reciprocalDivisors(AmirModule& m) {
   std::vector<BindingTime> bt = bindingTimes(m);
   rebuildAmir(
-      m, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const std::vector<uint32_t>&) {},
+      m, kNothingAfter,
       [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t a, uint32_t b, uint32_t) -> uint32_t {
         const ir::Inst& inst = old.body.insts[i];
         if (static_cast<AOp>(inst.op) != AOp::Div || inst.type != Type::Real) return kNone32;

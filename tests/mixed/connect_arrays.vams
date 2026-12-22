@@ -1,0 +1,54 @@
+//@ args: --run
+// Connect modules of arrays (LRM 7.8.4: one per port, and every element has its own): a
+// `split` one per gate of `and g[1:0]` on the scalar node `a` (two 1 kohm loads beside the
+// shunt: 1/3 V), and insertion after the per-element defparams chose the paramset's modules
+// (6.3, 6.9.3): only u[0] is discrete, so `b` has one load beside its shunt: 1/2 V.
+//! solve
+//! print none
+//! analysis tran
+//! time 1n, 2n
+`timescale 1ns/1ns
+`include "disciplines.vams"
+connectmodule a2d(el, cm);
+  input el; output cm;
+  electrical el; ddiscrete cm; reg cm;
+  analog I(el) <+ V(el) / 1k;
+  initial cm = 1'b1;
+endmodule
+module dig_load(d);
+  input d; ddiscrete d;
+  parameter integer k = 0;
+endmodule
+module ana_load(a);
+  input a; electrical a;
+  parameter integer k = 0;
+  analog I(a) <+ 0.0;
+endmodule
+paramset rcv dig_load;
+  parameter integer k = 0 from [1:inf);
+  .k = k;
+endparamset
+paramset rcv ana_load;
+  parameter integer k = 0 from (-inf:1);
+  .k = k;
+endparamset
+`default_discipline ddiscrete
+module connect_arrays;
+  electrical a, b;
+  wire [1:0] y;
+  reg [1:0] sel, yr;
+  and g[1:0] (y, a, sel);
+  rcv #(.k(0)) u[1:0] (b);
+  defparam u[0].k = 1;
+  always @(y) yr = y;
+  initial sel = 2'b10;
+  analog begin
+    I(a) <+ V(a) / 1k - 1m;
+    I(b) <+ V(b) / 1k - 1m;
+    $strobe("V(a)=%.4f V(b)=%.4f y=%0d", V(a), V(b), yr);
+  end
+endmodule
+`default_discipline
+connectrules rules;
+  connect a2d split;
+endconnectrules

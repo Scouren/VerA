@@ -37,6 +37,8 @@
 #include "vams/sim/runner.h"
 #include "vams/sim/testbench.h"
 
+struct vams_ctx;   // sim/context.h
+
 namespace vams {
 
 class DigitalHalf {
@@ -65,9 +67,16 @@ class DigitalHalf {
   // non-blocking update events are done and before the monitor events ($strobe,
   // $monitor); true when it may have scheduled events of this slot.
   virtual void setMacroProcess(std::function<bool()> fn) { (void)fn; }
+  // Region 1b (LRM 8.5.3.6): called each time the active events of a slot are done, before
+  // its inactive and non-blocking update events; true when it may have scheduled events.
+  virtual void setExplicitEvents(std::function<bool()> fn) { (void)fn; }
   // A time slot at `at` (>= now()) with nothing in it: its monitor events see what the
   // analog half published (LRM 8.4.3.2: $monitor at an analog-only solution).
   virtual void touch(uint64_t at) { (void)at; }
+  // Its open files, shared with the analog half (shareFiles): the file a descriptor or
+  // channel has open and whether it writes (false: none); $fclose.
+  virtual bool file(int64_t fd, std::string& path, bool& write) const { return (void)fd, (void)path, (void)write, false; }
+  virtual void closeFile(int64_t fd) { (void)fd; }
 };
 
 // The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
@@ -86,8 +95,10 @@ struct MixedLinks {
     int64_t first = -1, last = -1;   // Input: a constant select [first:last] of a vector (declared indices); -1: the whole value
     bool sameTime = false;   // Event: also delivered from a solution again at the same time (absdelta's enable, LRM 5.10.3.4)
     uint32_t elem = 0;       // Event: the element of a named event array, counted from the left bound
+    bool atEvent = false;    // Input: read by the statement of an explicit D2A event: the value after region 1 of the event's cycle (LRM 8.5.3.6)
   };
   std::vector<Link> inputs, flags, outputs, probes, events;
+  std::vector<uint32_t> latched;   // cells the statements of explicit D2A events assign
 };
 
 struct MixedOptions : RunOptions {
@@ -95,6 +106,11 @@ struct MixedOptions : RunOptions {
   std::function<std::unique_ptr<DigitalHalf>()> makeDigital;
   int digitalFailed = 3;   // DigitalHalf::status() of a run-time error
 };
+
+// One table of file descriptors in a mixed design (LRM 9.5.1, 9.5.1.2): the analog half,
+// whose context is `ctx`, writes, reads and closes what the digital half opened. For
+// makeDigital: `half` must outlive the analysis.
+void shareFiles(vams_ctx& ctx, DigitalHalf& half);
 
 // Runs `tb` on the two halves; the transcript (both halves' output, in the order it was
 // produced) goes to `out`. Returns the exit status (kRunOk, kRunFailed, ...).

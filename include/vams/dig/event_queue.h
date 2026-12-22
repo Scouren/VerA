@@ -79,8 +79,12 @@ class EventQueue {
           client.execute(ev);
           continue;
         }
-        if (!slot.inactive.done()) {
-          slot.active.take(slot.inactive);
+        if constexpr (requires { client.explicitEvents(); }) {   // Verilog-AMS 8.5.1 region 1b
+          if (client.explicitEvents()) continue;
+        }
+        if (!slots_[id].inactive.done()) {
+          Slot& s = slots_[id];
+          s.active.take(s.inactive);
           continue;
         }
         if constexpr (requires { client.readWrite(); }) {

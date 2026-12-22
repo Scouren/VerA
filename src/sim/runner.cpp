@@ -297,6 +297,51 @@ struct Runner {
     if (!vams::publishedChecks(device, tb, out, why)) return status = runUnsupported(err, why + " of module `" + module + "`"), false;
     return true;
   }
+  // `//! limit` (Testbench::Limit) at the last point, from its accepted unknowns. The runner
+  // takes a proposed iterate as it is (it limits no argument); the verdict on the iterate
+  // before it is the model's.
+  bool limitChecks(const PointInfo& last) {
+    if (tb.limits.empty()) return true;
+    if (device.callsLimit()) return status = runUnsupported(err, "`//! limit` of a model that calls $limit (the runner applies no limiting algorithm)"), false;
+    const std::vector<double> proposed = x;
+    char buf[96];
+    for (size_t k = 0; k < tb.limits.size(); ++k) {
+      const Testbench::Limit& l = tb.limits[k];
+      const std::string tag = "limit[" + std::to_string(k) + "] ";
+      auto at = [&](const TbBinding& b, size_t& index, double& sign) {
+        std::string why;
+        if (resolve(b.unknown, index, sign, why)) return true;
+        status = usage("line " + std::to_string(b.line) + ": " + why);
+        return false;
+      };
+      size_t index;
+      double sign;
+      x = proposed;
+      for (const TbBinding& b : l.old) {
+        if (!at(b, index, sign)) return false;
+        x[index] = sign * b.values[0];
+      }
+      PointInfo pi = last;
+      pi.iteration = 1;
+      DeviceResult r;
+      evalAt(pi, r, true);
+      x = proposed;
+      if (!checkEval(r)) return false;
+      for (const TbBinding& b : l.want) {
+        if (!at(b, index, sign)) return false;
+        double got = sign * x[index], want = b.values[0];
+        bool ok = std::fabs(got - want) <= 1e-9 * std::max(std::fabs(want), std::fabs(got));
+        std::snprintf(buf, sizeof buf, " got=%g want=%g ok=%d\n", got, want, ok ? 1 : 0);
+        out += tag + b.unknown.text + buf;
+      }
+      if (l.converged >= 0) {
+        int got = !r.limited && !r.vetoed;
+        std::snprintf(buf, sizeof buf, "converged got=%d want=%d ok=%d\n", got, l.converged, got == l.converged ? 1 : 0);
+        out += tag + buf;
+      }
+    }
+    return true;
+  }
   bool noiseChecks(double time) {
     if (tb.noise.empty()) return true;
     DevicePoint p;
@@ -601,6 +646,7 @@ struct Runner {
   // Without, the grid is the testbench's alone.
   double nextBreak = INFINITY;
   double lastTime = 0.0;   // of the last accepted point
+  PointInfo lastPoint;
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult r;
@@ -764,11 +810,13 @@ struct Runner {
           for (const Held& h : *list) held[h.index] = 1;
         if (!advance(pi, ti == 0 ? pi.time : times[ti - 1], before, 0)) return status;
         lastTime = pi.time;
+        lastPoint = pi;
         if (acSweepHere && !stopRun && !acSweep(pi.time)) return status;
       }
     }
     if (!acChecks(lastTime)) return status;
     if (!noiseChecks(lastTime)) return status;
+    if (!limitChecks(lastPoint)) return status;
     if (!publishedChecks()) return status;
     return status;
   }

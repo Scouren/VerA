@@ -36,11 +36,14 @@ class KernelHalf : public DigitalHalf {
   void writeNow(uint32_t sig, double v) override;
   void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) override;
   void setMacroProcess(std::function<bool()> fn) override { k_->macroProcess = std::move(fn); }
+  void setExplicitEvents(std::function<bool()> fn) override { k_->explicitEvents = std::move(fn); }
   void touch(uint64_t at) override {
     Event ev;
     ev.kind = Event::VpiMarker;
     k_->schedule(std::max(at, k_->now), std::move(ev), 0);
   }
+  bool file(int64_t fd, std::string& path, bool& write) const override { return k_->fio.file(static_cast<uint32_t>(fd), path, write); }
+  void closeFile(int64_t fd) override { k_->fio.close(static_cast<uint32_t>(fd)); }
 
  protected:
   uint32_t handle(uint32_t sig) const { return sig < handles_.size() ? handles_[sig] : kNone32; }

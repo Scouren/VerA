@@ -272,6 +272,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     // Rule 2: the values, overridden or not, are in the paramset's ranges.
     ++quiet;
     uint32_t scope = newScope(elab::ScopeKind::Module, instName, parent, ps);
+    applyTimescale(scope, ps);   // 19.8 holds for it as for a module: every scope has one, or none
+    scopes[scope].unconnectedDrive = 0;
     scopes[parent].children.pop_back();   // not an instance of the parent: only its module is
     psPath[scope] = instPath + "$ps" + std::to_string(depth);
     scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(ps)));

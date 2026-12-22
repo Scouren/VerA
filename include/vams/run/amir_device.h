@@ -28,6 +28,7 @@ class AmirDevice final : public Device {
   void accept() override { machine_.accept(); }
   void reset() override { machine_.reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
+  bool callsLimit() const override;
   bool abstolOf(std::string_view name, double& out) const override;
   bool declMeta(std::vector<DeclMeta>& out, std::string& why) const override;
   static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);

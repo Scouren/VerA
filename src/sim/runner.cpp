@@ -1,7 +1,7 @@
 // The reference runner (see sim/runner.h for what it does). It knows a device only
 // through sim/device.h.
-#include "dense_solve.h"
 #include "vams/sim/runner.h"
+#include "vams/sim/dense_solve.h"
 
 #include <algorithm>
 #include <charconv>

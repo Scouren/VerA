@@ -1255,7 +1255,8 @@ class Analyzer {
           ++at;
         }
         // The digits as a 128-bit number; beyond that only the low bits are kept (1364 3.5.1).
-        unsigned __int128 value = 0;
+        __extension__ typedef unsigned __int128 U128;
+        U128 value = 0;
         bool wide = false;   // digits beyond 128 bits
         bool ok = base != 0 && at < lit.size();
         for (; ok && at < lit.size(); ++at) {
@@ -1264,7 +1265,7 @@ class Analyzer {
           int d = ch >= '0' && ch <= '9' ? ch - '0' : (ch | 0x20) >= 'a' && (ch | 0x20) <= 'f' ? (ch | 0x20) - 'a' + 10 : 99;
           if (d >= base) ok = false;   // x, z, ?: four-state values are the digital track's
           else {
-            if (value > (~static_cast<unsigned __int128>(0) - static_cast<unsigned>(d)) / static_cast<unsigned>(base)) wide = true;
+            if (value > (~static_cast<U128>(0) - static_cast<unsigned>(d)) / static_cast<unsigned>(base)) wide = true;
             value = value * static_cast<unsigned>(base) + static_cast<unsigned>(d);
           }
         }
@@ -1275,7 +1276,7 @@ class Analyzer {
           for (char ch : size)
             if (ch >= '0' && ch <= '9' && bits < 100000) bits = bits * 10 + static_cast<uint32_t>(ch - '0');
         }
-        if (bits < 128) value &= (static_cast<unsigned __int128>(1) << bits) - 1;
+        if (bits < 128) value &= (static_cast<U128>(1) << bits) - 1;
         if (ok && bits > 32 && bits <= 0xffff && c.mode != Ctx::Digital) {
           // Wider than 32 bits: a Long of this width. A value wider than 64 bits is held
           // as 64 bits sign-extended, so its bits above 63 must all equal bit 63 (with the
@@ -1284,8 +1285,8 @@ class Analyzer {
           if (bits < 64 && isSigned && (static_cast<uint64_t>(low) >> (bits - 1)) & 1) low |= static_cast<int64_t>(~((uint64_t(1) << bits) - 1));
           bool fits = bits <= 64;
           if (!fits && !wide && bits <= 128) {
-            unsigned __int128 extended = static_cast<unsigned __int128>(static_cast<__int128>(low));
-            if (bits < 128) extended &= (static_cast<unsigned __int128>(1) << bits) - 1;
+            U128 extended = static_cast<U128>(low);
+            if (bits < 128) extended &= (static_cast<U128>(1) << bits) - 1;
             bool topSet = bits <= 128 && ((value >> (bits - 1)) & 1) != 0;
             fits = extended == value && (isSigned || !topSet) && (low >= 0 || isSigned);
           }
@@ -1340,7 +1341,7 @@ class Analyzer {
         if (c.mode == Ctx::Digital) break;   // EXTEND: digital vectors are the digital lowering's
         return concatExpr(n, c);
       case NodeKind::Member: {
-        if (HExprId e; natureAttribute(n, c, e)) return e;
+        if (HExprId e; natureAttribute(n, e)) return e;
         NodeId owner = ast_.lhsNode(n);   // block.name: a variable or parameter of a named block (LRM 6.7)
         if (ast_.kind(owner) == NodeKind::Ident)
           if (auto it = blockMembers_.find({sym(ast_.mainToken(owner)).v, sym(ast_.mainToken(n)).v}); it != blockMembers_.end()) {
@@ -1392,7 +1393,7 @@ class Analyzer {
   // False if `n` is no such reference (another member access). The value is the attribute
   // of the nature the net's discipline binds, as the discipline overrides it (3.6.2.5,
   // 3.6.2.7), else as the nature (or the nature it derives from) declares it.
-  bool natureAttribute(NodeId n, Ctx& c, HExprId& out) {
+  bool natureAttribute(NodeId n, HExprId& out) {
     NodeId mid = ast_.lhsNode(n);
     if (ast_.kind(mid) != NodeKind::Member) return false;
     TK which = c_.ts.kind(ast_.mainToken(mid));

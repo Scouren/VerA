@@ -13,8 +13,8 @@
 #include <filesystem>
 #include <optional>
 
-#include "dense_solve.h"
 #include "vams/sim/context.h"
+#include "vams/sim/dense_solve.h"
 #include "vams/sim/mixed.h"
 
 namespace vams {

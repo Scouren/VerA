@@ -1360,6 +1360,26 @@ Outcome runIncremental(const fs::path& path) {
   return step ? Outcome{} : fail("    script has no `=== build` step\n");
 }
 
+// The working directory of the tests: a scratch one with a link to every entry of the project
+// root (the current directory), so that paths relative to the root work and what a test writes
+// ($fopen, $dumpfile) does not land there.
+struct ScratchRoot {
+  fs::path root = fs::current_path(), dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
+  ScratchRoot() {
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    for (const auto& entry : fs::directory_iterator(root)) fs::create_symlink(entry.path(), dir / entry.path().filename());
+    fs::current_path(dir);
+  }
+  ~ScratchRoot() {
+    std::error_code ignored;
+    fs::current_path(root, ignored);
+    fs::remove_all(dir, ignored);   // the links, not what they name
+  }
+  ScratchRoot(const ScratchRoot&) = delete;
+  ScratchRoot& operator=(const ScratchRoot&) = delete;
+};
+
 bool isTestSource(const fs::path& p) {
   std::string ext = p.extension().string();
   return ext == ".v" || ext == ".va" || ext == ".vams";
@@ -1439,6 +1459,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     return 2;
   }
   fs::path root = fs::absolute(".");
+  const ScratchRoot scratch;
   std::vector<fs::path> sources;
   for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi"})
     for (const auto& entry : fs::recursive_directory_iterator(d))
@@ -1618,19 +1639,8 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  // ... but not in it: a test may write files ($fopen, $dumpfile). The working directory is
-  // a scratch one with a link to every entry of the root.
-  struct Scratch {
-    fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-cwd-{}", getpid());
-    ~Scratch() {
-      std::error_code ignored;
-      fs::remove_all(dir, ignored);   // the links, not what they name
-    }
-  } scratch;
-  fs::remove_all(scratch.dir);
-  fs::create_directories(scratch.dir);
-  for (const auto& entry : fs::directory_iterator(fs::current_path())) fs::create_symlink(entry.path(), scratch.dir / entry.path().filename());
-  fs::current_path(scratch.dir);
+  // ... but not in it: a test may write files.
+  const ScratchRoot scratch;
 
   std::vector<fs::path> tests;
   for (const auto& entry : fs::recursive_directory_iterator("tests")) {

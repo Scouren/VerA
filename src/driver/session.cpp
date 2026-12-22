@@ -18,7 +18,6 @@ struct IncrementalSession::Impl {
   QueryDb db;
   FileId root;
   std::string rootPath;
-  std::vector<std::string> lastFiles;
 
   // Opens an include file and registers it as an input the first time it is seen.
   FileId open(const std::string& path);
@@ -577,8 +576,6 @@ bool IncrementalSession::refreshFromDisk() {
   return changed;
 }
 
-std::vector<std::string> IncrementalSession::filesUsed() const { return impl_->lastFiles; }
-
 bool IncrementalSession::serializeAst(std::string& out) {
   return impl_->root.valid() && impl_->db.serialize<AstQ>(impl_->root.v, 0, out);
 }
@@ -605,11 +602,7 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
   const PpResult* pp = nullptr;
   if (wants(Stage::Preprocess)) {
     pp = &db.get<PreprocessedQ>(root);
-    s.lastFiles.clear();
-    for (FileId f : pp->ts.files) {
-      all.append(db.get<TokensQ>(f.v).diags);
-      s.lastFiles.push_back(s.sm.path(f));
-    }
+    for (FileId f : pp->ts.files) all.append(db.get<TokensQ>(f.v).diags);
     all.append(pp->diags);
     if (dumping("pp")) dumpTokenStream(pp->ts, s.sm, r.output);
   } else {

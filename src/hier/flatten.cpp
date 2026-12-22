@@ -1828,22 +1828,6 @@ class Flattener {
   void readDisciplines();
   bool bindPorts();
   bool compatible(Symbol a, Symbol b) const;
-  // `default_nettype none in force: the preprocessor does not record the directive yet
-  // (it warns VA0110), so the text of the files is read; the last such directive wins.
-  // EXTEND(directive): TokenStream::Mark::DefaultNettype once the preprocessor sets it.
-  bool nettypeNone() const {
-    if (nettype_ >= 0) return nettype_ == 1;
-    nettype_ = 0;
-    for (FileId f : ts.files) {
-      std::string_view t = c.sm.text(f);
-      for (size_t at = t.find("`default_nettype"); at != std::string_view::npos; at = t.find("`default_nettype", at + 1)) {
-        size_t v = t.find_first_not_of(" \t", at + 16);
-        if (v != std::string_view::npos) nettype_ = t.substr(v, 4) == "none" ? 1 : 0;
-      }
-    }
-    return nettype_ == 1;
-  }
-  mutable int nettype_ = -1;
   int strength(Symbol disc) const;
   Symbol baseNature(Symbol n) const {
     for (int guard = 0; guard < 64; ++guard) {
@@ -2478,7 +2462,7 @@ bool Flattener::bindPorts() {
         continue;
       }
       const elab::Decl& net = d.objects[e.id];
-      if (net.implicit && nettypeNone()) {
+      if (net.implicit && ts.defaultNettypeNone(ast.mainToken(NodeId(actual)))) {
         sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("`" + std::string(c.strings.str(net.name)) + "` is not declared, and `default_nettype none forbids an implicit net (IEEE 1364-2005 19.2)");
         ok = false;
         continue;

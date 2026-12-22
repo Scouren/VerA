@@ -72,7 +72,7 @@ void initGpuTargets() {
       unsigned major = 0, minor = 0, patch = 0;
       LLVMGetVersion(&major, &minor, &patch);
       const char* own = std::getenv("VAMSC_LLVM_ARGS");
-      if (major <= 20 && !(own && std::strstr(own, "vgpr-regalloc"))) {   // a name LLVM does not know would end the process
+      if (major <= 23 && !(own && std::strstr(own, "vgpr-regalloc"))) {   // a name LLVM does not know would end the process
         const char* args[] = {"vamsc", "-vgpr-regalloc=basic"};
         LLVMParseCommandLineOptions(2, args, nullptr);
       }
@@ -284,25 +284,6 @@ class ImageBuilder {
 };
 
 // ---- ld.lld: AMD's loader takes a shared object, LLVM writes a relocatable one ------------------
-std::string findLld() {
-  static const std::string found = [] {
-    if (const char* env = std::getenv("VAMSC_LD_LLD")) return std::string(env);
-    const char* path = std::getenv("PATH");
-    for (const char* name : {"ld.lld", "ld.lld-20", "ld.lld-19", "ld.lld-18"}) {
-      std::string_view dirs = path ? path : "/usr/bin:/bin";
-      while (true) {
-        size_t colon = dirs.find(':');
-        std::filesystem::path p = std::filesystem::path(dirs.substr(0, colon)) / name;
-        if (access(p.c_str(), X_OK) == 0) return p.string();
-        if (colon == std::string_view::npos) break;
-        dirs.remove_prefix(colon + 1);
-      }
-    }
-    return std::string();
-  }();
-  return found;
-}
-
 std::string linkCodeObject(const std::string& object, std::string& error) {
   namespace fs = std::filesystem;
   const std::string lld = findLld();

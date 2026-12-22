@@ -215,7 +215,9 @@ std::string toolIdentity(const CodegenOptions& options, const std::string& lld) 
   return s;
 }
 
-// Whether machine code has a vpternlog that keeps lanes by a mask, the instruction LLVM 18 gets wrong
+unsigned lldMajor(const std::string& path, ObjectCache* cache);
+
+// Whether machine code has a vpternlog that keeps lanes by a mask, the instruction LLVM before 23 gets wrong
 // for a masked merge of bits (llvm_compile.cpp avoidMaskedMerge). A module's own code is rewritten
 // before it can; what the link optimiser makes by inlining across modules is not, so its result is
 // looked at. Any instruction of the kind counts, and so may, once in millions of bytes, other bytes that
@@ -303,7 +305,10 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     std::vector<std::string> args{driver};
     args.insert(args.end(), plan.before.begin(), plan.before.end());
     args.insert(args.end(), {"-o", absolute});
-    if (withLld) args.insert(args.end(), {"-fuse-ld=lld", std::format("-Wl,--threads={}", jobs)});
+    if (withLld) {   // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
+      fs::create_symlink(fs::absolute(lld, ec), dir.path / "ld.lld", ec);
+      args.insert(args.end(), {"-B./", "-fuse-ld=lld", std::format("-Wl,--threads={}", jobs)});
+    }
     if (lto) {
       args.insert(args.end(), {std::format("-Wl,--lto-O{}", std::min(options.optLevel, 3)), std::format("-Wl,--thinlto-jobs={}", jobs)});
       if (cache) {   // lld keeps the machine code of every module, its own and the run-time library's
@@ -338,7 +343,7 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
   };
   std::string why;
   bool ok = attempt(!lld.empty(), why), fellBack = false;
-  if (ok && lto && target.avx512 && maskedTernlog(slurp(output))) why = "the code of the link has a masked vpternlog", ok = false;
+  if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output))) why = "the code of the link has a masked vpternlog", ok = false;
   if (!ok && lto) {
     if (std::getenv("VAMSC_LINK_DEBUG")) std::fprintf(stderr, "vamsc: the LTO link failed; linking without it\n%s\n", why.c_str());
     if (auto done = withoutLto(); !done) return done;
@@ -380,10 +385,29 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 
 }  // namespace
 
+// lld, the one of our own LLVM first: older ones cannot read our bitcode. $VAMSC_LD_LLD, then
+// ld.lld in the directories an installation of libLLVM has beside it, ld.lld-<major>, ld.lld.
+std::string findLld() {
+  static const std::string found = [] {
+    if (const char* env = std::getenv("VAMSC_LD_LLD")) return findProgram(env);
+    unsigned major = 0, minor = 0, patch = 0;
+    LLVMGetVersion(&major, &minor, &patch);
+    const std::string number = std::to_string(major);
+    if (Dl_info info{}; dladdr(reinterpret_cast<const void*>(&LLVMGetVersion), &info) && info.dli_fname) {
+      const fs::path lib = fs::path(info.dli_fname).parent_path();   // .../lib or .../lib/x86_64-linux-gnu
+      for (const fs::path& dir : {lib / "../bin", lib / ("../llvm-" + number + "/bin"), lib / ("llvm-" + number + "/bin")})
+        if (std::string at = findProgram((dir / "ld.lld").string()); !at.empty() && lldMajor(at, nullptr) == major) return at;
+    }
+    std::string own = findProgram("ld.lld-" + number);
+    return own.empty() ? findProgram("ld.lld") : own;
+  }();
+  return found;
+}
+
 // Which linker, and whether LTO can be used: it needs the run-time libraries as bitcode
 // (built when clang was there, CMakeLists.txt) and an lld that reads that bitcode and ours.
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services) {
-  services.lld = std::getenv("VAMSC_NO_LLD") ? std::string() : findProgram("ld.lld");
+  services.lld = std::getenv("VAMSC_NO_LLD") ? std::string() : findLld();
   services.lto = LtoMode::Off;
   if (options.lto == LtoMode::Off || options.optLevel < 2 || services.lld.empty()) return;
   if (emit != EmitKind::Executable && emit != EmitKind::SharedLib && emit != EmitKind::Osdi) return;

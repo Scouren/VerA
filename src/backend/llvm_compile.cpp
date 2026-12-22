@@ -100,7 +100,7 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
   return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
 }
 
-// LLVM 18 selects a masked vpternlog with its constant inverted for
+// LLVM before 23 selects a masked vpternlog with its constant inverted for
 //   select(m, (a & ~C) | (b & C), a or b)   and   select(m, ((a ^ b) & C) ^ a, a or b)
 // (or with the arms the other way round) over 32- and 64-bit elements and a constant C, when the
 // target has AVX-512: wrong bits, no diagnostic (found by tools/digital_fuzz.py; which cases:
@@ -145,6 +145,9 @@ BitMerge bitMerge(LLVMValueRef v) {
   return {};
 }
 void avoidMaskedMerge(LLVMModuleRef mod) {
+  unsigned major = 0, minor = 0, patch = 0;
+  LLVMGetVersion(&major, &minor, &patch);
+  if (!wrongMaskedMerge(major)) return;
   std::vector<LLVMValueRef> selects;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
     for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b; b = LLVMGetNextBasicBlock(b))

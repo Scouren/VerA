@@ -1,4 +1,4 @@
-// LLVM 18 miscompiles a masked merge of bits for AVX-512 (src/backend/llvm_compile.cpp
+// LLVM before 23 miscompiles a masked merge of bits for AVX-512 (src/backend/llvm_compile.cpp
 // avoidMaskedMerge). Every variant, compiled the way modules are, run, and compared with the answer.
 #include <dlfcn.h>
 #include <unistd.h>
@@ -99,6 +99,95 @@ TEST(masked_merges_of_bits_are_compiled_right) {
     }
     if (wrong) ut::fail(__FILE__, __LINE__, std::format("-O{}: {} of {} merges are wrong", level, wrong, cases.size()));
   }
+  std::error_code ignored;
+  fs::remove_all(dir, ignored);
+}
+
+// The merge in one module, the select in another: only the optimiser of an LTO link brings them
+// together, after both were rewritten (link.cpp maskedTernlog).
+TEST(a_masked_merge_made_by_the_link_is_right) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-lto-merge-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  CodegenOptions options;
+  options.emit = EmitKind::SharedLib;
+  options.lto = LtoMode::All;
+  auto target = resolveTarget(options);
+  if (!target) return ut::fail(__FILE__, __LINE__, target.error());
+  BackendServices services;
+  services.lld = findLld();
+  options.services = &services;
+  if (services.lld.empty() || !target->avx512) return;   // no LTO here, or nothing to get wrong
+  auto bitcode = [&](auto&& write) {
+    be::Unit x(options, *target);
+    write(x);
+    be::initLlvm();
+    LLVMTargetRef triple = nullptr;   // the linker wants a data layout
+    char* message = nullptr;
+    if (LLVMGetTargetFromTriple(target->triple.c_str(), &triple, &message)) return std::string();
+    LLVMTargetMachineRef tm = LLVMCreateTargetMachine(triple, target->triple.c_str(), target->cpu.c_str(), "", LLVMCodeGenLevelDefault, LLVMRelocPIC, LLVMCodeModelDefault);
+    LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
+    LLVMSetModuleDataLayout(x.mod, layout);
+    LLVMDisposeTargetData(layout);
+    LLVMDisposeTargetMachine(tm);
+    for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) x.attr(f, "target-cpu", target->cpu);
+    LLVMPassBuilderOptionsRef o = LLVMCreatePassBuilderOptions();
+    LLVMErrorRef e = LLVMRunPasses(x.mod, "thinlto-pre-link<O2>,embed-bitcode<thinlto;emit-summary>", nullptr, o);
+    LLVMDisposePassBuilderOptions(o);
+    if (e) {
+      ut::fail(__FILE__, __LINE__, LLVMGetErrorMessage(e));
+      return std::string();
+    }
+    size_t n = 0;
+    const char* bytes = LLVMGetAsString(LLVMGetInitializer(LLVMGetNamedGlobal(x.mod, "llvm.embedded.object")), &n);
+    return std::string(bytes, n);
+  };
+  auto types = [](be::Unit& x) { return LLVMVectorType(x.i64, 8); };
+  auto splat = [](be::Unit& x, uint64_t v) {
+    std::vector<LLVMValueRef> all(8, x.ci64(v));
+    return LLVMConstVector(all.data(), 8);
+  };
+  constexpr uint64_t kSign = uint64_t(1) << 63;
+  auto mergeType = [&](be::Unit& x) {
+    std::array<LLVMTypeRef, 2> p{types(x), types(x)};
+    return LLVMFunctionType(types(x), p.data(), 2, 0);
+  };
+  const std::string merge = bitcode([&](be::Unit& x) {
+    LLVMValueRef f = LLVMAddFunction(x.mod, "ut_merge", mergeType(x));
+    LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, f, "entry"));
+    LLVMBuildRet(x.b, LLVMBuildOr(x.b, LLVMBuildAnd(x.b, LLVMGetParam(f, 0), splat(x, ~kSign), ""), LLVMBuildAnd(x.b, LLVMGetParam(f, 1), splat(x, kSign), ""), ""));
+  });
+  const std::string choose = bitcode([&](be::Unit& x) {
+    std::array<LLVMTypeRef, 4> p{x.ptr, x.ptr, x.ptr, x.ptr};
+    LLVMValueRef callee = LLVMAddFunction(x.mod, "ut_merge", mergeType(x)), f = LLVMAddFunction(x.mod, "ut_choose", LLVMFunctionType(x.voidTy, p.data(), 4, 0));
+    LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, f, "entry"));
+    auto in = [&](unsigned i) {
+      LLVMValueRef v = LLVMBuildLoad2(x.b, types(x), LLVMGetParam(f, i), "");
+      LLVMSetAlignment(v, 1);
+      return LLVMBuildAdd(x.b, v, splat(x, i + 1), "");
+    };
+    std::array<LLVMValueRef, 2> a{in(0), in(1)};
+    LLVMValueRef m = LLVMBuildICmp(x.b, LLVMIntSLT, in(2), LLVMConstNull(types(x)), "");
+    LLVMValueRef r = LLVMBuildCall2(x.b, mergeType(x), callee, a.data(), 2, "");
+    LLVMSetAlignment(LLVMBuildStore(x.b, LLVMBuildSelect(x.b, m, r, a[1], ""), LLVMGetParam(f, 3)), 1);
+    LLVMBuildRetVoid(x.b);
+  });
+  if (merge.empty() || choose.empty()) return;
+  const std::string so = (dir / "m.so").string();
+  const std::vector<std::string> objects{merge, choose};
+  auto linked = linkOutput(EmitKind::SharedLib, objects, so, options, *target);
+  if (!linked) return ut::fail(__FILE__, __LINE__, linked.error());
+  void* handle = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+  auto run = handle ? reinterpret_cast<void (*)(const void*, const void*, const void*, void*)>(dlsym(handle, "ut_choose")) : nullptr;
+  if (!run) return ut::fail(__FILE__, __LINE__, "the library does not load");
+  uint64_t a[8], b[8], m[8], out[8];
+  size_t wrong = 0;
+  for (uint64_t i = 0; i < 8; ++i) a[i] = 0x9111111111111100u * (i + 1), b[i] = 0xa222222222222211u * (i + 3), m[i] = i % 2 ? ~uint64_t(9) : 1;
+  run(a, b, m, out);
+  for (unsigned i = 0; i < 8; ++i) {
+    const uint64_t p = a[i] + 1, q = b[i] + 2, on = (m[i] + 3) >> 63;
+    wrong += out[i] != (on ? (p & ~kSign) | (q & kSign) : q);
+  }
+  CHECK_EQ(wrong, size_t(0));
   std::error_code ignored;
   fs::remove_all(dir, ignored);
 }

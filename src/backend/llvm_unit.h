@@ -237,6 +237,11 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
                                                     const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
                                                     LLVMValueRef vamsModel);
 
+// Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
+// (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
+// none; 19, 21 and 22 were not at hand and count as wrong: the way round is right on any.
+constexpr bool wrongMaskedMerge(unsigned major) { return major < 23; }
+
 // ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
 struct CfgNodeKernels {
   NodeTable table;

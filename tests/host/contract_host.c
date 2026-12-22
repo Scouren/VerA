@@ -588,7 +588,9 @@ int main(int argc, char** argv) {
       size_t sizes[5] = {N * stride, N * stride, E * stride, E * stride, S * stride};
       for (int k = 0; k < 5; ++k) same = same && memcmp(out[0][k], out[1][k], sizes[k] * 8) == 0;
       printf("batch-threads %llu: %s\n", (unsigned long long)n, same ? "same as one thread" : "DIFFERS from one thread");
-
+      for (int r = 0; r < 2; ++r)
+        for (int k = 0; k < 5; ++k) free(out[r][k]);
+      free(bV), free(bP), free(bC), free(prev), free(P1), free(C1);
     } else if (strcmp(act, "newton") == 0 && a + 1 < argc) {
       int n = atoi(argv[++a]);
       double* lim = calloc(M->num_limits + 1, 8);

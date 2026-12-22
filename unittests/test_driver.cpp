@@ -61,11 +61,12 @@ TEST(exit_codes) {
 }
 
 TEST(an_output_that_cannot_be_written_is_an_error) {
+  const std::string kWire = "module m(a, y); input a; output y; wire a, y; assign y = a; endmodule\n";
   std::string err;
-  CHECK_EQ(run({"--emit=rtlil", "-o", "/no/such/directory/m.il", "m.v"}, "module m(input a, output y); assign y = a; endmodule\n", nullptr, &err), 2);
+  CHECK_EQ(run({"--emit=rtlil", "-o", "/no/such/directory/m.il", "m.v"}, kWire, nullptr, &err), 2);
   CHECK(err.find("cannot write") != std::string::npos);
   if (std::filesystem::exists("/dev/full"))   // opens, and refuses what is written to it
-    CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, "module m(input a, output y); assign y = a; endmodule\n"), 2);
+    CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, kWire), 2);
 }
 
 TEST(explain_and_help) {

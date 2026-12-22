@@ -110,6 +110,7 @@ LLVMValueRef LLVMGetNamedFunction(LLVMModuleRef M, const char* Name);
 LLVMValueRef LLVMGetNamedGlobal(LLVMModuleRef M, const char* Name);
 LLVMValueRef LLVMGetParam(LLVMValueRef Fn, unsigned Index);
 LLVMBasicBlockRef LLVMAppendBasicBlockInContext(LLVMContextRef C, LLVMValueRef Fn, const char* Name);
+LLVMBasicBlockRef LLVMInsertBasicBlockInContext(LLVMContextRef C, LLVMBasicBlockRef before, const char* name);
 void LLVMAddAttributeAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, LLVMAttributeRef A);
 void LLVMAddCallSiteAttribute(LLVMValueRef C, LLVMAttributeIndex Idx, LLVMAttributeRef A);
 // metadata (loop hints): Core.h, DebugInfo.h
@@ -227,6 +228,7 @@ unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
 LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
 unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);
 LLVMTypeRef LLVMGetElementType(LLVMTypeRef Ty);
+unsigned LLVMGetVectorSize(LLVMTypeRef VectorTy);
 uint64_t LLVMGetArrayLength2(LLVMTypeRef ArrayTy);
 LLVMTypeRef LLVMGetReturnType(LLVMTypeRef FunctionTy);
 LLVMValueRef LLVMIsAConstant(LLVMValueRef Val);

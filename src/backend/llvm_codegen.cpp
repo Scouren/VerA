@@ -194,12 +194,12 @@ class KernelFn {
       return;
     }
     // for (i = 0; i < n; i += W) { one group of W instances }
-    LLVMBasicBlockRef header = LLVMAppendBasicBlockInContext(x.c, fn, "group"), loop = LLVMAppendBasicBlockInContext(x.c, fn, "kernel"),
-                      done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
+    LLVMBasicBlockRef header = LLVMAppendBasicBlockInContext(x.c, fn, "group"), check = LLVMAppendBasicBlockInContext(x.c, fn, "check"),
+                      loop = LLVMAppendBasicBlockInContext(x.c, fn, "kernel"), done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
     LLVMBuildBr(b, header);
     LLVMPositionBuilderAtEnd(b, header);
     index = LLVMBuildPhi(b, x.i64, "i");
-    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, index, count, ""), loop, done);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, index, count, ""), check, done);
     LLVMPositionBuilderAtEnd(b, loop);
     emitStraightLine();
     LLVMValueRef next = LLVMBuildAdd(b, index, x.ci64(W), "");
@@ -207,6 +207,7 @@ class KernelFn {
     LLVMAddIncoming(index, &zero, &entry, 1);
     LLVMAddIncoming(index, &next, &loop, 1);
     LLVMBuildBr(b, header);
+    prefetchColumns(x, fn, index, stride, {check, loop, count, index, stride, [&](unsigned p) { return LLVMGetParam(fn, p); }});
     LLVMPositionBuilderAtEnd(b, done);
     ret();
   }
@@ -288,7 +289,7 @@ class KernelFn {
   bool nodeForm() const { return kind_ == Kernel::Nodes || kind_ == Kernel::NodesResist || kind_ == Kernel::NodesBatch; }
   bool reactive() const { return kind_ != Kernel::NodesResist; }                     // also computes charges and dQ/dV
   bool batch() const { return kind_ == Kernel::Batch || kind_ == Kernel::NodesBatch; }
-  bool packed() const { return kind_ == Kernel::Eval || kind_ == Kernel::Nodes; }   // kernels that use the pack plan
+  bool packed() const { return !batch() && kind_ != Kernel::Setup; }   // kernels that use the pack plan (one instance per call)
 
   // ---- node form ------------------------------------------------------------------------------
   // `I(pos, neg) <+ v`: +v into the row of pos, -v into the row of neg (ground has no row).
@@ -571,6 +572,7 @@ class KernelFn {
     }
   }
 
+  static constexpr size_t kPackSpacing = 200;
   // The per-iteration values, in an order in which every operand precedes its user.
   // `live`: emit only these (null = all).
   void emitBiasValues(const std::vector<uint8_t>* live) {
@@ -578,13 +580,25 @@ class KernelFn {
     std::vector<uint32_t> order;
     for (uint32_t i = 0; i < n; ++i)
       if ((kAmirOps[body.insts[i].op].flags & ir::Pure) && k.bt[i] == BindingTime::Bias && (!live || (*live)[i])) order.push_back(i);
-    // Packs join instructions from different places, so the kernel is emitted level by
-    // level: every operand is on a lower level than its user, whatever was packed.
-    if (packed() && !k.packs.packs.empty())
-      std::ranges::stable_sort(order, {}, [&](uint32_t i) { return k.packs.depth[i]; });
+    // Packs join instructions from different places, so a kernel with packs is emitted level by level:
+    // every operand is on a lower level than its user, whatever was packed. That order keeps values
+    // alive for long, and the kernel spills: it pays with a pack for every 200 instructions or so
+    // (a quarter to a third faster), and costs a tenth to a fifth where there are fewer. A slice of
+    // the body has the packs all of whose values it has.
+    std::vector<uint8_t> use(k.packs.packs.size(), 0);
+    if (packed()) {
+      size_t whole = 0;
+      for (size_t p = 0; p < use.size(); ++p) {
+        const PackPlan::Pack& pk = k.packs.packs[p];
+        use[p] = !live || std::ranges::all_of(std::span(&k.packs.members[pk.first], pk.lanes), [&](uint32_t i) { return (*live)[i] != 0; });
+        whole += use[p];
+      }
+      if (x.opt.pack != PackMode::All && whole * kPackSpacing < order.size()) use.assign(use.size(), 0), whole = 0;
+      if (whole != 0) std::ranges::stable_sort(order, {}, [&](uint32_t i) { return k.packs.depth[i]; });
+    }
     for (uint32_t i : order) {
-      uint32_t p = packed() ? k.packs.packOf[i] : kNone32;
-      if (p == kNone32) inst(i);
+      const uint32_t p = packed() ? k.packs.packOf[i] : kNone32;
+      if (p == kNone32 || !use[p]) inst(i);
       else if (!packVal_[p]) pack(p);
     }
   }

@@ -1,0 +1,10 @@
+`include "disciplines.vams"
+module kbjt(c, b, e, t); inout c, b, e, t; electrical c, b, e, t, bi;
+  parameter real is = 1e-15 from (0:inf); parameter real bf = 80.0 from (0:inf); parameter real rb = 25.0; parameter real kf = 1e-12; parameter real cje = 1e-12;
+  real vt, vcrit, vbe, vbc, ibe, ibc, qbe, gm, r; analog begin
+    vt = $vt; vcrit = vt * ln(vt / (sqrt(2.0) * is)); gm = $simparam("gmin", 1e-12) * $simparam("unknown", 2.0); r = $param_given(rb) ? rb : 2.0 * rb;
+    vbe = $limit(V(bi, e), "pnjlim", vt, vcrit); vbc = $limit(V(bi, c), "pnjlim", vt, vcrit);
+    ibe = is * (limexp(vbe / vt) - 1.0) + gm * vbe; ibc = is * (limexp(vbc / vt) - 1.0) + gm * vbc; qbe = 1e-11 * ibe + cje * vbe;
+    I(b, bi) <+ V(b, bi) / r + white_noise(4.0 * 1.38e-23 * $temperature / r, "rb");
+    I(bi, e) <+ ibe / bf + ddt(qbe) + flicker_noise(kf * abs(ibe), 1.1, "fb"); I(bi, c) <+ ibc; I(c, e) <+ ibe - ibc + white_noise(3.2e-19 * abs(ibe));
+    if ($port_connected(t)) I(t, e) <+ 1e-3 * V(t, e) / $mfactor; end endmodule

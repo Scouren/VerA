@@ -221,6 +221,28 @@ struct UnitRecord {
   }
 };
 
+// Functions that work on vectors wider than the 16 bytes a call keeps the stack aligned to: aligned
+// from the start. LLVM finds out about the slots of spilled vectors in register allocation, too late to
+// reserve the frame pointer that aligning takes, and then every spill and reload of 64 bytes touched two
+// cache lines (docs/notes/mathlib.md).
+void alignWideFrames(Unit& x) {
+  for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) {
+    size_t length = 0;
+    const char* name = LLVMGetValueName2(f, &length);
+    if (std::string_view(name, length).starts_with("vamsc_")) continue;   // the math library: small, called often, and spills around rare lanes only
+    bool wide = false;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb && !wide; bb = LLVMGetNextBasicBlock(bb))
+      for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in && !wide; in = LLVMGetNextInstruction(in)) {
+        LLVMTypeRef t = LLVMTypeOf(in);
+        if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) continue;
+        LLVMTypeRef e = LLVMGetElementType(t);
+        const unsigned bits = LLVMGetTypeKind(e) == LLVMDoubleTypeKind ? 64 : LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 0;
+        wide = LLVMGetVectorSize(t) * bits > 128;
+      }
+    if (wide) x.attr(f, "stackrealign", "");
+  }
+}
+
 }  // namespace
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
@@ -259,6 +281,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     return true;
   };
   limitMathInlining(x);
+  if (!std::getenv("VAMSC_NO_REALIGN")) alignWideFrames(x);   // measurement switch
   if (dump == IrDump::Emitted) print();
   const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
 

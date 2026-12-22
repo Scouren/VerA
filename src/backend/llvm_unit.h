@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <format>
 #include <functional>
 #include <string>
@@ -251,6 +252,14 @@ bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const Targe
 std::string gpuImageSymbol(std::string_view module, size_t index);   // gpu_kernel.cpp
 // The control-flow graph's half of it (cfg_kernel.cpp).
 std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist);
+// prefetch.cpp: the end of `check` (an open block before `body` in a loop over groups of lanes) asks for
+// a later group's lines of the arrays `kernel` reads and writes at [constant * laneStride + lane].
+struct PrefetchLoop {
+  LLVMBasicBlockRef check, body;
+  LLVMValueRef instances, index, stride;                   // of the whole batch; of this group; of the arrays
+  std::function<LLVMValueRef(unsigned)> argument;          // what the kernel's parameter is in the loop's function (null: skip it)
+};
+void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at);
 std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
 std::vector<std::string> cfgSimparams(const AmirModule& m);                          // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.

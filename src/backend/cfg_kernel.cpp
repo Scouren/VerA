@@ -1122,8 +1122,8 @@ constexpr GroupField kGroupFields[] = {{offsetof(vams_lane_env, analysis), true}
                                        {offsetof(vams_lane_env, port_connected), false}, {offsetof(vams_lane_env, lim_prev), false}, {offsetof(vams_lane_env, lim_next), false},
                                        {offsetof(vams_lane_env, lim_rhs), false}, {offsetof(vams_lane_env, lim_rhs_q), false}, {offsetof(vams_lane_env, noise), false},
                                        {offsetof(vams_lane_env, ac), false}, {offsetof(vams_lane_env, bound_step), false}, {offsetof(vams_lane_env, flow_mode), false}, {kStatusField, false}};
-void appendGroupFields(Unit& x, std::vector<LLVMTypeRef>& types) {   // lane_stride, then those
-  types.push_back(x.i64);
+void appendGroupFields(Unit& x, std::vector<LLVMTypeRef>& types) {   // lane_stride, total, then those
+  types.insert(types.end(), {x.i64, x.i64});
   for (const GroupField& f : kGroupFields) types.push_back(f.word ? x.i32 : x.ptr);
 }
 // The first argument of a call, a constant index; kNone32: it is none.
@@ -1181,7 +1181,7 @@ class CfgFn {
       envStride_ = stride_ = LLVMGetParam(fn, last);
       if (dense_) {
         envStride_ = LLVMGetParam(fn, fields);
-        for (unsigned k = 0; k < std::size(kGroupFields); ++k) groupField_[kGroupFields[k].offset] = LLVMGetParam(fn, fields + 1 + k);
+        for (unsigned k = 0; k < std::size(kGroupFields); ++k) groupField_[kGroupFields[k].offset] = LLVMGetParam(fn, fields + 2 + k);
       } else if (device_) {
         cardShift_ = LLVMGetParam(fn, last + 1);
       }
@@ -3918,12 +3918,13 @@ LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, b
   else x.exported(fn);
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
-  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "group"),
+  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), head = LLVMAppendBasicBlockInContext(x.c, fn, "group"), body = LLVMAppendBasicBlockInContext(x.c, fn, "kernel"),
                     done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
   LLVMPositionBuilderAtEnd(b, entry);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, body);
-  LLVMPositionBuilderAtEnd(b, body);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, head);
+  LLVMPositionBuilderAtEnd(b, head);
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
+  LLVMPositionBuilderAtEnd(b, body);
   LLVMValueRef left = LLVMBuildSub(b, n, i, "");
   LLVMValueRef count = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, left, x.ci64(W), ""), left, x.ci64(W), "");
   std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
@@ -3935,7 +3936,10 @@ LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, b
   LLVMAddIncoming(i, &nextI, &body, 1);
   LLVMAddIncoming(status, &zero32, &entry, 1);
   LLVMAddIncoming(status, &nextStatus, &body, 1);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), body, done);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), head, done);
+  const unsigned np = LLVMCountParams(simt);   // (..., first lane, stride, lanes)
+  prefetchColumns(x, simt, LLVMGetParam(simt, np - 3), LLVMGetParam(simt, np - 2),
+                  {head, body, group ? LLVMGetParam(fn, 14) : n, i, stride, [&](unsigned p) { return LLVMIsConstant(args[p]) ? nullptr : args[p]; }});
   LLVMPositionBuilderAtEnd(b, done);
   LLVMValueRef result = LLVMBuildPhi(b, x.i32, "result");
   LLVMAddIncoming(result, &zero32, &entry, 1);

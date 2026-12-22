@@ -11,9 +11,9 @@ extern "C" {
 
 /* Instances 0 .. n - 1 of a struct of arrays. After the arguments of eval_nodes_batch, what
  * vams_lane_env has, as numbers: element k of instance i at [k * lane_stride + i], every array there
- * and all of doubles. status: the VAMS_STATUS_* bits as a number. */
+ * and all of doubles. total: the instances of the whole batch, which goes on behind n. status: the VAMS_STATUS_* bits as a number. */
 typedef uint32_t vams_group_fn(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, double temperature, double abstime, double* RES, double* CHG,
-                               double* JR, double* JQ, const double* prev, double* next, uint64_t lane_stride, uint32_t analysis, uint32_t initial_step, uint32_t final_step,
+                               double* JR, double* JQ, const double* prev, double* next, uint64_t lane_stride, uint64_t total, uint32_t analysis, uint32_t initial_step, uint32_t final_step,
                                uint32_t analog_initial, uint32_t iteration, uint32_t lim_flags, const double* simparam, const double* mfactor, const double* param_given,
                                const double* port_connected, const double* lim_prev, double* lim_next, double* lim_rhs, double* lim_rhs_q, double* noise, double* ac,
                                double* bound_step, double* flow_mode, double* status);

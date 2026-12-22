@@ -55,12 +55,24 @@ double Kernel::scaledTime(uint32_t scope) const {
 std::string Kernel::stringArg(uint32_t expr) {
   const Expr& e = exprs[expr];
   if (e.op == EOp::Empty) return "";
+  if (e.flags & EF_StrId) return stringOf(stringIdOf(expr));
   if (e.isReal()) return "";
   LogicVec v = evalVec(expr);
   std::string all = lv::toChars(v), s;
   for (char c : all)
     if (c != '\0') s += c;
   return s;
+}
+
+uint32_t Kernel::stringId(std::string_view text) {
+  auto [it, isNew] = stringNumbers.try_emplace(std::string(text), static_cast<uint32_t>(stringTable.size()));
+  if (isNew) stringTable.push_back(&it->first);
+  return it->second;
+}
+uint32_t Kernel::stringIdOf(uint32_t expr) {
+  uint64_t id = 0;
+  LogicVec v = evalVec(expr);
+  return lv::toUint64(v, id) && id < stringTable.size() ? static_cast<uint32_t>(id) : 0;
 }
 
 uint32_t Kernel::fdArg(uint32_t expr) {
@@ -102,6 +114,13 @@ bool Kernel::assignToArg(uint32_t expr, const Value& v) {
     const Object& o = objects[rep(objId)];
     if (o.kind == ObjKind::Real) {
       writeReal(rep(objId), elem, v.isReal ? v.r : lv::toReal(v.v, true));
+      return;
+    }
+    if (o.kind == ObjKind::Var && o.var == VarType::String) {   // the characters become a string
+      std::string s;
+      for (char c : lv::toChars(v.isReal ? lv::fromReal(v.r, 64) : v.v))
+        if (c != '\0') s += c;
+      writeBits(rep(objId), elem, 0, LogicVec(32, stringId(s)), true);
       return;
     }
     LogicVec bits = v.isReal ? lv::fromReal(v.r, width) : lv::resize(v.v, width, false);
@@ -179,6 +198,12 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
         if (c != '\0') s += c;
       texts.push_back(std::move(s));
       args.push_back(LogicArg::literal(texts.back()));
+      continue;
+    }
+    if (e.flags & EF_StrId) {
+      texts.push_back(stringOf(stringIdOf(x)));
+      args.push_back(LogicArg::literal(texts.back()));
+      args.back().verbatim = true;
       continue;
     }
     held.push_back(eval(x));
@@ -516,6 +541,23 @@ Value Kernel::evalSysCall(const Expr& e) {
       return r;
     }
     case Sys::Realtime: return real(scaledTime(curScope));
+    case Sys::StrOf: return Value{LogicVec(32, stringId(stringArg(arg(0)))), 0.0, false};
+    case Sys::StrCat: {
+      std::string s;
+      for (uint32_t i = 0; i < extra[e.b]; ++i) s += stringOf(stringIdOf(arg(i)));
+      return Value{LogicVec(32, stringId(s)), 0.0, false};
+    }
+    case Sys::StrRep: {
+      int64_t n = 0;
+      std::string s;
+      const std::string one = stringOf(stringIdOf(arg(1)));
+      if (!evalInt(arg(0), n) || n < 0) runTimeError(e.node, "a string is repeated a number of times that is negative or unknown (Verilog-AMS 3.3)");
+      else if (static_cast<double>(n) * static_cast<double>(one.size()) > static_cast<double>(1 << 26)) runTimeError(e.node, "the repeated string is too long");
+      else
+        for (int64_t i = 0; i < n; ++i) s += one;
+      return Value{LogicVec(32, stringId(s)), 0.0, false};
+    }
+    case Sys::StrCmp: return integer(stringOf(stringIdOf(arg(0))).compare(stringOf(stringIdOf(arg(1)))) < 0 ? -1 : stringIdOf(arg(0)) == stringIdOf(arg(1)) ? 0 : 1);
     case Sys::Abstime: return real(precision < 0 ? static_cast<double>(now) / std::pow(10.0, -precision) : static_cast<double>(now) * std::pow(10.0, precision));   // Verilog-AMS 9.10: seconds
     case Sys::Random: return withSeed([](int32_t& s) { return dist::random(s); });
     case Sys::DistUniform: {

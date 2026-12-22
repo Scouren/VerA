@@ -1441,6 +1441,7 @@ struct Splitter {
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
     if (isWreal(d)) return TK::KwReal;
+    if (d.kind == DeclInfo::Var && d.type == TK::KwString) return TK::KwString;
     return TK::KwInteger;
   }
 
@@ -1560,11 +1561,9 @@ struct Splitter {
       for (auto& [scope, in] : scopes) declareCells(rw, m, in);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
-        if (d.kind == DeclInfo::Var && d.assignedA && d.readD && d.type != TK::KwString) {
+        if (d.kind == DeclInfo::Var && d.assignedA && d.readD) {
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
-        } else if (d.kind == DeclInfo::Var && d.type == TK::KwString && ((d.assignedA && d.readD) || (d.assignedD && d.readA))) {
-          c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(d.tok)).arg("the string variable `" + name + "`, assigned in one context and read in the other,");
         }
       rw.insertBefore(m.headerSemi + 1, e.declsA);
       for (auto& [scope, in] : scopes) {

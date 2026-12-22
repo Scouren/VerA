@@ -131,6 +131,8 @@ class Cells final : public AnalogCells {
   explicit Cells(AmirMachine& m) : m_(m) {}
   std::span<double> accepted() override { return m_.acceptedMemory(); }
   std::span<const double> evaluated() override { return m_.evaluatedMemory(); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override { return std::string(m_.stringValue(accepted ? m_.acceptedMemory()[l.cell] : m_.evaluatedMemory()[l.cell])); }
+  void setText(const MixedLinks::Link& l, std::string_view text) override { m_.acceptedMemory()[l.cell] = m_.stringHandle(text); }
 
  private:
   AmirMachine& m_;
@@ -150,6 +152,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     return static_cast<uint32_t>(sigs.size() - 1);
   };
   const AmirModule& am = c.amir.modules[top];
+  uint32_t length = am.memoryCells();   // compiled code: the lengths of the strings follow the memory cells (cfg_kernel.cpp, stringCellOf)
   for (const AmirModule::MemoryVar& mv : am.memory) {
     std::string full(c.strings.str(mv.name));
     size_t dot = full.rfind('.');
@@ -158,6 +161,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     std::string path = rel.empty() ? topName : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
+    if ((l.text = mv.type == Type::String)) l.length = length, length += mv.count;
     if ((l.atEvent = base.ends_with("$1b"))) base.resize(base.size() - 3);   // read by the statement of an explicit D2A event
     if (c.mixed->latched.contains(base))
       for (uint32_t j = 0; j < mv.count; ++j) links.latched.push_back(mv.first + j);
@@ -194,6 +198,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
           l.cell = mv.first + j;
           l.elem = j;
           links.inputs.push_back(l);
+          ++l.length;
         }
       } else {
         links.inputs.push_back(l);
@@ -221,7 +226,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base);
       for (uint32_t j = 1; j < mv.count; ++j) {   // an array: a cell and a link per element, from the left bound
         MixedLinks::Link el = l;
-        el.cell = mv.first + j, el.elem = j;
+        el.cell = mv.first + j, el.elem = j, el.length = l.length + j;
         links.outputs.push_back(el);
       }
       links.outputs.push_back(l);   // kept only if the digital half has such an object (below)
@@ -281,7 +286,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   }
   if (!md.analogModules || top == SIZE_MAX) {
     // A digital design: the digital half alone.
-    DigitalAdapter d(c, md, out, runDiags, {});
+    DigitalAdapter d(c, md, out, runDiags, {}, true);   // (with the VPI applications, if any)
     if (!d.ok()) {
       flushDiags();
       return 1;

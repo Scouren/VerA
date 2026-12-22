@@ -45,6 +45,8 @@ void Kernel::allocateStorage() {
     } else {
       rt.slot = static_cast<uint32_t>(vals.size());
       vals.resize(vals.size() + o.count);
+      if (o.kind == ObjKind::Var && o.var == VarType::String)   // the empty string, not x (Verilog-AMS 3.3)
+        for (uint32_t k = 0; k < o.count; ++k) vals[rt.slot + k] = decltype(vals)::value_type(LogicVec(32, 0));
     }
   };
   auto wanted = [&](uint32_t id) { return !objects[id].isAuto && ort(id).slot == kNone32; };

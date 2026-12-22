@@ -27,7 +27,7 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]) {
       err(DiagId::DigNotAllowed, d).arg("a fourth delay value").arg("here: a delay has at most three values (IEEE 1364-2005 7.14)");
       break;
     }
-    uint32_t e = bindSelf(scope, d, false);
+    uint32_t e = noString(bindSelf(scope, d, false), "as a number");
     out[n++] = exprs[e].isReal() ? e : finish(e);
   }
   return n;
@@ -147,10 +147,61 @@ void Sim::compileProcess(uint32_t scope, uint32_t node) {
       l.obj = it->second.id;
       l.width = o.width;
       l.isReal = o.kind == ObjKind::Real;
+      l.isString = o.kind == ObjKind::Var && o.var == VarType::String;
       l.node = node;
+      const uint32_t value = ast.list(NodeId(node)).back();
+      if (kind(value) == NodeKind::AssignPattern || kind(value) == NodeKind::PatternRepeat) {   // Verilog-AMS 3.2, 4.2.14: an array, element by element
+        const std::vector<elab::Dim> dims = o.dims;
+        const std::string name(symText(o.name));
+        l.op = LOp::Elem;
+        std::vector<uint32_t> index(dims.size());
+        std::function<bool(uint32_t, size_t)> fill = [&](uint32_t pattern, size_t level) {
+          std::vector<uint32_t> items;
+          if (kind(pattern) == NodeKind::PatternRepeat) {
+            int64_t n = 0;
+            if (!constInt(scope, ast.lhs(NodeId(pattern)), n, "the count of an assignment pattern")) return false;
+            std::span<const uint32_t> one = ast.list(NodeId(ast.rhs(NodeId(pattern))));
+            if (n > 0 && static_cast<uint64_t>(n) * one.size() <= dims[level].size())
+              for (int64_t i = 0; i < n; ++i) items.insert(items.end(), one.begin(), one.end());
+          } else {
+            std::span<const uint32_t> all = ast.list(NodeId(pattern));
+            items.assign(all.begin(), all.end());
+          }
+          if (items.size() != dims[level].size()) {
+            err(DiagId::DigDeclRule, pattern).arg(name).arg("its assignment pattern has another number of elements than the array dimension, " + std::to_string(dims[level].size()) + " (LRM 4.2.14)");
+            return false;
+          }
+          for (size_t i = 0; i < items.size(); ++i) {
+            const int64_t at = dims[level].left + (dims[level].left <= dims[level].right ? 1 : -1) * static_cast<int64_t>(i);
+            index[level] = addConst(LogicVec::fromInt(32, at), true, items[i]);
+            const bool nested = kind(items[i]) == NodeKind::AssignPattern || kind(items[i]) == NodeKind::PatternRepeat;
+            if (nested != (level + 1 < dims.size())) {
+              err(DiagId::DigDeclRule, items[i]).arg(name).arg("its assignment pattern is not nested as the array has dimensions, " + std::to_string(dims.size()) + " (LRM 4.2.14)");
+              return false;
+            }
+            if (nested) {
+              if (!fill(items[i], level + 1)) return false;
+              continue;
+            }
+            Value v;
+            if (!l.isString && !constValue(scope, items[i], v, true)) {
+              err(DiagId::ConstNotConstant, items[i]).arg("the declaration assignment of a variable").label("a constant expression is required here (LRM 3.2)");
+              return false;
+            }
+            l.index = addExtra(index);
+            lvals.push_back(l);
+            const uint32_t to = static_cast<uint32_t>(lvals.size() - 1);
+            emit(code, SOp::Assign, scope, node, to, bindAssignRhs(scope, items[i], l.width, l.isReal, l.isString));
+          }
+          return true;
+        };
+        fill(value, 0);
+        emit(code, SOp::EndThread, scope, node);
+        break;
+      }
       lvals.push_back(l);
       uint32_t lval = static_cast<uint32_t>(lvals.size() - 1);
-      uint32_t expr = bindAssignRhs(scope, ast.list(NodeId(node)).back(), l.width, l.isReal);
+      uint32_t expr = bindAssignRhs(scope, value, l.width, l.isReal, l.isString);
       emit(code, SOp::Assign, scope, node, lval, expr);
       emit(code, SOp::EndThread, scope, node);
       break;
@@ -287,7 +338,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       break;
     }
     case NodeKind::Repeat: {
-      uint32_t count = bindSelf(scope, ast.lhs(NodeId(node)), false);
+      uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(node)), false), "as a number");
       emit(code, SOp::RepeatBegin, scope, node, 0, exprs[count].isReal() ? count : finish(count));
       uint32_t test = emit(code, SOp::RepeatTest, scope, node);
       if (vpi) {   // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
@@ -312,7 +363,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     }
     case NodeKind::DelayStmt: {
       timingAllowed(node, "a delay control");
-      uint32_t d = bindSelf(scope, ast.lhs(NodeId(node)), false);
+      uint32_t d = noString(bindSelf(scope, ast.lhs(NodeId(node)), false), "as a number");
       emit(code, SOp::Delay, scope, node, 0, exprs[d].isReal() ? d : finish(d));
       compileStmt(scope, ast.rhs(NodeId(node)), code);
       break;
@@ -414,7 +465,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       if (continuousInFunction(node)) break;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !force);
       if (!checkContinuousTarget(l, force, node)) break;
-      uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal);
+      uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal, lvals[l].isString);
       if (readsAutomatic(e)) {
         err(DiagId::DigNotAllowed, node).arg(std::string(force ? "a force" : "a procedural continuous assignment") + " that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
         break;
@@ -500,6 +551,8 @@ void Sim::compileCase(uint32_t scope, uint32_t node, Code& code) {
       all.push_back(bindSelf(scope, parts[k], false));
     }
   }
+  if (std::ranges::any_of(all, [&](uint32_t e) { return isString(e); }))   // equal strings have equal numbers
+    for (uint32_t& e : all) e = toStringExpr(e);
   bool real = false, sgn = true;
   uint32_t width = 1;
   for (uint32_t e : all) {
@@ -580,7 +633,7 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
     timing = ast.lhs(NodeId(rhs));
     rhs = ast.rhs(NodeId(rhs));
   }
-  uint32_t e = bindAssignRhs(scope, rhs, lvals[l].width, lvals[l].isReal);
+  uint32_t e = bindAssignRhs(scope, rhs, lvals[l].width, lvals[l].isReal, lvals[l].isString);
   if (nb) {
     timingAllowed(node, "a non-blocking assignment");
     if (lvals[l].obj != kNone32 && objects[lvals[l].obj].isAuto)
@@ -608,7 +661,7 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
           err(DiagId::DigNotAllowed, timing).arg("an intra-assignment event control that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
       break;
     case NodeKind::RepeatEvent: {
-      uint32_t count = bindSelf(scope, ast.lhs(NodeId(timing)), false);
+      uint32_t count = noString(bindSelf(scope, ast.lhs(NodeId(timing)), false), "as a number");
       tk = 3, a = compileEventControl(scope, ast.rhs(NodeId(timing)), 0), b = exprs[count].isReal() ? count : finish(count);
       break;
     }
@@ -669,7 +722,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
           bound.push_back(addExpr(ex));
           continue;
         }
-        uint32_t x = bindSelf(scope, a, false);
+        uint32_t x = noString(bindSelf(scope, a, false), "as an argument of a VPI application's task");
         bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
       }
       sysTaskArgs = saved;
@@ -869,7 +922,7 @@ void Sim::bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, u
   implicitNetsAllowed = true;   // 4.5: an undeclared target is an implicit net
   uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), true, false);
   implicitNetsAllowed = saved;
-  uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal);
+  uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal, lvals[l].isString);
   uint8_t s0 = 6, s1 = 6;
   if (strengthNode) strengthOf(strengthNode, s0, s1);
   makeContAssign(scope, l, e, node, s0, s1);
@@ -1395,7 +1448,7 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
           }
           g.outputs.push_back(l);
         } else {
-          uint32_t e = bindSelf(scope, terms[t], false);
+          uint32_t e = noString(bindSelf(scope, terms[t], false), "as a number");
           if (exprs[e].isReal()) {
             err(DiagId::DigRealOperand, terms[t]).arg(tokText(ast.mainToken(NodeId(node)))).label("a gate terminal cannot be a real");
             ok = false;
@@ -1459,7 +1512,7 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
           err(DiagId::DigInstanceRule, c).arg(udpName).arg("a UDP has no parameters (IEEE 1364-2005 8.6)");
           return;
         } else if (nDelays < 3) {
-          uint32_t e = bindSelf(scope, c, false);
+          uint32_t e = noString(bindSelf(scope, c, false), "as a number");
           delay[nDelays++] = exprs[e].isReal() ? e : finish(e);
         }
       }
@@ -1531,7 +1584,7 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
         g.outputs.push_back(l);
         continue;
       }
-      uint32_t e = bindSelf(scope, terms[t], false);
+      uint32_t e = noString(bindSelf(scope, terms[t], false), "as a number");
       if (exprs[e].isReal()) {
         err(DiagId::DigRealOperand, terms[t]).arg(udpName).label("a UDP terminal cannot be a real");
         ok = false;

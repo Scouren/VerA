@@ -163,6 +163,7 @@ void Kernel::dumpStart() {
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];
     if (!wanted[i] || !o.dims.empty() || o.isAuto) continue;
+    if (o.kind == ObjKind::Var && o.var == VarType::String) continue;   // a VCD file has no variables that hold characters (IEEE 1364-2005 18.2.3.8)
     vars[o.scope].push_back(i);
     for (uint32_t s = o.scope; s != kNone32 && !show[s]; s = scopes[s].parent) show[s] = 1;
   }

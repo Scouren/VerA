@@ -32,6 +32,8 @@ class KernelHalf : public DigitalHalf {
   double readPlane(uint32_t sig, int plane) override;
   double readSelect(uint32_t sig, int64_t first, int64_t last, int plane = 0) override;
   double readElement(uint32_t sig, uint32_t elem) override;
+  std::string textOf(double v) const override { return v >= 0 && v < 4294967296.0 ? k_->stringOf(static_cast<uint32_t>(v)) : std::string(); }
+  double textNumber(std::string_view text) override { return static_cast<double>(k_->stringId(text)); }
   void write(uint32_t sig, double v, uint64_t at, uint32_t elem = 0) override;
   void writeNow(uint32_t sig, double v, uint32_t elem = 0) override;
   void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) override;

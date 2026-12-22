@@ -72,6 +72,7 @@ using elab::Value;
 using elab::VarType;
 using elab::EF_Signed;
 using elab::EF_Real;
+using elab::EF_StrId;
 using elab::EF_String;
 using elab::EF_Unsized;
 using elab::EF_Lvalue;
@@ -100,6 +101,7 @@ struct LVal {
   uint32_t a = 0;             // Bit: index expr.  Part: low bit offset (int32).  IdxPart: base expr.  Concat: extra -> [n, lvals...]
   uint32_t b = 0;             // IdxPart: 1 = descending (-:)
   bool isReal = false;
+  bool isString = false;      // a string variable (elab::VarType::String)
   uint32_t node = 0;
 };
 
@@ -978,6 +980,13 @@ struct Kernel : elab::ExprEval {
   void monitorTouched(uint32_t which, uint32_t serial);
   uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
+  // The strings of the type string (Verilog-AMS 3.3): a variable holds a number, equal
+  // strings have equal numbers, 0 is the empty one.
+  uint32_t stringId(std::string_view text);
+  const std::string& stringOf(uint32_t id) const { return id < stringTable.size() ? *stringTable[id] : *stringTable[0]; }
+  uint32_t stringIdOf(uint32_t expr);          // of an expression of type string (x: the empty one)
+  std::unordered_map<std::string, uint32_t> stringNumbers{{std::string(), 0}};
+  std::vector<const std::string*> stringTable{&stringNumbers.begin()->first};
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument

@@ -34,7 +34,7 @@ __extension__ typedef __int128 I128;   // exact range arithmetic on 64-bit bound
 // ---- declarations -------------------------------------------------------------------------------
 enum class ObjKind : uint8_t { Net, Var, Real, Event };   // Real: a `real` / `realtime` variable
 enum class NetType : uint8_t { None, Wire, Tri, Tri0, Tri1, Wand, Triand, Wor, Trior, Trireg, Supply0, Supply1, Uwire };
-enum class VarType : uint8_t { Reg, Integer, Time, Real, Realtime };
+enum class VarType : uint8_t { Reg, Integer, Time, Real, Realtime, String };   // String (Verilog-AMS 3.3): 32 bits, the number of a string of the kernel, 0 the empty one
 enum class PortDir : uint8_t { None, Input, Output, Inout };
 
 // A range [left:right] of a vector or of an array dimension. The bounds are any 64-bit
@@ -127,7 +127,7 @@ struct PortBinding {
 struct Param {
   Symbol name;
   uint32_t scope = 0;
-  bool isLocal = false, isReal = false, isSigned = false, isString = false;
+  bool isLocal = false, isReal = false, isSigned = false, isString = false, stringType = false;   // stringType: `parameter string`
   bool hasRange = false, typed = false, resolved = false, specparam = false;
   bool presetDefparam = false;   // set by a defparam reached after it (Elaborator::presetDefparams): its value is the elaborated one
   Dim range;
@@ -333,7 +333,7 @@ enum class EOp : uint8_t {
   Scope,       // a = scope id: only as an argument of a system task ($dumpvars(1, top.u))
   Empty,       // a blank argument of a system task
 };
-enum : uint8_t { EF_Signed = 1, EF_Real = 2, EF_String = 4, EF_Unsized = 8, EF_Lvalue = 16 };
+enum : uint8_t { EF_Signed = 1, EF_Real = 2, EF_String = 4, EF_Unsized = 8, EF_Lvalue = 16, EF_StrId = 32 };   // EF_StrId: the value is of type string (VarType::String)
 struct Expr {
   EOp op = EOp::Const;
   uint8_t flags = 0;

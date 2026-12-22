@@ -1,5 +1,6 @@
 // Paramsets (Verilog-AMS LRM 6.4): selection and elaboration, as instances of the
 // language-neutral elaborator's design (see hier_elab.h).
+#include <span>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -399,8 +400,9 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
   Symbol target = tokSym(ast.mainToken(NodeId(items[0])));
   if (auto md = moduleDefs.find(target.v); md != moduleDefs.end()) {
     // The `.name = value;` statements, without the system parameters, override the module.
+    const size_t before = params.size();
     uint32_t child = instantiateModule(md->second, instName, parent, body, assigns && !ast.list(NodeId(assigns)).empty() ? assigns : 0, c.scope);
-    for (const elab::Param& p : params)
+    for (const elab::Param& p : std::span(params).subspan(before))
       if (p.scope == child && p.source == elab::Param::Defparam)
         err(DiagId::HierRule, p.valueNode).arg("`" + std::string(symText(p.name)) + "` is a parameter of the module behind a paramset, which only the paramset sets (LRM 6.4.3)");
     // No defparam in the hierarchy a paramset instantiates (LRM 6.4.3).
@@ -416,7 +418,7 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       for (uint32_t ch : scopes[s].children)
         walk(ch);
     };
-    walk(child);
+    if (ast.mayHave(NodeKind::Defparam)) walk(child);
     return child;
   }
   auto next = paramsets.find(target.v);

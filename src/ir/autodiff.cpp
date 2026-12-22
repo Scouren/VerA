@@ -324,25 +324,78 @@ constexpr auto kDiff = [] {
   return t;
 }();
 
-// The tangents of every instruction: channel 2 * u is the resistive tangent for unknown
-// u, channel 2 * u + 1 the reactive one. Row i of `mask` has a bit per channel in which
-// instruction i depends on the unknown, and only those entries of row i of `ids` mean
-// anything. Most values depend on few unknowns or none, so the work per instruction is
-// that of its set bits: an instruction without any costs one test, whatever the size of
-// the system.
+// The tangents of every instruction: channel 2 * u is the resistive tangent for unknown u,
+// channel 2 * u + 1 the reactive one. Most values depend on few unknowns or none, and in a
+// flattened design of ten thousand unknowns still on two or three, so a row holds only the
+// channels in which its instruction depends on something: segments of 64 channels, each a
+// mask and the place of its ids, one per set bit in rising order. Time and memory are those
+// of the tangents that exist, whatever the size of the system.
 struct TangentTable {
-  size_t channels, words;
-  uint64_t* masks;
-  uint32_t* ids;
-  uint64_t* mask(size_t inst) { return masks + inst * words; }
-  uint32_t* row(size_t inst) { return ids + inst * channels; }
-  uint32_t get(size_t inst, size_t channel) {
-    // All ones (kNone32) where the bit is clear.
-    return row(inst)[channel] | (static_cast<uint32_t>(mask(inst)[channel >> 6] >> (channel & 63) & 1) - 1);
+  struct Segment {
+    uint64_t bits;
+    uint32_t word;    // channels [64 * word, 64 * word + 64)
+    uint32_t first;   // the id of its lowest set bit: ids[first]
+  };
+  struct Row {
+    uint32_t begin, end;   // of segments
+  };
+  ArenaVec<Segment> segments;
+  ArenaVec<uint32_t> ids;
+  Row* rows;
+
+  TangentTable(Arena& arena, uint32_t insts) : segments(arena), ids(arena), rows(arena.array<Row>(size_t(insts) + 1)) {
+    std::memset(rows, 0, (size_t(insts) + 1) * sizeof(Row));   // the last row: a slot without a value
   }
-  void set(size_t inst, size_t channel, uint32_t id) {
-    row(inst)[channel] = id;
-    mask(inst)[channel >> 6] |= uint64_t(id != kNone32) << (channel & 63);
+  bool empty(uint32_t inst) const { return rows[inst].begin == rows[inst].end; }
+
+  // fn(channel, id) for every tangent of `inst`, in rising order of the channel.
+  template <class Fn>
+  void each(uint32_t inst, Fn&& fn) const {
+    for (uint32_t s = rows[inst].begin; s < rows[inst].end; ++s) {
+      const Segment seg = segments[s];
+      uint32_t at = seg.first;
+      for (uint64_t bits = seg.bits; bits != 0; bits &= bits - 1) fn(seg.word * 64 + static_cast<uint32_t>(std::countr_zero(bits)), ids[at++]);
+    }
+  }
+
+  // Makes the row of `inst`: for every channel in which one of the operand rows x, y, z has
+  // a tangent, in rising order, fn(channel, tangent of x, of y, of z), kNone32 where there
+  // is none; the result is the row's tangent there (kNone32: none).
+  template <class Fn>
+  void combine(uint32_t inst, uint32_t x, uint32_t y, uint32_t z, Fn&& fn) {
+    Row in[3] = {rows[x], rows[y], rows[z]};
+    const uint32_t begin = segments.size();
+    for (;;) {
+      Segment cur[3];   // the operands' segments at the lowest word that is left
+      uint32_t word = kNone32;
+      for (const Row& r : in)
+        if (r.begin < r.end) word = std::min(word, segments[r.begin].word);
+      if (word == kNone32) break;
+      for (int k = 0; k < 3; ++k)
+        if (in[k].begin < in[k].end && segments[in[k].begin].word == word) cur[k] = segments[in[k].begin++];
+        else cur[k] = Segment{0, word, 0};
+      Segment made{0, word, ids.size()};
+      for (uint64_t bits = cur[0].bits | cur[1].bits | cur[2].bits; bits != 0; bits &= bits - 1) {
+        const int bit = std::countr_zero(bits);
+        uint32_t t[3];
+        for (int k = 0; k < 3; ++k) t[k] = cur[k].bits >> bit & 1 ? ids[cur[k].first++] : kNone32;
+        const uint32_t id = fn(word * 64 + static_cast<uint32_t>(bit), t[0], t[1], t[2]);
+        if (id == kNone32) continue;
+        ids.push_back(id);
+        made.bits |= uint64_t(1) << bit;
+      }
+      if (made.bits != 0) segments.push_back(made);
+    }
+    rows[inst] = Row{begin, segments.size()};
+  }
+  void set(uint32_t inst, uint32_t channel, uint32_t id) {   // appends to the last row made: channels in rising order
+    if (empty(inst)) rows[inst] = Row{segments.size(), segments.size()};
+    if (empty(inst) || segments.back().word != channel / 64) {
+      segments.push_back(Segment{0, channel / 64, ids.size()});
+      ++rows[inst].end;
+    }
+    segments.back().bits |= uint64_t(1) << (channel % 64);
+    ids.push_back(id);
   }
 };
 }  // namespace
@@ -370,64 +423,46 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
     }
   }
 
-  TangentTable t{2 * size_t(unknowns), (2 * size_t(unknowns) + 63) / 64, nullptr, nullptr};
-  t.masks = arena.array<uint64_t>((size_t(n) + 1) * t.words);
-  t.ids = arena.array<uint32_t>((size_t(n) + 1) * t.channels);   // not initialised: the masks say what is there
-  if (t.words != 0) std::memset(t.mask(n), 0, t.words * sizeof(uint64_t));   // row n: a slot without a value
-  constexpr uint64_t kResistive = 0x5555555555555555ull;   // the even channels
-
+  TangentTable t(arena, n);
   auto after = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const uint32_t* remap) {
     if (unknowns == 0) return;
     const ir::Inst& inst = old.body.insts[i];
-    const AOp op = static_cast<AOp>(inst.op);
     const uint32_t kind = kDiff[inst.op];
     const uint32_t ia = kind & kValueA ? std::min(inst.a, n) : n, ib = kind & kValueB ? std::min(inst.b, n) : n, ic = kind & kValueC ? std::min(inst.c, n) : n;
-    uint64_t* own = t.mask(i);
     if (kind & kByRule) {
-      const uint64_t *ma = t.mask(ia), *mb = t.mask(ib), *mc = t.mask(ic);
-      uint64_t any = 0;
-      for (size_t w = 0; w < t.words; ++w) any |= ma[w] | mb[w] | mc[w];
-      std::memset(own, 0, t.words * sizeof(uint64_t));
       // The tangent follows the value: where the simplifier replaced the instruction by a
       // constant or by one of its operands (x * 1, pow(x, 1), a select on a constant), the
       // derivative is none, or that operand's. Together with "a tangent that is the
       // constant 0 is no dependence" below, this keeps structural zeros structural without
       // ever folding `t * 0`.
-      if (any == 0 || nb.isConst(id)) return;
+      if ((t.empty(ia) && t.empty(ib) && t.empty(ic)) || nb.isConst(id)) return;
       const uint32_t A = remap[ia], B = remap[ib], C = remap[ic];
-      const uint32_t follows = id == A ? ia : id == B ? ib : id == C ? ic : kNone32;
+      if (const uint32_t follows = id == A ? ia : id == B ? ib : id == C ? ic : kNone32; follows != kNone32) {
+        t.rows[i] = t.rows[follows];
+        return;
+      }
       Tangents rule{nb};
-      for (size_t w = 0; w < t.words; ++w)
-        for (uint64_t bits = ma[w] | mb[w] | mc[w]; bits != 0; bits &= bits - 1) {
-          const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
-          if (follows != kNone32) {
-            t.set(i, channel, t.get(follows, channel));
-            continue;
-          }
-          uint32_t result = rule.of(inst, id, A, B, C, t.get(ia, channel), t.get(ib, channel), t.get(ic, channel));
-          double constant = 1.0;
-          if (nb.isConst(result, &constant) && constant == 0.0) result = kNone32;   // identically zero
-          t.set(i, channel, result);
-        }
+      t.combine(i, ia, ib, ic, [&](uint32_t, uint32_t ta, uint32_t tb, uint32_t tc) {
+        uint32_t result = rule.of(inst, id, A, B, C, ta, tb, tc);
+        double constant = 1.0;
+        return nb.isConst(result, &constant) && constant == 0.0 ? kNone32 : result;   // identically zero
+      });
       return;
     }
-    std::memset(own, 0, t.words * sizeof(uint64_t));
-    switch (op) {
+    switch (static_cast<AOp>(inst.op)) {
       case AOp::Potential: {   // d V(p, n) / d V(p) = 1, / d V(n) = -1, in the order of the unknowns
         if (inst.a == inst.b) break;
         auto seed = [&](uint32_t net, double sign) {
-          if (net != kNone32) t.set(i, 2 * size_t(unknownOf[net]), nb.constant(sign));
+          if (net != kNone32) t.set(i, 2 * unknownOf[net], nb.constant(sign));
         };
         if (inst.a < inst.b) seed(inst.a, 1.0), seed(inst.b, -1.0);
         else seed(inst.b, -1.0), seed(inst.a, 1.0);
         break;
       }
-      case AOp::Ddt:   // d/dt: the resistive tangent of the operand becomes reactive
-        for (size_t w = 0; w < t.words; ++w)
-          for (uint64_t bits = t.mask(ia)[w] & kResistive; bits != 0; bits &= bits - 1) {
-            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
-            t.set(i, channel + 1, t.get(ia, channel));
-          }
+      case AOp::Ddt:   // d/dt: the resistive tangent (an even channel) of the operand becomes reactive
+        t.each(ia, [&](uint32_t channel, uint32_t tangent) {
+          if (channel % 2 == 0) t.set(i, channel + 1, tangent);
+        });
         break;
       case AOp::CallN: {   // a MathN function (sinh, atan2, ...): its slopes in Math-class ops
         Builtin b = static_cast<Builtin>(inst.a);
@@ -437,27 +472,22 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
         if (count == 0 || count > 2 || args[0] == kNone32 || (count > 1 && args[1] == kNone32)) break;
         const uint32_t first = args[0], second = count > 1 ? args[1] : n;
         Tangents rule{nb};
-        for (size_t w = 0; w < t.words; ++w)
-          for (uint64_t bits = t.mask(first)[w] | t.mask(second)[w]; bits != 0; bits &= bits - 1) {
-            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
-            uint32_t tx = t.get(first, channel), ty = t.get(second, channel);
-            uint32_t x = remap[first], y = remap[second];
-            uint32_t result = kNone32;
-            if (tx != kNone32)
-              if (uint32_t slope = rule.mathNSlope(b, 0, x, y, id); slope != kNone32) result = rule.mul(tx, slope);
-            if (ty != kNone32)
-              if (uint32_t slope = rule.mathNSlope(b, 1, x, y, id); slope != kNone32) result = rule.add(result, rule.mul(ty, slope));
-            t.set(i, channel, result);
-          }
+        t.combine(i, first, second, n, [&](uint32_t, uint32_t tx, uint32_t ty, uint32_t) {
+          uint32_t x = remap[first], y = remap[second];
+          uint32_t result = kNone32;
+          if (tx != kNone32)
+            if (uint32_t slope = rule.mathNSlope(b, 0, x, y, id); slope != kNone32) result = rule.mul(tx, slope);
+          if (ty != kNone32)
+            if (uint32_t slope = rule.mathNSlope(b, 1, x, y, id); slope != kNone32) result = rule.add(result, rule.mul(ty, slope));
+          return result;
+        });
         break;
       }
       case AOp::ContribFlow:
       case AOp::ContribPotential:
-        for (size_t w = 0; w < t.words; ++w)
-          for (uint64_t bits = t.mask(ic)[w]; bits != 0; bits &= bits - 1) {
-            const size_t channel = w * 64 + static_cast<size_t>(std::countr_zero(bits));
-            nb.effect(channel & 1 ? AOp::JacReact : AOp::JacResist, id, nets[channel / 2], t.get(ic, channel), old.body.origin[i]);
-          }
+        t.each(ic, [&](uint32_t channel, uint32_t tangent) {
+          nb.effect(channel & 1 ? AOp::JacReact : AOp::JacResist, id, nets[channel / 2], tangent, old.body.origin[i]);
+        });
         break;
       default: break;
     }

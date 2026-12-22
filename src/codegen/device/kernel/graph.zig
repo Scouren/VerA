@@ -535,7 +535,12 @@ pub const Graph = struct {
             .b = if (operands[1]) |node| node.index() else 0,
             .c = if (operands[2]) |node| node.index() else 0,
         });
-        return g.valued(node, values[0..g.card_count]);
+        _ = g.valued(node, values[0..g.card_count]);
+        // A term the shape's cards switch off, by a product with no zero
+        // factor of its own (a difference of two equal card values).
+        if (!g.fold_units or op.isCondition() or values[0] != 0 or !g.agree(node)) return node;
+        try g.check(node, 0);
+        return g.constant(0);
     }
 
     /// A comparison. One side a tree of picks between numbers and the other

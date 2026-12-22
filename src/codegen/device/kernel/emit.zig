@@ -66,7 +66,7 @@ pub const Constants = struct {
             const row = c.graph.row(node);
             assert(row.uniform); // what a uniform node reads is uniform
             if (row.op == .constant or row.op == .truth) continue;
-            try writer.print("    const u{d}: {s} = ", .{ position, if (row.op.isCondition()) "bool" else "f64" });
+            try writer.print("    const c{d}: {s} = ", .{ position, if (row.op.isCondition()) "bool" else "f64" });
             try c.writeUniform(writer, row);
             try writer.writeAll(";\n");
         }
@@ -79,8 +79,8 @@ pub const Constants = struct {
         try writer.writeAll("\n    };\n    var admitted = true;\n");
         for (c.graph.checks.items) |check| {
             if (c.graph.row(check.node).op.isCondition()) {
-                try writer.print("    admitted = admitted and {s}u{d};\n", .{ if (check.expected != 0) "" else "!", check.node.index() });
-            } else try writer.print("    admitted = admitted and u{d} == {f};\n", .{ check.node.index(), Number{ .x = check.expected } });
+                try writer.print("    admitted = admitted and {s}c{d};\n", .{ if (check.expected != 0) "" else "!", check.node.index() });
+            } else try writer.print("    admitted = admitted and c{d} == {f};\n", .{ check.node.index(), Number{ .x = check.expected } });
         }
         try writer.writeAll("    return admitted;\n");
     }
@@ -125,7 +125,7 @@ pub const Constants = struct {
         const row = c.graph.row(node);
         if (c.graph.constantOf(node)) |x| return writer.print("{f}", .{Number{ .x = x }});
         if (row.op == .truth) return writer.writeAll(if (row.a != 0) "true" else "false");
-        try writer.print("u{d}", .{node.index()});
+        try writer.print("c{d}", .{node.index()});
     }
 };
 

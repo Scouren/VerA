@@ -157,7 +157,7 @@ const Kernel = struct {
         var unknowns: std.ArrayList(u32) = .empty;
         for (shape.roots, position, 0..) |root, *into, unknown| {
             into.* = none_u32;
-            if (lowered.nodes.items(.kind)[root] != .net) {
+            if (!isNet(lowered, root)) {
                 if (root == unknown) return k.unsupported("a branch current stays an unknown");
                 continue;
             }
@@ -167,7 +167,7 @@ const Kernel = struct {
             }
         }
         for (shape.roots, position, 0..) |root, *into, unknown| {
-            if (lowered.nodes.items(.kind)[unknown] == .net) into.* = position[root];
+            if (isNet(lowered, @intCast(unknown))) into.* = position[root];
         }
         if (unknowns.items.len > 64) return k.unsupported("it has more than 64 unknowns");
         k.unknowns = unknowns.items;
@@ -418,6 +418,13 @@ const Kernel = struct {
         try g.w("{s}", .{text.written()});
     }
 };
+
+/// Whether device unknown `unknown` is a net: the branch flows follow the
+/// nodes in `U` (§5.4.2), and an operator's state or a port's flow is a
+/// node of its own kind.
+fn isNet(lowered: *const Lowered, unknown: u32) bool {
+    return unknown < lowered.nodes.len and lowered.nodes.items(.kind)[unknown] == .net;
+}
 
 fn nodesOf(arena: std.mem.Allocator, lists: []const []const Output) std.mem.Allocator.Error![]Node {
     var nodes: std.ArrayList(Node) = .empty;

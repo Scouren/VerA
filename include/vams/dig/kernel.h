@@ -1070,6 +1070,7 @@ struct Kernel : elab::ExprEval {
   // ---- specify.cpp, sdf.cpp ----
   std::vector<TimingCheckRt> timingChecks;
   std::vector<PathRt> paths;
+  std::string endText;           // what $finish or $stop says about itself (17.4)
   bool negativeTiming = false;   // --negative-timing (15.5.1)
   std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   struct PulseStyle {

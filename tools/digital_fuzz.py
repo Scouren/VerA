@@ -277,6 +277,8 @@ class Gen:
                 s += "  always @(posedge clk) if (d[1:0] == 0) show;\n"
         if style == "watch":
             s += f"  always @({self.pick('q[0]', 'posedge q[0][0]', 'negedge clk')}) $display(\"w %0t %h\", $time, q[0]);\n"
+        if "negedge clk" in s and "// race" not in s:
+            s += "  // race: the bench writes rst, d and en right after `clk = 0`, and a block of that edge reads them or a net behind them\n"
         return s + "endmodule\n"
 
 

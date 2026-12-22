@@ -25,6 +25,7 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
     if (options.elaborateOnly) return r;
     r.exitCode = sim.run();
     r.finalTime = sim.now;
+    r.endText = sim.endText;
     // VPI hook: vpi_control(vpiReset) ended the run; a new one starts at time 0 (src/run/digital_vpi.cpp).
     if (options.vpi.empty() || !vpi::Vpi::get().resetRequested) return r;
     vpi::Vpi::get().restarting = true;
@@ -110,6 +111,7 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   std::fflush(stdout);
   renderCompilationDiagnostics(c, render, true, err);
   if (!r.elaborated) return 1;
+  if (options.errorFormat != ErrorFormat::Json) err += r.endText;
   return r.exitCode;
 }
 

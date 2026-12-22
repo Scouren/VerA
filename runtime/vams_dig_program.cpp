@@ -177,7 +177,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.
   std::fputs(k->out.c_str(), stdout);
   std::fflush(stdout);
-  std::string err = renderAll(*k);
+  std::string err = renderAll(*k) + k->endText;
   std::fputs(err.c_str(), stderr);
   std::fflush(stderr);
   k->fio.closeAll();

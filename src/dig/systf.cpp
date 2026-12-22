@@ -368,6 +368,17 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
     case Sys::Stop:
       // A batch run has nobody to hand control to: `$stop` ends it like `$finish` (17.4).
       finished = true;
+      // Table 17-12: with 1 (also the default) or 2 the simulation time and the location, on standard error.
+      if (!vamsFormats) {
+        Value v = present(0) ? eval(arg(0)) : Value{LogicVec::fromInt(32, 1), 0.0, false};
+        double level = v.isReal ? v.r : v.v.hasUnknown() ? 1.0 : lv::toReal(v.v, true);
+        if (level != 0.0) {
+          char t[64];
+          std::snprintf(t, sizeof t, "%.15g", static_cast<double>(now) * std::pow(10.0, precision - scopes[in.scope].timeUnit));
+          std::string unit = timeUnitText(scopes[in.scope].timeUnit);   // `10ns`: the time counts tens of them
+          endText = std::string(static_cast<Sys>(in.a) == Sys::Finish ? "$finish" : "$stop") + " in " + scopes[in.scope].path + " at time " + t + " (time unit " + unit + ")\n";
+        }
+      }
       return;
     case Sys::Fclose:
       if (n == 0) return;

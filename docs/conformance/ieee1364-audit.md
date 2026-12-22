@@ -46,14 +46,14 @@ before by some interleaving, statement by statement, with every wire updated at 
 | 14 module paths | delays by transition, latest source, smallest delay, conditions, ifnone, pulses and their styles | `ieee1364_paths`, `_scopes` | a vector output took one delay for all its bits, that of its lowest changed bit; `=>` did not pair bits; selects of terminals were ignored; an ifnone path was switched off by the condition of a path from *another* input; a path onto an inout port had no effect; `showcancelled` with `pulsestyle_onevent` showed x at once and not from the earlier edge (14.6.4.2) |
 | 15 timing checks | the ends of every window (Tables 15-1 to 15-12), conditions with x, thresholds, edges with x, vectors, timers | `ieee1364_timing_checks` | an event exactly at the limit of `$timeskew` / `$fullskew` was a violation when the timer ran first |
 | 16 SDF | Tables 16-1 to 16-4 | `ieee1364_sdf` | see below |
-| 17 system tasks | formats, files, `$fscanf`, `$fread`, `$readmem*`, `$monitor`, `$strobe`, queues, PLA, math, plusargs; `$random` and all distributions against a transcription of the 17.9.3 algorithms (254 values) | `ieee1364_formats`, `_files`, `_scopes` | `$fscanf` with `%v` stopped the scan (17.2.4.3) |
+| 17 system tasks | formats, files, `$fscanf`, `$fread`, `$readmem*`, `$monitor`, `$strobe`, queues, PLA, math, plusargs; `$random` and all distributions against a transcription of the 17.9.3 algorithms (254 values) | `ieee1364_formats`, `_files`, `_scopes` | `$fscanf` with `%v` stopped the scan (17.2.4.3); `$finish` and `$stop` never said the time and the place (Table 17-12: with 1, the default, and 2; now on standard error, in Verilog runs); `%t` of an x showed 0; a program compiled with `-w` still printed run-time warnings |
 | 18 VCD | four-state dump by hand | - | none; the extended format was not looked at beyond the suite |
 | 19 directives | macro arguments, nesting, conditional text, `` `line ``, `` `default_nettype ``, `` `unconnected_drive `` (30 cases) | - (by hand) | none |
 | 26, 27 VPI | the object relations of 26.6 against the code; no re-check of each routine | `tests/vpi/net_ports` | missing: `vpiPorts` and `vpiPortInst` of a net, `vpiDefLineNo`; delays put on an inter-module path had no effect |
 | 28 envelopes | the suite's 20 fixtures; nothing new | - | none looked for beyond the suite |
 | A grammar | 115 legal forms and 334 illegal ones, clause by clause | `ieee1364_refused` and the rows above | in the rows above |
 | B keywords | the suite's 3 fixtures; nothing new | - | none looked for beyond the suite |
-| C optional tasks | nothing new | - | - |
+| C optional tasks | which exist | - | none of them does (`$countdrivers`, `$scale`, `$list`, `$showscopes`, `$sreadmemb`, `$reset`, `$save`, ...): refused with VA0800. The annex is informative |
 
 ### SDF before and now
 
@@ -71,7 +71,8 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 
 ## Open
 
-* **13, 28, B, C** were not audited beyond the suite, 18 (extended VCD), 26 and 27 only in part.
+* **13, 28, B** were not audited beyond the suite, 18 (extended VCD), 26 and 27 only in part.
+* The optional tasks of Annex C are refused.
 * A function that disables a block it was itself called from: the caller goes on, with a run-time error.
 * The order in which a module's processes meet a race is one the standard allows, but it is not the order
   other simulators choose.

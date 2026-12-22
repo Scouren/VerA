@@ -31,6 +31,12 @@ constexpr CheckForm kForms[] = {
 };
 }  // namespace
 
+bool Sim::hasModulePath(uint32_t specify) const {
+  for (uint32_t child : ast.list(NodeId(specify)))
+    if (NodeKind k = kind(unwrap(child)); k == NodeKind::PathDecl || k == NodeKind::PathCond) return true;
+  return false;
+}
+
 void Sim::bindSpecify(uint32_t scope, uint32_t node) {
   if (scopes[scope].kind != ScopeKind::Module) {
     err(DiagId::DigNotAllowed, node).arg("a specify block").arg("inside a generate block (IEEE 1364-2005 14.1)");
@@ -161,7 +167,7 @@ std::string Sim::conditionText(uint32_t node) const {
     if (std::string_view x = tokText(t); x != "(" && x != ")")
       for (char c : x)
         if (c != '\\' && !std::isspace(static_cast<unsigned char>(c))) s += c;
-  return s;
+  return normalCondition(s);
 }
 
 void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
@@ -300,6 +306,7 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
       return;
     }
   }
+  if (delayModeDropsPaths(scope)) return;   // checked, then ignored (Annex D.3, D.5, D.6)
   for (size_t i = 0; i < outObjs.size(); ++i) {
     uint32_t o = outObjs[i];
     PathRt q = p;
@@ -556,6 +563,7 @@ void Sim::bindTimingCheck(uint32_t scope, uint32_t node) {
       makeContAssign(scope, l, fixWidth(src, std::max(lvals[l].width, exprs[src].width), false), args[at]);
     }
   }
+  if (delayModeDropsChecks(scope)) return;   // Annex D.5, D.6
   rt.check = sim::TimingCheck(spec);
   rt.name = std::string(tokText(ast.mainToken(NodeId(node))));
   uint32_t id = static_cast<uint32_t>(timingChecks.size());

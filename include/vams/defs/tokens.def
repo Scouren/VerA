@@ -274,6 +274,13 @@ DIRECTIVE(Line,              "line",               true)
 DIRECTIVE(Pragma,            "pragma",             true)
 DIRECTIVE(UnconnectedDrive,  "unconnected_drive",  true)
 DIRECTIVE(NounconnectedDrive,"nounconnected_drive",true)
+// IEEE 1364-2005 Annex D (informative)
+DIRECTIVE(DefaultDecayTime,  "default_decay_time", true)
+DIRECTIVE(DefaultTriregStrength, "default_trireg_strength", true)
+DIRECTIVE(DelayModePath,     "delay_mode_path",    true)
+DIRECTIVE(DelayModeDistributed, "delay_mode_distributed", true)
+DIRECTIVE(DelayModeUnit,     "delay_mode_unit",    true)
+DIRECTIVE(DelayModeZero,     "delay_mode_zero",    true)
 
 #undef TOKEN
 #undef PUNCT

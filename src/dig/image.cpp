@@ -80,7 +80,7 @@ void fields(A&, elab::Param& p, Fn&& f) {
 template <class A, class Fn> void fields(A&, elab::Entity& e, Fn&& f) { F(e.kind, e.id); }
 template <class A, class Fn>
 void fields(A&, elab::Scope& s, Fn&& f) {
-  F(s.kind, s.name, s.parent, s.module, s.defNode, s.routine, s.automatic, s.timeUnit, s.timePrec, s.hasTimescale, s.unconnectedDrive, s.names);
+  F(s.kind, s.name, s.parent, s.module, s.defNode, s.routine, s.automatic, s.timeUnit, s.timePrec, s.hasTimescale, s.unconnectedDrive, s.delayMode, s.names);
   F(s.children, s.path, s.unnamedGen, s.moduleName, s.genvarValue, s.genvarName, s.instNode, s.instanceOf, s.arrayIndex, s.arrayCount, s.arrayPos);
   F(s.bindings, s.library, s.config, s.configPath, s.configName, s.items);
 }
@@ -116,7 +116,7 @@ template <class A, class Fn> void fields(A&, PathBit& b, Fn&& f) { F(b.active, b
 template <class A, class Fn>
 void fields(A&, ContAssign& c, Fn&& f) {
   F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.pending, c.isReal, c.generation);
-  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.loads);
+  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.pathInside, c.sdfDelay, c.loads);
   F(c.pathBits, c.driven);
 }
 template <class A, class Fn>

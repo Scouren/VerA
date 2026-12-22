@@ -1,0 +1,120 @@
+error[VA0806]: invalid call of `$getpattern`: it is written only as the right-hand side of a continuous assignment to a concatenation of scalar nets (IEEE 1364-2005 Annex C.2)
+  --> tests/run/ieee1364_annex_refused.v:13:14
+   |
+13 |   assign y = $getpattern(m[0]);               //~ ERROR VA0806
+   |              ^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$getpattern`: it is written only as the right-hand side of a continuous assignment to a concatenation of scalar nets (IEEE 1364-2005 Annex C.2)
+  --> tests/run/ieee1364_annex_refused.v:14:19
+   |
+14 |   assign {a, y} = $getpattern(m[0]);          //~ ERROR VA0806
+   |                   ^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$getpattern`: its argument is an element of a memory (IEEE 1364-2005 Annex C.2)
+  --> tests/run/ieee1364_annex_refused.v:15:31
+   |
+15 |   assign {a, b} = $getpattern(r);             //~ ERROR VA0806
+   |                               ^
+
+error[VA0806]: invalid call of `$countdrivers`: its first argument is a scalar net or a bit-select of a vector net (IEEE 1364-2005 Annex C.1)
+  --> tests/run/ieee1364_annex_refused.v:17:23
+   |
+17 |     i = $countdrivers(v);                     //~ ERROR VA0806
+   |                       ^
+
+error[VA0806]: invalid call of `$countdrivers`: its first argument is a scalar net or a bit-select of a vector net (IEEE 1364-2005 Annex C.1)
+  --> tests/run/ieee1364_annex_refused.v:18:23
+   |
+18 |     i = $countdrivers(r);                     //~ ERROR VA0806
+   |                       ^
+
+error[VA0806]: invalid call of `$countdrivers`: this argument receives a value: it is a variable (IEEE 1364-2005 Annex C.1)
+  --> tests/run/ieee1364_annex_refused.v:19:29
+   |
+19 |     i = $countdrivers(v[0], a);               //~ ERROR VA0806
+   |                             ^
+
+error[VA0806]: invalid call of `$getpattern`: it is written only as the right-hand side of a continuous assignment to a concatenation of scalar nets (IEEE 1364-2005 Annex C.2)
+  --> tests/run/ieee1364_annex_refused.v:20:9
+   |
+20 |     r = $getpattern(m[0]);                    //~ ERROR VA0806
+   |         ^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$scope`: it takes 1 argument(s), 0 given (IEEE 1364-2005 clause 17)
+  --> tests/run/ieee1364_annex_refused.v:21:5
+   |
+21 |     $scope;                                   //~ ERROR VA0806
+   |     ^^^^^^
+
+error[VA0806]: invalid call of `$scope`: its argument is the name of a module, task, function or named block (IEEE 1364-2005 Annex C.10)
+  --> tests/run/ieee1364_annex_refused.v:22:12
+   |
+22 |     $scope(r);                                //~ ERROR VA0806
+   |            ^
+
+error[VA0806]: invalid call of `$list`: its argument is the name of a module, task, function or named block (IEEE 1364-2005 Annex C.5)
+  --> tests/run/ieee1364_annex_refused.v:23:11
+   |
+23 |     $list(m);                                 //~ ERROR VA0806
+   |           ^
+
+error[VA0806]: invalid call of `$showvars`: its arguments name variables and nets (IEEE 1364-2005 Annex C.12)
+  --> tests/run/ieee1364_annex_refused.v:24:15
+   |
+24 |     $showvars(top);                           //~ ERROR VA0806
+   |               ^^^
+
+error[VA0806]: invalid call of `$sreadmemb`: its first argument is a memory (IEEE 1364-2005 Annex C.13)
+  --> tests/run/ieee1364_annex_refused.v:25:16
+   |
+25 |     $sreadmemb(r, 0, 1, "1");                 //~ ERROR VA0806
+   |                ^
+
+error[VA0806]: invalid call of `$sreadmemb`: the start address, the finish address and at least one string are given (IEEE 1364-2005 Annex C.13)
+  --> tests/run/ieee1364_annex_refused.v:26:5
+   |
+26 |     $sreadmemb(m, 0, , "1");                  //~ ERROR VA0806
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$sreadmemh`: it takes at least 4 argument(s), 3 given (IEEE 1364-2005 clause 17)
+  --> tests/run/ieee1364_annex_refused.v:27:5
+   |
+27 |     $sreadmemh(m, 0, 1);                      //~ ERROR VA0806
+   |     ^^^^^^^^^^^^^^^^^^
+
+error[VA0806]: invalid call of `$reset`: it takes 0 to 3 argument(s), 4 given (IEEE 1364-2005 clause 17)
+  --> tests/run/ieee1364_annex_refused.v:28:5
+   |
+28 |     $reset(1, 2, 3, 4);                       //~ ERROR VA0806
+   |     ^^^^^^^^^^^^^^^^^
+
+warning[VA0815]: `$key` has no effect: a batch run reads no commands, so there is no key file (IEEE 1364-2005 Annex C.4)
+  --> tests/run/ieee1364_annex_refused.v:29:5
+   |
+29 |     $key;                                     //~ WARN VA0815
+   |     ^^^^
+
+warning[VA0815]: `$input` has no effect: a batch run reads no commands (IEEE 1364-2005 Annex C.3)
+  --> tests/run/ieee1364_annex_refused.v:30:5
+   |
+30 |     $input("commands");                       //~ WARN VA0815
+   |     ^^^^^^^^^^^^^^^^^
+
+warning[VA0815]: `$save` has no effect: this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)
+  --> tests/run/ieee1364_annex_refused.v:31:5
+   |
+31 |     $save("state");                           //~ WARN VA0815
+   |     ^^^^^^^^^^^^^
+
+warning[VA0815]: `$incsave` has no effect: this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)
+  --> tests/run/ieee1364_annex_refused.v:32:5
+   |
+32 |     $incsave("state");                        //~ WARN VA0815
+   |     ^^^^^^^^^^^^^^^^
+
+warning[VA0815]: `$restart` is not supported: there is no saved state to load; the run ends with an error if it gets here (IEEE 1364-2005 Annex C.8)
+  --> tests/run/ieee1364_annex_refused.v:33:5
+   |
+33 |     $restart("state");                        //~ WARN VA0815
+   |     ^^^^^^^^^^^^^^^^
+

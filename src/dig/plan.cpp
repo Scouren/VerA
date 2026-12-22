@@ -493,7 +493,7 @@ struct Planner {
 
   bool assignOk(uint32_t id) {
     const ContAssign& a = k.assigns[id];
-    if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !k.portPaths.empty())) return false;
+    if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !a.pathInside && !k.portPaths.empty())) return false;
     if (k.lvals[a.lval].width > 64 || !fusable(a.expr)) return false;
     if (a.isPort && readsWeak(a.expr)) return false;   // it has strengths to pass on
     for (uint32_t d : a.drivers) {

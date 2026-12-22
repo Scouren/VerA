@@ -1,0 +1,91 @@
+0.1 top.m3 n=0
+0.1 top.m3 y=0
+2.0 top.m0 n=0
+2.0 top.m2 n=0
+3.0 top.m5 y=0
+3.0 top.m2 y=0
+7.0 top.m1 y=0
+7.0 top.m0 y=0
+20.0 top.m1 z=1
+20.0 top.m1 n=1
+20.0 top.m4 z=1
+20.0 top.m4 n=1
+20.0 top.m0 z=1
+20.0 top.m2 z=1
+20.0 top.m3 z=1
+20.0 top.m4 y=1
+20.1 top.m3 n=1
+20.1 top.m3 y=1
+22.0 top.m0 n=1
+22.0 top.m2 n=1
+22.5 top.m0 width
+22.5 top.m1 width
+22.5 top.m2 width
+22.5 top.m1 z=0
+22.5 top.m1 n=0
+22.5 top.m4 z=0
+22.5 top.m4 n=0
+22.5 top.m0 z=0
+22.5 top.m2 z=0
+22.5 top.m3 z=0
+22.5 top.m4 y=0
+22.6 top.m3 n=0
+22.6 top.m3 y=0
+24.5 top.m0 n=0
+24.5 top.m2 n=0
+42.5 top.m1 z=1
+42.5 top.m1 n=1
+42.5 top.m4 z=1
+42.5 top.m4 n=1
+42.5 top.m0 z=1
+42.5 top.m2 z=1
+42.5 top.m3 z=1
+42.5 top.m4 y=1
+42.6 top.m3 n=1
+42.6 top.m3 y=1
+44.5 top.m0 n=1
+44.5 top.m2 n=1
+45.5 top.m5 y=1
+45.5 top.m2 y=1
+49.5 top.m1 y=1
+49.5 top.m0 y=1
+strengths Sm1 La1
+103.5 top.s own=x
+114.5 top.s q=x
+114.5 top.s late=x
+top.k q=1
+--- diagnostics ---
+warning[VA1201]: timing violation of `$width` in top.m0 at time 225
+  --> tests/run/ieee1364_annex_d.v:17:5
+   |
+17 |     $width(posedge a, 5, 0, bad); \
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: in expansion of macro `BODY`
+  --> tests/run/ieee1364_annex_d.v:25:1
+   |
+25 | `BODY(none)
+   | ^^^^^^^^^^^ expanded here
+
+warning[VA1201]: timing violation of `$width` in top.m1 at time 225
+  --> tests/run/ieee1364_annex_d.v:17:5
+   |
+17 |     $width(posedge a, 5, 0, bad); \
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: in expansion of macro `BODY`
+  --> tests/run/ieee1364_annex_d.v:27:1
+   |
+27 | `BODY(path)
+   | ^^^^^^^^^^^ expanded here
+
+warning[VA1201]: timing violation of `$width` in top.m2 at time 225
+  --> tests/run/ieee1364_annex_d.v:17:5
+   |
+17 |     $width(posedge a, 5, 0, bad); \
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: in expansion of macro `BODY`
+  --> tests/run/ieee1364_annex_d.v:29:1
+   |
+29 | `BODY(distributed)
+   | ^^^^^^^^^^^^^^^^^^ expanded here
+
+warning: `tests/run/ieee1364_annex_d.v`: 3 warnings

@@ -194,6 +194,7 @@ struct ContAssign {
   bool collapsed = false;             // an input port collapsed onto its actual (12.3.10): never evaluated, drives nothing
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
+  bool pathInside = false;            // ... which act on the port's net itself (Sim::pathOntoPort), not here
   bool sdfDelay = false;              // SDF INTERCONNECT, PORT or NETDELAY delays of an input port (16.2.4): `loads`
   std::vector<LoadDelay> loads;
   std::vector<PathBit> pathBits;      // a path-delayed output: each bit on its way (Kernel::evalPath)
@@ -947,6 +948,7 @@ struct Kernel : elab::ExprEval {
   sim::SRange exprStrength(uint32_t expr);
   uint8_t mosStrength(const Gate& g, Bit out);
   void disableScope(uint32_t scope, uint32_t byThread);
+  static constexpr double kOneTick = 5e-324;   // as a delay: one simulation time unit, whatever the module's (`delay_mode_unit)
   uint64_t delayTicks(double amount, uint32_t scope) const;
   uint64_t delayOf(uint32_t expr, uint32_t scope);
   uint64_t vecDelayTicks(LogicVec v, bool isSigned, uint32_t scope);   // a vector delay value in ticks (9.7.1)
@@ -981,7 +983,23 @@ struct Kernel : elab::ExprEval {
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument
-  void readmem(const Instr& in, bool hex);
+  void readmem(const Instr& in, bool hex, bool fromStrings = false);
+  // ---- Annex C (annexc.cpp) ----
+  bool annexTask(const Instr& in);           // false: not one of its tasks
+  Value countDrivers(const Expr& e);         // $countdrivers
+  void showVariable(uint32_t obj, std::string& text);
+  // $reset and vpi_control(vpiReset): the run ends and its host starts another one of the same
+  // design (simulateDigital, runProgram); without one it cannot (`restartable` false).
+  struct Reset {
+    bool requested = false;
+    int32_t count = 0, value = 0;   // $reset_count, $reset_value
+    int32_t next = 0;               // $reset_value of the run after this one
+  } reset;
+  bool restartable = false;
+  bool resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t scope);   // false: cannot
+  void continueFrom(Kernel& old);            // the run after a reset: what outlives it
+  uint32_t interactiveScope = kNone32;       // $scope, vpi_control(vpiSetInteractiveScope); none: the first top-level module (C.10)
+  uint32_t currentScope() const { return interactiveScope != kNone32 ? interactiveScope : topScopes.empty() ? 0 : topScopes[0]; }
   Value fileFunction(const Expr& e);                  // $fgetc ... $ferror
 
   // ---- dump.cpp ----
@@ -1109,6 +1127,8 @@ struct Kernel : elab::ExprEval {
   void armTimingTimer(uint32_t id);
   void timingTimer(uint32_t id, uint64_t gen);
   void timingViolation(uint32_t id);
+  // A condition's text with its scalar constants in one form: 1'b1, 1'B1, 'b1 and 1 are the same (A.7.5.3).
+  static std::string normalCondition(const std::string& text);
   void sdfAnnotate(const Instr& in);   // $sdf_annotate (clause 16)
 
   // ---- what the run asks of the syntax tree (Sim answers from the tree, a program from
@@ -1118,6 +1138,7 @@ struct Kernel : elab::ExprEval {
   virtual void reportNoProgress(uint32_t node) = 0;   // a time step that ran more than eventBudget statements
   virtual bool isStringLiteral(uint32_t node) = 0;    // a constant expression written as a string literal (17.1.1)
   virtual std::string nodeText(uint32_t node) = 0;    // an argument as written ($dumpfile)
+  virtual std::string scopeText(uint32_t scope) = 0;  // the source of a scope ($list)
   // $printtimescale(name): the scope a hierarchical name names, and the name as printed.
   virtual bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) = 0;
   // A routine's body as instructions (Sim binds it on its first call during elaboration).
@@ -1136,6 +1157,7 @@ struct Kernel : elab::ExprEval {
   virtual bool vpiReadWrite() { return false; }   // true: callbacks ran (they may have scheduled events)
   virtual bool vpiSynch(bool) { return false; }   // cbNBASynch, or (true) cbAtEndOfSimTime: as vpiReadWrite
   virtual void vpiReadOnly() {}
+  virtual bool vpiResetting() { return true; }    // a reset ends the run: cbStartOfReset
   virtual void vpiStopped() {}                    // $stop: cbEnterInteractive
   virtual void vpiExecute(const Event&) {}
   virtual void vpiStatement(uint32_t, uint32_t, uint32_t) {}

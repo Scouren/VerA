@@ -39,6 +39,7 @@ void Kernel::vpiCallTask(const Instr&) {}
 // simulation precision (19.8). The value is rounded to the module's precision first.
 uint64_t Kernel::delayTicks(double amount, uint32_t scope) const {
   if (!(amount > 0.0)) return 0;
+  if (amount == kOneTick) return 1;
   const Scope& s = scopes[scope];
   double inPrec = std::round(amount * std::pow(10.0, s.timeUnit - s.timePrec));   // in units of the module's precision
   double ticks = inPrec * std::pow(10.0, s.timePrec - precision);
@@ -951,7 +952,7 @@ std::vector<sim::SRange> Kernel::ownRanges(uint32_t obj, uint32_t elem) {
 // (the caller does not write the value).
 bool Kernel::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
   auto it = netDelays.find(obj);
-  if (it == netDelays.end() || elaborating) return false;
+  if (it == netDelays.end() || elaborating || it->second.delay[0] == kNone32) return false;   // none: only a decay time
   const NetDelayRt& d = it->second;
   NetPending& p = netPending[(uint64_t(obj) << 32) | elem];
   const LogicVec& cur = objVal(obj, elem);
@@ -960,7 +961,8 @@ bool Kernel::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
     if (p.active) ++p.gen, p.active = false;
     return true;
   }
-  uint64_t t = pickDelay(d.delay, d.n, d.scope, cur.bit(0), nv.bit(0), cur.width() > 1, &cur, &nv);
+  uint8_t n = objects[obj].net == NetType::Trireg ? std::min<uint8_t>(d.n, 2) : d.n;   // the third delay of a trireg is its decay time (7.14.2)
+  uint64_t t = pickDelay(d.delay, n, d.scope, cur.bit(0), nv.bit(0), cur.width() > 1, &cur, &nv);
   ++p.gen;
   p.active = true;
   p.target = nv;
@@ -1113,7 +1115,7 @@ void Kernel::buildFastAssigns() {
     const ContAssign& a = assigns[id];
     // An output port connection is plain while no module path exists (evalAssign takes the path
     // branch only then).
-    if (a.collapsed || a.delays != 0 || a.sdfDelay || (a.pathOut != kNone32 && !portPaths.empty()) || a.isReal || a.drivers.size() != 1) continue;
+    if (a.collapsed || a.delays != 0 || a.sdfDelay || (a.pathOut != kNone32 && !a.pathInside && !portPaths.empty()) || a.isReal || a.drivers.size() != 1) continue;
     if (a.expr >= program->numExprs || !program->exprs[a.expr]) continue;
     const Driver& dr = drivers[a.drivers[0]];
     if (dr.obj == kNone32 || dr.lo != 0 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty()) continue;
@@ -1172,7 +1174,7 @@ void Kernel::evalAssign(uint32_t id) {
   if (!compiledVec(a.expr, v)) v = evalVec(a.expr);   // the program's function for it, if it has one
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
-  if (a.pathOut != kNone32 && a.delays == 0 && !portPaths.empty() && portPaths.count(a.pathOut)) {
+  if (a.pathOut != kNone32 && !a.pathInside && a.delays == 0 && !portPaths.empty() && portPaths.count(a.pathOut)) {
     evalPath(id, v);   // a module path delays what leaves through its output port (14)
     return;
   }
@@ -1658,7 +1660,7 @@ int Kernel::run() {
   if (program && std::getenv("VAMSC_DIG_STATS"))
     std::fprintf(stderr, "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n", static_cast<unsigned long long>(cycle.entered),
                  static_cast<unsigned long long>(cycle.single), static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));
-  if (finished) checkMonitors();
+  if (finished && !reset.requested) checkMonitors();   // a reset ends $monitor at once (Annex C.7)
   if (vpiOn) vpiEndOfSimulation();
   flushFiles();
   return exitCode;

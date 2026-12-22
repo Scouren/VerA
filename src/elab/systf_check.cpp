@@ -44,6 +44,10 @@ constexpr Arity kArity[] = {
     {Sys::QInitialize, 4, 4}, {Sys::QAdd, 4, 4}, {Sys::QRemove, 4, 4}, {Sys::QFull, 2, 2}, {Sys::QExam, 4, 4},
     {Sys::DriverCount, 1, 1}, {Sys::DriverState, 2, 2}, {Sys::DriverStrength, 2, 2}, {Sys::DriverDelay, 2, 2},
     {Sys::DriverNextState, 2, 2}, {Sys::DriverNextStrength, 2, 2}, {Sys::DriverType, 2, 2}, {Sys::ReceiverCount, 1, 1},
+    {Sys::Countdrivers, 1, 6}, {Sys::Getpattern, 1, 1}, {Sys::ResetCount, 0, 0}, {Sys::ResetValue, 0, 0}, {Sys::Scale, 1, 1},
+    {Sys::Input, 1, 1}, {Sys::Key, 0, 1}, {Sys::Nokey, 0, 0}, {Sys::List, 0, 1}, {Sys::Log, 0, 1}, {Sys::Nolog, 0, 0}, {Sys::Reset, 0, 3},
+    {Sys::Save, 1, 1}, {Sys::Incsave, 1, 1}, {Sys::Restart, 1, 1}, {Sys::SetScope, 1, 1}, {Sys::Showscopes, 0, 1}, {Sys::Showvars, 0, kMany},
+    {Sys::Sreadmemb, 4, kMany}, {Sys::Sreadmemh, 4, kMany},
     {Sys::Abstime, 0, 0}, {Sys::Ln1p, 1, 1}, {Sys::Expm1, 1, 1},
 };
 bool isDisplay(Sys s, uint32_t& first) {
@@ -113,10 +117,24 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       }
       break;
     }
+  auto scopeArg = [&](size_t i, const char* where) {
+    if (i < args.size() && (exprs[args[i]].op != EOp::Scope || scopes[exprs[args[i]].a].kind == ScopeKind::Root))
+      bad(exprs[args[i]].node, std::string("its argument is the name of a module, task, function or named block (IEEE 1364-2005 Annex ") + where + ")");
+  };
+  auto noEffect = [&](const std::string& why) { err(DiagId::DigWarning, node).arg("`" + name + "` has no effect: " + why); };
   auto realArg = [&](size_t i) { return present(i) && exprs[args[i]].isReal(); };
   switch (s) {
     case Sys::Clog2:
       if (realArg(0)) bad(exprs[args[0]].node, "its argument is an integer, not a real (IEEE 1364-2005 17.11.1)");
+      return;
+    case Sys::Finish:
+    case Sys::Stop:
+      if (present(0) && isConstExpr(args[0])) {
+        Value v = constEval->eval(args[0]);
+        int64_t n = 0;
+        if (v.isReal || !lv::toInt64(v.v, exprs[args[0]].isSigned(), n) || n < 0 || n > 2)
+          err(DiagId::DigWarning, node).arg("`" + name + "`: its argument is 0, 1 or 2 (IEEE 1364-2005 Table 17-12); this one counts as 1");
+      }
       return;
     case Sys::Random:
       if (present(0) && !isVariableArg(args[0])) bad(exprs[args[0]].node, "the seed is a reg, integer or time variable (IEEE 1364-2005 17.9.1)");
@@ -213,6 +231,46 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       }
       return;
     }
+    // ---- Annex C (informative)
+    case Sys::Countdrivers: {
+      const Expr& e = exprs[args[0]];
+      bool net = false;
+      if (e.op == EOp::Read) net = objects[e.a].kind == ObjKind::Net && objects[e.a].width == 1 && objects[e.a].dims.empty();
+      else if (e.op == EOp::BitSel) net = exprs[e.a].op == EOp::Read && objects[exprs[e.a].a].kind == ObjKind::Net;
+      if (!net) bad(e.node, "its first argument is a scalar net or a bit-select of a vector net (IEEE 1364-2005 Annex C.1)");
+      for (size_t i = 1; i < args.size(); ++i)
+        if (present(i) && !isVariableArg(args[i])) bad(exprs[args[i]].node, "this argument receives a value: it is a variable (IEEE 1364-2005 Annex C.1)");
+      return;
+    }
+    case Sys::Getpattern:
+      if (!getpatternAllowed) bad(node, "it is written only as the right-hand side of a continuous assignment to a concatenation of scalar nets (IEEE 1364-2005 Annex C.2)");
+      else if (exprs[args[0]].op != EOp::ReadElem) bad(exprs[args[0]].node, "its argument is an element of a memory (IEEE 1364-2005 Annex C.2)");
+      return;
+    case Sys::Scale:
+      if (!present(0) || (exprs[args[0]].op == EOp::Read && objects[exprs[args[0]].a].kind == ObjKind::Event)) bad(node, "its argument is the name of a time value (IEEE 1364-2005 Annex C.9)");
+      return;
+    case Sys::List: scopeArg(0, "C.5"); return;
+    case Sys::SetScope:
+      if (args.empty() || !present(0)) bad(node, "its argument is the name of a module, task, function or named block (IEEE 1364-2005 Annex C.10)");
+      else scopeArg(0, "C.10");
+      return;
+    case Sys::Showvars:
+      for (uint32_t a : args) {
+        const Expr* e = &exprs[a];
+        while (e->op == EOp::BitSel || e->op == EOp::PartSel || e->op == EOp::IdxPartSel || e->op == EOp::Resize) e = &exprs[e->a];
+        if (e->op != EOp::Read && e->op != EOp::ReadElem) bad(exprs[a].node, "its arguments name variables and nets (IEEE 1364-2005 Annex C.12)");
+      }
+      return;
+    case Sys::Sreadmemb:
+    case Sys::Sreadmemh:
+      if (exprs[args[0]].op != EOp::Read || objects[exprs[args[0]].a].dims.size() != 1) bad(exprs[args[0]].node, "its first argument is a memory (IEEE 1364-2005 Annex C.13)");
+      for (size_t i = 1; i < args.size(); ++i)
+        if (!present(i)) bad(node, "the start address, the finish address and at least one string are given (IEEE 1364-2005 Annex C.13)");
+      return;
+    case Sys::Input: noEffect("a batch run reads no commands (IEEE 1364-2005 Annex C.3)"); return;
+    case Sys::Key: case Sys::Nokey: noEffect("a batch run reads no commands, so there is no key file (IEEE 1364-2005 Annex C.4)"); return;
+    case Sys::Save: case Sys::Incsave: noEffect("this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)"); return;
+    case Sys::Restart: err(DiagId::DigWarning, node).arg("`$restart` is not supported: there is no saved state to load; the run ends with an error if it gets here (IEEE 1364-2005 Annex C.8)"); return;
     case Sys::Dumpvars:
       if (!args.empty() && (exprs[args[0]].op == EOp::Scope || exprs[args[0]].op == EOp::Empty || exprs[args[0]].isReal()))
         bad(exprs[args[0]].node, "the first argument is the number of levels to dump; modules and variables follow it (IEEE 1364-2005 18.1.2)");
@@ -297,7 +355,10 @@ void Elaborator::checkFormat(uint32_t node, const std::string& name, const std::
       }
       if (c == 'm' || c == 'l') continue;   // no argument
       static const std::string_view kKnown = "hxdobcsvtuzefg";
-      if (kKnown.find(c) == std::string_view::npos) continue;   // reported when it runs
+      if (kKnown.find(c) == std::string_view::npos && !(c == 'r' && elabOptions.analogMath)) {   // %r: Verilog-AMS 9.4.7
+        bad(at, std::string("`%") + f[k] + "` is not a conversion (IEEE 1364-2005 Tables 17-1 and 17-2)");
+        return;
+      }
       if (i >= args.size()) {
         bad(at, std::string("the conversion `%") + f[k] + "` has no argument (IEEE 1364-2005 17.1.1.2)");
         return;

@@ -95,7 +95,6 @@ struct Sim::VpiHost final : vpi::Host {
   std::unordered_map<uint32_t, std::vector<uint32_t>> moduleStmtCbs;   // module scope -> cbStmt callbacks of every statement in it
   std::vector<std::pair<uint32_t, uint32_t>> pendingEventStmts;   // about to run: their callbacks come after the event (vpiChanged)
   bool inReadOnly = false, inAtStart = false;
-  uint32_t interactiveScope = kNone32;   // vpi_control(vpiSetInteractiveScope)
 
   // ======================================================================================
   // Identity and names
@@ -3060,7 +3059,8 @@ struct Sim::VpiHost final : vpi::Host {
           if (o->type == vpiModule) return defaultsAt(scope).netType;
           break;
         case vpiUnconnDrive: if (o->type == vpiModule) return scope.unconnectedDrive == 1 ? vpiPull0 : scope.unconnectedDrive == 2 ? vpiPull1 : vpiHighZ; break;
-        case vpiDefDelayMode: if (o->type == vpiModule) return vpiDelayModeNone; break;
+        case vpiDefDelayMode: if (o->type == vpiModule) return vpiDelayModeNone + scope.delayMode; break;
+        case vpiDefDecayTime: if (o->type == vpiModule) return scope.decayTime < 0.0 ? 0 : static_cast<int32_t>(scope.decayTime); break;
         case vpiArray:
           if (o->type == vpiModule) return scope.arrayCount != 0;
           if (o->type == vpiGenScope) return genMember(sc);
@@ -4775,7 +4775,7 @@ struct Sim::VpiHost final : vpi::Host {
         if (!h || !V().valid(h, "vpi_control")) return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope handle") ? 1 : 0;
         Obj* o = V().obj(h);
         if (!isScopeType(o->type)) return fail("VPI-CONTROL", "vpi_control: vpiSetInteractiveScope needs a scope (a module, task, function, named block or generate scope)") ? 1 : 0;
-        interactiveScope = static_cast<uint32_t>(o->a);
+        s.interactiveScope = static_cast<uint32_t>(o->a);
         for (size_t i = 0; i < V().callbackCount(); ++i) {
           vpi::Callback* cb = V().callback(static_cast<uint32_t>(i));
           if (!cb->removed && cb->data.reason == cbInteractiveScopeChange) V().fire(*cb, o, nullptr, nullptr);
@@ -4784,12 +4784,9 @@ struct Sim::VpiHost final : vpi::Host {
       }
       case vpiReset: {   // 12.36: stop_value, reset_value, diagnostic_level, as $reset (IEEE 1364-2005 C.7)
         int32_t stopValue = va_arg(ap, int32_t), resetValue = va_arg(ap, int32_t), diag = va_arg(ap, int32_t);
-        (void)stopValue, (void)resetValue, (void)diag;   // no interactive mode: processing begins again at once
-        if (s.program || V().composite())   // only `vamsc --run` of a digital design starts its run again (simulateDigital)
+        (void)stopValue;   // no interactive mode: an application that asks goes on at once
+        if (V().composite() || !s.resetRun(1, resetValue, diag, s.curScope < s.scopes.size() ? s.curScope : 0))
           return fail("VPI-CONTROL", "vpi_control: vpiReset restarts only a digital `vamsc --run` (not a compiled program or a mixed-signal run)") ? 1 : 0;
-        V().fireReason(cbStartOfReset);
-        V().resetRequested = true;
-        s.finished = true;   // every scheduled event is cancelled
         s.sched.stop();
         return 1;
       }
@@ -5175,6 +5172,13 @@ bool Sim::vpiReadWrite() {
 
 // $stop (17.4.2) would hand control to the user: the application hears of it (27.33.3); then
 // the batch run ends.
+bool Sim::vpiResetting() {
+  if (Vpi::get().composite()) return false;
+  Vpi::get().fireReason(cbStartOfReset);
+  Vpi::get().resetRequested = true;
+  return true;
+}
+
 void Sim::vpiStopped() { Vpi::get().fireReason(cbEnterInteractive); }
 
 bool Sim::vpiSynch(bool atEnd) {

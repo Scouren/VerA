@@ -239,6 +239,18 @@ struct CfgNodeKernels {
   NodeTable table;
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
 };
+// The node form for the instance `lane` of a struct of arrays (internal functions), of either
+// family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
+// setup is (P, temperature, cache, lane, stride), or null for a kernel of the control-flow graph.
+struct GpuLaneKernels {
+  LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
+};
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name);
+bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
+std::string gpuImageSymbol(std::string_view module, size_t index);   // gpu_kernel.cpp
+// The control-flow graph's half of it (cfg_kernel.cpp).
+std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist);
+bool cfgCallNeedsEnv(Builtin b);
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,

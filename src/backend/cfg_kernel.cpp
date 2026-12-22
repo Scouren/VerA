@@ -1875,6 +1875,12 @@ class CfgFn {
     val_[i] = longSlot(r);
     return true;
   }
+  // powInt32: the low 32 bits of powInt64 (a GPU has no run-time library to call).
+  LLVMValueRef powInt32(LLVMValueRef a, LLVMValueRef y) {
+    std::array<LLVMValueRef, 2> args{bits(a), bits(y)};
+    LLVMValueRef r = LLVMBuildCall2(b, powInt64Type(), powInt64(), args.data(), 2, "");
+    return LLVMBuildSIToFP(b, LLVMBuildTrunc(b, r, x.i32, ""), x.f64, "");
+  }
   // powInt64 (base/int_semantics.h) as a function of the unit: square and multiply.
   LLVMTypeRef powInt64Type() {
     std::array<LLVMTypeRef, 2> p{x.i64, x.i64};
@@ -2225,7 +2231,7 @@ class CfgFn {
             break;
           case AOp::Div: v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y)))) : fdiv(a, y); break;
           case AOp::Mod: v = integer && LLVMIsAConstantFP(y) ? intModulus(a, y) : libm("fmod", a, y); break;
-          default: v = integer ? runtime("vams_dev_pow_int32", x.f64, {a, y}) : libm("pow", a, y); break;
+          default: v = !integer ? libm("pow", a, y) : x.target.gpu ? powInt32(a, y) : runtime("vams_dev_pow_int32", x.f64, {a, y}); break;
         }
         val_[i] = v;
         if (!real || !tanNeeded_[i]) return;
@@ -3718,6 +3724,19 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch", 0);
   }
   return out;
+}
+
+bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
+
+std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist) {
+  CfgDeps deps(m, true);
+  NodeTable table = cfgNodeTable(m, deps, strings);
+  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true);
+  lane.textDefaults.resize(m.params.size());
+  lane.strings_ = &strings;
+  lane.emit();
+  if (!lane.error.empty()) return std::unexpected(lane.error);
+  return lane.fn;
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,

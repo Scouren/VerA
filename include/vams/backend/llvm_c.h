@@ -345,6 +345,8 @@ LLVMUnnamedAddr LLVMGetUnnamedAddress(LLVMValueRef Global);
 unsigned LLVMGetAlignment(LLVMValueRef V);
 unsigned LLVMGetFunctionCallConv(LLVMValueRef Fn);
 void LLVMSetFunctionCallConv(LLVMValueRef Fn, unsigned CC);
+typedef enum { LLVMModuleFlagBehaviorError } LLVMModuleFlagBehavior;
+void LLVMAddModuleFlag(LLVMModuleRef M, LLVMModuleFlagBehavior Behavior, const char* Key, size_t KeyLen, LLVMMetadataRef Val);
 void LLVMSetInstructionCallConv(LLVMValueRef Instr, unsigned CC);
 LLVMValueRef LLVMGetAggregateElement(LLVMValueRef C, unsigned Idx);
 // ThinLTO bitcode read back from @llvm.embedded.object (llvm_compile.cpp)

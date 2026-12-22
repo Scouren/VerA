@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 13u
+#define VAMS_ABI_VERSION 14u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.13.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.14.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -439,6 +439,31 @@ typedef struct vams_contract {
                              vams_env* envs);
 } vams_contract;
 
+/* ABI 14: the node form as GPU kernels (vamsc --gpu=..., docs/gpu/README.md). An image is data for the
+ * vendor's loader: PTX text (NUL-terminated; cuModuleLoadData) or an HSA code object
+ * (hipModuleLoadData). Its kernels, by name, each launched over a one-dimensional grid of at least
+ * n threads; thread i evaluates instance i, threads from n on do nothing:
+ *   eval_nodes(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const uint32_t* card,
+ *              double temperature, double abstime, double* RES, double* CHG, double* JR, double* JQ,
+ *              const double* prev, double* next, uint32_t* status)
+ *   eval_nodes_resist(the same without CHG and JQ)
+ *   setup(uint64_t n, uint64_t stride, const double* P, double temperature, double* cache)    n cards
+ * All pointers are device addresses. The arrays are eval_nodes_batch's: element k of instance i at
+ * X[k * stride + i], and the kernels write the elements it writes, with the same bits. card: null, or
+ * for each instance the lane of P and cache it uses (P[k * stride + card[i]]), so that instances can
+ * share cards. cache comes from setup here or from vams_model.setup; prev and next as there, null
+ * where num_state is 0; status: null, or the VAMS_STATUS_* bits per instance. */
+enum { VAMS_GPU_NVPTX64 = 1, VAMS_GPU_AMDGCN = 2 };           /* target */
+enum { VAMS_GPU_PTX = 1, VAMS_GPU_HSACO = 2 };                 /* format */
+typedef struct vams_gpu_image {
+  uint32_t target, format;
+  const char* cpu;               /* "sm_75": the oldest processor (NVIDIA); "gfx906": the only one (AMD) */
+  const void* image;
+  uint64_t image_size;           /* bytes, without the NUL that ends a text */
+  const char *eval_nodes, *eval_nodes_resist, *setup;   /* kernel names; setup null: the module has no cache */
+  uint32_t flags, reserved;      /* 0 */
+} vams_gpu_image;
+
 typedef struct vams_model {
   uint32_t abi_version;
   uint32_t vector_width; /* instances per SIMD group in eval_batch */
@@ -539,6 +564,11 @@ typedef struct vams_model {
   uint32_t num_ddt_abstol, num_meta;
   const double* ddt_abstol;
   const char* const* meta;
+  /* ABI 14: the images --gpu asked for, in its order (above), and what keeps the module off a GPU:
+   * null, or the constructs, as the compiler's warning names them. Both null without --gpu. */
+  uint32_t num_gpu_images, gpu_reserved;
+  const vams_gpu_image* const* gpu_images;
+  const char* gpu_missing;
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

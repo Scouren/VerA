@@ -111,7 +111,9 @@ enum class Kernel : uint8_t { Setup, Eval, Batch, Nodes, NodesResist, NodesBatch
 
 class KernelFn {
  public:
-  KernelFn(Unit& unit, const KernelPlan& plan, const Layout& layout, Kernel kind, const std::string& name)
+  // `lane` (Setup, Nodes, NodesResist): one instance of a struct of arrays, as CfgFn's: two more
+  // parameters, the instance and the stride; an internal function (a GPU's thread calls it).
+  KernelFn(Unit& unit, const KernelPlan& plan, const Layout& layout, Kernel kind, const std::string& name, bool lane = false)
       : x(unit), b(unit.b), k(plan), body(plan.m.body), L(layout), kind_(kind), W(kind == Kernel::Batch || kind == Kernel::NodesBatch ? unit.target.vectorWidth : 1) {
     num_.assign(body.insts.size(), nullptr);
     bool_.assign(body.insts.size(), nullptr);
@@ -128,8 +130,17 @@ class KernelFn {
       if (kind == Kernel::Batch) params = {x.i64, x.i64};
       params.insert(params.end(), {x.ptr, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr});
     }
+    if (lane) params.insert(params.end(), {x.i64, x.i64});
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(nodeForm() ? x.i32 : x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
-    x.exported(fn);
+    if (lane) {
+      LLVMSetLinkage(fn, LLVMInternalLinkage);
+      x.attr(fn, LLVMAttributeFunctionIndex, "alwaysinline");
+      index = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 2);
+      stride = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 1);
+      soa_ = true;
+    } else {
+      x.exported(fn);
+    }
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
       if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");   // the ABI forbids overlapping arrays
@@ -208,7 +219,7 @@ class KernelFn {
   // ---- memory: element k of an array (of this instance group, in batch mode) -----------------
   LLVMValueRef slot(LLVMValueRef base, uint64_t element) {
     LLVMValueRef at = x.ci64(element);
-    if (batch()) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
+    if (batch() || soa_) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
     return LLVMBuildGEP2(b, x.f64, base, &at, 1, "");
   }
   LLVMValueRef load(LLVMValueRef base, uint64_t element) {
@@ -632,6 +643,7 @@ class KernelFn {
   std::vector<uint8_t> onDemand_;
   LLVMValueRef V = nullptr, P = nullptr, cache = nullptr, DDT = nullptr, temperature = nullptr, abstime = nullptr, Q = nullptr, C = nullptr,
                JR = nullptr, JQ = nullptr, RES = nullptr, CHG = nullptr, count = nullptr, stride = nullptr, index = nullptr;
+  bool soa_ = false;   // one instance (`index`) of a struct of arrays
 
  public:
   LLVMValueRef fn = nullptr;
@@ -1402,6 +1414,24 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     fields.push_back(tol.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.f64, tol.data(), tol.size()), ".ddt_abstol"));
     fields.push_back(meta.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, meta.data(), meta.size()), ".meta"));
   }
+  {   // ABI 14: the GPU images are objects of their own (compileGpuBlob); here, their addresses
+    std::vector<LLVMValueRef> images;
+    LLVMValueRef why = LLVMConstNull(x.ptr);
+    if (am && !x.opt.gpu.empty()) {
+      const std::vector<GpuGap> gaps = gpuGaps(*am, x.opt, strings);
+      if (!gaps.empty()) why = x.cstring(gpuGapText(gaps));
+      else
+        for (size_t k = 0; k < x.opt.gpu.size(); ++k) {
+          LLVMValueRef image = LLVMAddGlobal(x.mod, x.i8, gpuImageSymbol(name, k).c_str());
+          LLVMSetVisibility(image, LLVMHiddenVisibility);
+          images.push_back(image);
+        }
+    }
+    fields.push_back(x.ci32(static_cast<uint32_t>(images.size())));
+    fields.push_back(x.ci32(0));
+    fields.push_back(images.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, images.data(), images.size()), ".gpu_images"));
+    fields.push_back(why);
+  }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1535,6 +1565,47 @@ std::string describeNodeTable(const NodeTable& t) {
   return out;
 }
 
+}  // namespace be
+
+namespace be {
+namespace {
+// Does the module get the planned kernels (else those of the control-flow graph)?
+bool plannedNodeForm(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, KernelPlan& k, std::string& error) {
+  if (!amirKernelGap(m).empty()) return false;
+  k = prepareKernel(m, o, t);
+  error = k.error;
+  return error.empty() && k.m.body.blocks.size() == 1 && !hasIntegerArithmetic(k.m) && k.nodes.ok && m.flows.empty();
+}
+}  // namespace
+
+bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target) {
+  KernelPlan k;
+  std::string error;
+  return plannedNodeForm(m, options, target, k, error);
+}
+
+std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name) {
+  GpuLaneKernels out;
+  KernelPlan k;
+  std::string error;
+  if (plannedNodeForm(m, x.opt, x.target, k, error)) {
+    const Layout L = makeLayout(k);
+    for (auto [kind, suffix, into] : {std::tuple{Kernel::Nodes, "_eval_nodes_lane", &out.nodes}, std::tuple{Kernel::NodesResist, "_eval_nodes_resist_lane", &out.resist},
+                                      std::tuple{Kernel::Setup, "_setup_lane", &out.setup}}) {
+      KernelFn f(x, k, L, kind, name + suffix, true);
+      f.emit();
+      *into = f.fn;
+    }
+    return out;
+  }
+  if (!error.empty()) return std::unexpected(error);
+  for (bool resist : {false, true}) {
+    auto f = emitCfgLaneKernel(x, m, strings, name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), resist);
+    if (!f) return std::unexpected(f.error());
+    (resist ? out.resist : out.nodes) = *f;
+  }
+  return out;
+}
 }  // namespace be
 
 std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, const StringInterner& strings, std::string& out) {

@@ -221,8 +221,48 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     return;
   }
   if (models.empty()) {
-    if (o.emit != EmitKind::None) c.diags.report(DiagId::EmitNothing);
+    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
     return;
+  }
+  // --gpu: the modules that can be GPU kernels; the others are named, each construct once at
+  // its first use. Without --emit the image is all there is, so a refusal is an error.
+  const bool gpuOnly = !o.codegen.gpu.empty() && o.emit == EmitKind::None;
+  std::vector<size_t> onGpu;
+  if (!o.codegen.gpu.empty()) {
+    bool refused = false;
+    for (const GpuTarget& gpu : o.codegen.gpu)
+      if (std::string why = gpuTargetError(gpu); !why.empty()) {
+        c.diags.report(DiagId::BackendFailed).arg("--gpu=" + gpu.name() + ": " + why);
+        return;
+      }
+    for (size_t i = 0; i < models.size(); ++i) {
+      if (!models[i].analog) continue;
+      const std::vector<GpuGap> gaps = gpuGaps(*models[i].analog, codegen, c.strings);
+      if (gaps.empty()) {
+        onGpu.push_back(i);
+        continue;
+      }
+      refused = true;
+      auto at = [&](const GpuGap& g) { return g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}; };
+      auto d = c.diags.report(gpuOnly ? DiagId::GpuRefused : DiagId::GpuMissing, at(gaps[0]));
+      d.arg(c.strings.str(models[i].name())).arg(gpuGapText(gaps)).label("needs the run-time library, which a GPU does not have");
+      for (size_t g = 1; g < gaps.size(); ++g)
+        if (gaps[g].origin) d.secondary(at(gaps[g]), gaps[g].what + " too");
+    }
+    if (gpuOnly) {
+      if (refused) return;
+      if (onGpu.empty()) {
+        c.diags.report(DiagId::EmitNothing);
+        return;
+      }
+      std::vector<ModelInput> kernels;
+      for (size_t i : onGpu) kernels.push_back(models[i]);
+      std::string error, ir;
+      std::string image = compileGpuImage(kernels, c.strings, codegen, o.codegen.gpu[0], c.target, irDump ? &ir : nullptr, error);
+      if (!error.empty()) c.diags.report(DiagId::BackendFailed).arg(error);
+      c.output += irDump ? ir : image;
+      return;
+    }
   }
   // One codegen unit is one task: it builds its LLVM IR and adds a task per LLVM module
   // (src/backend/llvm_compile.cpp) to the same queue. An IR dump uses one unit.
@@ -230,11 +270,16 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   job->codegen = codegen;
   job->begin = irDump ? std::vector<size_t>{0, models.size()} : codegenUnits(models, c.strings, o.codegen.units);
   job->models = std::move(models);
-  job->results.resize(job->begin.size() - 1);
+  const size_t units = job->begin.size() - 1;
+  job->results.resize(units + (o.emit == EmitKind::None ? 0 : onGpu.size() * o.codegen.gpu.size()));   // then one object per GPU image
   const IrDump dumpKind = !irDump ? IrDump::None : dumping(c, "llvm") ? IrDump::Emitted : IrDump::Optimized;
   WorkQueue own;
   WorkQueue& work = queue ? *queue : own;
-  for (size_t u = 0; u < job->results.size(); ++u)
+  for (size_t k = units; k < job->results.size(); ++k)
+    work.add(WorkQueue::kFirst - 2, [&c, job, k, units, model = onGpu[(k - units) / o.codegen.gpu.size()], index = (k - units) % o.codegen.gpu.size()] {
+      job->results[k].code = compileGpuBlob(job->models[model], index, c.strings, job->codegen, job->codegen.gpu[index], c.target);
+    });
+  for (size_t u = 0; u < units; ++u)
     work.add(WorkQueue::kFirst - 1, [&c, &work, job, u, dumpKind, wantObject = o.emit != EmitKind::None] {
       EmitJob::Unit& r = job->results[u];
       r.code = compileModels(std::span<const ModelInput>(job->models).subspan(job->begin[u], job->begin[u + 1] - job->begin[u]), c.strings, job->codegen, c.target, dumpKind, wantObject);
@@ -450,7 +495,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     emitRtlil(c.hir, c.dmir, c.elab, c.ast, c.strings, c.diags, c.output);
     return;
   }
-  if (o.emit != EmitKind::None || dumping("kernel") || dumping("llvm") || dumping("llvm-opt")) emitMachineCode(c, threads, queue);
+  if (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping("kernel") || dumping("llvm") || dumping("llvm-opt")) emitMachineCode(c, threads, queue);
 }
 
 void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err) {

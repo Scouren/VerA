@@ -147,10 +147,8 @@ struct IrOps {
   static LLVMValueRef load(LLVMValueRef table, LLVMTypeRef elem, I index) {
     LLVMBuilderRef b = cur->b;
     if (cur->W >= 4 && cur->x.target.avx2) {
-      LLVMTypeRef ty = lanesOf(elem, cur->W), ptrs = LLVMVectorType(cur->x.ptr, cur->W);
-      std::array<LLVMTypeRef, 2> over{ty, ptrs};
-      std::array<LLVMValueRef, 4> args{LLVMBuildGEP2(b, elem, table, &index.v, 1, ""), cur->x.ci32(8), splatConst(LLVMConstInt(cur->x.i1, 1, 0), cur->W), LLVMGetPoison(ty)};
-      return intrinsic("llvm.masked.gather", over, args);
+      LLVMTypeRef ty = lanesOf(elem, cur->W);
+      return maskedGather(cur->x, b, ty, LLVMBuildGEP2(b, elem, table, &index.v, 1, ""), 8, splatConst(LLVMConstInt(cur->x.i1, 1, 0), cur->W), LLVMGetPoison(ty));
     }
     if (cur->W == 1) return LLVMBuildLoad2(b, elem, LLVMBuildGEP2(b, elem, table, &index.v, 1, ""), "");
     LLVMValueRef r = LLVMGetPoison(lanesOf(elem, cur->W));
@@ -500,5 +498,26 @@ std::string compileMathTest(const TargetInfo& target, std::span<const unsigned> 
   }
   return compileModuleObject(x.mod, target, 2, error);
 }
+
+// ---- masked gather and scatter (llvm_unit.h) ---------------------------------------------------
+namespace be {
+namespace {
+LLVMValueRef maskedCall(Unit& x, LLVMBuilderRef b, const char* name, std::array<LLVMTypeRef, 2> over, std::vector<LLVMValueRef> args, unsigned ptrs, unsigned align) {
+  LLVMValueRef fn = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), over.data(), 2);
+  const bool argument = LLVMCountParams(fn) == args.size() + 1;
+  if (argument) args.insert(args.begin() + ptrs + 1, x.ci32(align));
+  LLVMValueRef call = LLVMBuildCall2(b, LLVMGlobalGetValueType(fn), fn, args.data(), static_cast<unsigned>(args.size()), "");
+  if (!argument) LLVMAddCallSiteAttribute(call, ptrs + 1, LLVMCreateEnumAttribute(x.c, LLVMGetEnumAttributeKindForName("align", 5), align));
+  return call;
+}
+}  // namespace
+
+LLVMValueRef maskedGather(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask, LLVMValueRef passThrough) {
+  return maskedCall(x, b, "llvm.masked.gather", {ty, LLVMTypeOf(ptrs)}, {ptrs, mask, passThrough}, 0, align);
+}
+void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef ptrs, unsigned align, LLVMValueRef mask) {
+  maskedCall(x, b, "llvm.masked.scatter", {LLVMTypeOf(value), LLVMTypeOf(ptrs)}, {value, ptrs, mask}, 1, align);
+}
+}  // namespace be
 
 }  // namespace vams

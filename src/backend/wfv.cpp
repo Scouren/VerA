@@ -247,14 +247,14 @@ struct Wfv {
         LLVMSetAlignment(v, 8);
         return v;
       }
-      case Ptr::Gather: return intrinsic("llvm.masked.gather", {vt, LLVMTypeOf(p.ptrs)}, {p.ptrs, x.ci32(8), mask, LLVMGetPoison(vt)}, vt);
+      case Ptr::Gather: return maskedGather(x, b, vt, p.ptrs, 8, mask, LLVMGetPoison(vt));
     }
     return nullptr;
   }
   void storeVec(const Ptr& p, LLVMValueRef v, LLVMValueRef mask) {
     LLVMTypeRef vt = vecTy(p.elem);
     if (p.kind == Ptr::Gather) {
-      intrinsic("llvm.masked.scatter", {vt, LLVMTypeOf(p.ptrs)}, {v, p.ptrs, x.ci32(8), mask}, x.voidTy);
+      maskedScatter(x, b, v, p.ptrs, 8, mask);
       return;
     }
     LLVMValueRef at = p.kind == Ptr::Lanes ? p.p : privateSlot(privs.at(p.p), p.idx);

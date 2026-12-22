@@ -918,12 +918,7 @@ struct Emitter {
   }
   LLVMValueRef gather(const Field&, LLVMValueRef p, bool) {
     if (W == 1) return LLVMBuildLoad2(B(), elemTy, p, "");
-    const char* name = "llvm.masked.gather";
-    LLVMTypeRef over[] = {laneTy, LLVMTypeOf(p)};
-    LLVMValueRef fn = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), over, 2);
-    LLVMTypeRef params[] = {over[1], x.i32, boolTy, laneTy};
-    LLVMValueRef args[] = {p, x.ci32(T / 8), LLVMConstAllOnes(boolTy), LLVMConstNull(laneTy)};
-    return LLVMBuildCall2(B(), LLVMFunctionType(laneTy, params, 4, 0), fn, args, 4, "");
+    return maskedGather(x, B(), laneTy, p, T / 8, LLVMConstAllOnes(boolTy), LLVMConstNull(laneTy));
   }
   void scatter(const Field& f, LLVMValueRef at, LLVMValueRef v, LLVMValueRef mask) {
     LLVMValueRef p = wordPtr(f, at);
@@ -937,12 +932,7 @@ struct Emitter {
       LLVMPositionBuilderAtEnd(B(), after);
       return;
     }
-    const char* name = "llvm.masked.scatter";
-    LLVMTypeRef over[] = {laneTy, LLVMTypeOf(p)};
-    LLVMValueRef fn = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), over, 2);
-    LLVMTypeRef params[] = {laneTy, over[1], x.i32, boolTy};
-    LLVMValueRef args[] = {v, p, x.ci32(T / 8), toBool(mask)};
-    LLVMBuildCall2(B(), LLVMFunctionType(x.voidTy, params, 4, 0), fn, args, 4, "");
+    maskedScatter(x, B(), v, p, T / 8, toBool(mask));
   }
   V readWord(uint32_t o, uint32_t list) {
     const uint32_t w = k.objects[o].width, r = refOf(o, kNone32);

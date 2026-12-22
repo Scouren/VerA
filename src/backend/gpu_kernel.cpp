@@ -364,15 +364,17 @@ std::vector<GpuGap> gpuGaps(const AmirModule& m, const CodegenOptions& options, 
   if (!gaps.empty()) return gaps;
   if (std::string gap = cfgKernelGap(m, o.skipSysTasks); !gap.empty()) add(gap, 0);
   (void)strings;
-  // What is left of strings (a comparison, a variable): the texts of system tasks are named above.
-  for (size_t i = 0; i < m.body.insts.size() && gaps.empty(); ++i) {
-    const ir::Inst& inst = m.body.insts[i];
-    const AOp op = static_cast<AOp>(inst.op);
-    const uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
-    const bool compares = op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt || op == AOp::CmpGe;
-    if (compares && m.body.insts[inst.a].type == Type::String) add("a comparison of strings", origin);
-    else if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg) add("a string value", origin);
-  }
+  // What is left of strings: the texts of system tasks are named above. The comparisons first: a
+  // value that joins two assignments has no place in the source.
+  for (const bool comparisons : {true, false})
+    for (size_t i = 0; i < m.body.insts.size() && gaps.empty(); ++i) {
+      const ir::Inst& inst = m.body.insts[i];
+      const AOp op = static_cast<AOp>(inst.op);
+      const uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
+      const bool compares = op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt || op == AOp::CmpGe;
+      if (comparisons && compares && m.body.insts[inst.a].type == Type::String) add("a comparison of strings", origin);
+      if (!comparisons && inst.type == Type::String && op != AOp::Const && op != AOp::Arg) add("a string value", origin);
+    }
   return gaps;
 }
 

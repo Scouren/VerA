@@ -10,8 +10,8 @@ module gpu_strings(a, c);
   real k;
   analog begin
     s = "ab";
-    if (V(a, c) > 0) s = {s, "c"};   //~ ERROR VA0905
-    k = s == "abc" ? 2.0 : 1.0;
+    if (V(a, c) > 0) s = "abc";
+    k = s == "abc" ? 2.0 : 1.0;   //~ ERROR VA0905
     I(a, c) <+ g * k * V(a, c);
   end
 endmodule

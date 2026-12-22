@@ -32,6 +32,9 @@ kernel at instance i; the math is the library's one-lane IR (mathlib.md), a call
   were not done after 60 s.
 * The launchers: C syntax against stub declarations written for the purpose, not against the vendors' headers.
 
+* Conformance suite, all 5,188 fixtures, on d39f5ae (before the last change to the wording of VA0905): no verdict worse than the baseline except the 119
+  VPI applications, which were not run (`--vpi-apps` was not given: it executes the suite's C code).
+
 ## Only hardware can verify
 
 That a driver accepts the PTX and a ROCm loader the code object; the launch ABI (15 arguments, 64-bit integers); AMD's thread

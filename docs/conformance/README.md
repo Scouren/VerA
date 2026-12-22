@@ -205,9 +205,9 @@ One row per language as the suite's own report files a fixture (`tools/report.py
 
 | language | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 1857 | 1 | 191 | 16 | 0 | 0 | 0 |
-| Verilog | 1274 | 1193 | 0 | 80 | 1 | 0 | 0 | 0 |
-| Verilog-AMS | 739 | 673 | 7 | 52 | 7 | 0 | 0 | 0 |
+| Verilog-A | 2065 | 1858 | 0 | 191 | 16 | 0 | 0 | 0 |
+| Verilog | 1274 | 1194 | 0 | 79 | 1 | 0 | 0 | 0 |
+| Verilog-AMS | 739 | 678 | 7 | 52 | 2 | 0 | 0 | 0 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
@@ -216,9 +216,9 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 | spice | 91 | 79 | 7 | 5 | 0 | 0 | 0 | 0 |
-| verilog | 1232 | 1151 | 0 | 80 | 1 | 0 | 0 | 0 |
-| verilog-a | 2065 | 1857 | 1 | 191 | 16 | 0 | 0 | 0 |
-| verilog-ams | 570 | 517 | 0 | 47 | 6 | 0 | 0 | 0 |
+| verilog | 1232 | 1152 | 0 | 79 | 1 | 0 | 0 | 0 |
+| verilog-a | 2065 | 1858 | 0 | 191 | 16 | 0 | 0 | 0 |
+| verilog-ams | 570 | 522 | 0 | 47 | 1 | 0 | 0 | 0 |
 | vpi | 120 | 119 | 0 | 0 | 1 | 0 | 0 | 0 |
 
 What the 3958 fixtures vamsc can be given expect, and what vamsc did:
@@ -226,8 +226,8 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | expected | fixtures | accepted | refused | crashed | timed out |
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
-| run | 2580 | 2577 | 3 | 0 | 0 |
-| reject | 1365 | 20 | 1345 | 0 | 0 |
+| run | 2580 | 2579 | 1 | 0 | 0 |
+| reject | 1365 | 19 | 1346 | 0 | 0 |
 | reject-run | 13 | 13 | 0 | 0 | 0 |
 
 ### By chapter
@@ -248,7 +248,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-a/ch05_analog_behavior | 263 | 253 | 0 | 5 | 5 | 0 | 0 | 0 |
 | verilog-a/ch06_hierarchy | 288 | 264 | 0 | 24 | 0 | 0 | 0 | 0 |
 | verilog-a/ch08_scheduling | 18 | 17 | 0 | 1 | 0 | 0 | 0 | 0 |
-| verilog-a/ch09_system_tasks | 364 | 327 | 1 | 29 | 7 | 0 | 0 | 0 |
+| verilog-a/ch09_system_tasks | 364 | 328 | 0 | 29 | 7 | 0 | 0 | 0 |
 | verilog-a/ch10_directives | 112 | 81 | 0 | 30 | 1 | 0 | 0 | 0 |
 | verilog-a/combined | 22 | 22 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-a/exhaustive | 45 | 44 | 0 | 0 | 1 | 0 | 0 | 0 |
@@ -262,8 +262,8 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-ams/ch03_data_types | 15 | 14 | 0 | 1 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch04_expressions | 7 | 5 | 0 | 2 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch05_analog_behavior | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch06_hierarchy | 14 | 11 | 0 | 2 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch07_mixed_signal | 213 | 193 | 0 | 15 | 5 | 0 | 0 | 0 |
+| verilog-ams/ch06_hierarchy | 14 | 12 | 0 | 2 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch07_mixed_signal | 213 | 197 | 0 | 15 | 1 | 0 | 0 | 0 |
 | verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch10_directives | 19 | 17 | 0 | 2 | 0 | 0 | 0 | 0 |
@@ -288,7 +288,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog/18_vcd | 34 | 31 | 0 | 3 | 0 | 0 | 0 | 0 |
 | verilog/19_compiler_directives | 56 | 53 | 0 | 3 | 0 | 0 | 0 | 0 |
 | verilog/28_protected_envelopes | 20 | 15 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog/A_formal_syntax | 133 | 130 | 0 | 3 | 0 | 0 | 0 | 0 |
+| verilog/A_formal_syntax | 133 | 131 | 0 | 2 | 0 | 0 | 0 | 0 |
 | verilog/B_keywords | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog/pli | 42 | 42 | 0 | 0 | 0 | 0 | 0 | 0 |
 
@@ -305,8 +305,6 @@ Legal fixtures vamsc refused, grouped by the feature its **first** diagnostic st
 | # | legal | +reject | missing feature | Verilog-A | Verilog | Verilog-AMS |
 |---:|---:|---:|---|---:|---:|---:|
 | 1 | 1 | 0 | VA0301 redefinition of discipline `electrical` | 1 + 0 | - | - |
-| 2 | 1 | 0 | VA1300 a vector port whose bits connect to different nets (or another range) used as a whole is not supported in an analog hierarchy yet | - | - | 1 + 0 |
-| 3 | 1 | 0 | VA1301 port `<id>` of instance `u[<n>]` has discipline `ddiscrete`, which is not compatible with discipline `electrical` of the net connected to it | - | - | 1 + 0 |
 
 Per-language cells are `legal + reject`. The tables below give clauses, examples and messages.
 
@@ -332,7 +330,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ### Verilog
 
-0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 80 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 79 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
@@ -345,19 +343,16 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 
 ### Verilog-AMS
 
-2 legal fixtures refused, in 2 groups; 0 reject fixtures refused at one of the same gaps, 52 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+0 legal fixtures refused, in 0 groups; 0 reject fixtures refused at one of the same gaps, 52 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
 
-2 more group(s) with fewer than 3 fixtures each (2 legal fixtures in all): see `gaps.tsv`.
-
-
-**Illegal input accepted (4 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (1 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog-ams/ch07_mixed_signal | 4 | LRM 8.5 (2), LRM 8.4 (1), LRM 3.9 (1), LRM 7.8 (1) | `verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va`<br>`verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va` |
+| verilog-ams/ch07_mixed_signal | 1 | - | `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` |
 
 <!-- generated:end -->
 

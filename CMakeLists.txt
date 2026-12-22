@@ -68,13 +68,16 @@ endfunction()
 # --- build-time generation: docs/diag/*.md -> vams_diag_explain.inc ------------------
 add_executable(embed_docs tools/gen/embed_docs.cpp)
 file(GLOB DIAG_DOCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/diag/*.md)
+# The list itself is an input: a page that was deleted changes no other input of the command.
+string(REPLACE ";" "\n" DIAG_DOC_LIST "${DIAG_DOCS}")
+file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/diag_docs.txt CONTENT "${DIAG_DOC_LIST}\n")   # written only when it changes
 set(GEN_DIR ${CMAKE_BINARY_DIR}/gen)
 file(MAKE_DIRECTORY ${GEN_DIR})
 add_custom_command(
   OUTPUT ${GEN_DIR}/vams_diag_explain.inc
   COMMAND embed_docs ${CMAKE_SOURCE_DIR}/docs/diag ${GEN_DIR}/vams_diag_explain.inc
   COMMAND ${CMAKE_COMMAND} -E touch ${GEN_DIR}/vams_diag_explain.inc
-  DEPENDS embed_docs ${DIAG_DOCS}
+  DEPENDS embed_docs ${CMAKE_BINARY_DIR}/diag_docs.txt ${DIAG_DOCS}
   COMMENT "Embedding docs/diag/*.md")
 add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 

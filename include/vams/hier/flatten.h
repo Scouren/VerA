@@ -45,7 +45,8 @@ struct FlatInstance {
 };
 
 // The disciplines of the continuous segments a net of a flat module joins (LRM 7.2.4: the
-// node's tolerance is the smallest of their natures' abstols).
+// node's tolerance is the smallest of their natures' abstols). `net` is a net, a whole
+// vector (`a`: each of its bits) or one bit (`a[1]`).
 struct NetSegments {
   std::string module, net;
   std::vector<Symbol> disciplines;

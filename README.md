@@ -567,7 +567,7 @@ is then compared by `--exe-vs-run` automatically), UI tests for its errors, a
 Worked order for a statement, a declaration or an expression form:
 
 1. Syntax: [the parser's files](#the-parsers-files). Until a module item or statement
-   keyword has a parser `case`, it is reported as `VA0208` "reserved but not implemented".
+   keyword has a parser `case`, it is reported as starting neither (`VA0204`, `VA0205`).
 2. `include/vams/sema/hir.h`: how it is represented once resolved (an `HStmtKind`, a field
    of `HModule`, an `HOp`). `src/sema/hir.cpp`: print it in `dumpStmt` / `dumpModule`.
 3. `src/sema/sema.cpp` (`EXTEND(syntax)`): a `case` in `expr`, `stmt` or `runModule`

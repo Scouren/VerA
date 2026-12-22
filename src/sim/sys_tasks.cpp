@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "vams/sim/context.h"
+#include "vams/sim/device.h"
 #include "vams/sim/dist.h"
 #include "vams/sim/format.h"
 
@@ -182,6 +183,22 @@ uint32_t nextRandom(vams_ctx* ctx) {
 const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) { return index < ctx->scanned.size() ? &ctx->scanned[index] : nullptr; }
 
 }  // namespace
+
+void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
+  r.text = ctx.text;
+  r.debugText = ctx.debugText;
+  r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
+  r.finish = ctx.finish;
+  r.stop = ctx.stop;
+  r.fatal = ctx.fatal;
+  r.fatalCode = ctx.fatalCode;
+  r.fatalText = ctx.fatalText;
+  r.discontinuity = ctx.discontinuity;
+  r.vetoed = ctx.veto;
+  r.errors = ctx.errors;
+  r.boundStep = ctx.boundStep;
+  if (r.failure.empty()) r.failure = ctx.failure;
+}
 
 extern "C" {
 

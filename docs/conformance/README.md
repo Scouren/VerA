@@ -150,8 +150,9 @@ compiled program.
 
 **Not checked, and why.**
 
-* *Testbench directives the runner lacks.* `qsite`, `seed` and `limit` (`notImplemented` in
-  `src/sim/testbench.cpp`). A fixture that uses one ends with status 77 and is `accepted-unverified`, never a pass.
+* *Testbench directives the runner lacks.* `qsite` and `seed` (`notImplemented` in `src/sim/testbench.cpp`), and
+  `limit` of a model that calls `$limit` (below). A fixture that uses one ends with status 77 and is
+  `accepted-unverified`, never a pass.
 * *The reason for a refusal.* `//! reject` notes are VerA's codes and message text; they cannot be matched
   against vamsc's. The legal twin stands in for them. A table from VerA's `E` codes to vamsc's `VA` codes
   would allow the stronger check (`research/vera_diagnostics.tsv` has the rule behind every `E` code).
@@ -383,6 +384,7 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog/05_expressions/native_wide_index_bound_limit.v` | a part-select bound of 2^64 is outside the declared range: the select reads x (IEEE 1364 5.2.1), not an error |
 | `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
+| `verilog-ams/ch11_vpi/vlog_info.c` | it checks that `vpi_get_vlog_info` names the product "VerA" (LRM 12.17: `product` is the tool's own name); vamsc says `vamsc`, and the application stops at its first failed check |
 | `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": vamsc evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | vamsc's own limit too: an unsigned value wider than 64 bits whose bit 63 is set is not held yet (VA0902) |
 
@@ -397,27 +399,24 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 
 ## Testbench directives that assert VerA's device contract (not implemented)
 
-`//! limit` and `//! seed` (spice/limit_*.va, `verilog-a/ch09_system_tasks/discontinuity_reject_is_limit_verdict.va`)
-call the hooks of VerA's compiled device (`limit(x, old)`, `seed()`, `limit_writes`), whose results (a
-branch seed turned into node values along a spanning tree from the lowest seeded port, W0854 for a second
-seed) are VerA's design, not a rule of LRM 9.17.3. vamsc's runner ends such a fixture with status 77
-(`accepted-unverified`). The legality rule the seed fixtures carry is implemented: a `$limit` seed that
-reads the solution is VA0622.
+Seven `spice/limit_*.va` fixtures (`//! seed`, and `//! limit` on a model that calls `$limit`) assert the numbers of
+two hooks of VerA's compiled device (`limit(x, old)`, `seed()`): VerA's limiting algorithms under names of its own
+(`"pnjlimds"`, `"fetlimds"`), one limited junction per channel, and a branch seed turned into node values along a
+spanning tree from the lowest seeded port. LRM 9.17.3 leaves all of it to the simulator ("the simulator is responsible
+for determining if limiting should be applied and what the return value is"), and names `"pnjlim"` and `"fetlim"` only.
+vamsc's runners apply no limiting (every `$limit` returns its access function, which 9.17.3 allows), so they have
+nothing to compare with those numbers: status 77, `accepted-unverified`. To verify them the runner would have to
+contain a copy of VerA's design that no run uses. What of these fixtures is a rule of the language is checked: a
+`$limit` seed that reads the solution is VA0622.
 
-## Fixtures still open in vamsc (legal, with the reason)
+`//! limit` on a model **without** a `$limit` call is implemented (`limitChecks`, `src/sim/runner.cpp`): it asks what
+the runner's own Newton iteration does, whether the model lets the previous iterate be the solution
+(`$discontinuity(-1)`, LRM 9.17.1) and which iterate comes next. That is what
+`verilog-a/ch09_system_tasks/discontinuity_reject_is_limit_verdict.va` tests, and it passes.
 
-What each needs; docs/notes/analog3.md has the details.
+## Legal fixtures still open in vamsc
 
-| fixture | what is missing |
-|---|---|
-| `verilog-a/ch09_system_tasks/geometry_defparam_alias.va`, `geometry_paramset.va`, `geometry_parameter_sweep.va`, `geometry_top_alias_host.va` | the instance geometry system parameters (`.$xposition`, `$angle`, `$hflip`, `$vflip`, LRM 6.3.6) as defparam and paramset targets (`defparam u.$xposition = ...` does not parse), aliases of them, and their values from a top-level card |
-| `verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va` | `$analog_node_alias` resolved at elaboration only: a `//! psweep` point that changes the path parameter keeps the first point's alias |
-| `verilog-ams/ch06_hierarchy/paramset_outer_defparam_connect_array.va` | connect insertion decides per array of paramset instances, not per element after the per-element defparams select different modules |
-| `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va` | an out-of-context declaration below a port does not yet change the discipline the upper connect insertion sees |
-| `verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va` | an array of gates on a vector net gets one connect module, not one per element |
-| `verilog-ams/ch07_mixed_signal/node_abstol_vector_ports.va` | a vector port whose bits connect to different nets, used whole in an analog hierarchy (VA1300) |
-| `verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va`, `explicit_d2a_reads_post_active.va` | region 1b (LRM 8.5.3.6): the analog event statement of an explicit D2A event runs in the region 3b solve, after the non-blocking updates, and once per slot, not per delta cycle |
-| `verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va` (2 rows) | `$clog2` of the 64-bit unsigned `64'h8000000000000001`: bit 63 set is not held (the limit of `reject_clog2_wide_unsigned_carrier.va` above) |
-| `verilog-ams/ch09_system_tasks/fdebug_writes_in_rejected_iterations.va` | an analog `initial` re-run truncates the file `$fdebug` writes to, so the rejected iterations' lines are lost |
-| `verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va` | the analog and digital halves keep separate file descriptor tables |
-| `verilog-ams/ch09_system_tasks/strobe_writes_once_per_accepted_solution.va` | the fixture's Newton iteration does not converge in 100 iterations without the limiting the reference applies |
+None: every legal fixture that fails is in one of the two "not mirrored" lists above.
+Two reject fixtures stay `rejected-unverified` because the refusal is a limit of vamsc and no rule of the LRM
+(`reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va`, above): the source is legal, so VA0902 is the
+right name for the refusal until values of more than 64 bits are held.

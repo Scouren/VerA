@@ -1,16 +1,12 @@
-error[VA0208]: keyword `connectrules` is reserved by the language but not implemented yet
- --> tests/parser/unsupported.va:5:3
+error[VA0204]: expected a module item, found keyword `connectrules`
+ --> tests/parser/unsupported.va:6:3
   |
-5 |   connectrules r;                     //~ ERROR VA0208
-  |   ^^^^^^^^^^^^ not handled by this compiler yet
-  |
-  = note: see README.md, "Where to change what", for the checklist to add a construct
+6 |   connectrules r;                     //~ ERROR VA0204
+  |   ^^^^^^^^^^^^ this keyword does not start a module item (A.1.4)
 
-error[VA0208]: keyword `paramset` is reserved by the language but not implemented yet
- --> tests/parser/unsupported.va:8:5
+error[VA0205]: expected a statement, found keyword `paramset`
+ --> tests/parser/unsupported.va:9:5
   |
-8 |     paramset p;                       //~ ERROR VA0208
-  |     ^^^^^^^^ not handled by this compiler yet
-  |
-  = note: see README.md, "Where to change what", for the checklist to add a construct
+9 |     paramset p;                       //~ ERROR VA0205
+  |     ^^^^^^^^ this keyword starts neither a statement nor a block item (A.2.8, A.6.4)
 

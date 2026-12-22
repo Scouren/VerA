@@ -59,6 +59,19 @@ size_t testbenchModule(const Compilation& c, const Testbench* tb) {
   return top;
 }
 
+// $simparam("timeUnit") / ("timePrecision") (LRM 9.15): the `timescale in force where the
+// module is declared (IEEE 1364 19.8), 1 s without one.
+void runTimescale(const Compilation& c, size_t module, RunOptions& ro) {
+  const HModule& hm = c.hir.modules[module];
+  if (hm.node.v == 0) return;
+  uint32_t at = c.ast.firstToken(hm.node);
+  for (const TokenStream::Mark& m : c.tokens.marks) {
+    if (m.token > at) break;
+    if (m.kind == TokenStream::Mark::Resetall) ro.timeUnit = ro.timePrecision = 1.0;
+    if (m.kind == TokenStream::Mark::Timescale) ro.timeUnit = std::pow(10.0, m.a), ro.timePrecision = std::pow(10.0, m.b);
+  }
+}
+
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
   // A VPI application may carry the testbench: its ` *! ` lines (--vpi-testbench).
@@ -118,16 +131,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   AmirDevice device(c, top);
   device.machine().domainErrors = true;
   RunOptions ro = options;
-  // $simparam("timeUnit") / ("timePrecision") (LRM 9.15): the `timescale in force where the
-  // module is declared (IEEE 1364 19.8), 1 s without one.
-  if (const HModule& hm = c.hir.modules[top]; hm.node.v != 0) {
-    uint32_t at = c.ast.firstToken(hm.node);
-    for (const TokenStream::Mark& m : c.tokens.marks) {
-      if (m.token > at) break;
-      if (m.kind == TokenStream::Mark::Resetall) ro.timeUnit = ro.timePrecision = 1.0;
-      if (m.kind == TokenStream::Mark::Timescale) ro.timeUnit = std::pow(10.0, m.a), ro.timePrecision = std::pow(10.0, m.b);
-    }
-  }
+  runTimescale(c, top, ro);
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;
   if (!c.options.vpi.empty()) {

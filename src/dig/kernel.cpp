@@ -1524,6 +1524,9 @@ void Kernel::runUntil(uint64_t horizon) {
       if (s.finished) s.sched.stop();
       return ran;
     }
+    bool explicitEvents() {   // Verilog-AMS 8.5.1 region 1b: the explicit D2A events of this cycle
+      return s.explicitEvents && !s.finished && s.explicitEvents();
+    }
     bool macroProcess() {   // Verilog-AMS 8.5.1 region 3b: the analog solve of a mixed-signal run
       bool ran = s.macroProcess && !s.finished && s.macroProcess();
       if (s.finished) s.sched.stop();

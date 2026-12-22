@@ -64,6 +64,7 @@ class Flattener {
   };
   std::vector<Alias> alias_;
   std::unordered_map<uint32_t, Symbol> classDisc_;   // representative net -> discipline of the class
+  std::map<std::pair<uint32_t, int64_t>, std::vector<Symbol>> bitDisc_;   // ... and of the segments on one bit of a vector net
   std::unordered_map<uint32_t, std::vector<Symbol>> segDisc_;   // representative net -> the disciplines of its segments (LRM 7.2.4)
   std::unordered_map<uint32_t, DiscInfo> discs_;     // discipline Symbol -> what it binds
   std::unordered_map<uint32_t, uint32_t> natureParent_;   // nature Symbol -> parent nature Symbol
@@ -717,7 +718,8 @@ class Flattener {
           if (elab::Entity ne = d.lookupLexical(scope, el.tokSym(comps[0].tok)); ne.kind == elab::Entity::Object && d.objects[ne.id].kind == elab::ObjKind::Net) {
             Symbol seg = declDisc(ne.id);
             auto cd = classDisc_.find(netTarget(ne.id).obj);
-            if (seg.valid() && cd != classDisc_.end() && cd->second != seg) {
+            // (a vector port whose bits are different nets has no flat net of its own: always its segment's)
+            if (seg.valid() && (elems_.count(ne.id) || (cd != classDisc_.end() && cd->second != seg))) {
               std::string marked = std::string(1, kSegmentDisciplinePrefix) + std::string(c.strings.str(seg));
               uint32_t tok = comps[0].tok;
               replaceToken(tok, [this, marked](uint32_t t) { name(marked, t); });
@@ -2447,12 +2449,20 @@ bool Flattener::bindPorts() {
   for (const auto& [o, disc] : oocDisc_) classDisc_[netTarget(o).obj] = disc;
   // Every continuous segment of a class, for the node's tolerance (LRM 7.2.4).
   for (uint32_t o = 0; o < d.objects.size(); ++o) {
-    if (d.objects[o].kind != elab::ObjKind::Net || elems_.count(o)) continue;
+    if (d.objects[o].kind != elab::ObjKind::Net) continue;
     Symbol disc = declDisc(o);
     if (!disc.valid()) continue;
-    std::vector<Symbol>& v = segDisc_[netTarget(o).obj];
-    if (std::find(v.begin(), v.end(), disc) == v.end()) v.push_back(disc);
+    auto join = [&](const Alias& t) {
+      std::vector<Symbol>& v = t.index < 0 ? segDisc_[t.obj] : bitDisc_[{t.obj, t.index}];
+      if (std::find(v.begin(), v.end(), disc) == v.end()) v.push_back(disc);
+    };
+    if (auto bits = elems_.find(o); bits == elems_.end()) join(netTarget(o));
+    else
+      for (const Alias& t : bits->second)   // a vector port whose bits are different nets
+        if (t.obj != kNone32) join(t);
   }
+  for (auto& [bit, v] : bitDisc_)
+    if (auto it = classDisc_.find(bit.first); it != classDisc_.end() && std::find(v.begin(), v.end(), it->second) == v.end()) v.push_back(it->second);
   for (auto& [rep, v] : segDisc_)
     if (auto it = classDisc_.find(rep); it != classDisc_.end() && std::find(v.begin(), v.end(), it->second) == v.end()) v.push_back(it->second);
   resolveOocNodesets();
@@ -3047,6 +3057,11 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       const std::string& path = d.scopes[d.objects[rep].scope].path;
       if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(rep), discs});
+    }
+    for (const auto& [bit, discs] : bitDisc_) {
+      const std::string& path = d.scopes[d.objects[bit.first].scope].path;
+      if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
+      c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(bit.first) + "[" + std::to_string(bit.second) + "]", discs});
     }
     for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
       if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;

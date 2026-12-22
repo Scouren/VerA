@@ -54,28 +54,34 @@ error[VA0622]: argument `degree` of `$discontinuity` must be an integer from -1 
 23 |     $discontinuity(-2);                        //~ ERROR VA0622
    |                    ^^
 
-error[VA0622]: argument `max_step` of `$bound_step` must be non-negative
-  --> tests/sema/legality_m8.va:24:17
+error[VA0622]: argument `finish_number` of `$fatal` must be 0, 1 or 2
+  --> tests/sema/legality_m8.va:24:12
    |
-24 |     $bound_step(-1n);                          //~ ERROR VA0622
+24 |     $fatal(3, "x");                            //~ ERROR VA0622
+   |            ^
+
+error[VA0622]: argument `max_step` of `$bound_step` must be non-negative
+  --> tests/sema/legality_m8.va:25:17
+   |
+25 |     $bound_step(-1n);                          //~ ERROR VA0622
    |                 ^^^
 
 error[VA0622]: argument `the unknown` of `ddx` must be the potential of a single node, `V(p)`, or a branch flow
-  --> tests/sema/legality_m8.va:25:19
+  --> tests/sema/legality_m8.va:26:19
    |
-25 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
+26 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
    |                   ^^^^^^
 
 error[VA0318]: a null statement (`;`) is not allowed in a block
-  --> tests/sema/legality_m8.va:26:5
+  --> tests/sema/legality_m8.va:27:5
    |
-26 |     ;                                          //~ ERROR VA0318
+27 |     ;                                          //~ ERROR VA0318
    |     ^ only an `if` arm or a case item may be empty
 
 error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
-  --> tests/sema/legality_m8.va:27:5
+  --> tests/sema/legality_m8.va:28:5
    |
-27 |     I(p, p) <+ 1m;                             //~ ERROR VA0306
+28 |     I(p, p) <+ 1m;                             //~ ERROR VA0306
    |     ^^^^^^ both terminals of this branch are `p`
    |
    = note: a branch connects two different nets (LRM 3.12)

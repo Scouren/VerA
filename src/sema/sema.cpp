@@ -3195,21 +3195,14 @@ class Analyzer {
       if (w < 32) e = fold(add(HOp::BitAnd, Type::Integer, e.v, intImm(static_cast<int32_t>((1u << w) - 1), n).v, n));
       return fold(call1(Builtin::Clog2, e, Type::Integer, n));
     }
-    // A Long: v = n - 1 as an unsigned number of 64 bits; the result is its bit length
-    // (binary search over halves), or the width for a value wider than 64 bits whose
-    // held bits are negative (its high bits are ones).
-    HExprId u = toLong(e, w);   // zero-extended
-    HExprId one = longConst(1, 64, n), zero = longConst(0, 64, n);
-    auto cmpNe = [&](HExprId x, HExprId y) { return fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpNe, Type::Long, x.v, y.v, n).v, 0, n)); };
-    HExprId v = fold(select(cmpNe(u, zero), fold(add(HOp::Sub, Type::Long, u.v, one.v, n)), zero, Type::Long, n));
-    HExprId count = intImm(0, n);
-    for (int k : {32, 16, 8, 4, 2, 1}) {
-      HExprId shifted = fold(add(HOp::Shr, Type::Long, v.v, longConst(k, 64, n).v, n));
-      HExprId t = cmpNe(shifted, zero);
-      v = fold(select(t, shifted, v, Type::Long, n));
-      count = fold(select(t, fold(add(HOp::Add, Type::Integer, count.v, intImm(k, n).v, n)), count, Type::Integer, n));
-    }
-    HExprId bits = fold(add(HOp::Add, Type::Integer, count.v, cmpNe(v, zero).v, n));
+    // A Long: its low and high halves, one call (Builtin::Clog2 of two integers); or the
+    // width for a value wider than 64 bits whose held bits are negative (its high bits are ones).
+    HExprId u = toLong(e, w), zero = longConst(0, 64, n);   // zero-extended
+    HExprId halves[2] = {fold(add(HOp::Cvt, Type::Integer, u.v, 0, n)),
+                         fold(add(HOp::Cvt, Type::Integer, fold(add(HOp::Shr, Type::Long, u.v, longConst(32, 64, n).v, n)).v, 0, n))};
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.insert(m_.extra.end(), {2u, halves[0].v, halves[1].v});
+    HExprId bits = fold(add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::Clog2), x, n));
     if (w <= 64) return bits;
     HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, u.v, zero.v, n).v, 0, n));
     return fold(select(negative, intImm(static_cast<int32_t>(w), n), bits, Type::Integer, n));
@@ -4517,6 +4510,11 @@ class Analyzer {
         c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(argNodes[0]))).arg("an integer file descriptor").arg("a real").label("a real is not a descriptor");
         return err();
       }
+      if (task == SysTask::Fatal && first == 1)   // LRM 9.7.3, Syntax 9-7: finish_number ::= 0 | 1 | 2
+        if (auto v = quietConst(HExprId(ids[0])); v && v->isNumeric() && v->asReal() != 0.0 && v->asReal() != 1.0 && v->asReal() != 2.0) {
+          c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(argNodes[0]))).arg(name).arg("finish_number").arg("must be 0, 1 or 2");
+          return err();
+        }
       if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return err();
     } else {
       for (uint32_t id : ids)

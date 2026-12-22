@@ -54,7 +54,9 @@ double evalBuiltinN(Builtin b, std::span<const double> a) {
     case Builtin::Ln1p: return std::log1p(x);
     case Builtin::Expm1: return std::expm1(x);
     case Builtin::Clog2: {   // LRM 9.14 / 1364 17.11.1: ceil(log2(n)), 0 for n = 0 and n = 1; the argument is unsigned
-      uint64_t n = static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int64_t>(x)));
+      // Sema passes an argument wider than 32 bits as two integers: its low and its high half.
+      auto half = [](double v) { return static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int64_t>(v))); };
+      uint64_t n = half(y) << 32 | half(x);
       unsigned r = 0;
       for (uint64_t v = n > 0 ? n - 1 : 0; v > 0; v >>= 1) ++r;
       return static_cast<double>(r);

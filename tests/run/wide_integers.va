@@ -16,6 +16,7 @@ module m(p); inout p; electrical p;
     $strobe("%0d %0d %0d", a > 128'h1, (a << 28) > 64'h1, a < 40'sh0);
     $strobe("%0d %0d %g", $realtobits(1.0) == 64'h3FF0000000000000, $realtobits(V(p)) == 0, $bitstoreal(64'h3FE0000000000000));
     $strobe("%0d %0d %0d %0d", $clog2(4'shf), $clog2(64'hffffffffffffffff), $clog2(128'shffffffffffffffffffffffffffffffff), $clog2(-8'sd1));
+    $strobe("%0d %0d %0d %0d", $clog2(a), $clog2(40'h100000000), $clog2(40'h100000001), $clog2(4'd8 + $clog2(a + 1)));   // two halves; nested
     $sformat(text, "%s", 64'h4142434445464748);
     $strobe("%s %0d", text, 64'h8000000000000000 > 64'h1);
     I(p) <+ V(p);

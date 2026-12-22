@@ -446,6 +446,9 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   tb.input = options.inputs[0];
   tb.title = std::filesystem::path(options.inputs[0]).stem().string();
   tb.diagnostics = diagnostics;
+  RunOptions ro;
+  runTimescale(c, module, ro);
+  tb.timeUnit = ro.timeUnit, tb.timePrecision = ro.timePrecision;
   for (const HModule& m : c.hir.modules)
     if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
   AmirDevice device(c, module);

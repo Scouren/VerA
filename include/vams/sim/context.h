@@ -77,4 +77,10 @@ struct vams_ctx {
 namespace vams {
 inline std::string_view view(vams_str s) { return std::string_view(s.ptr ? s.ptr : "", s.ptr ? s.len : 0); }
 inline vams_str str(std::string_view s) { return vams_str{s.data(), s.size()}; }
+
+struct DeviceResult;
+// What the tasks of the last evaluation did (after vams_ctx_end), as a device reports it to
+// the runner: one reading of the context for the interpreter and for compiled devices.
+// `messages` is appended to; a failure already in `r` is kept.
+void takeOutcome(const vams_ctx& ctx, DeviceResult& r);
 }  // namespace vams

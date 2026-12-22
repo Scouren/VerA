@@ -520,8 +520,8 @@ uint32_t Parser::parseModuleItemNoAttrs() {
         // keyword it names no module to instantiate.
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("a configuration keyword (Annex B): not a module item, and not a module name");
       } else if (isKeyword(peek()) && !kStmtStop.has(peek()))
-        error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")
-            .note("see README.md, \"Where to change what\", for the checklist to add a construct");
+        // Every module item of the three languages is handled above, so another keyword starts none.
+        error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("this keyword does not start a module item (A.1.4)");
       else
         error(DiagId::ParseExpectedModuleItem, t).arg(describe(t)).label("not the start of a module item");
       if (kBlockClosers.has(peek())) {   // a stray `end`, `endcase`, ...: drop it alone, what follows may be fine

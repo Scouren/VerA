@@ -1,0 +1,21 @@
+//@ args: --run
+// Two instances in parallel on a bit of a vector net, one a potential source: the other's
+// branch gets a net of its own, tied to the bit.
+//! solve
+//! bias V(com) = 0
+`include "disciplines.vams"
+module vsrc(p, n);
+  inout p, n; electrical p, n;
+  analog V(p, n) <+ 2;
+endmodule
+module load(p, n);
+  inout p, n; electrical p, n;
+  analog I(p, n) <+ V(p, n) / 1k;
+endmodule
+module top(com);
+  inout com; electrical com;
+  electrical [0:1] w;
+  vsrc v(w[1], com);
+  load l(w[1], com);
+  load m(w[0], w[1]);
+endmodule

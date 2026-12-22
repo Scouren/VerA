@@ -1052,6 +1052,7 @@ struct AnalogPart {
   const std::vector<double>* nodeset = nullptr;
   const ModelInput* input = nullptr;            // the published tables (ABI 13)
   LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
+  uint32_t cache = 0;                           // without k: what setup computes, for re-rolled control-flow kernels
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1293,7 +1294,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   }
   vams_dev_counts counts{};
   counts.params = am ? static_cast<uint32_t>(am->params.size()) : 0;
-  counts.cache = a.k ? a.L->numCache : 0;
+  counts.cache = a.k ? a.L->numCache : a.cache;
   counts.state = numState;
   counts.limits = numLimits;
   counts.nodes = numNodes;
@@ -1324,7 +1325,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(am ? am->params.size() : 0),
       x.ci32(am ? am->numStates : 0),
       x.ci32(numContribs),
-      x.ci32(a.k ? a.L->numCache : 0),
+      x.ci32(a.k ? a.L->numCache : a.cache),
       x.ci32((x.opt.freezeParams ? 1u : 0u) | (a.needsEnv ? 2u : 0u) | contractFlags),   // VAMS_FLAG_*
       stringTable(am ? am->nets : kNoNames, ".nets"),
       stringTable(am ? am->params : kNoNames, ".params"),
@@ -1595,7 +1596,25 @@ std::string describeNodeTable(const NodeTable& t) {
 namespace be {
 namespace {
 // A class of components as planned kernels (reroll.h).
-std::optional<ClassKernels> emitClassKernels(Unit& x, const AmirModule& sub, const std::string& name) {
+std::optional<ClassKernels> emitClassKernels(Unit& x, const RollClass& cls, const StringInterner& strings, const std::string& name) {
+  const AmirModule& sub = cls.sub;
+  if (cls.cfg) {
+    auto cfg = emitCfgNodeKernels(x, sub, strings, name, true, {});
+    if (!cfg) return std::nullopt;
+    for (LLVMValueRef fn : {cfg->resist, cfg->nodes, cfg->batch}) LLVMSetLinkage(fn, LLVMInternalLinkage);
+    for (LLVMValueRef fn : {cfg->resist, cfg->nodes})   // one instance at a time: not needed where the lanes have a kernel
+      if (!LLVMGetFirstUse(fn)) LLVMDeleteFunction(fn);
+    ClassKernels out;
+    out.nodes = cfg->batch;
+    out.rows = cfg->table.size();
+    out.implicit = cfg->table.implicit;
+    out.entries = std::move(cfg->table.entries);
+    for (uint32_t k = 0; k < cls.contribs; ++k) {
+      out.hasResist.push_back(1);
+      out.hasReact.push_back(cfg->table.react[cls.inputs + k]);
+    }
+    return out;
+  }
   KernelPlan k;   // as planned with the rest of the module: only taken out of it
   k.m = sub;
   k.bt = bindingTimes(k.m);
@@ -1649,6 +1668,40 @@ enum class Reroll : uint8_t { Off, WhereItPays, All };
 Reroll rerolling() {
   const char* v = std::getenv("VAMSC_REROLL");
   return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
+}
+// A module with branch flows that are unknowns, made ready to be cut up (reroll.h): a flow is
+// read like the potential of a net behind the nets, so that conditions can become selections.
+// Null: something in it needs the kernels of the whole control-flow graph.
+std::optional<KernelPlan> planWithFlows(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t) {
+  if (!m.keyed.empty() || !m.memory.empty() || std::ranges::any_of(m.flows, &AmirModule::FlowBranch::port)) return std::nullopt;
+  AmirModule open = m;
+  open.setup.clear();
+  open.nets.resize(m.nets.size() + m.flows.size(), m.name);
+  for (ir::Inst& in : open.body.insts)
+    if (static_cast<AOp>(in.op) == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
+  if (!amirKernelGap(open).empty()) return std::nullopt;
+  if (open.body.blocks.size() > 1) {   // what goes to a branch equation must do so at every evaluation
+    const std::vector<std::vector<uint64_t>> dominators = ir::dominators(open.body);
+    std::vector<uint8_t> always(open.body.blocks.size(), 0);   // on every path: dominates every block the body ends in
+    for (size_t k = 0; k < always.size(); ++k) {
+      always[k] = 1;
+      for (size_t e = 0; e < always.size(); ++e) {
+        const ir::Block& blk = open.body.blocks[e];
+        if (blk.count && static_cast<AOp>(open.body.insts[blk.first + blk.count - 1].op) == AOp::Ret) always[k] &= dominators[e][k / 64] >> (k % 64) & 1;
+      }
+    }
+    auto isFlow = [&](const ir::Inst& in) {
+      return std::ranges::any_of(m.flows, [&](const AmirModule::FlowBranch& f) { return (f.pos == in.a && f.neg == in.b) || (f.pos == in.b && f.neg == in.a); });
+    };
+    for (size_t k = 0; k < always.size(); ++k)
+      for (uint32_t i = 0; i < open.body.blocks[k].count && !always[k]; ++i) {
+        const ir::Inst& in = open.body.insts[open.body.blocks[k].first + i];
+        if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && isFlow(in))) return std::nullopt;
+      }
+  }
+  KernelPlan k = prepareKernel(open, o, t);
+  if (!k.error.empty() || k.m.body.blocks.size() != 1 || hasIntegerArithmetic(k.m)) return std::nullopt;
+  return k;
 }
 // Does the module get the planned kernels (else those of the control-flow graph)?
 bool plannedNodeForm(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, KernelPlan& k, std::string& error) {
@@ -1782,19 +1835,34 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodesMissing = "the node form of a module with " + cfgGap;
       }
       std::optional<RolledKernels> rolled;
+      RollTarget target;
+      auto roll = [&](const KernelPlan& open, NodeTable table, bool cfg) {
+        const RollInput body{open.m, open.nodes.ddt, in.analog->flows, static_cast<uint32_t>(in.analog->nets.size())};
+        target = RollTarget{table.entries, table.nets, table.flows, table.implicit, cfg};
+        auto plan = planRoll(body, rerolling() == Reroll::All);
+        if (!plan) return;
+        rolled = emitRolled(x, body, target, *plan, name, [&](const RollClass& cls, const std::string& n) { return emitClassKernels(x, cls, strings, n); });
+        if (!rolled) return;
+        nodeTable = std::move(table);   // (its entries stay where they are)
+      };
       if (plannedNodes && !o.branchForm && o.gpu.empty() && rerolling() != Reroll::Off)
-        if (auto plan = planRoll(k.m, rerolling() == Reroll::All)) rolled = emitRolled(x, k.m, k.nodes, *plan, name, [&](const AmirModule& sub, const std::string& n) { return emitClassKernels(x, sub, n); });
+        roll(k, nodeTableOf(k, strings), false);
+      if (!plannedNodes && cfgGap.empty() && !analog.needsEnv && !o.branchForm && o.gpu.empty() && rerolling() != Reroll::Off &&
+          (in.analog->body.insts.size() >= kLeastToRoll || rerolling() == Reroll::All))
+        if (auto open = planWithFlows(*in.analog, o, t)) roll(*open, cfgNodeTableOf(*in.analog, strings), true);
       if (rolled) {
-        L = makeLayout(k);
-        L.numCache = rolled->numCache;
-        analog.k = &k;
-        analog.L = &L;
-        nodeTable = nodeTableOf(k, strings);
+        if (plannedNodes) {
+          L = makeLayout(k);
+          L.numCache = rolled->numCache;
+          analog.k = &k;
+          analog.L = &L;
+        }
+        analog.cache = rolled->numCache;
         analog.nodeTable = &nodeTable;
         analog.setup = rolled->setup;
         analog.nodes = rolled->nodes;
         analog.nodesResist = rolled->resist;
-        if (!osdi) analog.nodesBatch = emitRolledBatch(x, k.nodes, static_cast<uint32_t>(k.m.nets.size()), *rolled, name);
+        if (!osdi) analog.nodesBatch = emitRolledBatch(x, target, *rolled, name);
       } else if (planned) {
         L = makeLayout(k);
         analog.k = &k;

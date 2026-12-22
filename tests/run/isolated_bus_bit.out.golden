@@ -1,0 +1,30 @@
+=== isolated_bus_bit ===
+--- point 0 ---
+  x[com] = 0.000000e0
+  x[w[0]] = 2.000000e0
+  x[w[1]] = 2.000000e0
+  x[l.branch(com,w[1])] = 2.000000e0
+  x[I(w[1],com)] = -2.000000e-3
+  x[I(l.branch(com,w[1]),w[1])] = -2.000000e-3
+  res[com] = 0.000000e0
+    d res[com]/d x[com] = 1.000000e-3
+    d res[com]/d x[l.branch(com,w[1])] = -1.000000e-3
+    d res[com]/d x[I(w[1],com)] = -1.000000e0
+  res[w[0]] = 0.000000e0
+    d res[w[0]]/d x[w[0]] = 1.000000e-3
+    d res[w[0]]/d x[w[1]] = -1.000000e-3
+  res[w[1]] = 0.000000e0
+    d res[w[1]]/d x[w[0]] = -1.000000e-3
+    d res[w[1]]/d x[w[1]] = 1.000000e-3
+    d res[w[1]]/d x[I(w[1],com)] = 1.000000e0
+    d res[w[1]]/d x[I(l.branch(com,w[1]),w[1])] = -1.000000e0
+  res[l.branch(com,w[1])] = 0.000000e0
+    d res[l.branch(com,w[1])]/d x[com] = -1.000000e-3
+    d res[l.branch(com,w[1])]/d x[l.branch(com,w[1])] = 1.000000e-3
+    d res[l.branch(com,w[1])]/d x[I(l.branch(com,w[1]),w[1])] = 1.000000e0
+  res[I(w[1],com)] = 0.000000e0
+    d res[I(w[1],com)]/d x[com] = -1.000000e0
+    d res[I(w[1],com)]/d x[w[1]] = 1.000000e0
+  res[I(l.branch(com,w[1]),w[1])] = 0.000000e0
+    d res[I(l.branch(com,w[1]),w[1])]/d x[w[1]] = -1.000000e0
+    d res[I(l.branch(com,w[1]),w[1])]/d x[l.branch(com,w[1])] = 1.000000e0

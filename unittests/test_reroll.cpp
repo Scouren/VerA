@@ -52,6 +52,21 @@ std::string tree() {
   return s;
 }
 
+// Branch flows and ddt()s that are unknowns: voltage sources, inductors, a branch whose
+// current another instance and its own contribution read, beside cells that have none.
+std::string sources(int n) {
+  std::string s = kHead + kCell + kRes +
+                  "module vsrc(p, n);\n  inout p, n; electrical p, n;\n  parameter real dc = 1;\n  analog V(p, n) <+ dc + 0.1 * tanh(V(p));\nendmodule\n"
+                  "module coil(p, n);\n  inout p, n; electrical p, n;\n  parameter real l = 1u, r = 1;\n  analog V(p, n) <+ l * ddt(I(p, n)) + r * I(p, n);\nendmodule\n"
+                  "module mirror(p, n, o);\n  inout p, n, o; electrical p, n, o;\n  parameter real g = 3;\n  branch (p, n) s;\n  real i;\n"
+                  "  analog begin\n    V(s) <+ 0;\n    if (I(s) > 0) i = g * I(s);\n    else i = 0.5 * I(s) * I(s);\n    I(o) <+ i + V(o) * 1u;\n  end\nendmodule\n"
+                  "module self(p, n);\n  inout p, n; electrical p, n;\n  parameter real g = 2m;\n  analog I(p, n) <+ g * (V(p, n) - 10 * I(p, n)) + ddt(1p * V(p, n));\nendmodule\n"
+                  "module top(in, com);\n  inout in, com; electrical in, com;\n  electrical [0:" + num(n) + "] w;\n  genvar i;\n  generate for (i = 0; i < " + num(n) +
+                  "; i = i + 1) begin : g\n    stage #(.r(900 + i)) u(w[i], w[i + 1], com);\n    if (i % 5 == 0) vsrc #(.dc(0.1 * i)) v(w[i], com);\n    if (i % 3 == 0) coil l(w[i + 1], in);\n"
+                  "    if (i % 4 == 0) mirror m(in, w[i], com);\n    if (i % 4 == 1) self f(w[i], com);\n    res q(w[i], w[i + 1]);\n  end endgenerate\n  analog V(in, com) <+ 0;\nendmodule\n";
+  return s;
+}
+
 struct Library {
   std::string path;
   void* handle = nullptr;
@@ -127,9 +142,13 @@ void compare(const std::string& name, const std::string& source, const std::vect
       if (p.setup) p.setup(P.data(), t, pc.data());
       if (r.setup) r.setup(P.data(), t, rc.data());
       Outputs a(p), b(p), a2(p), b2(p);
-      p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(), nullptr, nullptr, nullptr);
-      r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), nullptr, nullptr, nullptr);
+      vams_env pe{}, re{};
+      std::vector<uint8_t> pm(p.num_flows + 1, 7), rm(p.num_flows + 1, 7);
+      pe.flow_mode = pm.data(), re.flow_mode = rm.data();
+      p.eval_nodes(V.data(), P.data(), pc.data(), t, now, a.RES.data(), a.CHG.data(), a.JR.data(), a.JQ.data(), nullptr, nullptr, &pe);
+      r.eval_nodes(V.data(), P.data(), rc.data(), t, now, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), nullptr, nullptr, &re);
       CHECK(a == b);
+      CHECK(pm == rm);
       p.eval_nodes_resist(V.data(), P.data(), pc.data(), t, now, a2.RES.data(), a2.JR.data(), nullptr, nullptr, nullptr);
       r.eval_nodes_resist(V.data(), P.data(), rc.data(), t, now, b2.RES.data(), b2.JR.data(), nullptr, nullptr, nullptr);
       CHECK(a2 == b2);
@@ -161,14 +180,17 @@ void compare(const std::string& name, const std::string& source, const std::vect
 TEST(rerolled_kernels_have_the_bits_of_the_straight_line_ones) {
   compare("chain", chain(37), {});
   compare("tree", tree(), {});
+  compare("sources", sources(40), {});
   for (const char* width : {"2", "4", "8"}) compare("chain", chain(20), {std::string("--vector-width=") + width, "-O1"});
   compare("chain", chain(20), {"--target-cpu=x86-64", "-O1"});
+  for (const char* width : {"2", "4"}) compare("sources", sources(20), {std::string("--vector-width=") + width, "-O1"});
   compare("frozen", chain(20), {"--freeze-params", "-O1"});
 }
 TEST(rerolling_does_not_depend_on_where_a_tile_ends) {
   for (const char* tile : {"1", "40", "100000"}) {
     setenv("VAMSC_ROLL_TILE", tile, 1);
     compare("chain", chain(24), {"-O1"});
+    compare("sources", sources(20), {"-O1"});
     unsetenv("VAMSC_ROLL_TILE");
   }
 }

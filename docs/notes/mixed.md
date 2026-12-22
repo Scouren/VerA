@@ -68,8 +68,13 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
 5. The rewrite: a resolved discipline becomes a declaration in the module; each connect
    module an instance `Module #(params) name (.portSide(name$n), .netSide(Sig));` before
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
-   An instance in a generate block on a net its module declares gets its connect module
-   in the module (analog3); on a net of the generate block itself it is refused (VA1402).
+   What a module declares gets its connect module in the module; a net a generate block
+   declares gets its resolved discipline and its connect module in the block, right behind
+   the net's declaration (`blockPlace`). A connection that names bits (`q[1]`, `q[3:2]`,
+   `{q[1], r}`) or, with `split`, one of an instance in a generate block gets a connect
+   module per bit beside the instance (`partInserts`). A resolved vector net is declared
+   with the range tokens of its own declaration. `wire [1:0] c; ddiscrete [1:0] c;` is one
+   net; two different constant ranges are VA0301.
 
 ## Digital behaviour and resolution; analog variables as digital events
 
@@ -88,7 +93,30 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
 A constant select of a discrete vector read by an analog block, `r[7:4]` or `r[3]`, is a
 cell of its own, `r$mxs7_4` (declared indices), filled with those bits
 (`Link::first/last`, `DigitalHalf::readSelect`); so a vector wider than 31 bits can be
-read in groupings of at most 31.
+read in groupings of at most 31. A bit outside the vector reads as x.
+
+Bits a run-time index names (`d[i]`, `d[i+:4]`) are `$mx$bit(<offset of the lowest bit>,
+<count>, <cell>, <xz cell>, ...)`, one pair of cells per 31 bits from the right bound; sema
+(`mixedBits`) turns it into selects. A range that depends on parameters has cells by offset,
+`d$mxod31` (`u` for a range declared upward): four of them, so bits past 124 read as x.
+`mixedLinks` turns offsets into declared indices for each instance and refuses there a whole
+read of more than 32 bits, which only the instance's parameters decide.
+
+Every other read of a discrete integer value is `$mx$known(value, xz)` (builtin `KnownBits`):
+a *solution* that used a value with x or z bits is an error of the run (LRM 7.3.2); an
+iterate that is no solution may use one. A module with such a read carries the run-time
+library (`callNNeedsEnv`), in every route.
+
+A digital object read by a hierarchical name (`u1.q`, `g[2].n`, `top.q`) has cells named
+`mx$h<k>`; `MixedDesign::hierReads` holds the path and `mixedLinks` resolves it from the
+reading scope outward. Analog variables stay unreachable from outside (LRM 6.7.1).
+
+Analog arrays that digital processes read are written element by element (`Link::elem`). A
+string variable assigned in one context and read in the other is refused (VA1402).
+
+`//! acdyn`, `//! acstim`, `//! noise` and `//! frequencies` work in a mixed design: the
+checks are `SmallSignal` (sim/small_signal.h), shared with the analog runner, at the accepted
+point with the digital values it has.
 
 A discrete read compared with `===`/`!==` or used as a case selector (or a case with x/z
 labels) is read through two more cells, `d$mxa` and `d$mxb`: the a plane (1 or x) and
@@ -155,7 +183,9 @@ netlists stay with the flattener.
 
 ## Legality rules (VA14xx, `Splitter::checkModule`)
 
-VA1401 a variable assigned in both contexts. VA1400: a contribution, an analog operator
+VA1401 a variable assigned in both contexts; an `output` or `inout` argument of an analog
+function or a task, the seed of a random function and the target of `$fgets`, `$sscanf`, ...
+are assignments (LRM 4.7.2.3). VA1400: a contribution, an analog operator
 (`ddt`, ...), an analog function or an analog-only system task in a digital process; a
 digital event control that waits on a continuous net, a continuous variable or a probe;
 a contribution under a digital event in an analog block; a discrete bit grouping wider

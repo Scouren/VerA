@@ -500,6 +500,9 @@ struct Splitter {
         walk(m, rhs(n), ctx, onExpr);
         return;
       }
+      case NodeKind::TaskEnable:
+        if (onExpr && ctx == 'A') (*onExpr)(n);
+        break;
       case NodeKind::Contribution:
         if (ctx == 'A') walk(m, lhs(n), ctx, onExpr);   // in a digital process it is an error (checkDigital), not a probe
         walk(m, rhs(n), ctx, onExpr);
@@ -1712,6 +1715,7 @@ struct Splitter {
 
   std::map<std::string, std::string> hierIds;   // reading module and path -> the name of its cells
   std::unordered_set<uint32_t> hierSelected;
+  std::unordered_set<uint32_t> countedAssigns;   // statements with their event counters written
   std::unordered_map<std::string, std::unordered_set<std::string>> blockLabels;   // per module: its generate blocks
   // Whether the hierarchical name `n`, read in module m, is a digital object: through
   // instances and generate blocks, from here or from a module above (LRM 6.7). `path` as the
@@ -1828,18 +1832,35 @@ struct Splitter {
         return;
       }
       if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Member) hierSelected.insert(lhs(n));   // bits of the cell itself
-      if (k == NodeKind::Assign) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
-        uint32_t t = lvalueName(lhs(n));
-        DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
-        if (d && explicitDepth) md->latched.insert(text(t));
-        if (d && d->digitalEvent) {
+      if (k == NodeKind::Assign || k == NodeKind::TaskEnable) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
+        std::vector<uint32_t> names;
+        if (k == NodeKind::Assign) lvalues(lhs(n), names);
+        std::function<void(uint32_t)> arguments = [&](uint32_t x) {   // the variables a call assigns
+          if (!x) return;
+          if (kind(x) == NodeKind::Call) {
+            uint32_t index = 0;
+            for (uint32_t ch : list(x))
+              if (assignsArgument(m, text(mainTok(x)), index++)) lvalues(ch, names);
+          }
+          ast.forEachChild(NodeId(x), [&](NodeId ch) { arguments(ch.v); });
+        };
+        arguments(k == NodeKind::Assign ? rhs(n) : n);
+        std::vector<Rewriter::Tok> count;
+        for (uint32_t t : names) {
+          DeclInfo* d = find(m, t);
+          if (d && explicitDepth) md->latched.insert(text(t));
+          if (!d || !d->digitalEvent) continue;
           std::string cnt = text(t) + "$ev$mxe";
           if (e.events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
-          uint32_t semi = exprEnd(rhs(n)) + 1;
-          if (ts.kind(semi) == TK::Semi) {
-            rw.insertBefore(exprStart(lhs(n)), {rw.kw(TK::KwBegin)});
-            rw.insertBefore(semi + 1, {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1), rw.punct(TK::Semi), rw.kw(TK::KwEnd)});
-          }
+          count.insert(count.end(), {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1), rw.punct(TK::Semi)});
+        }
+        const uint32_t from = k == NodeKind::Assign ? exprStart(lhs(n)) : ast.firstToken(NodeId(n));
+        uint32_t semi = k == NodeKind::Assign ? exprEnd(rhs(n)) + 1 : from;
+        while (k == NodeKind::TaskEnable && semi + 1 < ts.size() && ts.kind(semi) != TK::Semi) ++semi;
+        if (!count.empty() && ts.kind(semi) == TK::Semi && countedAssigns.insert(n).second) {
+          count.push_back(rw.kw(TK::KwEnd));
+          rw.insertBefore(from, {rw.kw(TK::KwBegin)});
+          rw.insertBefore(semi + 1, count);
         }
         return;
       }

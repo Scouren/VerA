@@ -902,3 +902,15 @@ connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; analog V(a
 connectrules q; connect d2a; endconnectrules
 module l(a); input [1:0] a; electrical [1:0] a; analog begin I(a[0])<+V(a[0]); I(a[1])<+V(a[1]); end endmodule
 module m(p); inout p; electrical p; wire [1:0] n; ddiscrete [1:0] n; assign n=2; l u(n); analog begin V(p)<+0; `C("1",V(u.a[1]),1.5,1e-9) `C("0",V(u.a[0]),0,1e-9) end endmodule
+
+//= oev ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,60)
+module m(p); inout p; electrical p; real x,y; integer n; initial n=0; always @(x) n=n+1; analog function real f; input a; output b; real a,b; begin b=a; f=0; end endfunction analog begin V(p)<+0; @(timer(2n)) y=f(5,x); @(timer(4n)) y=f(6,x); if ($abstime>5n) `C("n",n,2,0) end endmodule
+
+//= oev_task ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,60)
+module m(p); inout p; electrical p; integer x; string s; real z; integer n; initial n=0; always @(x or z) n=n+1; analog begin V(p)<+0; @(timer(2n)) $sscanf("42","%d",x); @(timer(4n)) z=2; if ($abstime>5n) begin `C("n",n,2,0) `C("x",x,42,0) end end endmodule

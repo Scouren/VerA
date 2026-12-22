@@ -248,7 +248,7 @@ One row per language as the suite's own report files a fixture (`tools/report.py
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Verilog-A | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
 | Verilog | 1274 | 1273 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
-| Verilog-AMS | 739 | 730 | 52 | 7 | 0 | 2 | 0 | 0 | 0 |
+| Verilog-AMS | 739 | 729 | 52 | 7 | 0 | 3 | 0 | 0 | 0 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
@@ -259,7 +259,7 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 | spice | 91 | 84 | 5 | 7 | 0 | 0 | 0 | 0 | 0 |
 | verilog | 1232 | 1231 | 79 | 0 | 0 | 1 | 0 | 0 | 0 |
 | verilog-a | 2065 | 2043 | 185 | 0 | 6 | 16 | 0 | 0 | 0 |
-| verilog-ams | 570 | 569 | 47 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams | 570 | 568 | 47 | 0 | 0 | 2 | 0 | 0 | 0 |
 | vpi | 120 | 119 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
 
 What the 3958 fixtures vamsc can be given expect, and what vamsc did:
@@ -268,7 +268,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
 | run | 2580 | 2579 | 1 | 0 | 0 |
-| reject | 1365 | 19 | 1346 | 0 | 0 |
+| reject | 1365 | 20 | 1345 | 0 | 0 |
 | reject-run | 13 | 13 | 0 | 0 | 0 |
 
 ### By chapter
@@ -304,7 +304,7 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | verilog-ams/ch04_expressions | 7 | 7 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch05_analog_behavior | 29 | 29 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch06_hierarchy | 14 | 14 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog-ams/ch07_mixed_signal | 213 | 212 | 15 | 0 | 0 | 1 | 0 | 0 | 0 |
+| verilog-ams/ch07_mixed_signal | 213 | 211 | 15 | 0 | 0 | 2 | 0 | 0 | 0 |
 | verilog-ams/ch08_scheduling | 23 | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch09_system_tasks | 48 | 48 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog-ams/ch10_directives | 19 | 19 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -365,7 +365,7 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 |---|---:|---|---|
 | verilog-a/ch09_system_tasks | 7 | LRM 9.4 (2), LRM 9.14 (2), LRM 9.5 (1) | `verilog-a/ch09_system_tasks/display_argument_runs.va`<br>`verilog-a/ch09_system_tasks/numeric_string_negation_width_rejected.va` |
 | verilog-a/ch05_analog_behavior | 5 | - | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` |
-| verilog-a/ch03_data_types | 1 | LRM 3.4 (1), LRM 4.2 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
+| verilog-a/ch03_data_types | 1 | LRM 4.2 (1), LRM 3.4 (1) | `verilog-a/ch03_data_types/integer_conversion_saturates.va` |
 | verilog-a/ch10_directives | 1 | LRM 10.5 (1) | `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
 | verilog-a/exhaustive | 1 | - | `verilog-a/exhaustive/bit_conversions.va` |
 
@@ -389,11 +389,11 @@ Per-language cells are `legal + reject`. The tables below give clauses, examples
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
 
-**Illegal input accepted (1 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (2 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog-ams/ch07_mixed_signal | 1 | - | `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` |
+| verilog-ams/ch07_mixed_signal | 2 | LRM 7.8 (1) | `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va`<br>`verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` |
 
 <!-- generated:end -->
 
@@ -409,6 +409,7 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 
 | fixture | why it is not mirrored |
 |---|---|
+| `verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va` | its header names the refusal a limit of VerA: a primitive's terminal on an element of a vector net is legal, and vamsc compiles it |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va` | LRM 5.10.3.3 allows a `timer` whose argument calls a function with an effect and reads a variable the event's statement changes: the call runs once per evaluation, and the period is computed again from the new value at the next one |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va` | the same, with the input assigned a literal before the event |
 | `verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va` | the same, with a function that writes a file |

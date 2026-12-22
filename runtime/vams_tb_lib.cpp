@@ -357,6 +357,7 @@ class ContractDevice final : public LibraryDevice {
     r.stop = status & VAMS_STATUS_STOP;
     r.initialFinish = status & VAMS_STATUS_NO_RUN;
     r.unknownRead = status & VAMS_STATUS_UNKNOWN;
+    r.outsideDomain = status & VAMS_STATUS_DOMAIN;
     r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
     r.fatalCode = (status & VAMS_STATUS_FATAL2) ? 2 : 1;
     r.discontinuity = status & VAMS_STATUS_DISCONTINUITY;
@@ -442,6 +443,7 @@ class ContractDevice final : public LibraryDevice {
     r.stop = status & VAMS_STATUS_STOP;
     r.initialFinish = status & VAMS_STATUS_NO_RUN;
     r.unknownRead = status & VAMS_STATUS_UNKNOWN;
+    r.outsideDomain = status & VAMS_STATUS_DOMAIN;
     r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
     r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;
   }

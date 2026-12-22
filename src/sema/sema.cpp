@@ -2440,7 +2440,7 @@ class Analyzer {
       case ArgKind::Any: return expr(an, c);
       case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
         HExprId e = literalAsInt(expr(an, c));
-        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead)
+        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead) {
           if (auto v = quietConst(e); v && v->isNumeric() && (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm)) {
             // A seed that is not a variable draws from a hidden one of this call, which
             // starts at the given value and advances call after call (9.13.2: a constant
@@ -2453,6 +2453,7 @@ class Analyzer {
             seedInits_.push_back({h, e.v, an});
             return add(HOp::VarRef, Type::Integer, h, 0, an);
           }
+        }
         if (isError(e) || m_.type(e) == Type::Integer) return e;
         c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
         return errorExpr(an);

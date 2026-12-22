@@ -51,6 +51,7 @@ struct vams_ctx {
   bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
   uint8_t fatalCode = 1;   // $fatal's finish number as an exit status (9.7.3: "implementation-specific"): 2 for 2, else 1
   std::string fatalText;   // the line $fatal printed
+  bool outsideDomain = false;   // `failure` is a function outside its domain (LRM 4.2.4, 4.3.2): of no account at an iterate that is no solution
   bool unknownRead = false;   // an analog expression used a discrete value with x or z bits (LRM 7.3.2)
   bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (vams_sys_initial_task)
   uint32_t errors = 0;

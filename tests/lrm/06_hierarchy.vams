@@ -1,5 +1,5 @@
 //@ check: cases
-// Verilog-AMS LRM 2.4: modules, ports, parameters, paramsets, generate.
+// Verilog-AMS LRM 2.4: modules, ports, parameters, paramsets, generate, SPICE primitives (Annex E).
 // Every expected value follows from the rule or from the closed form, not from a run.
 `define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
 `include "disciplines.vams"
@@ -406,3 +406,23 @@ module m(p); inout p; electrical p; nosuch u(p); endmodule
 //= rej_out_out_dig reject VA0801
 module d(o); output o; reg o; initial o=1; endmodule
 module m(p); inout p; electrical p; reg r; d u(r); initial r=0; endmodule
+
+//= sp_rc ok -x verilog-a
+//! solve
+//! time @lin(0,2m,400)
+module m(p); inout p; electrical p,a,b,g; ground g; vpulse #(.val0(0),.val1(1),.td(0),.rise(1n),.fall(1n),.width(10m),.period(20m)) v(a,g); resistor #(.r(1k)) r(a,b); capacitor #(.c(1u)) c(b,g); analog begin V(p)<+0; if ($abstime==1m) `C("v",V(b),1-exp(-1),4e-3) end endmodule
+
+//= sp_rl ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p,a,b,g; ground g; isine #(.dc(1m),.ampl(0),.freq(1)) i(g,a); resistor #(.r(1k)) r(a,b); inductor #(.l(1m)) l(b,g); analog begin V(p)<+0; `C("v",V(a),1,1e-9) `C("vb",V(b),0,1e-9) end endmodule
+
+//= sp_pwl ok -x verilog-a
+//! solve
+//! time @lin(0,4,8)
+module m(p); inout p; electrical p,a,g; ground g; vpwl #(.nwave(6),.wave('{0,0,1,2,3,-2})) v(a,g); analog begin V(p)<+0; if ($abstime==0.5) `C("a",V(a),1,1e-9) if ($abstime==2) `C("b",V(a),0,1e-9) if ($abstime==4) `C("c",V(a),-2,1e-9) end endmodule
+
+//= sp_tline compile -x verilog-a
+module m(p); inout p; electrical p,a,b,g; ground g; tline #(.z0(50),.f(1M),.nl(0.25)) t(a,g,b,g); analog V(p)<+0; endmodule
+
+//= rej_cccs reject VA0501 -x verilog-a
+module m(p); inout p; electrical p,a,b,c,g; ground g; cccs #(.gain(10)) f(c,g,a,b); analog V(p)<+0; endmodule

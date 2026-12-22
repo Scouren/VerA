@@ -17,3 +17,5 @@ osdi:10_directives/spice_ac the same
 osdi:10_directives/ac_lap OSDI has no frequency response but a charge's (G + j omega C)
 osdi:05_behaviour/sw_event OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
 osdi:04_expressions/ac_ops OSDI has no frequency response but a charge's (G + j omega C)
+lib:04_expressions/dom_solution a device without the run-time library does not report a function outside its domain (speed; docs/notes/backend-lib.md)
+osdi:04_expressions/dom_solution the same

@@ -312,3 +312,81 @@ analog begin f2=tp(1.5,y2); `C("f",f2,2.5,0) `C("y",y2,3,0) s="a"; `C("s",ss("b"
 //! acdyn (b20,a) f=10 re=-0 im=-0 tol=1e-9
 //! acdyn (b21,a) f=10 re=-0 im=-0 tol=1e-9
 module m(a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21); inout a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21; electrical a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21; analog begin I(a)<+V(a); I(b0)<+V(b0)-ddt(V(a)); I(b1)<+V(b1)-2*ddt(3u*V(a)); I(b2)<+V(b2)-ddt(V(a)*V(a)); I(b3)<+V(b3)-idt(V(a),0); I(b4)<+V(b4)-idt(5*V(a),0); I(b5)<+V(b5)-idtmod(V(a),0,1); I(b6)<+V(b6)-ddt(ddt(V(a))); I(b7)<+V(b7)-ddt(idt(V(a),0)); I(b8)<+V(b8)-absdelay(V(a),2m); I(b9)<+V(b9)-absdelay(ddt(V(a)),2m); I(b10)<+V(b10)-laplace_nd(V(a),'{1,0.01},'{1,0.02,1e-4}); I(b11)<+V(b11)-laplace_zp(V(a),'{-10,0},'{-20,30,-20,-30}); I(b12)<+V(b12)-laplace_np(V(a),'{2,0.03},'{-20,0,-50,0}); I(b13)<+V(b13)-laplace_zd(V(a),'{-10,5,-10,-5},'{1,0.02,1e-4}); I(b14)<+V(b14)-laplace_zp(V(a),'{0,0},'{-20,0}); I(b15)<+V(b15)-zi_nd(V(a),'{1,0.5},'{1,-0.3},13m,1u); I(b16)<+V(b16)-zi_zp(V(a),'{0.2,0},'{0.5,0.1,0.5,-0.1},13m,1u); I(b17)<+V(b17)-zi_np(V(a),'{1,0.5},'{0.5,0},13m,1u); I(b18)<+V(b18)-zi_zd(V(a),'{0.2,0},'{1,-0.3},13m,1u); I(b19)<+V(b19)-exp(laplace_nd(V(a),'{1},'{1,0.02})/2); I(b20)<+V(b20)-slew(V(a),1,-1); I(b21)<+V(b21)-transition(1.0,0,1u); end endmodule
+
+//= ddx_all ok -x verilog-a
+//! solve
+//! sweep V(a) = 0.4, 1.7
+module m(a,b); inout a,b; electrical a,b; real x; analog function real f; input u; real u; real s; begin s=u*u; f=s*exp(s/10); end endfunction analog begin V(b)<+3; x=V(a);
+ `C("d0",ddx(sin(V(a)),V(a)),cos(x),1e-9)
+ `C("d1",ddx(cos(V(a)),V(a)),-sin(x),1e-9)
+ `C("d2",ddx(tan(V(a)),V(a)),1+tan(x)*tan(x),1e-9)
+ `C("d3",ddx(asin(V(a)/3),V(a)),1/sqrt(9-x*x),1e-9)
+ `C("d4",ddx(acos(V(a)/3),V(a)),-1/sqrt(9-x*x),1e-9)
+ `C("d5",ddx(atan(V(a)),V(a)),1/(1+x*x),1e-9)
+ `C("d6",ddx(sinh(V(a)),V(a)),cosh(x),1e-9)
+ `C("d7",ddx(cosh(V(a)),V(a)),sinh(x),1e-9)
+ `C("d8",ddx(tanh(V(a)),V(a)),1-tanh(x)*tanh(x),1e-9)
+ `C("d9",ddx(asinh(V(a)),V(a)),1/sqrt(1+x*x),1e-9)
+ `C("d10",ddx(acosh(V(a)+2),V(a)),1/sqrt((x+2)*(x+2)-1),1e-9)
+ `C("d11",ddx(atanh(V(a)/3),V(a)),3/(9-x*x),1e-9)
+ `C("d12",ddx(exp(V(a)),V(a)),exp(x),1e-9)
+ `C("d13",ddx(limexp(V(a)),V(a)),exp(x),1e-9)
+ `C("d14",ddx(ln(V(a)),V(a)),1/x,1e-9)
+ `C("d15",ddx(log(V(a)),V(a)),1/(x*ln(10)),1e-9)
+ `C("d16",ddx(sqrt(V(a)),V(a)),0.5/sqrt(x),1e-9)
+ `C("d17",ddx(pow(V(a),2.5),V(a)),2.5*pow(x,1.5),1e-9)
+ `C("d18",ddx(pow(2,V(a)),V(a)),ln(2)*pow(2,x),1e-9)
+ `C("d19",ddx(V(a)**3,V(a)),3*x*x,1e-9)
+ `C("d20",ddx(abs(V(a)-1),V(a)),x>1?1:-1,1e-9)
+ `C("d21",ddx(min(V(a),1),V(a)),x<1?1:0,1e-9)
+ `C("d22",ddx(max(V(a),1),V(a)),x>1?1:0,1e-9)
+ `C("d23",ddx(hypot(V(a),2),V(a)),x/hypot(x,2),1e-9)
+ `C("d24",ddx(atan2(V(a),2),V(a)),2/(4+x*x),1e-9)
+ `C("d25",ddx(atan2(2,V(a)),V(a)),-2/(4+x*x),1e-9)
+ `C("d26",ddx(floor(V(a)),V(a)),0,1e-9)
+ `C("d27",ddx(ceil(V(a)),V(a)),0,1e-9)
+ `C("d28",ddx(V(a)>1?V(a)*V(a):-V(a),V(a)),x>1?2*x:-1,1e-9)
+ `C("d29",ddx(V(a)*V(b),V(a)),V(b),1e-9)
+ `C("d30",ddx(1/V(a),V(a)),-1/(x*x),1e-9)
+ `C("d31",ddx($sqrt(V(a)),V(a)),0.5/sqrt(x),1e-9)
+ `C("d32",ddx(f(V(a)),V(a)),2*x*exp(x*x/10)+x*x*x/5*exp(x*x/10),1e-9)
+ `C("d33",ddx(ln1p(V(a)),V(a)),1/(1+x),1e-9)
+ `C("d34",ddx(expm1(V(a)),V(a)),exp(x),1e-9)
+end endmodule
+
+//= ddx_second ok -x verilog-a
+//! solve
+//! sweep V(a) = 0.4, 1.7
+module m(a); inout a; electrical a; real x; analog begin x=V(a);
+ `C("s0",ddx(ddx(sin(V(a)),V(a)),V(a)),-sin(x),1e-9)
+ `C("s1",ddx(ddx(exp(2*V(a)),V(a)),V(a)),4*exp(2*x),1e-9)
+ `C("s2",ddx(ddx(pow(V(a),3),V(a)),V(a)),6*x,1e-9)
+ `C("s3",ddx(ddx(ln(V(a)),V(a)),V(a)),-1/(x*x),1e-9)
+ `C("s4",ddx(ddx(tanh(V(a)),V(a)),V(a)),-2*tanh(x)*(1-tanh(x)*tanh(x)),1e-9)
+ `C("s5",ddx(ddx(sqrt(V(a)),V(a)),V(a)),-0.25*pow(x,-1.5),1e-9)
+ `C("s6",ddx(ddx(atan(V(a)),V(a)),V(a)),-2*x/pow(1+x*x,2),1e-9)
+end endmodule
+
+//= spice_prim_list ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p,a,b,c,d,g; ground g; resistor #(.r(2k)) r1(a,g); vsine #(.dc(1.5),.ampl(0),.freq(1)) v1(b,g); vcvs #(.gain(3)) e1(c,g,b,g); vccs #(.gm(1m)) g1(d,g,b,g); resistor #(.r(1k)) r2(d,g); analog begin V(p)<+0; I(a)<+-1m; `C("r",V(a),2,1e-9) `C("e",V(c),4.5,1e-9) `C("g",V(d),-1.5,1e-9) end endmodule
+
+//= ddx_flow ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p,q; branch (q) b; analog begin V(p)<+0; V(b)<+3*I(b)+I(b)*I(b)*0-3; `C("f",ddx(5*I(b)*I(b),I(b)),10*I(b),1e-9) `C("i",I(b),1-0,2) end endmodule
+
+//= dom_iterate ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p,q; real y; analog begin V(p)<+0; y=ln(V(q)+0.0*V(p)); I(q)<+V(q)*V(q)*V(q)-8; I(q)<+(V(q)-2)*100; `C("y",y,ln(2),1e-9) end endmodule
+
+//= dom_solution fail -x verilog-a
+//! solve
+module m(p); inout p; electrical p,q; real y; analog begin V(p)<+0; I(q)<+V(q)+1; y=ln(V(q)); end endmodule
+
+//= dom_solution_mixed fail
+//! solve
+module m(p); inout p; electrical p,q; real y; reg r; initial r=1; analog begin V(p)<+0; I(q)<+V(q)+r; y=ln(V(q)); end endmodule
+
+//= dom_iterate_mixed ok
+//! solve
+module m(p); inout p; electrical p,q; real y; reg r; initial r=1; analog begin V(p)<+0; y=ln(V(q)); I(q)<+(V(q)-2*r)*100; `C("y",y,ln(2),1e-9) end endmodule

@@ -253,7 +253,7 @@ struct Runner {
       evalAt(pi, r, true);
       if (!fatalAtIteration(r)) return false;   // the iterate's output goes with it, $debug's too
       out += r.debugText;
-      if (!checkEval(r)) return false;
+      if (!usable(r)) return false;
       // A step that makes the residual non-finite, or a million times larger than at the
       // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
       // is halved back towards that iterate. Past the halvings a finite one is taken.
@@ -265,11 +265,12 @@ struct Runner {
       for (int h = 0; !ok && h < kMaxHalvings; ++h) {
         for (size_t i : freeIdx) x[i] = 0.5 * (x[i] + good[i]);
         evalAt(pi, r, true);
-        if (!checkEval(r)) return false;
+        if (!usable(r)) return false;
         ok = acceptable();
       }
       if (!ok) ok = finite(r.residual) && finite(r.jacobian);
       if (!ok) {
+        if (!checkEval(r)) return false;
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
         status = kRunFailed;
         return false;
@@ -318,6 +319,8 @@ struct Runner {
     status = r.fatalCode;
     return false;
   }
+  // An iterate on the way to a solution may leave a function's domain; the solution may not.
+  bool usable(const DeviceResult& r) { return r.outsideDomain || checkEval(r); }
   bool checkEval(const DeviceResult& r) {
     if (r.failure.empty()) return true;
     out += "error: " + r.failure + "\n";

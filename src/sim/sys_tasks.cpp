@@ -192,6 +192,7 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.finish = ctx.finish;
   r.initialFinish = ctx.initialStop;
   r.unknownRead = ctx.unknownRead;
+  r.outsideDomain = ctx.outsideDomain && r.failure.empty();
   r.stop = ctx.stop;
   r.fatal = ctx.fatal;
   r.fatalCode = ctx.fatalCode;
@@ -229,7 +230,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
-  ctx->initialStop = ctx->initialError = ctx->unknownRead = false;
+  ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
   ctx->files = ctx->filesAccepted;
   ctx->text.clear();
   ctx->strobeText.clear();
@@ -347,6 +348,7 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.discontinuity = ctx->discontinuity;
   o.veto = ctx->veto;
   o.unknown = ctx->unknownRead;
+  o.outside_domain = ctx->outsideDomain;
   o.no_run = ctx->initialStop;
   o.errors = ctx->errors;
   o.bound_step = ctx->boundStep;
@@ -469,7 +471,7 @@ int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
     default: break;
   }
   if (!bad) return 0;
-  if (ctx->failure.empty()) ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
+  if (ctx->failure.empty()) ctx->outsideDomain = true, ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
   return 1;
 }
 

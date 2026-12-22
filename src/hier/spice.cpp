@@ -638,7 +638,11 @@ void addSpiceDefinitions(Compilation& c, SpiceNames& names) {
   }
   for (const std::string& p : needPrims) text += moduleText(prims, p);
   if (needPrims.empty() && net.subckts.empty() && net.models.empty() && net.hdlFiles.empty()) return;
-  for (const std::string& p : needPrims) names.spice.insert(p);
+  for (const std::string& p : needPrims) {
+    names.spice.insert(p);
+    if (p == "diode" || p == "bjt" || p == "mosfet" || p == "jfet" || p == "mesfet")   // Table E.1 gives them no behaviour (LRM E.2)
+      c.diags.report(DiagId::HierWarning, DiagSpan()).arg("the SPICE primitive `" + p + "` has its ports and parameters only (LRM Table E.1): it conducts no current; use a Verilog-A model for its behaviour");
+  }
   for (const std::string& s : subcktNames) names.spice.insert(s);
   prepend(c, "<SPICE definitions>", text);
   if (c.diags.hasErrors()) return;

@@ -79,7 +79,7 @@ struct HRange {
   bool present = false;
   double lo = 0, hi = 0;
   bool loInclusive = false, hiInclusive = false;
-  HExprId loExpr, hiExpr;   // a bound that reads a parameter: its expression (lo and hi are its value with every default)
+  HExprId loExpr{}, hiExpr{};   // a bound that reads a parameter: its expression (lo and hi are its value with every default)
   bool contains(double v) const {
     if (!present) return true;
     return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);

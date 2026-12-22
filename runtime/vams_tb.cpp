@@ -408,6 +408,7 @@ class CompiledDevice final : public Device {
     r.retryAt = env_.retry_at;
     r.breakpoint = env_.breakpoint;
     r.limited = false;
+    if (status & (VAMS_STATUS_RUNAWAY | VAMS_STATUS_INDEX)) r.outsideDomain = false;
     if ((status & VAMS_STATUS_RUNAWAY) && r.failure.empty()) r.failure = "evaluation did not finish within 200000000 instructions (a loop that never ends?)";
     if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"

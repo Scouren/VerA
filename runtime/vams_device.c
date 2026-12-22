@@ -590,6 +590,7 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
     if (o.finish) status |= VAMS_STATUS_FINISH;
     if (o.stop) status |= VAMS_STATUS_STOP;
     if (o.unknown) status |= VAMS_STATUS_UNKNOWN;
+    if (o.outside_domain && !o.fatal && !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY))) status |= VAMS_STATUS_DOMAIN;
     if (o.no_run) status |= VAMS_STATUS_NO_RUN;
     if (o.discontinuity) status |= VAMS_STATUS_DISCONTINUITY;
     if (o.veto) status |= VAMS_STATUS_VETO;
@@ -659,6 +660,7 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
     if (o.finish) status |= VAMS_STATUS_FINISH;
     if (o.stop) status |= VAMS_STATUS_STOP;
     if (o.unknown) status |= VAMS_STATUS_UNKNOWN;
+    if (o.outside_domain && !o.fatal && !(status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY))) status |= VAMS_STATUS_DOMAIN;
     if (o.no_run) status |= VAMS_STATUS_NO_RUN;
   }
   d->last_status = status;

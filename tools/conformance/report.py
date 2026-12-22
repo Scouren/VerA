@@ -26,7 +26,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run import VERDICTS, category_of, chapter_of, read_tsv  # noqa: E402
+from run import REASON_MARK, VERDICTS, category_of, chapter_of, read_tsv  # noqa: E402
 
 GATES = (r"(?:and|nand|or|nor|xor|xnor|buf|not|bufif0|bufif1|notif0|notif1|nmos|pmos|rnmos|rpmos|cmos|rcmos|"
          r"tran|rtran|tranif0|tranif1|rtranif0|rtranif1|pullup|pulldown)")
@@ -172,13 +172,17 @@ SECTIONS = [("Verilog-A", ("verilog-a",)), ("Verilog", ("verilog",)), ("Verilog-
 def score_table(rows, key, title, order=None):
     tally = collections.OrderedDict()
     for r in rows:
-        tally.setdefault(key(r), collections.Counter())[r["verdict"]] += 1
-    out = ["| %s | total | %s |" % (title, " | ".join(VERDICTS)), "|---|" + "---:|" * (len(VERDICTS) + 1)]
+        c = tally.setdefault(key(r), collections.Counter())
+        c[r["verdict"]] += 1
+        c["ours"] += r["verdict"] == "pass" and r["detail"].startswith(REASON_MARK)
+    heads = ["pass", "of them by our table"] + VERDICTS[1:]
+    cells = ["pass", "ours"] + VERDICTS[1:]
+    out = ["| %s | total | %s |" % (title, " | ".join(heads)), "|---|" + "---:|" * (len(heads) + 1)]
     for k in (order or sorted(tally)):
         if k not in tally:
             continue
         c = tally[k]
-        out.append("| %s | %d | %s |" % (k, sum(c.values()), " | ".join(str(c[v]) for v in VERDICTS)))
+        out.append("| %s | %d | %s |" % (k, sum(c[v] for v in VERDICTS), " | ".join(str(c[v]) for v in cells)))
     return "\n".join(out)
 
 
@@ -244,7 +248,9 @@ def report(rows, min_count):
     w("## Baseline score\n")
     w("One row per language as the suite's own report files a fixture (`tools/report.py`: by its directory under "
       "`tests/`, Annex E `tests/spice` with Verilog-AMS, a `.sp` deck under SPICE). `pass` is the only column that "
-      "is a pass.\n")
+      "is a pass. *Of them by our table*: refusals the suite names no usable legal twin for, whose reason was "
+      "checked by our own table (`reasons.tsv`: rule, code, line and a legal twin of ours); they are part of `pass`, "
+      "and nothing in the suite confirms them.\n")
     w(score_table(rows, lambda r: category_of(r["path"]), "language",
                   ["Verilog-A", "Verilog", "Verilog-AMS", "SPICE"]))
     w("\nBy the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:\n")

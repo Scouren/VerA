@@ -1238,11 +1238,14 @@ def check_reason(runner, name, path, lang, o, ro, entry, no_run=False):
         e = to.errors[0] if to.errors else None
         return "rejected-unverified", "our table: the twin is not accepted (%s%s)" % (
             got_of(to), ": %s on line %d: %s" % (e["code"], e["line"], e["message"]) if e else "")
-    if not no_run and (sp.self_checks or o.kind == "accepted"):
+    # `ok=` in a comment is no check (conform.c counts it; for a twin the code decides).
+    code = "\n".join(l for l in twin.split("\n") if not l.lstrip().startswith("//"))
+    checks = "`CHECK" in code or "ok=" in code
+    if not no_run and (checks or o.kind == "accepted"):
         tro = runner.run(tpath, lang, sp.files, None, home)
         if tro.status != 0:
             return "rejected-unverified", "our table: the twin compiles, but its run ends with %s" % (tro.status,)
-        if sp.self_checks and judge_ran(sp, tro)[0] != "pass":
+        if checks and judge_ran(sp, tro)[0] != "pass":
             return "rejected-unverified", "our table: the twin compiles, but its run fails"
     return "pass", "%s: %s %s" % (REASON_MARK, clause, " ".join("%s@%d" % w for w in want))
 
@@ -1467,7 +1470,7 @@ def print_summary(rows):
     print()
     print("pass = justified; accepted-unverified and rejected-unverified are NOT passes (see --help).")
     ours = sum(1 for r in rows if r["verdict"] == "pass" and r["detail"].startswith(REASON_MARK))
-    print("Of the passes, %d are refusals whose %s (docs/conformance/reasons.tsv), not by a twin the suite names." % (ours, REASON_MARK.replace("reason", "reason was")))
+    print("Of the passes, %d are refusals whose %s (docs/conformance/reasons.tsv), not by a twin the suite names." % (ours, "reason was checked by our table"))
 
 
 def compare(rows, old_path):

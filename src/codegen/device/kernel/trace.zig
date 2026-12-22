@@ -13,7 +13,8 @@
 //!   - `pub fn init(g: *Gen, graph: *Graph, cards: []const Card, net: Net, refused: *[]const u8) Error!Trace`
 //!   - `pub fn node(trace: *Trace, target: Mir.Value) Error!Node`
 //!   - `pub fn condition(trace: *Trace, target: Mir.Value) Error!Node`
-//! - `pub const Net = struct`: which unknown of the kernel each unknown of the device is.
+//!   - `pub fn holding(trace: *Trace, wanted: Held) Error!Node`
+//! - `pub const Net = struct`: which unknown of the kernel each unknown of the device is; `floats`.
 //! - `pub const Held = struct`: a value an element holds between evaluations.
 
 const std = @import("std");
@@ -27,7 +28,6 @@ const Graph = graph_file.Graph;
 const Node = graph_file.Node;
 const Leaf = graph_file.Leaf;
 const Error = graph_file.Error;
-const none_u32 = std.math.maxInt(u32);
 
 /// One card of the shape: what `setup` left in its `Model.su`, and the
 /// fields `eval` reads beside it.
@@ -97,6 +97,15 @@ pub const Trace = struct {
     /// `target`, an integer, as whether it is nonzero.
     pub fn condition(trace: *Trace, target: Mir.Value) Error!Node {
         return trace.truthOf(try trace.resolve(target));
+    }
+
+    /// The leaf of a held value, known or new.
+    pub fn holding(trace: *Trace, wanted: Held) Error!Node {
+        const position = for (trace.held.items, 0..) |known, k| {
+            if (known.kind == wanted.kind and known.index == wanted.index) break k;
+        } else trace.held.items.len;
+        if (position == trace.held.items.len) try trace.held.append(trace.graph.arena, wanted);
+        return trace.graph.leaf(.held, @intCast(position));
     }
 
     // ---- private ----
@@ -288,15 +297,6 @@ pub const Trace = struct {
         return trace.holding(.{ .kind = if (op == .path_prev) .path_prev else .path_acc, .index = @intCast(k) });
     }
 
-    /// The leaf of a held value, known or new.
-    pub fn holding(trace: *Trace, wanted: Held) Error!Node {
-        const position = for (trace.held.items, 0..) |known, k| {
-            if (known.kind == wanted.kind and known.index == wanted.index) break k;
-        } else trace.held.items.len;
-        if (position == trace.held.items.len) try trace.held.append(trace.graph.arena, wanted);
-        return trace.graph.leaf(.held, @intCast(position));
-    }
-
     /// A phi: the value on the edge taken, chosen by the branches between
     /// its block's immediate dominator and the block. Blocks are answered
     /// from the join backwards, so each region is walked once.
@@ -425,3 +425,5 @@ pub const Trace = struct {
         return partials.byUnknown(trace.graph, traced, trace.net, merged);
     }
 };
+
+const none_u32 = std.math.maxInt(u32);

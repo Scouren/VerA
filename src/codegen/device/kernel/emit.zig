@@ -7,8 +7,11 @@
 //! Cites: §4.2.4 (evaluation order is the graph's, not the source's).
 //!
 //! Contents:
-//! - `pub const Constants = struct`: `entry`, `writeSetup`
+//! - `pub const Error`
+//! - `pub const Constants = struct`: `init`, `entry`, `writeSetup`
+//! - `pub const Columns = struct`: where a body's inputs lie.
 //! - `pub const Body = struct`: `write`
+//! - members: `Number.format`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -19,7 +22,6 @@ const Graph = graph_file.Graph;
 const Node = graph_file.Node;
 const Row = graph_file.Row;
 const Writer = std.Io.Writer;
-const none_u32 = std.math.maxInt(u32);
 
 /// Every way writing fails.
 pub const Error = Allocator.Error || Writer.Error;
@@ -320,6 +322,18 @@ pub const Body = struct {
     }
 };
 
+const none_u32 = std.math.maxInt(u32);
+
+/// An `f64` as an exact Zig literal.
+const Number = struct {
+    x: f64,
+
+    pub fn format(self: Number, writer: *Writer) Writer.Error!void {
+        if (std.math.isFinite(self.x)) return writer.print("{s}{x}", .{ if (self.x < 0) "-" else "", @abs(self.x) });
+        try writer.print("@as(f64, @bitCast(@as(u64, 0x{x})))", .{@as(u64, @bitCast(self.x))});
+    }
+};
+
 // ---- private ----
 
 fn operatorOf(op: graph_file.Op) []const u8 {
@@ -334,13 +348,3 @@ fn operatorOf(op: graph_file.Op) []const u8 {
         else => unreachable, // else: rows written as calls or prefixes
     };
 }
-
-/// An `f64` as an exact Zig literal.
-const Number = struct {
-    x: f64,
-
-    pub fn format(self: Number, writer: *Writer) Writer.Error!void {
-        if (std.math.isFinite(self.x)) return writer.print("{s}{x}", .{ if (self.x < 0) "-" else "", @abs(self.x) });
-        try writer.print("@as(f64, @bitCast(@as(u64, 0x{x})))", .{@as(u64, @bitCast(self.x))});
-    }
-};

@@ -6,9 +6,13 @@
   rendered as `zDdx`, a value per operating point (the family's `partial`),
   so it no longer pins a lane; bsim4va and psp103 now declare `batch_ok`,
   `batch_lead` and `batch_inst`.
-- **`contract.RefBatch`, the reference batch family**: `RefFamily` at `W`
-  points per call, bit for bit per point, with the lead protocol and
-  per-point instances.
+- **`vera --emit-zig --kernel SHAPE`** (§5.6): the straight-line vector
+  kernel of one card shape instead of the device: every bias-dependent
+  branch a select, one reciprocal a divisor, partials by vertex elimination,
+  `exp` and `ln` without tables (`contract.Straight`), bodies for the
+  transient system, the static one, the values, the accepted latches and
+  `$limit`. `contract.writeShape` writes the shape from prepared cards. bsim4va with
+  its charges and partials: 84 ns a point against 892 through `evalQ`. A device without one is refused (E0541).
 - **Every device declares `seed` and `seed_writes`** (§9.17.3, SPICE
   `MODEINITJCT`): the unknowns its cold start sets, empty for a device with
   no seeded junction.

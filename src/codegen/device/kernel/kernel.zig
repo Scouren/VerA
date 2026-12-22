@@ -31,46 +31,18 @@ const Graph = graph_file.Graph;
 const Node = graph_file.Node;
 const Trace = trace_file.Trace;
 const Net = trace_file.Net;
-const none_u32 = std.math.maxInt(u32);
-const ground = @backingInt(Lowered.ground);
 
 /// Everything the device's own generation can fail with; a refusal of the
 /// kernel is a diagnostic and `Gen.any_fatal`.
 pub const Error = codegen.Error;
 
-/// Writes the kernel of `shape_text`'s cards into `g.out`. Asserts that the
-/// device is planned and nothing was written. On a refusal it reports
-/// E0541, sets `g.any_fatal` and leaves a `@compileError`.
-pub fn emit(g: *Gen, shape_text: []const u8) Error!void {
-    assert(g.out.items.len == 0);
-    const flags: u32 = @intCast(g.su.vals.len - g.su.real - g.su.int);
-    const shape = Shape.parse(g.arena, shape_text, g.names.n_u, g.su.real, g.su.int, flags) catch |failure| switch (failure) {
-        error.OutOfMemory => |e| return e,
-        error.BadShape => return refuse(g, "the shape file was written for another device or another VerA"),
-    };
-    var graph: Graph = .init(g.arena, @intCast(shape.cards.len), shape.units);
-    var kernel: Kernel = .{ .g = g, .graph = &graph };
-    kernel.write(shape) catch |failure| switch (failure) {
-        error.OutOfMemory, error.DomainErrors, error.UnsupportedParameterDefault => |e| return e,
-        error.WriteFailed => return error.OutOfMemory, // the writer only allocates
-        error.CardsDisagree => return refuse(g, "its cards take different arms of one branch"),
-        error.Unsupported => return refuse(g, if (kernel.refused.len != 0) kernel.refused else "a power whose exponent is a whole number on some cards"),
-    };
-    assert(g.out.items.len != 0);
-}
-
-// ---- private ----
-
-fn refuse(g: *Gen, why: []const u8) Error!void {
-    if (g.diags) |bag| try bag.add(.codegen, .E0541, g.lowered.tokenSpan(0), "no straight-line kernel of `{s}`: {s}", .{ g.mir.name, why });
-    g.any_fatal = true;
-    g.out.clearRetainingCapacity();
-    try g.w("comptime {{\n    @compileError(\"no straight-line kernel\");\n}}\n", .{});
-}
+const none_u32 = std.math.maxInt(u32);
+const ground = @backingInt(Lowered.ground);
 
 /// One output of a body: what it is of (`row`), and for a partial by what.
 const Output = struct { node: Node, row: u32, column: u32 = 0 };
 
+/// The kernel being written.
 const Kernel = struct {
     g: *Gen,
     graph: *Graph,
@@ -418,6 +390,36 @@ const Kernel = struct {
         try g.w("{s}", .{text.written()});
     }
 };
+
+/// Writes the kernel of `shape_text`'s cards into `g.out`. Asserts that the
+/// device is planned and nothing was written. On a refusal it reports
+/// E0541, sets `g.any_fatal` and leaves a `@compileError`.
+pub fn emit(g: *Gen, shape_text: []const u8) Error!void {
+    assert(g.out.items.len == 0);
+    const flags: u32 = @intCast(g.su.vals.len - g.su.real - g.su.int);
+    const shape = Shape.parse(g.arena, shape_text, g.names.n_u, g.su.real, g.su.int, flags) catch |failure| switch (failure) {
+        error.OutOfMemory => |e| return e,
+        error.BadShape => return refuse(g, "the shape file was written for another device or another VerA"),
+    };
+    var graph: Graph = .init(g.arena, @intCast(shape.cards.len), shape.units);
+    var kernel: Kernel = .{ .g = g, .graph = &graph };
+    kernel.write(shape) catch |failure| switch (failure) {
+        error.OutOfMemory, error.DomainErrors, error.UnsupportedParameterDefault => |e| return e,
+        error.WriteFailed => return error.OutOfMemory, // the writer only allocates
+        error.CardsDisagree => return refuse(g, "its cards take different arms of one branch"),
+        error.Unsupported => return refuse(g, if (kernel.refused.len != 0) kernel.refused else "a power whose exponent is a whole number on some cards"),
+    };
+    assert(g.out.items.len != 0);
+}
+
+// ---- private ----
+
+fn refuse(g: *Gen, why: []const u8) Error!void {
+    if (g.diags) |bag| try bag.add(.codegen, .E0541, g.lowered.tokenSpan(0), "no straight-line kernel of `{s}`: {s}", .{ g.mir.name, why });
+    g.any_fatal = true;
+    g.out.clearRetainingCapacity();
+    try g.w("comptime {{\n    @compileError(\"no straight-line kernel\");\n}}\n", .{});
+}
 
 /// Whether device unknown `unknown` is a net: the branch flows follow the
 /// nodes in `U` (§5.4.2), and an operator's state or a port's flow is a

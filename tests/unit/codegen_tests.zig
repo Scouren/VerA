@@ -5123,3 +5123,76 @@ test "generate: degenerate legal devices generate, or refuse with a code, never 
         };
     };
 }
+
+/// A shape file for a device with nets alone and no setup value: `unknowns`
+/// of them, the last the reference, one card.
+fn plainShape(arena: std.mem.Allocator, unknowns: u32) ![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(arena, "units\nreference {d}\n", .{unknowns - 1});
+    for (0..unknowns) |u| try text.print(arena, "root {d} {d}\n", .{ u, u });
+    try text.appendSlice(arena, "card\ngmin 0x1p-40\ntemperature 300\n");
+    return text.items;
+}
+
+test "--kernel: a switch on the solution becomes a select, and the reference's row is left to the host" {
+    // Oracle: the channel by hand: one current (the drain's; the source's is
+    // its negative), its partials by the drain and the gate, one charge on
+    // the gate with one partial, and no `if` in any body. AstGen: it is Zig.
+    var h: Harness = undefined;
+    try Harness.run(std.testing.allocator,
+        \\module ch(d, g, s);
+        \\  inout d, g, s;
+        \\  electrical d, g, s;
+        \\  real i;
+        \\  analog begin
+        \\    if (V(g, s) > 0.5) i = exp(V(g, s)) * V(d, s); else i = V(d, s) / 1.0e6;
+        \\    I(d, s) <+ i;
+        \\    I(g, s) <+ ddt(1.0e-12 * V(g, s));
+        \\  end
+        \\endmodule
+    , &h);
+    defer h.deinit();
+    const out = try h.genWith(.{ .kernel = try plainShape(h.arena_state.allocator(), 3) });
+    try expectAstGen(out.text);
+    for ([_][]const u8{
+        "pub const currents = [_]u8{ 0, };",
+        "pub const conductances = [_][2]u8{ .{ 0, 0 }, .{ 0, 1 }, };",
+        "pub const charges = [_]u8{ 1, };",
+        "pub const capacitances = [_][2]u8{ .{ 1, 1 }, };",
+        "pub const reference: u8 = 2;",
+        "L.pick(",
+    }) |expected| {
+        std.testing.expect(std.mem.find(u8, out.text, expected) != null) catch |failure| {
+            std.debug.print("missing `{s}` in\n{s}\n", .{ expected, out.text });
+            return failure;
+        };
+    }
+    try std.testing.expect(std.mem.find(u8, out.text, "if (") == null);
+}
+
+test "--kernel: what has no straight line is refused by name, never approximated" {
+    // Oracle: E0541's own list: a potential source, a function with no
+    // table-free form, a loop the solution steers, an operator with state,
+    // and a shape file of another device.
+    const Case = struct { body: []const u8, unknowns: u32 = 2 };
+    for ([_]Case{
+        .{ .body = "V(p, n) <+ 1.0;" },
+        .{ .body = "I(p, n) <+ tanh(V(p, n));" },
+        .{ .body = "begin i = 0; while (i * 1.0 < V(p, n)) i = i + 1; I(p, n) <+ i; end" },
+        .{ .body = "I(p, n) <+ transition(V(p, n) > 0.5 ? 1.0 : 0.0, 0, 1n);" },
+        .{ .body = "I(p, n) <+ V(p, n);", .unknowns = 3 },
+    }) |case| {
+        var h: Harness = undefined;
+        var buffer: [512]u8 = undefined;
+        try Harness.run(std.testing.allocator, try std.fmt.bufPrint(&buffer, "module m(p, n);\n inout p, n;\n electrical p, n;\n integer i;\n analog {s}\nendmodule\n", .{case.body}), &h);
+        defer h.deinit();
+        try std.testing.expectError(error.GenerationWasFatal, h.genWith(.{ .kernel = try plainShape(h.arena_state.allocator(), case.unknowns) }));
+        const refused = for (0..h.bag.count()) |k| {
+            if (h.bag.at(k).code == .E0541) break true;
+        } else false;
+        std.testing.expect(refused) catch |failure| {
+            std.debug.print("not refused with E0541: {s}\n", .{case.body});
+            return failure;
+        };
+    }
+}

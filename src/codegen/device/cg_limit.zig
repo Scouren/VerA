@@ -11,9 +11,11 @@
 //!
 //! Contents:
 //! - `pub const Live = struct`
+//! - `pub const Site = union(enum)`
 //! - `pub const emitCore = args.emitCore`
 //! - `pub fn liveSets(g: *const Gen) Error!Live`
 //! - `pub fn emit(g: *Gen) Error!void`
+//! - `pub fn siteAt(g: *const Gen, i: usize) ?Site`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -207,8 +209,6 @@ pub fn emit(g: *Gen) Error!void {
     assert(g.out.items.len > len_before);
 }
 
-// ---- private ----
-
 /// What call `i` emits (`Site`), or null for a leg another call speaks for.
 pub fn siteAt(g: *const Gen, i: usize) ?Site {
     assert(i < g.limits.calls.len);
@@ -229,6 +229,8 @@ pub fn siteAt(g: *const Gen, i: usize) ?Site {
         .pnjlim, .fetlim, .steplim => return .{ .clamp = lc },
     }
 }
+
+// ---- private ----
 
 /// Sets unknown `u` in `m`; `none_u32` (no node) sets nothing.
 fn put(m: []u64, u: u32) void {

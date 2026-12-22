@@ -37,6 +37,7 @@
 - [Charges, truncation error and state](host/state.md)
 - [Noise, AC and tolerances](host/tables.md)
 - [Batching operating points](host/batching.md)
+- [Straight-line kernels](host/kernels.md)
 - [Shared libraries, validation and GPUs](host/linking.md)
 - [OSDI interoperability](host/osdi.md)
 

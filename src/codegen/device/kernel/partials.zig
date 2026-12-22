@@ -24,119 +24,8 @@ const Node = graph_file.Node;
 const Error = graph_file.Error;
 const Net = trace_file.Net;
 
-/// The partial of `output` by the potential of kernel unknown `unknown`,
-/// every other held. The reference's is minus the sum of the others', since
-/// floating potentials enter as differences from it.
-pub fn byUnknown(graph: *Graph, output: Node, net: Net, unknown: u32) Error!Node {
-    if (!net.floats(unknown) or unknown != net.reference) return forward(graph, output, try graph.leaf(.branch, unknown));
-    var sum = try graph.constant(0);
-    for (0..64) |other| {
-        if (other == unknown or !net.floats(@intCast(other))) continue;
-        sum = try graph.add(sum, try forward(graph, output, try graph.leaf(.branch, @intCast(other))));
-    }
-    return graph.neg(sum);
-}
-
-/// Marks every node the `outputs` read, themselves included, one flag a
-/// node of the graph as it stands. Caller owns the slice.
-pub fn reached(graph: *const Graph, arena: Allocator, outputs: []const Node) Allocator.Error![]bool {
-    const marks = try arena.alloc(bool, graph.len());
-    @memset(marks, false);
-    for (outputs) |output| marks[output.index()] = true;
-    // Operands lie below their readers: one descending pass marks them all.
-    var position = marks.len;
-    while (position > 0) {
-        position -= 1;
-        if (!marks[position]) continue;
-        const row = graph.rows.get(position);
-        for (row.operands()) |operand| if (operand) |node| {
-            assert(node.index() < position);
-            marks[node.index()] = true;
-        };
-    }
-    return marks;
-}
-
-/// The partials of every output by every leaf, `leaves.len` an output, in
-/// output order. Scratch and result live in the graph's arena.
-pub fn eliminate(graph: *Graph, outputs: []const Node, leaves: []const Node) Error![]Node {
-    const arena = graph.arena;
-    const result = try arena.alloc(Node, outputs.len * leaves.len);
-    @memset(result, try graph.constant(0));
-    var scratch: std.heap.ArenaAllocator = .init(arena);
-    defer scratch.deinit();
-    var tape: Tape = try .init(graph, scratch.allocator(), outputs, leaves);
-    try tape.run(graph);
-    // What is left are the edges from leaves to sinks.
-    for (outputs, 0..) |_, k| {
-        for (tape.before[tape.sink(k)].items) |edge| {
-            const at = std.mem.findScalar(Node, leaves, @fromBackingInt(tape.nodes[edge.vertex])).?;
-            result[k * leaves.len + at] = edge.weight;
-        }
-    }
-    return result;
-}
-
-// ---- private ----
-
 /// An operand of a node and the node's partial by it.
 const Local = struct { operand: Node, weight: Node };
-
-/// The local partials of `node`, at most two; none for a leaf, a condition,
-/// a frozen or a uniform value.
-fn locals(graph: *Graph, node: Node) Error![2]?Local {
-    const row = graph.row(node);
-    if (row.uniform or row.op.isCondition()) return .{ null, null };
-    const a, const b, const c = row.operands();
-    const one = try graph.constant(1);
-    return switch (row.op) {
-        .branch, .potential, .previous, .held, .freeze => .{ null, null },
-        .neg => .{ .{ .operand = a.?, .weight = try graph.constant(-1) }, null },
-        .add => .{ .{ .operand = a.?, .weight = one }, .{ .operand = b.?, .weight = one } },
-        .sub => .{ .{ .operand = a.?, .weight = one }, .{ .operand = b.?, .weight = try graph.constant(-1) } },
-        .mul => .{ .{ .operand = a.?, .weight = b.? }, .{ .operand = b.?, .weight = a.? } },
-        .reciprocal => .{ .{ .operand = a.?, .weight = try graph.neg(try graph.mul(node, node)) }, null },
-        .sqrt => .{ .{ .operand = a.?, .weight = try graph.mul(try graph.reciprocal(node), try graph.constant(0.5)) }, null },
-        .exp => .{ .{ .operand = a.?, .weight = node }, null },
-        .log => .{ .{ .operand = a.?, .weight = try graph.reciprocal(a.?) }, null },
-        .pick => .{
-            .{ .operand = b.?, .weight = try graph.pick(a.?, one, try graph.constant(0)) },
-            .{ .operand = c.?, .weight = try graph.pick(a.?, try graph.constant(0), one) },
-        },
-        .constant, .truth, .card, .less, .less_equal, .equal, .both, .invert, .whole => unreachable, // uniform or a condition
-    };
-}
-
-/// Forward accumulation of `d output / d leaf` over the nodes `output` reads.
-fn forward(graph: *Graph, output: Node, leaf: Node) Error!Node {
-    const zero = try graph.constant(0);
-    if (output == leaf) return graph.constant(1);
-    if (output.index() < leaf.index()) return zero; // it cannot read a later node
-    const marks = try reached(graph, graph.arena, &.{output});
-    defer graph.arena.free(marks);
-    if (!marks[leaf.index()]) return zero;
-    // Per node of the graph as it stood, its partial by `leaf`.
-    const partial = try graph.arena.alloc(Node, output.index() + 1);
-    defer graph.arena.free(partial);
-    for (partial, 0..) |*result, position| {
-        result.* = zero;
-        const node: Node = @fromBackingInt(@intCast(position));
-        if (node == leaf) result.* = try graph.constant(1);
-        if (!marks[position] or node == leaf) continue;
-        const row = graph.row(node);
-        // One select of the arms' partials, not the sum of two kept ones.
-        if (row.op == .pick and !row.uniform) {
-            const condition, const kept, const other = row.operands();
-            result.* = try graph.pick(condition.?, partial[kept.?.index()], partial[other.?.index()]);
-            continue;
-        }
-        for (try locals(graph, node)) |given| if (given) |local| {
-            if (graph.isZero(partial[local.operand.index()])) continue;
-            result.* = try graph.add(result.*, try graph.mul(partial[local.operand.index()], local.weight));
-        };
-    }
-    return partial[output.index()];
-}
 
 /// The linearised graph under elimination: vertices are the nodes that lie
 /// between a leaf and an output, then one sink per output.
@@ -268,3 +157,194 @@ const Tape = struct {
         unreachable; // both ends of an edge hold it
     }
 };
+
+/// The partial of `output` by the potential of kernel unknown `unknown`,
+/// every other held. The reference's is minus the sum of the others', since
+/// floating potentials enter as differences from it.
+pub fn byUnknown(graph: *Graph, output: Node, net: Net, unknown: u32) Error!Node {
+    if (!net.floats(unknown) or unknown != net.reference) return forward(graph, output, try graph.leaf(.branch, unknown));
+    var sum = try graph.constant(0);
+    for (0..64) |other| {
+        if (other == unknown or !net.floats(@intCast(other))) continue;
+        sum = try graph.add(sum, try forward(graph, output, try graph.leaf(.branch, @intCast(other))));
+    }
+    return graph.neg(sum);
+}
+
+/// Marks every node the `outputs` read, themselves included, one flag a
+/// node of the graph as it stands. Caller owns the slice.
+pub fn reached(graph: *const Graph, arena: Allocator, outputs: []const Node) Allocator.Error![]bool {
+    const marks = try arena.alloc(bool, graph.len());
+    @memset(marks, false);
+    for (outputs) |output| marks[output.index()] = true;
+    // Operands lie below their readers: one descending pass marks them all.
+    var position = marks.len;
+    while (position > 0) {
+        position -= 1;
+        if (!marks[position]) continue;
+        const row = graph.rows.get(position);
+        for (row.operands()) |operand| if (operand) |node| {
+            assert(node.index() < position);
+            marks[node.index()] = true;
+        };
+    }
+    return marks;
+}
+
+/// The partials of every output by every leaf, `leaves.len` an output, in
+/// output order. Scratch and result live in the graph's arena.
+pub fn eliminate(graph: *Graph, outputs: []const Node, leaves: []const Node) Error![]Node {
+    const arena = graph.arena;
+    const result = try arena.alloc(Node, outputs.len * leaves.len);
+    @memset(result, try graph.constant(0));
+    var scratch: std.heap.ArenaAllocator = .init(arena);
+    defer scratch.deinit();
+    var tape: Tape = try .init(graph, scratch.allocator(), outputs, leaves);
+    try tape.run(graph);
+    // What is left are the edges from leaves to sinks.
+    for (outputs, 0..) |_, k| {
+        for (tape.before[tape.sink(k)].items) |edge| {
+            const at = std.mem.findScalar(Node, leaves, @fromBackingInt(tape.nodes[edge.vertex])).?;
+            result[k * leaves.len + at] = edge.weight;
+        }
+    }
+    return result;
+}
+
+// ---- private ----
+
+/// The local partials of `node`, at most two; none for a leaf, a condition,
+/// a frozen or a uniform value.
+fn locals(graph: *Graph, node: Node) Error![2]?Local {
+    const row = graph.row(node);
+    if (row.uniform or row.op.isCondition()) return .{ null, null };
+    const a, const b, const c = row.operands();
+    const one = try graph.constant(1);
+    return switch (row.op) {
+        .branch, .potential, .previous, .held, .freeze => .{ null, null },
+        .neg => .{ .{ .operand = a.?, .weight = try graph.constant(-1) }, null },
+        .add => .{ .{ .operand = a.?, .weight = one }, .{ .operand = b.?, .weight = one } },
+        .sub => .{ .{ .operand = a.?, .weight = one }, .{ .operand = b.?, .weight = try graph.constant(-1) } },
+        .mul => .{ .{ .operand = a.?, .weight = b.? }, .{ .operand = b.?, .weight = a.? } },
+        .reciprocal => .{ .{ .operand = a.?, .weight = try graph.neg(try graph.mul(node, node)) }, null },
+        .sqrt => .{ .{ .operand = a.?, .weight = try graph.mul(try graph.reciprocal(node), try graph.constant(0.5)) }, null },
+        .exp => .{ .{ .operand = a.?, .weight = node }, null },
+        .log => .{ .{ .operand = a.?, .weight = try graph.reciprocal(a.?) }, null },
+        .pick => .{
+            .{ .operand = b.?, .weight = try graph.pick(a.?, one, try graph.constant(0)) },
+            .{ .operand = c.?, .weight = try graph.pick(a.?, try graph.constant(0), one) },
+        },
+        .constant, .truth, .card, .less, .less_equal, .equal, .both, .invert, .whole => unreachable, // uniform or a condition
+    };
+}
+
+/// Forward accumulation of `d output / d leaf` over the nodes `output` reads.
+fn forward(graph: *Graph, output: Node, leaf: Node) Error!Node {
+    const zero = try graph.constant(0);
+    if (output == leaf) return graph.constant(1);
+    if (output.index() < leaf.index()) return zero; // it cannot read a later node
+    const marks = try reached(graph, graph.arena, &.{output});
+    defer graph.arena.free(marks);
+    if (!marks[leaf.index()]) return zero;
+    // Per node of the graph as it stood, its partial by `leaf`.
+    const partial = try graph.arena.alloc(Node, output.index() + 1);
+    defer graph.arena.free(partial);
+    for (partial, 0..) |*result, position| {
+        result.* = zero;
+        const node: Node = @fromBackingInt(@intCast(position));
+        if (node == leaf) result.* = try graph.constant(1);
+        if (!marks[position] or node == leaf) continue;
+        const row = graph.row(node);
+        // One select of the arms' partials, not the sum of two kept ones.
+        if (row.op == .pick and !row.uniform) {
+            const condition, const kept, const other = row.operands();
+            result.* = try graph.pick(condition.?, partial[kept.?.index()], partial[other.?.index()]);
+            continue;
+        }
+        for (try locals(graph, node)) |given| if (given) |local| {
+            if (graph.isZero(partial[local.operand.index()])) continue;
+            result.* = try graph.add(result.*, try graph.mul(partial[local.operand.index()], local.weight));
+        };
+    }
+    return partial[output.index()];
+}
+
+/// `node` at the leaves' `values`, by the operations' own definitions: what
+/// the tests hold a graph to.
+fn valueAt(graph: *const Graph, values: []const f64, node: Node) f64 {
+    const row = graph.row(node);
+    if (row.uniform) return graph.value(node, 0);
+    const given = row.operands();
+    var x: [3]f64 = @splat(0);
+    for (&x, given) |*into, operand| if (operand) |read| {
+        into.* = valueAt(graph, values, read);
+    };
+    return switch (row.op) {
+        .branch => values[row.a],
+        .neg => -x[0],
+        .add => x[0] + x[1],
+        .sub => x[0] - x[1],
+        .mul => x[0] * x[1],
+        .reciprocal => 1 / x[0],
+        .sqrt => @sqrt(x[0]),
+        .exp => @exp(x[0]),
+        .log => @log(x[0]),
+        .freeze => x[0],
+        .less => @floatFromInt(@intFromBool(x[0] < x[1])),
+        .less_equal => @floatFromInt(@intFromBool(x[0] <= x[1])),
+        .invert => 1 - x[0],
+        .pick => if (x[0] != 0) x[1] else x[2],
+        else => unreachable, // else: rows the tests' functions do not make
+    };
+}
+
+test "elimination and forward accumulation give the partials of a two-region function" {
+    // Oracle: the function's derivatives by hand. With s = sqrt(1 + x y):
+    //   x < y:  f = exp(x) / s + log(1 + y^2)
+    //   else:   f = x s - x ** 1.5
+    // and h = f * freeze(y), whose partials take f's alone.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const y = try g.leaf(.branch, 1);
+    const one = try g.constant(1);
+    const s = try g.function(.sqrt, try g.add(one, try g.mul(x, y)));
+    const low = try g.add(try g.div(try g.function(.exp, x), s), try g.function(.log, try g.add(one, try g.mul(y, y))));
+    const high = try g.sub(try g.mul(x, s), try g.power(x, try g.constant(1.5)));
+    const f = try g.pick(try g.less(x, y), low, high);
+    const h = try g.mul(f, try g.freeze(y));
+    const by_leaf = try eliminate(g, &.{ f, h }, &.{ x, y });
+    const forward_x = try forward(g, f, x);
+    for ([_][2]f64{ .{ 0.3, 0.9 }, .{ 1.4, 0.2 }, .{ 0.5, 0.5 }, .{ 2, 3 } }) |at| {
+        const a = at[0];
+        const b = at[1];
+        const root = @sqrt(1 + a * b);
+        const by_x, const by_y = if (a < b) .{
+            @exp(a) / root - @exp(a) * b / (2 * root * root * root),
+            -@exp(a) * a / (2 * root * root * root) + 2 * b / (1 + b * b),
+        } else .{ root + a * b / (2 * root) - 1.5 * @sqrt(a), a * a / (2 * root) };
+        for ([_]f64{ by_x, by_y, by_x * b, by_y * b }, by_leaf) |want, got| {
+            try std.testing.expectApproxEqRel(want, valueAt(g, &at, got), 1e-13);
+        }
+        try std.testing.expectApproxEqRel(by_x, valueAt(g, &at, forward_x), 1e-13);
+    }
+}
+
+test "a dead arm's NaN reaches neither the value nor a partial" {
+    // Oracle: x < 1 takes log(1 - x), whose partial is -1 / (1 - x); past
+    // it the function is the constant 2, with no partial, though the
+    // logarithm is a NaN there.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const one = try g.constant(1);
+    const inside = try g.function(.log, try g.sub(one, x));
+    const f = try g.mul(try g.add(try g.pick(try g.less(x, one), inside, try g.constant(2)), x), x);
+    const by_leaf = try eliminate(g, &.{f}, &.{x});
+    try std.testing.expectApproxEqRel(@log(0.5) + 0.5 + 0.5 * (1 - 1 / 0.5), valueAt(g, &.{0.5}, by_leaf[0]), 1e-14);
+    try std.testing.expectApproxEqRel(@as(f64, 2 + 2 * 3), valueAt(g, &.{3}, by_leaf[0]), 1e-14);
+}

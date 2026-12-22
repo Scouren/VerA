@@ -11,14 +11,15 @@
 //! Cites: §4.2.4, §4.2.12, §4.3.1.
 //!
 //! Contents:
-//! - `pub const Node = enum(u32)`, `pub const Op = enum(u8)`, `pub const Row = struct`
-//! - `pub const Leaf = enum(u32)`: which value of a prepared card a leaf reads.
+//! - `pub const Node = enum(u32)`: `index`; `pub const Op = enum(u8)`: `isCondition`, `operandCount`;
+//!   `pub const Row = struct`: `operands`
+//! - `pub const Leaf = enum(u32)`: which value of a prepared card a leaf reads: `real`, `integer`, `flag`, `format`
 //! - `pub const Check = struct`: a card value or decision the kernel holds for.
 //! - `pub const cards_max: u32`, `pub const Error`
-//! - `pub const Graph = struct`: `init`, `len`, `row`, `isUniform`, `value`, `constantOf`
+//! - `pub const Graph = struct`: `init`, `len`, `row`, `isUniform`, `value`, `constantOf`, `isZero`
 //!   - leaves: `constant`, `truth`, `card`, `leaf`
 //!   - arithmetic: `neg`, `add`, `sub`, `mul`, `div`, `reciprocal`, `function`, `power`, `freeze`
-//!   - decisions: `less`, `lessEqual`, `equal`, `both`, `either`, `invert`, `pick`, `decided`
+//!   - decisions: `less`, `lessEqual`, `equal`, `both`, `either`, `invert`, `pick`, `decided`, `check`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -599,6 +600,8 @@ pub const Graph = struct {
     }
 };
 
+// ---- private ----
+
 /// `op` over numbers, for folding and for the cards' own values. Follows
 /// the device's: a comparison with a NaN is false.
 fn evaluate(op: Op, given: [3]f64) f64 {
@@ -622,4 +625,34 @@ fn evaluate(op: Op, given: [3]f64) f64 {
         .pick => if (a != 0) b else given[2],
         .constant, .truth, .card, .branch, .potential, .previous, .held, .freeze => unreachable,
     };
+}
+
+test "folding: one reciprocal a divisor, card values gathered, a decision checked" {
+    // Oracle: the identities by hand, on two cards that agree on `gmin`
+    // and differ in the temperature.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var g: Graph = .init(arena_state.allocator(), 2, true);
+    const x = try g.leaf(.branch, 0);
+    const y = try g.leaf(.branch, 1);
+    const zero = try g.card(.gmin, &.{ 0, 0 });
+    const kelvin = try g.card(.temperature, &.{ 300, 350 });
+    // A card value that is zero on both cards is a number, under a check.
+    try std.testing.expect(g.isZero(zero));
+    try std.testing.expectEqual(1, g.checks.items.len);
+    try std.testing.expect(g.isZero(try g.mul(x, zero)));
+    // (x / y) and (kelvin / y) share 1 / y; (x k) / k' is x times one card value.
+    const before = g.len();
+    _ = try g.div(x, y);
+    _ = try g.div(kelvin, y);
+    try std.testing.expectEqual(before + 3, g.len());
+    const scaled = try g.mul(try g.mul(x, kelvin), kelvin);
+    try std.testing.expect(g.isUniform(Node.at(g.row(scaled).b)));
+    try std.testing.expectEqual(@as(f64, 350 * 350), g.value(Node.at(g.row(scaled).b), 1));
+    // Both cards are above 273 K: the select is gone, and the card must say so.
+    const cold = try g.less(kelvin, try g.constant(273));
+    try std.testing.expectEqual(y, try g.pick(cold, x, y));
+    try std.testing.expectEqual(2, g.checks.items.len);
+    // They disagree about 320 K, which no one line can serve.
+    try std.testing.expectError(error.CardsDisagree, g.pick(try g.less(kelvin, try g.constant(320)), x, y));
 }

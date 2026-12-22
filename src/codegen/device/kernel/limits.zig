@@ -25,34 +25,7 @@ const Trace = trace_file.Trace;
 const LimitCall = plan_limit.LimitCall;
 const none_u32 = std.math.maxInt(u32);
 
-/// The potential each of the kernel's `count` unknowns is evaluated at.
-/// `error.Unsupported` for a clamp whose arguments move with the solve or
-/// that spans ground: its device keeps the entry VerA gives it.
-pub fn point(trace: *Trace, count: u32) Error![]Node {
-    const graph = trace.graph;
-    var ladder: Ladder = .{
-        .trace = trace,
-        .graph = graph,
-        .x = try graph.arena.alloc(Node, count),
-        .iterate = try graph.arena.alloc(Node, count),
-        .old = try graph.arena.alloc(Node, count),
-    };
-    for (ladder.x, ladder.iterate, ladder.old, 0..) |*x, *iterate, *old, k| {
-        iterate.* = try graph.leaf(.potential, @intCast(k));
-        old.* = try graph.leaf(.previous, @intCast(k));
-        x.* = iterate.*;
-    }
-    const calls = trace.g.limits.calls;
-    for (0..calls.len) |k| switch (cg_limit.siteAt(trace.g, k) orelse continue) {
-        .clamp => |given| try ladder.clamp(given),
-        .ladder => |given| try ladder.channel(calls[given.gs], calls[given.gd], calls[given.ds]),
-        .rung => |given| try ladder.bulk(calls[given.bs], calls[given.bd], calls[given.ds]),
-    };
-    return ladder.x;
-}
-
-// ---- private ----
-
+/// The clamps applied so far.
 const Ladder = struct {
     trace: *Trace,
     graph: *Graph,
@@ -160,6 +133,34 @@ const Ladder = struct {
         l.x[b] = try g.add(try g.pick(normal, l.x[s], l.x[d]), vl);
     }
 };
+
+/// The potential each of the kernel's `count` unknowns is evaluated at.
+/// `error.Unsupported` for a clamp whose arguments move with the solve or
+/// that spans ground: its device keeps the entry VerA gives it.
+pub fn point(trace: *Trace, count: u32) Error![]Node {
+    const graph = trace.graph;
+    var ladder: Ladder = .{
+        .trace = trace,
+        .graph = graph,
+        .x = try graph.arena.alloc(Node, count),
+        .iterate = try graph.arena.alloc(Node, count),
+        .old = try graph.arena.alloc(Node, count),
+    };
+    for (ladder.x, ladder.iterate, ladder.old, 0..) |*x, *iterate, *old, k| {
+        iterate.* = try graph.leaf(.potential, @intCast(k));
+        old.* = try graph.leaf(.previous, @intCast(k));
+        x.* = iterate.*;
+    }
+    const calls = trace.g.limits.calls;
+    for (0..calls.len) |k| switch (cg_limit.siteAt(trace.g, k) orelse continue) {
+        .clamp => |given| try ladder.clamp(given),
+        .ladder => |given| try ladder.channel(calls[given.gs], calls[given.gd], calls[given.ds]),
+        .rung => |given| try ladder.bulk(calls[given.bs], calls[given.bd], calls[given.ds]),
+    };
+    return ladder.x;
+}
+
+// ---- private ----
 
 /// `DEVpnjlim`: damps a step past `critical` logarithmically; below zero a
 /// floor on how far a junction turns off.

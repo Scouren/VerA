@@ -15,6 +15,10 @@
 //!
 //! Contents:
 //! - `pub fn dcPattern(comptime D: type, comptime opts: RefOptions, model: *const D.Model, inst: InstancePtr(D)) [nU(D)]Mask(D)`
+//! - members of the structure family: `collapse_applied`, `V`, `Of`, `con`, `sel`, `strip`, `B`, `to`, `val`,
+//!   `ddxAt`, `partial`, `add`, `sub`, `neg`, `mul`, `div`, `scale`, `addC`, `exp`, `log`, `expm1`,
+//!   `log1p`, `sqrt`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan`, `pow`, `lt`, `le`, `eq`
+//! - members of the tests' device: `U`, `num_ports`, `Instance`, `jac_rows`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -31,6 +35,33 @@ const InstancePtr = sim_state.InstancePtr;
 /// The probe points beside the seed: each unknown at `spread_volts` times
 /// a fixed fraction of its index, then at `spread_volts` less that.
 const spread_volts = 1.2;
+
+/// A MOS-like device for the tests: drain and source rows carry a channel
+/// current, the gate row a tunnelling current the card scales by `igc`,
+/// the bulk row a junction that `junction` switches by a card decision.
+const Gated = struct {
+    pub const U = enum(u8) { d, g, s, b };
+    pub const num_ports: usize = 4;
+    pub const Model = struct { igc: f64 = 0.0, junction: bool = true };
+    pub const Instance = struct {};
+    pub const jac_pattern = [4]u64{ 0b1111, 0b0111, 0b1111, 0b1101 };
+    pub const jac_rows: u64 = 0b1111;
+
+    pub fn eval(comptime S: type, x: *const [4]S.V, model: *const Model, _: *const Instance, _: sim_state.SimState) @Tuple(&@as([4]type, @splat(S.Of(0b1111)))) {
+        const d = S.probe(0, x[0]);
+        const g = S.probe(1, x[1]);
+        const s = S.probe(2, x[2]);
+        const b = S.probe(3, x[3]);
+        const vds = d.sub(s);
+        const vgs = g.sub(s);
+        // Cut off below a volt of gate drive: no channel at the first probe.
+        const on = vgs.val() > 0.5;
+        const channel = if (on) vgs.addC(-0.5).mul(vds) else S.con(0.0);
+        const tunnel = vgs.mul(S.con(model.igc)).exp().addC(-1.0).mul(S.con(model.igc));
+        const junction = if (model.junction) b.sub(d).exp().addC(-1.0) else S.con(0.0);
+        return .{ channel.sub(junction).to(0b1111), tunnel.to(0b1111), channel.neg().to(0b1111), junction.to(0b1111) };
+    }
+};
 
 /// Per row of `D.eval`, the unknowns its current depends on at DC with
 /// card `model` and instance `inst`: a subset of `jac_pattern` (and of the
@@ -204,33 +235,6 @@ fn Structure(comptime M: type, comptime opts: family.RefOptions) type {
         };
     };
 }
-
-/// A MOS-like device for the tests: drain and source rows carry a channel
-/// current, the gate row a tunnelling current the card scales by `igc`,
-/// the bulk row a junction that `junction` switches by a card decision.
-const Gated = struct {
-    pub const U = enum(u8) { d, g, s, b };
-    pub const num_ports: usize = 4;
-    pub const Model = struct { igc: f64 = 0.0, junction: bool = true };
-    pub const Instance = struct {};
-    pub const jac_pattern = [4]u64{ 0b1111, 0b0111, 0b1111, 0b1101 };
-    pub const jac_rows: u64 = 0b1111;
-
-    pub fn eval(comptime S: type, x: *const [4]S.V, model: *const Model, _: *const Instance, _: sim_state.SimState) @Tuple(&@as([4]type, @splat(S.Of(0b1111)))) {
-        const d = S.probe(0, x[0]);
-        const g = S.probe(1, x[1]);
-        const s = S.probe(2, x[2]);
-        const b = S.probe(3, x[3]);
-        const vds = d.sub(s);
-        const vgs = g.sub(s);
-        // Cut off below a volt of gate drive: no channel at the first probe.
-        const on = vgs.val() > 0.5;
-        const channel = if (on) vgs.addC(-0.5).mul(vds) else S.con(0.0);
-        const tunnel = vgs.mul(S.con(model.igc)).exp().addC(-1.0).mul(S.con(model.igc));
-        const junction = if (model.junction) b.sub(d).exp().addC(-1.0) else S.con(0.0);
-        return .{ channel.sub(junction).to(0b1111), tunnel.to(0b1111), channel.neg().to(0b1111), junction.to(0b1111) };
-    }
-};
 
 test "dcPattern: a term the card switches off leaves no dependence; one that vanishes at a probe keeps it" {
     // Oracle: the pattern derived by hand from `Gated`'s equations: the

@@ -176,7 +176,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   uint32_t& at = cycle.touched[slot];
   if (at == cycle.epoch) return;
   at = cycle.epoch;
-  if (cycle.before.empty() && !cycle.touching) {
+  if (cycle.before.empty() && !cycle.touching && !cycle.netLater) {
     uint32_t& r = cycle.recipeOf[slot];
     if (r == 2) {   // the third time
       const uint32_t made = makeRecipe(obj, elem);   // may write recipes of other cells
@@ -186,7 +186,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     }
     if (cycle.recipeOf[slot] > 3) return runRecipe(cycle.recipeOf[slot] - 4);
   }
-  const uint32_t out = cycle.outOf[slot];
+  const uint32_t out = cycle.netLater ? 0 : cycle.outOf[slot];   // (netLater: the kernels do not have the inputs that the logic goes by yet)
   if (cycle.derived[obj] == 1 || out) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);

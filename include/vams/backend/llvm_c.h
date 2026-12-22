@@ -227,6 +227,7 @@ unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
 LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
 unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);
 LLVMTypeRef LLVMGetElementType(LLVMTypeRef Ty);
+unsigned LLVMGetVectorSize(LLVMTypeRef VectorTy);
 uint64_t LLVMGetArrayLength2(LLVMTypeRef ArrayTy);
 LLVMTypeRef LLVMGetReturnType(LLVMTypeRef FunctionTy);
 LLVMValueRef LLVMIsAConstant(LLVMValueRef Val);

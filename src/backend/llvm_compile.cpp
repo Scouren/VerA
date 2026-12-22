@@ -100,7 +100,54 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
   return LLVMCreateTargetMachine(target, t.triple.c_str(), t.cpu.c_str(), t.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
 }
 
+// LLVM 18 selects a masked vpternlog with its constant inverted for
+//   select(m, (a & ~C) | (b & C), a)      (or with the arms the other way round)
+// over 32- and 64-bit elements and a constant C, when the target has AVX-512: wrong bits, no
+// diagnostic (found by tools/digital_fuzz.py; llc -mcpu=x86-64-v4 on those four
+// instructions shows it). The same value as a ^ select(m, (a ^ b) & C, 0) is compiled right.
+void avoidMaskedMerge(LLVMModuleRef mod) {
+  auto operandOf = [](LLVMValueRef v, LLVMOpcode op, unsigned i) -> LLVMValueRef {
+    return LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == op ? LLVMGetOperand(v, i) : nullptr;
+  };
+  auto opposite = [](LLVMValueRef c, LLVMValueRef d) {
+    LLVMTypeRef ty = LLVMTypeOf(c);
+    if (!LLVMIsAConstant(c) || !LLVMIsAConstant(d)) return false;
+    for (unsigned i = 0; i < LLVMGetVectorSize(ty); ++i) {
+      LLVMValueRef x = LLVMGetAggregateElement(c, i), y = LLVMGetAggregateElement(d, i);
+      if (!x || !y || !LLVMIsAConstantInt(x) || !LLVMIsAConstantInt(y)) return false;
+      const unsigned w = LLVMGetIntTypeWidth(LLVMGetElementType(ty));
+      const unsigned long long all = w >= 64 ? ~0ull : (1ull << w) - 1;
+      if (((LLVMConstIntGetZExtValue(x) ^ LLVMConstIntGetZExtValue(y)) & all) != all) return false;
+    }
+    return true;
+  };
+  std::vector<LLVMValueRef> selects;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+    for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b; b = LLVMGetNextBasicBlock(b))
+      for (LLVMValueRef v = LLVMGetFirstInstruction(b); v; v = LLVMGetNextInstruction(v))
+        if (LLVMGetInstructionOpcode(v) == LLVMSelect && LLVMGetTypeKind(LLVMTypeOf(v)) == LLVMVectorTypeKind && LLVMGetTypeKind(LLVMGetElementType(LLVMTypeOf(v))) == LLVMIntegerTypeKind)
+          selects.push_back(v);
+  if (selects.empty()) return;
+  LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(mod));
+  for (LLVMValueRef v : selects)
+    for (unsigned arm = 1; arm <= 2; ++arm) {
+      LLVMValueRef merged = LLVMGetOperand(v, arm), a = LLVMGetOperand(v, 3 - arm);
+      LLVMValueRef x = operandOf(merged, LLVMOr, 0), y = operandOf(merged, LLVMOr, 1);
+      if (!x) continue;
+      if (operandOf(x, LLVMAnd, 0) != a) std::swap(x, y);
+      if (operandOf(x, LLVMAnd, 0) != a || !operandOf(y, LLVMAnd, 0) || !opposite(LLVMGetOperand(x, 1), LLVMGetOperand(y, 1))) continue;
+      LLVMPositionBuilderBefore(b, v);
+      LLVMValueRef bits = LLVMBuildAnd(b, LLVMBuildXor(b, a, LLVMGetOperand(y, 0), ""), LLVMGetOperand(y, 1), ""), none = LLVMConstNull(LLVMTypeOf(v));
+      LLVMValueRef r = LLVMBuildXor(b, a, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? bits : none, arm == 1 ? none : bits, ""), "");
+      LLVMReplaceAllUsesWith(v, r);
+      LLVMInstructionEraseFromParent(v);
+      break;
+    }
+  LLVMDisposeBuilder(b);
+}
+
 std::string emitObject(LLVMModuleRef mod, LLVMTargetMachineRef tm, std::string& error) {
+  avoidMaskedMerge(mod);
   LLVMMemoryBufferRef buffer = nullptr;
   char* message = nullptr;
   if (LLVMTargetMachineEmitToMemoryBuffer(tm, mod, LLVMObjectFile, &message, &buffer)) {

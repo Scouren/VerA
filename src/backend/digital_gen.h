@@ -35,9 +35,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& kernel, const std::string& b
 // tables of the module. No components: the program runs event by event; `note` says why.
 struct Unit;
 struct CycleTables {
-  LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr;
-  uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0;
-  bool urgent = false;
+  LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr, leads = nullptr, members = nullptr;
+  uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0, numLeads = 0, numMembers = 0;
   std::string note;
 };
 CycleTables emitCycles(Unit& x, const dig::Kernel& k);

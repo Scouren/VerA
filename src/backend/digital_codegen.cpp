@@ -1673,7 +1673,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   CycleTables cycles;
   if (!model && !programName) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
-  if (std::getenv("VAMSC_DIG_STATS") && !model && !programName) std::fprintf(stderr, "vamsc digital components:%s%s\n", cycles.note.c_str(), cycles.urgent ? " (watched)" : "");
+  if (std::getenv("VAMSC_DIG_STATS") && !model && !programName) std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
   const char* shareEnv = std::getenv("VAMSC_DIG_SHARE");
@@ -1776,9 +1776,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef exprTable = x.privateConstant(LLVMConstArray2(x.ptr, exprs.data(), exprs.size()), "vd_exprs");
   auto or0 = [&](LLVMValueRef v) { return v ? v : LLVMConstNull(x.ptr); };
   LLVMValueRef progVals[] = {blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
-                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.urgent),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), LLVMConstNull(x.ptr)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 15, 0);
+                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 18, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

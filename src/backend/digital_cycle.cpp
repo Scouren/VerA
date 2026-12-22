@@ -53,6 +53,8 @@ struct Design {
   std::vector<std::vector<uint32_t>> drivers;    // per object: the units that drive it
   std::map<uint32_t, Code> flat;                 // per code: its loops written out
   std::vector<std::pair<uint32_t, uint32_t>> procs;   // (process, group)
+  std::vector<uint32_t> place;                   // per process: its index in Plan::members
+  std::vector<uint8_t> leads;                    // per object: a unit evaluated by events reads it
 
   explicit Design(const Kernel& kernel) : k(kernel), p(kernel.plan) {}
 
@@ -133,13 +135,65 @@ struct Design {
     }
   }
 
+  // The leading registers a process writes, in the order it writes them. A path that writes one
+  // twice, or two in another order: its events cannot be told from the values after the cycle.
+  std::vector<Ref> leadsOf(uint32_t proc) {
+    const Code& c = codeOf(proc);
+    std::vector<Ref> rank;
+    std::vector<uint32_t> done(c.ins.size(), 0);
+    auto refs = [&](const Instr& in, auto&& fn) {
+      if (in.op != SOp::AssignNB && in.op != SOp::Assign) return;
+      std::vector<LVal> ls;
+      leaves(in.a, [&](const LVal& l) { ls.push_back(l); });
+      for (size_t i = ls.size(); i-- > 0;) {   // the rightmost first (Kernel::scheduleNba)
+        const uint32_t o = k.rep(ls[i].obj);
+        if (!leads[o]) continue;
+        uint32_t elem = 0;
+        if (ls[i].index != kNone32 && (memory[o] || !element(o, ls[i].index, elem))) throw Refuse{"a memory that leads to a watched variable"};
+        if (in.op == SOp::Assign) throw Refuse{"a blocking assignment that leads to a watched variable"};
+        fn(Ref{o, elem});
+      }
+    };
+    for (const Instr& in : c.ins)
+      refs(in, [&](Ref r) {
+        if (std::find(rank.begin(), rank.end(), r) == rank.end()) rank.push_back(r);
+      });
+    if (rank.empty()) return rank;
+    for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
+      const Instr& in = c.ins[pc];
+      refs(in, [&](Ref r) {
+        const uint32_t n = static_cast<uint32_t>(std::find(rank.begin(), rank.end(), r) - rank.begin()) + 1;
+        if (n <= done[pc]) throw Refuse{"several assignments a cycle to what leads to a watched variable"};
+        done[pc] = n;
+      });
+      auto to = [&](uint32_t t) { done[t] = std::max(done[t], done[pc]); };
+      if (in.op == SOp::Jump) to(in.a);
+      else if (in.op == SOp::Case) {
+        for (uint32_t i = 0; i < c.caseTables[in.b][0]; i += 2) to(c.caseTables[in.b][2 + i]);
+        to(in.c);
+      } else {
+        to(pc + 1);
+        if (in.op == SOp::JumpIfNot) to(in.a);
+      }
+    }
+    return rank;
+  }
+
   void classify() {
     const uint32_t n = static_cast<uint32_t>(k.objects.size());
+    leads.assign(n, 0);
+    for (uint32_t o = 0; o < n; ++o) {
+      for (const Plan::Fan* f = p.objFan.begin(o); f != p.objFan.end(o); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
+      if (o < p.cellBase.size() && p.cellBase[o] != kNone32)
+        for (uint32_t e = 0; e < k.objects[o].count; ++e)
+          for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
+    }
     if (p.groups.size() > 32) throw Refuse{"more than 32 edge lists"};
     for (const Code& c : k.codes)
       for (const Instr& in : c.ins)
         if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit))
           throw Refuse{"a value change dump"};
+    place.assign(k.processes.size(), kNone32);
     cls.assign(n, Class::Ext), memory.assign(n, 0), rom.assign(n, 0), drivers.resize(n);
     for (uint32_t u = 0; u < p.units.size(); ++u) {
       const Plan::Unit& unit = p.units[u];
@@ -164,7 +218,7 @@ struct Design {
       if (std::find(drivers[o].begin(), drivers[o].end(), kNone32) != drivers[o].end()) cls[o] = Class::Ext, drivers[o].clear();   // its value is evaluated by events
     for (uint32_t g = 0; g < p.groups.size(); ++g)
       for (const Plan::Batch& b : p.groups[g].batches)
-        for (uint32_t m = b.first; m < b.first + b.count && !b.alone; ++m) procs.emplace_back(p.members[m], g);
+        for (uint32_t m = b.first; m < b.first + b.count && !b.alone; ++m) procs.emplace_back(p.members[m], g), place[p.members[m]] = m;
     if (procs.empty()) throw Refuse{"no clocked process the plan can run"};
     std::sort(procs.begin(), procs.end());
     std::vector<uint32_t> writers(n, 0);
@@ -1342,9 +1396,11 @@ struct Emitter {
 
   enum Mode { Run, Check };
   bool mayStop = false;
+  LLVMValueRef making = nullptr;   // the function being generated
   LLVMValueRef function(const std::string& name, Mode mode, bool unknownPlanes, uint32_t split) {   // split: a ref whose two values get a loop each
     LLVMTypeRef params[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
     LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i64, params, 5, 0));
+    making = fn;
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     unknownWords = unknownPlanes;
@@ -1508,67 +1564,107 @@ LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name)
 
 CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   CycleTables out;
-  LLVMValueRef null = LLVMConstNull(x.ptr);
-  out.components = out.uniforms = out.captured = null;
   if (!k.plan.on) return out;
+  LLVMValueRef null = LLVMConstNull(x.ptr);
+  std::map<std::string, uint32_t> refused;   // why, and how many processes
   try {
     Design d(k);
     d.classify();
-    // Processes that share a variable are one component.
+    // Processes that share a variable are one component. What the kernels cannot do refuses the
+    // component it is in: its processes go on running one by one on vals.
     std::vector<uint32_t> root(d.procs.size());
     for (uint32_t i = 0; i < root.size(); ++i) root[i] = i;
     auto find = [&](uint32_t i) {
       while (root[i] != i) i = root[i] = root[root[i]];
       return i;
     };
+    std::vector<std::string> no(d.procs.size());
     std::map<uint32_t, uint32_t> holder;   // variable -> a process that uses it
+    auto uses = [&](uint32_t o, uint32_t i) {
+      if (d.cls[o] != Class::State || d.rom[o]) return;
+      auto [it, isNew] = holder.try_emplace(o, i);
+      if (!isNew) root[std::max(find(i), find(it->second))] = std::min(find(i), find(it->second));
+    };
+    std::vector<std::vector<Ref>> leads(d.procs.size());
+    bool leadsRefused = false;
     for (uint32_t i = 0; i < d.procs.size(); ++i) {
-      Shape one(d, {d.procs[i]});
-      for (const Ref& r : one.refs) {
-        if (d.cls[r.obj] != Class::State || d.rom[r.obj]) continue;
-        auto [it, isNew] = holder.try_emplace(r.obj, i);
-        if (!isNew) root[std::max(find(i), find(it->second))] = std::min(find(i), find(it->second));
+      try {
+        leads[i] = d.leadsOf(d.procs[i].first);
+      } catch (const Refuse& r) {
+        no[i] = r.why, leadsRefused = true;
+      }
+      try {
+        Shape one(d, {d.procs[i]});
+        for (const Ref& r : one.refs) uses(r.obj, i);
+      } catch (const Refuse& r) {
+        throw;   // what it reads is not known: no component is safe from it
       }
     }
-    std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> parts;
-    for (uint32_t i = 0; i < d.procs.size(); ++i) parts[find(i)].push_back(d.procs[i]);
+    std::map<uint32_t, std::vector<uint32_t>> parts;   // component -> its processes (indices in d.procs)
+    for (uint32_t i = 0; i < d.procs.size(); ++i) parts[find(i)].push_back(i);
+    if (leadsRefused)   // the order of events between components that lead to watched variables: all of them or none
+      for (auto& [first, is] : parts) {
+        bool any = false;
+        for (uint32_t i : is) any = any || !leads[i].empty() || !no[i].empty();
+        if (any && no[first].empty()) no[first] = "another component's order of assignments";
+      }
     std::vector<std::unique_ptr<Shape>> shapes;
     std::map<std::string, uint32_t> byKey;
     std::vector<std::vector<Shape*>> kinds;
-    std::set<uint32_t> captured;
-    for (auto& [first, procs] : parts) {
+    for (auto& [first, is] : parts) {
+      std::string why;
+      for (uint32_t i : is)
+        if (why.empty()) why = no[i];
+      if (!why.empty()) {
+        refused[why] += static_cast<uint32_t>(is.size());
+        continue;
+      }
+      std::vector<std::pair<uint32_t, uint32_t>> procs;
+      for (uint32_t i : is) procs.push_back(d.procs[i]);
       shapes.push_back(std::make_unique<Shape>(d, procs));
       Shape* s = shapes.back().get();
       auto [it, isNew] = byKey.try_emplace(s->key, static_cast<uint32_t>(kinds.size()));
       if (isNew) kinds.emplace_back();
       kinds[it->second].push_back(s);
-      for (const Ref& r : s->refs)
-        if (d.cls[r.obj] == Class::State) captured.insert(r.obj);
     }
-    for (uint32_t o : captured)   // who evaluates by events must hear of every change
-      for (const Plan::Fan* f = k.plan.objFan.begin(o); f != k.plan.objFan.end(o); ++f) out.urgent = out.urgent || f->unit < k.plan.queuedUnits;
+    std::set<uint32_t> captured;
+    std::vector<uint32_t> members;
+    std::map<Ref, std::array<uint32_t, 3>> where;   // register -> component, field, lane
     Uniforms uniforms;
     std::vector<LLVMValueRef> comps;
     for (size_t i = 0; i < kinds.size(); ++i) {
       Emitter e(x, d, kinds[i], uniforms);
-      e.measure();
-      uint32_t split = kNone32, most = 0;
-      for (auto& [r, times] : e.conditions)
-        if (times > most) split = r, most = times;
-      const std::string name = std::format("vd_cycle_{}", i);
-      bool memories = false;
-      for (const auto& f : e.fields) memories = memories || f.kind == vd_field::Memory;
-      LLVMValueRef run = e.function(name, Emitter::Run, false, split), check = null, runU = null, checkU = null;
-      if (memories) runU = e.function(name + "_unknown", Emitter::Run, true, split);
-      if (e.mayStop) {
-        check = e.function(name + "_check", Emitter::Check, false, split);
-        if (memories) checkU = e.function(name + "_check_unknown", Emitter::Check, true, split);
+      LLVMValueRef run = null, check = null, runU = null, checkU = null;
+      const uint32_t number = static_cast<uint32_t>(comps.size());
+      try {
+        e.measure();
+        uint32_t split = kNone32, most = 0;
+        for (auto& [r, times] : e.conditions)
+          if (times > most) split = r, most = times;
+        const std::string name = std::format("vd_cycle_{}", number);
+        bool memories = false;
+        for (const auto& f : e.fields) memories = memories || f.kind == vd_field::Memory;
+        run = e.function(name, Emitter::Run, false, split);
+        if (memories) runU = e.function(name + "_unknown", Emitter::Run, true, split);
+        if (e.mayStop) {
+          check = e.function(name + "_check", Emitter::Check, false, split);
+          if (memories) checkU = e.function(name + "_check_unknown", Emitter::Check, true, split);
+        }
+      } catch (const Refuse& r) {   // found by the trial run (Emitter::measure), so nothing refers to the function
+        LLVMDeleteFunction(e.making);
+        for (const Shape* s : kinds[i]) {
+          refused[r.why] += static_cast<uint32_t>(s->procs.size());
+          for (auto& [pi, g] : s->procs)
+            for (const Ref& l : d.leadsOf(pi)) (void)l, leadsRefused = true;
+        }
+        continue;
       }
       std::vector<LLVMValueRef> fs;
       for (const auto& f : e.fields) {
         std::vector<uint32_t> slots, objs;
         std::vector<LLVMValueRef> consts;
-        for (const Shape* s : kinds[i]) {
+        for (uint32_t l = 0; l < kinds[i].size(); ++l) {
+          const Shape* s = kinds[i][l];
           if (f.kind == vd_field::Const) {
             consts.push_back(x.ci64(s->consts[f.constant]));
             continue;
@@ -1576,34 +1672,56 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
           const Ref& r = s->refs[f.ref];
           slots.push_back(k.objRt[r.obj].slot + (r.elem == kNone32 ? f.row : r.elem));
           objs.push_back(r.obj);
+          if (f.kind == vd_field::Reg && r.elem != kNone32) where[r] = {number, static_cast<uint32_t>(fs.size()), l};
         }
         const uint32_t kind = f.kind == vd_field::Memory && d.rom[kinds[i][0]->refs[f.ref].obj] ? uint32_t(vd_field::Rom) : f.kind;
         LLVMValueRef v[] = {x.ci32(kind), x.ci32(f.offset), x.ci32(f.bytes), x.ci32(f.width), x.ci32(f.depth), u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"),
                             consts.empty() ? null : x.privateConstant(LLVMConstArray2(x.i64, consts.data(), consts.size()), ".consts")};
         fs.push_back(LLVMConstStructInContext(x.c, v, 8, 0));
       }
+      for (const Shape* s : kinds[i]) {
+        for (auto& [pi, g] : s->procs) members.push_back(d.place[pi]);
+        for (const Ref& r : s->refs)
+          if (d.cls[r.obj] == Class::State) captured.insert(r.obj);
+      }
       LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(e.mayStop),
                           x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU};
       comps.push_back(LLVMConstStructInContext(x.c, v, 11, 0));
       out.note += std::format(" [{} lanes, {} x i{} a tile, {} bytes, {} fields{}]", e.n, e.W, e.widest == 1 ? 1 : e.T, e.tileBytes, fs.size(), e.mayStop ? ", may stop" : "");
     }
+    // The leading registers in the order of the processes in their groups.
+    std::vector<std::pair<uint32_t, uint32_t>> order;   // (place, index in d.procs)
+    for (uint32_t i = 0; i < d.procs.size(); ++i)
+      if (!leads[i].empty()) order.emplace_back(d.place[d.procs[i].first], i);
+    std::sort(order.begin(), order.end());
+    std::vector<uint32_t> leadTable;
+    for (auto& [at, i] : order)
+      for (const Ref& r : leads[i])
+        if (auto it = where.find(r); it != where.end()) leadTable.insert(leadTable.end(), it->second.begin(), it->second.end());
+    if (comps.empty()) throw Refuse{""};
     std::vector<LLVMValueRef> us;
     for (auto& u : uniforms.list) {
       LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3])};
       us.push_back(LLVMConstStructInContext(x.c, v, 4, 0));
     }
-    std::vector<uint32_t> cap(captured.begin(), captured.end());
+    const std::vector<uint32_t> cap(captured.begin(), captured.end());
     out.numComponents = static_cast<uint32_t>(comps.size());
     out.components = x.privateConstant(LLVMConstArray2(LLVMTypeOf(comps[0]), comps.data(), comps.size()), "vd_components");
     out.numUniforms = static_cast<uint32_t>(us.size());
     if (!us.empty()) out.uniforms = x.privateConstant(LLVMConstArray2(LLVMTypeOf(us[0]), us.data(), us.size()), "vd_uniforms");
     out.numCaptured = static_cast<uint32_t>(cap.size());
     out.captured = u32Table(x, cap, "vd_captured");
+    out.numLeads = static_cast<uint32_t>(leadTable.size() / 3);
+    out.leads = u32Table(x, leadTable, "vd_leads");
+    out.numMembers = static_cast<uint32_t>(members.size());
+    out.members = u32Table(x, members, "vd_members");
+    if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {
     out = CycleTables();
-    out.components = out.uniforms = out.captured = null;
-    out.note = " none: " + r.why;
+    if (!r.why.empty()) refused[r.why] += 0;
+    out.note = " none:";
   }
+  for (auto& [why, n] : refused) out.note += std::format(" ({} process{}: {})", n, n == 1 ? "" : "es", why);
   return out;
 }
 

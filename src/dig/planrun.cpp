@@ -213,11 +213,10 @@ void Kernel::planEvent(const Event& ev) {
       return;
     case Event::RunGroup: {
       const Plan::Group& g = plan.groups[ev.a];
-      const bool taken = cycleGroup(ev.a);   // by the components, but for the processes somebody watches
-      for (const Plan::Batch& b : g.batches) {
-        if (taken && !b.alone) break;
-        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m) runBody(processes[plan.members[m]].first);
-      }
+      const bool taken = cycleGroup(ev.a);   // by the components, which have most of the processes
+      for (const Plan::Batch& b : g.batches)
+        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
+          if (!taken || !cycle.member[m]) runBody(processes[plan.members[m]].first);
       r.queued[ev.a] = 0;
       r.serial[ev.a] = ++waiterSerial;
       return;

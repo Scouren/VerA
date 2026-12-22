@@ -479,10 +479,12 @@ struct vd_program {
   uint32_t numSweeps;
   // Components (src/backend/digital_cycle.cpp): the state of the groups and the logic that
   // computes it, as kernels over tiles of lanes; the storage of the kernel (vals) follows.
-  uint32_t numComponents, numUniforms, numCaptured, urgent;
+  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
   const vd_component* components;
   const vd_uniform* uniforms;
   const uint32_t* captured;    // the objects whose values the components hold
+  const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
+  const uint32_t* members;     // the processes the components run, as indices in Plan::members
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
@@ -635,13 +637,15 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> store, saved;
     std::vector<size_t> at;                       // per component: its first tile in `state`
     std::vector<uint64_t> uniforms;
-    std::vector<uint8_t> captured;                // per object
+    std::vector<uint8_t> captured, member;        // per object; per index in Plan::members
   } cycle;
   void startCycles();
   bool enterCycles();
   void leaveCycles();
   bool loadExternal(bool net, bool compare);      // false: an x or z (or, `compare`: a change)
   void settleCycles();
+  void settleLeads();
+  void settleLane(const vd_component& c, size_t at, uint32_t field, uint32_t lane);
   void settleForReaders();
   void runPendingInCells(uint32_t obj, uint32_t elem);
   bool cycleAllowed(uint32_t fired);

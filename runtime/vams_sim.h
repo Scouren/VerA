@@ -184,6 +184,8 @@ void vams_ctx_set_report_at(vams_ctx* ctx, vams_str where);                     
 void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name);
 void vams_ctx_clear_simparams(vams_ctx* ctx);
 int vams_ctx_get_simparam(const vams_ctx* ctx, const char* name, double* value);       /* 1, or 0: the simulator told of none */
+/* A 64-bit hash of the numeric parameters: contexts that were told the same, in the same order, have the same one. */
+uint64_t vams_ctx_simparams_id(const vams_ctx* ctx);
 void vams_ctx_set_simparam(vams_ctx* ctx, vams_str name, double value);               /* $simparam */
 void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value);         /* $simparam$str */
 

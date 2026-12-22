@@ -121,3 +121,30 @@ without the instruction) and one that is not the interpreter's, and it can gain 
 | ladder200 | 2190 / 2191 | 2242 / 2249 | 2096 / 2123 |
 
 So the price is 0 to 6 % of the scalar kernels' time.
+
+## Batches of modules that use `vams_env`
+
+`eval_nodes_batch` evaluated one instance after the other as soon as a module had a `$limit`, a noise source, `$simparam`, a system task or a
+branch flow. Now the lane kernel written for GPUs (`CfgFn::Device`, docs/notes/gpu.md) has a second form for a CPU's lanes: what `vams_env` holds
+is in arrays, effects are status bits. `vams_dev_batch` (`runtime/vams_batch.c`) moves groups of 64 instances from and to their environments.
+What a lane cannot do is done again by `eval_nodes`: an instance whose status says that it printed, ended or failed, one at another analysis or
+iterate than its group, a host with its own limiting functions (OSDI's) or with domain errors on.
+
+Of the modules in `tests/` that need the run-time library or have branch flows, 45 run in lanes now; 19 stay one by one (operators with a history, `$table_model`,
+strings, files, random numbers). Loops, flow probes and integer `**` go through `wfv.cpp`, the rest through LLVM's loop vectoriser.
+
+`a_batch_does_to_its_environments_what_eval_nodes_does` (unittests/test_batch.cpp): five models, three levels of x86-64, analyses and limiting
+modes, instances that differ from their group; every double, every environment output, every context's outcome and text equal eval_nodes'.
+Five deliberate errors in the driver were each found.
+
+ns per instance, 256 instances, 8 lanes, before / now (the same compiler with `VAMSC_BATCH_GROUPS=0`, 600 slices in turns, dev build):
+
+| | with environments | without |
+|---|---|---|
+| kbjt (2 `$limit`, 3 noise sources, `$simparam`) | 212 / 80 | 290 / 28 |
+| kfet (3 kinds of `$limit`, tasks; some instances print and are done twice) | 267 / 178 | 387 / 30 |
+| kflow (a branch flow, integer `**`) | 41 / 33 | 41 / 22 |
+| kprobe (a flow probe) | 931 / 92 | 1784 / 61 |
+
+Some 50 ns per instance go into the environments: every one is its own set of small arrays in memory, and so is each context. A host that lays out
+arrays per batch would save that; the contract has no such call yet (`vams_lane_env` is the layout it would take).

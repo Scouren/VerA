@@ -4095,9 +4095,10 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     lane.strings_ = &strings;
     lane.emit();
     if (!lane.error.empty()) return std::unexpected(lane.error);
-    // A loop or the passes of a flow probe: the loop vectoriser leaves the instance loop
-    // scalar, so the lane kernel is vectorised as a whole (wfv.cpp), the graph under masks.
-    bool cyclic = !deps.probes.empty();
+    // A loop, the passes of a flow probe, or a call of the run-time library (integer `**`): the
+    // loop vectoriser leaves the instance loop scalar, so the lane kernel is vectorised as a
+    // whole (wfv.cpp), the graph under masks.
+    bool cyclic = !deps.probes.empty() || std::ranges::any_of(m.body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::Pow && in.type != Type::Real; });
     for (uint32_t k = 0; k < m.body.blocks.size() && !cyclic; ++k) {
       const ir::Block& blk = m.body.blocks[k];
       if (blk.count == 0) continue;

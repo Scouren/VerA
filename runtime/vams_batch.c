@@ -79,16 +79,13 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
       initial = first->analog_initial;
       for (uint32_t c = 0; c < k->num_simparams; ++c)
         if (!ctx || !vams_ctx_get_simparam(ctx, k->simparams[c], &simparam[c])) simparam[c] = NAN;
+      const uint64_t told = k->num_simparams && ctx ? vams_ctx_simparams_id(ctx) : 0;
       for (uint64_t l = 0; l < count; ++l) {
         const vams_env* e = &envs[from + l];
         const vams_step* s = e->step ? e->step : &dc;
         int differs = e->domain_errors != 0 || (L && e->lim_fns) || e->lim_flags != lim_flags || e->analog_initial != initial ||
                       (s != step && (s->analysis != step->analysis || s->initial_step != step->initial_step || s->final_step != step->final_step || s->iteration != step->iteration));
-        for (uint32_t c = 0; c < k->num_simparams && !differs; ++c) {
-          double v;
-          if (!e->ctx || !vams_ctx_get_simparam(e->ctx, k->simparams[c], &v)) v = NAN;
-          differs = memcmp(&v, &simparam[c], sizeof v) != 0;
-        }
+        if (k->num_simparams) differs = differs || (e->ctx ? vams_ctx_simparams_id(e->ctx) : 0) != told;
         alone[l] = (uint8_t)differs;
         mfactor[l] = e->mfactor == 0.0 ? 1.0 : e->mfactor;
         for (uint32_t c = 0; c < k->num_given; ++c) given[c * GROUP + l] = e->param_given && e->param_given[k->given[c]] ? 1.0 : 0.0;

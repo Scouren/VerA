@@ -483,12 +483,14 @@ struct vd_program {
   uint32_t numSweeps;
   // Components (src/backend/digital_cycle.cpp): the state of the groups and the logic that
   // computes it, as kernels over tiles of lanes; the storage of the kernel (vals) follows.
-  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
+  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers, numViews;
   const vd_component* components;
   const vd_uniform* uniforms;
   const uint32_t* captured;    // (object, component): whose values the components hold
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
   const uint32_t* members;     // (index in Plan::members, component): the processes the components run
+  const uint32_t* visible;     // a bit per unit of the sweep: somebody outside the components can see what it computes
+  const uint32_t* views;       // (component, field, lane): ... or reads itself
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
@@ -656,10 +658,11 @@ struct Kernel : elab::ExprEval {
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
     bool stale = false;                           // vals is behind
+    bool hide = false;                            // all are in: vals has only what somebody can see (vd_program::visible, views)
+    std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     uint64_t span = 32;                           // the last window with unknown words: twice as long the next time, then they are looked for again
-    uint64_t runs = 0, settles = 0;               // lately: is it worth it?
     uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;   // VAMSC_DIG_STATS
     uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;
@@ -670,13 +673,15 @@ struct Kernel : elab::ExprEval {
   void startCycles();
   bool enterCycles(uint32_t comp);
   void leaveCycles(uint32_t comp);
+  void unhide();
+  void settleAll(uint32_t comp);
   bool loadExternal(uint32_t comp, bool net, bool compare);
   void loadNets();
   void settleCycles();
   void settleForReaders();
   void settleLeads();
   void settleLane(uint32_t comp, uint32_t field, uint32_t lane);
-  void runPendingInCells(uint32_t comp, uint32_t obj, uint32_t elem);
+  void runPendingInCells(uint32_t comp);
   void capturedWrite(uint32_t obj, uint32_t elem);
   bool cycleAllowed(uint32_t comp, uint32_t fired);
   void lookForUnknown(uint32_t comp);

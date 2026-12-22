@@ -1453,7 +1453,7 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || plan.groups[ev.a].batches[0].alone)) {
+  if (cycle.stale && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a])) {
     settleForReaders();   // somebody may look (cycle.cpp)
   }
   switch (ev.kind) {

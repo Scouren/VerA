@@ -54,6 +54,7 @@ void Kernel::requestSweep() {
 void Kernel::mark(uint32_t unit) {
   uint64_t bit = uint64_t(1) << (unit & 63);
   if (!(planRun.armed[unit >> 6] & bit)) return;
+  if (cycle.hide && !(program->visible[unit >> 5] >> (unit & 31) & 1)) return;   // (cycle.cpp)
   if (unit >= plan.queuedUnits) {
     planRun.dirty[unit >> 6] |= bit;
     hot.sweepDirty = 1;

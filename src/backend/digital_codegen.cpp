@@ -1778,9 +1778,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   // The library's tag for this layout, by its mangled name (vams::dig::ProgramAbi<layout>::tag).
   LLVMValueRef tag = LLVMAddGlobal(x.mod, x.i8, std::format("_ZN4vams3dig10ProgramAbiILm{}EE3tagE", dig::programLayout()).c_str());
   LLVMValueRef progVals[] = {x.ci64(dig::programLayout()), tag, blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
-                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 20, 0);
+                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers), x.ci32(cycles.numViews),
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), or0(cycles.visible), or0(cycles.views), LLVMConstNull(x.ptr)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 23, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

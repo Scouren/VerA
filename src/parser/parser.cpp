@@ -9,6 +9,7 @@
 
 #include "parser_impl.h"
 #include "vams/base/thread_pool.h"
+#include "vams/sema/sema.h"
 
 namespace vams {
 
@@ -69,6 +70,10 @@ std::string Parser::describe(uint32_t tok) const {
 
 bool Parser::expect(TK k, uint32_t opener) {
   if (eat(k)) return true;
+  // This token is reported already: one error for one mistake. (The end of the file is not
+  // one token too many: every block that is still open is reported there.)
+  if (errorTok_ == pos_ && !at(TK::Eof)) return false;
+  errorTok_ = pos_;
   bool afterPrev = (k == TK::Semi || k == TK::RParen || k == TK::RBracket || k == TK::RBrace) && pos_ > 0;
   DiagSpan where = afterPrev ? DiagSpan::afterToken(pos_ - 1) : DiagSpan::token(pos_);
   auto b = (muted_ ? mutedSink_ : diags_).report(DiagId::ParseExpectedToken, where);
@@ -764,8 +769,30 @@ bool Parser::runPart(uint32_t begin, uint32_t end, std::vector<uint32_t>& items)
   return pos_ == end || (end == n_ && at(TK::Eof));
 }
 
+// `real cos;`: the analog operators and the math functions are reserved (LRM Annex B), but
+// they are identifiers to the parser, and sema refuses such a declaration (VA0635). Sema does
+// not run after a syntax error, so the variables it would refuse are reported here: a source
+// with several reserved names gets all of its errors in one run.
+static void reservedVariables(const TokenStream& ts, const SourceManager& sm, DiagSink& diags, const Ast& ast) {
+  for (uint32_t i = 1; i < ast.size(); ++i) {
+    if (ast.kind(NodeId(i)) != NodeKind::VarDecl) continue;
+    for (uint32_t c : ast.list(NodeId(i))) {
+      if (ast.kind(NodeId(c)) != NodeKind::Ident && ast.kind(NodeId(c)) != NodeKind::Declarator) continue;
+      uint32_t tok = ast.mainToken(NodeId(c));
+      std::string_view name = tokenText(ts, sm, tok);
+      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || !TokenValues::nameInfo(name).reserved) continue;
+      int keywordSet = 1;   // the Verilog-AMS words are names in a `begin_keywords region of an IEEE 1364 set (LRM 10.6)
+      for (const TokenStream::Mark& mk : ts.marks)
+        if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
+      if (keywordSet) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
+    }
+  }
+}
+
 void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads) {
+  const uint32_t before = diags.errorCount();
   if (threads == nullptr || !parseInParts(ts, sm, language, *threads, out)) Parser(ts, sm, language, diags, out).run();
+  if (language != Language::Verilog && diags.errorCount() != before) reservedVariables(ts, sm, diags, out);
   out.noteKinds();
 }
 

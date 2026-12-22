@@ -24,11 +24,11 @@ error[VA0318]: this expression is not allowed in the left side of an indirect as
    |
    = help: write a probe such as `V(in)`, or `ddt(V(in))`, on the left of `==`
 
-error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
+error[VA0637]: this branch takes no contribution: it is assigned indirectly (LRM 5.6.7.2)
   --> tests/sema/indirect.va:13:5
    |
 12 |     V(p, n) : V(c) == V(p, n);
    |     ------------------------ the indirect assignment
-13 |     I(p, n) <+ 1u;                            //~ ERROR VA0306
-   |     ^^^^^^^^^^^^^ this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)
+13 |     I(p, n) <+ 1u;                            //~ ERROR VA0637
+   |     ^^^^^^^^^^^^^
 

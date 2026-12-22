@@ -5,5 +5,15 @@ module m;
   r = 12ohm;          //~ ERROR VA0004
   s = "never closed;  //~ ERROR VA0002
   t = 1e;             //~ ERROR VA0004
+  // LRM 2.6.2: the six invalid real numbers, one error each.
+  u = .12;          //~ ERROR VA0004
+  u = 9.;           //~ ERROR VA0004
+  u = 4.E3;         //~ ERROR VA0004
+  u = .2e-7;        //~ ERROR VA0004
+  u = .1p;          //~ ERROR VA0004
+  u = 34.M;         //~ ERROR VA0004
+  v = 12'dz1;         //~ ERROR VA0004
+  w = 4'b0012;        //~ ERROR VA0004
+  .p(a), g[0].h, 1.5  // points that are fine
 endmodule
 /* this comment runs to the end of the file  //~ ERROR VA0003

@@ -18,12 +18,19 @@ namespace vams {
 static bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
 NumberScan scanNumber(const char* p) {
-  NumberScan r{p, false, true};
+  NumberScan r{p, false, *p != '.'};   // `.5` has no digit before its point
   while (isDigit(*p) || *p == '_') ++p;
   if (*p == '.' && isDigit(p[1])) {
     r.isReal = true;
     ++p;
     while (isDigit(*p) || *p == '_') ++p;
+  } else if (*p == '.') {   // 9.  4.E3  34.M: a digit on each side of the point (LRM 2.6.2, IEEE 1364 3.5.2)
+    r.isReal = true;
+    r.ok = false;
+    ++p;
+    while (isIdentChar(*p)) ++p;
+    r.end = p;
+    return r;
   }
   if ((*p == 'e' || *p == 'E') && (isDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && isDigit(p[2])))) {
     r.isReal = true;
@@ -257,7 +264,10 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
           continue;
         }
-        if (kw == TokenKind::KwTable) {
+        const char* afterTable = p;   // `real table;` is a misused keyword: a state table does not start with `;`
+        if (kw == TokenKind::KwTable) [[unlikely]]
+          while (afterTable < end && (*afterTable == ' ' || *afterTable == '\t')) ++afterTable;
+        if (kw == TokenKind::KwTable && *afterTable != ';') {
           inUdpTable = true;
           if (!whole) {
             st.givenUp = true;
@@ -285,6 +295,16 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
           continue;
         }
+        if (count > 0 && start > base && start[-1] == '.' && offsets[count - 1] + 1 == static_cast<size_t>(start - base)) [[unlikely]] {
+          // `.2e-7`: one malformed number, not a point and a number (LRM 2.6.2)
+          --start;
+          --count;
+          p = scanNumber(start).end;
+          diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
+              .label("no digit before the decimal point").help("write `0" + std::string(start, static_cast<size_t>(p - start)) + "`");
+          add(TokenKind::RealLiteral, start);
+          continue;
+        }
         // Most numbers are a few digits and nothing else.
         if (const char* q = identEnd(p); *q != '.' && q - p <= 8 && allDigits(p, static_cast<size_t>(q - p))) {
           p = q;
@@ -296,7 +316,7 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         if (!n.ok) [[unlikely]]
           diags.report(DiagId::LexBadNumber, range(start, p))
               .arg(std::string_view(start, static_cast<size_t>(p - start)))
-              .label("not a valid number")
+              .label(n.isReal && std::string_view(start, static_cast<size_t>(p - start)).find('.') != std::string_view::npos ? "a decimal point needs a digit on each side" : "not a valid number")
               .help("a number is digits, an optional fraction and exponent, and an optional scale factor "
                     "(T G M K k m u n p f a), e.g. `4.7k` or `1e-12`");
         add(n.isReal ? TokenKind::RealLiteral : TokenKind::IntLiteral, start);
@@ -372,8 +392,10 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
             if (kCharClass[static_cast<uint8_t>(*p)] == CC_Digit) {
               NumberScan tail = scanNumber(p);
               p = tail.end;
-              if (!tail.ok) diags.report(DiagId::LexBadNumber, range(rest, p)).arg(std::string_view(rest, static_cast<size_t>(p - rest))).label("not a valid number");
-              add(tail.isReal ? TokenKind::RealLiteral : TokenKind::IntLiteral, rest);
+              // `'dz1`, `'b12`: no digit follows a number but its own (IEEE 1364 3.5.1).
+              diags.report(DiagId::LexBadNumber, range(start, p)).arg(std::string_view(start, static_cast<size_t>(p - start)))
+                  .label(start[1] == 'd' || start[1] == 'D' || start[2] == 'd' || start[2] == 'D' ? "a decimal number is digits, or one x or z digit" : "a digit that the base does not have");
+              continue;
             } else {
               p = identEnd(p);
               add(keywordAt(rest, static_cast<size_t>(p - rest)), rest);

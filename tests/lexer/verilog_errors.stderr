@@ -14,13 +14,11 @@ error[VA0004]: malformed number literal `'b`
   |
   = help: write the digits after the base, e.g. `4'b1010` or `'hFF`
 
-error[VA0201]: expected `;`, found number `2`
- --> tests/lexer/verilog_errors.v:9:13
+error[VA0004]: malformed number literal `'b12`
+ --> tests/lexer/verilog_errors.v:9:10
   |
-9 |     a = 4'b12;          //~ ERROR VA0201
-  |             ^ expected `;` here
-  |
-  = help: fix-it: insert `;` at 9:13
+9 |     a = 4'b12;          //~ ERROR VA0004
+  |          ^^^^ a digit that the base does not have
 
 error[VA0207]: a scale factor (`k`) on a number is not part of Verilog
   --> tests/lexer/verilog_errors.v:10:9

@@ -1,0 +1,45 @@
+//@ stage: sema
+// The rules on declaring and calling analog functions (LRM 4.7.1, 4.7.3), and the system
+// functions an analog block does not have (LRM 9.2, 9.22).
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  real y;
+  analog function real no_argument;      //~ ERROR VA0638
+    real x;
+    no_argument = 1.0;
+  endfunction
+  analog function real itself;
+    input x;
+    real x;
+    itself = x > 0.0 ? itself(x - 1.0) : 0.0;   //~ ERROR VA0638
+  endfunction
+  analog function real first;
+    input x;
+    real x;
+    first = second(x);
+  endfunction
+  analog function real second;
+    input x;
+    real x;
+    second = third(x);
+  endfunction
+  analog function real third;
+    input x;
+    real x;
+    third = first(x);                    //~ ERROR VA0638
+  endfunction
+  analog begin
+    y = $signed(3);                      //~ ERROR VA0318
+    y = $driver_count(p);                //~ ERROR VA0318
+    y = $receiver_count(p);              //~ ERROR VA0318
+    I(p, n) <+ y;
+  end
+endmodule
+module child(); electrical a; analog V(a) <+ 1.0; endmodule
+module parent(p);
+  inout p; electrical p;
+  child c1;                              //~ ERROR VA0813
+  analog I(p) <+ V(p);
+endmodule

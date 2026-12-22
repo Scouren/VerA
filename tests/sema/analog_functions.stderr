@@ -28,11 +28,11 @@ error[VA0614]: an analog function cannot use analog operator `ddt`
 21 |       bad = ddt(x);                   //~ ERROR VA0614
    |             ^^^ not allowed in the body of an analog function
 
-error[VA0614]: an analog function cannot use function `bad`
+error[VA0638]: invalid analog function `bad`: it calls itself
   --> tests/sema/analog_functions.va:22:13
    |
-22 |       bad = bad(x);                   //~ ERROR VA0614
-   |             ^^^ an analog function cannot call itself
+22 |       bad = bad(x);                   //~ ERROR VA0638
+   |             ^^^ a recursive call (LRM 4.7.3)
 
 error[VA0614]: an analog function cannot use an event control `@`
   --> tests/sema/analog_functions.va:23:7

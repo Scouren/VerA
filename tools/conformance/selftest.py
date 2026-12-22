@@ -167,6 +167,25 @@ SUITE = {
     "netlist/op/deck.expected.json": ("{}\n", None),
     "netlist/op/model.va": ("// loaded by the deck; no directive\n", None),
 }
+# docs/conformance/reasons.tsv for the synthetic suite: (expect, twin) of the fixtures that no
+# twin of the suite settles. The fake compiler reports VA0201 on line 1 in the mode `reject`.
+MEND = '[[2, "fake: reject", "fake: accept"]]'
+OURS = "//! reject E1\n// fake: reject\n"
+REASONS = {
+    "ours_right": ("VA0201@1", MEND, OURS, "pass"),
+    "ours_wrong_code": ("VA0301@1", MEND, OURS, "rejected-unverified"),
+    "ours_wrong_line": ("VA0201@2", MEND, OURS, "rejected-unverified"),
+    "ours_second_error_missing": ("VA0201@1 VA0201@2", MEND, OURS, "rejected-unverified"),
+    "ours_twin_refused": ("VA0201@1", '[[1, "E1", "E2"]]', OURS, "rejected-unverified"),
+    "ours_edit_no_match": ("VA0201@1", '[[2, "no such text", ""]]', OURS, "rejected-unverified"),
+    "ours_edit_twice": ("VA0201@1", '[[2, "e", ""]]', OURS, "rejected-unverified"),
+    "ours_whole_line": ("VA0201@1", '[[2, null, ""]]', OURS, "pass"),
+    "ours_twin_runs": ("VA0201@1", MEND, OURS + "`CHECK(1)\n// fake-run: ok\n", "pass"),
+    "ours_twin_run_fails": ("VA0201@1", MEND, OURS + "`CHECK(1)\n// fake-run: ok0\n", "rejected-unverified"),
+    "ours_accepted": ("VA0201@1", MEND, "//! reject E1\n// fake: accept\n", "fail"),
+    "ours_has_a_twin": ("VA0301@1", MEND, OURS + "//! neighbour legal_run.va\n", "pass"),
+}
+SUITE.update({"verilog-a/ch01/%s.va" % k: (v[2], v[3]) for k, v in REASONS.items()})
 OUTSIDE = "//! lrm 1.1\n//! bias V(a) = 1\n"       # a legal file outside tests/: never a twin
 
 
@@ -188,8 +207,13 @@ def main():
             f.write(FAKE)
         os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
         tsv = os.path.join(tmp, "out.tsv")
+        reasons = os.path.join(tmp, "reasons.tsv")
+        with open(reasons, "w") as f:
+            f.write("path\tclause\trule\texpect\ttwin\n")
+            for k, v in REASONS.items():
+                f.write("verilog-a/ch01/%s.va\tLRM 1.2\ta rule\t%s\t%s\n" % (k, v[0], v[1]))
         base = [sys.executable, os.path.join(HERE, "run.py"), "--vamsc", fake, "--suite", suite,
-                "--timeout", "3", "--jobs", "4", "--quiet"]
+                "--reasons", reasons, "--timeout", "3", "--jobs", "4", "--quiet"]
         p = subprocess.run(base + ["--tsv", tsv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if p.returncode != 0:
             print("selftest: run.py exited %d\n%s" % (p.returncode, p.stderr))
@@ -221,11 +245,28 @@ def main():
                   ("exit 77" in got.get("verilog-a/ch02/run_skipped.va", {}).get("detail", ""), "a skipped run is named"),
                   ("in the run" in got.get("verilog-a/ch02/run_crash.va", {}).get("detail", ""), "a crash in the run says so"),
                   (got.get("verilog-a/ch01/bad_notimpl_rejected.va", {}).get("detail", "").startswith("refused as not implemented"),
-                   "a not-implemented refusal is named")]
+                   "a not-implemented refusal is named"),
+                  (got.get("verilog-a/ch01/ours_right.va", {}).get("detail", "").startswith("reason checked by our table"),
+                   "a pass by our table says so"),
+                  (got.get("verilog-a/ch01/ours_has_a_twin.va", {}).get("detail", "") == "legal twin legal_run.va compiles",
+                   "a twin of the suite goes before our table"),
+                  (p.stdout.count("Of the passes, 3 are refusals") == 1, "passes by our table are counted apart")]
         for ok, what in checks:
             if not ok:
                 bad += 1
                 print("BAD  " + what)
+        # Without the table those refusals are unverified; a malformed table is an error.
+        p = subprocess.run(base + ["--no-reasons", "--filter", "ours_right", "--tsv", tsv + ".none"], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True)
+        if [r["verdict"] for r in read_tsv(tsv + ".none")] != ["rejected-unverified"]:
+            bad += 1
+            print("BAD  --no-reasons")
+        with open(reasons + ".bad", "w") as f:
+            f.write("path\tclause\trule\texpect\ttwin\nx.va\tLRM 1\ta rule\tVA0201\t[]\n")
+        p = subprocess.run(base + ["--reasons", reasons + ".bad"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if p.returncode == 0 or "bad row" not in p.stderr:
+            bad += 1
+            print("BAD  a malformed table of reasons was accepted")
         # --filter runs a subset and still finds the twin outside it; --compare sees no change in it.
         p = subprocess.run(base + ["--filter", "bad_rejected", "--compare", tsv], stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True)

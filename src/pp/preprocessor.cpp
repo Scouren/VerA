@@ -405,6 +405,14 @@ class Preprocessor {
         std::string_view quoted = textAt(s.loc(i + 1), TokenKind::StringLiteral);
         std::string name(quoted.substr(1, quoted.size() >= 2 && quoted.back() == '"' ? quoted.size() - 2 : quoted.size() - 1));
         DiagSpan nameSpan = spanOf(s.loc(i + 1), TokenKind::StringLiteral);
+        if (name.empty()) {   // the name of a file, not no name (IEEE 1364 19.5)
+          diags_.report(DiagId::PpExpected, nameSpan).arg("the name of a file").arg(dirName).label("this string is empty");
+          return eol;
+        }
+        if (eol > i + 1) {   // "Only white space or a comment may appear on the same line" (IEEE 1364 19.5)
+          diags_.report(DiagId::PpDirectiveRule, spanOf(s.loc(i + 2), s.kinds[i + 2])).arg(dirName).arg("only white space or a comment follows the file name on its line (IEEE 1364-2005 19.5)");
+          return eol;
+        }
         if (depth + 1 > kMaxIncludeDepth) {
           diags_.report(DiagId::PpIncludeDepth, nameSpan).arg(static_cast<long long>(kMaxIncludeDepth)).label("this include is nested too deeply").note("a file that includes itself, directly or through others, causes this");
           return i + 1;
@@ -827,7 +835,9 @@ class Preprocessor {
       }
       if (j >= s.n || s.kinds[j] != TokenKind::RParen) {
         diags_.report(DiagId::PpExpected, callSpan).arg("`)` to close the argument list").arg(name).label("argument list starts here");
-        return s.n - 1;
+        // Resume at the end of the statement: the rest of the source is not the argument.
+        for (last = i + 2; last + 1 < s.n && s.kinds[last] != TokenKind::Semi && s.kinds[last] != TokenKind::Eof;) ++last;
+        return last > i ? last - 1 : i;
       }
       last = j;
       if (def.params.empty() && args.size() == 1 && args[0].empty()) args.clear();   // `F()

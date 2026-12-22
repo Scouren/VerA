@@ -4,11 +4,11 @@ error[VA0635]: `exp` is a keyword of Verilog-A and Verilog-AMS (Annex B) and can
 10 |   real exp;                                    //~ ERROR VA0635
    |        ^^^ a reserved word
 
-error[VA0614]: an analog function cannot use the untyped formal `a`
+error[VA0638]: invalid analog function `f`: its argument `a` has no type
   --> tests/sema/legality_m8.va:11:24
    |
-11 |   analog function real f;                     //~ ERROR VA0614
-   |                        ^ declare it `real` or `integer`
+11 |   analog function real f;                     //~ ERROR VA0638
+   |                        ^ declare it `real` or `integer` (LRM 4.7.1)
 
 error[VA0622]: argument `type` of `$fopen` must be one of table 9-24 ("r", "w", "a", "r+", ...)
   --> tests/sema/legality_m8.va:16:26
@@ -78,11 +78,11 @@ error[VA0318]: a null statement (`;`) is not allowed in a block
 27 |     ;                                          //~ ERROR VA0318
    |     ^ only an `if` arm or a case item may be empty
 
-error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
+error[VA0637]: this branch takes no contribution: both of its terminals are `p` (LRM 3.12)
   --> tests/sema/legality_m8.va:28:5
    |
-28 |     I(p, p) <+ 1m;                             //~ ERROR VA0306
-   |     ^^^^^^ both terminals of this branch are `p`
+28 |     I(p, p) <+ 1m;                             //~ ERROR VA0637
+   |     ^^^^^^
    |
-   = note: a branch connects two different nets (LRM 3.12)
+   = note: a branch connects two different nets
 

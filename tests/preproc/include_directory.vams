@@ -1,7 +1,7 @@
 //@ check: ui
 //@ stage: pp
-// An include that names a directory (here: the empty path, which resolves to an
-// include directory itself) is reported like any other file that cannot be read.
+// An include that names a directory (`.`: an include directory itself) is reported like any other file that cannot be read.
 // Found by the fuzzer: the file loader used to ask a directory for its size.
-`include ""   //~ ERROR VA0105
+`include "."   //~ ERROR VA0105
+`include ""    //~ ERROR VA0102
 module m; endmodule

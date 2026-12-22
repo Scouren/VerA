@@ -337,6 +337,42 @@ uint32_t Elaborator::addItem(Item::Kind k, uint32_t scope, uint32_t node, uint32
   return id;
 }
 
+// Every module is instantiated: some module instantiates itself, directly or through others.
+// Reports the instance that closes the first such cycle.
+bool Elaborator::reportInstanceCycle() {
+  std::vector<uint32_t> modules;                       // in source order
+  std::unordered_map<uint32_t, std::vector<uint32_t>> instances;   // module name -> its instance nodes
+  for (uint32_t child : ast.list(NodeId(0)))
+    if (kind(unwrap(child)) == NodeKind::Module) modules.push_back(unwrap(child));
+  size_t at = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> byToken;   // (token, instance node)
+  for (uint32_t i = 1; i < ast.size(); ++i)
+    if (kind(i) == NodeKind::Instance) byToken.emplace_back(ast.mainToken(NodeId(i)), i);
+  std::sort(byToken.begin(), byToken.end());
+  for (uint32_t m : modules)
+    for (; at < byToken.size() && byToken[at].first <= ast.lastToken(NodeId(m)); ++at)
+      if (byToken[at].first >= ast.firstToken(NodeId(m))) instances[tokSym(ast.mainToken(NodeId(m))).v].push_back(byToken[at].second);
+  std::unordered_map<uint32_t, int> state;             // 1: on the path, 2: done
+  auto visit = [&](auto&& self, uint32_t name) -> uint32_t {
+    state[name] = 1;
+    for (uint32_t inst : instances[name]) {
+      uint32_t of = tokSym(ast.mainToken(NodeId(inst))).v;
+      if (state[of] == 1) return inst;
+      if (state[of] == 0)
+        if (uint32_t found = self(self, of)) return found;
+    }
+    state[name] = 2;
+    return 0;
+  };
+  for (uint32_t m : modules)
+    if (uint32_t name = tokSym(ast.mainToken(NodeId(m))).v; state[name] == 0)
+      if (uint32_t inst = visit(visit, name)) {
+        err(DiagId::ElabRecursiveInstance, inst).arg(tokText(ast.mainToken(NodeId(inst)))).label("and no module is a top-level module: every one is instantiated (IEEE 1364-2005 12.1.1)");
+        return true;
+      }
+  return false;
+}
+
 bool Elaborator::elaborate() {
   collectDefinitions();
   newScope(ScopeKind::Root, Symbol(0), kNone32, 0);
@@ -392,7 +428,7 @@ bool Elaborator::elaborate() {
       sink().report(DiagId::ElabNoTop);
       return !diags.hasErrors();
     }
-    if (!diags.hasErrors())
+    if (!diags.hasErrors() && !(elabOptions.top.empty() && reportInstanceCycle()))
       sink().report(DiagId::DigInstanceRule).arg("<design>").arg(elabOptions.top.empty() ? "no module is a top-level module: every module is instantiated (IEEE 1364-2005 12.1.1)"
                                                                                            : "no module or configuration is named `" + elabOptions.top + "`");
     return false;
@@ -989,6 +1025,12 @@ bool Elaborator::evalRange(uint32_t scope, uint32_t rangeNode, Dim& out) {
   return true;
 }
 
+std::string_view Elaborator::firstDeclared(uint32_t decl) const {
+  for (uint32_t c : ast.list(NodeId(decl)))
+    if (kind(c) == NodeKind::Ident || kind(c) == NodeKind::Declarator) return tokText(ast.mainToken(NodeId(c)));
+  return tokText(ast.mainToken(NodeId(decl)));
+}
+
 void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
   NodeKind k = kind(node);
   TK main = tokKind(ast.mainToken(NodeId(node)));
@@ -1051,7 +1093,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           vectoredNode = c;
         } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
           if (portDecl && proto.dir != PortDir::Output && scopes[scope].routine == kNone32)
-            err(DiagId::DigPortRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("an input or inout port is a net: only an output port can be declared `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` (IEEE 1364-2005 12.3.3, A.2.1.2)");
+            err(DiagId::DigPortRule, c).arg(firstDeclared(node)).arg("an input or inout port is a net: only an output port can be declared `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` (IEEE 1364-2005 12.3.3, A.2.1.2)");
           bool sgn = proto.isSigned;
           setVarType(proto, m);
           if (m == TK::KwReg) proto.isSigned = sgn;
@@ -1419,7 +1461,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
       else if (m == TK::KwAnalog) routines[rid].analog = true;   // Verilog-AMS analog function
       else if (m == TK::KwSigned) result.isSigned = true;
       else if (m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) setVarType(result, m);
-      else if (m != TK::KwUnsigned) err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
+      else if (m != TK::KwUnsigned && !routines[rid].analog) err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
     } else if (kind(c) == NodeKind::Range) {
       if (evalRange(scope, c, result.range)) result.hasRange = true, result.width = result.range.size();
     }
@@ -1460,7 +1502,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
             o.typeDecl = typed;   // `input a; reg [3:0] a;` may still complete it; `input real a; integer a;` may not
             routines[rid].ports.push_back(it->second.id);
             routines[rid].portDirs.push_back(dir);
-            if (rk == RoutineKind::Function && dir != PortDir::Input)
+            if (rk == RoutineKind::Function && dir != PortDir::Input && !routines[rid].analog)   // an analog function has them (LRM 4.7.2.3)
               err(DiagId::DigNotAllowed, n).arg("an `output` or `inout` argument").arg("in a function (IEEE 1364-2005 10.4.4)");
           }
         (void)before;
@@ -1479,7 +1521,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
     }
   }
   if (!children.empty()) predeclareBlocks(rs, children.back());
-  if (rk == RoutineKind::Function && routines[rid].ports.empty())
+  if (rk == RoutineKind::Function && routines[rid].ports.empty() && !routines[rid].analog)   // an analog one: VA0638, sema
     errTok(DiagId::DigBadCall, nameTok).arg(symText(name)).arg("a function needs at least one input (IEEE 1364-2005 10.4.1)");
 }
 

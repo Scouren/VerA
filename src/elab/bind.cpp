@@ -689,7 +689,11 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
       uint32_t an = unwrap(args[k]);
       if (kind(an) == NodeKind::StringLit) {
         std::string_view t = tokText(ast.mainToken(NodeId(an)));
-        if (k + 1 != args.size() || (t != "\"global\"" && t != "\"instance\"")) ok = false;
+        if (k + 1 == args.size() && t != "\"global\"" && t != "\"instance\"") {   // LRM 9.13.1, 9.13.2: type_string
+          err(DiagId::SemaOperatorArgValue, an).arg(name).arg("type_string").arg("shall be \"global\" or \"instance\" (LRM 9.13.2)");
+          return errorExpr(node);
+        }
+        if (k + 1 != args.size()) ok = false;
         continue;
       }
       Value v;

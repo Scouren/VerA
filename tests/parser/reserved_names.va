@@ -1,0 +1,13 @@
+//@ stage: parse
+// Each reserved word (LRM Annex B) that names a variable is an error on its own line: a
+// keyword of the grammar (VA0201) opens or closes nothing there, and a function or operator
+// name (VA0635) is found although sema does not run after a syntax error.
+module m;
+  real cos;         //~ ERROR VA0635
+  real endcase;     //~ ERROR VA0201
+  real table;       //~ ERROR VA0201
+  real tan, x;      //~ ERROR VA0635
+  real endmodule;   //~ ERROR VA0201
+  real wreal;       //~ ERROR VA0635
+  real \cos ;
+endmodule

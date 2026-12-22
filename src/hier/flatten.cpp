@@ -676,6 +676,11 @@ class Flattener {
     }
   }
   void replaceToken(uint32_t tok, Emit what) { replace(tok, tok, tok, what); }
+  bool inFunction(uint32_t scope) const {
+    for (; scope != kNone32; scope = d.scopes[scope].parent)
+      if (d.scopes[scope].kind == elab::ScopeKind::Function) return true;
+    return false;
+  }
   void resolveIdent(uint32_t scope, uint32_t tok) {
     uint32_t found = kNone32;
     Symbol s = el.tokSym(tok);
@@ -690,7 +695,8 @@ class Flattener {
         }
     checkBehaviouralNet(e, tok);
     if (e.kind == elab::Entity::Genvar && !liveGenvars_.count(e.id)) {
-      sink().report(DiagId::HierRule, DiagSpan::token(tok)).arg("the genvar `" + std::string(c.strings.str(s)) + "` is used outside a loop that has it as its index (LRM 6.6)");
+      if (inFunction(scope)) sink().report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("genvar").arg(c.strings.str(s)).label("an analog function reads its own variables and arguments, and parameters (LRM 4.7.1)");
+      else sink().report(DiagId::HierRule, DiagSpan::token(tok)).arg("the genvar `" + std::string(c.strings.str(s)) + "` is used outside a loop that has it as its index (LRM 6.6)");
       failed_ = true;
     }
     replaceToken(tok, entityEmitter(e, found, s));

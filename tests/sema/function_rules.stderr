@@ -1,0 +1,42 @@
+error[VA0638]: invalid analog function `no_argument`: it has no formal argument
+ --> tests/sema/function_rules.va:9:24
+  |
+9 |   analog function real no_argument;      //~ ERROR VA0638
+  |                        ^^^^^^^^^^^ declare at least one, with its direction (LRM 4.7.1)
+
+error[VA0638]: invalid analog function `itself`: it calls itself
+  --> tests/sema/function_rules.va:16:24
+   |
+16 |     itself = x > 0.0 ? itself(x - 1.0) : 0.0;   //~ ERROR VA0638
+   |                        ^^^^^^ a recursive call (LRM 4.7.3)
+
+error[VA0638]: invalid analog function `first`: it calls itself through `second`, `third`
+  --> tests/sema/function_rules.va:31:13
+   |
+31 |     third = first(x);                    //~ ERROR VA0638
+   |             ^^^^^ a recursive call (LRM 4.7.3)
+
+error[VA0318]: the digital system function `$signed` is not allowed in an analog block
+  --> tests/sema/function_rules.va:34:9
+   |
+34 |     y = $signed(3);                      //~ ERROR VA0318
+   |         ^^^^^^^ available in the digital context only (LRM 9.2)
+
+error[VA0318]: the driver access function `$driver_count` is not allowed in an analog block
+  --> tests/sema/function_rules.va:35:9
+   |
+35 |     y = $driver_count(p);                //~ ERROR VA0318
+   |         ^^^^^^^^^^^^^ only a connect module calls it, in its digital context (LRM 9.22)
+
+error[VA0318]: the driver access function `$receiver_count` is not allowed in an analog block
+  --> tests/sema/function_rules.va:36:9
+   |
+36 |     y = $receiver_count(p);              //~ ERROR VA0318
+   |         ^^^^^^^^^^^^^^^ only a connect module calls it, in its digital context (LRM 9.22)
+
+error[VA0813]: instance `c1`: the port connections are missing: `child` is a module, and an instance needs `()` even when it connects nothing (LRM A.4.1)
+  --> tests/sema/function_rules.va:43:9
+   |
+43 |   child c1;                              //~ ERROR VA0813
+   |         ^^ no `(` after this name
+

@@ -101,6 +101,8 @@ DIAG(SemaConcat,                "VA0633", Error,   "sema",  "", "invalid concate
 DIAG(SemaTableModel,            "VA0634", Error,   "sema",  "", "invalid `$table_model` call: {0}")
 DIAG(SemaReservedName,          "VA0635", Error,   "sema",  "", "`{0}` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared")
 DIAG(SemaUnregisteredSystf,     "VA0636", Warning, "sema",  "unregistered-systf", "no VPI application registered the analog system {0} `{1}`")
+DIAG(SemaContribRule,           "VA0637", Error,   "sema",  "", "this branch takes no contribution: {0}")
+DIAG(SemaFunctionRule,          "VA0638", Error,   "sema",  "", "invalid analog function `{0}`: {1}")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")

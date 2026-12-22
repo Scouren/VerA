@@ -99,7 +99,10 @@ class Parser {
     const TokenInfo& ti = info(k);
     return ti.spelling.empty() ? "an " + std::string(ti.description) : "`" + std::string(ti.spelling) + "`";
   }
-  DiagSink::Builder error(DiagId id, uint32_t tok) { return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok)); }
+  DiagSink::Builder error(DiagId id, uint32_t tok) {
+    errorTok_ = tok;
+    return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok));
+  }
   // "expected <what>, found <the current token>" (VA0201).
   void expected(const char* what) { error(DiagId::ParseExpectedToken, pos_).arg(what).arg(describe(pos_)); }
   // Consumes `k` or reports. A missing `;` is reported just after the previous token
@@ -223,6 +226,7 @@ class Parser {
   uint32_t depth_ = 0;
   uint32_t depthLimit_ = maxDepth();   // read once: maxDepth() is a thread_local with a guard
   uint32_t attrDepth_ = 0;   // inside an attribute value (3.8: attribute instances do not nest)
+  uint32_t errorTok_ = kNone32;   // the token of the last error
   bool muted_ = false;
   bool inDefparamTarget_ = false;   // `defparam u.$xposition = ...` (LRM 6.3.6): a system parameter after the last dot
   bool languageReported_ = false;   // the current module item already got a VA0207

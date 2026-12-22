@@ -94,7 +94,7 @@ class ObjectCache {
     std::atomic<uint64_t> hits{0}, misses{0};
   };
   std::array<Counter, static_cast<size_t>(Kind::Count_)> count_;
-  std::atomic<uint64_t> readBytes_{0}, writtenBytes_{0}, damaged_{0}, serial_{0};
+  std::atomic<uint64_t> readBytes_{0}, writtenBytes_{0}, damaged_{0};
   mutable std::mutex mismatchLock_;
   std::vector<std::string> mismatches_;
 };

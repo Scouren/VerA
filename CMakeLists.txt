@@ -339,8 +339,8 @@ if(UNITTEST_SOURCES)
   vams_pch(vamsc-unittests)
   target_link_libraries(vamsc-unittests PRIVATE vams)
   # the device-contract tests build libraries and drive them with the C host
-  add_dependencies(vamsc-unittests vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
-  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host")
+  add_dependencies(vamsc-unittests vamsc vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
+  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
 endif()
 
 # Fuzzing: the same entry point is built twice. `vamsc-fuzz-smoke` drives it with a

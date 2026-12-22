@@ -204,7 +204,8 @@ bool ObjectCache::get(Kind kind, const Hash256& key, std::vector<std::string>& b
 }
 
 bool ObjectCache::writeFile(const fs::path& to, std::string_view bytes) {
-  fs::path tmp = root_ / "tmp" / std::format("{}.{}", getpid(), serial_++);
+  static std::atomic<uint64_t> serial{0};   // of the process: it may have several caches open
+  fs::path tmp = root_ / "tmp" / std::format("{}.{}", getpid(), serial++);
   int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (fd < 0 && errno == EEXIST) {   // a file a crashed process of the same id left
     ::unlink(tmp.c_str());

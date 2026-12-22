@@ -90,9 +90,11 @@ std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const Strin
       if (begin.size() < count && seen * count >= total * begin.size()) begin.push_back(i + 1);
     }
   } else {
+    const char* sized = std::getenv("VAMSC_UNIT_SIZE");   // measurement switch
+    const size_t unit = sized ? std::max<size_t>(std::strtoull(sized, nullptr, 10), 1) : kUnitSize;
     for (size_t i = 0, filled = 0; i + 1 < models.size(); ++i) {
       filled += size(models[i]);
-      if (size(models[i + 1]) >= kUnitSize || filled >= 2 * kUnitSize || be::boundaryAfter(strings.str(models[i].name()), size(models[i]), kUnitSize)) {
+      if (size(models[i + 1]) >= unit || filled >= 3 * unit || be::boundaryAfter(strings.str(models[i].name()), size(models[i]), unit)) {
         begin.push_back(i + 1);
         filled = 0;
       }

@@ -29,7 +29,6 @@
 typedef const char* text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
 
 static vams_dev_layout layout_of(const vams_model* m) {
-  if (m->abi_version >= 16u && m->dev_layout) return *m->dev_layout;
   vams_dev_counts c = vams_dev_counts_of(m);
   return vams_dev_layout_of(&c);
 }
@@ -495,7 +494,7 @@ static uint32_t instance_rebind(void* inst, const void* card, char* report, uint
 static void collapse(const void* inst, uint32_t* target) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   const vams_model* m = d->m;
-  const uint8_t* collapsed = CAT(uint8_t, inst, inst_layout(d).inst_collapsed);
+  const uint8_t* collapsed = CAT(uint8_t, inst, layout_of(m).inst_collapsed);
   for (uint32_t i = 0; i < m->num_nodes; ++i) target[i] = i;
   for (uint32_t k = 0; k < m->num_collapsible; ++k) {
     if (!collapsed[k]) continue;
@@ -538,9 +537,8 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   s->analysis = sim.kind;
   s->iteration = (int32_t)sim.iteration;
   vams_env* e = &d->env;
-  if (d->ctx && d->where_new) {
+  if (d->ctx) {
     vams_str at = {d->report_at, strlen(d->report_at)}, name = {d->analysis_name, strlen(d->analysis_name)};
-    d->where_new = 0;
     vams_ctx_set_report_at(d->ctx, at);
     vams_ctx_set_analysis_name(d->ctx, name);
   }
@@ -550,10 +548,8 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   e->limited = 0;
   e->retry_at = NAN;
   e->breakpoint = INFINITY;
-  if (m->num_limits) { /* else they are 0 from the start, and nothing writes them */
-    memset(e->lim_rhs, 0, 8u * m->num_nodes);
-    memset(e->lim_rhs_q, 0, 8u * m->num_nodes);
-  }
+  memset(e->lim_rhs, 0, 8u * m->num_nodes);
+  memset(e->lim_rhs_q, 0, 8u * m->num_nodes);
   /* without limiting, every site keeps its access: lim_next is what the kernel writes */
   const double* row = AT(double, d, l.inst_row);
   const double* cache = AT(double, d, l.inst_cache);
@@ -627,9 +623,8 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   s->analysis = sim.kind;
   s->iteration = (int32_t)sim.iteration;
   vams_env* e = d->ctx ? &d->env : NULL;   /* a model without the run-time library: none (domain checks: the scratch env) */
-  if (d->ctx && d->where_new) {
+  if (d->ctx) {
     vams_str at = {d->report_at, strlen(d->report_at)}, name = {d->analysis_name, strlen(d->analysis_name)};
-    d->where_new = 0;
     vams_ctx_set_report_at(d->ctx, at);
     vams_ctx_set_analysis_name(d->ctx, name);
     e->index_name = NULL;
@@ -802,7 +797,7 @@ static void ac_stim(const void* inst, double* mag_phase) {
 }
 static void op_vars(const void* inst, double* values) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
-  memcpy(values, CAT(double, inst, inst_layout(d).inst_opvars), 8u * d->m->num_opvars);
+  memcpy(values, CAT(double, inst, layout_of(d->m).inst_opvars), 8u * d->m->num_opvars);
 }
 /* The entries whose value does not depend on the unknowns: one evaluation at x = 0. */
 static void const_jacobian(const void* inst, double* JR, double* JQ) {
@@ -844,7 +839,6 @@ static void set_where(void* inst, const char* report_at, const char* analysis_na
   vams_dev_instance* d = (vams_dev_instance*)inst;
   snprintf(d->report_at, sizeof d->report_at, "%s", report_at ? report_at : "");
   snprintf(d->analysis_name, sizeof d->analysis_name, "%s", analysis_name ? analysis_name : "");
-  d->where_new = 1;
 }
 static const char* eval_text(const void* inst, uint32_t what, uint32_t index, uint32_t* length) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;

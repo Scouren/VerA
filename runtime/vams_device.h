@@ -76,9 +76,7 @@ typedef struct vams_dev_instance {
   vams_step step;
   vams_env env;
   char failure[320];             /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */
-  char report_at[156];           /* set_where (ABI 8), and analysis_name */
-  uint32_t where_new;            /* the context has not heard of them yet */
-  char analysis_name[96];
+  char report_at[160], analysis_name[96]; /* set_where (ABI 8) */
 } vams_dev_instance;
 
 typedef struct vams_dev_card {
@@ -107,8 +105,6 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   return c;
 }
 
-/* What every function asks at every call is in the descriptor (vams_model.dev_layout); this is how the
- * compiler, or a descriptor older than ABI 16, comes by it. */
 static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   vams_dev_layout l;
   uint32_t at = (uint32_t)((sizeof(vams_dev_card) + 15u) & ~(size_t)15u);

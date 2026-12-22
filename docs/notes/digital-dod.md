@@ -92,3 +92,30 @@ loops, benches that read or drive every cycle, watchers, pokes) and compares the
 
 `vamsc-bench --source dig-<kind>:N:CYCLES` prints the benchmark designs; `dig-obs-<kind>` reads the output
 every cycle and `dig-drv-<kind>` also drives an input.
+
+## Where a deviation could hide
+
+No difference is known. What the checks do not cover:
+
+* The fuzzer compares a program with `--run`, and both use the static schedule: an error in
+  `buildPlan` against IEEE 1364 shows only in the conformance suite, or against `VAMSC_DIG_PLAN=0`,
+  which the fuzzer does not run.
+* Its designs have one clock, synchronous and asynchronous resets, and both edges. Several
+  unrelated clocks, gated clocks, wide (over 64-bit) values, reals and hierarchical writes in
+  the middle of a cycle are hardly covered.
+* Every difference it found lay where two groups run at one time while a bench or an `always` block writes
+  their inputs with `=` (`netLater`, `fresh`, the shared `uniforms` in `src/dig/cycle.cpp`). Look there first.
+* `--lto`: the LLVM 18 miscompile above is not worked around in code the linker generates.
+* A runaway without delay in an express loop is found by a coarser count, so the statement that the
+  diagnostic names can be another one of the loop.
+
+## Next
+
+1. Fuzz against `VAMSC_DIG_PLAN=0`, with several clocks and gated clocks.
+2. Threads: measure on an idle machine; share the components out too (a heterogeneous design has few
+   tiles each); one-cycle calls of observed benches stay on one thread.
+3. Narrower lanes: one wide value sets the element size of a whole kernel.
+4. Heterogeneous designs (`dig-soc`): adders recognised from gates, small shared components as lanes.
+5. Start-up: `gates:64` spends most of its run reading an 8 MB image; the planner allocates per instance.
+6. The event path that is left (no plan, or refused processes): smaller records, prefetch, resuming
+   waiting threads in batches. None of this has been tried.

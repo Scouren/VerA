@@ -138,14 +138,17 @@ void Sim::bindBehaviour() {
   for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
     if (objects[i].kind != ObjKind::Net || objects[i].net != NetType::Uwire || objDrivers[i].size() < 2) continue;
     std::vector<uint32_t> perBit(size_t(objects[i].width) * objects[i].count, 0);
-    bool twice = false;
+    uint32_t second = kNone32;   // the first driver that meets another one
     for (uint32_t d : objDrivers[i])
       for (uint32_t b = 0; b < drivers[d].width; ++b) {
         size_t at = size_t(drivers[d].elem) * objects[i].width + static_cast<size_t>(drivers[d].lo + b);
-        if (int64_t(drivers[d].lo) + b >= 0 && at < perBit.size()) twice = twice || ++perBit[at] > 1;
+        if (int64_t(drivers[d].lo) + b >= 0 && at < perBit.size()) if (++perBit[at] > 1 && second == kNone32) second = d;
       }
-    if (twice)
-      errTok(DiagId::DigDeclRule, objects[i].declTok).arg(symText(objects[i].name)).arg("a uwire net accepts a single driver (IEEE 1364-2005 4.6.6)");
+    if (second == kNone32) continue;
+    uint32_t where = 0;   // the continuous assignment that drives it
+    for (const ContAssign& a : assigns)
+      if (!a.isPort && std::find(a.drivers.begin(), a.drivers.end(), second) != a.drivers.end()) where = a.node;
+    (where ? err(DiagId::DigDeclRule, where) : errTok(DiagId::DigDeclRule, objects[i].declTok)).arg(symText(objects[i].name)).arg("a uwire net accepts a single driver (IEEE 1364-2005 4.6.5)");
   }
   // Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
   for (uint32_t i = 0; i < objects.size(); ++i) {

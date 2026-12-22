@@ -807,10 +807,10 @@ class Analyzer {
       else if (ast_.kind(cn) != NodeKind::PortDecl && ast_.kind(cn) != NodeKind::Modifier) unimplemented(cn);
     }
     if (m_.functions[fi].args.empty())   // LRM 4.7.1: an analog function has at least one input
-      c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(nameTok)).arg("no formal argument: function").arg(text(nameTok)).label("declare at least one `input`");
+      c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(nameTok)).arg(text(nameTok)).arg("it has no formal argument").label("declare at least one, with its direction (LRM 4.7.1)");
     for (const HFunction::Arg& a : m_.functions[fi].args)
       if (!m_.vars[a.var].node.valid()) {   // LRM 4.7.1: every formal is declared with a type
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(nameTok)).arg("the untyped formal").arg(str(m_.vars[a.var].name)).label("declare it `real` or `integer`");
+        c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(nameTok)).arg(text(nameTok)).arg("its argument `" + str(m_.vars[a.var].name) + "` has no type").label("declare it `real` or `integer` (LRM 4.7.1)");
         m_.vars[a.var].node = n;
       }
     Ctx c;
@@ -2040,6 +2040,16 @@ class Analyzer {
     return true;
   }
 
+  // The name of a port in its direction declaration (`inout p;`), or where the port list has it.
+  DiagSpan directionOf(const HNet& net) const {
+    for (uint32_t item : ast_.list(m_.node)) {
+      NodeId d = unwrap(NodeId(item));
+      if (ast_.kind(d) != NodeKind::PortDecl) continue;
+      for (uint32_t x : ast_.list(d))
+        if (ast_.kind(NodeId(x)) == NodeKind::Ident && c_.strings.find(text(ast_.mainToken(NodeId(x)))) == net.name) return span(NodeId(x));
+    }
+    return span(net.node);
+  }
   bool digitalNet(const HNet& net) const {
     return net.kind == NetKind::Wire || net.kind == NetKind::Reg || (net.kind == NetKind::Unknown && c_.language != Language::VerilogA);
   }
@@ -2280,12 +2290,13 @@ class Analyzer {
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     const TK tk = c_.ts.kind(tok);
+    if (!recursiveCalls_.empty() && recursiveCalls_.count(tok)) return errorExpr(n);
     std::string_view name = calleeName(tok);
     const Entity* const fe = scope_.find(sym(tok));
     if (fe && tk == TK::Identifier) {
       if (fe->kind == Entity::Function) return userCall(n, fe->index, c);
       if (fe->kind == Entity::Var && c.function != kNone32 && fe->index == m_.functions[c.function].result) {   // LRM 4.7.1: no recursion
-        c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("function").arg(text(tok)).label("an analog function cannot call itself");
+        c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(tok)).arg(text(tok)).arg("it calls itself").label("a recursive call (LRM 4.7.3)");
         for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
         return errorExpr(n);
       }
@@ -2310,6 +2321,14 @@ class Analyzer {
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
     if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
     if (c_.ts.kind(tok) == TK::KwPotential || c_.ts.kind(tok) == TK::KwFlow) return accessExpr(n, c);   // generic access (LRM 5.4.1)
+    // A system function of a standard that only the digital context has: `$signed` (LRM Table
+    // 9-8), or the driver access functions, which connect modules call (LRM 9.22).
+    if (system && c.mode == Ctx::Analog && c_.language != Language::Verilog && b == kNone32 && (elab::sysFuncId(name) != kNone32 || name.starts_with("$driver_"))) {
+      const bool driver = name.starts_with("$driver_") || name == "$receiver_count";
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg((driver ? "the driver access function `" : "the digital system function `") + std::string(name) + "`").arg("an analog block")
+          .label(driver ? "only a connect module calls it, in its digital context (LRM 9.22)" : "available in the digital context only (LRM 9.2)");
+      return errorExpr(n);
+    }
     if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
       auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
       d.arg(name).label("no built-in or access function has this name");
@@ -3678,8 +3697,12 @@ class Analyzer {
       if (namedBranch != kNone32) m_.accessBranch.emplace_back(access.v, namedBranch);
       return access;
     }
-    c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline")
-        .help("discipline `" + str(dk.name) + "` provides `" + str(potAccess) + "` (potential) and `" + str(flowAccess) + "` (flow)");
+    std::string has = dk.potential.valid() ? "`" + str(potAccess) + "` (potential)" : "";
+    if (dk.flow.valid()) has += (has.empty() ? "`" : " and `") + str(flowAccess) + "` (flow)";
+    auto d = c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok));
+    d.arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline");
+    if (has.empty()) d.note("discipline `" + str(dk.name) + "` binds no nature, so a net of it has no access function (LRM 3.6.3)");
+    else d.help("discipline `" + str(dk.name) + "` provides " + has);
     return errorExpr(n);
   }
 
@@ -3815,12 +3838,12 @@ class Analyzer {
             if (!hn.isPort || hn.dir != PortDir::Input || !hn.discipline.valid()) continue;
             InternPool::DisciplineKey dk = c_.pool.discipline(hn.discipline);
             if (dk.potential.valid() && dk.flow.valid()) continue;
-            c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("`" + str(hn.name) + "` is an input port of signal-flow discipline `" + str(dk.name) + "`")
+            c_.diags.report(DiagId::SemaContribRule, span(targetNode)).arg("`" + str(hn.name) + "` is an input port of signal-flow discipline `" + str(dk.name) + "` (LRM 1.3.4.1)")
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
         if (!isError(target) && (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == kNone32 && m_.b(target) == kNone32) {   // I(gnd, gnd)
-          c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("both ends of this branch are the reference node").note("every ground net is the one reference node, so this branch connects it to itself");
+          c_.diags.report(DiagId::SemaContribRule, span(targetNode)).arg("both of its ends are the reference node (LRM 1.3.1.1)").note("every ground net is the one reference node, so this branch connects it to itself");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
         if (!isError(target) && m_.op(target) == HOp::PortFlow) {   // LRM 5.4.3: a port branch is only read
@@ -3836,8 +3859,8 @@ class Analyzer {
         }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         if ((m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == m_.b(target) && m_.a(target) != kNone32 && !m_.nets[m_.a(target)].ground) {
-          c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("both terminals of this branch are `" + str(m_.nets[m_.a(target)].name) + "`")
-              .note("a branch connects two different nets (LRM 3.12)");
+          c_.diags.report(DiagId::SemaContribRule, span(targetNode)).arg("both of its terminals are `" + str(m_.nets[m_.a(target)].name) + "` (LRM 3.12)")
+              .note("a branch connects two different nets");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
         if (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) {
@@ -3964,7 +3987,7 @@ class Analyzer {
       if (indirect.add(i.pos, i.neg) == first.size()) first.push_back(i.node);
     for (const BranchUse& d : directPairs_)
       if (uint32_t both = indirect.find(d.pos, d.neg); both != PairTable::kNone) {
-        c_.diags.report(DiagId::SemaContribTarget, span(d.node)).label("this branch is indirectly assigned elsewhere: it takes no contribution (LRM 5.6.7.2)")
+        c_.diags.report(DiagId::SemaContribRule, span(d.node)).arg("it is assigned indirectly (LRM 5.6.7.2)")
             .secondary(span(first[both]), "the indirect assignment");
         return;
       }
@@ -5756,6 +5779,68 @@ class Analyzer {
     }
   }
 
+  bool isModuleName(std::string_view name) const {
+    for (uint32_t item : ast_.list(NodeId(0)))
+      if ((ast_.kind(NodeId(item)) == NodeKind::Module || ast_.kind(NodeId(item)) == NodeKind::Paramset) && text(ast_.mainToken(NodeId(item))) == name) return true;
+    return false;
+  }
+
+  // The items of a module in the order they are analysed: as written, except that an analog
+  // function or an analog block that calls a function declared further down comes after it.
+  // LRM 4.7 asks for no order, and a call is resolved while the body around it is analysed.
+  // A function that calls itself through others is refused here (4.7.3). `order` stays empty
+  // when the written order will do, which is nearly always.
+  void itemOrder(std::span<const uint32_t> items, ScratchVec<uint32_t>& order) {
+    auto kindOf = [&](uint32_t i) { return ast_.kind(unwrap(NodeId(items[i]))); };
+    auto nameOf = [&](uint32_t i) { return sym(ast_.mainToken(unwrap(NodeId(items[i])))); };
+    std::unordered_map<uint32_t, uint32_t> functions;   // name -> position in `items`
+    uint32_t lastFunction = 0;
+    for (uint32_t i = 0; i < items.size(); ++i)
+      if (kindOf(i) == NodeKind::FunctionDecl) functions[nameOf(i).v] = lastFunction = i;
+    auto eachCall = [&](uint32_t i, auto&& found) {   // the calls of other functions of the module: (position, token)
+      NodeId n = unwrap(NodeId(items[i]));
+      for (uint32_t t = ast_.firstToken(n), end = ast_.lastToken(n); t < end; ++t)
+        if (c_.ts.kind(t) == TK::Identifier && c_.ts.kind(t + 1) == TK::LParen)
+          if (auto f = functions.find(sym(t).v); f != functions.end() && f->second != i) found(f->second, t);
+    };
+    uint32_t last = 0;   // the last function that something above it calls
+    for (uint32_t i = 0; i < lastFunction; ++i)
+      if (kindOf(i) == NodeKind::FunctionDecl || kindOf(i) == NodeKind::AnalogBlock)
+        eachCall(i, [&](uint32_t f, uint32_t) {
+          if (f > i) last = std::max(last, f);
+        });
+    if (last == 0) return;
+
+    // Up to `last`: the declarations, the functions with every callee before its caller,
+    // then the analog blocks. Behind it: as written.
+    for (uint32_t i = 0; i <= last; ++i)
+      if (kindOf(i) != NodeKind::FunctionDecl && kindOf(i) != NodeKind::AnalogBlock) order.push_back(items[i]);
+    enum : uint8_t { New, Open, Done };
+    ScratchVec<uint8_t> state(items.size(), New);
+    ScratchVec<uint32_t> path;
+    auto place = [&](auto&& self, uint32_t i) -> void {
+      state[i] = Open;
+      path.push_back(i);
+      eachCall(i, [&](uint32_t f, uint32_t tok) {
+        if (state[f] == New && f <= last) self(self, f);
+        if (state[f] != Open) return;
+        std::string way;   // f is on the path to here: f -> ... -> i -> f
+        for (size_t k = path.size(); k-- > 0 && path[k] != f;) way = "`" + str(nameOf(path[k])) + "`" + (way.empty() ? "" : ", ") + way;
+        c_.diags.report(DiagId::SemaFunctionRule, DiagSpan::token(tok)).arg(str(nameOf(f))).arg("it calls itself through " + way).label("a recursive call (LRM 4.7.3)");
+        recursiveCalls_.insert(tok);
+      });
+      path.pop_back();
+      state[i] = Done;
+      order.push_back(items[i]);
+    };
+    for (uint32_t i = 0; i <= last; ++i)
+      if (kindOf(i) == NodeKind::FunctionDecl && state[i] == New) place(place, i);
+    for (uint32_t i = 0; i <= last; ++i)
+      if (kindOf(i) == NodeKind::AnalogBlock) order.push_back(items[i]);
+    for (uint32_t i = last + 1; i < items.size(); ++i) order.push_back(items[i]);
+  }
+  IdSet recursiveCalls_;   // calls (their tokens) refused by itemOrder
+
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
@@ -5773,14 +5858,18 @@ class Analyzer {
       for (uint32_t p : ast_.list(mv.portList())) portExpr(NodeId(p));
     }
 
+    bool hasFunction = false;
     bool analogOnly = false, digital = false;   // analog blocks and no digital process
     for (uint32_t child : mv.children()) {
       NodeKind k = ast_.kind(unwrap(NodeId(child)));
       if (k == NodeKind::AnalogBlock) analogOnly = true;
+      if (k == NodeKind::FunctionDecl) hasFunction = true;
       if (k == NodeKind::AlwaysBlock || k == NodeKind::InitialBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup || k == NodeKind::GateInst) digital = true;
     }
     analogOnly = analogOnly && !digital;
-    for (uint32_t child : mv.children()) {
+    ScratchVec<uint32_t> reordered;
+    if (hasFunction) itemOrder(mv.children(), reordered);
+    for (uint32_t child : reordered.empty() ? mv.children() : std::span<const uint32_t>(reordered)) {
       NodeId n = unwrap(NodeId(child));
       size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
       struct AttrsAfter {   // desc / units / type of the declarations of this item
@@ -5855,6 +5944,12 @@ class Analyzer {
             break;
           }
           const HGlobals::Decl* d = g_.findDiscipline(sym(mainTok));
+          if (!d && !ast_.list(n).empty() && isModuleName(text(mainTok))) {   // `child c1;`: an instance needs its parentheses (A.4.1)
+            uint32_t instTok = ast_.mainToken(NodeId(ast_.list(n)[0]));
+            c_.diags.report(DiagId::DigInstanceRule, DiagSpan::token(instTok)).arg(text(instTok)).arg("the port connections are missing: `" + std::string(text(mainTok)) + "` is a module, and an instance needs `()` even when it connects nothing (LRM A.4.1)")
+                .label("no `(` after this name");
+            break;
+          }
           if (!d) {
             auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(mainTok));
             b.arg("discipline").arg(text(mainTok)).label("no discipline with this name");
@@ -6105,7 +6200,7 @@ class Analyzer {
       if (net.isPort && net.dir == PortDir::Inout && net.kind == NetKind::Analog && net.discipline.valid()) {   // LRM 1.3.4.1
         InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
         if (dk.continuous && (dk.potential.valid() != dk.flow.valid()))
-          c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a net of signal-flow discipline `" + str(dk.name) + "`").arg("an `inout` port")
+          c_.diags.report(DiagId::SemaWrongContext, directionOf(net)).arg("a net of signal-flow discipline `" + str(dk.name) + "`").arg("an `inout` port")
               .label("signal-flow ports have a direction").help("declare `" + str(net.name) + "` as `input` or `output`");
       }
       if (net.isPort && net.dir == PortDir::None)

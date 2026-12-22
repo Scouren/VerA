@@ -65,6 +65,8 @@ struct Elaborator {
   // errors, if any, are in port bindings or implicit nets, and a client may still bind
   // the Items to report its own).
   bool elaborate();
+  bool reportInstanceCycle();
+  std::string_view firstDeclared(uint32_t decl) const;   // the first name of a declaration
   bool built = false;
   // A defparam whose target was elaborated before the defparam was reached (IEEE 1364
   // 12.8.1 b: "any defparam statement whose target can be resolved within the hierarchy

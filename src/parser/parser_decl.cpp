@@ -87,7 +87,18 @@ uint32_t Parser::parseDelayValue() {
   switch (peek()) {
     // A delay is an unsigned or a real number: in `#1 'h3` the `'h3` is not part of it
     // (a size and a base are separate tokens, and here the integer is the whole delay).
-    case TK::IntLiteral: return addNode(NodeKind::IntLit, advance());
+    case TK::IntLiteral: {
+      // `#64'd5 x = 1;`: a sized number as the delay (IEEE 1364 A.2.2.3). A statement cannot
+      // start with `'d5`, but the value after an intra-assignment delay can: `x = #1 'h3;`.
+      if (TK after = peek(1) == TK::BasedLiteral ? peek(2) : TK::Eof; after == TK::Identifier || after == TK::SystemIdentifier || isKeyword(after)) {
+        uint32_t size = pos_;
+        error(DiagId::ParseExpectedToken, size).arg("an unsigned number, a real number, a name or `(` after `#`").arg("the sized number `" + std::string(text(size)) + std::string(text(size + 1)) + "`")
+            .label("write a sized delay in parentheses: `#(...)` (IEEE 1364-2005 A.2.2.3)");
+        advance();
+        return addNode(NodeKind::IntLit, advance());
+      }
+      return addNode(NodeKind::IntLit, advance());
+    }
     case TK::RealLiteral: return parseNumber();
     case TK::Identifier: {
       uint32_t n = addNode(NodeKind::Ident, advance());

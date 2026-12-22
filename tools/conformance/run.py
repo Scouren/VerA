@@ -36,6 +36,15 @@ runner) and its transcript judged as conform.c's judge_output judges it:
                          it was refused for the stated reason: it names no
                          legal twin, or vamsc refuses the twin too, or the
                          diagnostic says "not implemented".
+                         docs/conformance/reasons.tsv (--reasons) settles most
+                         of these: it says, for a fixture without a usable twin,
+                         which rule the source breaks, with which code and on
+                         which line vamsc must report it, and the smallest edit
+                         that makes the source legal. The fixture counts as
+                         `pass` when the refusal is that one AND vamsc accepts
+                         the edited source (and it runs, where it has checks).
+                         Such a pass is marked "reason checked by our table" and
+                         counted apart: the twin is ours, not the suite's.
     fail                 legal input refused, illegal input accepted, or a
                          run that does not meet the fixture's expectation.
     crash                vamsc died on a signal, reported an internal
@@ -89,9 +98,10 @@ AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timin
 AT_MAPPED = {"negative-timing", "libmap", "liblist", "std", "protect-keys"}
 
 
-def at_options(path):
+def at_options(path, home=None):
     """The vamsc options a fixture's `//@` lines ask for."""
     opts = []
+    home = home or os.path.dirname(path)
     for line in (read_text(path) or "").split("\n"):
         at = directive(line, "//@")
         if at is None:
@@ -100,14 +110,14 @@ def at_options(path):
         if parts and parts[0] == "negative-timing":
             opts.append("--negative-timing")
         elif parts and parts[0] == "libmap" and len(parts) > 1:
-            opts.append("--libmap=" + os.path.join(os.path.dirname(path), parts[1]))
+            opts.append("--libmap=" + os.path.join(home, parts[1]))
         elif parts and parts[0] == "liblist":
             opts += ["--liblist=" + lib for lib in parts[1:]]
         elif parts and parts[0] == "std" and len(parts) > 1:
             opts.append("--std=" + parts[1])
         elif parts and parts[0] == "protect-keys" and len(parts) > 1:
             # Clause 28: the fixture's public test keys and host profile (IV, padding).
-            opts.append("--protect-keys=" + os.path.normpath(os.path.join(os.path.dirname(path), parts[1])))
+            opts.append("--protect-keys=" + os.path.normpath(os.path.join(home, parts[1])))
     return opts
 
 
@@ -605,13 +615,16 @@ class Runner:
         self.isolate = []          # --vpi-apps: ["unshare", "-n", "--"] (no network for the applications)
         self.vpi_log = None        # --vpi-log: a directory for each application's full output
 
-    def base_argv(self, path, lang, files):
-        d = os.path.dirname(path)
+    def base_argv(self, path, lang, files, home=None):
+        """`home`: the directory the names in the source refer to (its own, unless
+        the source is an edited copy of a fixture)."""
+        d = home or os.path.dirname(path)
+        ats = at_options(path, d)
         if lang == "verilog":
             # A Verilog design is elaborated by `vamsc --run` (src/run/digital_*), not by
             # sema: --stop-after=elab runs every compile-time check and simulates nothing.
             return ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", d,
-                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + at_options(path) + [path]
+                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + ats + [path]
                     + [os.path.join(d, f) for f in files])
         if std_options(path):   # an IEEE 1364 standard: the design is Verilog, run as one
             return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d,
@@ -696,7 +709,7 @@ class Runner:
             o.kind = "rejected"
         return o
 
-    def compile(self, path, lang, files=()):
+    def compile(self, path, lang, files=(), home=None):
         """The outcome of compiling one source (memoised: a legal twin is
         often a fixture of its own)."""
         key = (path, lang, tuple(files))
@@ -706,7 +719,7 @@ class Runner:
             self.counter += 1
             work = os.path.join(self.scratch, str(self.counter))
         os.makedirs(work, exist_ok=True)
-        argv = self.base_argv(path, lang, files)
+        argv = self.base_argv(path, lang, files, home)
         status, _, err = self.spawn(argv, work)
         o = self.classify(status, err, argv)
         if o.kind == "accepted" and self.emit and lang != "verilog" and not std_options(path):
@@ -735,7 +748,7 @@ class Runner:
             self.memo[key] = o
         return o
 
-    def run(self, path, lang, files=(), vcd_out=None):
+    def run(self, path, lang, files=(), vcd_out=None, home=None):
         """`vamsc --run` on one source, in a scratch directory that holds
         links to the data files the source names (conform.c: link_inputs)."""
         key = (path, lang, tuple(files))
@@ -745,7 +758,7 @@ class Runner:
             self.counter += 1
             work = os.path.join(self.scratch, str(self.counter))
         os.makedirs(work, exist_ok=True)
-        d = os.path.dirname(path)
+        d = home or os.path.dirname(path)
         text = read_text(path) or ""
         for word in set(re.findall(r"[A-Za-z0-9_.+-]+", text)):
             if "." in word and word not in (".", "..") and len(word) < 256:
@@ -756,7 +769,7 @@ class Runner:
                     except OSError:
                         pass
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
-                 "--color=never", "-j", "1", "--run"] + (at_options(path) if lang == "verilog" else std_options(path)) + [path]
+                 "--color=never", "-j", "1", "--run"] + (at_options(path, d) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
         na = None
         if self.via in ("exe", "lib", "osdi"):
@@ -1139,6 +1152,101 @@ def judge(expected, o, twins, sp=None, ro=None):
     return "rejected-unverified", "; ".join(notes)
 
 
+# --------------------------------------------------------------------------
+# docs/conformance/reasons.tsv: the rule behind a refusal, checked by our table
+# --------------------------------------------------------------------------
+
+REASON_MARK = "reason checked by our table"
+REASON_COLUMNS = ["path", "clause", "rule", "expect", "twin"]
+
+
+def read_reasons(path):
+    """{fixture: (clause, rule, [(code, line)...], [[line, old, new]...])}.
+    `expect` lists CODE@LINE: the first is the compiler's first error, every other
+    one an error it reports too. `twin` is a JSON list of [line, old text, new
+    text]; the old text occurs exactly once in the line (null: the whole line)."""
+    table = {}
+    lines = (read_text(path) or "").split("\n")
+    if lines[0].split("\t") != REASON_COLUMNS:
+        sys.exit("run.py: %s: the first line is not `%s`" % (path, " ".join(REASON_COLUMNS)))
+    for n, line in enumerate(lines[1:], 2):
+        if not line:
+            continue
+        try:
+            name, clause, rule, expect, twin = line.split("\t")
+            want = [(e.split("@")[0], int(e.split("@")[1])) for e in expect.split()]
+            edits = json.loads(twin)
+            if name in table or not want or not edits or not clause or not rule:
+                raise ValueError("repeated or empty")
+        except (ValueError, IndexError) as e:
+            sys.exit("run.py: %s:%d: bad row (%s)" % (path, n, e))
+        table[name] = (clause, rule, want, edits)
+    return table
+
+
+def edited(text, edits):
+    """The twin's text, or None when an edit does not match the source. The
+    `//! reject` lines go: the twin is legal."""
+    lines = text.split("\n")
+    for line, old, new in edits:
+        if not 0 < line <= len(lines):
+            return None
+        if old is None:
+            lines[line - 1] = new
+        elif old and lines[line - 1].count(old) == 1:
+            lines[line - 1] = lines[line - 1].replace(old, new)
+        else:
+            return None
+    kept = []
+    for line in lines:
+        d = directive(line, "//!")
+        kept.append("//" if d and re.match(r"(reject|reject-only|reject-run)\b", d) else line)
+    return "\n".join(kept)
+
+
+RUN_ERROR = re.compile(r"(?:error|fatal)\[(VA[0-9]{4})\][^\n]*\n\s*--> ([^\n]*):([0-9]+):[0-9]+")
+
+
+def check_reason(runner, name, path, lang, o, ro, entry, no_run=False):
+    """(verdict, detail) of a refused reject fixture that has a row in the table."""
+    clause, rule, want, edits = entry
+    base = os.path.basename(path)
+    if o.kind == "rejected":
+        got = [(e["code"], e["line"]) for e in o.errors if os.path.basename(e["file"]) == base]
+        first = (o.errors[0]["code"], o.errors[0]["line"]) if o.errors else None
+    else:                          # accepted by the compiler, refused by its run
+        got = [(c, int(n)) for c, f, n in RUN_ERROR.findall(ro.out + "\n" + ro.err) if os.path.basename(f) == base]
+        first = got[0] if got else None
+    if first != want[0]:
+        return "rejected-unverified", "our table: %s expected on line %d (%s), but the first error is %s" % (
+            want[0][0], want[0][1], clause, "%s on line %d" % first if first else "without a code")
+    lost = [w for w in want if w not in got]
+    if lost:
+        return "rejected-unverified", "our table: %s on line %d (%s) is not reported" % (lost[0] + (clause,))
+    text = read_text(path)
+    twin = edited(text, edits) if text is not None else None
+    if twin is None:
+        return "rejected-unverified", "our table: an edit of the twin does not match the source"
+    home = os.path.dirname(path)
+    work = tempfile.mkdtemp(prefix="twin.", dir=runner.scratch)
+    tpath = os.path.join(work, base)
+    with open(tpath, "w", encoding="utf-8", newline="") as f:
+        f.write(twin)
+    sp = parse_spec(tpath)
+    to = runner.compile(tpath, lang, sp.files, home)
+    if to.kind != "accepted":
+        e = to.errors[0] if to.errors else None
+        return "rejected-unverified", "our table: the twin is not accepted (%s%s)" % (
+            got_of(to), ": %s on line %d: %s" % (e["code"], e["line"], e["message"]) if e else "")
+    if not no_run and (sp.self_checks or o.kind == "accepted"):
+        tro = runner.run(tpath, lang, sp.files, None, home)
+        if tro.status != 0:
+            return "rejected-unverified", "our table: the twin compiles, but its run ends with %s" % (tro.status,)
+        if sp.self_checks and judge_ran(sp, tro)[0] != "pass":
+            return "rejected-unverified", "our table: the twin compiles, but its run fails"
+    return "pass", "%s: %s %s" % (REASON_MARK, clause, " ".join("%s@%d" % w for w in want))
+
+
 COLUMNS = ["path", "language", "clause", "expected", "got", "verdict", "code",
            "stage", "message", "feature", "blockers", "detail"]
 
@@ -1169,6 +1277,11 @@ def run_suite(args, only=None):
     if not fixtures:
         sys.exit("run.py: no fixture matches")
     specs = {name: parse_spec(path) for name, path, _ in fixtures}
+    reasons = {} if args.no_reasons else read_reasons(args.reasons)
+    known_names = {f[0] for f in discover(tests_root)} if reasons and not args.filter and only is None else None
+    if known_names is not None:
+        for name in sorted(set(reasons) - known_names):
+            print("run.py: %s: no such fixture in this suite: %s" % (args.reasons, name), file=sys.stderr)
 
     scratch = tempfile.mkdtemp(prefix="vamsc-conformance.")
     runner = Runner(vamsc, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch, args.via)
@@ -1231,6 +1344,17 @@ def run_suite(args, only=None):
                     if lang in XLANG and specs[name].reject and outcomes[name].kind in ("rejected", "accepted")
                     for rel in specs[name].neighbours]
             twin_results = dict(pool.map(twin, jobs))
+
+            # The reasons of the refusals that no twin of the suite settles.
+            def reason(fx):
+                name, path, lang = fx
+                tw = [(rel,) + twin_results[(name, rel)] for rel in specs[name].neighbours if (name, rel) in twin_results]
+                v = judge(expected_of(specs[name]), outcomes[name], tw, specs[name], runs.get(name))
+                if v[0] != "rejected-unverified":
+                    return name, None
+                return name, check_reason(runner, name, path, lang, outcomes[name], runs.get(name), reasons[name], args.no_run)
+
+            reason_results = dict(pool.map(reason, [f for f in fixtures if f[0] in reasons and outcomes[f[0]] is not None]))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1263,7 +1387,7 @@ def run_suite(args, only=None):
                              detail=what + ": not an input vamsc takes"))
             continue
         twins = [(rel,) + twin_results[(name, rel)] for rel in sp.neighbours if (name, rel) in twin_results]
-        verdict, detail = judge(expected, o, twins, sp, runs.get(name))
+        verdict, detail = reason_results.get(name) or judge(expected, o, twins, sp, runs.get(name))
         first = o.errors[0] if o.errors else None
         feats = []
         for e in o.errors:
@@ -1342,6 +1466,8 @@ def print_summary(rows):
     print(table(rows, lambda r: chapter_of(r["path"]), "chapter directory"))
     print()
     print("pass = justified; accepted-unverified and rejected-unverified are NOT passes (see --help).")
+    ours = sum(1 for r in rows if r["verdict"] == "pass" and r["detail"].startswith(REASON_MARK))
+    print("Of the passes, %d are refusals whose %s (docs/conformance/reasons.tsv), not by a twin the suite names." % (ours, REASON_MARK.replace("reason", "reason was")))
 
 
 def compare(rows, old_path):
@@ -1425,6 +1551,10 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="fixtures compiled in parallel")
     ap.add_argument("--tsv", help="write one line per fixture here")
     ap.add_argument("--compare", metavar="OLD.tsv", help="list verdict changes against an earlier --tsv; exit 1 on a regression")
+    ap.add_argument("--reasons", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "conformance", "reasons.tsv"),
+                    help="the table of rules, expected diagnostics and twin edits for the reject fixtures without a usable "
+                         "twin (default: docs/conformance/reasons.tsv)")
+    ap.add_argument("--no-reasons", action="store_true", help="do not use that table: only the twins the suite names")
     ap.add_argument("--timeout", type=float, default=60.0, help="seconds per vamsc invocation (default 60)")
     ap.add_argument("--mem-mib", type=int, default=4096, help="address-space limit per vamsc invocation (default 4096)")
     ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vamsc>/../stdlib)")

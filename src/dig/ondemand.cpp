@@ -579,4 +579,68 @@ bool Kernel::quickCycle(uint32_t group) {
   return true;
 }
 
+// ---- loops with the kernels in them (vd_loop) ----
+vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired) {
+  if (loopWait_) return --loopWait_, nullptr;
+  CycleRun& c = cycle;
+  bool good = !finished && direct_.empty() && c.before.empty() && !c.queued && !planRun.sweepQueued && (c.fresh & fired) == fired && objOverrides.empty();
+  for (uint32_t i = 0; i < c.comps.size() && good; ++i) {
+    if (c.comps[i].unknown) lookForUnknown(i);
+    good = !c.comps[i].unknown;
+  }
+  for (uint32_t i = 0; i < count && good; ++i) {
+    good = watchers[objs[i]].empty();
+    if (i < inputs || plan.senses.begin(objs[i]) != plan.senses.end(objs[i])) good = good && !vals[staticSlot_[objs[i]]].b()[0];
+  }
+  if (!good) {
+    loopWait_ = loopBackoff_;
+    loopBackoff_ = std::min(loopBackoff_ * 2, 1024u);
+    return nullptr;
+  }
+  vd_loop& l = loop_;
+  l.state = c.state;
+  l.uniforms = c.uniforms.data();
+  l.now = now, l.until = quietUntil_;
+  l.cycles = l.steps = 0;
+  l.pending = l.unsettled = l.netFirst = 0;
+  l.objs = objs, l.inputs = inputs, l.count = count;
+  return &l;
+}
+
+// The thread goes on statement by statement, from a point where it may have written things and
+// woken groups since it last waited.
+void Kernel::loopLeave() {
+  const vd_loop& l = loop_;
+  CycleRun& c = cycle;
+  if (l.cycles >= 8) {
+    loopBackoff_ = 1;
+  } else {
+    loopWait_ = loopBackoff_;
+    loopBackoff_ = std::min(loopBackoff_ * 2, 1024u);
+  }
+  now = l.now;
+  statements = l.steps;
+  c.single += l.cycles;
+  if (l.cycles) c.stale = true;
+  ++c.epoch;
+  for (uint32_t i = 0; i < l.count; ++i)
+    if (const uint32_t o = l.objs[i]; plan.senses.begin(o) != plan.senses.end(o)) planRun.last[o] = static_cast<uint8_t>(vals[staticSlot_[o]].bit(0));
+  bool sweep = false;
+  for (uint32_t i = 0; i < l.inputs; ++i) {
+    if (!(l.unsettled >> i & 1)) continue;
+    c.fresh = 0;
+    const uint32_t o = l.objs[i];
+    if (plan.objFan.begin(o) == plan.objFan.end(o) && plan.cellBase[o] == kNone32) continue;
+    LogicVec was(objects[o].width);
+    was.a()[0] = l.before[2 * i], was.b()[0] = l.before[2 * i + 1];
+    c.before.push_back({o, 0, staticSlot_[o], std::move(was)});
+    sweep = true;
+  }
+  if (sweep) planRun.sweepQueued = true;
+  if (sweep && l.netFirst) direct_.push_back(kNone32);
+  for (uint32_t g = 0; g < plan.groups.size(); ++g)
+    if (l.pending >> g & 1) planRun.queued[g] = 1, direct_.push_back(g);
+  if (sweep && !l.netFirst) direct_.push_back(kNone32);
+}
+
 }  // namespace vams::dig

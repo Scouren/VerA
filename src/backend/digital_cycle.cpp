@@ -25,6 +25,7 @@
 
 #include "digital_gen.h"
 #include "llvm_unit.h"
+#include "vams/dig/canon.h"
 
 namespace vams::be {
 namespace {
@@ -123,30 +124,6 @@ struct Design {
       case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: return scanExpr(e.a);
       case EOp::Cond: scanExpr(e.c); [[fallthrough]];
       default: scanExpr(e.a), scanExpr(e.b);
-    }
-  }
-  // What expression `id` reads: fn(object, element), the element kNone32 when some index varies.
-  template <class Fn>
-  void eachRead(uint32_t id, Fn&& fn) const {
-    const Expr& e = k.exprs[id];
-    auto list = [&](uint32_t at) {
-      for (uint32_t i = 0; i < k.extra[at]; ++i) eachRead(k.extra[at + 1 + i], fn);
-    };
-    switch (e.op) {
-      case EOp::Const: case EOp::RealConst: case EOp::Scope: case EOp::Empty: return;
-      case EOp::Read: fn(k.rep(e.a), 0u); return;
-      case EOp::ReadElem: {
-        uint32_t elem;
-        fn(k.rep(e.a), element(k.rep(e.a), e.b, elem) ? elem : kNone32);
-        return list(e.b);
-      }
-      case EOp::Concat: return list(e.a);
-      case EOp::Call: case EOp::SysCall: return list(e.b);
-      case EOp::Repl: return eachRead(e.b, fn);
-      case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
-      case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return eachRead(e.a, fn);
-      case EOp::Cond: eachRead(e.c, fn); [[fallthrough]];
-      default: eachRead(e.a, fn), eachRead(e.b, fn);
     }
   }
   template <class Fn>
@@ -2394,7 +2371,7 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
         for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
           for (uint32_t o : ds) want(k.rep(o), kNone32);
       } else if (cone.drives(u, r.obj, r.elem, 0, k.objects[r.obj].width)) {
-        d.eachRead(k.assigns[un.id].expr, want);
+        eachRead(k, k.assigns[un.id].expr, want, [](const Expr&) {});
       }
     }
   }
@@ -2546,10 +2523,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     std::vector<uint32_t> members;
     std::map<Ref, std::array<uint32_t, 3>> where;   // register -> component, field, lane
     std::vector<LLVMValueRef> comps;
+    uint64_t bytes = 0;
+    out.perLane.assign(k.objects.size(), 0);
     for (size_t i = 0; i < kinds.size(); ++i) {
       Emitter& e = *emitters[i];
       LLVMValueRef run = null, check = null, runU = null, checkU = null;
-      std::vector<LLVMValueRef> views;
+      std::vector<LLVMValueRef> views, byView;
       const uint32_t number = static_cast<uint32_t>(comps.size());
       try {
         uint32_t split = kNone32, most = 0;
@@ -2568,6 +2547,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         for (uint32_t p = 0; p < e.parts; ++p) {
           LLVMValueRef v1 = e.view(std::format("vd_view_{}_{}", number, p), p, false), v2 = memories ? e.view(std::format("vd_view_{}_{}_unknown", number, p), p, true) : v1;
           LLVMValueRef both[] = {v1, v2};
+          byView.push_back(v1);
           views.push_back(LLVMConstArray2(x.ptr, both, 2));
         }
         e.setLanes(e.W, e.narrow);
@@ -2612,6 +2592,41 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
                           x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
                           views.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(views[0]), views.data(), views.size()), ".views")};
       comps.push_back(LLVMConstStructInContext(x.c, v, 15, 0));
+      const uint32_t tiles = (e.n + e.W - 1) / e.W;
+      out.comps.push_back(CycleComponent{run, e.mayStop ? check : nullptr, byView, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
+      for (size_t fi = 0; fi < e.fields.size(); ++fi) {
+        const auto& f = e.fields[fi];
+        if (f.kind == vd_field::ExtRun || f.kind == vd_field::ExtNet)
+          for (const Shape* s : kinds[i]) out.perLane[s->refs[f.ref].obj] = 1;
+        const bool isOut = f.kind == vd_field::Out, memory = f.kind == vd_field::Memory && f.depth <= 4096;
+        if (f.kind != vd_field::Reg && f.kind != vd_field::Bits && !isOut && !memory) continue;
+        const bool planes = memory || (isOut && fi + 1 < e.fields.size() && e.fields[fi + 1].kind == vd_field::OutX);
+        for (uint32_t l = 0; l < e.n; ++l) {
+          const uint32_t in = l % e.W, tile = l / e.W;
+          CyclePlace p;
+          p.comp = number, p.view = isOut ? f.row : ~0u, p.bytes = f.bytes, p.shift = f.bytes ? 0 : in % 8, p.width = f.width, p.tile = tile;
+          p.offset = bytes + uint64_t(tile) * e.tileBytes + f.offset + (f.bytes ? uint64_t(in) * f.bytes : in / 8);
+          const Shape& s = *kinds[i][l];
+          if (f.kind == vd_field::Bits) {
+            for (uint32_t b = 0; b < e.packs[f.ref].refs.size(); ++b) {
+              const Ref& r = s.refs[e.packs[f.ref].refs[b]];
+              p.shift = b, p.width = 1;
+              out.places[{r.obj, r.elem}] = p;
+            }
+            continue;
+          }
+          const Ref& r = s.refs[f.ref];
+          if (memory && d.rom[r.obj]) continue;
+          const uint64_t apart = planes ? e.fields[fi + 1].offset - f.offset : 0;
+          for (uint32_t w = 0; w < f.depth; ++w) {
+            CyclePlace q = p;
+            q.offset += uint64_t(w) * e.W * f.bytes;
+            q.plane = planes ? q.offset + apart : 0;
+            out.places[{r.obj, r.elem != kNone32 ? r.elem : memory ? w : f.row}] = q;
+          }
+        }
+      }
+      bytes += uint64_t(tiles) * e.tileBytes;
       out.note += std::format(" [{} lanes, {} x i{} a tile, {} bytes, {} fields{}{}]", e.n, e.W, e.widest == 1 ? 1 : e.T, e.tileBytes, fs.size(), e.mayStop ? ", may stop" : "", e.outs.empty() ? "" : std::format(", {} nets on demand", e.outs.size()));
     }
     // The leading registers in the order of the processes in their groups.
@@ -2656,6 +2671,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.leads = u32Table(x, leadTable, "vd_leads");
     out.numMembers = static_cast<uint32_t>(members.size() / 2);
     out.members = u32Table(x, members, "vd_members");
+    out.uniformList = uniforms.list;
+    out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size();
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {   // the trial runs found nothing wrong: the design runs without kernels
     out = CycleTables();

@@ -14,13 +14,16 @@
 // z bit costs one test more than two-state code. What is not compiled (wider values, reals,
 // function calls and system functions, memories, automatic variables) is evaluated by the
 // kernel (`vd_eval`): the reference simulator's ExprEval over the same storage.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <bit>
 #include <functional>
 #include <format>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -321,6 +324,7 @@ struct Gen {
   const std::vector<uint8_t>* derived = nullptr;
   bool inBody = false;
   void touch(uint32_t o, LLVMValueRef elem) {
+    if (xp) return;
     if (!inBody || !derived || derived->empty() || !((*derived)[o] & 1)) return;
     LLVMBasicBlockRef look = block("touch"), on = block("fresh");
     LLVMValueRef lazy = LLVMBuildLoad2(B(), x.i32, hotField(offsetof(dig::vd_hot, lazy)), "lazy");
@@ -331,9 +335,440 @@ struct Gen {
     LLVMBuildBr(B(), on);
     LLVMPositionBuilderAtEnd(B(), on);
   }
+  // ---- loops with the kernels in them ----
+  // A loop of a bench's thread is written a second time, for when the thread is all there is and
+  // every component is in its kernel (Kernel::loopEnter): a delay runs the kernels of the
+  // edges before it, and a net or a variable of the design is read where the components have
+  // it, or computed from there; the variables the loop writes are values from one statement
+  // to the next. What it cannot do (an x that reaches an input, a statement of another kind,
+  // an event of somebody else in the way) it leaves to the ordinary body, at that statement.
+  const CycleTables* cycles = nullptr;
+  struct Express {
+    uint32_t first = 0, last = 0;                  // the statements it has
+    struct Var {
+      LLVMValueRef a = nullptr, b = nullptr;       // allocas: the thread's value (also in vals)
+      LLVMValueRef sa = nullptr, sb = nullptr;     // of an input: the value the logic goes by
+      uint32_t input = kNone32;
+    };
+    std::map<uint32_t, Var> vars;
+    std::vector<uint32_t> objs;                    // vd_loop::objs
+    uint32_t inputs = 0, fires = 0;                // fires: the groups it can wake
+    LLVMValueRef e = nullptr, state = nullptr, uniforms = nullptr, until = nullptr;
+    LLVMValueRef now = nullptr, count = nullptr, steps = nullptr, pending = nullptr, unsettled = nullptr, netFirst = nullptr;   // allocas
+    std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef> viewed;   // (component, view) -> alloca: the tile it was last run for since the state changed, + 1
+    std::vector<LLVMBasicBlockRef> bb, out;        // per statement: its block; the way out to the body before it
+    LLVMBasicBlockRef entry = nullptr;
+    uint32_t at = 0;                               // the statement being generated
+  };
+  Express* xp = nullptr;
+  bool settledReads = false;                       // the logic reads: the inputs as they were when it settled
+  std::vector<std::vector<uint32_t>> netUnits;     // per object: the units of the sweep that drive it
+  std::map<std::pair<uint32_t, uint32_t>, int> readable;   // (object, element or kNone32) -> 1 yes, 0 no, 2 being looked at
+
+  bool isDerived(uint32_t o) const { return derived && !derived->empty() && ((*derived)[o] & 1); }
+  // Whether an express loop can read the cell (elem kNone32: any, by a variable index).
+  bool canRead(uint32_t o, uint32_t elem) {
+    if (!isDerived(o)) return true;
+    auto [it, isNew] = readable.try_emplace({o, elem}, 2);
+    if (!isNew) return it->second == 1;
+    bool good = true;
+    if (elem == kNone32) {
+      const uint32_t n = img.objects[o].count;
+      auto first = cycles->places.find({o, 0});
+      good = n <= 4096 && first != cycles->places.end();
+      for (uint32_t i = 1; i < n && good; ++i) {
+        auto p = cycles->places.find({o, i});
+        good = p != cycles->places.end() && p->second.comp == first->second.comp && p->second.view == first->second.view && p->second.bytes == first->second.bytes &&
+               p->second.width == first->second.width && p->second.plane - p->second.offset == first->second.plane - first->second.offset;
+      }
+    } else if (!cycles->places.count({o, elem})) {
+      if (netUnits.empty()) {
+        netUnits.resize(img.objects.size());
+        for (uint32_t u = 0; u < img.plan.units.size(); ++u)
+          if (const dig::Plan::Unit& un = img.plan.units[u]; un.id != kNone32 && !un.proc) {
+            for (uint32_t d : img.assigns[un.id].drivers)
+              if (std::vector<uint32_t>& us = netUnits[rep(img.drivers[d].obj)]; us.empty() || us.back() != u) us.push_back(u);
+          } else if (un.id != kNone32) {
+            for (const dig::Instr& in : img.codes[img.processes[un.id].first].ins)
+              if (in.op == dig::SOp::Assign) eachTarget(in.a, [&](uint32_t t) { netUnits[t].push_back(kNone32); });
+          }
+      }
+      good = img.objects[o].width <= 64;
+      for (uint32_t u : netUnits[o]) {
+        good = good && u != kNone32 && u >= img.plan.queuedUnits;
+        if (!good) break;
+        if (drives(u, o, elem)) good = canExpress(img.assigns[img.plan.units[u].id].expr);
+      }
+    }
+    readable[{o, elem}] = good;
+    return good;
+  }
+  template <class Fn>
+  void eachTarget(uint32_t lval, Fn&& f) const {
+    const dig::LVal& l = img.lvals[lval];
+    if (l.op != dig::LOp::Concat) {
+      if (l.obj != kNone32) f(rep(l.obj));
+      return;
+    }
+    for (uint32_t i = 0; i < img.extra[l.a]; ++i) eachTarget(img.extra[l.a + 1 + i], f);
+  }
+  bool drives(uint32_t u, uint32_t o, uint32_t elem) const {
+    for (uint32_t d : img.assigns[img.plan.units[u].id].drivers)
+      if (rep(img.drivers[d].obj) == o && img.drivers[d].elem == elem) return true;
+    return false;
+  }
+  bool canExpress(uint32_t id) {
+    if (!narrow(id) || !compiled(id)) return false;
+    bool good = true;
+    dig::eachRead(img, id, [&](uint32_t o, uint32_t elem) { good = good && canRead(o, elem); }, [&](const Expr& e) { good = good && e.op == EOp::SysCall && (static_cast<dig::Sys>(e.a) == dig::Sys::Signed || static_cast<dig::Sys>(e.a) == dig::Sys::Unsigned); });
+    return good;
+  }
+  bool canWrite(const dig::LVal& l) const {
+    if (l.op != dig::LOp::Whole || l.isReal || l.obj == kNone32 || l.index != kNone32) return false;
+    const uint32_t o = rep(l.obj);
+    const elab::Decl& d = img.objects[o];
+    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.width != l.width || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
+    for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
+      if (s->target >= img.plan.groups.size() || s->target >= 32) return false;
+    for (const dig::Plan::Fan* f = img.plan.objFan.begin(o); f != img.plan.objFan.end(o); ++f)
+      if (f->unit < img.plan.queuedUnits) return false;
+    return img.plan.cellBase[o] == kNone32;
+  }
+  bool canDo(uint32_t code, uint32_t pc) {
+    const dig::Instr& in = img.codes[code].ins[pc];
+    switch (in.op) {
+      case dig::SOp::Delay: return img.exprs[in.b].op == EOp::Const && const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) > 0;
+      case dig::SOp::Assign: return canWrite(img.lvals[in.a]) && canExpress(in.b);
+      case dig::SOp::Jump: return !(in.flags & 1);
+      case dig::SOp::JumpIfNot: return canExpress(in.b);
+      case dig::SOp::RepeatBegin: return canExpress(in.b);
+      case dig::SOp::RepeatTest: return !clockHead(code, pc);
+      case dig::SOp::Case: {
+        if (!canExpress(in.a)) return false;
+        for (uint32_t k = 0; k < img.extra[in.b]; k += 2)
+          if (const uint32_t item = img.extra[in.b + 1 + k]; !canExpress(item) || img.exprs[item].width != img.exprs[in.a].width) return false;
+        return true;
+      }
+      default: return false;
+    }
+  }
+  // The outermost loops of a thread that wait and can be expressed, as [first, last] statements.
+  std::vector<Express> findExpress(uint32_t code) {
+    std::vector<Express> all;
+    if (!cycles || !cycles->closed) return all;
+    bool thread = false;
+    for (uint32_t i = 0; i < img.processes.size(); ++i) thread = thread || (img.processes[i].first == code && img.plan.mode[i] == dig::Plan::Mode::Thread);
+    if (!thread) return all;
+    const std::vector<dig::Instr>& ins = img.codes[code].ins;
+    std::vector<std::pair<uint32_t, uint32_t>> loops;
+    for (uint32_t pc = 0; pc < ins.size(); ++pc)
+      if (ins[pc].op == dig::SOp::Jump && ins[pc].a <= pc) loops.emplace_back(ins[pc].a, pc);
+    std::sort(loops.begin(), loops.end());
+    for (auto [from, to] : loops) {
+      if (!all.empty() && from <= all.back().last) {
+        all.back().last = std::max(all.back().last, to);
+        continue;
+      }
+      Express e;
+      e.first = from, e.last = to;
+      all.push_back(std::move(e));
+    }
+    const bool tell = std::getenv("VAMSC_DIG_STATS");
+    std::erase_if(all, [&](Express& e) {
+      uint32_t waits = 0, others = 0;
+      std::set<uint32_t> written;
+      for (uint32_t pc = e.first; pc <= e.last; ++pc) {
+        if (!canDo(code, pc)) {
+          ++others;
+          if (tell) std::fprintf(stderr, "vamsc digital: loop %u..%u of body %u: statement %u (op %d) is left to the body\n", e.first, e.last, code, pc, static_cast<int>(ins[pc].op));
+          continue;
+        }
+        waits += ins[pc].op == dig::SOp::Delay;
+        if (ins[pc].op == dig::SOp::Assign) written.insert(rep(img.lvals[ins[pc].a].obj));
+      }
+      if (!waits || others > (e.last - e.first + 1) / 2) return true;
+      std::set<uint32_t> read;
+      for (const auto& u : cycles->uniformList) read.insert(u[1]);
+      for (uint32_t o : written)
+        if (img.plan.objFan.begin(o) != img.plan.objFan.end(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
+      for (uint32_t o : written) {
+        if (!e.vars.count(o)) e.vars[o], e.objs.push_back(o);
+        for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s) e.fires |= 1u << s->target;
+      }
+      if (tell) std::fprintf(stderr, "vamsc digital: loop %u..%u of body %u: %u waits, %u statements left to the body, %u inputs, wakes %x\n", e.first, e.last, code, waits, others, e.inputs, e.fires);
+      bool way = false;   // a head where it can be entered
+      for (auto [from, to] : loops) way = way || (from >= e.first && to <= e.last && !clockHead(code, from));
+      return !way || e.inputs > 32 || !e.fires;
+    });
+    return all;
+  }
+
+  LLVMValueRef slotOf(LLVMTypeRef ty, const char* name) {
+    LLVMBuilderRef eb = LLVMCreateBuilderInContext(x.c);
+    LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(fn);
+    if (LLVMValueRef first = LLVMGetFirstInstruction(entry)) LLVMPositionBuilderBefore(eb, first);
+    else LLVMPositionBuilderAtEnd(eb, entry);
+    LLVMValueRef v = LLVMBuildAlloca(eb, ty, name);
+    LLVMDisposeBuilder(eb);
+    return v;
+  }
+  LLVMValueRef get(LLVMTypeRef ty, LLVMValueRef p) { return LLVMBuildLoad2(B(), ty, p, ""); }
+  void set(LLVMValueRef p, LLVMValueRef v) { LLVMBuildStore(B(), v, p); }
+  LLVMValueRef cellOf(uint32_t o) {
+    LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
+    return cellAt(vals, o, sizeof(LogicVec), planeOffset());
+  }
+  // The blocks and variables of an express loop, and the way into it (the builder is lost).
+  void openExpress(Express& e) {
+    const uint32_t n = e.last - e.first + 1;
+    e.bb.resize(n), e.out.assign(n, nullptr);
+    for (uint32_t i = 0; i < n; ++i) e.bb[i] = block(std::format("x{}", e.first + i).c_str());
+    e.e = slotOf(x.ptr, "loop"), e.state = slotOf(x.ptr, "tiles"), e.uniforms = slotOf(x.ptr, "uniforms"), e.until = slotOf(x.i64, "until");
+    e.now = slotOf(x.i64, "now"), e.count = slotOf(x.i64, "cycles"), e.steps = slotOf(x.i64, "steps");
+    e.pending = slotOf(x.i32, "pending"), e.unsettled = slotOf(x.i32, "unsettled"), e.netFirst = slotOf(x.i32, "netfirst");
+    for (auto& [o, v] : e.vars) {
+      v.a = slotOf(x.i64, "a"), v.b = slotOf(x.i64, "b");
+      if (v.input != kNone32) v.sa = slotOf(x.i64, "sa"), v.sb = slotOf(x.i64, "sb");
+    }
+    for (uint32_t c = 0; c < cycles->comps.size(); ++c)
+      for (uint32_t v = 0; v < cycles->comps[c].views.size(); ++v) e.viewed[{c, v}] = slotOf(x.i32, "viewed");
+  }
+  // In the body, before a loop's head: into the express loop if it may run now.
+  void tryExpress(Express& e, uint32_t pc) {
+    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i32, x.i32, x.i32};
+    LLVMTypeRef ty = LLVMFunctionType(x.ptr, params, 5, 0);
+    LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_loop_enter");
+    if (!f) f = LLVMAddFunction(x.mod, "vd_loop_enter", ty);
+    std::vector<LLVMValueRef> ids;
+    for (uint32_t o : e.objs) ids.push_back(x.ci32(o));
+    LLVMValueRef args[] = {h, x.privateConstant(LLVMConstArray2(x.i32, ids.data(), ids.size()), ".written"), x.ci32(e.inputs), x.ci32(static_cast<uint32_t>(ids.size())), x.ci32(e.fires)};
+    LLVMValueRef p = LLVMBuildCall2(B(), ty, f, args, 5, "loop");
+    LLVMBasicBlockRef go = block("express"), stay = block("body");
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, p, LLVMConstNull(x.ptr), ""), stay, go);
+    LLVMPositionBuilderAtEnd(B(), go);
+    set(e.e, p);
+    set(e.state, get(x.ptr, at(p, offsetof(dig::vd_loop, state))));
+    set(e.uniforms, get(x.ptr, at(p, offsetof(dig::vd_loop, uniforms))));
+    set(e.until, get(x.i64, at(p, offsetof(dig::vd_loop, until))));
+    set(e.now, get(x.i64, at(p, offsetof(dig::vd_loop, now))));
+    set(e.count, c64(0)), set(e.steps, c64(0));
+    set(e.pending, x.ci32(0)), set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0));
+    for (auto& [o, v] : e.vars) {
+      LLVMValueRef cell = cellOf(o), a = get(x.i64, cell), b = get(x.i64, at(cell, 8));
+      set(v.a, a), set(v.b, b);
+      if (v.sa) set(v.sa, a), set(v.sb, b);
+    }
+    forgetViews(e);
+    LLVMBuildBr(B(), e.bb[pc - e.first]);
+    LLVMPositionBuilderAtEnd(B(), stay);
+  }
+  void forgetViews(Express& e) {
+    for (auto& [cv1, p] : e.viewed) set(p, x.ci32(0));
+  }
+  // The block that leaves the express loop for the body's statement `pc`.
+  LLVMBasicBlockRef leaveAt(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+    Express& e = *xp;
+    LLVMBasicBlockRef fresh = nullptr, &b = pc >= e.first && pc <= e.last ? e.out[pc - e.first] : fresh;
+    if (b) return b;
+    b = block("leave");
+    LLVMBasicBlockRef here = LLVMGetInsertBlock(B());
+    LLVMPositionBuilderAtEnd(B(), b);
+    LLVMValueRef p = get(x.ptr, e.e);
+    set(at(p, offsetof(dig::vd_loop, now)), get(x.i64, e.now));
+    set(at(p, offsetof(dig::vd_loop, cycles)), get(x.i64, e.count));
+    set(at(p, offsetof(dig::vd_loop, steps)), get(x.i64, e.steps));
+    set(at(p, offsetof(dig::vd_loop, pending)), get(x.i32, e.pending));
+    set(at(p, offsetof(dig::vd_loop, unsettled)), get(x.i32, e.unsettled));
+    set(at(p, offsetof(dig::vd_loop, netFirst)), get(x.i32, e.netFirst));
+    for (auto& [o, v] : e.vars)
+      if (v.sa) {
+        set(at(p, offsetof(dig::vd_loop, before) + 16 * size_t(v.input)), get(x.i64, v.sa));
+        set(at(p, offsetof(dig::vd_loop, before) + 16 * size_t(v.input) + 8), get(x.i64, v.sb));
+      }
+    LLVMTypeRef ty = LLVMFunctionType(x.voidTy, &x.ptr, 1, 0);
+    LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_loop_leave");
+    if (!f) f = LLVMAddFunction(x.mod, "vd_loop_leave", ty);
+    LLVMBuildCall2(B(), ty, f, &h, 1, "");
+    LLVMBuildBr(B(), back[pc]);
+    LLVMPositionBuilderAtEnd(B(), here);
+    return b;
+  }
+  // Goes on only where `good`; else out of the loop, to do statement `pc` in the body.
+  void unless(LLVMValueRef good, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+    LLVMBasicBlockRef go = block("go"), leave = leaveAt(pc, back);
+    LLVMBuildCondBr(B(), good, go, leave);
+    LLVMPositionBuilderAtEnd(B(), go);
+  }
+  void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+    Express& e = *xp;
+    const Express::Var& var = e.vars.at(o);
+    const uint32_t w = img.objects[o].width;
+    if (vw > w) v = Val{And(v.a, c64(maskOf(w))), And(v.b, c64(maskOf(w)))};
+    const dig::Plan::Sense *s = img.plan.senses.begin(o), *end = img.plan.senses.end(o);
+    if (s != end) unless(eq0(And(v.b, c64(1))), pc, back);
+    LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
+    LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
+    if (var.input != kNone32 && img.plan.objFan.begin(o) != img.plan.objFan.end(o)) {
+      LLVMValueRef first = LLVMBuildAnd(B(), changed, LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, e.pending), x.ci32(0), ""), "");
+      set(e.netFirst, LLVMBuildOr(B(), get(x.i32, e.netFirst), LLVMBuildZExt(B(), first, x.i32, ""), ""));
+    }
+    if (var.input != kNone32) set(e.unsettled, LLVMBuildOr(B(), get(x.i32, e.unsettled), LLVMBuildSelect(B(), changed, x.ci32(1u << var.input), x.ci32(0), ""), ""));
+    if (s != end) {
+      uint32_t masks[3] = {0, 0, 0};
+      for (; s != end; ++s) masks[s->edge] |= 1u << s->target;
+      LLVMValueRef from = ne0(And(oa, c64(1))), to = ne0(And(v.a, c64(1))), woken = x.ci32(0);
+      LLVMValueRef when[3] = {changed, LLVMBuildAnd(B(), LLVMBuildNot(B(), from, ""), to, ""), LLVMBuildAnd(B(), from, LLVMBuildNot(B(), to, ""), "")};
+      for (int i = 0; i < 3; ++i)
+        if (masks[i]) woken = LLVMBuildOr(B(), woken, LLVMBuildSelect(B(), when[i], x.ci32(masks[i]), x.ci32(0), ""), "");
+      set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), woken, ""));
+    }
+    set(var.a, v.a), set(var.b, v.b);
+    LLVMValueRef cell = cellOf(o);
+    set(cell, v.a), set(at(cell, 8), v.b);
+  }
+  // The inputs reach the logic (net), or what the processes read themselves.
+  void settleExpress(bool net) {
+    Express& e = *xp;
+    LLVMValueRef us = get(x.ptr, e.uniforms);
+    for (uint32_t u = 0; u < cycles->uniformList.size(); ++u) {
+      auto it = e.vars.find(cycles->uniformList[u][1]);
+      if (it != e.vars.end() && (cycles->uniformList[u][3] != 0) == net) set(at(us, 8 * size_t(u)), get(x.i64, it->second.a));
+    }
+    if (!net) return;
+    for (auto& [o, v] : e.vars)
+      if (v.sa) set(v.sa, get(x.i64, v.a)), set(v.sb, get(x.i64, v.b));
+    set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0));
+    forgetViews(e);
+  }
+  // `#ticks`: what the thread has woken since it last waited runs, then time passes.
+  void waitExpress(uint64_t ticks, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+    Express& e = *xp;
+    LLVMValueRef now = get(x.i64, e.now);
+    LLVMValueRef good = LLVMBuildICmp(B(), LLVMIntULT, c64(ticks), LLVMBuildSub(B(), get(x.i64, e.until), now, ""), "");
+    for (auto& [o, v] : e.vars)
+      if (v.sa) good = LLVMBuildAnd(B(), good, eq0(get(x.i64, v.b)), "");
+    unless(good, pc, back);
+    auto when = [&](LLVMValueRef cond1, auto&& then) {
+      LLVMBasicBlockRef yes = block("when"), after = block("after");
+      LLVMBuildCondBr(B(), cond1, yes, after);
+      LLVMPositionBuilderAtEnd(B(), yes);
+      then();
+      LLVMBuildBr(B(), after);
+      LLVMPositionBuilderAtEnd(B(), after);
+    };
+    auto nonzero = [&](LLVMValueRef v) { return LLVMBuildICmp(B(), LLVMIntNE, v, x.ci32(0), ""); };
+    if (e.inputs) {
+      settleExpress(false);
+      when(LLVMBuildAnd(B(), nonzero(get(x.i32, e.unsettled)), LLVMBuildOr(B(), nonzero(get(x.i32, e.netFirst)), LLVMBuildNot(B(), nonzero(get(x.i32, e.pending)), ""), ""), ""), [&] { settleExpress(true); });
+    }
+    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
+    LLVMTypeRef ty = LLVMFunctionType(x.i64, params, 5, 0);
+    LLVMValueRef p = get(x.i32, e.pending);
+    auto each = [&](bool check) {
+      for (const CycleComponent& c : cycles->comps) {
+        if (!(c.groups & e.fires) || (check && !c.check)) continue;
+        LLVMValueRef fired = LLVMBuildAnd(B(), p, x.ci32(c.groups), "");
+        when(nonzero(fired), [&] {
+          LLVMValueRef tiles = at(get(x.ptr, e.state), c.at);
+          LLVMValueRef args[] = {tiles, get(x.ptr, e.uniforms), c64(c.tiles), c64(1), fired};
+          LLVMValueRef r = LLVMBuildCall2(B(), ty, check ? c.check : c.run, args, 5, "");
+          if (check) unless(ne0(r), pc, back);
+        });
+      }
+    };
+    when(nonzero(p), [&] {
+      each(true);
+      each(false);
+      set(e.count, LLVMBuildAdd(B(), get(x.i64, e.count), c64(1), ""));
+      set(e.pending, x.ci32(0));
+      forgetViews(e);
+    });
+    if (e.inputs) when(nonzero(get(x.i32, e.unsettled)), [&] { settleExpress(true); });
+    set(e.now, LLVMBuildAdd(B(), now, c64(ticks), ""));
+    set(e.steps, c64(0));
+  }
+  void viewExpress(const CyclePlace& p, LLVMValueRef tile) {
+    if (p.view == ~0u) return;
+    const CycleComponent& c = cycles->comps[p.comp];
+    LLVMValueRef mark = xp->viewed.at({p.comp, p.view}), number = LLVMBuildAdd(B(), tile, x.ci32(1), "");
+    LLVMBasicBlockRef run = block("view"), have = block("viewed");
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, mark), number, ""), have, run);
+    LLVMPositionBuilderAtEnd(B(), run);
+    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
+    LLVMValueRef off = LLVMBuildAdd(B(), LLVMBuildMul(B(), LLVMBuildZExt(B(), tile, x.i64, ""), c64(c.tileBytes), ""), c64(c.at), "");
+    LLVMValueRef args[] = {LLVMBuildGEP2(B(), x.i8, get(x.ptr, xp->state), &off, 1, ""), get(x.ptr, xp->uniforms), c64(1), c64(1), x.ci32(0)};
+    LLVMBuildCall2(B(), LLVMFunctionType(x.i64, params, 5, 0), c.views[p.view], args, 5, "");
+    set(mark, number);
+    LLVMBuildBr(B(), have);
+    LLVMPositionBuilderAtEnd(B(), have);
+  }
+  Val loadPlace(const CyclePlace& p, LLVMValueRef offset, LLVMValueRef shift) {
+    auto one = [&](LLVMValueRef off) {
+      LLVMTypeRef ty = p.bytes ? LLVMIntTypeInContext(x.c, p.bytes * 8) : x.i8;
+      LLVMValueRef v = LLVMBuildLoad2(B(), ty, LLVMBuildGEP2(B(), x.i8, get(x.ptr, xp->state), &off, 1, ""), "");
+      LLVMSetAlignment(v, 1);
+      return And(LLVMBuildLShr(B(), LLVMBuildZExt(B(), v, x.i64, ""), shift, ""), c64(maskOf(p.width)));
+    };
+    return Val{one(offset), p.plane ? one(LLVMBuildAdd(B(), offset, c64(p.plane - p.offset), "")) : c64(0)};
+  }
+  // A cell of the design in an express loop.
+  Val readExpress(uint32_t o, uint32_t elem) {
+    if (auto it = cycles->places.find({o, elem}); it != cycles->places.end()) {
+      viewExpress(it->second, x.ci32(it->second.tile));
+      return loadPlace(it->second, c64(it->second.offset), c64(it->second.shift));
+    }
+    const bool saved = std::exchange(settledReads, true);
+    LLVMValueRef off = c64((size_t(img.objRt[o].slot) + elem) * sizeof(LogicVec) + planeOffset());
+    LLVMValueRef cell = LLVMBuildGEP2(B(), x.i8, LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals"), &off, 1, "");
+    uint64_t driven = 0;
+    LLVMValueRef a = c64(0), b = c64(0);
+    for (uint32_t u : netUnits[o]) {
+      if (!drives(u, o, elem)) continue;
+      const dig::ContAssign& as = img.assigns[img.plan.units[u].id];
+      Val v = ex(as.expr);
+      uint32_t pos = img.lvals[as.lval].width;
+      for (uint32_t d : as.drivers) {
+        const dig::Driver& dr = img.drivers[d];
+        pos -= dr.width;
+        if (rep(dr.obj) != o || dr.elem != elem) continue;
+        const uint64_t m = maskOf(dr.width);
+        auto piece = [&](LLVMValueRef p) { return LLVMBuildShl(B(), And(pos ? LLVMBuildLShr(B(), p, c64(pos), "") : p, c64(m)), c64(static_cast<uint64_t>(dr.lo)), ""); };
+        a = Or(a, piece(v.a)), b = Or(b, piece(v.b));
+        driven |= m << dr.lo;
+      }
+    }
+    settledReads = saved;
+    if (const uint64_t rest = maskOf(img.objects[o].width) & ~driven) {   // what nobody drives stays as it is
+      a = Or(a, And(get(x.i64, cell), c64(rest)));
+      b = Or(b, And(get(x.i64, at(cell, 8)), c64(rest)));
+    }
+    return Val{a, b};
+  }
+  Val readExpress(uint32_t o, LLVMValueRef elem) {   // elem: in range
+    const uint32_t n = img.objects[o].count;
+    const CyclePlace& p0 = cycles->places.at({o, 0});
+    std::vector<LLVMValueRef> offs, tiles, shifts;
+    for (uint32_t i = 0; i < n; ++i) {
+      const CyclePlace& p = cycles->places.at({o, i});
+      offs.push_back(c64(p.offset)), tiles.push_back(x.ci32(p.tile)), shifts.push_back(LLVMConstInt(x.i8, p.shift, 0));
+    }
+    auto pick = [&](std::vector<LLVMValueRef>& v, LLVMTypeRef ty) {
+      return LLVMBuildLoad2(B(), ty, LLVMBuildGEP2(B(), ty, x.privateConstant(LLVMConstArray2(ty, v.data(), v.size()), ".places"), &elem, 1, ""), "");
+    };
+    if (p0.view != ~0u) viewExpress(p0, pick(tiles, x.i32));
+    return loadPlace(p0, pick(offs, x.i64), LLVMBuildZExt(B(), pick(shifts, x.i8), x.i64, ""));
+  }
+
   // ---- values ----
   Val load(uint32_t obj) {
     if (lanes) return batchLoad(obj);
+    if (xp) {
+      if (auto it = xp->vars.find(obj); it != xp->vars.end()) {
+        const bool was = settledReads && it->second.sa;
+        return Val{get(x.i64, was ? it->second.sa : it->second.a), get(x.i64, was ? it->second.sb : it->second.b)};
+      }
+      if (isDerived(obj)) return readExpress(obj, uint32_t(0));
+    }
     touch(obj, c64(0));
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
     LLVMValueRef cell = cellAt(vals, obj, sizeof(LogicVec), planeOffset());
@@ -651,6 +1086,11 @@ struct Gen {
           elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, cv(dim.size()), ""), pos, "");
         }
         elem = sel(good, elem, cv(0));
+        if (xp && isDerived(o)) {
+          if (uint32_t fixed; dig::constantElement(img, o, e.b, fixed)) return fixed < d.count ? readExpress(o, fixed) : Val{m, m};
+          Val v = readExpress(o, elem);
+          return Val{sel(good, v.a, m), sel(good, v.b, m)};
+        }
         if (!lanes) touch(o, elem);
         LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
         LLVMValueRef base = cellAt(vals, o, sizeof(LogicVec), planeOffset());
@@ -821,10 +1261,14 @@ struct Gen {
   void storePc(uint32_t pc) { LLVMBuildStore(B(), x.ci32(pc), at(th, offsetof(dig::Thread, pc))); }
   void ret(int32_t v) { LLVMBuildRet(B(), x.ci32(static_cast<uint32_t>(v))); }
   void count() {
+    if (xp) return;
     LLVMValueRef p = hotField(offsetof(dig::vd_hot, statements));
     LLVMBuildStore(B(), LLVMBuildAdd(B(), LLVMBuildLoad2(B(), x.i64, p, ""), c64(1), ""), p);
   }
-  void setScope(uint32_t scope) { LLVMBuildStore(B(), scopeId(scope), hotField(offsetof(dig::vd_hot, curScope))); }
+  void setScope(uint32_t scope) {
+    if (xp) return;
+    LLVMBuildStore(B(), scopeId(scope), hotField(offsetof(dig::vd_hot, curScope)));
+  }
   LLVMValueRef overBudget() {
     LLVMValueRef s = LLVMBuildLoad2(B(), x.i64, hotField(offsetof(dig::vd_hot, statements)), "");
     LLVMValueRef b = LLVMBuildLoad2(B(), x.i64, hotField(offsetof(dig::vd_hot, stepBudget)), "");
@@ -833,6 +1277,17 @@ struct Gen {
   // After an instruction that went on to `pc` (Sim::step returned true; `checkFinished`:
   // it returned !finished): stop when the run is over, report a runaway, else go on.
   void cont(uint32_t pc, LLVMBasicBlockRef target, bool checkFinished) {
+    if (xp) {   // nothing it does ends the run; a loop that never waits goes back to the body, which counts
+      if (pc <= xp->at) {
+        LLVMValueRef s = LLVMBuildAdd(B(), get(x.i64, xp->steps), c64(xp->at - pc + 1), "");
+        set(xp->steps, s);
+        LLVMBasicBlockRef go = block("again");
+        LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntULT, s, c64(100000), ""), go, leaveAt(pc, *xpBack));
+        LLVMPositionBuilderAtEnd(B(), go);
+      }
+      LLVMBuildBr(B(), target);
+      return;
+    }
     if (checkFinished) {
       LLVMValueRef f = LLVMBuildLoad2(B(), x.i8, hotField(offsetof(dig::vd_hot, finished)), "");
       LLVMBasicBlockRef stop = block("stop"), go = block("go");
@@ -849,6 +1304,7 @@ struct Gen {
     ret(2);
   }
 
+  const std::vector<LLVMBasicBlockRef>* xpBack = nullptr;   // the body's statements, for an express loop to leave to
   bool clocks = false;   // the program has components, whose cycles a clock's thread can run (Kernel::clockWindow)
   bool clockHead(uint32_t code, uint32_t pc) const {
     if (clocks)
@@ -882,7 +1338,21 @@ struct Gen {
     size_t n = code.ins.size();
     std::vector<LLVMBasicBlockRef> bb(n);
     for (size_t i = 0; i < n; ++i) bb[i] = block(std::format("i{}", i).c_str());
-    auto target = [&](uint32_t pc) { return pc < n ? bb[pc] : end; };
+    // The loops with the kernels in them: written after the body, statement by statement, by the
+    // same code. `inner[pc]`: where they come back to (past the way in, which is at a loop's head).
+    std::vector<Express> express;
+    if (!shared) express = findExpress(k);
+    std::vector<LLVMBasicBlockRef> inner = bb;
+    inner.push_back(end);
+    auto expressAt = [&](uint32_t pc) -> Express* {
+      for (Express& e : express)
+        if (pc >= e.first && pc <= e.last) return &e;
+      return nullptr;
+    };
+    auto target = [&](uint32_t pc) {
+      if (xp) return pc >= xp->first && pc <= xp->last ? xp->bb[pc - xp->first] : leaveAt(pc, inner);
+      return pc < n ? bb[pc] : end;
+    };
     LLVMPositionBuilderAtEnd(B(), dispatch);
     LLVMValueRef pc = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(dig::Thread, pc)), "pc");
     LLVMValueRef sw = LLVMBuildSwitch(B(), pc, end, static_cast<unsigned>(n));
@@ -915,9 +1385,44 @@ struct Gen {
       LLVMPositionBuilderAtEnd(B(), other);
       ret(1);
     };
-    for (uint32_t i = 0; i < n; ++i) {
+    std::vector<uint8_t> head(n, 0);
+    for (uint32_t i = 0; i < n; ++i)
+      if (code.ins[i].op == dig::SOp::Jump && code.ins[i].a <= i) head[code.ins[i].a] = 1;
+    for (Express& e : express) openExpress(e);
+    std::vector<std::pair<Express*, uint32_t>> todo;
+    for (uint32_t i = 0; i < n; ++i) todo.emplace_back(nullptr, i);
+    for (Express& e : express)
+      for (uint32_t i = e.first; i <= e.last; ++i) todo.emplace_back(&e, i);
+    struct Done {
+      Gen& g;
+      ~Done() { g.xp = nullptr, g.xpBack = nullptr; }
+    } doneExpress{*this};
+    for (auto [express1, i] : todo) {
       const dig::Instr& in = code.ins[i];
-      LLVMPositionBuilderAtEnd(B(), bb[i]);
+      xp = express1, xpBack = &inner;
+      LLVMPositionBuilderAtEnd(B(), xp ? xp->bb[i - xp->first] : bb[i]);
+      if (xp) {
+        xp->at = i;
+        if (!canDo(k, i)) {
+          LLVMBuildBr(B(), leaveAt(i, inner));
+          continue;
+        }
+        if (in.op == dig::SOp::Delay) {
+          waitExpress(const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope), i, inner);
+          LLVMBuildBr(B(), target(i + 1));
+          continue;
+        }
+        if (in.op == dig::SOp::Assign) {
+          writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, inner);
+          LLVMBuildBr(B(), target(i + 1));
+          continue;
+        }
+      } else if (head[i]) {
+        if (Express* e = expressAt(i); e && !clockHead(k, i)) {
+          tryExpress(*e, i);
+          inner[i] = LLVMGetInsertBlock(B());
+        }
+      }
       if (i == 0 && staticCode[k]) {
         storePc(0);
         ret(0);
@@ -993,6 +1498,20 @@ struct Gen {
           cont(in.a, target(in.a), false);
           ++compiledInstrs;
           continue;
+        case dig::SOp::RepeatBegin: {
+          if (!narrow(in.b) || !compiled(in.b)) break;
+          count();
+          setScope(in.scope);
+          Val v = ex(in.b);
+          LLVMTypeRef params2[] = {x.ptr, x.ptr, x.i64, x.i64}, ty = LLVMFunctionType(x.voidTy, params2, 4, 0);
+          LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_repeat_begin");
+          if (!f) f = LLVMAddFunction(x.mod, "vd_repeat_begin", ty);
+          LLVMValueRef args[] = {h, th, img.exprs[in.b].isSigned() ? sext(v.a, img.exprs[in.b].width) : v.a, v.b};
+          LLVMBuildCall2(B(), ty, f, args, 4, "");
+          cont(i + 1, target(i + 1), false);
+          ++compiledInstrs;
+          continue;
+        }
         case dig::SOp::RepeatTest: {
           count();
           setScope(in.scope);
@@ -1720,6 +2239,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   if (!model && !programName) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
   g.derived = &cycles.derived;
+  g.cycles = cycles.numComponents ? &cycles : nullptr;
   if (std::getenv("VAMSC_DIG_STATS") && !model && !programName) std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.

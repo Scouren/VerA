@@ -35,6 +35,14 @@ int32_t vd_repeat(vd_hot*, Thread* th) {
   if (!th->loops.empty()) th->loops.pop_back();
   return 0;
 }
+// `repeat (n)`: Kernel::step, SOp::RepeatBegin, its count evaluated.
+void vd_repeat_begin(vd_hot*, Thread* th, uint64_t a, uint64_t b) { th->loops.push_back(b || static_cast<int64_t>(a) < 0 ? 0 : static_cast<int64_t>(a)); }
+// Kernel::loopEnter: null while the loop must go on statement by statement.
+vd_loop* vd_loop_enter(vd_hot* h, const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired) {
+  Kernel& k = *h->kernel;
+  return k.quiet_ && k.cycle.hide ? k.loopEnter(objs, inputs, count, fired) : nullptr;
+}
+void vd_loop_leave(vd_hot* h) { h->kernel->loopLeave(); }
 // The end of a body (a pc past its last instruction).
 void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
 

@@ -438,6 +438,20 @@ struct vd_hot {
   uint32_t sweepDirty;               // ... a unit was marked
   uint32_t lazy;                     // the components hold everything (CycleRun::hide): vd_touch before a cell of theirs is read
 };
+// A loop of a bench's thread with the kernels of the components in it (the compiler writes it
+// beside the body: digital_codegen.cpp, Express), while the thread is all there is.
+struct vd_loop {
+  uint8_t* state;                    // the tiles
+  uint64_t* uniforms;
+  uint64_t now, until;               // nothing else is scheduled before `until`
+  uint64_t cycles, steps;            // edges the kernels ran; statements since the last delay
+  uint32_t pending;                  // groups whose edge has come: they run when the thread waits
+  uint32_t unsettled, netFirst;      // which of the inputs were written since then; before the first of those edges
+  uint32_t pad;
+  const uint32_t* objs;              // the variables the loop writes: first the `inputs` the design reads
+  uint32_t inputs, count;
+  uint64_t before[2 * 32];           // per input: the value the logic goes by
+};
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
 typedef int32_t (*vd_code_fn)(vd_hot* h, Thread* th);
@@ -499,9 +513,9 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 3;
+  constexpr uint64_t kVersion = 4;
   uint64_t h = kVersion;
-  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)),
+  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
                      uint64_t(vd_field::ExtNet), uint64_t(offsetof(vd_field, slots)), uint64_t(offsetof(vd_hot, vals)), uint64_t(offsetof(vd_hot, reals)),
                      uint64_t(offsetof(vd_hot, curScope)), uint64_t(offsetof(vd_hot, finished)), uint64_t(offsetof(vd_hot, xid))})
@@ -763,6 +777,10 @@ struct Kernel : elab::ExprEval {
     if (sched.now() != now) sched.advance(now);
   }
   bool quietWait(uint64_t ticks);
+  vd_loop loop_ = {};
+  uint32_t loopWait_ = 0, loopBackoff_ = 1;       // tries to let pass before the next loopEnter that may succeed
+  vd_loop* loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired);
+  void loopLeave();
   bool quickCycle(uint32_t group);
   void findPlain();
   bool notifyPlain(uint32_t obj);

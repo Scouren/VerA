@@ -20,6 +20,7 @@ namespace vams::dig {
 struct Canon {
   const Kernel& img;
   bool slots = true;   // the key says which objects have static storage (the code generator); the plan is made before storage
+  const std::vector<uint8_t>* marks = nullptr;   // per object: what else the generator distinguishes
   std::string key;
   std::vector<uint32_t> objs, lvals, exprs, scopes, routines;
   std::unordered_map<uint32_t, uint32_t> objN, lvalN, exprN, scopeN, routineN;
@@ -48,6 +49,7 @@ struct Canon {
     u32(static_cast<uint32_t>(d.dims.size()));
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
     u32(slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
+    if (marks && o < marks->size()) u32((*marks)[o]);
   }
   void scope(uint32_t sc) {
     uint32_t n;

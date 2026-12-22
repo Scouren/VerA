@@ -436,6 +436,7 @@ struct vd_hot {
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
   uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
   uint32_t sweepDirty;               // ... a unit was marked
+  uint32_t lazy;                     // the components hold everything (CycleRun::hide): vd_touch before a cell of theirs is read
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
 // must be dispatched again at th->code/th->pc (1); 2: the statement budget is spent.
@@ -483,14 +484,12 @@ struct vd_program {
   uint32_t numSweeps;
   // Components (src/backend/digital_cycle.cpp): the state of the groups and the logic that
   // computes it, as kernels over tiles of lanes; the storage of the kernel (vals) follows.
-  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers, numViews;
+  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
   const vd_component* components;
   const vd_uniform* uniforms;
   const uint32_t* captured;    // (object, component): whose values the components hold
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
   const uint32_t* members;     // (index in Plan::members, component): the processes the components run
-  const uint32_t* visible;     // a bit per unit of the sweep: somebody outside the components can see what it computes
-  const uint32_t* views;       // (component, field, lane): ... or reads itself
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
@@ -635,6 +634,8 @@ struct Kernel : elab::ExprEval {
   void buildPlan();             // plan.cpp: before start(); a program finds it in its image
   struct PlanRun {
     std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
+    std::vector<uint8_t> ran;                     // per unit: an `always` block that has run: from then on what it computes is a function of what it reads
+    uint32_t unran = 0;
     std::vector<uint8_t> memberArmed, queued;     // per member; per target of a Sense
     std::vector<uint32_t> armedMembers;           // per group: how many of its processes wait
     std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
@@ -658,10 +659,30 @@ struct Kernel : elab::ExprEval {
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
     bool stale = false;                           // vals is behind
-    bool hide = false;                            // all are in: vals has only what somebody can see (vd_program::visible, views)
+    bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
+    // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
+    // it was touched in this epoch; a cycle, or new inputs of the logic, start another.
+    uint32_t epoch = 1;
+    std::vector<uint32_t> touched;                // per cell of vals: the epoch
+    std::vector<uint8_t> derived;                 // per object: 1 a component's variable, 2 a net of the sweep
+    struct Place {
+      uint32_t comp = kNone32, field = 0, lane = 0;
+    };
+    std::vector<Place> place;                     // per object of kind 1
+    // Per net of the sweep: a number shared by the nets that depend on one another, seen as whole
+    // vectors (the carries and sums of an adder); per number, those nets and the units that
+    // drive them, in the order of the sweep.
+    std::vector<uint32_t> knot;
+    Rows<uint32_t> nets, units;
+    struct Before {
+      uint32_t obj, elem, slot;
+      LogicVec value;
+    };
+    std::vector<Before> before;                   // cells the logic reads that were written since it settled: what it still goes by
+    bool touching = false;
     uint64_t span = 32;                           // the last window with unknown words: twice as long the next time, then they are looked for again
     uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;   // VAMSC_DIG_STATS
     uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
@@ -674,6 +695,18 @@ struct Kernel : elab::ExprEval {
   bool enterCycles(uint32_t comp);
   void leaveCycles(uint32_t comp);
   void unhide();
+  void touch(uint32_t obj, uint32_t elem);        // brings a cell up to date (while `hide`)
+  void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);   // obj kNone32: all it drives
+  void tieKnots(const std::vector<std::pair<uint32_t, uint32_t>>& drives);
+  void keepForLogic(uint32_t obj, uint32_t elem);
+  // What the running thread woke, while nothing else is waiting: done when it stops, without events.
+  std::vector<uint32_t> direct_;                  // groups in order, kNone32: the sweep
+  bool segment_ = false;                          // a thread runs, and may leave things there
+  bool free_ = false;                             // Kernel::run: time is nobody else's
+  uint64_t sleep_ = 0;                            // the running thread sleeps so long (0: it does not)
+  void flushDirect();
+  void runDirect();
+  bool skipAhead(uint64_t ticks);
   void settleAll(uint32_t comp);
   bool loadExternal(uint32_t comp, bool net, bool compare);
   void loadNets();
@@ -685,7 +718,7 @@ struct Kernel : elab::ExprEval {
   void capturedWrite(uint32_t obj, uint32_t elem);
   bool cycleAllowed(uint32_t comp, uint32_t fired);
   void lookForUnknown(uint32_t comp);
-  void cycleGroup(uint32_t group);                // RunGroup: the components take their processes
+  void cycleGroup(uint32_t group, bool direct = false);                // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {         // ... this one
     return !cycle.member.empty() && cycle.member[member] && cycle.comps[cycle.member[member] - 1].in;
   }
@@ -698,7 +731,7 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
   void fire(uint32_t target);
-  void runBody(uint32_t code);
+  void runBody(uint32_t code, bool interpret = false);
   void runSweep();
   void evalUnit(uint32_t unit);
   void planEvent(const Event& ev);
@@ -748,6 +781,7 @@ struct Kernel : elab::ExprEval {
   // The cell of element elem of a declaration (inline: a static vector declaration's slot
   // from staticSlot_, which start() fills once every such declaration has its storage).
   LogicVec& objVal(uint32_t obj, uint32_t elem) {
+    if (hot.lazy) [[unlikely]] touch(obj, elem);
     if (obj < staticSlot_.size() && staticSlot_[obj] != kNone32) return vals[staticSlot_[obj] + elem];
     return objValSlow(obj, elem);
   }
@@ -788,7 +822,10 @@ struct Kernel : elab::ExprEval {
   int run();
   void start();   // run() is start() and the scheduler until no event is left
   void runUntil(uint64_t horizon);   // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
-  void schedule(uint64_t time, Event&& ev, int region = 0) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }   // 0 active, 1 inactive, 2 nba, 3 postponed
+  void schedule(uint64_t time, Event&& ev, int region = 0) {
+    if (!direct_.empty()) [[unlikely]] flushDirect();
+    sched.schedule(time, std::move(ev), static_cast<sim::Region>(region));
+  }   // 0 active, 1 inactive, 2 nba, 3 postponed
   uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
   void runThread(uint32_t t);
   int runCode(Thread& th);   // the thread's compiled body (or step) until it stops (0) or the budget is spent (2)

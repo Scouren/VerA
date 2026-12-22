@@ -25,6 +25,9 @@ void Kernel::startPlan() {
   hot.dirty = r.dirty.data();
   for (uint32_t u = 0; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && !plan.units[u].proc) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
+  r.ran.assign(plan.units.size(), 1);
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && plan.units[u].proc) r.ran[u] = 0, ++r.unran;
   for (Plan::Mode m : plan.mode) r.unarmed += m != Plan::Mode::Thread;
   r.last.assign(objects.size(), 0);
   for (uint32_t o = 0; o < objects.size(); ++o)
@@ -46,6 +49,10 @@ void Kernel::planMissed(uint32_t obj) {
 void Kernel::requestSweep() {
   if (planRun.sweepQueued || planRun.inSweep) return;
   planRun.sweepQueued = true;
+  if (segment_ && cycle.hide && sched.idleNow()) {
+    direct_.push_back(kNone32);
+    return;
+  }
   Event ev;
   ev.kind = Event::Sweep;
   schedule(now, std::move(ev), 0);
@@ -54,7 +61,7 @@ void Kernel::requestSweep() {
 void Kernel::mark(uint32_t unit) {
   uint64_t bit = uint64_t(1) << (unit & 63);
   if (!(planRun.armed[unit >> 6] & bit)) return;
-  if (cycle.hide && !(program->visible[unit >> 5] >> (unit & 31) & 1)) return;   // (cycle.cpp)
+  if (cycle.hide && unit >= plan.queuedUnits) return requestSweep();   // evaluated when somebody looks (Kernel::touch)
   if (unit >= plan.queuedUnits) {
     planRun.dirty[unit >> 6] |= bit;
     hot.sweepDirty = 1;
@@ -93,6 +100,11 @@ void Kernel::fire(uint32_t target) {
     schedule(now, std::move(ev), 0);
     return;
   }
+  if (segment_ && cycle.hide && !cycle.apart[target] && !cycle.queued && !program->numLeads && sched.idleNow()) {
+    if (!r.queued[target]) direct_.push_back(target);
+    r.queued[target] = 1;
+    return;
+  }
   const Plan::Group& g = plan.groups[target];
   const uint32_t first = g.batches.front().first, end = g.batches.back().first + g.batches.back().count;
   if (r.armedMembers[target] == end - first) {
@@ -116,7 +128,8 @@ void Kernel::fire(uint32_t target) {
 }
 
 // The body of `always @(...) body`, from after its event control to its end.
-void Kernel::runBody(uint32_t code) {
+// `interpret`: not its machine code, which reads vals as it is (Kernel::touch).
+void Kernel::runBody(uint32_t code, bool interpret) {
   Thread& th = *planRun.thread;
   th.code = code;
   th.pc = 1;
@@ -124,7 +137,7 @@ void Kernel::runBody(uint32_t code) {
   th.state = ThreadState::Ready;
   curFrames = &th.frames;
   int status = 0;
-  if (vd_code_fn fn = program && code < program->numCodes ? program->codes[code] : nullptr) {
+  if (vd_code_fn fn = program && !interpret && code < program->numCodes ? program->codes[code] : nullptr) {
     status = fn(&hot, &th);
   } else {
     while (th.pc != 0 && !finished) {
@@ -145,6 +158,7 @@ void Kernel::runBody(uint32_t code) {
 void Kernel::evalUnit(uint32_t unit) {
   const Plan::Unit& u = plan.units[unit];
   if (u.proc) {
+    if (!planRun.ran[unit]) planRun.ran[unit] = 1, --planRun.unran;
     runBody(processes[u.id].first);
     return;
   }
@@ -172,6 +186,11 @@ void Kernel::evalUnit(uint32_t unit) {
 void Kernel::runSweep() {
   PlanRun& r = planRun;
   r.sweepQueued = false;
+  if (cycle.hide) {
+    cycle.before.clear();
+    ++cycle.epoch;
+    return;
+  }
   r.inSweep = true;
   const size_t from = plan.queuedUnits / 64;
   for (bool first = true; hot.sweepDirty && !finished; first = false) {

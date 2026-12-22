@@ -204,12 +204,14 @@ void Kernel::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& 
   uint64_t diff = ~uint64_t(0);
   if (lo == 0 && v.width() == cur.width()) {
     if (cur == v) return;
+    if (hot.lazy) keepForLogic(obj, elem);
     if (cur.isInline()) diff = (cur.a()[0] ^ v.a()[0]) | (cur.b()[0] ^ v.b()[0]);
     cur = v;
   } else {
     LogicVec next = cur;
     lv::assignPart(next, lo, v);
     if (next == cur) return;
+    if (hot.lazy) keepForLogic(obj, elem);
     if (cur.isInline()) diff = (cur.a()[0] ^ next.a()[0]) | (cur.b()[0] ^ next.b()[0]);
     cur = std::move(next);
   }

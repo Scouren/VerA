@@ -73,6 +73,16 @@ class EventQueue {
     return true;
   }
 
+  // The running slot, in which nothing is left, becomes the slot of time `t`: later than now,
+  // before every other slot.
+  void advance(uint64_t t) {
+    const uint32_t id = heap_.front().second;
+    erase(now_);
+    insert(t, id);
+    heap_.front().first = now_ = lastTime_ = t;
+    lastSlot_ = id;
+  }
+
   template <class Client>
   void run(Client& client, uint64_t limit = UINT64_MAX) {
     runUntil(client, limit);

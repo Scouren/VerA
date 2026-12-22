@@ -2178,103 +2178,6 @@ LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name)
   return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
 }
 
-// What anybody outside the components can see: the units of the sweep that lead to something a
-// thread, a task, or a process that is not in a component reads, and the fields those and they
-// read. The rest of vals stays behind while every component is in its kernel.
-void views(const Kernel& k, const Design& d, const std::vector<std::vector<Shape*>>& kinds, const std::vector<std::unique_ptr<Emitter>>& emitters, Unit& x, CycleTables& out) {
-  std::vector<uint8_t> seen = k.plan.threadReads, visible(k.plan.units.size(), 0);
-  std::vector<uint32_t> todo, objs;
-  auto see = [&](uint32_t o) {
-    o = k.rep(o);
-    if (!seen[o]) seen[o] = 1, todo.push_back(o);
-  };
-  auto reads = [&](uint32_t e) {
-    objs.clear();
-    k.collectReads(e, objs);
-    for (uint32_t o : objs) see(o);
-  };
-  auto code = [&](const Code& c) {
-    auto indices = [&](uint32_t lval) {
-      d.leaves(lval, [&](const LVal& l) {
-        if (l.index != kNone32)
-          for (uint32_t i = 0; i < k.extra[l.index]; ++i) reads(k.extra[l.index + 1 + i]);
-        if (l.op == LOp::Bit || l.op == LOp::IdxPart) reads(l.a);
-        if (l.obj != kNone32) see(l.obj);   // a part of it is written: the rest is read
-      });
-    };
-    for (const Instr& in : c.ins) switch (in.op) {
-        case SOp::Assign: case SOp::AssignNB:
-          reads(in.b), indices(in.a);
-          if (in.op == SOp::AssignNB && in.c != kNone32) {
-            for (uint32_t i = 2; i < 4; ++i)
-              if (k.extra[in.c + 1] == 1 && i == 2) reads(k.extra[in.c + i]);
-          }
-          break;
-        case SOp::AssignTemp: case SOp::Trigger: indices(in.a); break;
-        case SOp::Eval: case SOp::JumpIfNot: case SOp::RepeatBegin: case SOp::Delay: case SOp::WaitCond: reads(in.b); break;
-        case SOp::Case:
-          reads(in.a);
-          for (uint32_t i = 0; i < k.extra[in.b]; i += 2) reads(k.extra[in.b + 1 + i]);
-          break;
-        case SOp::SysTask:
-          for (uint32_t i = 0; i < k.extra[in.b]; ++i) reads(k.extra[in.b + 1 + i]);
-          break;
-        default: break;
-      }
-  };
-  for (uint32_t o = 0; o < seen.size(); ++o)
-    if (seen[o] || k.plan.observed[o]) seen[o] = 1, todo.push_back(o);
-  for (uint32_t i = 0; i < k.processes.size(); ++i)
-    if (k.plan.mode[i] == Plan::Mode::Exact || k.plan.mode[i] == Plan::Mode::Thread || (k.plan.mode[i] == Plan::Mode::Group && d.place[i] == kNone32)) code(k.codes[k.processes[i].first]);
-  auto unit = [&](uint32_t u) {
-    if (visible[u] || k.plan.units[u].id == kNone32) return;
-    visible[u] = 1;
-    const Plan::Unit& un = k.plan.units[u];
-    if (un.proc) code(k.codes[k.processes[un.id].first]);
-    else reads(k.assigns[un.id].expr);
-  };
-  for (uint32_t u = 0; u < k.plan.queuedUnits; ++u) unit(u);
-  for (uint32_t a = 0; a < k.assigns.size(); ++a)
-    if (!k.plan.swept[a] && !k.assigns[a].collapsed) reads(k.assigns[a].expr);
-  for (const Gate& g : k.gates)
-    for (uint32_t e : g.inputs) reads(e);
-  std::vector<std::vector<uint32_t>> drivers(k.objects.size());   // of the whole sweep
-  for (uint32_t u = 0; u < k.plan.units.size(); ++u) {
-    const Plan::Unit& un = k.plan.units[u];
-    if (un.id == kNone32) continue;
-    if (un.proc) {
-      for (const Instr& in : k.codes[k.processes[un.id].first].ins)
-        if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { drivers[k.rep(l.obj)].push_back(u); });
-    } else {
-      for (uint32_t dr : k.assigns[un.id].drivers) drivers[k.rep(k.drivers[dr].obj)].push_back(u);
-    }
-  }
-  while (!todo.empty()) {
-    const uint32_t o = todo.back();
-    todo.pop_back();
-    for (uint32_t u : drivers[o]) unit(u);
-  }
-  std::vector<uint32_t> bits((k.plan.units.size() + 63) / 64 * 2 + 2, 0), fields;
-  for (uint32_t u = 0; u < visible.size(); ++u)
-    if (visible[u]) bits[u / 32] |= 1u << (u % 32);
-  for (uint32_t i = 0; i < kinds.size(); ++i)
-    for (uint32_t f = 0; f < emitters[i]->fields.size(); ++f) {
-      const Emitter::Field& fd = emitters[i]->fields[f];
-      if (fd.kind > vd_field::Bits) continue;
-      for (uint32_t l = 0; l < kinds[i].size(); ++l) {
-        const Shape& s = *kinds[i][l];
-        bool any = false;
-        if (fd.kind == vd_field::Bits)
-          for (uint32_t b : emitters[i]->packs[fd.ref].refs) any = any || seen[s.refs[b].obj];
-        else any = seen[s.refs[fd.ref].obj] && !d.rom[s.refs[fd.ref].obj];
-        if (any) fields.insert(fields.end(), {i, f, l});
-      }
-    }
-  out.visible = u32Table(x, bits, "vd_visible");
-  out.numViews = static_cast<uint32_t>(fields.size() / 3);
-  out.views = u32Table(x, fields, "vd_views");
-}
-
 }  // namespace
 
 CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
@@ -2319,11 +2222,16 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       try {
         leads[i] = d.leadsOf(d.procs[i].first);
         Shape one(d, {d.procs[i]});
-        for (const Instr& in : d.codeOf(d.procs[i].first).ins)
+        for (const Instr& in : d.codeOf(d.procs[i].first).ins) {
           if (in.op == SOp::AssignNB)
             d.leaves(in.a, [&](const LVal& l) {
               if (d.noisy[k.rep(l.obj)]) throw Refuse{"a variable another kind of process writes too"};
             });
+          if (in.op == SOp::Assign)   // its new value is there before the non-blocking ones, where a kernel writes all
+            d.leaves(in.a, [&](const LVal& l) {
+              if (k.plan.threadReads[k.rep(l.obj)]) throw Refuse{"a thread reads a variable it assigns (=)"};
+            });
+        }
         for (const Ref& r : one.refs) {
           if (d.cls[r.obj] != Class::State || d.rom[r.obj]) continue;
           auto [it, isNew] = holder.try_emplace(r.obj, i);
@@ -2446,7 +2354,22 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     for (auto& [at, i] : order)
       for (const Ref& r : leads[i])
         if (auto it = where.find(r); it != where.end()) leadTable.insert(leadTable.end(), it->second.begin(), it->second.end());
-    views(k, d, kinds, emitters, x, out);
+    out.derived.assign(k.objects.size(), 0);   // what the program's other code reads through the kernel (Kernel::touch)
+    for (auto& [o, comp] : captured) out.derived[o] = !d.rom[o];
+    for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) {
+      const Plan::Unit& un = k.plan.units[u];
+      if (un.id == kNone32) continue;
+      if (un.proc) {
+        for (const Instr& in : k.codes[k.processes[un.id].first].ins)
+          if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { out.derived[k.rep(l.obj)] = 1; });
+      } else {
+        for (uint32_t dr : k.assigns[un.id].drivers) out.derived[k.rep(k.drivers[dr].obj)] = 1;
+      }
+    }
+    for (uint32_t o = 0; o < k.objects.size(); ++o) {   // ... or writes through it: the logic reads them
+      const bool fan = k.plan.objFan.begin(o) != k.plan.objFan.end(o) || k.plan.cellBase[o] != kNone32;
+      if (fan) out.derived[o] |= 2;
+    }
     std::vector<LLVMValueRef> us;
     for (auto& u : uniforms.list) {
       LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3])};

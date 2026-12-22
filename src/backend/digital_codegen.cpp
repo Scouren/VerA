@@ -62,8 +62,8 @@ struct Gen {
   std::vector<int8_t> ok;   // per expression: compiled natively (1), not (0), unknown (-1)
   LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy;
   LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
-  LLVMTypeRef stepTy, windowTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
-  LLVMValueRef stepFn, windowFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
+  LLVMTypeRef stepTy, windowTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
+  LLVMValueRef stepFn, windowFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
   std::vector<uint8_t> staticCode;   // per code: a process the kernel runs without a thread (dig/plan.h): its event control is the end of a run
   uint32_t steppedOps[32] = {};
   uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
@@ -82,6 +82,7 @@ struct Gen {
       return f;
     };
     stepFn = decl("vd_step", x.i32, {x.ptr, x.ptr}, stepTy);
+    touchFn = decl("vd_touch", x.voidTy, {x.ptr, x.i32, x.i64}, touchTy);
     windowFn = decl("vd_window", x.i32, {x.ptr, x.ptr}, windowTy);
     doneFn = decl("vd_done", x.voidTy, {x.ptr, x.ptr}, doneTy);
     evalFn = decl("vd_eval", x.voidTy, {x.ptr, x.i32, x.ptr}, evalTy);
@@ -313,9 +314,25 @@ struct Gen {
     return r;
   }
 
+  // In a body the components do not run: what they or the sweep compute is brought up to date
+  // before it is read (Kernel::touch), and what the sweep reads is written by the kernel.
+  const std::vector<uint8_t>* derived = nullptr;
+  bool inBody = false;
+  void touch(uint32_t o, LLVMValueRef elem) {
+    if (!inBody || !derived || derived->empty() || !((*derived)[o] & 1)) return;
+    LLVMBasicBlockRef look = block("touch"), on = block("fresh");
+    LLVMValueRef lazy = LLVMBuildLoad2(B(), x.i32, hotField(offsetof(dig::vd_hot, lazy)), "lazy");
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntNE, lazy, x.ci32(0), ""), look, on);
+    LLVMPositionBuilderAtEnd(B(), look);
+    LLVMValueRef args[] = {h, objId(o), elem};
+    LLVMBuildCall2(B(), touchTy, touchFn, args, 3, "");
+    LLVMBuildBr(B(), on);
+    LLVMPositionBuilderAtEnd(B(), on);
+  }
   // ---- values ----
   Val load(uint32_t obj) {
     if (lanes) return batchLoad(obj);
+    touch(obj, c64(0));
     LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
     LLVMValueRef cell = cellAt(vals, obj, sizeof(LogicVec), planeOffset());
     return Val{LLVMBuildLoad2(B(), x.i64, cell, "a"), LLVMBuildLoad2(B(), x.i64, at(cell, 8), "b")};
@@ -632,6 +649,7 @@ struct Gen {
           elem = LLVMBuildAdd(B(), LLVMBuildMul(B(), elem, cv(dim.size()), ""), pos, "");
         }
         elem = sel(good, elem, cv(0));
+        if (!lanes) touch(o, elem);
         LLVMValueRef vals = LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals");
         LLVMValueRef base = cellAt(vals, o, sizeof(LogicVec), planeOffset());
         LLVMValueRef byte = LLVMBuildMul(B(), elem, cv(sizeof(LogicVec)), "");
@@ -768,7 +786,7 @@ struct Gen {
     if (l.op != dig::LOp::Whole || l.isReal || l.obj == kNone32 || l.index != kNone32) return false;
     uint32_t o = rep(l.obj);
     const elab::Decl& d = img.objects[o];
-    return !d.isAuto && d.kind == elab::ObjKind::Var && d.width <= 64 && d.width == l.width && img.objRt[o].slot != kNone32 &&
+    return !d.isAuto && d.kind == elab::ObjKind::Var && d.width <= 64 && d.width == l.width && img.objRt[o].slot != kNone32 && (!derived || derived->empty() || !(*derived)[o]) &&
            !img.accessVarWatch.contains(o);   // Verilog-AMS 9.22.5: every write to it is a driver update (src/dig/driver_access.cpp)
   }
   void storeWhole(const dig::LVal& l, Val v, uint32_t vw, uint32_t lval) {
@@ -858,6 +876,7 @@ struct Gen {
       tab = LLVMBuildGEP2(B(), x.i32, relData, &o64, 1, "tab");
     }
     LLVMBuildBr(B(), dispatch);
+    inBody = true;
     size_t n = code.ins.size();
     std::vector<LLVMBasicBlockRef> bb(n);
     for (size_t i = 0; i < n; ++i) bb[i] = block(std::format("i{}", i).c_str());
@@ -1029,6 +1048,7 @@ struct Gen {
     }
     ++compiledCodes;
     rel = nullptr;
+    inBody = false;
     return fn;
   }
 
@@ -1673,6 +1693,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   CycleTables cycles;
   if (!model && !programName) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
+  g.derived = &cycles.derived;
   if (std::getenv("VAMSC_DIG_STATS") && !model && !programName) std::fprintf(stderr, "vamsc digital components:%s\n", cycles.note.c_str());
   // Bodies and expression functions grouped by Canon key: a group of several is one function
   // reading its ids from per-member tables. VAMSC_DIG_SHARE=0: one function each.
@@ -1686,6 +1707,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   std::unordered_map<std::string, uint32_t> byKey;
   auto classify = [&](uint32_t id, bool isCode) {
     auto c = std::make_unique<Canon>(image);
+    if (isCode) c->marks = &cycles.derived;
     bool clock = false;   // a clock's thread is not shared: its code calls the kernel at the loop's head
     for (const dig::Plan::Clock& x : image.plan.clocks) clock = clock || (isCode && x.code == id);
     c->key.push_back(!isCode ? 'X' : g.staticCode[id] ? 'S' : clock ? 'K' : 'C');
@@ -1720,6 +1742,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     if (!isCode && exprOff.empty()) exprOff.assign(image.exprs.size(), 0);
     for (uint32_t m : gr.members) {
       Canon c(image);
+      if (isCode) c.marks = &cycles.derived;
       c.key.push_back(gr.canon->key[0]);
       if (isCode) c.code(m);
       else c.expr(m);
@@ -1778,9 +1801,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   // The library's tag for this layout, by its mangled name (vams::dig::ProgramAbi<layout>::tag).
   LLVMValueRef tag = LLVMAddGlobal(x.mod, x.i8, std::format("_ZN4vams3dig10ProgramAbiILm{}EE3tagE", dig::programLayout()).c_str());
   LLVMValueRef progVals[] = {x.ci64(dig::programLayout()), tag, blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
-                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers), x.ci32(cycles.numViews),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), or0(cycles.visible), or0(cycles.views), LLVMConstNull(x.ptr)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 23, 0);
+                             x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 20, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

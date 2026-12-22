@@ -185,6 +185,9 @@ double evalConvert(Type from, Type to, double x);
 
 void printAmir(const AmirModule& m, const StringInterner& strings, std::string& out);
 std::expected<void, std::string> verifyAmir(const AmirModule& m);
+// `callop ddx` as the derivative's own instructions, where autodiff has a rule for every
+// operation in between (autodiff.cpp); part of lowering.
+void expandDdx(AmirModule& m);
 uint64_t fingerprint(const AmirModule& m);
 
 // ---- passes (defs/passes.def) --------------------------------------------------------------

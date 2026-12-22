@@ -1281,7 +1281,7 @@ struct Splitter {
     std::unordered_set<std::string> inputs;      // names read through `$mxd`
     std::unordered_set<std::string> events;      // the `$mxe` counters declared
     std::unordered_set<std::string> planeCells;  // the discrete reads compared as four-state values (`$mxa`, `$mxb`)
-    std::unordered_set<std::string> selectCells, selectPlanes;   // the `$mxs` cells of constant selects, and their planes
+    std::unordered_set<std::string> selectCells; // the `$mxs` cells of constant selects, and their planes (`$mxsa`, `$mxsb`)
   };
   int linkCounter = 0;   // the k of `mx$p<k>`, `mx$f<k>`, ...
   struct Item {
@@ -1639,6 +1639,20 @@ struct Splitter {
       }
   }
 
+  // A read of a discrete value: `$mx$known(<value>, <its x and z bits>)`, an error where a
+  // solution uses it with any (LRM 7.3.2).
+  std::vector<Rewriter::Tok> known(Rewriter& rw, const std::vector<Rewriter::Tok>& value, const std::string& unknownBits) {
+    std::vector<Rewriter::Tok> t{rw.tok(TK::SystemIdentifier, "$mx$known"), rw.punct(TK::LParen)};
+    t.insert(t.end(), value.begin(), value.end());
+    t.insert(t.end(), {rw.punct(TK::Comma), rw.ident(unknownBits), rw.punct(TK::RParen)});
+    return t;
+  }
+  std::vector<Rewriter::Tok> knownRead(Rewriter& rw, const DeclInfo& d, const std::string& name, std::vector<Rewriter::Tok> value) {
+    if (d.array || varTypeFor(d) == TK::KwReal || d.type == TK::KwString) return value;   // a real has no x
+    cur->planeCells.insert(name + atEvent());
+    return known(rw, value, name + "$mxb" + atEvent());
+  }
+
   // An analog block: discrete reads become cells; digital events become flags.
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ScopeEdits& e, uint32_t block) {
     cur = &e;
@@ -1649,7 +1663,7 @@ struct Splitter {
         DeclInfo* d = find(m, mainTok(n));
         if (!d || !discreteRead(*d)) return;
         e.inputs.insert(readName(mainTok(n)));
-        rw.replace(mainTok(n), mainTok(n), {rw.ident(text(mainTok(n)) + "$mxd" + atEvent())});
+        rw.replace(mainTok(n), mainTok(n), knownRead(rw, *d, text(mainTok(n)), {rw.ident(text(mainTok(n)) + "$mxd" + atEvent())}));
         return;
       }
       if (k == NodeKind::Assign) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
@@ -1675,7 +1689,7 @@ struct Splitter {
           const int64_t w = d && discreteRead(*d) ? declWidth(*d) : 0;
           if (w <= 0 || w >= 32) continue;
           e.inputs.insert(readName(mainTok(op)));
-          rw.replace(mainTok(op), mainTok(op), withWidth(rw, text(mainTok(op)) + "$mxd" + atEvent(), w));
+          rw.replace(mainTok(op), mainTok(op), knownRead(rw, *d, text(mainTok(op)), withWidth(rw, text(mainTok(op)) + "$mxd" + atEvent(), w)));
         }
       if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
         // `r[7:4]`, `r[3]` of a discrete vector: the cell `r$mxs7_4` holds those bits (LRM 7.3.2)
@@ -1687,8 +1701,14 @@ struct Splitter {
         if (ok) {
           std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
           if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-          rw.replace(exprStart(n), exprEnd(n), withWidth(rw, cell, (a > b ? a - b : b - a) + 1));
+          const std::string xz = text(mainTok(lhs(n))) + "$mxsb" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
+          if (e.selectCells.insert(xz).second) addDecl(rw, e.declsA, TK::KwInteger, xz);
+          rw.replace(exprStart(n), exprEnd(n), known(rw, withWidth(rw, cell, (a > b ? a - b : b - a) + 1), xz));
           return;
+        }
+        if (d && discreteRead(*d) && !d->array) {   // bits of the cell itself
+          e.inputs.insert(readName(mainTok(lhs(n))));
+          rw.replace(mainTok(lhs(n)), mainTok(lhs(n)), {rw.ident(text(mainTok(lhs(n))) + "$mxd" + atEvent())});
         }
         // Any other index: a bit of the cell, whose bit 0 is the declared right-most one.
         int64_t left = 0, right = 0;
@@ -1813,10 +1833,8 @@ struct Splitter {
     }
     if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) {
       const std::string name = text(mainTok(lhs(n))) + "$mxs", at = std::to_string(first) + "_" + std::to_string(last) + atEvent();
-      if (cur->selectPlanes.insert(name + at).second) {
-        addDecl(rw, cur->declsA, TK::KwInteger, name + "a" + at);
-        addDecl(rw, cur->declsA, TK::KwInteger, name + "b" + at);
-      }
+      for (const char* plane : {"a", "b"})
+        if (cur->selectCells.insert(name + plane + at).second) addDecl(rw, cur->declsA, TK::KwInteger, name + plane + at);
       a = {rw.ident(name + "a" + at)};
       b = {rw.ident(name + "b" + at)};
       return;

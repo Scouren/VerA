@@ -1019,6 +1019,7 @@ class Analyzer {
   uint32_t shapeOf(HExprId e) const {
     if (!m_.exprShape.empty())
       if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return it->second;
+    if (m_.op(e) == HOp::Call && static_cast<Builtin>(m_.a(e)) == Builtin::KnownBits) return shapeOf(HExprId(m_.extra[m_.b(e) + 1]));
     auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & (kSignedShape | kUnsizedShape)); };
     switch (m_.type(e)) {
       case Type::Integer:

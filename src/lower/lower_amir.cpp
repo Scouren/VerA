@@ -911,6 +911,7 @@ struct Lowering {
   uint32_t argClass(HExprId e) const {
     if (!h.exprShape.empty())
       if (auto it = h.exprShape.find(e.v); it != h.exprShape.end()) return it->second;   // its bits, unsigned
+    if (h.op(e) == HOp::Call && static_cast<Builtin>(h.a(e)) == Builtin::KnownBits) return argClass(HExprId(h.extra[h.b(e) + 1]));
     switch (h.type(e)) {
       case Type::String: return h.op(e) == HOp::Const ? argclass::kLiteral : 0;
       case Type::Integer:
@@ -1244,6 +1245,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
     out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
   }
   lowerBody(h, ast, pool, strings, diags, out);
+  expandDdx(out);
   lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 

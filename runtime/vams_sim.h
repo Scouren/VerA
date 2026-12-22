@@ -238,7 +238,8 @@ vams_sys_task_fn vams_sys_solver;   /* what = vams_solver (LRM 9.17.1, 9.17.2) *
 void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs);
 
 enum vams_domain_fn { VAMS_DOMAIN_SQRT = 0, VAMS_DOMAIN_LN, VAMS_DOMAIN_LOG, VAMS_DOMAIN_LN1P, VAMS_DOMAIN_POW, VAMS_DOMAIN_ASIN,
-                      VAMS_DOMAIN_ACOS, VAMS_DOMAIN_ACOSH, VAMS_DOMAIN_ATANH, VAMS_DOMAIN_MOD };
+                      VAMS_DOMAIN_ACOS, VAMS_DOMAIN_ACOSH, VAMS_DOMAIN_ATANH, VAMS_DOMAIN_MOD,
+                      VAMS_DOMAIN_UNKNOWN /* y: the x and z bits of the discrete value x; an error of a solution, not of an iteration */ };
 int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y);
 
 /* $table_model (LRM 9.21): args = (N, mode, M, the N inputs, then mode 0: the file name;

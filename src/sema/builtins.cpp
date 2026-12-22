@@ -65,6 +65,7 @@ double evalBuiltinN(Builtin b, std::span<const double> a) {
     }
     case Builtin::Rtoi: return std::trunc(x);   // LRM 9.3: truncation, not rounding
     case Builtin::Itor: return x;
+    case Builtin::KnownBits: return x;
     default:
       return info(b).cls == BuiltinClass::Math ? evalBuiltin(b, x, y) : 0.0;
   }
@@ -129,6 +130,7 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
   switch (b) {
     case Builtin::Clog2: return ArgKind::Integer;
     case Builtin::Itor: return ArgKind::Integer;
+    case Builtin::KnownBits: return ArgKind::Integer;
     case Builtin::Ddx: return index == 1 ? ArgKind::Access : ArgKind::Real;
     case Builtin::Ddt: return index == 1 ? ArgKind::Tolerance : ArgKind::Real;
     case Builtin::Idt: return index == 3 ? ArgKind::Tolerance : ArgKind::Real;
@@ -211,6 +213,7 @@ bool builtinReturnsInteger(Builtin b) {
     case Builtin::AnalogPortAlias:
     case Builtin::Clog2:
     case Builtin::Rtoi:
+    case Builtin::KnownBits:
     case Builtin::Analysis:
     case Builtin::ParamGiven:
     case Builtin::PortConnected:

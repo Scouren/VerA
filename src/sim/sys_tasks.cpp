@@ -191,6 +191,7 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
   r.finish = ctx.finish;
   r.initialFinish = ctx.initialStop;
+  r.unknownRead = ctx.unknownRead;
   r.stop = ctx.stop;
   r.fatal = ctx.fatal;
   r.fatalCode = ctx.fatalCode;
@@ -226,7 +227,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
-  ctx->initialStop = ctx->initialError = false;
+  ctx->initialStop = ctx->initialError = ctx->unknownRead = false;
   ctx->files = ctx->filesAccepted;
   ctx->text.clear();
   ctx->strobeText.clear();
@@ -445,6 +446,10 @@ void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, c
 
 int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
   if (std::isnan(x) || std::isnan(y)) return 0;
+  if (fn == VAMS_DOMAIN_UNKNOWN) {   // decided when the point is accepted
+    if (y != 0.0) ctx->unknownRead = true;
+    return 0;
+  }
   const char* bad = nullptr;
   switch (fn) {
     case VAMS_DOMAIN_SQRT: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;

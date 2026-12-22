@@ -499,6 +499,11 @@ struct Mixed {
       finalTime = *acc;
       if (!solve(*acc)) return false;
     }
+    if (result.unknownRead) {
+      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them)\n";
+      status = kRunFailed;
+      return false;
+    }
     printPoint(accInfo, result);
     ++solves;
     device.accept();

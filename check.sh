@@ -34,7 +34,7 @@ echo "== build ($dir)"
 gen=""
 if [ ! -f "$dir/CMakeCache.txt" ] && command -v ninja > /dev/null 2>&1; then gen="-G Ninja"; fi
 cmake -S . -B "$dir" $gen $cmake_args > /dev/null
-cmake --build "$dir" -j "$jobs" | grep -E "warning|error|Error" || true
+cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" | grep -E "warning|error|Error" || true
 
 echo "== unit tests (unittests/)"
 "$dir/vamsc-unittests"

@@ -1225,7 +1225,9 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
 // far (12.3.3: `output q; reg q;`).
 uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
   uint32_t id = declareName(scope, nameTok, std::move(proto), typeGiven, portDecl, ansiPort);
-  if (id != kNone32 && !ansiPort && scopes[scope].kind == ScopeKind::Module) {   // both halves of `input a; reg a;` are known, in either order
+  // Both halves of `input a; reg a;` are known, in either order. Verilog-AMS declares the digital side
+  // of a bidirectional connect module so (LRM 7.6).
+  if (id != kNone32 && !ansiPort && !elabOptions.analogMath && scopes[scope].kind == ScopeKind::Module) {
     const Decl& o = objects[id];
     if (o.portDecl && (o.dir == PortDir::Input || o.dir == PortDir::Inout) && (o.kind == ObjKind::Var || o.kind == ObjKind::Real))
       errTok(DiagId::DigPortRule, nameTok).arg(symText(o.name)).arg("an input or inout port is a net: only an output port can be a variable (IEEE 1364-2005 12.3.3)");

@@ -59,9 +59,10 @@ class Flattener {
   elab::ObjectsByScope objectsOf_;
 
   // Port binding: a child's port net is the net its parent connects to it.
+  static constexpr int64_t kWhole = INT64_MIN;   // no element of a vector net (a declared index may be negative)
   struct Alias {
     uint32_t obj = kNone32;   // kNone32: the object is a net of its own
-    int64_t index = -1;       // an element of a vector net (declared index), or -1 for all of it
+    int64_t index = kWhole;   // an element of a vector net (declared index), or kWhole for all of it
   };
   std::vector<Alias> alias_;
   std::unordered_map<uint32_t, Symbol> classDisc_;   // representative net -> discipline of the class
@@ -213,7 +214,7 @@ class Flattener {
   // Most are a name, a bit of a net or a number: plain data. `call` does the others.
   struct NetRef {
     Symbol net;
-    int64_t index = -1;   // -1: the whole net
+    int64_t index = kWhole;
   };
   struct Emit {
     enum Kind : uint8_t { None, Name, NetBit, Int } kind = None;
@@ -288,7 +289,7 @@ class Flattener {
   void name(std::string_view s, uint32_t locTok) { name(c.strings.intern(s), locTok); }
   void net(NetRef n, uint32_t locTok) {
     name(n.net, locTok);
-    if (n.index < 0) return;
+    if (n.index == kWhole) return;
     push(TK::LBracket, locTok);
     intLit(n.index, locTok);
     push(TK::RBracket, locTok);
@@ -521,23 +522,25 @@ class Flattener {
     elab::ScopeKind k = d.scopes[scope].kind;
     return k == elab::ScopeKind::Function || k == elab::ScopeKind::Task;
   }
-  Alias netTarget(uint32_t obj) const { return elemTarget(obj, -1); }
+  Alias netTarget(uint32_t obj) const { return elemTarget(obj, kWhole); }
   // The net (and element) bit `index` of `obj` is, through the port connections: a whole
   // alias keeps the index, a scalar port connected to a bit takes that bit, and a vector
   // port whose bits connect to different nets (`elems_`) maps each bit.
   Alias elemTarget(uint32_t obj, int64_t index) const {
     Alias r{obj, index};
     for (int guard = 0; guard < 4096; ++guard) {
-      if (r.index >= 0)
+      if (r.index != kWhole)
         if (auto it = elems_.find(r.obj); it != elems_.end()) {
           int64_t off = d.objects[r.obj].range.offset(r.index);
           if (off < 0 || off >= static_cast<int64_t>(it->second.size())) break;
-          r = it->second[static_cast<size_t>(off)];
+          const Alias next = it->second[static_cast<size_t>(off)];
+          if (next.obj == r.obj && next.index == r.index) break;   // a bit of its own (a port expression names only others)
+          r = next;
           continue;
         }
       const Alias& a = alias_[r.obj];
       if (a.obj == kNone32) break;
-      if (r.index < 0) r.index = a.index;
+      if (r.index == kWhole) r.index = a.index;
       r.obj = a.obj;
     }
     return r;
@@ -577,7 +580,7 @@ class Flattener {
     if (used != comps.size()) return why = "this port connection", false;
     if (k != NodeKind::RangeSelect) {
       if (!net.hasRange) {
-        out.push_back(Alias{e.id, -1});
+        out.push_back(Alias{e.id, kWhole});
         return true;
       }
       int64_t step = net.range.left >= net.range.right ? -1 : 1;
@@ -606,11 +609,36 @@ class Flattener {
     }
     return true;
   }
+  // An array of instances (LRM 6.2.2, IEEE 1364-2005 7.1.6): a connection as wide as all the
+  // instances' ports together is shared out, its left-most bits to the left-most instance.
+  static void elementOfArray(const elab::Scope& sc, size_t width, std::vector<Alias>& bits) {
+    if (sc.arrayCount <= 1 || bits.size() == width || bits.size() != width * sc.arrayCount) return;
+    const auto from = bits.begin() + static_cast<std::ptrdiff_t>(width * sc.arrayPos);
+    bits = std::vector<Alias>(from, from + static_cast<std::ptrdiff_t>(width));
+  }
+  // A bit a port expression names (LRM 6.5.1) is the net bit outside; the vector's other bits
+  // stay nets of the instance.
+  void joinBit(const Alias& in, const Alias& out) {
+    if (in.index == kWhole) {
+      alias_[in.obj] = out;
+      return;
+    }
+    const elab::Dim& range = d.objects[in.obj].range;
+    std::vector<Alias>& bits = elems_[in.obj];
+    if (bits.empty())
+      for (int64_t k = 0; k < static_cast<int64_t>(range.size()); ++k) bits.push_back(Alias{in.obj, range.left >= range.right ? range.right + k : range.right - k});
+    bits[static_cast<size_t>(range.offset(in.index))] = out;
+  }
+  bool ownBits(uint32_t obj) const {   // a vector some of whose bits are nets of their own
+    auto it = elems_.find(obj);
+    return it != elems_.end() && std::ranges::any_of(it->second, [&](const Alias& a) { return a.obj == obj; });
+  }
   // Ports of an instance that reads its own port flow `I(<p>)` inside (LRM 5.4.3): such a
   // port is a net of its own, joined to the net outside (the value) by a 0 V source.
   std::unordered_map<uint32_t, Alias> portFlowIso_;
   void findPortFlowReads();
   uint32_t branchPortOf(uint32_t hierCall, uint32_t scope);
+  std::set<uint32_t> usedBuses_;   // vector ports named as such in the flat module although their bits are different nets
   std::unordered_map<uint32_t, std::vector<Alias>> elems_;   // vector port -> per bit (offset from the LSB) the net bit it is
   mutable std::vector<Symbol> netSyms_;   // per object: its flat name under topPath_, once asked for
   Symbol netSym(uint32_t obj) const {
@@ -622,7 +650,7 @@ class Flattener {
   std::string netName(uint32_t obj) const { return std::string(c.strings.str(netSym(obj))); }
   NetRef netRef(const Alias& t) const { return NetRef{netSym(t.obj), t.index}; }
   Symbol bitSym(const Alias& t) const {   // `net` or `net[index]` as one name
-    if (t.index < 0) return netSym(t.obj);
+    if (t.index == kWhole) return netSym(t.obj);
     const Symbol bit = c.strings.intern(netName(t.obj) + "[" + std::to_string(t.index) + "]");
     bits_[bit.v] = netRef(t);
     return bit;
@@ -631,7 +659,7 @@ class Flattener {
   // A net or a bit by the name bitSym() gives it.
   void netNamed(Symbol s, uint32_t locTok) {
     auto bit = bits_.find(s.v);
-    net(bit == bits_.end() ? NetRef{s, -1} : bit->second, locTok);
+    net(bit == bits_.end() ? NetRef{s, kWhole} : bit->second, locTok);
   }
 
   static Emit nameUnless(Symbol orig, Symbol s) { return s == orig ? Emit{} : Emit{Emit::Name, s, 0}; }
@@ -647,15 +675,12 @@ class Flattener {
           return {};   // a formal or a local of a function keeps its name
         }
         if (o.kind == elab::ObjKind::Net) {
-          if (elems_.count(e.id)) {
-            if (!inAnalog_) return {};   // a declaration of the port: not emitted (netsOfScope)
-            if (wholeReported_.insert(e.id).second)
-              sink().report(DiagId::HierUnsupported, el.span(o.node)).arg("a vector port whose bits connect to different nets (or another range) used as a whole");
-            failed_ = true;
-            return {};
+          if (elems_.count(e.id)) {   // the bits are different nets: sema reads the name as that list (FlatBus)
+            usedBuses_.insert(e.id);
+            return nameEmitter(netSym(e.id));
           }
           Alias t = netTarget(e.id);
-          if (t.index < 0) return nameEmitter(netSym(t.obj));
+          if (t.index == kWhole) return nameEmitter(netSym(t.obj));
           return Emit{Emit::NetBit, netSym(t.obj), t.index};
         }
         return nameEmitter(netSym(e.id));
@@ -727,7 +752,7 @@ class Flattener {
         .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
     failed_ = true;
   }
-  std::unordered_set<uint32_t> reportedNoDisc_, wholeReported_;
+  std::unordered_set<uint32_t> reportedNoDisc_;
   std::unordered_set<uint32_t> ansiPorts_;   // ports of the top declared in its header
   std::unordered_map<uint64_t, uint32_t> declByTok_;   // (scope, name token) -> the declaration it declares (module-level variables)
 
@@ -882,14 +907,14 @@ class Flattener {
                                       push(TK::RParen, a);
                                     });
           }
-        if (ts.kind(tok) == TK::Identifier) {
+        if (const TK callee = ts.kind(tok); callee == TK::Identifier || callee == TK::KwPotential || callee == TK::KwFlow) {
           uint32_t found = kNone32;
           Symbol s = el.tokSym(tok);
-          elab::Entity e = d.lookupLexical(scope, s, &found);
+          elab::Entity e = callee == TK::Identifier ? d.lookupLexical(scope, s, &found) : elab::Entity{};
           if (e.kind == elab::Entity::Function) replaceToken(tok, entityEmitter(e, found, s));
-          else if (e.kind == elab::Entity::None && (potentialAccess_.count(s.v) || flowAccess_.count(s.v))) {
+          else if (e.kind == elab::Entity::None && (isPotentialName(tok) || isFlowName(tok))) {
             // A flow probe in an instance with $mfactor m reads one copy's flow: 1/m of it (LRM 6.3.6).
-            if (const Geo* m = mOf(scope); m && flowAccess_.count(s.v)) {
+            if (const Geo* m = mOf(scope); m && isFlowName(tok)) {
               auto [a, b] = exprExtent(node);
               replace(a, b, [this, a, b, m](size_t level) {
                                         push(TK::LParen, a);
@@ -1083,14 +1108,14 @@ class Flattener {
   }
   void collectTarget(uint32_t target, uint32_t scope) {
     NodeId t(target);
-    if (ast.kind(t) == NodeKind::Call && ts.kind(ast.mainToken(t)) == TK::Identifier) {   // the access function itself is not a probe
-      Symbol s = el.tokSym(ast.mainToken(t));
-      bool potential = potentialAccess_.count(s.v) != 0;
+    if (ast.kind(t) == NodeKind::Call && (isPotentialName(ast.mainToken(t)) || isFlowName(ast.mainToken(t)) || ts.kind(ast.mainToken(t)) == TK::Identifier)) {   // the access function itself is not a probe
+      const uint32_t callee = ast.mainToken(t);
+      bool potential = isPotentialName(callee);
       Source src;
       src.potential = potential;
       src.owner = d.scopes[scope].module;
       src.node = target;
-      if (potential || flowAccess_.count(s.v)) {
+      if (potential || isFlowName(callee)) {
         bool done = accessCall(target, scope, &src);
         if (recordSources_ && src.resolved) {
           if (hierAccesses_) sources_.push_back(src);
@@ -1238,7 +1263,7 @@ class Flattener {
       elab::Entity e = el.resolvePath(netScope, comps, used, &found);
       --el.quiet;
       if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return false;
-      int64_t index = -1;
+      int64_t index = kWhole;
       if (used + 1 == comps.size() && comps.back().isIndex) {
         ++el.quiet;   // an index that is no constant (an analog genvar loop's): left to sema
         bool known = el.constInt(netScope, comps.back().node, index, "an index");
@@ -1263,10 +1288,10 @@ class Flattener {
             failed_ = true;
             return true;
           }
-      if (index < 0 && elems_.count(e.id)) return false;
+      if (index == kWhole && elems_.count(e.id)) return false;
       Alias t = netTarget(e.id);
-      if (index >= 0) {
-        if (t.index >= 0 && !elems_.count(e.id)) return false;
+      if (index != kWhole) {
+        if (t.index != kWhole && !elems_.count(e.id)) return false;
         t = elemTarget(e.id, index);
       }
       if (side == 0) firstRep = t.obj, firstNet = e;
@@ -1288,7 +1313,7 @@ class Flattener {
     if (recordSources_) {
       Symbol disc;
       if (auto cd = classDisc_.find(firstRep); cd != classDisc_.end()) disc = cd->second;
-      accesses_.push_back(Access{fa, fb, branchOwner, potentialAccess_.count(el.tokSym(ast.mainToken(n)).v) != 0, src != nullptr, disc, hier && !src, writer, hierTarget});
+      accesses_.push_back(Access{fa, fb, branchOwner, isPotentialName(ast.mainToken(n)), src != nullptr, disc, hier && !src, writer, hierTarget});
     }
     // Lowering keys an unnamed branch by its two nets, so the access is written on the
     // flat nets.
@@ -1319,7 +1344,7 @@ class Flattener {
     // (see isolateBranches).
     bool isolated = false;
     if (auto it = iso_.empty() ? iso_.end() : iso_.find({branchOwner, pairKey(fa, fb)}); it != iso_.end()) {
-      const NetRef own{it->second.net, -1};
+      const NetRef own{it->second.net, kWhole};
       const Symbol replaced = it->second.replaced;
       if (fb.valid() && replaced != fb && (replaced.valid() || !groundNets_.count(fb.v))) ea = own;
       else eb = own, second = true;   // the ground side of (out) or (out, gnd), or the net replaced
@@ -1333,7 +1358,7 @@ class Flattener {
       if (firstNet.kind == elab::Entity::Object)
         if (Symbol cdisc = netClassDisc(firstNet.id); cdisc.valid())
           if (auto di = discs_.find(cdisc.v); di != discs_.end()) {
-            bool pot = potentialAccess_.count(el.tokSym(callee).v) != 0;
+            bool pot = isPotentialName(callee);
             access = pot ? di->second.potentialAccess : di->second.flowAccess;
           }
     } else if (!netNodes.empty()) {
@@ -1367,9 +1392,18 @@ class Flattener {
     });
     return true;
   }
+  // The access functions of the natures, and the generic `potential` and `flow` (LRM 5.4.1).
+  bool isPotentialName(uint32_t tok) const {
+    const TK k = ts.kind(tok);
+    return k == TK::KwPotential || (k == TK::Identifier && potentialAccess_.count(el.tokSym(tok).v));
+  }
+  bool isFlowName(uint32_t tok) const {
+    const TK k = ts.kind(tok);
+    return k == TK::KwFlow || (k == TK::Identifier && flowAccess_.count(el.tokSym(tok).v));
+  }
   bool isFlowAccess(uint32_t node) const {
     NodeId n(node);
-    return ast.kind(n) == NodeKind::Call && ts.kind(ast.mainToken(n)) == TK::Identifier && flowAccess_.count(el.tokSym(ast.mainToken(n)).v);
+    return ast.kind(n) == NodeKind::Call && isFlowName(ast.mainToken(n));
   }
   // System functions whose value the hierarchy fixes. True: the whole call was replaced.
   bool systemCall(uint32_t node, uint32_t scope) {
@@ -1751,7 +1785,7 @@ class Flattener {
           // The first component is the top-level module; then instances; then the net
           // (a scalar, or an element `bus[k]` of a vector).
           uint32_t cur = kNone32, obj = kNone32;
-          int64_t index = -1;
+          int64_t index = kWhole;
           for (uint32_t t : d.topScopes)
             if (comps.size() >= 2 && (comps[0] == c.strings.str(d.scopes[t].name) || comps[0] == c.strings.str(d.scopes[t].moduleName))) cur = t;
           bool ok = cur != kNone32;
@@ -1773,17 +1807,17 @@ class Flattener {
           }
           if (ok) {
             const elab::Decl& t = d.objects[obj];
-            if (t.hasRange != (index >= 0)) ok = false;   // a whole vector, or a bit of a scalar
-            if (ok && index >= 0 && (index < std::min(t.range.left, t.range.right) || index > std::max(t.range.left, t.range.right))) ok = false;
+            if (t.hasRange != (index != kWhole)) ok = false;   // a whole vector, or a bit of a scalar
+            if (ok && index != kWhole && (index < std::min(t.range.left, t.range.right) || index > std::max(t.range.left, t.range.right))) ok = false;
             if (ok && fn == "$analog_port_alias" && !t.isPort) ok = false;
             Symbol dl = declDisc(local.id), dt = declDisc(obj);
             if (ok && dl.valid() && dt.valid() && !compatible(dl, dt)) ok = false;
             if (ok && netTarget(obj).obj == netTarget(local.id).obj) ok = false;
-            if (ok && d.objects[local.id].hasRange && index >= 0) ok = false;   // a whole local vector joins a scalar node only
+            if (ok && d.objects[local.id].hasRange && index != kWhole) ok = false;   // a whole local vector joins a scalar node only
           }
           if (ok) {
             result = 1;
-            if (!aliasConds_.empty() && index < 0 && !d.objects[local.id].hasRange) condTies_.push_back(CondTie{local.id, obj, aliasConds_});
+            if (!aliasConds_.empty() && index == kWhole && !d.objects[local.id].hasRange) condTies_.push_back(CondTie{local.id, obj, aliasConds_});
             else joins.emplace_back(local.id, Alias{obj, index});   // the last call for a net wins
           }
         }
@@ -2405,14 +2439,9 @@ bool Flattener::bindPorts() {
         std::string why;
         bool good = actualBits(s, pi.exprNode, inner, why);
         if (good) good = actualBits(parent, actual, outer, why);
+        if (good) elementOfArray(sc, inner.size(), outer);
         if (good && inner.size() != outer.size()) good = false, why = "the port is " + std::to_string(inner.size()) + " bit(s) wide, the connection " + std::to_string(outer.size());
         for (size_t b = 0; good && b < inner.size(); ++b) {
-          if (inner[b].index >= 0) {
-            sink().report(DiagId::HierUnsupported, el.span(actual)).arg("a port expression that names a bit of a vector (port `" + portName + "` of module `" + std::string(c.strings.str(sc.moduleName)) + "`)");
-            good = false;
-            why.clear();
-            break;
-          }
           if (!compatible(declDisc(inner[b].obj), declDisc(outer[b].obj))) {
             sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(declDisc(inner[b].obj))).arg(c.strings.str(declDisc(outer[b].obj)));
             good = false;
@@ -2425,7 +2454,7 @@ bool Flattener::bindPorts() {
           ok = false;
           continue;
         }
-        for (size_t b = 0; b < inner.size(); ++b) alias_[inner[b].obj] = outer[b];
+        for (size_t b = 0; b < inner.size(); ++b) joinBit(inner[b], outer[b]);
         continue;
       }
       NodeKind k = ast.kind(NodeId(actual));
@@ -2438,6 +2467,7 @@ bool Flattener::bindPorts() {
           continue;
         }
         const elab::Decl& port = d.objects[pi.obj];
+        elementOfArray(sc, port.width, bits);
         if (bits.size() != port.width) {
           sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("the port is " + std::to_string(port.width) + " bit(s) wide, the connection " + std::to_string(bits.size()));
           ok = false;
@@ -2490,7 +2520,7 @@ bool Flattener::bindPorts() {
         continue;
       }
       const elab::Decl& port = d.objects[pi.obj];
-      int64_t index = -1;
+      int64_t index = kWhole;
       if (used + 1 == comps.size() && comps.back().isIndex) {
         int64_t v = 0;
         if (!el.constInt(parent, comps.back().node, v, "a port connection index")) {
@@ -2509,13 +2539,15 @@ bool Flattener::bindPorts() {
         ok = false;
         continue;
       }
-      uint32_t width = index >= 0 ? 1 : net.width;
+      uint32_t width = index != kWhole ? 1 : net.width;
+      const bool distributed = sc.arrayCount > 1 && width != port.width && width == port.width * sc.arrayCount;
+      if (distributed) width = port.width;
       if (width != port.width) {
         sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("the port is " + std::to_string(port.width) + " bit(s) wide, the net connected to it " + std::to_string(width));
         ok = false;
         continue;
       }
-      bool otherRange = index < 0 && port.hasRange && (port.range.left != net.range.left || port.range.right != net.range.right) && port.width > 1;
+      bool otherRange = distributed || (index == kWhole && port.hasRange && (port.range.left != net.range.left || port.range.right != net.range.right) && port.width > 1);
       if (!compatible(declDisc(pi.obj), declDisc(e.id))) {
         sink().report(DiagId::HierPortDiscipline, el.span(actual)).arg(portName).arg(inst).arg(c.strings.str(declDisc(pi.obj))).arg(c.strings.str(declDisc(e.id)))
             .secondary(el.span(port.node), "the port's discipline");
@@ -2526,11 +2558,13 @@ bool Flattener::bindPorts() {
         std::vector<Alias> bits;
         std::string why;
         actualBits(parent, actual, bits, why);
-        elems_[pi.obj].assign(bits.rbegin(), bits.rend());
+        elementOfArray(sc, port.width, bits);
+        if (!port.hasRange) alias_[pi.obj] = bits[0];
+        else elems_[pi.obj].assign(bits.rbegin(), bits.rend());
         continue;
       }
-      if (auto it = portFlowIso_.find(pi.obj); it != portFlowIso_.end() && index < 0 && !port.hasRange) {
-        it->second = Alias{e.id, -1};
+      if (auto it = portFlowIso_.find(pi.obj); it != portFlowIso_.end() && index == kWhole && !port.hasRange) {
+        it->second = Alias{e.id, kWhole};
         continue;
       }
       alias_[pi.obj] = Alias{e.id, index};
@@ -2575,7 +2609,7 @@ bool Flattener::bindPorts() {
     Symbol disc = declDisc(o);
     if (!disc.valid()) continue;
     auto join = [&](const Alias& t) {
-      std::vector<Symbol>& v = t.index < 0 ? segDisc_[t.obj] : bitDisc_[{t.obj, t.index}];
+      std::vector<Symbol>& v = t.index == kWhole ? segDisc_[t.obj] : bitDisc_[{t.obj, t.index}];
       if (std::find(v.begin(), v.end(), disc) == v.end()) v.push_back(disc);
     };
     if (auto bits = elems_.find(o); bits == elems_.end()) join(netTarget(o));
@@ -2638,7 +2672,7 @@ void Flattener::netsOfScope(uint32_t scope) {
   bool topModule = scope == top_;
   for (uint32_t o : objectsOf_.of(scope)) {
     const elab::Decl& decl = d.objects[o];
-    if (decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32 || elems_.count(o)) continue;
+    if (decl.kind != elab::ObjKind::Net || alias_[o].obj != kNone32 || (elems_.count(o) && !ownBits(o))) continue;
     uint32_t loc = decl.declTok ? decl.declTok : ast.mainToken(NodeId(decl.node));
     if (topModule && ansiPorts_.count(o)) {
       push(decl.dir == elab::PortDir::Input ? TK::KwInput : decl.dir == elab::PortDir::Output ? TK::KwOutput : TK::KwInout, loc);
@@ -3061,6 +3095,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
   out_ = &out;
   patches_ = &patches;
   c.netSegments.clear();
+  c.flatBuses.clear();
   readDisciplines();
   for (uint32_t s = 1; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
@@ -3189,6 +3224,18 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       const std::string& path = d.scopes[d.objects[bit.first].scope].path;
       if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(bit.first) + "[" + std::to_string(bit.second) + "]", discs});
+    }
+    for (uint32_t obj : usedBuses_) {
+      const std::string& path = d.scopes[d.objects[obj].scope].path;
+      if (path != topPath_ && !path.starts_with(topPath_ + ".")) continue;
+      const elab::Decl& o = d.objects[obj];
+      FlatBus bus{d.scopes[top].moduleName, netSym(obj), o.range.left, o.range.right, {}};
+      for (int64_t k = o.range.left;; k += o.range.left >= o.range.right ? -1 : 1) {
+        const Alias t = elemTarget(obj, k);
+        bus.bits.push_back(FlatBus::Bit{netSym(t.obj), t.index != kWhole, t.index != kWhole ? t.index : 0});
+        if (k == o.range.right) break;
+      }
+      c.flatBuses.push_back(std::move(bus));
     }
     for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
       if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;
@@ -3347,6 +3394,11 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   if (auto tb = parseTestbench(c.sm.text(c.root)))
     for (const TbParam& p : tb->params)
       if (!p.values.empty()) values.emplace_back(p.name, p.values[0]);
+  if (only)   // a psweep value with a fraction decides an untyped parameter's type
+    if (auto tb = parseTestbench(c.sm.text(c.root)))
+      for (const TbParam& p : tb->psweeps)
+        for (double v : p.values)
+          if (v != std::trunc(v) && std::ranges::none_of(values, [&](const auto& pv) { return pv.first == p.name; })) values.emplace_back(p.name, v);
   for (const auto& pv : c.options.runParams) values.push_back(pv);
   if (only) std::erase_if(values, [&](const auto& pv) { return !only->count(pv.first); });
   if (values.empty()) return;
@@ -3464,8 +3516,39 @@ void resolveSpiceNames(Compilation& c, const SpiceNames& names, TokenValues& val
 
 }  // namespace
 
+// The parameters without a type that the testbench gives a value with a fraction: the type
+// is the final value's (LRM 3.4.1), so the default's is not known to be right before.
+static void realValuedParams(Compilation& c, std::unordered_set<std::string>& out) {
+  std::unordered_set<std::string> fractions;
+  auto add = [&](const std::string& name, double v) {
+    c.benchParams.insert(name);
+    if (v != std::trunc(v)) fractions.insert(name);
+  };
+  if (auto tb = parseTestbench(c.sm.text(c.root)))
+    for (const std::vector<TbParam>* list : {&tb->params, &tb->psweeps})
+      for (const TbParam& p : *list)
+        for (double v : p.values) add(p.name, v);
+  for (const auto& [name, v] : c.options.runParams) add(name, v);
+  if (fractions.empty()) return;
+  const Ast& ast = c.ast;
+  for (uint32_t i = 1; i < ast.size(); ++i) {
+    if (ast.kind(NodeId(i)) != NodeKind::ParamGroup) continue;
+    std::span<const uint32_t> parts = ast.list(NodeId(i));
+    if (std::ranges::any_of(parts, [&](uint32_t p) { return ast.kind(NodeId(p)) != NodeKind::ParamDecl; })) continue;   // a type, a range
+    for (uint32_t p : parts)
+      if (std::string name(identName(tokenText(c.tokens, c.sm, ast.mainToken(NodeId(p))))); fractions.count(name)) out.insert(name);
+  }
+}
+
 void applyTestbenchOverrides(Compilation& c) {
-  if (c.language == Language::Verilog || !c.ast.mayHave(NodeKind::Declarator)) return;
+  if (c.language == Language::Verilog || !c.root.valid()) return;
+  if (c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice)
+    if (!c.options.runParams.empty() || c.sm.text(c.root).find("//! p") != std::string_view::npos) {
+      std::unordered_set<std::string> fractions;
+      realValuedParams(c, fractions);
+      if (!fractions.empty()) addTestbenchOverrides(c, &fractions);
+    }
+  if (!c.ast.mayHave(NodeKind::Declarator)) return;
   // Only the parameters an array dimension names: the rest the run sets when it binds the
   // card, which also checks the declared ranges.
   std::unordered_set<std::string> dims;

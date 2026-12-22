@@ -190,6 +190,9 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.debugText = ctx.debugText;
   r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
   r.finish = ctx.finish;
+  r.initialFinish = ctx.initialStop;
+  r.unknownRead = ctx.unknownRead;
+  r.outsideDomain = ctx.outsideDomain && r.failure.empty();
   r.stop = ctx.stop;
   r.fatal = ctx.fatal;
   r.fatalCode = ctx.fatalCode;
@@ -208,6 +211,8 @@ vams_ctx* vams_ctx_new(void) { return new vams_ctx(); }
 void vams_ctx_free(vams_ctx* ctx) { delete ctx; }
 
 void vams_ctx_reset(vams_ctx* ctx) {
+  // A "w" whose emptied file never reached the disk (an evaluation before the run) has not happened.
+  for (const std::string& path : ctx->filesAccepted.dirty) std::erase(ctx->truncatedInRun, path);
   ctx->filesAccepted = vams_files{};
   ctx->files = vams_files{};
   ctx->scanned.clear();
@@ -225,7 +230,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
-  ctx->initialStop = ctx->initialError = false;
+  ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
   ctx->files = ctx->filesAccepted;
   ctx->text.clear();
   ctx->strobeText.clear();
@@ -342,6 +347,9 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.fatal = ctx->fatal ? ctx->fatalCode : 0;
   o.discontinuity = ctx->discontinuity;
   o.veto = ctx->veto;
+  o.unknown = ctx->unknownRead;
+  o.outside_domain = ctx->outsideDomain;
+  o.no_run = ctx->initialStop;
   o.errors = ctx->errors;
   o.bound_step = ctx->boundStep;
   return o;
@@ -444,6 +452,10 @@ void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, c
 
 int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
   if (std::isnan(x) || std::isnan(y)) return 0;
+  if (fn == VAMS_DOMAIN_UNKNOWN) {   // decided when the point is accepted
+    if (y != 0.0) ctx->unknownRead = true;
+    return 0;
+  }
   const char* bad = nullptr;
   switch (fn) {
     case VAMS_DOMAIN_SQRT: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;
@@ -459,7 +471,7 @@ int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y) {
     default: break;
   }
   if (!bad) return 0;
-  if (ctx->failure.empty()) ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
+  if (ctx->failure.empty()) ctx->outsideDomain = true, ctx->failure = std::string(bad) + (fn == VAMS_DOMAIN_MOD ? " (LRM 4.2.4)" : " (LRM 4.3.2)");
   return 1;
 }
 
@@ -550,8 +562,9 @@ vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 }
 
 double vams_sys_sscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true);
-  return static_cast<double>(ctx->scanned.size());
+  bool ended = false;
+  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true, &ended);
+  return ended ? -1.0 : static_cast<double>(ctx->scanned.size());   // EOF (LRM 9.5.4.2)
 }
 
 // $fopen(name) opens a multichannel descriptor for writing; $fopen(name, mode) a file

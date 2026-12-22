@@ -117,6 +117,7 @@ bool callNNeedsEnv(Builtin b) {
     case Builtin::SimparamStr:
     case Builtin::ParamGiven:
     case Builtin::PortConnected:
+    case Builtin::KnownBits:   // an x or z bit read is an error of the run (LRM 7.3.2)
     case Builtin::AnalogInitial: return true;
     default: return false;
   }
@@ -332,7 +333,7 @@ std::vector<uint32_t> stringCellOf(const AmirModule& m) {
 uint32_t acOpOf(Builtin b) {
   switch (b) {
     case Builtin::Idt:
-    case Builtin::Idtmod: return VAMS_AC_IDT;
+    case Builtin::Idtmod: return VAMS_AC_IDTMOD;
     case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
     case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
     case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;
@@ -2071,6 +2072,7 @@ class CfgFn {
         break;
       }
       case Builtin::Rtoi: r.v = intrinsic("llvm.trunc", a); break;
+      case Builtin::KnownBits: r.v = a; break;
       case Builtin::Itor:
         r.v = a;
         r.dx = one;
@@ -2992,6 +2994,7 @@ class CfgFn {
       case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; return true;
       case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; return true;
       case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; return true;
+      case Builtin::KnownBits: fn = VAMS_DOMAIN_UNKNOWN; return true;
       default: return false;
     }
   }

@@ -1,0 +1,292 @@
+//@ check: cases
+// Verilog-AMS LRM 2.4: scheduling and system tasks.
+// Every expected value follows from the rule or from the closed form, not from a run.
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`include "disciplines.vams"
+`include "constants.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= tm_basic ok -x verilog-a
+//! sweep V(a) = -1, 0, 0.5, 1, 1.5, 2.5, 3, 4
+module m(a); inout a; electrical a; real x[0:3], y[0:3], v; analog begin @(initial_step) begin x='{0,1,2,3}; y='{0,1,4,9}; end v=V(a);
+ `C("lin",$table_model(v,x,y,"1L"), v<0?v : v<1 ? v : v<2 ? 1+3*(v-1) : v<3 ? 4+5*(v-2) : 9+5*(v-3), 1e-12)
+ `C("dflt",$table_model(v,x,y), v<0?v : v<1 ? v : v<2 ? 1+3*(v-1) : v<3 ? 4+5*(v-2) : 9+5*(v-3), 1e-12)
+ `C("clamp",$table_model(v,x,y,"1C"), v<0?0 : v<1 ? v : v<2 ? 1+3*(v-1) : v<3 ? 4+5*(v-2) : 9, 1e-12)
+ `C("CL",$table_model(v,x,y,"1CL"), v<0?0 : v<1 ? v : v<2 ? 1+3*(v-1) : v<3 ? 4+5*(v-2) : 9+5*(v-3), 1e-12)
+ `C("D",$table_model(v,x,y,"D"), v<0.5?0 : v<1.5 ? 1 : v<2.5 ? 4 : 9, 1e-12) end endmodule
+
+//= tm_cubic ok -x verilog-a
+//! sweep V(a) = 0.5,1.25,2.75,-1,4
+module m(a); inout a; electrical a; real v,r; analog begin v=V(a); r=$table_model(v,'{0,1,2,3},'{0,1,0,1},"3L");
+ // natural cubic: M1=-4.8? solve: 4M1+M2=6(0-2+0)=-12, M1+4M2=6(1-0+1)=12 => M1=-4, M2=4
+ if (v==0.5) `C("a",r,(-4*pow(0.5,3)/6)+(1+4.0/6)*0.5,1e-12)
+ if (v==1.25) `C("b",r,-4*pow(0.75,3)/6+4*pow(0.25,3)/6+(1+4.0/6)*0.75+(0-4.0/6)*0.25,1e-12)
+ if (v==-1) `C("lo",r,-(1+4.0/6),1e-12) if (v==4) `C("hi",r,1+(1+4.0/6),1e-12) end endmodule
+
+//= tm_2d ok -x verilog-a
+//! sweep V(a) = 0.5, 1.5
+//! sweep V(b) = 0, 0.25, 1
+module m(a,b); inout a,b; electrical a,b; real v; analog begin v=$table_model(V(a),V(b),'{0,0,1,1,2,2},'{0,1,0,1,0,2},'{0,1,10,11,20,22},"1L,1L"); `C("2d",v, 10*V(a)+V(b),1e-12) end endmodule
+
+//= tm_deriv ok -x verilog-a
+//! solve
+//! bias V(a)=1.5
+module m(a); inout a; electrical a; analog begin `C("d",ddx($table_model(V(a),'{0,1,2,3},'{0,1,4,9},"1L"),V(a)),3,1e-12) end endmodule
+
+//= tm_err fail -x verilog-a
+//! sweep V(a) = 5
+module m(a); inout a; electrical a; analog I(a) <+ $table_model(V(a),'{0,1,2,3},'{0,1,4,9},"1E"); endmodule
+
+//= rej_tm1 reject VA0634 -x verilog-a
+module m(a); inout a; electrical a; analog I(a) <+ $table_model(V(a),'{0,1,2,3},'{0,1,4,9},"4E"); endmodule
+
+//= rej_tm2 reject VA0634 -x verilog-a
+module m(a); inout a; electrical a; analog I(a) <+ $table_model(V(a),'{0,1,2,3},'{0,1,4}); endmodule
+
+//= scan ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; string s,t,u; integer n,k,c; real r; analog begin n=$sscanf("12 abc 3.5e2 7f x","%d %s %f %h %c",k,s,r,c,t); `C("n",n,5,0) `C("k",k,12,0) `C("s",s=="abc",1,0) `C("r",r,350,0) `C("h",c,127,0)
+ n=$sscanf("a:5","a:%d",k); `C("lit",k,5,0) n=$sscanf("5 6","%*d %d",k); `C("sup",k,6,0) `C("supn",n,1,0) n=$sscanf("1234","%2d%d",k,c); `C("wid",k*100+c,1234,0) n=$sscanf("zz","%d",k); `C("nomatch",n,0,0) n=$sscanf("","%d",k); `C("eof",n,-1,0)
+ $sformat(s,"%5.2f|%-6d|%06d|%e|%g|%s",3.14159,42,42,1.5,0.0001,"zz"); $strobe("[%s]",s); `C("fmt",s==" 3.14|42    |000042|1.500000e+00|0.0001|zz",1,0)
+ $swrite(t,1," ",2.5,,"q"); $strobe("[%s]",t); $sformat(s,"%h %o %b %c %%",255,8,5,65); $strobe("[%s]",s); $sformat(s,"%r %R",2.5e4,1e-7); $strobe("[%s]",s); $sformat(s,"%m"); $strobe("[%s]",s); $sformat(s,"%0d%0d",-5,7); `C("0d",s=="-57",1,0) end endmodule
+
+//= rand ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; integer s1,s2,i,ok; parameter integer sp=5; real r; analog begin s1=1; s2=1; ok=1; for(i=0;i<10;i=i+1) begin if ($random(s1)!=$random(s2)) ok=0; end `C("same",ok,1,0) `C("upd",s1!=1,1,0) s1=1; s2=1; `C("ar",$random(s1)==$arandom(s2),1,0) s1=3; r=$rdist_uniform(s1,1.0,2.0); `C("u",r>=1&&r<2,1,0) i=$dist_uniform(s1,1,6); `C("du",i>=1&&i<=6,1,0) r=$rdist_normal(sp,0.0,1.0); `C("sp",sp,5,0) r=$rdist_exponential(s1,1.0)+$rdist_poisson(s1,1.0)+$rdist_chi_square(s1,2)+$rdist_t(s1,3)+$rdist_erlang(s1,2,1.0); `C("p",r==r,1,0) end endmodule
+
+//= rej_rand1 reject VA0622 -x verilog-a
+module m(a); inout a; electrical a; real r; analog r=$rdist_uniform(1,2.0,1.0); endmodule
+
+//= rej_rand2 reject VA0622 -x verilog-a
+module m(a); inout a; electrical a; real r; analog r=$rdist_exponential(1,-1.0); endmodule
+
+//= rej_rand3 reject VA0308 -x verilog-a
+module m(a); inout a; electrical a; real r; analog r=$rdist_normal(1.5,1.0,1.0); endmodule
+
+//= rej_rand4 reject VA0318 -x verilog-a
+module m(a); inout a; electrical a; real r; analog r=$arandom(1,"global"); endmodule
+
+//= clog ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; analog begin `C("0",$clog2(0),0,0) `C("1",$clog2(1),0,0) `C("8",$clog2(8),3,0) `C("9",$clog2(9),4,0) `C("n",$clog2(32'h80000001),32,0) end endmodule
+
+//= simpar ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; analog begin `C("nk",$simparam("nokey",7),7,0) `C("g",$simparam("gmin")>0,1,0) `C("str",$simparam$str("analysis_name")!="",1,0) `C("cwd",$simparam$str("module")=="m",1,0) `C("inst",$simparam("iteration",0)>=0,1,0) `C("tnom",$simparam("tnom")>0,1,0) `C("sc",$simparam("scale"),1,0) `C("sh",$simparam("shrink"),0,1) `C("sv",$simparam("simulatorVersion",1)>0,1,0) end endmodule
+
+//= simpar_bad fail -x verilog-a
+//! print none
+module m(a); inout a; electrical a; analog begin $strobe("%g",$simparam("nokey")); end endmodule
+
+//= conv ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; real r; analog begin r = $bitstoreal($realtobits(2.5)); `C("b",r,2.5,0) `C("rt",$rtoi(-2.7),-2,0) `C("it",$itor(3)/2,1.5,0) end endmodule
+
+//= rej_time reject VA0316 -x verilog-a
+module m(a); inout a; electrical a; real r; analog r=$time; endmodule
+
+//= rej_tf reject VA0600 -x verilog-a
+module m(a); inout a; electrical a; real r; analog $timeformat(-9,2,"ns",10); endmodule
+
+//= rej_fmt reject VA0602 -x verilog-a
+module m(a); inout a; electrical a; real r; analog $strobe("%d %d",1); endmodule
+
+//= bstep_rej reject VA0622 -x verilog-a
+module m(a); inout a; electrical a; analog $bound_step(-1); endmodule
+
+//= disc_rej reject VA0622 -x verilog-a
+module m(a); inout a; electrical a; analog $discontinuity(-2); endmodule
+
+//= simprobe ok -x verilog-a
+//! solve
+module q(a); inout a; electrical a; (* desc="g" *) real g; analog begin g=3; I(a)<+V(a); end endmodule
+module r(a); inout a; electrical a; analog begin `C("p",$simprobe("q1","g",-1),3,0) `C("np",$simprobe("q1","zz",-1),-1,0) end endmodule
+module m(a); inout a; electrical a; q q1(a); r r1(a); endmodule
+
+//= plus ok -x verilog-a
+//! plusargs +hello +N=5
+module m(a); inout a; electrical a; integer n; analog begin `C("t",$test$plusargs("hel")!=0,1,0) `C("v",$value$plusargs("N=%d",n)!=0,1,0) `C("n",n,5,0) end endmodule
+
+//= file_rw ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; integer fd,c; string s; real x; analog initial begin fd=$fopen("t_rw.txt","w"); $fwrite(fd,"hello 5\nworld %g\n",2.5); $fclose(fd); fd=$fopen("t_rw.txt","r"); c=$fgets(s,fd); if (c==8) s = {s,"!"}; c=$fscanf(fd,"world %f",x); c=c+10*$feof(fd); $fclose(fd); end analog begin `C("s",s=="hello 5\n!",1,0) `C("x",x,2.5,0) `C("c",c,1,0) end endmodule
+
+//= limit_u ok -x verilog-a
+//! solve
+module m(a); inout a; electrical a; analog function real lim; input n,o; real n,o; begin lim = abs(n-o)>0.1 ? o+(n>o?0.1:-0.1) : n; if (lim!=n) $discontinuity(-1); end endfunction analog begin I(a) <+ 1e-14*(limexp($limit(V(a),lim)/0.025)-1) - 1m; `C("v",V(a),0.025*ln(1e11+1),1e-6) end endmodule
+
+//= limit_p ok -x verilog-a
+//! solve
+module m(a); inout a; electrical a; real vd; analog begin vd=$limit(V(a),"pnjlim",0.025,0.6); I(a) <+ 1e-14*(limexp(vd/0.025)-1) - 1m; `C("v",V(a),0.025*ln(1e11+1),1e-6) end endmodule
+
+//= rej_limit reject VA0318 -x verilog-a
+module m(a); inout a; electrical a; analog function real lim; output n; input o; real n,o; lim=o; endfunction analog I(a) <+ $limit(V(a),lim); endmodule
+
+//= mfac_a ok -x verilog-a
+//! print none
+module m(a); inout a; electrical a; analog begin `C("m",$mfactor,1,0) `C("x",$xposition+$yposition+$angle,0,0) `C("h",$hflip*$vflip,1,0) end endmodule
+
+//= nodealias ok -x verilog-a
+//! solve
+module r(a); inout a; electrical a; electrical n; integer k; analog initial k=$analog_node_alias(n,"m.u.x"); analog begin `C("k",k,1,0) `C("v",V(n),4,1e-9) end endmodule
+module s(a); inout a; electrical a,x; analog V(x) <+ 4; endmodule
+module m(p); inout p; electrical p; s u(p); r w(p); endmodule
+
+//= monitor ok -x verilog-a
+//! time 0,1,2,3
+module m(p); inout p; electrical p; integer k; analog begin k = $abstime>1.5; @(initial_step) $monitor("mon ok=1 k=%0d t=%g",k,$abstime); end endmodule
+
+//= dig_an_file ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n,3n
+module m(p); inout p; electrical p; integer fd; reg [7:0] v; integer c; initial begin fd=$fopen("x.txt","w"); #1.5 $fdisplay(fd,"%0d",12); $fclose(fd); fd=$fopen("x.txt","r"); c=$fscanf(fd,"%d",v); `D("v",v,12) `D("c",c,1) end analog V(p) <+ 1; endmodule
+
+//= a2d_zero ok
+`timescale 1ns/1ns
+//! solve
+//! time @lin(0,10n,20)
+module m(p); inout p; electrical p,q; reg a; wire b; real tb; assign b=~a; initial a=0; always @(cross(V(p)-5.2,1,1p,1u)) begin a=1; `D("t",$realtime,5) end analog begin V(p) <+ $abstime*1e9; V(q) <+ b?1:0; @(b) if ($abstime>1n) tb=$abstime; if ($abstime>9n) `C("tb",tb,5.2n,0.01n) end endmodule
+
+//= dc_mixed ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p,q; reg d; initial d=1; wire e; assign e=~d; analog begin V(p) <+ d?3:0; V(q) <+ e?3:0; `C("p",V(p),3,1e-9) `C("q",V(q),0,1e-9) end endmodule
+
+//= tm_irregular ok -x verilog-a
+//! sweep V(a) = 0, 0.5, 1
+//! sweep V(b) = 0.5, 1, 1.5
+module m(a,b); inout a,b; electrical a,b; real p,q,want; analog begin p=V(a); q=V(b); want=(1-p)*q+p*(10+2*q);
+ `C("arr",$table_model(p,q,'{1,0,1,0,1},'{4,0,0,2,1},'{18,0,10,2,12},"1L,1L"),want,1e-12)
+ `C("dup",$table_model(p,q,'{1,0,1,0,1,1},'{4,0,0,2,1,1},'{18,0,10,2,12,12},"1L,1L"),want,1e-12)
+ `C("file",$table_model(p,q,"tests/lrm/inputs/iso.tbl","1L,1L"),want,1e-12)
+ `C("f1",$table_model(p,q,"tests/lrm/inputs/iso.tbl","1L,1L;1"),want,1e-12)
+ `C("f2",$table_model(p,q,"tests/lrm/inputs/iso.tbl","1L,1L;2"),2*want,1e-12)
+ `C("f3",$table_model(p,q,"tests/lrm/inputs/iso.tbl",";2"),2*want,1e-12)
+ `C("f4",$table_model(p,q,"tests/lrm/inputs/iso.tbl"),want,1e-12) end endmodule
+
+//= tm_extrap2 ok -x verilog-a
+//! sweep V(b) = -1, 5
+module m(b); inout b; electrical b; real q; analog begin q=V(b);
+ `C("L",$table_model(1.0,q,"tests/lrm/inputs/iso.tbl","1L,1L"),10+2*q,1e-12)
+ `C("C",$table_model(1.0,q,"tests/lrm/inputs/iso.tbl","1L,1C"),q<0?10:18,1e-12)
+ `C("LC",$table_model(1.0,q,"tests/lrm/inputs/iso.tbl","1L,1LC"),q<0?8:18,1e-12)
+ `C("CL",$table_model(1.0,q,"tests/lrm/inputs/iso.tbl","1L,1CL"),q<0?10:20,1e-12)
+ `C("skip",$table_model(1.0,q,"tests/lrm/inputs/iso.tbl",",1CL"),q<0?10:20,1e-12) end endmodule
+
+//= tm_ignore ok -x verilog-a
+//! sweep V(a) = 0.5, 2
+module m(a); inout a; electrical a; real v; analog begin v=V(a);
+ `C("i",$table_model(v,'{9,9,9},'{0,1,2},'{0,1,4},"I,1L"),v<1?v:3*v-2,1e-12) end endmodule
+
+//= tm_ignore_file ok -x verilog-a
+//! sweep V(a) = 0.5, 1
+module m(a); inout a; electrical a; real v; analog begin v=V(a);
+ `C("i",$table_model(v,"tests/lrm/inputs/iso1.tbl","I,1L;2"),10*v,1e-12) end endmodule
+
+//= tm_conflict fail -x verilog-a
+//! sweep V(a) = 0.5
+module m(a); inout a; electrical a; real x[0:2],y[0:2]; analog begin @(initial_step) begin x='{0,1,1}; y='{0,1,2}; end I(a)<+$table_model(V(a),x,y,"1L"); end endmodule
+
+//= tm_errlo fail -x verilog-a
+//! sweep V(a) = -0.5
+module m(a); inout a; electrical a; analog I(a)<+$table_model(V(a),'{0,1,2},'{0,1,2},"1EL"); endmodule
+
+//= tm_errhi_ok ok -x verilog-a
+//! sweep V(a) = 0, 1, 2, 3
+module m(a); inout a; electrical a; analog begin `C("x",$table_model(V(a),'{0,1,2},'{0,1,2},"1EL"),V(a),1e-12) end endmodule
+
+//= tm_captured ok -x verilog-a
+//! sweep V(a) = 0.5, 1, 1.5
+module m(a); inout a; electrical a; real x[0:2],y[0:2],r; integer n; analog begin @(initial_step) begin x='{0,1,2}; y='{0,1,2}; end r=$table_model(V(a),x,y,"1L"); `C("r",r,V(a),1e-12) y[1]=7; y[2]=9; end endmodule
+
+//= tm_snap ok -x verilog-a
+//! sweep V(a) = -1.5, -0.5, 0.5, 1.5, 0.4, -0.4
+module m(a); inout a; electrical a; real v; analog begin v=V(a); `C("d",$table_model(v,'{-2,-1,0,1,2},'{-20,-10,0,10,20},"D"), v==-1.5?-20:v==-0.5?-10:v==0.5?10:v==1.5?20:0,1e-12) end endmodule
+
+//= tm_spline_ends ok -x verilog-a
+//! sweep V(a) = 0.5, 0.25, -1, 3
+module m(a); inout a; electrical a; real v; analog begin v=V(a);
+ if (v==0.5) begin `C("nat",$table_model(v,'{0,1,2},'{0,1,0},"3L"),0.5+1.5/8,1e-12) `C("cl",$table_model(v,'{0,1,2},'{0,1,0},"3C"),0.5,1e-12) `C("mix",$table_model(v,'{0,1,2},'{0,1,0},"3LC"),0.5+15.0/56,1e-12) `C("E",$table_model(v,'{0,1,2},'{0,1,0},"3E"),0.5+1.5/8,1e-12) end
+ if (v==0.25) `C("cl4",$table_model(v,'{0,1,2},'{0,1,0},"3C"),0.15625,1e-12)
+ if (v==-1) begin `C("lo",$table_model(v,'{0,1,2},'{0,1,0},"3L"),-1.5,1e-12) `C("lomix",$table_model(v,'{0,1,2},'{0,1,0},"3LC"),-12.0/7,1e-12) `C("loc",$table_model(v,'{0,1,2},'{0,1,0},"3C"),0,1e-12) end
+ if (v==3) begin `C("hi",$table_model(v,'{0,1,2},'{0,1,0},"3L"),-1.5,1e-12) `C("himix",$table_model(v,'{0,1,2},'{0,1,0},"3LC"),0,1e-12) end end endmodule
+
+//= tm_spline_deriv ok -x verilog-a
+//! solve
+//! sweep V(a) = 0.5, 0.3, 1.2, -1
+module m(a); inout a; electrical a; real v,k0,k1,h; analog begin v=V(a); k0=1.5; h=v;
+ // natural spline of (0,0),(1,1),(2,0): Hermite slopes 1.5, 0, -1.5
+ if (v>=0 && v<=1) `C("d",ddx($table_model(V(a),'{0,1,2},'{0,1,0},"3L"),V(a)),6*h*(1-h)+k0*(1-4*h+3*h*h),1e-12)
+ if (v>1) begin h=v-1; `C("d2",ddx($table_model(V(a),'{0,1,2},'{0,1,0},"3L"),V(a)),-6*h*(1-h)-1.5*(3*h*h-2*h),1e-12) end
+ if (v<0) `C("d3",ddx($table_model(V(a),'{0,1,2},'{0,1,0},"3L"),V(a)),1.5,1e-12) end endmodule
+
+//= tm_quad ok -x verilog-a
+//! sweep V(a) = 0, 1, 2, 3
+module m(a); inout a; electrical a; real v,e,l,r; analog begin v=V(a); e=1e-7;
+ `C("pass",$table_model(v,'{0,1,2,3},'{0,2,1,5},"2L"),v==0?0:v==1?2:v==2?1:5,1e-12)
+ l=($table_model(v,'{0,1,2,3},'{0,2,1,5},"2L")-$table_model(v-e,'{0,1,2,3},'{0,2,1,5},"2L"))/e; r=($table_model(v+e,'{0,1,2,3},'{0,2,1,5},"2L")-$table_model(v,'{0,1,2,3},'{0,2,1,5},"2L"))/e;
+ `C("c1",l,r,1e-4)
+ `C("line",$table_model(v+0.3,'{0,1,2,3},'{1,3,5,7},"2L"),2*(v+0.3)+1,1e-12) end endmodule
+
+//= tm_deriv2 ok -x verilog-a
+//! solve
+//! sweep V(a) = 0.25, 0.75
+//! sweep V(b) = 0.5, 1.5
+module m(a,b); inout a,b; electrical a,b; real p,q; analog begin p=V(a); q=V(b);
+ `C("dp",ddx($table_model(V(a),V(b),"tests/lrm/inputs/iso.tbl","1L,1L"),V(a)),10+2*q-q,1e-12)
+ `C("dq",ddx($table_model(V(a),V(b),"tests/lrm/inputs/iso.tbl","1L,1L"),V(b)),(1-p)+2*p,1e-12) end endmodule
+
+//= tm_2darray ok -x verilog-a
+//! sweep V(a) = 0.5, 2
+module m(a); inout a; electrical a; real t[0:2][0:1]; analog begin @(initial_step) begin t[0][0]=0; t[0][1]=0; t[1][0]=1; t[1][1]=1; t[2][0]=2; t[2][1]=4; end
+ `C("t",$table_model(V(a),t,"1L"),V(a)<1?V(a):3*V(a)-2,1e-12) end endmodule
+
+//= rej_tm_sub4 reject VA0634 -x verilog-a
+module m(a); inout a; electrical a; analog I(a)<+$table_model(V(a),'{0,1,2},'{0,1,4},"1LLL"); endmodule
+
+//= rej_tm_selector reject VA0634 -x verilog-a
+module m(a); inout a; electrical a; analog I(a)<+$table_model(V(a),'{0,1,2},'{0,1,4},"1L;3"); endmodule
+
+//= dist_ref ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+// $dist_* and $rdist_* follow the algorithms of IEEE 1364-2005 17.9.3: one seed, one sequence
+module m(p); inout p; electrical p; integer sa, sd, a1,a2,a3; integer d1,d2,d3; real r; initial begin sd=42; d1=$random(sd); d2=$random(sd); d3=$random(sd); end
+analog begin V(p)<+0; @(initial_step) begin sa=42; a1=$random(sa); a2=$random(sa); a3=$random(sa); end if ($abstime>0.5n) begin `C("r1",a1,d1,0) `C("r2",a2,d2,0) `C("r3",a3,d3,0) `C("lcg",sa,sd,0) end end endmodule
+
+//= dist_moments ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; integer s,i,n,k; real x,m1,m2; analog begin V(p)<+0; @(initial_step) begin n=20000;
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_uniform(s,-1,3); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("um",m1,1,0.04) `C("uv",m2,16.0/12,0.05)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_normal(s,2,0.5); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("nm",m1,2,0.02) `C("nv",m2,0.25,0.02)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_exponential(s,2); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("em",m1,2,0.08) `C("ev",m2,4,0.4)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_poisson(s,3); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("pm",m1,3,0.08) `C("pv",m2,3,0.15)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_chi_square(s,4); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("cm",m1,4,0.12) `C("cv",m2,8,0.8)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_t(s,10); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("tm",m1,0,0.04) `C("tv",m2,1.25,0.1)
+ s=7; m1=0;m2=0; for(i=0;i<n;i=i+1) begin x=$rdist_erlang(s,3,6); m1=m1+x; m2=m2+x*x; end m1=m1/n; m2=m2/n-m1*m1; `C("km",m1,6,0.15) `C("kv",m2,12,1)
+ s=7; m1=0; for(i=0;i<n;i=i+1) begin k=$dist_uniform(s,1,6); if (k<1||k>6) m1=m1+1; end `C("drange",m1,0,0)
+ end end endmodule
+
+//= dist_seedless ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; integer a,b,c; analog begin V(p)<+0; @(initial_step) begin a=$random; b=$random; c=$arandom; `C("diff",a==b,0,0) end end endmodule
+
+//= arandom_type ok -x verilog-a
+//! solve
+module nm(d); inout d; electrical d; parameter real k=0; analog I(d)<+V(d)*k; endmodule
+paramset ps nm; parameter integer seed=3; .k=1+$rdist_uniform(seed,0,1,"instance"); endparamset
+module m(p); inout p; electrical p; ps u1(p); ps u2(p); analog begin V(p)<+0; `C("one",1,1,0) end endmodule
+
+//= rdist_bad_type reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; integer s; analog I(p)<+$rdist_normal(s,0,1,"whatever"); endmodule
+
+//= rej_tm_2d_twice reject VA0634 -x verilog-a
+module m(a); inout a; electrical a; real t[0:2][0:1],y[0:2]; analog I(a)<+$table_model(V(a),t,y,"1L"); endmodule
+
+//= tm_2darray_sel ok -x verilog-a
+//! sweep V(a) = 0.5, 2
+module m(a); inout a; electrical a; real t[0:2][0:2]; integer i; analog begin @(initial_step) begin for(i=0;i<3;i=i+1) begin t[i][0]=i; t[i][1]=i*i; t[i][2]=5*i; end end
+ `C("t",$table_model(V(a),t,"1L;2"),5*V(a),1e-12) end endmodule

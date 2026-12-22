@@ -354,7 +354,11 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
   dig::ProgramInfo info = halfInfo(sim, c, options, elaboration);
   std::vector<std::pair<std::string, std::string>> sigs;
   mixed::mixedLinkPlan(c, topModule, info.links, sigs);
-  mixed::mixedLinks(sim, md, sigs, info.linkObjs, info.linkWreal);
+  mixed::mixedLinks(sim, md, sigs, info.linkObjs, info.linkWreal, info.links, elaboration);
+  if (elaboration.hasErrors()) {
+    mixed::appendRebased(c.diags, elaboration.all(), c.sm, md.tokens);
+    return false;
+  }
   mixed::keepDigitalOutputs(md, sigs, [&](uint32_t sig) { return sig < info.linkObjs.size() && info.linkObjs[sig] != kNone32; }, info.links);
   mixed.present = true;
   mixed.memoryCells = c.amir.modules[topModule].memoryCells();

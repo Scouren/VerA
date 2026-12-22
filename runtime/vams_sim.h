@@ -151,7 +151,7 @@ double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* a
  * an idt at omega 0). idt, idtmod: 1/(j omega); absdelay: e^(-j omega td) (td frozen at the
  * first point); laplace_*: H(j omega); zi_*: H(z) at z = e^(j omega T), no hold factor. */
 enum vams_ac_op { VAMS_AC_NONE = 0, VAMS_AC_IDT, VAMS_AC_ABSDELAY, VAMS_AC_LAPLACE_ZP, VAMS_AC_LAPLACE_ZD, VAMS_AC_LAPLACE_NP, VAMS_AC_LAPLACE_ND,
-                  VAMS_AC_ZI_ZP, VAMS_AC_ZI_ZD, VAMS_AC_ZI_NP, VAMS_AC_ZI_ND };
+                  VAMS_AC_ZI_ZP, VAMS_AC_ZI_ZD, VAMS_AC_ZI_NP, VAMS_AC_ZI_ND, VAMS_AC_IDTMOD };
 int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im);
 int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs, double omega, double* re, double* im);
 double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);
@@ -194,6 +194,9 @@ typedef struct vams_outcome {
   uint8_t finish, stop, fatal; /* $finish, $stop were called; fatal: $fatal's exit status (1, or 2 for $fatal(2, ...)), 0 if not called */
   uint8_t discontinuity;       /* $discontinuity was called */
   uint8_t veto;                /* $discontinuity with a negative degree: this iterate is not a solution */
+  uint8_t unknown;             /* a digital value with x or z bits was used (LRM 7.3.2) */
+  uint8_t outside_domain;      /* the failure is a function outside its domain: no error at an iterate that is no solution (LRM 4.3.2) */
+  uint8_t no_run;              /* finish was called in an analog initial block (LRM 9.7.1) */
   uint32_t errors;             /* number of $error calls */
   double bound_step;           /* smallest $bound_step argument; +inf if none */
 } vams_outcome;
@@ -238,7 +241,8 @@ vams_sys_task_fn vams_sys_solver;   /* what = vams_solver (LRM 9.17.1, 9.17.2) *
 void vams_sys_initial_task(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs);
 
 enum vams_domain_fn { VAMS_DOMAIN_SQRT = 0, VAMS_DOMAIN_LN, VAMS_DOMAIN_LOG, VAMS_DOMAIN_LN1P, VAMS_DOMAIN_POW, VAMS_DOMAIN_ASIN,
-                      VAMS_DOMAIN_ACOS, VAMS_DOMAIN_ACOSH, VAMS_DOMAIN_ATANH, VAMS_DOMAIN_MOD };
+                      VAMS_DOMAIN_ACOS, VAMS_DOMAIN_ACOSH, VAMS_DOMAIN_ATANH, VAMS_DOMAIN_MOD,
+                      VAMS_DOMAIN_UNKNOWN /* y: the x and z bits of the discrete value x; an error of a solution, not of an iteration */ };
 int vams_sys_domain_error(vams_ctx* ctx, uint32_t fn, double x, double y);
 
 /* $table_model (LRM 9.21): args = (N, mode, M, the N inputs, then mode 0: the file name;

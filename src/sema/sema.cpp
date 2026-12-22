@@ -1,4 +1,5 @@
 #include "vams/hier/flatten.h"
+#include "vams/hier/flatten.h"
 #include "vams/sema/sema.h"
 
 #include <algorithm>
@@ -999,7 +1000,27 @@ class Analyzer {
   // suite's model has it: `(a << k) == 40'h0FFFFFFFF0` shifts the 32-bit `a` first.
   static constexpr uint32_t kSignedShape = 0x10000;
   static constexpr uint32_t kUnsizedShape = 0x40000;    // an unsized number (and its negation): sign-extended into any width
+  // An integer variable or parameter that is no array: what a bit or part select names.
+  bool integralObject(const Entity& e) const {
+    if (e.kind == Entity::Var) return !m_.vars[e.index].isArray && m_.vars[e.index].type == Type::Integer;
+    return e.kind == Entity::Param && !m_.params[e.index].isArray() && (m_.params[e.index].type == Type::Integer || m_.params[e.index].type == Type::Long);
+  }
+  // `width` bits of `value` from bit `low` on, unsigned; bits it does not have are 0.
+  HExprId selectBits(NodeId n, HExprId value, HExprId low, uint32_t width) {
+    if (isError(value) || isError(low)) return errorExpr(n);
+    HExprId x = toInt(derivedBinary(TK::Shr, value, low, n));
+    if (isError(x) || width >= 32) return x;
+    return ofWidth(add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>((uint32_t(1) << width) - 1), n).v, n), width);
+  }
+  // Marks an integer expression as `width` bits, unsigned (HModule::exprShape).
+  HExprId ofWidth(HExprId e, uint32_t width) {
+    if (width < 32) m_.exprShape[e.v] = width;
+    return e;
+  }
   uint32_t shapeOf(HExprId e) const {
+    if (!m_.exprShape.empty())
+      if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return it->second;
+    if (m_.op(e) == HOp::Call && static_cast<Builtin>(m_.a(e)) == Builtin::KnownBits) return shapeOf(HExprId(m_.extra[m_.b(e) + 1]));
     auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & (kSignedShape | kUnsizedShape)); };
     switch (m_.type(e)) {
       case Type::Integer:
@@ -1314,7 +1335,9 @@ class Analyzer {
           arrayError(n, "`" + str(m_.params[e->index].name) + "` is not an array", "a real parameter has no elements or bits");
           return errorExpr(n);
         }
-        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {   // EXTEND: bits of a vector, elements of a bus
+        if (e && e->kind == Entity::Param && m_.params[e->index].type == Type::Error) return errorExpr(n);   // reported at its declaration
+        if (e && idx.size() == 1 && integralObject(*e)) return selectBits(n, expr(base, c), toInt(expr(idx[0], c)), 1);
+        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {   // elements of a bus
           if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("name", ast_.mainToken(base));
           else unimplemented(n);
           return errorExpr(n);
@@ -1331,6 +1354,26 @@ class Analyzer {
         if (isError(index)) return errorExpr(n);
         m_.vars[e->index].read = true;
         return add(HOp::VarIndex, m_.vars[e->index].type, e->index, index.v, n);
+      }
+      case NodeKind::RangeSelect: {   // the bits `i[7:4]`, `i[k +: 4]` of an integer (IEEE 1364-2005 5.2.1)
+        NodeId base = unwrap(ast_.lhsNode(n));
+        const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+        if (!e || !integralObject(*e)) break;
+        const uint32_t bounds = ast_.rhs(n);
+        const TK how = c_.ts.kind(ast_.mainToken(n));
+        Ctx cc;
+        cc.mode = Ctx::Constant;
+        HExprId a = toInt(expr(ast_.pairFirst(bounds), how == TK::Colon ? cc : c)), b = toInt(expr(ast_.pairSecond(bounds), cc));
+        ConstValue av, bv;
+        if (isError(a) || isError(b) || !constValue(b, bv) || (how == TK::Colon && !constValue(a, av))) return errorExpr(n);
+        const int64_t width = how == TK::Colon ? av.i - bv.i + 1 : bv.i;
+        if (width <= 0 || width > 32) {
+          arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first", ("this names " + std::to_string(width)).c_str());
+          return errorExpr(n);
+        }
+        HExprId low = how == TK::Colon ? b : a;
+        if (how == TK::MinusColon) low = add(HOp::Sub, Type::Integer, a.v, intImm(static_cast<int32_t>(width - 1), n).v, n);
+        return selectBits(n, expr(base, c), low, static_cast<uint32_t>(width));
       }
       case NodeKind::AssignPattern:
       case NodeKind::PatternRepeat:
@@ -1546,6 +1589,19 @@ class Analyzer {
       }
       for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
       if (k == 0) {   // a zero replication: no bits, but it was written, and its operands are evaluated once
+        // Of a string that is no literal: the empty string (LRM 3.3, Table 3-3).
+        for (const CatItem& it : inner)
+          if (it.e.valid() && m_.type(it.e) == Type::String && !isStringLiteral(it.e)) {
+            HExprId s = stringCat(inner, n);
+            if (isError(s)) return false;
+            HExprId none = add(HOp::Const, Type::Integer, c_.pool.getInt(0).v, 0, n);
+            uint32_t x = static_cast<uint32_t>(m_.extra.size());
+            m_.extra.push_back(2);
+            m_.extra.push_back(s.v);
+            m_.extra.push_back(none.v);
+            out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n, true});
+            return true;
+          }
         out.push_back(CatItem{HExprId(), n});
         for (const CatItem& it : inner)
           if (it.e.valid() && m_.type(it.e) != Type::String && !isConstant(it.e)) out.push_back(CatItem{it.e, it.node, false, true});
@@ -1665,6 +1721,7 @@ class Analyzer {
         concatError(it.node, "an unsized constant is not an operand of a concatenation", "give it a size, as in 8'd1");
         return errorExpr(n);
       }
+      else if (integral(e)) width = std::min<uint32_t>(shapeOf(e) & 0xffff, 32);   // a comparison is one bit, a select or a concatenation as wide as it says
       if (!isConstant(e) || usesParam(e)) constant = false;
       bits.push_back(Bits{e, width});
     }
@@ -1694,7 +1751,7 @@ class Analyzer {
       if (!acc.valid() || b.width >= 32) acc = x;
       else acc = add(HOp::BitOr, Type::Integer, add(HOp::Mul, Type::Integer, acc.v, intImm(static_cast<int32_t>(uint32_t(1) << b.width), n).v, n).v, x.v, n);
     }
-    return acc;
+    return total > 0 && total < 32 && m_.op(acc) != HOp::VarRef ? ofWidth(acc, static_cast<uint32_t>(total)) : acc;
   }
 
   HExprId requireInt(HExprId e) {
@@ -2287,6 +2344,45 @@ class Analyzer {
     return fold(add(HOp::Bitcast, Type::Real, toLong(e, 64).v, 0, n));
   }
 
+  // `$mx$bit(low, count, value, xz, ...)` of a mixed design (src/mixed/split.cpp): `count` bits of
+  // a discrete vector from the offset `low`, whose cells hold 31 bits each (a single one 32). A
+  // bit outside the vector is x.
+  HExprId mixedBits(NodeId n, Ctx& c) {
+    ScratchVec<HExprId> a;
+    for (uint32_t id : ast_.list(n)) {
+      a.push_back(toInt(expr(NodeId(id), c)));
+      if (isError(a.back())) return errorExpr(n);
+    }
+    ConstValue count;
+    if (a.size() < 4 || !constValue(a[1], count)) return errorExpr(n);
+    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
+    auto imm = [&](int32_t v) { return intImm(v, n); };
+    HExprId value, xz;
+    if (a.size() == 4) {
+      const uint32_t width = static_cast<uint32_t>(count.i);
+      HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, a[0], imm(0)), op(HOp::CmpLe, a[0], imm(static_cast<int32_t>(32 - width))));
+      value = selectBits(n, a[2], a[0], width);
+      xz = select(inside, selectBits(n, a[3], a[0], width), imm(1), Type::Integer, n);
+    } else {
+      for (int32_t k = 0; k < count.i; ++k) {
+        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0], bit = imm(0), un = imm(1);
+        for (size_t j = 2; j + 1 < a.size(); j += 2) {
+          const int32_t low = static_cast<int32_t>((j - 2) / 2) * 31;
+          HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(low)), op(HOp::CmpLt, at, imm(low + 31))), offset = op(HOp::Sub, at, imm(low));
+          bit = select(in, selectBits(n, a[j], offset, 1), bit, Type::Integer, n);
+          un = select(in, selectBits(n, a[j + 1], offset, 1), un, Type::Integer, n);
+        }
+        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        xz = k ? op(HOp::BitOr, xz, un) : un;
+      }
+      value = ofWidth(value, static_cast<uint32_t>(count.i));
+    }
+    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(2);
+    m_.extra.push_back(value.v);
+    m_.extra.push_back(xz.v);
+    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+  }
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     const TK tk = c_.ts.kind(tok);
@@ -2310,6 +2406,7 @@ class Analyzer {
     const bool system = tk == TK::SystemIdentifier;
     if (system && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
+    if (system && name == "$mx$bit") return mixedBits(n, c);
     if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal")) return bitsCall(n, name == "$realtobits", c);
     const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
     uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
@@ -2362,7 +2459,7 @@ class Analyzer {
       case ArgKind::Any: return expr(an, c);
       case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
         HExprId e = literalAsInt(expr(an, c));
-        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead)
+        if (!isError(e) && m_.type(e) == Type::Integer && c.mode == Ctx::Analog && c.function == kNone32 && !c.dead) {
           if (auto v = quietConst(e); v && v->isNumeric() && (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm)) {
             // A seed that is not a variable draws from a hidden one of this call, which
             // starts at the given value and advances call after call (9.13.2: a constant
@@ -2375,6 +2472,7 @@ class Analyzer {
             seedInits_.push_back({h, e.v, an});
             return add(HOp::VarRef, Type::Integer, h, 0, an);
           }
+        }
         if (isError(e) || m_.type(e) == Type::Integer) return e;
         c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
         return errorExpr(an);
@@ -2720,8 +2818,11 @@ class Analyzer {
           a = arrayValue(an, c);
         }
         if (!a.ok) return errorExpr(n);
-        if (a.shape.size() != 1) {
-          tableError(an, "a data array has one dimension");
+        // One two-dimensional array (LRM 9.21) holds what a file does: a row per point, its columns
+        // the independent and then the dependent variables.
+        const bool whole = a.shape.size() == 2 && M == 0 && (next + 1 == args.size() || !isArrayArg(NodeId(args[next + 1])));
+        if (a.shape.size() != 1 && !whole) {
+          tableError(an, "a data array has one dimension, or two if it is the only one");
           return errorExpr(n);
         }
         for (HExprId e : a.elems)
@@ -2729,10 +2830,13 @@ class Analyzer {
             tableError(an, "a data array holds numbers");
             return errorExpr(n);
           }
-        source.push_back(intImm(static_cast<int32_t>(a.elems.size()), n));
-        for (HExprId e : a.elems) source.push_back(toReal(e));
-        lengths.push_back(a.elems.size());
-        ++M;
+        const size_t columns = whole ? a.shape[1] : 1, rows = a.elems.size() / columns;
+        for (size_t col = 0; col < columns; ++col) {
+          source.push_back(intImm(static_cast<int32_t>(rows), n));
+          for (size_t row = 0; row < rows; ++row) source.push_back(toReal(a.elems[row * columns + col]));
+          lengths.push_back(rows);
+          ++M;
+        }
       }
       for (size_t k = 1; k < lengths.size(); ++k)
         if (lengths[k] != lengths[0]) {
@@ -3623,13 +3727,13 @@ class Analyzer {
         break;
       }
       uint32_t atok = ast_.mainToken(a);
+      if (findBus(sym(atok).v) != buses_.end()) {
+        c_.diags.report(DiagId::SemaBadAccessArgs, span(a)).arg(text(tok)).label("a vector net: name one element, `" + std::string(text(atok)) + "[i]`");
+        return errorExpr(n);
+      }
       const Entity* e = scope_.find(sym(atok));
       if (!e) {
         unknownName("net or branch", atok);
-        return errorExpr(n);
-      }
-      if (buses_.count(sym(atok).v)) {
-        c_.diags.report(DiagId::SemaBadAccessArgs, span(a)).arg(text(tok)).label("a vector net: name one element, `" + std::string(text(atok)) + "[i]`");
         return errorExpr(n);
       }
       if (e->kind == Entity::Branch && (e->index & kBranchArrayBit)) {
@@ -3691,6 +3795,10 @@ class Analyzer {
       return add(HOp::PortFlow, Type::Real, pos, kNone32, n);
     }
     if (callee == potAccess || callee == flowAccess) {
+      if (pos == neg && namedBranch == kNone32) {   // V(n1, n1): an error (LRM 4.4, Table 4-16)
+        c_.diags.report(DiagId::SemaBadAccessArgs, span(n)).arg(text(tok)).label("both arguments are the net `" + str(m_.nets[pos].name) + "`").note("the two nets of a branch are different ones (LRM 4.4)");
+        return errorExpr(n);
+      }
       if (pos != kNone32 && m_.nets[pos].ground) pos = kNone32;   // the reference node (LRM 3.6.4)
       if (neg != kNone32 && m_.nets[neg].ground) neg = kNone32;
       HExprId access = add(callee == potAccess ? HOp::Potential : HOp::Flow, Type::Real, pos, neg, n);
@@ -3858,11 +3966,6 @@ class Analyzer {
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
-        if ((m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) && m_.a(target) == m_.b(target) && m_.a(target) != kNone32 && !m_.nets[m_.a(target)].ground) {
-          c_.diags.report(DiagId::SemaContribRule, span(targetNode)).arg("both of its terminals are `" + str(m_.nets[m_.a(target)].name) + "` (LRM 3.12)")
-              .note("a branch connects two different nets");
-          return addStmt(HStmtKind::Error, 0, 0, 0, n);
-        }
         if (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) {
           directPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
           addTarget(target);
@@ -4864,7 +4967,7 @@ class Analyzer {
   // An element `b[i]` of a vector net, with a constant index (kNone32 after a diagnostic).
   // Element `index` of the vector net named by token `tok` (kNone32 after a diagnostic).
   uint32_t netElementAt(uint32_t tok, NodeId in, NodeId where) {
-    auto it = buses_.find(sym(tok).v);
+    auto it = findBus(sym(tok).v);
     if (it == buses_.end()) {
       if (!scope_.find(sym(tok))) unknownName("net", tok);
       else c_.diags.report(DiagId::SemaBadAccessArgs, span(where)).arg(text(tok)).label("only a vector net has elements");
@@ -4885,7 +4988,7 @@ class Analyzer {
   }
   uint32_t netElement(NodeId ix) {
     NodeId base = unwrap(ast_.lhsNode(ix));
-    auto it = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
+    auto it = ast_.kind(base) == NodeKind::Ident ? findBus(sym(ast_.mainToken(base)).v) : buses_.end();
     if (it == buses_.end()) {
       if (ast_.kind(base) == NodeKind::Ident && !scope_.find(sym(ast_.mainToken(base)))) unknownName("net", ast_.mainToken(base));
       else c_.diags.report(DiagId::SemaBadAccessArgs, span(ix)).arg(text(ast_.mainToken(base))).label("only a vector net has elements");
@@ -4930,13 +5033,13 @@ class Analyzer {
   // The nets a vector terminal names, in declaration order; false: not a vector terminal.
   bool vectorTerminal(NodeId end, ScratchVec<uint32_t>& out, bool& bad) {
     if (end.v == 0) return false;
-    if (ast_.kind(end) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(end)).v)) {
+    if (ast_.kind(end) == NodeKind::Ident && findBus(sym(ast_.mainToken(end)).v) != buses_.end()) {
       out = buses_[sym(ast_.mainToken(end)).v].nets;
       return true;
     }
     if (ast_.kind(end) != NodeKind::RangeSelect) return false;
     NodeId base = unwrap(ast_.lhsNode(end));
-    auto bus = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
+    auto bus = ast_.kind(base) == NodeKind::Ident ? findBus(sym(ast_.mainToken(base)).v) : buses_.end();
     if (bus == buses_.end()) {
       c_.diags.report(DiagId::SemaBadAccessArgs, span(end)).arg("branch").label("only a vector net has a part");
       bad = true;
@@ -5109,6 +5212,26 @@ class Analyzer {
     ScratchVec<uint32_t> nets;   // element k is index left -/+ k
   };
   std::unordered_map<uint32_t, Bus> buses_;   // by Symbol
+  // The vector net of that name: a declared one, or an instance's vector port whose bits are
+  // different nets of the flat module (hier::FlatBus).
+  std::unordered_map<uint32_t, Bus>::iterator findBus(uint32_t name) {
+    auto it = buses_.find(name);
+    if (it != buses_.end() || (!c_.flatBuses || c_.flatBuses->empty())) return it;
+    for (const hier::FlatBus& f : *c_.flatBuses) {
+      if (f.name.v != name || f.module != m_.name) continue;
+      Bus bus;
+      bus.dim = HDim{f.left, f.right};
+      for (const hier::FlatBus::Bit& b : f.bits) {
+        if (auto of = b.element ? buses_.find(b.net.v) : buses_.end(); of != buses_.end()) {
+          if (int64_t cell = of->second.dim.cell(b.index); cell >= 0) bus.nets.push_back(of->second.nets[static_cast<size_t>(cell)]);
+        } else if (const Entity* e = scope_.find(b.net); e && e->kind == Entity::Net) {
+          bus.nets.push_back(e->index);
+        }
+      }
+      if (bus.nets.size() == f.bits.size()) return buses_.emplace(name, std::move(bus)).first;
+    }
+    return buses_.end();
+  }
   struct PortRange {   // `inout [3:0] b;`: a vector port, once a discipline declares it
     Symbol name;
     HDim dim;
@@ -5336,6 +5459,10 @@ class Analyzer {
         continue;
       }
       if (!plainName(cn)) continue;
+      if (auto bus = findBus(sym(ast_.mainToken(cn)).v); bus != buses_.end()) {   // every bit of a vector net
+        for (uint32_t bit : bus->second.nets) m_.nets[bit].ground = true;
+        continue;
+      }
       uint32_t net = netForDecl(cn, "net");
       if (net == kNone32) continue;
       HNet& hn = m_.nets[net];
@@ -5398,7 +5525,16 @@ class Analyzer {
         continue;
       }
       ParamDeclView v{ast_, pn};
-      if (v.hasRange()) unimplemented(v.range());   // EXTEND: ranges and arrays of local parameters
+      if (v.hasRange()) {   // value ranges, dimensions: a localparam of the module, named `block.name`
+        localMark_ = mark;
+        localBlock_ = block.valid() ? block : !m_.functions.empty() ? m_.functions.back().name : m_.name;
+        localIsBlock_ = block.valid();
+        std::swap(localGroup_, localOn_);
+        paramDecl(pn, typeTok);
+        std::swap(localGroup_, localOn_);
+        localMark_ = SIZE_MAX;
+        continue;
+      }
       Ctx cc;
       cc.mode = Ctx::Constant;
       HExprId init = expr(v.init(), cc);
@@ -5413,6 +5549,10 @@ class Analyzer {
   }
 
   bool localGroup_ = false;   // paramDecl: the group is `localparam`
+  bool localOn_ = true;       // ... of a block or an analog function, which `localBlock_` names
+  size_t localMark_ = SIZE_MAX;
+  Symbol localBlock_;
+  bool localIsBlock_ = false;
   uint32_t rangeWidth_ = 0;   // paramDecl: the group's `[msb:lsb]` width (0: none)
   bool rangeSigned_ = false;  // ... and `signed`
   bool paramInit_ = false;    // paramDecl: converting a parameter's default
@@ -5518,6 +5658,7 @@ class Analyzer {
     for (size_t k = 0; k < p.values.size(); ++k) {
       const ConstValue& val = p.values[k];
       if (val.type == Type::Error || p.allows(val)) continue;
+      if (c_.benchParams && c_.benchParams->count(str(p.name))) break;   // the run gives another value, which it checks (LRM 3.4.2)
       NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
       c_.diags.report(DiagId::ConstOutOfRange, span(where)).arg(formatConst(val, c_.strings)).arg(str(p.name)).arg(formatRanges(p, c_.strings))
           .label("this default is outside the range").secondary(span(p.rangeNode), "range declared here")
@@ -5527,8 +5668,17 @@ class Analyzer {
     uint32_t index = static_cast<uint32_t>(m_.params.size());
     Symbol name = p.name;
     paramValues_.push_back(p.value);
+    const Entity ent{Entity::Param, index, nameTok};
+    if (localMark_ != SIZE_MAX) {
+      p.name = c_.strings.intern(str(localBlock_) + "." + str(name));
+      p.local = true;
+      m_.params.push_back(std::move(p));
+      declareLocal(name, ent, localMark_);
+      if (localIsBlock_) blockMembers_[{localBlock_.v, name.v}] = ent;
+      return;
+    }
     m_.params.push_back(std::move(p));
-    declare(name, Entity{Entity::Param, index, nameTok}, "parameter");
+    declare(name, ent, "parameter");
   }
 
   // The value-range clauses of a parameter (LRM 3.4.2): intervals and single values for a
@@ -5548,6 +5698,8 @@ class Analyzer {
         ConstValue lov, hiv;
         if (!constValue(lo, lov) || !constValue(hi, hiv)) continue;
         HRange r{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
+        if (usesParam(lo)) r.loExpr = lo;
+        if (usesParam(hi)) r.hiExpr = hi;
         if (!exclude && !p.range.present) p.range = r;
         p.ranges.push_back(HValueRange{exclude, r});
         continue;
@@ -5586,8 +5738,11 @@ class Analyzer {
         continue;
       }
       ConstValue ev;
-      if (!constValue(toReal(e), ev)) continue;
-      p.ranges.push_back(HValueRange{true, HRange{true, ev.asReal(), ev.asReal(), true, true}});
+      e = toReal(e);
+      if (!constValue(e, ev)) continue;
+      HRange r{true, ev.asReal(), ev.asReal(), true, true};
+      if (usesParam(e)) r.loExpr = r.hiExpr = e;
+      p.ranges.push_back(HValueRange{true, r});
     }
   }
 
@@ -5724,6 +5879,7 @@ class Analyzer {
       ScratchVec<NodeId> values;
       if (ast_.kind(v) == NodeKind::AssignPattern) {
         for (uint32_t ch : ast_.list(v)) values.push_back(unwrap(NodeId(ch)));
+        while (!values.empty() && values.size() < nets.size()) values.push_back(NodeId());   // the elements a shorter list does not name have no nodeset (the LRM's own `electrical [0:4] bus = '{2.3,4.5,,6.0};`)
         if (values.size() != nets.size()) {
           arrayError(v, "the nodeset of `" + str(p.name) + "` has " + std::to_string(values.size()) + " element(s), the bus " + std::to_string(nets.size()), "one value per net");
           continue;
@@ -5735,7 +5891,7 @@ class Analyzer {
         continue;
       }
       for (size_t k = 0; k < nets.size(); ++k) {
-        if (ast_.kind(values[k]) == NodeKind::EmptyArg) continue;
+        if (!values[k].valid() || ast_.kind(values[k]) == NodeKind::EmptyArg) continue;
         Ctx cc;
         cc.mode = Ctx::Constant;
         HExprId x = expr(values[k], cc);
@@ -5915,6 +6071,11 @@ class Analyzer {
                 c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
               hn.kind = NetKind::Analog;
               hn.discipline = portDisc->id;
+            } else if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && range && !buses_.count(sym(tok).v)) {   // `inout electrical [0:2] p;`
+              HNet& hn = m_.nets[e->index];
+              hn.kind = NetKind::Analog;
+              hn.discipline = portDisc->id;
+              busify(e->index, *range);
             } else if (portDisc) {
               unimplemented(NodeId(id));   // EXTEND: a vector port with a discipline in its declaration
             }
@@ -6223,7 +6384,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a ground declaration").arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
             .label("ground is the reference of a continuous discipline");
     for (const HVar& v : m_.vars)
-      if (!v.read && v.function == kNone32)
+      if (!v.read && v.function == kNone32 && str(v.name).find("$mx") == std::string::npos)   // (not a cell the mixed-signal split declares)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
   }
 
@@ -6248,8 +6409,12 @@ class Analyzer {
   void checkAttrSpec(NodeId spec) {
     if (ast_.kind(spec) != NodeKind::AttrSpec) return;
     NodeId value = ast_.lhsNode(spec);
-    if (value.v == 0) return;
     std::string_view name = text(ast_.mainToken(spec));
+    if (value.v == 0) {   // without a value the attribute is 1 (LRM 2.9:3), which is no string (2.9.2)
+      const char* want = name == "desc" || name == "units" ? "a string" : name == "op" ? "\"yes\" or \"no\"" : name == "multiplicity" ? "\"multiply\", \"divide\" or \"none\"" : nullptr;
+      if (want) c_.diags.report(DiagId::SemaBadNatureAttribute, span(spec)).arg(name).arg(want).label("an attribute without a value is 1");
+      return;
+    }
     if (hasAttribute(ast_, value)) {
       c_.diags.report(DiagId::ConstNotConstant, span(value)).arg("an attribute value that holds an attribute instance").label("attribute instances do not nest");
       return;

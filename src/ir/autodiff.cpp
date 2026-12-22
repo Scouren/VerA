@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 #include "amir_rebuild.h"
 #include "vams/base/arena.h"
@@ -170,8 +171,21 @@ struct Tangents {
       case Builtin::Cosh: return half(tv(AOp::Sub, call(Builtin::Exp, x), call(Builtin::Exp, tv(AOp::Neg, x))));   // sinh
       case Builtin::Asin: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x)))));
       case Builtin::Acos: return finiteOrZero(tv(AOp::Neg, inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x))))));
-      case Builtin::Asinh: return inv(call(Builtin::Sqrt, tv(AOp::Add, sq(x), one)));
-      case Builtin::Acosh: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, sq(x), one))));
+      case Builtin::Asinh: {   // 1 / sqrt(x^2 + 1); for |x| > 1 as (1/|x|) / sqrt(1 + 1/x^2), whose square does not overflow
+        uint32_t magnitude = call(Builtin::Abs, x);
+        uint32_t large = test(AOp::CmpGt, magnitude, one);
+        uint32_t reciprocal = inv(magnitude);
+        uint32_t t = tv(AOp::Select, large, reciprocal, magnitude);
+        uint32_t square = sq(t);
+        uint32_t root = call(Builtin::Sqrt, tv(AOp::Add, square, one));
+        uint32_t top = tv(AOp::Select, large, t, one);
+        return tv(AOp::Div, top, root);
+      }
+      case Builtin::Acosh: {   // the two roots apart: no overflow of x * x
+        uint32_t below = call(Builtin::Sqrt, tv(AOp::Sub, x, one));
+        uint32_t above = call(Builtin::Sqrt, tv(AOp::Add, x, one));
+        return finiteOrZero(inv(tv(AOp::Mul, below, above)));
+      }
       case Builtin::Atanh: return finiteOrZero(inv(tv(AOp::Sub, one, sq(x))));
       case Builtin::Ln1p: return finiteOrZero(inv(tv(AOp::Add, one, x)));
       case Builtin::Expm1: return call(Builtin::Exp, x);
@@ -494,6 +508,129 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
   };
   // Every unknown adds a share of the body again: a guess, only used to size tables.
   rebuildInto(m, out, after, kNoReplacement, fp, n + n * std::min<size_t>(unknowns, 6) / 3);
+}
+
+
+// ddx(f, x) (LRM 4.5.6) as instructions: the tangent of f along x, by the rules above, so
+// that the derivative is a value like any other, with derivatives of its own (a conductance
+// `ddx(q, V(a))` in a contribution, a second derivative). Before, its derivative was taken
+// as 0. Innermost calls first. Where f reaches x through something without a rule here
+// (a variable kept in memory, an analog operator with state), the call stays: its value is
+// then the evaluation's own tangent, and its derivative is still not tracked.
+void expandDdx(AmirModule& m) {
+  for (int round = 0; round < 64; ++round) {
+    const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+    std::vector<uint32_t> calls;
+    for (uint32_t i = 0; i < n; ++i)
+      if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && !(in.flags & ir::kDdxKept)) calls.push_back(i);
+    if (calls.empty()) return;
+    std::vector<uint8_t> stored(m.memory.size(), 0);
+    for (const ir::Inst& in : m.body.insts)
+      if (static_cast<AOp>(in.op) == AOp::Store && in.a < stored.size()) stored[in.a] = 1;
+    // The unknowns asked for, and per instruction whether it depends on one through an
+    // operation without a rule.
+    std::vector<uint32_t> unknowns;
+    auto operand = [&](uint32_t call, int k) {
+      uint32_t cell = m.body.insts[call].b;
+      for (; k > 0 && cell < n; --k) cell = m.body.insts[cell].b;
+      return cell < n ? m.body.insts[cell].a : kNone32;
+    };
+    auto unknownOf = [&](uint32_t call) {
+      const uint32_t at = operand(call, 1);
+      return at < n && static_cast<AOp>(m.body.insts[at].op) == AOp::Const ? static_cast<uint32_t>(m.consts[m.body.insts[at].a]) : kNone32;
+    };
+    for (uint32_t c : calls)
+      if (uint32_t u = unknownOf(c); u != kNone32 && std::ranges::find(unknowns, u) == unknowns.end()) unknowns.push_back(u);
+    const uint32_t nU = static_cast<uint32_t>(unknowns.size());
+    std::vector<uint8_t> opaque(size_t(n) + 1, 0), depends((size_t(n) + 1) * std::max(nU, 1u), 0);
+    for (uint32_t i = 0; i < n; ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      const uint32_t kind = kDiff[in.op];
+      uint8_t* dep = &depends[size_t(i) * std::max(nU, 1u)];
+      bool any = false;
+      auto take = [&](uint32_t from) {
+        if (from >= n) return;
+        opaque[i] |= opaque[from];
+        for (uint32_t u = 0; u < nU; ++u) dep[u] |= depends[size_t(from) * nU + u], any = any || dep[u];
+      };
+      if (op == AOp::Potential) {
+        for (uint32_t u = 0; u < nU; ++u) dep[u] = (in.a == unknowns[u]) != (in.b == unknowns[u]);
+        continue;
+      }
+      if (op == AOp::FlowUnknown) {
+        for (uint32_t u = 0; u < nU; ++u) dep[u] = m.nets.size() + in.a == unknowns[u];
+        continue;
+      }
+      if (kind & kValueA) take(in.a);
+      if (kind & kValueB) take(in.b);
+      if (kind & kValueC) take(in.c);
+      if (op == AOp::Phi && (in.a >= i || in.b >= i)) opaque[i] = 1;   // (no loop is lowered to one today)
+      if ((kind & kByRule) || op == AOp::Arg) continue;
+      if (op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))) continue;
+      if (op == AOp::Load) opaque[i] = in.type == Type::Real && in.a < stored.size() && stored[in.a];
+      else if (op == AOp::FlowProbe || op == AOp::FlowProbeKeyed) opaque[i] = 1;
+      else if (any && in.type == Type::Real) opaque[i] = 1;   // ddt, an operator with state, a call of ddx not expanded yet
+    }
+    bool expanded = false;
+    for (uint32_t c : calls) {
+      const uint32_t value = operand(c, 0), u = unknownOf(c);
+      if (value < n && u != kNone32 && !opaque[value]) expanded = true;
+    }
+    if (!expanded) {   // what is left keeps its call
+      for (uint32_t c : calls) m.body.insts[c].flags |= ir::kDdxKept;
+      return;
+    }
+    // One tangent per instruction and unknown asked for.
+    std::vector<uint32_t> tan((size_t(n) + 1) * nU, kNone32);
+    auto row = [&](uint32_t i) { return tan.data() + size_t(std::min(i, n)) * nU; };
+    auto after = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t id, const uint32_t* remap) {
+      const ir::Inst& in = old.body.insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      uint32_t* mine = row(i);
+      if (opaque[i]) return;
+      if (op == AOp::Potential || op == AOp::FlowUnknown) {
+        for (uint32_t u = 0; u < nU; ++u) {
+          if (!depends[size_t(i) * nU + u]) continue;
+          mine[u] = nb.constant(op == AOp::Potential && in.b == unknowns[u] ? -1.0 : 1.0);
+        }
+        return;
+      }
+      const uint32_t kind = kDiff[in.op];
+      Tangents rule{nb};
+      if (kind & kByRule) {
+        if (nb.isConst(id)) return;
+        const uint32_t ia = kind & kValueA ? std::min(in.a, n) : n, ib = kind & kValueB ? std::min(in.b, n) : n, ic = kind & kValueC ? std::min(in.c, n) : n;
+        for (uint32_t u = 0; u < nU; ++u) {
+          const uint32_t ta = row(ia)[u], tb = row(ib)[u], tc = row(ic)[u];
+          if (ta != kNone32 || tb != kNone32 || tc != kNone32) mine[u] = rule.of(in, id, remap[ia], remap[ib], remap[ic], ta, tb, tc);
+        }
+      } else if (op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))) {
+        uint32_t args[3], count = 0;
+        for (uint32_t cell = in.b; cell < n && count < 3; cell = old.body.insts[cell].b) args[count++] = std::min(old.body.insts[cell].a, n);
+        if (count == 0 || count > 2) return;
+        const uint32_t first = args[0], second = count > 1 ? args[1] : n;
+        for (uint32_t u = 0; u < nU; ++u) {
+          const uint32_t tx = row(first)[u], ty = row(second)[u];
+          uint32_t result = kNone32;
+          if (tx != kNone32)
+            if (uint32_t slope = rule.mathNSlope(static_cast<Builtin>(in.a), 0, remap[first], remap[second], id); slope != kNone32) result = rule.mul(tx, slope);
+          if (ty != kNone32)
+            if (uint32_t slope = rule.mathNSlope(static_cast<Builtin>(in.a), 1, remap[first], remap[second], id); slope != kNone32) result = rule.add(result, rule.mul(ty, slope));
+          mine[u] = result;
+        }
+      }
+    };
+    auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t, uint32_t) -> uint32_t {
+      const ir::Inst& in = old.body.insts[i];
+      if (static_cast<AOp>(in.op) != AOp::CallOp || static_cast<Builtin>(in.a) != Builtin::Ddx || (in.flags & ir::kDdxKept)) return kNone32;
+      const uint32_t value = operand(i, 0), u = unknownOf(i);
+      if (value >= n || u == kNone32 || opaque[value]) return kNone32;
+      const uint32_t t = row(value)[static_cast<size_t>(std::ranges::find(unknowns, u) - unknowns.begin())];
+      return t == kNone32 ? nb.zero() : t;
+    };
+    rebuildAmir(m, after, replace, FpModel::Exact, 2 * size_t(n));
+  }
 }
 
 }  // namespace vams

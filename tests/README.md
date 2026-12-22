@@ -9,7 +9,7 @@ change to the compiler, run everything with one command from the project root:
     ./check.sh --sanitize      # the same under AddressSanitizer + UBSan
     ./check.sh --bless         # accept the current output as the new expectation (combine with --dev)
 
-Today that is 171 unit tests; 340 data-driven tests in 18 suites (258 source files and 6
+Today that is 199 unit tests; 359 data-driven tests in 19 suites (8 of them the `cases` files of `lrm/`, about 590 programs; for the rest: 258 source files and 6
 incremental scripts, a revision counting as a test: 131 golden, 55 UI, 25 FileCheck, 14
 numeric, 46 `backend`, 34 `osdi`, 7 `run`, 22 `vpi`, 6 incremental); the comparison of
 every testbench through `--run`, the executable and both libraries (159 sources, 6 known
@@ -30,6 +30,7 @@ conformance suite is not part of `check.sh` (it needs a checkout of the suite): 
 | `consteval/` | parameter evaluation, ranges, elaboration and overrides | golden `--dump=consts` / `--dump=elab`, UI |
 | `hier/` | hierarchy flattening, paramsets, SPICE netlists, node aliases, `$simprobe` | golden `--dump=flat`, transcripts, UI |
 | `mixed/` | the mixed-signal split, connect-module insertion, four-state reads, `wreal`, driver access, the rules of the two contexts | transcripts of `--run`, UI |
+| `lrm/` | the rules of the Verilog-AMS LRM clause by clause: many small programs per file, legal ones that check themselves against the rule or a closed form, illegal ones with the code of their diagnostic (docs/conformance/vams-audit.md) | `cases` |
 | `hir/` | typed HIR, the item tree | FileCheck on `--dump=hir`, golden `--dump=items` |
 | `amir/` | analog lowering, each pass, `--dump-after` | FileCheck on `--dump=amir` |
 | `dmir/` | the two-state digital lowering (`--cycle-model`, RTLIL) | golden / FileCheck on `--dump=dmir` |
@@ -56,6 +57,8 @@ every test.
     build-dev/vamsc-test --root . --filter sema/        # one suite, or any substring of a path
     build-dev/vamsc-test --root . --list
     build-dev/vamsc-test --root . --bless               # rewrite .golden / .stderr files
+    build-dev/vamsc-test --cases exe --root .           # tests/lrm/ through run, exe, lib or osdi (steps of check.sh);
+                                                        # --case NAME: one program; known differences: tests/lrm/routes.known
     build-dev/vamsc-test --exe-vs-run --root .          # compiled routes against --run (a step of check.sh)
     build-dev/vamsc-test --kernel-vs-machine [vamsc options] file   # both kernel families vs the interpreter
 
@@ -63,7 +66,7 @@ every test.
 
 A test is one source file. Lines starting with `//@` say how to run it:
 
-    //@ check: golden | ui | filecheck | numeric | backend | osdi | run | vpi
+    //@ check: golden | ui | filecheck | numeric | backend | osdi | run | vpi | cases
     //@ stage: sema            run the pipeline up to this stage      (--stop-after)
     //@ dump: ast              print this form and compare it         (--dump)
     //@ args: -D FAST -x verilog-a
@@ -76,6 +79,16 @@ A test is one source file. Lines starting with `//@` say how to run it:
 
 `check:` can be left out: a file with `//~` annotations is a UI test, one with
 `// CHECK:` lines a FileCheck test, anything else a golden test.
+
+A `cases` file holds many programs. The lines before the first `//=` line are put before
+each of them (not with `alone`):
+
+    //= NAME ok [vamsc options]        runs, prints `ok=1` and never `ok=0` (macros `C, `D)
+    //= NAME fail                      the run finds an error
+    //= NAME compile                   no error
+    //= NAME reject VA0625             the compiler reports this code
+
+`@lin(a,b,n)` stands for n + 1 evenly spaced numbers (`//! time @lin(0,10n,20)`).
 
 Do not confuse `//@` with `//!`. `//@` lines are for `vamsc-test`. `//!` lines are the
 testbench that `vamsc --run` executes (`bias`, `sweep`, `solve`, `time`, ...; README.md,

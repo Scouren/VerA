@@ -60,6 +60,7 @@ BUILTIN(Expm1,       "expm1",        1, 1, MathN,    lang::Analog)
 BUILTIN(Clog2,       "$clog2",       1, 1, MathN,    lang::All)
 BUILTIN(Rtoi,        "$rtoi",        1, 1, MathN,    lang::All)
 BUILTIN(Itor,        "$itor",        1, 1, MathN,    lang::All)
+BUILTIN(KnownBits,   "$mx$known",    2, 2, MathN,    lang::Analog)   // internal (mixed designs): a discrete value and its x/z bits; its use in a solution with any is an error (LRM 7.3.2)
 // ---- LRM 4.5: analog operators
 BUILTIN(Idtmod,      "idtmod",       1, 5, AnalogOp, lang::Analog)
 BUILTIN(Ddx,         "ddx",          2, 2, AnalogOp, lang::Analog)

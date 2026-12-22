@@ -625,6 +625,11 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
 
   std::span<const uint32_t> items = ast.list(NodeId(moduleNode));
   // Verilog-AMS 3.4.7: an override through a parameter alias (`#(.alias(v))`) sets its target.
+  std::vector<std::pair<Symbol, Symbol>> spelled;   // (parameter, the alias the instance's `#()` names it by)
+  std::unordered_set<uint32_t> spelledDirectly;
+  if (auto it = overrideSets.find(scope); it != overrideSets.end())
+    for (const auto& named : it->second.named)
+      if (ast.lhs(NodeId(named.second)) != 0) spelledDirectly.insert(named.first.v);
   if (auto it = overrideSets.find(scope); it != overrideSets.end())
     for (uint32_t child : items) {
       uint32_t u = unwrap(child);
@@ -635,9 +640,21 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
       for (auto& named : it->second.named)
         if (named.first == alias) {
           if (direct) err(DiagId::DigParamRule, named.second).arg(symText(alias)).arg("parameter `" + std::string(symText(target)) + "` is overridden both directly and through its alias (Verilog-AMS 3.4.7)");
+          if (ast.lhs(NodeId(named.second)) != 0) spelled.emplace_back(target, alias);
           named.first = target;
         }
     }
+  // One spelling whatever the mechanisms: the instance's `#()` and a defparam (3.4.7).
+  auto oneSpelling = [&](Symbol target, Symbol byDefparam, uint32_t where) {
+    Symbol other;
+    if (byDefparam != target && spelledDirectly.count(target.v)) other = target;
+    for (const auto& [t, alias] : spelled)
+      if (t == target && alias != byDefparam) other = alias;
+    if (other.valid())
+      err(DiagId::DigParamRule, where).arg(symText(byDefparam)).arg("parameter `" + std::string(symText(target)) + "` is overridden both by the instance (as `" + std::string(symText(other)) + "`) and by a defparam (as `" + std::string(symText(byDefparam)) + "`) (Verilog-AMS 3.4.7)");
+  };
+  for (const auto& [target, alias] : spelled)
+    if (auto t = paramOverrides.find(scopes[scope].path + "." + std::string(symText(target))); t != paramOverrides.end() && t->second.second != 0) oneSpelling(target, target, t->second.second);
   // A defparam through a parameter alias (`defparam u.alias = v`, Verilog-AMS 3.4.7) sets its target.
   for (uint32_t child : items) {
     uint32_t u = unwrap(child);
@@ -645,6 +662,7 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
     auto a = paramOverrides.find(scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
     if (a == paramOverrides.end() || a->second.second == 0) continue;
     std::string target = scopes[scope].path + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
+    oneSpelling(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u))))), tokSym(ast.mainToken(NodeId(u))), a->second.second);
     if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.second != 0)
       err(DiagId::DigParamRule, a->second.second).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
     else
@@ -1317,6 +1335,7 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
           errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the port already has a net or variable type (IEEE 1364-2005 12.3.3)");
         } else {
           o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
+          if (proto.discipline.valid() && symText(proto.discipline) != "wreal") o.discipline = proto.discipline;   // `inout electrical a;` (`input wreal a;`: a net type)
           if (proto.kind == ObjKind::Real || proto.var != VarType::Reg) o.range = proto.range, o.width = proto.width, o.isSigned = proto.isSigned;
         }
       }
@@ -1336,7 +1355,16 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
       o.chargeStrength = proto.chargeStrength;
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
       if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
-      if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
+      const bool analogArgument = sc.routine != kNone32 && routines[sc.routine].analog;   // Verilog-AMS 4.7.2.3: an array argument
+      if (!proto.dims.empty() && !analogArgument) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
+      return it->second.id;
+    }
+    // `wire [1:0] c; ddiscrete [1:0] c;`: a net's type and its discipline in two declarations (LRM 3.6.3).
+    if (!portDecl && o.kind == ObjKind::Net && proto.kind == ObjKind::Net && !o.implicit && o.discipline.valid() != proto.discipline.valid() && proto.dims.empty() && o.hasRange == proto.hasRange &&
+        o.range.left == proto.range.left && o.range.right == proto.range.right) {
+      if (proto.discipline.valid()) o.discipline = proto.discipline;
+      else o.net = proto.net, o.chargeStrength = proto.chargeStrength, o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      o.isSigned = o.isSigned || proto.isSigned;
       return it->second.id;
     }
     if (o.implicit) {
@@ -1878,6 +1906,11 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
       auto [it, fresh] = genConstructOf.emplace(key, node);
       if (!fresh && it->second != node) {
         errTok(DiagId::DigGenerateRule, ast.mainToken(NodeId(l))).arg("the block name `" + std::string(tokText(ast.mainToken(NodeId(l)))) + "` is already used by another generate construct of this scope (IEEE 1364-2005 12.4.2)");
+        return;
+      }
+      // Nor any other declaration's name, selected for instantiation or not (LRM 6.6.2, 6.8).
+      if (fresh && kind(node) != NodeKind::GenFor && scopes[scope].names.count(tokSym(ast.mainToken(NodeId(l))).v)) {
+        errTok(DiagId::SemaRedefinition, ast.mainToken(NodeId(l))).arg("generate block").arg(tokText(ast.mainToken(NodeId(l)))).label("already declared in this scope");
         return;
       }
     }

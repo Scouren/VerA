@@ -16,6 +16,7 @@
 #include "vams/sim/context.h"
 #include "vams/sim/dense_solve.h"
 #include "vams/sim/mixed.h"
+#include "vams/sim/small_signal.h"
 
 namespace vams {
 namespace {
@@ -181,6 +182,8 @@ struct Mixed {
       if (!std::isfinite(d)) return false;
     return true;
   }
+  // An iterate on the way to a solution may leave a function's domain; the solution may not.
+  bool usable(const DeviceResult& r) { return r.outsideDomain || checkEval(r); }
   bool checkEval(const DeviceResult& r) {
     if (r.failure.empty()) return true;
     out += "error: " + r.failure + "\n";
@@ -207,7 +210,7 @@ struct Mixed {
       pi.iteration = iteration + 1;
       evalAt(pi, r);
       out += r.debugText;
-      if (!checkEval(r)) return false;
+      if (!usable(r)) return false;
       // A step that makes the residual non-finite, or a million times larger than at the
       // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
       // is halved back towards that iterate. Past the halvings a finite one is taken.
@@ -219,11 +222,12 @@ struct Mixed {
       for (int h = 0; !ok && h < kMaxHalvings; ++h) {
         for (size_t i : freeIdx) x[i] = 0.5 * (x[i] + good[i]);
         evalAt(pi, r);
-        if (!checkEval(r)) return false;
+        if (!usable(r)) return false;
         ok = acceptable();
       }
       if (!ok) ok = finite(r.residual) && finite(r.jacobian);
       if (!ok) {
+        if (!checkEval(r)) return false;
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
         status = kRunFailed;
         return false;
@@ -303,7 +307,7 @@ struct Mixed {
 
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
-    if (l.first >= 0) return dig->readSelect(l.sig, l.first, l.last);
+    if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane);
     if (l.plane == 3) return dig->readElement(l.sig, l.elem);   // an element of an array (src/mixed/run.cpp)
     return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
   }
@@ -423,7 +427,8 @@ struct Mixed {
     return k < 0 ? 0 : static_cast<uint64_t>(k);
   }
   double timeOf(uint64_t k, double target) const {
-    double t = static_cast<double>(k) * tick;
+    const double perSecond = std::round(1.0 / tick);   // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
+    double t = tick < 1.0 ? static_cast<double>(k) / perSecond : static_cast<double>(k) * tick;
     return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
   }
   // LRM 8.4.3.2: a probe a digital process reads that changed at a solution: the monitor
@@ -435,7 +440,7 @@ struct Mixed {
     for (size_t k = 0; k < links.probes.size(); ++k) {
       const MixedLinks::Link& l = links.probes[k];
       if (l.cell >= mem.size()) continue;
-      dig->writeNow(l.sig, mem[l.cell]);
+      dig->writeNow(l.sig, mem[l.cell], l.elem);
       if (!(mem[l.cell] == lastProbe[k])) moved = true;
       lastProbe[k] = mem[l.cell];
     }
@@ -484,7 +489,7 @@ struct Mixed {
       for (size_t k = 0; k < links.outputs.size(); ++k)
         if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && mem[l.cell] != lastOutput[k]) {
           lastOutput[k] = mem[l.cell];
-          dig->writeNow(l.sig, mem[l.cell]);
+          dig->writeNow(l.sig, mem[l.cell], l.elem);
         }
     }
     return true;
@@ -493,6 +498,16 @@ struct Mixed {
   // The tentative solution is final.
   bool finish() {
     if (!acc) return true;
+    // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
+    if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0))) {
+      finalTime = *acc;
+      if (!solve(*acc)) return false;
+    }
+    if (result.unknownRead) {
+      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them)\n";
+      status = kRunFailed;
+      return false;
+    }
     printPoint(accInfo, result);
     ++solves;
     device.accept();
@@ -516,7 +531,7 @@ struct Mixed {
       double v = mem[l.cell];
       if (v == lastOutput[k]) continue;
       lastOutput[k] = v;
-      dig->write(l.sig, v, at);
+      dig->write(l.sig, v, at, l.elem);
     }
     for (size_t k = 0; k < links.events.size(); ++k) delivered[k] = std::min(delivered[k], mem[links.events[k].cell]);
     return true;
@@ -589,7 +604,7 @@ struct Mixed {
       for (size_t k = 0; k < links.outputs.size(); ++k)
         if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && now[l.cell] != lastOutput[k]) {
           lastOutput[k] = now[l.cell];
-          dig->writeNow(l.sig, now[l.cell]);
+          dig->writeNow(l.sig, now[l.cell], l.elem);
         }
     return f < 1.0;
   }
@@ -628,6 +643,9 @@ struct Mixed {
     deliverEvents();
     return true;
   }
+
+  double lastTime = 0.0;   // of the last accepted point
+  SmallSignal smallSignal() { return SmallSignal{device, tb, options, module, unknowns, x, fixed, out, err, status}; }
 
   bool analysisRun() {
     dig = options.makeDigital();
@@ -722,6 +740,10 @@ struct Mixed {
       if (*acc != target && !accept(target)) return false;
     }
     if (acc && !finish()) return false;
+    if (acc) {   // a small-signal analysis around the operating point, with the digital values it has
+      lastTime = *acc;
+      if (analysis == AnalysisKind::AcOp && !stopRun && !smallSignal().acSweep(lastTime)) return false;
+    }
     acc.reset();
     dig->end();
     if (dig->status() != 0) status = kRunFailed;
@@ -752,6 +774,7 @@ struct Mixed {
     times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     finalTime = times.back();
     analysis = tb.analysisSet ? tb.analysis : times.size() >= 2 ? AnalysisKind::Tran : AnalysisKind::Dc;
+    if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;   // the operating point, then the sweep
 
     // psweep points: each an analysis of its own (a fresh digital half).
     size_t points = 1;
@@ -772,6 +795,7 @@ struct Mixed {
       if (!card(psweep)) return status;
       if (!analysisRun()) return status == kRunOk ? kRunFailed : status;
     }
+    if (!stopRun && (!smallSignal().acChecks(lastTime) || !smallSignal().noiseChecks(lastTime))) return status;
     std::string why;
     if (!stopRun && !publishedChecks(device, tb, out, why)) return runUnsupported(err, why);
     return status;

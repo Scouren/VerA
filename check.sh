@@ -47,6 +47,8 @@ echo "== compiled programs and libraries against the interpreter (vamsc-test --e
 # through `vamsc --emit=exe` as through `vamsc --run`; an analog testbench also through the
 # contract library and the OSDI library of the same source (`./model --device=lib|osdi:...`).
 "$dir/vamsc-test" --exe-vs-run --root .
+# The programs of tests/lrm/ (each checks itself) through the same routes.
+for route in exe lib osdi; do "$dir/vamsc-test" --cases $route --root .; done
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # Yosys is the real judge of an RTLIL file; without it, a second reader checks the

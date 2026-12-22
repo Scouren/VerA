@@ -39,6 +39,9 @@ struct MixedDesign {
   // The variables the statements of explicit D2A events assign (LRM 8.5.3.6): what the
   // statement leaves in them outlives a second event of the same time slot.
   std::unordered_set<std::string> latched;
+  // The digital objects analog blocks read by a hierarchical name: the name their cells have
+  // (`mx$h0`) and the path from the module that reads (`u1.q`, `g[2].n`).
+  std::unordered_map<std::string, std::string> hierReads;
   std::string top;                 // --top
   std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };
@@ -114,9 +117,10 @@ void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const Source
 
 // The digital declaration of each link (`sigs`: scope path, name) and whether it is a
 // real-valued net, in the elaborated digital program (src/mixed/run.cpp; the back end's
-// compiled mixed programs look them up the same way).
+// compiled mixed programs look them up the same way). Selects by offset get their declared
+// indices; a whole value of more than 32 bits is an error (LRM 7.3.2).
 void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs, std::vector<uint32_t>& handles,
-                std::vector<uint8_t>& wreal);
+                std::vector<uint8_t>& wreal, MixedLinks& links, DiagSink& diags);
 
 // The links of a split design by the names of the memory variables of the flat analog
 // module `top`, and the digital object each names (`sigs`: scope path, name).

@@ -161,7 +161,7 @@ void fields(A&, Plan& p, Fn&& f) {
 }
 template <class A, class Fn> void fields(A&, DiagSite& d, Fn&& f) { F(d.file, d.offset, d.error, d.warning, d.noProgress); }
 template <class A, class Fn> void fields(A&, CompiledDiag& d, Fn&& f) { F(d.file, d.offset, d.seq, d.severity, d.text); }
-template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.cell, l.sig, l.plane, l.first, l.last, l.sameTime, l.elem, l.atEvent); }
+template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.cell, l.sig, l.plane, l.first, l.last, l.select, l.sameTime, l.elem, l.atEvent); }
 template <class A, class Fn> void fields(A&, MixedLinks& m, Fn&& f) { F(m.inputs, m.flags, m.outputs, m.probes, m.events, m.latched); }
 #undef F
 

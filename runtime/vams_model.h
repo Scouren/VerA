@@ -366,6 +366,9 @@ enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYP
 #define VAMS_STATUS_FATAL2 2048u /* with VAMS_STATUS_FATAL: $fatal's finish number was 2 (the run's exit status) */
 #define VAMS_STATUS_TEXT 4096u   /* GPU kernels only (ABI 15): the evaluation called a task that writes text ($strobe, $error, $finish, ...).
                                   * The text is not there: the same evaluation on the CPU (vams_contract.eval) writes it */
+#define VAMS_STATUS_UNKNOWN 8192u /* with VAMS_HOST_DOMAIN_ERRORS: a digital value with x or z bits was used; an error if this is a solution (LRM 7.3.2) */
+#define VAMS_STATUS_DOMAIN 32768u /* with VAMS_STATUS_FATAL: only a math function outside its domain or a modulus by 0; an error if this is a solution */
+#define VAMS_STATUS_NO_RUN 16384u /* with VAMS_STATUS_FINISH: $finish in an analog initial block, no simulation follows (LRM 9.7.1) */
 enum { VAMS_STATE_COMMIT = 0, VAMS_STATE_REVERT = 1, VAMS_STATE_QUERY = 2 };
 
 struct vams_model;

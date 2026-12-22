@@ -55,6 +55,20 @@ struct NetSegments {
   std::vector<Symbol> disciplines;
 };
 
+// A vector port of an instance whose bits are different nets of the flat module (a
+// concatenation, a part of a wider net, a net of another range): the flat module names it
+// where its index is known only to sema (a genvar loop) or all of it is meant.
+struct FlatBus {
+  struct Bit {
+    Symbol net;
+    bool element = false;   // net[index], else the scalar net
+    int64_t index = 0;
+  };
+  Symbol module, name;
+  int64_t left = 0, right = 0;
+  std::vector<Bit> bits;   // from `left`
+};
+
 // A segment's own nature attribute (`p.potential.abstol` in a child whose `p` has another
 // discipline than the flat net): the flattener names the discipline by this prefix and its
 // name, a name no source can spell, and sema reads the attribute of that discipline.

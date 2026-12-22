@@ -89,7 +89,7 @@ verilog-a/ch04_expressions/function_indirect_recursion.va	LRM 4.7.3	an analog fu
 verilog-a/ch04_expressions/function_nonlocal_variable.va	LRM 4.7.1	an analog function reads its own variables and arguments and parameters, not a module variable	VA0614@26	[[26, " + outer", ""]]
 verilog-a/ch04_expressions/function_reads_genvar_rejected.va	LRM 4.7.1, 3.5	an analog function reads its own variables and arguments and parameters, not a genvar	VA0614@30	[[30, " + k", ""]]
 verilog-a/ch04_expressions/function_undirected_argument.va	LRM 4.7.1	an analog function has at least one argument, and an argument has a direction	VA0638@37	[[38, "real x;", "input x; real x;"]]
-verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	LRM 4.6.4, 1.3.1.1	a noise source needs a branch; from ground to ground there is none	VA0637@32	[[32, "I(gnd_node, gnd_node)", "I(p, gnd_node)"]]
+verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	LRM 4.6.4, 4.4	a noise source needs a branch, and the two nets of a branch are different ones (Table 4-16)	VA0304@32	[[32, "I(gnd_node, gnd_node)", "I(p, gnd_node)"]]
 verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va	LRM 4.2.1.1, 3.2	an index is a finite value; 1.0/0.0 is none	VA0402@62	[[62, "1.0 / 0.0", "1.0"]]
 verilog-a/ch04_expressions/operator_in_conditional.va	LRM 5.8.1, 4.5.15	an analog operator is not under a condition that changes during the analysis	VA0310@20 VA0310@22	[[19, "V(p, n) > 0.0", "1"]]
 verilog-a/ch04_expressions/operator_in_runtime_for.va	LRM 4.5.15, 5.9	no analog operator in a loop that is not a genvar loop	VA0310@21	[[21, "ddt(V(p))", "V(p)"]]

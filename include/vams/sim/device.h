@@ -141,7 +141,10 @@ struct DeviceResult {
   std::string debugText;              // $debug output: printed for every iteration (LRM 9.4)
   std::vector<std::string> messages;  // run-time warnings (format/argument mismatch, ...)
   bool finish = false;                // $finish was called
+  bool initialFinish = false;         // ... in an analog initial block: no simulation follows (LRM 9.7.1)
   bool stop = false;                  // $stop was called
+  bool outsideDomain = false;         // `failure` is a function outside its domain: an error if this is a solution (LRM 4.2.4, 4.3.2)
+  bool unknownRead = false;           // a discrete value with x or z bits was used (LRM 7.3.2): an error if this is a solution
   bool fatal = false;                 // $fatal was called
   int fatalCode = 1;                  // ... its finish number as the run's exit status (1, or 2 for $fatal(2, ...))
   std::string fatalText;              // ... the line it printed (shown when it ends the run at an iteration that is no solution)

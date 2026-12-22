@@ -48,7 +48,7 @@ std::string timeUnitText(int exponent) {
 
 double Kernel::scaledTime(uint32_t scope) const {
   int unit = scope < scopes.size() ? scopes[scope].timeUnit : 0;
-  return static_cast<double>(now) * std::pow(10.0, precision - unit);
+  return static_cast<double>(now) / std::pow(10.0, unit - precision);   // a power of ten is exact, its inverse is not: 3 ticks of 0.1 are 0.3
 }
 
 // The characters of an argument that names something: a file, a format, a suffix.
@@ -511,7 +511,7 @@ Value Kernel::evalSysCall(const Expr& e) {
       return r;
     }
     case Sys::Realtime: return real(scaledTime(curScope));
-    case Sys::Abstime: return real(static_cast<double>(now) * std::pow(10.0, precision));   // Verilog-AMS 9.10: seconds
+    case Sys::Abstime: return real(precision < 0 ? static_cast<double>(now) / std::pow(10.0, -precision) : static_cast<double>(now) * std::pow(10.0, precision));   // Verilog-AMS 9.10: seconds
     case Sys::Random: return withSeed([](int32_t& s) { return dist::random(s); });
     case Sys::DistUniform: {
       int32_t a = intArg(1), b = intArg(2);

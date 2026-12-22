@@ -453,7 +453,7 @@ struct AmirMachine::Impl {
           case AOp::Call: {
             Builtin b = static_cast<Builtin>(inst.a);
             double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
-            domainCheck(b, x, y);
+            if (!(inst.flags & ir::kTangent)) domainCheck(b, x, y);
             val[i] = evalBuiltin(b, x, y);
             if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
             if (tangents && inst.type == Type::Real) {
@@ -559,8 +559,8 @@ struct AmirMachine::Impl {
           case AOp::Mod:
           case AOp::Pow: {
             double x = val[inst.a], y = val[inst.b];
-            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
-            if (op == AOp::Pow && inst.type != Type::Long) domainCheck(Builtin::Pow, x, y);
+            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long && !(inst.flags & ir::kTangent)) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
+            if (op == AOp::Pow && inst.type != Type::Long && !(inst.flags & ir::kTangent)) domainCheck(Builtin::Pow, x, y);
             double v = val[i] = evalArith(op, inst.type, x, y);
             if (!tangents || inst.type != Type::Real) break;
             switch (op) {
@@ -852,7 +852,7 @@ struct AmirMachine::Impl {
   static uint32_t acOpOf(Builtin b) {
     switch (b) {
       case Builtin::Idt: return VAMS_AC_IDT;
-      case Builtin::Idtmod: return VAMS_AC_IDT;
+      case Builtin::Idtmod: return VAMS_AC_IDTMOD;
       case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
       case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
       case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;
@@ -880,6 +880,7 @@ struct AmirMachine::Impl {
       case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; break;
       case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; break;
       case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; break;
+      case Builtin::KnownBits: fn = VAMS_DOMAIN_UNKNOWN; break;
       default: return;
     }
     vams_sys_domain_error(&self.ctx_, fn, x, y);

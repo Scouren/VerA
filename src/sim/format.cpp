@@ -346,15 +346,17 @@ std::string unescapeString(std::string_view s) {
   return out;
 }
 
-std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed, std::string_view hierName, bool nulIsSpace) {
+std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t* consumed, std::string_view hierName, bool nulIsSpace, bool* ended) {
   std::vector<ScanItem> items;
   size_t at = 0;
+  bool converted = false;   // a conversion was made (assigned or not)
   auto space = [nulIsSpace](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || (nulIsSpace && c == '\0'); };
   auto skipSpace = [&] {
     while (at < in.size() && space(in[at])) ++at;
   };
   auto done = [&] {
     if (consumed) *consumed = at;
+    if (ended) *ended = !converted && at >= in.size();
     return items;
   };
   for (size_t i = 0; i < f.size(); ++i) {
@@ -386,6 +388,7 @@ std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t
       item.kind = ScanItem::String;
       item.s = std::string(hierName);
       if (!suppress) items.push_back(std::move(item));
+      converted = true;
       continue;
     }
     if (conv != 'c') skipSpace();   // "for all descriptors except c, white space leading an input field is ignored"
@@ -452,8 +455,11 @@ std::vector<ScanItem> scanFormat(std::string_view in, std::string_view f, size_t
         return done();
     }
     if (!suppress) items.push_back(std::move(item));
+    converted = true;
   }
-  return done();
+  if (consumed) *consumed = at;   // the format is exhausted: no failure
+  if (ended) *ended = false;
+  return items;
 }
 
 std::string formatEngineering(double value, const FormatSpec* spec) {

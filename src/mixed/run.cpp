@@ -5,6 +5,7 @@
 // The cells the halves exchange are found by name: the analog program is flattened, so
 // a variable of an instance is `path.name` there (the top's own names are unchanged),
 // and the digital simulator finds the same object as `name` in the scope `top.path`.
+#include <set>
 #include <bit>
 #include <cmath>
 #include <filesystem>
@@ -26,18 +27,34 @@ namespace {
 // The digital declaration of each link (`sigs`: scope path, name) and whether it is a
 // real-valued net: what `vamsc --run` and a compiled mixed program (src/backend) look up.
 void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<std::pair<std::string, std::string>>& sigs, std::vector<uint32_t>& handles,
-                std::vector<uint8_t>& wreal) {
+                std::vector<uint8_t>& wreal, MixedLinks& links, DiagSink& diags) {
   std::unordered_map<std::string, uint32_t> scopeByPath;
   for (const elab::Scope& s : sim.design.scopes) scopeByPath[s.path] = static_cast<uint32_t>(&s - sim.design.scopes.data());
   auto lookup = [&](const std::string& scopePath, const std::string& name) -> uint32_t {
     auto it = scopeByPath.find(scopePath);
+    if (auto h = md.hierReads.find(name); h != md.hierReads.end()) {   // from the reading scope, a scope around it, or the top
+      const size_t dot = h->second.rfind('.');
+      const std::string way = h->second.substr(0, dot);
+      const Symbol member = sim.strings.find(h->second.substr(dot + 1));
+      auto in = [&](const std::string& path) -> uint32_t {
+        auto s = scopeByPath.find(path);
+        if (s == scopeByPath.end() || !member.valid()) return kNone32;
+        auto e = sim.design.scopes[s->second].names.find(member.v);
+        return e != sim.design.scopes[s->second].names.end() && e->second.kind == elab::Entity::Object ? e->second.id : kNone32;
+      };
+      for (uint32_t at = it == scopeByPath.end() ? kNone32 : it->second; at != kNone32; at = sim.design.scopes[at].parent)
+        if (uint32_t o = in(sim.design.scopes[at].path + "." + way); o != kNone32) return o;
+      return in(way);
+    }
     if (it == scopeByPath.end()) return kNone32;
     Symbol sym = sim.strings.find(name);
     if (!sym.valid()) return kNone32;
-    const elab::Scope& s = sim.design.scopes[it->second];
-    auto e = s.names.find(sym.v);
-    if (e == s.names.end() || e->second.kind != elab::Entity::Object) return kNone32;
-    return e->second.id;
+    for (uint32_t at = it->second; at != kNone32; at = sim.design.scopes[at].parent) {   // from a generate block up to its module
+      const elab::Scope& s = sim.design.scopes[at];
+      if (auto e = s.names.find(sym.v); e != s.names.end()) return e->second.kind == elab::Entity::Object ? e->second.id : kNone32;
+      if (s.kind == elab::ScopeKind::Module) break;
+    }
+    return kNone32;
   };
   for (const auto& [scope, name] : sigs) {
     uint32_t h = lookup(scope, name);
@@ -50,6 +67,23 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
     }
     wreal.push_back(real);
   }
+  std::set<uint32_t> reported;
+  for (MixedLinks::Link& l : links.inputs) {
+    const uint32_t h = handles[l.sig];
+    if (h == kNone32) continue;
+    const elab::Decl& o = sim.design.objects[h];
+    const std::string name(sim.strings.str(o.name));
+    if (l.offsets) {
+      const bool down = o.range.left >= o.range.right;
+      if (down != (l.offsets > 0) && o.width > 1 && reported.insert(h).second)
+        diags.report(DiagId::MixedUnsupported, DiagSpan::token(o.declTok)).arg("an analog block's select of `" + name + "`, whose range changes its direction with a parameter,");
+      const int64_t sign = down ? 1 : -1;
+      l.first = o.range.right + sign * l.first, l.last = o.range.right + sign * l.last;
+      l.offsets = 0;
+    } else if (!l.select && l.plane < 3 && o.width > 32 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
+      diags.report(DiagId::MixedRule, DiagSpan::token(o.declTok)).arg("the analog context reads `" + name + "`, a discrete bit grouping of " + std::to_string(o.width) + " bits, wider than 31 bits (LRM 7.3.2)");
+    }
+  }
 }
 
 namespace {
@@ -58,7 +92,7 @@ namespace {
 class DigitalAdapter final : public dig::KernelHalf {
  public:
   DigitalAdapter(const Compilation& c, const MixedDesign& md, std::string& out, DiagSink& diags, const std::vector<std::pair<std::string, std::string>>& sigs,
-                 bool vpi = false) {
+                 bool vpi = false, MixedLinks* links = nullptr) {
     opts_.top = md.top;
     if (vpi) opts_.vpi = c.options.vpi;   // the VPI applications see this half (src/vpi/mixed_host.cpp)
     opts_.plusargs = c.options.plusargs;
@@ -74,7 +108,12 @@ class DigitalAdapter final : public dig::KernelHalf {
     if (!ok_) return;
     std::vector<uint32_t> handles;
     std::vector<uint8_t> wreal;
-    mixedLinks(*sim_, md, sigs, handles, wreal);
+    MixedLinks none;
+    mixedLinks(*sim_, md, sigs, handles, wreal, links ? *links : none, diags);
+    if (diags.hasErrors()) {
+      ok_ = false;
+      return;
+    }
     sim_->start();
     attach(sim_.get(), std::move(handles), std::move(wreal));
   }
@@ -126,8 +165,22 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
       links.inputs.push_back(l);
+    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod31`: 31 bits from offset 31; `$mxob...`: their x and z bits
+      const std::string_view at = std::string_view(base).substr(so + 4);
+      l.plane = at.starts_with('b') ? 2 : 0;
+      l.offsets = at.substr(l.plane ? 1 : 0).starts_with('d') ? 1 : -1;
+      l.select = true;
+      l.sig = sig(path, base.substr(0, so));
+      l.last = std::strtoll(at.data() + (l.plane ? 2 : 1), nullptr, 10);
+      l.first = l.last + 30;
+      links.inputs.push_back(l);
     } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
-      std::string range = base.substr(sp + 4);
+      std::string range = base.substr(sp + 4);   // `7_4`, or a plane of these bits: `a7_4`, `b7_4`
+      if (range.starts_with('a') || range.starts_with('b')) {
+        l.plane = range[0] == 'a' ? 1 : 2;
+        range.erase(0, 1);
+      }
+      l.select = true;
       size_t us = range.find('_');
       l.sig = sig(path, base.substr(0, sp));
       l.first = std::strtoll(range.c_str(), nullptr, 10);
@@ -166,6 +219,11 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       links.probes.push_back(l);
     } else {
       l.sig = sig(path, base);
+      for (uint32_t j = 1; j < mv.count; ++j) {   // an array: a cell and a link per element, from the left bound
+        MixedLinks::Link el = l;
+        el.cell = mv.first + j, el.elem = j;
+        links.outputs.push_back(el);
+      }
       links.outputs.push_back(l);   // kept only if the digital half has such an object (below)
     }
   }
@@ -258,7 +316,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   {
     DiagSink quiet(&c.options.diag);
     std::string none;
-    DigitalAdapter probe(c, md, none, quiet, sigs);
+    DigitalAdapter probe(c, md, none, quiet, sigs, false, &links);
     if (!probe.ok()) {
       appendRebased(runDiags, quiet.all(), c.sm, md.tokens);
       flushDiags();

@@ -78,11 +78,11 @@ error[VA0318]: a null statement (`;`) is not allowed in a block
 27 |     ;                                          //~ ERROR VA0318
    |     ^ only an `if` arm or a case item may be empty
 
-error[VA0637]: this branch takes no contribution: both of its terminals are `p` (LRM 3.12)
+error[VA0304]: access function `I` takes one branch, or one or two nets
   --> tests/sema/legality_m8.va:28:5
    |
-28 |     I(p, p) <+ 1m;                             //~ ERROR VA0637
-   |     ^^^^^^
+28 |     I(p, p) <+ 1m;                             //~ ERROR VA0304
+   |     ^^^^^^ both arguments are the net `p`
    |
-   = note: a branch connects two different nets
+   = note: the two nets of a branch are different ones (LRM 4.4)
 

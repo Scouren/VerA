@@ -170,7 +170,9 @@ reads `$abstime` where it read `$realtime`.
 
 `vams_sys_domain_error(ctx, fn, x, y)` (vamssim) decides: sqrt, ln/log, ln1p, pow,
 asin/acos, acosh or atanh outside its domain, or a modulus by zero, sets the context's
-failure (the run ends) and returns 1. Rule: every evaluation a runner makes calls it before
+failure and returns 1. It is an error of a *solution*: an iterate of Newton's method on the
+way there may leave the domain (`outsideDomain`, `VAMS_STATUS_DOMAIN`; `usable` in the runners),
+and one whose residual is not finite is halved back as before. Rule: every evaluation a runner makes calls it before
 the operation (`vamsc --run`, an emitted testbench executable); OSDI and device-library
 evaluations do not. `AmirMachine::domainErrors` is that switch (the `--run` runners set it;
 the kernel-comparison tests leave it off). Only executed code counts (a `?:` arm with work

@@ -237,10 +237,10 @@ module m(p); inout p; electrical p; parameter integer a=0; integer x; analog x =
 //! print none
 module m(p); inout p; electrical p; parameter real a=2; real x; analog x = acos(a); endmodule
 
-//= rej_rec reject VA0614 -x verilog-a
+//= rej_rec reject VA0638 -x verilog-a
 module m(p); inout p; electrical p; analog function real f; input x; real x; f = x>0 ? f(x-1) : 0; endfunction analog I(p) <+ f(1); endmodule
 
-//= rej_rec2 reject VA0316 -x verilog-a
+//= rej_rec2 reject VA0638 -x verilog-a
 module m(p); inout p; electrical p; analog function real f; input x; real x; f = g(x); endfunction analog function real g; input x; real x; g = f(x); endfunction analog I(p) <+ f(1); endmodule
 
 //= rej_out_expr reject VA0307 -x verilog-a

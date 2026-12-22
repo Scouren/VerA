@@ -52,15 +52,15 @@ end endmodule
 module m(p); inout p; electrical p; real x;
 analog x = 1.5 K; endmodule
 
-//= rej_us1 reject VA0201 -x verilog-a
+//= rej_us1 reject VA0004 -x verilog-a
 module m(p); inout p; electrical p; real x;
 analog x = 1._5; endmodule
 
-//= rej_noleading reject VA0201 -x verilog-a
+//= rej_noleading reject VA0004 -x verilog-a
 module m(p); inout p; electrical p; real x;
 analog x = .5; endmodule
 
-//= rej_notrail reject VA0201 -x verilog-a
+//= rej_notrail reject VA0004 -x verilog-a
 module m(p); inout p; electrical p; real x;
 analog x = 9.; endmodule
 

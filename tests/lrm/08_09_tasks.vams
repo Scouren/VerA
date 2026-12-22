@@ -82,7 +82,7 @@ module m(a); inout a; electrical a; analog begin $strobe("%g",$simparam("nokey")
 //! print none
 module m(a); inout a; electrical a; real r; analog begin r = $bitstoreal($realtobits(2.5)); `C("b",r,2.5,0) `C("rt",$rtoi(-2.7),-2,0) `C("it",$itor(3)/2,1.5,0) end endmodule
 
-//= rej_time reject VA0316 -x verilog-a
+//= rej_time reject VA0318 -x verilog-a
 module m(a); inout a; electrical a; real r; analog r=$time; endmodule
 
 //= rej_tf reject VA0600 -x verilog-a

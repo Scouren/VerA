@@ -36,10 +36,10 @@ module m(in,out); inout in,out; electrical in,out,x; analog begin V(in) <+ 1; I(
 //! time @lin(0,5,2000)
 module m(q); inout q; electrical q; analog begin V(q) : ddt(V(q)) == 1-V(q); if (analysis("static")) `C("dc",V(q),1,1e-6) end endmodule
 
-//= rej_ind_mix reject VA0306 -x verilog-a
+//= rej_ind_mix reject VA0637 -x verilog-a
 module m(q); inout q; electrical q; analog begin V(q) : V(q) == 1; V(q) <+ 1; end endmodule
 
-//= rej_ind_mix2 reject VA0306 -x verilog-a
+//= rej_ind_mix2 reject VA0637 -x verilog-a
 module m(q); inout q; electrical q; branch (q) b; analog begin V(q) : V(q) == 1; V(b) <+ 1; end endmodule
 
 //= rej_ind_lhs reject VA0318 -x verilog-a

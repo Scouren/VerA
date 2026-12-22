@@ -28,7 +28,7 @@ module m(p); inout p; electrical p, x; r u1(p,.b(x)); endmodule
 module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog I(a,b) <+ V(a,b)/(R); endmodule
 module m(p); inout p; electrical p, x; r #(.R(1),.R(1)) u1(p,x); endmodule
 
-//= rej_noparen reject VA0302 -x verilog-a
+//= rej_noparen reject VA0813 -x verilog-a
 module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog I(a,b) <+ V(a,b)/(R); endmodule
 module m(p); inout p; electrical p, x; r u1; endmodule
 

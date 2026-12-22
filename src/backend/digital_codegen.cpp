@@ -62,8 +62,8 @@ struct Gen {
   std::vector<int8_t> ok;   // per expression: compiled natively (1), not (0), unknown (-1)
   LLVMTypeRef fromRealTy, timeTy, realtimeTy, delayTy, delayRealTy, nbaBitsTy, nbaRealTy;
   LLVMValueRef fromRealFn, timeFn, realtimeFn, delayFn, delayRealFn, nbaBitsFn, nbaRealFn;
-  LLVMTypeRef stepTy, windowTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
-  LLVMValueRef stepFn, windowFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
+  LLVMTypeRef stepTy, windowTy, waitTy, touchTy, doneTy, evalTy, evalRealTy, condTy, assignBitsTy, assignRealTy, assignExprTy, changedTy, overridesTy, caseTy;
+  LLVMValueRef stepFn, windowFn, waitFn, touchFn, doneFn, evalFn, evalRealFn, condFn, assignBitsFn, assignRealFn, assignExprFn, changedFn, overridesFn, caseFn;
   std::vector<uint8_t> staticCode;   // per code: a process the kernel runs without a thread (dig/plan.h): its event control is the end of a run
   uint32_t steppedOps[32] = {};
   uint32_t compiledCodes = 0, compiledInstrs = 0, steppedInstrs = 0, compiledExprs = 0, evaluatedExprs = 0;
@@ -84,6 +84,7 @@ struct Gen {
     stepFn = decl("vd_step", x.i32, {x.ptr, x.ptr}, stepTy);
     touchFn = decl("vd_touch", x.voidTy, {x.ptr, x.i32, x.i64}, touchTy);
     windowFn = decl("vd_window", x.i32, {x.ptr, x.ptr}, windowTy);
+    waitFn = decl("vd_wait", x.i32, {x.ptr, x.ptr, x.i64, x.i32}, waitTy);
     doneFn = decl("vd_done", x.voidTy, {x.ptr, x.ptr}, doneTy);
     evalFn = decl("vd_eval", x.voidTy, {x.ptr, x.i32, x.ptr}, evalTy);
     evalRealFn = decl("vd_eval_real", x.f64, {x.ptr, x.i32}, evalRealTy);
@@ -945,6 +946,16 @@ struct Gen {
           LLVMPositionBuilderAtEnd(B(), go);
           count();
           setScope(in.scope);
+          if (d.op == EOp::Const && !shared) {   // a number of ticks known here
+            LLVMValueRef args[] = {h, th, c64(const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope)), x.ci32(i + 1)};
+            LLVMValueRef r = LLVMBuildCall2(B(), waitTy, waitFn, args, 4, "");
+            LLVMBasicBlockRef slept = block("slept");
+            LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntNE, r, x.ci32(0), ""), target(i + 1), slept);
+            LLVMPositionBuilderAtEnd(B(), slept);
+            ret(0);
+            ++compiledInstrs;
+            continue;
+          }
           if (real) {   // Kernel::delayOf, from the value
             LLVMValueRef args[] = {h, th, rex(in.b), scopeId(in.scope), x.ci32(i + 1)};
             LLVMBuildCall2(B(), delayRealTy, delayRealFn, args, 5, "");

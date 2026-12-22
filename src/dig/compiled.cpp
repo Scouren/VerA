@@ -17,7 +17,10 @@ template struct ProgramAbi<programLayout()>;
 extern "C" {
 
 // The instruction at th->pc, interpreted (Kernel::step). 1: go on at th->code/th->pc.
-int32_t vd_step(vd_hot* h, Thread* th) { return h->kernel->step(*th, th->tid) ? 1 : 0; }
+int32_t vd_step(vd_hot* h, Thread* th) {
+  h->kernel->endQuiet();
+  return h->kernel->step(*th, th->tid) ? 1 : 0;
+}
 // The head (th->pc) of a loop that only drives a clock (Plan::Clock). 1: the thread waits,
 // cycles later (Kernel::clockWindow).
 int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
@@ -79,6 +82,13 @@ void vd_delay(vd_hot* h, Thread* th, uint64_t a, uint64_t b, uint32_t width, uin
   if (width) v.a()[0] = a, v.b()[0] = b;
   v.normalize();
   k.delayThread(*th, th->tid, k.vecDelayTicks(v, sgn != 0, scope), nextPc);
+}
+// #d of a constant number of ticks. 1: they have passed, the thread goes on at nextPc.
+int32_t vd_wait(vd_hot* h, Thread* th, uint64_t ticks, uint32_t nextPc) {
+  Kernel& k = *h->kernel;
+  if (k.quietWait(ticks)) return 1;
+  k.delayThread(*th, th->tid, ticks, nextPc);
+  return 0;
 }
 void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_t nextPc) {
   Kernel& k = *h->kernel;

@@ -294,6 +294,7 @@ void Kernel::strengthChanged(uint32_t obj) {
 void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
   if (obj >= watchers.size() || cycle.touching) return;
+  cycle.fresh = 0;
   if (cycle.active && cycle.captured[obj]) [[unlikely]] capturedWrite(obj, elem);
   const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
   bool edges[3] = {true, false, false};   // any change, rising, falling
@@ -849,7 +850,10 @@ void Kernel::runThread(uint32_t tid) {
     }
     const uint64_t ticks = std::exchange(sleep_, 0);
     if (!ticks) break;
-    if (skipAhead(ticks)) continue;
+    if (skipAhead(ticks)) {
+      beginQuiet();
+      continue;
+    }
     Event ev;
     ev.kind = Event::Resume;
     ev.a = tid;
@@ -857,6 +861,7 @@ void Kernel::runThread(uint32_t tid) {
     schedule(now + ticks, std::move(ev), 0);
     break;
   }
+  endQuiet();
   curThread = kNone32;
   curFrames = nullptr;
 }
@@ -1569,6 +1574,7 @@ bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
   if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty()) return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
+  quiet_ = false;
   now += ticks;
   sched.advance(now);
   statements = 0;

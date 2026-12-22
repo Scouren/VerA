@@ -497,7 +497,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 1;
+  constexpr uint64_t kVersion = 2;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -677,6 +677,34 @@ struct Kernel : elab::ExprEval {
     // drive them, in the order of the sweep.
     std::vector<uint32_t> knot;
     Rows<uint32_t> nets, units;
+    Rows<uint32_t> cellUnits;                     // per cell of vals: the units that drive it, in the order of the sweep
+    struct Cell {                                 // a cell of a component's variable: the bits `mask` of the eight bytes at `at`, `shift` down
+      const uint8_t *at = nullptr, *unknown = nullptr;   // unknown: the x and z bits of a memory's word
+      uint32_t shift = 0;
+      uint64_t mask = 0;
+    };
+    // How a cell somebody keeps asking for is brought up to date (Kernel::runRecipe).
+    struct Step {
+      enum Kind : uint32_t {
+        Load,    // cell = the bits `mask` of the eight bytes at `from`, `pos` down
+        Eval,    // the value of `expr`, in scope `id`
+        Store,   // ... its bits [pos, pos + width) into the cell at `lo`
+        Pick,    // the element of net or variable `id` that index list `expr` (cell: a variable) names
+        Touch,   // Kernel::touch(id, expr)
+        Run,     // the body of an `always` block, code `id`
+      } kind = Load;
+      uint32_t id = 0, expr = 0, slot = 0, pos = 0, lo = 0;
+      uint64_t mask = 0;
+      uint64_t* cell = nullptr;                   // the two planes of vals[slot]
+      union {
+        const uint8_t* from = nullptr;
+        vd_narrow_fn fn;
+      };
+    };
+    std::vector<uint32_t> recipeOf;               // per cell of vals: how often it was asked for (0..2), 3: no recipe, else its recipe + 4
+    std::vector<std::vector<Step>> recipes;
+    std::vector<uint8_t> plain;                   // per object: Kernel::findPlain
+    uint32_t fresh = 0;                           // the groups whose components have loaded what they read from outside as it is
     struct Before {
       uint32_t obj, elem, slot;
       LogicVec value;
@@ -699,11 +727,27 @@ struct Kernel : elab::ExprEval {
   void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);   // obj kNone32: all it drives
   void tieKnots(const std::vector<std::pair<uint32_t, uint32_t>>& drives);
   void keepForLogic(uint32_t obj, uint32_t elem);
+  CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
+  uint32_t makeRecipe(uint32_t obj, uint32_t elem);
+  void runRecipe(uint32_t number);
   // What the running thread woke, while nothing else is waiting: done when it stops, without events.
   std::vector<uint32_t> direct_;                  // groups in order, kNone32: the sweep
   bool segment_ = false;                          // a thread runs, and may leave things there
   bool free_ = false;                             // Kernel::run: time is nobody else's
   uint64_t sleep_ = 0;                            // the running thread sleeps so long (0: it does not)
+  // A quiet stretch (ondemand.cpp): nothing is scheduled before quietUntil_, and `now` may be ahead of the queue.
+  bool quiet_ = false;
+  uint64_t quietUntil_ = 0;
+  void beginQuiet();
+  void endQuiet() {
+    if (!quiet_) return;
+    quiet_ = false;
+    if (sched.now() != now) sched.advance(now);
+  }
+  bool quietWait(uint64_t ticks);
+  bool quickCycle(uint32_t group);
+  void findPlain();
+  bool notifyPlain(uint32_t obj);
   void flushDirect();
   void runDirect();
   bool skipAhead(uint64_t ticks);
@@ -823,6 +867,7 @@ struct Kernel : elab::ExprEval {
   void start();   // run() is start() and the scheduler until no event is left
   void runUntil(uint64_t horizon);   // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
   void schedule(uint64_t time, Event&& ev, int region = 0) {
+    if (quiet_) [[unlikely]] endQuiet();
     if (!direct_.empty()) [[unlikely]] flushDirect();
     sched.schedule(time, std::move(ev), static_cast<sim::Region>(region));
   }   // 0 active, 1 inactive, 2 nba, 3 postponed

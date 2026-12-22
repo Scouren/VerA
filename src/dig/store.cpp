@@ -245,6 +245,7 @@ void Kernel::changedIn(uint32_t obj, uint32_t elem, uint64_t mask) {
 }
 
 void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
+  if (quiet_ && notifyPlain(obj)) return;
   if (elaborating) return;
   notify(obj, elem, mask);
   if (vpiWatching) vpiChanged(obj);
@@ -252,6 +253,7 @@ void Kernel::changed(uint32_t obj, uint32_t elem, uint64_t mask) {
 
 // ---- functions (10.4) -----------------------------------------------------------------------------------
 Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
+  endQuiet();   // its system tasks may be anything
   if (!rrt(rid).compiled && !ensureCompiled(rid, node)) return Value{LogicVec::filled(objects[routines[rid].result].width, Bit::X), 0.0, false};
   const Routine& r = routines[rid];
   const RoutineRt& rt = rrt(rid);

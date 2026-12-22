@@ -106,11 +106,12 @@ template <class A, class Fn> void fields(A&, Code& c, Fn&& f) { F(c.ins, c.start
 template <class A, class Fn> void fields(A&, EventItem& e, Fn&& f) { F(e.expr, e.edge); }
 template <class A, class Fn> void fields(A&, EventControl& e, Fn&& f) { F(e.items, e.deps); }
 template <class A, class Fn> void fields(A&, Driver& d, Fn&& f) { F(d.obj, d.elem, d.lo, d.width, d.value, d.str0, d.str1, d.strength, d.scope); }
+template <class A, class Fn> void fields(A&, PathBit& b, Fn&& f) { F(b.active, b.at, b.src, b.alive); }
 template <class A, class Fn>
 void fields(A&, ContAssign& c, Fn&& f) {
   F(c.lval, c.expr, c.scope, c.node, c.drivers, c.delay[0], c.delay[1], c.delay[2], c.delays, c.str0, c.str1, c.pending, c.isReal, c.generation);
-  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.sdfTicks[0], c.sdfTicks[1], c.sdfTicks[2], c.pendActive, c.pendAt, c.pendSrc);
-  F(c.driven, c.hasDriven);
+  F(c.last, c.hasLast, c.isPort, c.collapsed, c.srcObj, c.pathOut, c.sdfDelay, c.sdfTicks[0], c.sdfTicks[1], c.sdfTicks[2]);
+  F(c.pathBits, c.driven);
 }
 template <class A, class Fn>
 void fields(A&, Gate& g, Fn&& f) {
@@ -125,7 +126,7 @@ void fields(A&, SwitchRt& s, Fn&& f) {
 }
 template <class A, class Fn>
 void fields(A&, PathRt& p, Fn&& f) {
-  F(p.dst, p.srcs, p.srcExprs);
+  F(p.dst, p.dstLo, p.dstWidth, p.full, p.srcs, p.srcExprs);
   for (uint64_t& d : p.delay) F(d);
   F(p.delayNode, p.delayExprs, p.cond, p.ifnone, p.hasLimits, p.reject, p.error, p.edge, p.edgeSensitive, p.scope, p.srcTime, p.srcSeen, p.srcLast);
 }

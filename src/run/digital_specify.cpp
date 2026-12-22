@@ -48,7 +48,7 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
   // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
   for (size_t i = firstPath; i < paths.size(); ++i)
     for (size_t k = firstPath; k < paths.size(); ++k)
-      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].srcs == paths[k].srcs)
+      if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].dstLo == paths[k].dstLo && paths[i].dstWidth == paths[k].dstWidth && paths[i].srcs == paths[k].srcs)
         err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
 }
 
@@ -213,7 +213,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
   p.scope = scope;
   p.ifnone = ifnone;
   p.edge = static_cast<uint8_t>(edge);
-  std::vector<uint32_t> inW, outW, outObjs;
+  p.full = full;
+  std::vector<uint32_t> inW, outW, outLo, outObjs;
   for (uint32_t t : ins) {
     uint32_t o = 0, w = 0;
     if (!terminal(t, true, o, w)) return;
@@ -227,6 +228,8 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
     if (!terminal(t, false, o, w)) return;
     outObjs.push_back(o);
     outW.push_back(w);
+    const Expr& e = exprs[bindSelf(scope, t, false)];   // a select has constant bounds (A.7.3)
+    outLo.push_back(e.op == EOp::PartSel ? static_cast<uint32_t>(std::max<int32_t>(static_cast<int32_t>(e.b), 0)) : 0);
   }
   if (!full && inW[0] != outW[0]) {
     err(DiagId::DigNotAllowed, node).arg("a parallel path between terminals of different sizes").arg("(IEEE 1364-2005 14.2.2: they have the same number of bits)");
@@ -281,9 +284,13 @@ void Sim::bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone) {
       return;
     }
   }
-  for (uint32_t o : outObjs) {
+  for (size_t i = 0; i < outObjs.size(); ++i) {
+    uint32_t o = outObjs[i];
     PathRt q = p;
     q.dst = o;
+    q.dstLo = outLo[i];
+    q.dstWidth = outW[i];
+    q.srcTime.assign(!full && !edge ? outW[i] : 1, PathRt::kNever);
     q.srcLast.resize(q.srcExprs.size());
     uint32_t id = static_cast<uint32_t>(paths.size());
     paths.push_back(q);

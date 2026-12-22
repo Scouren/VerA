@@ -166,6 +166,7 @@ struct Elaborator {
   void declarePorts(uint32_t scope, uint32_t moduleNode);
   void declareData(uint32_t scope, uint32_t node, bool ansiPort = false);
   uint32_t declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
+  uint32_t declareName(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
   void predeclareBlocks(uint32_t scope, uint32_t stmt);
   uint32_t blockScope(uint32_t scope, uint32_t node, ScopeKind kind);
   void declareBlockItems(uint32_t scope, uint32_t node);

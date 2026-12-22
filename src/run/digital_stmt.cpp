@@ -209,6 +209,11 @@ bool Sim::timingAllowed(uint32_t node, const char* what) {
   return false;
 }
 
+bool Sim::continuousInFunction(uint32_t node) {
+  if (inFunction) err(DiagId::DigNotAllowed, node).arg("a procedural continuous assignment").arg("in a function (IEEE 1364-2005 10.4.4)");
+  return inFunction;
+}
+
 // @(a or posedge b), @*, @name. `stmtForStar` is unused for an explicit list.
 uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
   EventControl ec;
@@ -406,6 +411,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::ProcAssign:
     case NodeKind::Force: {
       bool force = kind(node) == NodeKind::Force;
+      if (continuousInFunction(node)) break;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !force);
       if (!checkContinuousTarget(l, force, node)) break;
       uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal);
@@ -419,6 +425,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::Deassign:
     case NodeKind::Release: {
       bool release = kind(node) == NodeKind::Release;
+      if (continuousInFunction(node)) break;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !release);
       if (!checkContinuousTarget(l, release, node)) break;
       emit(code, release ? SOp::Release : SOp::Deassign, scope, node, l);

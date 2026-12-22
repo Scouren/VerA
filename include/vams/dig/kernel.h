@@ -164,6 +164,11 @@ struct Driver {
   uint32_t scope = 0;            // the scope of what drives (for $dumpports: inside or outside a port)
 };
 
+struct PathBit {         // one bit of a path-delayed output (14.6): its newest transition in flight
+  bool active = false;
+  uint64_t at = 0, src = 0;           // when it arrives, when its cause was seen
+  uint64_t alive = 0;                 // scheduled transitions of an earlier generation are cancelled
+};
 struct ContAssign {
   uint32_t lval = 0;
   uint32_t expr = 0;
@@ -184,11 +189,8 @@ struct ContAssign {
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
   bool sdfDelay = false;              // an SDF INTERCONNECT or PORT delay (16.2.2): rise, fall, turn-off in ticks
   uint64_t sdfTicks[3] = {0, 0, 0};
-  // Pulse handling of a path-delayed output (14.6): the newest transition in flight.
-  bool pendActive = false;
-  uint64_t pendAt = 0, pendSrc = 0;
-  LogicVec driven;                    // what the output drives now
-  bool hasDriven = false;
+  std::vector<PathBit> pathBits;      // a path-delayed output: each bit on its way (Kernel::evalPath)
+  LogicVec driven;                    // ... and what the output drives now
 };
 
 enum class GateKind : uint8_t {
@@ -249,6 +251,8 @@ struct PlaRt {           // an asynchronous logic array (17.5)
 };
 struct PathRt {           // a module path (14.2): its delays by transition, in ticks
   uint32_t dst = 0;                  // the output port
+  uint32_t dstLo = 0, dstWidth = 1;  // ... and the bits of it the path ends at
+  bool full = true;                  // *>; else bit k of the source leads to bit k of the destination (14.2.5)
   std::vector<uint32_t> srcs;        // the input ports (objects)
   std::vector<uint32_t> srcExprs;    // their terminal expressions (selects included)
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
@@ -262,8 +266,9 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
   bool edgeSensitive = false;        // an edge or a data source
   uint32_t scope = 0;
-  uint64_t srcTime = 0;              // when its source last changed (with its edge)
+  std::vector<uint64_t> srcTime;     // when its source last changed (with its edge), kNever before: one time, or one a bit of a vector `=>` path
   bool srcSeen = false;
+  static constexpr uint64_t kNever = UINT64_MAX;
   std::vector<LogicVec> srcLast;
 };
 struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
@@ -374,6 +379,7 @@ struct Event {
     EvalAssign,   // a = continuous assignment
     EvalGate,     // a = gate
     DriveAssign,  // a = continuous assignment; gen; value
+    DrivePath,    // a = continuous assignment behind module paths; gen; value = the bits, then a mask of the ones it changes
     DriveGate,    // a = gate; gen; value (per-bit strengths in the low byte for 1-bit outputs)
     Nba,          // lval resolved: obj, elem, lo, width; value
     NbaReal,
@@ -923,6 +929,7 @@ struct Kernel : elab::ExprEval {
   void strobe(const Event& ev);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule, const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);
+  const uint8_t* netBitStrength(uint32_t expr);   // null: not a net's bit, or all its drivers are strong
   sim::SRange exprStrength(uint32_t expr);
   uint8_t mosStrength(const Gate& g, Bit out);
   void disableScope(uint32_t scope, uint32_t byThread);
@@ -932,6 +939,7 @@ struct Kernel : elab::ExprEval {
   void delayThread(Thread& th, uint32_t tid, uint64_t ticks, uint32_t nextPc);
   void evalAssign(uint32_t id);
   void driveAssign(uint32_t id, const LogicVec& v);
+  void udpInputs(Gate& g);
   void evalGate(uint32_t id);
   void driveGate(uint32_t id, Bit v);
   void resolveNet(uint32_t obj, uint32_t elem);
@@ -1060,7 +1068,10 @@ struct Kernel : elab::ExprEval {
   std::vector<std::pair<uint32_t, uint32_t>> paramConsts;
   bool pathDelayValues(PathRt& p);   // p.delay from p.delayExprs, evaluated now
   void pathSourceChanged(uint32_t path);
-  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen = nullptr, uint64_t* delay = nullptr);
+  void activePaths(uint32_t port, std::vector<uint32_t>& active);
+  bool pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit from, Bit to, uint64_t& at, uint32_t& chosen, uint64_t& delay);
+  void evalPath(uint32_t assign, const LogicVec& v);
+  void drivePath(const Event& ev);
   bool timingCondTrue(const TimingCond& c);
   void timingEvent(uint32_t id);
   void timingTransition(uint32_t id, bool data, Bit from, Bit to, bool cond);

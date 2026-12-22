@@ -174,10 +174,7 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
       continue;
     }
     LogicArg a = LogicArg::vector(held.back().v, e.isSigned(), false);   // a string parameter is a number (17.1.1)
-    if (e.op == EOp::Read) {
-      auto it = netStrength.find((uint64_t(rep(e.a)) << 32));
-      if (it != netStrength.end() && !it->second.empty()) a.strength = it->second.data();
-    }
+    if (e.width == 1) a.strength = netBitStrength(x);
     args.push_back(a);
   }
   curScope = savedScope;

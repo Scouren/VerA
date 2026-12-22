@@ -244,6 +244,9 @@ Value Kernel::driverAccessCall(const Expr& e) {
       b = ev.value.bit(static_cast<uint32_t>(int64_t(at) - ev.lo));
     else if (d.srcVar == kNone32 && d.assign != kNone32 && ev.kind == Event::DriveAssign && ev.a == d.assign && ev.gen == assigns[d.assign].generation)
       b = assigns[d.assign].drivers.size() == 1 && ev.value.width() > at ? ev.value.bit(at) : Bit::X;
+    else if (d.srcVar == kNone32 && d.assign != kNone32 && ev.kind == Event::DrivePath && ev.a == d.assign && at < ev.value.width() / 2 &&
+             ev.value.bit(ev.value.width() / 2 + at) == Bit::One && ev.gen >= assigns[d.assign].pathBits[at].alive)
+      b = ev.value.bit(at);
     else if (d.gate != kNone32 && ev.kind == Event::DriveGate && ev.a == d.gate && ev.gen == gates[d.gate].generation)
       b = ev.value.width() ? ev.value.bit(0) : Bit::X;
     else

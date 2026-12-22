@@ -339,6 +339,7 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
         }
         break;
       case Watch::Gate:
+        if (gates[w.id].kind == GateKind::Udp && udps[gates[w.id].udp].table.sequential()) udpInputs(gates[w.id]);
         if (!gates[w.id].pending) {
           gates[w.id].pending = true;
           Event ev;
@@ -1156,84 +1157,8 @@ void Kernel::evalAssign(uint32_t id) {
   if (!compiledVec(a.expr, v)) v = evalVec(a.expr);   // the program's function for it, if it has one
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
-  if (a.pathOut != kNone32 && a.delays == 0 && !portPaths.empty()) {
-    // A module path delays what leaves through its output port (14).
-    LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
-    uint64_t at = now;
-    if (a.hasLast && a.last == v) return;
-    uint32_t chosen = kNone32;
-    uint64_t pd = 0;
-    if (pathDelay(a.pathOut, from, v, at, &chosen, &pd) && at > now) {
-      auto emit = [&](uint64_t when, LogicVec value) {
-        Event ev;
-        ev.kind = Event::DriveAssign;
-        ev.a = id;
-        ev.gen = a.generation;
-        ev.value = std::move(value);
-        schedule(when, std::move(ev), 0);
-      };
-      // 14.6: a transition that arrives while the previous one is still in flight makes a
-      // pulse: shorter than the reject limit it vanishes, shorter than the error limit the
-      // output shows x (from the leading edge's time, or at once under pulsestyle_ondetect),
-      // else both pass. A trailing edge scheduled no later than the leading one cancels it.
-      if (a.pendActive && a.pendAt > now) {
-        PulseStyle ps;
-        if (auto it = pulseStyles.find(a.pathOut); it != pulseStyles.end()) ps = it->second;
-        uint64_t width = now - a.pendSrc;
-        uint64_t reject = pd, error = pd;
-        if (chosen != kNone32 && paths[chosen].hasLimits) reject = paths[chosen].reject, error = paths[chosen].error;
-        LogicVec xs = LogicVec::filled(v.width(), Bit::X);
-        bool cancelled = at <= a.pendAt;
-        if (cancelled && !ps.showCancelled) {
-          ++a.generation;   // both edges vanish
-          a.pendActive = false;
-          a.last = v;
-          a.hasLast = true;
-          if (!(a.hasDriven && a.driven == v)) {
-            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
-            emit(at, v);
-          }
-          return;
-        }
-        if (cancelled || (width >= reject && width < error)) {
-          ++a.generation;
-          a.last = v;
-          a.hasLast = true;
-          if (ps.onDetect || cancelled) driveAssign(id, xs);
-          else emit(a.pendAt, xs);
-          a.pendActive = true, a.pendAt = std::max(at, a.pendAt), a.pendSrc = now;
-          emit(a.pendAt, v);
-          return;
-        }
-        if (width < reject) {
-          ++a.generation;
-          a.last = v;
-          a.hasLast = true;
-          a.pendActive = false;
-          if (!(a.hasDriven && a.driven == v)) {
-            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
-            emit(at, v);
-          }
-          return;
-        }
-        // Wide enough: the earlier edge stays scheduled.
-        a.last = v;
-        a.hasLast = true;
-        a.pendActive = true, a.pendAt = at, a.pendSrc = now;
-        emit(at, v);
-        return;
-      }
-      a.last = v;
-      a.hasLast = true;
-      ++a.generation;
-      a.pendActive = true, a.pendAt = at, a.pendSrc = now;
-      emit(at, std::move(v));
-      return;
-    }
-    a.last = v;
-    a.hasLast = true;
-    ++a.generation;
-    driveAssign(id, v);
+  if (a.pathOut != kNone32 && a.delays == 0 && !portPaths.empty() && portPaths.count(a.pathOut)) {
+    evalPath(id, v);   // a module path delays what leaves through its output port (14)
     return;
   }
   if (a.delays == 0 && !a.sdfDelay) {
@@ -1260,11 +1185,6 @@ void Kernel::evalAssign(uint32_t id) {
 
 void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   ContAssign& a = assigns[id];
-  if (a.pathOut != kNone32) {
-    a.driven = v;
-    a.hasDriven = true;
-    if (a.pendActive && a.pendAt <= now) a.pendActive = false;
-  }
   int64_t pos = lvals[a.lval].width;
   if (a.drivers.size() == 1) {   // one driver: no list of nets to collect
     Driver& dr = drivers[a.drivers[0]];
@@ -1294,30 +1214,34 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
   for (auto& [obj, elem] : touched) resolveNet(obj, elem);
 }
 
+// A sequential UDP sees its input changes in the order they happen, each from the state the last
+// one left (8.4: an entry has one edge): called at every change of an input, and in terminal
+// order for inputs one write changes together.
+void Kernel::udpInputs(Gate& g) {
+  uint32_t scope = std::exchange(curScope, g.scope);
+  auto frames = std::exchange(curFrames, nullptr);
+  auto norm = [](Bit b) { return b == Bit::Z ? Bit::X : b; };
+  for (size_t i = 0; i < g.inputs.size(); ++i) {
+    Bit was = g.lastInputs[i], is = evalVec(g.inputs[i]).bit(0);
+    g.lastInputs[i] = is;
+    if (norm(was) != norm(is)) g.udpState = udps[g.udp].table.evalSeq(g.lastInputs, g.udpState, static_cast<int>(i), was);
+  }
+  curScope = scope;
+  curFrames = frames;
+}
+
 Bit Kernel::gateValue(Gate& g) {
   if (g.kind == GateKind::Udp) {
-    // 8.6: a combinational UDP looks up its inputs; a sequential one takes its input
-    // changes one at a time, in terminal order, each from the state the last one left.
+    // 8.6: a combinational UDP looks up its inputs, a sequential one steps from input change to input change.
     const sim::UdpTable& t = udps[g.udp].table;
-    std::vector<Bit> cur(g.inputs.size());
-    for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = evalVec(g.inputs[i]).bit(0);
-    if (!t.sequential()) {
-      g.lastInputs = cur;
+    if (t.sequential()) {
+      udpInputs(g);
+    } else {
+      std::vector<Bit> cur(g.inputs.size());
+      for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = evalVec(g.inputs[i]).bit(0);
       g.udpState = t.evalComb(cur);
-      return g.udpState;
+      g.lastInputs = std::move(cur);
     }
-    std::vector<Bit> seen = g.lastInputs;
-    for (size_t i = 0; i < cur.size(); ++i) {
-      Bit was = seen[i];
-      auto norm = [](Bit b) { return b == Bit::Z ? Bit::X : b; };
-      if (norm(was) == norm(cur[i])) {
-        seen[i] = cur[i];
-        continue;
-      }
-      seen[i] = cur[i];
-      g.udpState = t.evalSeq(seen, g.udpState, static_cast<int>(i), was);
-    }
-    g.lastInputs = std::move(seen);
     return g.udpState;
   }
   auto in = [&](size_t i) {
@@ -1382,18 +1306,39 @@ Bit Kernel::gateValue(Gate& g) {
   }
 }
 
+// The resolved strength of the one bit an expression names: a scalar net, a bit of a vector
+// net, an element of a net array or a bit of one. Null for anything else, and for a net
+// whose drivers are all strong.
+const uint8_t* Kernel::netBitStrength(uint32_t expr) {
+  if (netStrength.empty()) return nullptr;
+  const Expr* e = &exprs[expr];
+  int64_t bit = 0;
+  if (e->op == EOp::PartSel) {
+    bit = static_cast<int32_t>(e->b);
+    e = &exprs[e->a];
+  } else if (e->op == EOp::BitSel) {
+    elab::I128 i = 0;
+    if (!evalIndex(e->b, i)) return nullptr;
+    bit = elab::dimAt(extra, e->c).offset(i);
+    e = &exprs[e->a];
+  }
+  uint32_t elem = 0;
+  if (e->op == EOp::ReadElem) {
+    if (!elemIndex(objects[e->a], e->b, elem)) return nullptr;
+  } else if (e->op != EOp::Read) {
+    return nullptr;
+  }
+  if (objects[e->a].kind != ObjKind::Net) return nullptr;
+  auto it = netStrength.find((uint64_t(rep(e->a)) << 32) | elem);
+  if (it == netStrength.end() || bit < 0 || bit >= int64_t(it->second.size())) return nullptr;
+  return &it->second[static_cast<size_t>(bit)];
+}
+
 // The strength range of one bit an expression reads: a net's resolved strength, else a
 // strong drive of its value.
 sim::SRange Kernel::exprStrength(uint32_t expr) {
-  Bit v = evalVec(expr).bit(0);
-  const Expr* e = &exprs[expr];
-  int64_t bit = 0;
-  if (e->op == EOp::PartSel && exprs[e->a].op == EOp::Read) bit = static_cast<int32_t>(e->b), e = &exprs[e->a];
-  if (e->op == EOp::Read && objects[e->a].kind == ObjKind::Net) {
-    auto it = netStrength.find(uint64_t(rep(e->a)) << 32);
-    if (it != netStrength.end() && bit >= 0 && bit < int64_t(it->second.size())) return sim::unpackRange(it->second[static_cast<size_t>(bit)]);
-  }
-  return sim::rangeOf(v, 6, 6);
+  if (const uint8_t* s = netBitStrength(expr)) return sim::unpackRange(*s);
+  return sim::rangeOf(evalVec(expr).bit(0), 6, 6);
 }
 
 // MOS switches pass the strength of their data input (7.11): a supply strength becomes
@@ -1499,6 +1444,9 @@ void Kernel::execute(Event& ev) {
       return;
     case Event::DriveAssign:
       if (assigns[ev.a].generation == ev.gen) driveAssign(ev.a, ev.value);
+      return;
+    case Event::DrivePath:
+      drivePath(ev);
       return;
     case Event::DriveGate:
       if (gates[ev.a].generation == ev.gen) driveGate(ev.a, ev.value.bit(0));

@@ -130,6 +130,7 @@ struct Sim : elab::Elaborator, Kernel {
   void compileBlock(uint32_t scope, uint32_t node, Code& code);
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
+  bool continuousInFunction(uint32_t node);
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]);
   uint32_t readExpr(uint32_t obj, uint32_t node);
   uint32_t driverUpdateItem(uint32_t scope, uint32_t item);   // @(driver_update s): its counter (digital_driver_access.cpp)

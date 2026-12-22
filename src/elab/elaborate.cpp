@@ -1049,6 +1049,8 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         else if (m == TK::KwUnsigned) proto.isSigned = false;
         else if (m == TK::KwVectored || m == TK::KwScalared) {
           vectoredNode = c;
+          if (main == TK::KwReg)
+            err(DiagId::DigDeclRule, c).arg("reg").arg("vectored and scalared belong to a net declaration (IEEE 1364-2005 4.3.2, A.2.1.3)");
         } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
           if (portDecl && proto.dir != PortDir::Output && scopes[scope].routine == kNone32)
             err(DiagId::DigPortRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("an input or inout port is a net: only an output port can be declared `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` (IEEE 1364-2005 12.3.3, A.2.1.2)");
@@ -1098,6 +1100,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         break;
       }
       case NodeKind::Delay:
+        if (main == TK::KwReg) err(DiagId::DigDeclRule, c).arg("reg").arg("a delay belongs to a net declaration (IEEE 1364-2005 6.1.3, A.2.1.3)");
         proto.delayNode = c;
         proto.delayScope = scope;
         break;
@@ -1126,8 +1129,9 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
             }
           }
         (void)rangeGiven;
-        if (init && scopes[scope].routine != kNone32) {
-          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("a variable of a task or function has no declaration assignment (IEEE 1364-2005 6.2.1)");
+        ScopeKind in = scopes[scope].kind;
+        if (init && (scopes[scope].routine != kNone32 || in == ScopeKind::Block || in == ScopeKind::Fork)) {
+          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("a variable of a task, a function or a block has no declaration assignment (IEEE 1364-2005 6.2.1, A.2.8)");
           break;
         }
         uint32_t nameTok = ast.mainToken(NodeId(c));
@@ -1171,6 +1175,16 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
 // Declares one name, or completes a port that has only its direction or only its type so
 // far (12.3.3: `output q; reg q;`).
 uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
+  uint32_t id = declareName(scope, nameTok, std::move(proto), typeGiven, portDecl, ansiPort);
+  if (id != kNone32 && !ansiPort && scopes[scope].kind == ScopeKind::Module) {   // both halves of `input a; reg a;` are known, in either order
+    const Decl& o = objects[id];
+    if (o.portDecl && (o.dir == PortDir::Input || o.dir == PortDir::Inout) && (o.kind == ObjKind::Var || o.kind == ObjKind::Real))
+      errTok(DiagId::DigPortRule, nameTok).arg(symText(o.name)).arg("an input or inout port is a net: only an output port can be a variable (IEEE 1364-2005 12.3.3)");
+  }
+  return id;
+}
+
+uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
   Symbol name = tokSym(nameTok);
   proto.name = name;
   proto.declTok = nameTok;
@@ -1260,6 +1274,8 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
 void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) {
   TK kw = tokKind(ast.mainToken(NodeId(group)));
   bool isLocal = kw == TK::KwLocalparam, spec = kw == TK::KwSpecparam;
+  if (spec && scopes[scope].kind == ScopeKind::GenBlock)
+    err(DiagId::DigNotAllowed, group).arg("a specparam").arg("in a generate block (IEEE 1364-2005 12.4)");
   // With a module_parameter_port_list, a `parameter` of the body is a local parameter
   // (4.10.1).
   if (!inPortList && !isLocal && !spec && scopes[scope].kind == ScopeKind::Module) {

@@ -52,33 +52,51 @@ void Kernel::pathSourceChanged(uint32_t id) {
     LogicVec v = evalVec(p.srcExprs[i]);
     LogicVec old = p.srcLast[i].width() ? p.srcLast[i] : LogicVec::filled(v.width(), Bit::X);
     if (p.srcLast[i].width() && v == old) continue;
+    bool first = p.srcLast[i].width() == 0;
     p.srcLast[i] = v;
-    if (p.edge) {
+    if (p.edge) {   // of a vector: its least significant bit (14.2.3)
       Bit f = old.bit(0), t = v.bit(0);
       bool pos = (f == Bit::Zero && t != Bit::Zero) || (f != Bit::One && t == Bit::One);
       bool neg = (f == Bit::One && t != Bit::One) || (f != Bit::Zero && t == Bit::Zero);
       if (!(p.edge == 1 ? pos : neg)) continue;
     }
-    p.srcTime = now;
+    if (!p.full && !p.edge && p.srcTime.size() > 1) {
+      for (uint32_t b = 0; b < p.srcTime.size(); ++b)
+        if (first || v.bit(b) != old.bit(b)) p.srcTime[b] = now;
+    } else {
+      std::fill(p.srcTime.begin(), p.srcTime.end(), now);
+    }
     p.srcSeen = true;
   }
 }
 
-// 14.3.3: the active paths to `port` are those whose condition holds (an ifnone path
-// only when no conditional path does) and whose source changed most recently; of them
-// the smallest delay for this transition is taken. The change reaches the outside at
-// the later of now and (that source change + the delay) (14.4).
-bool Kernel::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen, uint64_t* delay) {
-  auto it = portPaths.find(port);
-  if (it == portPaths.end()) return false;
+// 14.2.4: the paths to `port` whose condition holds (x and z count as true), and an ifnone path
+// when no conditional path between the same terminals is among them.
+void Kernel::activePaths(uint32_t port, std::vector<uint32_t>& active) {
+  const std::vector<uint32_t>& all = portPaths.at(port);
+  uint32_t savedScope = curScope;
+  size_t conditional = 0;   // the first `conditional` ones
+  for (uint32_t id : all) {
+    const PathRt& p = paths[id];
+    if (p.ifnone || p.cond == kNone32) continue;
+    curScope = p.scope;
+    if (evalVec(p.cond).bit(0) != Bit::Zero) active.push_back(id), ++conditional;
+  }
+  for (uint32_t id : all) {
+    const PathRt& p = paths[id];
+    if (p.cond != kNone32 && !p.ifnone) continue;
+    auto same = [&](uint32_t c) { return paths[c].dstLo == p.dstLo && paths[c].dstWidth == p.dstWidth && paths[c].srcs == p.srcs; };
+    if (p.ifnone && std::any_of(active.begin(), active.begin() + static_cast<ptrdiff_t>(conditional), same)) continue;
+    active.push_back(id);
+  }
+  curScope = savedScope;
+}
+
+// 14.3.3: of the active paths to a bit of an output, those whose source changed most recently
+// count, and of them the one with the smallest delay for the transition. The change reaches the
+// outside at the later of now and (that source change + the delay) (14.4).
+bool Kernel::pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit from, Bit to, uint64_t& at, uint32_t& chosen, uint64_t& delay) {
   auto idx = [](Bit b) { return b == Bit::Zero ? 0 : b == Bit::One ? 1 : b == Bit::Z ? 2 : 3; };
-  // The transition: of the least significant bit that changes.
-  Bit f = Bit::X, t = Bit::X;
-  for (uint32_t i = 0; i < to.width(); ++i)
-    if (from.bit(i) != to.bit(i)) {
-      f = from.bit(i), t = to.bit(i);
-      break;
-    }
   static const int kSlot[4][4] = {
       // to: 0  1  z  x
       {-1, 0, 2, 6},    // from 0
@@ -86,41 +104,126 @@ bool Kernel::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, 
       {5, 3, -1, 11},   // from z
       {9, 7, 10, -1},   // from x
   };
-  int slot = kSlot[idx(f)][idx(t)];
+  int slot = kSlot[idx(from)][idx(to)];
   if (slot < 0) return false;
-  std::vector<uint32_t> active;
-  bool anyConditional = false;
-  for (uint32_t id : it->second) {
-    const PathRt& p = paths[id];
-    if (p.ifnone) continue;
-    if (p.cond != kNone32) {
-      curScope = p.scope;
-      Bit c = evalVec(p.cond).bit(0);
-      if (c == Bit::Zero) continue;
-      anyConditional = true;
-    }
-    active.push_back(id);
-  }
-  if (!anyConditional)
-    for (uint32_t id : it->second)
-      if (paths[id].ifnone) active.push_back(id);
-  if (active.empty()) return false;
-  uint64_t latest = 0;
-  bool seen = false;
+  auto leads = [&](const PathRt& p) { return bit >= p.dstLo && bit - p.dstLo < p.dstWidth; };
+  auto time = [&](const PathRt& p) { return p.srcTime.size() > 1 ? p.srcTime[bit - p.dstLo] : p.srcTime[0]; };
+  uint64_t latest = PathRt::kNever;
   for (uint32_t id : active)
-    if (paths[id].srcSeen) latest = std::max(latest, paths[id].srcTime), seen = true;
-  uint64_t best = UINT64_MAX, base = latest;
+    if (const PathRt& p = paths[id]; leads(p) && time(p) != PathRt::kNever) latest = latest == PathRt::kNever ? time(p) : std::max(latest, time(p));
+  delay = UINT64_MAX;
   for (uint32_t id : active) {
     const PathRt& p = paths[id];
-    if (seen && (!p.srcSeen || p.srcTime != latest)) continue;
-    if (p.delay[slot] < best && chosen) *chosen = id;
-    best = std::min(best, p.delay[slot]);
+    if (!leads(p) || time(p) != latest || p.delay[slot] >= delay) continue;
+    delay = p.delay[slot];
+    chosen = id;
   }
-  if (best == UINT64_MAX) return false;
-  if (delay) *delay = best;
-  if (!seen) base = now;
-  at = std::max(now, base + best);
+  if (delay == UINT64_MAX) return false;
+  at = std::max(now, (latest == PathRt::kNever ? now : latest) + delay);
   return true;
+}
+
+// The value behind an output port changed: every bit takes its own delay to the outside.
+// 14.6: a transition that arrives while the previous one is still in flight makes a pulse:
+// shorter than the reject limit it vanishes; shorter than the error limit the output shows x
+// (from the leading edge's time, or at once under pulsestyle_ondetect); else both edges pass.
+// A trailing edge due no later than the leading one cancels it; with showcancelled the output
+// is x from the earlier to the later of the two (14.6.4.2).
+void Kernel::evalPath(uint32_t id, const LogicVec& v) {
+  ContAssign& a = assigns[id];
+  const uint32_t w = v.width();
+  if (a.hasLast && a.last == v) return;
+  if (!a.hasLast) {
+    a.last = a.driven = LogicVec::filled(w, Bit::X);
+    a.pathBits.assign(w, PathBit{});
+    a.hasLast = true;
+  }
+  const uint64_t gen = ++a.generation;
+  std::vector<uint32_t> active;
+  activePaths(a.pathOut, active);
+  PulseStyle ps;
+  if (auto it = pulseStyles.find(a.pathOut); it != pulseStyles.end()) ps = it->second;
+  struct Group {   // the bits that change together
+    uint64_t at;
+    LogicVec value;   // w bits, then the mask
+  };
+  std::vector<Group> groups;
+  auto emit = [&](uint64_t when, uint32_t bit, Bit b) {
+    auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.at == when; });
+    if (it == groups.end()) it = groups.insert(it, Group{when, LogicVec::filled(2 * w, Bit::Zero)});
+    it->value.setBit(bit, b);
+    it->value.setBit(w + bit, Bit::One);
+  };
+  for (uint32_t i = 0; i < w; ++i) {
+    Bit from = a.last.bit(i), to = v.bit(i);
+    if (from == to) continue;
+    PathBit& p = a.pathBits[i];
+    uint64_t at = now, delay = 0;
+    uint32_t chosen = kNone32;
+    if (!pathDelay(active, i, from, to, at, chosen, delay)) at = now;
+    bool inFlight = p.active && p.at > now;
+    p.active = false;
+    if (at == now) {
+      p.alive = gen;
+      emit(now, i, to);
+      continue;
+    }
+    auto settle = [&](uint64_t when) {   // `to` arrives, unless the output has the value and keeps it
+      if (a.driven.bit(i) == to && p.alive == gen) return;
+      p.active = true, p.at = when, p.src = now;
+      emit(when, i, to);
+    };
+    if (!inFlight) {
+      settle(at);
+      continue;
+    }
+    uint64_t pulse = now - p.src, reject = delay, error = delay;
+    if (paths[chosen].hasLimits) reject = paths[chosen].reject, error = paths[chosen].error;
+    if (at <= p.at) {
+      p.alive = gen;
+      if (!ps.showCancelled) {
+        settle(at);   // both edges vanish
+        continue;
+      }
+      if (ps.onDetect) emit(now, i, Bit::X);
+      else if (at < p.at) emit(at, i, Bit::X);
+      p.active = true, p.at = std::max(at, p.at), p.src = now;
+      emit(p.at, i, to);
+    } else if (pulse < reject) {
+      p.alive = gen;
+      settle(at);
+    } else {
+      if (pulse < error) {
+        p.alive = gen;
+        emit(ps.onDetect ? now : p.at, i, Bit::X);
+      }   // else wide enough: the leading edge stays scheduled
+      p.active = true, p.at = at, p.src = now;
+      emit(at, i, to);
+    }
+  }
+  a.last = v;
+  for (Group& g : groups) {
+    Event ev;
+    ev.kind = Event::DrivePath;
+    ev.a = id;
+    ev.gen = gen;
+    ev.value = std::move(g.value);
+    if (g.at == now) drivePath(ev);
+    else schedule(g.at, std::move(ev), 0);
+  }
+}
+
+void Kernel::drivePath(const Event& ev) {
+  ContAssign& a = assigns[ev.a];
+  const uint32_t w = ev.value.width() / 2;
+  LogicVec v = a.driven;
+  for (uint32_t i = 0; i < w; ++i)
+    if (ev.value.bit(w + i) == Bit::One && ev.gen >= a.pathBits[i].alive) {
+      v.setBit(i, ev.value.bit(i));
+      if (a.pathBits[i].at <= now) a.pathBits[i].active = false;
+    }
+  a.driven = v;
+  driveAssign(ev.a, v);
 }
 
 bool Kernel::timingCondTrue(const TimingCond& c) {

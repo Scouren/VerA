@@ -101,17 +101,25 @@ LLVMTargetMachineRef targetMachine(const TargetInfo& t, LLVMCodeGenOptLevel leve
 }
 
 // LLVM 18 selects a masked vpternlog with its constant inverted for
-//   select(m, (a & ~C) | (b & C), a)      (or with the arms the other way round)
-// over 32- and 64-bit elements and a constant C, when the target has AVX-512: wrong bits, no
-// diagnostic (found by tools/digital_fuzz.py; llc -mcpu=x86-64-v4 on those four
-// instructions shows it). The same value as a ^ select(m, (a ^ b) & C, 0) is compiled right.
-void avoidMaskedMerge(LLVMModuleRef mod) {
-  auto operandOf = [](LLVMValueRef v, LLVMOpcode op, unsigned i) -> LLVMValueRef {
-    return LLVMIsAInstruction(v) && LLVMGetInstructionOpcode(v) == op ? LLVMGetOperand(v, i) : nullptr;
+//   select(m, (a & ~C) | (b & C), a or b)   and   select(m, ((a ^ b) & C) ^ a, a or b)
+// (or with the arms the other way round) over 32- and 64-bit elements and a constant C, when the
+// target has AVX-512: wrong bits, no diagnostic (found by tools/digital_fuzz.py; which cases:
+// docs/notes/llvm-masked-merge.md, tools/llvm_masked_merge.py). The same value as
+// a ^ select(m, (a ^ b) & C, 0), where a passes through, is compiled right. The optimiser makes the
+// first form of the second; code compiled without it has both.
+struct BitMerge {
+  LLVMValueRef a = nullptr, b = nullptr, c = nullptr;   // a, but the bits of the constant c from b
+};
+BitMerge bitMerge(LLVMValueRef v) {
+  auto is = [](LLVMValueRef x, LLVMOpcode op) { return LLVMIsAInstruction(x) && LLVMGetInstructionOpcode(x) == op; };
+  auto masked = [&](LLVMValueRef x, LLVMValueRef& value, LLVMValueRef& c) {   // value & constant
+    if (!is(x, LLVMAnd)) return false;
+    value = LLVMGetOperand(x, 0), c = LLVMGetOperand(x, 1);
+    if (LLVMIsAConstant(value)) std::swap(value, c);
+    return LLVMIsAConstant(c) != nullptr;
   };
   auto opposite = [](LLVMValueRef c, LLVMValueRef d) {
     LLVMTypeRef ty = LLVMTypeOf(c);
-    if (!LLVMIsAConstant(c) || !LLVMIsAConstant(d)) return false;
     for (unsigned i = 0; i < LLVMGetVectorSize(ty); ++i) {
       LLVMValueRef x = LLVMGetAggregateElement(c, i), y = LLVMGetAggregateElement(d, i);
       if (!x || !y || !LLVMIsAConstantInt(x) || !LLVMIsAConstantInt(y)) return false;
@@ -121,6 +129,22 @@ void avoidMaskedMerge(LLVMModuleRef mod) {
     }
     return true;
   };
+  BitMerge r;
+  LLVMValueRef d = nullptr;
+  if (is(v, LLVMOr) && masked(LLVMGetOperand(v, 0), r.a, d) && masked(LLVMGetOperand(v, 1), r.b, r.c) && opposite(d, r.c)) return r;
+  if (is(v, LLVMXor))
+    for (unsigned i = 0; i < 2; ++i) {
+      LLVMValueRef both = nullptr;
+      r.a = LLVMGetOperand(v, i);
+      if (!masked(LLVMGetOperand(v, 1 - i), both, r.c) || !is(both, LLVMXor)) continue;
+      LLVMValueRef x = LLVMGetOperand(both, 0), y = LLVMGetOperand(both, 1);
+      if (x != r.a && y != r.a) continue;
+      r.b = x == r.a ? y : x;
+      return r;
+    }
+  return {};
+}
+void avoidMaskedMerge(LLVMModuleRef mod) {
   std::vector<LLVMValueRef> selects;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
     for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(f); b; b = LLVMGetNextBasicBlock(b))
@@ -131,14 +155,12 @@ void avoidMaskedMerge(LLVMModuleRef mod) {
   LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(mod));
   for (LLVMValueRef v : selects)
     for (unsigned arm = 1; arm <= 2; ++arm) {
-      LLVMValueRef merged = LLVMGetOperand(v, arm), a = LLVMGetOperand(v, 3 - arm);
-      LLVMValueRef x = operandOf(merged, LLVMOr, 0), y = operandOf(merged, LLVMOr, 1);
-      if (!x) continue;
-      if (operandOf(x, LLVMAnd, 0) != a) std::swap(x, y);
-      if (operandOf(x, LLVMAnd, 0) != a || !operandOf(y, LLVMAnd, 0) || !opposite(LLVMGetOperand(x, 1), LLVMGetOperand(y, 1))) continue;
+      const BitMerge m = bitMerge(LLVMGetOperand(v, arm));
+      LLVMValueRef through = LLVMGetOperand(v, 3 - arm);
+      if (!m.a || (through != m.a && through != m.b)) continue;
       LLVMPositionBuilderBefore(b, v);
-      LLVMValueRef bits = LLVMBuildAnd(b, LLVMBuildXor(b, a, LLVMGetOperand(y, 0), ""), LLVMGetOperand(y, 1), ""), none = LLVMConstNull(LLVMTypeOf(v));
-      LLVMValueRef r = LLVMBuildXor(b, a, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? bits : none, arm == 1 ? none : bits, ""), "");
+      LLVMValueRef differ = LLVMBuildAnd(b, LLVMBuildXor(b, m.a, m.b, ""), through == m.a ? m.c : LLVMBuildNot(b, m.c, ""), ""), none = LLVMConstNull(LLVMTypeOf(v));
+      LLVMValueRef r = LLVMBuildXor(b, through, LLVMBuildSelect(b, LLVMGetOperand(v, 0), arm == 1 ? differ : none, arm == 1 ? none : differ, ""), "");
       LLVMReplaceAllUsesWith(v, r);
       LLVMInstructionEraseFromParent(v);
       break;
@@ -188,7 +210,12 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
     LLVMSetLinkage(g, LLVMAppendingLinkage);
     LLVMSetSection(g, "llvm.metadata");
   }
-  error = runPasses(mod, cfg.pipeline.c_str(), tm);
+  // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
+  // link.cpp's to look at (maskedTernlog).
+  const size_t writer = cfg.pipeline.find(",embed-bitcode");
+  error = runPasses(mod, cfg.pipeline.substr(0, writer).c_str(), tm);
+  if (error.empty()) avoidMaskedMerge(mod);
+  if (error.empty()) error = runPasses(mod, cfg.pipeline.substr(writer + 1).c_str(), tm);
   if (!error.empty()) return {};
   LLVMValueRef g = LLVMGetNamedGlobal(mod, "llvm.embedded.object");
   LLVMValueRef init = g ? LLVMGetInitializer(g) : nullptr;

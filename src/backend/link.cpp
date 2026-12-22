@@ -215,6 +215,28 @@ std::string toolIdentity(const CodegenOptions& options, const std::string& lld) 
   return s;
 }
 
+// Whether machine code has a vpternlog that keeps lanes by a mask, the instruction LLVM 18 gets wrong
+// for a masked merge of bits (llvm_compile.cpp avoidMaskedMerge). A module's own code is rewritten
+// before it can; what the link optimiser makes by inlining across modules is not, so its result is
+// looked at. Any instruction of the kind counts, and so may, once in millions of bytes, other bytes that
+// look like one: the price is a link without LTO, whose code goes through the rewrite.
+bool maskedTernlog(std::string_view elf) {
+  Elf64_Ehdr eh;
+  if (elf.size() < sizeof eh) return false;
+  std::memcpy(&eh, elf.data(), sizeof eh);
+  if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_machine != EM_X86_64) return false;
+  for (unsigned i = 0; i < eh.e_shnum; ++i) {
+    Elf64_Shdr sh;
+    if (eh.e_shoff + (i + 1) * sizeof sh > elf.size()) return false;
+    std::memcpy(&sh, elf.data() + eh.e_shoff + i * sizeof sh, sizeof sh);
+    if (sh.sh_type != SHT_PROGBITS || !(sh.sh_flags & SHF_EXECINSTR) || sh.sh_offset + sh.sh_size > elf.size()) continue;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(elf.data()) + sh.sh_offset;
+    for (uint64_t k = 0; k + 6 < sh.sh_size; ++k)   // EVEX.66.0F3A 25 with a mask register, merging
+      if (p[k] == 0x62 && (p[k + 1] & 0x0f) == 0x03 && (p[k + 2] & 0x07) == 0x05 && (p[k + 3] & 0x07) != 0 && !(p[k + 3] & 0x80) && p[k + 4] == 0x25) return true;
+  }
+  return false;
+}
+
 std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given, const std::string& output, const CodegenOptions& options, const TargetInfo& target) {
   static BackendServices kNone;
   BackendServices& services = options.services ? *options.services : kNone;
@@ -316,6 +338,7 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
   };
   std::string why;
   bool ok = attempt(!lld.empty(), why), fellBack = false;
+  if (ok && lto && target.avx512 && maskedTernlog(slurp(output))) why = "the code of the link has a masked vpternlog", ok = false;
   if (!ok && lto) {
     if (std::getenv("VAMSC_LINK_DEBUG")) std::fprintf(stderr, "vamsc: the LTO link failed; linking without it\n%s\n", why.c_str());
     if (auto done = withoutLto(); !done) return done;

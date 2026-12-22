@@ -188,10 +188,13 @@ TEST(the_cache_evicts_by_age_and_size) {
 
 TEST(outputs_do_not_depend_on_the_cache_or_the_threads) {
   Dir d;
-  std::string src = d / "lib.va", dig = d / "count.v", dir = "--cache-dir=" + (d / "c");
+  std::string src = d / "lib.va", dig = d / "count.v";
   write(src, library(8) + kOperators);
   write(dig, kCounter);
+  int cases = 0;
   auto same = [&](const std::string& source, std::vector<std::string> args) {
+    // A cache of its own: without LTO (an lld older than LLVM) a program and a shared library are made of the same objects.
+    const std::string dir = "--cache-dir=" + (d / ("c" + std::to_string(cases++)));
     auto with = [&](std::vector<std::string> more) {
       more.insert(more.end(), args.begin(), args.end());
       return more;

@@ -24,3 +24,10 @@ run on the same inputs, over 40,000 functions:
 `masked_merges_of_bits_are_compiled_right` (unittests/test_masked_merge.cpp) compiles and runs 144 variants at four levels (45 are wrong without the
 rewrite); `a_masked_merge_made_by_the_link_is_right` links the two modules (4 of 8 lanes wrong without the look at the code).
 Counted in what vamsc emits today: none in the math library, in the kernels of 149 models, or in 51 modules after the link optimiser.
+
+## Other differences between LLVM versions, met on the way
+
+* 22+ dropped the alignment argument of `llvm.masked.gather` and `llvm.masked.scatter`.
+* 23 has two branch opcodes (70, 71) in place of `LLVMBr` (`isBranch`, `llvm_unit.h`). Unhandled, wfv.cpp refused every kernel with control flow and its batch ran one
+  instance at a time, with right results: only `tests/backend/llvm_batch_memory.va` showed it. `VAMSC_BATCH_STATS=1` prints what each batch became.
+* An lld older than LLVM turns LTO off (LLVM 20 with lld 18 here).

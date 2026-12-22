@@ -379,6 +379,7 @@ struct Inserter {
     int dir;
     std::string gateName, gateDisc;   // a primitive: its instance name, the default discipline
     uint32_t arrayPos = 0, arrayCount = 0;   // an element of an array of instances or gates (0: none), counted from the left bound
+    bool part = false;       // the actual names bits of `upper`: a bit, a part-select, a concatenation
   };
   std::unordered_map<uint32_t, std::vector<std::string>> gateLower;   // net -> disciplines of primitive terminals on it
   std::string lowDisc(const Edge& e) { return e.lower == kNone32 ? e.gateDisc : segs[e.lower].disc; }
@@ -725,15 +726,25 @@ void insertConnectModules(Compilation& c) {
     for (const elab::PortBinding& b : s.bindings) {
       if (!b.actual || b.port >= ports->second.size()) continue;
       const elab::PortInfo& pi = ports->second[b.port];
-      if (pi.obj == kNone32 || a1.kind(NodeId(b.actual)) != NodeKind::Ident) continue;
+      if (pi.obj == kNone32) continue;
+      // The net the actual names; for `q[i]`, `q[3:0]` and `{q, r[1]}` the (first) one it names bits of.
+      uint32_t base = b.actual;
+      while (base && a1.kind(NodeId(base)) != NodeKind::Ident) {
+        const NodeKind k = a1.kind(NodeId(base));
+        if (k == NodeKind::Index || k == NodeKind::RangeSelect || k == NodeKind::Attributed) base = k == NodeKind::Attributed ? a1.rhs(NodeId(base)) : a1.lhs(NodeId(base));
+        else if (k == NodeKind::Concat && !a1.list(NodeId(base)).empty()) base = a1.list(NodeId(base))[0];
+        else base = 0;
+      }
+      if (!base) continue;
+      const bool part = base != b.actual;
       uint32_t found = 0;
-      elab::Entity e = d.lookupLexical(s.parent, el.tokSym(a1.mainToken(NodeId(b.actual))), &found);
+      elab::Entity e = d.lookupLexical(s.parent, el.tokSym(a1.mainToken(NodeId(base))), &found);
       if (e.kind != elab::Entity::Object) continue;
       if (!ins.segs.count(pi.obj) || !ins.segs.count(e.id)) continue;
       const elab::Decl& po = d.objects[pi.obj];
       int dir = po.dir == elab::PortDir::Input ? DIn : po.dir == elab::PortDir::Output ? DOut : DInout;
       ins.lowerOf[e.id].push_back(ins.edges.size());
-      ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir, {}, {}, s.arrayPos, s.arrayCount});
+      ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir, {}, {}, s.arrayPos, s.arrayCount, part});
     }
   }
   // Nets used in digital behaviour (processes, continuous assignments) of their module.
@@ -828,6 +839,15 @@ void insertConnectModules(Compilation& c) {
     std::vector<size_t> edges;
   };
   std::vector<Insert> inserts;
+  // A connection to bits of a net: a connect module (one per bit) beside the instance, in the
+  // block the instance is in (`q[i]` of a generate loop names the genvar).
+  struct PartInsert {
+    const Rule* rule;
+    std::string name, lowDisc;
+    uint32_t width;
+  };
+  std::map<uint32_t, PartInsert> partInserts;   // edge's actual (a1 node) -> what connects it
+  std::map<uint32_t, uint32_t> partStmt;         // ... -> its instance statement (a1 node)
   std::map<std::tuple<uint32_t, uint32_t, const Rule*>, size_t> merged;
   for (size_t ei = 0; ei < ins.edges.size(); ++ei) {
     const Inserter::Edge& e = ins.edges[ei];
@@ -858,6 +878,13 @@ void insertConnectModules(Compilation& c) {
     // module goes into the module, whose names the generate block sees.
     while (d.scopes[parent].kind != elab::ScopeKind::Module && parent != d.objects[e.upper].scope && d.scopes[parent].parent != kNone32) parent = d.scopes[parent].parent;
     std::string sig(el.symText(d.objects[e.upper].name));
+    if (e.part && !gate) {
+      const elab::Decl& port = d.objects[e.lower];
+      std::string plain = inst.substr(0, inst.find('['));
+      partInserts.emplace(e.actual, PartInsert{r, sig + "__" + plain + "__" + e.port, low.disc, port.width * std::max(e.arrayCount, 1u)});
+      partStmt.emplace(e.actual, d.scopes[e.inst].instanceOf);
+      continue;
+    }
     if (r->split) {
       std::string plain;   // an element's name `u[1]` as part of an identifier: `u_1`
       for (char ch : inst)
@@ -879,91 +906,6 @@ void insertConnectModules(Compilation& c) {
   if (c.diags.hasErrors()) return;
 
   // Resolved disciplines of nets that had none: declarations, per module definition.
-  struct ModEdits {
-    std::vector<std::string> decls;     // text after the header
-    std::vector<std::string> items;     // text before endmodule
-  };
-  std::map<uint32_t, ModEdits> byModule;   // original Module node -> edits
-  std::map<uint32_t, std::string> actualRepl;   // original token of an actual -> new net
-  // ... of a scalar net on an array of instances: the net of each element, from the left bound
-  // (empty: the element keeps the original net).
-  std::map<uint32_t, std::vector<std::string>> elementRepl;
-  bool unsupported = false;
-  auto defNodeOf = [&](uint32_t scope) -> uint32_t {
-    while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
-    return scope == kNone32 ? 0 : d.scopes[scope].defNode;
-  };
-  // A1 module node -> original module node: by name.
-  std::unordered_map<std::string, uint32_t> origModule;
-  for (uint32_t it : c.ast.list(NodeId(0))) {
-    uint32_t n = ins.unwrap(it);
-    if (c.ast.kind(NodeId(n)) == NodeKind::Module) origModule[ins.text(c.ast.mainToken(NodeId(n)))] = n;
-  }
-  auto origOf = [&](uint32_t a1Module) -> uint32_t {
-    auto it = origModule.find(std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(a1Module)))));
-    return it == origModule.end() ? 0 : it->second;
-  };
-  std::set<std::pair<uint32_t, std::string>> declared;   // (module, name)
-  for (auto& [obj, s] : ins.segs) {
-    if (!s.resolved) continue;
-    const elab::Decl& o = d.objects[obj];
-    uint32_t mod = origOf(defNodeOf(o.scope));
-    if (!mod) continue;
-    std::string name(el.symText(o.name));
-    if (s.disc == "$discrete" || !declared.insert({mod, name}).second) continue;
-    byModule[mod].decls.push_back(ins.spell(s.disc) + " " + name + ";");
-  }
-  for (const Insert& in : inserts) {
-    if (d.scopes[in.parentScope].kind != elab::ScopeKind::Module) {
-      unsupported = true;   // EXTEND: an instance inside a generate block
-      continue;
-    }
-    uint32_t mod = origOf(d.scopes[in.parentScope].defNode);
-    if (!mod) continue;
-    std::string net = in.name + "$n";
-    std::string sig(el.symText(d.objects[in.upper].name));
-    if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
-    ModEdits& me = byModule[mod];
-    me.decls.push_back((in.lowDisc == "$discrete" ? std::string("wire") : ins.spell(in.lowDisc)) + " " + net + ";");
-    const Rule& r = *in.rule;
-    // Which side of the connect module is on the port's side: the one of its domain.
-    bool lowCont = ins.dom(in.lowDisc) == Dom::Cont;
-    const CmPort& lowSide = lowCont ? r.cont : r.disc;
-    const CmPort& upSide = lowCont ? r.disc : r.cont;
-    std::string params;
-    if (r.params) {
-      uint32_t open = c.ast.firstToken(NodeId(r.params));
-      while (open > 0 && c.tokens.kind(open) != TK::Hash) --open;
-      int depth = 0;
-      for (uint32_t t = open; t < c.tokens.size(); ++t) {
-        params += std::string(tokenText(c.tokens, c.sm, t)) + " ";
-        if (c.tokens.kind(t) == TK::LParen) ++depth;
-        else if (c.tokens.kind(t) == TK::RParen && --depth == 0) break;
-      }
-    }
-    me.items.push_back(r.module + " " + params + in.name + " (." + lowSide.name + "(" + net + "), ." + upSide.name + "(" + sig + "));");
-    for (size_t ei : in.edges) {
-      uint32_t tok = origin[a1.mainToken(NodeId(ins.edges[ei].actual))];
-      if (tok == kNone32) continue;
-      const Inserter::Edge& e = ins.edges[ei];
-      if (e.arrayCount && !d.objects[e.upper].hasRange) {
-        std::vector<std::string>& parts = elementRepl[tok];
-        parts.resize(e.arrayCount);
-        parts[e.arrayPos] = net;
-      } else {
-        actualRepl[tok] = net;
-      }
-    }
-  }
-  if (unsupported) c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(0)).arg("connect module insertion for a port of an instance in a generate block");
-  for (auto it = elementRepl.begin(); it != elementRepl.end();) {   // one net for every element: as a scalar instance's
-    bool one = std::ranges::all_of(it->second, [&](const std::string& s) { return s == it->second[0]; });
-    if (one) actualRepl[it->first] = it->second[0];
-    it = one ? elementRepl.erase(it) : std::next(it);
-  }
-  if (byModule.empty() && actualRepl.empty() && elementRepl.empty()) return;
-
-  // ---- the rewrite ----
   std::string synth2;
   Rewriter rw(c.tokens, c.sm, synth2);
   auto lexAll = [&](const std::string& textIn) {   // a few tokens of plain text
@@ -1000,7 +942,7 @@ void insertConnectModules(Compilation& c) {
           out.push_back(rw.tok(real ? TK::RealLiteral : TK::IntLiteral, textIn.substr(i, j - i)));
         }
       } else {
-        TK k = ch == '(' ? TK::LParen : ch == ')' ? TK::RParen : ch == ';' ? TK::Semi : ch == ',' ? TK::Comma : ch == '.' ? TK::Dot : ch == '#' ? TK::Hash : ch == '-' ? TK::Minus : TK::Plus;
+        TK k = ch == '(' ? TK::LParen : ch == ')' ? TK::RParen : ch == ';' ? TK::Semi : ch == ',' ? TK::Comma : ch == '.' ? TK::Dot : ch == '#' ? TK::Hash : ch == '[' ? TK::LBracket : ch == ']' ? TK::RBracket : ch == ':' ? TK::Colon : ch == '-' ? TK::Minus : TK::Plus;
         out.push_back(rw.punct(k));
         j = i + 1;
       }
@@ -1008,7 +950,103 @@ void insertConnectModules(Compilation& c) {
     }
     return out;
   };
-  (void)lexAll;
+  auto append = [](std::vector<Rewriter::Tok>& to, const std::vector<Rewriter::Tok>& with) { to.insert(to.end(), with.begin(), with.end()); };
+  // `[w-1:0] `, or nothing for one bit.
+  auto widthText = [](uint32_t w) { return w > 1 ? "[" + std::to_string(w - 1) + ":0] " : std::string(); };
+  auto lowNet = [&](const std::string& lowDiscName, uint32_t w, const std::string& net) {
+    return lexAll((lowDiscName == "$discrete" ? std::string("wire") : ins.spell(lowDiscName)) + " " + widthText(w) + net + ";");
+  };
+  // `CM #(...) name [w-1:0] (.low(net), .up(<up>));`: the side of the port's domain is `low`.
+  auto connectInstance = [&](const Rule& r, const std::string& name, uint32_t w, const std::string& lowDiscName, const std::string& net, const std::vector<Rewriter::Tok>& up) {
+    const bool lowCont = ins.dom(lowDiscName) == Dom::Cont;
+    const CmPort& lowSide = lowCont ? r.cont : r.disc;
+    const CmPort& upSide = lowCont ? r.disc : r.cont;
+    std::vector<Rewriter::Tok> t = lexAll(r.module + " ");
+    if (r.params) {   // the connect statement's `#(...)`, as written
+      uint32_t open = c.ast.firstToken(NodeId(r.params));
+      while (open > 0 && c.tokens.kind(open) != TK::Hash) --open;
+      int depth = 0;
+      for (uint32_t k = open; k < c.tokens.size(); ++k) {
+        t.push_back(rw.orig(k));
+        if (c.tokens.kind(k) == TK::LParen) ++depth;
+        else if (c.tokens.kind(k) == TK::RParen && --depth == 0) break;
+      }
+    }
+    append(t, lexAll(name + " " + widthText(w) + "(." + lowSide.name + "(" + net + "), ." + upSide.name + "("));
+    append(t, up);
+    append(t, lexAll("));"));
+    return t;
+  };
+  struct ModEdits {
+    std::vector<Rewriter::Tok> decls;     // after the header
+    std::vector<Rewriter::Tok> items;     // before endmodule
+  };
+  std::map<uint32_t, ModEdits> byModule;   // original Module node -> edits
+  std::map<uint32_t, std::string> actualRepl;   // original token of an actual -> new net
+  // ... of a scalar net on an array of instances: the net of each element, from the left bound
+  // (empty: the element keeps the original net).
+  std::map<uint32_t, std::vector<std::string>> elementRepl;
+  bool unsupported = false;
+  auto defNodeOf = [&](uint32_t scope) -> uint32_t {
+    while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
+    return scope == kNone32 ? 0 : d.scopes[scope].defNode;
+  };
+  // A1 module node -> original module node: by name.
+  std::unordered_map<std::string, uint32_t> origModule;
+  for (uint32_t it : c.ast.list(NodeId(0))) {
+    uint32_t n = ins.unwrap(it);
+    if (c.ast.kind(NodeId(n)) == NodeKind::Module) origModule[ins.text(c.ast.mainToken(NodeId(n)))] = n;
+  }
+  auto origOf = [&](uint32_t a1Module) -> uint32_t {
+    auto it = origModule.find(std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(a1Module)))));
+    return it == origModule.end() ? 0 : it->second;
+  };
+  std::set<std::pair<uint32_t, std::string>> declared;   // (module, name)
+  for (auto& [obj, s] : ins.segs) {
+    if (!s.resolved) continue;
+    const elab::Decl& o = d.objects[obj];
+    uint32_t mod = origOf(defNodeOf(o.scope));
+    if (!mod) continue;
+    std::string name(el.symText(o.name));
+    if (s.disc == "$discrete" || !declared.insert({mod, name}).second) continue;
+    append(byModule[mod].decls, lexAll(ins.spell(s.disc) + " " + name + ";"));
+  }
+  for (const Insert& in : inserts) {
+    if (d.scopes[in.parentScope].kind != elab::ScopeKind::Module) {
+      unsupported = true;   // EXTEND: an instance inside a generate block
+      continue;
+    }
+    uint32_t mod = origOf(d.scopes[in.parentScope].defNode);
+    if (!mod) continue;
+    std::string net = in.name + "$n";
+    std::string sig(el.symText(d.objects[in.upper].name));
+    if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
+    ModEdits& me = byModule[mod];
+    const uint32_t w = d.objects[in.upper].width;   // a vector: a connect module per bit
+    append(me.decls, lowNet(in.lowDisc, w, net));
+    append(me.items, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+    for (size_t ei : in.edges) {
+      uint32_t tok = origin[a1.mainToken(NodeId(ins.edges[ei].actual))];
+      if (tok == kNone32) continue;
+      const Inserter::Edge& e = ins.edges[ei];
+      if (e.arrayCount && !d.objects[e.upper].hasRange) {
+        std::vector<std::string>& parts = elementRepl[tok];
+        parts.resize(e.arrayCount);
+        parts[e.arrayPos] = net;
+      } else {
+        actualRepl[tok] = net;
+      }
+    }
+  }
+  if (unsupported) c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(0)).arg("connect module insertion for a port of an instance in a generate block");
+  for (auto it = elementRepl.begin(); it != elementRepl.end();) {   // one net for every element: as a scalar instance's
+    bool one = std::ranges::all_of(it->second, [&](const std::string& s) { return s == it->second[0]; });
+    if (one) actualRepl[it->first] = it->second[0];
+    it = one ? elementRepl.erase(it) : std::next(it);
+  }
+  if (byModule.empty() && actualRepl.empty() && elementRepl.empty() && partInserts.empty()) return;
+
+  // ---- the rewrite ----
   for (auto& [mod, me] : byModule) {
     // header `;` and `endmodule` of the original module
     uint32_t t = c.ast.mainToken(NodeId(mod));
@@ -1027,18 +1065,8 @@ void insertConnectModules(Compilation& c) {
       endTok = last;
       while (endTok + 1 < c.tokens.size() && c.tokens.kind(endTok) != TK::KwEndmodule) ++endTok;
     }
-    std::vector<Rewriter::Tok> decls, items;
-    for (const std::string& s : me.decls) {
-      auto v = lexAll(s);
-      decls.insert(decls.end(), v.begin(), v.end());
-    }
-    for (const std::string& s : me.items) {
-      // parameter tokens: copy the original ones instead of re-lexing them
-      auto v = lexAll(s);
-      items.insert(items.end(), v.begin(), v.end());
-    }
-    rw.insertBefore(t + 1, decls);
-    rw.insertBefore(endTok, items);
+    rw.insertBefore(t + 1, me.decls);
+    rw.insertBefore(endTok, me.items);
   }
   for (auto& [tok, net] : actualRepl) rw.replace(tok, tok, {rw.ident(net)});
   for (auto& [tok, parts] : elementRepl) {   // a concatenation gives each element its bit, the left bound the leftmost (1364 7.1.6)
@@ -1049,6 +1077,63 @@ void insertConnectModules(Compilation& c) {
     }
     with.push_back(rw.punct(TK::RBrace));
     rw.replace(tok, tok, with);
+  }
+  if (!partInserts.empty()) {
+    std::set<uint32_t> bare;   // instances (original nodes) that are the whole body of a generate construct
+    auto body = [&](uint32_t n) {
+      if (n && n != kNone32 && c.ast.kind(NodeId(ins.unwrap(n))) == NodeKind::Instance) bare.insert(ins.unwrap(n));
+    };
+    std::unordered_map<uint32_t, uint32_t> byTok;   // main token -> Instance node
+    for (uint32_t i = 1; i < c.ast.size(); ++i) {
+      const NodeId n(i);
+      switch (c.ast.kind(n)) {
+        case NodeKind::Instance: byTok[c.ast.mainToken(n)] = i; break;
+        case NodeKind::GenIf:
+          body(c.ast.pairFirst(c.ast.rhs(n)).v);
+          body(c.ast.pairSecond(c.ast.rhs(n)).v);
+          break;
+        case NodeKind::GenFor:
+          if (!c.ast.list(n).empty()) body(c.ast.list(n).back());
+          break;
+        case NodeKind::CaseItem:
+          if (!c.ast.list(n).empty()) body(c.ast.list(n).back());
+          break;
+        case NodeKind::CaseDefault: body(c.ast.lhs(n)); break;
+        default: break;
+      }
+    }
+    std::map<uint32_t, std::vector<Rewriter::Tok>> before;   // Instance (original node) -> what precedes it
+    std::set<std::pair<uint32_t, std::string>> made;
+    for (auto& [actual, pi] : partInserts) {
+      auto stmt = byTok.find(origin[a1.mainToken(NodeId(partStmt[actual]))]);
+      uint32_t from = origin[a1.firstToken(NodeId(actual))], to = origin[a1.lastToken(NodeId(actual))];
+      if (stmt == byTok.end() || from == kNone32 || to == kNone32) continue;
+      int depth = 0;   // the actual ends at the `,` or `)` that closes it
+      for (to = from; to + 1 < c.tokens.size(); ++to) {
+        const TK k = c.tokens.kind(to);
+        if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace) ++depth;
+        else if (depth > 0 && (k == TK::RParen || k == TK::RBracket || k == TK::RBrace)) --depth;
+        if (depth == 0 && (c.tokens.kind(to + 1) == TK::Comma || c.tokens.kind(to + 1) == TK::RParen)) break;
+      }
+      std::vector<Rewriter::Tok> up;
+      for (uint32_t t = from; t <= to; ++t) up.push_back(rw.orig(t));
+      const std::string net = pi.name + "$n";
+      rw.replace(from, to, {rw.ident(net)});
+      if (!made.insert({stmt->second, net}).second) continue;
+      append(before[stmt->second], lowNet(pi.lowDisc, pi.width, net));
+      append(before[stmt->second], connectInstance(*pi.rule, pi.name, pi.width, pi.lowDisc, net, up));
+    }
+    for (auto& [node, toks] : before) {
+      uint32_t first = c.ast.firstToken(NodeId(node));
+      while (first > 0 && c.tokens.kind(first) != TK::Identifier) ++first;
+      if (bare.count(node)) {
+        rw.insertBefore(first, {rw.kw(TK::KwBegin)});
+        uint32_t end = c.ast.mainToken(NodeId(node));
+        while (end + 1 < c.tokens.size() && c.tokens.kind(end) != TK::Semi) ++end;
+        rw.insertBefore(end + 1, {rw.kw(TK::KwEnd)});
+      }
+      rw.insertBefore(first, toks);
+    }
   }
   c.tokens = rw.build("<mixed>");
   c.ast = Ast();

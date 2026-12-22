@@ -34,10 +34,12 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
     if (it == scopeByPath.end()) return kNone32;
     Symbol sym = sim.strings.find(name);
     if (!sym.valid()) return kNone32;
-    const elab::Scope& s = sim.design.scopes[it->second];
-    auto e = s.names.find(sym.v);
-    if (e == s.names.end() || e->second.kind != elab::Entity::Object) return kNone32;
-    return e->second.id;
+    for (uint32_t at = it->second; at != kNone32; at = sim.design.scopes[at].parent) {   // from a generate block up to its module
+      const elab::Scope& s = sim.design.scopes[at];
+      if (auto e = s.names.find(sym.v); e != s.names.end()) return e->second.kind == elab::Entity::Object ? e->second.id : kNone32;
+      if (s.kind == elab::ScopeKind::Module) break;
+    }
+    return kNone32;
   };
   for (const auto& [scope, name] : sigs) {
     uint32_t h = lookup(scope, name);

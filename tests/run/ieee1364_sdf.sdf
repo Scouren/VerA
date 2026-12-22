@@ -1,0 +1,16 @@
+(DELAYFILE (SDFVERSION "3.0") (DESIGN "t") (DIVIDER /) (TIMESCALE 1ns)
+ (CELL (CELLTYPE "vec") (INSTANCE u1) (DELAY (ABSOLUTE
+   (IOPATH a[0] y[0] (4) (6)) (IOPATH a[3:2] y[3:2] (7)) )))
+ (CELL (CELLTYPE "cnd") (INSTANCE u2) (DELAY (ABSOLUTE
+   (IOPATH a y (2)) (COND s == 1'b1 (IOPATH a y (5) (6))) (CONDELSE (IOPATH a y (8))) )))
+ (CELL (CELLTYPE "edg") (INSTANCE u3) (DELAY (ABSOLUTE
+   (IOPATH (posedge clk) q (RETAIN (1) (1)) (3) (4)) )) )
+ (CELL (CELLTYPE "dev") (INSTANCE u4) (DELAY (ABSOLUTE (DEVICE y (3)(5)) (DEVICE z (2)))) )
+ (CELL (CELLTYPE "vec") (INSTANCE u5) (DELAY (ABSOLUTE (DEVICE (9)))) )
+ (CELL (CELLTYPE "lim") (INSTANCE u6) (DELAY (ABSOLUTE (IOPATH a y ((6) (2) (4))))) )
+ (CELL (CELLTYPE "t") (INSTANCE) (DELAY (ABSOLUTE
+   (INTERCONNECT d1/y l1/a (2)) (INTERCONNECT d2/y l1/a (5)) (NETDELAY n2 (3)) (PORT l4/v[1] (4)) )))
+ (CELL (CELLTYPE "chk") (INSTANCE u7) (TIMINGCHECK
+   (SETUP d (posedge clk) (5)) (HOLD d (posedge clk) (3)) (WIDTH (posedge clk) (4)) (SKEW clk d (50)) (BIDIRECTSKEW clk e (20) (30)) (SETUP (COND en==1 d) (negedge clk) (7)) ) )
+ (CELL (CELLTYPE "chk2") (INSTANCE u8) (TIMINGCHECK (SETUPHOLD d (posedge clk) (6) (2)) (RECREM r clk (4) (5))) )
+)

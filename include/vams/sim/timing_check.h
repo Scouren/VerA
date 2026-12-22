@@ -45,6 +45,7 @@ class TimingCheck {
  public:
   explicit TimingCheck(const TimingCheckSpec& s) : spec_(s) {}
   const TimingCheckSpec& spec() const { return spec_; }
+  void setSpec(const TimingCheckSpec& s) { spec_ = s; }   // new limits; the events seen stay
   // A transition of the reference (or data) signal at `t`. True: a violation.
   bool reference(uint64_t t, Bit from, Bit to, bool condition = true);
   bool data(uint64_t t, Bit from, Bit to, bool condition = true);

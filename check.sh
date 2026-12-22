@@ -34,7 +34,7 @@ echo "== build ($dir)"
 gen=""
 if [ ! -f "$dir/CMakeCache.txt" ] && command -v ninja > /dev/null 2>&1; then gen="-G Ninja"; fi
 cmake -S . -B "$dir" $gen $cmake_args > /dev/null
-cmake --build "$dir" -j "$jobs" | grep -E "warning|error|Error" || true
+cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" | grep -E "warning|error|Error" || true
 
 echo "== unit tests (unittests/)"
 "$dir/vamsc-unittests"
@@ -54,6 +54,15 @@ echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # the compiled digital model.
 if command -v python3 > /dev/null 2>&1; then
   python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
+else
+  echo "skipped: no python3"
+fi
+
+echo "== digital designs against the standard's rules (tools/digital_fuzz.py, tools/verilog_model.py)"
+if command -v python3 > /dev/null 2>&1; then
+  for kind in exprs clocks races; do
+    python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
+  done
 else
   echo "skipped: no python3"
 fi

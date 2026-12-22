@@ -130,6 +130,7 @@ struct Sim : elab::Elaborator, Kernel {
   void compileBlock(uint32_t scope, uint32_t node, Code& code);
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
+  bool continuousInFunction(uint32_t node);
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]);
   uint32_t readExpr(uint32_t obj, uint32_t node);
   uint32_t driverUpdateItem(uint32_t scope, uint32_t item);   // @(driver_update s): its counter (digital_driver_access.cpp)
@@ -143,7 +144,9 @@ struct Sim : elab::Elaborator, Kernel {
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
   void checkPathCondition(uint32_t node);
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
-  void negativeTimingDelays(size_t firstCheck);
+  std::string conditionText(uint32_t node) const;
+  uint32_t sliceLval(uint32_t l, uint32_t lo, uint32_t width);
+  void pathOntoInout(uint32_t port);
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
   TimingCond timingCondition(uint32_t scope, uint32_t node);

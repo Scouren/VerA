@@ -453,10 +453,49 @@ struct Planner {
   std::vector<uint8_t> latches;          // a process of the sweep that may keep an old value
   std::vector<std::vector<Bits>> assignReads, assignWrites;
 
+  // Nets that can have a value of another strength than strong: their type, a driver, a switch, or a
+  // port connection to such a net makes them so.
+  std::vector<uint8_t> weak;
+  bool readsWeak(uint32_t expr) {
+    if (weak.empty()) findWeak();
+    std::vector<uint32_t> objs;
+    k.collectReads(expr, objs);
+    return std::any_of(objs.begin(), objs.end(), [&](uint32_t o) { return weak[k.rep(o)] != 0; });
+  }
+  void findWeak() {
+    weak.assign(k.objects.size(), 0);
+    for (uint32_t o = 0; o < weak.size(); ++o) {
+      const Object& t = k.objects[o];
+      const bool plain = t.net == NetType::Wire || t.net == NetType::Tri || t.net == NetType::Uwire || t.net == NetType::None;
+      weak[o] = t.kind == ObjKind::Net && (!plain || (o < k.objSwitches.size() && !k.objSwitches[o].empty()));
+    }
+    auto mark = [&](const Driver& d) {
+      if (d.obj != kNone32) weak[k.rep(d.obj)] = 1;
+    };
+    for (const Driver& d : k.drivers)
+      if (d.str0 != 6 || d.str1 != 6 || !d.strength.empty()) mark(d);
+    for (const Gate& g : k.gates)
+      if ((g.kind >= GateKind::Bufif0 && g.kind <= GateKind::Rcmos) || g.kind == GateKind::Pullup || g.kind == GateKind::Pulldown)
+        for (uint32_t d : g.outDrivers) mark(k.drivers[d]);
+    bool any = std::find(weak.begin(), weak.end(), 1) != weak.end();
+    for (bool more = any; more;) {
+      more = false;
+      for (const ContAssign& a : k.assigns) {
+        if (!a.isPort || a.collapsed || a.isReal) continue;
+        bool to = false;
+        for (uint32_t d : a.drivers) to = to || (k.drivers[d].obj != kNone32 && !weak[k.rep(k.drivers[d].obj)]);
+        if (!to || !readsWeak(a.expr)) continue;
+        for (uint32_t d : a.drivers) mark(k.drivers[d]);
+        more = true;
+      }
+    }
+  }
+
   bool assignOk(uint32_t id) {
     const ContAssign& a = k.assigns[id];
     if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !k.portPaths.empty())) return false;
     if (k.lvals[a.lval].width > 64 || !fusable(a.expr)) return false;
+    if (a.isPort && readsWeak(a.expr)) return false;   // it has strengths to pass on
     for (uint32_t d : a.drivers) {
       const Driver& dr = k.drivers[d];
       if (dr.obj == kNone32 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty() || dr.lo < 0) return false;

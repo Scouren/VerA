@@ -40,6 +40,7 @@ struct DigitalRunResult {
   bool elaborated = false;   // false: errors were reported and nothing ran
   int exitCode = 0;          // 0: the run ended normally ($finish, or no more events)
   uint64_t finalTime = 0;    // in units of the simulation precision
+  std::string endText;       // the message of $finish or $stop (17.4), for standard error
 };
 
 // Elaborates and simulates. The transcript ($display and friends on standard output) is

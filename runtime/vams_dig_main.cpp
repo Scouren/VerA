@@ -40,6 +40,7 @@ void ProgramKernel::add(uint32_t node, int severity, std::string text) {
 void ProgramKernel::report(Severity s, uint32_t node, const std::string& what) {
   auto it = node ? info.diagSites.find(node) : info.diagSites.end();
   const DiagSite& site = it != info.diagSites.end() ? it->second : info.noSite;
+  if (s != Severity::Error && site.warning.empty()) return;   // compiled with -w
   std::string text = s == Severity::Error ? site.error : site.warning;
   substitute(text, '\x01', what);
   add(node, s == Severity::Error ? 2 : 1, std::move(text));

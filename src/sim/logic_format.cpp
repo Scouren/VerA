@@ -183,6 +183,15 @@ struct Formatter {
   }
 
   void time(const LogicArg& a, const Spec& s) {
+    if (a.kind == LogicArg::Vector && a.vec && a.vec->hasUnknown()) {   // no time: one letter in the field, as %d
+      bool allX = true, allZ = true, anyX = false;
+      for (uint32_t i = 0; i < a.vec->width(); ++i) {
+        Bit b = a.vec->bit(i);
+        allX = allX && b == Bit::X, allZ = allZ && b == Bit::Z, anyX = anyX || b == Bit::X;
+      }
+      pad(out, std::string(1, allX ? 'x' : allZ ? 'z' : anyX ? 'X' : 'Z'), s.hasWidth ? s.width : s.zero ? 0 : ctx.timeFormatSet ? static_cast<size_t>(std::max(ctx.tfWidth, 0)) : 20, false);
+      return;
+    }
     double t = a.kind == LogicArg::Real ? a.real : a.kind == LogicArg::Vector ? lv::toReal(*a.vec, false) : 0.0;
     bool hasWidth = s.hasWidth || s.zero;
     out += formatTime(t, ctx, hasWidth, s.hasWidth ? s.width : 0);

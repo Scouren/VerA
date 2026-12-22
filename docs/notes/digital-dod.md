@@ -97,12 +97,11 @@ every cycle and `dig-drv-<kind>` also drives an input.
 
 No difference is known. What the checks do not cover:
 
-* The fuzzer compares a program with `--run`, and both use the static schedule: an error in
-  `buildPlan` against IEEE 1364 shows only in the conformance suite, or against `VAMSC_DIG_PLAN=0`,
-  which the fuzzer does not run.
-* Its designs have one clock, synchronous and asynchronous resets, and both edges. Several
-  unrelated clocks, gated clocks, wide (over 64-bit) values, reals and hierarchical writes in
-  the middle of a cycle are hardly covered.
+* Since the audit by clause (`docs/conformance/ieee1364-audit.md`) the fuzzer also runs the event queue
+  alone, and `--kind exprs|clocks|races` judges by `tools/verilog_model.py`, which knows only the standard:
+  several, gated and derived clocks, wide values, memories, reals, writes from outside in mid-cycle, force and
+  release, and races, whose results must be reachable by some order of 11.4.2. No difference was found.
+  Not in the generators: latches fed by two changing inputs, tri-state buses, module paths.
 * Every difference it found lay where two groups run at one time while a bench or an `always` block writes
   their inputs with `=` (`netLater`, `fresh`, the shared `uniforms` in `src/dig/cycle.cpp`). Look there first.
 * `--lto`: the LLVM 18 miscompile above is not worked around in code the linker generates.
@@ -111,7 +110,7 @@ No difference is known. What the checks do not cover:
 
 ## Next
 
-1. Fuzz against `VAMSC_DIG_PLAN=0`, with several clocks and gated clocks.
+1. (done: fuzzing against `VAMSC_DIG_PLAN=0`, with several clocks and gated clocks)
 2. Threads: measure on an idle machine; share the components out too (a heterogeneous design has few
    tiles each); one-cycle calls of observed benches stay on one thread.
 3. Narrower lanes: one wide value sets the element size of a whole kernel.

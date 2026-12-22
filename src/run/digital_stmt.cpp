@@ -209,6 +209,11 @@ bool Sim::timingAllowed(uint32_t node, const char* what) {
   return false;
 }
 
+bool Sim::continuousInFunction(uint32_t node) {
+  if (inFunction) err(DiagId::DigNotAllowed, node).arg("a procedural continuous assignment").arg("in a function (IEEE 1364-2005 10.4.4)");
+  return inFunction;
+}
+
 // @(a or posedge b), @*, @name. `stmtForStar` is unused for an explicit list.
 uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
   EventControl ec;
@@ -406,6 +411,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::ProcAssign:
     case NodeKind::Force: {
       bool force = kind(node) == NodeKind::Force;
+      if (continuousInFunction(node)) break;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !force);
       if (!checkContinuousTarget(l, force, node)) break;
       uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal);
@@ -419,6 +425,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::Deassign:
     case NodeKind::Release: {
       bool release = kind(node) == NodeKind::Release;
+      if (continuousInFunction(node)) break;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !release);
       if (!checkContinuousTarget(l, release, node)) break;
       emit(code, release ? SOp::Release : SOp::Deassign, scope, node, l);
@@ -957,6 +964,38 @@ void Sim::collapseInputPorts() {
     for (std::vector<Watch>& list : watchers) std::erase_if(list, [&](const Watch& w) { return w.kind == Watch::Assign && assigns[w.id].collapsed; });
 }
 
+// Bits [lo, lo + width) of a net lvalue: what one element of an array of instances takes of a
+// name, a constant select or a concatenation (7.1.6, 12.1.2). kNone32: they cannot be told.
+uint32_t Sim::sliceLval(uint32_t l, uint32_t lo, uint32_t width) {
+  LVal v = lvals[l];
+  if (lo == 0 && width == v.width) return l;
+  if (v.op == LOp::Concat) {   // the parts, most significant first
+    std::vector<uint32_t> parts;
+    uint32_t at = v.width;
+    for (uint32_t i = 0; i < extra[v.a]; ++i) {
+      uint32_t part = extra[v.a + 1 + i], w = lvals[part].width;
+      at -= w;
+      uint32_t from = std::max(at, lo), to = std::min(at + w, lo + width);
+      if (from >= to) continue;
+      uint32_t s = sliceLval(part, from - at, to - from);
+      if (s == kNone32) return kNone32;
+      parts.push_back(s);
+    }
+    if (parts.size() == 1) return parts[0];
+    v.a = static_cast<uint32_t>(extra.size());
+    extra.push_back(static_cast<uint32_t>(parts.size()));
+    extra.insert(extra.end(), parts.begin(), parts.end());
+  } else if (v.op == LOp::Whole || v.op == LOp::Elem || v.op == LOp::Part) {
+    v.a = v.op == LOp::Part ? v.a + lo : lo;   // a Part's offset is signed: the sum wraps right
+    v.op = LOp::Part;
+  } else {
+    return kNone32;
+  }
+  v.width = width;
+  lvals.push_back(v);
+  return static_cast<uint32_t>(lvals.size() - 1);
+}
+
 // The bits of a net lvalue, least significant first; an invalid part gives none.
 std::vector<Terminal> Sim::lvalBits(uint32_t lval) {
   std::vector<ResolvedLval> parts;
@@ -1150,31 +1189,8 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
         implicitNetsAllowed = savedImplicit;
         continue;
       }
-      if (arrayCount > 1 && lvals[l].width == width * arrayCount && lvals[l].op != LOp::Whole && port.obj != kNone32 && objects[port.obj].kind == ObjKind::Net) {
-        // A concatenation or select shared by an array of instances: this element's slice,
-        // joined bit to bit.
-        LVal lv;
-        lv.op = LOp::Whole;
-        lv.obj = port.obj;
-        lv.width = width;
-        lv.node = port.node;
-        lvals.push_back(lv);
-        uint32_t inner = static_cast<uint32_t>(lvals.size() - 1);
-        std::vector<Terminal> all = lvalBits(l);
-        std::vector<Terminal> mine(all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - 1 - arrayIndex) * width),
-                                   all.begin() + std::min<size_t>(all.size(), size_t(arrayCount - arrayIndex) * width));
-        joinBits(child, actualNode, lvalBits(inner), mine);
-        implicitNetsAllowed = savedImplicit;
-        continue;
-      }
-      if (arrayCount > 1 && lvals[l].width == width * arrayCount && lvals[l].op == LOp::Whole) {
-        LVal part = lvals[l];
-        part.op = LOp::Part;
-        part.a = (arrayCount - 1 - arrayIndex) * width;
-        part.width = width;
-        lvals.push_back(part);
-        l = static_cast<uint32_t>(lvals.size() - 1);
-      }
+      if (arrayCount > 1 && lvals[l].width == width * arrayCount)
+        if (uint32_t mine = sliceLval(l, (arrayCount - 1 - arrayIndex) * width, width); mine != kNone32) l = mine;
       uint32_t e;
       if (lvals[l].isReal) e = toRealExpr(src);
       else if (exprs[src].isReal()) e = toVecExpr(src, lvals[l].width, true);
@@ -1368,15 +1384,11 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
             ok = false;
             continue;
           }
-          if (count > 1 && lvals[l].width == count && lvals[l].op == LOp::Whole) {
-            LVal bit = lvals[l];
-            bit.op = LOp::Part;
-            bit.a = count - 1 - k;
-            bit.width = 1;
-            lvals.push_back(bit);
-            l = static_cast<uint32_t>(lvals.size() - 1);
+          uint32_t bit = count > 1 && lvals[l].width == count ? sliceLval(l, count - 1 - k, 1) : kNone32;
+          if (bit != kNone32) {
+            l = bit;
           } else if (lvals[l].width != 1) {
-            err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("an output terminal of a gate is a scalar net (IEEE 1364-2005 7.1.6)");
+            if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg(count > 1 ? "an output terminal of an array of gates has one bit per gate (IEEE 1364-2005 7.1.6)" : "an output terminal of a gate is a scalar net (IEEE 1364-2005 7.1.6)");
             ok = false;
             continue;
           }
@@ -1507,13 +1519,9 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
           ok = false;
           continue;
         }
-        if (count > 1 && lvals[l].width == count && lvals[l].op == LOp::Whole) {
-          LVal bit = lvals[l];
-          bit.op = LOp::Part;
-          bit.a = count - 1 - k;
-          bit.width = 1;
-          lvals.push_back(bit);
-          l = static_cast<uint32_t>(lvals.size() - 1);
+        uint32_t bit = count > 1 && lvals[l].width == count ? sliceLval(l, count - 1 - k, 1) : kNone32;
+        if (bit != kNone32) {
+          l = bit;
         } else if (lvals[l].width != 1) {
           err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("the output terminal of a UDP is a scalar net (IEEE 1364-2005 8.6)");
           ok = false;

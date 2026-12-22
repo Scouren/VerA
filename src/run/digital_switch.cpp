@@ -66,14 +66,17 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
       }
       ctl = finish(e);
     }
-    std::vector<ResolvedLval> ra, rb;
-    resolveLval(la, ra);
-    resolveLval(lb, rb);
-    if (ra.size() != 1 || rb.size() != 1 || !ra[0].valid || !rb[0].valid) {
+    const std::vector<Terminal> ta = lvalBits(la), tb = lvalBits(lb);   // names, selects, concatenations of nets
+    auto net = [](const Terminal& t) { return t.obj != kNone32; };
+    if (ta.empty() || tb.empty() || !std::all_of(ta.begin(), ta.end(), net) || !std::all_of(tb.begin(), tb.end(), net)) {
       err(DiagId::DigInstanceRule, c).arg(kwText).arg("the inout terminals of a pass switch are nets or constant selects of nets (IEEE 1364-2005 A.3.3)");
       continue;
     }
-    uint32_t wa = ra[0].width, wb = rb[0].width;
+    uint32_t wa = static_cast<uint32_t>(ta.size()), wb = static_cast<uint32_t>(tb.size());
+    if (count > 1 && ((wa != 1 && wa != count) || (wb != 1 && wb != count))) {
+      err(DiagId::DigInstanceRule, c).arg(kwText).arg("an inout terminal of an array of switches is one bit, or one per switch (IEEE 1364-2005 7.1.6)");
+      continue;
+    }
     if (count == 1 && (wa != 1 || wb != 1) && wa != wb) {
       err(DiagId::DigInstanceRule, c).arg(kwText).arg("the two inout terminals have different widths");
       continue;
@@ -86,8 +89,8 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
       sw.resistive = resistive;
       sw.enable = enable;
       sw.activeHigh = activeHigh;
-      sw.a = Terminal{ra[0].obj, ra[0].elem, ra[0].lo + (wa > 1 ? k : 0)};
-      sw.b = Terminal{rb[0].obj, rb[0].elem, rb[0].lo + (wb > 1 ? k : 0)};
+      sw.a = ta[wa > 1 ? k : 0];
+      sw.b = tb[wb > 1 ? k : 0];
       if (ctl != kNone32) {
         uint32_t e = ctl;
         if (exprs[ctl].width > 1) {   // an array of switches takes its bit of the control

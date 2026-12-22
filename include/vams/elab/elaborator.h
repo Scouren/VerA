@@ -168,6 +168,8 @@ struct Elaborator {
   void declarePorts(uint32_t scope, uint32_t moduleNode);
   void declareData(uint32_t scope, uint32_t node, bool ansiPort = false);
   uint32_t declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
+  void checkPortExpr(uint32_t scope, uint32_t node);
+  uint32_t declareName(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
   void predeclareBlocks(uint32_t scope, uint32_t stmt);
   uint32_t blockScope(uint32_t scope, uint32_t node, ScopeKind kind);
   void declareBlockItems(uint32_t scope, uint32_t node);
@@ -177,6 +179,8 @@ struct Elaborator {
     uint32_t scope, assign;
     std::string full;
   };
+  std::unordered_map<uint64_t, uint8_t> itemInstances;   // scope << 32 | name: an instance among its items, elaborated or not yet
+  std::unordered_set<uint64_t> instanceArrays;   // scope << 32 | name of an array of instances
   std::vector<DefparamSeen> defparamsSeen;   // resolved when their scope was opened: checked again after elaboration (12.8.2)
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
   void declareRoutine(uint32_t scope, uint32_t node, RoutineKind kind);

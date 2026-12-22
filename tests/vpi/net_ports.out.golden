@@ -1,0 +1,8 @@
+net_ports.u1#0 net_ports.u2#0 net_ports.u2#1 net_ports.u3#1 
+net_ports.u2#0 
+net_ports.n = 0 at 3
+net_ports.u2.s = 0 at 9
+net_ports.n = 1 at 52
+net_ports.u2.s = 1 at 56
+1
+net_ports: 13 checks, 0 failed

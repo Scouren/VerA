@@ -670,6 +670,8 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   for (const PortInfo& p : modulePorts[scope])
     if (p.obj != kNone32 && !objects[p.obj].portDecl)
       errTok(DiagId::SemaPortMissingDirection, objects[p.obj].declTok).arg(symText(objects[p.obj].name)).label("listed as a port here");
+  for (const PortInfo& p : modulePorts[scope])   // ... and so does every name of a port expression (12.3.3)
+    if (p.exprNode && p.obj == kNone32) checkPortExpr(scope, p.exprNode);
   if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
     OverrideSet& os = it->second;
     for (size_t i = 0; i < os.named.size(); ++i)
@@ -681,6 +683,32 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   }
   instanceStack.pop_back();
   return scope;
+}
+
+void Elaborator::checkPortExpr(uint32_t scope, uint32_t n) {
+  n = unwrap(n);
+  switch (kind(n)) {
+    case NodeKind::Ident: {
+      uint32_t tok = ast.mainToken(NodeId(n));
+      auto it = scopes[scope].names.find(tokSym(tok).v);
+      if (it != scopes[scope].names.end() && it->second.kind == Entity::Object && !objects[it->second.id].portDecl)
+        errTok(DiagId::SemaPortMissingDirection, tok).arg(tokText(tok)).label("in a port expression here");
+      return;
+    }
+    case NodeKind::Index:
+    case NodeKind::RangeSelect: {
+      auto constant = [&](uint32_t e) {
+        Value v;
+        if (!constValue(scope, e, v, true)) err(DiagId::ConstNotConstant, e).arg("a select of a port expression").label("a constant expression is required here (IEEE 1364-2005 12.3.2)");
+      };
+      if (kind(n) == NodeKind::Index) constant(ast.rhs(NodeId(n)));
+      else for (uint32_t k = 0; k < 2; ++k) constant(ast.extra[ast.rhs(NodeId(n)) + k]);
+      checkPortExpr(scope, ast.lhs(NodeId(n)));
+      return;
+    }
+    default:
+      ast.forEachChild(NodeId(n), [&](NodeId c) { checkPortExpr(scope, c.v); });
+  }
 }
 
 namespace {
@@ -780,7 +808,7 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
   std::string base = scopes[scope].path;
   bool found = false;
   for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
-    if (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v))) {
+    if (itemInstances.count((uint64_t(s) << 32) | first.v) || (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v)))) {
       base = scopes[s].path;
       found = true;
     } else if (s == scope && scopes[s].names.count(first.v) && scopes[s].names.at(first.v).kind == Entity::Scope) {
@@ -800,6 +828,23 @@ std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
 }
 
 void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> items) {
+  // The instances of the scope are names of it before they are elaborated: a defparam finds them
+  // first, not what the scopes around it call the same (12.5, 12.7).
+  auto instances = [&](auto&& self, std::span<const uint32_t> list) -> void {
+    for (uint32_t child : list) {
+      uint32_t n = unwrap(child);
+      if (kind(n) == NodeKind::GenerateRegion) self(self, ast.list(NodeId(n)));
+      if (kind(n) != NodeKind::Instance) continue;
+      uint32_t body = ast.rhs(NodeId(n));
+      auto name = [&](uint32_t b) {
+        if (kind(b) == NodeKind::InstanceBody && tokKind(ast.mainToken(NodeId(b))) == TokenKind::Identifier) itemInstances[(uint64_t(scope) << 32) | tokSym(ast.mainToken(NodeId(b))).v] = 1;
+      };
+      if (kind(body) == NodeKind::InstanceBodies)
+        for (uint32_t b : ast.list(NodeId(body))) name(b);
+      else name(body);
+    }
+  };
+  instances(instances, items);
   for (uint32_t child : items) {
     uint32_t n = unwrap(child);
     if (kind(n) != NodeKind::Defparam) continue;
@@ -855,6 +900,10 @@ void Elaborator::declarePorts(uint32_t scope, uint32_t moduleNode) {
     n = unwrap(n);
     if (kind(n) == NodeKind::Ident) {
       placeholder(ast.mainToken(NodeId(n)));
+      return;
+    }
+    if (kind(n) == NodeKind::Index || kind(n) == NodeKind::RangeSelect) {   // the index is a constant expression, not a port
+      self(self, ast.lhs(NodeId(n)));
       return;
     }
     ast.forEachChild(NodeId(n), [&](NodeId c) { self(self, c.v); });
@@ -1091,6 +1140,8 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         else if (m == TK::KwUnsigned) proto.isSigned = false;
         else if (m == TK::KwVectored || m == TK::KwScalared) {
           vectoredNode = c;
+          if (main == TK::KwReg)
+            err(DiagId::DigDeclRule, c).arg("reg").arg("vectored and scalared belong to a net declaration (IEEE 1364-2005 4.3.2, A.2.1.3)");
         } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
           if (portDecl && proto.dir != PortDir::Output && scopes[scope].routine == kNone32)
             err(DiagId::DigPortRule, c).arg(firstDeclared(node)).arg("an input or inout port is a net: only an output port can be declared `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` (IEEE 1364-2005 12.3.3, A.2.1.2)");
@@ -1140,6 +1191,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         break;
       }
       case NodeKind::Delay:
+        if (main == TK::KwReg) err(DiagId::DigDeclRule, c).arg("reg").arg("a delay belongs to a net declaration (IEEE 1364-2005 6.1.3, A.2.1.3)");
         proto.delayNode = c;
         proto.delayScope = scope;
         break;
@@ -1168,8 +1220,9 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
             }
           }
         (void)rangeGiven;
-        if (init && scopes[scope].routine != kNone32) {
-          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("a variable of a task or function has no declaration assignment (IEEE 1364-2005 6.2.1)");
+        ScopeKind in = scopes[scope].kind;
+        if (init && (scopes[scope].routine != kNone32 || in == ScopeKind::Block || in == ScopeKind::Fork)) {
+          err(DiagId::DigDeclRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("a variable of a task, a function or a block has no declaration assignment (IEEE 1364-2005 6.2.1, A.2.8)");
           break;
         }
         uint32_t nameTok = ast.mainToken(NodeId(c));
@@ -1213,6 +1266,18 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
 // Declares one name, or completes a port that has only its direction or only its type so
 // far (12.3.3: `output q; reg q;`).
 uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
+  uint32_t id = declareName(scope, nameTok, std::move(proto), typeGiven, portDecl, ansiPort);
+  // Both halves of `input a; reg a;` are known, in either order. Verilog-AMS declares the digital side
+  // of a bidirectional connect module so (LRM 7.6).
+  if (id != kNone32 && !ansiPort && !elabOptions.analogMath && scopes[scope].kind == ScopeKind::Module) {
+    const Decl& o = objects[id];
+    if (o.portDecl && (o.dir == PortDir::Input || o.dir == PortDir::Inout) && (o.kind == ObjKind::Var || o.kind == ObjKind::Real))
+      errTok(DiagId::DigPortRule, nameTok).arg(symText(o.name)).arg("an input or inout port is a net: only an output port can be a variable (IEEE 1364-2005 12.3.3)");
+  }
+  return id;
+}
+
+uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort) {
   Symbol name = tokSym(nameTok);
   proto.name = name;
   proto.declTok = nameTok;
@@ -1302,6 +1367,8 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
 void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) {
   TK kw = tokKind(ast.mainToken(NodeId(group)));
   bool isLocal = kw == TK::KwLocalparam, spec = kw == TK::KwSpecparam;
+  if (spec && scopes[scope].kind == ScopeKind::GenBlock)
+    err(DiagId::DigNotAllowed, group).arg("a specparam").arg("in a generate block (IEEE 1364-2005 12.4)");
   // With a module_parameter_port_list, a `parameter` of the body is a local parameter
   // (4.10.1).
   if (!inPortList && !isLocal && !spec && scopes[scope].kind == ScopeKind::Module) {
@@ -1477,6 +1544,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
     uint32_t id = declareObject(rs, nameTok, r, true, false, false);
     routines[rid].result = id;
   }
+  bool clash = false;
   // Ports and local declarations; the last child is the body.
   for (size_t i = 0; i + 1 < children.size(); ++i) {
     uint32_t c = unwrap(children[i]);
@@ -1496,6 +1564,11 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
           if (kind(n) == NodeKind::Ident || kind(n) == NodeKind::Declarator) {
             auto it = scopes[rs].names.find(tokSym(ast.mainToken(NodeId(n))).v);
             if (it == scopes[rs].names.end() || it->second.kind != Entity::Object) continue;
+            if (rk == RoutineKind::Function && it->second.id == routines[rid].result) {
+              err(DiagId::SemaRedefinition, n).arg("name").arg(symText(name)).label("the function's result is a variable of this name (IEEE 1364-2005 10.4.2)");
+              clash = true;
+              continue;
+            }
             Decl& o = objects[it->second.id];
             // A port of a task or function is a variable: `input [7:0] a` is a reg (10.2.1).
             if (o.kind == ObjKind::Net) o.kind = ObjKind::Var, o.var = VarType::Reg, o.net = NetType::None;
@@ -1521,7 +1594,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
     }
   }
   if (!children.empty()) predeclareBlocks(rs, children.back());
-  if (rk == RoutineKind::Function && routines[rid].ports.empty() && !routines[rid].analog)   // an analog one: VA0638, sema
+  if (rk == RoutineKind::Function && routines[rid].ports.empty() && !routines[rid].analog && !clash)   // an analog one: VA0638, sema
     errTok(DiagId::DigBadCall, nameTok).arg(symText(name)).arg("a function needs at least one input (IEEE 1364-2005 10.4.1)");
 }
 
@@ -1662,7 +1735,11 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       // An array of instances (7.1.5): name[i] for every index of the range.
       Dim range;
       if (!evalRange(scope, conns[0], range)) continue;
-      // The array name itself is reserved in the scope.
+      // The array's name is taken in the scope: by one range only.
+      if (scopes[scope].names.count(instName.v) || !instanceArrays.insert((uint64_t(scope) << 32) | instName.v).second) {
+        errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope (IEEE 1364-2005 7.1.5, 12.7)");
+        continue;
+      }
       uint32_t n = range.size();
       for (uint32_t k = 0; k < n; ++k) {
         int64_t index = range.left >= range.right ? int64_t(range.left) - k : int64_t(range.left) + k;

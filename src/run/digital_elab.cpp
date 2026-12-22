@@ -71,6 +71,42 @@ bool Sim::ensureCompiled(uint32_t rid, uint32_t node) {
   return rrt(rid).compiled;
 }
 
+void Sim::pathOntoInout(uint32_t port) {
+  const uint32_t net = rep(port), scope = objects[port].scope;
+  auto inside = [&](uint32_t s) { return within(s, scope); };
+  if (net >= objDrivers.size() || std::none_of(objDrivers[net].begin(), objDrivers[net].end(), [&](uint32_t d) { return inside(drivers[d].scope); })) return;
+  Object own = objects[port];
+  own.isPort = false;
+  own.dir = elab::PortDir::None;
+  own.net = NetType::Wire;
+  uint32_t o = static_cast<uint32_t>(objects.size());
+  objects.push_back(own);
+  ort(o) = ObjRt{};
+  objDrivers.resize(objects.size());
+  if (watchers.size() < objects.size()) watchers.resize(objects.size());
+  std::erase_if(objDrivers[net], [&](uint32_t d) {
+    if (!inside(drivers[d].scope)) return false;
+    drivers[d].obj = o;
+    objDrivers[o].push_back(d);
+    return true;
+  });
+  LVal lv;
+  lv.op = LOp::Whole;
+  lv.obj = port;
+  lv.width = own.width;
+  lv.node = own.node;
+  lvals.push_back(lv);
+  Expr e;
+  e.op = EOp::Read;
+  e.a = o;
+  e.width = own.width;
+  e.node = own.node;
+  exprs.push_back(e);
+  makeContAssign(scope, static_cast<uint32_t>(lvals.size() - 1), static_cast<uint32_t>(exprs.size() - 1), own.node);
+  assigns.back().isPort = true;
+  assigns.back().pathOut = port;
+}
+
 void Sim::bindBehaviour() {
   for (size_t i = 0; i < design.items.size(); ++i) {
     elab::Item p = design.items[i];
@@ -126,14 +162,20 @@ void Sim::bindBehaviour() {
     if (objects[o].kind != ObjKind::Net || o >= objDrivers.size()) continue;
     std::vector<uint32_t> perBit(objects[o].width, 0);
     size_t inside = 0;
-    for (uint32_t d : objDrivers[o])
+    for (uint32_t d : objDrivers[o]) {
+      if (objects[port].dir == elab::PortDir::Inout && !within(drivers[d].scope, objects[port].scope)) continue;   // one net with its actual
       for (uint32_t b = 0; b < drivers[d].width; ++b) {
         int64_t at = drivers[d].lo + b;
         if (at >= 0 && at < int64_t(perBit.size())) inside = std::max<size_t>(inside, ++perBit[static_cast<size_t>(at)]);
       }
+    }
     if (inside > 1)
       errTok(DiagId::DigNotAllowed, objects[port].declTok).arg("`" + std::string(symText(objects[port].name)) + "` with " + std::to_string(inside) + " drivers").arg("as a module path destination: it has one driver inside the module (IEEE 1364-2005 14.5)");
   }
+  // An inout port is one net with its actual (12.3.9.3): the module path delays what the module
+  // drives onto it, through a net of its own.
+  for (uint32_t port = 0, n = static_cast<uint32_t>(objects.size()); port < n; ++port)
+    if (objects[port].isPort && objects[port].dir == elab::PortDir::Inout && portPaths.count(port)) pathOntoInout(port);
   // 4.6.1? uwire: one driver (4.6.6).
   for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
     if (objects[i].kind != ObjKind::Net || objects[i].net != NetType::Uwire || objDrivers[i].size() < 2) continue;

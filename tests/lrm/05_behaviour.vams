@@ -1,0 +1,217 @@
+//@ check: cases
+// Verilog-AMS LRM 2.4: analog behaviour, contributions, events.
+// Every expected value follows from the rule or from the closed form, not from a run.
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`include "disciplines.vams"
+`include "constants.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= ret_example ok -x verilog-a
+//! solve
+module m(p,n); inout p,n; electrical p,n; analog begin V(p,n) <+ 1.0; V(p,n) <+ 3.0; V(n) <+ 0; I(p,n) <+ 5.0; V(p,n) <+ 5.0; V(p,n) <+ 2.0; `C("v",V(p,n),7,1e-9) end endmodule
+
+//= discard ok -x verilog-a
+//! solve
+module m(p,n); inout p,n; electrical p,n; analog begin V(p,n) <+ 1.0; I(p,n) <+ 2.0; I(p,n) <+ V(p,n) - 5; V(n) <+ 0; I(p) <+ 0; `C("v",V(p,n),3,1e-9) end endmodule
+
+//= switch ok -x verilog-a
+//! solve
+//! time 0,1,2,3
+module m(p); inout p; electrical p, a; analog begin V(a) <+ 5; I(p) <+ V(p)/10.0; if ($abstime > 1.5) V(a,p) <+ 0; else I(a,p) <+ 0; if ($abstime>1.5) `C("on",V(p),5,1e-6) else `C("off",V(p),0,1e-6) `C("i",I(a,p),$abstime>1.5 ? 0.5:0,1e-6) end endmodule
+
+//= probe_flow ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p, a,b; real i; analog begin V(p) <+ 5; I(p,a) <+ V(p,a)/10.0; i = I(a,b); I(b) <+ V(b)/10; `C("i",i,0.25,1e-9) `C("v",V(a)-V(b),0,1e-9) end endmodule
+
+//= implicit_diode ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; branch (p) d; real i; analog begin V(p) <+ 0.8; I(d) <+ 1e-14*(limexp((V(d)-10*I(d))/0.0259)-1); i=I(d); `C("i",i,1e-14*(limexp((0.8-10*i)/0.0259)-1),1e-9) `C("nz",i>1e-3?1:0,1,0) end endmodule
+
+//= opamp_ind ok -x verilog-a
+//! solve
+module m(in,out); inout in,out; electrical in,out,x; analog begin V(in) <+ 1; I(in,x) <+ V(in,x)/1k; I(x,out) <+ V(x,out)/2k; V(out) : V(x) == 0; `C("o",V(out),-2,1e-6) end endmodule
+
+//= ind_ddt ok -x verilog-a
+//! solve
+//! time @lin(0,5,2000)
+module m(q); inout q; electrical q; analog begin V(q) : ddt(V(q)) == 1-V(q); if (analysis("static")) `C("dc",V(q),1,1e-6) end endmodule
+
+//= rej_ind_mix reject VA0306 -x verilog-a
+module m(q); inout q; electrical q; analog begin V(q) : V(q) == 1; V(q) <+ 1; end endmodule
+
+//= rej_ind_mix2 reject VA0306 -x verilog-a
+module m(q); inout q; electrical q; branch (q) b; analog begin V(q) : V(q) == 1; V(b) <+ 1; end endmodule
+
+//= rej_ind_lhs reject VA0318 -x verilog-a
+module m(q); inout q; electrical q; analog begin V(q) : V(q)+1 == 1; end endmodule
+
+//= named_par ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; branch (p) a, b; analog begin V(a) <+ 2; I(b) <+ V(b)*3; I(p) <+ 1; `C("Ib",I(b),6,1e-9) `C("Ia",I(a),-7,1e-9) `C("Iu",I(p),1,1e-9) end endmodule
+
+//= port_flow ok -x verilog-a
+//! solve
+module r(a,b); inout a,b; electrical a,b; parameter real R=1; analog begin I(a,b) <+ V(a,b)/R; `C("pf",I(<a>),2,1e-9) `C("pfb",I(<b>),-2,1e-9) end endmodule
+module m(p); inout p; electrical p, g; ground g; r #(.R(5)) u(p,g); analog V(p) <+ 10; endmodule
+
+//= rej_pf_contrib reject VA0630 -x verilog-a
+module m(p); inout p; electrical p; analog I(<p>) <+ 1; endmodule
+
+//= rej_pf_v reject VA0303 -x verilog-a
+module m(p); inout p; electrical p; real x; analog x = V(<p>); endmodule
+
+//= rej_same_nets reject VA0304 -x verilog-a
+module m(p); inout p; electrical p; real x; analog x = V(p,p); endmodule
+
+//= rej_probe_both reject VA0318 -x verilog-a
+module m(p); inout p; electrical p,a; real x; analog x = V(p,a)+I(p,a); endmodule
+
+//= rej_wrong_acc reject VA0303 -x verilog-a
+module m(p); inout p; electrical p; rotational r; real x; analog x = V(r); endmodule
+
+//= mixed_disc ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; rotational r; analog begin V(p) <+ 2; Theta(r) <+ V(p)*3; `C("t",Theta(r),6,1e-9) `C("g",potential(r),6,1e-9) end endmodule
+
+//= hier_contrib ok -x verilog-a
+//! solve
+module d(x,y); inout x,y; electrical x,y; branch (x,y) br; analog begin I(br) <+ V(br); I(y) <+ V(y)*1e3; end endmodule
+module m(p); inout p; electrical p, q; d drv(p,q); analog begin V(p) <+ 1; I(drv.br) <+ 2; `C("i",I(<p>),0,10) `C("q",V(q),0,1) `C("h",V(drv.x,drv.y),V(p,q),1e-9) `C("hb", I(drv.br), V(p,q)+2, 1e-6) end endmodule
+
+//= hier_branch ok -x verilog-a
+//! solve
+module d(x,y); inout x,y; electrical x,y; analog begin I(x,y) <+ V(x,y); I(y) <+ V(y)*1e6; end endmodule
+module m(p); inout p; electrical p, q; d drv(p,q); analog begin V(p) <+ 1; I(drv.branch(x,y)) <+ 2; `C("hb", I(drv.branch(x,y)), 3, 1e-4) `C("hv", V(drv.branch(x,y)), 1, 1e-4) end endmodule
+
+//= rej_hier_var_assign reject VA1303 -x verilog-a
+module d(x); inout x; electrical x; real z; analog z=1; endmodule
+module m(p); inout p; electrical p; d drv(p); analog drv.z = 2; endmodule
+
+//= case1 ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; integer i,r; real x; string s; analog begin for(i=0;i<5;i=i+1) begin r=-1; case(i) 0: r=10; 1,2: r=12; 3: ; default: r=99; endcase
+ if(i==0) `C("0",r,10,0) if(i==2) `C("2",r,12,0) if(i==3) `C("3",r,-1,0) if(i==4) `C("4",r,99,0) end x=0.5; case(x*2) 1: r=1; default: r=0; endcase `C("real",r,1,0) s="b"; case(s) "a": r=1; "b": r=2; endcase `C("str",r,2,0) case(1) i>3: r=7; i>2: r=8; endcase `C("rev",r,7,0) end endmodule
+
+//= rej_case2def reject VA0615 -x verilog-a
+module m(p); inout p; electrical p; integer r; analog case(1) default: r=1; default: r=2; endcase endmodule
+
+//= loops ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; integer i,n,k; analog begin n=0; k=3; repeat(k) begin k=k+1; n=n+1; end `C("rep",n,3,0) n=0; repeat(-2) n=n+1; `C("repn",n,0,0) n=0; repeat(2.6) n=n+1; `C("repr",n,3,0) i=0; while(i<3) i=i+1; `C("wh",i,3,0) n=0; for(i=0;i<10;i=i+1) begin if(i==2) continue; if (i==5) break; n=n+i; end `C("bc",n,8,0) `C("i",i,5,0)
+ n=0; i=0; while (1) begin i=i+1; if (i>4) break; repeat (3) begin if (i==2) break; n=n+1; end end `C("nest",n,9,0) end endmodule
+
+//= rej_brk reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; analog begin break; end endmodule
+
+//= rej_brk_gv reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; genvar g; analog for(g=0;g<2;g=g+1) begin break; end endmodule
+
+//= rej_ret reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; analog begin return 1; end endmodule
+
+//= rej_loop_contrib reject VA0625 -x verilog-a
+module m(p); inout p; electrical p; integer i; analog begin for(i=0;i<2;i=i+1) I(p) <+ 1; end endmodule
+
+//= gv_nest ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; electrical [0:2] a; genvar g,h; parameter integer N=3; real s; analog begin s=0; for(g=0;g<N;g=g+1) for (h=g;h<N;h=h+1) begin I(a[g]) <+ V(a[g])-(h+1); s = s + g*h; end for(g=N-1;g>=0;g=g-1) if (g==1) `C("a1",V(a[g]),2.5,1e-9) `C("s",s,1+2+4,0) end endmodule
+
+//= event_or ok -x verilog-a
+//! time @lin(0,4,40)
+module m(p); inout p; electrical p; integer n, a, b; analog begin @(initial_step) begin n=0; a=0; b=0; end @(timer(1,1) or timer(1.5) , cross($abstime-2.25,1)) n=n+1; @(timer(0.5,1,0,$abstime<2)) a=a+1; @(final_step) begin `C("n",n,6,0) `C("a",a,2,0) end end endmodule
+
+//= timer_var ok -x verilog-a
+//! time @lin(0,4,40)
+module m(p); inout p; electrical p; integer n; real nxt; analog begin @(initial_step) begin n=0; nxt=0.5; end @(timer(nxt)) begin n=n+1; nxt = nxt*2; end @(final_step) `C("n",n,4,0) end endmodule
+
+//= timer_zero ok -x verilog-a
+//! time @lin(0,4,40)
+module m(p); inout p; electrical p; integer n,k,l; analog begin @(timer(0,1)) n=n+1; @(timer(0)) k=k+1; @(timer(-1,2)) l=l+1; @(final_step) begin `C("n",n,5,0) `C("k",k,1,0) `C("l",l,2,0) end end endmodule
+
+//= step_an ok -x verilog-a
+//! analysis tran
+//! time 0,1,2
+module m(p); inout p; electrical p; integer n,k,l; analog begin @(initial_step("tran")) n=n+1; @(initial_step("ac","dc")) k=k+1; @(initial_step) l=l+1; @(final_step("tran")) begin `C("n",n,1,0) `C("k",k,0,0) `C("l",l,1,0) end end endmodule
+
+//= above1 ok -x verilog-a
+//! sweep V(p) = -1, 1, 2, -1, 0, 3
+module m(p); inout p; electrical p; integer n,c; analog begin @(above(V(p))) n=n+1; @(cross(V(p))) c=c+1; $strobe("n=%0d",n); `C("c",c,0,0) end endmodule
+
+//= above_tol ok -x verilog-a
+//! time 0,1,2
+module m(p); inout p; electrical p; real t; analog begin @(above($abstime-0.75,1e-3,1e-3)) t=$abstime; if ($abstime==2) `C("t",t,0.75,1e-3) end endmodule
+
+//= cross_tol ok -x verilog-a
+//! time 0,1,2
+module m(p); inout p; electrical p; real t; analog begin @(cross($abstime-0.75,1,1e-3,1e-3)) t=$abstime; if ($abstime==2) `C("t",t,0.75,1e-3) end endmodule
+
+//= rej_cross1 reject VA0624 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(cross(V(p),,1e-3)) t=$abstime;  end endmodule
+
+//= rej_cross2 reject VA0622 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(cross(V(p),1.5)) t=$abstime;  end endmodule
+
+//= rej_cross3 reject VA0624 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(cross(V(p),1,,1e-3)) t=$abstime;  end endmodule
+
+//= rej_cross4 reject VA0622 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(cross(V(p),1,-1)) t=$abstime;  end endmodule
+
+//= rej_cross5 reject VA0613 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin if (V(p)>0) @(cross(V(p),1)) t=$abstime;  end endmodule
+
+//= rej_cross6 reject VA0610 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin t = cross(V(p),1);  end endmodule
+
+//= rej_cross_null reject VA0309 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(cross()) t=1;  end endmodule
+
+//= rej_timer_en reject VA0622 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(timer(1,1,0,0.5)) t=1;  end endmodule
+
+//= rej_nest_ev reject VA0612 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(initial_step) @(timer(1)) t=1;  end endmodule
+
+//= rej_ev_contrib reject VA0625 -x verilog-a
+module m(p); inout p; electrical p; real t; analog begin @(initial_step) V(p) <+ 1;  end endmodule
+
+//= rej_absdelta_an reject VA0318
+module m(p); inout p; electrical p; real t; analog begin @(absdelta(V(p),1)) t=1;  end endmodule
+
+//= named_blk ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; analog begin begin : blk real z; integer k; parameter real q=3; z = z+q; k=2; end `C("z",blk.z,3,0) `C("q",blk.q,3,0) end endmodule
+
+//= rej_named_blk reject VA0307 -x verilog-a
+module m(p); inout p; electrical p; analog begin begin : blk real z; z = 1; end blk.z=2; end endmodule
+
+//= rej_blk_param reject VA0503 -x verilog-a
+module d(p); inout p; electrical p; analog begin : blk parameter real q=3; I(p) <+ q; end endmodule
+module m(p); inout p; electrical p; d #(.q(3)) u(p); endmodule
+
+//= aninit ok -x verilog-a
+//! psweep a=1,2
+module m(p); inout p; electrical p; parameter real a=1; real t[0:3]; integer n; analog initial for(n=0;n<4;n=n+1) t[n]=a*n; analog initial t[0]=t[3]+1; analog begin `C("t",t[0],3*a+1,0) end endmodule
+
+//= rej_aninit_v reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; real x; analog initial x=V(p); endmodule
+
+//= rej_aninit_ddt reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; real x; analog initial x=ddt(1); endmodule
+
+//= rej_conc_asg reject VA0307 -x verilog-a
+module m(p); inout p; electrical p; integer x,y; analog {x,y}=3; endmodule
+
+//= arr_asg_slice ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; real a[0:3], b[4:1], c[0:1][0:1]; analog begin a='{1,2,3,4}; b=a; `C("b",b[4],1,0) `C("b1",b[1],4,0) c='{'{1,2},'{3,4}}; c[0]=c[1]; `C("c",c[0][1],4,0) end endmodule
+
+//= rej_arr_size reject VA0628 -x verilog-a
+module m(p); inout p; electrical p; real a[0:3], b[0:2]; analog begin b=a; end endmodule
+
+//= rej_arr_type reject VA0628 -x verilog-a
+module m(p); inout p; electrical p; real a[0:3]; integer b[0:3]; analog begin b=a; end endmodule
+
+//= finish_final ok -x verilog-a
+//! time @lin(0,4,4)
+module m(p); inout p; electrical p; analog begin if ($abstime==2) $finish(0); @(final_step) `C("t",$abstime,2,0) end endmodule

@@ -1360,6 +1360,108 @@ Outcome runIncremental(const fs::path& path) {
   return step ? Outcome{} : fail("    script has no `=== build` step\n");
 }
 
+// ---- many small programs in one file (tests/lrm/) ------------------------------------------------
+// `//= NAME ok|fail|compile|reject CODE [arguments]` starts a program; what precedes the first one
+// is put before each of them (not with `alone` as the first argument).
+//   ok       --run ends with status 0, prints `ok=1` and never `ok=0` (the program checks itself)
+//   fail     --run ends with an error the run finds
+//   compile  no error
+//   reject   the compiler reports CODE as an error
+// `@lin(a,b,n)` stands for n + 1 evenly spaced numbers. `route` is "run", or what a program that
+// runs is built as: "exe", or "lib" or "osdi" for its device with the executable as its simulator.
+std::string expandGrids(const std::string& s) {
+  std::string out;
+  for (size_t i = 0;;) {
+    const size_t at = s.find("@lin(", i);
+    out += s.substr(i, at == std::string::npos ? at : at - i);
+    if (at == std::string::npos) return out;
+    const char* p = s.c_str() + at + 5;
+    double v[3] = {0, 0, 1};
+    for (double& x : v) {
+      char* end = nullptr;
+      x = std::strtod(p, &end);
+      const double scale = *end == 'm' ? 1e3 : *end == 'u' ? 1e6 : *end == 'n' ? 1e9 : *end == 'p' ? 1e12 : 1;
+      if (scale != 1) ++end;
+      x /= scale;
+      p = end + 1;
+    }
+    const int n = static_cast<int>(v[2]);
+    for (int k = 0; k <= n; ++k) out += std::format("{}{}", k ? ", " : "", v[0] + (v[1] - v[0]) * k / n);
+    i = static_cast<size_t>(p - s.c_str());
+  }
+}
+
+Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& route, const std::string& only) {
+  std::string prelude, report;
+  struct Case {
+    std::vector<std::string> head;
+    std::string text;
+  };
+  std::vector<Case> cases;
+  for (const std::string& line : splitLines(readFile(path))) {
+    if (line.starts_with("//= ")) cases.push_back({splitWords(std::string_view(line).substr(4)), ""});
+    else if (!line.starts_with("//@")) (cases.empty() ? prelude : cases.back().text) += line + "\n";
+  }
+  if (cases.empty()) return fail("    no `//=` program\n");
+  const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
+  fs::create_directories(dir);
+  for (const Case& c : cases) {
+    const std::string name = c.head[0], kind = c.head.size() > 1 ? c.head[1] : "";
+    const bool runs = kind == "ok" || kind == "fail";
+    if ((!only.empty() && name.find(only) == std::string::npos) || (route != "run" && !runs)) continue;
+    const fs::path file = dir / (name + path.extension().string());
+    const size_t at = kind == "reject" ? 3 : 2;
+    const bool alone = c.head.size() > at && c.head[at] == "alone";
+    writeFile(file, (alone ? "" : prelude) + expandGrids(c.text));
+    auto compile = [&](std::vector<std::string> args, std::string& out) {
+      args.insert(args.begin(), {"-I", "stdlib", "-I", "tests/lrm/inputs", "--verify-each", "--color=never"});
+      args.insert(args.end(), t.args.begin(), t.args.end());
+      args.insert(args.end(), c.head.begin() + static_cast<std::ptrdiff_t>(std::min(at + alone, c.head.size())), c.head.end());
+      args.push_back(file.string());
+      auto options = parseArgs(args);
+      if (!options) {
+        out = options.error();
+        return 2;
+      }
+      std::string err;
+      const int code = runCompiler(*options, out, err);
+      out += err;
+      return code;
+    };
+    std::string out;
+    int code = 0;
+    if (!runs || route == "run") {
+      code = compile(runs ? std::vector<std::string>{"--run"} : std::vector<std::string>{}, out);
+    } else {
+      code = compile({"--emit=exe", "-O1", "-o", (dir / "m").string()}, out);
+      std::string command = (dir / "m").string();
+      if (!code && route != "exe") {
+        const std::string lib = (dir / ("m." + route)).string();
+        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : "--emit=shared", "-O1", "-o", lib}, out);
+        command += " --device=" + route + ":" + lib;
+      }
+      if (!code) {
+        const int status = std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str());
+        code = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+        out = readFile(dir / "out.txt");
+      }
+    }
+    bool good = false;
+    if (kind == "ok") good = code == 0 && out.find("ok=1") != std::string::npos && out.find("ok=0") == std::string::npos;
+    else if (kind == "fail") good = code > 0 && code < 126 && out.find("ok=0") == std::string::npos;
+    else if (kind == "compile") good = code == 0;
+    else if (kind == "reject") good = code == 1 && c.head.size() > 2 && out.find("error[" + c.head[2] + "]") != std::string::npos;
+    if (good) continue;
+    report += std::format("    {}: expected {}{}, status {}\n", name, kind, kind == "reject" && c.head.size() > 2 ? " " + c.head[2] : "", code);
+    int shown = 0;
+    const bool checks = out.find("ok=0") != std::string::npos;
+    for (const std::string& l : splitLines(out))
+      if (!trim(l).empty() && (!checks || l.find("ok=0") != std::string::npos) && shown++ < 6) report += "        " + l + "\n";
+  }
+  fs::remove_all(dir);
+  return report.empty() ? Outcome{} : fail(report);
+}
+
 // The working directory of the tests: a scratch one with a link to every entry of the project
 // root (the current directory), so that paths relative to the root work and what a test writes
 // ($fopen, $dumpfile) does not land there.
@@ -1610,6 +1712,12 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
 int main(int argc, char** argv) {
   Config cfg;
   if (argc > 1 && std::string(argv[1]) == "--kernel-vs-machine") return kernelVsMachineMain(std::vector<std::string>(argv + 2, argv + argc));
+  std::string route = "run", only;
+  if (argc > 1 && std::string(argv[1]) == "--cases" && argc > 2) {   // tests/lrm/ through one route
+    route = argv[2];
+    argv += 2, argc -= 2;
+    cfg.filter = "tests/lrm/";
+  }
   if (argc > 1 && std::string(argv[1]) == "--exe-vs-run") {
     for (int i = 2; i < argc; ++i) {
       std::string a = argv[i];
@@ -1628,8 +1736,9 @@ int main(int argc, char** argv) {
     else if (a == "--list") cfg.list = true;
     else if (a == "--root" && i + 1 < argc) cfg.root = argv[++i];
     else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
+    else if (a == "--case" && i + 1 < argc) only = argv[++i];
     else {
-      std::cerr << "usage: vamsc-test [--root <project dir>] [--bless] [--filter <substring>] [--list]\n";
+      std::cerr << "usage: vamsc-test [--cases run|exe|lib|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
       return 2;
     }
   }
@@ -1683,6 +1792,7 @@ int main(int argc, char** argv) {
         else if (t.check == "osdi") o = runOsdi(cfg, path, t, rev, used, blessed);
         else if (t.check == "run") o = runProgram(cfg, path, t, rev, used, blessed);
         else if (t.check == "vpi") o = runVpi(cfg, path, t, rev, used, blessed);
+        else if (t.check == "cases") o = runCases(path, t, route, only);
         else o = fail("    unknown `//@ check: " + t.check + "`\n");
         results.emplace_back(rev, o);
       }

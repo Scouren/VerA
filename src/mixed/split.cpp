@@ -1618,6 +1618,15 @@ struct Splitter {
       }
   }
 
+  // A net, its bits or a concatenation of such (LRM 6.5.7): what the analog program can connect.
+  bool namesNets(const ModuleInfo& m, uint32_t e) const {
+    if (kind(e) == NodeKind::Concat) return std::ranges::all_of(list(e), [&](uint32_t part) { return namesNets(m, part); });
+    const uint32_t name = lvalueName(e);
+    if (name == kNone32) return false;
+    auto d = m.decls.find(text(name));
+    return d == m.decls.end() || d->second.kind == DeclInfo::Net;   // undeclared: an implicit net
+  }
+
   // In the analog program an instance connects only nets: an expression or a variable
   // there is digital, and the port it connects is read through the digital half.
   void blankDigitalConnections(Rewriter& rw, ModuleInfo& m, uint32_t inst) {
@@ -1633,13 +1642,7 @@ struct Splitter {
         uint32_t e = conn;
         if (kind(conn) == NodeKind::PortConn) e = lhs(conn);
         if (!e || kind(e) == NodeKind::EmptyArg || kind(e) == NodeKind::Range) continue;
-        bool net = false;
-        uint32_t name = lvalueName(e);
-        if (name != kNone32) {
-          auto d = m.decls.find(text(name));
-          net = d == m.decls.end() || d->second.kind == DeclInfo::Net;   // undeclared: an implicit net
-        }
-        if (net) continue;
+        if (namesNets(m, e)) continue;
         rw.drop(ast.firstToken(NodeId(e)), exprEnd(e));
       }
   }

@@ -1,0 +1,405 @@
+//@ check: cases
+// Verilog-AMS LRM 2.4: mixed signal: access both ways, connect modules, discipline resolution.
+// Every expected value follows from the rule or from the closed form, not from a run.
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`include "disciplines.vams"
+`include "constants.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= dig_reads_an ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; real v; integer k; reg clk; real seen, sv; initial begin clk=0; #5.5 seen=V(p); sv=v; `D("v",seen,5.5) `D("vv",sv,11.0) #2.1 k=V(p); `D("k",k,8) end
+analog begin V(p) <+ $abstime*1e9; v = 2*V(p); end endmodule
+
+//= a2d_cross ok
+`timescale 1ns/100ps
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; integer n; initial n=0; always @(cross(V(p)-7.25,1)) begin n=n+1; `D("t",(($realtime>=7.2)&&($realtime<=7.4))?1:0,1) end initial #15 `D("n",n,1)
+analog begin V(p) <+ $abstime*1e9; end endmodule
+
+//= d2a_trans ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,200)
+module m(p); inout p; electrical p; reg d; initial begin d=0; #5 d=1; #5 d=0; end
+analog begin V(p) <+ transition(d ? 1.0:0.0, 0, 1n); if ($abstime>6.1n && $abstime<9.9n) `C("hi",V(p),1,1e-9) if ($abstime>5.05n && $abstime<5.95n) `C("ramp",V(p),($abstime-5n)*1e9,1e-6) if ($abstime>11.1n) `C("lo",V(p),0,1e-9) end endmodule
+
+//= d2a_event ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; reg d; event e; integer n, k, c; reg [3:0] b; initial begin b=0; d=0; #5 d=1; #5 d=0; #1 ->e; #1 b=5; #1 b=7; end
+analog begin @(posedge d or negedge d) n=n+1; @(e) k=k+1; @(b) c=c+1; if ($abstime>19n) begin `C("n",n,2,0) `C("k",k,1,0) `C("c",c,2,1) `C("b",b,7,0) end end endmodule
+
+//= rej_var_both reject VA1401
+module m(p); inout p; electrical p; real x; initial x=1; analog x=2; endmodule
+
+//= rej_wide reject VA1400
+module m(p); inout p; electrical p; reg [35:0] x; integer y; analog y=x; endmodule
+
+//= xz_ops ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; initial d=4'b1x0z; analog begin `C("x",d[2]===1'bx,1,0) `C("z",d[0]===1'bz,1,0) `C("ne",d!==4'b1000,1,0) `C("eq",d===4'b1x0z,1,0) `C("b3",d[3],1,0) end endmodule
+
+//= x_err fail
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; initial d=4'b1x0z; integer k; analog begin k=d; end endmodule
+
+//= casex_an ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; integer k; initial d=4'b1x0z; analog begin casex(d) 4'b0000: k=1; 4'b1100: k=2; default:k=3; endcase `C("cx",k,2,0) casez(d) 4'b1?00: k=5; 4'b1x00: k=4; default: k=6; endcase `C("cz",k,5,1) end endmodule
+
+//= cm_basic ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,200)
+connectmodule a2d(a,d); input a; output d; electrical a; ddiscrete d; reg d; parameter real vth=0.5; initial d=0; always @(cross(V(a)-vth,1)) d=1; always @(cross(V(a)-vth,-1)) d=0; endmodule
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ transition(d===1'b1 ? vh:0, 0, 1n); endmodule
+connectrules r; connect a2d #(.vth(1.0)); connect d2a #(.vh(2.0)); endconnectrules
+module inv(i,o); input i; output o; ddiscrete i,o; assign #1 o=~i; endmodule
+module m(p); inout p; electrical p; electrical q; inv u(p,q); real tr; analog begin V(p) <+ $abstime < 5n ? 0 : $abstime < 10n ? 2 : 0; I(q) <+ V(q)/1M; @(cross(V(q)-1,1)) tr=$abstime; if ($abstime>15n) begin `C("q",V(q),2,1e-6) `C("tr",tr,11.5n,0.15n) end end endmodule
+
+//= cm_defparam ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ d===1'b1 ? vh:0; endmodule
+connectrules r; connect d2a; endconnectrules
+module src(o); output o; ddiscrete o; reg o; initial o=1; endmodule
+module m(p); inout p; electrical p; electrical q; src u(q); defparam q__d2a__ddiscrete.vh=3; analog begin I(q) <+ V(q)/1M; if ($abstime>5n) `C("q",V(q),3,1e-6) end endmodule
+
+//= cm_split ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule a2d(a,d); input a; output d; electrical a; ddiscrete d; reg d; initial d=1; analog I(a) <+ V(a)/1k; endmodule
+connectrules r; connect a2d split; endconnectrules
+module snk(i); input i; ddiscrete i; wire k = i; endmodule
+module m(p); inout p; electrical p; electrical q; snk u(q); snk v(q); analog begin I(q) <+ -1m; if ($abstime>5n) `C("q",V(q),0.5,1e-6) end endmodule
+
+//= cm_merged ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule a2d(a,d); input a; output d; electrical a; ddiscrete d; reg d; initial d=1; analog I(a) <+ V(a)/1k; endmodule
+connectrules r; connect a2d merged; endconnectrules
+module snk(i); input i; ddiscrete i; wire k = i; endmodule
+module m(p); inout p; electrical p; electrical q; snk u(q); snk v(q); analog begin I(q) <+ -1m; if ($abstime>5n) `C("q",V(q),1,1e-6) end endmodule
+
+//= rej_cm_none reject VA1404
+module snk(i); input i; ddiscrete i; wire k = i; endmodule
+module m(p); inout p; electrical p; electrical q; snk u(q);  analog begin I(q) <+ -1m; end endmodule
+
+//= rej_cm_twocont reject VA1404
+connectmodule a2d(a,d); input a; output d; electrical a; electrical d;  analog I(a) <+ V(a)/1k; endmodule
+connectrules r; connect a2d merged; endconnectrules
+module m(p); inout p; electrical p; endmodule
+
+//= rej_cr_param reject VA1404
+connectmodule a2d(a,d); input a; output d; electrical a; ddiscrete d; reg d; analog I(a) <+ V(a)/1k; endmodule
+connectrules r; connect a2d #(.zz(1)); endconnectrules
+module m(p); inout p; electrical p; endmodule
+
+//= rej_dfunc reject VA1400
+module m(p); inout p; electrical p; function integer f; input a; f=a; endfunction integer x; analog x=f(1); endmodule
+
+//= rej_afunc reject VA1400
+module m(p); inout p; electrical p; analog function integer f; input a; real a; f=a; endfunction integer x; initial x=f(1); endmodule
+
+//= rej_assign_net reject VA1400
+module m(p); inout p; electrical p; assign p=1; endmodule
+
+//= rej_contrib_dig reject VA0303
+module m(p); inout p; ddiscrete p; analog V(p) <+ 1; endmodule
+
+//= wreal ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+module s(o); output o; wreal o; real r; initial begin r=1.5; #5 r=2.5; end assign o=r*2; endmodule
+module m(p); inout p; electrical p; wreal w; wreal nd; s u(w); analog begin if ($abstime<4n) `C("w",w,3,0) if ($abstime>6n) `C("w2",w,5,0) `C("nd",nd,0,0) end initial #7 `D("wd",w,5.0) endmodule
+
+//= bitsel ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,-3,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
+
+//= analog_var_event ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; integer a; integer n; initial n=0; analog begin @(timer(3n,2n)) a=a+1; end always @(a) n=n+1; initial #9.5 begin `D("a",a,4) `D("n",n,4) end endmodule
+
+//= hier_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n,3n
+module r(a); inout a; electrical a; electrical n; analog begin V(n) <+ 4; I(a) <+ V(a); end endmodule
+module m(p); inout p; electrical p; r u(p); real x; initial begin #2 x = V(u.n); `D("un",x,4.0) end endmodule
+
+//= tick_round ok
+`timescale 10ns/1ns
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; always @(timer(3.4n)) `D("t",$realtime,0.3) analog V(p) <+ 1; endmodule
+
+//= initstep_dig reject VA0302
+module m(p); inout p; electrical p; integer x; always @(initial_step) x=1; analog V(p) <+ 1; endmodule
+
+//= above_dig ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; integer x; initial x=0; always @(above(V(p)-3)) x=x+1; analog V(p) <+ $abstime*1e9; initial #8 `D("x",x,1) endmodule
+
+//= gates ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; wire a,b,c; reg r; nand g1(a,r,r); and #2 g2(b,a,1'b1); assign c=b^r; initial begin r=0; #5 r=1; end analog begin `C("a",a, $abstime < 4.99n ? 1:0,0) end initial #9 `D("c",c,1) endmodule
+
+//= task_a ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; real g; task t; input real x; begin #1 g=x*V(p); end endtask initial begin #3 t(2.0); `D("g",g,8.0) end analog V(p) <+ $abstime*1e9; endmodule
+
+//= gate_vec ok
+`timescale 1ns/1ps
+`default_discipline ddiscrete
+//! solve
+//! time @lin(0,10n,20)
+connectmodule a2d(a,d); input a; output d; electrical a; ddiscrete d; reg d; initial d=0; always @(cross(V(a)-0.5,1)) d=1; always @(cross(V(a)-0.5,-1)) d=0; endmodule
+connectrules r; connect a2d split; endconnectrules
+module m; electrical p; electrical [1:0] a; wire [1:0] y; reg [1:0] b; and g[1:0](y,a,b); wire z; and g2(z,a[1],b[0]); wire [1:0] k; genvar i; for(i=0;i<2;i=i+1) begin : gg buf bb(k[i],a[i]); end initial b=3; analog begin V(a[1]) <+ $abstime>2.2n?1:0; V(a[0]) <+ $abstime>5.2n?1:0; V(p)<+0; if($abstime<2n) `C("y0",y,0,0) if($abstime>3.1n&&$abstime<5n) begin `C("y",y,2,0) `C("z",z,1,0) `C("k",k,2,0) end if ($abstime>6.1n) begin `C("y3",y,3,0) `C("k3",k,3,0) end end endmodule
+
+//= cm_vecbus ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ d===1'b1 ? vh:0; endmodule
+connectrules r; connect d2a #(.vh(3.0/2)); endconnectrules
+module src(o); output [2:0] o; ddiscrete [2:0] o; reg [2:0] o; initial begin o=5; #5 o=2; end endmodule
+module m(p); inout p; electrical p; electrical [2:0] q; electrical [0:3] w; electrical w3,w4,w5; src u(q); src v({w[1:2],w[0]}); src x[0:0](.o({w3,w4,w5})); analog begin V(p)<+0; if($abstime>1n&&$abstime<4.9n) begin `C("q2",V(q[2]),1.5,1e-9) `C("q1",V(q[1]),0,1e-9) `C("w1",V(w[1]),1.5,1e-9) `C("w2",V(w[2]),0,1e-9) `C("w0",V(w[0]),1.5,1e-9) end if($abstime>5.1n) `C("q1b",V(q[1]),1.5,1e-9) end endmodule
+
+//= vecport_disc ok -x verilog-a
+//! solve
+module m(p); inout electrical [0:2] p; genvar i; analog for(i=0;i<3;i=i+1) V(p[i]) <+ i; analog `C("p",V(p[2]),2,1e-9) endmodule
+
+//= vecport_ansi ok -x verilog-a
+//! solve
+module m(inout electrical [0:2] p, input electrical q); genvar i; analog for(i=0;i<3;i=i+1) V(p[i]) <+ i; analog `C("p",V(p[2]),2,1e-9) endmodule
+
+//= vecport_ansi_h ok -x verilog-a
+//! solve
+module c(inout electrical [0:2] p, inout electrical q, r); genvar i; analog for(i=0;i<3;i=i+1) V(p[i]) <+ i; analog V(q) <+ 7; endmodule
+module m(inout electrical x); electrical [2:0] y; c u(y,x,y[0]); analog `C("p",V(y[2]),0,1e-9) analog `C("q",V(x),7,1e-9)  endmodule
+
+//= blk_param_range ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; analog begin : b parameter real a=2 from (0:10); parameter integer k[0:1]='{3,4}; real x; x=a+k[1]; `C("x",x,6,0) end endmodule
+
+//= func_param_rng ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; analog function real f; input x; real x; parameter real a=2 from (0:10); f=a*x; endfunction analog `C("x",f(2),4,0) endmodule
+
+//= time_vars ok
+//! print none
+module m(p); inout p; electrical p; real r; parameter time tp=5; parameter realtime rp=2.5; analog begin r=1.5; `C("r",r,1.5,0) `C("tp",tp,5,0) `C("rp",rp,2.5,0) end endmodule
+
+//= signed_par ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; parameter signed [7:0] a=-3; parameter signed b=-4; parameter [3:0] c=18; localparam integer d[0:1]='{1,2}; analog begin `C("a",a,-3,0) `C("b",b,-4,0) `C("c",c,2,0) `C("d",d[1],2,0) end endmodule
+
+//= int_bits ok
+//! print none
+module m(p); inout p; electrical p; integer i; parameter integer q=6; analog begin i=10; `C("b1",i[1],1,0) `C("b0",i[0],0,0) `C("ps",i[3:1],5,0) `C("q",q[1],1,0) end endmodule
+
+//= dig_expr_port ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,5n,5)
+module c(d,p); input d; inout p; electrical p; analog V(p) <+ d ? 2 : 1; endmodule
+module m(p); inout p; electrical p,q; reg a; initial begin a=1; #2 a=0; end c u(~a,p); c v(1'b1,q); analog begin if ($abstime>3n) `C("p",V(p),2,1e-9) if ($abstime<1.5n) `C("p1",V(p),1,1e-9) `C("q",V(q),2,1e-9) end endmodule
+
+//= cm_in_gen ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ d===1'b1 ? vh:0; endmodule
+connectrules r; connect d2a; endconnectrules
+module src(o); output o; ddiscrete o; reg o; initial o=1; endmodule
+module m(p); inout p; electrical p; electrical [0:1] q; genvar i; for(i=0;i<2;i=i+1) begin : g src u(q[i]); end analog begin I(q[0]) <+ V(q[0])/1M; if ($abstime>5n) `C("q",V(q[1]),1,1e-6) end endmodule
+
+//= top_port_expr ok -x verilog-a
+//! solve
+module c(p); inout p; electrical p; analog I(p)<+V(p); endmodule
+module m({a,b},.x(c),); inout a,b,c; electrical a,b,c; c u(a); analog begin V(a) <+ 3; `C("a",V(a),3,1e-9) end endmodule
+
+//= specparam_a compile
+module m(p); inout p; electrical p; specparam x=2; analog V(p) <+ 1; endmodule
+
+//= net_types compile
+module m(p); inout p; electrical p; tri a; wand b; supply0 c; wor d; triand e; tri0 f; trireg g; analog V(p) <+ 1; endmodule
+
+//= flow_kw_m ok -x verilog-a
+//! solve
+module r(a); inout a; electrical a; real i; analog begin flow(a) <+ potential(a)*2; i=flow(a); `C("i",i,6,1e-9) end endmodule
+module m(p); inout p; electrical p; r #(.$mfactor(2)) u(p); analog begin V(p) <+ 3; `C("I",I(p),-12,1e-9) end endmodule
+
+//= oomr_flow_kw ok -x verilog-a
+//! solve
+module r(a,b); inout a,b; electrical a,b; branch (a,b) br; analog begin I(br) <+ 0; end endmodule
+module m(p); inout p; electrical p,q; r u(p,q); analog begin V(p) <+ 3; V(q)<+0; flow(u.br) <+ 1.5; `C("I",potential(u.a,u.b),3,1e-9) `C("f",I(p),-1.5,1e-9) end endmodule
+
+//= wide_x ok
+//! print none
+module m(p); inout p; electrical p; localparam [63:0] k=64'h1_0000_0000; analog begin `C("k",k/2.0,2147483648.0,0) end endmodule
+
+//= case_wide_lit compile -x verilog-a
+module m(p); inout p; electrical p; integer i; analog begin i = 40'hFF_0000_0001; end endmodule
+
+//= strparam_arr ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; parameter string s[0:1]='{"a","b"}; string t[0:1]; analog begin t='{"x","y"}; t[0]={t[1],s[1]}; `C("s",t[0]=="yb",1,0) end endmodule
+
+//= rej_specparam_va reject VA0207 -x verilog-a
+module m(p); inout p; electrical p; specparam x=2; analog V(p) <+ 1; endmodule
+
+//= empty_ports ok -x verilog-a
+//! print none
+module m(); electrical a; analog begin V(a) <+ 1; `C("a",1,1,0) end endmodule
+module n; endmodule
+
+//= empty_ports2 ok -x verilog-a
+//! solve
+module m; electrical a; analog begin V(a) <+ 1; `C("a",V(a),1,1e-9) end endmodule
+
+//= gen_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; electrical [0:1] a; reg [1:0] q; genvar i; initial q=0; for(i=0;i<2;i=i+1) begin : g always @(cross(V(a[i])-2,1)) q[i]=1; analog V(a[i]) <+ (i+1)*$abstime*1e9; end initial #1.5 begin `D("q0",q,2) #0.7 `D("q1",q,3) end initial #3 `D("q",q,3) analog V(p)<+0; endmodule
+
+//= gen_d2a ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; electrical [0:3] a; reg [3:0] q; genvar i; initial begin q=5; end for(i=0;i<4;i=i+1) begin : g analog V(a[i]) <+ q[i]; end analog V(p)<+0; analog begin if ($abstime>1n) begin `C("a0",V(a[0]),1,1e-9) `C("a1",V(a[1]),0,1e-9) `C("a2",V(a[2]),1,1e-9) end end endmodule
+
+//= gen_ev ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [1:0] ck; integer n; genvar i; initial begin n=0; ck=0; #2 ck[0]=1; #2 ck[1]=1; #1 ck=0; #1 ck=3; end real r[0:1]; for(i=0;i<2;i=i+1) begin : g integer c; analog begin @(posedge ck[i]) c=c+1; r[i]=c; end end analog begin V(p)<+0; if ($abstime>8n) begin `C("r0",r[0],2,0) `C("r1",r[1],2,0) end end endmodule
+
+//= gen_local ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; electrical [0:1] a; genvar i; for(i=0;i<2;i=i+1) begin : g reg d; initial begin d=0; #(2+i) d=1; end analog V(a[i]) <+ d ? 3 : 0; end analog begin V(p)<+0; if ($abstime>2.5n && $abstime<2.9n || $abstime==2.5n) begin `C("a0",V(a[0]),3,1e-9) `C("a1",V(a[1]),0,1e-9) end if ($abstime>4n) `C("a1b",V(a[1]),3,1e-9) end endmodule
+
+//= gen_if_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; parameter integer k=1; real x; if (k==1) initial #3 x=V(p); else initial #3 x=-1; initial #4 `D("x",x,3.0) analog V(p)<+$abstime*1e9; endmodule
+
+//= task_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; real g; task t; input real x; begin #1 g=x*V(p); end endtask function real f; input k; f=V(p)*k; endfunction initial begin #3 t(2.0); `D("g",g,8.0) `D("f",f(1),4.0) end analog V(p) <+ $abstime*1e9; endmodule
+
+//= kw_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; real g; initial begin #3 g=potential(p); `D("g",g,3.0) end always @(cross(potential(p)-5,1)) `D("t",$realtime>4.9&&$realtime<5.1,1) analog V(p) <+ $abstime*1e9; endmodule
+
+//= flow_probe ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; branch (p) b; real g; initial begin #3 g=I(b); `D("g",g,6.0) end analog begin V(p) <+ $abstime*1e9; I(b) <+ 2*V(p); end endmodule
+
+//= x_guard ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(p); inout p; electrical p; reg [3:0] d; integer k; initial #1 d=5; analog begin if (d[0]===1'bx) k=-1; else k=d; V(p)<+k; if ($abstime==0) `C("x",k,-1,0) if ($abstime>1.5n) `C("v",k,5,0) end endmodule
+
+//= x_use fail
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n,2n
+module m(p); inout p; electrical p; reg [3:0] d; integer k; initial #1 d=5; analog begin k=d; V(p)<+k; end endmodule
+
+//= sel_var ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [7:4] d; reg [0:3] e; integer i; real s; initial begin d=4'b1010; e=4'b1100; end analog begin s=0; for(i=4;i<8;i=i+1) s=s*10+d[i]; `C("d",s,101,0) s=0; for(i=0;i<4;i=i+1) s=s*10+e[i]; `C("e",s,1100,0) `C("cat",{d,e},172,0) `C("ps",d[5+:2],1,0) V(p)<+0; end endmodule
+
+//= ac_mixed ok
+`timescale 1ns/1ps
+//! analysis ac
+//! solve
+//! acdyn (p,p) f=1k re=0 im=6.283185307179586e-3
+module m(p); inout p; electrical p; reg d; initial d=1; analog begin I(p) <+ (d?1u:0)*ddt(V(p)) + V(p); `C("ac",analysis("ac"),1,1) end endmodule
+
+//= dig_finish_final ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; initial #4 $finish; analog begin V(p)<+0; @(final_step) `C("t",$abstime,4n,1.01n) end endmodule
+
+//= initial_order ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer a; real seen; analog initial a=7; initial begin seen=a; `D("a",seen,7.0) end analog V(p)<+a; endmodule
+
+//= wreal_d2a ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,4n,40)
+module m(p); inout p; electrical p; real r; wreal w; assign w=r; initial begin r=0; #1 r=0.25; #1 r=w+1; end analog begin V(p)<+transition(w,0,0.1n); if ($abstime>1.2n&&$abstime<1.9n) `C("1",V(p),0.25,1e-9) if($abstime>2.2n) `C("2",V(p),1.25,1e-9) end endmodule
+
+//= nba_order ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,4n,4)
+module m(p); inout p; electrical p; reg a,b; integer k; initial begin a=0;b=1; #1 a<=b; b<=a; end analog begin @(posedge a) k=b; V(p)<+0; if($abstime>2n) `C("k",k,0,0) end endmodule
+
+//= hand ok
+//! solve
+module cm(d,a); input d; output a; electrical d,a; analog V(a) <+ V(d)+1; endmodule
+module m(p); inout p; electrical p; electrical [0:3] w; electrical [2:0] n; cm c[2:0](.d(n),.a({w[1:2],w[0]})); analog begin V(p)<+0; V(n[2])<+2; V(n[1])<+1; V(n[0])<+0; `C("w1",V(w[1]),3,1e-9) `C("w2",V(w[2]),2,1e-9) `C("w0",V(w[0]),1,1e-9) end endmodule
+
+//= dig ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ d===1'b1 ? vh:0; endmodule
+module src(o); output [2:0] o; ddiscrete [2:0] o; reg [2:0] o; initial begin o=5; #5 o=2; end endmodule
+module m(p); inout p; electrical p; electrical [0:3] w; wire [2:0] n; src v(n); d2a c[2:0](.d(n),.a({w[1:2],w[0]})); analog begin V(p)<+0; if($abstime>1n&&$abstime<4.9n) begin `C("w1",V(w[1]),1,1e-9) `C("w2",V(w[2]),0,1e-9) `C("w0",V(w[0]),1,1e-9) end end endmodule
+
+//= rule ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; parameter real vh=1; analog V(a) <+ d===1'b1 ? vh:0; endmodule
+connectrules r; connect d2a; endconnectrules
+module src(o); output [2:0] o; ddiscrete [2:0] o; reg [2:0] o; initial begin o=5; #5 o=2; end endmodule
+module m(p); inout p; electrical p; electrical [0:3] w; src v({w[1:2],w[0]}); analog begin V(p)<+0; if($abstime>1n&&$abstime<4.9n) begin `C("w1",V(w[1]),1,1e-9) `C("w2",V(w[2]),0,1e-9) `C("w0",V(w[0]),1,1e-9) end end endmodule

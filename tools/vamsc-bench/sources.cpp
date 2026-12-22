@@ -125,7 +125,7 @@ std::string runSource(size_t points) {
          "  analog begin\n    I(in, x) <+ V(in, x) / r;\n    I(x, gnd) <+ ddt(c * V(x, gnd));\n    I(x, y) <+ V(x, y) / (2 * r);\n"
          "    vd = V(y, gnd);\n    q = 0;\n    for (k = 0; k < 8; k = k + 1) q = q + c * vd / (k + 1);\n"
          "    if (vd > 0.3) I(y, gnd) <+ is * (limexp(vd / $vt) - 1.0);\n    else I(y, gnd) <+ is * vd / $vt;\n"
-         "    I(y, gnd) <+ ddt(q);\n    V(z, gnd) <+ laplace_nd(vd, '{1}, '{1, 1n});\n    I(z, gnd) <+ slew(vd, 1e9, -1e9) * 1u;\n  end\nendmodule\n";
+         "    I(y, gnd) <+ ddt(q);\n    V(z, gnd) <+ laplace_nd(vd, '{1}, '{1, 1n});\n    I(in, gnd) <+ slew(vd, 1e9, -1e9) * 1u;\n  end\nendmodule\n";
 }
 
 std::string stagesSource(size_t n) {

@@ -119,6 +119,24 @@ bool SmallSignal::acSweep(double time) {
       for (size_t i = 0; i < N; ++i) out += "  x[" + unknowns[i].name + "] = (" + sci(re[i]) + ", " + sci(im[i]) + ")\n";
     }
     if (options.observer) options.observer->smallSignal(f, re, im);
+    for (const TbAcRow& a : tb.acsol) {
+      if (a.f != f) continue;
+      double got[2] = {0.0, 0.0};
+      for (const std::string* name : {&a.row, &a.col}) {
+        if (name->empty()) continue;
+        size_t k = 0;
+        while (k < N && unknowns[k].name != *name && !(unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == *name)) ++k;
+        if (k == N) return status = usage("line " + std::to_string(a.line) + ": `acsol " + a.head + "`: module `" + module + "` has no such unknown"), false;
+        double sign = name == &a.row ? 1.0 : -1.0;
+        got[0] += sign * re[k];
+        got[1] += sign * im[k];
+      }
+      double want[2] = {a.re, a.im};
+      double tol = a.tolGiven ? a.tol : 1e-9 * std::max(std::hypot(a.re, a.im), 1e-300);
+      for (int part = 0; part < 2; ++part)
+        out += "acsol " + a.head + " f=" + a.fText + (part ? " im" : " re") + " got=" + formatShortest(got[part]) + " want=" + formatShortest(want[part]) + " ok=" +
+               (std::fabs(got[part] - want[part]) <= tol ? "1" : "0") + "\n";
+    }
   }
   return true;
 }

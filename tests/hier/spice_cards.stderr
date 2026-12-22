@@ -1,0 +1,6 @@
+warning[VA1304]: SPICE netlist: line 4: the card `.OPTIONS` is not read
+
+warning[VA1304]: SPICE netlist: line 5: the card `R9` is outside a subcircuit and is not read: the netlist gives definitions
+
+warning[VA1304]: SPICE netlist line 3: the model `DM` gives `ISR`, which `diode` has no parameter for: it is ignored
+

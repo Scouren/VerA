@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <functional>
 #include <unordered_map>
 
 #include "vams/base/arena.h"
@@ -719,6 +720,121 @@ struct Lowering {
     }
   }
 
+  // What each variable and each flow source is computed from, without regard to the order of
+  // the statements: node v < vars.size() is a variable, vars.size() + u is `uses[u]`, the
+  // rest stand for conditions and for calls that assign their arguments.
+  struct FlowCycles {
+    const Lowering& l;
+    std::vector<std::vector<uint32_t>> edges;
+    std::vector<uint32_t> stack;
+    std::vector<uint8_t> seen;
+    std::function<uint32_t(uint32_t)> useOf;   // a Flow expression's flow source, or kNone32
+
+    uint32_t node() {
+      edges.emplace_back();
+      return static_cast<uint32_t>(edges.size() - 1);
+    }
+    void reads(HExprId e, uint32_t from) {
+      if (!e.valid()) return;
+      const HModule& h = l.h;
+      HOp op = h.op(e);
+      switch (op) {
+        case HOp::Flow:
+          if (uint32_t u = useOf(e.v); u != kNone32) edges[from].push_back(static_cast<uint32_t>(h.vars.size()) + u);
+          return;
+        case HOp::VarRef: edges[from].push_back(h.a(e)); return;
+        case HOp::VarIndex:
+          edges[from].push_back(h.a(e));
+          reads(HExprId(h.b(e)), from);
+          return;
+        case HOp::Call:
+        case HOp::UserCall: {
+          uint32_t call = node();
+          edges[from].push_back(call);
+          const uint32_t n = h.extra[h.b(e)];
+          for (uint32_t i = 0; i < n; ++i) reads(HExprId(h.extra[h.b(e) + 1 + i]), call);
+          auto assigned = [&](HExprId actual) {
+            if (actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) edges[h.a(actual)].push_back(call);
+          };
+          if (op == HOp::Call) {
+            for (uint32_t i = 0; i < n; ++i)
+              if (ArgKind kind = builtinArgKind(static_cast<Builtin>(h.a(e)), i); isOutput(kind) || kind == ArgKind::Seed) assigned(HExprId(h.extra[h.b(e) + 1 + i]));
+          } else {
+            uint32_t cell = 0;
+            for (const auto& arg : h.functions[h.a(e)].args)
+              for (uint32_t k = 0; k < h.vars[arg.var].count; ++k, ++cell)
+                if (arg.dir != PortDir::Input) assigned(HExprId(h.extra[h.b(e) + 1 + cell]));
+          }
+          return;
+        }
+        case HOp::Select:
+          reads(HExprId(h.a(e)), from);
+          reads(HExprId(h.extra[h.b(e)]), from);
+          reads(HExprId(h.extra[h.b(e) + 1]), from);
+          return;
+        default:
+          if (info(op).shape == HShape::Unary || info(op).shape == HShape::Binary) reads(HExprId(h.a(e)), from);
+          if (info(op).shape == HShape::Binary) reads(HExprId(h.b(e)), from);
+      }
+    }
+    void statement(HStmtId s, uint32_t control) {
+      const HModule& h = l.h;
+      uint32_t a = h.stmts.at<HModule::SA>(s.v), b = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
+      auto assign = [&](uint32_t to) {
+        if (control != kNone32) edges[to].push_back(control);
+        reads(HExprId(b), to);
+      };
+      auto condition = [&] {
+        uint32_t n = node();
+        if (control != kNone32) edges[n].push_back(control);
+        reads(HExprId(a), n);
+        return n;
+      };
+      switch (h.stmts.at<HModule::SKind>(s.v)) {
+        case HStmtKind::Block:
+          for (uint32_t i = 0; i < h.extra[a]; ++i) statement(HStmtId(h.extra[a + 1 + i]), control);
+          break;
+        case HStmtKind::Assign: assign(a); break;
+        case HStmtKind::AssignIndex:
+          assign(a);
+          reads(HExprId(c), a);
+          break;
+        case HStmtKind::Contribute: {
+          uint32_t u = h.op(HExprId(a)) == HOp::Flow && c != 1 ? useOf(a) : kNone32;
+          assign(u == kNone32 ? node() : static_cast<uint32_t>(h.vars.size()) + u);
+          break;
+        }
+        case HStmtKind::If: {
+          uint32_t n = condition();
+          statement(HStmtId(b), n);
+          if (c != kNone32) statement(HStmtId(c), n);
+          break;
+        }
+        case HStmtKind::While:
+        case HStmtKind::Event: statement(HStmtId(b), condition()); break;
+        case HStmtKind::SysTask: {
+          uint32_t n = node();
+          for (uint32_t i = 0; i < h.extra[b]; ++i) reads(HExprId(h.extra[b + 1 + i]), n);
+          break;
+        }
+        default: break;
+      }
+    }
+    bool reachesItself(uint32_t start) {
+      seen.assign(edges.size(), 0);
+      stack.assign(1, start);
+      while (!stack.empty()) {
+        uint32_t n = stack.back();
+        stack.pop_back();
+        for (uint32_t t : edges[n]) {
+          if (t == start) return true;
+          if (!seen[t]) seen[t] = 1, stack.push_back(t);
+        }
+      }
+      return false;
+    }
+  };
+
   // Which branches have their flow as an unknown of the system (AmirModule::flows): the
   // ones the module contributes a potential to, the ones whose flow it reads without
   // contributing to them (a short circuit, LRM 5.4.2), and flow sources whose
@@ -843,6 +959,18 @@ struct Lowering {
       if (h.op(target) != HOp::Flow) continue;
       Use& u = use(target);
       if (readsFlowOf(HExprId(h.stmts.at<HModule::SB>(s)), u.pos, u.neg)) u.implicit = true;
+    }
+    if (std::ranges::any_of(uses, [](const Use& u) { return u.probed && u.flow && !u.potential; })) {
+      // ... and those whose contributions read it by way of others: through variables, and
+      // through other flow sources (`I(b1) <+ g*V(b1) - k*I(b2); I(b2) <+ h*V(b2) - k*I(b1);`).
+      FlowCycles g{*this, {}, {}, {}, [&](uint32_t e) {
+                     const Use& u = use(HExprId(e));
+                     return u.flow && !u.potential ? static_cast<uint32_t>(&u - uses.data()) : kNone32;
+                   }};
+      g.edges.resize(h.vars.size() + uses.size());
+      for (const HProcess& p : h.processes) g.statement(p.body, kNone32);
+      for (uint32_t i = 0; i < uses.size(); ++i)
+        if (uses[i].probed && uses[i].flow && !uses[i].potential && !uses[i].implicit) uses[i].implicit = g.reachesItself(static_cast<uint32_t>(h.vars.size()) + i);
     }
     // Port branches (LRM 5.4.3): one flow unknown per port read with I(<p>).
     portFlow.assign(h.nets.size(), kNone32);

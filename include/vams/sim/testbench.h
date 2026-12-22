@@ -38,7 +38,8 @@ struct TbParam {
 enum class TbPrint : uint8_t { Residual, None };
 // `acdyn (row,col) f= re= im= [tol=]`: the frequency-dependent part of the small-signal
 // admittance d residual[row] / d x[col] at f (what ddt, idt, absdelay, laplace and zi add to
-// the static linearization). `acstim (row,col) [name=] [mag=] [phase=]`: an ac_stim source on
+// the static linearization). `acsol (x[,y]) f= re= im= [tol=]`: the small-signal solution
+// x (or x - y) at f; it implies `frequencies f` (ours, not VerA's). `acstim (row,col) [name=] [mag=] [phase=]`: an ac_stim source on
 // the branch (row, col): its phasor enters the residual of row, and leaves that of col.
 struct TbAcRow {
   std::string row, col, head, text, name = "ac", fText;
@@ -67,7 +68,7 @@ struct Testbench {
   // `//! frequencies f1, f2, ...` with `analysis ac`: after each operating point (solved as
   // the ac analysis's operating point, ac_stim 0) the small-signal solution at each frequency.
   std::vector<double> frequencies;
-  std::vector<TbAcRow> acdyn, acstim;
+  std::vector<TbAcRow> acdyn, acstim, acsol;
   std::vector<TbNoise> noise;
   // `//! abstol NAME = v, ...`: the tolerance the device publishes for an unknown (LRM
   // 3.6.1.2) or a ddt() output `ddt$k` (4.5.3); one `abstol[NAME]` verdict each.

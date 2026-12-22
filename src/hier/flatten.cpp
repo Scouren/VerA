@@ -3502,11 +3502,7 @@ void resolveSpiceNames(Compilation& c, const SpiceNames& names, TokenValues& val
     std::string low = name;
     for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (auto u = names.unsupportedModels.find(low); u != names.unsupportedModels.end() && !exact.count(name)) {
-      c.diags.report(DiagId::HierRule, DiagSpan::token(tok)).arg("`" + low + "` is a SPICE `.MODEL` of type `" + u->second + "`, which has no Table E.1 primitive or module (LRM E.2.2.1)");
-      continue;
-    }
-    if (auto b = names.behaviourless.find(low); b != names.behaviourless.end() && !exact.count(name)) {
-      c.diags.report(DiagId::HierRule, DiagSpan::token(tok)).arg("the SPICE model `" + low + "` is a card of Table E.1's `" + b->second + "`, which has no behaviour (LRM E.2)");
+      c.diags.report(DiagId::HierRule, DiagSpan::token(tok)).arg("`" + low + "` is a SPICE `.MODEL` of type `" + u->second + "`, which no primitive or module implements (LRM E.2; level 1 of the semiconductors is built in)");
       continue;
     }
     if (exact.count(name) || !names.spice.count(low) || name == low) continue;

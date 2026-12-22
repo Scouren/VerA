@@ -727,7 +727,7 @@ std::optional<std::string> constantText(const AmirModule& m, uint32_t cell) {
 uint32_t limitKind(std::string_view f) {
   if (f == "pnjlim") return VAMS_LIM_PNJLIM;
   if (f == "fetlim") return VAMS_LIM_FETLIM;
-  if (f == "limvds") return VAMS_LIM_LIMVDS;
+  if (f == "vdslim" || f == "limvds") return VAMS_LIM_LIMVDS;   // LRM Table E.2 names it vdslim, SPICE limvds
   if (f == "limitlog") return VAMS_LIM_LIMITLOG;
   return VAMS_LIM_NONE;
 }

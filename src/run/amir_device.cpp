@@ -33,6 +33,8 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     u.name = u.pos = netName(n);
     InternId d = discipline(n);
     u.abstol = natureAbstol(d.valid() ? c_.pool.discipline(d).potential : InternId(), 1e-6);
+    // A flow-only signal-flow net (LRM 3.6.2.2) has no potential and no balance of flows: nothing to solve.
+    if (d.valid() && !c_.pool.discipline(d).potential.valid() && c_.pool.discipline(d).flow.valid()) u.abstol = INFINITY;
     if (n < hir_.nets.size() && hir_.nets[n].hasNodeset) {   // LRM 3.6.3.2
       u.hasNodeset = true;
       u.nodeset = hir_.nets[n].nodeset;

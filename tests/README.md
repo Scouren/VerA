@@ -84,6 +84,7 @@ A `cases` file holds many programs. The lines before the first `//=` line are pu
 each of them (not with `alone`):
 
     //= NAME ok [vamsc options]        runs, prints `ok=1` and never `ok=0` (macros `C, `D)
+    //= NAME run                       as ok, through --run only (a twin takes the compiled routes)
     //= NAME fail                      the run finds an error
     //= NAME compile                   no error
     //= NAME reject VA0625             the compiler reports this code

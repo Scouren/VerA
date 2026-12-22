@@ -39,7 +39,7 @@ struct DeviceUnknown {
   } kind = Potential;
   std::string name;       // as printed: "a", "I(a,b)"
   std::string pos, neg;   // net names; neg is empty for a branch to ground, and for a potential
-  double abstol = 0.0;    // absolute tolerance of the unknown (its nature's abstol)
+  double abstol = 0.0;    // absolute tolerance of the unknown (its nature's abstol); infinite: a net without a potential (no equation)
   bool hasNodeset = false;
   double nodeset = 0.0;   // where Newton's method starts from, if hasNodeset (else 0)
 };

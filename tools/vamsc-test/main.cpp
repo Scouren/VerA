@@ -1363,6 +1363,7 @@ Outcome runIncremental(const fs::path& path) {
 // ---- many small programs in one file (tests/lrm/) ------------------------------------------------
 // `//= NAME ok|fail|compile|reject CODE [arguments]` starts a program; what precedes the first one
 // is put before each of them (not with `alone` as the first argument).
+//   run      as ok, but not through the compiled routes (a twin of a program that is)
 //   ok       --run ends with status 0, prints `ok=1` and never `ok=0` (the program checks itself)
 //   fail     --run ends with an error the run finds
 //   compile  no error
@@ -1410,9 +1411,14 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
   const fs::path dir = fs::temp_directory_path() / std::format("vamsc-cases-{}", getpid());
   fs::create_directories(dir);
   for (const Case& c : cases) {
-    const std::string name = c.head[0], kind = c.head.size() > 1 ? c.head[1] : "";
+    std::string name = c.head[0], kind = c.head.size() > 1 ? c.head[1] : "";
+    if (kind == "run") {
+      if (route != "run") continue;
+      kind = "ok";
+    }
     const bool runs = kind == "ok" || kind == "fail";
     if ((!only.empty() && name.find(only) == std::string::npos) || (route != "run" && !runs)) continue;
+    if (route == "osdi" && c.text.find("//! acsol") != std::string::npos) continue;   // OSDI has no small-signal sources: every solution is 0
     const fs::path file = dir / (name + path.extension().string());
     const size_t at = kind == "reject" ? 3 : 2;
     const bool alone = c.head.size() > at && c.head[at] == "alone";

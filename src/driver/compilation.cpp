@@ -184,7 +184,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       std::string_view line = text.substr(at, end - at);
       at = end + 1;
       if (!line.starts_with("//!")) continue;
-      for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim"})
+      for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim", "acsol"})
         if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
     }
   }

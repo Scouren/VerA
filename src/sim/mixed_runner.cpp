@@ -236,10 +236,10 @@ struct Mixed {
       goodNorm = residualNorm(r, freeIdx);
       std::vector<double> a(n * n), b(n);
       for (size_t i = 0; i < n; ++i) {
-        b[i] = -r.residual[freeIdx[i]];
+        b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
         for (size_t j = 0; j < n; ++j) a[i * n + j] = r.jacobian[freeIdx[i] * nU + freeIdx[j]];
       }
-      solveDense(a, b, n);
+      const Contradiction left = solveDense(a, b, n);
       bool converged = true;
       size_t worst = 0;
       double worstRatio = 0.0;
@@ -252,6 +252,14 @@ struct Mixed {
       }
       for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];
       if (converged && !r.limited && !r.vetoed) {
+        double size = 0.0;
+        for (double v : x) size = std::max(size, std::fabs(v));
+        if (left.significant(size)) {
+          out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
+                 "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
+          status = kRunFailed;
+          return false;
+        }
         evalAt(pi, r);
         if (!checkEval(r)) return false;
         if (!r.vetoed) return true;

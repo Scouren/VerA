@@ -238,16 +238,23 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       if (!parseList(rest, tb.frequencies, why)) return fail("`frequencies`: " + why);
       for (double f : tb.frequencies)
         if (!std::isfinite(f) || f < 0) return fail("`frequencies`: a frequency is finite and not negative");
-    } else if (kw == "acdyn" || kw == "acstim") {
-      // acdyn (row,col) f=F re=R im=I [tol=T];  acstim (row,col) [name=N] [mag=M] [phase=P]
+    } else if (kw == "acdyn" || kw == "acstim" || kw == "acsol") {
+      // acsol (x[,y]) f=F re=R im=I [tol=T];  acdyn (row,col) f=F re=R im=I [tol=T];  acstim (row,col) [name=N] [mag=M] [phase=P]
       TbAcRow a;
       a.line = lineNo;
       a.text = std::string(rest);
       if (!rest.starts_with("(")) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
-      size_t close = rest.find(')'), comma = rest.find(',');
+      size_t close = std::string_view::npos, comma = std::string_view::npos;   // names may hold both: `(I(a,b))`
+      int depth = 0;
+      for (size_t i = 0; i < rest.size() && close == std::string_view::npos; ++i) {
+        if (rest[i] == '(') ++depth;
+        else if (rest[i] == ')' && --depth == 0) close = i;
+        else if (rest[i] == ',' && depth == 1 && comma == std::string_view::npos) comma = i;
+      }
+      if (kw == "acsol" && comma == std::string_view::npos) comma = close;
       if (close == std::string_view::npos || comma == std::string_view::npos || comma > close) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
       a.row = std::string(trim(rest.substr(1, comma - 1)));
-      a.col = std::string(trim(rest.substr(comma + 1, close - comma - 1)));
+      if (comma < close) a.col = std::string(trim(rest.substr(comma + 1, close - comma - 1)));
       a.head = std::string(rest.substr(0, close + 1));
       bool f = false, re = false, im = false;
       std::string_view tail = trim(rest.substr(close + 1));
@@ -272,9 +279,9 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
         else if (key == "phase") a.phase = v;
         else return fail("`" + std::string(kw) + "`: unknown key `" + std::string(key) + "`");
       }
-      if (kw == "acdyn") {
-        if (!f || !re || !im) return fail("`acdyn`: expected f=, re= and im=");
-        tb.acdyn.push_back(std::move(a));
+      if (kw != "acstim") {
+        if (!f || !re || !im) return fail("`" + std::string(kw) + "`: expected f=, re= and im=");
+        (kw == "acdyn" ? tb.acdyn : tb.acsol).push_back(std::move(a));
       } else {
         tb.acstim.push_back(std::move(a));
       }
@@ -365,6 +372,9 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
       return fail("unknown directive `//! " + std::string(kw) + "`");
     }
   }
+  for (const TbAcRow& a : tb.acsol)
+    if (std::ranges::find(tb.frequencies, a.f) == tb.frequencies.end()) tb.frequencies.push_back(a.f);
+  if (!tb.acsol.empty() && !(tb.analysisSet && tb.analysis == AnalysisKind::Ac && tb.solve)) return fail("`acsol` needs `analysis ac` and `solve`");
   return tb;
 }
 

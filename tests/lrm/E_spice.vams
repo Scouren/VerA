@@ -1,0 +1,332 @@
+//@ check: cases
+// SPICE compatibility (LRM Annex E): netlists, primitives in circuits, noise. Every expected value
+// follows from the element's equation, never from a run. (The devices' equations one by one:
+// E_spice_devices.vams.)
+`include "disciplines.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= rlc_op ok -x verilog-a
+// Without IC a capacitor is open and an inductor a short at the operating point.
+//! solve
+//! print none
+module m(p); inout p; electrical p, a, b, c; inductor #(.l(1m)) l1(a,b); capacitor #(.c(1u)) c1(b,p); resistor #(.r(3)) r1(b,c); resistor #(.r(1)) r2(c,p); capacitor #(.c(1u)) c2(c,a);
+analog begin V(p)<+0; V(a)<+8; `C("b",V(b),8,1e-9) `C("c",V(c),2,1e-9) `C("i",I(a),-2,1e-9) end endmodule
+
+//= rlc_ic ok -x verilog-a
+// With IC the value at the start of the transient (Table E.1).
+//! analysis tran
+//! time 0, 1m, 2m
+//! solve
+//! print none
+module m(p); inout p; electrical p, a, b; inductor #(.l(1),.ic(0.25)) l1(a,p); capacitor #(.c(1m),.ic(-1)) c1(b,p);
+analog begin V(p)<+0; V(a)<+3; I(b)<+ -2; `C("i",I(a),-(0.25+3*$abstime),1e-9) `C("v",V(b),-1+2000*$abstime,1e-9) end endmodule
+
+//= src_dc_value ok
+// A source's DC value is given, or its time function at t = 0.
+//! solve
+//! print none
+//! spice .SUBCKT S A B C D E F G
+//! spice V1 A 0 PULSE(1 5 1N)
+//! spice V2 B 0 DC 2 PULSE(1 5 1N)
+//! spice V3 C 0 SIN(3 2 1K 0 0 30)
+//! spice V4 D 0 PWL(0 7 1 8)
+//! spice V5 E 0 EXP(4 5)
+//! spice V6 F 0 6 AC 1
+//! spice I7 0 G SFFM(9 1 1K 2 100)
+//! spice R7 G 0 1
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c,d,e,f,g; s x(a,b,c,d,e,f,g); analog begin V(p)<+0;
+`C("pulse",V(a),1,1e-12) `C("dc",V(b),2,1e-12) `C("sin",V(c),4,1e-12) `C("pwl",V(d),7,1e-12) `C("exp",V(e),4,1e-12) `C("6",V(f),6,1e-12) `C("sffm",V(g),9,1e-9) end endmodule
+
+//= src_time ok
+//! analysis tran
+//! solve
+//! print none
+//! time @lin(0,10m,40)
+//! spice .PARAM VHI=5 W={2*1M}
+//! spice .SUBCKT S A B C D E F
+//! spice V1 A 0 PULSE(1 {VHI} 1M 0.5M 1M {W} 6M)
+//! spice V2 B 0 PULSE(1 5 1M 0.5M)
+//! spice V3 C 0 SIN(1 2 100 2M 30 45)
+//! spice V4 D 0 PWL(1M 0 2M 4 4M -2)
+//! spice V5 E 0 EXP(1 4 2M 1M 5M 0.5M)
+//! spice V6 F 0 SFFM(0.5 1 200 3 50)
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c,d,e,f; s x(a,b,c,d,e,f); real t, u, y; analog begin V(p)<+0; t = $abstime;
+u = t < 1m ? -1 : (t < 7m - 1n ? t - 1m : t - 7m); y = u < 0 ? 1 : (u < 0.5m ? 1 + 8000*u : (u < 2.5m ? 5 : (u < 3.5m ? 5 - 4000*(u-2.5m) : 1))); `C("pulse",V(a),y,1e-6)
+y = t < 1m ? 1 : (t < 1.5m ? 1 + 8000*(t-1m) : 5); `C("step",V(b),y,1e-9)
+u = t < 2m ? 0 : t - 2m; `C("sin",V(c),1 + 2*exp(-30*u)*sin(200*3.14159265358979*u + 0.785398163397448),1e-9)
+y = t < 1m ? 0 : (t < 2m ? 4000*(t-1m) : (t < 4m ? 4 - 3000*(t-2m) : -2)); `C("pwl",V(d),y,1e-9)
+y = 1 + (t > 2m ? 3*(1-exp((2m-t)/1m)) : 0) - (t > 5m ? 3*(1-exp((5m-t)/0.5m)) : 0); `C("exp",V(e),y,1e-9)
+`C("sffm",V(f),0.5 + sin(400*3.14159265358979*t + 3*sin(100*3.14159265358979*t)),1e-9) end endmodule
+
+//= src_ac ok
+//! analysis ac
+//! solve
+//! print none
+//! acsol (a) f=1k re=1.7320508075688774 im=1
+//! acsol (b) f=1k re=1 im=0
+//! acsol (c) f=1k re=0 im=0
+//! spice .SUBCKT S A B C
+//! spice V1 A 0 DC 1 AC 2 30
+//! spice V2 B 0 AC 1 SIN(0 5 1K)
+//! spice V3 C 0 SIN(0 5 1K)
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c; s x(a,b,c); analog begin V(p)<+0; `C("a",V(a),1,1e-12) end endmodule
+
+//= bsource ok
+//! solve
+//! print none
+//! spice .SUBCKT S A B C D E F PARAMS: K=2
+//! spice VS A 0 3
+//! spice RS A 0 {K*1K}
+//! spice B1 B 0 V=V(A)^2 + K*I(VS)*1K
+//! spice B2 0 C I = {V(A, B) * 1M + LOG10(100) + MAX(1,2MEG*1U)}
+//! spice RC C 0 10
+//! spice E1 D 0 VALUE={V(A)*V(C)}
+//! spice G1 0 E VALUE = {ABS(-V(A))}
+//! spice RE E 0 1
+//! spice F1 0 F VS 2
+//! spice RF F 0 1K
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c,d,e,f; s #(.k(2)) x(a,b,c,d,e,f); analog begin V(p)<+0;
+// I(VS) = -3/2k = -1.5m; B1: 9 + 2*(-1.5) = 6; B2: (3 - 6)*1m + 2 + 2 = 3.997 into 10 ohm; E1: 3*39.97; F1: -3m into 1k
+`C("b",V(b),6,1e-9) `C("c",V(c),39.97,1e-9) `C("d",V(d),119.91,1e-8) `C("e",V(e),3,1e-9) `C("f",V(f),-3,1e-9) end endmodule
+
+//= k_open ok
+// L1 = 2, L2 = 8, k = 0.5: M = 2. A ramp in L1, L2 (almost) open: v1 = L1, v2 = M; the third winding is not coupled.
+//! analysis tran
+//! solve
+//! print none
+//! time 0, 1, 2, 3
+//! spice .SUBCKT T A B C
+//! spice L1 A 0 2
+//! spice L2 B 0 {4*2}
+//! spice L3 C 0 1
+//! spice K12 L1 L2 0.5
+//! spice R2 B 0 1T
+//! spice R3 C 0 1
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c; t x(a,b,c); analog begin V(p)<+0; I(a)<+ -$abstime; if ($abstime > 0) begin `C("v1",V(a),2,1e-6) `C("v2",V(b),2,1e-6) end `C("v3",V(c),0,1e-9) end endmodule
+
+//= k_ic ok
+// Shorted secondary, primary at 1 V, IC on both: flux1 = 2*0.5 + 2*(-0.25) + t, flux2 stays 8*(-0.25) + 2*0.5.
+// i1 = (8*flux1 - 2*flux2)/(16 - 4), i2 = (2*flux2 - 2*flux1)/12
+//! analysis tran
+//! solve
+//! print none
+//! time 0, 1, 2
+//! spice .SUBCKT T A B
+//! spice L1 A 0 2 IC=0.5
+//! spice L2 B 0 8 IC=-0.25
+//! spice K12 L1 L2 0.5
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b; t x(a,b); analog begin V(p)<+0; V(a)<+1; V(b)<+0; `C("i1",-I(a),(8*(0.5+$abstime)+2)/12,1e-9) `C("i2",-I(b),(-2-2*(0.5+$abstime))/12,1e-9) end endmodule
+
+//= k_ac ok
+//! analysis ac
+//! solve
+//! print none
+//! acsol (a) f=2000000.0 re=0.4671672240676905 im=0.2630753509442647
+//! acsol (b) f=2000000.0 re=0.8985668427506535 im=0.3019014273894313
+//! spice .SUBCKT T A B
+//! spice L1 A 0 1U
+//! spice L2 B 0 4U
+//! spice K12 L1 L2 0.9
+//! spice .ENDS
+module m(p); inout p; electrical p,s,a,b; t x(a,b); resistor #(.r(10)) r1(s,a); resistor #(.r(50)) r2(b,p); analog begin V(p)<+0; V(s)<+ac_stim("ac",1); `C("dc",V(b),0,1e-12) end endmodule
+
+//= k_ac_ic ok
+//! analysis ac
+//! solve
+//! print none
+//! acsol (a) f=2000000.0 re=0.4671672240676905 im=0.2630753509442647
+//! acsol (b) f=2000000.0 re=0.8985668427506535 im=0.3019014273894313
+//! spice .SUBCKT T A B
+//! spice L1 A 0 1U IC=1
+//! spice L2 B 0 4U
+//! spice K12 L1 L2 0.9
+//! spice .ENDS
+module m(p); inout p; electrical p,s,a,b; t x(a,b); resistor #(.r(10)) r1(s,a); resistor #(.r(50)) r2(b,p); analog begin V(p)<+0; V(s)<+ac_stim("ac",1); `C("dc",V(b),0,1e-12) end endmodule
+
+//= tl_step ok
+// 50 ohm source and line, open end: the near end at half until 2*td, the far end the whole step from td on.
+//! analysis tran
+//! solve
+//! print none
+//! time @lin(0,8n,80)
+module m(p); inout p; electrical p,s,a,b,c; resistor #(.r(50)) rs(s,a); tline #(.z0(50),.td(2n)) t(a,p,b,p); tline #(.z0(75),.f(1G),.nl(1.0)) t2(s,p,c,p); resistor #(.r(75)) rc(c,p); analog begin V(p)<+0; V(s)<+($abstime > 0.05n ? 2 : 0);
+if ($abstime == 1n || $abstime == 3n) `C("near1",V(a),1,1e-6) if ($abstime == 5n) `C("near2",V(a),2,1e-6) if ($abstime == 1n || $abstime == 1.5n) `C("far1",V(b),0,1e-6) if ($abstime >= 2.4n) `C("far2",V(b),2,1e-6)
+if ($abstime == 0.8n) `C("f0",V(c),0,1e-6) if ($abstime >= 1.4n) `C("f1",V(c),2,1e-6) end endmodule
+
+//= tl_dc ok
+// At DC the line is a connection (also with neither TD nor F: no delay).
+//! solve
+//! print none
+//! spice .SUBCKT T A B C
+//! spice T1 A 0 B 0 Z0=50 TD=1N
+//! spice T2 A 0 C 0 Z0=50 F=1MEG
+//! spice .ENDS
+module m(p); inout p; electrical p,a,b,c,d; t x(a,b,c); resistor #(.r(1)) r1(b,p); resistor #(.r(2)) r2(c,p); tline t3(a,p,d,p); resistor #(.r(4)) r3(d,p); analog begin V(p)<+0; V(a)<+8; `C("b",V(b),8,1e-6) `C("c",V(c),8,1e-6) `C("i",I(a),-14,1e-6) end endmodule
+
+//= tl_ac ok -x verilog-a
+//! analysis ac
+//! solve
+//! print none
+//! acsol (a) f=300000000.0 re=0.5424798789839205 im=0.10459169936800726 tol=1e-9
+//! acsol (b) f=300000000.0 re=-0.36658073618115034 im=-0.902575597432249 tol=1e-9
+//! acsol (a) f=1100000000.0 re=0.7242432370194664 im=-0.13033779864978276 tol=1e-9
+//! acsol (b) f=1100000000.0 re=0.7391463585350876 im=-0.42961701111683137 tol=1e-9
+module m(p); inout p; electrical p,s,a,b; tline #(.z0(50),.td(1n)) x(a,p,b,p); resistor #(.r(25)) r1(s,a); resistor #(.r(100)) r2(b,p); analog begin V(p)<+0; V(s)<+1+ac_stim("ac",1); `C("dc",V(b),0.8,1e-9) end endmodule
+
+//= osc_e222 ok
+// The oscillator of E.2.2.2. A transient starts from the initial conditions (IC=1 of C1, the others 0): C1 = 1p from
+// VCC, C2 and C3 in series from OUT to ground share their charge, V(OUT) = 1p*(5 - 1)/(1p + C2*C3/(C2 + C3)).
+//! analysis tran
+//! solve
+//! print none
+//! spice .MODEL VERTNPN NPN BF=80 IS=1E-18 RB=100 VAF=50
+//! spice + CJE=3PF CJC=2PF CJS=2PF TF=0.3NS TR=6NS
+//! spice .SUBCKT ECPOSC (OUT GND)
+//! spice VA VCC GND 5
+//! spice IEE E GND 1MA
+//! spice Q1 VCC B1 E VCC VERTNPN
+//! spice Q2 OUT B2 E OUT VERTNPN
+//! spice L1 VCC OUT 1UH
+//! spice C1 VCC OUT 1P IC=1
+//! spice C2 OUT B1 272.7PF
+//! spice C3 B1 GND 3NF
+//! spice R1 B1 GND 10K
+//! spice C4 B2 GND 3NF
+//! spice R2 B2 GND 10K
+//! spice .ENDS ECPOSC
+module osc(gnd); inout gnd; electrical gnd, out; ecpOsc Osc1(out, gnd); real c23;
+analog begin V(gnd) <+ 0; c23 = 272.7p*3n/3.2727n; `C("out",V(out),4p/(1p+c23),1e-9) `C("b1",V(Osc1.b1),V(out)*c23/3n,1e-9) `C("b2",V(Osc1.b2),0,1e-9) `C("l1",I(Osc1.l1.p,Osc1.l1.n),0,1e-9) end endmodule
+
+//= osc_dc ok
+// The same at DC (.OP): the initial condition does not count. OUT is at VCC through L1; the bases draw 1 mA/(BF + 1) together.
+//! solve
+//! print none
+//! spice .MODEL VERTNPN NPN BF=80 IS=1E-18 RB=100
+//! spice .SUBCKT ECPOSC (OUT GND)
+//! spice VA VCC GND 5
+//! spice IEE E GND 1MA
+//! spice Q1 VCC B1 E VCC VERTNPN
+//! spice Q2 OUT B2 E OUT VERTNPN
+//! spice L1 VCC OUT 1UH
+//! spice C1 VCC OUT 1P IC=1
+//! spice C2 OUT B1 272.7PF
+//! spice C3 B1 GND 3NF
+//! spice R1 B1 GND 10K
+//! spice C4 B2 GND 3NF
+//! spice R2 B2 GND 10K
+//! spice .ENDS ECPOSC
+module osc(gnd); inout gnd; electrical gnd, out; ecpOsc Osc1(out, gnd);
+analog begin V(gnd) <+ 0; `C("out",V(out),5,1e-9) `C("bases",V(Osc1.b1)+V(Osc1.b2),-10k*1m/81,1e-6) end endmodule
+
+//= tank ok -x verilog-a
+// E.2.2.3 writes the tank in Verilog-A: the initial condition of c1 is that of l1 too (0).
+//! analysis tran
+//! solve
+//! print none
+//! time @lin(0,1m,4000)
+module m(p); inout p; electrical p,a; inductor #(.l(1m)) l1(a,p); capacitor #(1u,1) c1(a,p);
+analog begin V(p)<+0; `C("v",V(a),cos($abstime*31622.7766016838),2e-1) if ($abstime == 0) `C("v0",V(a),1,1e-9) end endmodule
+
+//= bjt_pair ok
+// E.2.2.1: a card instantiated by order and by name, s left out: ground.
+//! solve
+//! print none
+//! spice .MODEL VERTNPN NPN BF=80 IS=1E-18
+//! spice .MODEL VP PNP BF=50 IS=1E-18
+module m(p); inout p; electrical p,c1,b1,b2,c2,c3; vertNPN Q1(c1,b1,p); vertNPN #(.area(3)) Q2(.c(c2),.b(b2),.e(p)); vp Q3(c3,b1,c1); real vt;
+analog begin V(p)<+0; V(c1)<+1.5; V(c2)<+2; V(c3)<+0; V(b1)<+0.75; V(b2)<+0.75; vt=$vt; `C("ic2",-I(c2),3e-18*exp(0.75/vt),1e-11) `C("ic3",I(c3),1e-18*exp(0.75/vt),1e-11) `C("ib2",-I(b2),3e-18*exp(0.75/vt)/80,1e-11) end endmodule
+
+//= cards_all ok
+// A card of every semiconductor type, as D Q M J Z cards of a subcircuit, with areas, M= and aliases.
+//! solve
+//! print none
+//! temp 300.15
+//! spice .MODEL DD D IS=1E-12 N=2
+//! spice .MODEL QP PNP IS=1E-16 BF=50 VA=20
+//! spice .MODEL MN NMOS LEVEL=1 VT0=1 KP=1E-4 LAMBDA=0.1
+//! spice .MODEL MP PMOS VTO=-1 KP=5E-5
+//! spice .MODEL JN NJF VTO=-1 BETA=1M
+//! spice .MODEL JP PJF VTO=-1 BETA=1M
+//! spice .MODEL ZN NMF VTO=-1 BETA=1M B=0.5 ALPHA=3
+//! spice .SUBCKT S D1 D2 D3 D4 D5 D6 D7 G GN
+//! spice DX D1 0 DD 3
+//! spice Q1 D2 GN 0 QP
+//! spice M1 D3 G 0 0 MN W=10U L=2U M=2
+//! spice M2 D4 GN 0 0 MP W=10U L=2U
+//! spice J1 D5 0 0 JN 2
+//! spice J2 D6 0 0 JP AREA=3
+//! spice Z1 D7 0 0 ZN 4
+//! spice .ENDS
+module m(p); inout p; electrical p,d1,d2,d3,d4,d5,d6,d7,g,gn; s x(d1,d2,d3,d4,d5,d6,d7,g,gn); real vt;
+analog begin V(p)<+0; V(d1)<+0.8; V(d2)<+ -2; V(d3)<+3; V(d4)<+ -3; V(d5)<+3; V(d6)<+ -3; V(d7)<+3; V(g)<+2; V(gn)<+ -0.6; vt=$vt;
+`C("d",-I(d1),3e-12*(exp(0.4/vt)-1),1e-11) `C("qp",I(d2),1e-16*exp(0.6/vt)*(1+(2-0.6)/20),3e-12) `C("mn",-I(d3),2*0.5e-4*5*1*1.3,1e-10) `C("mp off",I(d4),0,1e-11)
+`C("jn",-I(d5),2m,1e-10) `C("jp",I(d6),3m,1e-10) `C("zn",-I(d7),4m/1.5,1e-10) end endmodule
+
+//= paramset_direct ok -x verilog-a
+// E.3: the semiconductors may be named directly in a paramset.
+//! solve
+//! print none
+paramset nch mosfet; parameter real w = 1u from (0:inf); parameter real l = 1u; .w = w; .l = l; .vto = 0.5; .kp = 100u; endparamset
+module m(p); inout p; electrical p,d,g; nch #(.w(4u)) q(d,g,p,p); analog begin V(p)<+0; V(d)<+2; V(g)<+1.5; `C("id",-I(d),0.5*100u*4,1e-11) end endmodule
+
+//= noise_diode ok -x verilog-a
+// Shot 2q|I|, flicker KF*I^AF/f, 4kT/RS behind; $mfactor scales a density (LRM 6.3.6).
+//! solve
+//! print none
+//! temp 300.15
+//! noise thermal(dZ2eai,p)#0 name=shot white=2.2824998142396376e-22 rtol=1e-7
+//! noise flicker(dZ2eai,p)#1 name=flicker flicker=1.3420854955999037e-14 ef=1 rtol=1e-7
+//! noise thermal(a,dZ2eai)#2 white=0
+module m(p); inout p; electrical p,a; diode #(.area(2),.is(1e-14),.kf(1e-10),.af(1.2),.$mfactor(3)) d(a,p); analog begin V(p)<+0; V(a)<+0.6; `C("v",V(a),0.6,1e-12) end endmodule
+
+//= rej_level reject VA1303
+//! spice .MODEL NCH NMOS LEVEL = 72
+module m(d,g); inout d,g; electrical d,g; nch x(d,g,d,d); endmodule
+
+//= rej_kabove reject VA1303
+//! spice .SUBCKT T A
+//! spice L1 A 0 1
+//! spice L2 A 0 1
+//! spice K1 L1 L2 1.5
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_kname reject VA1303
+//! spice .SUBCKT T A
+//! spice L1 A 0 1
+//! spice K1 L1 L2 0.5
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_fctl reject VA1303
+//! spice .SUBCKT T A
+//! spice F1 A 0 VX 1
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_bfun reject VA1303
+//! spice .SUBCKT T A
+//! spice B1 A 0 V=FOO(1)
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_poly reject VA1303
+//! spice .SUBCKT T A
+//! spice E1 A 0 POLY(1) A 0 1 2
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_missing_model reject VA1303
+//! spice .SUBCKT T A
+//! spice M1 A A 0 0
+//! spice .ENDS
+module m(p); inout p; electrical p; t x(p); endmodule
+
+//= rej_range reject VA0403
+module m(p); inout p; electrical p; diode #(.n(0)) x(p,p); endmodule

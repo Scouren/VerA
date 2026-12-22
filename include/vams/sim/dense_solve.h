@@ -12,7 +12,14 @@ namespace vams {
 // column). Each row is first divided by its largest entry; pivoting is partial; a column
 // without a usable pivot keeps dx = 0. Circuit matrices are mostly zero: a row is
 // eliminated over the columns in which the pivot row is not.
-inline void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n) {
+// The result says whether the equations contradict each other: an equation without a pivot
+// is `0 = excess` (of that equation, divided by its largest entry).
+struct Contradiction {
+  double excess = 0.0;
+  size_t equation = 0;
+  bool significant(double size) const { return excess > 1e-9 * (1.0 + size); }   // against the size of the unknowns: rounding
+};
+inline Contradiction solveDense(std::vector<double>& a, std::vector<double>& b, size_t n) {
   for (size_t r = 0; r < n; ++r) {
     double big = 0.0;
     for (size_t c = 0; c < n; ++c) big = std::max(big, std::fabs(a[r * n + c]));
@@ -20,7 +27,8 @@ inline void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n)
     for (size_t c = 0; c < n; ++c) a[r * n + c] /= big;
     b[r] /= big;
   }
-  std::vector<size_t> pivotRow(n, SIZE_MAX);
+  std::vector<size_t> pivotRow(n, SIZE_MAX), equation(n);
+  for (size_t r = 0; r < n; ++r) equation[r] = r;
   size_t row = 0;
   for (size_t col = 0; col < n && row < n; ++col) {
     size_t best = row;
@@ -31,6 +39,7 @@ inline void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n)
     if (best != row) {
       std::swap_ranges(a.begin() + static_cast<std::ptrdiff_t>(row * n), a.begin() + static_cast<std::ptrdiff_t>((row + 1) * n), a.begin() + static_cast<std::ptrdiff_t>(best * n));
       std::swap(b[row], b[best]);
+      std::swap(equation[row], equation[best]);
     }
     double* p = &a[row * n];
     size_t lo = 0, hi = n;   // the pivot row's columns that are not zero
@@ -52,7 +61,11 @@ inline void solveDense(std::vector<double>& a, std::vector<double>& b, size_t n)
   std::vector<double> dx(n, 0.0);
   for (size_t col = 0; col < n; ++col)
     if (pivotRow[col] != SIZE_MAX) dx[col] = b[pivotRow[col]];
+  Contradiction left;
+  for (size_t r = row; r < n; ++r)
+    if (std::fabs(b[r]) > left.excess) left = {std::fabs(b[r]), equation[r]};
   b = dx;
+  return left;
 }
 
 }  // namespace vams

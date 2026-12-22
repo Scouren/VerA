@@ -5,8 +5,8 @@
 // instantiated, overridden, connected by order or name and reached hierarchically like
 // any module (src/hier/spice.cpp). Table E.1 fixes the names, the port and parameter
 // order and the electrical inout ports (E.3); everything else is implementation
-// dependent (E.2): the defaults, and the device laws of tline, diode, bjt, mosfet, jfet
-// and mesfet, whose Behavior column is empty and which declare only their interface.
+// dependent (E.2): the defaults, and the laws of tline, diode, bjt, mosfet, jfet and
+// mesfet, whose Behavior column is empty.
 //
 // Independent sources: `dc` is the value of a static analysis that is not a transient's
 // operating point (LRM 4.6.1); `mag` and `phase` are the small-signal stimulus.
@@ -22,19 +22,44 @@ module resistor(p, n);
 endmodule
 
 // capacitor | p, n | c, ic | V = (1/c)*integral(I) + ic
+// inductor | p, n | l, ic | I = (1/l)*integral(V) + ic (the printed row has l*: a defect)
+// The initial conditions of capacitors and inductors work as SPICE's UIC: when any of the
+// design is given, a transient starts from all of them (0 where not given), and vamsc takes
+// the `$uic` modules below; else, and in any other analysis, the operating point decides (no
+// current into a capacitor, no voltage across an inductor). At the start a capacitor is a
+// source of `ic` behind 1e-18/c ohms, so that a loop of them shares its charges as they would.
 module capacitor(p, n);
   inout p, n; electrical p, n;
   parameter real c = 1.0;
   parameter real ic = 0.0;
-  analog V(p, n) <+ idt(I(p, n) / c, ic);
+  analog I(p, n) <+ ddt(c * V(p, n));
+endmodule
+module capacitor$uic(p, n);
+  inout p, n; electrical p, n;
+  parameter real c = 1.0;
+  parameter real ic = 0.0;
+  real i;
+  analog begin
+    i = ddt(c * V(p, n));
+    I(p, n) <+ analysis("ic") ? 1.0e18 * c * (V(p, n) - ic) : i;
+  end
 endmodule
 
-// inductor | p, n | l, ic | I = (1/l)*integral(V) + ic (the printed row has l*: a defect)
 module inductor(p, n);
   inout p, n; electrical p, n;
   parameter real l = 1.0;
   parameter real ic = 0.0;
-  analog I(p, n) <+ idt(V(p, n) / l, ic);
+  analog V(p, n) <+ ddt(l * I(p, n));
+endmodule
+module inductor$uic(p, n);
+  inout p, n; electrical p, n;
+  parameter real l = 1.0;
+  parameter real ic = 0.0;
+  real i;
+  analog begin
+    i = idt(V(p, n) / l, ic);
+    I(p, n) <+ analysis("static") && !analysis("ic") ? 1.0e18 / l * V(p, n) : i;
+  end
 endmodule
 
 // iexp | p, n | dc, mag, phase, val0, val1, td0, tau0, td1, tau1
@@ -242,13 +267,34 @@ module vsine(p, n);
   end
 endmodule
 
-// tline | t1, b1, t2, b2 | z0, td, f, nl | (Behavior column empty: interface only)
+// tline | t1, b1, t2, b2 | z0, td, f, nl | the ideal lossless line (Branin): each end is z0
+// behind the wave that left the other end td earlier,
+//   I1 = (V1 - e1)/z0, e1 = (2*V2 - e2) delayed by td;  I2 = (V2 - e2)/z0, e2 = (2*V1 - e1) delayed
+// (2*V2 - e2 = V2 + z0*I2). The delay is td, or nl/f when td is 0 and f is not. The delayed
+// waves lose 1e-12 of their size, as SPICE's GMIN does: at DC the line is a connection, and
+// two ideal sources across its ends still have a solution.
 module tline(t1, b1, t2, b2);
   inout t1, b1, t2, b2; electrical t1, b1, t2, b2;
-  parameter real z0 = 50.0;
-  parameter real td = 0.0;
-  parameter real f = 0.0;
-  parameter real nl = 0.25;
+  parameter real z0 = 50.0 from (0:inf);
+  parameter real td = 0.0 from [0:inf);
+  parameter real f = 0.0 from [0:inf);
+  parameter real nl = 0.25 from (0:inf);
+  localparam real delay = td > 0.0 ? td : (f > 0.0 ? nl / f : 0.0);
+  localparam real wait_ = delay > 0.0 ? delay : 1.0;   // (absdelay wants a positive one)
+  localparam real keep = 1.0 - 1.0e-12;
+  electrical e1, e2;
+  analog begin
+    if (delay > 0.0) begin
+      V(e1) <+ keep * absdelay(2.0 * V(t2, b2) - V(e2), wait_);
+      V(e2) <+ keep * absdelay(2.0 * V(t1, b1) - V(e1), wait_);
+    end
+    else begin
+      V(e1) <+ keep * (2.0 * V(t2, b2) - V(e2));
+      V(e2) <+ keep * (2.0 * V(t1, b1) - V(e1));
+    end
+    I(t1, b1) <+ (V(t1, b1) - V(e1)) / z0;
+    I(t2, b2) <+ (V(t2, b2) - V(e2)) / z0;
+  end
 endmodule
 
 // vccs | sink, src, ps, ns | gm | I(sink, src) = gm*V(ps, ns)
@@ -265,39 +311,909 @@ module vcvs(p, n, ps, ns);
   analog V(p, n) <+ gain * V(ps, ns);
 endmodule
 
-// diode | a, c | area | (interface only)
+// ---------------------------------------------------------------------------------------
+// Semiconductors. Table E.1 gives the ports and the instance parameters, which come first
+// here; the laws are the classic SPICE ones, written from the published equations (Nagel
+// 1975; Antognetti and Massobrio, "Semiconductor Device Modeling with SPICE"; Shichman and
+// Hodges 1968; Gummel and Poon 1970; Ward and Dutton 1978; Statz et al. 1987). The further
+// parameters are those of the SPICE model cards; 0 means "infinite" where SPICE says so.
+//
+// Common to all: `type` is 1 (npn, n-channel) or -1; the device is at `temp` (Celsius; the
+// circuit's $temperature when it is left at -1000) plus `dtemp`, its parameters hold at
+// `tnom` (Celsius). r = T/Tnom, vt = kT/q, Eg(T) = 1.16 - 7.02e-4*T^2/(T + 1108).
+//   junction saturation current  IS*r^(XTI/N)*exp((r - 1)*EG/(N*vt))
+//   junction potential           VJ*r - 3*vt*ln(r) - Eg(Tnom)*r + Eg(T)
+//   junction capacitance         C*(1 + M*(4e-4*(T - Tnom) + 1 - VJ(T)/VJ))
+//   depletion charge             the integral of C*(1 - v/VJ)^-M up to FC*VJ, of the
+//                                tangent of that capacitance above it
+// $simparam("gmin") is across each junction. exp(x) goes on as its tangent above x = 80.
+// $mfactor, noise included, is the language's (LRM 6.3.6).
+
+// diode | a, c | area
+//   I = IS*(exp(v/(N*vt)) - 1) - IBV*(exp(-(BV + v)/vt) - exp(-BV/vt)), v behind RS
+//   Q = TT*IS*(exp(v/(N*vt)) - 1) + depletion charge of CJO, VJ, M, FC
+//   noise: thermal of RS, 2q|I|, KF*|I|^AF/f
 module diode(a, c);
   inout a, c; electrical a, c;
-  parameter real area = 1.0;
+  parameter real area = 1.0 from (0:inf);
+  parameter real is = 1.0e-14 from (0:inf);
+  parameter real rs = 0.0 from [0:inf);
+  parameter real n = 1.0 from (0:inf);
+  parameter real tt = 0.0 from [0:inf);
+  parameter real cjo = 0.0 from [0:inf);
+  aliasparam cj0 = cjo;
+  parameter real vj = 1.0 from (0:inf);
+  parameter real m = 0.5 from [0:0.9];
+  parameter real eg = 1.11 from (0:inf);
+  parameter real xti = 3.0;
+  parameter real kf = 0.0 from [0:inf);
+  parameter real af = 1.0 from (0:inf);
+  parameter real fc = 0.5 from [0:0.95];
+  parameter real bv = 0.0 from [0:inf);
+  parameter real ibv = 1.0e-3 from (0:inf);
+  parameter real tnom = 27.0 from (-273.15:inf);
+  parameter real temp = -1000.0;
+  parameter real dtemp = 0.0;
+  electrical ai;
+  real tk, r, vt, vtn, ist, vjt, cjt, vcrit, v, idif, ibd, id;
+
+  // Shared by the semiconductors (one copy each: a module is read by itself).
+  analog function real semi_exp;     // exp, its tangent above 80
+    input x; real x;
+    semi_exp = x < 80.0 ? exp(x) : exp(80.0) * (1.0 + (x - 80.0));
+  endfunction
+  analog function real semi_eg;      // the band gap of silicon
+    input t; real t;
+    semi_eg = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+  endfunction
+  analog function real semi_vj;      // a junction potential at r times the temperature it is given at
+    input v0, r, t, vt; real v0, r, t, vt;
+    semi_vj = v0 * r - 3.0 * vt * ln(r) - semi_eg(t / r) * r + semi_eg(t);
+  endfunction
+  analog function real semi_dep;     // depletion charge for a zero-bias capacitance of 1
+    input v, vj, m, fc; real v, vj, m, fc;
+    real f2, f3, q;
+    begin
+      if (v < fc * vj) q = vj / (1.0 - m) * (1.0 - pow(1.0 - v / vj, 1.0 - m));
+      else begin
+        f2 = pow(1.0 - fc, 1.0 + m);
+        f3 = 1.0 - fc * (1.0 + m);
+        q = vj / (1.0 - m) * (1.0 - pow(1.0 - fc, 1.0 - m))
+            + (f3 * (v - fc * vj) + 0.5 * m / vj * (v * v - fc * fc * vj * vj)) / f2;
+      end
+      semi_dep = q;
+    end
+  endfunction
+
+  analog begin
+    tk = (temp > -999.0 ? temp + 273.15 : $temperature) + dtemp;
+    r = tk / (tnom + 273.15);
+    vt = $vt(tk);
+    vtn = n * vt;
+    ist = area * is * pow(r, xti / n) * exp((r - 1.0) * eg / vtn);
+    vjt = semi_vj(vj, r, tk, vt);
+    cjt = area * cjo * (1.0 + m * (4.0e-4 * (tk - tnom - 273.15) + 1.0 - vjt / vj));
+    vcrit = vtn * ln(vtn / (1.4142135623730951 * ist));
+
+    v = $limit(V(ai, c), "pnjlim", vtn, vcrit);
+    idif = ist * (semi_exp(v / vtn) - 1.0);
+    ibd = bv > 0.0 ? area * ibv * (semi_exp(-(bv + v) / vt) - semi_exp(-bv / vt)) : 0.0;
+    id = idif - ibd;
+    I(ai, c) <+ id + $simparam("gmin", 1.0e-12) * v;
+    I(ai, c) <+ ddt(tt * idif + cjt * semi_dep(v, vjt, m, fc));
+    I(ai, c) <+ white_noise(2.0 * 1.602176634e-19 * abs(id), "shot");
+    I(ai, c) <+ flicker_noise(kf * pow(abs(id), af), 1.0, "flicker");
+    if (rs > 0.0) begin
+      I(a, ai) <+ V(a, ai) * area / rs;
+      I(a, ai) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+    end
+    else V(a, ai) <+ 0.0;
+  end
 endmodule
 
-// bjt | c, b, e, s | area | (interface only; s may be left unconnected, E.2.2.1)
+// bjt | c, b, e, s | area | Gummel-Poon; s left open is ground (E.2.2.1)
+//   If = IS*(exp(vbe/(NF*vt)) - 1), Ir = IS*(exp(vbc/(NR*vt)) - 1)
+//   qb = q1*(1 + sqrt(1 + 4*q2))/2, q1 = 1/(1 - vbc/VAF - vbe/VAR), q2 = If/IKF + Ir/IKR
+//   Ic = (If - Ir)/qb - Ir/BR - ISC*(exp(vbc/(NC*vt)) - 1)
+//   Ib = If/BF + ISE*(exp(vbe/(NE*vt)) - 1) + Ir/BR + ISC*(exp(vbc/(NC*vt)) - 1)
+//   base resistance RBM + (RB - RBM)/qb, or the current crowding form with IRB
+//   Qbe = TF*(1 + XTF*(If/(If + ITF))^2*exp(vbc/(1.44*VTF)))*If/qb + depletion (CJE)
+//   Qbc = TR*Ir + depletion (CJC, the part XCJC inside RB); Qsc: CJS, linear forward
+//   PTF: If/qb passes a second-order all-pole filter, 1/(1 + s*td + (s*td)^2/3), td =
+//   PTF*pi/180*TF (Weil and McAndrew), close to the delay td up to about 1/td
+//   temperature: XTB for BF and BR; ISE, ISC with (IS(T)/IS)^(1/NE), ^(1/NC)
+//   noise: thermal of RB, RC, RE; 2q|Ic|, 2q|Ib|, KF*|Ib|^AF/f
 module bjt(c, b, e, s);
   inout c, b, e, s; electrical c, b, e, s;
-  parameter real area = 1.0;
+  parameter real area = 1.0 from (0:inf);
+  parameter integer type = 1 from [-1:1] exclude 0;
+  parameter real is = 1.0e-16 from (0:inf);
+  parameter real bf = 100.0 from (0:inf);
+  parameter real nf = 1.0 from (0:inf);
+  parameter real vaf = 0.0 from [0:inf);
+  aliasparam va = vaf;
+  parameter real ikf = 0.0 from [0:inf);
+  aliasparam ik = ikf;
+  parameter real ise = 0.0 from [0:inf);
+  parameter real ne = 1.5 from (0:inf);
+  parameter real br = 1.0 from (0:inf);
+  parameter real nr = 1.0 from (0:inf);
+  parameter real var = 0.0 from [0:inf);
+  aliasparam vb = var;
+  parameter real ikr = 0.0 from [0:inf);
+  parameter real isc = 0.0 from [0:inf);
+  parameter real nc = 2.0 from (0:inf);
+  parameter real rb = 0.0 from [0:inf);
+  parameter real irb = 0.0 from [0:inf);
+  parameter real rbm = 0.0 from [0:inf);
+  parameter real re = 0.0 from [0:inf);
+  parameter real rc = 0.0 from [0:inf);
+  parameter real cje = 0.0 from [0:inf);
+  parameter real vje = 0.75 from (0:inf);
+  aliasparam pe = vje;
+  parameter real mje = 0.33 from [0:0.9];
+  aliasparam me = mje;
+  parameter real tf = 0.0 from [0:inf);
+  parameter real xtf = 0.0 from [0:inf);
+  parameter real vtf = 0.0 from [0:inf);
+  parameter real itf = 0.0 from [0:inf);
+  parameter real ptf = 0.0 from [0:inf);
+  parameter real cjc = 0.0 from [0:inf);
+  parameter real vjc = 0.75 from (0:inf);
+  aliasparam pc = vjc;
+  parameter real mjc = 0.33 from [0:0.9];
+  aliasparam mc = mjc;
+  parameter real xcjc = 1.0 from [0:1];
+  parameter real tr = 0.0 from [0:inf);
+  parameter real cjs = 0.0 from [0:inf);
+  aliasparam ccs = cjs;
+  parameter real vjs = 0.75 from (0:inf);
+  aliasparam ps = vjs;
+  parameter real mjs = 0.0 from [0:0.9];
+  aliasparam ms = mjs;
+  parameter real xtb = 0.0;
+  parameter real eg = 1.11 from (0:inf);
+  parameter real xti = 3.0;
+  parameter real kf = 0.0 from [0:inf);
+  parameter real af = 1.0 from (0:inf);
+  parameter real fc = 0.5 from [0:0.95];
+  parameter real tnom = 27.0 from (-273.15:inf);
+  parameter real temp = -1000.0;
+  parameter real dtemp = 0.0;
+  // RBM of a card is RB when it is not given; 0 says so here.
+  localparam real rbmin = rbm > 0.0 ? rbm : rb;
+  localparam real tdf = ptf * 3.141592653589793 / 180.0 * tf;
+  electrical ci, bi, ei, y1, y2;
+  real tk, r, dt, vt, ratio, ist, isek, isck, bft, brt, vjet, vjct, vjst, cjet, cjct, cjst;
+  real vbe, vbc, vbx, vcs, ife, irc, ile, ilc, q1, q2, qb, itf1, icc, icb, ibb, rbb, z, tfe, w, gmin;
+
+  analog function real semi_exp;     // exp, its tangent above 80
+    input x; real x;
+    semi_exp = x < 80.0 ? exp(x) : exp(80.0) * (1.0 + (x - 80.0));
+  endfunction
+  analog function real semi_eg;      // the band gap of silicon
+    input t; real t;
+    semi_eg = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+  endfunction
+  analog function real semi_vj;      // a junction potential at r times the temperature it is given at
+    input v0, r, t, vt; real v0, r, t, vt;
+    semi_vj = v0 * r - 3.0 * vt * ln(r) - semi_eg(t / r) * r + semi_eg(t);
+  endfunction
+  analog function real semi_dep;     // depletion charge for a zero-bias capacitance of 1
+    input v, vj, m, fc; real v, vj, m, fc;
+    real f2, f3, q;
+    begin
+      if (v < fc * vj) q = vj / (1.0 - m) * (1.0 - pow(1.0 - v / vj, 1.0 - m));
+      else begin
+        f2 = pow(1.0 - fc, 1.0 + m);
+        f3 = 1.0 - fc * (1.0 + m);
+        q = vj / (1.0 - m) * (1.0 - pow(1.0 - fc, 1.0 - m))
+            + (f3 * (v - fc * vj) + 0.5 * m / vj * (v * v - fc * fc * vj * vj)) / f2;
+      end
+      semi_dep = q;
+    end
+  endfunction
+
+  analog begin
+    tk = (temp > -999.0 ? temp + 273.15 : $temperature) + dtemp;
+    r = tk / (tnom + 273.15);
+    dt = tk - tnom - 273.15;
+    vt = $vt(tk);
+    ratio = pow(r, xti) * exp((r - 1.0) * eg / vt);
+    ist = area * is * ratio;
+    bft = bf * pow(r, xtb);
+    brt = br * pow(r, xtb);
+    isek = area * ise * pow(ratio, 1.0 / ne) / pow(r, xtb);
+    isck = area * isc * pow(ratio, 1.0 / nc) / pow(r, xtb);
+    vjet = semi_vj(vje, r, tk, vt);
+    vjct = semi_vj(vjc, r, tk, vt);
+    vjst = semi_vj(vjs, r, tk, vt);
+    cjet = area * cje * (1.0 + mje * (4.0e-4 * dt + 1.0 - vjet / vje));
+    cjct = area * cjc * (1.0 + mjc * (4.0e-4 * dt + 1.0 - vjct / vjc));
+    cjst = area * cjs * (1.0 + mjs * (4.0e-4 * dt + 1.0 - vjst / vjs));
+    gmin = $simparam("gmin", 1.0e-12);
+
+    if (type > 0) begin
+      vbe = $limit(V(bi, ei), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
+      vbc = $limit(V(bi, ci), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
+    end
+    else begin
+      vbe = $limit(V(ei, bi), "pnjlim", nf * vt, nf * vt * ln(nf * vt / (1.4142135623730951 * ist)));
+      vbc = $limit(V(ci, bi), "pnjlim", nr * vt, nr * vt * ln(nr * vt / (1.4142135623730951 * ist)));
+    end
+    vbx = type * V(b, ci);
+    vcs = type * V(s, ci);
+    ife = ist * (semi_exp(vbe / (nf * vt)) - 1.0);
+    irc = ist * (semi_exp(vbc / (nr * vt)) - 1.0);
+    ile = isek * (semi_exp(vbe / (ne * vt)) - 1.0);
+    ilc = isck * (semi_exp(vbc / (nc * vt)) - 1.0);
+    q1 = 1.0 / (1.0 - (vaf > 0.0 ? vbc / vaf : 0.0) - (var > 0.0 ? vbe / var : 0.0));
+    q2 = (ikf > 0.0 ? ife / (area * ikf) : 0.0) + (ikr > 0.0 ? irc / (area * ikr) : 0.0);
+    qb = 0.5 * q1 * (1.0 + sqrt(1.0 + 4.0 * q2));
+
+    // The forward transport current, behind the excess phase.
+    itf1 = ife / qb;
+    if (tdf > 0.0) begin
+      // y1 = itf1 - y2 - (td/3)*dy2/dt, y2 = td*dy1/dt, both in units of 1 uA per volt
+      I(y1) <+ 1.0e-6 * (V(y1) + V(y2)) + ddt(1.0e-6 * tdf / 3.0 * V(y2)) - itf1;
+      I(y2) <+ 1.0e-6 * V(y2) - ddt(1.0e-6 * tdf * V(y1));
+      itf1 = 1.0e-6 * V(y1);
+    end
+    else begin
+      V(y1) <+ 0.0;
+      V(y2) <+ 0.0;
+    end
+    icc = itf1 - irc / qb;
+    icb = irc / brt + ilc;
+    ibb = ife / bft + ile + icb;
+    I(ci, ei) <+ type * icc;
+    I(bi, ei) <+ type * (ife / bft + ile + gmin * vbe);
+    I(bi, ci) <+ type * (icb + gmin * vbc);
+
+    tfe = tf;
+    if (xtf > 0.0 && vbe > 0.0) begin
+      w = itf > 0.0 ? ife / (ife + area * itf) : 1.0;
+      tfe = tf * (1.0 + xtf * w * w * (vtf > 0.0 ? semi_exp(vbc / (1.44 * vtf)) : 1.0));
+    end
+    I(bi, ei) <+ ddt(type * (tfe * ife / qb + cjet * semi_dep(vbe, vjet, mje, fc)));
+    I(bi, ci) <+ ddt(type * (tr * irc + xcjc * cjct * semi_dep(vbc, vjct, mjc, fc)));
+    I(b, ci) <+ ddt(type * (1.0 - xcjc) * cjct * semi_dep(vbx, vjct, mjc, fc));
+    I(s, ci) <+ ddt(type * cjst * semi_dep(vcs, vjst, mjs, 0.0));
+
+    if (rb > 0.0) begin
+      if (irb > 0.0 && ibb > 1.0e-9 * area * irb) begin
+        z = (sqrt(1.0 + 144.0 / (3.141592653589793 * 3.141592653589793) * ibb / (area * irb)) - 1.0)
+            / (24.0 / (3.141592653589793 * 3.141592653589793) * sqrt(ibb / (area * irb)));
+        rbb = (rbmin + 3.0 * (rb - rbmin) * (tan(z) - z) / (z * tan(z) * tan(z))) / area;
+      end
+      else rbb = irb > 0.0 ? rb / area : (rbmin + (rb - rbmin) / qb) / area;
+      I(b, bi) <+ V(b, bi) / rbb;
+      I(b, bi) <+ white_noise(4.0 * 1.602176634e-19 * vt / rbb, "rb");
+    end
+    else V(b, bi) <+ 0.0;
+    if (rc > 0.0) begin
+      I(c, ci) <+ V(c, ci) * area / rc;
+      I(c, ci) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rc, "rc");
+    end
+    else V(c, ci) <+ 0.0;
+    if (re > 0.0) begin
+      I(e, ei) <+ V(e, ei) * area / re;
+      I(e, ei) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / re, "re");
+    end
+    else V(e, ei) <+ 0.0;
+    if (!$port_connected(s)) V(s) <+ 0.0;
+
+    I(ci, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(icc - icb), "ic");
+    I(bi, ei) <+ white_noise(2.0 * 1.602176634e-19 * abs(ibb), "ib");
+    I(bi, ei) <+ flicker_noise(kf * pow(abs(ibb), af), 1.0, "flicker");
+  end
 endmodule
 
-// mosfet | d, g, s, b | w, l, ad, as, pd, ps, nrd, nrs | (interface only)
+// mosfet | d, g, s, b | w, l, ad, as, pd, ps, nrd, nrs | Shichman-Hodges (level 1)
+//   vth = VTO + GAMMA*(sqrt(PHI - vbs) - sqrt(PHI)); beta = KP*W/(L - 2*LD)
+//   linear:    Id = beta*vds*(vgs - vth - vds/2)*(1 + LAMBDA*vds)
+//   saturated: Id = beta/2*(vgs - vth)^2*(1 + LAMBDA*vds);  drain and source change places
+//   for vds < 0; forward body bias: sqrt(PHI) - vbs/(2*sqrt(PHI)) for the root, not below 0
+//   gate charges (with TOX): charge conserving, not Meyer's capacitances: the channel
+//   charge of the square law, 2/3*Cox*(a^2 + a*b + b^2)/(a + b) with a, b the gate drive at
+//   source and drain, shared out by Ward and Dutton (40/60 in saturation); the bulk
+//   charge GAMMA*sqrt(PHI - vbs) in inversion and the depletion and accumulation charge
+//   below. Overlaps CGSO, CGDO (per W), CGBO (per L).
+//   junctions: JS*AD, JS*AS (IS when JS or an area is 0); CBD, CBS, or CJ*AD, CJ*AS; the
+//   sidewalls CJSW*PD, CJSW*PS
+//   KP, GAMMA, PHI, VTO that are not given follow from UO, TOX, NSUB, NSS, TPG where given
+//   temperature: KP*r^-1.5, PHI and PB as a junction potential, VTO with them
+//   noise: thermal of RD, RS and the channel (8/3*k*T*gm), KF*|Id|^AF/(f*Cox*Leff^2)
 module mosfet(d, g, s, b);
   inout d, g, s, b; electrical d, g, s, b;
-  parameter real w = 1.0;
-  parameter real l = 1.0;
-  parameter real ad = 0.0;
-  parameter real as = 0.0;
-  parameter real pd = 0.0;
-  parameter real ps = 0.0;
-  parameter real nrd = 1.0;
-  parameter real nrs = 1.0;
+  parameter real w = 1.0e-4 from (0:inf);
+  parameter real l = 1.0e-4 from (0:inf);
+  parameter real ad = 0.0 from [0:inf);
+  parameter real as = 0.0 from [0:inf);
+  parameter real pd = 0.0 from [0:inf);
+  parameter real ps = 0.0 from [0:inf);
+  parameter real nrd = 1.0 from [0:inf);
+  parameter real nrs = 1.0 from [0:inf);
+  parameter integer type = 1 from [-1:1] exclude 0;
+  parameter real vto = -1.0e30;        // not given: 0, or from NSUB
+  aliasparam vt0 = vto;
+  parameter real kp = 0.0 from [0:inf);       // 0: UO*Cox, or 2e-5 without TOX
+  parameter real gamma = -1.0 from [-1:inf);  // -1: 0, or from NSUB
+  parameter real phi = 0.0 from [0:inf);      // 0: 0.6, or from NSUB
+  parameter real lambda = 0.0 from [0:inf);
+  parameter real rd = 0.0 from [0:inf);
+  parameter real rs = 0.0 from [0:inf);
+  parameter real cbd = 0.0 from [0:inf);
+  parameter real cbs = 0.0 from [0:inf);
+  parameter real is = 1.0e-14 from (0:inf);
+  parameter real pb = 0.8 from (0:inf);
+  parameter real cgso = 0.0 from [0:inf);
+  parameter real cgdo = 0.0 from [0:inf);
+  parameter real cgbo = 0.0 from [0:inf);
+  parameter real rsh = 0.0 from [0:inf);
+  parameter real cj = 0.0 from [0:inf);
+  parameter real mj = 0.5 from [0:0.9];
+  parameter real cjsw = 0.0 from [0:inf);
+  parameter real mjsw = 0.5 from [0:0.9];
+  parameter real js = 0.0 from [0:inf);
+  parameter real tox = 0.0 from [0:inf);
+  parameter real nsub = 0.0 from [0:inf);     // per cm^3
+  parameter real nss = 0.0;                   // per cm^2
+  parameter integer tpg = 1 from [-1:1];
+  parameter real ld = 0.0 from [0:inf);
+  parameter real uo = 600.0 from (0:inf);     // cm^2/(V*s)
+  aliasparam u0 = uo;
+  parameter real kf = 0.0 from [0:inf);
+  parameter real af = 1.0 from (0:inf);
+  parameter real fc = 0.5 from [0:0.95];
+  parameter real tnom = 27.0 from (-273.15:inf);
+  parameter real temp = -1000.0;
+  parameter real dtemp = 0.0;
+  localparam real leff = l - 2.0 * ld;
+  localparam real cox = 3.9 * 8.8541878128e-12 / (tox > 0.0 ? tox : 1.0e-7);   // per m^2
+  localparam real rdr = rd > 0.0 ? rd : rsh * nrd;
+  localparam real rsr = rs > 0.0 ? rs : rsh * nrs;
+  electrical di, si;
+  real tn, tk, r, dt, vt, vtn, egn, egt, phin, gam, vton, vfb, kpt, phit, vbi, pbt, cft, csw;
+  real isd, iss, ibd, ibs, vbd, vbs, vgs, vds, vd, vg, vb, sph, sarg, vth, von, a, bb, beta, id, gm, gmin;
+  real ccx, xx, qbk, qch, qdr, qd, qs, sat, side;
+
+  analog function real semi_exp;     // exp, its tangent above 80
+    input x; real x;
+    semi_exp = x < 80.0 ? exp(x) : exp(80.0) * (1.0 + (x - 80.0));
+  endfunction
+  analog function real semi_eg;      // the band gap of silicon
+    input t; real t;
+    semi_eg = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+  endfunction
+  analog function real semi_vj;      // a junction potential at r times the temperature it is given at
+    input v0, r, t, vt; real v0, r, t, vt;
+    semi_vj = v0 * r - 3.0 * vt * ln(r) - semi_eg(t / r) * r + semi_eg(t);
+  endfunction
+  analog function real semi_dep;     // depletion charge for a zero-bias capacitance of 1
+    input v, vj, m, fc; real v, vj, m, fc;
+    real f2, f3, q;
+    begin
+      if (v < fc * vj) q = vj / (1.0 - m) * (1.0 - pow(1.0 - v / vj, 1.0 - m));
+      else begin
+        f2 = pow(1.0 - fc, 1.0 + m);
+        f3 = 1.0 - fc * (1.0 + m);
+        q = vj / (1.0 - m) * (1.0 - pow(1.0 - fc, 1.0 - m))
+            + (f3 * (v - fc * vj) + 0.5 * m / vj * (v * v - fc * fc * vj * vj)) / f2;
+      end
+      semi_dep = q;
+    end
+  endfunction
+
+  analog begin
+    tn = tnom + 273.15;
+    tk = (temp > -999.0 ? temp + 273.15 : $temperature) + dtemp;
+    r = tk / tn;
+    dt = tk - tn;
+    vt = $vt(tk);
+    vtn = $vt(tn);
+    egn = semi_eg(tn);
+    egt = semi_eg(tk);
+    gmin = $simparam("gmin", 1.0e-12);
+    // The electrical parameters at tnom, from the process ones where they are not given.
+    phin = phi > 0.0 ? phi : (nsub > 0.0 && tox > 0.0 ? max(2.0 * vtn * ln(nsub / 1.45e10), 0.1) : 0.6);
+    gam = gamma >= 0.0 ? gamma : (nsub > 0.0 && tox > 0.0 ? sqrt(2.0 * 11.7 * 8.8541878128e-12 * 1.602176634e-19 * nsub * 1.0e6) / cox : 0.0);
+    vton = vto > -1.0e29 ? type * vto : 0.0;
+    if (vto <= -1.0e29 && nsub > 0.0 && tox > 0.0) begin
+      // work function of the gate: aluminium 3.2 V, or n (tpg*type > 0) or p polysilicon
+      vfb = (tpg == 0 ? 3.2 : 3.25 + 0.5 * egn - type * tpg * 0.5 * egn) - (3.25 + 0.5 * egn + type * 0.5 * phin)
+            - nss * 1.0e4 * 1.602176634e-19 / cox;
+      vton = type * vfb + phin + gam * sqrt(phin);
+    end
+    kpt = (kp > 0.0 ? kp : (tox > 0.0 ? uo * 1.0e-4 * cox : 2.0e-5)) * pow(r, -1.5);
+    phit = semi_vj(phin, r, tk, vt);
+    vbi = vton - gam * sqrt(phin) + 0.5 * (egn - egt) + 0.5 * (phit - phin);
+    pbt = semi_vj(pb, r, tk, vt);
+    cft = 1.0 + mj * (4.0e-4 * dt + 1.0 - pbt / pb);
+    csw = 1.0 + mjsw * (4.0e-4 * dt + 1.0 - pbt / pb);
+    sat = exp(egn / vtn - egt / vt);
+    isd = (js > 0.0 && ad > 0.0 && as > 0.0 ? js * ad : is) * sat;
+    iss = (js > 0.0 && ad > 0.0 && as > 0.0 ? js * as : is) * sat;
+
+    if (type > 0) begin
+      vg = $limit(V(g, si), "fetlim", vton);
+      vds = $limit(V(di, si), "vdslim");
+      vbs = $limit(V(b, si), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
+      vbd = $limit(V(b, di), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
+    end
+    else begin
+      vg = $limit(V(si, g), "fetlim", vton);
+      vds = $limit(V(si, di), "vdslim");
+      vbs = $limit(V(si, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * iss)));
+      vbd = $limit(V(di, b), "pnjlim", vt, vt * ln(vt / (1.4142135623730951 * isd)));
+    end
+
+    // The channel, seen from the end that is the source.
+    side = vds >= 0.0 ? 1.0 : -1.0;
+    vd = abs(vds);
+    vgs = vds >= 0.0 ? vg : vg - vds;
+    vb = vds >= 0.0 ? vbs : vbd;
+    sph = sqrt(phit);
+    sarg = vb <= 0.0 ? sqrt(phit - vb) : max(sph - vb / (2.0 * sph), 0.0);
+    vth = vbi + gam * sarg;
+    von = vgs - vth;
+    beta = kpt * w / leff;
+    a = max(von, 0.0);          // gate drive at the source end, and at the drain end
+    bb = max(von - vd, 0.0);
+    id = 0.5 * beta * (a * a - bb * bb) * (1.0 + lambda * vd);
+    gm = beta * (a - bb) * (1.0 + lambda * vd);
+    I(di, si) <+ type * side * id;
+    ibs = iss * (semi_exp(vbs / vt) - 1.0);
+    ibd = isd * (semi_exp(vbd / vt) - 1.0);
+    I(b, si) <+ type * (ibs + gmin * vbs);
+    I(b, di) <+ type * (ibd + gmin * vbd);
+
+    // Gate charges, the gate's being minus the sum of the others.
+    qbk = 0.0;
+    qd = 0.0;
+    qs = 0.0;
+    if (tox > 0.0) begin
+      ccx = cox * w * leff;
+      xx = min(von, 0.0) + sarg * sarg + gam * sarg;   // vgb - vfb below inversion
+      qbk = -ccx * (xx < 0.0 ? xx : gam * (sqrt(0.25 * gam * gam + xx) - 0.5 * gam));
+      if (a > 0.0) begin
+        qch = -2.0 / 3.0 * ccx * (a * a + a * bb + bb * bb) / (a + bb);
+        qdr = -2.0 / 15.0 * ccx * (2.0 * a * a * a + 4.0 * a * a * bb + 6.0 * a * bb * bb + 3.0 * bb * bb * bb) / ((a + bb) * (a + bb));
+        qd = vds >= 0.0 ? qdr : qch - qdr;
+        qs = qch - qd;
+      end
+    end
+    I(di, g) <+ ddt(type * qd);
+    I(si, g) <+ ddt(type * qs);
+    I(b, g) <+ ddt(type * qbk);
+    I(g, si) <+ ddt(cgso * w * V(g, si));
+    I(g, di) <+ ddt(cgdo * w * V(g, di));
+    I(g, b) <+ ddt(cgbo * leff * V(g, b));
+    I(b, si) <+ ddt(type * ((cbs > 0.0 ? cbs : cj * as) * cft * semi_dep(vbs, pbt, mj, fc) + cjsw * ps * csw * semi_dep(vbs, pbt, mjsw, fc)));
+    I(b, di) <+ ddt(type * ((cbd > 0.0 ? cbd : cj * ad) * cft * semi_dep(vbd, pbt, mj, fc) + cjsw * pd * csw * semi_dep(vbd, pbt, mjsw, fc)));
+
+    if (rdr > 0.0) begin
+      I(d, di) <+ V(d, di) / rdr;
+      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt / rdr, "rd");
+    end
+    else V(d, di) <+ 0.0;
+    if (rsr > 0.0) begin
+      I(s, si) <+ V(s, si) / rsr;
+      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt / rsr, "rs");
+    end
+    else V(s, si) <+ 0.0;
+    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    I(di, si) <+ flicker_noise(kf * pow(id, af) / (cox * leff * leff), 1.0, "flicker");
+  end
 endmodule
 
-// jfet | d, g, s | area | (interface only)
+// jfet | d, g, s | area | Shichman-Hodges
+//   linear:    Id = BETA*vds*(2*(vgs - VTO) - vds)*(1 + LAMBDA*vds)
+//   saturated: Id = BETA*(vgs - VTO)^2*(1 + LAMBDA*vds); source and drain change places
+//   for vds < 0. Gate junctions: IS, and CGS, CGD with grading 1/2, PB, FC.
+//   temperature: IS*exp((r - 1)*1.11/vt), PB, CGS, CGD; VTO + VTOTC*dT, BETA*1.01^(BETATCE*dT)
+//   noise: thermal of RD, RS and the channel (8/3*k*T*gm), KF*|Id|^AF/f
 module jfet(d, g, s);
   inout d, g, s; electrical d, g, s;
-  parameter real area = 1.0;
+  parameter real area = 1.0 from (0:inf);
+  parameter integer type = 1 from [-1:1] exclude 0;
+  parameter real vto = -2.0;
+  aliasparam vt0 = vto;
+  parameter real beta = 1.0e-4 from (0:inf);
+  parameter real lambda = 0.0 from [0:inf);
+  parameter real rd = 0.0 from [0:inf);
+  parameter real rs = 0.0 from [0:inf);
+  parameter real cgs = 0.0 from [0:inf);
+  parameter real cgd = 0.0 from [0:inf);
+  parameter real pb = 1.0 from (0:inf);
+  parameter real is = 1.0e-14 from (0:inf);
+  parameter real kf = 0.0 from [0:inf);
+  parameter real af = 1.0 from (0:inf);
+  parameter real fc = 0.5 from [0:0.95];
+  parameter real vtotc = 0.0;
+  parameter real betatce = 0.0;
+  parameter real tnom = 27.0 from (-273.15:inf);
+  parameter real temp = -1000.0;
+  parameter real dtemp = 0.0;
+  electrical di, si;
+  real tk, r, dt, vt, ist, pbt, cft, vtot, bt, vcrit, vgs, vgd, vds, vd, vgt, a, bb, id, gm, side, gmin;
+
+  analog function real semi_exp;     // exp, its tangent above 80
+    input x; real x;
+    semi_exp = x < 80.0 ? exp(x) : exp(80.0) * (1.0 + (x - 80.0));
+  endfunction
+  analog function real semi_eg;      // the band gap of silicon
+    input t; real t;
+    semi_eg = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+  endfunction
+  analog function real semi_vj;      // a junction potential at r times the temperature it is given at
+    input v0, r, t, vt; real v0, r, t, vt;
+    semi_vj = v0 * r - 3.0 * vt * ln(r) - semi_eg(t / r) * r + semi_eg(t);
+  endfunction
+  analog function real semi_dep;     // depletion charge for a zero-bias capacitance of 1
+    input v, vj, m, fc; real v, vj, m, fc;
+    real f2, f3, q;
+    begin
+      if (v < fc * vj) q = vj / (1.0 - m) * (1.0 - pow(1.0 - v / vj, 1.0 - m));
+      else begin
+        f2 = pow(1.0 - fc, 1.0 + m);
+        f3 = 1.0 - fc * (1.0 + m);
+        q = vj / (1.0 - m) * (1.0 - pow(1.0 - fc, 1.0 - m))
+            + (f3 * (v - fc * vj) + 0.5 * m / vj * (v * v - fc * fc * vj * vj)) / f2;
+      end
+      semi_dep = q;
+    end
+  endfunction
+
+  analog begin
+    tk = (temp > -999.0 ? temp + 273.15 : $temperature) + dtemp;
+    r = tk / (tnom + 273.15);
+    dt = tk - tnom - 273.15;
+    vt = $vt(tk);
+    ist = area * is * exp((r - 1.0) * 1.11 / vt);
+    pbt = semi_vj(pb, r, tk, vt);
+    cft = area * (1.0 + 0.5 * (4.0e-4 * dt + 1.0 - pbt / pb));
+    vtot = vto + vtotc * dt;
+    bt = area * beta * pow(1.01, betatce * dt);
+    vcrit = vt * ln(vt / (1.4142135623730951 * ist));
+    gmin = $simparam("gmin", 1.0e-12);
+    if (type > 0) begin
+      vgs = $limit(V(g, si), "pnjlim", vt, vcrit);
+      vgd = $limit(V(g, di), "pnjlim", vt, vcrit);
+    end
+    else begin
+      vgs = $limit(V(si, g), "pnjlim", vt, vcrit);
+      vgd = $limit(V(di, g), "pnjlim", vt, vcrit);
+    end
+    vds = vgs - vgd;
+    side = vds >= 0.0 ? 1.0 : -1.0;
+    vd = abs(vds);
+    vgt = max(vgs, vgd) - vtot;
+    a = max(vgt, 0.0);
+    bb = max(vgt - vd, 0.0);
+    id = bt * (a * a - bb * bb) * (1.0 + lambda * vd);
+    gm = 2.0 * bt * (a - bb) * (1.0 + lambda * vd);
+    I(di, si) <+ type * side * id;
+    I(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
+    I(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
+    I(g, si) <+ ddt(type * cgs * cft * semi_dep(vgs, pbt, 0.5, fc));
+    I(g, di) <+ ddt(type * cgd * cft * semi_dep(vgd, pbt, 0.5, fc));
+    if (rd > 0.0) begin
+      I(d, di) <+ V(d, di) * area / rd;
+      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
+    end
+    else V(d, di) <+ 0.0;
+    if (rs > 0.0) begin
+      I(s, si) <+ V(s, si) * area / rs;
+      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+    end
+    else V(s, si) <+ 0.0;
+    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    I(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
+  end
 endmodule
 
-// mesfet | d, g, s | area | (interface only)
+// mesfet | d, g, s | area | Statz et al.
+//   Id = BETA*(vgs - VTO)^2/(1 + B*(vgs - VTO))*K*(1 + LAMBDA*vds),
+//   K = 1 - (1 - ALPHA*vds/3)^3 below vds = 3/ALPHA, 1 above; source and drain change
+//   places for vds < 0. The gate junctions conduct as the jfet's.
+//   gate charge: Statz's CGS*(2*PB*(1 - sqrt(1 - vn/PB))) + CGD*v2 with its smoothed v1 =
+//   max(vgs, vgd), v2 = min(vgs, vgd) (width 1/ALPHA) and vn = max(v1, VTO) (width 0.2),
+//   the tangent above FC*PB. The two terms belong to the source and drain junctions as vds
+//   decides (smoothly, width 1/ALPHA), so that the charge is conserved.
+//   temperature and noise as the jfet's
 module mesfet(d, g, s);
   inout d, g, s; electrical d, g, s;
-  parameter real area = 1.0;
+  parameter real area = 1.0 from (0:inf);
+  parameter integer type = 1 from [-1:1] exclude 0;
+  parameter real vto = -2.0;
+  aliasparam vt0 = vto;
+  parameter real beta = 2.5e-3 from (0:inf);
+  parameter real b = 0.3 from [0:inf);
+  parameter real alpha = 2.0 from (0:inf);
+  parameter real lambda = 0.0 from [0:inf);
+  parameter real rd = 0.0 from [0:inf);
+  parameter real rs = 0.0 from [0:inf);
+  parameter real cgs = 0.0 from [0:inf);
+  parameter real cgd = 0.0 from [0:inf);
+  parameter real pb = 1.0 from (0:inf);
+  parameter real is = 1.0e-14 from (0:inf);
+  parameter real kf = 0.0 from [0:inf);
+  parameter real af = 1.0 from (0:inf);
+  parameter real fc = 0.5 from [0:0.95];
+  parameter real vtotc = 0.0;
+  parameter real betatce = 0.0;
+  parameter real tnom = 27.0 from (-273.15:inf);
+  parameter real temp = -1000.0;
+  parameter real dtemp = 0.0;
+  electrical di, si;
+  real tk, r, dt, vt, ist, pbt, cft, vtot, bt, vcrit, vgs, vgd, vds, vd, a, k, id, gm, side, gmin;
+  real sq, v1, v2, vn, q1, q2, share;
+
+  analog function real semi_exp;     // exp, its tangent above 80
+    input x; real x;
+    semi_exp = x < 80.0 ? exp(x) : exp(80.0) * (1.0 + (x - 80.0));
+  endfunction
+  analog function real semi_eg;      // the band gap of silicon
+    input t; real t;
+    semi_eg = 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+  endfunction
+  analog function real semi_vj;      // a junction potential at r times the temperature it is given at
+    input v0, r, t, vt; real v0, r, t, vt;
+    semi_vj = v0 * r - 3.0 * vt * ln(r) - semi_eg(t / r) * r + semi_eg(t);
+  endfunction
+  analog function real semi_dep;     // depletion charge for a zero-bias capacitance of 1
+    input v, vj, m, fc; real v, vj, m, fc;
+    real f2, f3, q;
+    begin
+      if (v < fc * vj) q = vj / (1.0 - m) * (1.0 - pow(1.0 - v / vj, 1.0 - m));
+      else begin
+        f2 = pow(1.0 - fc, 1.0 + m);
+        f3 = 1.0 - fc * (1.0 + m);
+        q = vj / (1.0 - m) * (1.0 - pow(1.0 - fc, 1.0 - m))
+            + (f3 * (v - fc * vj) + 0.5 * m / vj * (v * v - fc * fc * vj * vj)) / f2;
+      end
+      semi_dep = q;
+    end
+  endfunction
+
+  analog begin
+    tk = (temp > -999.0 ? temp + 273.15 : $temperature) + dtemp;
+    r = tk / (tnom + 273.15);
+    dt = tk - tnom - 273.15;
+    vt = $vt(tk);
+    ist = area * is * exp((r - 1.0) * 1.11 / vt);
+    pbt = semi_vj(pb, r, tk, vt);
+    cft = area * (1.0 + 0.5 * (4.0e-4 * dt + 1.0 - pbt / pb));
+    vtot = vto + vtotc * dt;
+    bt = area * beta * pow(1.01, betatce * dt);
+    vcrit = vt * ln(vt / (1.4142135623730951 * ist));
+    gmin = $simparam("gmin", 1.0e-12);
+    if (type > 0) begin
+      vgs = $limit(V(g, si), "pnjlim", vt, vcrit);
+      vgd = $limit(V(g, di), "pnjlim", vt, vcrit);
+    end
+    else begin
+      vgs = $limit(V(si, g), "pnjlim", vt, vcrit);
+      vgd = $limit(V(di, g), "pnjlim", vt, vcrit);
+    end
+    vds = vgs - vgd;
+    side = vds >= 0.0 ? 1.0 : -1.0;
+    vd = abs(vds);
+    a = max(max(vgs, vgd) - vtot, 0.0);
+    k = 1.0 - max(1.0 - alpha * vd / 3.0, 0.0);
+    k = alpha * vd < 3.0 ? 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k) : 1.0;
+    id = bt * a * a / (1.0 + b * a) * k * (1.0 + lambda * vd);
+    gm = bt * a * (2.0 + b * a) / ((1.0 + b * a) * (1.0 + b * a)) * k * (1.0 + lambda * vd);
+    I(di, si) <+ type * side * id;
+    I(g, si) <+ type * (ist * (semi_exp(vgs / vt) - 1.0) + gmin * vgs);
+    I(g, di) <+ type * (ist * (semi_exp(vgd / vt) - 1.0) + gmin * vgd);
+    sq = sqrt(vds * vds + 1.0 / (alpha * alpha));
+    v1 = 0.5 * (vgs + vgd + sq);
+    v2 = 0.5 * (vgs + vgd - sq);
+    vn = 0.5 * (v1 + vtot + sqrt((v1 - vtot) * (v1 - vtot) + 0.04));
+    if (vn < fc * pbt) q1 = 2.0 * pbt * (1.0 - sqrt(1.0 - vn / pbt));
+    else q1 = 2.0 * pbt * (1.0 - sqrt(1.0 - fc)) + (vn - fc * pbt) / sqrt(1.0 - fc);
+    q1 = cgs * cft * q1;
+    q2 = cgd * cft * v2;
+    share = 0.5 * (1.0 + vds / sq);
+    I(g, si) <+ ddt(type * (share * q1 + (1.0 - share) * q2));
+    I(g, di) <+ ddt(type * ((1.0 - share) * q1 + share * q2));
+    if (rd > 0.0) begin
+      I(d, di) <+ V(d, di) * area / rd;
+      I(d, di) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rd, "rd");
+    end
+    else V(d, di) <+ 0.0;
+    if (rs > 0.0) begin
+      I(s, si) <+ V(s, si) * area / rs;
+      I(s, si) <+ white_noise(4.0 * 1.602176634e-19 * vt * area / rs, "rs");
+    end
+    else V(s, si) <+ 0.0;
+    I(di, si) <+ white_noise(8.0 / 3.0 * 1.602176634e-19 * vt * gm, "id");
+    I(di, si) <+ flicker_noise(kf * pow(id, af), 1.0, "flicker");
+  end
+endmodule
+
+// ---------------------------------------------------------------------------------------
+// The time functions of a netlist's V and I cards, which differ from Table E.1's vsine,
+// vpulse and vexp (src/hier/spice.cpp writes these names, no source can: `$` in them).
+// `dc` is the card's DC value, by default the function at t = 0, as in SPICE.
+// `phase` is in radians here (the card's degrees are converted).
+
+// SIN(vo va freq td theta phase): vo + va*exp(-theta*(t - td))*sin(2*pi*freq*(t - td) + ph)
+module spice$vsin(p, n);
+  inout p, n; electrical p, n;
+  parameter real vo = 0.0;
+  parameter real va = 0.0;
+  parameter real freq = 0.0;
+  parameter real td = 0.0;
+  parameter real theta = 0.0;
+  parameter real ph = 0.0;
+  parameter real dc = vo + va * sin(ph);
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    t = t < td ? 0.0 : t - td;
+    v = vo + va * exp(-theta * t) * sin(2.0 * 3.141592653589793 * freq * t + ph);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+module spice$isin(p, n);
+  inout p, n; electrical p, n;
+  parameter real vo = 0.0;
+  parameter real va = 0.0;
+  parameter real freq = 0.0;
+  parameter real td = 0.0;
+  parameter real theta = 0.0;
+  parameter real ph = 0.0;
+  parameter real dc = vo + va * sin(ph);
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    t = t < td ? 0.0 : t - td;
+    v = vo + va * exp(-theta * t) * sin(2.0 * 3.141592653589793 * freq * t + ph);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+
+// PULSE(v1 v2 td tr tf pw per): a width that is not given has no end, a period none
+module spice$vpulse(p, n);
+  inout p, n; electrical p, n;
+  parameter real v1 = 0.0;
+  parameter real v2 = 0.0;
+  parameter real td = 0.0;
+  parameter real tr = 0.0;
+  parameter real tf = 0.0;
+  parameter real pw = -1.0;
+  parameter real per = 0.0;
+  parameter real dc = v1;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    t = t - td;
+    if (per > 0.0 && t > 0.0) t = t - floor(t / per) * per;
+    if (t < 0.0) v = v1;
+    else if (t < tr) v = v1 + (v2 - v1) * t / tr;
+    else if (pw < 0.0 || t < tr + pw) v = v2;
+    else if (t < tr + pw + tf) v = v2 + (v1 - v2) * (t - tr - pw) / tf;
+    else v = v1;
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+module spice$ipulse(p, n);
+  inout p, n; electrical p, n;
+  parameter real v1 = 0.0;
+  parameter real v2 = 0.0;
+  parameter real td = 0.0;
+  parameter real tr = 0.0;
+  parameter real tf = 0.0;
+  parameter real pw = -1.0;
+  parameter real per = 0.0;
+  parameter real dc = v1;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    t = t - td;
+    if (per > 0.0 && t > 0.0) t = t - floor(t / per) * per;
+    if (t < 0.0) v = v1;
+    else if (t < tr) v = v1 + (v2 - v1) * t / tr;
+    else if (pw < 0.0 || t < tr + pw) v = v2;
+    else if (t < tr + pw + tf) v = v2 + (v1 - v2) * (t - tr - pw) / tf;
+    else v = v1;
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+
+// EXP(v1 v2 td1 tau1 td2 tau2)
+module spice$vexp(p, n);
+  inout p, n; electrical p, n;
+  parameter real v1 = 0.0;
+  parameter real v2 = 0.0;
+  parameter real td1 = 0.0;
+  parameter real tau1 = 1.0;
+  parameter real td2 = -1.0;
+  parameter real tau2 = 1.0;
+  parameter real dc = v1;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = v1;
+    if (t > td1) v = v + (v2 - v1) * (1.0 - exp((td1 - t) / tau1));
+    if (td2 >= 0.0 && t > td2) v = v + (v1 - v2) * (1.0 - exp((td2 - t) / tau2));
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+module spice$iexp(p, n);
+  inout p, n; electrical p, n;
+  parameter real v1 = 0.0;
+  parameter real v2 = 0.0;
+  parameter real td1 = 0.0;
+  parameter real tau1 = 1.0;
+  parameter real td2 = -1.0;
+  parameter real tau2 = 1.0;
+  parameter real dc = v1;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = v1;
+    if (t > td1) v = v + (v2 - v1) * (1.0 - exp((td1 - t) / tau1));
+    if (td2 >= 0.0 && t > td2) v = v + (v1 - v2) * (1.0 - exp((td2 - t) / tau2));
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+
+// SFFM(vo va fc mdi fs): vo + va*sin(2*pi*fc*t + mdi*sin(2*pi*fs*t))
+module spice$vsffm(p, n);
+  inout p, n; electrical p, n;
+  parameter real vo = 0.0;
+  parameter real va = 0.0;
+  parameter real fc = 0.0;
+  parameter real mdi = 0.0;
+  parameter real fs = 0.0;
+  parameter real dc = vo;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = vo + va * sin(2.0 * 3.141592653589793 * fc * t + mdi * sin(2.0 * 3.141592653589793 * fs * t));
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
+endmodule
+module spice$isffm(p, n);
+  inout p, n; electrical p, n;
+  parameter real vo = 0.0;
+  parameter real va = 0.0;
+  parameter real fc = 0.0;
+  parameter real mdi = 0.0;
+  parameter real fs = 0.0;
+  parameter real dc = vo;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = vo + va * sin(2.0 * 3.141592653589793 * fc * t + mdi * sin(2.0 * 3.141592653589793 * fs * t));
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
+  end
 endmodule

@@ -14,10 +14,12 @@
 // Elaborator (elab/elaborator.h) live here too: sized and signed by 1364-2005 5.4/5.5.
 #pragma once
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "vams/base/config.h"
@@ -150,6 +152,72 @@ struct Entity {
   } kind = None;
   uint32_t id = 0;
 };
+
+// The names of one scope, with the interface of a map from symbols to entities. Most scopes
+// hold a handful: those are searched in place, one small array per scope; a larger one gets
+// a hash index beside the array.
+class ScopeNames {
+ public:
+  using key_type = uint32_t;
+  using mapped_type = Entity;
+  using value_type = std::pair<uint32_t, Entity>;
+  using iterator = value_type*;
+  using const_iterator = const value_type*;
+
+  iterator begin() { return items_.data(); }
+  iterator end() { return items_.data() + items_.size(); }
+  const_iterator begin() const { return items_.data(); }
+  const_iterator end() const { return items_.data() + items_.size(); }
+  size_t size() const { return items_.size(); }
+  void clear() {
+    items_.clear();
+    index_.clear();
+  }
+
+  const_iterator find(uint32_t name) const {
+    if (index_.empty()) {
+      const_iterator it = begin(), last = end();
+      while (it != last && it->first != name) ++it;
+      return it;
+    }
+    const uint32_t at = index_[slot(name)];
+    return at == kNone32 ? end() : begin() + at;
+  }
+  iterator find(uint32_t name) { return begin() + (std::as_const(*this).find(name) - std::as_const(*this).begin()); }
+  size_t count(uint32_t name) const { return find(name) != end(); }
+  const Entity& at(uint32_t name) const {
+    const_iterator it = find(name);
+    VAMS_ASSERT(it != end());
+    return it->second;
+  }
+  std::pair<iterator, bool> emplace(uint32_t name, Entity e) {   // keeps an entry that is there
+    if (iterator it = find(name); it != end()) return {it, false};
+    if (items_.empty()) items_.reserve(kSearched);
+    items_.push_back({name, e});
+    if (!index_.empty() && items_.size() * 2 <= index_.size()) index_[slot(name)] = static_cast<uint32_t>(items_.size() - 1);
+    else if (items_.size() > kSearched) reindex();
+    return {end() - 1, true};
+  }
+  Entity& operator[](uint32_t name) { return emplace(name, Entity{}).first->second; }
+
+ private:
+  static constexpr size_t kSearched = 8;
+  size_t slot(uint32_t name) const {   // of `name`, or the empty one where it belongs
+    size_t s = (name * 0x9E3779B1u) >> shift_;
+    while (index_[s] != kNone32 && items_[index_[s]].first != name) s = (s + 1) & (index_.size() - 1);
+    return s;
+  }
+  void reindex() {
+    const size_t cap = std::bit_ceil(items_.size() * 4);
+    index_.assign(cap, kNone32);
+    shift_ = 32 - std::countr_zero(cap);
+    for (uint32_t i = 0; i < items_.size(); ++i) index_[slot(items_[i].first)] = i;
+  }
+  std::vector<value_type> items_;   // in the order they were declared: what iterates sees no hash order
+  std::vector<uint32_t> index_;     // open addressing, a power of two; empty: search items_
+  int shift_ = 0;
+};
+
 struct Scope {
   ScopeKind kind = ScopeKind::Module;
   Symbol name;                                  // a generate-loop block or an array instance: `name[i]`
@@ -161,7 +229,7 @@ struct Scope {
   int8_t timeUnit = 0, timePrec = 0;   // powers of ten, in seconds: `timescale 1ns/10ps -> -9, -11
   bool hasTimescale = false;
   uint8_t unconnectedDrive = 0;   // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
-  std::unordered_map<uint32_t, Entity> names;   // Symbol -> entity
+  ScopeNames names;                             // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name
   bool unnamedGen = false;                      // a generate block without a name (genblk<n>): hidden from outside references (12.4.2)

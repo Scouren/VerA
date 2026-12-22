@@ -129,6 +129,10 @@ std::string renderAll(const ProgramKernel& k) {
 }  // namespace
 
 ProgramKernel* makeKernel(const vd_program* program) {
+  if (program->layout != programLayout()) {   // (linked statically it does not get here: ProgramAbi)
+    std::fputs("vamsc program: compiled for another version of the run-time library (libvamsdig): build both with one vamsc\n", stderr);
+    return nullptr;
+  }
   auto* k = new ProgramKernel;
   if (!readImage(program->image, program->imageSize, *k, k->info)) {
     delete k;

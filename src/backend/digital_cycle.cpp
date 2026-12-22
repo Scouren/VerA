@@ -471,6 +471,7 @@ struct Emitter {
   const std::vector<Shape*>& lanes;
   const Shape& c;
   Uniforms& uniforms;
+  std::set<uint32_t> reads;       // the uniforms it uses
   const uint32_t n;
   unsigned W = 1, T = 64;
   LLVMTypeRef elemTy = nullptr, laneTy = nullptr, bitTy = nullptr, boolTy = nullptr;
@@ -1996,6 +1997,7 @@ struct Emitter {
       note(w);
       for (int net = 0; net < 2; ++net) {
         const uint32_t u = uniforms.of(k.objRt[ref.obj].slot + ref.elem, ref.obj, w, net);
+        reads.insert(u);
         LLVMValueRef i = x.ci64(u), v = LLVMBuildLoad2(B(), x.i64, LLVMBuildGEP2(B(), x.i64, uni, &i, 1, ""), "");
         if (w == 1) {
           LLVMValueRef bit = LLVMBuildTrunc(B(), v, x.i1, "");
@@ -2230,7 +2232,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (isNew) kinds.emplace_back();
       kinds[it->second].push_back(s);
     }
-    std::set<uint32_t> captured;
+    std::map<uint32_t, uint32_t> captured;   // object -> component
     std::vector<uint32_t> members;
     bool lost = false;   // a component that leads to a watched variable was refused by the generator
     std::map<Ref, std::array<uint32_t, 3>> where;   // register -> component, field, lane
@@ -2290,13 +2292,14 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         fs.push_back(LLVMConstStructInContext(x.c, v, 8, 0));
       }
       for (const Shape* s : kinds[i]) {
-        for (auto& [pi, g] : s->procs) members.push_back(d.place[pi]);
+        for (auto& [pi, g] : s->procs) members.push_back(d.place[pi]), members.push_back(number);
         for (const Ref& r : s->refs)
-          if (d.cls[r.obj] == Class::State) captured.insert(r.obj);
+          if (d.cls[r.obj] == Class::State) captured.emplace(r.obj, d.rom[r.obj] ? kNone32 - 1 : number);   // a memory all may read: of every component
       }
-      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(e.mayStop),
+      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(e.mayStop), x.ci32(static_cast<uint32_t>(e.reads.size())),
+                          u32Table(x, std::vector<uint32_t>(e.reads.begin(), e.reads.end()), ".uniforms"),
                           x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU};
-      comps.push_back(LLVMConstStructInContext(x.c, v, 11, 0));
+      comps.push_back(LLVMConstStructInContext(x.c, v, 13, 0));
       out.note += std::format(" [{} lanes, {} x i{} a tile, {} bytes, {} fields{}]", e.n, e.W, e.widest == 1 ? 1 : e.T, e.tileBytes, fs.size(), e.mayStop ? ", may stop" : "");
     }
     // The leading registers in the order of the processes in their groups.
@@ -2315,16 +2318,17 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3])};
       us.push_back(LLVMConstStructInContext(x.c, v, 4, 0));
     }
-    const std::vector<uint32_t> cap(captured.begin(), captured.end());
+    std::vector<uint32_t> cap;
+    for (auto& [o, comp] : captured) cap.push_back(o), cap.push_back(comp);
     out.numComponents = static_cast<uint32_t>(comps.size());
     out.components = x.privateConstant(LLVMConstArray2(LLVMTypeOf(comps[0]), comps.data(), comps.size()), "vd_components");
     out.numUniforms = static_cast<uint32_t>(us.size());
     if (!us.empty()) out.uniforms = x.privateConstant(LLVMConstArray2(LLVMTypeOf(us[0]), us.data(), us.size()), "vd_uniforms");
-    out.numCaptured = static_cast<uint32_t>(cap.size());
+    out.numCaptured = static_cast<uint32_t>(cap.size() / 2);
     out.captured = u32Table(x, cap, "vd_captured");
     out.numLeads = static_cast<uint32_t>(leadTable.size() / 3);
     out.leads = u32Table(x, leadTable, "vd_leads");
-    out.numMembers = static_cast<uint32_t>(members.size());
+    out.numMembers = static_cast<uint32_t>(members.size() / 2);
     out.members = u32Table(x, members, "vd_members");
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {

@@ -289,12 +289,7 @@ void Kernel::strengthChanged(uint32_t obj) {
 void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   obj = rep(obj);
   if (obj >= watchers.size()) return;
-  if (cycle.on && cycle.captured[obj]) [[unlikely]] {   // a thread writes a variable the components hold
-    if (cycle.pending) runPendingInCells(obj, elem);
-    cycle.on = false;
-    cycle.wait = cycle.backoff;
-    cycle.backoff = std::min<uint64_t>(cycle.backoff * 2, 1024);
-  }
+  if (cycle.active && cycle.captured[obj]) [[unlikely]] capturedWrite(obj, elem);
   const Plan::Sense *sense = nullptr, *senseEnd = nullptr;
   bool edges[3] = {true, false, false};   // any change, rising, falling
   if (plan.on) {

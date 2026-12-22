@@ -464,11 +464,15 @@ struct vd_component {
   uint32_t lanes, tileLanes, tileBytes, numFields;
   uint32_t groups;             // the groups its processes belong to, a bit each
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
+  uint32_t numUniforms;
+  const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
   vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
 };
 struct vd_program {
+  uint64_t layout;             // programLayout() of the compiler that made it
+  const void* abi;             // ProgramAbi<layout>::tag: only a library of the same layout has it
   const char* image;
   uint64_t imageSize;
   uint32_t numCodes;
@@ -482,12 +486,31 @@ struct vd_program {
   uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
   const vd_component* components;
   const vd_uniform* uniforms;
-  const uint32_t* captured;    // the objects whose values the components hold
+  const uint32_t* captured;    // (object, component): whose values the components hold
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
-  const uint32_t* members;     // the processes the components run, as indices in Plan::members
+  const uint32_t* members;     // (index in Plan::members, component): the processes the components run
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
+
+// What a program and its run-time library must agree on: the layouts generated code uses, and
+// a version to raise when their meaning changes without their size (the image: image.cpp).
+constexpr uint64_t programLayout() {
+  constexpr uint64_t kVersion = 1;
+  uint64_t h = kVersion;
+  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)),
+                     uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
+                     uint64_t(vd_field::ExtNet), uint64_t(offsetof(vd_field, slots)), uint64_t(offsetof(vd_hot, vals)), uint64_t(offsetof(vd_hot, reals)),
+                     uint64_t(offsetof(vd_hot, curScope)), uint64_t(offsetof(vd_hot, finished)), uint64_t(offsetof(vd_hot, xid))})
+    h = (h ^ v) * 0x100000001B3ull;
+  return h;
+}
+// Defined by the library for its own layout only: a program made for another does not link.
+template <uint64_t Layout>
+struct ProgramAbi {
+  static const char tag;
+};
+extern template struct ProgramAbi<programLayout()>;
 
 // ---- the kernel ---------------------------------------------------------------------------------------
 struct Kernel : elab::ExprEval {
@@ -619,40 +642,50 @@ struct Kernel : elab::ExprEval {
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
-  // The components' state (cycle.cpp). While `on`, it is what the groups' processes read and
-  // write, and vals holds what it was when last settled.
+  // The components' state (cycle.cpp). While a component is `in`, it holds the variables its
+  // processes read and write, and vals has what they were when last settled.
   struct CycleRun {
-    bool on = false, stale = false;               // stale: vals is behind
-    bool pending = false;                         // a Cycle event waits in the Nba region
-    bool unknown = false;                         // a memory has unknown words
+    struct Component {
+      size_t at = 0;                              // its first tile in `state`
+      bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
+      uint32_t fired = 0;                         // ... for these groups
+      bool unknown = false, memories = false;     // a memory has unknown words
+      bool leads = false;                         // it has registers whose every change is an event
+      uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
+    };
+    std::vector<Component> comps;
+    uint32_t active = 0;                          // components that are in
+    bool stale = false;                           // vals is behind
+    bool queued = false;                          // the Cycle event is in the queue
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
-    uint32_t fired = 0;                           // the groups it will run
-    uint64_t generation = 0;                      // of the Cycle event that counts
-    uint64_t wait = 0, backoff = 1;               // runs of a group before the next attempt to start
     uint64_t span = 32;                           // the last window with unknown words: twice as long the next time, then they are looked for again
     uint64_t runs = 0, settles = 0;               // lately: is it worth it?
     uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;   // VAMSC_DIG_STATS
     uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;
     std::vector<uint8_t> store, saved;
-    std::vector<size_t> at;                       // per component: its first tile in `state`
     std::vector<uint64_t> uniforms;
-    std::vector<uint8_t> captured, member;        // per object; per index in Plan::members
+    std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
   } cycle;
   void startCycles();
-  bool enterCycles();
-  void leaveCycles();
-  bool loadExternal(bool net, bool compare);      // false: an x or z (or, `compare`: a change)
+  bool enterCycles(uint32_t comp);
+  void leaveCycles(uint32_t comp);
+  bool loadExternal(uint32_t comp, bool net, bool compare);
+  void loadNets();
   void settleCycles();
-  void settleLeads();
-  void settleLane(const vd_component& c, size_t at, uint32_t field, uint32_t lane);
   void settleForReaders();
-  void runPendingInCells(uint32_t obj, uint32_t elem);
-  bool cycleAllowed(uint32_t fired);
-  void lookForUnknown();
-  bool cycleGroup(uint32_t group);                // RunGroup: true when the components take it
+  void settleLeads();
+  void settleLane(uint32_t comp, uint32_t field, uint32_t lane);
+  void runPendingInCells(uint32_t comp, uint32_t obj, uint32_t elem);
+  void capturedWrite(uint32_t obj, uint32_t elem);
+  bool cycleAllowed(uint32_t comp, uint32_t fired);
+  void lookForUnknown(uint32_t comp);
+  void cycleGroup(uint32_t group);                // RunGroup: the components take their processes
+  bool cycleTook(uint32_t member) const {         // ... this one
+    return !cycle.member.empty() && cycle.member[member] && cycle.comps[cycle.member[member] - 1].in;
+  }
   void cycleEvent();
-  uint64_t runCycles(uint64_t cycles, uint32_t fired);
+  uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error

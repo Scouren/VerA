@@ -199,8 +199,8 @@ class Gen:
     def source(self):
         r = self.r
         n = self.pick(1, 1, 2, 3, 5, 8, 17, 40)
-        s = "module ff(input clk, input rst, input en, input d, output reg q);\n  always @(posedge clk) if (rst) q <= 1'b%d; else if (en) q <= d;\nendmodule\n" % r.getrandbits(1)
-        s += self.cell()
+        cell = self.cell()
+        s = cell if "    ff f(" not in cell else cell + "module ff(input clk, input rst, input en, input d, output reg q);\n  always @(posedge clk) if (rst) q <= 1'b%d; else if (en) q <= d;\nendmodule\n" % r.getrandbits(1)
         s += f"module top;\n  parameter N = {n};\n  reg clk, rst, en;\n  reg [7:0] d;\n  reg [31:0] s;\n  wire [31:0] q [0:N-1];\n  genvar g;\n"
         same = r.random() < 0.3
         s += f"  generate for (g = 0; g < N; g = g + 1) begin : u\n    cell_t c(.clk(clk), .rst(rst), .en(en), .d(d), .seed(16'h1357 + {'0' if same else 'g * 291'}), .q(q[g]));\n  end endgenerate\n"

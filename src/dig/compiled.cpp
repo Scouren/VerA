@@ -8,13 +8,19 @@
 using namespace vams;
 using namespace vams::dig;
 
+namespace vams::dig {
+template <uint64_t Layout>
+const char ProgramAbi<Layout>::tag = 1;
+template struct ProgramAbi<programLayout()>;
+}  // namespace vams::dig
+
 extern "C" {
 
 // The instruction at th->pc, interpreted (Kernel::step). 1: go on at th->code/th->pc.
 int32_t vd_step(vd_hot* h, Thread* th) { return h->kernel->step(*th, th->tid) ? 1 : 0; }
 // The head (th->pc) of a loop that only drives a clock (Plan::Clock). 1: the thread waits,
 // cycles later (Kernel::clockWindow).
-int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.on && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
+int32_t vd_window(vd_hot* h, Thread* th) { return h->kernel->cycle.active && h->kernel->clockWindow(*th, th->code) ? 1 : 0; }
 // The end of a body (a pc past its last instruction).
 void vd_done(vd_hot*, Thread* th) { th->state = ThreadState::Done; }
 

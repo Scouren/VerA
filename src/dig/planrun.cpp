@@ -203,8 +203,8 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
-      if (cycle.on && cycle.pending) cycle.netLater = true;
-      else if (cycle.on && !loadExternal(true, false)) leaveCycles();
+      if (cycle.queued) cycle.netLater = true;
+      else if (cycle.active) loadNets();
       runSweep();
       return;
     case Event::EvalUnit:
@@ -213,16 +213,16 @@ void Kernel::planEvent(const Event& ev) {
       return;
     case Event::RunGroup: {
       const Plan::Group& g = plan.groups[ev.a];
-      const bool taken = cycleGroup(ev.a);   // by the components, which have most of the processes
+      cycleGroup(ev.a);   // the components take most of the processes
       for (const Plan::Batch& b : g.batches)
         for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-          if (!taken || !cycle.member[m]) runBody(processes[plan.members[m]].first);
+          if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
       r.queued[ev.a] = 0;
       r.serial[ev.a] = ++waiterSerial;
       return;
     }
     case Event::Cycle:
-      if (cycle.pending && ev.gen == cycle.generation) cycleEvent();
+      cycleEvent();
       return;
     case Event::RunMember:
       runBody(processes[plan.members[ev.a]].first);

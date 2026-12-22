@@ -1854,7 +1854,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.smallSignal = *ss;
       }
       // The noise generators (Device::noise): eval_noise, in every kind of output.
-      if (pointGap.empty()) {
+      const bool noisy = std::ranges::any_of(in.analog->body.insts, [](const ir::Inst& i) { return static_cast<AOp>(i.op) == AOp::CallN && info(static_cast<Builtin>(i.a)).cls == BuiltinClass::Noise; });
+      if (pointGap.empty() && noisy) {   // (the plan looks at every contribution's operands)
         NoisePlan np = cfgNoisePlan(*in.analog, strings);
         if (!np.empty()) {
           auto nf = emitCfgNoiseKernel(x, *in.analog, name, textDefaults, strings, np);

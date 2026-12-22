@@ -115,10 +115,10 @@ class Canon {
       at_[v] = static_cast<uint32_t>(consts.size());
       consts.push_back(v);
       // The value is not part of the structure, unless code generation looks at it: zeros
-      // (a zero current is left out), what is not finite, integers.
+      // (a zero current is left out) and what is not finite.
       const double c = m.consts[in.a];
       words.push_back(uint32_t(in.type) << 8 | kConst);
-      if (in.type != Type::Real || c == 0.0 || !std::isfinite(c)) {
+      if (c == 0.0 || !std::isfinite(c)) {
         const uint64_t bits = std::bit_cast<uint64_t>(c);
         words.push_back(static_cast<uint32_t>(bits));
         words.push_back(static_cast<uint32_t>(bits >> 32));
@@ -430,9 +430,12 @@ struct Group {
   Target target;
   bool goesOn;             // adds to what an earlier tile left in the row
   uint32_t terms, signs;   // bit k: term k is subtracted
-  std::vector<uint32_t> range;    // per tile, its first row and its end (rows are padded to vectors)
-  std::vector<uint32_t> columns;  // the row numbers, then the positions of term 0, term 1, ...
-  uint32_t rows = 0;
+  // The rows are taken a vector at a time. Column 0 is the row, column k + 1 the position of
+  // term k. `slices`: the columns that are consecutive numbers in every vector.
+  uint32_t slices;
+  std::vector<uint32_t> range;    // per tile, its first vector and its end
+  std::vector<uint32_t> index;    // per vector and column: the first number of a slice, or all of them
+  uint32_t words = 0;             // of `index`, per vector
 };
 struct LongRows {   // the others, one after the other
   std::vector<uint32_t> range, row, begin, terms;
@@ -460,7 +463,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
   }
 
   // ---- tiles: runs of components whose results fit the first-level cache ----
-  static const uint32_t kTile = std::getenv("VAMSC_ROLL_TILE") ? static_cast<uint32_t>(std::atoi(std::getenv("VAMSC_ROLL_TILE"))) : 4096;   // measurement switch
+  const char* asked = std::getenv("VAMSC_ROLL_TILE");   // measurement and test switch
+  const uint32_t tile = asked ? std::max(static_cast<uint32_t>(std::strtoul(asked, nullptr, 10)), 1u) : 4096;
   std::vector<uint32_t> tileOf(comps), lane(comps);   // lane: a component's place among its class's in the tile
   uint32_t tiles = 0;
   auto cut = [&](uint32_t limit) {
@@ -480,7 +484,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
     }
     ++tiles;
   };
-  cut(kTile);
+  cut(tile);
   struct Term {
     uint32_t row, component, at;   // at: the class's result (contribution or entry)
     bool negative;
@@ -535,7 +539,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
   if (!inOrder) cut(UINT32_MAX);
 
   // ---- the layout of every tile ----
-  std::vector<uint32_t> layout(size_t(tiles) * C * kFields, 0), inputsFrom{0}, inputIndex, cardIndex;
+  std::vector<uint32_t> layout(size_t(tiles) * C * kFields, 0), inputsFrom{0}, inputIndex, slicesFrom{0}, inputSlices, tileInputs, cardIndex;
   std::vector<double> constants;
   auto f = [&](uint32_t t, uint32_t c, Field k) -> uint32_t& { return layout[(size_t(t) * C + c) * kFields + k]; };
   std::vector<std::vector<uint32_t>> members(size_t(tiles) * C);
@@ -553,7 +557,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
       f(t, c, Inputs) = v;
       v += r.inputs * s;
       for (uint32_t k = 0; k < r.inputs; ++k)
-        for (uint32_t i = 0; i < s; ++i) inputIndex.push_back(r.net[size_t(member(i)) * r.inputs + k]);
+        for (uint32_t i = 0; i < s; ++i) tileInputs.push_back(r.net[size_t(member(i)) * r.inputs + k]);
       f(t, c, Card) = numCache;
       f(t, c, CardFrom) = static_cast<uint32_t>(cardIndex.size());
       f(t, c, TableFrom) = static_cast<uint32_t>(constants.size());
@@ -576,6 +580,19 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
         out += entries * s;
       }
     }
+    // The unknowns a tile reads, a vector at a time: neighbours in V as one load, the rest by index.
+    for (uint32_t i = 0; i < v; i += W) {
+      const uint32_t* from = &tileInputs[i];
+      bool slice = true;
+      for (uint32_t l = 1; l < W; ++l) slice &= from[l] == from[0] + l;
+      if (slice) inputSlices.insert(inputSlices.end(), {i, from[0]});
+      else {
+        inputIndex.push_back(i);
+        inputIndex.insert(inputIndex.end(), from, from + W);
+      }
+    }
+    tileInputs.clear();
+    slicesFrom.push_back(static_cast<uint32_t>(inputSlices.size()));
     inputsFrom.push_back(static_cast<uint32_t>(inputIndex.size()));
     mostInputs = std::max(mostInputs, v);
     mostOut = std::max(mostOut, out);
@@ -620,19 +637,67 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
         leftOver.insert(leftOver.end(), pieces.begin() + static_cast<ptrdiff_t>(i), pieces.begin() + static_cast<ptrdiff_t>(end));
         continue;
       }
-      Group g{static_cast<Target>(key >> 13), (key >> 12 & 1) != 0, count, key & 255, {}, {}, 0};
-      std::vector<const Piece*> rows;   // padded: the last of a tile again (it computes the same)
-      for (uint32_t t = 0, at = static_cast<uint32_t>(i); t < tiles; ++t) {
-        g.range.push_back(static_cast<uint32_t>(rows.size()));
-        while (at < end && pieces[at].tile == t) rows.push_back(&pieces[at++]);
-        while (rows.size() % W != 0) rows.push_back(rows.back());
-        g.range.push_back(static_cast<uint32_t>(rows.size()));
+      // The vectors of each tile: first the runs of rows whose numbers are consecutive in some
+      // columns, then what is left, W rows at a time (the last one again in lanes left over: it
+      // computes the same).
+      const Target target = static_cast<Target>(key >> 13);
+      const uint32_t columns = count + 1;
+      struct Vec {
+        uint32_t tile, slices, first;   // first: into `lanes`
+      };
+      std::vector<Vec> vectors;
+      std::vector<uint32_t> lanes;      // [vector][column][lane]
+      auto number = [&](const Piece& q, uint32_t c) { return c == 0 ? q.row : position(target, terms[target][q.first + c - 1]); };
+      auto push = [&](uint32_t tile, std::span<const Piece* const> rows) {
+        Vec v{tile, 0, static_cast<uint32_t>(lanes.size())};
+        for (uint32_t c = 0; c < columns; ++c) {
+          bool slice = true;
+          for (uint32_t l = 0; l < W; ++l) {
+            lanes.push_back(number(*rows[std::min<size_t>(l, rows.size() - 1)], c));
+            slice &= lanes.back() == lanes[lanes.size() - 1 - l] + l;
+          }
+          v.slices |= uint32_t(slice) << c;
+        }
+        vectors.push_back(v);
+      };
+      for (size_t at = i; at < end;) {
+        const uint32_t tile = pieces[at].tile;
+        std::vector<const Piece*> rest;
+        size_t last = at;
+        while (last < end && pieces[last].tile == tile) ++last;
+        while (at < last) {
+          size_t run = 1;   // rows from `at` on whose results stand side by side
+          while (run < W && at + run < last && number(pieces[at + run], 1) == number(pieces[at], 1) + run) ++run;
+          std::vector<const Piece*> rows;
+          for (size_t r = 0; r < run; ++r) rows.push_back(&pieces[at + r]);
+          if (run == W) push(tile, rows);
+          else rest.insert(rest.end(), rows.begin(), rows.end());
+          at += run;
+        }
+        for (size_t r = 0; r < rest.size(); r += W) push(tile, std::span(rest).subspan(r, std::min<size_t>(W, rest.size() - r)));
       }
-      g.rows = static_cast<uint32_t>(rows.size());
-      for (const Piece* p : rows) g.columns.push_back(p->row);
-      for (uint32_t k = 0; k < count; ++k)
-        for (const Piece* p : rows) g.columns.push_back(position(g.target, terms[g.target][p->first + k]));
-      groups.push_back(std::move(g));
+      // One loop for the slices most vectors have, one for the others.
+      std::array<uint32_t, 1u << (kLongestRun + 1)> having{};
+      for (const Vec& v : vectors) ++having[v.slices];
+      const uint32_t common = static_cast<uint32_t>(std::ranges::max_element(having) - having.begin());
+      for (const bool slices : {true, false}) {
+        if (!slices && common == 0) continue;
+        Group g{target, (key >> 12 & 1) != 0, count, key & 255, slices ? common : 0, {}, {}, 0};
+        for (uint32_t c = 0; c < columns; ++c) g.words += g.slices >> c & 1 ? 1 : W;
+        uint32_t made = 0;
+        size_t at = 0;
+        for (uint32_t t = 0; t < tiles; ++t) {
+          g.range.push_back(made);
+          for (; at < vectors.size() && vectors[at].tile == t; ++at) {
+            const Vec& v = vectors[at];
+            if (((v.slices & common) == common) != slices) continue;
+            for (uint32_t c = 0; c < columns; ++c) g.index.insert(g.index.end(), lanes.begin() + v.first + c * W, lanes.begin() + v.first + c * W + (g.slices >> c & 1 ? 1 : W));
+            ++made;
+          }
+          g.range.push_back(made);
+        }
+        if (made) groups.push_back(std::move(g));
+      }
     }
     std::ranges::stable_sort(leftOver, {}, &Piece::tile);
     for (uint32_t t = 0; t < kTargets; ++t) {
@@ -660,7 +725,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
   for (uint32_t t = 0; t < tiles; ++t)
     for (uint32_t c = 0; c < C; ++c)
       for (Field k : {Res, Chg}) f(t, c, k) -= plan.classes[c].inputs * f(t, c, Count);
-  LLVMValueRef fields = rawTable(x, layout, ".tiles"), inputTable = rawTable(x, inputIndex, ".inputs"), inputStart = rawTable(x, inputsFrom, ".inputs.tile");
+  LLVMValueRef fields = rawTable(x, layout, ".tiles"), inputTable = rawTable(x, inputIndex, ".inputs"), inputStart = rawTable(x, inputsFrom, ".inputs.tile"),
+               sliceTable = rawTable(x, inputSlices, ".inputs.slices"), sliceStart = rawTable(x, slicesFrom, ".inputs.slices.tile");
   LLVMValueRef zero = x.ci64(0), perTile = x.ci64(size_t(C) * kFields);
   auto function = [&](const std::string& suffix, LLVMTypeRef result, std::vector<LLVMTypeRef> params) {
     LLVMValueRef fn = LLVMAddFunction(x.mod, (name + suffix).c_str(), LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
@@ -715,7 +781,7 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
   std::vector<LLVMValueRef> groupRange, groupColumns;
   for (const Group& g : groups) {
     groupRange.push_back(rawTable(x, g.range, ".sums.tile"));
-    groupColumns.push_back(rawTable(x, g.columns, ".sums"));
+    groupColumns.push_back(rawTable(x, g.index, ".sums"));
   }
   struct LongTables {
     LLVMValueRef range, row, begin, terms;
@@ -737,9 +803,15 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
     LLVMSetAlignment(in, 64);
     LLVMSetAlignment(results, 64);
     w.loop(zero, x.ci64(tiles), 1, "tile", [&](LLVMValueRef t) {
-      LLVMValueRef from = w.word(inputStart, t), index = w.at(x.i32, inputTable, from);
-      w.loop(zero, LLVMBuildSub(b, w.word(inputStart, w.add(t, x.ci64(1))), from, ""), W, "inputs",
-             [&](LLVMValueRef i) { w.store(w.gather(V, w.load(w.ints(), w.at(x.i32, index, i), 4)), w.at(x.f64, in, i), 8); });
+      LLVMValueRef next = w.add(t, x.ci64(1));
+      w.loop(w.word(sliceStart, t), w.word(sliceStart, next), 2, "slices", [&](LLVMValueRef i) {
+        LLVMValueRef into = w.at(x.f64, in, w.word(sliceTable, i)), from = w.at(x.f64, V, w.word(sliceTable, w.add(i, x.ci64(1))));
+        w.store(w.load(x.vec(W), from, 8), into, 8);
+      });
+      w.loop(w.word(inputStart, t), w.word(inputStart, next), W + 1, "inputs", [&](LLVMValueRef i) {
+        LLVMValueRef into = w.at(x.f64, in, w.word(inputTable, i)), index = w.load(w.ints(), w.at(x.i32, inputTable, w.add(i, x.ci64(1))), 4);
+        w.store(w.gather(V, index), into, 8);
+      });
       for (uint32_t c = 0; c < C; ++c) {
         LLVMValueRef base = w.add(LLVMBuildMul(b, t, perTile, ""), x.ci64(size_t(c) * kFields));
         auto get = [&](Field k) { return w.word(fields, w.add(base, x.ci64(k))); };
@@ -763,16 +835,26 @@ std::optional<RolledKernels> emitRolled(Unit& x, const AmirModule& m, const Node
       for (size_t k = 0; k < groups.size(); ++k) {
         const Group& g = groups[k];
         if (!to[g.target]) continue;
-        w.loop(w.word(groupRange[k], t2), w.word(groupRange[k], t21), W, "sum", [&](LLVMValueRef i) {
-          auto column = [&](uint32_t c) { return w.load(w.ints(), w.at(x.i32, groupColumns[k], w.add(i, x.ci64(size_t(c) * g.rows))), 4); };
-          LLVMValueRef row = column(0), sum = g.goesOn ? w.gather(to[g.target], row) : nullptr;
+        w.loop(w.word(groupRange[k], t2), w.word(groupRange[k], t21), 1, "sum", [&](LLVMValueRef i) {
+          LLVMValueRef line = w.at(x.i32, groupColumns[k], LLVMBuildMul(b, i, x.ci64(g.words), ""));
+          uint32_t word = 0;
+          auto slice = [&](uint32_t c) { return (g.slices >> c & 1) != 0; };
+          auto column = [&](uint32_t c) {   // in turn: an index, or a vector of them
+            LLVMValueRef p = w.at(x.i32, line, x.ci64(word));
+            word += slice(c) ? 1 : W;
+            return slice(c) ? LLVMBuildSExt(b, w.load(x.i32, p, 4), x.i64, "") : w.load(w.ints(), p, 4);
+          };
+          auto read = [&](LLVMValueRef base, uint32_t c, LLVMValueRef index) { return slice(c) ? w.load(x.vec(W), w.at(x.f64, base, index), 8) : w.gather(base, index); };
+          LLVMValueRef row = column(0), sum = g.goesOn ? read(to[g.target], 0, row) : nullptr;
           for (uint32_t c = 0; c < g.terms; ++c) {
-            LLVMValueRef v = w.gather(results, column(c + 1));
+            LLVMValueRef v = read(results, c + 1, column(c + 1));
             const bool negative = g.signs >> c & 1;
             if (!sum) sum = negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v;
             else sum = x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sum, v, ""));
           }
-          w.scatter(sum ? sum : x.constF(0.0, W), to[g.target], row);
+          if (!sum) sum = x.constF(0.0, W);
+          if (slice(0)) w.store(sum, w.at(x.f64, to[g.target], row), 8);
+          else w.scatter(sum, to[g.target], row);
         });
       }
       for (uint32_t k = 0; k < kTargets; ++k) {

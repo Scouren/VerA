@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Instructions that compiled digital programs execute (valgrind), against a baseline.
+
+    tools/digital_speed.py --build build                 # fails when a design needs over 4 % more
+    tools/digital_speed.py --build build --write-baseline
+
+Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
+what 2000 more cost. A count is the same whatever the machine is doing; the target CPU is fixed.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "soc:1",
+           "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16"]
+
+
+def count(build, tmp, design, cycles):
+    v, exe = os.path.join(tmp, "d.v"), os.path.join(tmp, "d")
+    with open(v, "w") as f:
+        subprocess.run([build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"], check=True, stdout=f)
+    subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True)
+    env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
+    r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env)
+    return int(re.search(r"Collected : (\d+)", r.stderr).group(1))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--build", required=True)
+    ap.add_argument("--write-baseline", action="store_true")
+    a = ap.parse_args()
+    if not shutil.which("valgrind"):
+        print("skipped: no valgrind")
+        return 0
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    kind = "Release"
+    cache = os.path.join(a.build, "CMakeCache.txt")
+    if os.path.exists(cache):
+        m = re.search(r"^CMAKE_BUILD_TYPE:\w+=(\w+)", open(cache).read(), re.M)
+        kind = m.group(1) if m else kind
+    path = os.path.join(root, "tests", "bench", f"digital-{kind}.txt")
+    if not a.write_baseline and not os.path.exists(path):
+        print(f"skipped: no {os.path.relpath(path, root)}")
+        return 0
+    now = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for d in DESIGNS:
+            start = count(a.build, tmp, d, 10)
+            now[f"start {d}"] = start
+            now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start
+    if a.write_baseline:
+        with open(path, "w") as f:
+            f.write("# instructions of compiled digital programs, written by tools/digital_speed.py --write-baseline\n")
+            f.writelines(f"{k} {n}\n" for k, n in now.items())
+        return 0
+    old = {k: int(n) for k, n in (l.rsplit(" ", 1) for l in open(path) if not l.startswith("#"))}
+    bad = 0
+    for k, n in now.items():
+        was = old.get(k)
+        worse = was is None or n > was * 1.04 + 2000
+        bad += worse
+        if worse or n < was * 0.96 - 2000:
+            print(f"  {k:24} {was} -> {n}{'  WORSE' if worse else ''}")
+    print(f"digital speed: {len(now)} counts, {bad} worse")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

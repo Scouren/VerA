@@ -1496,6 +1496,12 @@ void Kernel::execute(Event& ev) {
       finished = true;
       return;
     case Event::TimingTimer:
+      if (ev.b == 0 && ev.gen == timingChecks[ev.a].timerGen) {   // an event at the limit itself is in time (15.3.2): the updates of this moment come first
+        Event last = ev;
+        last.b = 1;
+        schedule(now, std::move(last), 2);
+        return;
+      }
       timingTimer(ev.a, ev.gen);
       return;
     case Event::NetUpdate: {

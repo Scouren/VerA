@@ -80,6 +80,7 @@ class Env:
         self.vars = {v.name: v for v in vars}
         self.val = {}
         self.funcs = {}
+        self.forced = {}           # what `force` holds at a value (9.3.2)
         self.nba = None            # a clocked block: what its non-blocking assignments will write
         for v in vars:
             self.val[v.name] = {i: ["x"] * v.w for i in range(min(v.words), max(v.words) + 1)} if v.words else ["x"] * v.w
@@ -318,6 +319,9 @@ class Env:
     def write(self, places, bits):
         at = 0
         for name, word, rng in places:
+            if name in self.forced:
+                at += len(rng)
+                continue
             old = self.val[name]
             old = old if word is None else old[word]
             for p, c in zip(rng, bits[at:]):
@@ -821,6 +825,7 @@ class Clocks:
             self.blocks.append((c, e, reset == "async", body, tmp, "#3 " if r.random() < 0.12 else ""))
         self.g_en = g.expr(self.regs + self.ins, 1, narrow=True) if self.gated else None
         self.real = r.random() < 0.15
+        self.grips = r.random() < 0.15
         self.watch = r.choice(["", "", "strobe", "display", "monitor"])
         self.look = r.choice(["each", "some", "some", "end"])
 
@@ -836,6 +841,8 @@ class Clocks:
             o += ["  reg g_en; wire gck = c0 & g_en;", f"  always @(negedge c0) if (rst) g_en <= 1; else g_en <= {text(self.g_en)};"]
         if self.div:
             o += ["  reg div;", "  always @(posedge c0 or posedge rst) if (rst) div <= 0; else div <= ~div;"]
+        if self.real:
+            o += ["  real ra; wire [15:0] wra = ra;", "  always @(posedge c0) if (rst) ra <= 0; else ra <= ra * 0.5 + d;"]
         for c, e, asyn, body, _, delay in self.blocks:
             o.append(f"  always @({'posedge' if e > 0 else 'negedge'} {c}{' or posedge rst' if asyn else ''}) begin")
             o += stmts(body, "    ", delay) + ["  end"]
@@ -851,13 +858,14 @@ class Clocks:
         inst = []
         for i in range(self.n):
             e = Env(self.ins + [self.seed, Var("rst", 0, 0), Var("g_en", 0, 0), Var("div", 0, 0), self.loop] + self.regs + [v for v, _, _ in self.wires] + [t for b in self.blocks for t in b[4]])
+            e.ra = 0.0
             e.val["seed"] = vec(0x1357 + i * 291, 16)
             inst.append(e)
         o, want, later = [], [], []
 
         def settle(e):
             for v, x, _ in self.wires:
-                e.val[v.name] = e.assigned(x, v.w)
+                e.val[v.name] = list(e.forced[v.name]) if v.name in e.forced else e.assigned(x, v.w)
 
         def level(e, c):
             return e.val["div"][0] if c == "div" else and1(clk["c0"], e.val["g_en"][0]) if c == "gck" else clk[c]
@@ -880,9 +888,14 @@ class Clocks:
                             del e.nba[k:]
                 if self.gated and edge(before["c0"], after["c0"]) == -1:
                     e.nba.append(([("g_en", None, range(1))], ["1"] if truth(e.val["rst"]) == "1" else self.gate_bit(e)))
+                halve = self.real and edge(before["c0"], after["c0"]) == 1
+                if halve:
+                    ra = 0.0 if truth(e.val["rst"]) == "1" else e.ra * 0.5 + (num([c if c in K else "0" for c in e.val["d"]]) or 0)
                 if self.div and (edge(before["c0"], after["c0"]) == 1 or edge(rst0, rst1) == 1):
                     e.nba.append(([("div", None, range(1))], ["0"] if truth(e.val["rst"]) == "1" else [not1(e.val["div"][0])]))
                 before, rst0 = after, rst1
+                if halve:
+                    e.ra = ra
                 if not e.nba:
                     return
                 for places, bits in e.nba:
@@ -925,19 +938,38 @@ class Clocks:
             o.append(f"    #{5 if t == 0 else 10};")
             o += [f"    {n} = {len(b)}'b{bits_text(b)};" for n, b in writes]
             o += [f"    u[{i}].c.{n} = {len(b)}'b{bits_text(b)};" for i, n, b in pokes]
+            grip = None
+            if self.grips and t > 5 and r.random() < 0.25:     # force and release: a register keeps the value, a net does not
+                i = r.randrange(self.n)
+                if inst[i].forced:
+                    grip = (i, r.choice(list(inst[i].forced)), None)
+                    o.append(f"    release u[{i}].c.{grip[1]};")
+                else:
+                    v = r.choice([v for v in self.regs if not v.words] + [v for v, _, proc in self.wires if not proc])
+                    grip = (i, v.name, g.bits(v.w, 0.1))
+                    o.append(f"    force u[{i}].c.{v.name} = {v.w}'b{bits_text(grip[2])};")
 
             def bench():
                 for e in inst:
                     for n, b in writes:
                         e.val[n] = list(b)
                 for i, n, b in pokes:
-                    inst[i].val[n] = list(b)
+                    if n not in inst[i].forced:
+                        inst[i].val[n] = list(b)
+                if grip and grip[2] is None:
+                    del inst[grip[0]].forced[grip[1]]
+                elif grip:
+                    inst[grip[0]].forced[grip[1]] = inst[grip[0]].val[grip[1]] = list(grip[2])
             step(bench, now)
             if t and (self.look == "each" or self.look == "some" and r.random() < 0.2 or t == steps - 1):
                 i = r.randrange(self.n)
                 vs = [v for v in shown if not v.words]
                 o.append(f"    #1 $display(\"{t} {i}" + " %b" * len(vs) + "\", " + ", ".join(f"u[{i}].c.{v.name}" for v in vs) + "); #1;")
                 want.append(f"{t} {i} " + " ".join(bits_text(inst[i].val[v.name]) for v in vs))
+                if self.real:
+                    ra = inst[i].ra
+                    o.append(f"    $display(\"%.6f %b\", u[{i}].c.ra, u[{i}].c.wra);")
+                    want.append(f"{ra:.6f} {bits_text(vec(int(ra + 0.5), 16))}")
                 for v in shown:
                     if v.words and t == steps - 1:
                         for k in inst[i].val[v.name]:

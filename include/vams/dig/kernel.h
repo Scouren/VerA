@@ -1086,6 +1086,7 @@ struct Kernel : elab::ExprEval {
   bool pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit from, Bit to, uint64_t& at, uint32_t& chosen, uint64_t& delay);
   void evalPath(uint32_t assign, const LogicVec& v);
   void evalLoad(uint32_t assign, const LogicVec& v);
+  LoadDelay& loadDelay(ContAssign& a, uint32_t src, uint32_t lo, uint32_t width);   // made if it is not there
   bool within(uint32_t scope, uint32_t outer) const {   // `scope` is `outer` or lies in it
     for (; scope != kNone32 && scope != 0; scope = scopes[scope].parent)
       if (scope == outer) return true;

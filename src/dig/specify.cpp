@@ -145,6 +145,17 @@ void Kernel::evalPath(uint32_t id, const LogicVec& v) {
   });
 }
 
+LoadDelay& Kernel::loadDelay(ContAssign& a, uint32_t src, uint32_t lo, uint32_t width) {
+  fastAssigns_.clear();   // the general path from now on
+  a.sdfDelay = true;
+  for (LoadDelay& l : a.loads)
+    if (l.src == src && l.lo == lo && l.width == width) return l;
+  LoadDelay l;
+  l.src = src, l.lo = lo, l.width = width;
+  a.loads.push_back(std::move(l));
+  return a.loads.back();
+}
+
 // The net an input port is connected to changed, and SDF gives the way into the port a delay
 // (16.2.4): that of the output port whose value moved, where the delays tell the sources apart.
 void Kernel::evalLoad(uint32_t id, const LogicVec& v) {

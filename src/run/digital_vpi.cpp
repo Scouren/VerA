@@ -1385,6 +1385,12 @@ struct Sim::VpiHost final : vpi::Host {
       int typ = d->mtm_flag ? 1 : 0;
       for (int i = 0; i < k; ++i) im.delay[i] = ticksOf(d->da[i * per + typ], scope);
       if (k == 2) im.delay[2] = std::min(im.delay[0], im.delay[1]);
+      // From now on what leaves the output port takes this time into the input port (as an SDF INTERCONNECT, IEEE 1364-2005 16.2.4).
+      uint32_t from = s.modulePorts[im.outScope][im.outPort].obj, to = s.modulePorts[im.inScope][im.inPort].obj;
+      if (from != kNone32 && to != kNone32)
+        for (ContAssign& a : s.assigns)
+          if (a.isPort && a.pathOut == kNone32 && s.lvals[a.lval].obj != kNone32 && s.rep(s.lvals[a.lval].obj) == s.rep(to))
+            s.spreadDelays({im.delay[0], im.delay[1], im.delay[2]}, s.loadDelay(a, from, 0, 0).ticks);
       return true;
     }
     if (o->type == vpiTchk) {
@@ -1907,6 +1913,33 @@ struct Sim::VpiHost final : vpi::Host {
         for (uint32_t b = o.width; b-- > 0;) out.push_back(make(o.kind == ObjKind::Net ? vpiNetBit : vpiRegBit, id, b + 1, ref->c));
         return true;
       }
+      if (type == vpiPorts && o.kind == ObjKind::Net) {   // 26.6.6: the ports of its module the net is inside
+        for (const auto& [scope, ports] : s.modulePorts)
+          if (scope == o.scope)
+            for (size_t i = 0; i < ports.size(); ++i)
+              if (ports[i].obj == id) out.push_back(make(vpiPort, scope, i));
+        return true;
+      }
+      if (type == vpiPortInst && o.kind == ObjKind::Net) {   // ... and the ports of instances it is connected to outside
+        for (uint32_t c = 0; c < s.scopes.size(); ++c) {
+          if (s.scopes[c].kind != ScopeKind::Module || s.scopes[c].parent == kNone32) continue;
+          for (const elab::PortBinding& pb : s.scopes[c].bindings) {
+            bool named = false;
+            auto walk = [&](auto&& self, uint32_t n) -> void {
+              n = s.unwrap(n);
+              if (s.kind(n) == NodeKind::Ident) {
+                Entity e = s.lookupLexical(s.scopes[c].parent, s.tokSym(s.ast.mainToken(NodeId(n))), nullptr);
+                named = named || (e.kind == Entity::Object && e.id == id);
+                return;
+              }
+              s.ast.forEachChild(NodeId(n), [&](NodeId x) { self(self, x.v); });
+            };
+            if (pb.actual) walk(walk, pb.actual);
+            if (named) out.push_back(make(vpiPort, c, pb.port));
+          }
+        }
+        return true;
+      }
       if (type == vpiDriver || type == vpiLocalDriver || type == vpiLoad || type == vpiLocalLoad) {
         bool driver = type == vpiDriver || type == vpiLocalDriver;
         if (o.kind == ObjKind::Event) return fail("VPI-REL", "vpi_iterate: a named event has no drivers or loads");
@@ -2259,8 +2292,8 @@ struct Sim::VpiHost final : vpi::Host {
     if (int32_t r = 0; evSelGet(prop, o, r)) return r;
     if (int32_t r = 0; specifyGet(prop, o, r)) return r;
     if (o->type == vpiSysTaskCall && isStmt(o) && prop == vpiUserDefn) return 0;   // a built-in system task enable
-    if (prop == vpiLineNo) {
-      uint32_t tok = tokenOf(o);
+    if (prop == vpiLineNo || (prop == vpiDefLineNo && o->type == vpiModule)) {
+      uint32_t tok = prop == vpiDefLineNo ? s.ast.mainToken(NodeId(s.scopes[o->a].defNode)) : tokenOf(o);
       if (!tok) {
         undefinedProp(prop, o);
         return vpiUndefined;

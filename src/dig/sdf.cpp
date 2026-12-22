@@ -385,16 +385,6 @@ void Kernel::sdfAnnotate(const Instr& in) {
     p.limits.insert(p.limits.end(), err, err + 12);
   };
   // 16.2.4: the input ports an INTERCONNECT, PORT or NETDELAY entry delays.
-  auto applyLoad = [&](ContAssign& a, uint32_t src, uint32_t lo, uint32_t width, const std::vector<DelVal>& v, bool increment) {
-    auto it = std::find_if(a.loads.begin(), a.loads.end(), [&](const LoadDelay& l) { return l.src == src && l.lo == lo && l.width == width; });
-    if (it == a.loads.end()) {
-      LoadDelay l;
-      l.src = src, l.lo = lo, l.width = width;
-      it = a.loads.insert(it, std::move(l));
-    }
-    annotate(it->ticks, v, increment);
-    a.sdfDelay = true;
-  };
   auto delayInputs = [&](uint32_t port, uint32_t src, const Port& p, const std::vector<DelVal>& v, bool increment) {
     uint32_t lo = 0, width = 0;
     bool any = false;
@@ -402,7 +392,7 @@ void Kernel::sdfAnnotate(const Instr& in) {
     if (!p.ranged) width = 0;
     for (ContAssign& a : assigns) {
       if (!a.isPort || a.pathOut != kNone32 || lvals[a.lval].obj == kNone32 || rep(lvals[a.lval].obj) != rep(port)) continue;
-      applyLoad(a, src, lo, width, v, increment);
+      annotate(loadDelay(a, src, lo, width).ticks, v, increment);
       any = true;
     }
     return any;
@@ -500,7 +490,7 @@ void Kernel::sdfAnnotate(const Instr& in) {
         if (a.pathOut == net && lvals[a.lval].op == LOp::Whole) net = lvals[a.lval].obj;
       }
       for (ContAssign& a : assigns)
-        if (a.isPort && a.pathOut == kNone32 && exprs[a.expr].op == EOp::Read && rep(exprs[a.expr].a) == rep(net)) applyLoad(a, kNone32, 0, 0, v, increment);
+        if (a.isPort && a.pathOut == kNone32 && exprs[a.expr].op == EOp::Read && rep(exprs[a.expr].a) == rep(net)) annotate(loadDelay(a, kNone32, 0, 0).ticks, v, increment);
       logged(scope, e, 1);
     }
   };

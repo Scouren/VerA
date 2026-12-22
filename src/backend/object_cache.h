@@ -61,7 +61,7 @@ class ObjectCache {
 
   // The cache of this run, or null (switched off, or no usable directory: `why`).
   static std::unique_ptr<ObjectCache> open(const CacheOptions& options, std::string& why);
-  ~ObjectCache();   // prunes, at most once an hour
+  ~ObjectCache();   // prunes: hourly, or after a burst (prune)
 
   // --cache-verify: a hit is compiled again and compared.
   bool verifying() const { return options_.verify; }

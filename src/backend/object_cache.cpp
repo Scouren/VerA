@@ -250,18 +250,31 @@ void ObjectCache::putRecord(Kind kind, const Hash256& key, std::span<const Blob>
 }
 
 // Entries unused for two weeks go, then the least recently used ones down to the size limit.
+// Once an hour, or as soon as a quarter of the limit was written since the last time: the
+// stamp file is as long as that amount in units of 64 KiB (every run appends its share, so
+// a burst of builds is noticed without a scan or a lock).
 // Runs when a build ends, at most once an hour per directory and in one process at a time.
 void ObjectCache::prune(bool force) {
   fs::path stamp = root_ / "stamp";
   struct stat st{};
   const time_t now = time(nullptr);
-  if (!force && ::stat(stamp.c_str(), &st) == 0 && st.st_mtime + kPruneEvery > now) return;
+  if (uint64_t units = writtenBytes_ / 65536; units != 0)
+    if (int fd = ::open(stamp.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600); fd >= 0) {
+      const bool existed = ::fstat(fd, &st) == 0;
+      const timespec keep[2] = {st.st_atim, st.st_mtim};
+      std::string share(std::min<uint64_t>(units, 1 << 20), '\0');
+      if (::write(fd, share.data(), share.size()) > 0 && existed) futimens(fd, keep);   // the time stays that of the last prune
+      ::close(fd);
+    }
+  const uint64_t burst = std::max<uint64_t>(options_.maxBytes / 4 / 65536, 1);
+  if (!force && ::stat(stamp.c_str(), &st) == 0 && st.st_mtime + kPruneEvery > now && static_cast<uint64_t>(st.st_size) < burst) return;
   int fd = ::open(stamp.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) return;
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {   // another vamsc is at it
     ::close(fd);
     return;
   }
+  if (::ftruncate(fd, 0) != 0) return void(::close(fd));
   futimens(fd, nullptr);
   struct Entry {
     fs::path path;

@@ -338,3 +338,17 @@ TEST(lto_keeps_what_a_library_exports) {
     CHECK(exported(d / "all.so") == off);
   }
 }
+
+TEST(a_burst_of_builds_does_not_outgrow_the_cache) {   // the hourly prune comes early when much was written
+  Dir d;
+  const std::string blob(1 << 20, 'x');
+  for (int run = 0; run < 40; ++run) {   // 40 runs that each keep 1 MiB, a limit of 8 MiB
+    std::string why;
+    auto cache = ObjectCache::open({.enabled = true, .dir = d / "c", .maxBytes = 8u << 20}, why);
+    std::string own = blob + std::to_string(run);
+    cache->put(Kind::Module, hashOf(own), own);
+  }
+  uint64_t bytes = 0;
+  for (const fs::path& p : filesIn(d.path)) bytes += p.filename() == "stamp" ? 0 : fs::file_size(p);
+  CHECK(bytes <= (11u << 20));
+}

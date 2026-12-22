@@ -19,14 +19,16 @@ const Node = graph_file.Node;
 const Row = graph_file.Row;
 const Error = graph_file.Error;
 
-/// Where a value is needed: under `condition` being `holds`, within `parent`.
-const Region = struct { parent: u32, condition: Node, holds: bool };
+/// Where a value is needed: under `condition` being `holds`, within
+/// `parent`, `depth` conditions in all.
+const Region = struct { parent: u32, condition: Node, holds: bool, depth: u32 };
 
 /// The region every output is in, which has no condition.
 const everywhere: u32 = 0;
-/// The most regions a value is followed in; needed in more, it counts as
-/// needed in the least one that holds them all.
-const followed_max = 16;
+/// The most regions a value is followed in. Needed in more, the innermost
+/// condition of the deepest is forgotten: that counts the value as needed
+/// more widely than it is, by as little as possible.
+const followed_max = 4;
 
 /// The regions met so far, and per value those that need it.
 const Needs = struct {
@@ -43,7 +45,7 @@ const Needs = struct {
             const known = needs.regions.items[at];
             if (known.condition == condition) return if (known.holds == holds) region else null;
         }
-        const found = try needs.seen.getOrPut(needs.arena, .{ .parent = region, .condition = condition, .holds = holds });
+        const found = try needs.seen.getOrPut(needs.arena, .{ .parent = region, .condition = condition, .holds = holds, .depth = needs.regions.items[region].depth + 1 });
         if (!found.found_existing) {
             found.value_ptr.* = @intCast(needs.regions.items.len);
             try needs.regions.append(needs.arena, found.key_ptr.*);
@@ -69,15 +71,13 @@ const Needs = struct {
                 }
                 if (needs.covers(new, known)) _ = list.swapRemove(at) else at += 1;
             }
-            break;
-        }
-        if (list.items.len == followed_max) {
-            for (list.items) |known| while (!needs.covers(new, known)) {
-                new = needs.regions.items[new].parent;
+            if (list.items.len < followed_max) return list.append(needs.arena, new);
+            for (list.items) |*known| if (needs.regions.items[known.*].depth > needs.regions.items[new].depth) {
+                std.mem.swap(u32, known, &new);
             };
-            list.clearRetainingCapacity();
+            assert(new != everywhere); // the deepest of several, none of which holds another
+            new = needs.regions.items[new].parent;
         }
-        try list.append(needs.arena, new);
     }
 
     /// Whether `outer` is `inner` or a region around it.
@@ -120,7 +120,7 @@ pub fn settle(graph: *Graph, outputs: []const Node) Error![]Node {
 fn needsOf(graph: *const Graph, arena: Allocator, outputs: []const Node) Allocator.Error!Needs {
     var needs: Needs = .{ .arena = arena, .of = try arena.alloc(std.ArrayList(u32), graph.len()) };
     @memset(needs.of, .empty);
-    try needs.regions.append(arena, .{ .parent = everywhere, .condition = outputs[0], .holds = true });
+    try needs.regions.append(arena, .{ .parent = everywhere, .condition = outputs[0], .holds = true, .depth = 0 });
     for (outputs) |output| try needs.add(output, everywhere);
     // Operands lie below their readers: when a value is met, all that need it are known.
     var position = graph.len();

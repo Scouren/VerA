@@ -241,6 +241,7 @@ struct SwitchRt {        // a bidirectional pass switch (7.6, 7.7), one bit of a
   uint8_t delays = 0;
   uint64_t generation = 0;
   uint32_t scope = 0, node = 0;
+  bool isPort = false;             // not a primitive: an inout port and its net, joined bit by bit (joinBits)
 };
 struct OverrideRt {      // an active assign or force (9.3), one part of its target
   uint32_t obj = 0, elem = 0;
@@ -970,6 +971,7 @@ struct Kernel : elab::ExprEval {
   double scaledTime(uint32_t scope) const;            // $realtime in the scope's unit
   void display(uint32_t fd, const std::string& text);
   void flushFiles();
+  void endRun(int32_t level, bool stop, uint32_t scope);   // $finish, $stop
   void checkMonitors();
   bool monitorDue(MonitorState& m, std::string& text);
   bool monitorValues(MonitorState& m, std::vector<Value>& cur);   // evaluates the arguments; true if they differ from m.seen
@@ -1122,6 +1124,7 @@ struct Kernel : elab::ExprEval {
   virtual bool ensureCompiled(uint32_t routine, uint32_t node) = 0;
 
   // ---- the VPI (src/vpi; Sim implements these) ----
+  uint32_t moduleOfScope(uint32_t s) const { return scopes[s].module == kNone32 ? s : scopes[s].module; }
   bool vpiOn = false;                             // an application is loaded
   bool errorTaken = false;                        // report(): a VPI application's cbError took the error
   bool vpiWatching = false;                       // some value-change callback is registered
@@ -1131,7 +1134,9 @@ struct Kernel : elab::ExprEval {
   virtual void vpiChanged(uint32_t) {}
   virtual void vpiBeginSlot() {}
   virtual bool vpiReadWrite() { return false; }   // true: callbacks ran (they may have scheduled events)
+  virtual bool vpiSynch(bool) { return false; }   // cbNBASynch, or (true) cbAtEndOfSimTime: as vpiReadWrite
   virtual void vpiReadOnly() {}
+  virtual void vpiStopped() {}                    // $stop: cbEnterInteractive
   virtual void vpiExecute(const Event&) {}
   virtual void vpiStatement(uint32_t, uint32_t, uint32_t) {}
   virtual void vpiOverride(const Instr&) {}       // after a procedural assign/force/deassign/release (cbAssign, cbForce, ...)

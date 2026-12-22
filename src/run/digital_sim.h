@@ -175,7 +175,9 @@ struct Sim : elab::Elaborator, Kernel {
   void vpiChanged(uint32_t obj) override;
   void vpiBeginSlot() override;
   bool vpiReadWrite() override;                   // true: callbacks ran (they may have scheduled events)
+  bool vpiSynch(bool atEnd) override;             // cbNBASynch; cbAtEndOfSimTime
   void vpiReadOnly() override;
+  void vpiStopped() override;                     // $stop: cbEnterInteractive
   void vpiExecute(const Event& ev) override;
   void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) override;
   void vpiOverride(const Instr& in) override;

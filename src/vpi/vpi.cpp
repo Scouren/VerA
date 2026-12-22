@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <csignal>
 #include <cstring>
+#include <span>
 
 #include "vams/sim/fileio.h"
 
@@ -175,6 +177,20 @@ int Vpi::fireReason(int32_t reason) {
   return n;
 }
 
+bool Vpi::fireUnresolved(std::string name) {
+  bool any = false;
+  for (size_t i = 0; i < cbs_.size(); ++i) {
+    Callback& cb = *cbs_[i];
+    if (cb.removed || cb.data.reason != cbUnresolvedSystf) continue;
+    PLI_BYTE8* mine = cb.data.user_data;
+    cb.data.user_data = name.data();   // 27.33.3: the name of the task or function
+    fire(cb, nullptr, nullptr, nullptr);
+    cb.data.user_data = mine;
+    any = true;
+  }
+  return any;
+}
+
 PLI_INT32 Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_value* value, int32_t index) {
   if (cb.removed || !cb.data.cb_rtn) return 0;
   s_cb_data d = cb.data;
@@ -247,6 +263,31 @@ bool Vpi::valid(vpiHandle hd, const char* routine) {
   return true;
 }
 
+// cbSignal (27.33.3): the handler only notes the signal; the callbacks run at the next safe
+// point, between two events or at the start of a time step (runSignals).
+namespace {
+volatile std::sig_atomic_t signalSeen[65];
+}
+volatile std::sig_atomic_t anySignal = 0;
+bool Vpi::catchSignal(int32_t sig) {
+  if (sig <= 0 || sig >= 65) return false;
+  struct sigaction sa {};
+  sa.sa_handler = [](int s) {
+    signalSeen[s] = 1;
+    anySignal = 1;
+  };
+  return sigaction(sig, &sa, nullptr) == 0;
+}
+void Vpi::runSignals() {
+  anySignal = 0;
+  for (int sig = 1; sig < 65; ++sig) {
+    if (!signalSeen[sig]) continue;
+    signalSeen[sig] = 0;
+    for (size_t i = 0; i < cbs_.size(); ++i)
+      if (!cbs_[i]->removed && cbs_[i]->data.reason == cbSignal && cbs_[i]->data.index == sig) fire(*cbs_[i], nullptr, nullptr, nullptr, sig);
+  }
+}
+
 vpiHandle Vpi::registerCb(p_cb_data d) {
   if (!d) {
     error(vpiError, "VPI-ARG", "vpi_register_cb: the s_cb_data pointer is NULL");
@@ -273,8 +314,12 @@ vpiHandle Vpi::registerCb(p_cb_data d) {
   }
   if (!simple && r != cbValueChange && r != cbStmt && r != cbForce && r != cbRelease && r != cbAtStartOfSimTime && r != cbReadWriteSynch &&
       r != cbReadOnlySynch && r != cbNextSimTime && r != cbAfterDelay && r != cbTchkViolation && r != cbAssign && r != cbDeassign &&
-      r != cbDisable && !(r >= acbInitialStep && r <= acbAcceptedPoint)) {
+      r != cbDisable && r != cbNBASynch && r != cbAtEndOfSimTime && !(r >= acbInitialStep && r <= acbAcceptedPoint)) {
     error(vpiError, "VPI-REASON", "vpi_register_cb: " + std::to_string(r) + " is not a callback reason");
+    return nullptr;
+  }
+  if (r == cbSignal && !catchSignal(d->index)) {
+    error(vpiError, "VPI-ARG", "vpi_register_cb: signal " + std::to_string(d->index) + " (the index field) cannot be caught (IEEE 1364-2005 27.33.3)");
     return nullptr;
   }
   Callback* raw = cb.get();
@@ -489,6 +534,114 @@ static const std::pair<int32_t, const char*> kTypeNames[] = {
 
 }  // namespace
 
+const char* typeConstantName(int32_t property, int32_t value) {
+  struct Name {
+    int32_t value;
+    const char* name;
+  };
+  static const Name net[] = {{vpiWire, "vpiWire"},
+    {vpiWand, "vpiWand"},
+    {vpiWor, "vpiWor"},
+    {vpiTri, "vpiTri"},
+    {vpiTri0, "vpiTri0"},
+    {vpiTri1, "vpiTri1"},
+    {vpiTriReg, "vpiTriReg"},
+    {vpiTriAnd, "vpiTriAnd"},
+    {vpiTriOr, "vpiTriOr"},
+    {vpiSupply1, "vpiSupply1"},
+    {vpiSupply0, "vpiSupply0"},
+    {vpiUwire, "vpiUwire"}};
+  static const Name op[] = {{vpiMinusOp, "vpiMinusOp"},
+    {vpiPlusOp, "vpiPlusOp"},
+    {vpiNotOp, "vpiNotOp"},
+    {vpiBitNegOp, "vpiBitNegOp"},
+    {vpiUnaryAndOp, "vpiUnaryAndOp"},
+    {vpiUnaryNandOp, "vpiUnaryNandOp"},
+    {vpiUnaryOrOp, "vpiUnaryOrOp"},
+    {vpiUnaryNorOp, "vpiUnaryNorOp"},
+    {vpiUnaryXorOp, "vpiUnaryXorOp"},
+    {vpiUnaryXNorOp, "vpiUnaryXNorOp"},
+    {vpiSubOp, "vpiSubOp"},
+    {vpiDivOp, "vpiDivOp"},
+    {vpiModOp, "vpiModOp"},
+    {vpiEqOp, "vpiEqOp"},
+    {vpiNeqOp, "vpiNeqOp"},
+    {vpiCaseEqOp, "vpiCaseEqOp"},
+    {vpiCaseNeqOp, "vpiCaseNeqOp"},
+    {vpiGtOp, "vpiGtOp"},
+    {vpiGeOp, "vpiGeOp"},
+    {vpiLtOp, "vpiLtOp"},
+    {vpiLeOp, "vpiLeOp"},
+    {vpiLShiftOp, "vpiLShiftOp"},
+    {vpiRShiftOp, "vpiRShiftOp"},
+    {vpiAddOp, "vpiAddOp"},
+    {vpiMultOp, "vpiMultOp"},
+    {vpiLogAndOp, "vpiLogAndOp"},
+    {vpiLogOrOp, "vpiLogOrOp"},
+    {vpiBitAndOp, "vpiBitAndOp"},
+    {vpiBitOrOp, "vpiBitOrOp"},
+    {vpiBitXorOp, "vpiBitXorOp"},
+    {vpiBitXNorOp, "vpiBitXNorOp"},
+    {vpiConditionOp, "vpiConditionOp"},
+    {vpiConcatOp, "vpiConcatOp"},
+    {vpiMultiConcatOp, "vpiMultiConcatOp"},
+    {vpiEventOrOp, "vpiEventOrOp"},
+    {vpiNullOp, "vpiNullOp"},
+    {vpiListOp, "vpiListOp"},
+    {vpiMinTypMaxOp, "vpiMinTypMaxOp"},
+    {vpiPosedgeOp, "vpiPosedgeOp"},
+    {vpiNegedgeOp, "vpiNegedgeOp"},
+    {vpiArithLShiftOp, "vpiArithLShiftOp"},
+    {vpiArithRShiftOp, "vpiArithRShiftOp"},
+    {vpiPowerOp, "vpiPowerOp"}};
+  static const Name prim[] = {{vpiAndPrim, "vpiAndPrim"},
+    {vpiNandPrim, "vpiNandPrim"},
+    {vpiNorPrim, "vpiNorPrim"},
+    {vpiOrPrim, "vpiOrPrim"},
+    {vpiXorPrim, "vpiXorPrim"},
+    {vpiXnorPrim, "vpiXnorPrim"},
+    {vpiBufPrim, "vpiBufPrim"},
+    {vpiNotPrim, "vpiNotPrim"},
+    {vpiBufif0Prim, "vpiBufif0Prim"},
+    {vpiBufif1Prim, "vpiBufif1Prim"},
+    {vpiNotif0Prim, "vpiNotif0Prim"},
+    {vpiNotif1Prim, "vpiNotif1Prim"},
+    {vpiNmosPrim, "vpiNmosPrim"},
+    {vpiPmosPrim, "vpiPmosPrim"},
+    {vpiCmosPrim, "vpiCmosPrim"},
+    {vpiRnmosPrim, "vpiRnmosPrim"},
+    {vpiRpmosPrim, "vpiRpmosPrim"},
+    {vpiRcmosPrim, "vpiRcmosPrim"},
+    {vpiRtranPrim, "vpiRtranPrim"},
+    {vpiRtranif0Prim, "vpiRtranif0Prim"},
+    {vpiRtranif1Prim, "vpiRtranif1Prim"},
+    {vpiTranPrim, "vpiTranPrim"},
+    {vpiTranif0Prim, "vpiTranif0Prim"},
+    {vpiTranif1Prim, "vpiTranif1Prim"},
+    {vpiPullupPrim, "vpiPullupPrim"},
+    {vpiPulldownPrim, "vpiPulldownPrim"},
+    {vpiSeqPrim, "vpiSeqPrim"},
+    {vpiCombPrim, "vpiCombPrim"}};
+  static const Name tchk[] = {{vpiSetup, "vpiSetup"},
+    {vpiHold, "vpiHold"},
+    {vpiPeriod, "vpiPeriod"},
+    {vpiWidth, "vpiWidth"},
+    {vpiSkew, "vpiSkew"},
+    {vpiRecovery, "vpiRecovery"},
+    {vpiNoChange, "vpiNoChange"},
+    {vpiSetupHold, "vpiSetupHold"},
+    {vpiFullskew, "vpiFullskew"},
+    {vpiRecrem, "vpiRecrem"},
+    {vpiRemoval, "vpiRemoval"},
+    {vpiTimeskew, "vpiTimeskew"}};
+  auto find = [&](std::span<const Name> list) -> const char* {
+    for (const Name& n : list)
+      if (n.value == value) return n.name;
+    return nullptr;
+  };
+  return property == vpiOpType ? find(op) : property == vpiPrimType ? find(prim) : property == vpiTchkType ? find(tchk) : find(net);
+}
+
 const char* typeName(int32_t type) {
   for (const auto& [v, n] : kTypeNames)
     if (v == type) return n;
@@ -580,6 +733,17 @@ VPI_EXPORT void vpi_get_analog_systf_info(vpiHandle object, p_vpi_analog_systf_d
   systf_data_p->tfname = V.systfs()[o->a].name.data();
 }
 
+// 26.3.5: relationships and properties of a protected object are an error, but for its type, whether
+// it is protected, the size of an expression (26.6.26 c) and the arguments of a system call (26.6.19 h).
+// A viewport that lets its value be read opens them (28.4.32).
+static bool denied(Vpi& V, Obj* o, const char* routine) {
+  if (!V.host() || !o) return false;
+  const uint8_t p = V.host()->protection(o);
+  if (!(p & vams::vpi::Host::kProtected) || (p & vams::vpi::Host::kViewRead)) return false;
+  V.error(vpiError, "VPI-PROTECTED", std::string(routine) + ": the object is protected (IEEE 1364-2005 26.3.5)");
+  return true;
+}
+
 // ---- traversal (27.11-27.21, 27.23, 27.31) ---------------------------------------------------------------
 static bool needHost(Vpi& V, const char* routine) {
   if (V.host()) return true;
@@ -597,7 +761,7 @@ VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type, vpiHandle refHandle) {
     vams::vpi::Callback* cb = V.callback(static_cast<uint32_t>(ref->a));
     if (type == vpiExpr || type == vpiParent) return cb && cb->data.obj ? cb->data.obj : nullptr;
   }
-  if (!needHost(V, "vpi_handle")) return nullptr;
+  if (!needHost(V, "vpi_handle") || denied(V, ref, "vpi_handle")) return nullptr;
   return V.h(V.host()->handle(type, ref));
 }
 
@@ -608,19 +772,19 @@ VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8* name, vpiHandle scope) {
     return nullptr;
   }
   if (scope && !V.valid(scope, "vpi_handle_by_name")) return nullptr;
-  if (!needHost(V, "vpi_handle_by_name")) return nullptr;
+  if (!needHost(V, "vpi_handle_by_name") || (scope && denied(V, V.obj(scope), "vpi_handle_by_name"))) return nullptr;
   return V.h(V.host()->handleByName(name, scope ? V.obj(scope) : nullptr));
 }
 
 VPI_EXPORT vpiHandle vpi_handle_by_index(vpiHandle object, PLI_INT32 indx) {
   VPI_ENTRY;
-  if (!V.valid(object, "vpi_handle_by_index") || !needHost(V, "vpi_handle_by_index")) return nullptr;
+  if (!V.valid(object, "vpi_handle_by_index") || !needHost(V, "vpi_handle_by_index") || denied(V, V.obj(object), "vpi_handle_by_index")) return nullptr;
   return V.h(V.host()->handleByIndex(V.obj(object), indx));
 }
 
 VPI_EXPORT vpiHandle vpi_handle_by_multi_index(vpiHandle obj, PLI_INT32 num_index, PLI_INT32* index_array) {
   VPI_ENTRY;
-  if (!V.valid(obj, "vpi_handle_by_multi_index") || !needHost(V, "vpi_handle_by_multi_index")) return nullptr;
+  if (!V.valid(obj, "vpi_handle_by_multi_index") || !needHost(V, "vpi_handle_by_multi_index") || denied(V, V.obj(obj), "vpi_handle_by_multi_index")) return nullptr;
   if (num_index < 1 || !index_array) {
     V.error(vpiError, "VPI-ARG", "vpi_handle_by_multi_index: no indices");
     return nullptr;
@@ -640,6 +804,7 @@ VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle refHandle) {
   if (!needHost(V, "vpi_iterate")) return nullptr;
   std::vector<Obj*> items;
   Obj* ref = refHandle ? V.obj(refHandle) : nullptr;
+  if (!(ref && type == vpiArgument && (ref->type == vpiSysTaskCall || ref->type == vpiSysFuncCall)) && denied(V, ref, "vpi_iterate")) return nullptr;
   if (!V.host()->iterate(type, ref, items) || items.empty()) return nullptr;
   Obj* it = V.make(vpiIterator);
   it->items = std::move(items);
@@ -687,6 +852,7 @@ VPI_EXPORT PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
     if (property == vpiActive) return cb && !cb->removed;
   }
   if (!needHost(V, "vpi_get")) return vpiUndefined;
+  if (property != vpiSize && denied(V, o, "vpi_get")) return vpiUndefined;
   return V.host()->get(property, o);
 }
 
@@ -702,8 +868,15 @@ VPI_EXPORT PLI_BYTE8* vpi_get_str(PLI_INT32 property, vpiHandle object) {
     return nullptr;
   }
   if (o->type == vpiUserSystf && o->a < V.systfs().size() && property == vpiName) return V.strBuf(V.systfs()[o->a].name);
-  if (!needHost(V, "vpi_get_str")) return nullptr;
+  if (!needHost(V, "vpi_get_str") || denied(V, o, "vpi_get_str")) return nullptr;
   std::string s;
+  // 26.3.2: a type property as a string is the name of its constant.
+  if (property == vpiNetType || property == vpiResolvedNetType || property == vpiOpType || property == vpiPrimType || property == vpiTchkType) {
+    const int32_t v = V.host()->get(property, o);
+    if (V.hasError()) return nullptr;
+    const char* n = vams::vpi::typeConstantName(property, v);
+    return n ? V.strBuf(n) : nullptr;
+  }
   if (!V.host()->getStr(property, o, s)) return nullptr;
   return V.strBuf(std::move(s));
 }

@@ -88,6 +88,11 @@ class SourceManager {
   void addViewport(FileId file, std::string object, std::string access) { files_[file.v].viewports.emplace_back(std::move(object), std::move(access)); }
   std::string_view viewportAccess(SourceLoc loc, std::string_view object) const;
 
+  // `line (IEEE 1364-2005 19.7): the lines after line `at` of the file count from `number`, in
+  // the file `name`. presumed(): the file and line a location has by them (26.3.3).
+  void addLineDirective(FileId file, uint32_t at, uint64_t number, std::string name) { files_[file.v].lines.push_back({at, number, std::move(name)}); }
+  std::pair<std::string_view, uint64_t> presumed(FileId file, uint32_t line) const;
+
   void setIncludedFrom(FileId file, SourceLoc where) { files_[file.v].includedFrom = where; }
   SourceLoc includedFrom(FileId file) const { return files_[file.v].includedFrom; }
 
@@ -105,6 +110,12 @@ class SourceManager {
     SourceLoc includedFrom;
     SourceLoc envelope;   // valid: the text was decrypted from the envelope there
     std::vector<std::pair<std::string, std::string>> viewports;
+    struct LineDirective {
+      uint32_t at;
+      uint64_t number;
+      std::string name;
+    };
+    std::vector<LineDirective> lines;   // in source order
   };
   const Segment& segmentOf(uint32_t raw) const;
   uint32_t newSegment(FileId file, std::string text);

@@ -272,6 +272,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t top = static_cast<uint32_t>(code.ins.size());
       uint32_t jf = emit(code, SOp::JumpIfNot, scope, node, 0, bindCondition(scope, parts[1]));
       compileStmt(scope, parts[3], code);
+      if (vpi) code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);   // cbStmt: before each increment, too (Table 27-6)
       compileStmt(scope, parts[2], code);
       emit(code, SOp::Jump, scope, node, top);
       code.ins[jf].a = static_cast<uint32_t>(code.ins.size());
@@ -289,6 +290,15 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       uint32_t count = bindSelf(scope, ast.lhs(NodeId(node)), false);
       emit(code, SOp::RepeatBegin, scope, node, 0, exprs[count].isReal() ? count : finish(count));
       uint32_t test = emit(code, SOp::RepeatTest, scope, node);
+      if (vpi) {   // cbStmt: on every iteration after the first (Table 27-6), so these have a place of their own
+        const uint32_t body = static_cast<uint32_t>(code.ins.size());
+        compileStmt(scope, ast.rhs(NodeId(node)), code);
+        const uint32_t again = emit(code, SOp::RepeatTest, scope, node);
+        code.starts.emplace_back(static_cast<uint32_t>(code.ins.size()), node);
+        emit(code, SOp::Jump, scope, node, body);
+        code.ins[test].a = code.ins[again].a = static_cast<uint32_t>(code.ins.size());
+        break;
+      }
       compileStmt(scope, ast.rhs(NodeId(node)), code);
       emit(code, SOp::Jump, scope, node, test);
       code.ins[test].a = static_cast<uint32_t>(code.ins.size());
@@ -1015,6 +1025,7 @@ void Sim::joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a
     sw.a = a[k];
     sw.b = b[k];
     sw.state = 1;
+    sw.isPort = true;
     uint32_t id = static_cast<uint32_t>(switches.size());
     switches.push_back(sw);
     for (uint32_t o : {sw.a.obj, sw.b.obj}) {

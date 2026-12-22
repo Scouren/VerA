@@ -634,7 +634,7 @@ class Preprocessor {
         // The lines after it are numbered from `num`, in the file named (`__LINE__, `__FILE__).
         std::string_view fname = textAt(s.loc(i + 2), s.kinds[i + 2]);
         if (fname.size() >= 2) fname = fname.substr(1, fname.size() - 2);
-        lineRemaps_[sm_.fileOf(SourceLoc{dirLoc}).v].push_back(LineRemap{sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname)});
+        sm_.addLineDirective(sm_.fileOf(SourceLoc{dirLoc}), sm_.lineCol(SourceLoc{dirLoc}).line, std::strtoull(std::string(num).c_str(), nullptr, 10), std::string(fname));
         return eol;
       }
       case Directive::DefaultDiscipline: {
@@ -802,9 +802,7 @@ class Preprocessor {
       FileId file = sm_.fileOf(at);
       uint64_t line = sm_.lineCol(at).line;
       std::string path = sm_.path(file);
-      if (auto r = lineRemaps_.find(file.v); r != lineRemaps_.end())
-        for (const LineRemap& m : r->second)
-          if (m.directiveLine < line) line = m.number + (line - m.directiveLine - 1), path = m.file;
+      if (auto [name2, number] = sm_.presumed(file, static_cast<uint32_t>(line)); true) line = number, path = std::string(name2);
       std::string body;
       if (name == "__LINE__") {
         body = std::to_string(line);
@@ -996,12 +994,6 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
-  struct LineRemap {
-    uint32_t directiveLine;   // the physical line of the `line directive
-    uint64_t number;          // the number of the line after it
-    std::string file;
-  };
-  std::unordered_map<uint32_t, std::vector<LineRemap>> lineRemaps_;   // FileId -> `line directives, in order
   std::vector<uint32_t> openKeywords_;   // where those directives are
   uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
   std::vector<bool> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words

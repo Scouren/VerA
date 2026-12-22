@@ -5,7 +5,7 @@ static int count(int type, const char *net, char *names) {
   names[0] = 0;
   while (it && (h = vpi_scan(it))) {
     ++n;
-    CHECK(vpi_get(vpiType, h) == vpiPort);
+    CHECK(vpi_get(vpiType, h) == vpiPort || vpi_get(vpiType, h) == vpiPortBit); /* 26.6.6 e: a scalar in a concatenation: a port bit */
     strcat(names, vpi_get_str(vpiFullName, vpi_handle(vpiModule, h)));
     sprintf(names + strlen(names), "#%d ", (int)vpi_get(vpiPortIndex, h));
   }

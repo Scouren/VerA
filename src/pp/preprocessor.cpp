@@ -93,8 +93,7 @@ class Preprocessor {
       if (auto it = opts_.fileIncludeDirs.find(std::filesystem::absolute(sm_.path(root), ec).lexically_normal().string()); it != opts_.fileIncludeDirs.end()) fileDirs_ = &it->second;
     }
     processFile(root, 0);
-    for (uint32_t at : openKeywords_)
-      if (at) directiveError(at, "begin_keywords", "it is paired with an `end_keywords, and none follows (IEEE 1364-2005 19.11)", 0);
+    // A `begin_keywords still open here held to the end, across files (IEEE 1364-2005 19.11, LRM 10.6).
     out_.toks.push(TokenKind::Eof, sm_.loc(root, static_cast<uint32_t>(sm_.text(root).size())).raw);
   }
 
@@ -434,7 +433,6 @@ class Preprocessor {
       }
       case Directive::BeginKeywords: {
         ++keywordDepth_;
-        openKeywords_.push_back(dirLoc);
         if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.11)", hasOperand ? i + 1 : i);
         if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
           diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a version string such as \"VAMS-2.4\"").arg(dirName);
@@ -464,7 +462,6 @@ class Preprocessor {
           keywordSets_.push_back(!ieee);
           out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), ieee ? 0 : 1, 0});
         } else {
-          openKeywords_.back() = 0;   // reported here
           diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
               .arg(version)
               .label("not a known keyword set")
@@ -475,7 +472,6 @@ class Preprocessor {
       case Directive::EndKeywords:
         if (keywordDepth_ == 0) return directiveError(dirLoc, dirName, "it has no matching `begin_keywords (IEEE 1364-2005 19.11)", i);
         --keywordDepth_;
-        openKeywords_.pop_back();
         if (!langStack_.empty()) {
           excluded_ = versionStack_.back();
           versionStack_.pop_back();
@@ -994,7 +990,6 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
-  std::vector<uint32_t> openKeywords_;   // where those directives are
   uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
   std::vector<bool> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)

@@ -34,8 +34,12 @@ class Parser {
       : ts_(ts), sm_(sm), lang_(lang), diags_(diags), ast_(ast), k_(ts.toks.col<TokenStream::Kind>()), n_(ts.size()) {}
 
   void run();
+  // Parses the items that start in [begin, end) and moves their nodes to `items`. False if
+  // the last one does not end at `end`.
+  bool runPart(uint32_t begin, uint32_t end, std::vector<uint32_t>& items);
 
  private:
+  void runItems(uint32_t begin, uint32_t end);
   // ---- token cursor -------------------------------------------------------------------
   TK peek(uint32_t ahead = 0) const { return pos_ + ahead < n_ ? k_[pos_ + ahead] : TK::Eof; }
   bool at(TK k) const { return k_[pos_] == k; }
@@ -231,6 +235,8 @@ class Parser {
 // Synchronisation sets, built at compile time.
 namespace parser_sets {
 using TK = TokenKind;
+// What can continue a name: anything else ends it (Parser::parsePostfix).
+inline constexpr TokenSet kPostfixStart{TK::Dot, TK::LBracket, TK::LParen, TK::AttrOpen};
 inline constexpr TokenSet kItemStart{TK::KwModule, TK::KwMacromodule, TK::KwNature, TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig, TK::KwParamset, TK::KwConnectmodule};
 inline constexpr TokenSet kModuleItemStart{
     TK::KwEndmodule, TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig,

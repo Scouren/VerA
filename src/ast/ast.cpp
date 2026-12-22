@@ -36,6 +36,7 @@ bool Ast::deserialize(std::string_view in) {
   if (in.size() < used + 4 + size_t(n) * 4) return false;
   extra.resize(n);
   if (n) std::memcpy(extra.data(), in.data() + used + 4, size_t(n) * 4);
+  noteKinds();
   return true;
 }
 

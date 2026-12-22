@@ -11,6 +11,7 @@
 #include <optional>
 #include <unordered_map>
 
+#include "vams/base/arena.h"
 #include "vams/base/int_semantics.h"
 #include "vams/lower/lower.h"
 
@@ -24,7 +25,16 @@ constexpr AOp kHopToAop[] = {
 #include "vams/defs/hir_ops.def"
 };
 
+// A set of small numbers (the module's variables), in the lowering's arena.
+struct VarSet {
+  uint64_t* words;
+  bool has(uint32_t v) const { return (words[v >> 6] >> (v & 63)) & 1; }
+  void insert(uint32_t v) { words[v >> 6] |= uint64_t(1) << (v & 63); }
+};
+
 struct Lowering {
+  // Temporaries of one module: they all go at once when the next module resets the arena.
+  Arena& arena;
   const HModule& h;
   const Ast& ast;
   const InternPool& pool;
@@ -32,7 +42,7 @@ struct Lowering {
   DiagSink& diags;
   AmirModule& out;
   AmirBuilder b;
-  std::vector<uint32_t> vars;   // current SSA value of each variable
+  ArenaVec<uint32_t> vars{arena};   // current SSA value of each variable
 
   // Undo log. Inside a conditional arm every assignment records (variable, value before).
   // Leaving the arm restores the variables from the log, and only variables in the log
@@ -41,9 +51,12 @@ struct Lowering {
   struct Saved {
     uint32_t var, value;
   };
-  std::vector<Saved> trail;     // assignments of the arms being lowered, innermost last
-  std::vector<Saved> joins;     // scratch stack: (variable, value at the end of an arm)
+  ArenaVec<Saved> trail{arena};     // assignments of the arms being lowered, innermost last
+  ArenaVec<Saved> joins{arena};     // scratch stack: (variable, value at the end of an arm)
   unsigned armDepth = 0;
+
+  Lowering(Arena& scratch, const HModule& module, const Ast& tree, const InternPool& p, const StringInterner& s, DiagSink& d, AmirModule& o)
+      : arena(scratch), h(module), ast(tree), pool(p), strings(s), diags(d), out(o), b(o, false, FpModel::Exact, module.exprs.size() + module.stmts.size()) {}
 
   void assign(uint32_t var, uint32_t value) {
     if (vars[var] == value) return;
@@ -57,9 +70,10 @@ struct Lowering {
     for (size_t k = mark; k < trail.size(); ++k) joins.push_back(Saved{trail[k].var, vars[trail[k].var]});
     for (size_t k = trail.size(); k-- > mark;) vars[trail[k].var] = trail[k].value;
     trail.resize(mark);
-    auto begin = joins.begin() + static_cast<ptrdiff_t>(first);
+    if (joins.size() - first < 2) return;
+    Saved* begin = joins.begin() + first;
     std::sort(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var < y.var; });
-    joins.erase(std::unique(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var == y.var; }), joins.end());
+    joins.resize(static_cast<size_t>(std::unique(begin, joins.end(), [](const Saved& x, const Saved& y) { return x.var == y.var; }) - joins.begin()));
   }
 
   // cur: condbr cond, T, E     T: thenArm(); br M     E: elseArm(); br M     M:
@@ -289,12 +303,23 @@ struct Lowering {
   // accepted point left in the variable (LRM 3.2), so such a variable lives in memory:
   // loaded on entry, stored on exit. `assigned` is the set of variables definitely
   // assigned at this point of the walk.
-  std::vector<uint8_t> persistent;
-  void readsOf(HExprId e, const std::vector<uint8_t>& assigned) {
+  VarSet persistent{};
+  size_t setWords = 0;   // of a VarSet over the module's variables
+  VarSet emptySet() {
+    VarSet s{arena.array<uint64_t>(setWords)};
+    std::fill_n(s.words, setWords, 0);
+    return s;
+  }
+  VarSet copyOf(VarSet from) {
+    VarSet s{arena.array<uint64_t>(setWords)};
+    std::copy_n(from.words, setWords, s.words);
+    return s;
+  }
+  void readsOf(HExprId e, VarSet assigned) {
     if (!e.valid()) return;
     switch (info(h.op(e)).shape) {
       case HShape::Leaf:
-        if (h.op(e) == HOp::VarRef && !assigned[h.a(e)]) persistent[h.a(e)] = 1;
+        if (h.op(e) == HOp::VarRef && !assigned.has(h.a(e))) persistent.insert(h.a(e));
         return;
       case HShape::Unary: readsOf(HExprId(h.a(e)), assigned); return;
       case HShape::Binary:
@@ -314,7 +339,7 @@ struct Lowering {
         return;
     }
   }
-  void scanAssignments(HStmtId s, std::vector<uint8_t>& assigned) {
+  void scanAssignments(HStmtId s, VarSet assigned) {
     uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
     switch (h.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Error:
@@ -326,7 +351,7 @@ struct Lowering {
         break;
       case HStmtKind::Assign:
         readsOf(HExprId(bb), assigned);
-        assigned[a] = 1;
+        assigned.insert(a);
         break;
       case HStmtKind::AssignIndex:
         readsOf(HExprId(bb), assigned);
@@ -334,7 +359,7 @@ struct Lowering {
         break;
       case HStmtKind::While: {   // the body may not run at all
         readsOf(HExprId(a), assigned);
-        std::vector<uint8_t> body = assigned;
+        VarSet body = copyOf(assigned);
         scanAssignments(HStmtId(bb), body);
         // What the body reads on a later turn may be what an earlier turn assigned: those
         // variables are in memory anyway (markLoopAssignments).
@@ -348,25 +373,25 @@ struct Lowering {
         break;
       case HStmtKind::If: {
         readsOf(HExprId(a), assigned);
-        std::vector<uint8_t> thenSet = assigned, elseSet = assigned;
+        VarSet thenSet = copyOf(assigned), elseSet = copyOf(assigned);
         scanAssignments(HStmtId(bb), thenSet);
         if (c != kNone32) scanAssignments(HStmtId(c), elseSet);
-        for (size_t v = 0; v < assigned.size(); ++v) assigned[v] = thenSet[v] && elseSet[v];
+        for (size_t w = 0; w < setWords; ++w) assigned.words[w] = thenSet.words[w] & elseSet.words[w];
         break;
       }
       case HStmtKind::Event: {   // the statement may not run: nothing it assigns is assigned afterwards
         readsOf(HExprId(a), assigned);
-        std::vector<uint8_t> body = assigned;
+        VarSet body = copyOf(assigned);
         scanAssignments(HStmtId(bb), body);
         break;
       }
     }
   }
-  std::vector<uint32_t> memoryOf;   // per variable: its AmirModule::memory entry, or kNone32
+  ArenaVec<uint32_t> memoryOf{arena};   // per variable: its AmirModule::memory entry, or kNone32
   // Variables that are read and written through memory at every use, instead of being an
   // SSA value: arrays, variables a loop assigns (so that a loop needs no phi), and the
   // variables of a function while a call of it is being inlined.
-  std::vector<uint8_t> inMemory;
+  ArenaVec<uint8_t> inMemory{arena};
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
 
@@ -478,20 +503,24 @@ struct Lowering {
 
   void placeVariables() {
     internString("");   // string handle 0 is "": what a string variable holds before it is assigned
-    persistent.assign(h.vars.size(), 0);
+    if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
-    std::vector<uint8_t> assigned(h.vars.size(), 0);
+    setWords = (h.vars.size() + 63) / 64;
+    persistent = emptySet();
+    VarSet assigned = emptySet();
+    bool loops = false;   // what a loop assigns is only looked for where there is one
+    for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
       if (p.kind == ProcessKind::Analog) {
         scanAssignments(p.body, assigned);
-        markLoopAssignments(p.body, false);
+        if (loops) markLoopAssignments(p.body, false);
       }
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
       if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
       if (h.vars[v].isArray) inMemory[v] = 1;
       if (h.vars[v].output) inMemory[v] = 1;   // an output variable: observable after the evaluation
-      if (!persistent[v] && !inMemory[v]) continue;
+      if (!persistent.has(v) && !inMemory[v]) continue;
       memoryOf[v] = addMemory(v);
       if (h.vars[v].output) out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
     }
@@ -535,10 +564,10 @@ struct Lowering {
     struct Cell {
       uint32_t formal, k;   // argument i, its element k
     };
-    std::vector<Cell> cells;
+    ArenaVec<Cell> cells(arena);
     for (uint32_t i = 0; i < f.args.size(); ++i)
       for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) cells.push_back(Cell{i, k});
-    std::vector<uint32_t> actual(cells.size(), kNone32), actualIndex(cells.size(), kNone32);
+    ArenaVec<uint32_t> actual(arena, cells.size(), kNone32), actualIndex(arena, cells.size(), kNone32);
     for (uint32_t j = 0; j < cells.size(); ++j) {
       HExprId a(h.extra[x + 1 + j]);
       PortDir dir = f.args[cells[j].formal].dir;
@@ -547,7 +576,7 @@ struct Lowering {
       else if (dir == PortDir::Inout) actual[j] = readVar(h.a(a), actualIndex[j], origin);
     }
     auto formalCell = [&](uint32_t j) { return h.vars[f.args[cells[j].formal].var].isArray ? b.constant(static_cast<double>(cells[j].k), Type::Integer) : kNone32; };
-    std::vector<uint32_t> savedSlot(f.numVars), savedMem(f.numVars);
+    ArenaVec<uint32_t> savedSlot(arena, f.numVars, 0), savedMem(arena, f.numVars, 0);
     for (uint32_t k = 0; k < f.numVars; ++k) {
       uint32_t v = f.firstVar + k;
       savedSlot[k] = memoryOf[v];
@@ -569,7 +598,7 @@ struct Lowering {
     if (f.body.valid()) stmt(f.body);
     --inlineDepth;
     uint32_t result = readVar(f.result, kNone32, origin);
-    std::vector<uint32_t> outputs(cells.size(), kNone32);
+    ArenaVec<uint32_t> outputs(arena, cells.size(), kNone32);
     for (uint32_t j = 0; j < cells.size(); ++j)
       if (f.args[cells[j].formal].dir != PortDir::Input) outputs[j] = readVar(f.args[cells[j].formal].var, formalCell(j), origin);
     for (uint32_t k = 0; k < f.numVars; ++k) {
@@ -583,11 +612,15 @@ struct Lowering {
 
   // The argument list of a call: `arg` cells chained back to front, evaluated front to
   // back. A parameter or port named as an argument is passed as its index.
-  uint32_t argList(const std::vector<std::pair<uint32_t, HExprId>>& values, uint32_t origin) {
+  struct ArgValue {
+    uint32_t value;
+    HExprId expr;
+  };
+  uint32_t argList(const ArenaVec<ArgValue>& values, uint32_t origin) {
     uint32_t list = kNone32;
     for (size_t i = values.size(); i-- > 0;) {
-      HExprId e = values[i].second;
-      list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].first, list, e.valid() ? argClass(e) : argclass::kNull, origin);
+      HExprId e = values[i].expr;
+      list = b.value(AOp::Arg, e.valid() ? h.type(e) : Type::Void, values[i].value, list, e.valid() ? argClass(e) : argclass::kNull, origin);
     }
     return list;
   }
@@ -600,7 +633,7 @@ struct Lowering {
   uint32_t callArgs(HExprId call) {
     Builtin bi = static_cast<Builtin>(h.a(call));
     uint32_t x = h.b(call), n = h.extra[x];
-    std::vector<std::pair<uint32_t, HExprId>> values;
+    ArenaVec<ArgValue> values(arena);
     for (uint32_t i = 0; i < n; ++i) {
       HExprId a(h.extra[x + 1 + i]);
       ArgKind kind = builtinArgKind(bi, i);
@@ -617,13 +650,13 @@ struct Lowering {
     }
     uint32_t list = kNone32;
     for (size_t i = values.size(); i-- > 0;) {
-      HExprId e = values[i].second;
+      HExprId e = values[i].expr;
       if (e.v == kNone32 - 1) {
-        list = b.value(AOp::Arg, Type::Void, values[i].first, list, argclass::kNull, h.nodeOf(call).v);
+        list = b.value(AOp::Arg, Type::Void, values[i].value, list, argclass::kNull, h.nodeOf(call).v);
         continue;
       }
       Type t = e.valid() ? h.type(e) : Type::Integer;
-      list = b.value(AOp::Arg, t, values[i].first, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
+      list = b.value(AOp::Arg, t, values[i].value, list, e.valid() ? argClass(e) : argclass::kInteger, h.nodeOf(call).v);
     }
     return list;
   }
@@ -692,11 +725,30 @@ struct Lowering {
   // I = contributed is solved with the rest of the system. Other probed flow sources are
   // read with flow_probe.
   void classifyBranches() {
+    // The common module only contributes flows to pairs of nets: then no flow is an
+    // unknown and no pair needs a key, and there is nothing to work out. That is so if no
+    // access is on a named branch, every contribution is a direct one to a flow, and there
+    // is no flow (or port flow) expression besides those targets.
+    if (h.accessBranch.empty()) {
+      uint32_t flowExprs = 0, portFlows = 0, targets = 0, last = 0;
+      for (HOp op : h.exprs.column<HModule::EOp>()) flowExprs += op == HOp::Flow, portFlows += op == HOp::PortFlow;
+      bool plain = portFlows == 0;
+      const uint32_t* target = h.stmts.col<HModule::SA>();
+      const uint32_t* indirect = h.stmts.col<HModule::SC>();
+      std::span<const HStmtKind> kinds = h.stmts.column<HModule::SKind>();
+      for (uint32_t s = 0; s < kinds.size(); ++s)
+        if (kinds[s] == HStmtKind::Contribute) {   // in rising order, so no target counts twice
+          plain &= h.op(HExprId(target[s])) == HOp::Flow && indirect[s] != 1 && target[s] >= last;
+          last = target[s] + 1;
+          ++targets;
+        }
+      if (plain && targets == flowExprs) return;
+    }
     // Which branch an access names: a named branch by its declaration, an access on nets
     // the unnamed branch of the pair. Pairs that only one branch uses keep the plain,
     // net-keyed operations; a pair that several use (LRM 3.12: each is its own branch)
     // gets keyed branches (AmirModule::keyed).
-    std::vector<uint32_t> named(h.exprs.size(), kNone32);
+    ArenaVec<uint32_t> named(arena, h.exprs.size(), kNone32);
     for (const auto& [x, br] : h.accessBranch)
       if (x < named.size()) named[x] = br;
     keyOfExpr.assign(h.exprs.size(), kNone32);
@@ -708,8 +760,8 @@ struct Lowering {
       bool implicit = false;   // a flow contribution to it reads its own flow
     };
     auto samePair = [](uint32_t p1, uint32_t n1, uint32_t p2, uint32_t n2) { return (p1 == p2 && n1 == n2) || (p1 == n2 && n1 == p2); };
-    std::vector<uint8_t> isTarget(h.exprs.size(), 0);
-    std::vector<uint32_t> accesses;   // contribution targets and flow reads
+    ArenaVec<uint8_t> isTarget(arena, h.exprs.size(), 0);
+    ArenaVec<uint32_t> accesses(arena);   // contribution targets and flow reads
     for (uint32_t s = 0; s < h.stmts.size(); ++s)
       if (h.stmts.at<HModule::SKind>(s) == HStmtKind::Contribute) {
         isTarget[h.stmts.at<HModule::SA>(s)] = 1;
@@ -754,7 +806,7 @@ struct Lowering {
         if (samePair(pr.pos, pr.neg, pos, neg)) return pr.branches.size() > 1;
       return false;
     };
-    std::vector<Use> uses;
+    ArenaVec<Use> uses(arena);
     auto use = [&](HExprId x) -> Use& {
       uint32_t pos = h.a(x), neg = h.b(x);
       bool keyed = ambiguous(pos, neg);
@@ -794,7 +846,7 @@ struct Lowering {
         fb.port = true;
         out.flows.push_back(fb);
       }
-    std::vector<uint32_t> keyOfUse(uses.size(), kNone32);
+    ArenaVec<uint32_t> keyOfUse(arena, uses.size(), kNone32);
     for (size_t i = 0; i < uses.size(); ++i) {
       const Use& u = uses[i];
       bool unknown = u.potential || (u.probed && (!u.flow || u.implicit));
@@ -821,9 +873,9 @@ struct Lowering {
         }
     }
   }
-  std::vector<uint32_t> portFlow;    // per net: the flow unknown of its port branch, or kNone32
-  std::vector<uint32_t> keyOfExpr;   // per HIR expression: its keyed branch (kNone32: keyed by nets)
-  std::vector<int8_t> keySign;
+  ArenaVec<uint32_t> portFlow{arena};    // per net: the flow unknown of its port branch, or kNone32
+  ArenaVec<uint32_t> keyOfExpr{arena};   // per HIR expression: its keyed branch (kNone32: keyed by nets); empty if no pair has one
+  ArenaVec<int8_t> keySign{arena};
   uint32_t keyOf(HExprId e, double& sign) const {
     if (e.v >= keyOfExpr.size() || keyOfExpr[e.v] == kNone32) return kNone32;
     sign = keySign[e.v];
@@ -999,7 +1051,7 @@ struct Lowering {
       case HStmtKind::SysTask: {
         // The arguments are evaluated in source order, then chained back to front:
         //   %k = arg value, %rest, class      systask $strobe, %first
-        std::vector<std::pair<uint32_t, HExprId>> values;
+        ArenaVec<ArgValue> values(arena);
         for (uint32_t i = 0; i < h.extra[bb]; ++i) {
           HExprId e(h.extra[bb + 1 + i]);
           values.emplace_back(e.valid() ? expr(e) : b.zero(), e);
@@ -1030,61 +1082,128 @@ struct Lowering {
 void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main);
 
 namespace {
-// The value of a real computed from constants by + - * / and negation (variables are SSA
-// values here, so a variable assigned a constant is that constant), else nullopt.
-std::optional<double> constReal(const AmirModule& m, uint32_t v, int depth = 32) {
-  if (v == kNone32 || v >= m.body.insts.size() || depth <= 0) return std::nullopt;
-  const ir::Inst& i = m.body.insts[v];
-  if (i.type != Type::Real && i.type != Type::Integer) return std::nullopt;
-  switch (static_cast<AOp>(i.op)) {
-    case AOp::Const: return m.consts[i.a];
-    case AOp::Neg:
-    case AOp::IntToReal:
-      if (auto x = constReal(m, i.a, depth - 1)) return evalArith(static_cast<AOp>(i.op), i.type, *x, 0.0);
-      return std::nullopt;
-    case AOp::Add:
-    case AOp::Sub:
-    case AOp::Mul:
-    case AOp::Div:
-      if (auto x = constReal(m, i.a, depth - 1))
-        if (auto y = constReal(m, i.b, depth - 1)) return evalArith(static_cast<AOp>(i.op), i.type, *x, *y);
-      return std::nullopt;
-    default: return std::nullopt;
+// LRM 7.3.2.1: a contribution shall not be infinite or NaN; one that is at every point is
+// refused here (a constant, or a variable assigned one, through + - * /). An infinity or
+// NaN operand of + - * absorbs the other operand, as does the numerator of a quotient.
+// Only a contribution every evaluation makes: one in a block on every path from the entry
+// to the return (a guarded one may never be taken where it would be infinite).
+void refuseNonFiniteContributions(const AmirModule& m, const Ast& ast, Arena& arena, DiagSink& diags) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  const uint32_t n = static_cast<uint32_t>(insts.size());
+  // Forward over the values (an operand stands before its use): is it a number computed
+  // from constants, and is it never finite?
+  enum : uint8_t { kNumber = 1, kNeverFinite = 2 };
+  uint8_t* state = arena.array<uint8_t>(n + 1);
+  double* number = arena.array<double>(n + 1);
+  uint8_t anyNeverFinite = 0;
+  state[n] = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    uint8_t s = 0;
+    if (in.type == Type::Real || in.type == Type::Integer) {
+      auto operand = [&](uint32_t v) { return v < i ? v : n; };
+      switch (op) {
+        case AOp::Const:
+          number[i] = m.consts[in.a];
+          s = kNumber;
+          break;
+        case AOp::Neg:
+        case AOp::IntToReal: {
+          const uint32_t a = operand(in.a);
+          s = state[a] & (op == AOp::Neg ? kNumber | kNeverFinite : kNumber);
+          if (s & kNumber) number[i] = evalArith(op, in.type, number[a], 0.0);
+          break;
+        }
+        case AOp::Add:
+        case AOp::Sub:
+        case AOp::Mul:
+        case AOp::Div: {
+          const uint32_t a = operand(in.a), b = operand(in.b);
+          s = static_cast<uint8_t>((state[a] & state[b] & kNumber) | ((op == AOp::Div ? state[a] : state[a] | state[b]) & kNeverFinite));
+          if (s & kNumber) number[i] = evalArith(op, in.type, number[a], number[b]);
+          break;
+        }
+        case AOp::Select: s = state[operand(in.b)] & state[operand(in.c)] & kNeverFinite; break;
+        case AOp::Phi: s = state[operand(in.a)] & state[operand(in.b)] & kNeverFinite; break;
+        default: break;
+      }
+      if (s & kNumber) s = static_cast<uint8_t>(kNumber | (std::isfinite(number[i]) ? 0 : kNeverFinite));
+      if (in.type == Type::Integer) s &= kNumber;
+    }
+    state[i] = s;
+    anyNeverFinite |= s;
   }
-}
-// Is a real value infinite or NaN at every point (LRM 7.3.2.1)? An infinity or NaN
-// operand of + - * absorbs the other operand, as does the numerator of a quotient.
-bool alwaysNonFinite(const AmirModule& m, uint32_t v, int depth = 32) {
-  if (v == kNone32 || v >= m.body.insts.size() || depth <= 0) return false;
-  const ir::Inst& i = m.body.insts[v];
-  if (i.type != Type::Real) return false;
-  if (auto x = constReal(m, v)) return !std::isfinite(*x);
-  switch (static_cast<AOp>(i.op)) {
-    case AOp::Neg: return alwaysNonFinite(m, i.a, depth - 1);
-    case AOp::Add:
-    case AOp::Sub:
-    case AOp::Mul: return alwaysNonFinite(m, i.a, depth - 1) || alwaysNonFinite(m, i.b, depth - 1);
-    case AOp::Div: return alwaysNonFinite(m, i.a, depth - 1);
-    case AOp::Select: return alwaysNonFinite(m, i.b, depth - 1) && alwaysNonFinite(m, i.c, depth - 1);
-    case AOp::Phi: return alwaysNonFinite(m, i.a, depth - 1) && alwaysNonFinite(m, i.b, depth - 1);
-    default: return false;
-  }
-}
-}  // namespace
+  if (!(anyNeverFinite & kNeverFinite)) return;
 
-void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
-                       AmirModule& out) {
-  out = AmirModule();
-  out.name = h.name;
-  out.stableId = h.stableId;
-  for (const HNet& n : h.nets) out.nets.push_back(n.name);
-  for (const HParam& p : h.params) {
-    out.params.push_back(p.name);
-    out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
+  const auto& blocks = m.body.blocks;
+  if (blocks.size() > 256) return;
+  auto always = [&](uint32_t skip) {   // the return cannot be reached from the entry without block `skip`
+    if (skip == 0) return true;
+    std::vector<uint8_t> seen(blocks.size(), 0);
+    std::vector<uint32_t> work{0};
+    seen[0] = 1;
+    while (!work.empty()) {
+      uint32_t bk = work.back();
+      work.pop_back();
+      if (blocks[bk].count == 0) continue;
+      if (static_cast<AOp>(insts[blocks[bk].first + blocks[bk].count - 1].op) == AOp::Ret) return false;
+      uint32_t next[2];
+      for (int k = ir::successors(m.body, bk, next); k-- > 0;)
+        if (next[k] < blocks.size() && next[k] != skip && !seen[next[k]]) seen[next[k]] = 1, work.push_back(next[k]);
+    }
+    return true;
+  };
+  for (uint32_t bk = 0; bk < blocks.size(); ++bk)
+    for (uint32_t i = blocks[bk].first; i < blocks[bk].first + blocks[bk].count; ++i) {
+      const ir::Inst& in = insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed) continue;
+      if (in.c >= n || !(state[in.c] & kNeverFinite) || !always(bk)) continue;
+      uint32_t origin = i < m.body.origin.size() ? m.body.origin[i] : 0;
+      const bool known = (state[in.c] & kNumber) != 0;
+      diags.report(DiagId::ContribNotFinite, origin ? tokenSpan(ast, NodeId(origin)) : DiagSpan()).arg(known && std::isnan(number[in.c]) ? "NaN" : known ? "infinite" : "infinite or NaN")
+          .label("the value contributed").note("a contribution must be a finite number (LRM 7.3.2.1)");
+    }
+}
+
+// A module being lowered grows its body in tables that every module of the thread reuses;
+// the finished one is copied into tables of its exact size.
+struct BodyInScratch {
+  AmirModule& m;
+  ir::Body& body;
+  std::vector<double>& consts;
+  explicit BodyInScratch(AmirModule& module) : m(module), body(spare().body), consts(spare().consts) { swap(); }
+  ~BodyInScratch() {
+    swap();
+    m.body.insts.assign(body.insts.begin(), body.insts.end());
+    m.body.origin.assign(body.origin.begin(), body.origin.end());
+    m.body.blocks.assign(body.blocks.begin(), body.blocks.end());
+    m.consts.assign(consts.begin(), consts.end());
+    constexpr size_t kKeptInsts = 1u << 16;   // one huge module does not hold its memory for the rest of the run
+    if (body.insts.capacity() > kKeptInsts) spare() = AmirModule();
   }
+  BodyInScratch(const BodyInScratch&) = delete;
+  BodyInScratch& operator=(const BodyInScratch&) = delete;
+
+ private:
+  static AmirModule& spare() {
+    static thread_local AmirModule s;
+    return s;
+  }
+  void swap() {
+    std::swap(m.body, body);
+    std::swap(m.consts, consts);
+  }
+};
+
+void lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out) {
+  static thread_local Arena arena;
+  arena.reset();
+  BodyInScratch scratch(out);
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
+  Lowering l(arena, h, ast, pool, strings, diags, out);
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
@@ -1095,53 +1214,24 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
-  // LRM 7.3.2.1: a contribution shall not be infinite or NaN; one that is at every point is
-  // refused here (a constant, or a variable assigned one, through + - * /).
-  // Only a contribution every evaluation makes: one in a block on every path from the
-  // entry to the return (a guarded one may never be taken where it would be infinite).
-  const auto& blocks = out.body.blocks;
-  std::vector<uint8_t> always(blocks.size(), 0);
-  {
-    auto succs = [&](uint32_t bk, auto&& f) {
-      const ir::Inst& t = out.body.insts[blocks[bk].first + blocks[bk].count - 1];
-      switch (static_cast<AOp>(t.op)) {
-        case AOp::Br: f(t.a); break;
-        case AOp::CondBr: f(t.b), f(t.c); break;
-        default: break;
-      }
-    };
-    auto reachesRet = [&](uint32_t skip) {   // can the return be reached from the entry without block `skip`?
-      std::vector<uint8_t> seen(blocks.size(), 0);
-      std::vector<uint32_t> work{0};
-      if (skip == 0) return false;
-      seen[0] = 1;
-      while (!work.empty()) {
-        uint32_t bk = work.back();
-        work.pop_back();
-        if (blocks[bk].count == 0) continue;
-        const ir::Inst& t = out.body.insts[blocks[bk].first + blocks[bk].count - 1];
-        if (static_cast<AOp>(t.op) == AOp::Ret) return true;
-        succs(bk, [&](uint32_t nx) {
-          if (nx < blocks.size() && nx != skip && !seen[nx]) seen[nx] = 1, work.push_back(nx);
-        });
-      }
-      return false;
-    };
-    if (blocks.size() <= 256)
-      for (uint32_t bk = 0; bk < blocks.size(); ++bk) always[bk] = !reachesRet(bk);
+  refuseNonFiniteContributions(out, ast, arena, diags);
+}
+}  // namespace
+
+void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
+                       AmirModule& out) {
+  out = AmirModule();
+  out.name = h.name;
+  out.stableId = h.stableId;
+  out.nets.reserve(h.nets.size());
+  for (const HNet& n : h.nets) out.nets.push_back(n.name);
+  out.params.reserve(h.params.size());
+  out.paramDefaults.reserve(h.params.size());
+  for (const HParam& p : h.params) {
+    out.params.push_back(p.name);
+    out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
   }
-  for (uint32_t bk = 0; bk < blocks.size(); ++bk)
-  for (uint32_t i = blocks[bk].first; i < blocks[bk].first + blocks[bk].count; ++i) {
-    if (!always[bk]) break;
-    const ir::Inst& in = out.body.insts[i];
-    AOp op = static_cast<AOp>(in.op);
-    if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed) continue;
-    if (!alwaysNonFinite(out, in.c)) continue;
-    uint32_t origin = i < out.body.origin.size() ? out.body.origin[i] : 0;
-    std::optional<double> x = constReal(out, in.c);
-    diags.report(DiagId::ContribNotFinite, origin ? tokenSpan(ast, NodeId(origin)) : DiagSpan()).arg(x && std::isnan(*x) ? "NaN" : x ? "infinite" : "infinite or NaN")
-        .label("the value contributed").note("a contribution must be a finite number (LRM 7.3.2.1)");
-  }
+  lowerBody(h, ast, pool, strings, diags, out);
   lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 
@@ -1150,13 +1240,17 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
 void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& main) {
   main.setup.clear();
   if (h.params.empty()) return;
+  static thread_local Arena arena;
+  arena.reset();
+  main.setup.reserve(1);
   AmirModule& out = main.setup.emplace_back();
   out.name = main.name;
   out.stableId = main.stableId;
   out.nets = main.nets;
   out.params = main.params;
   out.paramDefaults = main.paramDefaults;
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
+  BodyInScratch scratch(out);
+  Lowering l(arena, h, ast, pool, strings, diags, out);
   AmirBuilder& b = l.b;
   for (uint32_t i = 0; i < h.params.size(); ++i) {
     const HParam& p = h.params[i];

@@ -17,6 +17,10 @@ bool runPasses(AmirModule& m, const PassOptions& options, const StringInterner& 
         .note("this is a compiler bug; `--dump-after=" + std::string(after) + "` shows the IR");
     return false;
   };
+  if (!options.explicitList && !options.verifyEach && options.dumpAfter.empty()) {   // nobody looks between the passes
+    runDefaultPasses(m, ctx);
+    return true;
+  }
   if (options.verifyEach && !verify("lower")) return false;
   for (const PassInfo& p : kPasses) {
     bool enabled = options.explicitList ? std::ranges::contains(options.passes, p.cli) : p.enabledByDefault;

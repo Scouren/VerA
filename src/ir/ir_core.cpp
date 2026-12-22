@@ -9,85 +9,20 @@ namespace vams {
 namespace ir {
 
 // ---- Builder ------------------------------------------------------------------------------
-namespace {
-// Cleared value-numbering tables, kept per thread for the next Builder (a handful: two
-// builders are alive at once at most in practice). Very large tables are not kept.
-constexpr size_t kPooledTables = 8, kPooledSlotLimit = 4096;
-std::vector<FlatIndex>& tablePool() {
-  static thread_local std::vector<FlatIndex> pool;
-  return pool;
-}
-FlatIndex takeTable() {
-  std::vector<FlatIndex>& pool = tablePool();
-  if (pool.empty()) return FlatIndex();
-  FlatIndex t = std::move(pool.back());
-  pool.pop_back();
-  return t;
-}
-void giveTable(FlatIndex& t) {
-  if (t.capacity() == 0 || t.capacity() > kPooledSlotLimit) return;
-  std::vector<FlatIndex>& pool = tablePool();
-  if (pool.size() >= kPooledTables) return;
-  t.clear();
-  pool.push_back(std::move(t));
-}
-}  // namespace
-
-Builder::Builder(Body& body, const Dialect& dialect, bool cse) : body_(body), dialect_(dialect), cse_(cse) {
+Builder::Builder(Body& body, const Dialect& dialect, bool cse, size_t expected)
+    : body_(body), traits_(dialect.traits), numbered_(cse ? kNumbered : 0), table_(cse ? expected : 0) {
   body_.insts.clear();
   body_.blocks.clear();
   body_.origin.clear();
   body_.blocks.push_back(Block{});
-  if (cse_) {
-    local_ = takeTable();
-    entry_ = takeTable();
-  }
-}
-
-Builder::~Builder() {
-  giveTable(local_);
-  giveTable(entry_);
 }
 
 uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
-  body_.blocks.push_back(Block{.first = static_cast<uint32_t>(body_.insts.size()), .count = 0, .pred = {pred0, pred1}});
-  // Values of the previous block do not dominate the new one. clear() keeps the table's
-  // memory and costs its capacity, so after one large block every later block would pay
-  // for that block's size again (quadratic in a body of one big block and many small
-  // ones). Release the memory when the table is much larger than the block that just
-  // ended needed.
-  if (local_.capacity() > 2048 && size_t(local_.size()) * 16 < local_.capacity()) local_ = FlatIndex();
-  else local_.clear();
+  uint32_t first = static_cast<uint32_t>(body_.insts.size());
+  if (body_.blocks.size() == 1) entryEnd_ = first;
+  blockFirst_ = first;   // values of the previous block do not dominate the new one
+  body_.blocks.push_back(Block{.first = first, .count = 0, .pred = {pred0, pred1}});
   return currentBlock();
-}
-
-uint32_t Builder::emit(uint8_t op, Type type, uint32_t a, uint32_t b, uint32_t c, uint32_t origin, uint16_t flags) {
-  const OpInfo& oi = dialect_.info(op);
-  bool pure = (oi.flags & Pure) != 0 && op != kOpPhi;
-  uint64_t h = keyHash(op, type, a, b, c);
-  bool leaf = oi.a != Operand::V && oi.b != Operand::V && oi.c != Operand::V && oi.b != Operand::O && oi.c != Operand::O;
-  if (cse_ && pure) {
-    auto same = [&](uint32_t id) {
-      const Inst& i = body_.insts[id];
-      return i.op == op && i.type == type && i.a == a && i.b == b && i.c == c;
-    };
-    uint32_t hit = local_.find(h, same);
-    if (hit == FlatIndex::kAbsent) hit = entry_.find(h, same);
-    if (hit != FlatIndex::kAbsent) {
-      // One instruction now serves both requests: it stays a tangent only if both are.
-      body_.insts[hit].flags &= static_cast<uint16_t>(flags | static_cast<uint16_t>(~kTangent));
-      return hit;
-    }
-  }
-  uint32_t id = static_cast<uint32_t>(body_.insts.size());
-  body_.insts.push_back(Inst{.op = op, .type = type, .flags = flags, .a = a, .b = b, .c = c});
-  body_.origin.push_back(origin);
-  ++body_.blocks.back().count;
-  if (cse_ && pure) {
-    // Leaf values of the entry block dominate everything, so they can be reused anywhere.
-    (leaf && currentBlock() == 0 ? entry_ : local_).insert(h, id, [this](uint32_t i) { return hashOf(i); });
-  }
-  return id;
 }
 
 // ---- CFG ----------------------------------------------------------------------------------
@@ -234,78 +169,114 @@ void print(const Body& body, const Dialect& d, const DialectHooks& hooks, int in
 }
 
 // ---- dead-code elimination --------------------------------------------------------------------
+//
+// Both steps are straight-line code per instruction: whether one is live is as good as
+// random to a branch predictor, so it is data here, not control flow.
+namespace {
+// remap[i] = 1 if instruction i is live, 0 if not; remap[n] is a sentinel that operand
+// slots which name no instruction point at.
+void markLive(const Body& body, const uint8_t* traits, uint32_t* remap) {
+  const Inst* insts = body.insts.data();
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  static_assert(kPinned == 1 && kRefA == 1 && kRefB == 2 && kRefC == 4 && kRoot == 32);
+  for (uint32_t i = 0; i < n; ++i) remap[i] = (traits[insts[i].op] >> 5) | (insts[i].flags & kPinned);
+  // A definition stands before its uses in layout order (structured control flow, and no
+  // value goes round a loop), so one walk from the end sees every use before the
+  // definition. `forward` notices an operand for which that is not so: then again.
+  bool forward;
+  do {
+    forward = false;
+    for (uint32_t i = n; i-- > 0;) {
+      const Inst& inst = insts[i];
+      const uint32_t t = traits[inst.op], live = remap[i];
+      const uint32_t a = (t & kRefA) ? std::min(inst.a, n) : n, b = (t & kRefB) ? std::min(inst.b, n) : n, c = (t & kRefC) ? std::min(inst.c, n) : n;
+      forward |= (live != 0) & (((a > i) & (a != n) & (remap[a] == 0)) | ((b > i) & (b != n) & (remap[b] == 0)) | ((c > i) & (c != n) & (remap[c] == 0)));
+      remap[a] |= live;
+      remap[b] |= live;
+      remap[c] |= live;
+    }
+  } while (forward);
+}
+// Copies the live instructions of [first, first + count) to `insts` / `origin` from `at`
+// on and turns remap[i] into the new index (kNone32 for a dead one). An instruction is
+// always written; only a live one advances the output.
+uint32_t compact(const Inst* from, const uint32_t* fromOrigin, uint32_t first, uint32_t count, uint32_t* remap, Inst* insts, uint32_t* origin, uint32_t at) {
+  for (uint32_t i = first; i < first + count; ++i) {
+    const uint32_t live = remap[i];
+    insts[at] = from[i];
+    origin[at] = fromOrigin[i];
+    remap[i] = at | (live - 1);
+    at += live;
+  }
+  return at;
+}
+void renumber(Inst* insts, uint32_t count, const uint8_t* traits, const uint32_t* remap, uint32_t n) {
+  for (uint32_t i = 0; i < count; ++i) {
+    Inst& inst = insts[i];
+    const uint32_t t = traits[inst.op];
+    const uint32_t a = remap[std::min(inst.a, n)], b = remap[std::min(inst.b, n)], c = remap[std::min(inst.c, n)];
+    inst.a = (t & kRefA) ? a : inst.a;
+    inst.b = (t & kRefB) ? b : inst.b;
+    inst.c = (t & kRefC) ? c : inst.c;
+  }
+}
+uint32_t* liveScratch(size_t n) {
+  static thread_local std::vector<uint32_t> remap;   // dce runs once per module
+  if (remap.size() < n + 1) remap.resize(n + 1);
+  remap[n] = 0;
+  return remap.data();
+}
+}  // namespace
+
+uint32_t removeDeadCode(const Body& body, const Dialect& d, Body& out) {
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  uint32_t* remap = liveScratch(n);
+  markLive(body, d.traits, remap);
+  uint32_t live = 0;
+  for (uint32_t i = 0; i < n; ++i) live += remap[i];
+  out.insts.clear();
+  out.origin.clear();
+  out.insts.resize(live + 1);   // one more: the slot a dead instruction at the end is written to
+  out.origin.resize(live + 1);
+  out.blocks = body.blocks;
+  uint32_t at = 0;
+  for (Block& blk : out.blocks) {
+    uint32_t first = at;
+    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, out.insts.data(), out.origin.data(), at);
+    blk.first = first;
+    blk.count = at - first;
+  }
+  remap[n] = kNone32;
+  renumber(out.insts.data(), at, d.traits, remap, n);
+  out.insts.resize(at);
+  out.origin.resize(at);
+  return n - at;
+}
+
 uint32_t removeDeadCode(Body& body, const Dialect& d) {
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
-  // Per op: which operand slots name another instruction (bit 0: a, 1: b, 2: c), and
-  // whether it is a root (not pure: kept for its effect).
-  uint8_t refs[256] = {}, root[256] = {};
-  auto isRef = [](Operand k) { return k == Operand::V || k == Operand::O || k == Operand::R; };
-  for (uint32_t op = 0; op < d.numOps; ++op) {
-    const OpInfo& oi = d.info(static_cast<uint8_t>(op));
-    refs[op] = static_cast<uint8_t>(isRef(oi.a) | (isRef(oi.b) << 1) | (isRef(oi.c) << 2));
-    root[op] = (oi.flags & Pure) == 0;
-  }
-  // remap[i]: kNone32 while instruction i is dead, its new index once compacted. The
-  // scratch vectors are per thread: dce runs once per module.
-  static thread_local std::vector<uint32_t> remap, work;
-  remap.assign(n, kNone32);
-  work.clear();
-  Inst* insts = body.insts.data();
-  for (uint32_t i = 0; i < n; ++i)
-    if (root[insts[i].op] || (insts[i].flags & kPinned)) {
-      remap[i] = 0;
-      work.push_back(i);
+  // In place if the blocks are in layout order: an instruction then only ever moves down.
+  for (size_t b = 1; b < body.blocks.size(); ++b)
+    if (body.blocks[b].first < body.blocks[b - 1].first + body.blocks[b - 1].count) {
+      Body out;
+      removeDeadCode(body, d, out);
+      body = std::move(out);
+      return n - static_cast<uint32_t>(body.insts.size());
     }
-  auto mark = [&](uint32_t v) {
-    if (v != kNone32 && remap[v] == kNone32) {
-      remap[v] = 0;
-      work.push_back(v);
-    }
-  };
-  while (!work.empty()) {
-    const Inst& inst = insts[work.back()];
-    work.pop_back();
-    uint8_t r = refs[inst.op];
-    if (r & 1) mark(inst.a);
-    if (r & 2) mark(inst.b);
-    if (r & 4) mark(inst.c);
-  }
-  // Compact in place: the blocks are in layout order, so an instruction only ever moves
-  // down. (A body whose blocks are not in order is compacted from a copy.)
-  bool ordered = true;
-  for (size_t b = 1; b < body.blocks.size() && ordered; ++b) ordered = body.blocks[b].first >= body.blocks[b - 1].first + body.blocks[b - 1].count;
-  std::vector<Inst> instCopy;
-  std::vector<uint32_t> originCopy;
-  if (!ordered) {
-    instCopy = body.insts;
-    originCopy = body.origin;
-  }
-  const Inst* srcInst = ordered ? insts : instCopy.data();
-  const uint32_t* srcOrigin = ordered ? body.origin.data() : originCopy.data();
-  uint32_t* origin = body.origin.data();
-  uint32_t out = 0;
+  uint32_t* remap = liveScratch(n);
+  markLive(body, d.traits, remap);
+  uint32_t at = 0;
   for (Block& blk : body.blocks) {
-    uint32_t first = out;
-    for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
-      if (remap[i] == kNone32) continue;
-      remap[i] = out;
-      insts[out] = srcInst[i];
-      origin[out] = srcOrigin[i];
-      ++out;
-    }
+    uint32_t first = at;
+    at = compact(body.insts.data(), body.origin.data(), blk.first, blk.count, remap, body.insts.data(), body.origin.data(), at);
     blk.first = first;
-    blk.count = out - first;
+    blk.count = at - first;
   }
-  for (uint32_t i = 0; i < out; ++i) {
-    Inst& inst = insts[i];
-    uint8_t r = refs[inst.op];
-    if ((r & 1) && inst.a != kNone32) inst.a = remap[inst.a];
-    if ((r & 2) && inst.b != kNone32) inst.b = remap[inst.b];
-    if ((r & 4) && inst.c != kNone32) inst.c = remap[inst.c];
-  }
-  body.insts.resize(out);
-  body.origin.resize(out);
-  return n - out;
+  remap[n] = kNone32;
+  renumber(body.insts.data(), at, d.traits, remap, n);
+  body.insts.resize(at);
+  body.origin.resize(at);
+  return n - at;
 }
 
 uint64_t fingerprint(const Body& body) {

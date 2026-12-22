@@ -1,3 +1,5 @@
+#include <array>
+
 #include "amir_rebuild.h"
 
 namespace vams {
@@ -7,7 +9,7 @@ namespace vams {
 // rewrite is exact (same bits as the interpreter for every input) unless the caller
 // passes the fast-math permission in ctx.fp.
 void runSimplify(AmirModule& m, PassContext& ctx) {
-  rebuildAmir(m, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const std::vector<uint32_t>&) {}, ctx.fp);
+  rebuildAmir(m, kNothingAfter, kNoReplacement, ctx.fp);
 }
 
 // dce: drop pure instructions that no contribution, Jacobian entry or branch depends on.
@@ -15,32 +17,49 @@ void runSimplify(AmirModule& m, PassContext& ctx) {
 // math functions: vams_sys_domain_error) is kept even when nothing reads its value: the
 // failure is its effect, in the interpreter (unoptimised AMIR) and in compiled code alike.
 // Autodiff's tangent instructions never fail (they are not domain-checked).
-static bool mayFail(const ir::Inst& in) {
-  if (in.flags & ir::kTangent) return false;
-  switch (static_cast<AOp>(in.op)) {
-    case AOp::Mod:
-    case AOp::Pow: return true;
-    case AOp::Call:
-    case AOp::CallN:
-      switch (static_cast<Builtin>(in.a)) {
-        case Builtin::Sqrt:
-        case Builtin::Ln:
-        case Builtin::Log:
-        case Builtin::Ln1p:
-        case Builtin::Pow:
-        case Builtin::Asin:
-        case Builtin::Acos:
-        case Builtin::Acosh:
-        case Builtin::Atanh: return true;
-        default: return false;
-      }
-    default: return false;
+//
+// kFails[op]: 1 = may fail, 2 = may fail if built-in `a` may (kBuiltinFails).
+namespace {
+constexpr auto kFails = [] {
+  std::array<uint8_t, idx(AOp::Count_)> t{};
+  t[idx(AOp::Mod)] = t[idx(AOp::Pow)] = 1;
+  t[idx(AOp::Call)] = t[idx(AOp::CallN)] = 2;
+  return t;
+}();
+constexpr auto kBuiltinFails = [] {
+  std::array<uint8_t, 256> t{};
+  for (Builtin b : {Builtin::Sqrt, Builtin::Ln, Builtin::Log, Builtin::Ln1p, Builtin::Pow, Builtin::Asin, Builtin::Acos, Builtin::Acosh, Builtin::Atanh}) t[idx(b)] = 2;
+  return t;
+}();
+void pinFailing(ir::Body& body) {
+  static_assert(ir::kPinned == 1);
+  for (ir::Inst& in : body.insts) {
+    uint32_t fails = kFails[in.op] & (1u | kBuiltinFails[in.a & 0xff]);
+    in.flags |= static_cast<uint16_t>((fails != 0) & !(in.flags & ir::kTangent));
   }
 }
+}  // namespace
+
 void runDce(AmirModule& m, PassContext&) {
-  for (ir::Inst& in : m.body.insts)
-    if (mayFail(in)) in.flags |= ir::kPinned;
+  pinFailing(m.body);
   ir::removeDeadCode(m.body, kAmirDialect);
+}
+
+void runAutoDiff(AmirModule& m, PassContext& ctx) {
+  AmirModule fresh;
+  differentiate(m, fresh, ctx.fp);
+  m.body = std::move(fresh.body);
+  m.consts = std::move(fresh.consts);
+}
+
+void runDefaultPasses(AmirModule& m, PassContext& ctx) {
+  static thread_local AmirModule work;   // its body and constant table: reused from module to module
+  differentiate(m, work, ctx.fp);
+  pinFailing(work.body);
+  ir::removeDeadCode(work.body, kAmirDialect, m.body);
+  m.consts.assign(work.consts.begin(), work.consts.end());
+  constexpr size_t kKeptInsts = 1u << 16;   // one huge module does not hold its memory for the rest of the run
+  if (work.body.insts.capacity() > kKeptInsts) work = AmirModule();
 }
 
 }  // namespace vams

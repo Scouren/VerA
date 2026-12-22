@@ -7,6 +7,8 @@
 
 namespace vams {
 
-void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out);
+class ThreadPool;
+
+void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads = nullptr);
 
 }  // namespace vams

@@ -40,8 +40,10 @@ struct ItemTree {
 };
 
 uint64_t stableItemId(std::string_view unit, ItemKind kind, std::string_view name);
+// Without `signatures`: only the items, with sigHash 0 (a batch compile asks nothing else,
+// and hashing every interface is work only the incremental engine has a use for).
 void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& sm, StringInterner& strings,
-                   std::string_view unit, ItemTree& out);
+                   std::string_view unit, ItemTree& out, bool signatures = true);
 void dumpItemTree(const ItemTree& tree, const StringInterner& strings, std::string& out);
 
 }  // namespace vams

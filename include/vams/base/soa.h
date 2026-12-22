@@ -64,6 +64,15 @@ class MultiArray {
     return first;
   }
 
+  // Makes this a copy of `o` in a table of exactly its size.
+  void assignExact(const MultiArray& o) {
+    clear();
+    if (o.size_ == 0) return;
+    if (cap_ != o.size_) regrow(o.size_);
+    for (size_t i = 0; i < kColumns; ++i) std::memcpy(cols_[i], o.cols_[i], kSizes[i] * o.size_);
+    size_ = o.size_;
+  }
+
   template <size_t I>
   ColT<I>* col() { return reinterpret_cast<ColT<I>*>(cols_[I]); }
   template <size_t I>

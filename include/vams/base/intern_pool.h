@@ -105,6 +105,7 @@ class InternPool {
     VAMS_ASSERT(tag(id) == Tag::Discipline);
     return DisciplineKey{Symbol(w[0]), InternId(w[1]), InternId(w[2]), w[3]};
   }
+  void freeze(bool on) { frozen_ = on; }
   uint32_t size() const { return items_.size(); }
   size_t bytesUsed() const { return items_.bytesUsed() + words_.size() * 4; }
 
@@ -115,6 +116,10 @@ class InternPool {
     for (size_t i = h & mask;; i = (i + 1) & mask) {
       uint32_t e = table_[i];
       if (e == 0) {
+        if (frozen_) [[unlikely]] {   // see StringInterner: the task is run again
+          ++internMisses;
+          return InternId(0);
+        }
         uint32_t off = static_cast<uint32_t>(words_.size());
         words_.push_back(n);
         words_.insert(words_.end(), w, w + n);
@@ -141,6 +146,7 @@ class InternPool {
     table_.swap(t);
   }
 
+  bool frozen_ = false;
   MultiArray<Tag, uint32_t> items_;   // column 0: tag, column 1: offset into words_
   std::vector<uint32_t> words_;       // per item: [count, payload words...]
   std::vector<uint64_t> hashes_;

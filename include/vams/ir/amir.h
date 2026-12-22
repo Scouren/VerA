@@ -30,7 +30,8 @@ inline constexpr ir::OpInfo kAmirOps[] = {
 static_assert(static_cast<uint8_t>(AOp::Phi) == ir::kOpPhi && static_cast<uint8_t>(AOp::Br) == ir::kOpBr &&
               static_cast<uint8_t>(AOp::CondBr) == ir::kOpCondBr && static_cast<uint8_t>(AOp::Ret) == ir::kOpRet,
               "amir_ops.def must start with Phi, Br, CondBr, Ret");
-inline constexpr ir::Dialect kAmirDialect{"AMIR", kAmirOps, static_cast<uint8_t>(AOp::Count_)};
+inline constexpr auto kAmirTraits = ir::opTraits(kAmirOps, ir::kOpPhi);
+inline constexpr ir::Dialect kAmirDialect{"AMIR", kAmirOps, static_cast<uint8_t>(AOp::Count_), kAmirTraits.data()};
 
 struct AmirModule {
   Symbol name;
@@ -91,23 +92,6 @@ struct AmirModule {
   // and then `ret`. It is run once per card; the main body's `param P` reads the values it
   // set. Strings are handles as in the main body. See docs/notes/lang-analog.md.
   std::vector<AmirModule> setup;
-
-  // Everything but the body and the constant table: what a pass that rebuilds the body
-  // starts its new module from. A new field of the module is added here once.
-  void copyHeader(const AmirModule& from) {
-    name = from.name;
-    stableId = from.stableId;
-    nets = from.nets;
-    params = from.params;
-    paramDefaults = from.paramDefaults;
-    numStates = from.numStates;
-    flows = from.flows;
-    keyed = from.keyed;
-    outputs = from.outputs;
-    memory = from.memory;
-    strings = from.strings;
-    setup = from.setup;
-  }
 };
 
 // The U operand of `arg`: how a display task formats the argument when no conversion
@@ -150,7 +134,8 @@ enum class FpModel : uint8_t {
 // Never: x - x, x / x, 0 / x, x == x and the like.
 class AmirBuilder {
  public:
-  AmirBuilder(AmirModule& m, bool simplify, FpModel fp = FpModel::Exact);
+  // `expected`: about how many instructions will be emitted (sizes the numbering table).
+  AmirBuilder(AmirModule& m, bool simplify, FpModel fp = FpModel::Exact, size_t expected = 128);
   uint32_t zero() const { return 0; }
   uint32_t constant(double v, Type type = Type::Real);
   uint32_t stringConstant(std::string_view text);
@@ -187,7 +172,7 @@ class AmirBuilder {
   ir::Builder b_;
   bool simplify_;
   FpModel fp_;
-  FlatIndex constIndex_;   // bit pattern of a constant -> its index in m_.consts
+  IdTable constIndex_;   // bit pattern of a constant -> its index in m_.consts
 };
 
 // Value of a unary/binary arithmetic, comparison or logic op. The single definition of
@@ -209,6 +194,11 @@ struct PassContext {
 };
 #define PASS(name, cli, enabled) void run##name(AmirModule& m, PassContext& ctx);
 #include "vams/defs/passes.def"
+// simplify, autodiff and dce as one walk over the module: autodiff re-emits every
+// instruction through the same simplifying builder, so a separate simplify pass before it
+// changes nothing but the time, and dce writes its result straight into tables of the
+// right size. The result is the one the three passes give one after the other.
+void runDefaultPasses(AmirModule& m, PassContext& ctx);
 
 // ---- code-generation preparation (src/ir/codegen_prep.cpp) -----------------------------------
 // Bakes the parameter defaults in as constants (--freeze-params), so that everything

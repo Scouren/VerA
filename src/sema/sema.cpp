@@ -14,7 +14,9 @@
 #include <unordered_set>
 
 #include "vams/ast/ast_views.h"
+#include "vams/base/arena.h"
 #include "vams/base/int_semantics.h"
+#include "vams/base/thread_pool.h"
 #include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
 #include "vams/sim/device.h"   // kPublishedSimParams: the names $simparam publishes
@@ -57,6 +59,45 @@ struct Ctx {
   uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
 
+// A set of ids that is empty in nearly every module: one test then, a hash set else.
+class IdSet {
+ public:
+  bool insert(uint32_t id) { return set_.insert(id).second; }   // true if it is new
+  size_t count(uint32_t id) const { return set_.empty() ? 0 : set_.count(id); }
+  bool empty() const { return set_.empty(); }
+
+ private:
+  std::unordered_set<uint32_t, std::hash<uint32_t>, std::equal_to<uint32_t>, ScratchAlloc<uint32_t>> set_;
+};
+
+// What the checks ask about an expression, worked out once, when it is made, from what is
+// known about its operands. (They used to walk the expression: every level of a nested
+// expression walked everything below it again.)
+enum ExprFact : uint8_t {
+  kVarying = 1,        // its value can change during a simulation: not a constant expression
+  kReadsParam = 2,     // it reads a parameter (whose value an instance may override)
+  kReadsMore = 4,      // it reads something that is no constant, parameter or variable
+  kAsksAnalysis = 8,   // it calls analysis()
+};
+constexpr auto kLeafFacts = [] {   // per HIR op: its own share, and which operands are expressions
+  std::array<uint8_t, idx(HOp::Count_)> t{};
+  for (HOp op : {HOp::Error, HOp::VarIndex, HOp::UserCall, HOp::SignalRef, HOp::NetRef, HOp::Potential, HOp::Flow, HOp::PortFlow}) t[idx(op)] = kVarying | kReadsMore;
+  t[idx(HOp::VarRef)] = kVarying;
+  t[idx(HOp::ParamRef)] = kReadsParam;
+  return t;
+}();
+constexpr auto kOperandMask = [] {   // what an operation takes over from each of its operand columns; 0: no expression there
+  std::array<std::array<uint8_t, 2>, idx(HOp::Count_)> t{};
+  for (size_t i = 0; i < t.size(); ++i) {
+    HShape shape = info(static_cast<HOp>(i)).shape;
+    t[i] = {static_cast<uint8_t>(shape == HShape::Unary || shape == HShape::Binary || i == idx(HOp::Select) || i == idx(HOp::LongNorm) ? 0xFF : 0),
+            static_cast<uint8_t>(shape == HShape::Binary || i == idx(HOp::VarIndex) ? 0xFF : 0)};
+  }
+  t[idx(HOp::VarIndex)][1] &= static_cast<uint8_t>(~kAsksAnalysis);
+  t[idx(HOp::LongNorm)][0] &= static_cast<uint8_t>(~kAsksAnalysis);
+  return t;
+}();
+
 class Analyzer {
  public:
   Analyzer(SemaContext& c, const HGlobals& g, HModule& m, ScopeTable<Entity>& scope) : c_(c), g_(g), m_(m), ast_(c.ast), scope_(scope) {
@@ -66,18 +107,62 @@ class Analyzer {
   // ---- small helpers --------------------------------------------------------------------
   std::string_view text(uint32_t tok) const { return tokenText(c_.ts, c_.sm, tok); }
   Symbol sym(uint32_t tok) const { return Symbol(c_.values.value[tok]); }   // resolved by resolveTokens
+  // Is this identifier written with a backslash? (Its Symbol does not say so.)
+  bool escaped(uint32_t tok) const { return c_.values.escaped && c_.ts.kind(tok) == TK::Identifier && text(tok).starts_with('\\'); }
+  // The name a call or an access is made with, and the built-in it spells (kNone32: none).
+  // A name the flattener wrote (`floor` in a geometry value, LRM 9.18) has its symbol, not
+  // the text at its location; an escaped identifier keeps its spelling, and is never a built-in.
+  std::string_view calleeName(uint32_t tok) const { return escaped(tok) ? text(tok) : c_.strings.str(sym(tok)); }
+  uint32_t builtinNamed(uint32_t tok) const {
+    if (escaped(tok)) return kNone32;
+    uint8_t b = c_.values.name(sym(tok), c_.strings).builtin;
+    return b == TokenValues::NameInfo::kNoBuiltin ? kNone32 : b;
+  }
   std::string str(Symbol s) const { return std::string(c_.strings.str(s)); }
   DiagSpan span(NodeId n) const { return tokenSpan(ast_, n); }
-  HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n) { return HExprId(m_.exprs.push(op, t, a, b, n.v)); }
+  HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n) {
+    // Operand columns that hold no expression read entry 0 and are masked out.
+    const std::array<uint8_t, 2> mask = kOperandMask[idx(op)];
+    const uint8_t of = static_cast<uint8_t>((factOf(mask[0] ? a : 0) & mask[0]) | (factOf(mask[1] ? b : 0) & mask[1]));
+    uint8_t f = static_cast<uint8_t>(kLeafFacts[idx(op)] | of);
+    if (op == HOp::Select || op == HOp::Call || op == HOp::UserCall) f |= listFacts(op, a, b);   // their operands are in `extra` by now
+    facts_.push_back(f);
+    return HExprId(m_.exprs.push(op, t, a, b, n.v));
+  }
+  ScratchVec<uint8_t> facts_;   // ExprFact bits, per expression
+  uint8_t factOf(uint32_t e) const { return e < facts_.size() ? facts_[e] : 0; }
+  bool has(HExprId e, ExprFact f) const { return (facts_[e.v] & f) != 0; }
+  uint8_t listFacts(HOp op, uint32_t a, uint32_t b) const {
+    if (op == HOp::Select) return factOf(m_.extra[b]) | factOf(m_.extra[b + 1]);
+    uint8_t args = 0;
+    for (uint32_t i = 0; i < m_.extra[b]; ++i) args |= factOf(m_.extra[b + 1 + i]);   // an omitted argument is no expression
+    if (op == HOp::UserCall) return args & static_cast<uint8_t>(~kAsksAnalysis);
+    const Builtin callee = static_cast<Builtin>(a);
+    if (callee == Builtin::Analysis) args |= kAsksAnalysis;
+    // analysis() and $param_given() are fixed for a whole analysis (LRM 5.8.1: a condition
+    // built from them may guard an analog operator); $mfactor by the card (LRM 6.3.6).
+    if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected || callee == Builtin::Mfactor) return args & static_cast<uint8_t>(~(kVarying | kReadsMore));
+    if (!isPureMath(callee) && callee != Builtin::Analysis) return args | kVarying | kReadsMore;
+    return args & kVarying ? args | kReadsMore : args;   // a call is a constant or unknown: never "a variable's value"
+  }
   HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
   HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) {
-    if ((k == HStmtKind::Assign || k == HStmtKind::AssignIndex) && HExprId(b).valid() && readsSolution(HExprId(b))) solutionVars_.insert(a);
     return HStmtId(m_.stmts.push(k, a, b, c, n.v));
   }
   // Whether an expression reads the solution: a probe, an analog operator, or a variable
-  // assigned from one (so far).
-  std::unordered_set<uint32_t> solutionVars_;
-  bool readsSolution(HExprId e, int depth = 0) const {
+  // assigned from one (so far). One rare check asks, so the assignments are looked at
+  // when it does, in their order.
+  IdSet solutionVars_;
+  uint32_t solutionStmts_ = 0;   // the statements solutionVars_ accounts for
+  bool readsSolution(HExprId e) {
+    for (; solutionStmts_ < m_.stmts.size(); ++solutionStmts_) {
+      HStmtKind k = m_.stmts.at<HModule::SKind>(solutionStmts_);
+      HExprId value(m_.stmts.at<HModule::SB>(solutionStmts_));
+      if ((k == HStmtKind::Assign || k == HStmtKind::AssignIndex) && value.valid() && readsSolution(value, 0)) solutionVars_.insert(m_.stmts.at<HModule::SA>(solutionStmts_));
+    }
+    return readsSolution(e, 0);
+  }
+  bool readsSolution(HExprId e, int depth) const {
     if (!e.valid() || depth > 256) return false;
     switch (m_.op(e)) {
       case HOp::Potential:
@@ -139,10 +224,10 @@ class Analyzer {
     bool had;
     Entity prev;
   };
-  std::vector<Shadow> shadows_;
+  ScratchVec<Shadow> shadows_;
   size_t scopeMark() const { return shadows_.size(); }
   void declareLocal(Symbol s, Entity e, size_t mark) {
-    if (c_.strings.str(s) != "expm1" && c_.strings.str(s) != "ln1p" && reservedName(s, e.tok)) return;   // (a function result: see declare)
+    if (!c_.values.name(s, c_.strings).newKeyword && reservedName(s, e.tok)) return;   // (a function result: see declare)
     for (size_t k = mark; k < shadows_.size(); ++k)
       if (shadows_[k].s == s) {
         c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(kindName(e.kind)).arg(str(s)).label("already declared in this block");
@@ -209,7 +294,7 @@ class Analyzer {
   }
   Ctx* blockInitCtx_ = nullptr;   // varDecl in a named analog block: the block's context
   HExprId pendingInit_;           // ... and the initializer to assign
-  std::vector<std::pair<uint32_t, HExprId>> blockInits_;   // (variable, initializer) of the declarations being read
+  ScratchVec<std::pair<uint32_t, HExprId>> blockInits_;   // (variable, initializer) of the declarations being read
   // The bounds of one dimension `[left:right]`: constant integers (VA0616 otherwise).
   bool constDim(NodeId range, HDim& out) {
     Ctx cc;
@@ -247,16 +332,16 @@ class Analyzer {
   // flattened row-major, with its shape (elements per dimension, outermost first).
   struct ArrayVal {
     bool ok = false;
-    std::vector<HExprId> elems;
-    std::vector<uint32_t> shape;
+    ScratchVec<HExprId> elems;
+    ScratchVec<uint32_t> shape;
     Type arrayType = Type::Error;   // the element type of a named array (a pattern has none)
   };
-  static std::vector<uint32_t> shapeOf(const std::vector<HDim>& dims) {
-    std::vector<uint32_t> s;
+  static ScratchVec<uint32_t> shapeOf(const std::vector<HDim>& dims) {
+    ScratchVec<uint32_t> s;
     for (const HDim& d : dims) s.push_back(d.count());
     return s;
   }
-  static std::string shapeText(const std::vector<uint32_t>& s) {
+  static std::string shapeText(const ScratchVec<uint32_t>& s) {
     std::string t;
     for (uint32_t k : s) t += (t.empty() ? "" : "x") + std::to_string(k);
     return t;
@@ -272,7 +357,7 @@ class Analyzer {
       case NodeKind::AssignPattern: {
         std::span<const uint32_t> kids = ast_.list(n);
         bool ok = true, nested = false, scalar = false;
-        std::vector<uint32_t> sub;
+        ScratchVec<uint32_t> sub;
         for (uint32_t k : kids) {
           NodeId kn = unwrap(NodeId(k));
           if (isPattern(kn)) {
@@ -328,7 +413,7 @@ class Analyzer {
         const Entity* e = scope_.find(sym(tok));
         if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) {
           const HParam& p = m_.params[e->index];
-          out.elems = p.elems;
+          out.elems.assign(p.elems.begin(), p.elems.end());
           out.shape = shapeOf(p.dims);
           out.arrayType = p.type;
           out.ok = true;
@@ -402,7 +487,7 @@ class Analyzer {
         return out;
       }
       case NodeKind::Index: {   // a slice `m[i]` of a multi-dimensional array variable (LRM 5.7, 4.7.2)
-        std::vector<NodeId> idx;
+        ScratchVec<NodeId> idx;
         NodeId base = indexChain(n, idx);
         const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
         if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray || idx.size() >= m_.vars[e->index].dims.size()) break;
@@ -414,7 +499,7 @@ class Analyzer {
           c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
           return out;
         }
-        std::vector<HExprId> cells;
+        ScratchVec<HExprId> cells;
         if (!sliceCells(n, e->index, idx, c, cells, out.shape)) return out;
         HVar& v = m_.vars[e->index];
         v.read = true;
@@ -438,7 +523,7 @@ class Analyzer {
     return intImm(static_cast<int32_t>(i), n);
   }
   // Checks an array value against the shape of its destination and converts its elements.
-  bool fitArray(ArrayVal& a, Type t, const std::vector<uint32_t>& shape, NodeId where, const std::string& what) {
+  bool fitArray(ArrayVal& a, Type t, const ScratchVec<uint32_t>& shape, NodeId where, const std::string& what) {
     if (!a.ok) return false;
     uint64_t want = 1;
     for (uint32_t k : shape) want *= k;
@@ -462,7 +547,7 @@ class Analyzer {
   }
   // The flat cell of indices `idx` into an array with dimensions `dims` (row-major), or
   // -1 if one index is outside its dimension.
-  HExprId flatIndex(const std::vector<HDim>& dims, const std::vector<HExprId>& idx, NodeId n) {
+  HExprId flatIndex(const std::vector<HDim>& dims, const ScratchVec<HExprId>& idx, NodeId n) {
     HExprId flat, valid;
     for (size_t k = 0; k < dims.size(); ++k) {
       HExprId left = intImm(static_cast<int32_t>(dims[k].left), n);
@@ -475,7 +560,7 @@ class Analyzer {
     return select(valid, flat, intImm(-1, n), Type::Integer, n);
   }
   // `a[i][j]...`: the base and the index expressions, outermost first.
-  NodeId indexChain(NodeId n, std::vector<NodeId>& idx) {
+  NodeId indexChain(NodeId n, ScratchVec<NodeId>& idx) {
     while (ast_.kind(n) == NodeKind::Index) {
       idx.push_back(ast_.rhsNode(n));
       n = unwrap(ast_.lhsNode(n));
@@ -490,10 +575,10 @@ class Analyzer {
     return false;
   }
   // An element of an array variable: one index per dimension.
-  HExprId varElement(NodeId n, uint32_t var, const std::vector<NodeId>& idxNodes, Ctx& c) {
+  HExprId varElement(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c) {
     HVar& v = m_.vars[var];
     if (!rankOk(v.dims.size(), idxNodes.size(), n, v.name, "array")) return errorExpr(n);
-    std::vector<HExprId> idx;
+    ScratchVec<HExprId> idx;
     bool bad = false;
     for (NodeId in : idxNodes) {
       HExprId raw = expr(in, c);
@@ -512,9 +597,9 @@ class Analyzer {
   // The flat cells of the slice `v[i]...` (fewer indices than dimensions, LRM 5.7): one per
   // element of the remaining dimensions, row-major; -1 (no cell) when a leading index is
   // outside its dimension. `shape` gets the slice's dimensions.
-  bool sliceCells(NodeId n, uint32_t var, const std::vector<NodeId>& idxNodes, Ctx& c, std::vector<HExprId>& cells, std::vector<uint32_t>& shape) {
+  bool sliceCells(NodeId n, uint32_t var, const ScratchVec<NodeId>& idxNodes, Ctx& c, ScratchVec<HExprId>& cells, ScratchVec<uint32_t>& shape) {
     const std::vector<HDim> dims = m_.vars[var].dims;
-    std::vector<HExprId> idx;
+    ScratchVec<HExprId> idx;
     for (NodeId in : idxNodes) {
       HExprId e = toInt(expr(in, c));
       if (isError(e)) return false;
@@ -535,10 +620,10 @@ class Analyzer {
   }
   // An element of an array parameter: the element's own expression for constant
   // indices, else a selection among the elements (0 outside the array).
-  HExprId paramElement(NodeId n, uint32_t pi, const std::vector<NodeId>& idxNodes, Ctx& c) {
+  HExprId paramElement(NodeId n, uint32_t pi, const ScratchVec<NodeId>& idxNodes, Ctx& c) {
     const HParam& p = m_.params[pi];
     if (!rankOk(p.dims.size(), idxNodes.size(), n, p.name, "parameter array")) return errorExpr(n);
-    std::vector<HExprId> idx;
+    ScratchVec<HExprId> idx;
     bool bad = false, allConst = true;
     int64_t flat = 0;
     for (size_t k = 0; k < idxNodes.size(); ++k) {
@@ -730,7 +815,7 @@ class Analyzer {
     Ctx c;
     c.mode = Ctx::Analog;
     c.function = fi;
-    std::vector<JumpTarget> outer = std::move(jumps_);
+    ScratchVec<JumpTarget> outer = std::move(jumps_);
     jumps_.assign(1, JumpTarget{JumpTarget::Function, Symbol()});
     if (!children.empty()) m_.functions[fi].body = stmt(NodeId(children.back()), c);
     if (uint32_t r = jumps_.front().flag; r != kNone32 && !children.empty()) {   // `return`: reset at the entry
@@ -761,7 +846,7 @@ class Analyzer {
     }
     // One entry per cell of each formal: an array formal takes as many as it has elements
     // (LRM 4.7.2: an array argument is copied in and out element by element).
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     bool bad = false;
     for (size_t i = 0; i < args.size(); ++i) {
       NodeId an = unwrap(NodeId(args[i]));
@@ -837,13 +922,8 @@ class Analyzer {
   // `return` are keywords of Verilog-A/AMS (spelled without `$`): no declaration takes them.
   bool reservedName(Symbol s, uint32_t tok) {
     if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
-    // The name first (one table lookup); the source text and the directives only for a
-    // name that would be reserved.
+    if (!c_.values.name(s, c_.strings).reserved) return false;
     std::string_view t = c_.strings.str(s);
-    bool reserved = t == "break" || t == "continue" || t == "return";
-    if (!reserved && !t.empty() && t[0] != '$')
-      if (uint32_t b = findBuiltin(t); b != kNone32 && t.find('$') == std::string_view::npos) reserved = true;
-    if (!reserved) return false;
     if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
     int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
     for (const TokenStream::Mark& mk : c_.ts.marks)
@@ -854,8 +934,7 @@ class Analyzer {
   }
   bool declare(Symbol s, Entity e, const char* what) {
     // A function of its own named after a 2023 addition (expm1, ln1p) still compiles (LRM 10.6).
-    bool newKeyword = c_.strings.str(s) == "expm1" || c_.strings.str(s) == "ln1p";
-    if (!(newKeyword && e.kind == Entity::Function) && reservedName(s, e.tok)) return false;
+    if (!(e.kind == Entity::Function && c_.values.name(s, c_.strings).newKeyword) && reservedName(s, e.tok)) return false;
     if (const Entity* prev = scope_.find(s)) {
       c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(what).arg(str(s)).label("already declared")
           .secondary(DiagSpan::token(prev->tok), std::string("previous declaration, as a ") + kindName(prev->kind));
@@ -1048,28 +1127,17 @@ class Analyzer {
   // of a simulation": constants, and variables every assignment of which is one (`td =
   // ptf * tf;`). The variables are collected; whether they stay so is checked at the end
   // of the module (`provisional_`).
-  std::vector<uint8_t> varState_;   // per variable: 0 not assigned yet, 1 only constant values, 2 some other value
-  bool paramValued(HExprId e, std::vector<uint32_t>& vars) const {
-    switch (m_.op(e)) {
-      case HOp::Const:
-      case HOp::IntImm:
-      case HOp::ParamRef: return true;
+  ScratchVec<uint8_t> varState_;   // per variable: 0 not assigned yet, 1 only constant values, 2 some other value
+  bool paramValued(HExprId e, ScratchVec<uint32_t>& vars) const {
+    if (!has(e, kVarying)) return true;
+    if (has(e, kReadsMore)) return false;
+    switch (m_.op(e)) {   // constants, parameters and at least one variable
       case HOp::VarRef:
         if (m_.a(e) < varState_.size() && varState_[m_.a(e)] == 1) {
           vars.push_back(m_.a(e));
           return true;
         }
         return false;
-      case HOp::Error:
-      case HOp::VarIndex:
-      case HOp::UserCall:
-      case HOp::SignalRef:
-      case HOp::NetRef:
-      case HOp::Potential:
-      case HOp::Flow:
-      case HOp::PortFlow:
-      case HOp::Call:
-        return isConstant(e);
       case HOp::Select: return paramValued(HExprId(m_.a(e)), vars) && paramValued(HExprId(m_.extra[m_.b(e)]), vars) && paramValued(HExprId(m_.extra[m_.b(e) + 1]), vars);
       default:
         return paramValued(HExprId(m_.a(e)), vars) && (info(m_.op(e)).shape != HShape::Binary || paramValued(HExprId(m_.b(e)), vars));
@@ -1077,46 +1145,17 @@ class Analyzer {
   }
   void noteAssign(uint32_t var, HExprId value) {
     if (varState_.size() <= var) varState_.resize(m_.vars.size() > var ? m_.vars.size() : var + 1, 0);
-    std::vector<uint32_t> vars;
+    ScratchVec<uint32_t> vars;
     bool constant = !isError(value) && paramValued(value, vars);
     varState_[var] = constant && varState_[var] != 2 ? 1 : 2;
   }
   struct Provisional {
-    std::vector<uint32_t> vars;
+    ScratchVec<uint32_t> vars;
     uint32_t condTok = 0;
-    std::vector<std::pair<uint32_t, Builtin>> ops;   // analog operators under it
+    ScratchVec<std::pair<uint32_t, Builtin>> ops;   // analog operators under it
   };
-  std::vector<Provisional> provisional_;
-  bool isConstant(HExprId e) const {
-    switch (m_.op(e)) {
-      case HOp::Const:
-      case HOp::IntImm:
-      case HOp::ParamRef: return true;
-      case HOp::Error:
-      case HOp::VarIndex:
-      case HOp::UserCall:
-      case HOp::VarRef:
-      case HOp::SignalRef:
-      case HOp::NetRef:
-      case HOp::Potential:
-      case HOp::Flow:
-      case HOp::PortFlow: return false;
-      case HOp::Select: return isConstant(HExprId(m_.a(e))) && isConstant(HExprId(m_.extra[m_.b(e)])) && isConstant(HExprId(m_.extra[m_.b(e) + 1]));
-      case HOp::Call: {
-        Builtin callee = static_cast<Builtin>(m_.a(e));
-        // analysis() and $param_given() are fixed for a whole analysis (LRM 5.8.1: a
-        // condition built from them may guard an analog operator).
-        if (!isPureMath(callee) && callee != Builtin::Analysis && callee != Builtin::ParamGiven && callee != Builtin::PortConnected && callee != Builtin::Mfactor) return false;
-        if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected || callee == Builtin::Mfactor) return true;   // $mfactor: fixed by the card (LRM 6.3.6)
-        uint32_t x = m_.b(e);
-        for (uint32_t i = 0; i < m_.extra[x]; ++i)
-          if (!isConstant(HExprId(m_.extra[x + 1 + i]))) return false;
-        return true;
-      }
-      default:
-        return isConstant(HExprId(m_.a(e))) && (info(m_.op(e)).shape != HShape::Binary || isConstant(HExprId(m_.b(e))));
-    }
-  }
+  ScratchVec<Provisional> provisional_;
+  bool isConstant(HExprId e) const { return !has(e, kVarying); }
 
   // ---- expressions ------------------------------------------------------------------------
   // EXTEND(syntax): typing rules for a new expression node go here.
@@ -1261,7 +1300,7 @@ class Analyzer {
         return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(value), bits | (isSigned ? 0x100u : 0u), n);
       }
       case NodeKind::Index: {   // an element of an array variable or an array parameter
-        std::vector<NodeId> idx;
+        ScratchVec<NodeId> idx;
         NodeId base = indexChain(n, idx);
         const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
         if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) return paramElement(n, e->index, idx, c);
@@ -1470,7 +1509,7 @@ class Analyzer {
     bool noBits = false;          // an operand of a zero replication: evaluated, no bits (1364 5.1.14)
   };
   void concatError(NodeId n, const std::string& what, const char* label) { c_.diags.report(DiagId::SemaConcat, span(n)).arg(what).label(label); }
-  bool catItems(NodeId n, Ctx& c, std::vector<CatItem>& out) {
+  bool catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
     n = unwrap(n);
     if (ast_.kind(n) == NodeKind::Concat) {
       bool ok = true;
@@ -1488,7 +1527,7 @@ class Analyzer {
     }
     // Replicate: lhs = count, rhs = Concat
     HExprId count = expr(ast_.lhsNode(n), c);
-    std::vector<CatItem> inner;
+    ScratchVec<CatItem> inner;
     bool ok = catItems(ast_.rhsNode(n), c, inner);
     if (isError(count) || !ok) return false;
     if (!numeric(count)) return false;
@@ -1531,8 +1570,8 @@ class Analyzer {
     return true;
   }
   // The string of string items: folded when every item is a literal, else `$sformat("%s%s..", ...)`.
-  HExprId stringCat(const std::vector<CatItem>& items, NodeId n) {
-    std::vector<HExprId> parts;
+  HExprId stringCat(const ScratchVec<CatItem>& items, NodeId n) {
+    ScratchVec<HExprId> parts;
     bool constant = true;
     for (const CatItem& it : items) {
       if (!it.e.valid() || it.noBits) continue;
@@ -1557,7 +1596,7 @@ class Analyzer {
     return add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::SFormat), x, n);
   }
   HExprId concatExpr(NodeId n, Ctx& c) {
-    std::vector<CatItem> items;
+    ScratchVec<CatItem> items;
     if (!catItems(n, c, items)) return errorExpr(n);
     bool anyString = false, anyInteger = false, anyBits = false;
     for (const CatItem& it : items) {
@@ -1590,7 +1629,7 @@ class Analyzer {
       HExprId e;
       uint32_t width;
     };
-    std::vector<Bits> bits;
+    ScratchVec<Bits> bits;
     bool constant = true;
     for (const CatItem& it : items) {
       if (!it.e.valid()) continue;
@@ -1920,30 +1959,7 @@ class Analyzer {
   }
 
   // Does the expression read a parameter (whose value an instance may override)?
-  bool usesParam(HExprId e) const {
-    switch (m_.op(e)) {
-      case HOp::ParamRef: return true;
-      case HOp::Const:
-      case HOp::IntImm:
-      case HOp::Error:
-      case HOp::VarRef:
-      case HOp::SignalRef:
-      case HOp::NetRef:
-      case HOp::Potential:
-      case HOp::Flow:
-      case HOp::PortFlow: return false;
-      case HOp::VarIndex: return usesParam(HExprId(m_.b(e)));
-      case HOp::Select: return usesParam(HExprId(m_.a(e))) || usesParam(HExprId(m_.extra[m_.b(e)])) || usesParam(HExprId(m_.extra[m_.b(e) + 1]));
-      case HOp::Call:
-      case HOp::UserCall: {
-        uint32_t x = m_.b(e);
-        for (uint32_t i = 0; i < m_.extra[x]; ++i)
-          if (HExprId a(m_.extra[x + 1 + i]); a.valid() && usesParam(a)) return true;
-        return false;
-      }
-      default: return usesParam(HExprId(m_.a(e))) || (info(m_.op(e)).shape == HShape::Binary && usesParam(HExprId(m_.b(e))));
-    }
-  }
+  bool usesParam(HExprId e) const { return has(e, kReadsParam); }
 
   // x ** y, pow(x, y) with constant operands: x < 0 needs an integral y, x = 0 a non-negative y (LRM 4.3.1).
   bool powDomainOk(HExprId l, HExprId r, NodeId n, const char* name) {
@@ -1957,7 +1973,7 @@ class Analyzer {
   }
 
   // A pure mathematical function of constant arguments outside its domain (LRM 4.3).
-  bool mathDomainOk(Builtin b, const std::vector<uint32_t>& ids, NodeId n) {
+  bool mathDomainOk(Builtin b, const ScratchVec<uint32_t>& ids, NodeId n) {
     if (b == Builtin::Pow) return ids.size() < 2 || powDomainOk(HExprId(ids[0]), HExprId(ids[1]), n, "pow");
     if (ids.size() != 1) return true;
     auto v = quietConst(HExprId(ids[0]));
@@ -2116,7 +2132,7 @@ class Analyzer {
   // value; a task enable (`asTask`) is a statement: the call, then each variable argument
   // takes what the application put on it. Returns the call; `outs` gets the task's
   // assignments.
-  HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask, std::vector<uint32_t>* outs = nullptr) {
+  HExprId userSystf(NodeId n, const vpi::AnalogSystfFound& u, Ctx& c, bool asTask, ScratchVec<uint32_t>* outs = nullptr) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
     if (u.function == asTask) {
@@ -2134,8 +2150,8 @@ class Analyzer {
     SourceLoc loc = c_.ts.loc(tok);
     site.line = c_.sm.lineCol(loc).line;
     site.file = c_.sm.path(c_.sm.fileOf(c_.sm.spelling(loc)));
-    std::vector<uint32_t> ids;
-    std::vector<std::pair<uint32_t, uint32_t>> vars;   // (argument number, variable)
+    ScratchVec<uint32_t> ids;
+    ScratchVec<std::pair<uint32_t, uint32_t>> vars;   // (argument number, variable)
     bool bad = false;
     for (uint32_t a : ast_.list(n)) {
       NodeId an = unwrap(NodeId(a));
@@ -2261,11 +2277,10 @@ class Analyzer {
 
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
-    std::string_view name = text(tok);
-    // A name the flattener wrote (`floor` in a geometry value, LRM 9.18) has its symbol, not
-    // the text at its location; an escaped identifier keeps its spelling.
-    if (c_.ts.kind(tok) == TK::Identifier && !name.starts_with('\\')) name = c_.strings.str(sym(tok));
-    if (const Entity* fe = scope_.find(sym(tok)); fe && c_.ts.kind(tok) == TK::Identifier) {
+    const TK tk = c_.ts.kind(tok);
+    std::string_view name = calleeName(tok);
+    const Entity* const fe = scope_.find(sym(tok));
+    if (fe && tk == TK::Identifier) {
       if (fe->kind == Entity::Function) return userCall(n, fe->index, c);
       if (fe->kind == Entity::Var && c.function != kNone32 && fe->index == m_.functions[c.function].result) {   // LRM 4.7.1: no recursion
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("function").arg(text(tok)).label("an analog function cannot call itself");
@@ -2273,19 +2288,23 @@ class Analyzer {
         return errorExpr(n);
       }
     }
-    if (const Entity* fe = scope_.find(sym(tok)); fe && fe->kind == Entity::Param && c_.ts.kind(tok) == TK::Identifier) {   // LRM 5.5.1: a parameter hides an access function
+    if (fe && fe->kind == Entity::Param && tk == TK::Identifier) {   // LRM 5.5.1: a parameter hides an access function
       c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a call of `" + std::string(name) + "`").arg("this scope, where `" + std::string(name) + "` names a parameter")
           .secondary(DiagSpan::token(fe->tok), "the parameter");
       for (uint32_t a : ast_.list(n)) expr(NodeId(a), c);
       return errorExpr(n);
     }
-    if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
+    const bool system = tk == TK::SystemIdentifier;
+    if (system && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
-    if (c_.ts.kind(tok) == TK::SystemIdentifier && (name == "$realtobits" || name == "$bitstoreal") && c.mode != Ctx::Digital) return bitsCall(n, name == "$realtobits", c);
-    uint32_t b = findBuiltin(name);
+    if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal")) return bitsCall(n, name == "$realtobits", c);
+    const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
+    uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
     if (b == static_cast<uint32_t>(Builtin::VpiSystf)) b = kNone32;   // made by userSystf only
-    if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
-    if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
+    if (b == kNone32) {
+      if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
+      else if (known.mathAlias != TokenValues::NameInfo::kNoBuiltin) b = known.mathAlias;   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
+    }
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
     if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
     if (c_.ts.kind(tok) == TK::KwPotential || c_.ts.kind(tok) == TK::KwFlow) return accessExpr(n, c);   // generic access (LRM 5.4.1)
@@ -2397,7 +2416,7 @@ class Analyzer {
         return e;
       }
       case ArgKind::Access: {
-        if (ast_.kind(an) == NodeKind::Call && findBuiltin(text(ast_.mainToken(an))) == kNone32 && c_.ts.kind(ast_.mainToken(an)) != TK::SystemIdentifier) return accessExpr(an, c);
+        if (ast_.kind(an) == NodeKind::Call && builtinNamed(ast_.mainToken(an)) == kNone32 && c_.ts.kind(ast_.mainToken(an)) != TK::SystemIdentifier) return accessExpr(an, c);
         if (ast_.kind(an) != NodeKind::Error)   // LRM 4.5.6 (ddx), 9.17.3 ($limit)
           c_.diags.report(DiagId::SemaAccessArgument, span(an)).arg(bi.spelling).arg(static_cast<long long>(index + 1))
               .label("not a branch access").help("write an access function of a net potential or a branch flow: `V(a)`, `I(a,b)`");
@@ -2410,7 +2429,7 @@ class Analyzer {
   // `default_transition t (LRM 10.3): the rise and fall time of a transition() that gives
   // none, or gives 0. The directive in force is the last one before the call (`resetall
   // ends it).
-  void applyDefaultTransition(std::vector<uint32_t>& ids, uint32_t tok, NodeId n) {
+  void applyDefaultTransition(ScratchVec<uint32_t>& ids, uint32_t tok, NodeId n) {
     double d = 0.0;
     for (const TokenStream::Mark& m : c_.ts.marks) {
       if (m.token > tok) break;
@@ -2444,7 +2463,7 @@ class Analyzer {
   }
 
   // Rules on the arguments of system functions, on constant values (LRM 9.5, 9.17.3).
-  bool systemFunctionArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call, Ctx& c) {
+  bool systemFunctionArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call, Ctx& c) {
     auto lit = [&](size_t k) -> std::optional<std::string_view> {
       if (k >= ids.size() || !HExprId(ids[k]).valid() || !isStringLiteral(HExprId(ids[k]))) return std::nullopt;
       return literalText(HExprId(ids[k]));
@@ -2512,7 +2531,7 @@ class Analyzer {
 
   // EXTEND(builtin): the rules on the control arguments of an analog operator or event
   // function (LRM 4.5, 5.10.3). A rule on a value applies when the value is constant.
-  bool operatorArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call) {
+  bool operatorArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call) {
     const BuiltinInfo& bi = info(b);
     bool ok = true;
     auto has = [&](size_t k) { return k < ids.size() && HExprId(ids[k]).valid(); };
@@ -2637,7 +2656,7 @@ class Analyzer {
   HExprId tableModelCall(NodeId n, Ctx& c) {
     std::span<const uint32_t> args = ast_.list(n);
     size_t s = 0;
-    std::vector<HExprId> inputs;
+    ScratchVec<HExprId> inputs;
     for (; s < args.size(); ++s) {
       NodeId an = unwrap(NodeId(args[s]));
       if (isArrayArg(an)) break;
@@ -2650,14 +2669,14 @@ class Analyzer {
       tableError(n, inputs.empty() ? "no table inputs before the data source" : "no data source (a file name or arrays) after the table inputs");
       return errorExpr(n);
     }
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     size_t N = inputs.size(), M = 0;
     ids.push_back(intImm(static_cast<int32_t>(N), n).v);
-    std::vector<HExprId> source;
+    ScratchVec<HExprId> source;
     size_t next = s;
     std::string fileName;
     bool fileMode = !isArrayArg(NodeId(args[s]));
-    std::vector<size_t> lengths;
+    ScratchVec<size_t> lengths;
     if (fileMode) {
       HExprId f = expr(NodeId(args[s]), c);
       if (isError(f)) return errorExpr(n);
@@ -2806,7 +2825,7 @@ class Analyzer {
   // $analog_node_alias(net, "path"), $analog_port_alias(net, "path") (LRM 9.20): the
   // flattener resolves a call it can (src/hier: the net joins the node the path names, the
   // call is 1); anywhere else the path names nothing of the design and the call is 0.
-  std::unordered_set<uint32_t> aliasedNets_;
+  IdSet aliasedNets_;
   HExprId aliasCall(NodeId n, Builtin b, Ctx& c) {
     std::string_view fname = info(b).spelling;
     std::span<const uint32_t> args = ast_.list(n);
@@ -2883,7 +2902,7 @@ class Analyzer {
       return errorExpr(n);
     }
     NodeId a0 = unwrap(NodeId(args[0]));
-    std::vector<HExprId> elems;
+    ScratchVec<HExprId> elems;
     bool file = false;
     if (isPattern(a0)) {
       ArrayVal v = arrayValue(a0, c);
@@ -2904,7 +2923,8 @@ class Analyzer {
       for (int64_t k = std::min(cl, cr); k <= std::max(cl, cr); ++k) elems.push_back(p.elems[static_cast<size_t>(k)]);
     } else if (ast_.kind(a0) == NodeKind::Ident && scope_.find(sym(ast_.mainToken(a0))) && scope_.find(sym(ast_.mainToken(a0)))->kind == Entity::Param &&
                m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].isArray()) {
-      elems = m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].elems;
+      const std::vector<HExprId>& all = m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].elems;
+      elems.assign(all.begin(), all.end());
     } else {
       HExprId f = expr(a0, c);
       if (isError(f)) return errorExpr(n);
@@ -2914,7 +2934,7 @@ class Analyzer {
     }
     if (!file) {
       if (elems.size() < 2 || elems.size() % 2 != 0) return bad(a0, "must hold (frequency, power) pairs");
-      std::vector<double> freqs;
+      ScratchVec<double> freqs;
       for (size_t k = 0; k < elems.size(); k += 2)
         if (auto v = quietConst(elems[k]); v && v->isNumeric()) {
           double fq = v->asReal();
@@ -2951,7 +2971,7 @@ class Analyzer {
   // Erlang's k) is an integer that 32 bits hold, wherever the call is; a mean or count
   // that is not greater than zero is an error where the call surely runs (not in a dead
   // operand, a conditional or a loop: there it fails the run when it does).
-  bool randomArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c) {
+  bool randomArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> args, const Ctx& c) {
     std::string_view fname = info(b).spelling;
     size_t countArg = SIZE_MAX, meanArg = SIZE_MAX;
     switch (b) {
@@ -3220,7 +3240,7 @@ class Analyzer {
   // an unknown y of the module's equations, `I(idt$k) <+ ddt(V(idt$k)) - x` on an internal
   // net (in DC x = 0 with y free; in time dy/dt = x), and the call is V(idt$k). The
   // contribution is placed before the statement that holds the call (pendingStmts_).
-  std::vector<uint32_t> pendingStmts_;
+  ScratchVec<uint32_t> pendingStmts_;
   uint32_t idtNets_ = 0;
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     HExprId r = builtinCallInner(n, b, c);
@@ -3272,7 +3292,7 @@ class Analyzer {
     }
     Ctx inner = c;
     inner.inEvent = false;   // the arguments of an event function are ordinary expressions
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     bool bad = false;
     const bool operatorCall = bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event;
     const bool filter = isFilter(b);
@@ -3402,7 +3422,7 @@ class Analyzer {
     if (filter && isZiFilter(b) && ids.size() > 4 && HExprId(ids[4]).valid())
       if (auto tau = quietConst(HExprId(ids[4])); tau && tau->isNumeric() && tau->asReal() == 0.0) zeroTau = true;
     if (filter) {   // the vectors flattened: x, length, elements..., length, elements..., the rest
-      std::vector<uint32_t> flat{ids[0]};
+      ScratchVec<uint32_t> flat{ids[0]};
       for (int k = 0; k < 2; ++k) {
         flat.push_back(toReal(intImm(static_cast<int32_t>(vecs[k].elems.size()), n)).v);
         for (HExprId e : vecs[k].elems) flat.push_back(e.v);
@@ -3417,7 +3437,7 @@ class Analyzer {
     if (zeroTau) ziZeroTau_.insert(call.v);
     return call;
   }
-  std::unordered_set<uint32_t> ziZeroTau_;   // zi_* calls with an explicit transition time of 0
+  IdSet ziZeroTau_;   // zi_* calls with an explicit transition time of 0
 
   static bool isFilter(Builtin b) {
     switch (b) {
@@ -3438,7 +3458,7 @@ class Analyzer {
   // only a zero vector may be null; a root vector holds (re, im) pairs, and a complex root
   // comes with its conjugate; a denominator is not zero; T > 0, tau >= 0. A rule on a
   // value applies when the value is constant.
-  bool filterArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, const ArrayVal (&vecs)[2], const bool (&vecNull)[2], NodeId call) {
+  bool filterArgsOk(Builtin b, const ScratchVec<uint32_t>& ids, std::span<const uint32_t> nodes, const ArrayVal (&vecs)[2], const bool (&vecNull)[2], NodeId call) {
     const BuiltinInfo& bi = info(b);
     bool ok = true;
     bool z = isZiFilter(b);
@@ -3458,8 +3478,8 @@ class Analyzer {
         }
         continue;
       }
-      const std::vector<HExprId>& el = vecs[k].elems;
-      std::vector<std::optional<double>> v;
+      const ScratchVec<HExprId>& el = vecs[k].elems;
+      ScratchVec<std::optional<double>> v;
       for (HExprId e : el) {
         auto cv = quietConst(e);
         v.push_back(cv && cv->isNumeric() ? std::optional<double>(cv->asReal()) : std::nullopt);
@@ -3471,7 +3491,7 @@ class Analyzer {
           continue;
         }
         // Every complex root needs its conjugate among the others.
-        std::vector<bool> used(el.size() / 2, false);
+        ScratchVec<bool> used(el.size() / 2, false);
         for (size_t i = 0; i < el.size() / 2; ++i) {
           if (used[i] || !v[2 * i] || !v[2 * i + 1] || *v[2 * i + 1] == 0.0) continue;
           bool found = false;
@@ -3674,7 +3694,7 @@ class Analyzer {
     size_t mark = pendingStmts_.size();
     HStmtId s = stmtInner(n, c);
     if (pendingStmts_.size() == mark) return s;
-    std::vector<uint32_t> ids(pendingStmts_.begin() + static_cast<std::ptrdiff_t>(mark), pendingStmts_.end());
+    ScratchVec<uint32_t> ids(pendingStmts_.begin() + static_cast<std::ptrdiff_t>(mark), pendingStmts_.end());
     pendingStmts_.resize(mark);
     ids.push_back(s.v);
     return blockOf(ids, unwrap(n));
@@ -3686,7 +3706,7 @@ class Analyzer {
         // begin [: name] [declarations] statements end. A variable of the block is
         // static like any other; only its name ends with the block (LRM 5.3).
         size_t mark = scopeMark();
-        std::vector<uint32_t> ids;
+        ScratchVec<uint32_t> ids;
         bool named = false;
         Symbol blockName;
         for (uint32_t s : ast_.list(n))
@@ -3754,7 +3774,7 @@ class Analyzer {
         // analog operators under it are still evaluated on every step (LRM rule).
         bool dynamic = isError(cond) || !isConstant(cond);
         Ctx inner = c;
-        std::vector<uint32_t> pvars;
+        ScratchVec<uint32_t> pvars;
         if (dynamic && c.mode == Ctx::Analog && !isError(cond) && paramValued(cond, pvars)) {   // LRM 4.5.15: variables holding parameter values
           provisional_.push_back(Provisional{pvars, ast_.mainToken(n), {}});
           inner.provisional = static_cast<uint32_t>(provisional_.size() - 1);
@@ -3788,7 +3808,7 @@ class Analyzer {
         }
         NodeId targetNode = ast_.lhsNode(n);
         HExprId target = errorExpr(targetNode);
-        if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32)
+        if (ast_.kind(targetNode) == NodeKind::Call && builtinNamed(ast_.mainToken(targetNode)) == kNone32)
           target = accessExpr(targetNode, c);
         else if (ast_.kind(targetNode) != NodeKind::Error)
           c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access").help("to set a variable use `=`; to drive a net write `V(a,b) <+ ...` or `I(a,b) <+ ...`");
@@ -3853,24 +3873,8 @@ class Analyzer {
     uint32_t pos, neg;
     NodeId node;
   };
-  std::vector<BranchUse> directPairs_, indirectPairs_;
-  bool callsAnalysis(HExprId e) const {
-    if (!e.valid() || isError(e)) return false;
-    if (m_.op(e) == HOp::Call) {
-      if (static_cast<Builtin>(m_.a(e)) == Builtin::Analysis) return true;
-      uint32_t x = m_.b(e);
-      for (uint32_t i = 0; i < m_.extra[x]; ++i)
-        if (callsAnalysis(HExprId(m_.extra[x + 1 + i]))) return true;
-      return false;
-    }
-    if (m_.op(e) == HOp::Select)
-      return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.extra[m_.b(e)])) || callsAnalysis(HExprId(m_.extra[m_.b(e) + 1]));
-    switch (info(m_.op(e)).shape) {
-      case HShape::Unary: return callsAnalysis(HExprId(m_.a(e)));
-      case HShape::Binary: return callsAnalysis(HExprId(m_.a(e))) || callsAnalysis(HExprId(m_.b(e)));
-      default: return false;
-    }
-  }
+  ScratchVec<BranchUse> directPairs_, indirectPairs_;
+  bool callsAnalysis(HExprId e) const { return has(e, kAsksAnalysis); }
   bool isProbe(HExprId e) const {
     HOp op = m_.op(e);
     if (op == HOp::Potential || op == HOp::Flow || op == HOp::PortFlow) return true;
@@ -3899,7 +3903,7 @@ class Analyzer {
     }
     NodeId targetNode = ast_.lhsNode(n);
     HExprId target = errorExpr(targetNode);
-    if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32) target = accessExpr(targetNode, c);
+    if (ast_.kind(targetNode) == NodeKind::Call && builtinNamed(ast_.mainToken(targetNode)) == kNone32) target = accessExpr(targetNode, c);
     else c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access");
     if (!isError(target) && m_.op(target) != HOp::Potential && m_.op(target) != HOp::Flow) {
       c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("an indirect assignment names a branch: `V(a, b)` or `I(a, b)`");
@@ -3924,11 +3928,11 @@ class Analyzer {
     indirectPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
     return addStmt(HStmtKind::Contribute, target.v, value.v, 1, n);
   }
-  std::unordered_set<uint32_t> targetExprs_;   // contribution targets (not reads)
+  IdSet targetExprs_;   // contribution targets (not reads)
   // LRM 5.4.2: a probe branch (no contribution) is read for its potential or its flow, not both.
   void checkProbeBranches() {
     auto same = [](uint32_t a1, uint32_t b1, uint32_t a2, uint32_t b2) { return (a1 == a2 && b1 == b2) || (a1 == b2 && b1 == a2); };
-    std::vector<BranchUse> pot, flo;
+    ScratchVec<BranchUse> pot, flo;
     for (uint32_t e = 0; e < m_.exprs.size(); ++e) {
       HExprId x(e);
       if (targetExprs_.count(e) || (m_.op(x) != HOp::Potential && m_.op(x) != HOp::Flow)) continue;
@@ -3970,7 +3974,7 @@ class Analyzer {
         JumpTarget t = jumps_.back();
         jumps_.pop_back();
         if (isError(cond)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
-        std::vector<uint32_t> loop = jumpLoop(cond, body, kNone32, t, n);
+        ScratchVec<uint32_t> loop = jumpLoop(cond, body, kNone32, t, n);
         return loop.size() == 1 ? HStmtId(loop[0]) : blockOf(loop, n);
       }
       case NodeKind::For: {   // for (init; cond; step) body  ==  init; while (cond) begin body; step; end
@@ -3987,7 +3991,7 @@ class Analyzer {
         jumps_.pop_back();
         HStmtId step = stmt(NodeId(parts[2]), inner);
         if (isError(cond)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
-        std::vector<uint32_t> loop = jumpLoop(cond, body, step.v, t, n);
+        ScratchVec<uint32_t> loop = jumpLoop(cond, body, step.v, t, n);
         loop.insert(loop.begin(), init.v);
         return blockOf(loop, n);
       }
@@ -4005,7 +4009,7 @@ class Analyzer {
         HExprId cond = add(HOp::CmpGt, Type::Integer, left.v, intImm(0, n).v, n);
         HExprId less = add(HOp::Sub, Type::Integer, add(HOp::VarRef, Type::Integer, counter, 0, n).v, intImm(1, n).v, n);
         HStmtId dec = addStmt(HStmtKind::Assign, counter, less.v, 0, n);
-        std::vector<uint32_t> loop = jumpLoop(cond, body, dec.v, t, n);
+        ScratchVec<uint32_t> loop = jumpLoop(cond, body, dec.v, t, n);
         loop.insert(loop.begin(), init.v);
         return blockOf(loop, n);
       }
@@ -4014,8 +4018,8 @@ class Analyzer {
     }
   }
 
-  HStmtId blockOf(std::initializer_list<uint32_t> ids, NodeId n) { return blockOf(std::vector<uint32_t>(ids), n); }
-  HStmtId blockOf(const std::vector<uint32_t>& ids, NodeId n) {
+  HStmtId blockOf(std::initializer_list<uint32_t> ids, NodeId n) { return blockOf(ScratchVec<uint32_t>(ids), n); }
+  HStmtId blockOf(const ScratchVec<uint32_t>& ids, NodeId n) {
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
@@ -4035,9 +4039,9 @@ class Analyzer {
     uint32_t cont = kNone32;   // Loop: the flag of `continue`
     uint32_t flag = kNone32;   // Block: of `disable`; Function: of `return`
   };
-  std::vector<JumpTarget> jumps_;
-  std::unordered_set<uint32_t> jumpSets_, resolvedFlags_, genLoopJumpReported_;
-  void pendingJumps(uint32_t s, std::vector<uint32_t>& out) const {
+  ScratchVec<JumpTarget> jumps_;
+  IdSet jumpSets_, resolvedFlags_, genLoopJumpReported_;
+  void pendingJumps(uint32_t s, ScratchVec<uint32_t>& out) const {
     switch (m_.stmts.at<HModule::SKind>(s)) {
       case HStmtKind::Block: {
         uint32_t x = m_.stmts.at<HModule::SA>(s);
@@ -4059,7 +4063,7 @@ class Analyzer {
       default: return;
     }
   }
-  HExprId anyFlag(const std::vector<uint32_t>& flags, NodeId n) {
+  HExprId anyFlag(const ScratchVec<uint32_t>& flags, NodeId n) {
     HExprId any;
     for (uint32_t f : flags) {
       HExprId r = add(HOp::VarRef, Type::Integer, f, 0, n);
@@ -4068,14 +4072,14 @@ class Analyzer {
     return any;
   }
   // The statements of a sequence, each after one that may jump guarded by the flags.
-  std::vector<uint32_t> guardSeq(std::vector<uint32_t> ids, NodeId n, uint32_t exclude = kNone32) {
+  ScratchVec<uint32_t> guardSeq(ScratchVec<uint32_t> ids, NodeId n, uint32_t exclude = kNone32) {
     if (jumpSets_.empty()) return ids;
     for (size_t i = 0; i + 1 < ids.size(); ++i) {
-      std::vector<uint32_t> p;
+      ScratchVec<uint32_t> p;
       pendingJumps(ids[i], p);
       std::erase(p, exclude);
       if (p.empty()) continue;
-      std::vector<uint32_t> rest = guardSeq(std::vector<uint32_t>(ids.begin() + static_cast<ptrdiff_t>(i) + 1, ids.end()), n, exclude);
+      ScratchVec<uint32_t> rest = guardSeq(ScratchVec<uint32_t>(ids.begin() + static_cast<ptrdiff_t>(i) + 1, ids.end()), n, exclude);
       HExprId notAny = add(HOp::LogNot, Type::Integer, anyFlag(p, n).v, 0, n);
       ids.resize(i + 1);
       ids.push_back(addStmt(HStmtKind::If, notAny.v, blockOf(rest, n).v, kNone32, n).v);
@@ -4090,19 +4094,19 @@ class Analyzer {
   }
   // A loop: `while (cond) body` (`step` runs after body unless a break, also after a
   // continue). Returns the statements: the flag resets and the loop.
-  std::vector<uint32_t> jumpLoop(HExprId cond, HStmtId body, uint32_t step, const JumpTarget& t, NodeId n) {
-    std::vector<uint32_t> inner;
+  ScratchVec<uint32_t> jumpLoop(HExprId cond, HStmtId body, uint32_t step, const JumpTarget& t, NodeId n) {
+    ScratchVec<uint32_t> inner;
     if (t.cont != kNone32) inner.push_back(setFlag(t.cont, 0, n).v);
     inner.push_back(body.v);
     if (step != kNone32) inner.push_back(step);
     inner = guardSeq(inner, n, t.cont);
     if (t.brk != kNone32) resolvedFlags_.insert(t.brk);
     if (t.cont != kNone32) resolvedFlags_.insert(t.cont);
-    std::vector<uint32_t> p;
+    ScratchVec<uint32_t> p;
     pendingJumps(body.v, p);
     if (t.brk != kNone32) p.push_back(t.brk);
     if (!p.empty()) cond = add(HOp::LogAnd, Type::Integer, add(HOp::LogNot, Type::Integer, anyFlag(p, n).v, 0, n).v, cond.v, n);
-    std::vector<uint32_t> out;
+    ScratchVec<uint32_t> out;
     if (t.brk != kNone32) out.push_back(setFlag(t.brk, 0, n).v);
     out.push_back(addStmt(HStmtKind::While, cond.v, inner.size() == 1 ? inner[0] : blockOf(inner, n).v, 0, n).v);
     return out;
@@ -4152,7 +4156,7 @@ class Analyzer {
       return err();
     }
     if (loop->kind == JumpTarget::GenLoop) {
-      if (!genLoopJumpReported_.insert(tok).second) return err();   // once, not per unrolled iteration
+      if (!genLoopJumpReported_.insert(tok)) return err();   // once, not per unrolled iteration
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `" + std::string(w) + "` statement").arg("an analog for loop (a loop over a genvar)")
           .note("the continue and break statements cannot be used inside an analog for loop (LRM 5.11)");
       return err();
@@ -4274,7 +4278,7 @@ class Analyzer {
       HExprId cond;
       HStmtId body;
     };
-    std::vector<Arm> arms;
+    ScratchVec<Arm> arms;
     uint32_t fallback = kNone32;
     for (size_t i = 1; i < parts.size(); ++i) {
       NodeId item = unwrap(NodeId(parts[i]));
@@ -4427,7 +4431,7 @@ class Analyzer {
             .label(std::string("`") + std::string(name) + "` writes text here");
         target = errorExpr(targetNode);
       }
-      std::vector<uint32_t> ids;
+      ScratchVec<uint32_t> ids;
       bool bad = isError(target);
       for (size_t i = 1; i < argNodes.size(); ++i) {
         NodeId an = unwrap(NodeId(argNodes[i]));
@@ -4448,10 +4452,10 @@ class Analyzer {
     }
     if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) {
-        std::vector<uint32_t> outs;
+        ScratchVec<uint32_t> outs;
         HExprId value = userSystf(call, *u, c, true, &outs);
         if (isError(value)) return err();
-        std::vector<uint32_t> ids{addStmt(HStmtKind::Assign, hiddenVar(Type::Real, n, c.function), value.v, 0, n).v};
+        ScratchVec<uint32_t> ids{addStmt(HStmtKind::Assign, hiddenVar(Type::Real, n, c.function), value.v, 0, n).v};
         ids.insert(ids.end(), outs.begin(), outs.end());
         uint32_t x = static_cast<uint32_t>(m_.extra.size());
         m_.extra.push_back(static_cast<uint32_t>(ids.size()));
@@ -4494,7 +4498,7 @@ class Analyzer {
       for (uint32_t a : argNodes) expr(NodeId(a), c);
       return err();
     }
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     bool bad = false;
     for (uint32_t a : argNodes) {
       NodeId an = unwrap(NodeId(a));
@@ -4565,18 +4569,18 @@ class Analyzer {
     uint32_t args, flag;
     NodeId node;
   };
-  std::vector<Monitor> monitors_;
+  ScratchVec<Monitor> monitors_;
   // The hidden seed variables of calls whose seed is a parameter expression: assigned in
   // an `analog initial` of their own, before every analog block.
   struct SeedInit {
     uint32_t var, value;
     NodeId node;
   };
-  std::vector<SeedInit> seedInits_;
+  ScratchVec<SeedInit> seedInits_;
   void insertSeedInits() {
     if (seedInits_.empty()) return;
     NodeId n = seedInits_[0].node;
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     for (const SeedInit& si : seedInits_) ids.push_back(addStmt(HStmtKind::Assign, si.var, si.value, 0, si.node).v);
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(0);
@@ -4599,7 +4603,7 @@ class Analyzer {
     for (size_t k = m_.processes.size(); k-- > 0;) {
       HProcess& p = m_.processes[k];
       if (p.kind != ProcessKind::Analog || c_.ts.kind(ast_.mainToken(p.node) + 1) == TK::KwInitial) continue;
-      std::vector<uint32_t> ids{p.body.v};
+      ScratchVec<uint32_t> ids{p.body.v};
       for (const Monitor& mo : monitors_) {
         HExprId armed = add(HOp::VarRef, Type::Integer, mo.flag, 0, mo.node);
         HStmtId emit = addStmt(HStmtKind::SysTask, static_cast<uint32_t>(mo.task), mo.args, 2, mo.node);
@@ -4662,8 +4666,8 @@ class Analyzer {
   // more than one, so `x = '{x[1], x[0]}` swaps), then stored.
   HStmtId arrayAssign(uint32_t var, const ArrayVal& a, Ctx& c, NodeId n) {
     const HVar v = m_.vars[var];
-    std::vector<uint32_t> ids;
-    std::vector<HExprId> values = a.elems;
+    ScratchVec<uint32_t> ids;
+    ScratchVec<HExprId> values = a.elems;
     if (values.size() > 1)
       for (HExprId& e : values) {
         if (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm || m_.op(e) == HOp::ParamRef) continue;
@@ -4696,7 +4700,7 @@ class Analyzer {
       }
     // A slice of a multi-dimensional array variable takes an array value (LRM 5.7).
     if (!nonBlocking && ast_.kind(targetNode) == NodeKind::Index && c.mode != Ctx::Digital) {
-      std::vector<NodeId> idx;
+      ScratchVec<NodeId> idx;
       NodeId base = indexChain(targetNode, idx);
       if (const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
           e && e->kind == Entity::Var && m_.vars[e->index].isArray && idx.size() < m_.vars[e->index].dims.size()) {
@@ -4704,15 +4708,15 @@ class Analyzer {
           c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
           return err();
         }
-        std::vector<HExprId> cells;
-        std::vector<uint32_t> shape;
+        ScratchVec<HExprId> cells;
+        ScratchVec<uint32_t> shape;
         if (!sliceCells(targetNode, e->index, idx, c, cells, shape)) return err();
         ArrayVal a = arrayValue(ast_.rhsNode(n), c);
         const HVar v = m_.vars[e->index];
         if (!fitArray(a, v.type, shape, ast_.rhsNode(n), "the slice of array `" + str(v.name) + "`")) return err();
         // The value first, then the stores: `m[1] = m[0]` reads before it writes.
-        std::vector<uint32_t> ids;
-        std::vector<uint32_t> temps;
+        ScratchVec<uint32_t> ids;
+        ScratchVec<uint32_t> temps;
         for (size_t k = 0; k < a.elems.size(); ++k) {
           uint32_t t = hiddenVar(v.type, n, c.function);
           temps.push_back(t);
@@ -4731,7 +4735,7 @@ class Analyzer {
       return err();
     }
     if (ast_.kind(targetNode) == NodeKind::Index && !nonBlocking) {   // x[i] = value, x[i][j] = value
-      std::vector<NodeId> idx;
+      ScratchVec<NodeId> idx;
       NodeId base = indexChain(targetNode, idx);
       const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
       if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
@@ -4881,14 +4885,14 @@ class Analyzer {
   struct BranchArr {
     Symbol name;
     int64_t left = 0, right = 0;
-    std::vector<uint32_t> pos, neg;   // per element (k from `left`); neg kNone32: ground
+    ScratchVec<uint32_t> pos, neg;   // per element (k from `left`); neg kNone32: ground
     bool port = false;
     NodeId node;
     std::unordered_map<int64_t, uint32_t> made;   // index -> branch
   };
-  std::vector<BranchArr> branchArrays_;
+  ScratchVec<BranchArr> branchArrays_;
   // The nets a vector terminal names, in declaration order; false: not a vector terminal.
-  bool vectorTerminal(NodeId end, std::vector<uint32_t>& out, bool& bad) {
+  bool vectorTerminal(NodeId end, ScratchVec<uint32_t>& out, bool& bad) {
     if (end.v == 0) return false;
     if (ast_.kind(end) == NodeKind::Ident && buses_.count(sym(ast_.mainToken(end)).v)) {
       out = buses_[sym(ast_.mainToken(end)).v].nets;
@@ -4935,7 +4939,7 @@ class Analyzer {
     b.name = sym(mainTok);
     b.node = n;
     bool ok = true;
-    std::vector<uint32_t> vec[2];
+    ScratchVec<uint32_t> vec[2];
     bool isVec[2] = {false, false};
     for (int side = 0; side < 2; ++side) {
       NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
@@ -5066,7 +5070,7 @@ class Analyzer {
   // keeps the entity of its first element; this table has all of them.
   struct Bus {
     HDim dim;
-    std::vector<uint32_t> nets;   // element k is index left -/+ k
+    ScratchVec<uint32_t> nets;   // element k is index left -/+ k
   };
   std::unordered_map<uint32_t, Bus> buses_;   // by Symbol
   struct PortRange {   // `inout [3:0] b;`: a vector port, once a discipline declares it
@@ -5075,7 +5079,7 @@ class Analyzer {
     NodeId node;
     bool used;
   };
-  std::vector<PortRange> portRanges_;
+  ScratchVec<PortRange> portRanges_;
   // Makes net `net` (named `name`) a vector: it becomes element `left`, the others are new.
   void busify(uint32_t net, const HDim& dim) {
     Symbol name = m_.nets[net].name;
@@ -5215,7 +5219,7 @@ class Analyzer {
     bool bound;      // inside the loop it controls: its value is `value`
     int64_t value;
   };
-  std::vector<Genvar> genvars_;
+  ScratchVec<Genvar> genvars_;
   // The genvar an assignment `g = ...` assigns, or kNone32.
   uint32_t genvarOf(NodeId assign) const {
     assign = unwrap(assign);
@@ -5252,7 +5256,7 @@ class Analyzer {
     }
     int64_t value;
     if (!genvarValue(ast_.rhsNode(init), value)) return err();
-    std::vector<uint32_t> ids;
+    ScratchVec<uint32_t> ids;
     Genvar& gv = genvars_[g];
     gv.bound = true;
     bool ok = true;
@@ -5336,7 +5340,7 @@ class Analyzer {
   // Parameters of a named block or an analog function (LRM 3.4, A.2.8 block_item_declaration):
   // constants of that scope, not parameters of the module (no card or instance sets them).
   // `block` names the block, for `block.name` from outside it.
-  std::vector<HExprId> localConsts_;
+  ScratchVec<HExprId> localConsts_;
   std::map<std::pair<uint32_t, uint32_t>, Entity> blockMembers_;   // (block, name) -> entity
   void localParamGroup(NodeId g, size_t mark, Symbol block) {
     if (c_.ts.kind(ast_.mainToken(g)) == TK::KwSpecparam) {
@@ -5386,7 +5390,7 @@ class Analyzer {
     c.mode = Ctx::Constant;
     // What follows the name: dimensions and value-range clauses (a single `from` interval
     // is the node itself).
-    std::vector<NodeId> clauses;
+    ScratchVec<NodeId> clauses;
     if (v.hasRange()) {
       NodeId r = v.range();
       if (ast_.kind(r) == NodeKind::ParamSpec) {
@@ -5413,7 +5417,7 @@ class Analyzer {
         p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : Type::String;
         ArrayVal a = arrayValue(v.init(), c);
         if (fitArray(a, p.type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
-          p.elems = a.elems;
+          p.elems.assign(a.elems.begin(), a.elems.end());
           for (HExprId e : p.elems) {
             ConstValue ev;
             p.values.push_back(constValue(e, ev) ? convertConst(ev, p.type) : ConstValue{});
@@ -5493,7 +5497,7 @@ class Analyzer {
 
   // The value-range clauses of a parameter (LRM 3.4.2): intervals and single values for a
   // number, string sets for a string.
-  void valueRanges(HParam& p, const std::vector<NodeId>& clauses, Ctx& c) {
+  void valueRanges(HParam& p, const ScratchVec<NodeId>& clauses, Ctx& c) {
     for (NodeId cn : clauses) {
       if (!p.rangeNode.valid()) p.rangeNode = cn;
       bool exclude = c_.ts.kind(ast_.mainToken(cn)) == TK::KwExclude;
@@ -5673,15 +5677,15 @@ class Analyzer {
     Symbol name;
     NodeId value;
   };
-  std::vector<PendingNodeset> pendingNodesets_;
+  ScratchVec<PendingNodeset> pendingNodesets_;
   void applyNodesets() {
     for (const PendingNodeset& p : pendingNodesets_) {
       const Entity* e = scope_.find(p.name);
       if (!e || e->kind != Entity::Net) continue;
-      std::vector<uint32_t> nets{e->index};
+      ScratchVec<uint32_t> nets{e->index};
       if (auto bus = buses_.find(p.name.v); bus != buses_.end()) nets = bus->second.nets;
       NodeId v = unwrap(p.value);
-      std::vector<NodeId> values;
+      ScratchVec<NodeId> values;
       if (ast_.kind(v) == NodeKind::AssignPattern) {
         for (uint32_t ch : ast_.list(v)) values.push_back(unwrap(NodeId(ch)));
         if (values.size() != nets.size()) {
@@ -5711,6 +5715,34 @@ class Analyzer {
     }
   }
 
+  // The nets of one entry of the port list. A name listed twice is one port.
+  IdSet refusedPorts_;
+  void portExpr(NodeId p) {
+    switch (ast_.kind(p)) {
+      case NodeKind::Ident: {
+        Symbol s = sym(ast_.mainToken(p));
+        if (scope_.find(s) || refusedPorts_.count(s.v)) return;
+        if (declareNet(ast_.mainToken(p), p, true) == kNone32) refusedPorts_.insert(s.v);   // reported once
+        return;
+      }
+      case NodeKind::Concat:
+        for (uint32_t ch : ast_.list(p)) portExpr(NodeId(ch));
+        return;
+      case NodeKind::NamedPort:
+        if (ast_.lhs(p)) portExpr(ast_.lhsNode(p));
+        return;
+      case NodeKind::EmptyArg: return;
+      case NodeKind::IntLit:
+      case NodeKind::SizedLit:
+      case NodeKind::BasedLit:
+      case NodeKind::RealLit:
+      case NodeKind::StringLit:   // A.1.3 port_reference: a port expression names nets
+        c_.diags.report(DiagId::SemaWrongContext, span(p)).arg("a literal").arg("a port expression").label("a port expression is made of port references: names of nets, or selects of them (IEEE 1364-2005 12.3.1, LRM A.1.3)");
+        return;
+      default: unimplemented(p); return;
+    }
+  }
+
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
@@ -5725,29 +5757,6 @@ class Analyzer {
     if (mv.portList().valid()) {
       // A port is a name, or a port expression: `{a, b}`, `.ext(inner)`, `.ext()`, or blank
       // (LRM 6.5.1, A.1.3): the nets it names are ports.
-      std::unordered_set<uint32_t> declared;
-      std::function<void(NodeId)> portExpr = [&](NodeId p) {
-        switch (ast_.kind(p)) {
-          case NodeKind::Ident:
-            if (declared.insert(sym(ast_.mainToken(p)).v).second) declareNet(ast_.mainToken(p), p, true);
-            return;
-          case NodeKind::Concat:
-            for (uint32_t ch : ast_.list(p)) portExpr(NodeId(ch));
-            return;
-          case NodeKind::NamedPort:
-            if (ast_.lhs(p)) portExpr(ast_.lhsNode(p));
-            return;
-          case NodeKind::EmptyArg: return;
-          case NodeKind::IntLit:
-          case NodeKind::SizedLit:
-          case NodeKind::BasedLit:
-          case NodeKind::RealLit:
-          case NodeKind::StringLit:   // A.1.3 port_reference: a port expression names nets
-            c_.diags.report(DiagId::SemaWrongContext, span(p)).arg("a literal").arg("a port expression").label("a port expression is made of port references: names of nets, or selects of them (IEEE 1364-2005 12.3.1, LRM A.1.3)");
-            return;
-          default: unimplemented(p); return;
-        }
-      };
       for (uint32_t p : ast_.list(mv.portList())) portExpr(NodeId(p));
     }
 
@@ -6059,7 +6068,7 @@ class Analyzer {
         HStmtKind k = m_.stmts.at<HModule::SKind>(st);
         uint32_t var = m_.stmts.at<HModule::SA>(st);
         if (var >= varState_.size() || varState_[var] != 1) continue;
-        std::vector<uint32_t> vars;
+        ScratchVec<uint32_t> vars;
         if (k == HStmtKind::AssignIndex || (k == HStmtKind::Assign && !paramValued(HExprId(m_.stmts.at<HModule::SB>(st)), vars))) varState_[var] = 2;
       }
     for (const Provisional& p : provisional_) {
@@ -6169,7 +6178,7 @@ class Analyzer {
   HModule& m_;
   const Ast& ast_;
   ScopeTable<Entity>& scope_;
-  std::vector<ConstValue> paramValues_;   // parallel to m_.params: values known so far
+  ScratchVec<ConstValue> paramValues_;   // parallel to m_.params: values known so far
 
 };
 
@@ -6183,6 +6192,7 @@ ScopeTable<Entity>& scratchScope() {
 }  // namespace
 
 void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
+  ScratchScope temporaries;
   const Ast& ast = ctx.ast;
   out.natures.clear();
   out.disciplines.clear();
@@ -6514,9 +6524,45 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
 }
 
 void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode, uint64_t stableId, HModule& out) {
+  ScratchScope scratch;
+  // The module is built in tables that every module of the thread reuses, then copied into
+  // tables of its exact size: one allocation per table instead of one per doubling.
+  static thread_local HModule work;
+  Analyzer(ctx, globals, work, scratchScope()).runModule(moduleNode, stableId);
   out = HModule();
-  Analyzer(ctx, globals, out, scratchScope()).runModule(moduleNode, stableId);
+  out.takeExact(work);
+  constexpr uint32_t kKeptExprs = 1u << 16;   // one huge module does not hold its memory for the rest of the run
+  if (out.exprs.size() > kKeptExprs) work = HModule();
 }
+
+TokenValues::NameInfo TokenValues::nameInfo(std::string_view t) {
+  NameInfo r;
+  if (uint32_t b = findBuiltin(t); b != kNone32) r.builtin = static_cast<uint8_t>(b);
+  if (uint32_t b = findMathAlias(t); b != kNone32) r.mathAlias = static_cast<uint8_t>(b);
+  r.newKeyword = t == "expm1" || t == "ln1p";
+  r.reserved = t == "break" || t == "continue" || t == "return" || (r.builtin != NameInfo::kNoBuiltin && t.find('$') == std::string_view::npos);
+  return r;
+}
+
+namespace {
+// nameInfo of every name of the unit: the names the compiler knows are few, so they are
+// looked up among the names of the unit, not the other way round.
+void fillNames(const StringInterner& strings, std::vector<TokenValues::NameInfo>& names) {
+  names.assign(strings.size(), {});
+  auto known = [&](std::string_view t) {
+    if (Symbol s = strings.find(t); s.valid()) names[s.v] = TokenValues::nameInfo(t);
+  };
+  for (std::string_view t : {"break", "continue", "return", "$log10"}) known(t);
+  char alias[64] = "$";
+  static_assert(kNumBuiltins < TokenValues::NameInfo::kNoBuiltin);
+  for (const BuiltinInfo& b : kBuiltins) {
+    known(b.spelling);
+    if ((b.cls != BuiltinClass::Math && b.cls != BuiltinClass::MathN) || b.spelling[0] == '$' || b.spelling.size() + 1 > sizeof(alias)) continue;
+    std::memcpy(alias + 1, b.spelling.data(), b.spelling.size());
+    known(std::string_view(alias, b.spelling.size() + 1));
+  }
+}
+}  // namespace
 
 // EXTEND(token): a new token kind whose meaning sema needs as a Symbol or a constant.
 //
@@ -6525,24 +6571,90 @@ void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode,
 // direct-mapped cache keyed by the token's text as two machine words (ShortKey). Source
 // code repeats the same few names and numbers constantly, so the string interner, the
 // number parser and the intern pool are only reached on a cache miss.
-void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out) {
-  uint32_t n = ts.size();
-  out.value.assign(n, 0);
-  out.inf = pool.getReal(std::numeric_limits<double>::infinity());
-  out.attributes = false;
-  // Keywords have a fixed spelling: one Symbol per kind, looked up by kind.
-  std::array<uint32_t, kNumTokens> keywordSymbol{};
-  for (size_t k = kFirstKeyword; k < kNumTokens; ++k) keywordSymbol[k] = strings.intern(kTokenInfo[k].spelling).v;
+//
+// With several threads the tokens are cut into runs. Each run is resolved on its own to
+// numbers of a list it keeps of the different texts it met, in the order it met them;
+// then the lists are interned one after the other, and the runs' numbers replaced by the
+// results. A text is therefore interned when the first run that has it gets its turn, at
+// its first place in that run: in the order of a single pass, so every id is the same for
+// any number of threads.
+namespace {
+enum : uint8_t { kSkipToken = 0, kKeywordToken = 1, kTextToken = 2, kAttributeToken = 3 };
+constexpr auto kTokenUse = [] {
+  std::array<uint8_t, kNumTokens> t{};
+  for (size_t k = 0; k < kNumTokens; ++k) t[k] = isKeyword(static_cast<TokenKind>(k)) ? kKeywordToken : kSkipToken;
+  for (TokenKind k : {TokenKind::Identifier, TokenKind::SystemIdentifier, TokenKind::TickIdentifier, TokenKind::IntLiteral, TokenKind::RealLiteral, TokenKind::StringLiteral})
+    t[idx(k)] = kTextToken;
+  t[idx(TokenKind::AttrOpen)] = kAttributeToken;
+  return t;
+}();
 
+struct TokenText {
+  TokenKind kind;
+  std::string_view text;
+};
+
+// Calls resolve(kind, text) for the first token of each text, more or less (the cache
+// forgets), and stores what it returns for every token with that text.
+template <class Resolve>
+bool resolveRun(const TokenStream& ts, const SourceManager& sm, uint32_t begin, uint32_t end, const uint32_t* keywordSymbol, uint32_t* values, Resolve&& resolve) {
   struct CacheEntry {
     ShortKey key;        // key.len == 0 marks an empty entry
     TokenKind kind = TokenKind::Eof;
     uint32_t value = 0;
   };
   constexpr size_t kCacheBits = 12;
-  std::vector<CacheEntry> cache(size_t(1) << kCacheBits);
+  static thread_local std::vector<CacheEntry> cache;
+  cache.assign(size_t(1) << kCacheBits, CacheEntry{});
+  const TokenKind* kinds = ts.toks.col<TokenStream::Kind>();
+  const uint32_t* locs = ts.toks.col<TokenStream::Loc>();
+  SourceManager::TextSpan span;
+  bool attributes = false;
+  for (uint32_t i = begin; i < end; ++i) {
+    TokenKind k = kinds[i];
+    const uint8_t use = kTokenUse[idx(k)];
+    if (use != kTextToken) {   // punctuation and keywords: nothing to read
+      values[i] = keywordSymbol[idx(k)];
+      attributes |= use == kAttributeToken;
+      continue;
+    }
+    const char* p;
+    uint32_t raw = locs[i];
+    if (span.contains(raw)) [[likely]] {
+      p = span.data + (raw - span.base);
+    } else if (SourceLoc{raw}.isExpansion()) {
+      p = sm.ptr(SourceLoc{raw});   // a token that came out of a macro
+    } else {
+      span = sm.textSpan(SourceLoc{raw});
+      p = span.data + (raw - span.base);
+    }
+    // A name or a plain number is a run of identifier characters (its first may be `$`).
+    const bool run = k == TokenKind::Identifier ? *p != '\\' : k == TokenKind::IntLiteral || k == TokenKind::SystemIdentifier;
+    size_t len = run ? identLength(p) : tokenLength(k, p);
+    if (len == 0 || len > 16) {   // the cache key covers 16 bytes
+      values[i] = resolve(k, std::string_view(p, len));
+      continue;
+    }
+    ShortKey key = shortKeyAt(p, len);   // the text is padded, so the 8-byte loads are safe
+    CacheEntry& e = cache[(shortKeyHash(key, idx(k)) >> (64 - kCacheBits))];
+    if (e.key != key || e.kind != k) [[unlikely]] e = CacheEntry{key, k, resolve(k, std::string_view(p, len))};
+    values[i] = e.value;
+  }
+  return attributes;
+}
+}  // namespace
 
-  auto slow = [&](TokenKind k, std::string_view text) -> uint32_t {
+void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out, ThreadPool* threads) {
+  const uint32_t n = ts.size();
+  out.value.resize(n);
+  out.inf = pool.getReal(std::numeric_limits<double>::infinity());
+  out.attributes = false;
+  out.escaped = false;
+  // Keywords have a fixed spelling: one Symbol per kind, looked up by kind (0: no keyword).
+  std::array<uint32_t, kNumTokens> keywordSymbol{};
+  for (size_t k = kFirstKeyword; k < kNumTokens; ++k) keywordSymbol[k] = strings.intern(kTokenInfo[k].spelling).v;
+
+  auto meaning = [&](TokenKind k, std::string_view text) -> uint32_t {
     switch (k) {
       case TokenKind::IntLiteral: {   // exact up to 64 bits (digits and `_`); beyond that the double, saturated
         uint64_t v = 0;
@@ -6562,43 +6674,49 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
       case TokenKind::RealLiteral: return pool.getReal(parseNumber(text)).v;
       case TokenKind::StringLiteral:   // the value of a literal is the characters it denotes: escapes are resolved here, once
         return pool.getString(strings.intern(unescapeString(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1)))).v;
-      default: return strings.intern(identName(text)).v;   // Identifier (an escaped one without its backslash), SystemIdentifier, TickIdentifier
+      default:   // Identifier (an escaped one without its backslash), SystemIdentifier, TickIdentifier
+        out.escaped |= text.starts_with('\\');
+        return strings.intern(identName(text)).v;
     }
   };
 
-  const TokenKind* kinds = ts.toks.col<TokenStream::Kind>();
-  const uint32_t* locs = ts.toks.col<TokenStream::Loc>();
-  SourceManager::TextSpan span;
-  for (uint32_t i = 0; i < n; ++i) {
-    TokenKind k = kinds[i];
-    if (!kTokenInfo[idx(k)].spelling.empty()) {   // punctuation and keywords: nothing to read
-      if (isKeyword(k)) out.value[i] = keywordSymbol[idx(k)];
-      else if (k == TokenKind::AttrOpen) out.attributes = true;
-      continue;
+  constexpr uint32_t kRun = 16384;   // tokens
+  if (threads == nullptr || threads->size() < 2 || n < 2 * kRun) {
+    out.attributes = resolveRun(ts, sm, 0, n, keywordSymbol.data(), out.value.data(), meaning);
+  } else {
+    struct Run {
+      std::vector<TokenText> texts;
+      std::vector<uint32_t> values;   // of texts
+      bool attributes = false;
+    };
+    // A text's number in its run's list carries this bit, which no id has, until the ids are known.
+    constexpr uint32_t kPending = 0x80000000u;
+    std::vector<Run> runs((n + kRun - 1) / kRun);
+    threads->parallelFor(runs.size(), [&](size_t r) {
+      Run& run = runs[r];
+      uint32_t begin = static_cast<uint32_t>(r) * kRun;
+      run.attributes = resolveRun(ts, sm, begin, std::min(n, begin + kRun), keywordSymbol.data(), out.value.data(), [&](TokenKind k, std::string_view text) {
+        run.texts.push_back(TokenText{k, text});
+        return kPending | static_cast<uint32_t>(run.texts.size() - 1);
+      });
+    }, 1);
+    for (Run& run : runs) {
+      run.values.reserve(run.texts.size());
+      for (const TokenText& t : run.texts) run.values.push_back(meaning(t.kind, t.text));
+      out.attributes |= run.attributes;
     }
-    if (k != TokenKind::Identifier && k != TokenKind::SystemIdentifier && k != TokenKind::TickIdentifier && k != TokenKind::IntLiteral &&
-        k != TokenKind::RealLiteral && k != TokenKind::StringLiteral)
-      continue;
-    const char* p;
-    uint32_t raw = locs[i];
-    if (span.contains(raw)) {
-      p = span.data + (raw - span.base);
-    } else if (SourceLoc{raw}.isExpansion()) {
-      p = sm.ptr(SourceLoc{raw});   // a token that came out of a macro
-    } else {
-      span = sm.textSpan(SourceLoc{raw});
-      p = span.data + (raw - span.base);
-    }
-    size_t len = tokenLength(k, p);
-    if (len == 0 || len > 16) {   // the cache key covers 16 bytes
-      out.value[i] = slow(k, std::string_view(p, len));
-      continue;
-    }
-    ShortKey key = shortKeyAt(p, len);   // the text is padded, so the 8-byte loads are safe
-    CacheEntry& e = cache[(shortKeyHash(key, idx(k)) >> (64 - kCacheBits))];
-    if (e.key != key || e.kind != k) e = CacheEntry{key, k, slow(k, std::string_view(p, len))};
-    out.value[i] = e.value;
+    threads->parallelFor(runs.size(), [&](size_t r) {
+      const Run& run = runs[r];
+      if (run.values.empty()) return;
+      const uint32_t begin = static_cast<uint32_t>(r) * kRun, end = std::min(n, begin + kRun);
+      const uint32_t last = static_cast<uint32_t>(run.values.size()) - 1;
+      for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t v = out.value[i], id = run.values[std::min(v & ~kPending, last)];
+        out.value[i] = v & kPending ? id : v;
+      }
+    }, 1);
   }
+  fillNames(strings, out.names);
 }
 
 }  // namespace vams

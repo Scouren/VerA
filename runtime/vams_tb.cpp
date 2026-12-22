@@ -197,7 +197,6 @@ namespace {
 using namespace vams;
 
 vams_str view(const std::string& s) { return vams_str{s.data(), s.size()}; }
-std::string text(vams_str s) { return std::string(s.ptr ? s.ptr : "", s.len); }
 
 class CompiledDevice final : public Device {
  public:

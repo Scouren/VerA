@@ -3257,7 +3257,7 @@ class Analyzer {
     HExprId target = add(HOp::Flow, Type::Real, y, kNone32, n);
     HExprId value = add(HOp::Sub, Type::Real, call1(Builtin::Ddt, add(HOp::Potential, Type::Real, y, kNone32, n), Type::Real, n).v, x.v, n);
     directPairs_.push_back(BranchUse{y, kNone32, n});
-    targetExprs_.insert(target.v);
+    addTarget(target);
     pendingStmts_.push_back(addStmt(HStmtKind::Contribute, target.v, value.v, 0, n).v);
     return vy;
   }
@@ -3841,7 +3841,7 @@ class Analyzer {
         }
         if (m_.op(target) == HOp::Flow || m_.op(target) == HOp::Potential) {
           directPairs_.push_back(BranchUse{m_.a(target), m_.b(target), n});
-          targetExprs_.insert(target.v);
+          addTarget(target);
         }
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }
@@ -3923,8 +3923,16 @@ class Analyzer {
     return addStmt(HStmtKind::Contribute, target.v, value.v, 1, n);
   }
   IdSet targetExprs_;   // contribution targets (not reads)
+  size_t flowTargets_ = 0;   // ... that are flows
+  void addTarget(HExprId e) {
+    if (targetExprs_.insert(e.v)) flowTargets_ += m_.op(e) == HOp::Flow;
+  }
   // LRM 5.4.2: a probe branch (no contribution) is read for its potential or its flow, not both.
   void checkProbeBranches() {
+    // Most modules read no flow: every flow expression is a contribution's target.
+    size_t flows = 0;
+    for (HOp op : m_.exprs.column<HModule::EOp>()) flows += op == HOp::Flow;
+    if (flows == flowTargets_) return;
     ScratchVec<BranchUse> pot, flo;
     for (uint32_t e = 0; e < m_.exprs.size(); ++e) {
       HExprId x(e);

@@ -151,7 +151,7 @@ double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* a
  * an idt at omega 0). idt, idtmod: 1/(j omega); absdelay: e^(-j omega td) (td frozen at the
  * first point); laplace_*: H(j omega); zi_*: H(z) at z = e^(j omega T), no hold factor. */
 enum vams_ac_op { VAMS_AC_NONE = 0, VAMS_AC_IDT, VAMS_AC_ABSDELAY, VAMS_AC_LAPLACE_ZP, VAMS_AC_LAPLACE_ZD, VAMS_AC_LAPLACE_NP, VAMS_AC_LAPLACE_ND,
-                  VAMS_AC_ZI_ZP, VAMS_AC_ZI_ZD, VAMS_AC_ZI_NP, VAMS_AC_ZI_ND };
+                  VAMS_AC_ZI_ZP, VAMS_AC_ZI_ZD, VAMS_AC_ZI_NP, VAMS_AC_ZI_ND, VAMS_AC_IDTMOD };
 int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im);
 int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc, const double* args, uint32_t nargs, double omega, double* re, double* im);
 double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);

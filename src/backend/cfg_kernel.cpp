@@ -332,7 +332,7 @@ std::vector<uint32_t> stringCellOf(const AmirModule& m) {
 uint32_t acOpOf(Builtin b) {
   switch (b) {
     case Builtin::Idt:
-    case Builtin::Idtmod: return VAMS_AC_IDT;
+    case Builtin::Idtmod: return VAMS_AC_IDTMOD;
     case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
     case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
     case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;

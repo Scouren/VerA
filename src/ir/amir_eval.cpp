@@ -852,7 +852,7 @@ struct AmirMachine::Impl {
   static uint32_t acOpOf(Builtin b) {
     switch (b) {
       case Builtin::Idt: return VAMS_AC_IDT;
-      case Builtin::Idtmod: return VAMS_AC_IDT;
+      case Builtin::Idtmod: return VAMS_AC_IDTMOD;
       case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
       case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
       case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;

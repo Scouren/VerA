@@ -1021,7 +1021,7 @@ ParamInfo paramInfo_(const HModule* h, uint32_t i) {
   if (hp.type == Type::Integer) p.flags |= VAMS_PARAM_INTEGER;
   if (hp.type == Type::Long) p.flags |= VAMS_PARAM_LONG;
   if (hp.type == Type::String) p.flags |= VAMS_PARAM_STRING;
-  if (hp.range.present) {
+  if (hp.range.present && !hp.range.loExpr.valid() && !hp.range.hiExpr.valid()) {   // else the set-up checks it
     p.flags |= 2u | (hp.range.loInclusive ? 4u : 0u) | (hp.range.hiInclusive ? 8u : 0u);
     p.lo = hp.range.lo;
     p.hi = hp.range.hi;

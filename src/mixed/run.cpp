@@ -127,7 +127,12 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.plane = base.ends_with("$mxa") ? 1 : 2;
       links.inputs.push_back(l);
     } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
-      std::string range = base.substr(sp + 4);
+      std::string range = base.substr(sp + 4);   // `7_4`, or a plane of these bits: `a7_4`, `b7_4`
+      if (range.starts_with('a') || range.starts_with('b')) {
+        l.plane = range[0] == 'a' ? 1 : 2;
+        range.erase(0, 1);
+      }
+      l.select = true;
       size_t us = range.find('_');
       l.sig = sig(path, base.substr(0, sp));
       l.first = std::strtoll(range.c_str(), nullptr, 10);

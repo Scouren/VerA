@@ -909,6 +909,8 @@ struct Lowering {
     }
   }
   uint32_t argClass(HExprId e) const {
+    if (!h.exprShape.empty())
+      if (auto it = h.exprShape.find(e.v); it != h.exprShape.end()) return it->second;   // its bits, unsigned
     switch (h.type(e)) {
       case Type::String: return h.op(e) == HOp::Const ? argclass::kLiteral : 0;
       case Type::Integer:
@@ -1281,9 +1283,11 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
     if (p.hasConstraints() && !p.isArray()) {
       if (p.type == Type::Long) v = b.value(AOp::Cvt, Type::Real, v, kNone32, kNone32, origin);   // the bounds are reals
       auto inRange = [&](const HRange& r) {
-        if (r.loInclusive && r.hiInclusive && r.lo == r.hi) return b.value(AOp::CmpEq, Type::Integer, v, b.constant(r.lo), kNone32, origin);
-        uint32_t above = b.value(r.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, b.constant(r.lo), kNone32, origin);
-        uint32_t below = b.value(r.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, b.constant(r.hi), kNone32, origin);
+        // A bound that reads a parameter is the card's (LRM 3.4.2: checked against the values in use).
+        uint32_t lo = r.loExpr.valid() ? l.expr(r.loExpr) : b.constant(r.lo), hi = r.hiExpr == r.loExpr && r.lo == r.hi ? lo : r.hiExpr.valid() ? l.expr(r.hiExpr) : b.constant(r.hi);
+        if (r.loInclusive && r.hiInclusive && lo == hi) return b.value(AOp::CmpEq, Type::Integer, v, lo, kNone32, origin);
+        uint32_t above = b.value(r.loInclusive ? AOp::CmpGe : AOp::CmpGt, Type::Integer, v, lo, kNone32, origin);
+        uint32_t below = b.value(r.hiInclusive ? AOp::CmpLe : AOp::CmpLt, Type::Integer, v, hi, kNone32, origin);
         return b.value(AOp::LogAnd, Type::Integer, above, below, kNone32, origin);
       };
       auto isString = [&](Symbol sym) { return b.value(AOp::CmpEq, Type::Integer, v, b.stringConstant(Lowering::withoutNul(strings.str(sym))), kNone32, origin); };

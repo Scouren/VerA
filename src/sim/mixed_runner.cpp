@@ -303,7 +303,7 @@ struct Mixed {
 
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
-    if (l.first >= 0) return dig->readSelect(l.sig, l.first, l.last);
+    if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane);
     if (l.plane == 3) return dig->readElement(l.sig, l.elem);   // an element of an array (src/mixed/run.cpp)
     return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
   }
@@ -423,7 +423,8 @@ struct Mixed {
     return k < 0 ? 0 : static_cast<uint64_t>(k);
   }
   double timeOf(uint64_t k, double target) const {
-    double t = static_cast<double>(k) * tick;
+    const double perSecond = std::round(1.0 / tick);   // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
+    double t = tick < 1.0 ? static_cast<double>(k) / perSecond : static_cast<double>(k) * tick;
     return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
   }
   // LRM 8.4.3.2: a probe a digital process reads that changed at a solution: the monitor
@@ -493,6 +494,11 @@ struct Mixed {
   // The tentative solution is final.
   bool finish() {
     if (!acc) return true;
+    // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
+    if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0))) {
+      finalTime = *acc;
+      if (!solve(*acc)) return false;
+    }
     printPoint(accInfo, result);
     ++solves;
     device.accept();

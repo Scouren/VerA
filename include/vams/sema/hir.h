@@ -7,6 +7,7 @@
 #pragma once
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vams/ast/ast.h"
@@ -78,6 +79,7 @@ struct HRange {
   bool present = false;
   double lo = 0, hi = 0;
   bool loInclusive = false, hiInclusive = false;
+  HExprId loExpr, hiExpr;   // a bound that reads a parameter: its expression (lo and hi are its value with every default)
   bool contains(double v) const {
     if (!present) return true;
     return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);
@@ -230,6 +232,7 @@ struct HModule {
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;
+  std::unordered_map<uint32_t, uint32_t> exprShape;   // integer expressions of fewer than 32 bits (a select, a concatenation): expression id -> width, unsigned
   uint32_t branchOf(HExprId e) const {
     for (const auto& [x, br] : accessBranch)
       if (x == e.v) return br;
@@ -263,6 +266,8 @@ struct HModule {
     take(functions, from.functions);
     take(aliases, from.aliases);
     take(accessBranch, from.accessBranch);
+    exprShape = std::move(from.exprShape);
+    from.exprShape.clear();
     take(extra, from.extra);
     exprs.assignExact(from.exprs);
     from.exprs.clear();

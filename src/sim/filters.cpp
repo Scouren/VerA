@@ -411,6 +411,11 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
   if (partials && nargs > 0) partials[0] = gain;
   next->valid = 1;
   histSet(next, f.save());
+  if (f.valid) {   // the next sample, and the end of a ramp under way, are corners of the output
+    double at = t0 + f.next * period;
+    if (tau > 0.0 && f.ts >= 0.0 && f.ts + tau > t + eps) at = std::min(at, f.ts + tau);
+    if (at > t + eps) next->breakpoint = at, next->flags |= VAMS_OP_BREAKPOINT;
+  }
   return y;
 }
 
@@ -426,6 +431,9 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
   cplx h;
   switch (op) {
     case VAMS_AC_IDT:
+      if (nargs > 2 && !std::isnan(args[2]) && args[2] != 0.0) return 0;   // held at its initial condition (idt's assert): the large-signal partials
+      [[fallthrough]];
+    case VAMS_AC_IDTMOD:
       if (omega == 0.0) return 0;
       h = 1.0 / cplx(0.0, omega);
       break;
@@ -439,7 +447,7 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
     default: {
       Call c = parse(args, nargs);
       if (!c.ok) return 0;
-      bool z = op >= VAMS_AC_ZI_ZP;
+      bool z = op >= VAMS_AC_ZI_ZP;   // (VAMS_AC_IDTMOD, above them, has its case)
       uint32_t form = z ? op - VAMS_AC_ZI_ZP : op - VAMS_AC_LAPLACE_ZP;   // zp, zd, np, nd
       std::vector<double> num, den;
       transfer(c, form == 0 || form == 1, form == 0 || form == 2, z, num, den);

@@ -42,7 +42,7 @@ double KernelHalf::readPlane(uint32_t sig, int plane) {
   return static_cast<double>(w);
 }
 
-double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last) {
+double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last, int plane) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return 0.0;
   const elab::Decl& o = k_->objects[obj];
@@ -53,7 +53,8 @@ double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last) {
   uint64_t r = 0;
   for (int64_t p = hiPos; p >= loPos; --p) {
     Bit b = v.bit(static_cast<uint32_t>(p));
-    r = (r << 1) | (b == Bit::One ? 1u : 0u);   // EXTEND: x and z bits (Table 7-1) read 0
+    const bool set = plane == 0 ? b == Bit::One : plane == 1 ? b == Bit::One || b == Bit::X : b == Bit::X || b == Bit::Z;
+    r = (r << 1) | (set ? 1u : 0u);
   }
   return static_cast<double>(r);
 }

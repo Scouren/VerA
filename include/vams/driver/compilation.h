@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_set>
 
 #include "vams/backend/codegen.h"
 #include "vams/backend/rtlil.h"
@@ -44,6 +45,8 @@ struct Compilation {
   TokenValues tokenValues;
   std::vector<hier::TokenPatch> tokenPatches;   // a flattened hierarchy (hier/flatten.h): the tokens whose meaning changed
   std::vector<hier::FlatInstance> flatInstances;   // ... and its module instances, pre-order (for the VPI)
+  std::unordered_set<std::string> benchParams;     // the top module's parameters the testbench of this run gives (`//! param`, `//! psweep`, --param)
+  std::vector<hier::FlatBus> flatBuses;            // ... and its vector ports whose bits are different nets
   std::vector<hier::NetSegments> netSegments;      // ... and the disciplines each flat net joins (LRM 7.2.4)
   std::shared_ptr<const TokenStream> sourceTokens;   // ... and, with --vpi, the design before it (for the VPI)
   std::shared_ptr<const Ast> sourceAst;

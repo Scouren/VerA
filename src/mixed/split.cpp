@@ -497,6 +497,7 @@ struct Splitter {
       case NodeKind::Case:
       case NodeKind::Index:
       case NodeKind::RangeSelect:
+      case NodeKind::Concat:
         if (onExpr) (*onExpr)(n);
         break;
       case NodeKind::EventStmt: {
@@ -1257,6 +1258,26 @@ struct Splitter {
     e.preA.push_back(rw.ident(name));
     e.preA.push_back(rw.punct(TK::Semi));
   }
+  // The constant range `[left:right]` of a vector's declaration.
+  bool declRange(const DeclInfo& d, int64_t& left, int64_t& right) const {
+    if (!d.node) return false;
+    for (uint32_t ch : list(unwrap(d.node)))
+      if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right);
+    return false;
+  }
+  // The bits of a net or a reg; 0: not known here, or a variable of 32 bits or more.
+  int64_t declWidth(const DeclInfo& d) const {
+    if (d.array || isWreal(d) || (d.kind == DeclInfo::Var && d.type != TK::KwReg)) return 0;
+    if (!d.vector) return 1;
+    int64_t left = 0, right = 0;
+    return declRange(d, left, right) ? (left > right ? left - right : right - left) + 1 : 0;
+  }
+  // A cell as a value of `w` bits: `cell[w-1:0]`.
+  std::vector<Rewriter::Tok> withWidth(Rewriter& rw, const std::string& cell, int64_t w) {
+    std::vector<Rewriter::Tok> t{rw.ident(cell)};
+    if (w < 32) t.insert(t.end(), {rw.punct(TK::LBracket), rw.intLit(w - 1), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+    return t;
+  }
   void copyRange(Rewriter& rw, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
     for (uint32_t t = a; t <= b; ++t) to.push_back(rw.orig(t));
   }
@@ -1293,6 +1314,7 @@ struct Splitter {
       events.clear();
       planeCells.clear();
       selectCells.clear();
+      selectPlanes.clear();
       std::unordered_set<std::string> inputs;   // names read through `$mxd`
       uint32_t firstAnalog = kNone32;
       for (size_t i = 0; i < m.items.size(); ++i) {
@@ -1562,6 +1584,7 @@ struct Splitter {
   std::unordered_set<std::string> planeCells;   // per module: the discrete reads compared as four-state values (`$mxa`, `$mxb`)
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t block, std::unordered_set<std::string>& inputs) {
     curInputs = &inputs;
+    curDecls = &e.declsA;
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
       if (k == NodeKind::Ident) {
@@ -1588,6 +1611,15 @@ struct Splitter {
         return;
       }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
+      if (k == NodeKind::Concat)   // an operand is as wide as its declaration: `d$mxd[7:0]`
+        for (uint32_t op : list(n)) {
+          if (kind(op) != NodeKind::Ident || rw.covered(mainTok(op))) continue;
+          DeclInfo* d = find(m, mainTok(op));
+          const int64_t w = d && discreteRead(*d) ? declWidth(*d) : 0;
+          if (w <= 0 || w >= 32) continue;
+          inputs.insert(readName(mainTok(op)));
+          rw.replace(mainTok(op), mainTok(op), withWidth(rw, text(mainTok(op)) + "$mxd" + atEvent(), w));
+        }
       if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
         // `r[7:4]`, `r[3]` of a discrete vector: the cell `r$mxs7_4` holds those bits (LRM 7.3.2)
         DeclInfo* d = find(m, mainTok(lhs(n)));
@@ -1595,11 +1627,27 @@ struct Splitter {
         bool ok = d && discreteRead(*d) && !d->array;   // an array element: `name$mxd[i]` (buildAnalog)
         if (ok && k == NodeKind::Index) ok = constInt(rhs(n), a), b = a;
         if (ok && k == NodeKind::RangeSelect) ok = ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, a) && constInt(ast.pairSecond(rhs(n)).v, b);
-        if (ok && a >= 0 && b >= 0) {
+        if (ok) {
           std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
           if (selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-          rw.replace(exprStart(n), exprEnd(n), {rw.ident(cell)});
+          rw.replace(exprStart(n), exprEnd(n), withWidth(rw, cell, (a > b ? a - b : b - a) + 1));
           return;
+        }
+        // Any other index: a bit of the cell, whose bit 0 is the declared right-most one.
+        int64_t left = 0, right = 0;
+        if (d && discreteRead(*d) && !d->array && declRange(*d, left, right) && (right != 0 || left < 0) && (k == NodeKind::Index || left >= right)) {
+          const uint32_t idx = k == NodeKind::Index ? rhs(n) : ast.pairFirst(rhs(n)).v;
+          if (k == NodeKind::Index || ts.kind(mainTok(n)) != TK::Colon) {
+            // [left:right] with left >= right: (idx) - right; else right - (idx).
+            const auto offset = std::vector<Rewriter::Tok>{rw.punct(right < 0 ? TK::Plus : TK::Minus), rw.intLit(std::abs(right))};
+            if (left >= right) {
+              rw.insertBefore(exprStart(idx), {rw.punct(TK::LParen)});
+              rw.insertBefore(exprEnd(idx) + 1, {rw.punct(TK::RParen), offset[0], offset[1]});
+            } else {
+              rw.insertBefore(exprStart(idx), {rw.punct(TK::Minus), rw.punct(TK::LParen)});
+              rw.insertBefore(exprEnd(idx) + 1, {rw.punct(TK::RParen), rw.punct(right < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(right))});
+            }
+          }
         }
       }
       if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n, planeCells);
@@ -1706,6 +1754,16 @@ struct Splitter {
         return;
       }
     }
+    if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) {
+      const std::string name = text(mainTok(lhs(n))) + "$mxs", at = std::to_string(first) + "_" + std::to_string(last) + atEvent();
+      if (selectPlanes.insert(name + at).second) {
+        addDecl(rw, *curDecls, TK::KwInteger, name + "a" + at);
+        addDecl(rw, *curDecls, TK::KwInteger, name + "b" + at);
+      }
+      a = {rw.ident(name + "a" + at)};
+      b = {rw.ident(name + "b" + at)};
+      return;
+    }
     if (literalPlanes(n, la, lb)) {
       a = {rw.intLit(la)};
       b = {rw.intLit(lb)};
@@ -1736,9 +1794,21 @@ struct Splitter {
     a.push_back(rw.punct(TK::RParen));
     b = {rw.intLit(0)};
   }
+  // `r[7:4]`, `r[3]` of a discrete vector, with constant bounds.
+  bool constSelect(ModuleInfo& m, uint32_t n, int64_t& first, int64_t& last) {
+    const NodeKind k = kind(n);
+    if ((k != NodeKind::Index && k != NodeKind::RangeSelect) || kind(lhs(n)) != NodeKind::Ident) return false;
+    DeclInfo* d = find(m, mainTok(lhs(n)));
+    if (!d || !discreteRead(*d) || d->array) return false;
+    if (k == NodeKind::Index) return constInt(rhs(n), first) && (last = first, true);
+    return ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, first) && constInt(ast.pairSecond(rhs(n)).v, last);
+  }
+  std::unordered_set<std::string> selectPlanes;   // per module: the selects compared as four-state values
+  std::vector<Rewriter::Tok>* curDecls = nullptr;
   std::unordered_set<std::string>* curInputs = nullptr;
   bool fourStateOperand(ModuleInfo& m, uint32_t n) {
     if (fourStateLiteral(n)) return true;
+    if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) return true;
     if (kind(n) != NodeKind::Ident) return false;
     DeclInfo* d = find(m, mainTok(n));
     return d && discreteRead(*d);

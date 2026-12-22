@@ -28,7 +28,7 @@ NumberScan scanNumber(const char* p) {
   if ((*p == 'e' || *p == 'E') && (isDigit(p[1]) || ((p[1] == '+' || p[1] == '-') && isDigit(p[2])))) {
     r.isReal = true;
     p += 2;
-    while (isDigit(*p)) ++p;
+    while (isDigit(*p) || *p == '_') ++p;   // the exponent is an unsigned_number: 1e1_0 (A.8.7)
   } else if (*p != '\0' && std::strchr("TGMKkmunpfa", *p) && !isIdentChar(p[1])) {
     r.isReal = true;   // SI scale factor: 1k, 4.7u, 10f
     ++p;

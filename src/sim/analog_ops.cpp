@@ -129,6 +129,22 @@ int vams_op_final_step(const vams_step* step, const vams_str* names, uint32_t nn
 
 int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames) { return anyAnalysis(step, names, nnames) ? 1 : 0; }
 
+// With its own tolerances (time_tol, expr_tol: arguments `at` and `at` + 1), an event found
+// outside the box they draw is late: the simulator is asked for a point just after the
+// interpolated crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1,
+// 5.10.3.2).
+static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, uint32_t at) {
+  double x = arg(args, nargs, 0, 0.0), ttol = arg(args, nargs, at, 0.0), etol = arg(args, nargs, at + 1, 0.0);
+  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || (!given(args, nargs, at) && !given(args, nargs, at + 1)) || x == acc->a) return;
+  double dt = step->dt, t = step->abstime;
+  double tc = (t - dt) + acc->a / (acc->a - x) * dt;
+  bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
+  if (!late) return;
+  double d = ttol > 0.0 ? ttol : t - tc;
+  if (etol > 0.0) d = std::min(d, etol * dt / std::fabs(x - acc->a));
+  requestRetry(next, tc + d / 2.0);
+}
+
 // cross(x, dir, time_tol, expr_tol, enable): x goes through zero between two transient
 // points, in the direction `dir` names (LRM 5.10.3.1).
 double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
@@ -141,32 +157,20 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
   next->a = x;
   // LRM 5.10.3.1: a direction other than -1, 0 and +1 generates no event.
   bool fire = enable != 0.0 && ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)));
-  // With its own tolerances (time_tol, expr_tol), an event found outside the box they
-  // draw is late: the simulator is asked for a point just after the interpolated
-  // crossing first, where the event then fires (VerA's rule; LRM 5.10.3.1).
-  double ttol = arg(args, nargs, 2, 0.0), etol = arg(args, nargs, 3, 0.0);
-  if (fire && step->analysis == VAMS_ANALYSIS_TRAN && (given(args, nargs, 2) || given(args, nargs, 3)) && x != acc->a) {
-    double dt = step->dt, t = step->abstime;
-    double tc = (t - dt) + acc->a / (acc->a - x) * dt;
-    bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
-    if (late) {
-      double d = ttol > 0.0 ? ttol : t - tc;
-      if (etol > 0.0) d = std::min(d, etol * dt / std::fabs(x - acc->a));
-      requestRetry(next, tc + d / 2.0);
-    }
-  }
+  if (fire) locateCrossing(step, acc, next, args, nargs, 2);
   return fire ? 1.0 : 0.0;
 }
 
 // above(x, time_tol, expr_tol, enable): x becomes non-negative; also at the first point
 // of any analysis if it already is (LRM 5.10.3.2).
-double vams_op_above(const vams_step*, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
+double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), enable = arg(args, nargs, 3, 1.0);
   bool fire = x >= 0.0 && (!acc->valid || acc->a < 0.0);
   next->valid = 1;
   next->a = x;
+  if (fire && enable != 0.0 && acc->valid) locateCrossing(step, acc, next, args, nargs, 1);
   return enable != 0.0 && fire ? 1.0 : 0.0;
 }
 
@@ -316,7 +320,9 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
     if (modulus > 0.0) {
       double w = vams_gm_fmod(y - offset, modulus);
       if (w < 0.0) w += modulus;
+      if (w >= modulus) w = 0.0;   // -1e-20 + modulus rounds to the modulus: below the upper bound (4.5.5)
       y = offset + w;
+      if (y >= offset + modulus) y = offset;
     }
   }
   next->valid = 1;
@@ -340,6 +346,17 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   next->valid = 1;
   next->a = maxdelay;
   next->b = td;
+  // What no later point can ask for is dropped: samples older than the longest delay still
+  // possible, but for the last of them (the interpolation needs it).
+  {
+    const double oldest = step->abstime - (given(args, nargs, 2) ? maxdelay : td);
+    uint32_t drop = 0;
+    while (drop + 4 <= next->hist_len && next->hist[drop + 2] <= oldest) drop += 2;
+    if (drop >= 64) {   // in blocks: the copy of what stays is shared by many points
+      std::memmove(next->hist, next->hist + drop, (next->hist_len - drop) * sizeof(double));
+      next->hist_len -= drop;
+    }
+  }
   histPush(next, step->abstime);
   histPush(next, x);
   if (!moving || td <= 0.0) {
@@ -355,6 +372,7 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
     if (tq > t1 && k + 1 < n) continue;
     double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
     if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
+    if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
     return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
   }
   return x;

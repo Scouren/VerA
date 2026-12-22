@@ -25,7 +25,7 @@ module legality(p, n);
     $bound_step(-1n);                          //~ ERROR VA0622
     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
     ;                                          //~ ERROR VA0318
-    I(p, p) <+ 1m;                             //~ ERROR VA0306
+    I(p, p) <+ 1m;                             //~ ERROR VA0304
     I(p, n) <+ V(p, n) + f(x);
   end
 endmodule

@@ -646,6 +646,13 @@ struct Runner {
       pi.dt = pi.time - at;
       return advance(pi, at, mid, atBreak ? depth : depth + 1);   // a breakpoint always moves time on
     }
+    // LRM 5.10.2: final_step happens at the end of the simulation $finish makes, too: the
+    // accepted solution is evaluated as the last one.
+    if (r.finish && !r.initialFinish && !pi.finalStep) {
+      pi.finalStep = true;
+      evalAt(pi, r, true);
+      if (!checkEval(r)) return false;
+    }
     printPoint(pi, r);
     ++solves;
     device.accept();

@@ -190,6 +190,7 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.debugText = ctx.debugText;
   r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
   r.finish = ctx.finish;
+  r.initialFinish = ctx.initialStop;
   r.stop = ctx.stop;
   r.fatal = ctx.fatal;
   r.fatalCode = ctx.fatalCode;
@@ -550,8 +551,9 @@ vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
 }
 
 double vams_sys_sscanf(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true);
-  return static_cast<double>(ctx->scanned.size());
+  bool ended = false;
+  ctx->scanned = vams::scanFormat(text(args, nargs, 0), text(args, nargs, 1), nullptr, ctx->hierName, true, &ended);
+  return ended ? -1.0 : static_cast<double>(ctx->scanned.size());   // EOF (LRM 9.5.4.2)
 }
 
 // $fopen(name) opens a multichannel descriptor for writing; $fopen(name, mode) a file

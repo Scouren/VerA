@@ -269,6 +269,12 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     // Rule 3: the ports connected by name.
     std::vector<Symbol> ports = portNames(*this, module);
     for (Symbol c : connected) fits = fits && std::ranges::contains(ports, c);
+    size_t position = 0;   // and the ports connected by order
+    for (uint32_t cn : ast.list(NodeId(body))) {
+      if (kind(cn) == NodeKind::Range || kind(cn) == NodeKind::PortConn) continue;
+      ++position;
+      if (kind(cn) != NodeKind::EmptyArg) fits = fits && position <= ports.size();
+    }
     if (!fits) continue;
     // Rule 2: the values, overridden or not, are in the paramset's ranges.
     ++quiet;

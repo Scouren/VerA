@@ -666,7 +666,7 @@ void Elaborator::checkPortExpr(uint32_t scope, uint32_t n) {
         if (!constValue(scope, e, v, true)) err(DiagId::ConstNotConstant, e).arg("a select of a port expression").label("a constant expression is required here (IEEE 1364-2005 12.3.2)");
       };
       if (kind(n) == NodeKind::Index) constant(ast.rhs(NodeId(n)));
-      else for (uint32_t e : ast.list(NodeId(n))) constant(e);
+      else for (uint32_t k = 0; k < 2; ++k) constant(ast.extra[ast.rhs(NodeId(n)) + k]);
       checkPortExpr(scope, ast.lhs(NodeId(n)));
       return;
     }
@@ -1500,6 +1500,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
     uint32_t id = declareObject(rs, nameTok, r, true, false, false);
     routines[rid].result = id;
   }
+  bool clash = false;
   // Ports and local declarations; the last child is the body.
   for (size_t i = 0; i + 1 < children.size(); ++i) {
     uint32_t c = unwrap(children[i]);
@@ -1521,6 +1522,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
             if (it == scopes[rs].names.end() || it->second.kind != Entity::Object) continue;
             if (rk == RoutineKind::Function && it->second.id == routines[rid].result) {
               err(DiagId::SemaRedefinition, n).arg("name").arg(symText(name)).label("the function's result is a variable of this name (IEEE 1364-2005 10.4.2)");
+              clash = true;
               continue;
             }
             Decl& o = objects[it->second.id];
@@ -1548,7 +1550,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
     }
   }
   if (!children.empty()) predeclareBlocks(rs, children.back());
-  if (rk == RoutineKind::Function && routines[rid].ports.empty())
+  if (rk == RoutineKind::Function && routines[rid].ports.empty() && !clash)
     errTok(DiagId::DigBadCall, nameTok).arg(symText(name)).arg("a function needs at least one input (IEEE 1364-2005 10.4.1)");
 }
 
@@ -1689,7 +1691,11 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       // An array of instances (7.1.5): name[i] for every index of the range.
       Dim range;
       if (!evalRange(scope, conns[0], range)) continue;
-      // The array name itself is reserved in the scope.
+      // The array's name is taken in the scope: by one range only.
+      if (scopes[scope].names.count(instName.v) || !instanceArrays.insert((uint64_t(scope) << 32) | instName.v).second) {
+        errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope (IEEE 1364-2005 7.1.5, 12.7)");
+        continue;
+      }
       uint32_t n = range.size();
       for (uint32_t k = 0; k < n; ++k) {
         int64_t index = range.left >= range.right ? int64_t(range.left) - k : int64_t(range.left) + k;

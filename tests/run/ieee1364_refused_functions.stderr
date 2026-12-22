@@ -1,0 +1,24 @@
+error[VA0809]: a procedural continuous assignment is not allowed in a function (IEEE 1364-2005 10.4.4)
+  --> tests/run/ieee1364_refused_functions.v:10:7
+   |
+10 |       assign q = 1;     //~ ERROR VA0809
+   |       ^^^^^^^^^^^^
+
+error[VA0809]: a procedural continuous assignment is not allowed in a function (IEEE 1364-2005 10.4.4)
+  --> tests/run/ieee1364_refused_functions.v:11:7
+   |
+11 |       deassign q;       //~ ERROR VA0809
+   |       ^^^^^^^^^^
+
+error[VA0809]: a procedural continuous assignment is not allowed in a function (IEEE 1364-2005 10.4.4)
+  --> tests/run/ieee1364_refused_functions.v:12:7
+   |
+12 |       force w = 1;      //~ ERROR VA0809
+   |       ^^^^^^^^^^^
+
+error[VA0809]: a procedural continuous assignment is not allowed in a function (IEEE 1364-2005 10.4.4)
+  --> tests/run/ieee1364_refused_functions.v:13:7
+   |
+13 |       release w;        //~ ERROR VA0809
+   |       ^^^^^^^^^
+

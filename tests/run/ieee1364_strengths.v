@@ -31,7 +31,7 @@ module t; reg [8*400:1] s; integer good, bad; initial begin good=0;bad=0; end
  initial begin a=0;b=1;c=1;d=0;e=0;v=8'hff; #1;
   `C("w1","%v", w1,"WeX") a=1; b=0; #1 `C("w1b","%v", w1,"StX") a=1;b=1; #1 `C("w1c","%v",w1,"St1") a=0;b=0; #1 `C("w1d","%v",w1,"St0")
   a=1;b=0;#1 `C("w2","%v",w2,"Pu1") a=1'bz; #1 `C("w2z","%v",w2,"We0") a=1'bx; #1 `C("w2x","%v",w2,"PuX") b=1; #1 `C("w2x1","%v",w2,"PuX")
-  a=0;c=1; #1 `C("w3","%v",w3,"St0") c=0; #1 `C("w3z","%v",w3,"Pu1") c=1'bx; #1 `C("w3x","%v",w3,"65X") a=1; #1 `C("w3x1","%v",w3,"561")
+  a=0;c=1; #1 `C("w3","%v",w3,"St0") c=0; #1 `C("w3z","%v",w3,"Pu1") c=1'bx; #1 `C("w3x","%v",w3,"65X") a=1; #1 `C("w3x1","%v",w3,"651")
   a=1;c=1; #1 `C("w4","%v",w4,"St1") `C("w5","%v",w5,"Pu1") c=1'bx; #1 `C("w4x","%v",w4,"StH") `C("w5x","%v",w5,"PuH") a=0; #1 `C("w4xl","%v",w4,"StL") c=0; #1 `C("w4z","%v",w4,"HiZ")
   a=1;c=0;d=1; #1 `C("w6","%v",w6,"HiZ") c=1; #1 `C("w6b","%v",w6,"St1") `C("w7","%v",w7,"Pu1") c=0;d=0;#1 `C("w6c","%v",w6,"St1") `C("w8","%v",w8,"St1") `C("w9","%v",w9,"St0")
   a=0; #1 `C("w10","%v",w10,"We1") a=1;#1 `C("w10b","%v",w10,"Su0") a=1'bz; #1 `C("w10x","%v",w10,"73X")

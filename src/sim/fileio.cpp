@@ -372,8 +372,16 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
       if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
       continue;
     }
+    if (conv == 'v') {   // three characters, as %v writes them: the value they stand for (17.2.4.3)
+      while (c >= 0 && !isSpace(c) && text.size() < std::min<size_t>(limit, 3)) text += static_cast<char>(c), c = src.get();
+      if (c >= 0) src.unget(c);
+      if (text.size() != 3) return converted;
+      it.value = LogicVec::fromBit(text[2] == '0' ? Bit::Zero : text[2] == '1' ? Bit::One : text[2] == 'Z' ? Bit::Z : Bit::X);
+      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+      continue;
+    }
     unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : conv == 'd' ? 10 : 0;
-    if (base == 0) {   // %v and unknown conversions: not supported, the scan stops
+    if (base == 0) {   // an unknown conversion: the scan stops
       src.unget(c);
       return converted;
     }

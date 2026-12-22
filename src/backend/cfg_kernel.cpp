@@ -58,11 +58,13 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <unordered_map>
 
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 
+#include "../../runtime/vams_batch.h"
 #include "../../runtime/vams_model.h"
 #include "../../runtime/vams_sim.h"
 #include "llvm_unit.h"
@@ -1102,6 +1104,41 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
 // `flags` parameter the mode (1: the admittance at omega; 2: its static part only).
 enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup, SmallSignal };
 
+// The parameters of a vams_group_fn after lane_stride, by the field of vams_lane_env they stand for.
+struct GroupField {
+  size_t offset;
+  bool word;   // a 32-bit integer, else an array
+};
+constexpr size_t kStatusField = ~size_t(0);
+constexpr GroupField kGroupFields[] = {{offsetof(vams_lane_env, analysis), true}, {offsetof(vams_lane_env, initial_step), true}, {offsetof(vams_lane_env, final_step), true},
+                                       {offsetof(vams_lane_env, analog_initial), true}, {offsetof(vams_lane_env, iteration), true}, {offsetof(vams_lane_env, lim_flags), true},
+                                       {offsetof(vams_lane_env, simparam), false}, {offsetof(vams_lane_env, mfactor), false}, {offsetof(vams_lane_env, param_given), false},
+                                       {offsetof(vams_lane_env, port_connected), false}, {offsetof(vams_lane_env, lim_prev), false}, {offsetof(vams_lane_env, lim_next), false},
+                                       {offsetof(vams_lane_env, lim_rhs), false}, {offsetof(vams_lane_env, lim_rhs_q), false}, {offsetof(vams_lane_env, noise), false},
+                                       {offsetof(vams_lane_env, ac), false}, {offsetof(vams_lane_env, bound_step), false}, {offsetof(vams_lane_env, flow_mode), false}, {kStatusField, false}};
+void appendGroupFields(Unit& x, std::vector<LLVMTypeRef>& types) {   // lane_stride, then those
+  types.push_back(x.i64);
+  for (const GroupField& f : kGroupFields) types.push_back(f.word ? x.i32 : x.ptr);
+}
+// The first argument of a call, a constant index; kNone32: it is none.
+uint32_t constantIndex(const AmirModule& m, const ir::Inst& in) {
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  if (cells.empty() || m.body.insts[cells[0]].a == kNone32) return kNone32;
+  const ir::Inst& v = m.body.insts[m.body.insts[cells[0]].a];
+  return static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String ? static_cast<uint32_t>(m.consts[v.a]) : kNone32;
+}
+// The parameters $param_given asks about, or nothing if it asks by an index that is computed.
+std::optional<std::vector<uint32_t>> cfgGiven(const AmirModule& m) {
+  std::vector<uint32_t> given;
+  for (const ir::Inst& in : m.body.insts) {
+    if (static_cast<AOp>(in.op) != AOp::CallN || static_cast<Builtin>(in.a) != Builtin::ParamGiven) continue;
+    const uint32_t k = constantIndex(m, in);
+    if (k == kNone32) return std::nullopt;
+    if (!std::ranges::contains(given, k)) given.push_back(k);
+  }
+  return given;
+}
+
 class CfgFn {
  public:
   // `lanes`: the node form of one instance of a batch (cfgLanes): every array of the
@@ -1109,29 +1146,39 @@ class CfgFn {
   // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
   // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
   // `noise`: eval_noise (the point form probing the noise calls of the plan).
-  // `device`: a lane kernel of a GPU: no run-time library, `env` a vams_lane_env (runtime/
-  // vams_model.h) of arrays per instance, effects as status bits, and one more parameter: the
-  // distance from this lane to its card's (P is already moved by it).
+  // `device`: a lane kernel without the run-time library: what vams_env has comes and goes in arrays
+  // per instance, effects are status bits. Gpu: `env` is a vams_lane_env (runtime/vams_model.h),
+  // and one more parameter is the distance from this lane to its card's (P is already moved by it).
+  // Batch: a CPU's (vams_group_fn, runtime/vams_batch.h): the fields are parameters, before the lane
+  // and the stride; every array is there, and of doubles.
+  enum class Device : uint8_t { None, Gpu, Batch };
   CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name, bool lanes = false,
-        const NoisePlan* noise = nullptr, bool device = false)
+        const NoisePlan* noise = nullptr, Device device = Device::None)
       : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()),
-        lanes_(lanes), device_(device), noise_(noise) {
+        lanes_(lanes), device_(device != Device::None), dense_(device == Device::Batch), noise_(noise) {
     std::vector<LLVMTypeRef> params;
     if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    const unsigned fields = static_cast<unsigned>(params.size());
+    if (dense_) appendGroupFields(x, params);
     if (lanes_) params.insert(params.end(), {x.i64, x.i64});
-    if (device_) params.push_back(x.i64);
+    if (device_ && !dense_) params.push_back(x.i64);
     if (noise_) params.insert(params.end(), {x.i32, x.ptr, x.ptr});   // probe, sums, args
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
     if (lanes_) {
       LLVMSetLinkage(fn, LLVMInternalLinkage);
       x.attr(fn, LLVMAttributeFunctionIndex, "alwaysinline");
-      const unsigned last = static_cast<unsigned>(params.size()) - (device_ ? 2 : 1);
+      const unsigned last = static_cast<unsigned>(params.size()) - (device_ && !dense_ ? 2 : 1);
       lane_ = LLVMGetParam(fn, last - 1);
-      stride_ = LLVMGetParam(fn, last);
-      if (device_) cardShift_ = LLVMGetParam(fn, last + 1);
+      envStride_ = stride_ = LLVMGetParam(fn, last);
+      if (dense_) {
+        envStride_ = LLVMGetParam(fn, fields);
+        for (unsigned k = 0; k < std::size(kGroupFields); ++k) groupField_[kGroupFields[k].offset] = LLVMGetParam(fn, fields + 1 + k);
+      } else if (device_) {
+        cardShift_ = LLVMGetParam(fn, last + 1);
+      }
     } else {
       x.exported(fn);
     }
@@ -1369,6 +1416,8 @@ class CfgFn {
     finish(pass);
   }
 
+  bool needsEnv() const { return needsEnv_; }
+  bool usesCtx() const { return usesCtx_; }
   LLVMValueRef fn = nullptr;
   std::string error;   // a shape of AMIR this emitter does not expect (a compiler bug upstream)
 
@@ -2698,27 +2747,32 @@ class CfgFn {
     bound_ = slot();
     store(x.ci32(0), effects_);
     simparams_ = cfgSimparams(m);
+    given_ = cfgGiven(m).value_or(std::vector<uint32_t>());
     for (const ir::Inst& in : body.insts) usesBound_ = usesBound_ || (static_cast<AOp>(in.op) == AOp::SysTask && !x.opt.skipSysTasks && static_cast<SysTask>(in.a) == SysTask::BoundStep);
   }
   void effect(LLVMValueRef bits) { store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, effects_, ""), bits, ""), effects_); }
   LLVMValueRef finalStatus() {
     LLVMValueRef s = LLVMBuildLoad2(b, x.i32, status, "");
-    return device_ ? LLVMBuildOr(b, s, LLVMBuildLoad2(b, x.i32, effects_, ""), "") : s;
+    if (device_) s = LLVMBuildOr(b, s, LLVMBuildLoad2(b, x.i32, effects_, ""), "");
+    if (dense_) store(LLVMBuildUIToFP(b, s, x.f64, ""), laneAt(x.f64, groupField_.at(kStatusField), x.ci64(0)));
+    return s;
   }
   LLVMValueRef laneWord(size_t field) {   // a 32-bit field of vams_lane_env
+    if (dense_) return groupField_.at(field);
     LLVMValueRef v = LLVMBuildLoad2(b, x.i32, bytes(env, field), "");
     LLVMSetAlignment(v, 4);
     return v;
   }
   // Element k of this instance in an array of vams_lane_env (shift: from the instance's lane to another).
   LLVMValueRef laneAt(LLVMTypeRef ty, LLVMValueRef base, LLVMValueRef k, LLVMValueRef shift = nullptr) {
-    LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, k, stride_, ""), lane_, "");
+    LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, k, envStride_, ""), lane_, "");
     if (shift) index = LLVMBuildAdd(b, index, shift, "");
     return LLVMBuildGEP2(b, ty, base, &index, 1, "");
   }
   // `made(array)` where vams_lane_env has the array, else `fallback`.
   template <class F>
   LLVMValueRef laneInput(size_t field, LLVMValueRef fallback, F&& made) {
+    if (dense_) return made(groupField_.at(field));
     LLVMValueRef array = loadField(env, field, x.ptr);
     LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("given"), join = block("input");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, array, LLVMConstNull(x.ptr), ""), join, read);
@@ -2751,6 +2805,7 @@ class CfgFn {
   LLVMValueRef flagWord(size_t field) { return LLVMBuildICmp(b, LLVMIntNE, laneWord(field), x.ci32(0), ""); }
 
   void deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
+    const ir::Inst& in = body.insts[i];
     auto arg = [&](size_t k) { return k < cells.size() ? value(i, cells[k]) : zero; };
     auto omitted = [&](size_t k) { return k >= cells.size() || body.insts[cells[k]].a == kNone32 || body.insts[cells[k]].type == Type::String; };
     switch (bi) {
@@ -2772,6 +2827,11 @@ class CfgFn {
       case Builtin::PortConnected: {
         const bool card = bi == Builtin::ParamGiven;
         LLVMValueRef k = LLVMBuildFPToUI(b, arg(0), x.i64, "");
+        if (dense_) {   // a number per flag that is read (cfgGiven: the index is a constant)
+          if (card) k = x.ci64(static_cast<uint64_t>(std::ranges::find(given_, constantIndex(m, in)) - given_.begin()));
+          val_[i] = load(laneAt(x.f64, groupField_.at(card ? offsetof(vams_lane_env, param_given) : offsetof(vams_lane_env, port_connected)), k));
+          return;
+        }
         val_[i] = laneInput(card ? offsetof(vams_lane_env, param_given) : offsetof(vams_lane_env, port_connected), card ? zero : one, [&](LLVMValueRef a) {
           LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, laneAt(x.i8, a, k, card ? cardShift_ : nullptr), "");
           return number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
@@ -2852,6 +2912,10 @@ class CfgFn {
       moved = LLVMBuildOr(b, moved, LLVMBuildFCmp(b, LLVMRealUNE, r, access, ""), "");
       v = select(any, r, access);
       effect(select(LLVMBuildAnd(b, any, moved, ""), x.ci32(VAMS_STATUS_LIMITED), x.ci32(0)));
+    }
+    if (dense_) {
+      store(v, laneAt(x.f64, groupField_.at(offsetof(vams_lane_env, lim_next)), x.ci64(site)));
+      return v;
     }
     LLVMValueRef next = loadField(env, offsetof(vams_lane_env, lim_next), x.ptr);
     LLVMBasicBlockRef write = block("lim_next"), on = block("limited");
@@ -3469,7 +3533,12 @@ class CfgFn {
             o.field = lane;
             break;
           }
-      if (usesBound_) outs.push_back({bound_, offsetof(vams_lane_env, bound_step), 1, false});
+      if (usesBound_ || dense_) outs.push_back({bound_, offsetof(vams_lane_env, bound_step), 1, false});
+      if (dense_) {
+        for (const Out& o : outs)
+          for (uint64_t k = 0; k < o.count; ++k) store(loadAt(o.buf, k), laneAt(x.f64, groupField_.at(o.field), x.ci64(k)));
+        return;
+      }
     }
     if (outs.empty()) return;
     LLVMBasicBlockRef has = block("env"), done = block("out");
@@ -3643,7 +3712,10 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tanSlot_;
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
-  bool lanes_ = false, device_ = false, usesBound_ = false;
+  bool lanes_ = false, device_ = false, dense_ = false, usesBound_ = false;
+  LLVMValueRef envStride_ = nullptr;                          // of the arrays that stand for vams_env
+  std::unordered_map<size_t, LLVMValueRef> groupField_;       // dense: the parameter for a field of vams_lane_env
+  std::vector<uint32_t> given_;                               // dense: the parameters param_given has a row for
   LLVMValueRef cardShift_ = nullptr, effects_ = nullptr, bound_ = nullptr;   // device: VAMS_STATUS_* of tasks and $limit; the smallest $bound_step
   std::vector<std::string> simparams_;
   const NoisePlan* noise_ = nullptr;
@@ -3764,19 +3836,36 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
 }
 
 namespace {
+// The parameters of eval_nodes_batch (the last: the environments), or of a vams_group_fn.
+std::vector<LLVMTypeRef> batchParams(Unit& x, bool group) {
+  std::vector<LLVMTypeRef> p{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  if (group) appendGroupFields(x, p);
+  else p.push_back(x.ptr);
+  return p;
+}
+// What a lane kernel takes of them, up to the lane and the stride: no cache, no environment.
+std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params, bool group) {
+  std::vector<LLVMValueRef> a;
+  for (unsigned k = 2; k < 13; ++k) a.push_back(k == 4 ? LLVMConstNull(x.ptr) : LLVMGetParam(fn, k));
+  a.push_back(LLVMConstNull(x.ptr));
+  for (unsigned k = 13; group && k < params; ++k) a.push_back(LLVMGetParam(fn, k));
+  return a;
+}
+
 // <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
 // (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
 // the loop vectoriser at the target's width. The vectoriser if-converts the branches and
 // calls the math library at that width; where it cannot (it decides), the loop stays one instance
 // after the other, still without the lane loop's copies.
-LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name) {
+LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name, bool group = false) {
   LLVMBuilderRef b = x.b;
-  std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  std::vector<LLVMTypeRef> params = batchParams(x, group);
   LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  x.exported(fn);
+  if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
+  else x.exported(fn);
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   for (unsigned i = 0; i < params.size(); ++i)
-    if (params[i] == x.ptr && i != 13) x.attr(fn, i + 1, "noalias");   // the arrays of a batch do not overlap
+    if (params[i] == x.ptr && (group || i != 13)) x.attr(fn, i + 1, "noalias");   // the arrays of a batch do not overlap
   LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
   LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "instance"),
                     done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
@@ -3784,11 +3873,9 @@ LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& n
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, body);
   LLVMPositionBuilderAtEnd(b, body);
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
-  std::array<LLVMValueRef, 14> args{LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMConstNull(x.ptr), LLVMGetParam(fn, 5), LLVMGetParam(fn, 6),
-                                    LLVMGetParam(fn, 7), LLVMGetParam(fn, 8), LLVMGetParam(fn, 9), LLVMGetParam(fn, 10), LLVMGetParam(fn, 11),
-                                    LLVMGetParam(fn, 12), LLVMConstNull(x.ptr), i, stride};
-  std::array<LLVMTypeRef, 14> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.i64, x.i64};
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 14, 0), lane, args.data(), 14, "");
+  std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
+  args.insert(args.end(), {i, stride});
+  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
   LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(1), ""), nextStatus = LLVMBuildOr(b, status, one, "");
   LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
   LLVMAddIncoming(i, &zero64, &entry, 1);
@@ -3816,12 +3903,13 @@ LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& n
 
 // <m>_eval_nodes_batch through the masked vector kernel (wfv.cpp): a group of W instances
 // per call, the last group with the lanes that are instances.
-LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name) {
+LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, bool group = false) {
   LLVMBuilderRef b = x.b;
   const uint64_t W = std::max(1u, x.target.vectorWidth);
-  std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  std::vector<LLVMTypeRef> params = batchParams(x, group);
   LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  x.exported(fn);
+  if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
+  else x.exported(fn);
   x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
   LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
   LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "group"),
@@ -3832,11 +3920,9 @@ LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name) {
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
   LLVMValueRef left = LLVMBuildSub(b, n, i, "");
   LLVMValueRef count = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, left, x.ci64(W), ""), left, x.ci64(W), "");
-  std::array<LLVMValueRef, 15> args{LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMConstNull(x.ptr), LLVMGetParam(fn, 5), LLVMGetParam(fn, 6),
-                                    LLVMGetParam(fn, 7), LLVMGetParam(fn, 8), LLVMGetParam(fn, 9), LLVMGetParam(fn, 10), LLVMGetParam(fn, 11),
-                                    LLVMGetParam(fn, 12), LLVMConstNull(x.ptr), i, stride, count};
-  std::array<LLVMTypeRef, 15> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.i64, x.i64, x.i64};
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 15, 0), simt, args.data(), 15, "");
+  std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
+  args.insert(args.end(), {i, stride, count});
+  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(simt), simt, args.data(), static_cast<unsigned>(args.size()), "");
   LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(W), ""), nextStatus = LLVMBuildOr(b, status, one, "");
   LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
   LLVMAddIncoming(i, &zero64, &entry, 1);
@@ -3881,6 +3967,59 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
     if (op == AOp::SysTask || op == AOp::CallOp) return false;
   }
   return true;
+}
+
+// The same for a module that reads or writes vams_env: its lane kernel has arrays in its place (a
+// vams_group_fn), and vams_dev_batch moves them from and to the environments, unless it does
+// something no array says (operators with a history, strings, files, random numbers: cfgDeviceGap).
+bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
+  if (const char* off = std::getenv("VAMSC_BATCH_GROUPS"); off && off[0] == '0') return false;   // measurement switch: the old lane loop
+  if (m.body.insts.size() > kHugeBody || D.numDyn || !cfgGiven(m)) return false;
+  bool needsEnv = false;
+  for (const ir::Inst& in : m.body.insts) {
+    const AOp op = static_cast<AOp>(in.op);
+    if ((op == AOp::CallOp || op == AOp::CallN || (op == AOp::SysTask && !skipSysTasks)) && !cfgDeviceGap(m, in, needsEnv).empty()) return false;
+    if (op == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::PortConnected && constantIndex(m, in) == kNone32) return false;
+    if (op != AOp::SysTask && in.type == Type::String && op != AOp::Const && op != AOp::Arg) return false;
+    if ((op == AOp::CmpEq || op == AOp::CmpNe || op == AOp::CmpLt || op == AOp::CmpLe || op == AOp::CmpGt || op == AOp::CmpGe) && m.body.insts[in.a].type == Type::String) return false;
+  }
+  return true;
+}
+
+// <m>_eval_nodes_batch through vams_dev_batch: the group function and what it needs to know of the module.
+LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, const NodeTable& t, LLVMValueRef group, const CfgFn& nodes, const std::string& name) {
+  LLVMBuilderRef b = x.b;
+  auto words = [&](const std::vector<uint32_t>& v) {
+    std::vector<LLVMValueRef> e;
+    for (uint32_t w : v) e.push_back(x.ci32(w));
+    return e.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".given");
+  };
+  std::vector<LLVMValueRef> parts, names;
+  for (const NodeForm::Entry& e : t.entries) parts.push_back(LLVMConstInt(x.i8, (e.resist ? VAMS_JAC_RESIST : 0) | (e.react ? VAMS_JAC_REACT : 0), 0));
+  for (const std::string& s : cfgSimparams(m)) names.push_back(x.cstring(s));
+  const std::vector<uint32_t> given = cfgGiven(m).value_or(std::vector<uint32_t>());
+  uint32_t ports = 0;
+  for (const ir::Inst& in : m.body.insts)
+    if (static_cast<AOp>(in.op) == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::PortConnected) ports = std::max(ports, constantIndex(m, in) + 1);
+  auto count = [&](size_t n) { return x.ci32(static_cast<uint32_t>(n)); };
+  std::vector<LLVMValueRef> f{group, nodes.fn, x.ci32((nodes.needsEnv() ? VAMS_GROUP_ENV : 0u) | (nodes.usesCtx() ? VAMS_GROUP_CTX : 0u)), count(t.size()), count(m.params.size()), count(t.state),
+                              count(t.entries.size()), count(ports), count(D.numLimits), count(t.noise.size()), count(t.ac.size()), count(D.flows), count(given.size()), count(names.size()),
+                              words(given), parts.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i8, parts.data(), parts.size()), ".parts"),
+                              names.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, names.data(), names.size()), ".simparams")};
+  LLVMValueRef kernel = x.privateConstant(LLVMConstStructInContext(x.c, f.data(), static_cast<unsigned>(f.size()), 0), ".batch");
+  std::vector<LLVMTypeRef> params = batchParams(x, false), types{x.ptr};
+  types.insert(types.end(), params.begin(), params.end());
+  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
+  x.exported(fn);
+  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+  LLVMTypeRef driveTy = LLVMFunctionType(x.i32, types.data(), static_cast<unsigned>(types.size()), 0);
+  LLVMValueRef drive = LLVMGetNamedFunction(x.mod, "vams_dev_batch");
+  if (!drive) drive = LLVMAddFunction(x.mod, "vams_dev_batch", driveTy);
+  LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
+  std::vector<LLVMValueRef> args{kernel};
+  for (unsigned k = 0; k < params.size(); ++k) args.push_back(LLVMGetParam(fn, k));
+  LLVMBuildRet(b, LLVMBuildCall2(b, driveTy, drive, args.data(), static_cast<unsigned>(args.size()), ""));
+  return fn;
 }
 
 // A body this large (a module flattened from a hierarchy of thousands of instances) is
@@ -3946,11 +4085,12 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
       loops = loops || (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) || (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k));
     }
-    std::fprintf(stderr, "vamsc batch %s: %s%s%s%s\n", name.c_str(), lanes ? "lane kernel" : "instance loop", loops ? ", loops" : "", deps.probes.empty() ? "" : ", flow probes",
+    std::fprintf(stderr, "vamsc batch %s: %s%s%s%s\n", name.c_str(), lanes ? "lane kernel" : cfgGroups(m, deps, x.opt.skipSysTasks) ? "lane kernel in groups" : "instance loop", loops ? ", loops" : "", deps.probes.empty() ? "" : ", flow probes",
                  cfgNeedsEnv(m, x.opt.skipSysTasks) ? ", run-time library" : "");
   }
-  if (batch && cfgLanes(m, deps, out.table, x.opt.skipSysTasks)) {
-    CfgFn lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true);
+  const bool plain = batch && cfgLanes(m, deps, out.table, x.opt.skipSysTasks), group = batch && !plain && cfgGroups(m, deps, x.opt.skipSysTasks);
+  if (plain || group) {
+    CfgFn lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true, nullptr, group ? CfgFn::Device::Batch : CfgFn::Device::None);
     lane.textDefaults = textDefaults;
     lane.strings_ = &strings;
     lane.emit();
@@ -3971,7 +4111,9 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
       if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
     }
-    out.batch = simt ? emitSimtLoop(x, simt, name + "_eval_nodes_batch") : emitVectorLaneLoop(x, lane.fn, name + "_eval_nodes_batch");
+    const std::string loopName = name + (group ? "_eval_nodes_group" : "_eval_nodes_batch");
+    out.batch = simt ? emitSimtLoop(x, simt, loopName, group) : emitVectorLaneLoop(x, lane.fn, loopName, group);
+    if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
     out.table.lanes = true;
   } else if (batch) {
     out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch", 0);
@@ -4031,7 +4173,7 @@ std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv
 std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist) {
   CfgDeps deps(m, true);
   NodeTable table = cfgNodeTable(m, deps, strings);
-  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true, nullptr, true);
+  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true, nullptr, CfgFn::Device::Gpu);
   lane.textDefaults.resize(m.params.size());
   lane.strings_ = &strings;
   lane.emit();

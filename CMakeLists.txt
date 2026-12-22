@@ -240,7 +240,7 @@ set_target_properties(vamsosdi PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY
 add_dependencies(vams vamsosdi)
 
 # --- the device contract (runtime/vams_device.c), linked into every library and program -----
-add_library(vamsdev STATIC runtime/vams_device.c $<TARGET_OBJECTS:vamsgm>)
+add_library(vamsdev STATIC runtime/vams_device.c runtime/vams_batch.c $<TARGET_OBJECTS:vamsgm>)
 target_include_directories(vamsdev PRIVATE runtime)
 set_target_properties(vamsdev PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 target_compile_definitions(vamsdev PRIVATE _POSIX_C_SOURCE=200809L)

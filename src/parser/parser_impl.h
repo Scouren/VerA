@@ -109,7 +109,8 @@ class Parser {
   void requireLang(NodeKind nk, uint32_t tok, const char* what);
   // An identifier that is a keyword in another language mode gets a targeted error.
   bool otherLanguageKeyword(uint32_t tok);
-  bool enter(uint32_t tok);   // recursion guard
+  bool enter(uint32_t tok) { return ++depth_ <= depthLimit_ ? true : tooDeep(tok); }   // recursion guard
+  bool tooDeep(uint32_t tok);
   void leave() { --depth_; }
   bool analogLang() const { return lang_ != Language::Verilog; }
 
@@ -216,6 +217,7 @@ class Parser {
   uint32_t n_;
   uint32_t pos_ = 0;
   uint32_t depth_ = 0;
+  uint32_t depthLimit_ = maxDepth();   // read once: maxDepth() is a thread_local with a guard
   uint32_t attrDepth_ = 0;   // inside an attribute value (3.8: attribute instances do not nest)
   bool muted_ = false;
   bool languageReported_ = false;   // the current module item already got a VA0207

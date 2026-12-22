@@ -101,6 +101,12 @@ struct Dialect {
 class Builder {
  public:
   Builder(Body& body, const Dialect& dialect, bool cse);
+  // The value-numbering tables go back to a per-thread pool: every pass rebuilds every
+  // module through a new Builder, and growing two tables from nothing each time cost
+  // more than the numbering itself.
+  ~Builder();
+  Builder(Builder&&) = default;
+  Builder(const Builder&) = default;
   uint32_t startBlock(uint32_t pred0 = kNone32, uint32_t pred1 = kNone32);
   uint32_t currentBlock() const { return static_cast<uint32_t>(body_.blocks.size() - 1); }
   uint32_t emit(uint8_t op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
@@ -121,7 +127,6 @@ class Builder {
   const Dialect& dialect_;
   bool cse_;
   FlatIndex local_, entry_;   // current block, and entry-block leaves
-  uint32_t localPeak_ = 0;    // largest size of local_ since its memory was last released
 };
 
 // Successors of a block, read from its terminator. Returns how many (0..2).

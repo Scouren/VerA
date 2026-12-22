@@ -161,22 +161,27 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   // count: reserve once and write the two columns directly, with no capacity check.
   size_t candidates = 1;   // + Eof
   for (size_t i = 0; i <= n / 64; ++i) candidates += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));
-  // The rows of a UDP table and the descriptors of `edge [...]` are lexed one character
-  // per token, so there a run of characters is more than one token: bound by the bytes.
-  bool perCharacter = text.find("table") != std::string_view::npos;   // the mode starts at `table`, with or without an `endtable`
-  for (size_t at = text.find("edge"); !perCharacter && at != std::string_view::npos; at = text.find("edge", at + 4)) {
-    size_t after = at + 4;
-    while (after < n && (text[after] == ' ' || text[after] == '\t' || text[after] == '\n' || text[after] == '\r')) ++after;
-    perCharacter = after < n && text[after] == '[' && (at == 0 || !isIdentChar(text[at - 1]));
-  }
-  if (perCharacter) candidates = n + 2;
   out.toks.reserve(static_cast<uint32_t>(candidates));
-  TokenKind* const kinds = out.toks.col<RawTokens::Kind>();
-  uint32_t* const offsets = out.toks.col<RawTokens::Offset>();
+  TokenKind* kinds = out.toks.col<RawTokens::Kind>();
+  uint32_t* offsets = out.toks.col<RawTokens::Offset>();
   uint32_t count = 0;
   auto add = [&](TokenKind k, const char* start) {
     kinds[count] = k;
     offsets[count++] = static_cast<uint32_t>(start - base);
+  };
+  // The rows of a UDP table and the descriptors of `edge [...]` are lexed one character
+  // per token, so there a run of characters is more than one token. The first time such
+  // a mode starts, the bound becomes one token per remaining byte (rare: no scan of the
+  // whole text up front).
+  bool perCharacterBound = false;
+  auto widen = [&](const char* at) {
+    if (perCharacterBound) return;
+    perCharacterBound = true;
+    out.toks.grow(count);   // keep the rows written so far across the reallocation
+    out.toks.reserve(static_cast<uint32_t>(count + static_cast<size_t>(end - at) + 2));
+    out.toks.clear();
+    kinds = out.toks.col<RawTokens::Kind>();
+    offsets = out.toks.col<RawTokens::Offset>();
   };
   auto range = [&](const char* b, const char* e) {
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
@@ -230,12 +235,16 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
           continue;
         }
-        if (kw == TokenKind::KwTable) inUdpTable = true;
-        else if (kw == TokenKind::KwEndtable) inUdpTable = false;
-        else if (kw == TokenKind::KwEdge) {
+        if (kw == TokenKind::KwTable) {
+          inUdpTable = true;
+          widen(p);
+        } else if (kw == TokenKind::KwEndtable) {
+          inUdpTable = false;
+        } else if (kw == TokenKind::KwEdge) {
           const char* q = p;
           while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') ++q;
           inEdgeList = *q == '[';
+          if (inEdgeList) widen(p);
         }
         add(kw, start);
         continue;

@@ -118,8 +118,7 @@ uint32_t Parser::maxDepth() {
   return limit;
 }
 
-bool Parser::enter(uint32_t tok) {
-  if (++depth_ <= maxDepth()) return true;
+bool Parser::tooDeep(uint32_t tok) {
   if (!muted_) {
     error(DiagId::ParseTooDeep, tok).arg(static_cast<long long>(maxDepth())).label("nesting limit reached here");
     muted_ = true;   // everything after this point would be noise

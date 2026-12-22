@@ -18,9 +18,19 @@ template <class After, std::invocable<AmirBuilder&, const AmirModule&, uint32_t,
 void rebuildAmir(AmirModule& m, After&& after, Replace&& replace, FpModel fp = FpModel::Exact) {
   AmirModule old = std::move(m);
   m = AmirModule();
+  // The parameter set-up module is carried over, not copied (a deep copy per pass); no
+  // pass reads it through `old`.
+  std::vector<AmirModule> setup = std::move(old.setup);
+  old.setup.clear();
   m.copyHeader(old);
+  m.setup = std::move(setup);
 
   AmirBuilder nb(m, true, fp);
+  // The new body is about the size of the old one: no regrowth on the way.
+  m.body.insts.reserve(old.body.insts.size());
+  m.body.origin.reserve(old.body.insts.size());
+  m.body.blocks.reserve(old.body.blocks.size());
+  m.consts.reserve(old.consts.size());
   std::vector<uint32_t> remap(old.body.insts.size(), kNone32);
   auto mapped = [&](ir::Operand kind, uint32_t v) {
     bool ref = kind == ir::Operand::V || kind == ir::Operand::O || kind == ir::Operand::R;

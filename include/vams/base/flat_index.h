@@ -25,7 +25,27 @@ class FlatIndex {
  public:
   static constexpr uint32_t kAbsent = 0xFFFFFFFFu;
 
+  FlatIndex() = default;
+  FlatIndex(const FlatIndex&) = default;
+  FlatIndex& operator=(const FlatIndex&) = default;
+  FlatIndex(FlatIndex&& o) noexcept : ctrl_(std::move(o.ctrl_)), slots_(std::move(o.slots_)), groupMask_(o.groupMask_), size_(o.size_) {
+    o.groupMask_ = 0;
+    o.size_ = 0;
+  }
+  FlatIndex& operator=(FlatIndex&& o) noexcept {
+    ctrl_ = std::move(o.ctrl_);
+    slots_ = std::move(o.slots_);
+    groupMask_ = o.groupMask_;
+    size_ = o.size_;
+    o.ctrl_.clear();
+    o.slots_.clear();
+    o.groupMask_ = 0;
+    o.size_ = 0;
+    return *this;
+  }
+
   uint32_t size() const { return size_; }
+  size_t capacity() const { return ctrl_.size(); }   // slots
   void clear() {
     if (size_ == 0) return;
     std::memset(ctrl_.data(), kEmpty, ctrl_.size());

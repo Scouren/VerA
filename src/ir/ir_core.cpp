@@ -9,11 +9,44 @@ namespace vams {
 namespace ir {
 
 // ---- Builder ------------------------------------------------------------------------------
+namespace {
+// Cleared value-numbering tables, kept per thread for the next Builder (a handful: two
+// builders are alive at once at most in practice). Very large tables are not kept.
+constexpr size_t kPooledTables = 8, kPooledSlotLimit = 4096;
+std::vector<FlatIndex>& tablePool() {
+  static thread_local std::vector<FlatIndex> pool;
+  return pool;
+}
+FlatIndex takeTable() {
+  std::vector<FlatIndex>& pool = tablePool();
+  if (pool.empty()) return FlatIndex();
+  FlatIndex t = std::move(pool.back());
+  pool.pop_back();
+  return t;
+}
+void giveTable(FlatIndex& t) {
+  if (t.capacity() == 0 || t.capacity() > kPooledSlotLimit) return;
+  std::vector<FlatIndex>& pool = tablePool();
+  if (pool.size() >= kPooledTables) return;
+  t.clear();
+  pool.push_back(std::move(t));
+}
+}  // namespace
+
 Builder::Builder(Body& body, const Dialect& dialect, bool cse) : body_(body), dialect_(dialect), cse_(cse) {
   body_.insts.clear();
   body_.blocks.clear();
   body_.origin.clear();
   body_.blocks.push_back(Block{});
+  if (cse_) {
+    local_ = takeTable();
+    entry_ = takeTable();
+  }
+}
+
+Builder::~Builder() {
+  giveTable(local_);
+  giveTable(entry_);
 }
 
 uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
@@ -21,15 +54,10 @@ uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
   // Values of the previous block do not dominate the new one. clear() keeps the table's
   // memory and costs its capacity, so after one large block every later block would pay
   // for that block's size again (quadratic in a body of one big block and many small
-  // ones). Release the memory when the table has been much larger than the block that
-  // just ended needed.
-  localPeak_ = std::max(localPeak_, local_.size());
-  if (localPeak_ > 1024 && local_.size() * 8 < localPeak_) {
-    local_ = FlatIndex();
-    localPeak_ = 0;
-  } else {
-    local_.clear();
-  }
+  // ones). Release the memory when the table is much larger than the block that just
+  // ended needed.
+  if (local_.capacity() > 2048 && size_t(local_.size()) * 16 < local_.capacity()) local_ = FlatIndex();
+  else local_.clear();
   return currentBlock();
 }
 
@@ -207,58 +235,77 @@ void print(const Body& body, const Dialect& d, const DialectHooks& hooks, int in
 
 // ---- dead-code elimination --------------------------------------------------------------------
 uint32_t removeDeadCode(Body& body, const Dialect& d) {
-  size_t n = body.insts.size();
-  std::vector<uint8_t> live(n, 0);
-  std::vector<uint32_t> work;
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  // Per op: which operand slots name another instruction (bit 0: a, 1: b, 2: c), and
+  // whether it is a root (not pure: kept for its effect).
+  uint8_t refs[256] = {}, root[256] = {};
+  auto isRef = [](Operand k) { return k == Operand::V || k == Operand::O || k == Operand::R; };
+  for (uint32_t op = 0; op < d.numOps; ++op) {
+    const OpInfo& oi = d.info(static_cast<uint8_t>(op));
+    refs[op] = static_cast<uint8_t>(isRef(oi.a) | (isRef(oi.b) << 1) | (isRef(oi.c) << 2));
+    root[op] = (oi.flags & Pure) == 0;
+  }
+  // remap[i]: kNone32 while instruction i is dead, its new index once compacted. The
+  // scratch vectors are per thread: dce runs once per module.
+  static thread_local std::vector<uint32_t> remap, work;
+  remap.assign(n, kNone32);
+  work.clear();
+  Inst* insts = body.insts.data();
   for (uint32_t i = 0; i < n; ++i)
-    if (!(d.info(body.insts[i].op).flags & Pure) || (body.insts[i].flags & kPinned)) {
-      live[i] = 1;
+    if (root[insts[i].op] || (insts[i].flags & kPinned)) {
+      remap[i] = 0;
       work.push_back(i);
     }
-  while (!work.empty()) {
-    const Inst inst = body.insts[work.back()];
-    work.pop_back();
-    const OpInfo& oi = d.info(inst.op);
-    for (int slot = 0; slot < 3; ++slot) {
-      Operand kind = slot == 0 ? oi.a : slot == 1 ? oi.b : oi.c;
-      uint32_t v = slot == 0 ? inst.a : slot == 1 ? inst.b : inst.c;
-      if ((kind == Operand::V || kind == Operand::O || kind == Operand::R) && v != kNone32 && !live[v]) {
-        live[v] = 1;
-        work.push_back(v);
-      }
+  auto mark = [&](uint32_t v) {
+    if (v != kNone32 && remap[v] == kNone32) {
+      remap[v] = 0;
+      work.push_back(v);
     }
+  };
+  while (!work.empty()) {
+    const Inst& inst = insts[work.back()];
+    work.pop_back();
+    uint8_t r = refs[inst.op];
+    if (r & 1) mark(inst.a);
+    if (r & 2) mark(inst.b);
+    if (r & 4) mark(inst.c);
   }
-  std::vector<uint32_t> remap(n, kNone32);
-  std::vector<Inst> insts;
-  std::vector<uint32_t> origin;
-  insts.reserve(n);
-  uint32_t removed = 0;
+  // Compact in place: the blocks are in layout order, so an instruction only ever moves
+  // down. (A body whose blocks are not in order is compacted from a copy.)
+  bool ordered = true;
+  for (size_t b = 1; b < body.blocks.size() && ordered; ++b) ordered = body.blocks[b].first >= body.blocks[b - 1].first + body.blocks[b - 1].count;
+  std::vector<Inst> instCopy;
+  std::vector<uint32_t> originCopy;
+  if (!ordered) {
+    instCopy = body.insts;
+    originCopy = body.origin;
+  }
+  const Inst* srcInst = ordered ? insts : instCopy.data();
+  const uint32_t* srcOrigin = ordered ? body.origin.data() : originCopy.data();
+  uint32_t* origin = body.origin.data();
+  uint32_t out = 0;
   for (Block& blk : body.blocks) {
-    uint32_t first = static_cast<uint32_t>(insts.size());
+    uint32_t first = out;
     for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
-      if (!live[i]) {
-        ++removed;
-        continue;
-      }
-      remap[i] = static_cast<uint32_t>(insts.size());
-      insts.push_back(body.insts[i]);
-      origin.push_back(body.origin[i]);
+      if (remap[i] == kNone32) continue;
+      remap[i] = out;
+      insts[out] = srcInst[i];
+      origin[out] = srcOrigin[i];
+      ++out;
     }
     blk.first = first;
-    blk.count = static_cast<uint32_t>(insts.size()) - first;
+    blk.count = out - first;
   }
-  for (Inst& inst : insts) {
-    const OpInfo& oi = d.info(inst.op);
-    auto fix = [&](Operand kind, uint32_t& v) {
-      if ((kind == Operand::V || kind == Operand::O || kind == Operand::R) && v != kNone32) v = remap[v];
-    };
-    fix(oi.a, inst.a);
-    fix(oi.b, inst.b);
-    fix(oi.c, inst.c);
+  for (uint32_t i = 0; i < out; ++i) {
+    Inst& inst = insts[i];
+    uint8_t r = refs[inst.op];
+    if ((r & 1) && inst.a != kNone32) inst.a = remap[inst.a];
+    if ((r & 2) && inst.b != kNone32) inst.b = remap[inst.b];
+    if ((r & 4) && inst.c != kNone32) inst.c = remap[inst.c];
   }
-  body.insts.swap(insts);
-  body.origin.swap(origin);
-  return removed;
+  body.insts.resize(out);
+  body.origin.resize(out);
+  return n - out;
 }
 
 uint64_t fingerprint(const Body& body) {

@@ -1,0 +1,9 @@
+//@ check: ui
+// LRM 10.6: the set the included file selects holds here, and to the end: `sin` is a name.
+`include "keywords_open.vh"
+`include "disciplines.vams"
+module m(sin, n);   // Verilog-AMS
+  inout sin, n;
+  electrical sin, n;
+  analog I(sin, n) <+ V(sin, n);
+endmodule

@@ -179,6 +179,16 @@ class Gen:
                 s += "      end else begin\n"
             s += self.stmts(seen, t, 2, "<=") + ("      end\n" if reset else "") + "  end\n"
         parts = [n for n, w, k in self.regs + self.wires + self.combs]
+        if r.random() < 0.4:  # a flip-flop module per bit
+            w = self.pick(3, 4, 8, 16, 32, 40)
+            a, b = r.randrange(w), r.randrange(w)
+            bit = lambda: self.pick(f"t[j]", f"t[(j + {a}) % {w}]", f"t[(j + {b}) % {w}]", "seed[j % 16]", "d[j % 8]", "en", "t[0]", f"t[{w-1}]", "d[0]", "x[j]")
+            op = lambda: self.pick("^", "&", "|", "~^")
+            s += f"  wire [{w-1}:0] t, x;\n  genvar j;\n  generate for (j = 0; j < {w}; j = j + 1) begin : b\n    wire n;\n"
+            s += f"    assign x[j] = {self.pick('t[j]', '~t[j]', f't[(j + {a}) % {w}]')} {op()} {self.pick('seed[j % 16]', 'en', 'd[2]', f't[(j + {b}) % {w}]')};\n"
+            s += f"    assign n = {self.pick('', '~')}({bit()} {op()} {bit()}) {op()} ({bit()} ? {bit()} : {bit()});\n"
+            s += f"    ff f(.clk(clk), .rst(rst), .en({self.pick('en', 'd[1]', 'seed[j % 16]', 'x[j]', 'd[1:0] == 0')}), .d(n), .q(t[j]));\n  end endgenerate\n"
+            parts.append("t")
         s += "  assign q = " + " ^ ".join(f"({p})" for p in parts) + ";\nendmodule\n"
         return s
 
@@ -189,7 +199,8 @@ class Gen:
     def source(self):
         r = self.r
         n = self.pick(1, 1, 2, 3, 5, 8, 17, 40)
-        s = self.cell()
+        s = "module ff(input clk, input rst, input en, input d, output reg q);\n  always @(posedge clk) if (rst) q <= 1'b%d; else if (en) q <= d;\nendmodule\n" % r.getrandbits(1)
+        s += self.cell()
         s += f"module top;\n  parameter N = {n};\n  reg clk, rst, en;\n  reg [7:0] d;\n  reg [31:0] s;\n  wire [31:0] q [0:N-1];\n  genvar g;\n"
         same = r.random() < 0.3
         s += f"  generate for (g = 0; g < N; g = g + 1) begin : u\n    cell_t c(.clk(clk), .rst(rst), .en(en), .d(d), .seed(16'h1357 + {'0' if same else 'g * 291'}), .q(q[g]));\n  end endgenerate\n"

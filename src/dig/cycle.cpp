@@ -103,6 +103,16 @@ bool Kernel::enterCycles() {
       if (f.kind > vd_field::Const) continue;
       for (uint32_t l = 0; l < c.lanes; ++l) {
         uint8_t* tile = cycle.state + cycle.at[i] + size_t(l / c.tileLanes) * c.tileBytes;
+        if (f.kind == vd_field::Bits) {
+          uint64_t v = 0;
+          for (uint32_t b = 0; b < f.depth; ++b) {
+            const LogicVec& cell = vals[f.slots[size_t(l) * f.depth + b]];
+            if (cell.b()[0]) return false;
+            v |= cell.a()[0] << b;
+          }
+          writeElem(tile, f, c.tileLanes, 0, l % c.tileLanes, v);
+          continue;
+        }
         for (uint32_t r = 0; r < f.depth; ++r) {
           uint64_t v;
           if (f.kind == vd_field::Const) {
@@ -130,6 +140,17 @@ void Kernel::settleLane(const vd_component& c, size_t at, uint32_t field, uint32
   const vd_field& f = c.fields[field];
   const vd_field* unknown = f.kind == vd_field::Memory && cycle.unknown ? &f + 1 : nullptr;
   const uint8_t* tile = cycle.state + at + size_t(lane / c.tileLanes) * c.tileBytes;
+  if (f.kind == vd_field::Bits) {
+    const uint64_t v = readElem(tile, f, c.tileLanes, 0, lane % c.tileLanes);
+    for (uint32_t b = 0; b < f.depth; ++b) {
+      LogicVec& cell = vals[f.slots[size_t(lane) * f.depth + b]];
+      if (cell.a()[0] == (v >> b & 1) && !cell.b()[0]) continue;
+      cell.a()[0] = v >> b & 1;
+      cell.b()[0] = 0;
+      markReaders(f.objs[size_t(lane) * f.depth + b], 0, 1);
+    }
+    return;
+  }
   for (uint32_t r = 0; r < f.depth; ++r) {
     uint64_t a = readElem(tile, f, c.tileLanes, r, lane % c.tileLanes), b = unknown ? readElem(tile, *unknown, c.tileLanes, r, lane % c.tileLanes) : 0;
     LogicVec& cell = vals[f.slots[lane] + r];
@@ -158,7 +179,7 @@ void Kernel::settleCycles() {
   for (uint32_t i = 0; i < program->numComponents; ++i) {
     const vd_component& c = program->components[i];
     for (uint32_t k = 0; k < c.numFields; ++k)
-      if (c.fields[k].kind == vd_field::Reg || c.fields[k].kind == vd_field::Memory)
+      if (c.fields[k].kind <= vd_field::Bits)
         for (uint32_t l = 0; l < c.lanes; ++l) settleLane(c, cycle.at[i], k, l);
   }
 }
@@ -197,12 +218,17 @@ void Kernel::runPendingInCells(uint32_t obj, uint32_t elem) {
     const vd_component& c = program->components[i];
     for (uint32_t k = 0; k < c.numFields; ++k) {
       const vd_field& f = c.fields[k];
-      const bool state = f.kind == vd_field::Reg || f.kind == vd_field::Memory;
+      const bool state = f.kind <= vd_field::Bits;
       if (f.kind != vd_field::ExtRun && !(state && obj != kNone32)) continue;
       for (uint32_t l = 0; l < c.lanes; ++l) {
         const uint8_t* tile = cycle.state + cycle.at[i] + size_t(l / c.tileLanes) * c.tileBytes;
         if (!state) {
           put(f.slots[l], readElem(tile, f, c.tileLanes, 0, l % c.tileLanes), 0);
+          continue;
+        }
+        if (f.kind == vd_field::Bits) {
+          for (uint32_t b = 0; b < f.depth; ++b)
+            if (f.objs[size_t(l) * f.depth + b] == obj) put(f.slots[size_t(l) * f.depth + b], readElem(tile, f, c.tileLanes, 0, l % c.tileLanes) >> b & 1, 0);
           continue;
         }
         if (f.objs[l] != obj) continue;

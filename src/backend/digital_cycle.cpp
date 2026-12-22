@@ -1434,11 +1434,453 @@ struct Emitter {
     if (d.cls[o] == Class::Ext && uniform(refOf(o, 0))) ++conditions[refOf(o, 0)];
   }
 
+  // ---- one-bit registers as words ----
+  // `q[i+1] <= en ? q[i] ^ k[i] : q[i+1]`, one flip-flop module per bit: processes of one shape in
+  // one lane, each with a one-bit register. Their registers are the bits of one element, and
+  // their logic is done on the whole of it where the bits have the same operations on operands
+  // that lie in step (found by following each bit back to where it comes from); a few bits
+  // that differ are done apart and put in. Not worth it, or an x in sight: PackFail, and they stay
+  // registers of their own.
+  struct PackFail {
+    uint32_t pack;
+    const char* why;
+  };
+  struct Pack {
+    std::vector<uint32_t> refs, procs;   // per bit: its register; its process (index in c.procs)
+    uint32_t group = 0;
+    LLVMValueRef word = nullptr;         // its value at the start of the cycle
+  };
+  std::vector<Pack> packs;
+  std::set<uint32_t> noPack;             // first registers of packs that failed
+  std::vector<std::pair<uint32_t, uint32_t>> packOf;   // per ref: (pack, bit), or (kNone32, 0)
+  std::vector<uint8_t> packedProc;       // per process of c
+  bool mayPack = true;
+  std::vector<LLVMValueRef> packNext;    // per pack: its value after the cycle
+
+  void findPacks() {
+    packs.clear();
+    packOf.assign(c.refs.size(), {kNone32, 0});
+    packedProc.assign(c.procs.size(), 0);
+    if (!mayPack) return;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<std::pair<uint32_t, uint32_t>>> alike;   // (group, batch) -> (process, register)
+    for (uint32_t i = 0; i < c.procs.size(); ++i) {
+      auto [pi, g] = c.procs[i];
+      const Code& code = d.codeOf(pi);
+      uint32_t target = kNone32;
+      bool fits = true;
+      for (size_t pc = 1; pc + 1 < code.ins.size(); ++pc) {
+        const Instr& in = code.ins[pc];
+        if (in.op == SOp::Assign || in.op == SOp::Case) fits = false;
+        if (in.op != SOp::AssignNB) continue;
+        const LVal& l = k.lvals[in.a];
+        fits = fits && l.op == LOp::Whole && l.width == 1 && l.index == kNone32;
+        if (!fits) break;
+        const uint32_t o = k.rep(l.obj);
+        fits = (target == kNone32 || target == o) && !d.leads[o] && k.objects[o].dims.empty();
+        target = o;
+      }
+      if (!fits || target == kNone32) continue;
+      const auto& batches = k.plan.groups[g].batches;
+      uint32_t b = 0;
+      while (d.place[pi] >= batches[b].first + batches[b].count) ++b;
+      alike[{g, b}].emplace_back(i, refOf(target, 0));
+    }
+    for (auto& [at, list] : alike)
+      for (size_t from = 0; from + 2 < list.size(); from += 64) {
+        const size_t to = std::min(list.size(), from + 64);
+        if (to - from < 3 || noPack.count(list[from].second)) continue;
+        Pack p;
+        p.group = at.first;
+        for (size_t i = from; i < to; ++i) {
+          packOf[list[i].second] = {static_cast<uint32_t>(packs.size()), static_cast<uint32_t>(i - from)};
+          packedProc[list[i].first] = 1;
+          p.procs.push_back(list[i].first), p.refs.push_back(list[i].second);
+        }
+        packs.push_back(std::move(p));
+      }
+  }
+
+  struct Item {   // a bit of an expression's value
+    uint32_t id, bit;
+    auto operator<=>(const Item&) const = default;
+  };
+  struct Leaf {   // where a bit comes from: a literal, or a bit of a variable
+    enum What : uint8_t { Zero, One, Register, Input, Constant, Packed, Net } what = Zero;
+    uint32_t which = 0, bit = 0;   // ref, constant or pack; Net: ref
+    auto operator<=>(const Leaf&) const = default;
+  };
+  struct Packing {   // the pack at work
+    uint32_t number = 0, w = 0, ops = 0;
+    Context where = InProcess;   // of the bits being followed: through a net the inputs are the settled ones
+    std::map<std::pair<int, std::vector<Item>>, LLVMValueRef> made;
+  } pk;
+  [[noreturn]] void fail(const char* why = "") { throw PackFail{pk.number, why}; }
+  LLVMValueRef onesOf(uint32_t w) const { return lane(ones(w)); }
+  LLVMValueRef wAnd(LLVMValueRef p, LLVMValueRef q, uint32_t w) {
+    if (p == q || q == onesOf(w) || p == lane(0)) return p;
+    if (p == onesOf(w) || q == lane(0)) return q;
+    ++pk.ops;
+    LLVMValueRef r = LLVMBuildAnd(B(), p, q, "");
+    factors[r] = {p, q};
+    return r;
+  }
+  LLVMValueRef wOr(LLVMValueRef p, LLVMValueRef q, uint32_t w) {
+    if (!p) return q;
+    if (p == q || q == lane(0) || p == onesOf(w)) return p;
+    if (p == lane(0) || q == onesOf(w)) return q;
+    if (opposite(p, q)) return onesOf(w);
+    if (auto f = factors.find(p), g = factors.find(q); f != factors.end() && g != factors.end() && f->second.first == g->second.first && opposite(f->second.second, g->second.second))
+      return f->second.first;
+    ++pk.ops;
+    return LLVMBuildOr(B(), p, q, "");
+  }
+  LLVMValueRef wNot(LLVMValueRef p, uint32_t w) {
+    if (p == lane(0)) return onesOf(w);
+    if (p == onesOf(w)) return lane(0);
+    if (auto it = inverse.find(p); it != inverse.end()) return it->second;
+    ++pk.ops;
+    LLVMValueRef r = LLVMBuildXor(B(), p, onesOf(w), "");
+    inverse[p] = r, inverse[r] = p;
+    return r;
+  }
+  LLVMValueRef spread(V bit, uint32_t w) {   // one bit in all w
+    if (bit.b) fail();
+    if (zero(bit.a)) return lane(0);
+    if (full(bit.a)) return onesOf(w);
+    ++pk.ops;
+    return LLVMBuildAnd(B(), LLVMBuildSExt(B(), toBool(bit.a), laneTy, ""), onesOf(w), "");
+  }
+  V exAs(uint32_t id, uint32_t w) {   // in the context of the bits being followed
+    Scope saved = scope;
+    scope = Scope{pk.where, nullptr};
+    V v = ex(id, w);
+    scope = saved;
+    return v;
+  }
+  // Follows a bit through selects, concatenations and nets to an operator (true: `it`) or to
+  // where it is stored (`leaf`).
+  bool follow(Item& it, Leaf& leaf, Context& where) {
+    for (int steps = 0;; ++steps) {
+      if (steps > 1000) fail("a loop");
+      const Expr& e = k.exprs[it.id];
+      if (it.bit >= e.width) fail("past the end");
+      if (const uint32_t* i = constantOf(it.id)) {
+        bool same = true;
+        const uint64_t first = c.consts[*i] >> it.bit & 1;
+        for (const Shape* s : lanes) same = same && (s->consts[*i] >> it.bit & 1) == first;
+        leaf = same ? Leaf{first ? Leaf::One : Leaf::Zero, 0, 0} : Leaf{Leaf::Constant, *i, it.bit};
+        return false;
+      }
+      uint32_t o = 0, elem = 0, bit = it.bit;
+      switch (e.op) {
+        case EOp::Read:
+        case EOp::ReadElem: {
+          if (!c.direct(it.id, o, elem)) return true;
+          if (d.cls[o] == Class::Local || elem >= k.objects[o].count) fail("a local");
+          const uint32_t r = refOf(o, elem);
+          if (d.cls[o] == Class::State) {
+            leaf = packOf[r].first != kNone32 ? Leaf{Leaf::Packed, packOf[r].first, packOf[r].second} : Leaf{Leaf::Register, r, bit};
+            return false;
+          }
+          if (d.cls[o] == Class::Ext) {
+            leaf = Leaf{Leaf::Input, r, bit};
+            return false;
+          }
+          where = InNet;
+          uint32_t from = kNone32;
+          for (uint32_t u : d.drivers[o])
+            if (c.drives(u, o, elem, bit, 1)) from = u;
+          if (from == kNone32) fail("undriven");
+          const Plan::Unit& un = k.plan.units[from];
+          if (un.proc) {
+            leaf = Leaf{Leaf::Net, r, bit};
+            return false;
+          }
+          const ContAssign& a = k.assigns[un.id];
+          uint32_t pos = k.lvals[a.lval].width;
+          for (uint32_t x1 : a.drivers) {
+            const Driver& dr = k.drivers[x1];
+            pos -= dr.width;
+            if (k.rep(dr.obj) != o || dr.elem != elem || bit < static_cast<uint32_t>(dr.lo) || bit >= static_cast<uint32_t>(dr.lo) + dr.width) continue;
+            it = Item{a.expr, bit - static_cast<uint32_t>(dr.lo) + pos};
+            break;
+          }
+          if (it.bit >= k.exprs[it.id].width) {
+            leaf = Leaf{};
+            return false;
+          }
+          continue;
+        }
+        case EOp::PartSel: {
+          const int64_t at = int64_t(static_cast<int32_t>(e.b)) + bit;
+          if (at < 0 || at >= int64_t(k.exprs[e.a].width)) fail();
+          it = Item{e.a, static_cast<uint32_t>(at)};
+          continue;
+        }
+        case EOp::BitSel: {
+          int64_t at;
+          if (!Design::constant(k, e.b, at) || variesIn(e.b)) return true;
+          at = at == INT64_MIN ? -1 : elab::dimAt(k.extra, e.c).offset(at);
+          if (at < 0 || at >= int64_t(k.exprs[e.a].width)) fail();
+          it = Item{e.a, static_cast<uint32_t>(at)};
+          continue;
+        }
+        case EOp::Concat: {
+          for (uint32_t i = k.extra[e.a]; i-- > 0;) {
+            const uint32_t p = k.extra[e.a + 1 + i], wp = k.exprs[p].width;
+            if (bit < wp) {
+              it = Item{p, bit};
+              break;
+            }
+            bit -= wp;
+          }
+          continue;
+        }
+        case EOp::Repl: it = Item{e.b, bit % k.exprs[e.b].width}; continue;
+        case EOp::Resize: {
+          const uint32_t from = k.exprs[e.a].width;
+          if (bit >= from && !e.isSigned()) {
+            leaf = Leaf{};
+            return false;
+          }
+          it = Item{e.a, std::min(bit, from - 1)};
+          continue;
+        }
+        default: return true;
+      }
+    }
+  }
+  LLVMValueRef source(const Leaf& l) {   // the element that holds the bit
+    V v;
+    switch (l.what) {
+      case Leaf::Packed: return packs[l.which].word;
+      case Leaf::Register: v = cur[l.which]; break;
+      case Leaf::Input: {
+        v = ext[pk.where][l.which];
+        if (pk.where == InProcess)
+          if (auto a = assumed.find(l.which); a != assumed.end()) v = lit(a->second, 0, 1);
+        break;
+      }
+      case Leaf::Net: {
+        const Ref& r = c.refs[l.which];
+        v = netBits(r.obj, r.elem, 0, k.objects[r.obj].width);
+        break;
+      }
+      default: fail();
+    }
+    if (v.b) fail();
+    return sized(v.a, v.w, std::max(v.w, 2u));
+  }
+  LLVMValueRef moved(LLVMValueRef v, int64_t by) {   // bits towards the top (by > 0) or the bottom
+    if (!by) return v;
+    ++pk.ops;
+    return by > 0 ? LLVMBuildShl(B(), v, lane(static_cast<uint64_t>(by)), "") : LLVMBuildLShr(B(), v, lane(static_cast<uint64_t>(-by)), "");
+  }
+  LLVMValueRef gatherBits(const std::vector<Leaf>& leaves) {
+    const uint32_t w = static_cast<uint32_t>(leaves.size());
+    uint64_t left = ones(w), setBits = 0;
+    LLVMValueRef r = lane(0);
+    for (uint32_t j = 0; j < w; ++j)
+      if (leaves[j].what <= Leaf::One) left &= ~(uint64_t(1) << j), setBits |= uint64_t(leaves[j].what == Leaf::One) << j;
+    if (setBits) r = lane(setBits);
+    for (uint32_t turns = 0; left; ++turns) {
+      if (turns > std::max(3u, w / 6)) fail("scattered bits");
+      std::map<std::tuple<uint8_t, uint32_t, int64_t, bool>, uint64_t> runs;   // (source, distance or bit, spread) -> bits
+      for (uint64_t m = left; m; m &= m - 1) {
+        const uint32_t j = static_cast<uint32_t>(std::countr_zero(m));
+        const Leaf& l = leaves[j];
+        runs[{l.what, l.which, int64_t(l.bit) - j, false}] |= uint64_t(1) << j;
+        runs[{l.what, l.which, l.bit, true}] |= uint64_t(1) << j;
+      }
+      auto best = runs.begin();
+      for (auto i = runs.begin(); i != runs.end(); ++i)
+        if (std::popcount(i->second & left) > std::popcount(best->second & left)) best = i;
+      const auto [what, which, at, all1] = best->first;
+      const uint64_t bits = best->second;
+      left &= ~bits;
+      LLVMValueRef v;
+      if (what == Leaf::Constant) {
+        if (all1) {
+          v = wAnd(spread(constPart(which, static_cast<uint32_t>(at), 1), w), lane(bits), w);
+        } else {   // the bits as they lie in the constant: cut once, for all lanes
+          const uint32_t lo = static_cast<uint32_t>(std::countr_zero(bits)), hi = 63 - static_cast<uint32_t>(std::countl_zero(bits));
+          V p = constPart(which, static_cast<uint32_t>(lo + at), hi - lo + 1);
+          v = wAnd(moved(sized(p.a, p.w, std::max(p.w, 2u)), lo), lane(bits), w);
+        }
+      } else {
+        LLVMValueRef src = source(Leaf{static_cast<Leaf::What>(what), which, 0});
+        if (all1) {
+          ++pk.ops;
+          LLVMValueRef one = LLVMBuildTrunc(B(), moved(src, -at), boolTy, "");
+          v = wAnd(LLVMBuildSExt(B(), one, laneTy, ""), lane(bits), w);
+        } else {
+          v = wAnd(moved(src, -at), lane(bits), 64);
+        }
+      }
+      r = wOr(r, v, w);
+    }
+    return r;
+  }
+  LLVMValueRef packed(std::vector<Item> items) {
+    const uint32_t w = static_cast<uint32_t>(items.size());
+    if (pk.ops > 6 * pk.w + 40) fail("too many operations");
+    note(std::max(w, 2u));
+    if (std::adjacent_find(items.begin(), items.end(), std::not_equal_to<>()) == items.end()) return spread(part(exAs(items[0].id, items[0].bit + 1), items[0].bit, 1), w);
+    auto key = std::make_pair(int(pk.where), items);
+    if (auto it = pk.made.find(key); it != pk.made.end()) return it->second;
+    // Each bit to its operator or its place; equal kinds side by side together.
+    const Context outer = pk.where;
+    std::vector<Leaf> leaves(w);
+    std::vector<int> kind(w);   // the operator, or -1: stored; + 1000 when behind a net
+    for (uint32_t j = 0; j < w; ++j) {
+      Context at = outer;
+      kind[j] = follow(items[j], leaves[j], at) ? static_cast<int>(k.exprs[items[j].id].op) : -1;
+      if (kind[j] >= 0 || leaves[j].what == Leaf::Input) kind[j] += at != outer ? 1000 : 0;
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    for (uint32_t j = 0; j < w;) {
+      uint32_t e = j;
+      while (e < w && (kind[e] == kind[j] || (kind[j] == -1 && leaves[e].what <= Leaf::One && kind[e] == -1))) ++e;
+      runs.emplace_back(j, e), j = e;
+    }
+    if (runs.size() > std::max<size_t>(3, w / 6)) fail("unlike bits");
+    LLVMValueRef r = lane(0);
+    for (auto [from, to] : runs) {
+      const uint32_t n1 = to - from;
+      std::vector<Item> sub(items.begin() + from, items.begin() + to);
+      if (kind[from] >= 1000 - 1) pk.where = InNet;
+      LLVMValueRef v;
+      if (kind[from] % 1000 == 999 || kind[from] == -1) {
+        v = gatherBits(std::vector<Leaf>(leaves.begin() + from, leaves.begin() + to));
+      } else if (std::adjacent_find(sub.begin(), sub.end(), std::not_equal_to<>()) == sub.end() && n1 > 1) {
+        v = spread(part(exAs(sub[0].id, sub[0].bit + 1), sub[0].bit, 1), n1);
+      } else if (n1 == 1) {
+        V one = part(exAs(sub[0].id, sub[0].bit + 1), sub[0].bit, 1);
+        if (one.b) fail();
+        v = sized(one.a, 1, 2);
+      } else {
+        v = operation(static_cast<EOp>(kind[from] % 1000), sub);
+      }
+      pk.where = outer;
+      r = wOr(r, moved(v, from), w);
+    }
+    return pk.made[key] = r;
+  }
+  LLVMValueRef operation(EOp op, const std::vector<Item>& items) {
+    const uint32_t w = static_cast<uint32_t>(items.size());
+    auto side = [&](int which, bool bitZero) {
+      std::vector<Item> r;
+      for (const Item& i : items) {
+        const Expr& e = k.exprs[i.id];
+        const uint32_t child = which == 0 ? e.a : which == 1 ? e.b : e.c;
+        if (bitZero && (i.bit != 0 || k.exprs[child].width != 1)) fail("a wide operand");
+        r.push_back(Item{child, bitZero ? 0 : i.bit});
+      }
+      return packed(std::move(r));
+    };
+    switch (op) {
+      case EOp::BitAnd: return wAnd(side(0, false), side(1, false), w);
+      case EOp::BitOr: return wOr(side(0, false), side(1, false), w);
+      case EOp::BitXor: case EOp::BitXnor: {
+        LLVMValueRef p = side(0, false), q = side(1, false);
+        ++pk.ops;
+        LLVMValueRef r = p == lane(0) ? q : q == lane(0) ? p : p == onesOf(w) ? wNot(q, w) : q == onesOf(w) ? wNot(p, w) : LLVMBuildXor(B(), p, q, "");
+        return op == EOp::BitXnor ? wNot(r, w) : r;
+      }
+      case EOp::BitNot: return wNot(side(0, false), w);
+      case EOp::LogNot: return wNot(side(0, true), w);
+      case EOp::LogAnd: return wAnd(side(0, true), side(1, true), w);
+      case EOp::LogOr: return wOr(side(0, true), side(1, true), w);
+      case EOp::Cond: {
+        for (const Item& i : items)
+          if (k.exprs[k.exprs[i.id].a].width != 1) fail();
+        std::vector<Item> cs;
+        for (const Item& i : items) cs.push_back(Item{k.exprs[i.id].a, 0});
+        LLVMValueRef m = packed(std::move(cs));
+        if (m == onesOf(w)) return side(1, false);
+        if (m == lane(0)) return side(2, false);
+        LLVMValueRef t = side(1, false), f = side(2, false);
+        return wOr(wAnd(t, m, w), wAnd(f, wNot(m, w), w), w);
+      }
+      default: fail("an operator");
+    }
+  }
+  // The processes of a pack, all at once: masks and values have a bit for each.
+  LLVMValueRef packedCycle(uint32_t number, LLVMValueRef entry) {
+    Pack& p = packs[number];
+    pk = Packing{};
+    pk.number = number;
+    const uint32_t w = pk.w = static_cast<uint32_t>(p.refs.size());
+    note(w);
+    std::vector<const Code*> codes;
+    for (uint32_t i : p.procs) codes.push_back(&d.codeOf(c.procs[i].first));
+    const Code& code = *codes[0];
+    auto items = [&](size_t pc) {
+      std::vector<Item> r;
+      for (const Code* x1 : codes) r.push_back(Item{x1->ins[pc].b, 0});
+      return r;
+    };
+    LLVMValueRef next = p.word;
+    std::vector<std::vector<LLVMValueRef>> m(code.ins.size());
+    m[1].push_back(entry);
+    for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc) {
+      LLVMValueRef mk = nullptr;
+      for (size_t i = m[pc].size(); i-- > 0;) mk = wOr(mk, m[pc][i], w);
+      if (!mk || mk == lane(0)) continue;
+      const Instr& in = code.ins[pc];
+      auto go = [&](uint32_t to, LLVMValueRef who) {
+        if (who != lane(0)) m[to].push_back(who);
+      };
+      switch (in.op) {
+        case SOp::AssignNB: {
+          LLVMValueRef v = packed(items(pc));
+          next = mk == onesOf(w) ? v : wOr(wAnd(v, mk, w), wAnd(next, wNot(mk, w), w), w);
+          go(pc + 1, mk);
+          break;
+        }
+        case SOp::Jump: go(in.a, mk); break;
+        case SOp::JumpIfNot: {
+          for (const Item& i : items(pc)) countCondition(i.id);
+          const std::vector<Item> cond = items(pc);
+          LLVMValueRef yes;
+          bool same = true, single = true;
+          for (const Item& i : cond) same = same && i == cond[0], single = single && k.exprs[i.id].width == 1;
+          if (same && !single) {
+            LLVMValueRef one, z;
+            V v = exAs(cond[0].id, k.exprs[cond[0].id].width);
+            truth(v, one, z);
+            yes = spread(V{one, v.b, 1}, w);
+          } else if (single) {
+            yes = packed(cond);
+          } else {
+            fail();
+          }
+          go(pc + 1, wAnd(mk, yes, w)), go(in.a, wAnd(mk, wNot(yes, w), w));
+          break;
+        }
+        case SOp::ScopeEnter: case SOp::ScopeLeave: go(pc + 1, mk); break;
+        default: fail();
+      }
+    }
+    return next;
+  }
+
   // One cycle: the values after it in `w`. Returns the lanes that must not do it (null: none can).
   LLVMValueRef cycle(LLVMValueRef fired, Writes& w) {
     nets.clear(), evaluated.clear(), evaluating.clear(), inverse.clear(), factors.clear();
     forced = nullptr;
-    for (auto& [pi, g] : c.procs) {
+    packNext.assign(packs.size(), nullptr);
+    for (uint32_t i = 0; i < packs.size(); ++i) {
+      LLVMValueRef entry = onesOf(static_cast<uint32_t>(packs[i].refs.size()));
+      if (std::popcount(c.groups) > 1) {
+        LLVMValueRef bit = LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(packs[i].group), ""), x.i1, "");
+        entry = LLVMBuildSelect(B(), bit, entry, lane(0), "");
+      }
+      packNext[i] = packedCycle(i, entry);
+    }
+    for (uint32_t i = 0; i < c.procs.size(); ++i) {
+      if (packedProc[i]) continue;
+      auto& [pi, g] = c.procs[i];
       LLVMValueRef entry = all();
       if (std::popcount(c.groups) > 1) {
         LLVMValueRef bit = LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(g), ""), x.i1, "");
@@ -1480,11 +1922,15 @@ struct Emitter {
       const Ref& ref = c.refs[r];
       if (d.cls[ref.obj] != Class::State) continue;
       const Object& o = k.objects[ref.obj];
-      if (ref.elem == kNone32 && !small(ref.obj)) continue;
+      if ((ref.elem == kNone32 && !small(ref.obj)) || packOf[r].first != kNone32) continue;
       const uint32_t rowsN = ref.elem == kNone32 ? o.count : 1;
       regField[r] = add(vd_field::Reg, o.width, 1, r, 0);
       for (uint32_t i = 1; i < rowsN; ++i) add(vd_field::Reg, o.width, 1, r, i);
       laneRegs += o.width > 1 ? rowsN : 0;
+    }
+    for (uint32_t i = 0; i < packs.size(); ++i) {
+      add(vd_field::Bits, static_cast<uint32_t>(packs[i].refs.size()), 1, i, 0);
+      ++laneRegs;
     }
     for (auto& [part, v] : constants) {
       add(vd_field::Const, part[2], 1, kNone32, 0);
@@ -1589,7 +2035,7 @@ struct Emitter {
     std::vector<V> start(fields.size());
     for (size_t i = 0; i < fields.size(); ++i) {
       const Field& f = fields[i];
-      if (f.kind == vd_field::Reg) start[i] = loadField(f, tile);
+      if (f.kind == vd_field::Reg || f.kind == vd_field::Bits) start[i] = loadField(f, tile);
       if (f.kind == vd_field::Const) constants[f.constant] = loadField(f, tile);
       if (f.kind == vd_field::ExtRun) ext[0][f.ref] = loadField(f, tile);
       if (f.kind == vd_field::ExtNet) ext[1][f.ref] = loadField(f, tile);
@@ -1602,12 +2048,18 @@ struct Emitter {
     rows.clear();
     for (size_t i = 0; i < fields.size(); ++i) {
       const Field& f = fields[i];
+      if (f.kind == vd_field::Bits) packs[f.ref].word = phis[i] = LLVMBuildPhi(B(), laneTy, "");
       if (f.kind != vd_field::Reg) continue;
       phis[i] = LLVMBuildPhi(B(), typeOf(f.width), "");
       V v{phis[i], nullptr, f.width};
       if (c.refs[f.ref].elem == kNone32) rows[{f.ref, f.row}] = v;
       else cur[f.ref] = v;
     }
+    for (uint32_t r = 0; r < c.refs.size(); ++r)
+      if (packOf[r].first != kNone32) {
+        const Pack& p = packs[packOf[r].first];
+        cur[r] = part(V{p.word, nullptr, static_cast<uint32_t>(p.refs.size())}, packOf[r].second, 1);
+      }
     Writes w;
     LLVMValueRef stop = cycle(fired, w);
     mayStop = mayStop || stop;
@@ -1640,9 +2092,14 @@ struct Emitter {
     std::vector<LLVMValueRef> next(fields.size(), nullptr);
     for (size_t i = 0; i < fields.size(); ++i) {
       const Field& f = fields[i];
-      if (f.kind != vd_field::Reg) continue;
-      auto it = w.regs.find({f.ref, c.refs[f.ref].elem == kNone32 ? f.row : kNoRow});
-      next[i] = it != w.regs.end() ? it->second.a : phis[i];
+      if (f.kind == vd_field::Bits) {
+        next[i] = packNext[f.ref];
+      } else if (f.kind == vd_field::Reg) {
+        auto it = w.regs.find({f.ref, c.refs[f.ref].elem == kNone32 ? f.row : kNoRow});
+        next[i] = it != w.regs.end() ? it->second.a : phis[i];
+      } else {
+        continue;
+      }
       LLVMAddIncoming(phis[i], &start[i].a, &head, 1);
       if (mode == Run) LLVMAddIncoming(phis[i], &next[i], &latch, 1);
     }
@@ -1667,13 +2124,24 @@ struct Emitter {
   // A trial run of the generator finds the widest value: the element type of the real one.
   void measure() {
     setLanes(1, 64);
-    constants.clear();
-    layout();
-    measuring = true;
-    widest = 1;
-    conditions.clear();
-    LLVMValueRef fn = function("vd_measure", Run, true, kNone32);
-    LLVMDeleteFunction(fn);
+    for (;;) {
+      findPacks();
+      constants.clear();
+      layout();
+      measuring = true;
+      widest = 1;
+      conditions.clear();
+      try {
+        function("vd_measure", Run, true, kNone32);
+      } catch (const PackFail& f) {
+        noPack.insert(packs[f.pack].refs[0]);
+        if (std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital: %zu one-bit registers not packed: %s\n", packs[f.pack].refs.size(), f.why);
+        LLVMDeleteFunction(making);
+        continue;
+      }
+      break;
+    }
+    LLVMDeleteFunction(making);
     mayStop = measuring = false;
     const unsigned t = widest == 1 ? 8 : widest <= 8 ? 8 : widest <= 16 ? 16 : widest <= 32 ? 32 : 64;
     bool memories = false;
@@ -1786,6 +2254,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
           check = e.function(name + "_check", Emitter::Check, false, split);
           if (memories) checkU = e.function(name + "_check_unknown", Emitter::Check, true, split);
         }
+      } catch (const Emitter::PackFail&) {   // (the trial run finds it: not expected)
+        throw Refuse{"a word of registers the trial run accepted"};
       } catch (const Refuse& r) {   // found by the trial run (Emitter::measure), so nothing refers to the function
         LLVMDeleteFunction(e.making);
         for (const Shape* s : kinds[i]) {
@@ -1805,13 +2275,17 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
             consts.push_back(x.ci64(s->consts[f.constant[0]] >> f.constant[1] & ones(f.constant[2])));
             continue;
           }
+          if (f.kind == vd_field::Bits) {
+            for (uint32_t b : e.packs[f.ref].refs) slots.push_back(k.objRt[s->refs[b].obj].slot + s->refs[b].elem), objs.push_back(s->refs[b].obj);
+            continue;
+          }
           const Ref& r = s->refs[f.ref];
           slots.push_back(k.objRt[r.obj].slot + (r.elem == kNone32 ? f.row : r.elem));
           objs.push_back(r.obj);
           if (f.kind == vd_field::Reg && r.elem != kNone32) where[r] = {number, static_cast<uint32_t>(fs.size()), l};
         }
         const uint32_t kind = f.kind == vd_field::Memory && d.rom[kinds[i][0]->refs[f.ref].obj] ? uint32_t(vd_field::Rom) : f.kind;
-        LLVMValueRef v[] = {x.ci32(kind), x.ci32(f.offset), x.ci32(f.bytes), x.ci32(f.width), x.ci32(f.depth), u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"),
+        LLVMValueRef v[] = {x.ci32(kind), x.ci32(f.offset), x.ci32(f.bytes), x.ci32(f.width), x.ci32(f.kind == vd_field::Bits ? f.width : f.depth), u32Table(x, slots, ".slots"), u32Table(x, objs, ".objs"),
                             consts.empty() ? null : x.privateConstant(LLVMConstArray2(x.i64, consts.data(), consts.size()), ".consts")};
         fs.push_back(LLVMConstStructInContext(x.c, v, 8, 0));
       }

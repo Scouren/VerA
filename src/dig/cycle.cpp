@@ -106,7 +106,12 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
     const vd_uniform& u = program->uniforms[n];
     if ((u.net != 0) != net) continue;
     const LogicVec& v = vals[u.slot];
-    if (v.b()[0] || (compare && cycle.uniforms[n] != v.a()[0])) return false;
+    if (v.b()[0]) return false;
+    if (cycle.uniforms[n] == v.a()[0]) continue;
+    if (compare) return false;
+    // Another component's cycle is still to come, with the value as it was when its group ran.
+    for (uint32_t o = 0; o < program->numComponents; ++o)
+      if (const vd_component& other = program->components[o]; o != i && cycle.comps[o].pending && std::find(other.uniforms, other.uniforms + other.numUniforms, n) != other.uniforms + other.numUniforms) return false;
     cycle.uniforms[n] = v.a()[0];
   }
   for (uint32_t k = 0; k < c.numFields; ++k) {

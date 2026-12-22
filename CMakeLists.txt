@@ -277,6 +277,11 @@ if(VAMS_RUNTIME_LTO AND NOT VAMS_SANITIZE AND NOT CMAKE_VERSION VERSION_LESS 3.2
     set(VAMS_LTO_MAJOR "${CMAKE_MATCH_1}")
     get_filename_component(VAMS_LTO_BIN ${VAMS_LTO_CLANG} REALPATH)
     get_filename_component(VAMS_LTO_BIN ${VAMS_LTO_BIN} DIRECTORY)
+    if(NOT "${VAMS_LTO_TOOLS_MAJOR}" STREQUAL "${VAMS_LTO_MAJOR}")   # another clang than last time: its own tools, an older one cannot read its bitcode
+      unset(VAMS_LTO_AR CACHE)
+      unset(VAMS_LTO_NM CACHE)
+      set(VAMS_LTO_TOOLS_MAJOR "${VAMS_LTO_MAJOR}" CACHE INTERNAL "the version VAMS_LTO_AR and VAMS_LTO_NM were looked for")
+    endif()
     find_program(VAMS_LTO_AR NAMES llvm-ar llvm-ar-${VAMS_LTO_MAJOR} HINTS ${VAMS_LTO_BIN})   # it indexes bitcode members
     find_program(VAMS_LTO_NM NAMES llvm-nm llvm-nm-${VAMS_LTO_MAJOR} HINTS ${VAMS_LTO_BIN})
     if(VAMS_LTO_MAJOR AND VAMS_LTO_AR AND VAMS_LTO_NM)

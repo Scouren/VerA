@@ -60,6 +60,14 @@ TEST(exit_codes) {
   CHECK(err.find("VA1001") != std::string::npos);
 }
 
+TEST(an_output_that_cannot_be_written_is_an_error) {
+  std::string err;
+  CHECK_EQ(run({"--emit=rtlil", "-o", "/no/such/directory/m.il", "m.v"}, "module m(input a, output y); assign y = a; endmodule\n", nullptr, &err), 2);
+  CHECK(err.find("cannot write") != std::string::npos);
+  if (std::filesystem::exists("/dev/full"))   // opens, and refuses what is written to it
+    CHECK_EQ(run({"--emit=rtlil", "-o", "/dev/full", "m.v"}, "module m(input a, output y); assign y = a; endmodule\n"), 2);
+}
+
 TEST(explain_and_help) {
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--explain", "VA0310"}), out, err), 0);

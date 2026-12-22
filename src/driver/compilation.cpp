@@ -816,11 +816,12 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     if (options.time) err += std::format("link     {:>9.3f} ms   -> {}\n", nowMs() - linkStart, output);
   } else if (!options.output.empty() && !failed) {
     std::ofstream file(options.output, std::ios::binary);
+    file << emitted;
+    file.close();   // a full disk shows here
     if (!file) {
       err += "vamsc: cannot write `" + options.output + "`\n";
       return 2;
     }
-    file << emitted;
   } else {
     out += emitted;
   }

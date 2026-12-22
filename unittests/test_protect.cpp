@@ -122,6 +122,8 @@ TEST(protect_key_ring) {
   CHECK(t.addOption("x:y=00112233445566770011223344556677").has_value());   // 16 bytes: 3des
   CHECK(!t.setIv("1234").has_value());
   CHECK(!t.loadText("{\"keys\": [").has_value());
+  CHECK(!t.loadText("{\"keys\": \"\\uZZZZ\"}").has_value());   // no hex digits: an error, not an exception
+  CHECK(!t.loadText("{\"keys\": \"\\u12").has_value());
   CHECK(!t.loadText("bogus line\n").has_value());
 }
 

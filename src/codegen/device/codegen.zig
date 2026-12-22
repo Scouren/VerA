@@ -170,6 +170,7 @@ test {
     _ = kernel;
     _ = @import("kernel/graph.zig");
     _ = @import("kernel/shape.zig");
+    _ = @import("kernel/guards.zig");
     _ = @import("kernel/partials.zig");
     _ = @import("kernel/limits.zig");
     _ = @import("kernel/trace.zig");

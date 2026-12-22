@@ -31,6 +31,7 @@ serves; without, it serves every card with these flags.
 | `reference`, `floating` | the unknown whose row and column are not computed: minus the sum of the others' over `floating`, one bit per unknown |
 | `currents`, `charges` | the unknowns whose current and charge are computed |
 | `conductances`, `capacitances` | the partials computed, row and column |
+| `sites` | the device's charge sites computed one by one, by position |
 | `latches` | the `Instance` fields an element holds between accepted points |
 | `constant_count`, `setup(model, k)` | the card's table, and the program that fills it and answers whether the kernel is this card's |
 | `limits` | whether `Kernel` has `limit` |
@@ -41,11 +42,15 @@ columns `in` and writes them to `out`.
 
 | Body | Inputs | Outputs |
 |---|---|---|
-| `transient` | unknowns, `$mfactor`, latches | currents, conductances, charges, capacitances |
+| `transient` | unknowns, `$mfactor`, latches | currents, conductances, charges, capacitances, the sites' charges |
 | `static` | the same | currents, conductances |
-| `values` | the same | currents, charges |
+| `values` | the same | currents, charges, the sites' charges |
 | `accept` | the same | the latches the point leaves once accepted |
 | `limit` | the iterate, the previous point | the point to evaluate at (`$limit`) |
+
+`charges` are the unknowns' sums, which a host assembles. `sites` are the
+device's own charges, scaled alike: a host that bounds the truncation error
+of each charge, as SPICE does, cannot recover them from the sums.
 
 Noise, the cold start and operating-point variables stay with the device.
 

@@ -1,0 +1,23 @@
+# instructions of compiled digital programs, written by tools/digital_speed.py --write-baseline
+start lfsr:512 17372981
+cycles lfsr:512 1856000
+start cpu:1 2510802
+cycles cpu:1 233169
+start cpu:16 4698451
+cycles cpu:16 2472000
+start fifo:16 4952425
+cycles fifo:16 3559905
+start gates:16 22437397
+cycles gates:16 320000
+start small:16 28979372
+cycles small:16 106000
+start soc:1 3590328
+cycles soc:1 2707775
+start obs-lfsr:512 17386141
+cycles obs-lfsr:512 5002252
+start obs-cpu:1 2522517
+cycles obs-cpu:1 491169
+start obs-gates:16 22453004
+cycles obs-gates:16 3804272
+start drv-cpu:16 4735293
+cycles drv-cpu:16 9968483

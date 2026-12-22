@@ -1629,6 +1629,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     }
     std::set<uint32_t> captured;
     std::vector<uint32_t> members;
+    bool lost = false;   // a component that leads to a watched variable was refused by the generator
     std::map<Ref, std::array<uint32_t, 3>> where;   // register -> component, field, lane
     Uniforms uniforms;
     std::vector<LLVMValueRef> comps;
@@ -1655,7 +1656,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         for (const Shape* s : kinds[i]) {
           refused[r.why] += static_cast<uint32_t>(s->procs.size());
           for (auto& [pi, g] : s->procs)
-            for (const Ref& l : d.leadsOf(pi)) (void)l, leadsRefused = true;
+            lost = lost || !d.leadsOf(pi).empty();
         }
         continue;
       }
@@ -1699,6 +1700,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       for (const Ref& r : leads[i])
         if (auto it = where.find(r); it != where.end()) leadTable.insert(leadTable.end(), it->second.begin(), it->second.end());
     if (comps.empty()) throw Refuse{""};
+    if (lost && !leadTable.empty()) throw Refuse{"another component's order of assignments"};
     std::vector<LLVMValueRef> us;
     for (auto& u : uniforms.list) {
       LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3])};

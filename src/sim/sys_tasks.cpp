@@ -3,6 +3,7 @@
 // random sequence, what it asks of the simulator.
 #include <algorithm>
 #include <cctype>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <span>
@@ -238,6 +239,22 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->failure.clear();
 }
 
+void vams_ctx_quiet(vams_ctx* ctx, const vams_step* step, double bound) {
+  auto untouched = [](const vams_files& f) { return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.foreignClosing.empty() && f.monitors.empty(); };
+  const bool clean = ctx->text.empty() && ctx->strobeText.empty() && ctx->debugText.empty() && ctx->messages.empty() && ctx->fatalText.empty() && ctx->failure.empty() &&
+                     untouched(ctx->files) && untouched(ctx->filesAccepted);
+  if (!clean) {
+    vams_ctx_begin(ctx, step);
+  } else {   // the same without a look at anything that owns memory
+    ctx->step = *step;
+    ctx->initialStop = ctx->initialError = false;
+    ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
+    ctx->fatalCode = 1;
+    ctx->errors = 0;
+  }
+  ctx->boundStep = bound;
+}
+
 void vams_ctx_end(vams_ctx* ctx) {
   // LRM 9.7.1, 9.7.3: after $finish, $stop, $fatal or $error in an analog initial block no
   // simulation follows: the analog block's strobes of this evaluation are dropped, and an
@@ -274,17 +291,40 @@ void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell
 }
 void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) { ctx->reportAt = view(at); }
 void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) { ctx->analysisName = view(name); }
+int vams_ctx_get_simparam(const vams_ctx* ctx, const char* name, double* value) {
+  for (const auto& [key, v] : ctx->simparams)
+    if (key == name) return *value = v, 1;
+  return 0;
+}
+uint64_t vams_ctx_simparams_id(const vams_ctx* ctx) { return ctx->simparamsId; }
+static void identify(vams_ctx* ctx) {
+  uint64_t h = 0x9e3779b97f4a7c15ull;
+  auto mix = [&](uint64_t v) {   // the finaliser of splitmix64
+    h = (h ^ v) + 0x9e3779b97f4a7c15ull;
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
+    h ^= h >> 31;
+  };
+  for (const auto& [key, v] : ctx->simparams) {
+    mix(key.size());
+    for (char c : key) mix(static_cast<unsigned char>(c));
+    mix(std::bit_cast<uint64_t>(v));
+  }
+  ctx->simparamsId = ctx->simparams.empty() ? 0 : h;
+}
 void vams_ctx_clear_simparams(vams_ctx* ctx) {
   ctx->simparams.clear();
+  ctx->simparamsId = 0;
   ctx->simparamStrings.clear();
 }
 void vams_ctx_set_simparam(vams_ctx* ctx, vams_str name, double value) {
   for (auto& [key, v] : ctx->simparams)
     if (key == view(name)) {
       v = value;
-      return;
+      return identify(ctx);
     }
   ctx->simparams.emplace_back(std::string(view(name)), value);
+  identify(ctx);
 }
 void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value) {
   for (auto& [key, v] : ctx->simparamStrings)

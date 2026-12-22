@@ -64,8 +64,9 @@
  * layout and the stride rule of eval_batch (below): element k of instance i of every
  * array, RES, CHG, JR, JQ, prev and next included, is X[k * stride + i]. It returns the
  * OR of the instances' statuses. With VAMS_NODES_ONE_BY_ONE it evaluates one instance
- * after the other (the module has control flow that if-conversion could not remove,
- * memory or branch flows), otherwise one per SIMD lane.
+ * after the other (the module has operators with a history, strings, files or random
+ * numbers, or is a flattened circuit), otherwise one per SIMD lane; env is then an array
+ * of n vams_env, and every instance finds in its own what eval_nodes would have left there.
  *
  * Point form (eval_point): one evaluation of one instance with the meaning the
  * reference interpreter gives it (`vamsc --run`), for a runner that integrates in time

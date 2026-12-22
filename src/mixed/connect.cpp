@@ -763,11 +763,15 @@ void insertConnectModules(Compilation& c) {
         if (c.ast.kind(NodeId(x)) == NodeKind::Ident) names.insert(ins.text(c.ast.mainToken(NodeId(x))));
         c.ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
       };
-      for (uint32_t ch : c.ast.list(NodeId(n))) {
+      std::function<void(uint32_t)> item = [&](uint32_t ch) {
+        if (!ch) return;
         uint32_t u = ins.unwrap(ch);
         NodeKind k = c.ast.kind(NodeId(u));
         if (k == NodeKind::InitialBlock || k == NodeKind::AlwaysBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup) collect(u);
-      }
+        else if (k == NodeKind::GenerateRegion || k == NodeKind::GenIf || k == NodeKind::GenFor || k == NodeKind::GenCase || k == NodeKind::GenBlock || k == NodeKind::CaseItem || k == NodeKind::CaseDefault)
+          c.ast.forEachChild(NodeId(u), [&](NodeId in) { item(in.v); });
+      };
+      for (uint32_t ch : c.ast.list(NodeId(n))) item(ch);
     }
     for (auto& [obj, sg] : ins.segs) {
       if (sg.declared) continue;
@@ -995,7 +999,7 @@ void insertConnectModules(Compilation& c) {
   // ... of a scalar net on an array of instances: the net of each element, from the left bound
   // (empty: the element keeps the original net).
   std::map<uint32_t, std::vector<std::string>> elementRepl;
-  bool unsupported = false;
+  bool unsupported = false, anyInBlock = false;
   auto defNodeOf = [&](uint32_t scope) -> uint32_t {
     while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
     return scope == kNone32 ? 0 : d.scopes[scope].defNode;
@@ -1011,29 +1015,58 @@ void insertConnectModules(Compilation& c) {
     return it == origModule.end() ? 0 : it->second;
   };
   std::set<std::pair<uint32_t, std::string>> declared;   // (module, name)
+  // A net a generate block declares: what goes with it stands behind its declaration (an
+  // implicit net's: before the first instance on it). The token it goes before, kNone32: none.
+  std::set<std::pair<uint32_t, std::string>> inBlocks;   // (that token, name)
+  auto blockPlace = [&](uint32_t obj) -> uint32_t {
+    const elab::Decl& o = d.objects[obj];
+    if (!o.implicit) {
+      uint32_t t = o.declTok < origin.size() ? origin[o.declTok] : kNone32;
+      while (t != kNone32 && t + 1 < c.tokens.size() && c.tokens.kind(t) != TK::Semi) ++t;
+      return t == kNone32 ? t : t + 1;
+    }
+    uint32_t first = kNone32;
+    for (size_t ei : ins.lowerOf[obj])
+      if (ins.edges[ei].stmt) first = std::min(first, origin[a1.firstToken(NodeId(ins.edges[ei].stmt))]);
+    return first != kNone32 && first > 0 && (c.tokens.kind(first - 1) == TK::Semi || c.tokens.kind(first - 1) == TK::KwBegin || c.tokens.kind(first - 1) == TK::Identifier || c.tokens.kind(first - 1) == TK::KwEnd) ? first : kNone32;
+  };
   for (auto& [obj, s] : ins.segs) {
     if (!s.resolved) continue;
     const elab::Decl& o = d.objects[obj];
     uint32_t mod = origOf(defNodeOf(o.scope));
     if (!mod) continue;
     std::string name(el.symText(o.name));
+    if (d.scopes[o.scope].kind != elab::ScopeKind::Module) {
+      const uint32_t at = s.disc == "$discrete" ? kNone32 : blockPlace(obj);
+      if (at != kNone32 && inBlocks.insert({at, name}).second) rw.insertBefore(at, lexAll(ins.spell(s.disc) + " " + name + ";"));
+      continue;
+    }
     if (s.disc == "$discrete" || !declared.insert({mod, name}).second) continue;
     append(byModule[mod].decls, lexAll(ins.spell(s.disc) + " " + name + ";"));
   }
   for (const Insert& in : inserts) {
-    if (d.scopes[in.parentScope].kind != elab::ScopeKind::Module) {
-      unsupported = true;   // EXTEND: an instance inside a generate block
-      continue;
-    }
-    uint32_t mod = origOf(d.scopes[in.parentScope].defNode);
-    if (!mod) continue;
     std::string net = in.name + "$n";
     std::string sig(el.symText(d.objects[in.upper].name));
-    if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
-    ModEdits& me = byModule[mod];
     const uint32_t w = d.objects[in.upper].width;   // a vector: a connect module per bit
-    append(me.decls, lowNet(in.lowDisc, w, net));
-    append(me.items, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+    if (d.scopes[in.parentScope].kind != elab::ScopeKind::Module) {   // a net of a generate block: beside it
+      const uint32_t at = blockPlace(in.upper);
+      if (at == kNone32) {
+        unsupported = true;
+        continue;
+      }
+      if (!inBlocks.insert({at, in.name}).second) continue;   // another iteration or instance made it already
+      std::vector<Rewriter::Tok> with = lowNet(in.lowDisc, w, net);
+      append(with, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+      rw.insertBefore(at, with);
+      anyInBlock = true;
+    } else {
+      uint32_t mod = origOf(d.scopes[in.parentScope].defNode);
+      if (!mod) continue;
+      if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
+      ModEdits& me = byModule[mod];
+      append(me.decls, lowNet(in.lowDisc, w, net));
+      append(me.items, connectInstance(*in.rule, in.name, w, in.lowDisc, net, lexAll(sig)));
+    }
     for (size_t ei : in.edges) {
       uint32_t tok = origin[a1.mainToken(NodeId(ins.edges[ei].actual))];
       if (tok == kNone32) continue;
@@ -1053,7 +1086,7 @@ void insertConnectModules(Compilation& c) {
     if (one) actualRepl[it->first] = it->second[0];
     it = one ? elementRepl.erase(it) : std::next(it);
   }
-  if (byModule.empty() && actualRepl.empty() && elementRepl.empty() && partInserts.empty()) return;
+  if (byModule.empty() && !anyInBlock && inBlocks.empty() && actualRepl.empty() && elementRepl.empty() && partInserts.empty()) return;
 
   // ---- the rewrite ----
   for (auto& [mod, me] : byModule) {

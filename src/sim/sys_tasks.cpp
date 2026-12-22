@@ -210,6 +210,8 @@ vams_ctx* vams_ctx_new(void) { return new vams_ctx(); }
 void vams_ctx_free(vams_ctx* ctx) { delete ctx; }
 
 void vams_ctx_reset(vams_ctx* ctx) {
+  // A "w" whose emptied file never reached the disk (an evaluation before the run) has not happened.
+  for (const std::string& path : ctx->filesAccepted.dirty) std::erase(ctx->truncatedInRun, path);
   ctx->filesAccepted = vams_files{};
   ctx->files = vams_files{};
   ctx->scanned.clear();

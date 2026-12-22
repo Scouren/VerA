@@ -2758,8 +2758,11 @@ class Analyzer {
           a = arrayValue(an, c);
         }
         if (!a.ok) return errorExpr(n);
-        if (a.shape.size() != 1) {
-          tableError(an, "a data array has one dimension");
+        // One two-dimensional array (LRM 9.21) holds what a file does: a row per point, its columns
+        // the independent and then the dependent variables.
+        const bool whole = a.shape.size() == 2 && M == 0 && (next + 1 == args.size() || !isArrayArg(NodeId(args[next + 1])));
+        if (a.shape.size() != 1 && !whole) {
+          tableError(an, "a data array has one dimension, or two if it is the only one");
           return errorExpr(n);
         }
         for (HExprId e : a.elems)
@@ -2767,10 +2770,13 @@ class Analyzer {
             tableError(an, "a data array holds numbers");
             return errorExpr(n);
           }
-        source.push_back(intImm(static_cast<int32_t>(a.elems.size()), n));
-        for (HExprId e : a.elems) source.push_back(toReal(e));
-        lengths.push_back(a.elems.size());
-        ++M;
+        const size_t columns = whole ? a.shape[1] : 1, rows = a.elems.size() / columns;
+        for (size_t col = 0; col < columns; ++col) {
+          source.push_back(intImm(static_cast<int32_t>(rows), n));
+          for (size_t row = 0; row < rows; ++row) source.push_back(toReal(a.elems[row * columns + col]));
+          lengths.push_back(rows);
+          ++M;
+        }
       }
       for (size_t k = 1; k < lengths.size(); ++k)
         if (lengths[k] != lengths[0]) {

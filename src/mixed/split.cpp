@@ -1369,6 +1369,13 @@ struct Splitter {
       if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right);
     return false;
   }
+  // A vector, an integer or a time whose bits an index can name, with its bounds.
+  bool isWord(const DeclInfo& d, int64_t& left, int64_t& right) const {
+    if (declRange(d, left, right)) return true;
+    if (d.kind != DeclInfo::Var || (d.type != TK::KwInteger && d.type != TK::KwTime)) return false;
+    left = d.type == TK::KwTime ? 63 : 31, right = 0;
+    return true;
+  }
   // The bits of a net or a reg; 0: not known here, or a variable of 32 bits or more.
   int64_t declWidth(const DeclInfo& d) const {
     if (d.array || isWreal(d) || (d.kind == DeclInfo::Var && d.type != TK::KwReg)) return 0;
@@ -1741,25 +1748,38 @@ struct Splitter {
           rw.replace(exprStart(n), exprEnd(n), known(rw, withWidth(rw, cell, (a > b ? a - b : b - a) + 1), xz));
           return;
         }
-        if (d && discreteRead(*d) && !d->array) {   // bits of the cell itself
-          e.inputs.insert(readName(mainTok(lhs(n))));
-          rw.replace(mainTok(lhs(n)), mainTok(lhs(n)), {rw.ident(text(mainTok(lhs(n))) + "$mxd" + atEvent())});
-        }
-        // Any other index: a bit of the cell, whose bit 0 is the declared right-most one.
-        int64_t left = 0, right = 0;
-        if (d && discreteRead(*d) && !d->array && declRange(*d, left, right) && (right != 0 || left < 0) && (k == NodeKind::Index || left >= right)) {
-          const uint32_t idx = k == NodeKind::Index ? rhs(n) : ast.pairFirst(rhs(n)).v;
-          if (k == NodeKind::Index || ts.kind(mainTok(n)) != TK::Colon) {
-            // [left:right] with left >= right: (idx) - right; else right - (idx).
-            const auto offset = std::vector<Rewriter::Tok>{rw.punct(right < 0 ? TK::Plus : TK::Minus), rw.intLit(std::abs(right))};
-            if (left >= right) {
-              rw.insertBefore(exprStart(idx), {rw.punct(TK::LParen)});
-              rw.insertBefore(exprEnd(idx) + 1, {rw.punct(TK::RParen), offset[0], offset[1]});
-            } else {
-              rw.insertBefore(exprStart(idx), {rw.punct(TK::Minus), rw.punct(TK::LParen)});
-              rw.insertBefore(exprEnd(idx) + 1, {rw.punct(TK::RParen), rw.punct(right < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(right))});
+        // Bits a run-time index names: `$mx$bit(<offset of the lowest from the right bound>, <how
+        // many>, <cell>, <its x and z bits>, ...)`, a pair of cells per 31 bits from the right.
+        int64_t left = 0, right = 0, count = 1;
+        const bool part = k == NodeKind::RangeSelect;
+        if (d && discreteRead(*d) && !d->array && isWord(*d, left, right) && (!part || (ts.kind(mainTok(n)) != TK::Colon && constInt(ast.pairSecond(rhs(n)).v, count) && count > 0 && count < 32))) {
+          const uint32_t idx = part ? ast.pairFirst(rhs(n)).v : rhs(n);
+          const std::string name = text(mainTok(lhs(n)));
+          const bool down = left >= right, upward = !part || ts.kind(mainTok(n)) == TK::PlusColon;
+          const int64_t width = (down ? left - right : right - left) + 1;
+          // [left:right] downward: idx - right, less count - 1 for `-:`; upward: right - idx, less count - 1 for `+:`.
+          const int64_t shift = (down ? -right : right) - (down == upward ? 0 : count - 1);
+          rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, {rw.tok(TK::SystemIdentifier, "$mx$bit"), rw.punct(TK::LParen), rw.punct(down ? TK::Plus : TK::Minus), rw.punct(TK::LParen)});
+          std::vector<Rewriter::Tok> with{rw.punct(TK::RParen), rw.punct(shift < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(shift)), rw.punct(TK::Comma), rw.intLit(count)};
+          auto cells = [&](const std::string& value, const std::string& xz) { with.insert(with.end(), {rw.punct(TK::Comma), rw.ident(value), rw.punct(TK::Comma), rw.ident(xz)}); };
+          if (width <= 32) {
+            e.planeCells.insert(name + atEvent());   // `$mxa`: right in each bit, whatever the others are
+            cells(name + "$mxa" + atEvent(), name + "$mxb" + atEvent());
+          } else {
+            for (int64_t low = 0; low < width; low += 31) {
+              const int64_t high = std::min(low + 30, width - 1);
+              const std::string bits = down ? std::to_string(right + high) + "_" + std::to_string(right + low) : std::to_string(right - high) + "_" + std::to_string(right - low);
+              const std::string value = name + "$mxs" + bits + atEvent(), xz = name + "$mxsb" + bits + atEvent();
+              for (const std::string& cell : {value, xz})
+                if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
+              cells(value, xz);
             }
           }
+          with.push_back(rw.punct(TK::RParen));
+          rw.replace(exprEnd(idx) + 1, exprEnd(n), with);
+        } else if (d && discreteRead(*d) && !d->array) {   // bits of the cell itself
+          e.inputs.insert(readName(mainTok(lhs(n))));
+          rw.replace(mainTok(lhs(n)), mainTok(lhs(n)), {rw.ident(text(mainTok(lhs(n))) + "$mxd" + atEvent())});
         }
       }
       if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n);

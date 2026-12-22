@@ -2334,6 +2334,45 @@ class Analyzer {
     return fold(add(HOp::Bitcast, Type::Real, toLong(e, 64).v, 0, n));
   }
 
+  // `$mx$bit(low, count, value, xz, ...)` of a mixed design (src/mixed/split.cpp): `count` bits of
+  // a discrete vector from the offset `low`, whose cells hold 31 bits each (a single one 32). A
+  // bit outside the vector is x.
+  HExprId mixedBits(NodeId n, Ctx& c) {
+    ScratchVec<HExprId> a;
+    for (uint32_t id : ast_.list(n)) {
+      a.push_back(toInt(expr(NodeId(id), c)));
+      if (isError(a.back())) return errorExpr(n);
+    }
+    ConstValue count;
+    if (a.size() < 4 || !constValue(a[1], count)) return errorExpr(n);
+    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
+    auto imm = [&](int32_t v) { return intImm(v, n); };
+    HExprId value, xz;
+    if (a.size() == 4) {
+      const uint32_t width = static_cast<uint32_t>(count.i);
+      HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, a[0], imm(0)), op(HOp::CmpLe, a[0], imm(static_cast<int32_t>(32 - width))));
+      value = selectBits(n, a[2], a[0], width);
+      xz = select(inside, selectBits(n, a[3], a[0], width), imm(1), Type::Integer, n);
+    } else {
+      for (int32_t k = 0; k < count.i; ++k) {
+        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0], bit = imm(0), un = imm(1);
+        for (size_t j = 2; j + 1 < a.size(); j += 2) {
+          const int32_t low = static_cast<int32_t>((j - 2) / 2) * 31;
+          HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(low)), op(HOp::CmpLt, at, imm(low + 31))), offset = op(HOp::Sub, at, imm(low));
+          bit = select(in, selectBits(n, a[j], offset, 1), bit, Type::Integer, n);
+          un = select(in, selectBits(n, a[j + 1], offset, 1), un, Type::Integer, n);
+        }
+        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        xz = k ? op(HOp::BitOr, xz, un) : un;
+      }
+      value = ofWidth(value, static_cast<uint32_t>(count.i));
+    }
+    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(2);
+    m_.extra.push_back(value.v);
+    m_.extra.push_back(xz.v);
+    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+  }
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     const TK tk = c_.ts.kind(tok);
@@ -2356,6 +2395,7 @@ class Analyzer {
     const bool system = tk == TK::SystemIdentifier;
     if (system && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
+    if (system && name == "$mx$bit") return mixedBits(n, c);
     if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal")) return bitsCall(n, name == "$realtobits", c);
     const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
     uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
@@ -5395,6 +5435,10 @@ class Analyzer {
         continue;
       }
       if (!plainName(cn)) continue;
+      if (auto bus = findBus(sym(ast_.mainToken(cn)).v); bus != buses_.end()) {   // every bit of a vector net
+        for (uint32_t bit : bus->second.nets) m_.nets[bit].ground = true;
+        continue;
+      }
       uint32_t net = netForDecl(cn, "net");
       if (net == kNone32) continue;
       HNet& hn = m_.nets[net];

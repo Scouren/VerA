@@ -17,3 +17,7 @@ osdi:10_directives/kwbranch the same
 osdi:10_directives/ac_rc OSDI has no small-signal sources: ac_stim is 0
 osdi:10_directives/spice_ac the same
 osdi:10_directives/ac_lap OSDI has no frequency response but a charge's (G + j omega C)
+osdi:05_behaviour/sw_event OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
+osdi:04_expressions/ac_ops OSDI has no frequency response but a charge's (G + j omega C)
+osdi:07_mixed/resolve3 the executable's testbench is a mixed-signal one
+osdi:07_mixed/gb_resolve the same

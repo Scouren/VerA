@@ -283,3 +283,32 @@ analog function real tp; input x; output y; real x, y; begin y=2*x; tp=x+1; end 
 analog function string ss; input x; inout y; string x,y; begin y={y,x}; ss=y; end endfunction
 c u(p);
 analog begin f2=tp(1.5,y2); `C("f",f2,2.5,0) `C("y",y2,3,0) s="a"; `C("s",ss("b",s)=="ab",1,0) end endmodule
+
+//= ac_ops ok -x verilog-a
+//! analysis ac
+//! solve
+//! bias V(a)=0.3
+//! print none
+//! acdyn (b0,a) f=10 re=-0 im=-62.8318530717959 tol=1e-9
+//! acdyn (b1,a) f=10 re=-0 im=-0.000376991118430775 tol=1e-9
+//! acdyn (b2,a) f=10 re=-0 im=-37.6991118430775 tol=1e-9
+//! acdyn (b3,a) f=10 re=-0 im=0.0159154943091895 tol=1e-9
+//! acdyn (b4,a) f=10 re=-0 im=0.0795774715459477 tol=1e-9
+//! acdyn (b5,a) f=10 re=-0 im=0.0159154943091895 tol=1e-9
+//! acdyn (b6,a) f=10 re=3947.84176043574 im=-0 tol=1e-9
+//! acdyn (b7,a) f=10 re=-1 im=-0 tol=1e-9
+//! acdyn (b8,a) f=10 re=-0.992114701314478 im=0.125333233564304 tol=1e-9
+//! acdyn (b9,a) f=10 re=-7.87491931632544 im=-62.3364051433599 tol=1e-9
+//! acdyn (b10,a) f=10 re=-0.716956800324898 im=0.450477243368389 tol=1e-9
+//! acdyn (b11,a) f=10 re=-1.28204376250211 im=1.86794149127466 tol=1e-9
+//! acdyn (b12,a) f=10 re=-0.0854236805711584 im=0.511982238041112 tol=1e-9
+//! acdyn (b13,a) f=10 re=3.02045430872864 im=-22.8822690518525 tol=1e-9
+//! acdyn (b14,a) f=10 re=-18.1600066329925 im=-5.78050964444473 tol=1e-9
+//! acdyn (b15,a) f=10 re=-1.45289339779392 im=0.858529614364793 tol=1e-9
+//! acdyn (b16,a) f=10 re=-1.05399094311006 im=1.16684649739069 tol=1e-9
+//! acdyn (b17,a) f=10 re=-1.3263704330876 im=1.28917657874694 tol=1e-9
+//! acdyn (b18,a) f=10 re=-1.05661167472424 im=0.107316201795599 tol=1e-9
+//! acdyn (b19,a) f=10 re=-0.225237041690708 im=0.283041214196731 tol=1e-9
+//! acdyn (b20,a) f=10 re=-0 im=-0 tol=1e-9
+//! acdyn (b21,a) f=10 re=-0 im=-0 tol=1e-9
+module m(a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21); inout a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21; electrical a,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,b10,b11,b12,b13,b14,b15,b16,b17,b18,b19,b20,b21; analog begin I(a)<+V(a); I(b0)<+V(b0)-ddt(V(a)); I(b1)<+V(b1)-2*ddt(3u*V(a)); I(b2)<+V(b2)-ddt(V(a)*V(a)); I(b3)<+V(b3)-idt(V(a),0); I(b4)<+V(b4)-idt(5*V(a),0); I(b5)<+V(b5)-idtmod(V(a),0,1); I(b6)<+V(b6)-ddt(ddt(V(a))); I(b7)<+V(b7)-ddt(idt(V(a),0)); I(b8)<+V(b8)-absdelay(V(a),2m); I(b9)<+V(b9)-absdelay(ddt(V(a)),2m); I(b10)<+V(b10)-laplace_nd(V(a),'{1,0.01},'{1,0.02,1e-4}); I(b11)<+V(b11)-laplace_zp(V(a),'{-10,0},'{-20,30,-20,-30}); I(b12)<+V(b12)-laplace_np(V(a),'{2,0.03},'{-20,0,-50,0}); I(b13)<+V(b13)-laplace_zd(V(a),'{-10,5,-10,-5},'{1,0.02,1e-4}); I(b14)<+V(b14)-laplace_zp(V(a),'{0,0},'{-20,0}); I(b15)<+V(b15)-zi_nd(V(a),'{1,0.5},'{1,-0.3},13m,1u); I(b16)<+V(b16)-zi_zp(V(a),'{0.2,0},'{0.5,0.1,0.5,-0.1},13m,1u); I(b17)<+V(b17)-zi_np(V(a),'{1,0.5},'{0.5,0},13m,1u); I(b18)<+V(b18)-zi_zd(V(a),'{0.2,0},'{1,-0.3},13m,1u); I(b19)<+V(b19)-exp(laplace_nd(V(a),'{1},'{1,0.02})/2); I(b20)<+V(b20)-slew(V(a),1,-1); I(b21)<+V(b21)-transition(1.0,0,1u); end endmodule

@@ -264,3 +264,21 @@ module m(p); inout p; electrical p; parameter real a=5 from [0:2]; analog I(p) <
 //= default_range_ovr ok -x verilog-a
 //! param a=1
 module m(p); inout p; electrical p; parameter real a=5 from [0:2]; analog `C("a",a,1,0) endmodule
+
+//= vg1 ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; analog begin V(p)<+0; I(q,g[1])<+V(q,g[1])-1; $strobe("%g %g",V(q),V(g[1])); `C("q",V(q),1,1e-9) end endmodule
+
+//= vg2 ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; analog begin V(p)<+0; I(q)<+V(q)-1; `C("q",V(q),1,1e-9) end endmodule
+
+//= vg3 ok -x verilog-a
+//! solve
+module r(a,b); inout [0:1] a; inout b; electrical [0:1] a; electrical b; analog begin I(b,a[1])<+V(b,a[1])-1; I(b,a[0])<+V(b,a[0]); end endmodule
+module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; r u(g,q); analog begin V(p)<+0; `C("q",V(q),0.5,1e-9) end endmodule
+
+//= vg4 ok -x verilog-a
+//! solve
+module r(a,b); inout a,b; electrical a,b; analog I(b,a)<+V(b,a)-1; endmodule
+module m(p); inout p; electrical p; electrical [0:1] g; ground g; electrical q; r u(g[1],q); analog begin V(p)<+0; `C("q",V(q),1,1e-9) end endmodule

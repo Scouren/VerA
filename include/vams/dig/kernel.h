@@ -31,6 +31,7 @@
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
 #include "vams/dig/event_queue.h"
+#include "vams/dig/workers.h"
 #include "vams/dig/plan.h"
 #include "vams/elab/design.h"
 #include "vams/elab/eval.h"
@@ -674,6 +675,8 @@ struct Kernel : elab::ExprEval {
     };
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
+    uint32_t threads = 1;                         // VAMSC_DIG_THREADS
+    std::shared_ptr<Workers> workers;             // made when there is work for them
     bool stale = false;                           // vals is behind
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
@@ -803,6 +806,7 @@ struct Kernel : elab::ExprEval {
     return !cycle.member.empty() && cycle.member[member] && cycle.comps[cycle.member[member] - 1].in;
   }
   void cycleEvent();
+  uint64_t runTiles(const vd_component& c, vd_cycle_fn run, uint8_t* tiles, uint64_t cycles, uint32_t fired);
   uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();

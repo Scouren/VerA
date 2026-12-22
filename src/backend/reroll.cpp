@@ -259,7 +259,7 @@ void buildSub(const AmirModule& m, Class& c) {
 
 // Sorts the components (effects[first[c]] ...: the effects of component c) into classes;
 // fills classes, classOf, indexOf and slot. False: too little is repeated.
-bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<const uint32_t> effects, RollPlan& plan) {
+bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<const uint32_t> effects, bool always, RollPlan& plan) {
   const size_t n = m.body.insts.size();
   const uint32_t comps = static_cast<uint32_t>(first.size() - 1);
   Canon canon(m);
@@ -273,14 +273,14 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
     const std::span<const uint32_t> own = effects.subspan(first[c], first[c + 1] - first[c]);
     if (!canon.effects(own, plan.slot)) return false;
     work += canon.order.size();
-    if (work > n * 2) return false;   // too much would be computed more than once
+    if (work > n * 2 && !always) return false;   // too much would be computed more than once
     std::vector<uint32_t>& same = byHash[hashBytes(canon.words.data(), canon.words.size() * 4)];
     uint32_t cls = kNone32;
     for (uint32_t k : same)
       if (classes[k].words == canon.words) cls = k;
     if (cls == kNone32) {
       unique += canon.order.size() + own.size();
-      if (unique > n / 3) return false;   // no repetition
+      if (unique > n / 3 && !always) return false;   // no repetition
       cls = static_cast<uint32_t>(classes.size());
       same.push_back(cls);
       Class& k = classes.emplace_back();
@@ -311,10 +311,10 @@ bool classify(const AmirModule& m, std::span<const uint32_t> first, std::span<co
 // RC-diode ladder breaks even, in time to compile and to run, at 32 cells of 23 instructions).
 constexpr uint32_t kLeast = 640;
 
-std::optional<RollPlan> planRoll(const AmirModule& m) {
+std::optional<RollPlan> planRoll(const AmirModule& m, bool always) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
-  if (body.blocks.size() != 1 || n < kLeast) return std::nullopt;
+  if (body.blocks.size() != 1 || (n < kLeast && !always)) return std::nullopt;
   // What depends on an unknown ties the contributions that use it together; what does not
   // (parameters, temperature, time, constants) is computed for each component again, as is
   // the difference of two potentials.
@@ -351,6 +351,7 @@ std::optional<RollPlan> planRoll(const AmirModule& m) {
     plan.component[i] = c;
     ++first[c];
   }
+  if (comps == 0) return std::nullopt;
   first.push_back(0);
   std::exclusive_scan(first.begin(), first.end(), first.begin(), 0u);
   std::vector<uint32_t> effects(first.back());
@@ -359,7 +360,7 @@ std::optional<RollPlan> planRoll(const AmirModule& m) {
     for (uint32_t i = 0; i < n; ++i)
       if (plan.component[i] != kNone32) effects[at[plan.component[i]]++] = i;
   }
-  if (!classify(m, first, effects, plan)) return std::nullopt;
+  if (!classify(m, first, effects, always, plan)) return std::nullopt;
   return plan;
 }
 
@@ -941,10 +942,10 @@ LLVMValueRef emitRolledBatch(Unit& x, const NodeForm& nodes, uint32_t numNets, c
 }
 
 // <m>_param_setup (vams_model.param_setup) of a module whose parameters repeat.
-LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, const ValuesEmitter& emitClass) {
+LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, bool always, const ValuesEmitter& emitClass) {
   const ir::Body& body = setup.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), P = static_cast<uint32_t>(setup.params.size());
-  if (body.blocks.size() != 1 || P < 128) return nullptr;   // a compact model: its straight-line code is the smaller one
+  if (body.blocks.size() != 1 || (P < 128 && !always)) return nullptr;   // a compact model: its straight-line code is the smaller one
   // One component per parameter: its value, and whether the value is allowed. The parameters
   // it reads come first: `level` is the length of that chain.
   std::vector<uint32_t> first(P + 1, 0), level(P, 0), reads(n, 0);   // reads: 1 + the highest level of the parameters an instruction depends on
@@ -996,7 +997,7 @@ LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::s
     if (first[p + 1] == first[p] || static_cast<AOp>(body.insts[effects[first[p]]].op) != AOp::ParamSet || first[p + 1] - first[p] > 2) return nullptr;
   RollPlan plan;
   plan.slot.assign(n, kNone32);
-  if (!classify(setup, first, effects, plan)) return nullptr;
+  if (!classify(setup, first, effects, always, plan)) return nullptr;
   std::vector<ClassValues> values;
   for (size_t c = 0; c < plan.classes.size(); ++c) {
     auto v = emitClass(plan.classes[c].sub, name + "_param_class" + std::to_string(c));

@@ -1643,10 +1643,12 @@ std::optional<ClassValues> emitClassValues(Unit& x, const AmirModule& sub, const
   out.setup = setup.fn;
   return out;
 }
-// VAMSC_REROLL=0: the straight-line kernels, which the re-rolled ones are compared with.
-bool rerolling() {
+// VAMSC_REROLL=0: the straight-line kernels, which the re-rolled ones are compared with; all:
+// re-rolled whatever the size and the gain (tests).
+enum class Reroll : uint8_t { Off, WhereItPays, All };
+Reroll rerolling() {
   const char* v = std::getenv("VAMSC_REROLL");
-  return !v || *v != '0';
+  return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
 // Does the module get the planned kernels (else those of the control-flow graph)?
 bool plannedNodeForm(const AmirModule& m, const CodegenOptions& o, const TargetInfo& t, KernelPlan& k, std::string& error) {
@@ -1759,8 +1761,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       // The parameter set-up code: dependent defaults and range checks at run time. A
       // module whose set-up code needs more than the card keeps its constant defaults.
-      if (!in.analog->setup.empty() && rerolling())
-        analog.paramSetup = emitRolledParamSetup(x, in.analog->setup[0], name, [&](const AmirModule& sub, const std::string& n) { return emitClassValues(x, sub, n); });
+      if (!in.analog->setup.empty() && rerolling() != Reroll::Off)
+        analog.paramSetup = emitRolledParamSetup(x, in.analog->setup[0], name, rerolling() == Reroll::All, [&](const AmirModule& sub, const std::string& n) { return emitClassValues(x, sub, n); });
       if (!in.analog->setup.empty() && !analog.paramSetup)
         if (auto fn = emitCfgSetupKernel(x, in.analog->setup[0], name)) analog.paramSetup = *fn;
       analog.needsEnv = cfgNeedsEnv(*in.analog, o.skipSysTasks);
@@ -1780,8 +1782,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodesMissing = "the node form of a module with " + cfgGap;
       }
       std::optional<RolledKernels> rolled;
-      if (plannedNodes && !o.branchForm && o.gpu.empty() && rerolling())
-        if (auto plan = planRoll(k.m)) rolled = emitRolled(x, k.m, k.nodes, *plan, name, [&](const AmirModule& sub, const std::string& n) { return emitClassKernels(x, sub, n); });
+      if (plannedNodes && !o.branchForm && o.gpu.empty() && rerolling() != Reroll::Off)
+        if (auto plan = planRoll(k.m, rerolling() == Reroll::All)) rolled = emitRolled(x, k.m, k.nodes, *plan, name, [&](const AmirModule& sub, const std::string& n) { return emitClassKernels(x, sub, n); });
       if (rolled) {
         L = makeLayout(k);
         L.numCache = rolled->numCache;

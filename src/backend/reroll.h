@@ -37,7 +37,8 @@ struct RollPlan {
   std::vector<uint32_t> component, slot;
 };
 // Null when the body is no repetition: then the straight-line code is the smaller one.
-std::optional<RollPlan> planRoll(const AmirModule& m);
+// `always`: a plan whatever its worth (tests).
+std::optional<RollPlan> planRoll(const AmirModule& m, bool always = false);
 
 // What the planned emitter makes of a class (llvm_codegen.cpp): internal functions.
 struct ClassKernels {
@@ -67,6 +68,6 @@ struct ClassValues {
 };
 using ValuesEmitter = std::function<std::optional<ClassValues>(const AmirModule& sub, const std::string& name)>;
 // <name>_param_setup, or null: the module's set-up code is not of that kind.
-LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, const ValuesEmitter& emitClass);
+LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::string& name, bool always, const ValuesEmitter& emitClass);
 
 }  // namespace vams::be

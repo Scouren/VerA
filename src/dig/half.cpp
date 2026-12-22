@@ -47,26 +47,27 @@ double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last, int pla
   if (obj == kNone32) return 0.0;
   const elab::Decl& o = k_->objects[obj];
   const LogicVec& v = k_->objVal(k_->rep(obj), 0);
-  int64_t hiPos = o.range.offset(first), loPos = o.range.offset(last);
-  if (hiPos < 0 || loPos < 0) return 0.0;
-  if (hiPos < loPos) std::swap(hiPos, loPos);
+  if ((first < last) == (o.range.left >= o.range.right)) std::swap(first, last);   // from the most significant
+  const int64_t step = first < last ? 1 : -1;
   uint64_t r = 0;
-  for (int64_t p = hiPos; p >= loPos; --p) {
-    Bit b = v.bit(static_cast<uint32_t>(p));
+  for (int64_t i = first;; i += step) {
+    const int64_t p = o.range.offset(i);
+    Bit b = p < 0 ? Bit::X : v.bit(static_cast<uint32_t>(p));   // outside the vector: x (IEEE 1364-2005 5.2.1)
     const bool set = plane == 0 ? b == Bit::One : plane == 1 ? b == Bit::One || b == Bit::X : b == Bit::X || b == Bit::Z;
     r = (r << 1) | (set ? 1u : 0u);
+    if (i == last) break;
   }
   return static_cast<double>(r);
 }
 
-void KernelHalf::write(uint32_t sig, double v, uint64_t at) {
+void KernelHalf::write(uint32_t sig, double v, uint64_t at, uint32_t elem) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return;
   obj = k_->rep(obj);
   const elab::Decl& o = k_->objects[obj];
   Event ev;
   ev.a = obj;
-  ev.b = 0;
+  ev.b = elem;
   if (o.kind == elab::ObjKind::Real) {
     ev.kind = Event::NbaReal;
     ev.real = v;
@@ -79,12 +80,13 @@ void KernelHalf::write(uint32_t sig, double v, uint64_t at) {
   k_->schedule(std::max(at, k_->now), std::move(ev), 0);
 }
 
-void KernelHalf::writeNow(uint32_t sig, double v) {
+void KernelHalf::writeNow(uint32_t sig, double v, uint32_t elem) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return;
   obj = k_->rep(obj);
-  if (k_->objects[obj].kind == elab::ObjKind::Real) k_->writeReal(obj, 0, v);
-  else k_->writeBits(obj, 0, 0, LogicVec::fromInt(k_->objects[obj].width, static_cast<int64_t>(std::llround(v))), true);
+  if (elem >= std::max<uint32_t>(k_->objects[obj].count, 1)) return;
+  if (k_->objects[obj].kind == elab::ObjKind::Real) k_->writeReal(obj, elem, v);
+  else k_->writeBits(obj, elem, 0, LogicVec::fromInt(k_->objects[obj].width, static_cast<int64_t>(std::llround(v))), true);
 }
 
 void KernelHalf::trigger(uint32_t sig, uint64_t at, uint32_t elem) {

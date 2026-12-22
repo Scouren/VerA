@@ -632,3 +632,104 @@ module m(p); inout p; electrical p; reg [3:0] d; integer i; initial d=4'b1010; a
 //! solve
 //! time @lin(0,4n,8)
 module m(p); inout p; electrical p; reg [3:0] d; reg [1:0] k; initial begin d=4'b1010; k=0; end always #1 k=k+1; analog begin V(p)<+d[k]; if ($abstime==1.5n||$abstime==3.5n) `C("odd",V(p),1,0) if ($abstime==0.5n||$abstime==2.5n) `C("even",V(p),0,0) end endmodule
+
+//= pw_up ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module d(p); inout p; electrical p; parameter W=8; parameter L=2; reg [L:W+L-1] r; reg [W+L:L+1] q; integer i; initial begin r=0; r[L]=1; r[W+L-1]=1; q=5; q[W+L]=1; end analog begin I(p)<+V(p); i=L; `C("top",r[i],1,0) `C("part",r[L:L+2],4,0) i=W+L-1; `C("low",r[i],1,0) i=i-1; `C("mid",r[i],0,0) i=L; `C("p+",r[i+:3],4,0) i=W+L-1; `C("p-",r[i-:3],1,0) `C("q",q[L+3:L+1],5,0) i=L+1; `C("q+",q[i+:4],5,0) i=W+L; `C("q-",q[i-:3],4,0) `C("qt",q[i],1,0) end endmodule
+module m(p); inout p; electrical p; d u1(p); d #(.W(40),.L(0)) u2(p); d #(.W(100),.L(5)) u3(p); analog V(p)<+0; endmodule
+
+//= wide_param_fail fail
+//! solve
+module d(p); inout p; electrical p; parameter W=8; reg [W-1:0] r; initial r=1; analog begin I(p)<+V(p)*r; end endmodule
+module m(p); inout p; electrical p; d #(.W(40)) u2(p); endmodule
+
+//= const_out fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; initial d=15; analog begin V(p)<+d[5]; end endmodule
+
+//= an_int_array ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,60)
+module m(p); inout p; electrical p; integer a[3:1]; integer i, s, ch; initial begin ch=0; #2.5 s=a[3]*100+a[2]*10+a[1]; end always @(a[2]) ch=ch+1; analog begin V(p)<+0; @(initial_step) for(i=1;i<4;i=i+1) a[i]=i; @(timer(4n)) a[2]=7; if ($abstime>3n) `C("s",s,321,0) if ($abstime>5n) `C("ch",ch>=1,1,0) end endmodule
+
+//= pw_sel ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module d(p); inout p; electrical p; parameter W=8; parameter integer want=0; reg [W-1:0] r; integer i; initial begin r=0; r[W-1]=1; r[0]=1; end analog begin I(p)<+V(p); i=W-1; `C("top",r[i],1,0) `C("topc",r[W-1],1,0) i=0; `C("low",r[i],1,0) i=1; `C("mid",r[i],0,0) `C("part",r[W-1:W-3],4,0) end endmodule
+module m(p); inout p; electrical p; d u1(p); d #(.W(40)) u2(p); d #(.W(16)) u3(p); analog V(p)<+0; endmodule
+
+//= dig_array ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,12)
+module m(p); inout p; electrical p; reg [7:0] mem[0:3]; real c[1:3]; integer k; initial begin for(k=0;k<4;k=k+1) mem[k]=10*k+1; c[1]=0.5;c[2]=1.5;c[3]=2.5; #3 mem[2]=99; end integer i; real s; analog begin s=0; for(i=0;i<4;i=i+1) s=s+mem[i]; V(p)<+s; if ($abstime<2.9n&&$abstime>0) `C("s",V(p),64,1e-9) if ($abstime>3.1n) `C("s2",V(p),142,1e-9) i=2; `C("c",c[i]+c[3],4,0) end endmodule
+
+//= an_array_dig ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,60)
+module m(p); inout p; electrical p; real a[0:2]; integer i; real g; integer j; initial #2.5 begin j=1; g=a[j]+a[2]; end analog begin V(p)<+0; for(i=0;i<3;i=i+1) a[i]=i*$abstime*1e9; if ($abstime>3n) `C("g",g,7.5,1e-6) end endmodule
+
+//= func_arg ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; real r; initial begin d=5; r=0.5; end analog function real f; input a,b; real a,b; f=a*b; endfunction analog begin V(p)<+f(d,r); `C("f",f(d,r),2.5,1e-12) `C("m",max(d,3)+pow(r,2),5.25,1e-12) end endmodule
+
+//= out_event ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,6n,6)
+module m(p); inout p; electrical p; real x; integer n; initial n=0; always @(x) n=n+1; real y; analog function real f; input a; output b; real a,b; begin b=a>2.5?1:0; f=0; end endfunction analog begin V(p)<+0; @(cross($abstime*1e9-2.5,1)) y=f($abstime*1e9+0.01,x); @(initial_step) x=0; if ($abstime>5n) `C("n",n>=1,1,0) end endmodule
+
+//= blk_local ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real y; reg q; initial begin : a integer i; real y; y=5; i=1; #1 q=i; end analog begin : b real z; integer i; i=3; z=q===1?i:-1; y=z; V(p)<+z; if($abstime>1.5n) begin `C("z",z,3,0) `C("y",y,3,0) end end endmodule
+
+//= ps_connect ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+connectmodule d2a(d,a); input d; output a; electrical a; ddiscrete d; analog V(a)<+(d===1'b1 ? 1.5:0); endmodule
+connectrules q; connect d2a; endconnectrules
+module r(a); input a; electrical a; parameter real R=1; analog I(a)<+V(a)/R; endmodule
+paramset rp r; parameter real k=1; .R=2*k; endparamset
+module m(p); inout p; electrical p; ddiscrete n; assign n=1; rp #(.k(3)) u(n); analog begin V(p)<+0; `C("i",V(u.a),1.5,1e-9) end endmodule
+
+//= dig_param_str ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter string s="abc"; parameter real td=0.4; reg q; initial begin q=0; #(td) q=(s=="abc"); end analog begin V(p)<+0; if($abstime>0.5n) `C("q",q,1,0) end endmodule
+
+//= time_var ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,5n
+module m(p); inout p; electrical p; time t; integer i; initial begin i=-7; #3 t=$time; end analog begin V(p)<+0; `C("i",i,-7,0) if($abstime>4n) `C("t",t,3,0) end endmodule
+
+//= dig_signed ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("sh",a>>>1,-3,0) `C("n",-a,5,0) end endmodule
+
+//= gate_delay ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+module m(p); inout p; electrical p; reg a; wire y,z; not #2 g1(y,a); bufif1 #(1) g2(z,y,1'b1); initial begin a=1; #3 a=0; end analog begin V(p)<+0; if($abstime>2.1n&&$abstime<4.9n) `C("y0",y,0,0) if($abstime>5.1n) `C("y1",y,1,0) if($abstime>6.1n) `C("z1",z,1,0) end endmodule
+
+//= udp_an ok
+`timescale 1ns/1ps
+//! solve
+//! time 0,1n
+primitive mux(o,s,a,b); output o; input s,a,b; table 0 1 ? : 1; 0 0 ? : 0; 1 ? 1 : 1; 1 ? 0 : 0; endtable endprimitive
+module m(p); inout p; electrical p; reg s,a,b; wire o; mux u(o,s,a,b); initial begin s=1;a=0;b=1; end analog begin V(p)<+o; `C("o",V(p),1,0) end endmodule

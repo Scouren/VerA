@@ -1022,17 +1022,17 @@ struct Splitter {
     }
     return true;
   }
-  bool boundValue(const ModuleInfo* m, uint32_t n, int64_t& v, int depth = 0) const {
+  bool boundValue(const ModuleInfo* m, uint32_t n, int64_t& v, int depth = 0, bool defaults = false) const {
     if (!n || depth > 32) return false;
     if (constInt(n, v)) return true;
     switch (kind(n)) {
       case NodeKind::Unary:
-        if (ts.kind(mainTok(n)) != TK::Minus || !boundValue(m, lhs(n), v, depth + 1)) return false;
+        if (ts.kind(mainTok(n)) != TK::Minus || !boundValue(m, lhs(n), v, depth + 1, defaults)) return false;
         v = -v;
         return true;
       case NodeKind::Binary: {
         int64_t a = 0, b = 0;
-        if (!boundValue(m, lhs(n), a, depth + 1) || !boundValue(m, rhs(n), b, depth + 1)) return false;
+        if (!boundValue(m, lhs(n), a, depth + 1, defaults) || !boundValue(m, rhs(n), b, depth + 1, defaults)) return false;
         TK op = ts.kind(mainTok(n));
         if (op == TK::Plus) v = a + b;
         else if (op == TK::Minus) v = a - b;
@@ -1043,9 +1043,9 @@ struct Splitter {
       case NodeKind::Ident: {
         if (!m) return false;
         auto it = m->decls.find(text(mainTok(n)));
-        if (it == m->decls.end() || it->second.kind != DeclInfo::Param || !it->second.node || !paramsFixed(*m)) return false;
+        if (it == m->decls.end() || it->second.kind != DeclInfo::Param || !it->second.node || (!defaults && !paramsFixed(*m))) return false;
         for (uint32_t ch : list(it->second.node))
-          if (kind(ch) == NodeKind::ParamDecl && text(mainTok(ch)) == text(mainTok(n))) return boundValue(m, lhs(ch), v, depth + 1);
+          if (kind(ch) == NodeKind::ParamDecl && text(mainTok(ch)) == text(mainTok(n))) return boundValue(m, lhs(ch), v, depth + 1, defaults);
         return false;
       }
       default:
@@ -1369,6 +1369,18 @@ struct Splitter {
       if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right);
     return false;
   }
+  uint32_t rangeOf(const DeclInfo& d) const {   // the Range of a vector's declaration, 0: none
+    if (!d.node || !d.vector) return 0;
+    for (uint32_t ch : list(unwrap(d.node)))
+      if (kind(ch) == NodeKind::Range) return ch;
+    return 0;
+  }
+  // Whether a range that depends on parameters runs downward with their defaults (mixedLinks checks every instance).
+  bool declaredDown(const ModuleInfo& m, uint32_t range) const {
+    int64_t left = 0, right = 0;
+    const bool known = boundValue(&m, lhs(range), left, 0, true) && boundValue(&m, rhs(range), right, 0, true);
+    return !known || left >= right;
+  }
   // A vector, an integer or a time whose bits an index can name, with its bounds.
   bool isWord(const DeclInfo& d, int64_t& left, int64_t& right) const {
     if (declRange(d, left, right)) return true;
@@ -1527,9 +1539,11 @@ struct Splitter {
       for (auto& [scope, in] : scopes) declareCells(rw, m, in);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
-        if (d.kind == DeclInfo::Var && d.assignedA && d.readD && !d.array && d.type != TK::KwString) {
+        if (d.kind == DeclInfo::Var && d.assignedA && d.readD && d.type != TK::KwString) {
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
+        } else if (d.kind == DeclInfo::Var && d.type == TK::KwString && ((d.assignedA && d.readD) || (d.assignedD && d.readA))) {
+          c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(d.tok)).arg("the string variable `" + name + "`, assigned in one context and read in the other,");
         }
       rw.insertBefore(m.headerSemi + 1, e.declsA);
       for (auto& [scope, in] : scopes) {
@@ -1751,7 +1765,54 @@ struct Splitter {
         // Bits a run-time index names: `$mx$bit(<offset of the lowest from the right bound>, <how
         // many>, <cell>, <its x and z bits>, ...)`, a pair of cells per 31 bits from the right.
         int64_t left = 0, right = 0, count = 1;
-        const bool part = k == NodeKind::RangeSelect;
+        const bool part = k == NodeKind::RangeSelect, fixed = part && ts.kind(mainTok(n)) == TK::Colon;
+        const uint32_t range = d ? rangeOf(*d) : 0;
+        if (d && discreteRead(*d) && !d->array && range && !declRange(*d, left, right)) {   // a range that depends on a parameter: cells by offset
+          const std::string name = text(mainTok(lhs(n)));
+          const bool down = declaredDown(m, range);
+          const uint32_t first = part ? ast.pairFirst(rhs(n)).v : rhs(n), second = part ? ast.pairSecond(rhs(n)).v : 0;
+          std::vector<Rewriter::Tok> head{rw.tok(TK::SystemIdentifier, "$mx$bit"), rw.punct(TK::LParen)}, tail;
+          auto copy = [&](std::vector<Rewriter::Tok>& to, uint32_t e) {
+            to.push_back(rw.punct(TK::LParen));
+            copyRange(rw, to, exprStart(e), exprEnd(e));
+            to.push_back(rw.punct(TK::RParen));
+          };
+          const uint32_t idx = fixed ? second : first;   // stays where it is: it may read discrete values
+          if (!down) {   // right - idx
+            copy(head, rhs(range));
+            head.push_back(rw.punct(TK::Minus));
+          }
+          head.push_back(rw.punct(TK::LParen));
+          tail.push_back(rw.punct(TK::RParen));
+          if (down) {   // idx - right
+            tail.push_back(rw.punct(TK::Minus));
+            copy(tail, rhs(range));
+          }
+          if (part && !fixed && down != (ts.kind(mainTok(n)) == TK::PlusColon)) {   // the other end of an indexed select: less count - 1
+            tail.push_back(rw.punct(TK::Minus));
+            copy(tail, second);
+            tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
+          }
+          tail.push_back(rw.punct(TK::Comma));
+          if (!part) tail.push_back(rw.intLit(1));
+          else if (!fixed) copy(tail, second);
+          else {
+            copy(tail, down ? first : second);
+            tail.push_back(rw.punct(TK::Minus));
+            copy(tail, down ? second : first);
+            tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
+          }
+          for (int low = 0; low < 4 * 31; low += 31)   // beyond 124 bits: x, an error of the run
+            for (const char* plane : {"", "b"}) {
+              const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + std::to_string(low) + atEvent();
+              if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
+              tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
+            }
+          tail.push_back(rw.punct(TK::RParen));
+          rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, head);
+          rw.replace(exprEnd(idx) + 1, exprEnd(n), tail);
+          return;
+        }
         if (d && discreteRead(*d) && !d->array && isWord(*d, left, right) && (!part || (ts.kind(mainTok(n)) != TK::Colon && constInt(ast.pairSecond(rhs(n)).v, count) && count > 0 && count < 32))) {
           const uint32_t idx = part ? ast.pairFirst(rhs(n)).v : rhs(n);
           const std::string name = text(mainTok(lhs(n)));

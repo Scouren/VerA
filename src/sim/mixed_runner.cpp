@@ -436,7 +436,7 @@ struct Mixed {
     for (size_t k = 0; k < links.probes.size(); ++k) {
       const MixedLinks::Link& l = links.probes[k];
       if (l.cell >= mem.size()) continue;
-      dig->writeNow(l.sig, mem[l.cell]);
+      dig->writeNow(l.sig, mem[l.cell], l.elem);
       if (!(mem[l.cell] == lastProbe[k])) moved = true;
       lastProbe[k] = mem[l.cell];
     }
@@ -485,7 +485,7 @@ struct Mixed {
       for (size_t k = 0; k < links.outputs.size(); ++k)
         if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && mem[l.cell] != lastOutput[k]) {
           lastOutput[k] = mem[l.cell];
-          dig->writeNow(l.sig, mem[l.cell]);
+          dig->writeNow(l.sig, mem[l.cell], l.elem);
         }
     }
     return true;
@@ -527,7 +527,7 @@ struct Mixed {
       double v = mem[l.cell];
       if (v == lastOutput[k]) continue;
       lastOutput[k] = v;
-      dig->write(l.sig, v, at);
+      dig->write(l.sig, v, at, l.elem);
     }
     for (size_t k = 0; k < links.events.size(); ++k) delivered[k] = std::min(delivered[k], mem[links.events[k].cell]);
     return true;
@@ -600,7 +600,7 @@ struct Mixed {
       for (size_t k = 0; k < links.outputs.size(); ++k)
         if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && now[l.cell] != lastOutput[k]) {
           lastOutput[k] = now[l.cell];
-          dig->writeNow(l.sig, now[l.cell]);
+          dig->writeNow(l.sig, now[l.cell], l.elem);
         }
     return f < 1.0;
   }

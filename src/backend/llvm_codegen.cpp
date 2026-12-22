@@ -1427,10 +1427,14 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
           images.push_back(image);
         }
     }
+    std::vector<LLVMValueRef> simparams;   // ABI 15
+    if (!images.empty())
+      for (const std::string& s : cfgSimparams(*am)) simparams.push_back(x.cstring(s));
     fields.push_back(x.ci32(static_cast<uint32_t>(images.size())));
-    fields.push_back(x.ci32(0));
+    fields.push_back(x.ci32(static_cast<uint32_t>(simparams.size())));
     fields.push_back(images.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, images.data(), images.size()), ".gpu_images"));
     fields.push_back(why);
+    fields.push_back(simparams.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, simparams.data(), simparams.size()), ".simparams"));
   }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
@@ -1599,6 +1603,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     return out;
   }
   if (!error.empty()) return std::unexpected(error);
+  out.cfg = true;
   for (bool resist : {false, true}) {
     auto f = emitCfgLaneKernel(x, m, strings, name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), resist);
     if (!f) return std::unexpected(f.error());

@@ -37,3 +37,34 @@ inline const char* const kKernelModels[][2] = {
      "  analog begin k = V(a, c) * 3.0; s = 0; if (k > 0) s = (k + 2) ** 3 % 7; else s = k ** 2;\n"
      "    V(a, i) <+ r * I(a, i) + 1e-9 * ddt(I(a, i)); I(i, c) <+ 1e-3 * V(i, c) * (1.0 + s) + limexp(V(i, c)) * 1e-6; end endmodule\n"},
 };
+
+// What needs more of its caller than the numbers (vams_env on a CPU, vams_lane_env on a GPU):
+// $limit, noise and AC sources, the instance's and the simulator's parameters, the analysis, tasks.
+inline const char* const kEnvModels[][2] = {
+    {"kbjt",
+     "module kbjt(c, b, e, t); inout c, b, e, t; electrical c, b, e, t, bi;\n"
+     "  parameter real is = 1e-15 from (0:inf); parameter real bf = 80.0 from (0:inf); parameter real rb = 25.0; parameter real kf = 1e-12; parameter real cje = 1e-12;\n"
+     "  real vt, vcrit, vbe, vbc, ibe, ibc, qbe, gm, r; analog begin\n"
+     "    vt = $vt; vcrit = vt * ln(vt / (sqrt(2.0) * is)); gm = $simparam(\"gmin\", 1e-12) * $simparam(\"unknown\", 2.0); r = $param_given(rb) ? rb : 2.0 * rb;\n"
+     "    vbe = $limit(V(bi, e), \"pnjlim\", vt, vcrit); vbc = $limit(V(bi, c), \"pnjlim\", vt, vcrit);\n"
+     "    ibe = is * (limexp(vbe / vt) - 1.0) + gm * vbe; ibc = is * (limexp(vbc / vt) - 1.0) + gm * vbc; qbe = 1e-11 * ibe + cje * vbe;\n"
+     "    I(b, bi) <+ V(b, bi) / r + white_noise(4.0 * 1.38e-23 * $temperature / r, \"rb\");\n"
+     "    I(bi, e) <+ ibe / bf + ddt(qbe) + flicker_noise(kf * abs(ibe), 1.1, \"fb\"); I(bi, c) <+ ibc; I(c, e) <+ ibe - ibc + white_noise(3.2e-19 * abs(ibe));\n"
+     "    if ($port_connected(t)) I(t, e) <+ 1e-3 * V(t, e) / $mfactor; end endmodule\n"},
+    {"kfet",
+     "module kfet(d, g, s); inout d, g, s; electrical d, g, s, di; parameter real kp = 1e-3; parameter real vto = 0.5; parameter real rd = 5.0; parameter integer how = 0;\n"
+     "  real vgs, vds, vx, id, k, start; analog begin start = 0.0; k = 0.0;\n"
+     "    @(initial_step) start = 1.0; @(initial_step(\"tran\", \"ac\")) start = start + 2.0; @(final_step(\"dc\")) start = start + 4.0;\n"
+     "    if (analysis(\"noise\", \"static\")) k = 1.0; if (analysis(\"tran\")) k = k + 2.0;\n"
+     "    vgs = $limit(V(g, s), \"fetlim\", vto); vds = $limit(V(di, s), \"limvds\"); vx = $limit(V(g, di), \"limitlog\", 0.3) + $limit(V(d, g), \"mine\", 1.0) * 1e-3;\n"
+     "    id = vgs > vto ? kp * (vgs - vto) * (vgs - vto) * tanh(vds) : 0.0;\n"
+     "    V(d, di) <+ rd * I(d, di) + white_noise(1e-18, \"rd\"); I(di, s) <+ id * (1.0 + 1e-3 * start + 1e-4 * k) + ac_stim(\"ac\", 2.0 * vgs, 0.3); I(g, di) <+ ddt(1e-15 * vx) + 1e-9 * $simparam(\"iteration\");\n"
+     "    k = ac_stim(\"ac\", 1.0 + vgs, 0.25); I(d, s) <+ k * k * 1e-6;\n"
+     "    $bound_step(1e-9 * (2.0 + V(d, s))); if (V(g, s) > 0.3) $bound_step(1.5e-9);\n"
+     "    if (V(d, s) > 0.9) $finish; if (V(d, s) < -0.9) $stop(0); if (V(g, s) > 0.95) $error(\"g = %g\", V(g, s)); if (V(g, s) < -0.95) $fatal(how, \"off\"); if (V(d) > 1.0) $discontinuity(-1);\n"
+     "    if (V(d) < -1.0) $discontinuity(0); if (V(s) > 1.0) $strobe(\"%g\", id); if (V(s) < -1.0) $warning(\"low\"); end endmodule\n"},
+    {"kprobe",
+     "module kprobe(a, c); inout a, c; electrical a, c; parameter real r = 3.0 from (0:inf); real v, w;\n"
+     "  analog begin v = $limit(V(a, c), \"pnjlim\", $vt, 0.6); w = I(a, c); I(a, c) <+ 1e-3 * v + 0.2 * w + $simparam(\"needed\") * 1e-6;\n"
+     "    if (w > 1e-3) $info(\"w\"); if (v > 1.0) $finish(0); end endmodule\n"},
+};

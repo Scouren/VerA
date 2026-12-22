@@ -244,13 +244,15 @@ struct CfgNodeKernels {
 // setup is (P, temperature, cache, lane, stride), or null for a kernel of the control-flow graph.
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
+  bool cfg = false;   // of the control-flow graph: env is a vams_lane_env, and a last parameter is the distance to the card's lane
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name);
 bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
 std::string gpuImageSymbol(std::string_view module, size_t index);   // gpu_kernel.cpp
 // The control-flow graph's half of it (cfg_kernel.cpp).
 std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist);
-bool cfgCallNeedsEnv(Builtin b);
+std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
+std::vector<std::string> cfgSimparams(const AmirModule& m);                          // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,

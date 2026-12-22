@@ -1109,23 +1109,29 @@ class CfgFn {
   // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
   // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
   // `noise`: eval_noise (the point form probing the noise calls of the plan).
+  // `device`: a lane kernel of a GPU: no run-time library, `env` a vams_lane_env (runtime/
+  // vams_model.h) of arrays per instance, effects as status bits, and one more parameter: the
+  // distance from this lane to its card's (P is already moved by it).
   CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name, bool lanes = false,
-        const NoisePlan* noise = nullptr)
+        const NoisePlan* noise = nullptr, bool device = false)
       : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()),
-        lanes_(lanes), noise_(noise) {
+        lanes_(lanes), device_(device), noise_(noise) {
     std::vector<LLVMTypeRef> params;
     if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     if (lanes_) params.insert(params.end(), {x.i64, x.i64});
+    if (device_) params.push_back(x.i64);
     if (noise_) params.insert(params.end(), {x.i32, x.ptr, x.ptr});   // probe, sums, args
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
     if (lanes_) {
       LLVMSetLinkage(fn, LLVMInternalLinkage);
       x.attr(fn, LLVMAttributeFunctionIndex, "alwaysinline");
-      lane_ = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 2);
-      stride_ = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 1);
+      const unsigned last = static_cast<unsigned>(params.size()) - (device_ ? 2 : 1);
+      lane_ = LLVMGetParam(fn, last - 1);
+      stride_ = LLVMGetParam(fn, last);
+      if (device_) cardShift_ = LLVMGetParam(fn, last + 1);
     } else {
       x.exported(fn);
     }
@@ -1177,7 +1183,7 @@ class CfgFn {
     // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
     // point form, and in the node form of a module that has the run-time library anyway (a
     // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; OSDI does not).
-    const bool domainForm = point() || (!setup() && cfgNeedsEnv(m, x.opt.skipSysTasks));
+    const bool domainForm = !device_ && (point() || (!setup() && cfgNeedsEnv(m, x.opt.skipSysTasks)));
     for (const ir::Inst& in : body.insts) {
       AOp op = static_cast<AOp>(in.op);
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && !std::ranges::contains(opSites_, in.c)) opSites_.push_back(in.c);
@@ -1185,7 +1191,8 @@ class CfgFn {
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
       if (domainForm && domainChecked(in)) domainChecks_ = usesCtx_ = true;
     }
-    needsEnv_ = !setup() && (cfgNeedsEnv(m, x.opt.skipSysTasks) || domainChecks_);   // set-up code: $param_given reads its argument
+    needsEnv_ = !setup() && !device_ && (cfgNeedsEnv(m, x.opt.skipSysTasks) || domainChecks_);   // set-up code: $param_given reads its argument
+    if (device_) usesCtx_ = false;
     H_ = M + (setup() ? 0 : stringCellsOf(m));
     one = LLVMConstReal(x.f64, 1.0);
   }
@@ -1222,6 +1229,7 @@ class CfgFn {
       given = loadField(env, offsetof(vams_env, param_given), x.ptr);
       ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
     }
+    if (device_) enterDevice();
     // What every evaluation starts from, once.
     store(LLVMConstInt(x.i32, 0, 0), status);
     for (uint32_t k = 0; k < D.probes.size(); ++k) {
@@ -1263,6 +1271,10 @@ class CfgFn {
       store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
       store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
       if (usesCtx_) runtime("vams_ctx_begin", x.voidTy, {ctx, step});
+    }
+    if (device_) {   // what the context forgets at vams_ctx_begin; that a $limit moved stays (vams_env.limited)
+      store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(VAMS_STATUS_LIMITED), ""), effects_);
+      store(c(INFINITY), bound_);
     }
     for (uint32_t i = 0; i < valSlot_.size(); ++i) {   // the interpreter's cells start at zero every pass
       if (!valSlot_[i]) continue;
@@ -2544,6 +2556,7 @@ class CfgFn {
   void callOp(uint32_t i, const ir::Inst& in) {
     Builtin bi = static_cast<Builtin>(in.a);
     std::vector<uint32_t> cells = cellsOf(in);
+    if (device_ && bi != Builtin::Limit && bi != Builtin::Ddx) return deviceCall(i, bi, cells);
     if (bi == Builtin::TableModel) return tableModel(i, in, cells);
     if (info(bi).cls == BuiltinClass::Impure) return callImpure(i, in, cells);
     switch (bi) {
@@ -2627,7 +2640,7 @@ class CfgFn {
       bool omitted = c.a == kNone32 || c.type == Type::String;
       storeAt(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]), args, k);
     }
-    LLVMValueRef lim = runtime("vams_dev_limit", x.f64, {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
+    LLVMValueRef lim = device_ ? deviceLimit(a.index, site.kind, access, args, n) : runtime("vams_dev_limit", x.f64, {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
     val_[i] = lim;
     store(fsub(lim, access), delta_[a.index]);
     tangents(i, [&](uint32_t u) { return u == col ? one : cells.empty() ? zero : tangent(cells[0], u); });
@@ -2665,6 +2678,7 @@ class CfgFn {
   // initial block goes through vams_sys_initial_task.
   void sysTask(const ir::Inst& in) {
     std::vector<uint32_t> cells = cellsOf(in);
+    if (device_) return deviceTask(static_cast<SysTask>(in.a), cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
     ArgList a = argCells(kNone32, cells);
     uint32_t what = task.what;
@@ -2675,6 +2689,237 @@ class CfgFn {
       return;
     }
     runtime("vams_dev_task", x.voidTy, {functionAddress(task.symbol), ctx, x.ci32(what), a.tmpl, x.ci32(a.n), a.nums, a.strs});
+  }
+
+  // ---- a GPU's kernels: what the run-time library does elsewhere, without it -----------------------
+  // Each has the bits of the function it stands for (named at each), which test_gpu.cpp compares.
+  void enterDevice() {
+    effects_ = LLVMBuildAlloca(b, x.i32, "effects");
+    bound_ = slot();
+    store(x.ci32(0), effects_);
+    simparams_ = cfgSimparams(m);
+    for (const ir::Inst& in : body.insts) usesBound_ = usesBound_ || (static_cast<AOp>(in.op) == AOp::SysTask && !x.opt.skipSysTasks && static_cast<SysTask>(in.a) == SysTask::BoundStep);
+  }
+  void effect(LLVMValueRef bits) { store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, effects_, ""), bits, ""), effects_); }
+  LLVMValueRef finalStatus() {
+    LLVMValueRef s = LLVMBuildLoad2(b, x.i32, status, "");
+    return device_ ? LLVMBuildOr(b, s, LLVMBuildLoad2(b, x.i32, effects_, ""), "") : s;
+  }
+  LLVMValueRef laneWord(size_t field) {   // a 32-bit field of vams_lane_env
+    LLVMValueRef v = LLVMBuildLoad2(b, x.i32, bytes(env, field), "");
+    LLVMSetAlignment(v, 4);
+    return v;
+  }
+  // Element k of this instance in an array of vams_lane_env (shift: from the instance's lane to another).
+  LLVMValueRef laneAt(LLVMTypeRef ty, LLVMValueRef base, LLVMValueRef k, LLVMValueRef shift = nullptr) {
+    LLVMValueRef index = LLVMBuildAdd(b, LLVMBuildMul(b, k, stride_, ""), lane_, "");
+    if (shift) index = LLVMBuildAdd(b, index, shift, "");
+    return LLVMBuildGEP2(b, ty, base, &index, 1, "");
+  }
+  // `made(array)` where vams_lane_env has the array, else `fallback`.
+  template <class F>
+  LLVMValueRef laneInput(size_t field, LLVMValueRef fallback, F&& made) {
+    LLVMValueRef array = loadField(env, field, x.ptr);
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("given"), join = block("input");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, array, LLVMConstNull(x.ptr), ""), join, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef v = made(array);
+    LLVMBasicBlockRef readEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, x.f64, "");
+    LLVMAddIncoming(phi, &fallback, &from, 1);
+    LLVMAddIncoming(phi, &v, &readEnd, 1);
+    return phi;
+  }
+  // Whether the analysis is one of those `names` are (constant texts: gpuGaps): analysisIs, asked
+  // now for every analysis there is.
+  LLVMValueRef analysisIn(const std::vector<uint32_t>& cells, size_t count, uint32_t among = ~0u) {
+    uint32_t mask = 0;
+    for (size_t k = 0; k < count && k < cells.size(); ++k) {
+      const std::string name = constantText(m, cells[k]).value_or("");
+      const vams_str text{name.data(), name.size()};
+      vams_step at{};
+      for (uint32_t a = 0; a < 32; ++a) {
+        at.analysis = static_cast<uint8_t>(a);
+        if (vams_sys_analysis(&at, &text, 1)) mask |= 1u << a;
+      }
+    }
+    LLVMValueRef kind = LLVMBuildAnd(b, laneWord(offsetof(vams_lane_env, analysis)), x.ci32(31), "");
+    return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, LLVMBuildLShr(b, x.ci32(mask & among), kind, ""), x.ci32(1), ""), x.ci32(0), "");
+  }
+  LLVMValueRef flagWord(size_t field) { return LLVMBuildICmp(b, LLVMIntNE, laneWord(field), x.ci32(0), ""); }
+
+  void deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
+    auto arg = [&](size_t k) { return k < cells.size() ? value(i, cells[k]) : zero; };
+    auto omitted = [&](size_t k) { return k >= cells.size() || body.insts[cells[k]].a == kNone32 || body.insts[cells[k]].type == Type::String; };
+    switch (bi) {
+      case Builtin::Analysis: val_[i] = number(analysisIn(cells, cells.size())); return;
+      case Builtin::InitialStep:
+      case Builtin::FinalStep: {
+        LLVMValueRef on = flagWord(bi == Builtin::InitialStep ? offsetof(vams_lane_env, initial_step) : offsetof(vams_lane_env, final_step));
+        val_[i] = number(cells.empty() ? on : LLVMBuildAnd(b, on, analysisIn(cells, cells.size()), ""));
+        return;
+      }
+      case Builtin::AnalogInitial: val_[i] = number(flagWord(offsetof(vams_lane_env, analog_initial))); return;
+      case Builtin::Mfactor:
+        val_[i] = laneInput(offsetof(vams_lane_env, mfactor), one, [&](LLVMValueRef a) {
+          LLVMValueRef mf = load(laneAt(x.f64, a, x.ci64(0)));
+          return select(LLVMBuildFCmp(b, LLVMRealOEQ, mf, zero, ""), one, mf);
+        });
+        return;
+      case Builtin::ParamGiven:
+      case Builtin::PortConnected: {
+        const bool card = bi == Builtin::ParamGiven;
+        LLVMValueRef k = LLVMBuildFPToUI(b, arg(0), x.i64, "");
+        val_[i] = laneInput(card ? offsetof(vams_lane_env, param_given) : offsetof(vams_lane_env, port_connected), card ? zero : one, [&](LLVMValueRef a) {
+          LLVMValueRef flag = LLVMBuildLoad2(b, x.i8, laneAt(x.i8, a, k, card ? cardShift_ : nullptr), "");
+          return number(LLVMBuildICmp(b, LLVMIntNE, flag, LLVMConstInt(x.i8, 0, 0), ""));
+        });
+        return;
+      }
+      case Builtin::Simparam: {   // vams_sys_simparam
+        const std::string name = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
+        if (name == "iteration") {
+          val_[i] = LLVMBuildSIToFP(b, laneWord(offsetof(vams_lane_env, iteration)), x.f64, "");
+          return;
+        }
+        const uint64_t k = static_cast<uint64_t>(std::ranges::find(simparams_, name) - simparams_.begin());
+        LLVMValueRef v = laneInput(offsetof(vams_lane_env, simparam), c(std::nan("")), [&](LLVMValueRef a) { return loadAt(a, k); });
+        LLVMValueRef absent = LLVMBuildFCmp(b, LLVMRealUNO, v, v, "");
+        if (cells.size() > 1) val_[i] = select(absent, omitted(1) ? zero : arg(1), v);
+        else {   // no such parameter and no default: the evaluation cannot be used
+          effect(select(absent, x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));
+          val_[i] = select(absent, zero, v);
+        }
+        return;
+      }
+      case Builtin::AcStim: {   // vams_op_ac_stim, where the source reaches no contribution linearly
+        LLVMValueRef on = analysisIn(cells, 1, 1u << VAMS_ANALYSIS_AC | 1u << VAMS_ANALYSIS_NOISE), phase = omitted(2) ? zero : arg(2);
+        LLVMValueRef mag = omitted(1) ? one : arg(1), k = libm("cos", phase);
+        auto unlessNan = [&](LLVMValueRef v, LLVMValueRef made, double fallback) { return select(LLVMBuildFCmp(b, LLVMRealUNO, v, v, ""), c(fallback), made); };
+        val_[i] = select(on, fmul(unlessNan(mag, mag, 1.0), unlessNan(phase, k, 1.0)), zero);   // an argument that is NaN counts as omitted
+        if (cells.size() > 1) {
+          LLVMValueRef live = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
+          tangents(i, [&](uint32_t u) { return select(live, scaled(k, tangent(cells[1], u)), zero); });
+        }
+        return;
+      }
+      case Builtin::WhiteNoise:
+      case Builtin::FlickerNoise: val_[i] = zero; return;   // 0 in every large-signal evaluation
+      default: fail("`" + std::string(kBuiltins[idx(bi)].spelling) + "` in a GPU kernel"); val_[i] = zero; return;
+    }
+  }
+  // The system tasks by their effect (vams_sys_severity, _control, _solver, _display); text is the CPU's (VAMS_STATUS_TEXT).
+  void deviceTask(SysTask t, const std::vector<uint32_t>& cells) {
+    const SysTaskKind kind = info(t).kind;
+    const bool given = !cells.empty() && body.insts[cells[0]].a != kNone32 && !(body.insts[cells[0]].c != kNone32 && (body.insts[cells[0]].c & argclass::kNull)) &&
+                       body.insts[cells[0]].type != Type::String;
+    auto first = [&](double fallback) {
+      if (!given) return c(fallback);
+      LLVMValueRef v = value(kNone32, cells[0]);
+      return body.insts[cells[0]].type == Type::Long ? LLVMBuildSIToFP(b, LLVMBuildBitCast(b, v, x.i64, ""), x.f64, "") : v;
+    };
+    uint32_t bits = 0;
+    switch (kind) {
+      case SysTaskKind::Display: bits = VAMS_STATUS_TEXT; break;
+      case SysTaskKind::Severity:
+        bits = VAMS_STATUS_TEXT | (t == SysTask::Error ? VAMS_STATUS_ERROR : 0);
+        if (t == SysTask::Fatal) {   // the last call's finish number
+          store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(~VAMS_STATUS_FATAL2), ""), effects_);
+          effect(select(LLVMBuildFCmp(b, LLVMRealOEQ, first(1.0), c(2.0), ""), x.ci32(VAMS_STATUS_FATAL | VAMS_STATUS_FATAL2), x.ci32(VAMS_STATUS_FATAL)));
+        }
+        break;
+      case SysTaskKind::Control:
+        bits = t == SysTask::Stop ? VAMS_STATUS_STOP : VAMS_STATUS_FINISH;
+        effect(select(LLVMBuildFCmp(b, LLVMRealOGE, first(1.0), one, ""), x.ci32(VAMS_STATUS_TEXT), x.ci32(0)));
+        break;
+      case SysTaskKind::Solver:
+        if (t == SysTask::BoundStep) {
+          LLVMValueRef v = first(INFINITY), was = load(bound_);
+          store(select(LLVMBuildAnd(b, greater(v, zero), less(v, was), ""), v, was), bound_);
+          return;
+        }
+        bits = VAMS_STATUS_DISCONTINUITY;   // a degree that rounds below 0 is a veto: std::round(v) < 0, so v <= -0.5
+        effect(select(LLVMBuildFCmp(b, LLVMRealOLE, first(0.0), c(-0.5), ""), x.ci32(VAMS_STATUS_VETO), x.ci32(0)));
+        break;
+      default: return fail("`" + std::string(info(t).spelling) + "` in a GPU kernel");
+    }
+    effect(x.ci32(bits));
+  }
+
+  // vams_dev_limit with the built-in limiting functions (runtime/vams_device.c), without branches.
+  LLVMValueRef deviceLimit(uint32_t site, uint32_t kind, LLVMValueRef access, LLVMValueRef args, uint32_t n) {
+    static constexpr uint32_t kNeeds[VAMS_LIM_KINDS] = {2, 1, 0, 1};
+    LLVMValueRef v = access;
+    if (kind < VAMS_LIM_KINDS && n >= kNeeds[kind]) {
+      LLVMValueRef flags = laneWord(offsetof(vams_lane_env, lim_flags));
+      auto has = [&](uint32_t bit) { return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, flags, x.ci32(bit), ""), x.ci32(0), ""); };
+      LLVMValueRef init = has(VAMS_LIM_INIT), any = has(VAMS_LIM_INIT | VAMS_LIM_ENABLE);
+      LLVMValueRef old = laneInput(offsetof(vams_lane_env, lim_prev), zero, [&](LLVMValueRef a) { return load(laneAt(x.f64, a, x.ci64(site))); });
+      auto [limited, seed, moved] = limitFunction(kind, access, old, args);
+      LLVMValueRef r = select(init, seed, limited);
+      moved = LLVMBuildOr(b, init, moved, "");
+      LLVMValueRef nan = LLVMBuildFCmp(b, LLVMRealUNO, r, r, "");
+      r = select(nan, access, r);
+      moved = LLVMBuildOr(b, moved, LLVMBuildFCmp(b, LLVMRealUNE, r, access, ""), "");
+      v = select(any, r, access);
+      effect(select(LLVMBuildAnd(b, any, moved, ""), x.ci32(VAMS_STATUS_LIMITED), x.ci32(0)));
+    }
+    LLVMValueRef next = loadField(env, offsetof(vams_lane_env, lim_next), x.ptr);
+    LLVMBasicBlockRef write = block("lim_next"), on = block("limited");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, LLVMConstNull(x.ptr), ""), on, write);
+    LLVMPositionBuilderAtEnd(b, write);
+    store(v, laneAt(x.f64, next, x.ci64(site)));
+    LLVMBuildBr(b, on);
+    LLVMPositionBuilderAtEnd(b, on);
+    return v;
+  }
+  struct Limited {
+    LLVMValueRef value, seed, moved;   // the limited value, the first iterate's, whether the function says it moved
+  };
+  Limited limitFunction(uint32_t kind, LLVMValueRef vnew, LLVMValueRef vold, LLVMValueRef args) {
+    LLVMValueRef no = LLVMConstInt(x.i1, 0, 0);
+    auto ge = [&](LLVMValueRef a, LLVMValueRef y) { return LLVMBuildFCmp(b, LLVMRealOGE, a, y, ""); };
+    auto le = [&](LLVMValueRef a, LLVMValueRef y) { return LLVMBuildFCmp(b, LLVMRealOLE, a, y, ""); };
+    auto ne = [&](LLVMValueRef a, LLVMValueRef y) { return LLVMBuildFCmp(b, LLVMRealUNE, a, y, ""); };
+    auto both = [&](LLVMValueRef a, LLVMValueRef y) { return LLVMBuildAnd(b, a, y, ""); };
+    switch (kind) {
+      case VAMS_LIM_PNJLIM: {   // vams_dev_pnjlim
+        LLVMValueRef vt = loadAt(args, 0), vcrit = loadAt(args, 1);
+        LLVMValueRef far = both(greater(vnew, vcrit), greater(intrinsic("llvm.fabs", fsub(vnew, vold)), fadd(vt, vt))), forward = greater(vold, zero);
+        LLVMValueRef arg = select(forward, fadd(one, fdiv(fsub(vnew, vold), vt)), fdiv(vnew, vt));
+        LLVMValueRef step = fmul(vt, libm("log", arg));
+        return {select(far, select(forward, select(greater(arg, zero), fadd(vold, step), vcrit), step), vnew), vcrit, far};
+      }
+      case VAMS_LIM_FETLIM: {   // vams_dev_fetlim
+        LLVMValueRef vto = loadAt(args, 0);
+        LLVMValueRef hi = fadd(intrinsic("llvm.fabs", fmul(c(2.0), fsub(vold, vto))), c(2.0)), lo = fadd(fdiv(hi, c(2.0)), c(2.0)), vtox = fadd(vto, c(3.5));
+        LLVMValueRef delta = fsub(vnew, vold), falling = le(delta, zero), down = fneg(delta);
+        LLVMValueRef deepFalling = select(ge(vnew, vtox), select(greater(down, lo), fsub(vold, lo), vnew), select(less(vnew, fadd(vto, c(2.0))), fadd(vto, c(2.0)), vnew));
+        LLVMValueRef deep = select(falling, deepFalling, select(ge(delta, hi), fadd(vold, hi), vnew));
+        LLVMValueRef middle = select(falling, select(less(vnew, fsub(vto, c(0.5))), fsub(vto, c(0.5)), vnew), select(greater(vnew, fadd(vto, c(4.0))), fadd(vto, c(4.0)), vnew));
+        LLVMValueRef edge = fadd(vto, c(0.5));
+        LLVMValueRef off = select(falling, select(greater(down, hi), fsub(vold, hi), vnew), select(le(vnew, edge), select(greater(delta, lo), fadd(vold, lo), vnew), edge));
+        LLVMValueRef v = select(ge(vold, vto), select(ge(vold, vtox), deep, middle), off);
+        return {v, vto, ne(v, vnew)};
+      }
+      case VAMS_LIM_LIMVDS: {   // vams_dev_limvds
+        LLVMValueRef top = fadd(fmul(c(3.0), vold), c(2.0)), rising = greater(vnew, vold);
+        LLVMValueRef high = select(rising, select(greater(vnew, top), top, vnew), select(both(less(vnew, c(3.5)), less(vnew, c(2.0))), c(2.0), vnew));
+        LLVMValueRef low = select(rising, select(greater(vnew, c(4.0)), c(4.0), vnew), select(less(vnew, c(-0.5)), c(-0.5), vnew));
+        LLVMValueRef v = select(ge(vold, c(3.5)), high, low);
+        return {v, zero, ne(v, vnew)};
+      }
+      case VAMS_LIM_LIMITLOG: {   // vams_dev_limitlog
+        LLVMValueRef tol = loadAt(args, 0), upper = fadd(vold, tol), lower = fsub(vold, tol);
+        LLVMValueRef up = greater(vnew, upper), down = less(vnew, lower), nan = LLVMBuildFCmp(b, LLVMRealUNO, vnew, vold, "");
+        LLVMValueRef k = libm("log10", fdiv(select(up, fsub(vnew, vold), fsub(vold, vnew)), tol));
+        LLVMValueRef v = select(nan, zero, select(up, fadd(upper, k), select(down, fsub(lower, k), vnew)));
+        return {v, zero, LLVMBuildOr(b, nan, LLVMBuildOr(b, up, down, ""), "")};
+      }
+      default: return {vnew, vnew, no};
+    }
   }
 
   // Domain errors (LRM 4.2.4, 4.3.2), point form: before the operation, when the host asks
@@ -2821,6 +3066,7 @@ class CfgFn {
       });
       return;
     }
+    if (device_ && callNNeedsEnv(bi) && D.auxOf[i] == kNone32) return deviceCall(i, bi, cells);
     switch (bi) {
       case Builtin::Analysis: {
         auto [names, n] = stringArray(i, cells);
@@ -3200,7 +3446,7 @@ class CfgFn {
       LLVMPositionBuilderAtEnd(b, done);
     }
     if (!point()) copyOut();
-    LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+    LLVMBuildRet(b, finalStatus());
   }
   // The contract's outputs, from the local buffers to the arrays vams_env names (each may
   // be null, and so may env for a module that does not need the run-time library).
@@ -3226,6 +3472,18 @@ class CfgFn {
       }
       outs.push_back({dynSite_, offsetof(vams_env, ac_dyn_site), 2ull * D.numDyn, false});
     }
+    if (device_) {
+      static constexpr std::pair<size_t, size_t> kLaneFields[] = {{offsetof(vams_env, lim_rhs), offsetof(vams_lane_env, lim_rhs)}, {offsetof(vams_env, lim_rhs_q), offsetof(vams_lane_env, lim_rhs_q)},
+                                                                  {offsetof(vams_env, noise), offsetof(vams_lane_env, noise)}, {offsetof(vams_env, ac), offsetof(vams_lane_env, ac)},
+                                                                  {offsetof(vams_env, flow_mode), offsetof(vams_lane_env, flow_mode)}};
+      for (Out& o : outs)
+        for (auto [host, lane] : kLaneFields)
+          if (o.field == host) {
+            o.field = lane;
+            break;
+          }
+      if (usesBound_) outs.push_back({bound_, offsetof(vams_lane_env, bound_step), 1, false});
+    }
     if (outs.empty()) return;
     LLVMBasicBlockRef has = block("env"), done = block("out");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), done, has);
@@ -3235,7 +3493,13 @@ class CfgFn {
       LLVMBasicBlockRef copy = block("copy"), next = block("copied");
       LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, dst, LLVMConstNull(x.ptr), ""), next, copy);
       LLVMPositionBuilderAtEnd(b, copy);
-      if (o.bytes) {   // flow modes: one byte each
+      if (device_) {
+        for (uint64_t k = 0; k < o.count; ++k) {
+          LLVMValueRef v = loadAt(o.buf, k);
+          if (o.bytes) LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildFPToUI(b, v, x.i8, ""), laneAt(x.i8, dst, x.ci64(k))), 1);
+          else store(v, laneAt(x.f64, dst, x.ci64(k)));
+        }
+      } else if (o.bytes) {   // flow modes: one byte each
         for (uint64_t k = 0; k < o.count; ++k) {
           LLVMValueRef v = LLVMBuildFPToUI(b, loadAt(o.buf, k), x.i8, "");
           LLVMSetAlignment(LLVMBuildStore(b, v, bytes(dst, k)), 1);
@@ -3381,7 +3645,7 @@ class CfgFn {
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, s, x.ci64(kStepLimit), ""), stop, go);
     LLVMPositionBuilderAtEnd(b, stop);
     store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, status, ""), x.ci32(VAMS_STATUS_RUNAWAY), ""), status);
-    LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+    LLVMBuildRet(b, finalStatus());
     LLVMPositionBuilderAtEnd(b, go);
   }
   std::vector<MemVar> mem_;
@@ -3392,7 +3656,9 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tanSlot_;
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
-  bool lanes_ = false;
+  bool lanes_ = false, device_ = false, usesBound_ = false;
+  LLVMValueRef cardShift_ = nullptr, effects_ = nullptr, bound_ = nullptr;   // device: VAMS_STATUS_* of tasks and $limit; the smallest $bound_step
+  std::vector<std::string> simparams_;
   const NoisePlan* noise_ = nullptr;
   LLVMValueRef lane_ = nullptr, stride_ = nullptr;
   LLVMValueRef mode_ = nullptr;   // point form: the flags parameter (small signal: the mode)
@@ -3728,10 +3994,57 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 
 bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
 
+std::vector<std::string> cfgSimparams(const AmirModule& m) {
+  std::vector<std::string> names;
+  for (const ir::Inst& in : m.body.insts) {
+    if ((static_cast<AOp>(in.op) != AOp::CallN && static_cast<AOp>(in.op) != AOp::CallOp) || static_cast<Builtin>(in.a) != Builtin::Simparam) continue;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    std::string name = cells.empty() ? std::string() : constantText(m, cells[0]).value_or("");
+    if (name != "iteration" && !std::ranges::contains(names, name)) names.push_back(std::move(name));
+  }
+  return names;
+}
+
+// What a GPU's kernel cannot do of the run-time library's work: the construct as a diagnostic
+// names it, or nothing. `needsEnv` is set for what reads vams_lane_env.
+std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv) {
+  auto constantNames = [&](size_t count) {
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    for (size_t k = 0; k < cells.size() && k < count; ++k)
+      if (!constantText(m, cells[k])) return false;
+    return true;
+  };
+  const AOp op = static_cast<AOp>(in.op);
+  if (op == AOp::SysTask) {
+    const SysTask t = static_cast<SysTask>(in.a);
+    const SysTaskKind kind = info(t).kind;
+    return kind == SysTaskKind::FileDisplay || kind == SysTaskKind::FileControl ? "`" + std::string(info(t).spelling) + "`" : std::string();
+  }
+  const Builtin bi = static_cast<Builtin>(in.a);
+  const std::string name = "`" + std::string(info(bi).spelling) + "`";
+  if (op == AOp::CallN && !callNNeedsEnv(bi)) return {};
+  switch (bi) {
+    case Builtin::Ddx: return {};
+    case Builtin::WhiteNoise:
+    case Builtin::FlickerNoise: return {};
+    case Builtin::AcStim: needsEnv = true; return constantNames(1) ? "" : name + " with an analysis name that is not constant";
+    case Builtin::Analysis:
+    case Builtin::InitialStep:
+    case Builtin::FinalStep: needsEnv = true; return constantNames(~size_t(0)) ? "" : name + " with a name that is not constant";
+    case Builtin::Simparam: needsEnv = true; return constantNames(1) ? "" : name + " with a name that is not constant";
+    case Builtin::Limit:
+    case Builtin::Mfactor:
+    case Builtin::ParamGiven:
+    case Builtin::PortConnected:
+    case Builtin::AnalogInitial: needsEnv = true; return {};
+    default: return name;
+  }
+}
+
 std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist) {
   CfgDeps deps(m, true);
   NodeTable table = cfgNodeTable(m, deps, strings);
-  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true);
+  CfgFn lane(x, m, deps, &table, resist ? Variant::NodesResist : Variant::Nodes, name, true, nullptr, true);
   lane.textDefaults.resize(m.params.size());
   lane.strings_ = &strings;
   lane.emit();

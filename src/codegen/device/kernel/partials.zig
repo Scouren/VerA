@@ -236,6 +236,7 @@ pub fn valueAt(graph: *const Graph, values: []const f64, node: Node) f64 {
         .freeze => x[0],
         .less => @floatFromInt(@intFromBool(x[0] < x[1])),
         .less_equal => @floatFromInt(@intFromBool(x[0] <= x[1])),
+        .equal => @floatFromInt(@intFromBool(x[0] == x[1])),
         .both => x[0] * x[1],
         .invert => 1 - x[0],
         .pick => if (x[0] != 0) x[1] else x[2],
@@ -350,4 +351,18 @@ test "a dead arm's NaN reaches neither the value nor a partial" {
     const by_leaf = try eliminate(g, &.{f}, &.{x});
     try std.testing.expectApproxEqRel(@log(0.5) + 0.5 + 0.5 * (1 - 1 / 0.5), valueAt(g, &.{0.5}, by_leaf[0]), 1e-14);
     try std.testing.expectApproxEqRel(@as(f64, 2 + 2 * 3), valueAt(g, &.{3}, by_leaf[0]), 1e-14);
+}
+
+test "a power above one is zero and flat at zero, and its own partial elsewhere" {
+    // Oracle: the calculus: d(x ** 1.7) = 1.7 x ** 0.7, 0 at 0.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const raised = try g.power(x, try g.constant(1.7));
+    const by_leaf = try eliminate(g, &.{raised}, &.{x});
+    try std.testing.expectEqual(@as(f64, 0), valueAt(g, &.{0}, raised));
+    try std.testing.expectEqual(@as(f64, 0), valueAt(g, &.{0}, by_leaf[0]));
+    try std.testing.expectApproxEqRel(1.7 * std.math.pow(f64, 2, 0.7), valueAt(g, &.{2}, by_leaf[0]), 1e-14);
 }

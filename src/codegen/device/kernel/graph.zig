@@ -376,7 +376,14 @@ pub const Graph = struct {
         if (g.isUniform(a)) return g.uniformOf(.exp, .{ try g.mul(b, try g.function(.log, a)), null, null });
         // A card whose exponent is an integer takes the device's own path.
         try g.check(try g.uniformOf(.whole, .{ b, null, null }), 0);
-        return g.function(.exp, try g.mul(try g.function(.log, a), b));
+        // At zero a power above one is zero and flat, where the partial of
+        // `exp(b log(a))` is a zero times an infinity (§4.3.1's `pow`).
+        const above = try g.decided(try g.less(try g.constant(1), b)) orelse false;
+        if (!above) return g.function(.exp, try g.mul(try g.function(.log, a), b));
+        const zero = try g.constant(0);
+        const at_zero = try g.equal(a, zero);
+        const elsewhere = try g.pick(at_zero, try g.constant(1), a);
+        return g.pick(at_zero, zero, try g.function(.exp, try g.mul(try g.function(.log, elsewhere), b)));
     }
 
     /// `a` with no derivative.

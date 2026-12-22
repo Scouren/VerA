@@ -6,6 +6,7 @@
 #include <string>
 
 #include "vams/backend/codegen.h"
+#include "vams/backend/llvm_c.h"
 #include "vams/dig/kernel.h"
 
 namespace vams {
@@ -30,6 +31,15 @@ struct DigitalModelSpec {
 // `main`; else the vd_program is that exported global (a mixed design's digital half).
 ObjectCode compileDigitalProgram(const dig::Kernel& kernel, const std::string& bytes, const CodegenOptions& options, const TargetInfo& target, IrDump dump,
                                  const char* programName, const DigitalModelSpec* model = nullptr);
+// digital_cycle.cpp: the components of the design (vd_component) with their kernels, as constant
+// tables of the module. No components: the program runs event by event; `note` says why.
+struct Unit;
+struct CycleTables {
+  LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr, leads = nullptr, members = nullptr;
+  uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0, numLeads = 0, numMembers = 0;
+  std::string note;
+};
+CycleTables emitCycles(Unit& x, const dig::Kernel& k);
 // Links it with libvamsdig.a and libvamssim.a.
 std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
                                                     const TargetInfo& target);

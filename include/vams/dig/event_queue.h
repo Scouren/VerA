@@ -60,6 +60,19 @@ class EventQueue {
     return false;
   }
 
+  // While a slot runs: no event is left in its active region.
+  bool idleNow() const {
+    const Slot& s = slots_[heap_.front().second];
+    return s.active.done() && s.inactive.done() && s.nba.done() && s.postponed.done();
+  }
+  // ... the time of the next slot, if any.
+  bool nextAfterNow(uint64_t& t) const {
+    if (heap_.size() < 2) return false;
+    t = heap_[1].first;
+    if (heap_.size() > 2) t = std::min(t, heap_[2].first);
+    return true;
+  }
+
   template <class Client>
   void run(Client& client, uint64_t limit = UINT64_MAX) {
     runUntil(client, limit);

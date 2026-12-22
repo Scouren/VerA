@@ -392,7 +392,7 @@ struct Event {
     Sweep,        // the marked units of the combinational logic
     EvalUnit,     // a = unit: one of the first Plan::queuedUnits
     RunGroup,     // a = group: the clocked processes one edge woke
-    CommitGroup,  // a = group: their non-blocking writes (a compiled program)
+    Cycle,        // the components' cycle: what the groups that ran write (a compiled program)
     RunMember,    // a = index in Plan::members: one of them, while the others have not started yet
     RunExact,     // a = index in Plan::exact
     Arm,          // a = process: it starts, and waits for its event control
@@ -435,7 +435,6 @@ struct vd_hot {
   Kernel* kernel;
   uint32_t xid;                      // the expression whose vd_narrow_fn is called (a function shared by several instances' expressions finds its ids by it)
   uint64_t* dirty;                   // the static schedule: a bit per unit of the sweep, set when something it reads changed
-  uint64_t* shadow;                  // ... the groups' non-blocking writes until their commit
   uint32_t sweepDirty;               // ... a unit was marked
 };
 // A process or routine body: runs from th->pc until the thread stops (0), or until it
@@ -444,6 +443,31 @@ typedef int32_t (*vd_code_fn)(vd_hot* h, Thread* th);
 // A narrow expression (at most 64 bits): its two planes into out[0], out[1].
 typedef void (*vd_narrow_fn)(vd_hot* h, uint64_t* out);
 typedef void (*vd_plan_fn)(vd_hot* h);
+// A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
+// `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
+struct vd_field {
+  enum Kind : uint32_t { Reg, Memory, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet };
+  uint32_t kind, offset, bytes, width, depth;
+  const uint32_t* slots;     // per lane: its cell in vals (Const: null)
+  const uint32_t* objs;      // per lane: its object
+  const uint64_t* consts;    // Const: per lane
+};
+// Something every lane reads alike and no component writes (a reset): its value when the group
+// ran, or (net) when the combinational logic last settled.
+struct vd_uniform {
+  uint32_t slot, obj, width, net;
+};
+// `cycles` clock cycles of tiles [0, count) at `tiles`. Returns `cycles`, or the first one
+// that would have written an x or z bit (the state is then of no use: the caller has a copy).
+typedef uint64_t (*vd_cycle_fn)(uint8_t* tiles, const uint64_t* uniforms, uint64_t count, uint64_t cycles, uint32_t fired);
+struct vd_component {
+  uint32_t lanes, tileLanes, tileBytes, numFields;
+  uint32_t groups;             // the groups its processes belong to, a bit each
+  uint32_t mayStop;            // some operation may give x: `cycles` can end early
+  const vd_field* fields;
+  vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
+  vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
+};
 struct vd_program {
   const char* image;
   uint64_t imageSize;
@@ -452,11 +476,16 @@ struct vd_program {
   uint32_t numExprs;
   const vd_narrow_fn* exprs;   // per expression the compiler compiled on its own (continuous assignments, event controls); null elsewhere
   // The static schedule (Plan) as code; null or 0: the kernel walks the tables.
-  uint32_t numSweeps, numGroups;
-  uint64_t shadowWords;
-  const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order
-  const vd_plan_fn* groupRun;     // per group: its processes, their non-blocking writes into vd_hot::shadow
-  const vd_plan_fn* groupCommit;  // per group: those writes into the storage
+  uint32_t numSweeps;
+  // Components (src/backend/digital_cycle.cpp): the state of the groups and the logic that
+  // computes it, as kernels over tiles of lanes; the storage of the kernel (vals) follows.
+  uint32_t numComponents, numUniforms, numCaptured, numLeads, numMembers;
+  const vd_component* components;
+  const vd_uniform* uniforms;
+  const uint32_t* captured;    // the objects whose values the components hold
+  const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
+  const uint32_t* members;     // the processes the components run, as indices in Plan::members
+  const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
 };
 }
 
@@ -580,8 +609,8 @@ struct Kernel : elab::ExprEval {
   Plan plan;
   void buildPlan();             // plan.cpp: before start(); a program finds it in its image
   struct PlanRun {
-    std::vector<uint64_t> dirty, armed, shadow;   // per unit of the sweep, a bit; the groups' shadow words
-    std::vector<uint8_t> memberArmed, queued, commitPending;   // per member; per target of a Sense; per group
+    std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
+    std::vector<uint8_t> memberArmed, queued;     // per member; per target of a Sense
     std::vector<uint32_t> armedMembers;           // per group: how many of its processes wait
     std::vector<uint32_t> serial;                 // per target: when it last began to wait (as Waiter::serial)
     std::vector<uint8_t> last;                    // per object with a Sense: bit 0 when last looked at
@@ -590,6 +619,41 @@ struct Kernel : elab::ExprEval {
     Thread* thread = nullptr;                     // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
+  // The components' state (cycle.cpp). While `on`, it is what the groups' processes read and
+  // write, and vals holds what it was when last settled.
+  struct CycleRun {
+    bool on = false, stale = false;               // stale: vals is behind
+    bool pending = false;                         // a Cycle event waits in the Nba region
+    bool unknown = false;                         // a memory has unknown words
+    bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
+    uint32_t fired = 0;                           // the groups it will run
+    uint64_t generation = 0;                      // of the Cycle event that counts
+    uint64_t wait = 0, backoff = 1;               // runs of a group before the next attempt to start
+    uint64_t span = 32;                           // the last window with unknown words: twice as long the next time, then they are looked for again
+    uint64_t runs = 0, settles = 0;               // lately: is it worth it?
+    uint64_t entered = 0, single = 0, windowed = 0, stopped = 0;   // VAMSC_DIG_STATS
+    uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
+    size_t bytes = 0;
+    std::vector<uint8_t> store, saved;
+    std::vector<size_t> at;                       // per component: its first tile in `state`
+    std::vector<uint64_t> uniforms;
+    std::vector<uint8_t> captured, member;        // per object; per index in Plan::members
+  } cycle;
+  void startCycles();
+  bool enterCycles();
+  void leaveCycles();
+  bool loadExternal(bool net, bool compare);      // false: an x or z (or, `compare`: a change)
+  void settleCycles();
+  void settleLeads();
+  void settleLane(const vd_component& c, size_t at, uint32_t field, uint32_t lane);
+  void settleForReaders();
+  void runPendingInCells(uint32_t obj, uint32_t elem);
+  bool cycleAllowed(uint32_t fired);
+  void lookForUnknown();
+  bool cycleGroup(uint32_t group);                // RunGroup: true when the components take it
+  void cycleEvent();
+  uint64_t runCycles(uint64_t cycles, uint32_t fired);
+  bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
   void mark(uint32_t unit);

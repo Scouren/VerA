@@ -354,13 +354,32 @@ void Kernel::runPendingInCells(uint32_t i) {
   };
   const vd_component& c = program->components[i];
   CycleRun::Component& x = cycle.comps[i];
-  for (uint32_t j = 0; j < c.numUniforms; ++j)
-    if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; !u.net) put(u.slot, cycle.uniforms[c.uniforms[j]], 0);
-  for (uint32_t k = 0; k < c.numFields; ++k) {
-    const vd_field& f = c.fields[k];
-    if (f.kind != vd_field::ExtRun) continue;
-    for (uint32_t l = 0; l < c.lanes; ++l) put(f.slots[l], readElem(cycle.state + x.at + size_t(l / c.tileLanes) * c.tileBytes, f, c.tileLanes, 0, l % c.tileLanes), 0);
+  auto outside = [&](bool net) {
+    for (uint32_t j = 0; j < c.numUniforms; ++j)
+      if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; (u.net != 0) == net) put(u.slot, cycle.uniforms[c.uniforms[j]], 0);
+    for (uint32_t k = 0; k < c.numFields; ++k) {
+      const vd_field& f = c.fields[k];
+      if (f.kind != (net ? vd_field::ExtNet : vd_field::ExtRun)) continue;
+      for (uint32_t l = 0; l < c.lanes; ++l) put(f.slots[l], readElem(cycle.state + x.at + size_t(l / c.tileLanes) * c.tileBytes, f, c.tileLanes, 0, l % c.tileLanes), 0);
+    }
+  };
+  auto restore = [&] {
+    for (size_t n = saved.size(); n-- > 0;) vals[saved[n].first] = std::move(saved[n].second);
+    saved.clear();
+  };
+  auto sweepAll = [&] {
+    const bool queued = std::exchange(planRun.sweepQueued, true);
+    for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+      if (plan.units[u].id != kNone32) mark(u);
+    runSweep();
+    planRun.sweepQueued = queued;
+  };
+  if (cycle.netLater) {   // the logic has settled on newer inputs since they ran: back to theirs for a moment
+    outside(true);
+    sweepAll();
+    restore();
   }
+  outside(false);
   x.pending = false;
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
   const uint32_t savedThread = curThread, savedScope = curScope;
@@ -370,7 +389,8 @@ void Kernel::runPendingInCells(uint32_t i) {
         for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
           if (cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
-  for (auto& [slot, v] : saved) vals[slot] = std::move(v);
+  restore();
+  if (cycle.netLater) sweepAll();
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.

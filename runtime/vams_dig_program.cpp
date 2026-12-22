@@ -21,8 +21,6 @@
 // range cannot be had (or is used up), are malloc's.
 //
 // A thread keeps its own lists; what it frees goes to them, whoever made it.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-
 namespace {
 
 constexpr size_t kRange = size_t(16) << 30, kChunk = size_t(1) << 16, kUnit = 16, kClasses = 65;   // blocks of up to 1024 bytes
@@ -71,7 +69,15 @@ void* large(size_t n) {
 
 }  // namespace
 
-void* operator new(size_t n) {
+// What the program's own `operator new` and `operator delete` call: the compiler defines those
+// in the module that has `main` (src/backend/digital_codegen.cpp). In this library they would
+// find their way into everything that links it.
+extern "C" {
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+void* vams_dig_new(size_t n) { return large(n); }
+void vams_dig_delete(void* p) noexcept { std::free(p); }
+#else
+void* vams_dig_new(size_t n) {
   const size_t c = (n + kUnit - 1) / kUnit;
   if (c - 1 >= kClasses - 1) return large(n);   // also 0
   Lists& l = lists;
@@ -85,7 +91,7 @@ void* operator new(size_t n) {
   }
   return refill(c);
 }
-void operator delete(void* p) noexcept {
+void vams_dig_delete(void* p) noexcept {
   const size_t at = static_cast<size_t>(static_cast<char*>(p) - base.load(std::memory_order_relaxed));
   if (at >= kRange) return std::free(p);   // also null, and before there is a range
   Lists& l = lists;
@@ -94,9 +100,8 @@ void operator delete(void* p) noexcept {
   f->next = l.free[c];
   l.free[c] = f;
 }
-void operator delete(void* p, size_t) noexcept { operator delete(p); }
-
 #endif
+}
 
 using namespace vams;
 using namespace vams::dig;

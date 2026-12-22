@@ -1878,6 +1878,20 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   }
   LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
 
+  // The program's operator new and delete (runtime/vams_dig_program.cpp says what they do).
+  auto forward = [&](const char* name, const char* to, LLVMTypeRef result, std::vector<LLVMTypeRef> params, unsigned passed) {
+    LLVMValueRef f = LLVMAddFunction(x.mod, name, LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
+    LLVMTypeRef ty = LLVMFunctionType(result, params.data(), passed, 0);
+    LLVMValueRef callee = LLVMGetNamedFunction(x.mod, to);
+    if (!callee) callee = LLVMAddFunction(x.mod, to, ty);
+    LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, f, "entry"));
+    LLVMValueRef arg = LLVMGetParam(f, 0), r = LLVMBuildCall2(x.b, ty, callee, &arg, 1, "");
+    result == x.voidTy ? LLVMBuildRetVoid(x.b) : LLVMBuildRet(x.b, r);
+  };
+  forward("_Znwm", "vams_dig_new", x.ptr, {x.i64}, 1);
+  forward("_ZdlPv", "vams_dig_delete", x.voidTy, {x.ptr}, 1);
+  forward("_ZdlPvm", "vams_dig_delete", x.voidTy, {x.ptr, x.i64}, 1);
+
   LLVMTypeRef mainParams[] = {x.i32, x.ptr};
   LLVMValueRef mainFn = LLVMAddFunction(x.mod, "main", LLVMFunctionType(x.i32, mainParams, 2, 0));
   LLVMTypeRef runParams[] = {x.ptr, x.i32, x.ptr};

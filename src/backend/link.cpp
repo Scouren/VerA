@@ -368,7 +368,11 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
   if (runtime == 0) return;
   unsigned ours = 0, minor = 0, patch = 0, lld = lldMajor(services.lld, services.cache);
   LLVMGetVersion(&ours, &minor, &patch);
-  if (lld >= runtime && lld >= ours) services.lto = options.lto;
+  if (lld < runtime || lld < ours) return;
+  std::ifstream names(runtimeDir(options) / "lto" / "symbols");
+  for (std::string name; std::getline(names, name);)
+    if (!name.empty()) services.ltoSymbols.insert(name);
+  services.lto = options.lto;
 }
 
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput) {

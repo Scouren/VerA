@@ -195,9 +195,8 @@ struct PartitionOptions {
 };
 struct ModuleImage {
   std::string bitcode;
-  size_t weight = 0;          // instructions
   bool code = false;          // has functions (else: tables only)
-  bool callsRuntime = false;  // calls functions of the run-time library
+  bool callsRuntime = false;  // calls a function of services->ltoSymbols
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
 

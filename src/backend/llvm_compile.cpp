@@ -61,7 +61,8 @@ struct CutSettings {
   std::string text() const { return std::format("{} {} {} {} {} {}", limit, chunk, big, partition.target, partition.whole, partition.apart); }
 };
 
-// Everything besides the bitcode that decides what LLVM makes of a module.
+// Everything besides the bitcode that decides what LLVM makes of a module. compileFresh is
+// not in it: a change there that changes an object needs a new number in text().
 struct ModuleConfig {
   TargetInfo target;
   LLVMCodeGenOptLevel level = LLVMCodeGenLevelDefault;
@@ -272,8 +273,15 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     if (total >= cut.partition.apart) {
       static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
       ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto};
+      std::string ltoKey;
+      if (lto) {   // which modules leave as bitcode
+        std::vector<std::string> names(services->ltoSymbols.begin(), services->ltoSymbols.end());
+        std::sort(names.begin(), names.end());
+        ltoKey = services->lto == LtoMode::All ? "all" : "auto";
+        for (const std::string& n : names) ltoKey += "," + n;
+      }
       LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(cut.text()).field(x.tag).field(x.largeBody ? "large" : "").field(lto && services->lto == LtoMode::All ? "all" : "")
+      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(cut.text()).field(x.tag).field(x.largeBody ? "large" : "").field(ltoKey)
                         .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)}).finish();
       LLVMDisposeMemoryBuffer(bc);
       record = std::make_shared<UnitRecord>();

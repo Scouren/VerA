@@ -21,6 +21,9 @@ for arg in "$@"; do
     *) echo "usage: ./check.sh [--dev] [--sanitize] [--bless]"; exit 2 ;;
   esac
 done
+# The object cache of the compilers the checks run (docs/notes/objcache.md): in the build
+# directory, not the user's. A second run compiles only what changed.
+export VAMSC_CACHE_DIR="${VAMSC_CACHE_DIR:-$PWD/$dir/vamsc-cache}"
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 echo "== build ($dir)"

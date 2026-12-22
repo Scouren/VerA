@@ -31,6 +31,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/base/work_queue.h"
@@ -66,6 +67,7 @@ struct BackendServices {
   be::ObjectCache* cache = nullptr;
   ThreadPool* threads = nullptr;   // null: this thread only
   LtoMode lto = LtoMode::Off;      // Off also when the tools for it are missing
+  std::unordered_set<std::string> ltoSymbols;   // the run-time library's functions that are worth it (Auto)
   std::string lld;                 // the linker `cc -fuse-ld=lld` finds, or empty
 };
 

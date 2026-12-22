@@ -293,22 +293,14 @@ class Side {
   unsigned copies_ = 0;
 };
 
-// Does a declaration name a function of the run-time library that is worth inlining?
-bool runtimeCall(std::string_view name) {
-  for (std::string_view prefix : {"vams_op_", "vams_sys_", "vams_dev_", "vd_"})
-    if (name.starts_with(prefix)) return true;
-  return false;
-}
-
-ModuleImage imageOf(LLVMModuleRef mod) {
+ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
+  const std::unordered_set<std::string>* runtime = x.opt.services ? &x.opt.services->ltoSymbols : nullptr;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-    if (isDefined(f)) im.weight += instructionCount(f), im.code = true;
+    if (isDefined(f)) im.code = true;
+    else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
+      for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }
-  if (im.code)
-    for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
-      if (!isDefined(f) && runtimeCall(nameOf(f)))
-        for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(mod);
   im.bitcode.assign(LLVMGetBufferStart(bc), LLVMGetBufferSize(bc));
   LLVMDisposeMemoryBuffer(bc);
@@ -336,7 +328,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
     }
   // One module: nothing to gain from more.
   if (o.target == 0 || fns.empty() || total < o.apart) {
-    out.push_back(imageOf(x.mod));
+    out.push_back(imageOf(x.mod, x));
     return out;
   }
 
@@ -414,7 +406,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       if (!helpers.count(fns[i])) home[i] = of[find(i)];
   }
   if (modules == 0) {
-    out.push_back(imageOf(x.mod));
+    out.push_back(imageOf(x.mod, x));
     return out;
   }
 
@@ -462,7 +454,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
     Side side(x, constants, helpers, td);
     for (size_t i = 0; i < fns.size(); ++i)
       if (home[i] == m) side.take(fns[i]);
-    sides.push_back(imageOf(side.module()));
+    sides.push_back(imageOf(side.module(), x));
   }
   // What only the functions that left had used goes too: the unit's own module, and with it
   // its key, does not depend on their code.
@@ -489,7 +481,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       g = next;
     }
   }
-  out.push_back(imageOf(x.mod));
+  out.push_back(imageOf(x.mod, x));
   for (ModuleImage& im : sides) out.push_back(std::move(im));
   return out;
 }

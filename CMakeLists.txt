@@ -231,6 +231,84 @@ target_include_directories(vamsdev PRIVATE runtime)
 set_target_properties(vamsdev PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 target_compile_definitions(vamsdev PRIVATE _POSIX_C_SOURCE=200809L)
 add_dependencies(vams vamsdev)
+# --- the run-time libraries again, for link-time optimisation (src/backend/link.cpp) ---------
+# <build>/lto/lib*.a: the same members, but the files whose functions the generated code calls
+# in its inner loops are ThinLTO bitcode, which lld inlines into the kernels. Only those: a
+# bitcode member is compiled in every link that takes it (measured in docs/notes/objcache.md).
+# lto/symbols: the functions a call of which makes LTO worth it (--lto=auto).
+# Needs clang (GCC writes no LLVM bitcode); without it, or with VAMS_RUNTIME_LTO=OFF, or in a
+# sanitizer build, there is no such directory and vamsc links without LTO. The numbers must
+# be GCC's to the last bit: no contraction (clang fuses a * b + c by default).
+option(VAMS_RUNTIME_LTO "Build the run-time libraries as LLVM bitcode too, when clang is installed" ON)
+set(VAMS_LTO_DIR ${CMAKE_BINARY_DIR}/lto)
+set(VAMS_LTO_READY OFF)
+if(VAMS_RUNTIME_LTO AND NOT VAMS_SANITIZE AND NOT CMAKE_VERSION VERSION_LESS 3.20)
+  string(REGEX MATCH "LLVM[^0-9]*([0-9]+)" _ "${VAMS_LLVM_LIBRARY}")
+  set(VAMS_LTO_CLANG_NAMES clang)
+  if(CMAKE_MATCH_1)
+    list(INSERT VAMS_LTO_CLANG_NAMES 0 clang-${CMAKE_MATCH_1})
+  endif()
+  find_program(VAMS_LTO_CLANG NAMES ${VAMS_LTO_CLANG_NAMES})
+  if(VAMS_LTO_CLANG)
+    execute_process(COMMAND ${VAMS_LTO_CLANG} --version OUTPUT_VARIABLE VAMS_LTO_CLANG_TEXT ERROR_QUIET)
+    string(REGEX MATCH "clang version ([0-9]+)" _ "${VAMS_LTO_CLANG_TEXT}")
+    set(VAMS_LTO_MAJOR "${CMAKE_MATCH_1}")
+    get_filename_component(VAMS_LTO_BIN ${VAMS_LTO_CLANG} REALPATH)
+    get_filename_component(VAMS_LTO_BIN ${VAMS_LTO_BIN} DIRECTORY)
+    find_program(VAMS_LTO_AR NAMES llvm-ar llvm-ar-${VAMS_LTO_MAJOR} HINTS ${VAMS_LTO_BIN})   # it indexes bitcode members
+    find_program(VAMS_LTO_NM NAMES llvm-nm llvm-nm-${VAMS_LTO_MAJOR} HINTS ${VAMS_LTO_BIN})
+    if(VAMS_LTO_MAJOR AND VAMS_LTO_AR AND VAMS_LTO_NM)
+      set(VAMS_LTO_READY ON)
+    endif()
+  endif()
+endif()
+# vams_lto_library(<library target> <language standard flags> FILES <bitcode sources>)
+function(vams_lto_library name)
+  cmake_parse_arguments(L "" "" "FLAGS;FILES" ${ARGN})
+  set(objects "")
+  set(members "")
+  foreach(src ${L_FILES})
+    get_filename_component(base ${src} NAME)
+    set(obj ${VAMS_LTO_DIR}/${name}.${base}.bc)
+    add_custom_command(OUTPUT ${obj}
+      COMMAND ${VAMS_LTO_CLANG} ${L_FLAGS} -O2 -DNDEBUG -fPIC -ffp-contract=off -flto=thin -w -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_SOURCE_DIR}/runtime
+              -MD -MT ${obj} -MF ${obj}.d -c ${CMAKE_SOURCE_DIR}/${src} -o ${obj}
+      DEPENDS ${CMAKE_SOURCE_DIR}/${src} DEPFILE ${obj}.d
+      COMMENT "LLVM bitcode of ${src}" VERBATIM)
+    list(APPEND objects ${obj})
+    list(APPEND members ${base}.o)
+  endforeach()
+  set(lib ${VAMS_LTO_DIR}/lib${name}.a)
+  add_custom_command(OUTPUT ${lib}
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${name}> ${lib}
+    COMMAND ${VAMS_LTO_AR} dD ${lib} ${members}
+    COMMAND ${VAMS_LTO_AR} rcsD ${lib} ${objects}
+    DEPENDS ${objects} ${name} VERBATIM
+    COMMENT "Archiving lto/lib${name}.a")
+  set_property(GLOBAL APPEND PROPERTY VAMS_LTO_LIBRARIES ${lib})
+endfunction()
+if(VAMS_LTO_READY)
+  file(MAKE_DIRECTORY ${VAMS_LTO_DIR})
+  file(WRITE ${VAMS_LTO_DIR}/llvm-version.tmp "${VAMS_LTO_MAJOR}\n")
+  file(COPY_FILE ${VAMS_LTO_DIR}/llvm-version.tmp ${VAMS_LTO_DIR}/llvm-version ONLY_IF_DIFFERENT)
+  set(VAMS_LTO_CXX --driver-mode=g++ -std=c++23)
+  if(VAMS_LTO_MAJOR LESS 19)   # see the toolchain note above
+    list(APPEND VAMS_LTO_CXX -D__cpp_concepts=202002L -Wno-builtin-macro-redefined)
+  endif()
+  vams_lto_library(vamssim FLAGS ${VAMS_LTO_CXX} FILES src/sim/analog_ops.cpp)
+  vams_lto_library(vamsdig FLAGS ${VAMS_LTO_CXX} FILES src/dig/compiled.cpp)   # --lto=all only
+  add_custom_command(OUTPUT ${VAMS_LTO_DIR}/symbols
+    COMMAND ${VAMS_LTO_NM} --defined-only --extern-only --format=just-symbols ${VAMS_LTO_DIR}/vamssim.analog_ops.cpp.bc > ${VAMS_LTO_DIR}/symbols
+    DEPENDS ${VAMS_LTO_DIR}/vamssim.analog_ops.cpp.bc VERBATIM)
+  get_property(VAMS_LTO_ALL GLOBAL PROPERTY VAMS_LTO_LIBRARIES)
+  add_custom_target(vams_runtime_lto DEPENDS ${VAMS_LTO_ALL} ${VAMS_LTO_DIR}/symbols)
+  add_dependencies(vams vams_runtime_lto)
+  message(STATUS "vamsc: run-time libraries for LTO with ${VAMS_LTO_CLANG} (LLVM ${VAMS_LTO_MAJOR})")
+else()
+  file(REMOVE_RECURSE ${VAMS_LTO_DIR})
+  message(STATUS "vamsc: no run-time libraries for LTO (needs clang, llvm-ar and llvm-nm)")
+endif()
+
 # --- a C host of the device contract: loads a shared library and drives every concept (tests)
 add_executable(vamsc-contract-host tests/host/contract_host.c)
 set_target_properties(vamsc-contract-host PROPERTIES C_STANDARD 11)

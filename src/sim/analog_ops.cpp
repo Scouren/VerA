@@ -13,6 +13,7 @@
 #include <cstdio>
 
 #include "vams_sim.h"
+#include "vams_gm.h"
 
 namespace {
 
@@ -313,7 +314,7 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
   if (given(args, nargs, 2)) {
     double modulus = args[2], offset = arg(args, nargs, 3, 0.0);
     if (modulus > 0.0) {
-      double w = std::fmod(y - offset, modulus);
+      double w = vams_gm_fmod(y - offset, modulus);
       if (w < 0.0) w += modulus;
       y = offset + w;
     }
@@ -468,15 +469,15 @@ double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* a
   bool small = step->analysis == VAMS_ANALYSIS_AC || step->analysis == VAMS_ANALYSIS_NOISE;
   if (!small || !analysisIs(step, name)) return 0.0;
   double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
-  return mag * std::cos(phase);
+  return mag * vams_gm_cos(phase);
 }
 int vams_op_ac_phasor(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs, double* re, double* im) {
   std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
   *re = *im = 0.0;
   if (step->analysis != VAMS_ANALYSIS_AC || !analysisIs(step, name)) return 0;
   double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
-  *re = mag * std::cos(phase);
-  *im = mag * std::sin(phase);
+  *re = mag * vams_gm_cos(phase);
+  *im = mag * vams_gm_sin(phase);
   return 1;
 }
 double vams_op_white_noise(const vams_step*, const double*, uint32_t) { return 0.0; }

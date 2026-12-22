@@ -67,7 +67,7 @@ std::string usageText() {
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
-      "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
+      "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
       "  --cycle-model          --emit=exe/shared/lib of Verilog: the two-state cycle model of DMIR (RTLIL co-simulation)\n"

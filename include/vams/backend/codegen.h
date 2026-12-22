@@ -10,7 +10,7 @@
 //                      Jacobian; packed vector math where planPacks() found packs
 //   <name>_eval_nodes_resist  the resistive slice of it (what a DC iteration needs)
 //   <name>_eval_nodes_batch   many instances; every operation is a full-width vector, one
-//                      instance per lane (math functions call the vector math library)
+//                      instance per lane (math functions: gm_ir.cpp)
 //   vams_model_<name>  the descriptor
 // and only with --branch-form (or for a module that has no node form yet) the older
 // per-contribution kernels, which the tests compare with the interpreter's trace:
@@ -76,7 +76,7 @@ struct CodegenOptions {
   std::string cpu = "native";    // --target-cpu: native, x86-64, x86-64-v2/-v3/-v4, or an LLVM CPU name
   unsigned vectorWidth = 0;      // --vector-width: doubles per vector; 0 = the widest the CPU has
   bool fastMath = false;         // --fast-math
-  bool vectorMath = true;        // --no-vector-math: do not call libmvec from vector code
+  bool vectorMath = true;        // --no-vector-math: math functions once per lane in vector code (the same results)
   PackMode pack = PackMode::Profitable;   // --pack=off|profitable|all
   bool freezeParams = false;     // --freeze-params
   unsigned units = 0;            // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
@@ -103,10 +103,10 @@ struct CodegenOptions {
 struct TargetInfo {
   std::string triple, cpu, features, llvmVersion;
   unsigned vectorWidth = 2;      // doubles per vector for batch kernels
-  bool avx2 = false, avx512 = false, libmvec = false;
+  bool avx2 = false, avx512 = false, fma = false, gpu = false;
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
-// Does the target have a vector version of this math built-in at this width?
+// Is a pack of this math built-in at this width worth anything?
 bool hasVectorMath(const TargetInfo& target, Builtin b, unsigned lanes);
 
 // The node form of a module: what a circuit simulator stamps. A contribution
@@ -285,6 +285,11 @@ uint32_t contributionCount(const AmirModule& m);
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm = false);   // pointForm: what eval_point lacks (it has port and keyed branch flows)
 // Do the CFG kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
+// The math library's functions as object code for `target`, for tests and measurements
+// (tools/vamsc-gm): `gmt_<name>_<lanes>(const double* a, const double* b, double* out, size_t n)`
+// for each of `lanes` (n a multiple of it). `ir`: the module after LLVM's passes, if not null.
+std::string compileMathTest(const TargetInfo& target, std::span<const unsigned> lanes, std::string* ir, std::string& error);
+
 // --dump=kernel for one analog module: the plan (planned kernels) or the CFG kernels' node
 // table, and which batch kernel the module gets. Returns what cannot be compiled, or empty.
 std::string printKernelDump(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target, const StringInterner& strings, std::string& out);

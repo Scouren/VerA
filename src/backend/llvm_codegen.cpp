@@ -58,30 +58,7 @@ void initLlvm() {
   });
 }
 
-// EXTEND(builtin): how a Math built-in is computed. `libm` functions have vector
-// versions in libmvec (_ZGV<isa>N<lanes>v_<name>); `intrinsic` ones are single machine
-// instructions at any width. Min and Max are a compare and a select (below).
-MathFn mathFn(Builtin b) {
-  switch (b) {
-    case Builtin::Sin: return {"sin", nullptr};
-    case Builtin::Cos: return {"cos", nullptr};
-    case Builtin::Tan: return {"tan", nullptr};
-    case Builtin::Tanh: return {"tanh", nullptr};
-    case Builtin::Atan: return {"atan", nullptr};
-    case Builtin::Exp:
-    case Builtin::Limexp: return {"exp", nullptr};
-    case Builtin::Ln: return {"log", nullptr};
-    case Builtin::Log: return {"log10", nullptr};
-    case Builtin::Pow: return {"pow", nullptr};
-    case Builtin::Sqrt: return {nullptr, "llvm.sqrt"};
-    case Builtin::Abs: return {nullptr, "llvm.fabs"};
-    case Builtin::Min:
-    case Builtin::Max:
-#include "vams/sema/builtin_non_math_cases.inc"
-      return {};
-  }
-  return {};
-}
+const char* mathIntrinsic(Builtin b) { return b == Builtin::Sqrt ? "llvm.sqrt" : b == Builtin::Abs ? "llvm.fabs" : nullptr; }
 
 }  // namespace be
 
@@ -442,7 +419,7 @@ class KernelFn {
         if (in.type == Type::Integer)   // by 0: 0
           num_[id] = LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, num(in.b), x.constF(0.0, W), ""), x.constF(0.0, W), wrap32(intrinsic("llvm.trunc", num_[id])), "");
         return;
-      case AOp::Mod: arith(LLVMBuildFRem); return;
+      case AOp::Mod: num_[id] = callMath(x, "fmod", num(in.a), num(in.b), W); return;
       case AOp::Pow: num_[id] = x.callMath(Builtin::Pow, num(in.a), num(in.b), W); return;
       case AOp::CmpLt: compare(LLVMRealOLT); return;
       case AOp::CmpLe: compare(LLVMRealOLE); return;
@@ -1445,11 +1422,8 @@ uint32_t contributionCount(const AmirModule& m) {
 }
 
 bool hasVectorMath(const TargetInfo& target, Builtin b, unsigned lanes) {
-  if (b == Builtin::Min || b == Builtin::Max) return true;
-  MathFn m = mathFn(b);
-  if (m.intrinsic) return true;
-  if (!m.libm || !target.libmvec) return false;
-  return lanes == 2 || (lanes == 4 && target.avx2) || (lanes == 8 && target.avx512);
+  if (b == Builtin::Min || b == Builtin::Max || mathIntrinsic(b)) return true;
+  return !mathName(b).empty() && target.fma && (lanes == 2 || (lanes == 4 && target.avx2) || (lanes == 8 && target.avx512));
 }
 
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
@@ -1465,20 +1439,19 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
     auto has = [&](std::string_view f) { return ("," + t.features + ",").find("," + std::string(f) + ",") != std::string::npos; };
     t.avx2 = has("+avx2");
     t.avx512 = has("+avx512f") && has("+avx512dq") && has("+avx512vl");
+    t.fma = has("+fma");
   } else {
     t.cpu = o.cpu;   // EXTEND(target): vector capabilities of other named CPUs
     t.avx512 = o.cpu == "x86-64-v4";
-    t.avx2 = t.avx512 || o.cpu == "x86-64-v3";
+    t.avx2 = t.fma = t.avx512 || o.cpu == "x86-64-v3";
   }
+  if (t.triple.starts_with("aarch64") || t.triple.starts_with("arm64")) t.fma = true;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
   if (LLVMGetTargetFromTriple(t.triple.c_str(), &target, &message)) return std::unexpected("LLVM has no target for `" + t.triple + "`: " + takeMessage(message));
   unsigned widest = t.avx512 ? 8 : t.avx2 ? 4 : 2;
   t.vectorWidth = o.vectorWidth != 0 ? o.vectorWidth : widest;
   if (t.vectorWidth != 2 && t.vectorWidth != 4 && t.vectorWidth != 8) return std::unexpected(std::format("--vector-width must be 2, 4 or 8 (got {})", t.vectorWidth));
-#if defined(__x86_64__) && defined(__GLIBC__)
-  t.libmvec = o.vectorMath;   // glibc's vector math library
-#endif
   return t;
 }
 
@@ -1506,7 +1479,7 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   PackOptions po;
   po.mode = o.pack;
   po.maxLanes = t.vectorWidth;
-  po.vectorMath = [&t](Builtin b, unsigned lanes) { return hasVectorMath(t, b, lanes); };
+  po.vectorMath = [&t, own = o.vectorMath](Builtin b, unsigned lanes) { return (own || mathName(b).empty()) && hasVectorMath(t, b, lanes); };
   k.packs = planPacks(k.m, k.bt, po);
   if (auto ok = verifyPackPlan(k.m, k.packs); !ok) k.error = "pack plan: " + ok.error();
   k.nodes = planNodeForm(k.m, k.bt);

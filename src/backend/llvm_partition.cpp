@@ -10,8 +10,8 @@
 //            lane kernel: the inliner and the loop vectoriser see what they always saw).
 //            Calls to the parts of a cut function (llvm_split.cpp: noinline) join nothing.
 //   helper   a small function several groups call (vamsc_pow_i64), or one named in a
-//            call's vector-function-abi-variant attribute (vamsc_masked_*): each module
-//            that uses it gets a copy.
+//            call's vector-function-abi-variant attribute (vamsc_masked_*), or a function of
+//            the math library (vamsc_gm_*, gm_ir.cpp): each module that uses it gets a copy.
 //   module   consecutive groups of about `target` instructions; a larger group is a module.
 //            Where one ends depends on the group there (boundaryAfter), so an edit moves
 //            no boundary but its own.
@@ -101,6 +101,9 @@ class Constants {
   std::unordered_map<LLVMValueRef, Holds> memo_;
 };
 
+// The math library's functions (gm_ir.cpp) and their variants for the loop vectoriser: every
+// module that calls one has its copy, whatever its size, with what it calls itself.
+bool isMath(LLVMValueRef f) { return nameOf(f).starts_with("vamsc_gm_") || nameOf(f).starts_with("vamsc_masked_"); }
 constexpr size_t kHelperSize = 64;      // instructions of the largest function that is copied
 constexpr uint64_t kCopySize = 4096;    // bytes of the largest constant that is copied
 
@@ -360,6 +363,10 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
     });
   std::unordered_set<LLVMValueRef> helpers;
   for (size_t i = 0; i < fns.size(); ++i) {
+    if (isMath(fns[i])) {
+      helpers.insert(fns[i]);
+      continue;
+    }
     LLVMLinkage l = LLVMGetLinkage(fns[i]);
     if (stays[i] || size[i] > kHelperSize || x.parts.count(fns[i]) || !calls[i].empty()) continue;
     if (named[i] ? l != LLVMExternalLinkage : called[i] && l == LLVMInternalLinkage) helpers.insert(fns[i]);

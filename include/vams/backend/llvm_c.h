@@ -342,6 +342,8 @@ LLVMUnnamedAddr LLVMGetUnnamedAddress(LLVMValueRef Global);
 unsigned LLVMGetAlignment(LLVMValueRef V);
 unsigned LLVMGetFunctionCallConv(LLVMValueRef Fn);
 void LLVMSetFunctionCallConv(LLVMValueRef Fn, unsigned CC);
+void LLVMSetInstructionCallConv(LLVMValueRef Instr, unsigned CC);
+LLVMValueRef LLVMGetAggregateElement(LLVMValueRef C, unsigned Idx);
 // ThinLTO bitcode read back from @llvm.embedded.object (llvm_compile.cpp)
 const char* LLVMGetAsString(LLVMValueRef C, size_t* Length);
 LLVMContextRef LLVMGetModuleContext(LLVMModuleRef M);

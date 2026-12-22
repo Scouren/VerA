@@ -24,7 +24,7 @@ endmodule
 // CHECK-NEXT: = fmul double %[[#]], %[[#]]
 // CHECK: = fadd contract double %[[#]], %[[#]]
 // CHECK: = fmul contract double %[[#]], %[[#]]
-// CHECK: call double @sin(
+// CHECK: call double @vams_gm_fma_sin(
 // CHECK: = fadd double %[[#]], %[[#]]
 // CHECK-NEXT: = fadd contract double %[[#]], %[[#]]
 // CHECK: ret void

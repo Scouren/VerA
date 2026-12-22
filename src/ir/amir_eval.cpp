@@ -9,6 +9,7 @@
 #include "vams/ir/amir_machine.h"
 #include "vams/ir/runtime_calls.h"
 #include "vams/sim/format.h"
+#include "vams_gm.h"
 #include "../vpi/analog_systf.h"   // VPI hook: Builtin::VpiSystf
 
 namespace vams {
@@ -527,7 +528,7 @@ struct AmirMachine::Impl {
               case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
               case AOp::Div: lin(i, inst.a, 1.0 / y, inst.b, -v / y); break;
               case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
-              default: lin(i, inst.a, y * std::pow(x, y - 1.0), inst.b, x > 0.0 ? v * std::log(x) : 0.0); break;
+              default: lin(i, inst.a, y * vams_gm_pow(x, y - 1.0), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
             }
             break;
           }
@@ -712,7 +713,7 @@ struct AmirMachine::Impl {
           return;
         }
         if (tangents && cells.size() > 1 && val[i] != 0.0) {   // d/d mag = cos(phase)
-          double k = std::cos(cells.size() > 2 ? val[cells[2]] : 0.0);
+          double k = vams_gm_cos(cells.size() > 2 ? val[cells[2]] : 0.0);
           for (size_t u = 0; u < nT; ++u)
             if (T(cells[1])[u] != 0.0) T(i)[u] += k * T(cells[1])[u];
         }

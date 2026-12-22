@@ -1,6 +1,7 @@
 #include "vams/ir/amir.h"
 
 #include "vams/base/int_semantics.h"
+#include "vams_gm.h"
 
 #include <array>
 #include <bit>
@@ -91,8 +92,8 @@ double evalArith(AOp op, Type type, double x, double y) {
     case AOp::Sub: return x - y;
     case AOp::Mul: return x * y;
     case AOp::Div: return integer ? std::trunc(x / y) : x / y;
-    case AOp::Mod: return std::fmod(x, y);
-    case AOp::Pow: return std::pow(x, y);
+    case AOp::Mod: return vams_gm_fmod(x, y);
+    case AOp::Pow: return vams_gm_pow(x, y);
     case AOp::CmpLt: return x < y;
     case AOp::CmpLe: return x <= y;
     case AOp::CmpGt: return x > y;

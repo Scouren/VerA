@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "vams/elab/systf.h"
+#include "vams_gm.h"
 
 namespace vams::elab {
 
@@ -98,7 +99,7 @@ double ExprEval::evalReal(uint32_t id) {
     case EOp::Sub: return evalReal(e.a) - evalReal(e.b);
     case EOp::Mul: return evalReal(e.a) * evalReal(e.b);
     case EOp::Div: return evalReal(e.a) / evalReal(e.b);
-    case EOp::Pow: return std::pow(evalReal(e.a), evalReal(e.b));
+    case EOp::Pow: return vams_gm_pow(evalReal(e.a), evalReal(e.b));
     case EOp::Cond: {
       Bit c = evalCond(e.a);
       if (c == Bit::One) return evalReal(e.b);
@@ -322,29 +323,29 @@ bool ExprEval::pureSysCall(const Expr& e, Value& r) {
         }
       return integer(bits);
     }
-    case Sys::Ln: return real(std::log(realArg(0)));
-    case Sys::Log10: return real(std::log10(realArg(0)));
-    case Sys::Exp: return real(std::exp(realArg(0)));
+    case Sys::Ln: return real(vams_gm_log(realArg(0)));
+    case Sys::Log10: return real(vams_gm_log10(realArg(0)));
+    case Sys::Exp: return real(vams_gm_exp(realArg(0)));
     case Sys::Sqrt: return real(std::sqrt(realArg(0)));
-    case Sys::Pow: return real(std::pow(realArg(0), realArg(1)));
+    case Sys::Pow: return real(vams_gm_pow(realArg(0), realArg(1)));
     case Sys::Floor: return real(std::floor(realArg(0)));
     case Sys::Ceil: return real(std::ceil(realArg(0)));
-    case Sys::Sin: return real(std::sin(realArg(0)));
-    case Sys::Cos: return real(std::cos(realArg(0)));
-    case Sys::Tan: return real(std::tan(realArg(0)));
-    case Sys::Asin: return real(std::asin(realArg(0)));
-    case Sys::Acos: return real(std::acos(realArg(0)));
-    case Sys::Atan: return real(std::atan(realArg(0)));
-    case Sys::Atan2: return real(std::atan2(realArg(0), realArg(1)));
-    case Sys::Hypot: return real(std::hypot(realArg(0), realArg(1)));
-    case Sys::Sinh: return real(std::sinh(realArg(0)));
-    case Sys::Cosh: return real(std::cosh(realArg(0)));
-    case Sys::Tanh: return real(std::tanh(realArg(0)));
-    case Sys::Asinh: return real(std::asinh(realArg(0)));
-    case Sys::Acosh: return real(std::acosh(realArg(0)));
-    case Sys::Atanh: return real(std::atanh(realArg(0)));
-    case Sys::Ln1p: return real(std::log1p(realArg(0)));    // Verilog-AMS 9.14
-    case Sys::Expm1: return real(std::expm1(realArg(0)));
+    case Sys::Sin: return real(vams_gm_sin(realArg(0)));
+    case Sys::Cos: return real(vams_gm_cos(realArg(0)));
+    case Sys::Tan: return real(vams_gm_tan(realArg(0)));
+    case Sys::Asin: return real(vams_gm_asin(realArg(0)));
+    case Sys::Acos: return real(vams_gm_acos(realArg(0)));
+    case Sys::Atan: return real(vams_gm_atan(realArg(0)));
+    case Sys::Atan2: return real(vams_gm_atan2(realArg(0), realArg(1)));
+    case Sys::Hypot: return real(vams_gm_hypot(realArg(0), realArg(1)));
+    case Sys::Sinh: return real(vams_gm_sinh(realArg(0)));
+    case Sys::Cosh: return real(vams_gm_cosh(realArg(0)));
+    case Sys::Tanh: return real(vams_gm_tanh(realArg(0)));
+    case Sys::Asinh: return real(vams_gm_asinh(realArg(0)));
+    case Sys::Acosh: return real(vams_gm_acosh(realArg(0)));
+    case Sys::Atanh: return real(vams_gm_atanh(realArg(0)));
+    case Sys::Ln1p: return real(vams_gm_log1p(realArg(0)));    // Verilog-AMS 9.14
+    case Sys::Expm1: return real(vams_gm_expm1(realArg(0)));
     default: return false;
   }
 }

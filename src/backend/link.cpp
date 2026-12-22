@@ -432,7 +432,6 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
 #ifdef VAMS_SANITIZE_LINK
   plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif
-  if (target.libmvec) plan.after.push_back("-lmvec");   // the vector math the kernels call
   plan.after.push_back("-lm");
   return link(plan, objects, output, options, target);
 }

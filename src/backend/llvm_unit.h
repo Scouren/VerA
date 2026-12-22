@@ -41,13 +41,17 @@ inline std::string takeMessage(char* message) {
   return s;
 }
 
-// How a Math built-in is computed (llvm_codegen.cpp, EXTEND(builtin)). `libm` functions
-// have vector versions in libmvec; `intrinsic` ones are single machine instructions.
-struct MathFn {
-  const char* libm = nullptr;
-  const char* intrinsic = nullptr;
-};
-MathFn mathFn(Builtin b);
+struct Unit;
+// The math functions of generated code (gm_ir.cpp): vamsc's own library as LLVM IR in the
+// module that uses it, the same bits as src/gm gives the interpreter, at 1, 2, 4 or 8 lanes.
+// Names as in vams_gm.h without the prefix ("exp", "log", "fmod", ...).
+std::string_view mathName(Builtin b);   // empty: not a library function (a single instruction, or no function of reals)
+LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
+std::string_view mathCallee(std::string_view symbol);   // the function a one-lane callee is ("exp"), or empty
+LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c, unsigned lanes);   // c: null for one argument
+void limitMathInlining(Unit& x);   // before the passes
+// sqrt and abs are single instructions at any width: LLVM's intrinsic, else null.
+const char* mathIntrinsic(Builtin b);
 
 // ---- one LLVM module ------------------------------------------------------------------------
 struct Unit {
@@ -107,51 +111,17 @@ struct Unit {
     LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
                             LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(), static_cast<unsigned>(value.size())));
   }
-  // A pure external math function: double(double[, double]) or its vector form.
-  LLVMValueRef mathDecl(const std::string& name, LLVMTypeRef ty, unsigned args, LLVMTypeRef* fnTyOut) const {
-    std::array<LLVMTypeRef, 2> params{ty, ty};
-    *fnTyOut = LLVMFunctionType(ty, params.data(), args, 0);
-    LLVMValueRef fn = LLVMGetNamedFunction(mod, name.c_str());
-    if (fn) return fn;
-    fn = LLVMAddFunction(mod, name.c_str(), *fnTyOut);
-    attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-    attr(fn, LLVMAttributeFunctionIndex, "willreturn");
-    attr(fn, LLVMAttributeFunctionIndex, "memory", 0);   // memory(none): no reads, no writes
-    return fn;
-  }
-
   // The value of a Math built-in on `lanes` lanes.
-  LLVMValueRef callMath(Builtin bi, LLVMValueRef x, LLVMValueRef y, unsigned lanes) const {
+  LLVMValueRef callMath(Builtin bi, LLVMValueRef a, LLVMValueRef c, unsigned lanes) {
     if (bi == Builtin::Min || bi == Builtin::Max)   // x < y ? x : y, the interpreter's definition; one min/max instruction
-      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, x, y, "")), x, y, "");
-    MathFn m = mathFn(bi);
-    LLVMTypeRef ty = vec(lanes), fnTy;
-    std::array<LLVMValueRef, 2> args{x, y};
-    unsigned n = y ? 2 : 1;
-    if (m.intrinsic) {
-      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(m.intrinsic, std::strlen(m.intrinsic)), &ty, 1);
-      std::array<LLVMTypeRef, 2> params{ty, ty};
-      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, params.data(), n, 0), fn, args.data(), n, ""));
+      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, a, c, "")), a, c, "");
+    if (const char* name = mathIntrinsic(bi)) {
+      LLVMTypeRef ty = vec(lanes);
+      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
+      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), fn, &a, 1, ""));
     }
-    if (!m.libm) ice("codegen: built-in without a math implementation");
-    if (lanes == 1) {
-      LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy);
-      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
-    }
-    if (hasVectorMath(target, bi, lanes)) {
-      // The x86-64 vector function ABI name: _ZGV <isa> N <lanes> v... _ <scalar name>.
-      char isa = lanes == 2 ? 'b' : lanes == 4 ? 'd' : 'e';
-      std::string name = std::format("_ZGV{}N{}{}_{}", isa, lanes, n == 2 ? "vv" : "v", m.libm);
-      LLVMValueRef fn = mathDecl(name, ty, n, &fnTy);
-      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
-    }
-    // No vector version on this target: one scalar call per lane.
-    LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy), result = LLVMGetPoison(ty);
-    for (unsigned l = 0; l < lanes; ++l) {
-      std::array<LLVMValueRef, 2> lane{LLVMBuildExtractElement(b, x, ci32(l), ""), y ? LLVMBuildExtractElement(b, y, ci32(l), "") : nullptr};
-      result = LLVMBuildInsertElement(b, result, fp(LLVMBuildCall2(b, fnTy, fn, lane.data(), n, "")), ci32(l), "");
-    }
-    return result;
+    if (mathName(bi).empty()) ice("codegen: built-in without a math implementation");
+    return be::callMath(*this, mathName(bi), a, c, lanes);
   }
 
   LLVMValueRef privateConstant(LLVMValueRef init, const char* name) const {
@@ -178,6 +148,8 @@ LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const Strin
 // Verification, the cut and the partition into modules (llvm_compile.cpp): the objects'
 // tasks, or the objects themselves when the cache has them all.
 ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
+// A module in place through `default<O{optLevel}>` to an object, nothing cached (tests).
+std::string compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int optLevel, std::string& error);
 // A module's ThinLTO bitcode to an object, for a link without LTO.
 std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error);
 

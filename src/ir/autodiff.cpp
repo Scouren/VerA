@@ -39,6 +39,7 @@
 
 #include "amir_rebuild.h"
 #include "vams/base/arena.h"
+#include "vams_gm.h"
 
 namespace vams {
 namespace {
@@ -130,7 +131,7 @@ struct Tangents {
         return tv(AOp::Div, one, x);
       }
       case Builtin::Log: {
-        uint32_t scale = nb.constant(1.0 / std::log(10.0));
+        uint32_t scale = nb.constant(1.0 / vams_gm_log(10.0));
         return tv(AOp::Div, scale, x);
       }
       case Builtin::Sqrt: {   // 0.5 / v is infinite at v == 0 and NaN below it: the slope is 0 unless v > 0

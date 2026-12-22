@@ -87,17 +87,27 @@ add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 # compiler (its interpreter) and an emitted executable link it, so it may use the C and
 # C++ standard libraries, its own headers and the two header-only, standard-library-only
 # base headers vams/base/logic.h (four-state vectors) and vams/base/config.h. That rule is checked here.
+# The math functions (src/gm, runtime/vams_gm.h): one object, a member of every run-time
+# library that calls them. No contraction and no errno: its bits are the same on every CPU,
+# and the same as those of the LLVM IR the back end makes of the same template.
+add_library(vamsgm OBJECT src/gm/gm.cpp src/gm/gm_fma.cpp)
+target_include_directories(vamsgm PRIVATE runtime)
+set_target_properties(vamsgm PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_compile_options(vamsgm PRIVATE -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fno-exceptions -fno-rtti -fno-stack-protector -fno-sanitize=all)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+  set_source_files_properties(src/gm/gm_fma.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+endif()
 file(GLOB VAMSSIM_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/sim/*.cpp)
 file(GLOB VAMSSIM_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/include/vams/sim/*.h)
 foreach(file ${VAMSSIM_SOURCES} ${VAMSSIM_HEADERS} ${CMAKE_SOURCE_DIR}/runtime/vams_sim.h)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
-    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h|vams/base/logic\\.h|vams/base/config\\.h)\"")
-      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h, vams/base/{logic,config}.h and the standard library")
+    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h|vams/base/logic\\.h|vams/base/config\\.h|vams_gm\\.h)\"")
+      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h, vams_gm.h, vams/base/{logic,config}.h and the standard library")
     endif()
   endforeach()
 endforeach()
-add_library(vamssim STATIC ${VAMSSIM_SOURCES})
+add_library(vamssim STATIC ${VAMSSIM_SOURCES} $<TARGET_OBJECTS:vamsgm>)
 vams_pch(vamssim)
 target_include_directories(vamssim PUBLIC include runtime)
 set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
@@ -106,6 +116,7 @@ set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY
 file(GLOB_RECURSE VAMS_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/kernels\\.cpp$")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/sim/")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/gm/")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/dig/")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/elab/(design|eval|systf)\\.cpp$")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/base/logic\\.cpp$")
@@ -229,7 +240,7 @@ set_target_properties(vamsosdi PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY
 add_dependencies(vams vamsosdi)
 
 # --- the device contract (runtime/vams_device.c), linked into every library and program -----
-add_library(vamsdev STATIC runtime/vams_device.c)
+add_library(vamsdev STATIC runtime/vams_device.c $<TARGET_OBJECTS:vamsgm>)
 target_include_directories(vamsdev PRIVATE runtime)
 set_target_properties(vamsdev PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 target_compile_definitions(vamsdev PRIVATE _POSIX_C_SOURCE=200809L)
@@ -324,12 +335,16 @@ set_target_properties(vamsc-osdi-host PROPERTIES C_STANDARD 11)
 target_compile_definitions(vamsc-osdi-host PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(vamsc-osdi-host PRIVATE ${CMAKE_DL_LIBS} m)
 
-foreach(tool vamsc vamsc-test vamsc-bench)
+foreach(tool vamsc vamsc-test vamsc-bench vamsc-gm)
   if(EXISTS ${CMAKE_SOURCE_DIR}/tools/${tool}/main.cpp)
     add_executable(${tool} tools/${tool}/main.cpp)
     target_link_libraries(${tool} PRIVATE vams)
   endif()
 endforeach()
+target_include_directories(vamsc-gm PRIVATE runtime)
+target_link_libraries(vamsc-gm PRIVATE ${CMAKE_DL_LIBS})
+target_compile_definitions(vamsc-gm PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
+add_dependencies(vamsc-gm vamsdev)
 # `check: osdi` tests run the host on the libraries they build.
 target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
 add_dependencies(vamsc-test vamsc-osdi-host vamsc)
@@ -342,8 +357,9 @@ if(UNITTEST_SOURCES)
   vams_pch(vamsc-unittests)
   target_link_libraries(vamsc-unittests PRIVATE vams)
   # the device-contract tests build libraries and drive them with the C host
-  add_dependencies(vamsc-unittests vamsc vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
-  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc")
+  add_dependencies(vamsc-unittests vamsc vamsc-gm vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
+  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host" VAMS_VAMSC="${CMAKE_BINARY_DIR}/vamsc" VAMS_GM="${CMAKE_BINARY_DIR}/vamsc-gm")
+  target_include_directories(vamsc-unittests PRIVATE runtime)
 endif()
 
 # Fuzzing: the same entry point is built twice. `vamsc-fuzz-smoke` drives it with a

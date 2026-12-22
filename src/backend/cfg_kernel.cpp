@@ -67,6 +67,7 @@
 #include "../../runtime/vams_sim.h"
 #include "llvm_unit.h"
 #include "vams/ir/runtime_calls.h"
+#include "vams_gm.h"
 
 namespace vams {
 
@@ -1715,46 +1716,65 @@ class CfgFn {
     tangents(i, [&](uint32_t u) { return tangent(a, u); });
   }
 
-  LLVMValueRef libm(const char* name, LLVMValueRef a, LLVMValueRef c = nullptr) {
-    LLVMTypeRef fnTy;
-    LLVMValueRef f = x.mathDecl(name, x.f64, c ? 2 : 1, &fnTy);
-    std::array<LLVMValueRef, 2> args{a, c};
-    LLVMValueRef call = LLVMBuildCall2(b, fnTy, f, args.data(), c ? 2 : 1, "");
-    if (lanes_) vectorVariant(call, f, name, c ? 2 : 1);
-    return x.fp(call);
+  LLVMValueRef libm(const char* name, LLVMValueRef a, LLVMValueRef c = nullptr) {   // gm_ir.cpp
+    LLVMValueRef call = callMath(x, name, a, c, 1);
+    if (lanes_ && LLVMIsACallInst(call)) vectorVariant(call, name, c ? 2 : 1);   // not x^2, a multiplication
+    return call;
   }
-  // A lane kernel: the loop vectoriser may call libmvec's version of a math function at the
-  // target's width (the vector function ABI: _ZGV <isa> N <lanes> v... _ <name>), and may
-  // compute it in a lane whose branch was not taken (it has no effect).
-  void vectorVariant(LLVMValueRef call, LLVMValueRef scalar, const char* name, unsigned args) {
+  // fmod of two 32-bit integers, the second a literal: an integer remainder, which LLVM turns into
+  // shifts and multiplications. The result has the sign of `a`, also when it is 0; NaN (an
+  // earlier modulus by 0) stays.
+  LLVMValueRef intModulus(LLVMValueRef a, LLVMValueRef y) {
+    LLVMBool lost = 0;
+    const double d = std::fabs(LLVMConstRealGetDouble(y, &lost));   // the divisor's sign does not matter
+    if (!(d >= 1.0 && d < 2147483648.0)) return libm("fmod", a, y);
+    LLVMValueRef number = LLVMBuildFCmp(b, LLVMRealORD, a, a, "");
+    LLVMValueRef n = LLVMBuildFPToSI(b, LLVMBuildSelect(b, number, a, zero, ""), x.i32, "");
+    LLVMValueRef rest = LLVMBuildSIToFP(b, LLVMBuildSRem(b, n, x.ci32(static_cast<uint64_t>(d)), ""), x.f64, "");
+    LLVMTypeRef ty = x.f64;
+    const char* name = "llvm.copysign";
+    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &ty, 1);
+    std::array<LLVMValueRef, 2> args{rest, a};
+    std::array<LLVMTypeRef, 2> types{x.f64, x.f64};
+    return LLVMBuildSelect(b, number, LLVMBuildCall2(b, LLVMFunctionType(x.f64, types.data(), 2, 0), f, args.data(), 2, ""), a, "");
+  }
+  // A lane kernel: the loop vectoriser takes the math library's function of the target's width,
+  // and may compute it in a lane whose branch was not taken (it has no effect).
+  void vectorVariant(LLVMValueRef call, const char* name, unsigned args) {
+    LLVMValueRef scalar = LLVMGetCalledValue(call);
     x.attr(scalar, LLVMAttributeFunctionIndex, "speculatable");
     const unsigned w = x.target.vectorWidth;
-    if (!x.target.libmvec || !(w == 2 || (w == 4 && x.target.avx2) || (w == 8 && x.target.avx512))) return;
-    char isa = w == 2 ? 'b' : w == 4 ? 'd' : 'e';
-    std::string params = args == 2 ? "vv" : "v";
-    std::string vname = std::format("_ZGV{}N{}{}_{}", isa, w, params, name);
-    LLVMTypeRef vt;
-    LLVMValueRef vfn = x.mathDecl(vname, x.vec(w), args, &vt);   // the declaration must exist for the variant to be used
-    // A masked variant for a call in a branch (the vectoriser if-converts it): libmvec has
-    // none, and none is needed (the function has no effect): the unmasked one on every lane.
+    if (!x.opt.vectorMath || !x.target.fma || !(w == 2 || (w == 4 && x.target.avx2) || (w == 8 && x.target.avx512))) return;
+    LLVMValueRef vfn = mathFunction(x, name, w);
+    // weak_odr, hidden: kept until the vectoriser has looked for it (an internal function
+    // nobody calls yet is deleted before), one copy per output
+    auto keep = [&](LLVMValueRef f) {
+      LLVMSetLinkage(f, LLVMWeakODRLinkage);
+      LLVMSetVisibility(f, LLVMHiddenVisibility);
+    };
+    keep(vfn);
+    size_t len = 0;
+    const char* text = LLVMGetValueName2(vfn, &len);
+    const std::string vname(text, len);
+    text = LLVMGetValueName2(scalar, &len);
+    const std::string sname(text, len), params = args == 2 ? "vv" : "v";
+    // A masked variant for a call in a branch (the vectoriser if-converts it): the function has
+    // no effect, so the unmasked one on every lane.
     std::string mname = std::format("vamsc_masked_{}", vname);
     if (!LLVMGetNamedFunction(x.mod, mname.c_str())) {
       std::array<LLVMTypeRef, 3> mp{x.vec(w), x.vec(w), LLVMVectorType(x.i1, w)};
       if (args == 1) mp[1] = mp[2];
       LLVMValueRef mfn = LLVMAddFunction(x.mod, mname.c_str(), LLVMFunctionType(x.vec(w), mp.data(), args + 1, 0));
-      // weak_odr, hidden: kept until the vectoriser has looked for it (an internal function
-      // nobody calls yet is deleted before), one copy per output
-      LLVMSetLinkage(mfn, LLVMWeakODRLinkage);
-      LLVMSetVisibility(mfn, LLVMHiddenVisibility);
+      keep(mfn);
       for (const char* a : {"alwaysinline", "nounwind", "willreturn"}) x.attr(mfn, LLVMAttributeFunctionIndex, a);
       x.attr(mfn, LLVMAttributeFunctionIndex, "memory", 0);
       LLVMBuilderRef mb = LLVMCreateBuilderInContext(x.c);
       LLVMPositionBuilderAtEnd(mb, LLVMAppendBasicBlockInContext(x.c, mfn, "entry"));
       std::array<LLVMValueRef, 2> pass{LLVMGetParam(mfn, 0), args == 2 ? LLVMGetParam(mfn, 1) : nullptr};
-      LLVMBuildRet(mb, LLVMBuildCall2(mb, vt, vfn, pass.data(), args, ""));
+      LLVMBuildRet(mb, LLVMBuildCall2(mb, LLVMGlobalGetValueType(vfn), vfn, pass.data(), args, ""));
       LLVMDisposeBuilder(mb);
     }
-    std::string value = std::format("_ZGV_LLVM_N{0}{1}_{2}({3}),_ZGV_LLVM_M{0}{1}_{2}({4})", w, params, name, vname, mname);
+    std::string value = std::format("_ZGV_LLVM_N{0}{1}_{2}({3}),_ZGV_LLVM_M{0}{1}_{2}({4})", w, params, sname, vname, mname);
     LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
                              LLVMCreateStringAttribute(x.c, "vector-function-abi-variant", 27, value.data(), static_cast<unsigned>(value.size())));
   }
@@ -1918,7 +1938,7 @@ class CfgFn {
       case Builtin::Exp:
       case Builtin::Limexp: r.v = libm("exp", a); r.dx = r.v; break;
       case Builtin::Ln: r.v = libm("log", a); d([&] { r.dx = fdiv(one, a); }); break;
-      case Builtin::Log: r.v = libm("log10", a); d([&] { r.dx = fdiv(one, fmul(a, c(std::log(10.0)))); }); break;
+      case Builtin::Log: r.v = libm("log10", a); d([&] { r.dx = fdiv(one, fmul(a, c(vams_gm_log(10.0)))); }); break;
       case Builtin::Sqrt: r.v = intrinsic("llvm.sqrt", a); d([&] { r.dx = fdiv(c(0.5), r.v); }); break;
       case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(greater(a, zero), one, c(-1.0)); }); break;
       case Builtin::Pow:
@@ -2204,7 +2224,7 @@ class CfgFn {
             }
             break;
           case AOp::Div: v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y)))) : fdiv(a, y); break;
-          case AOp::Mod: v = x.fp(LLVMBuildFRem(b, a, y, "")); break;
+          case AOp::Mod: v = integer && LLVMIsAConstantFP(y) ? intModulus(a, y) : libm("fmod", a, y); break;
           default: v = integer ? runtime("vams_dev_pow_int32", x.f64, {a, y}) : libm("pow", a, y); break;
         }
         val_[i] = v;
@@ -3488,7 +3508,7 @@ namespace {
 // <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
 // (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
 // the loop vectoriser at the target's width. The vectoriser if-converts the branches and
-// calls libmvec at that width; where it cannot (it decides), the loop stays one instance
+// calls the math library at that width; where it cannot (it decides), the loop stays one instance
 // after the other, still without the lane loop's copies.
 LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name) {
   LLVMBuilderRef b = x.b;

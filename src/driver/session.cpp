@@ -5,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 
 namespace vams {
 
@@ -17,7 +18,6 @@ struct IncrementalSession::Impl {
   QueryDb db;
   FileId root;
   std::string rootPath;
-  std::vector<std::string> lastFiles;
 
   // Opens an include file and registers it as an input the first time it is seen.
   FileId open(const std::string& path);
@@ -43,6 +43,7 @@ struct LexResult {
 };
 struct PpResult {
   TokenStream ts;
+  std::vector<uint32_t> content;   // per token (fingerprint of a token stream)
   TokenValues values;
   std::vector<Diagnostic> diags;
   uint64_t fp = 0;
@@ -52,8 +53,23 @@ struct AstResult {
   std::vector<Diagnostic> diags;
   uint64_t fp = 0;
 };
+
+// Where a module stands: its syntax nodes are [firstNode, node], its tokens [firstToken,
+// lastToken]. An edit before a module moves it as a whole: every node and every token by
+// the same distance. So what is known about an unchanged module stays right if its node
+// ids and diagnostics move along (moveTo below), and nothing about it is computed again.
+struct Place {
+  uint32_t firstNode = 0, node = 0, firstToken = 0, lastToken = 0;
+  bool operator==(const Place&) const = default;
+};
 struct ItemTreeResult {
   ItemTree tree;
+  std::unordered_map<uint64_t, Place> modules;   // by stable id: position data, not fingerprinted
+  uint64_t fp = 0;
+};
+struct ModuleTextResult {
+  bool exists = false;
+  Place at;           // position data, not fingerprinted: read it untracked
   uint64_t fp = 0;
 };
 struct ModuleSigResult {
@@ -69,6 +85,7 @@ struct ModuleHirResult {
   HModule module;
   std::vector<Diagnostic> diags;
   bool exists = false, hasErrors = false;
+  Place at;   // where the module stood when `module` and `diags` were last looked at
   uint64_t fp = 0;
 };
 struct ConstValueResult {
@@ -86,22 +103,52 @@ struct AmirResult {
   AmirModule module;
   std::string passDump;
   std::vector<Diagnostic> diags;
+  Place at;
   uint64_t fp = 0;
 };
 struct DmirResult {
   DmirModule module;
   std::vector<Diagnostic> diags;
+  Place at;
   uint64_t fp = 0;
 };
 
-template <class R>
-uint64_t storedFingerprint(const R& r) { return r.fp; }
+template <class F>
+void forEachSpan(std::vector<Diagnostic>& diags, F&& f) {
+  for (Diagnostic& d : diags) {
+    f(d.primary.span);
+    for (Label& l : d.secondary) f(l.span);
+    for (SubDiag& sub : d.subs) f(sub.span);
+    for (FixIt& fix : d.fixits) f(fix.span);
+  }
+}
+// Whether every location in `diags` moves with the module at `at`: none is a place in a
+// file, or in another item (the declaration of a nature, say).
+bool movable(std::vector<Diagnostic>& diags, const Place& at) {
+  bool ok = true;
+  forEachSpan(diags, [&](const DiagSpan& sp) {
+    if (sp.kind == DiagSpan::Source) ok = false;
+    else if (sp.kind != DiagSpan::None) ok = ok && sp.a >= at.firstToken && sp.b <= at.lastToken;
+  });
+  return ok;
+}
+void moveDiagnostics(std::vector<Diagnostic>& diags, uint32_t distance) {   // modulo 2^32: either way
+  forEachSpan(diags, [&](DiagSpan& sp) {
+    if (sp.kind == DiagSpan::Tokens || sp.kind == DiagSpan::AfterToken) sp.a += distance, sp.b += distance;
+  });
+}
+// The hash of diagnostics by their place in the module.
+uint64_t hashInModule(std::vector<Diagnostic> diags, const Place& at) {
+  moveDiagnostics(diags, 0u - at.firstToken);
+  return hashDiagnostics(diags);
+}
 
-// The syntax tree, read without recording a dependency. Used only to turn node ids into
-// token spans for diagnostics: the fingerprint of module_hir already covers the token
-// position of every node a module refers to, so a query that depends on module_hir is
-// re-run whenever those positions change.
+// The syntax tree, read without recording a dependency: by queries about one module, which
+// see no more of it than the tokens module_text covers, and to turn node ids into spans.
 const Ast& astUntracked(QueryDb& db, uint64_t root);
+
+// The results about one module, moved to where the module stands now.
+const ModuleHirResult& hirOf(QueryDb& db, uint64_t module);
 
 // ---- the queries (defs/queries.def) ------------------------------------------------------
 }  // namespace
@@ -164,7 +211,7 @@ struct PreprocessedQ {
     preprocess(s.sm, FileId(static_cast<uint32_t>(key.a)), pp, host, sink, r.ts);
     resolveTokens(r.ts, s.sm, s.strings, s.pool, r.values);
     r.diags = sink.take();
-    r.fp = hashCombine(vams::fingerprint(r.ts, s.sm), hashDiagnostics(r.diags));
+    r.fp = hashCombine(vams::fingerprint(r.ts, s.sm, &r.content), hashDiagnostics(r.diags));
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
@@ -196,6 +243,22 @@ struct ItemTreeQ {
     const PpResult& pp = db.get<PreprocessedQ>(key.a);   // names are read from token text
     ItemTreeResult r;
     buildItemTree(ast.ast, pp.ts, s.sm, s.strings, s.rootPath, r.tree);
+    std::unordered_map<uint32_t, uint32_t> firstNode;   // item -> the first node made for it (a node comes after its children)
+    uint32_t next = 1;
+    for (uint32_t child : ast.ast.list(NodeId(0))) {
+      uint32_t node = child;
+      while (ast.ast.kind(NodeId(node)) == NodeKind::Attributed) node = ast.ast.rhs(NodeId(node));
+      firstNode.emplace(node, next);
+      next = child + 1;
+    }
+    const std::span<const TokenKind> kinds = pp.ts.toks.column<TokenStream::Kind>();
+    for (size_t i = 0; i < r.tree.items.size(); ++i) {
+      if (r.tree.items[i].kind != ItemKind::Module) continue;
+      const NodeId node = r.tree.nodes[i];
+      const uint32_t name = ast.ast.mainToken(node);
+      const auto end = std::find(kinds.begin() + name, kinds.end() - 1, TokenKind::KwEndmodule);
+      r.modules.emplace(r.tree.items[i].stableId, Place{firstNode[node.v], node.v, name > 0 ? name - 1 : 0, static_cast<uint32_t>(end - kinds.begin())});
+    }
     r.fp = r.tree.fingerprint();   // positions excluded: this is the firewall
     return r;
   }
@@ -224,29 +287,84 @@ struct GlobalsQ {
   static uint64_t fingerprint(const Value& v) { return v.fp; }
 };
 
+// What a module says, wherever it stands: its tokens and the directives in force in it. The
+// queries about a module depend on this, not on the unit's syntax tree, so an edit of one
+// module leaves the others alone even where it moves them.
+struct ModuleTextQ {
+  static constexpr QueryKind kind = QueryKind::ModuleText;
+  using Value = ModuleTextResult;
+  static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
+    Impl& s = self(ctx);
+    db.get<AstQ>(s.root.v);   // the places in the item tree are those of this tree
+    const ItemTreeResult& items = db.get<ItemTreeQ>(s.root.v);
+    const PpResult& pp = db.get<PreprocessedQ>(s.root.v);
+    ModuleTextResult r;
+    auto it = items.modules.find(key.a);
+    if (it == items.modules.end()) return r;   // the module no longer exists
+    r.exists = true;
+    r.at = it->second;
+    r.fp = hashBytes(pp.content.data() + r.at.firstToken, (r.at.lastToken - r.at.firstToken + 1) * sizeof(uint32_t), r.at.node - r.at.firstNode);
+    for (const TokenStream::Mark& m : pp.ts.marks) {
+      if (m.token > r.at.lastToken) break;
+      const uint32_t inside = m.token >= r.at.firstToken ? m.token - r.at.firstToken + 1 : 0;   // before the module: only the order counts
+      r.fp = hashCombine(hashCombine(r.fp, (uint64_t(m.kind) << 32) | inside), (uint64_t(static_cast<uint32_t>(m.a)) << 32) | static_cast<uint32_t>(m.b));
+    }
+    for (const std::string& t : pp.ts.markTexts) r.fp = hashString(t, r.fp);
+    return r;
+  }
+  static uint64_t fingerprint(const Value& v) { return v.fp; }
+};
+
 struct ModuleHirQ {
   static constexpr QueryKind kind = QueryKind::ModuleHir;
   using Value = ModuleHirResult;
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
     ModuleHirResult r;
-    const ItemTreeResult& items = db.get<ItemTreeQ>(s.root.v);
-    NodeId node = items.tree.nodeOf(key.a);
-    if (!node.valid()) return r;   // the module no longer exists
-    const AstResult& ast = db.get<AstQ>(s.root.v);
-    const PpResult& pp = db.get<PreprocessedQ>(s.root.v);
+    const ModuleTextResult& text = db.get<ModuleTextQ>(key.a);
+    if (!text.exists) return r;
     const GlobalsResult& globals = db.get<GlobalsQ>(s.root.v);
+    // module_text covers what the analysis reads of these two.
+    const PpResult& pp = db.untracked([&]() -> const PpResult& { return db.get<PreprocessedQ>(s.root.v); });
+    const Ast& ast = astUntracked(db, s.root.v);
     DiagSink sink(&s.options.diag);
-    SemaContext sc{ast.ast, pp.ts, s.sm, s.strings, s.pool, sink, s.language, pp.values};
-    analyzeModule(sc, globals.globals, node, key.a, r.module);
+    SemaContext sc{ast, pp.ts, s.sm, s.strings, s.pool, sink, s.language, pp.values};
+    r.at = text.at;
+    analyzeModule(sc, globals.globals, NodeId(r.at.node), key.a, r.module);
     r.exists = true;
     r.hasErrors = sink.hasErrors();
     r.diags = sink.take();
-    r.fp = hashCombine(vams::fingerprint(r.module, ast.ast, s.strings, s.pool), hashDiagnostics(r.diags));
+    bool moves = movable(r.diags, r.at) && s.options.vpi.empty();   // a call of a VPI application records its line
+    forEachNode(r.module, [&](NodeId& n) { moves = moves && (!n.valid() || n.v == 0 || (n.v >= r.at.firstNode && n.v <= r.at.node)); });
+    if (!moves) db.get<AstQ>(s.root.v), db.get<PreprocessedQ>(s.root.v);
+    r.fp = hashCombine(vams::fingerprint(r.module, s.strings, s.pool), hashInModule(r.diags, r.at));
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
 };
+
+template <class R>
+bool moveDiagnosticsTo(R& r, const Place& now) {
+  if (r.at == now) return false;
+  moveDiagnostics(r.diags, now.firstToken - r.at.firstToken);
+  return true;
+}
+const Place& placeOf(QueryDb& db, uint64_t module) {
+  return db.untracked([&]() -> const Place& { return db.get<ModuleTextQ>(module).at; });
+}
+const ModuleHirResult& hirOf(QueryDb& db, uint64_t module) {
+  // A memo's value moves in place: its content, and so its fingerprint, stays the same.
+  ModuleHirResult& h = const_cast<ModuleHirResult&>(db.get<ModuleHirQ>(module));
+  if (!h.exists) return h;
+  const Place& now = placeOf(db, module);
+  if (moveDiagnosticsTo(h, now)) {
+    forEachNode(h.module, [distance = now.node - h.at.node](NodeId& n) {
+      if (n.valid() && n.v != 0) n.v += distance;
+    });
+    h.at = now;
+  }
+  return h;
+}
 
 // The interface of a module as seen from outside: what elaboration reads. Its
 // fingerprint ignores behaviour, so editing a body never re-runs elaboration.
@@ -258,7 +376,7 @@ struct ModuleSigQ {
     const ModuleHirResult& h = db.get<ModuleHirQ>(key.a);
     ModuleSigResult r;
     r.exists = h.exists;
-    if (h.exists) r.fp = interfaceFingerprint(h.module, db.get<AstQ>(s.root.v).ast, s.strings, s.pool);
+    if (h.exists) r.fp = interfaceFingerprint(h.module, s.strings, s.pool);
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
@@ -295,19 +413,22 @@ struct ElaborateQ {
     // Elaboration depends on each module's *interface* (module_sig), not on its HIR:
     // the dependency is recorded on module_sig, and the HIR itself is then read
     // untracked. That is sound because the interface fingerprint covers everything
-    // elaboration reads from a module (ports, parameters, instances and their
-    // positions), and it is what keeps a body edit from re-running elaboration.
+    // elaboration reads from a module (ports, parameters, instances), and it is what
+    // keeps a body edit from re-running elaboration. Only its diagnostics say where in
+    // the unit something stands: with any, it depends on the syntax tree too.
     // The pointer is fetched fresh in every revision: a memo's value object is
     // replaced whenever its query re-runs, even if the fingerprint is unchanged.
     auto moduleOf = [&](uint64_t id) -> const HModule* {
       if (!db.get<ModuleSigQ>(id).exists) return nullptr;
-      return db.untracked([&] { return &db.get<ModuleHirQ>(id).module; });
+      return db.untracked([&] { return &hirOf(db, id).module; });
     };
+    std::unordered_map<uint32_t, uint64_t> byName;   // the first module of a name
+    for (const Item& it : items.tree.items)
+      if (it.kind == ItemKind::Module) byName.emplace(it.name.v, it.stableId);
     ElabHost host;
     host.findModule = [&](Symbol name) -> const HModule* {
-      for (const Item& it : items.tree.items)
-        if (it.kind == ItemKind::Module && it.name == name) return moduleOf(it.stableId);
-      return nullptr;
+      auto it = byName.find(name.v);
+      return it != byName.end() ? moduleOf(it->second) : nullptr;
     };
     host.allModules = [&](std::vector<const HModule*>& out) {
       for (const Item& it : items.tree.items)
@@ -326,6 +447,7 @@ struct ElaborateQ {
     elaborate(host, astUntracked(db, key.a), s.strings, s.pool, eo, sink, r.elab);
     dumpElaboration(r.elab, host, s.strings, r.text);
     r.diags = sink.take();
+    if (!r.diags.empty()) db.get<AstQ>(key.a);
     r.fp = hashCombine(hashString(r.text), hashDiagnostics(r.diags));
     return r;
   }
@@ -337,14 +459,16 @@ struct ModuleAmirQ {
   using Value = AmirResult;
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
-    const ModuleHirResult& h = db.get<ModuleHirQ>(key.a);   // the only dependency: one module in, one module out
+    const ModuleHirResult& h = hirOf(db, key.a);   // the only dependency: one module in, one module out
     AmirResult r;
     if (!h.exists || h.hasErrors || s.language == Language::Verilog) return r;
     DiagSink sink(&s.options.diag);
     lowerModuleToAmir(h.module, astUntracked(db, s.root.v), s.pool, s.strings, sink, r.module);
     if (!sink.hasErrors()) runPasses(r.module, s.options.passes, s.strings, sink, &r.passDump);
     r.diags = sink.take();
-    r.fp = hashCombine(vams::fingerprint(r.module), hashDiagnostics(r.diags));
+    r.at = h.at;
+    if (!movable(r.diags, r.at)) db.get<AstQ>(s.root.v);
+    r.fp = hashCombine(vams::fingerprint(r.module), hashInModule(r.diags, r.at));
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
@@ -355,17 +479,30 @@ struct ModuleDmirQ {
   using Value = DmirResult;
   static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
     Impl& s = self(ctx);
-    const ModuleHirResult& h = db.get<ModuleHirQ>(key.a);
+    const ModuleHirResult& h = hirOf(db, key.a);
     DmirResult r;
     if (!h.exists || h.hasErrors || s.language == Language::VerilogA) return r;
     DiagSink sink(&s.options.diag);
     lowerModuleToDmir(h.module, astUntracked(db, s.root.v), s.pool, sink, r.module);
     r.diags = sink.take();
-    r.fp = hashCombine(vams::fingerprint(r.module), hashDiagnostics(r.diags));
+    r.at = h.at;
+    if (!movable(r.diags, r.at)) db.get<AstQ>(s.root.v);
+    r.fp = hashCombine(vams::fingerprint(r.module), hashInModule(r.diags, r.at));
     return r;
   }
   static uint64_t fingerprint(const Value& v) { return v.fp; }
 };
+
+// The IR of a module, its diagnostics moved to where the module stands now. (Its `origin`
+// column keeps the old node ids: only lowering and the passes, which run on fresh ones, and
+// the dumps, which do not print them, read a memo's IR.)
+template <class Q>
+const typename Q::Value& irOf(QueryDb& db, uint64_t module) {
+  auto& r = const_cast<typename Q::Value&>(db.get<Q>(module));
+  const Place& now = placeOf(db, module);
+  if (moveDiagnosticsTo(r, now)) r.at = now;
+  return r;
+}
 
 bool readFile(const std::string& path, std::string& text) {
   std::ifstream in(path, std::ios::binary);
@@ -439,13 +576,11 @@ bool IncrementalSession::refreshFromDisk() {
   return changed;
 }
 
-std::vector<std::string> IncrementalSession::filesUsed() const { return impl_->lastFiles; }
-
 bool IncrementalSession::serializeAst(std::string& out) {
   return impl_->root.valid() && impl_->db.serialize<AstQ>(impl_->root.v, 0, out);
 }
 
-BuildResult IncrementalSession::build(const RenderOptions& render) {
+BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHierarchy) {
   Impl& s = *impl_;
   QueryDb& db = s.db;
   const Options& o = s.options;
@@ -467,11 +602,7 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
   const PpResult* pp = nullptr;
   if (wants(Stage::Preprocess)) {
     pp = &db.get<PreprocessedQ>(root);
-    s.lastFiles.clear();
-    for (FileId f : pp->ts.files) {
-      all.append(db.get<TokensQ>(f.v).diags);
-      s.lastFiles.push_back(s.sm.path(f));
-    }
+    for (FileId f : pp->ts.files) all.append(db.get<TokensQ>(f.v).diags);
     all.append(pp->diags);
     if (dumping("pp")) dumpTokenStream(pp->ts, s.sm, r.output);
   } else {
@@ -481,7 +612,8 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
     const AstResult& ast = db.get<AstQ>(root);
     all.append(ast.diags);
     if (dumping("ast")) dumpAst(ast.ast, pp->ts, s.sm, r.output);
-    if (!all.hasErrors() && wants(Stage::Items)) {
+    r.hierarchy = stopAtHierarchy && !all.hasErrors() && (s.language != Language::VerilogA || hier::needsFlattening(s.language, ast.ast, pp->ts, s.sm, s.sm.text(s.root)));
+    if (!all.hasErrors() && wants(Stage::Items) && !r.hierarchy) {
       const ItemTreeResult& items = db.get<ItemTreeQ>(root);
       if (dumping("items")) dumpItemTree(items.tree, s.strings, r.output);
       std::vector<uint64_t> modules;
@@ -492,7 +624,7 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
         all.append(globals.diags);
         if (dumping("hir")) dumpGlobals(globals.globals, s.strings, s.pool, r.output);
         for (uint64_t id : modules) {
-          const ModuleHirResult& h = db.get<ModuleHirQ>(id);
+          const ModuleHirResult& h = hirOf(db, id);
           all.append(h.diags);
           if (dumping("hir")) dumpModule(h.module, s.strings, s.pool, r.output);
           if (dumping("consts")) dumpParamValues(h.module, s.strings, r.output);
@@ -505,8 +637,8 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
       }
       if (!all.hasErrors() && wants(Stage::Lower)) {
         for (uint64_t id : modules) {
-          const AmirResult& a = db.get<ModuleAmirQ>(id);
-          const DmirResult& d = db.get<ModuleDmirQ>(id);
+          const AmirResult& a = irOf<ModuleAmirQ>(db, id);
+          const DmirResult& d = irOf<ModuleDmirQ>(db, id);
           all.append(a.diags);
           all.append(d.diags);
           r.output += a.passDump;
@@ -528,25 +660,70 @@ BuildResult IncrementalSession::build(const RenderOptions& render) {
 }
 
 // ---- --watch ------------------------------------------------------------------------------------
-int runWatch(const Options& options, const RenderOptions& render, std::string& out, std::string& err) {
-  IncrementalSession session(options);
+Watcher::Watcher(const Options& options, const RenderOptions& render) : options_(options), render_(render) {
+  options_.watch = false;
+  for (const std::string& input : options.inputs) {
+    Options one = options_;
+    one.inputs = {input};
+    sessions_.push_back(std::make_unique<IncrementalSession>(one));
+  }
+}
+
+bool Watcher::refreshFromDisk() {
+  bool changed = false;
+  for (const auto& session : sessions_) changed |= session->refreshFromDisk();
+  return changed;
+}
+
+Watcher::Build Watcher::build() {
+  Build b;
+  BuildResult& all = b.front;
+  for (const auto& session : sessions_) {
+    BuildResult r = session->build(render_, true);
+    all.output += r.output;
+    all.diagnostics += r.diagnostics;
+    all.errors += r.errors;
+    all.warnings += r.warnings;
+    all.hierarchy |= r.hierarchy;
+    for (size_t k = 0; k < kNumQueryKinds; ++k) all.stats.executed[k] += r.stats.executed[k], all.stats.reused[k] += r.stats.reused[k];
+  }
+  b.output = all.output;
+  b.diagnostics = all.diagnostics;
+  b.status = all.errors ? 1 : 0;
+  // The queries know flat modules. A design with a hierarchy, and every output, is compiled
+  // by the batch pipeline, which takes the machine code of each unit that did not change
+  // from the object cache (docs/notes/objcache.md).
+  if (all.errors == 0 && (options_.emit != EmitKind::None || options_.run || all.hierarchy)) {
+    b.output.clear();
+    b.diagnostics.clear();
+    b.status = runCompiler(options_, b.output, b.diagnostics);
+    b.compiled = true;
+  }
+  return b;
+}
+
+int runWatch(const Options& options, const RenderOptions& render) {
+  Watcher watcher(options, render);
   // VAMSC_WATCH_BUILDS=<n> stops after n builds (used by tests; unset = run until interrupted).
   const char* limitText = std::getenv("VAMSC_WATCH_BUILDS");
   unsigned long limit = limitText ? std::strtoul(limitText, nullptr, 10) : 0;
   for (unsigned long build = 1;; ++build) {
-    BuildResult r = session.build(render);
-    std::string status = std::format("[watch] build {}: {} error(s), {} warning(s) in {:.2f} ms; re-ran: {}; reused: {}\n", build, r.errors,
-                                     r.warnings, r.ms, r.ranSummary(), r.totalReused());
-    std::fputs(r.output.c_str(), stdout);
-    std::fputs(r.diagnostics.c_str(), stderr);
+    const double start = nowMs();
+    Watcher::Build b = watcher.build();
+    const BuildResult& r = b.front;
+    std::string status = std::format("[watch] build {}: {} error(s), {} warning(s) in {:.2f} ms; re-ran: {}; reused: {}{}\n", build, r.errors, r.warnings, nowMs() - start,
+                                     r.ranSummary(), r.totalReused(), b.compiled ? b.status == 0 ? "; compiled" : "; not compiled" : "");
+    std::fputs(b.output.c_str(), stdout);
+    std::fputs(b.diagnostics.c_str(), stderr);
     std::fputs(status.c_str(), stderr);
     std::fflush(stdout);
     std::fflush(stderr);
     if (limit && build >= limit) break;
-    while (!session.refreshFromDisk()) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    while (!watcher.refreshFromDisk()) std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    // An editor empties a file before it writes it: wait until the text stays the same.
+    do std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    while (watcher.refreshFromDisk());
   }
-  (void)out;
-  (void)err;
   return 0;
 }
 

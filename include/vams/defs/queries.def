@@ -11,6 +11,7 @@ QUERY(Tokens,       "tokens")        // raw tokens of one file                  
 QUERY(Preprocessed, "preprocessed")  // token stream of a compilation unit           key: root FileId
 QUERY(Ast,          "ast")           // syntax tree                                  key: root FileId
 QUERY(ItemTree,     "item_tree")     // declaration summary; the invalidation firewall
+QUERY(ModuleText,   "module_text")   // the tokens of one module, wherever they stand    key: stable module id
 QUERY(ModuleSig,    "module_sig")    // interface of a module: ports, params, instances   key: stable module id
 QUERY(Globals,      "globals")       // natures and disciplines                      key: root FileId
 QUERY(ModuleHir,    "module_hir")    // typed HIR of one module                      key: stable module id

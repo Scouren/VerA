@@ -299,12 +299,40 @@ void dumpParamValues(const HModule& m, const StringInterner& strings, std::strin
 std::string formatConst(const ConstValue& v, const StringInterner& strings);
 std::string formatRange(const HRange& r);
 std::string formatRanges(const HParam& p, const StringInterner& strings);   // every value-range clause of p, as written
-// Position-sensitive fingerprint: the dump plus the token position of every node the
-// module refers to, so equal fingerprints imply cached diagnostics still point right.
-uint64_t fingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool);
+// Every syntax node of `m`, by reference: for moving a module with its text.
+template <class F>
+void forEachNode(HModule& m, F&& f);
+// Fingerprint of the module's content: the dump, the tables, and where in the module (not
+// where in the file) every node it refers to stands.
+uint64_t fingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool);
 // Fingerprint of what other modules and elaboration can observe of `m`: its ports,
 // parameters and instances, not its behaviour. Editing an analog or digital block
 // leaves it unchanged.
-uint64_t interfaceFingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool);
+uint64_t interfaceFingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool);
+
+template <class F>
+void forEachNode(HModule& m, F&& f) {
+  f(m.node);
+  for (HNet& n : m.nets) f(n.node);
+  for (HParam& p : m.params) f(p.node), f(p.rangeNode);
+  for (HVar& v : m.vars) f(v.node);
+  for (HBranch& b : m.branches) f(b.node);
+  for (HInstance& i : m.instances) {
+    f(i.node);
+    for (HOverride& o : i.overrides) f(o.node);
+  }
+  for (HProcess& p : m.processes) f(p.node);
+  for (HFunction& fn : m.functions) f(fn.node);
+  for (HAlias& a : m.aliases) f(a.node);
+  auto column = [&](uint32_t* ids, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+      NodeId id(ids[i]);
+      f(id);
+      ids[i] = id.v;
+    }
+  };
+  column(m.exprs.col<HModule::ENode>(), m.exprs.size());
+  column(m.stmts.col<HModule::SNode>(), m.stmts.size());
+}
 
 }  // namespace vams

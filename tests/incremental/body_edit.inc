@@ -1,7 +1,7 @@
 # Editing the body of one module recompiles that module only.
-# `first` is re-analysed (the token stream changed), but its HIR comes out identical, so
-# early cut-off stops there: its AMIR is reused, and elaboration is not repeated either
-# because no module interface changed.
+# The syntax tree of the unit is new, but the tokens of `first` are not (module_text), so
+# nothing about it is analysed again; elaboration is not repeated either because no module
+# interface changed.
 #@ args: -x verilog-a --dump=amir
 === file main.va
 `include "disciplines.vams"
@@ -35,6 +35,6 @@ module second(a, b);
 endmodule
 === build
 errors: 0
-ran: tokens=1 module_hir=2 module_amir=1
+ran: tokens=1 module_text=2 module_hir=1 module_amir=1
 not-ran: elaborate
 output: const 7

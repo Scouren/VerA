@@ -282,41 +282,34 @@ void dumpParamValues(const HModule& m, const StringInterner& strings, std::strin
            (p.hasConstraints() ? "  in " + formatRanges(p, strings) : "") + "\n";
 }
 
-uint64_t fingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool) {
+uint64_t fingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool) {
   std::string text;
   dumpModule(m, strings, pool, text);
-  uint64_t h = hashString(text);
-  h = m.exprs.hash(h);
-  h = m.stmts.hash(h);
-  h = hashBytes(m.extra.data(), m.extra.size() * 4, h);
-  auto node = [&](NodeId n) {
-    if (n.valid() && n.v < ast.size()) h = hashCombine(h, (uint64_t(n.v) << 32) | ast.mainToken(n));
-  };
-  for (uint32_t i = 0; i < m.exprs.size(); ++i) node(NodeId(m.exprs.at<HModule::ENode>(i)));
-  for (uint32_t i = 0; i < m.stmts.size(); ++i) node(NodeId(m.stmts.at<HModule::SNode>(i)));
-  for (const HNet& n : m.nets) node(n.node);
-  for (const HParam& p : m.params) {
-    node(p.node);
-    h = hashCombine(h, std::bit_cast<uint64_t>(p.value.r) ^ static_cast<uint64_t>(p.value.i));
-  }
-  for (const HVar& v : m.vars) node(v.node);
-  for (const HBranch& b : m.branches) node(b.node);
-  for (const HInstance& i : m.instances) node(i.node);
+  uint64_t h = hashCombine(hashString(text), (uint64_t(m.exprs.size()) << 32) | m.stmts.size());
+  auto column = [&](const auto* data, size_t n) { h = hashBytes(data, n * sizeof(*data), h); };
+  column(m.exprs.col<HModule::EOp>(), m.exprs.size());
+  column(m.exprs.col<HModule::EType>(), m.exprs.size());
+  column(m.exprs.col<HModule::EA>(), m.exprs.size());
+  column(m.exprs.col<HModule::EB>(), m.exprs.size());
+  column(m.stmts.col<HModule::SKind>(), m.stmts.size());
+  column(m.stmts.col<HModule::SA>(), m.stmts.size());
+  column(m.stmts.col<HModule::SB>(), m.stmts.size());
+  column(m.stmts.col<HModule::SC>(), m.stmts.size());
+  column(m.extra.data(), m.extra.size());
+  for (const HParam& p : m.params) h = hashCombine(h, std::bit_cast<uint64_t>(p.value.r) ^ static_cast<uint64_t>(p.value.i));
+  forEachNode(const_cast<HModule&>(m), [&](NodeId& n) { h = hashCombine(h, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull); });   // read only
   return h;
 }
 
-uint64_t interfaceFingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool) {
+uint64_t interfaceFingerprint(const HModule& m, const StringInterner& strings, const InternPool& pool) {
   std::string text(strings.str(m.name));
   uint64_t positions = 0;
-  auto node = [&](NodeId n) {
-    if (n.valid() && n.v < ast.size()) positions = hashCombine(positions, (uint64_t(n.v) << 32) | ast.mainToken(n));
-  };
+  auto node = [&](NodeId n) { positions = hashCombine(positions, n.valid() && n.v != 0 ? m.node.v - n.v : 0xFFFFFFFFull); };
   for (const HNet& n : m.nets) text += n.isPort ? " port " + std::string(strings.str(n.name)) : std::string();
   for (const HParam& p : m.params) {
     text += " param " + std::string(strings.str(p.name)) + ":" + typeName(p.type) + "=" + formatConst(p.value, strings) + formatRanges(p, strings) + "=";
     for (const HDim& d : p.dims) text += "[" + std::to_string(d.left) + ":" + std::to_string(d.right) + "]";
     if (p.init.valid()) dumpExpr(m, p.init, strings, pool, text);
-    node(p.node);
   }
   for (const HInstance& i : m.instances) {
     text += " inst " + std::string(strings.str(i.name)) + ":" + std::string(strings.str(i.module)) + "/" + std::to_string(i.connections.size());
@@ -327,7 +320,6 @@ uint64_t interfaceFingerprint(const HModule& m, const Ast& ast, const StringInte
     }
     node(i.node);
   }
-  node(m.node);
   return hashCombine(hashString(text), positions);
 }
 

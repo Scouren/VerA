@@ -77,7 +77,6 @@ class SourceManager {
   std::string_view lineText(SourceLoc loc) const;
 
   SourceLoc makeExpansion(SourceLoc spelling, SourceRange call, SourceLoc macroName);
-  uint32_t expansionCount() const { return static_cast<uint32_t>(expansions_.size()); }
 
   // Text decrypted from a protected envelope (IEEE 1364-2005 clause 28, src/pp/protect.cpp).
   // protectedEnvelope: the outermost envelope (its begin_protected) whose cleartext holds

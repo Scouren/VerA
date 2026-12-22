@@ -1,11 +1,13 @@
 // base/: arena, SoA storage, interners, compile-time tables, thread pool.
 #include <atomic>
+#include <unordered_map>
 
 #include "ut.h"
 #include "vams/base/arena.h"
 #include "vams/base/intern_pool.h"
 #include "vams/base/static_table.h"
 #include "vams/base/thread_pool.h"
+#include "vams/elab/design.h"
 
 using namespace vams;
 
@@ -109,4 +111,21 @@ TEST(thread_pool_runs_every_index_once) {
   CHECK(std::ranges::all_of(hits, [](int h) { return h == 1; }));
   pool.parallelFor(0, [&](size_t) { ++total; });
   CHECK_EQ(total.load(), 1000);
+}
+
+TEST(scope_names_behave_as_a_map) {
+  elab::ScopeNames names;
+  std::unordered_map<uint32_t, uint32_t> reference;
+  uint32_t x = 12345;
+  for (int i = 0; i < 4000; ++i) {
+    x = x * 1103515245u + 12345u;
+    const uint32_t key = (x >> 8) % (i < 20 ? 7u : 3000u);
+    CHECK_EQ(names.count(key), reference.count(key));
+    CHECK_EQ(names.emplace(key, elab::Entity{elab::Entity::Object, static_cast<uint32_t>(i)}).second, reference.emplace(key, i).second);
+    CHECK_EQ(names.size(), reference.size());
+  }
+  for (const auto& [key, id] : reference) CHECK_EQ(names.at(key).id, id);
+  names[7000].id = 1;
+  CHECK_EQ(names.find(7000)->second.id, 1u);
+  CHECK(names.find(7001) == names.end());
 }

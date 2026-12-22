@@ -62,7 +62,8 @@ inline std::string defaultDisciplineAt(const TokenStream& ts, uint32_t tok, std:
   if (netType.empty()) return unqualified.empty() ? qualified : unqualified;
   return qualified.empty() ? unqualified : qualified;
 }
-uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm);
+// `content`: per token, a hash of its kind and text, for fingerprints of a part of the stream.
+uint64_t fingerprint(const TokenStream& ts, const SourceManager& sm, std::vector<uint32_t>* content = nullptr);
 void dumpTokenStream(const TokenStream& ts, const SourceManager& sm, std::string& out);
 
 }  // namespace vams

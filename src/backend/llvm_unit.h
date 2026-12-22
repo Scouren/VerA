@@ -310,6 +310,8 @@ bool hugeBody(const AmirModule& m);
 LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name);
 LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name, uint32_t numCache);
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
+// The table emitCfgNodeKernels gives the kernels of `m`, without the kernels (reroll.h).
+NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);
 // --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
 // wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,

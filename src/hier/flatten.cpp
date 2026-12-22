@@ -522,7 +522,7 @@ class Flattener {
     elab::ScopeKind k = d.scopes[scope].kind;
     return k == elab::ScopeKind::Function || k == elab::ScopeKind::Task;
   }
-  Alias netTarget(uint32_t obj) const { return elemTarget(obj, -1); }
+  Alias netTarget(uint32_t obj) const { return elemTarget(obj, kWhole); }
   // The net (and element) bit `index` of `obj` is, through the port connections: a whole
   // alias keeps the index, a scalar port connected to a bit takes that bit, and a vector
   // port whose bits connect to different nets (`elems_`) maps each bit.
@@ -1088,27 +1088,8 @@ class Flattener {
                                 push(TK::RParen, a);
                               });
     }
-    if (implicitTarget(target, scope)) return;
     collectTarget(target, scope);
     collect(value, scope);
-  }
-  // LRM 5.6.1: no contributions to an implicit net (one that only an instance connection
-  // names); reading its potential is fine once discipline resolution gave it one.
-  bool implicitTarget(uint32_t target, uint32_t scope) {
-    if (ast.kind(NodeId(target)) != NodeKind::Call) return false;
-    for (uint32_t a : ast.list(NodeId(target))) {
-      if (ast.kind(NodeId(a)) != NodeKind::Ident) continue;
-      const elab::Entity e = d.lookupLexical(scope, el.tokSym(ast.mainToken(NodeId(a))));
-      if (e.kind != elab::Entity::Object) continue;
-      const elab::Decl& o = d.objects[e.id];
-      if (o.kind != elab::ObjKind::Net || !o.implicit || oocDisc_.count(e.id)) continue;
-      const std::string name(c.strings.str(o.name));
-      sink().report(DiagId::SemaNetNoDiscipline, el.span(a)).arg(name).label("a contribution to an implicit net")
-          .note("contributions are made only to analog nets declared with a continuous discipline (LRM 5.6.1)").help("declare it, e.g. `electrical " + name + ";`");
-      failed_ = true;
-      return true;
-    }
-    return false;
   }
   void collectTarget(uint32_t target, uint32_t scope) {
     NodeId t(target);

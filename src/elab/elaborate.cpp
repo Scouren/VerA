@@ -1228,7 +1228,7 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
           errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the port already has a net or variable type (IEEE 1364-2005 12.3.3)");
         } else {
           o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
-          if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout electrical a;`
+          if (proto.discipline.valid() && symText(proto.discipline) != "wreal") o.discipline = proto.discipline;   // `inout electrical a;` (`input wreal a;`: a net type)
           if (proto.kind == ObjKind::Real || proto.var != VarType::Reg) o.range = proto.range, o.width = proto.width, o.isSigned = proto.isSigned;
         }
       }
@@ -1248,7 +1248,8 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       o.chargeStrength = proto.chargeStrength;
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
       if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
-      if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
+      const bool analogArgument = sc.routine != kNone32 && routines[sc.routine].analog;   // Verilog-AMS 4.7.2.3: an array argument
+      if (!proto.dims.empty() && !analogArgument) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
       return it->second.id;
     }
     if (o.implicit) {
@@ -1438,7 +1439,8 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
       else if (m == TK::KwAnalog) routines[rid].analog = true;   // Verilog-AMS analog function
       else if (m == TK::KwSigned) result.isSigned = true;
       else if (m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) setVarType(result, m);
-      else if (m != TK::KwUnsigned) err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
+      else if (m != TK::KwUnsigned && !(m == TK::KwString && std::ranges::any_of(children, [&](uint32_t q) { return kind(q) == NodeKind::Modifier && tokKind(ast.mainToken(NodeId(q))) == TK::KwAnalog; })))   // `analog function string` (4.7.1)
+        err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
     } else if (kind(c) == NodeKind::Range) {
       if (evalRange(scope, c, result.range)) result.hasRange = true, result.width = result.range.size();
     }
@@ -1479,7 +1481,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
             o.typeDecl = typed;   // `input a; reg [3:0] a;` may still complete it; `input real a; integer a;` may not
             routines[rid].ports.push_back(it->second.id);
             routines[rid].portDirs.push_back(dir);
-            if (rk == RoutineKind::Function && dir != PortDir::Input)
+            if (rk == RoutineKind::Function && dir != PortDir::Input && !routines[rid].analog)   // an analog function has them (Verilog-AMS 4.7.2)
               err(DiagId::DigNotAllowed, n).arg("an `output` or `inout` argument").arg("in a function (IEEE 1364-2005 10.4.4)");
           }
         (void)before;

@@ -57,7 +57,7 @@ module iexp(p, n);
     else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
     else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -81,7 +81,7 @@ module vexp(p, n);
     else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
     else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -104,7 +104,7 @@ module ipwl(p, n);
     for (i = 0; i + 3 < nwave; i = i + 2)
       if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -123,7 +123,7 @@ module vpwl(p, n);
     for (i = 0; i + 3 < nwave; i = i + 2)
       if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -151,7 +151,7 @@ module ipulse(p, n);
     else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
     else v = val0;
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -179,7 +179,7 @@ module vpulse(p, n);
     else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
     else v = val0;
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -210,7 +210,7 @@ module isine(p, n);
     v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
         * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
     if (analysis("static") && !analysis("tran")) v = dc;
-    I(p, n) <+ v;
+    I(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 
@@ -238,7 +238,7 @@ module vsine(p, n);
     v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
         * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
     if (analysis("static") && !analysis("tran")) v = dc;
-    V(p, n) <+ v;
+    V(p, n) <+ v + ac_stim("ac", mag, phase);
   end
 endmodule
 

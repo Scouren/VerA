@@ -1281,6 +1281,7 @@ struct Splitter {
     std::unordered_set<std::string> inputs;      // names read through `$mxd`
     std::unordered_set<std::string> events;      // the `$mxe` counters declared
     std::unordered_set<std::string> planeCells;  // the discrete reads compared as four-state values (`$mxa`, `$mxb`)
+    std::unordered_set<std::string> unknownCells;   // ... and those whose x and z bits a read checks (`$mxb`)
     std::unordered_set<std::string> selectCells; // the `$mxs` cells of constant selects, and their planes (`$mxsa`, `$mxsb`)
   };
   int linkCounter = 0;   // the k of `mx$p<k>`, `mx$f<k>`, ...
@@ -1525,6 +1526,10 @@ struct Splitter {
     for (const std::string& read : e.planeCells) {
       auto [name, at] = splitRead(read);
       addDecl(rw, e.declsA, TK::KwInteger, name + "$mxa" + at);
+      e.unknownCells.insert(read);
+    }
+    for (const std::string& read : e.unknownCells) {
+      auto [name, at] = splitRead(read);
       addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb" + at);
     }
     for (const std::string& read : e.inputs) {
@@ -1649,7 +1654,7 @@ struct Splitter {
   }
   std::vector<Rewriter::Tok> knownRead(Rewriter& rw, const DeclInfo& d, const std::string& name, std::vector<Rewriter::Tok> value) {
     if (d.array || varTypeFor(d) == TK::KwReal || d.type == TK::KwString) return value;   // a real has no x
-    cur->planeCells.insert(name + atEvent());
+    cur->unknownCells.insert(name + atEvent());
     return known(rw, value, name + "$mxb" + atEvent());
   }
 

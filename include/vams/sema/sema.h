@@ -4,6 +4,9 @@
 // Both are pure functions of their inputs (plus the shared interners), which is what
 // lets the batch driver call them in a loop and the incremental engine memoise them.
 #pragma once
+#include <string>
+#include <unordered_set>
+#include <vector>
 #include "vams/sema/hir.h"
 
 namespace vams {
@@ -35,6 +38,8 @@ struct TokenValues {
 class ThreadPool;
 void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out, ThreadPool* threads = nullptr);
 
+namespace hier { struct FlatBus; }
+
 struct SemaContext {
   const Ast& ast;
   const TokenStream& ts;
@@ -44,6 +49,10 @@ struct SemaContext {
   DiagSink& diags;
   Language language;
   const TokenValues& values;
+  // Of a compilation (a session has neither): the vector ports of a flat module whose bits
+  // are different nets, and the parameters the testbench of this run sets.
+  const std::vector<hier::FlatBus>* flatBuses = nullptr;
+  const std::unordered_set<std::string>* benchParams = nullptr;
 };
 
 void analyzeGlobals(SemaContext& ctx, HGlobals& out);

@@ -117,7 +117,7 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   // Serial part: names and literals become ids, natures and disciplines are declared.
   resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues, threads);
   hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
-  SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
+  SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
   analyzeGlobals(ctx, c.hir.globals);
   // Parallel part: one task per module. A task reads the shared tables and writes
   // its own HModule and its own diagnostic sink, merged in module order below.
@@ -127,7 +127,7 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
   c.hir.modules.resize(moduleItems.size());
   std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
   auto analyze = [&](size_t k) {
-    SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues};
+    SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues, &c.flatBuses, &c.benchParams};
     analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
   };
   if (threads) {

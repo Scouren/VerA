@@ -171,8 +171,21 @@ struct Tangents {
       case Builtin::Cosh: return half(tv(AOp::Sub, call(Builtin::Exp, x), call(Builtin::Exp, tv(AOp::Neg, x))));   // sinh
       case Builtin::Asin: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x)))));
       case Builtin::Acos: return finiteOrZero(tv(AOp::Neg, inv(call(Builtin::Sqrt, tv(AOp::Sub, one, sq(x))))));
-      case Builtin::Asinh: return inv(call(Builtin::Sqrt, tv(AOp::Add, sq(x), one)));
-      case Builtin::Acosh: return finiteOrZero(inv(call(Builtin::Sqrt, tv(AOp::Sub, sq(x), one))));
+      case Builtin::Asinh: {   // 1 / sqrt(x^2 + 1); for |x| > 1 as (1/|x|) / sqrt(1 + 1/x^2), whose square does not overflow
+        uint32_t magnitude = call(Builtin::Abs, x);
+        uint32_t large = test(AOp::CmpGt, magnitude, one);
+        uint32_t reciprocal = inv(magnitude);
+        uint32_t t = tv(AOp::Select, large, reciprocal, magnitude);
+        uint32_t square = sq(t);
+        uint32_t root = call(Builtin::Sqrt, tv(AOp::Add, square, one));
+        uint32_t top = tv(AOp::Select, large, t, one);
+        return tv(AOp::Div, top, root);
+      }
+      case Builtin::Acosh: {   // the two roots apart: no overflow of x * x
+        uint32_t below = call(Builtin::Sqrt, tv(AOp::Sub, x, one));
+        uint32_t above = call(Builtin::Sqrt, tv(AOp::Add, x, one));
+        return finiteOrZero(inv(tv(AOp::Mul, below, above)));
+      }
       case Builtin::Atanh: return finiteOrZero(inv(tv(AOp::Sub, one, sq(x))));
       case Builtin::Ln1p: return finiteOrZero(inv(tv(AOp::Add, one, x)));
       case Builtin::Expm1: return call(Builtin::Exp, x);

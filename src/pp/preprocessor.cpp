@@ -21,6 +21,10 @@ constexpr uint32_t kMaxIncludeDepth = 1024;   // "finite" (IEEE 1364 19.5); boun
 // portions of the source text specific to a particular simulator": vamsc's, defined (as 1)
 // in Verilog-A and Verilog-AMS like __VAMS_ENABLE__ (documented in docs/notes/analog3.md).
 constexpr std::string_view kToolMacro = "__VAMSC__";
+// LRM 10.5: defined if and only if every compact modeling extension is supported (Annex G,
+// Table G.3): they are.
+constexpr std::string_view kCompactMacro = "__VAMS_COMPACT_MODELING__";
+bool isPredefinedMacro(std::string_view name) { return name == "__VAMS_ENABLE__" || name == kCompactMacro || name == kToolMacro; }
 constexpr uint32_t kMaxMacroDepth = 4096;     // a chain of distinct macros (a macro that uses itself is refused at once)
 
 struct MacroDef {
@@ -430,15 +434,21 @@ class Preprocessor {
         } else if (languageFromKeywordsVersion(version, l)) {
           langStack_.push_back(activeLangs_);
           versionStack_.push_back(excluded_);
-          // In a Verilog-A/AMS file an IEEE 1364 set does not take the analog constructs
-          // away ("the directives do not affect the semantics, tokens, and other aspects of
-          // the language", LRM 10.6): its keywords stay; sema lets the Verilog-AMS function
-          // names (`sin`) be declared there (Mark::KeywordSet a = 0).
+          // In a Verilog-A/AMS file an IEEE 1364 set makes the words only Verilog-AMS reserves
+          // identifiers (LRM 10.6: `real sin;`, `wire branch;`), but for `analog` and the words of
+          // natures and disciplines: an analog block and an included disciplines.vams keep
+          // their meaning ("the directives do not affect the semantics, tokens, and other
+          // aspects of the language"). The function names are known to sema by their
+          // spelling, so a call of `sin` that nothing declares is still the function
+          // (Mark::KeywordSet a = 0).
+          static constexpr std::string_view kKept[] = {"analog", "nature", "endnature", "discipline", "enddiscipline", "potential", "flow", "domain", "discrete", "continuous",
+                                                       "abstol", "access", "units", "idt_nature", "ddt_nature"};
           bool ieee = !(langBit(l) & lang::Analog);
-          if (!(ieee && opts_.language != Language::Verilog)) {
-            activeLangs_ = langBit(l);
-            setVersionExclusions(version);
-          }
+          setVersionExclusions(version);
+          if (!(ieee && opts_.language != Language::Verilog)) activeLangs_ = langBit(l);
+          else
+            for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
+              if (!(kTokenInfo[k].langs & lang::V) && std::ranges::find(kKept, kTokenInfo[k].spelling) == std::ranges::end(kKept)) excluded_.set(k);
           allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
           keywordSets_.push_back(!ieee);
           out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), ieee ? 0 : 1, 0});
@@ -696,7 +706,7 @@ class Preprocessor {
   }
   bool isDefined(std::string_view name) const {
     name = identName(name);
-    return macros_.contains(std::string(name)) || (vamsEnable_ && (name == "__VAMS_ENABLE__" || name == kToolMacro));
+    return macros_.contains(std::string(name)) || (vamsEnable_ && isPredefinedMacro(name));
   }
   static int keywordSetRank(std::string_view v) {
     if (v == "1364-1995") return 1;
@@ -786,7 +796,7 @@ class Preprocessor {
       it = macros_.find(name);
       if (it != macros_.end()) it->second.predefined = true;
     }
-    if (it == macros_.end() && vamsEnable_ && (name == "__VAMS_ENABLE__" || name == kToolMacro)) {   // used as text: 1
+    if (it == macros_.end() && vamsEnable_ && isPredefinedMacro(name)) {   // used as text: 1
       FileId f = sm_.addVirtualFile("<predefined>", "`define " + name + " 1\n");
       processFile(f, 0);
       it = macros_.find(name);

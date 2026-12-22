@@ -1,4 +1,5 @@
 #include "vams/hier/flatten.h"
+#include "vams/hier/flatten.h"
 #include "vams/sema/sema.h"
 
 #include <algorithm>
@@ -1367,7 +1368,7 @@ class Analyzer {
         if (isError(a) || isError(b) || !constValue(b, bv) || (how == TK::Colon && !constValue(a, av))) return errorExpr(n);
         const int64_t width = how == TK::Colon ? av.i - bv.i + 1 : bv.i;
         if (width <= 0 || width > 32) {
-          arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first", "this names " + std::to_string(width));
+          arrayError(n, "a part-select of an integer names 1 to 32 bits, the most significant first", ("this names " + std::to_string(width)).c_str());
           return errorExpr(n);
         }
         HExprId low = how == TK::Colon ? b : a;
@@ -5145,8 +5146,8 @@ class Analyzer {
   // different nets of the flat module (hier::FlatBus).
   std::unordered_map<uint32_t, Bus>::iterator findBus(uint32_t name) {
     auto it = buses_.find(name);
-    if (it != buses_.end() || c_.flatBuses.empty()) return it;
-    for (const hier::FlatBus& f : c_.flatBuses) {
+    if (it != buses_.end() || (!c_.flatBuses || c_.flatBuses->empty())) return it;
+    for (const hier::FlatBus& f : *c_.flatBuses) {
       if (f.name.v != name || f.module != m_.name) continue;
       Bus bus;
       bus.dim = HDim{f.left, f.right};
@@ -5583,7 +5584,7 @@ class Analyzer {
     for (size_t k = 0; k < p.values.size(); ++k) {
       const ConstValue& val = p.values[k];
       if (val.type == Type::Error || p.allows(val)) continue;
-      if (c_.benchParams.count(str(p.name))) break;   // the run gives another value, which it checks (LRM 3.4.2)
+      if (c_.benchParams && c_.benchParams->count(str(p.name))) break;   // the run gives another value, which it checks (LRM 3.4.2)
       NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
       c_.diags.report(DiagId::ConstOutOfRange, span(where)).arg(formatConst(val, c_.strings)).arg(str(p.name)).arg(formatRanges(p, c_.strings))
           .label("this default is outside the range").secondary(span(p.rangeNode), "range declared here")
@@ -6237,7 +6238,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a ground declaration").arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
             .label("ground is the reference of a continuous discipline");
     for (const HVar& v : m_.vars)
-      if (!v.read && v.function == kNone32)
+      if (!v.read && v.function == kNone32 && str(v.name).find("$mx") == std::string::npos)   // (not a cell the mixed-signal split declares)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
   }
 

@@ -380,6 +380,7 @@ struct Inserter {
     std::string gateName, gateDisc;   // a primitive: its instance name, the default discipline
     uint32_t arrayPos = 0, arrayCount = 0;   // an element of an array of instances or gates (0: none), counted from the left bound
     bool part = false;       // the actual names bits of `upper`: a bit, a part-select, a concatenation
+    uint32_t stmt = 0;       // the instance statement (Instance or GateInst node)
   };
   std::unordered_map<uint32_t, std::vector<std::string>> gateLower;   // net -> disciplines of primitive terminals on it
   std::string lowDisc(const Edge& e) { return e.lower == kNone32 ? e.gateDisc : segs[e.lower].disc; }
@@ -717,7 +718,16 @@ void insertConnectModules(Compilation& c) {
       }
     }
   }
-  // Edges: port connections whose actual is a net by name.
+  auto baseOf = [&](uint32_t base) {
+    while (base && a1.kind(NodeId(base)) != NodeKind::Ident) {
+      const NodeKind k = a1.kind(NodeId(base));
+      if (k == NodeKind::Index || k == NodeKind::RangeSelect || k == NodeKind::Attributed) base = k == NodeKind::Attributed ? a1.rhs(NodeId(base)) : a1.lhs(NodeId(base));
+      else if (k == NodeKind::Concat && !a1.list(NodeId(base)).empty()) base = a1.list(NodeId(base))[0];
+      else base = 0;
+    }
+    return base;
+  };
+  // Edges: port connections whose actual is a net by name, or bits of one.
   for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
     const elab::Scope& s = d.scopes[sc];
     if (s.kind != elab::ScopeKind::Module || !s.instNode) continue;
@@ -728,13 +738,7 @@ void insertConnectModules(Compilation& c) {
       const elab::PortInfo& pi = ports->second[b.port];
       if (pi.obj == kNone32) continue;
       // The net the actual names; for `q[i]`, `q[3:0]` and `{q, r[1]}` the (first) one it names bits of.
-      uint32_t base = b.actual;
-      while (base && a1.kind(NodeId(base)) != NodeKind::Ident) {
-        const NodeKind k = a1.kind(NodeId(base));
-        if (k == NodeKind::Index || k == NodeKind::RangeSelect || k == NodeKind::Attributed) base = k == NodeKind::Attributed ? a1.rhs(NodeId(base)) : a1.lhs(NodeId(base));
-        else if (k == NodeKind::Concat && !a1.list(NodeId(base)).empty()) base = a1.list(NodeId(base))[0];
-        else base = 0;
-      }
+      const uint32_t base = baseOf(b.actual);
       if (!base) continue;
       const bool part = base != b.actual;
       uint32_t found = 0;
@@ -744,7 +748,7 @@ void insertConnectModules(Compilation& c) {
       const elab::Decl& po = d.objects[pi.obj];
       int dir = po.dir == elab::PortDir::Input ? DIn : po.dir == elab::PortDir::Output ? DOut : DInout;
       ins.lowerOf[e.id].push_back(ins.edges.size());
-      ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir, {}, {}, s.arrayPos, s.arrayCount, part});
+      ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir, {}, {}, s.arrayPos, s.arrayCount, part, s.instanceOf});
     }
   }
   // Nets used in digital behaviour (processes, continuous assignments) of their module.
@@ -776,12 +780,14 @@ void insertConnectModules(Compilation& c) {
   // named and directed by the primitive's kind.
   for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
     const elab::Scope& s = d.scopes[sc];
-    if (s.kind != elab::ScopeKind::Module) continue;
+    if ((s.kind != elab::ScopeKind::Module && s.kind != elab::ScopeKind::GenBlock) || !s.defNode) continue;
     std::string def = defaultDisciplineAt(c, origin[std::min<uint32_t>(a1.mainToken(NodeId(s.defNode)), static_cast<uint32_t>(origin.size() - 1))]);
     if (def.size() > 1 && def[0] == '\\') def.erase(0, 1);
     if (def.empty() || !ins.discs.count(def)) continue;
     int unnamed = 0;
-    for (uint32_t it : a1.list(NodeId(s.defNode))) {
+    std::vector<uint32_t> items{s.defNode};   // a generate block's body may be one item
+    if (const NodeKind k = a1.kind(NodeId(s.defNode)); k == NodeKind::Module || k == NodeKind::GenBlock) items.assign(a1.list(NodeId(s.defNode)).begin(), a1.list(NodeId(s.defNode)).end());
+    for (uint32_t it : items) {
       uint32_t g = it;
       while (g && a1.kind(NodeId(g)) == NodeKind::Attributed) g = a1.rhs(NodeId(g));
       if (a1.kind(NodeId(g)) != NodeKind::GateInst) continue;
@@ -798,14 +804,15 @@ void insertConnectModules(Compilation& c) {
         std::string gname = t1.kind(a1.mainToken(NodeId(body))) == TK::Identifier ? std::string(tokenText(t1, c.sm, a1.mainToken(NodeId(body)))) : "prim" + std::to_string(++unnamed);
         std::vector<std::pair<std::string, int>> roles = gateRoles(gk, terms.size());
         for (size_t k = 0; k < terms.size() && k < roles.size(); ++k) {
-          if (a1.kind(NodeId(terms[k])) != NodeKind::Ident) continue;
-          elab::Entity e = d.lookupLexical(sc, el.tokSym(a1.mainToken(NodeId(terms[k]))));
+          const uint32_t base = baseOf(terms[k]);
+          if (!base) continue;
+          elab::Entity e = d.lookupLexical(sc, el.tokSym(a1.mainToken(NodeId(base))));
           if (e.kind != elab::Entity::Object || !ins.segs.count(e.id)) continue;
           ins.gateLower[e.id].push_back(def);
           for (uint32_t pos = 0; pos < std::max(count, 1u); ++pos) {
             std::string name = count ? gname + "[" + std::to_string(left <= right ? left + pos : left - pos) + "]" : gname;
             ins.lowerOf[e.id].push_back(ins.edges.size());
-            ins.edges.push_back(Inserter::Edge{kNone32, e.id, sc, terms[k], roles[k].first, roles[k].second, name, def, pos, count});
+            ins.edges.push_back(Inserter::Edge{kNone32, e.id, sc, terms[k], roles[k].first, roles[k].second, name, def, pos, count, base != terms[k], g});
           }
         }
       }
@@ -878,11 +885,13 @@ void insertConnectModules(Compilation& c) {
     // module goes into the module, whose names the generate block sees.
     while (d.scopes[parent].kind != elab::ScopeKind::Module && parent != d.objects[e.upper].scope && d.scopes[parent].parent != kNone32) parent = d.scopes[parent].parent;
     std::string sig(el.symText(d.objects[e.upper].name));
-    if (e.part && !gate) {
-      const elab::Decl& port = d.objects[e.lower];
+    // Bits of a net; and with `split`, an instance in a generate block (one of its own for each).
+    const uint32_t home = gate ? e.inst : d.scopes[e.inst].parent;
+    if (e.part || (r->split && d.scopes[home].kind != elab::ScopeKind::Module)) {
       std::string plain = inst.substr(0, inst.find('['));
-      partInserts.emplace(e.actual, PartInsert{r, sig + "__" + plain + "__" + e.port, low.disc, port.width * std::max(e.arrayCount, 1u)});
-      partStmt.emplace(e.actual, d.scopes[e.inst].instanceOf);
+      const uint32_t width = (gate ? 1 : d.objects[e.lower].width) * std::max(e.arrayCount, 1u);
+      partInserts.emplace(e.actual, PartInsert{r, sig + "__" + plain + "__" + e.port, low.disc, width});
+      partStmt.emplace(e.actual, e.stmt);
       continue;
     }
     if (r->split) {
@@ -1081,13 +1090,14 @@ void insertConnectModules(Compilation& c) {
   if (!partInserts.empty()) {
     std::set<uint32_t> bare;   // instances (original nodes) that are the whole body of a generate construct
     auto body = [&](uint32_t n) {
-      if (n && n != kNone32 && c.ast.kind(NodeId(ins.unwrap(n))) == NodeKind::Instance) bare.insert(ins.unwrap(n));
+      if (n && n != kNone32 && (c.ast.kind(NodeId(ins.unwrap(n))) == NodeKind::Instance || c.ast.kind(NodeId(ins.unwrap(n))) == NodeKind::GateInst)) bare.insert(ins.unwrap(n));
     };
     std::unordered_map<uint32_t, uint32_t> byTok;   // main token -> Instance node
     for (uint32_t i = 1; i < c.ast.size(); ++i) {
       const NodeId n(i);
       switch (c.ast.kind(n)) {
-        case NodeKind::Instance: byTok[c.ast.mainToken(n)] = i; break;
+        case NodeKind::Instance:
+        case NodeKind::GateInst: byTok[c.ast.mainToken(n)] = i; break;
         case NodeKind::GenIf:
           body(c.ast.pairFirst(c.ast.rhs(n)).v);
           body(c.ast.pairSecond(c.ast.rhs(n)).v);
@@ -1125,7 +1135,7 @@ void insertConnectModules(Compilation& c) {
     }
     for (auto& [node, toks] : before) {
       uint32_t first = c.ast.firstToken(NodeId(node));
-      while (first > 0 && c.tokens.kind(first) != TK::Identifier) ++first;
+      if (c.ast.kind(NodeId(node)) == NodeKind::GateInst) first = c.ast.mainToken(NodeId(node));
       if (bare.count(node)) {
         rw.insertBefore(first, {rw.kw(TK::KwBegin)});
         uint32_t end = c.ast.mainToken(NodeId(node));

@@ -1,0 +1,11 @@
+//@ stage: parse
+// The argument list of a macro call that no `)` closes ends with its statement: the rest
+// of the file is not swallowed, and its own errors are found (IEEE 1364-2005 19.3.1).
+`define SQ(x) ((x)*(x))
+module m;
+  real a, b;
+  analog begin
+    a = `SQ(2.0] * 3.0;      //~ ERROR VA0102
+    b = ;                    //~ ERROR VA0202
+  end
+endmodule

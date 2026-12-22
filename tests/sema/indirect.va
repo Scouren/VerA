@@ -10,6 +10,6 @@ module indirect_rules(p, n, c);
     if (analysis("ic")) V(n) : V(c) == 0.0;  //~ ERROR VA0625
     V(c) : x == 0.0;                          //~ ERROR VA0318
     V(p, n) : V(c) == V(p, n);
-    I(p, n) <+ 1u;                            //~ ERROR VA0306
+    I(p, n) <+ 1u;                            //~ ERROR VA0637
   end
 endmodule

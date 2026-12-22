@@ -10,6 +10,7 @@ c = `TWICE;                 //~ ERROR VA0108
 d = `LOOP;
 `include "no_such_file.vams" //~ ERROR VA0105
 `include                    //~ ERROR VA0102
+`include "disciplines.vams" stray //~ ERROR VA1100
 `else                       //~ ERROR VA0104
 `endif                      //~ ERROR VA0104
 `begin_keywords "VAMS-9.9"  //~ ERROR VA0111

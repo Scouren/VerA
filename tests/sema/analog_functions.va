@@ -19,7 +19,7 @@ module m(p, n);
       bad = state * x;                //~ ERROR VA0614
       bad = V(p, n);                  //~ ERROR VA0614
       bad = ddt(x);                   //~ ERROR VA0614
-      bad = bad(x);                   //~ ERROR VA0614
+      bad = bad(x);                   //~ ERROR VA0638
       @(initial_step) bad = 1.0;      //~ ERROR VA0614
     end
   endfunction

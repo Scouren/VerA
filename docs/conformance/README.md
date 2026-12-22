@@ -18,6 +18,7 @@ is judged the way the suite's harness judges it. A `pass` therefore means what i
 | File | |
 |---|---|
 | `baseline.tsv` | one line per fixture: `path language clause expected got verdict code stage message feature blockers detail` |
+| `reasons.tsv` | our own table for the reject fixtures without a usable legal twin: the rule, the diagnostic it must give, a legal twin ("The reason for a refusal") |
 | `gaps.tsv` | every gap group of the gap list, the small ones included |
 | `tools/conformance/run.py` | the runner |
 | `tools/conformance/report.py` | `baseline.tsv` to the generated part of this file and `gaps.tsv` |
@@ -129,9 +130,9 @@ to generate code for" (`VA0904`) is not held against a fixture.
 
 | Verdict | When |
 |---|---|
-| `pass` | a run fixture compiles and its run meets every expectation the fixture states, at least one of which is evidence (an `ok=` line, a transcript, a named text, a named non-zero exit status); or a `reject-run` fixture compiles and its run ends with a diagnosed failure; or an accept-only fixture compiles; or a reject fixture is refused with a diagnostic (exit 1..125) **and** a legal twin it names with `//! neighbour` compiles, so the refusal is caused by what differs between the two, **and** the first diagnostic is not "not implemented" (`VA0208`, `VA0902`) or a missing file |
+| `pass` | a run fixture compiles and its run meets every expectation the fixture states, at least one of which is evidence (an `ok=` line, a transcript, a named text, a named non-zero exit status); or a `reject-run` fixture compiles and its run ends with a diagnosed failure; or an accept-only fixture compiles; or a reject fixture is refused with a diagnostic (exit 1..125) **and** a legal twin it names with `//! neighbour` compiles, so the refusal is caused by what differs between the two, **and** the first diagnostic is not "not implemented" (`VA0208`, `VA0902`) or a missing file; or a reject fixture that no such twin settles passes the check of `reasons.tsv` (below; counted apart) |
 | `accepted-unverified` | a run fixture compiles but nothing was judged: the runner ended with status 77 ("cannot express this testbench": a directive or a construct it lacks, named in `detail`), or the fixture gives nothing to judge but an exit status of 0. The suite counts the first as a skip; neither is a pass |
-| `rejected-unverified` | a reject fixture is refused, but nothing ties the refusal to the rule: no twin is named, the twin is refused too, or vamsc says "not implemented". The suite's own harness would count this a pass; it is not one. Also: a reject fixture the compiler accepts and only the run refuses, unless its twin passes its own run |
+| `rejected-unverified` | a reject fixture is refused, but nothing ties the refusal to the rule: no twin is named, the twin is refused too, or vamsc says "not implemented", and `reasons.tsv` has no row for it or the row's check fails (`detail` says how). The suite's own harness would count this a pass; it is not one. Also: a reject fixture the compiler accepts and only the run refuses, unless its twin passes its own run |
 | `fail` | legal input refused; illegal input accepted; a `reject-run` fixture refused at compile time; a run that does not meet the fixture's expectation (`detail` says which: `run: 2 of 5 assertion(s) reported ok=0`) |
 | `crash` | a signal, `internal compiler error`, IR verification or code generation failure (`VA0901`, `VA0903`), in any of the three steps |
 | `timeout` | no result within `--timeout` |
@@ -153,11 +154,34 @@ compiled program.
 * *Testbench directives the runner lacks.* `qsite` and `seed` (`notImplemented` in `src/sim/testbench.cpp`), and
   `limit` of a model that calls `$limit` (below). A fixture that uses one ends with status 77 and is
   `accepted-unverified`, never a pass.
-* *The reason for a refusal.* `//! reject` notes are VerA's codes and message text; they cannot be matched
-  against vamsc's. The legal twin stands in for them. A table from VerA's `E` codes to vamsc's `VA` codes
-  would allow the stronger check (`research/vera_diagnostics.tsv` has the rule behind every `E` code).
+* *The reason for a refusal the suite names a twin for.* `//! reject` notes are VerA's codes and message text; they
+  cannot be matched against vamsc's. The legal twin stands in for them. Where there is no twin, see the next section.
 * *`//@` lines.* `files`, `std`, `libmap`, `liblist`, `protect-keys` and `negative-timing` become vamsc options
   (`at_options` in `run.py`); any other `//@` line is noted in `detail` and the fixture runs without it.
+
+### The reason for a refusal: `reasons.tsv`
+
+A reject fixture that names no legal twin shows nothing when it is refused: any error will do. For those, `reasons.tsv`
+holds one row each:
+
+| Column | |
+|---|---|
+| `path` | the fixture |
+| `clause`, `rule` | the rule its source breaks, in our words |
+| `expect` | `CODE@LINE`: the first error vamsc must report, and where; further ones are errors it must report too |
+| `twin` | the smallest edit that makes the source legal, a JSON list of `[line, old text, new text]` (the old text occurs once in the line; `null` is the whole line) |
+
+`run.py` counts `pass` only when the first error is the expected one, every other listed error is reported, and vamsc
+accepts the edited source (and it passes its run, where it has checks). The edit is applied in the scratch directory.
+**Such a pass is ours, not the suite's**: it is marked `reason checked by our table` in `detail`, counted in a column of
+its own below, and `--no-reasons` turns the table off. It says that a person's reading of the clause and vamsc agree; it
+is weaker evidence than a twin the suite wrote, because the same project wrote the row and the compiler.
+
+How the rows were written: rule, code, line and edit were written down from the fixture and the clause before vamsc was
+run on them. 200 of 316 agreed at once. For the others, each message was read against the rule. Where it named another
+reason, or a worse place, the compiler was changed; where it named the rule itself and only the code belonged to another
+family than guessed (`VA0809` instead of `VA0201`, say), the row was given vamsc's code. So the **code** of those rows is
+not independent evidence; the rule, the line and the twin are. A new row is written the same way: the rule first.
 
 **Not run.**
 

@@ -62,7 +62,8 @@ void Kernel::startCycles() {
   for (uint32_t i = 0; i < program->numLeads; ++i) cycle.comps[program->leads[3 * size_t(i)]].leads = true;
   cycle.store.assign(cycle.bytes + 128, 0);   // eight bytes can be read at any of them
   cycle.state = cycle.store.data() + (64 - reinterpret_cast<uintptr_t>(cycle.store.data()) % 64) % 64;
-  cycle.uniforms.assign(size_t(program->numUniforms) + 1, 0);
+  cycle.uniformStore.assign(2 * size_t(program->numUniforms) + 1, 0);
+  cycle.uniforms = cycle.uniformStore.data() + program->numUniforms;
   cycle.captured.assign(objects.size(), 0);
   for (uint32_t i = 0; i < program->numCaptured; ++i) cycle.captured[program->captured[2 * size_t(i)]] = program->captured[2 * size_t(i) + 1] + 1;
   cycle.member.assign(plan.members.size(), 0);
@@ -108,24 +109,41 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
   const vd_component& c = program->components[i];
   CycleRun::Component& mine = cycle.comps[i];
   if (net && !compare && mine.blind) mine.blind = false, --cycle.blind;
+  uint64_t dim = 0;
   for (uint32_t j = 0; j < c.numUniforms; ++j) {
     const uint32_t n = c.uniforms[j];
     const vd_uniform& u = program->uniforms[n];
     if ((u.net != 0) != net) continue;
     const LogicVec& v = vals[u.slot];
+    uint64_t& unknown = cycle.uniforms[-1 - static_cast<ptrdiff_t>(n)];
+    const uint64_t b = v.b()[u.word];
     if (u.net == 2) {   // for the views: without them for as long as it has unknown bits
       if (compare) continue;
+      if (c.flow) {
+        dim |= unknown = b;
+        cycle.uniforms[n] = v.a()[u.word];
+        continue;
+      }
       if (v.b()[u.word] && !mine.blind) mine.blind = true, ++cycle.blind;
       cycle.uniforms[n] = v.a()[u.word];
       continue;
     }
-    if (v.b()[u.word]) return false;
-    if (cycle.uniforms[n] == v.a()[u.word]) continue;
+    if (b && !c.flow) return false;
+    dim |= b;
+    if (cycle.uniforms[n] == v.a()[u.word] && unknown == b) continue;
     if (compare) return false;
     // Another component's cycle is still to come, with the value as it was when its group ran.
     for (uint32_t o = 0; o < program->numComponents; ++o)
       if (const vd_component& other = program->components[o]; o != i && cycle.comps[o].pending && std::find(other.uniforms, other.uniforms + other.numUniforms, n) != other.uniforms + other.numUniforms) return false;
     cycle.uniforms[n] = v.a()[u.word];
+    unknown = b;
+  }
+  if (c.flow && !compare && mine.unknownInputs[net] != (dim != 0)) {
+    const bool was = mine.unknownInputs[0] || mine.unknownInputs[1];
+    mine.unknownInputs[net] = dim != 0;
+    const uint64_t is = mine.unknownInputs[0] || mine.unknownInputs[1];
+    cycle.dim += static_cast<uint32_t>(is) - static_cast<uint32_t>(was);
+    std::memcpy(cycle.state + mine.at + vd_component::kUnknownInputs, &is, 8);
   }
   for (uint32_t k = 0; k < c.numFields; ++k) {
     const vd_field& f = c.fields[k];
@@ -327,7 +345,7 @@ void Kernel::runPendingInCells(uint32_t i) {
   CycleRun::Component& x = cycle.comps[i];
   auto outside = [&](bool net) {
     for (uint32_t j = 0; j < c.numUniforms; ++j)
-      if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; u.net == uint32_t(net)) put(u.slot, cycle.uniforms[c.uniforms[j]], 0, u.word);
+      if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; u.net == uint32_t(net)) put(u.slot, cycle.uniforms[c.uniforms[j]], cycle.uniforms[-1 - static_cast<ptrdiff_t>(c.uniforms[j])], u.word);
     for (uint32_t k = 0; k < c.numFields; ++k) {
       const vd_field& f = c.fields[k];
       if (f.kind != (net ? vd_field::ExtNet : vd_field::ExtRun)) continue;
@@ -445,20 +463,20 @@ bool Kernel::cycleAllowed(uint32_t i, uint32_t fired) {
   const vd_component& c = program->components[i];
   if (!c.mayStop) return true;
   const vd_cycle_fn check = cycle.comps[i].unknown && c.checkUnknown ? c.checkUnknown : c.check;
-  return check(cycle.state + cycle.comps[i].at, cycle.uniforms.data(), tilesOf(c), 1, fired) != 0;
+  return check(cycle.state + cycle.comps[i].at, cycle.uniforms, tilesOf(c), 1, fired) != 0;
 }
 
 // `cycles` cycles of all the tiles of a component. The tiles know nothing of one another, so a
 // long run is shared out among VAMSC_DIG_THREADS threads (default: one, and no others are made).
 uint64_t Kernel::runTiles(const vd_component& c, vd_cycle_fn run, uint8_t* tiles, uint64_t cycles, uint32_t fired) {
   const uint64_t count = tilesOf(c);
-  if (cycle.threads < 2 || count < 2 || double(cycles) * double(count) * c.tileBytes < 4e6) return run(tiles, cycle.uniforms.data(), count, cycles, fired);
+  if (cycle.threads < 2 || count < 2 || double(cycles) * double(count) * c.tileBytes < 4e6) return run(tiles, cycle.uniforms, count, cycles, fired);
   if (!cycle.workers) cycle.workers = std::make_shared<Workers>(cycle.threads);
   const uint64_t parts = cycle.workers->size();
   std::vector<uint64_t> done(parts, cycles);   // how far each got: all do as many as the first to stop
   cycle.workers->run([&](unsigned p) {
     const uint64_t from = count * p / parts, to = count * (p + 1) / parts;
-    if (from < to) done[p] = run(tiles + from * c.tileBytes, cycle.uniforms.data(), to - from, cycles, fired);
+    if (from < to) done[p] = run(tiles + from * c.tileBytes, cycle.uniforms, to - from, cycles, fired);
   });
   return *std::min_element(done.begin(), done.end());
 }
@@ -470,7 +488,7 @@ uint64_t Kernel::runCycles(uint32_t i, uint64_t cycles, uint32_t fired, bool wat
   CycleRun::Component& x = cycle.comps[i];
   uint8_t* tiles = cycle.state + x.at;
   const size_t bytes = size_t(c.tileBytes) * tilesOf(c);
-  if (c.flow) return (watched ? c.single : c.run)(tiles, cycle.uniforms.data(), 1, cycles, fired);
+  if (c.flow) return (watched ? c.single : c.run)(tiles, cycle.uniforms, 1, cycles, fired);
   const vd_cycle_fn run = x.unknown && c.runUnknown ? c.runUnknown : c.run;
   const bool keep = c.mayStop && cycles > 1;
   if (keep) {
@@ -489,7 +507,7 @@ uint64_t Kernel::runCycles(uint32_t i, uint64_t cycles, uint32_t fired, bool wat
 uint32_t Kernel::ownEdges(uint32_t which) {
   uint32_t woken = 0;
   for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-    if (const vd_component& c = program->components[i]; cycle.comps[i].in && c.edges) woken |= static_cast<uint32_t>(c.edges(cycle.state + cycle.comps[i].at, cycle.uniforms.data(), 1, which, 0));
+    if (const vd_component& c = program->components[i]; cycle.comps[i].in && c.edges) woken |= static_cast<uint32_t>(c.edges(cycle.state + cycle.comps[i].at, cycle.uniforms, 1, which, 0));
   return woken;
 }
 
@@ -647,17 +665,17 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
         if (m & f.groups) some.push_back(m & f.groups);
       if (some.empty()) continue;
       if (some.size() == 1) {
-        f.run(cycle.state + c.comps[i].at, cycle.uniforms.data(), 1, n, some[0]);
+        f.run(cycle.state + c.comps[i].at, cycle.uniforms, 1, n, some[0]);
         continue;
       }
       w.steps = some.size(), w.fired = some.data();
-      f.window(cycle.state + c.comps[i].at, cycle.uniforms.data(), &w);
+      f.window(cycle.state + c.comps[i].at, cycle.uniforms, &w);
       continue;
     }
     std::vector<uint32_t> mine(fired);
     for (uint32_t& m : mine) m &= f.groups;
     w.fired = mine.data();
-    f.window(cycle.state + c.comps[i].at, cycle.uniforms.data(), &w);
+    f.window(cycle.state + c.comps[i].at, cycle.uniforms, &w);
   }
   cycle.windowed += n;
   cycle.stale = true;

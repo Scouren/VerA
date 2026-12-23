@@ -4,8 +4,7 @@
     tools/digital_functions.py SEED
 
 Functions with and without `automatic`, that call one another, with loops
-over bits, `case`, a result that some path leaves out, variables that keep their values from call to
-call, module variables read inside; tasks with outputs in clocked blocks; the same function called from
+over bits, `case`, a result that some path leaves out, module variables read inside; tasks with outputs in clocked blocks; the same function called from
 several blocks, twice in one expression, from `assign` and `always @*`; nets and arrays of nets driven in
 parts, one part with a call and another without. No races.
 """
@@ -104,10 +103,10 @@ class Design:
             sc += module
             self.race = True
         for a, x in locs:
-            if r.random() < 0.97:
+            if r.random() < 0.97 or not auto:   # (a static one would keep its value from call to call: how many there are, nobody says)
                 out.append(f"      {a} = {self.expr(sc, x, 2)};")
             sc.append((a, x))
-        if r.random() < 0.95:
+        if r.random() < 0.95 or not auto:
             out.append(f"      {f} = {self.expr(sc, w, 2)};")
         sc.append((f, w))
         for _ in range(r.randrange(0, 4)):

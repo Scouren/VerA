@@ -269,8 +269,10 @@ class Gen:
         if style == "each":
             s += "    repeat (60) begin draw; #5 clk = 1; #5 clk = 0; show; end\n"
         elif style == "observe":
-            for i in range(r.randrange(1, 5)):
-                s += self.watching_loop(n)
+            loops = "".join(self.watching_loop(n) for _ in range(r.randrange(1, 5)))
+            s += loops
+            if any(w in loops for w in (" en = ", " d = ", " rst = ", " draw;")):
+                s += "  // race: the bench writes an input beside an edge, and a block of that edge reads logic behind it\n"
         elif style in ("windows", "poke"):
             for i in range(r.randrange(2, 7)):
                 s += f"    draw; repeat ({r.randrange(1, 90)}) begin #5 clk = 1; #5 clk = 0; end\n    show;\n"

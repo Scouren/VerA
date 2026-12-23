@@ -379,7 +379,7 @@ struct Flow : FlowBody {
   // The state: a header; the registers (`cur`), a part's side by side, whole vectors for each; their
   // unknown bits; in one piece: the same again, a copy of the first for the cycles that give up; shared
   // logic and its unknown bits; the memories; what waits, and copies of the parts that can give up.
-  enum Header : uint32_t { kUnknown = 0 /* some register has unknown bits */, kHold = 8 /* cycles of the slow version at a time */, kLeft = 16 /* ... still to do */, kTicks = 24, kStopped = 32 /* the tick at which it began */, kFresh = 40 };
+  enum Header : uint32_t { kUnknown = 0 /* some register has unknown bits */, kHold = 8 /* cycles of the slow version at a time */, kLeft = 16 /* ... still to do */, kTicks = 24, kStopped = 32 /* the tick at which it began */, kFresh = 40, kInputs = vd_component::kUnknownInputs, kInputsWere = 56 };
   uint32_t regBytes = 0, actAt = 0, inputsAt = 0, outsAt = 0;
   std::vector<Field> views;
   uint32_t firstPlace() const { return (numLogic + 63) / 64 * 64; }   // of the processes' parts; the logic comes first
@@ -826,6 +826,8 @@ struct Flow : FlowBody {
     };
     for (uint32_t u : p.reads.wires) wire(u);
     for (uint32_t u : p.units) wire(u);
+    for (uint32_t u : p.reads.inputs)
+      if (LLVMValueRef i = x.ci64(~uint64_t(u)); true) some = Or(some, load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "")));
     putBit(dimAt, p, some ? nonzero(some) : num(1, 0));
   }
   LLVMValueRef opened = nullptr;             // an i1 cell
@@ -1134,7 +1136,8 @@ struct Flow : FlowBody {
     return f;
   }
   void lookForUnknown() {   // is anything left that the fast version could not hold?
-    LLVMValueRef i0 = cell(x.i64, x.ci64(0)), u = cell(x.i64, x.ci64(0));
+    LLVMValueRef i0 = cell(x.i64, x.ci64(0)), u = cell(x.i64, nullptr);
+    store(load(x.i64, bytePtr(st, kInputs)), u);
     LLVMBasicBlockRef loop = block(), done = block();
     LLVMBuildBr(B(), loop);
     to(loop);
@@ -1162,7 +1165,7 @@ struct Flow : FlowBody {
     LLVMBasicBlockRef quick = block("quick"), stop = block("stop"), by = block("by"), done = block("done");
     LLVMValueRef now = LLVMBuildAdd(B(), load(x.i64, head(kTicks)), x.ci64(1), "");
     store(now, head(kTicks));
-    LLVMBuildCondBr(B(), test == '3' ? num(1, 0) : cmp(LLVMIntEQ, Or(load(x.i64, head(kUnknown)), load(x.i64, head(kLeft))), x.ci64(0)), quick, by);
+    LLVMBuildCondBr(B(), test == '3' ? num(1, 0) : cmp(LLVMIntEQ, Or(Or(load(x.i64, head(kUnknown)), load(x.i64, head(kLeft))), load(x.i64, head(kInputs))), x.ci64(0)), quick, by);
     to(quick);
     // The copy is made here: beside the cycle's code LLVM would take the registers out of the vectors.
     if (fastStops) copy(regsAt, regsAt + 2 * regBytes, regBytes);
@@ -1234,7 +1237,7 @@ struct Flow : FlowBody {
   LLVMValueRef wakeFunction(LLVMValueRef undo) {
     if (!split) return nullptr;
     std::map<uint32_t, uint32_t> seen;
-    for (auto& [u, who] : inputReaders) seen[u] = more(8, 8);
+    for (auto& [u, who] : inputReaders) seen[u] = more(16, 8);
     begin(name + "_wake", x.voidTy, {});
     LLVMBasicBlockRef fresh = block(), go = block();
     LLVMBuildCondBr(B(), cmp(LLVMIntNE, load(x.i64, bytePtr(st, kFresh)), x.ci64(0)), fresh, go);
@@ -1253,6 +1256,26 @@ struct Flow : FlowBody {
       LLVMBuildBr(B(), done);
       to(done);
     }
+    // Their unknown bits, seldom any: who reads such a one runs its slow version.
+    LLVMValueRef are = load(x.i64, bytePtr(st, kInputs));
+    LLVMBasicBlockRef look = block(), over = block();
+    LLVMBuildCondBr(B(), cmp(LLVMIntEQ, Or(are, load(x.i64, bytePtr(st, kInputsWere))), x.ci64(0)), over, look);
+    to(look);
+    store(are, bytePtr(st, kInputsWere));
+    for (auto& [u, who] : inputReaders) {
+      LLVMValueRef i = x.ci64(~uint64_t(u)), now = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "")), p = bytePtr(st, seen[u] + 8);
+      LLVMBasicBlockRef then = block(), done = block();
+      LLVMBuildCondBr(B(), cmp(LLVMIntNE, now, load(x.i64, p)), then, done);
+      to(then);
+      store(now, p);
+      mark(who);
+      for (uint32_t w = 0; w < who.size(); ++w)
+        if (LLVMValueRef q = bytePtr(st, dimAt + 8 * uint64_t(w)); who[w]) store(Or(load(x.i64, q), x.ci64(who[w])), q);
+      LLVMBuildBr(B(), done);
+      to(done);
+    }
+    LLVMBuildBr(B(), over);
+    to(over);
     LLVMBuildRetVoid(B());
     LLVMValueRef f = end();
     out.made.push_back(f);
@@ -1366,7 +1389,7 @@ struct Flow : FlowBody {
     // While no register has an unknown bit: without their planes, unless one comes from elsewhere.
     LLVMBasicBlockRef quick = block("quick"), full1 = block("full"), good = block("good");
     if (split) LLVMBuildBr(B(), quick);   // (each value it loads says whether it is known)
-    else LLVMBuildCondBr(B(), cmp(LLVMIntEQ, load(x.i64, bytePtr(st, kUnknown)), x.ci64(0)), quick, full1);
+    else LLVMBuildCondBr(B(), cmp(LLVMIntEQ, Or(load(x.i64, bytePtr(st, kUnknown)), load(x.i64, bytePtr(st, kInputs))), x.ci64(0)), quick, full1);
     to(quick);
     checked = split;
     slow = false;

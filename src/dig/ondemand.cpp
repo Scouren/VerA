@@ -71,7 +71,7 @@ void Kernel::view(const CycleRun::Net& n) {
   if (std::exchange(cycle.viewed[n.viewed], cycle.epoch) == cycle.epoch) return;
   const vd_component& c = program->components[n.comp];
   const CycleRun::Component& x = cycle.comps[n.comp];
-  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms.data(), 1, 1, 0);
+  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms, 1, 1, 0);
 }
 
 // ---- which logic is behind a net ----
@@ -626,7 +626,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
     good = (!c.comps[i].unknown || program->components[i].flow) && (!c.before.empty() || loadExternal(i, true, false)) &&
            ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
   }
-  good = good && !c.blind;
+  good = good && !c.blind && !c.dim;
   for (uint32_t i = 0; i < count && good; ++i) {
     good = watchers[objs[i]].empty();
     if (i < inputs || plan.senses.begin(objs[i]) != plan.senses.end(objs[i])) good = good && !vals[staticSlot_[objs[i]]].b()[0];
@@ -642,7 +642,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   c.before.clear();
   planRun.sweepQueued = false;
   l.state = c.state;
-  l.uniforms = c.uniforms.data();
+  l.uniforms = c.uniforms;
   l.now = now, l.until = quietUntil_;
   l.cycles = l.steps = 0;
   l.seed = &hiddenSeed;

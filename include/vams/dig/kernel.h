@@ -496,6 +496,7 @@ struct vd_uniform {
 };
 // `cycles` clock cycles of tiles [0, count) at `tiles`. Returns `cycles`, or the first one
 // that would have written an x or z bit (the state is then of no use: the caller has a copy).
+// uniforms[-1 - n]: the unknown bits of uniforms[n], for a `flow` (the others only run while there are none).
 typedef uint64_t (*vd_cycle_fn)(uint8_t* tiles, const uint64_t* uniforms, uint64_t count, uint64_t cycles, uint32_t fired);
 // Whole periods of a clock: in each, `steps` times the clock (uniforms `run` and `net`) gets a
 // value, which wakes the groups `fired`.
@@ -511,6 +512,7 @@ struct vd_component {
   uint32_t groups;             // the groups its processes belong to, a bit each
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
   uint32_t numUniforms;
+  enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
   uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
                                // + 2: some of its clocks are its own variables, + 4: or nets
   const uint32_t* uniforms;    // which it reads
@@ -708,6 +710,7 @@ struct Kernel : elab::ExprEval {
       bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
       uint32_t fired = 0;                         // ... for these groups
       bool unknown = false, memories = false;     // a memory has unknown words
+      bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
@@ -715,6 +718,7 @@ struct Kernel : elab::ExprEval {
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
     uint32_t blind = 0;                           // ... and blind
+    uint32_t dim = 0;                             // ... and with `unknownInputs`
     uint32_t threads = 1;                         // VAMSC_DIG_THREADS
     std::shared_ptr<Workers> workers;             // made when there is work for them
     bool stale = false;                           // vals is behind
@@ -786,7 +790,8 @@ struct Kernel : elab::ExprEval {
     uint8_t* state = nullptr;                     // the tiles of every component, 64-byte aligned
     size_t bytes = 0;
     std::vector<uint8_t> store, saved;
-    std::vector<uint64_t> uniforms;
+    std::vector<uint64_t> uniformStore;           // the unknown bits of all, backwards, then their values
+    uint64_t* uniforms = nullptr;                 // (vd_cycle_fn)
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
   } cycle;
   void startCycles();

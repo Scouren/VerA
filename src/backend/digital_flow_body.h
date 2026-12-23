@@ -285,13 +285,15 @@ struct FlowBody {
       if (!inView) uniforms.hard.insert(u + n);
     }
     LLVMValueRef i = x.ci64(u), p = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
-    if (w > 64) {
-      LLVMValueRef v = load(ty(w), p);
-      LLVMSetAlignment(v, 8);
-      return V{v, nullptr, w};
+    LLVMValueRef v = load(w > 64 ? ty(w) : x.i64, p), b = nullptr;
+    if (w > 64) LLVMSetAlignment(v, 8);
+    for (uint32_t n = 0; n < wordsOf(w) && (slow || checked); ++n) {   // the unknown bits lie the other way round
+      LLVMValueRef j = x.ci64(~uint64_t(u + n)), one = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, uni, &j, 1, ""));
+      if (w <= 64) b = one;
+      else one = fit(one, 64, w), b = n ? Or(b, up(one, 64 * n)) : one;
     }
-    LLVMValueRef v = load(x.i64, p);
-    return V{w > 32 ? v : LLVMBuildTrunc(B(), v, ty(w), ""), nullptr, w};
+    if (w <= 32) v = LLVMBuildTrunc(B(), v, ty(w), ""), b = b ? LLVMBuildTrunc(B(), b, ty(w), "") : b;
+    return checked ? V{v, nullptr, w, nonzero(b)} : V{v, b, w};
   }
   V netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);

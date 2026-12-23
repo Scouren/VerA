@@ -82,7 +82,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     if (c.comps[i].unknown && !program->components[i].flow) return refuse();
     if (!loadExternal(i, true, false) || !loadExternal(i, false, false)) return refuse();
   }
-  if (c.blind) return refuse();
+  if (c.blind || c.dim) return refuse();
 
   // In.
   for (uint32_t i : threadOf)
@@ -102,7 +102,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
   f.sweepQueued = f.cycleQueued = f.netLater = f.groupQueued = 0;
   f.serial = waiterSerial, f.seq = seq;
   vd_loop& l = f.loop;
-  l.state = c.state, l.uniforms = c.uniforms.data();
+  l.state = c.state, l.uniforms = c.uniforms;
   l.now = now, l.until = UINT64_MAX;
   l.cycles = 0, l.steps = statements;
   l.pending = l.unsettled = l.netFirst = 0;

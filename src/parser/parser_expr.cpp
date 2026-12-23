@@ -186,33 +186,20 @@ void Parser::parseCallArgs(uint32_t open) {
 // What may follow a name: .member, [index], [msb:lsb], [base+:width], [base-:width], (arguments).
 uint32_t Parser::parsePostfix(uint32_t base) {
   while (kPostfixStart.has(k_[pos_])) {
-    if (at(TK::Dot) && peek(1) == TK::Identifier) {
-      advance();
-      base = addNode(NodeKind::Member, advance(), base);
-      continue;
-    }
-    // A hierarchical system parameter in a defparam (LRM 6.3.6): `defparam u.$angle = 90;`.
-    if (inDefparamTarget_ && at(TK::Dot) && peek(1) == TK::SystemIdentifier && peek(2) == TK::Assign) {
-      advance();
-      base = addNode(NodeKind::Member, advance(), base);
-      continue;
-    }
-    // A nature attribute of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units.
-    if (analogLang() && at(TK::Dot) && (peek(1) == TK::KwPotential || peek(1) == TK::KwFlow) && peek(2) == TK::Dot) {
-      advance();
-      base = addNode(NodeKind::Member, advance(), base);
-      continue;
-    }
-    if (analogLang() && at(TK::Dot) && (peek(1) == TK::KwAbstol || peek(1) == TK::KwUnits || peek(1) == TK::KwAccess || peek(1) == TK::KwDdtNature || peek(1) == TK::KwIdtNature) &&
-        ast_.kind(NodeId(base)) == NodeKind::Member) {
-      advance();
-      base = addNode(NodeKind::Member, advance(), base);
-      continue;
-    }
-    // A hierarchical unnamed branch reference (LRM 5.5.5): inst.branch(a [, b]) or
-    // inst.branch(<p>); the Member's main token is the keyword `branch`, and the call
-    // that follows is a HierCall like any other.
-    if (analogLang() && at(TK::Dot) && peek(1) == TK::KwBranch && peek(2) == TK::LParen) {
+    if (at(TK::Dot)) {
+      const TK name = peek(1), then = peek(2);
+      const bool member = name == TK::Identifier ||
+                          // A hierarchical system parameter in a defparam (LRM 6.3.6): `defparam u.$angle = 90;`.
+                          (inDefparamTarget_ && name == TK::SystemIdentifier && then == TK::Assign) ||
+                          // A nature attribute of a net (LRM 3.6.1.3): net.potential.abstol, net.flow.units.
+                          (analogLang() && (name == TK::KwPotential || name == TK::KwFlow) && then == TK::Dot) ||
+                          (analogLang() && (name == TK::KwAbstol || name == TK::KwUnits || name == TK::KwAccess || name == TK::KwDdtNature || name == TK::KwIdtNature) &&
+                           ast_.kind(NodeId(base)) == NodeKind::Member) ||
+                          // A hierarchical unnamed branch reference (LRM 5.5.5): inst.branch(a [, b]) or
+                          // inst.branch(<p>); the Member's main token is the keyword `branch`, and the call
+                          // that follows is a HierCall like any other.
+                          (analogLang() && name == TK::KwBranch && then == TK::LParen);
+      if (!member) return base;
       advance();
       base = addNode(NodeKind::Member, advance(), base);
       continue;
@@ -234,7 +221,7 @@ uint32_t Parser::parsePostfix(uint32_t base) {
     NodeKind bk = ast_.kind(NodeId(base));
     bool callable = bk == NodeKind::Ident || bk == NodeKind::Member;
     uint32_t attrs = 0;
-    if (callable && at(TK::AttrOpen) && k_[std::min(matching(pos_) + 1, n_ - 1)] == TK::LParen) attrs = parseAttributes();   // f (* a *) (x)
+    if (callable && at(TK::AttrOpen) && k_[behind(pos_)] == TK::LParen) attrs = parseAttributes();   // f (* a *) (x)
     if (callable && at(TK::LParen)) {
       uint32_t open = advance();
       size_t m = mark();

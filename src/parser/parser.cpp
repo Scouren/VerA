@@ -38,13 +38,13 @@ void Parser::skipForHeader() {
   }
 }
 
-uint32_t Parser::matching(uint32_t open) const {
+uint32_t Parser::behind(uint32_t open) const {
   uint32_t depth = 0;
   for (uint32_t i = open; i < n_; ++i) {
     TK k = k_[i];
     if (k == TK::LParen || k == TK::LBracket || k == TK::LBrace || k == TK::AttrOpen) ++depth;
     else if (k == TK::RParen || k == TK::RBracket || k == TK::RBrace || k == TK::AttrClose) {
-      if (--depth == 0) return i;
+      if (--depth == 0) return i + 1;
     } else if (k == TK::Semi || k == TK::Eof) {
       break;
     }
@@ -68,8 +68,7 @@ std::string Parser::describe(uint32_t tok) const {
   }
 }
 
-bool Parser::expect(TK k, uint32_t opener) {
-  if (eat(k)) return true;
+bool Parser::missing(TK k, uint32_t opener) {
   // This token is reported already: one error for one mistake. (The end of the file is not
   // one token too many: every block that is still open is reported there.)
   if (errorTok_ == pos_ && !at(TK::Eof)) return false;
@@ -514,12 +513,12 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       if (next == TK::Identifier) {
         TK after = peek(2);
         if (after == TK::LParen) return parseInstance();
-        if (after == TK::LBracket && k_[std::min(matching(pos_ + 2) + 1, n_ - 1)] == TK::LParen) return parseInstance();
+        if (after == TK::LBracket && k_[behind(pos_ + 2)] == TK::LParen) return parseInstance();
       }
       if (next == TK::LParen) {
         // An instance without a name (a UDP), unless what follows the `)` shows a statement
         // that was written outside any block.
-        TK after = k_[std::min(matching(pos_ + 1) + 1, n_ - 1)];
+        TK after = k_[behind(pos_ + 1)];
         if (after != TK::Assign && after != TK::Contrib && after != TK::Le) return parseInstance();
       }
       if (next == TK::Assign || next == TK::Contrib || next == TK::LParen) {   // a statement outside any block
@@ -610,7 +609,7 @@ uint32_t Parser::parseDisciplineNetDecl() {
   requireLang(NodeKind::NetDecl, t, "a net declaration with a discipline");
   size_t m = mark();
   bool ok = true;
-  if (k_[t] == TK::KwGround && at(TK::Identifier) && (peek(1) == TK::Identifier || (peek(1) == TK::LBracket && matching(pos_ + 1) + 1 < n_ && k_[matching(pos_ + 1) + 1] == TK::Identifier))) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
+  if (k_[t] == TK::KwGround && at(TK::Identifier) && (peek(1) == TK::Identifier || (peek(1) == TK::LBracket && k_[behind(pos_ + 1)] == TK::Identifier))) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
   if (at(TK::LBracket)) push(parseRange());   // a vector net: electrical [3:0] b;
   do {
     // `electrical $root.top.inst.net;`: an out-of-context name anchored at the root (A.9.3).
@@ -792,6 +791,9 @@ static void reservedVariables(const TokenStream& ts, const SourceManager& sm, Di
 }
 
 void parse(const TokenStream& ts, const SourceManager& sm, Language language, DiagSink& diags, Ast& out, ThreadPool* threads) {
+  // The parser reads the token at its cursor without a bound check: the cursor starts inside the
+  // stream and advance() stops at an Eof, so all it needs is that the stream ends with one.
+  check(ts.size() != 0 && ts.kind(ts.size() - 1) == TK::Eof, "parse: the token stream does not end with Eof");
   const uint32_t before = diags.errorCount();
   if (threads == nullptr || !parseInParts(ts, sm, language, *threads, out)) Parser(ts, sm, language, diags, out).run();
   if (language != Language::Verilog && diags.errorCount() != before) reservedVariables(ts, sm, diags, out);

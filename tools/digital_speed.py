@@ -6,6 +6,8 @@
 
 Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
 what 2000 more cost. A count is the same whatever the machine is doing; the target CPU is fixed.
+Another version of LLVM gives other counts, so the baseline is that of the build's type and version:
+tests/bench/digital-<type>-llvm<version>.txt.
 """
 import argparse
 import os
@@ -43,14 +45,17 @@ def main():
         print("skipped: no valgrind")
         return 0
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    kind = "Release"
+    kind, llvm = "Release", "0"
     cache = os.path.join(a.build, "CMakeCache.txt")
     if os.path.exists(cache):
-        m = re.search(r"^CMAKE_BUILD_TYPE:\w+=(\w+)", open(cache).read(), re.M)
+        text = open(cache).read()
+        m = re.search(r"^CMAKE_BUILD_TYPE:\w+=(\w+)", text, re.M)
         kind = m.group(1) if m else kind
-    path = os.path.join(root, "tests", "bench", f"digital-{kind}.txt")
+        m = re.search(r"^VAMS_LLVM_LIBRARY_MAJOR:\w+=(\d+)", text, re.M)
+        llvm = m.group(1) if m else llvm
+    path = os.path.join(root, "tests", "bench", f"digital-{kind}-llvm{llvm}.txt")
     if not a.write_baseline and not os.path.exists(path):
-        print(f"skipped: no {os.path.relpath(path, root)}")
+        print(f"digital speed: skipped, no baseline for {kind} with LLVM {llvm} ({os.path.relpath(path, root)}): --write-baseline records one")
         return 0
     now = {}
     with tempfile.TemporaryDirectory() as tmp:

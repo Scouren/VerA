@@ -97,7 +97,7 @@ instructions mixed/elab 11510
 instructions mixed/hier 69415661
 instructions mixed/items 21182
 instructions mixed/lex 395432
-instructions mixed/lower 2674736
+instructions mixed/lower 3378357
 instructions mixed/opt 3040856
 instructions mixed/parse 546087
 instructions mixed/pp 230290
@@ -107,7 +107,7 @@ instructions mixed800/elab 40527
 instructions mixed800/hier 274406167
 instructions mixed800/items 21702
 instructions mixed800/lex 1531520
-instructions mixed800/lower 10572038
+instructions mixed800/lower 13369432
 instructions mixed800/opt 12273865
 instructions mixed800/parse 1990874
 instructions mixed800/pp 441278

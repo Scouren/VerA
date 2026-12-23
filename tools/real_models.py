@@ -39,6 +39,7 @@ class Model:
         self.pset = o.get("pset", None)        # what makes the p type (None: there is none)
         self.inst = o.get("inst", "")          # instance parameters
         self.cards = o.get("cards", [])        # (file below --ext, card) pairs for osdi_compare: n, p
+        self.over = o.get("over", "")          # parameters over the cards
         self.span = o.get("span", self.vdd)
         self.extra = o.get("extra", "")        # more osdi_compare options
         self.connect = o.get("connect", 0)     # terminals connected in osdi_compare (0: all): without the thermal one, which a short to ground holds
@@ -54,7 +55,7 @@ MODELS = [
     Model("asmhemt", T + "ASMHEMT/asmhemt.va", "mos", vdd=5.0, ro=False),
     Model("bsim3", T + "BSIM3/bsim3.va", "mos", set="l=0.18u w=2u", pset="type=-1", vdd=1.8,
           cards=[(NG + "tests/bsim3/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim3/pmos/parameters/pmosParameters", "")]),
-    Model("bsim4", T + "BSIM4/bsim4.va", "mos", set="type=1 l=0.1u w=1u", pset="type=-1",
+    Model("bsim4", T + "BSIM4/bsim4.va", "mos", over="rbodymod=0", set="type=1 l=0.1u w=1u", pset="type=-1",
           cards=[(NG + "tests/bsim4/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim4/pmos/parameters/pmosParameters", "")]),
     Model("bsim6", T + "BSIM6/bsim6.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("bsimbulk", T + "BSIMBULK/bsimbulk.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1",
@@ -264,6 +265,13 @@ def deviation(a, b):
     return worst
 
 
+def ends(a, b):
+    """Which of two curves stopped early: "" (neither), "vamsc", "reference"."""
+    if not a or not b or abs(a[-1][0] - b[-1][0]) <= 1e-3 * abs(a[-1][0] - a[0][0]):
+        return ""
+    return "vamsc" if a[-1][0] < b[-1][0] else "reference"
+
+
 def spice(ngspice, lib, text, work):
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
@@ -277,15 +285,19 @@ def spice(ngspice, lib, text, work):
     return status, {n: read_columns(os.path.join(work, n + ".data")) or read_columns(os.path.join(work, n)) for n in names}, iterations, log
 
 
-def table(path):
-    """The runs of a --tsv file as a Markdown table: `=` is no deviation above rounding."""
-    with open(path) as f:
-        head = f.readline().rstrip("\n").split("\t")
-        rows = [dict(zip(head, line.rstrip("\n").split("\t"))) for line in f]
+def table(paths):
+    """The runs of --tsv files as a Markdown table: `=` is no deviation above rounding."""
+    rows = {}
+    for path in paths.split(","):
+        with open(path) as f:
+            head = f.readline().rstrip("\n").split("\t")
+            for line in f:
+                r = dict(zip(head, line.rstrip("\n").split("\t")))
+                rows.setdefault(r["model"], {}).update(r)
     groups = [("op", ["op"]), ("dc", ["dc", "dc_out", "dc_gate", "dc_gummel", "dc_inv"]), ("ac", ["ac"]), ("noise", ["noise"]), ("tran", ["tran", "tran_amp", "tran_inv", "tran_ring"])]
     print("| Model | compiles | warnings | I, T | Y | N | wrong Jacobians (ours : theirs) of points | " + " | ".join(g for g, _ in groups) + " | iterations (ours : theirs) |")
     print("|" + "---|" * (8 + len(groups)))
-    for r in rows:
+    for r in rows.values():
         parts = {k: (int(d), w) for k, d, w in re.findall(r"([IYTNLOP]):(\d+)/(\S+)", r.get("devices", ""))}
         def worst(kinds):
             found = [parts[k] for k in kinds if k in parts]
@@ -320,7 +332,7 @@ def main():
     ap.add_argument("--vary", default="30", help="cards with varied parameters")
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
-    ap.add_argument("--from-tsv", default="", help="only print the table of docs/notes/real-models.md from an earlier --tsv file")
+    ap.add_argument("--from-tsv", default="", help="only print the table of docs/notes/real-models.md from earlier --tsv files (a later one overrides columns)")
     ap.add_argument("--flags", default="", help="more vamsc options")
     a = ap.parse_args()
     if a.from_tsv:
@@ -376,8 +388,8 @@ def main():
             cards = [c for c in m.cards if os.path.exists(os.path.join(a.ext, c[0]))]
             for path, card in cards:
                 argv += ["--card", os.path.join(a.ext, path) + (":" + card if card else "")]
-            if m.set and not cards:
-                argv += ["--set", m.set]
+            if m.over if cards else m.set:
+                argv += ["--set", m.over if cards else m.set]
             status, log = run(argv + [mine, other])
             with open(os.path.join(work, m.name + ".devices"), "w") as f:
                 f.write(log)
@@ -401,10 +413,14 @@ def main():
                         d = abs(p - q) / max(p, q) if p and q else 0.0 if p == q else math.inf
                     else:
                         d = deviation(*curves)
+                    early = ends(*curves)
                     its = [g[2][i] if i < len(g[2]) else None for g in got]
                     if d is None:
                         state = "-" if got[0][1][f] is None and got[1][1][f] is None else "only %s" % ("reference" if got[0][1][f] is None else "vamsc")
                         failed += state != "-"
+                    elif early:
+                        state = "%s stops" % early
+                        failed += 1
                     else:
                         state = "%.1e" % d
                         failed += d > 1e-3

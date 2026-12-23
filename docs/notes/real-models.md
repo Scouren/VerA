@@ -31,11 +31,58 @@ the largest deviation of a curve relative to its range, over op, dc sweeps (outp
 ac and noise of an amplifier, transients (amplifier, five inverters, five-stage ring by its period), with
 reltol 1e-6. Iterations: Newton iterations of all these runs.
 
-@@TABLE@@
+| Model | compiles | warnings | I, T | Y | N | wrong Jacobians (ours : theirs) of points | op | dc | ac | noise | tran | iterations (ours : theirs) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| asmhemt | ok | 1 | = | = | = | 0 | 1.4e-16 | 8.3e-16 | 1.3e-15 | 1.0e-13 | 6.5e-10 | 1889 : 1889 |
+| bsim3 | ok | 50 | = | = | = | 0 | 0.0e+00 | 1.4e-13 | 1.0e-27 | 0.0e+00 | 2.8e-09 | 5526 : 5526 |
+| bsim4 | ok | 219 | = | 2 | 0.47 | 4 : 179 of 2419 | 4.1e-16 | 1.2e-14 | 8.5e-16 | 3.5e-16 | 5.1e-02 | 14712 : 14658 |
+| bsim6 | ok | 107 | = | = | 1 | 0 | 0.0e+00 | 5.6e-08 | 1.6e-10 | 8.3e-11 | 3.7e-05 | 11491 : 11239 |
+| bsimbulk | ok | 2 | = | 0.019 | 0.02 | 0 | 3.8e-16 | 1.6e-14 | 6.3e-16 | 1.9e-16 | 2.7e-10 | 9284 : 9272 |
+| bsimcmg | ok | 0 | 0.1 | 0.083 | 0.15 | 0 | 0.0e+00 | 6.4e-08 | 3.5e-12 | 5.3e-12 | 3.0e-04 | 45816 : 45762 |
+| bsimimg | ok | 0 | = | = | = | 0 | 1.8e-09 | 1.5e-08 | 2.0e-11 | 3.6e-11 | 9.0e-07 | 81565 : 81939 |
+| bsimsoi | ok | 0 | 2.2e-08 | 1.5 | 0.21 | 0 | 0.0e+00 | 1.3e-07, vamsc stops | 1.6e-11 | 5.9e-10 | 2.9e-02 | 47918 : 46449 |
+| ekv | ok | 11 | = | = | = | 0 | 1.1e-15 | 9.1e-15 | 2.9e-16 | 0.0e+00 | 2.8e-04 | 18190 : 18022 |
+| ekv_longchannel | ok | 1 | = | = | - | 0 | 0.0e+00 | 6.7e-16 | 5.4e-16 | 5.3e-16 | 9.3e-16 | 1610 : 1610 |
+| hisim2 | ok | 0 | = | 6.7e-06 | = | 0 | 4.7e-16 | 1.7e-14 | 0.0e+00 | 0.0e+00 | 1.7e-05 | 20956 : 21026 |
+| hisimhv | ok | 1 | 0.0002 | 1.9 | 0.00052 | 0 : 1374 of 1938 | 0.0e+00 | 4.3e-08 | 2.0e-15 | 1.6e-15 | only vamsc, reference stops | 2244 : 2325 |
+| hisimhv_n4 | ok | 1 | 0.01 | 1.9 | = | 0 : 1393 of 1943 | 2.5e-15 | 4.3e-08 | 2.0e-15 | 1.6e-15 | only vamsc, reference stops | 2244 : 2325 |
+| hisimhv_n5 | ok | 1 | 1 | 1.9 | = | 0 : 1352 of 1938 | 0.0e+00 | 4.3e-08 | 2.0e-15 | 1.6e-15 | only vamsc, reference stops | 2244 : 2325 |
+| hisimsotb | ok | 0 | = | = | = | 0 | 0.0e+00 | 6.2e-13 | 9.8e-16 | 7.8e-16 | 6.6e-05 | 11799 : 11786 |
+| mvsg_cmc | ok | 0 | = | 2 | = | 0 | 1.9e-15 | 1.0e-13 | 1.8e-15 | 9.2e-13 | 8.1e-10 | 3048 : 3048 |
+| psp102 | ok | 10 | = | 0.00062 | = | 0 | 0.0e+00 | 1.0e-14 | 1.2e-15 | 6.2e-16 | 7.8e-07 | 16503 : 16512 |
+| psp102b | ok | 10 | = | 0.0016 | = | 0 | 0.0e+00 | 2.7e-14 | 5.0e-16 | 3.2e-16 | 3.0e-08 | 12961 : 12961 |
+| psp102e | ok | 10 | = | 0.0016 | = | 0 | 0.0e+00 | 2.7e-14 | 5.0e-16 | 3.2e-16 | 3.0e-08 | 12961 : 12961 |
+| psp102_nqs | ok | 11 | = | = | = | 0 | 0.0e+00 | 3.1e-08 | 1.1e-09 | 3.1e-10 | 6.6e-06 | 31669 : 31872 |
+| psp103 | ok | 3 | = | = | = | 0 : 8 of 1115 | 0.0e+00 | 3.6e-14 | 6.4e-16 | 2.1e-16 | 9.1e-06 | 72940 : 72986 |
+| psp103t | ok | 3 | = | 1.4e-06 | = | 0 : 7 of 923 | 0.0e+00 | 3.6e-14 | 1.1e-15 | 5.3e-16 | 6.8e-06 | 73124 : 72876 |
+| psp103_nqs | ok | 4 | 3.6e-08 | = | = | 0 : 7 of 991 | 0.0e+00 | 2.9e-07 | 1.4e-15 | 2.1e-16 | 4.3e-08, - | 16844 : 16897 |
+| juncap200 | ok | 3 | = | = | = | 0 | 0.0e+00 | 1.1e-14 | 0.0e+00 | 0.0e+00 | 5.3e-10 | 3857 : 3857 |
+| diode | ok | 1 | = | = | = | 0 | 0.0e+00 | 5.4e-16 | 0.0e+00 | 0.0e+00 | 2.8e-11 | 3775 : 3775 |
+| diode_cmc | ok | 0 | = | = | = | 0 | 0.0e+00 | 0.0e+00 | 3.3e-16 | 0.0e+00 | 4.3e-11 | 3741 : 3741 |
+| hicuml2 | ok | 0 | = | = | = | 0 | 4.6e-15 | 1.4e-14 | 0.0e+00 | 1.9e-23 | 6.1e-10, only vamsc | 1983 : 1983 |
+| bjt505 | ok | 0 | = | 1.2e-05 | 1.6e-05 | 0 | 1.3e-11 | 2.2e-07 | 6.0e-13 | 3.3e-13 | 2.8e-05 | 5024 : 4218 |
+| bjtd505 | ok | 0 | = | 4e-08 | = | 0 | 1.7e-13 | 5.5e-13 | 1.0e-13 | 6.2e-14 | 8.4e-12 | 4424 : 5366 |
+| bjtd505t | ok | 0 | = | 0.0091 | 6.9e-06 | 0 | 6.5e-11 | 5.4e-13 | 1.4e-12 | 5.7e-13 | 1.5e-11 | 3885 : 4981 |
+| mextram | ok | 0 | = | = | = | 0 | 1.3e-11 | 3.4e-13 | 1.8e-12 | 1.0e-12 | 2.9e-05 | 5359 : 5999 |
+| ekv26_mod | ok | 11 | = | = | = | 0 | 1.1e-15 | 9.1e-15 | 2.9e-16 | 0.0e+00 | 2.8e-04 | 18190 : 18022 |
+| resistor_noise | ok | 0 | = | = | = | 0 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 1939 : 1939 |
+| amplifier | ok | 0 | - | - | - | 0 | - | - | - | - | - | - |
+| cccs | ok | 0 | = | = | - | 0 | - | - | - | - | - | - |
+| vccs | ok | 0 | = | = | - | 0 | - | - | - | - | - | - |
+| current_source | ok | 0 | = | = | - | 0 | - | - | - | - | - | - |
+| resistor | ok | 0 | = | = | - | 0 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 0.0e+00 | 1939 : 1939 |
+| math_intrinsics | ok | 0 | = | = | - | 35 : 0 of 252 | - | - | - | - | - | - |
+| strings | ok | 0 | = | = | - | 0 | - | - | - | - | - | - |
+| vams2023_events | ok | 0 | - | - | - | - | - | - | - | - | - | - |
+| vams2023_event_funs | FAIL | 0 | - | - | - | - | - | - | - | - | - | - |
+| vams2023_math | ok | 0 | = | = | - | 0 | - | - | - | - | - | - |
+| vams2023_rtoi | ok | 0 | - | - | - | - | - | - | - | - | - | - |
+| vams2023_string_fun | ok | 0 | - | - | - | - | - | - | - | - | - | - |
+| vams2023_transition_tol | ok | 0 | - | - | - | - | - | - | - | - | - | - |
 
-`-`: no such run (language tests, or the simulation fails with both libraries). `only vamsc`: ngspice gets
+`-`: no such run (language tests, or the simulation fails with both libraries). `only vamsc`, `reference stops`: ngspice gets
 through with vamsc's library only. Transients whose time points differ are compared by interpolation, which
-leaves 1e-5 to 1e-2 at the edges of the inverter chain; the circuits are the same (compare the iterations).
+leaves 1e-5 to 5e-2 at the edges of the inverter chain; the circuits are the same (compare the iterations).
 
 ### What the deviations are
 
@@ -48,7 +95,7 @@ openvaf-r's side:
 | HiSIM2, HiSIM_HV | `x + y - 0.5e0 * (2.0e0 * a + b)` loses the subtraction: drain current 3 to 27 times too large | the quantity computed by hand from openvaf-r's own op-vars; written as `x + y - (a + 0.5e0 * b)` it agrees |
 | HiSIM_HV | capacitances of the drift region 0 or wrong | its charges by differences; ours agree to 3e-11 |
 | HiSIM_HV | the defaults of DDLTSLP and DDLTICT are taken for subversion 0 instead of 5 (`VERSION * 10 % 10`, VERSION = 2.5) | LRM 4.2.4; the comparison sets both |
-| MVSG (trapselect=1), BSIM4 (rbodymod=3) | a wrong Jacobian entry | differences |
+| BSIM4 (ngspice's card, weak inversion) | drain conductances off by 1e-5 .. 1e-1 of the row | 1.38721e-9 against 1.38720e-9 by differences, ours 1.38720e-9; in full cutoff see below |
 | BSIM6 (TNOIMOD=1) | the reactive entries of the noise net are dropped: no induced gate noise | the matrices, entry by entry |
 | EKV, BSIM6 | `$vt` has k and q of 2010 | 1e-6 .. 8e-6; the constants of 2018 are in the standard's `constants.vams` |
 | diode, HICUM | `limexp` is linear above its limit, ours is the exponential of LRM 4.5.13 | only far outside the operating range |
@@ -57,8 +104,26 @@ openvaf-r's side:
 | BSIM-CMG and others | a model parameter whose default is an instance parameter follows the model card's value, not the instance's | LRM 3.4, 6.3; ours follows the instance |
 
 `real_models.py` gives openvaf-r rewritten copies of the sources for the first, `$vt` and `limexp`, so that
-the rest of these models is compared too. PSP102 divides by zero in its noise network where a transistor
-is off; both libraries give NaN or infinity there.
+the rest of these models is compared too.
+
+What is nobody's error, or both's:
+
+* **MVSG, trapselect=1**: the trap's conductance has a kink at V(d,g) = 0 (slopes 9.9e-5 and -1.008e-4); each
+  library takes another side. At +-1 mV they are equal.
+* **BSIM4 in full cutoff** (Vgsteff 1e-16 V): the gate-to-drain tunnelling conductance multiplies the rounding of
+  Vdseff's tangent by Pigcd, of the order of 1e35. Both libraries' value is off by up to 10 % (1e-8 S), each by
+  another amount; the currents are right.
+* **BSIM4, rbodymod 1 or 2**: this source contributes `V(bi, sbulk) <+ white_noise(...)` after the resistors'
+  flows, which makes the five branches a loop of 0 V sources (LRM 5.6.1.3): no solution with either library.
+  ngspice's test cards set rbodymod=1; they are compared with rbodymod=0.
+* **PSP102** divides by zero in its noise network where a transistor is off, **BSIM6** with RGEOMOD 2 and 3: NaN in both.
+* **BSIM-SOI, inverter dc sweep**: neither library gets through (floating body; ours stops at 0.26 V, openvaf-r's at
+  0.32 V). HiSIM_HV's transients stop with openvaf-r's library (its capacitances) and run through with ours.
+* What is left in the table: BSIM-CMG differs with CGEOMOD=2 only, by the dependent defaults above (with L and
+  TFIN on the card instead of the instance nothing differs); BSIM6's N is TNOIMOD=1. The remaining small
+  entries are rounding in cutoff or in small resistances: BSIM-SOI, BSIM-BULK (1e-37 A^2/Hz), PSP102, PSP103T,
+  HiSIM2, MEXTRAM at 1 kHz (1e-17 F, 1e-14 S), HiSIM_HV's currents (1e-16 A).
+* `math_intrinsics` at 0 V: slopes that are infinite there; ours takes 0, openvaf-r's NaN.
 
 Op-vars: a variable that the bias point did not assign shows its last value (LRM 3.2), with openvaf-r 0.
 

@@ -233,7 +233,28 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
 }
 
 // A bitcode image through LLVM, in a context of its own.
+// VAMSC_TIME_MODULES=1: what each module took, on stderr (measurements).
+struct ModuleTimer {
+  const bool on = std::getenv("VAMSC_TIME_MODULES") != nullptr;
+  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  std::string names;
+  double passes = 0;
+  double seconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); }
+  void read(LLVMModuleRef mod) {
+    if (!on) return;
+    for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
+      size_t len = 0;
+      const char* name = LLVMGetValueName2(f, &len);
+      if (LLVMGetFirstBasicBlock(f) && instructionCount(f) > 500) names += std::format(" {}:{}", std::string_view(name, len), instructionCount(f));
+    }
+  }
+  ~ModuleTimer() {
+    if (on) std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f,%s\n", seconds(), passes, names.c_str());
+  }
+};
+
 std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std::string& error) {
+  ModuleTimer timer;
   LLVMContextRef c = LLVMContextCreate();
   quietDiagnostics(c);
   LLVMMemoryBufferRef buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(image.data(), image.size(), "vamsc");
@@ -250,7 +271,9 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
       if (cfg.bitcode) {
         object = emitThinBitcode(mod, tm, cfg, error);
       } else {
+        timer.read(mod);
         if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
+        timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);   // it was for the SLP vectoriser (cfg_kernel.cpp finishKernel)
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
         if (error.empty()) object = emitObject(mod, tm, error);

@@ -44,6 +44,13 @@ abi-osdi.md, the math library in mathlib.md.
   (`keepObservedDdx`, src/ir/autodiff.cpp) and takes the tangent the Jacobian has made. Expanded, it is a second
   derivative chain through the model. BSIM-CMG went from 2.32 to 1.54 us.
 
+- **Loops** (src/lower/live.h, `unrolled` in lower_amir.cpp). A variable a loop assigns lives in
+  memory only if it carries a value into a turn or out of the loop; the temporaries of a body stay
+  SSA values, with their own derivatives. A small loop whose count follows from constants (also
+  through `if`s on constants: the smoothing macros of HiSIM) is its turns one after the other.
+  HiSIM2 6.41 -> 5.64 us an evaluation, HiSIMHV 2.83 -> 2.48, HiSIM-SOTB 3.57 -> 3.30, and they
+  compile faster.
+
 ## Tried, and not kept
 
 * Eight tangent lanes (above).
@@ -61,6 +68,7 @@ abi-osdi.md, the math library in mathlib.md.
 | `VAMSC_TANGENT_LANES=0` | scalar tangents (both kernel families) |
 | `VAMSC_DIRECT_FLOWS=0` | every branch keeps its flow unknown |
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
+| `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 | `VAMSC_TANGENT_STATS=1` or `2` | what tangent_pack.cpp found |
 
 * tools/gm/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).

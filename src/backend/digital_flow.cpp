@@ -9,7 +9,9 @@
 // A large one, or one with several clocks, is cut into *parts*: the processes of a module instance
 // with one edge list, or logic that several of them read. A part is a function that writes its
 // registers in place and marks who reads what has changed. A part that is not marked would compute
-// what it did before: it is passed over, and most of a large design is, in most cycles.
+// what it did before: it is passed over, and most of a large design is, in most cycles. What is
+// read under a condition alone (the data beside a `valid`) marks only those that came there
+// the last time they ran.
 //
 // All parts of a cycle have to see the registers as they were. So who reads a register runs before
 // who writes it (`arrange`): against the flow of a pipeline. Where the parts go round in a circle some
@@ -21,6 +23,8 @@
 //
 // `tick` chooses between the two versions of the code: the fast one while no register has an
 // unknown bit; when it gives up, the slow one does that cycle, and more of them each time.
+#include <cmath>
+
 #include "digital_flow_body.h"
 
 namespace vams::be::cyc {
@@ -48,6 +52,11 @@ struct Part {
   FlowBody::Reads reads;              // of both versions
   bool stops[2] = {false, false};     // the fast version can meet something unknown
   std::vector<uint8_t> again[2];      // FlowBody::late, per version
+  // A branch of a process that may well not be taken: what is read there alone does not matter
+  // to a part whose last run did not come there (the marks: `openAt`).
+  FlowBody::Place guard;
+  bool guarded = false;
+  std::set<uint32_t> insideRegs, insideWires;   // read there alone
   LLVMValueRef fast = nullptr, slow = nullptr, commit[2] = {nullptr, nullptr};
 };
 
@@ -174,9 +183,9 @@ struct Flow : FlowBody {
   // ---- parts ----
   void cut() {
     uint32_t all = 0;
-    siteOf.clear(), numSites = 0;
-    for (auto& [pi, g] : c.procs) all += cost(d.codeOf(pi)), needBody(d.codeOf(pi));
-    for (auto& [u, site] : siteOf) all += unitCost(u);
+    forgetNeeds();
+    for (auto& [pi, g] : c.procs) all += cost(d.codeOf(pi)), needProcess(pi);
+    for (uint32_t u : inputsFirst) all += unitCost(u);
     split = std::popcount(c.groups) > 1 || all > kWhole || test == '4';
     if (!split) {
       parts.resize(1);
@@ -233,13 +242,13 @@ struct Flow : FlowBody {
   }
   // Logic that several parts read: evaluated once, if it is worth a place in the state.
   void findShared() {
-    std::map<uint32_t, uint32_t> user;   // unit -> the part that reads it, or kShared
+    std::map<uint32_t, uint32_t> user;   // unit -> the part that reads it, or kNone32: several
     for (uint32_t i = 0; i < parts.size(); ++i) {
-      siteOf.clear(), numSites = 0;
-      for (uint32_t pi : parts[i].procs) needBody(d.codeOf(pi));
-      for (auto& [u, site] : siteOf) {
+      forgetNeeds();
+      for (uint32_t pi : parts[i].procs) needProcess(pi);
+      for (uint32_t u : inputsFirst) {
         auto [it, isNew] = user.try_emplace(u, i);
-        if (!isNew && it->second != i) it->second = kShared;
+        if (!isNew && it->second != i) it->second = kNone32;
       }
     }
     std::map<uint32_t, uint32_t> weight;   // of what is evaluated in place
@@ -249,7 +258,7 @@ struct Flow : FlowBody {
       std::set<uint32_t> below;
       auto add = [&](uint32_t v, uint32_t, uint32_t) { below.insert(v); };
       const Plan::Unit& un = k.plan.units[u];
-      bool may = who == kShared && !un.proc;
+      bool may = who == kNone32 && !un.proc;
       if (un.proc) {
         const Code& code = d.codeOf(un.id);
         for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc) demandInstr(code, code.ins[pc], add);
@@ -259,7 +268,9 @@ struct Flow : FlowBody {
       for (uint32_t v : below)
         if (v != u) n += weight.count(v) ? weight[v] : 0;
       weight[u] = std::min(n, 1u << 20);
-      if (may && n > 10 && steady(u)) chosen.push_back(u), weight[u] = 1;
+      if (!may && !un.proc && who != kNone32 && n <= 12) may = border(u, parts[who]);   // else a part runs whenever one of the operands changes
+      else may = may && n > 10;
+      if (may && steady(u)) chosen.push_back(u), weight[u] = 1;
     }
     std::vector<Part> logic;
     for (uint32_t u : chosen) {
@@ -269,6 +280,14 @@ struct Flow : FlowBody {
     }
     numLogic = static_cast<uint32_t>(logic.size());
     parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+  }
+  // One bit made of several outside the instance that reads it: `.valid(a & b[3])`.
+  bool border(uint32_t u, const Part& p) const {
+    const ContAssign& a = k.assigns[k.plan.units[u].id];
+    if (a.scope == p.scope || a.drivers.size() != 1 || k.drivers[a.drivers[0]].width != 1) return false;
+    std::set<uint32_t> objs;
+    eachRead(k, a.expr, [&](uint32_t o, uint32_t) { objs.insert(o); }, [](const Expr&) {});
+    return objs.size() > 1;
   }
   // The fast version always knows its value: nothing in it can be unknown when no register is.
   std::map<uint32_t, bool> steadyUnit;
@@ -441,16 +460,107 @@ struct Flow : FlowBody {
     for (uint32_t w = 0; w < who.size(); ++w)
       if (who[w]) store(Or(load(x.i64, actPtr(w)), x.ci64(who[w])), actPtr(w));
   }
-  std::vector<Bits> regReaders, memReaders;
-  std::map<uint32_t, Bits> wireReaders, inputReaders;
+  struct Readers {   // parts: `open` read it behind their guard alone
+    Bits always, open;
+    auto operator<=>(const Readers&) const = default;
+    bool empty() const { return always.empty() && open.empty(); }
+  };
+  std::vector<Readers> regReaders;
+  std::vector<Bits> memReaders;
+  std::map<uint32_t, Readers> wireReaders;
+  std::map<uint32_t, Bits> inputReaders;
   void findReaders() {
     regReaders.assign(regs.size(), {}), memReaders.assign(mems.size(), {}), wireReaders.clear(), inputReaders.clear();
     for (const Part& p : parts) {
-      for (uint32_t r : p.reads.regs) setBit(regReaders[r], p.place);
+      for (uint32_t r : p.reads.regs) setBit(p.insideRegs.count(r) ? regReaders[r].open : regReaders[r].always, p.place);
       for (uint32_t m : p.reads.mems) setBit(memReaders[m], p.place);
-      for (uint32_t u : p.reads.wires) setBit(wireReaders[u], p.place);
+      for (uint32_t u : p.reads.wires) setBit(p.insideWires.count(u) ? wireReaders[u].open : wireReaders[u].always, p.place);
       for (uint32_t u : p.reads.inputs) setBit(inputReaders[u], p.place);
     }
+  }
+  // The guard of a part: of the branches of its processes (the texts of the function being made)
+  // the one behind which it reads most of what others write, the deeper ones sooner.
+  void findGuard(Part& p) {
+    std::map<uint32_t, std::vector<Reader>> regsAt, wiresAt;
+    std::set<uint32_t> fixed;   // registers that a body loads before it begins
+    auto reads1 = [&](uint32_t id, Reader by) {
+      eachRead(k, id, [&](uint32_t o, uint32_t elem) {
+        if (d.cls[o] != Class::State || d.memory[o]) return;
+        for (uint32_t i = elem == kNone32 ? 0 : elem; i < k.objects[o].count && (elem == kNone32 || i == elem); ++i)
+          if (c.refN.count(Ref{o, i}) && regOf[refOf(o, i)] != kNone32) regsAt[regOf[refOf(o, i)]].push_back(by);
+      }, [](const Expr&) {});
+    };
+    auto target = [&](uint32_t id, Reader by, auto&& self) -> void {
+      const LVal& l = k.lvals[id];
+      if (l.op == LOp::Concat) {
+        for (uint32_t i = 0; i < k.extra[l.a]; ++i) self(k.extra[l.a + 1 + i], by, self);
+        return;
+      }
+      if (l.index != kNone32)
+        for (uint32_t i = 0; i < k.extra[l.index]; ++i) reads1(k.extra[l.index + 1 + i], by);
+      if (l.op == LOp::Bit || l.op == LOp::IdxPart) reads1(l.a, by);
+    };
+    for (uint32_t t = 1; t < texts.size(); ++t)
+      for (uint32_t pc = 1; pc + 1 < texts[t].code->ins.size(); ++pc) {
+        const Instr& in = texts[t].code->ins[pc];
+        const Reader by{{t, pc}, kNone32};
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB) reads1(in.b, by), target(in.a, by, target);
+        if (in.op == SOp::Assign)
+          d.leaves(in.a, [&](const LVal& l) {
+            const uint32_t o = k.rep(l.obj);
+            for (uint32_t i = 0; i < k.objects[o].count; ++i)
+              if (d.cls[o] == Class::State && c.refN.count(Ref{o, i}) && regOf[refOf(o, i)] != kNone32) fixed.insert(regOf[refOf(o, i)]);
+          });
+        if (in.op == SOp::JumpIfNot) reads1(in.b, by);
+        if (in.op == SOp::Case) {
+          reads1(in.a, by);
+          for (uint32_t i = 0; i < texts[t].code->caseTables[in.b][0]; i += 2) reads1(texts[t].code->caseTables[in.b][1 + i], by);
+        }
+      }
+    for (uint32_t u : inputsFirst) {
+      if (wires.count(u)) wiresAt[u].push_back(Reader{{}, u});
+      else if (!k.plan.units[u].proc) reads1(k.assigns[k.plan.units[u].id].expr, Reader{{}, u});
+    }
+    struct What {
+      Place at;
+      uint32_t id;
+      bool wire;
+      int64_t weight;   // 0: its own
+    };
+    std::vector<What> all;
+    const std::set<uint32_t> own(p.regs.begin(), p.regs.end());
+    for (auto& [r, by] : regsAt)
+      if (!fixed.count(r)) all.push_back({outermost(whereRead(by)), r, false, own.count(r) ? 0 : int64_t(cellBytes(regs[r].w))});
+    for (auto& [u, by] : wiresAt) all.push_back({outermost(whereRead(by)), u, true, 2});
+    std::map<Place, int64_t> gain;   // per statement that not every way through its process passes
+    auto above = [&](Place at1, auto&& each) {
+      Text& t = texts[at1.text];
+      if (!t.code || !at1.pc) return;
+      meet(t, 1, 1);
+      for (uint32_t pc = at1.pc; pc && pc != kNone32; pc = t.above[pc]) each(Place{at1.text, pc});
+    };
+    std::map<uint32_t, std::set<uint32_t>> always;   // per text: what every way passes
+    for (uint32_t t = 1; t < texts.size(); ++t)
+      if (texts[t].unit == kNone32) above(Place{t, static_cast<uint32_t>(texts[t].code->ins.size() - 1)}, [&](Place q) { always[t].insert(q.pc); });
+    for (const What& w : all)
+      above(w.at, [&](Place q) {
+        if (!always[q.text].count(q.pc)) gain[q] += w.weight;
+      });
+    double best = 0;
+    for (auto& [at1, g] : gain) {
+      if (g <= 0) continue;
+      double depth = 0;   // conditions passed on the way: a statement above which another one can follow
+      const Text& t = texts[at1.text];
+      for (uint32_t pc = at1.pc; pc && pc != kNone32; pc = t.above[pc])
+        if (const uint32_t up1 = t.above[pc]; up1 && up1 != kNone32 && (t.code->ins[up1].op == SOp::JumpIfNot || t.code->ins[up1].op == SOp::Case)) ++depth;
+      const double score = double(g) * (1.0 - std::pow(0.5, depth));
+      if (score > best) best = score, p.guard = at1, p.guarded = true;
+    }
+    if (!p.guarded) return;
+    for (const What& w : all)
+      above(w.at, [&](Place q) {
+        if (q == p.guard) (w.wire ? p.insideWires : p.insideRegs).insert(w.id);
+      });
   }
   // The turns of the parts: readers before writers, as far as that goes (the heuristic of Eades, Lin
   // and Smyth: what only reads the others first, what only is read last, else the one that gains most).
@@ -534,10 +644,6 @@ struct Flow : FlowBody {
     for (uint32_t m = 0; m < mems.size(); ++m)
       if (memWriter[m] != kNone32 && memLatest[m] > parts[numLogic + memWriter[m]].place) parts[numLogic + memWriter[m]].late.insert(m);
   }
-  static void join(Bits& to1, const Bits& from) {
-    if (to1.size() < from.size()) to1.resize(from.size(), 0);
-    for (size_t i = 0; i < from.size(); ++i) to1[i] |= from[i];
-  }
 
   // ---- functions ----
   void places() {   // of the registers, for the function that has begun
@@ -549,15 +655,17 @@ struct Flow : FlowBody {
   // What part p computes; false: it met something unknown, and nothing has changed.
   LLVMValueRef partFunction(Part& p, uint32_t number, bool isSlow, bool isTrial) {
     slow = isSlow, trial = isTrial;
-    siteOf.clear(), numSites = 0;
-    for (uint32_t pi : p.procs) needBody(d.codeOf(pi));
+    forgetNeeds();
+    for (uint32_t pi : p.procs) needProcess(pi);
+    settleNeeds();
+    if (split && isTrial && isSlow) findGuard(p);
     begin(std::format("{}_{}{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
     places();
     LLVMBasicBlockRef mine = block();
     to(mine);
     bail = cell(x.i1, num(1, 0));
     const bool keep = split && !isTrial;   // the final function of one part of several
-    accs.clear(), marks.clear();
+    accs.clear();
     const uint32_t bytes = p.to - p.from;
     uint32_t backup = 0;
     if (keep) {
@@ -584,6 +692,13 @@ struct Flow : FlowBody {
       };
       const std::set<uint32_t> waits(p.shadows.begin(), p.shadows.end());
       top = mine;
+      opened = nullptr;
+      if (p.guarded) {
+        opened = cell(x.i1, num(1, 0));
+        onPlace = [&](Place at1) {
+          if (at1 == p.guard) store(num(1, 1), opened);
+        };
+      }
       onWrite = [&, waits](uint32_t r, V v) {
         if (!waits.count(r)) changes1(r, v, next[r], slow ? nextB[r] : nullptr);
       };
@@ -596,7 +711,7 @@ struct Flow : FlowBody {
         throw;
       }
     }
-    siteCells = nullptr, onWrite = nullptr;
+    siteCells = nullptr, onWrite = nullptr, onPlace = nullptr;
     LLVMBasicBlockRef after = LLVMGetInsertBlock(B());
     to(first);
     std::vector<Site> mineSites, lateSites;
@@ -638,6 +753,10 @@ struct Flow : FlowBody {
           store(Or(load(x.i64, w), x.ci64(uint64_t(1) << p.place % 64)), w);
         });
       }
+      if (p.guarded) {
+        LLVMValueRef w = bytePtr(st, openAt + 8 * uint64_t(p.place / 64)), bit = x.ci64(uint64_t(1) << p.place % 64);
+        store(Or(And(load(x.i64, w), LLVMConstNot(bit)), sel(load(x.i1, opened), bit, x.ci64(0))), w);
+      }
       markChanges();
     }
     LLVMBuildRet(B(), num(1, 1));
@@ -647,7 +766,8 @@ struct Flow : FlowBody {
   LLVMValueRef shadowPtr(const Part& p, uint32_t r, bool plane) { return bytePtr(st, p.shadowAt + (regs[r].at - p.from) + (plane ? span(p) : 0)); }
   static uint32_t span(const Part& p) { return (p.to - p.from + 63) / 64 * 64; }
   Site siteOfLog(const Part::Log& l) { return Site{l.mem, bytePtr(st, l.on), bytePtr(st, l.at), bytePtr(st, l.a), bytePtr(st, l.b), l.bits ? bytePtr(st, l.bits) : nullptr}; }
-  uint32_t pendAt = 0;                       // a bit per part: its new values wait
+  uint32_t pendAt = 0, openAt = 0;           // a bit per part: its new values wait; it has come to its guard
+  LLVMValueRef opened = nullptr;             // an i1 cell
   template <class Fn>
   void when(LLVMValueRef cond1, Fn&& then1) {
     LLVMBasicBlockRef then = block(), done = block();
@@ -658,8 +778,7 @@ struct Flow : FlowBody {
     to(done);
   }
   // What changed, by who reads it: one word (not 0: something did) for all registers with the same readers.
-  std::map<Bits, LLVMValueRef> accs;
-  std::map<uint32_t, LLVMValueRef> marks;
+  std::map<Readers, LLVMValueRef> accs;
   LLVMBasicBlockRef top = nullptr;           // where the function's code begins: what is written there is written every time
   void changes1(uint32_t r, V v, LLVMValueRef was, LLVMValueRef wasB) {
     if (regReaders[r].empty()) return;
@@ -677,11 +796,18 @@ struct Flow : FlowBody {
     store(Or(load(x.i64, acc), diff), acc);
   }
   void markChanges() {
-    std::map<uint32_t, LLVMValueRef> words;
+    std::map<uint32_t, LLVMValueRef> words, open1;
     for (auto& [who, acc] : accs) {
       LLVMValueRef some = nonzero(load(x.i64, acc));
-      for (uint32_t w = 0; w < who.size(); ++w)
-        if (who[w]) words[w] = Or(words[w], sel(some, x.ci64(who[w]), x.ci64(0)));
+      for (uint32_t w = 0; w < std::max(who.always.size(), who.open.size()); ++w) {
+        const uint64_t a = w < who.always.size() ? who.always[w] : 0, o = w < who.open.size() ? who.open[w] : 0;
+        LLVMValueRef m = x.ci64(a);
+        if (o) {
+          if (!open1[w]) open1[w] = load(x.i64, bytePtr(st, openAt + 8 * uint64_t(w)));
+          m = Or(And(open1[w], x.ci64(o)), m);
+        }
+        if (a || o) words[w] = Or(words[w], sel(some, m, x.ci64(0)));
+      }
     }
     for (auto& [w, v] : words) store(Or(load(x.i64, actPtr(w)), v), actPtr(w));
     accs.clear();
@@ -732,8 +858,9 @@ struct Flow : FlowBody {
     slow = isSlow, trial = true;
     const std::map<uint32_t, std::vector<uint32_t>> all = wires;
     for (uint32_t u : p.units) wires.erase(u);
-    siteOf.clear(), numSites = 0;
-    for (uint32_t u : p.units) need(u, kShared);
+    forgetNeeds();
+    for (uint32_t u : p.units) needHere(u);
+    settleNeeds();
     begin(std::format("{}_{}{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
     places();
     bail = cell(x.i1, num(1, 0));
@@ -790,7 +917,7 @@ struct Flow : FlowBody {
       if (!p.shadows.empty()) LLVMBuildMemSet(B(), bytePtr(st, p.shadowAt + span(p)), LLVMConstInt(x.i8, 0, 0), x.ci64(span(p)), 64);
     std::vector<uint64_t> all(actWords(), 0);
     for (const Part& p : parts) all[p.place / 64] |= uint64_t(1) << p.place % 64;
-    for (uint32_t w = 0; w < actWords(); ++w) store(x.ci64(all[w]), actPtr(w)), store(x.ci64(0), bytePtr(st, pendAt + 8 * uint64_t(w)));
+    for (uint32_t w = 0; w < actWords(); ++w) store(x.ci64(all[w]), actPtr(w)), store(x.ci64(0), bytePtr(st, pendAt + 8 * uint64_t(w))), store(x.ci64(all[w]), bytePtr(st, openAt + 8 * uint64_t(w)));
     LLVMBuildRetVoid(B());
     LLVMValueRef f = end();
     x.attr(f, LLVMAttributeFunctionIndex, "noinline"), x.attr(f, LLVMAttributeFunctionIndex, "cold");
@@ -982,12 +1109,13 @@ struct Flow : FlowBody {
   // registers, 2 the logic, 3 both.
   LLVMValueRef edgesFunction() {
     slow = true, trial = true;
-    siteOf.clear(), numSites = 0;
+    forgetNeeds();
     std::map<uint32_t, std::vector<uint32_t>> none;
     std::swap(none, wires);   // everything from the registers: the shared logic may be behind
     for (const Clock& x1 : clocks)
       for (uint32_t u : d.drivers[x1.obj])
-        if (x1.net) need(u, kShared);
+        if (x1.net) needHere(u);
+    settleNeeds();
     begin(name + "_edges", x.i64, {x.i64, x.i64, x.i32});
     places();
     LLVMValueRef which = LLVMGetParam(fn, 3), mask = cell(x.i32, x.ci32(0));
@@ -1142,7 +1270,7 @@ struct Flow : FlowBody {
   // Nets that others read (Shape::outs), when somebody looks.
   LLVMValueRef viewFunction(uint32_t part) {
     slow = true, trial = true, inView = true;
-    siteOf.clear(), numSites = 0;
+    forgetNeeds();
     std::map<uint32_t, std::vector<uint32_t>> none;
     std::swap(none, wires);
     std::vector<const Field*> mine;
@@ -1150,7 +1278,8 @@ struct Flow : FlowBody {
       if (f.kind == vd_field::Out && f.row == part) mine.push_back(&f);
     for (const Field* f : mine)
       for (uint32_t u : d.drivers[c.refs[f->ref].obj])
-        if (c.drives(u, c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width)) need(u, kShared);
+        if (c.drives(u, c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width)) needHere(u);
+    settleNeeds();
     begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
     places();
     // While no register has an unknown bit: without their planes, unless one comes from elsewhere.
@@ -1203,7 +1332,7 @@ struct Flow : FlowBody {
       if (isTrial) LLVMDeleteFunction(f), out.made.pop_back();
       return f;
     };
-    if (split) pendAt = more(8 * actWords(), 64);
+    if (split) pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64);
     for (bool isTrial : {true, false}) {
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].slow = version(parts[i], i, true, isTrial);

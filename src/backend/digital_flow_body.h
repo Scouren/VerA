@@ -3,8 +3,7 @@
 //
 // A value is an integer of its own size (a bit, 32, 64 bits, whole words above), with every
 // bit above its width clear. `if` and `case` stay branches: LLVM turns the short ones into
-// selects. Logic that a single statement reads is evaluated there, under its conditions; what
-// several read, once, before the first of them.
+// selects. Logic is evaluated once, under all the conditions that everybody who reads it is under.
 //
 // Exact as the kernels of digital_cycle.cpp are: a value has a second plane `b` of its unknown
 // bits, null where the text shows that no bit can be unknown. There are two versions. The other
@@ -241,15 +240,12 @@ struct FlowBody {
     std::vector<uint8_t> now;   // per var, at this point (Known)
   };
   Body* body = nullptr;
-  uint32_t numSites = 0;
   struct Seg {
     uint32_t lo;
     V v;
   };
   std::map<Ref, std::vector<Seg>> nets;
   std::set<uint32_t> evaluated, evaluating;
-  static constexpr uint32_t kShared = kNone32;
-  std::map<uint32_t, uint32_t> siteOf;   // per unit: the one statement that needs it, or kShared
 
   uint32_t refOf(uint32_t o, uint32_t elem) const { return c.refN.at(Ref{o, elem}); }
   int varOf(Ref r) const {
@@ -335,8 +331,10 @@ struct FlowBody {
     const Plan::Unit& un = k.plan.units[u];
     if (un.proc) {
       const Code& code = d.codeOf(un.id);
-      prepare(code);
+      const uint32_t outside = std::exchange(running, bodyOf.at(u));
+      evaluateAt(0);
       run(code, nullptr);
+      running = outside;
       for (uint32_t i = 0; i < mine.vars.size(); ++i) nets[mine.vars[i].ref].push_back(Seg{0, readVar(i)});
     } else {
       const ContAssign& a = k.assigns[un.id];
@@ -420,27 +418,132 @@ struct FlowBody {
       default: break;
     }
   }
-  void need(uint32_t u, uint32_t site) {
-    if (wires.count(u)) return;
-    auto [it, isNew] = siteOf.try_emplace(u, site);
-    if (!isNew && (it->second == site || it->second == kShared)) return;
-    if (!isNew) it->second = kShared;
-    const Plan::Unit& un = k.plan.units[u];
-    if (!un.proc) {
-      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { need(v, it->second); });
-      return;
-    }
-    it->second = kShared;   // a body: before the statement
-    if (isNew) needBody(d.codeOf(un.id));
+  // Where in the bodies of the function being made each unit is evaluated: before a statement that
+  // every way to those who read it passes.
+  struct Place {
+    uint32_t text = 0, pc = 0;   // of `texts`; pc 0: before all of it
+    auto operator<=>(const Place&) const = default;
+  };
+  struct Text {
+    const Code* code = nullptr;   // null: the function itself
+    uint32_t unit = kNone32;      // it is this unit's body
+    std::vector<uint32_t> above;  // per statement: the nearest one that every way to it passes
+  };
+  struct Reader {
+    Place place;
+    uint32_t unit = kNone32;      // its expression; else a statement at `place`
+  };
+  std::vector<Text> texts;
+  std::map<uint32_t, uint32_t> bodyOf;               // unit -> its text
+  std::map<uint32_t, uint32_t> processText;          // process -> its text
+  std::map<uint32_t, std::vector<Reader>> readersOf; // unit -> who reads it
+  std::map<uint32_t, Place> placeOf;
+  std::map<Place, std::vector<uint32_t>> unitsAt;
+  std::vector<uint32_t> inputsFirst;                 // the units, each after what it reads
+  uint32_t running = 0;                              // the text whose statements are being made
+  void forgetNeeds() {
+    texts.assign(1, Text{}), bodyOf.clear(), processText.clear(), readersOf.clear(), placeOf.clear(), unitsAt.clear(), inputsFirst.clear();
+    running = 0;
   }
-  void needBody(const Code& code) {
-    const uint32_t base = numSites;   // of its statements' numbers
-    numSites += static_cast<uint32_t>(code.ins.size());
-    std::set<uint32_t> own = assigned(code);
+  void needUnit(uint32_t u, Reader by) {
+    auto [it, isNew] = readersOf.try_emplace(u);
+    it->second.push_back(by);
+    if (!isNew) return;
+    const Plan::Unit& un = k.plan.units[u];
+    if (wires.count(u)) {
+    } else if (!un.proc) {
+      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { needUnit(v, Reader{{}, u}); });
+    } else {
+      bodyOf[u] = needText(d.codeOf(un.id), u);
+    }
+    inputsFirst.push_back(u);
+  }
+  uint32_t needText(const Code& code, uint32_t unit1) {
+    const uint32_t number = static_cast<uint32_t>(texts.size());
+    texts.push_back(Text{&code, unit1, {}});
+    const std::set<uint32_t> own = assigned(code);
     for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
       demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t) {
-        if (!own.count(o)) need(u, base + pc);
+        if (!own.count(o)) needUnit(u, Reader{{number, pc}, kNone32});
       });
+    return number;
+  }
+  void needProcess(uint32_t pi) { processText[pi] = needText(d.codeOf(pi), kNone32); }
+  void needHere(uint32_t u) { needUnit(u, Reader{{0, 0}, kNone32}); }
+  // The nearest statement that every way to pc `a` and to pc `b` passes.
+  uint32_t meet(Text& t, uint32_t a, uint32_t b) {
+    if (t.above.empty()) {
+      const size_t n = t.code->ins.size();
+      t.above.assign(n, kNone32);
+      t.above[1] = 0;
+      auto from = [&](uint32_t pc, uint32_t to) {
+        if (to >= n) return;
+        if (t.above[to] == kNone32) {
+          t.above[to] = pc;
+          return;
+        }
+        uint32_t x1 = t.above[to], y1 = pc;   // (jumps go forward: what is above has a smaller number)
+        while (x1 != y1) x1 > y1 ? x1 = t.above[x1] : y1 = t.above[y1];
+        t.above[to] = x1;
+      };
+      for (uint32_t pc = 1; pc + 1 < n; ++pc) {
+        if (t.above[pc] == kNone32) continue;
+        const Instr& in = t.code->ins[pc];
+        if (in.op == SOp::Jump) {
+          from(pc, in.a);
+        } else if (in.op == SOp::Case) {
+          const std::vector<uint32_t>& items = t.code->caseTables[in.b];
+          for (uint32_t i = 0; i < items[0]; i += 2) from(pc, items[2 + i]);
+          from(pc, in.c);
+        } else {
+          from(pc, pc + 1);
+          if (in.op == SOp::JumpIfNot) from(pc, in.a);
+        }
+      }
+    }
+    if (t.above[a] == kNone32) return b;   // never reached
+    if (t.above[b] == kNone32) return a;
+    while (a != b) a > b ? a = t.above[a] : b = t.above[b];
+    return a;
+  }
+  Place meet(Place p, Place q) {
+    while (p.text != q.text) {   // out of the body that is made later, to where its unit stands
+      Place& in = p.text > q.text ? p : q;
+      const uint32_t u = texts[in.text].unit;
+      if (u == kNone32) {   // two processes: before the first
+        return Place{std::min(p.text, q.text) ? std::min(outermost(p).text, outermost(q).text) : 0, 0};
+      }
+      in = placeOf.at(u);
+    }
+    return p.pc == q.pc || !p.pc || !q.pc ? Place{p.text, std::min(p.pc, q.pc)} : Place{p.text, meet(texts[p.text], p.pc, q.pc)};
+  }
+  Place outermost(Place p) const {
+    while (texts[p.text].unit != kNone32) p = placeOf.at(texts[p.text].unit);
+    return p;
+  }
+  Place whereRead(const std::vector<Reader>& rs) {
+    Place at1;
+    bool some = false;
+    for (const Reader& r : rs) {
+      const Place p = r.unit == kNone32 ? r.place : placeOf.at(r.unit);
+      at1 = some ? meet(at1, p) : p, some = true;
+    }
+    return at1;
+  }
+  void settleNeeds() {
+    for (size_t i = inputsFirst.size(); i-- > 0;) {
+      const uint32_t u = inputsFirst[i];
+      for (const Reader& r : readersOf[u])
+        if (r.unit != kNone32 && !placeOf.count(r.unit)) throw Refuse{"a loop of combinational logic"};
+      for (const Reader& r : readersOf[u])
+        if (r.unit == kNone32 && texts[r.place.text].unit != kNone32 && !placeOf.count(texts[r.place.text].unit)) throw Refuse{"a loop of combinational logic"};
+      placeOf[u] = whereRead(readersOf[u]);
+    }
+    for (uint32_t u : inputsFirst) unitsAt[placeOf[u]].push_back(u);
+  }
+  void evaluateAt(uint32_t pc) {   // of the running text
+    if (auto it = unitsAt.find(Place{running, pc}); it != unitsAt.end())
+      for (uint32_t u : it->second) unit(u);
   }
   std::set<uint32_t> assigned(const Code& code) const {   // with =
     std::set<uint32_t> own;
@@ -448,21 +551,6 @@ struct FlowBody {
       if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { own.insert(k.rep(l.obj)); });
     return own;
   }
-  // The logic several statements of a body, or others, read: before it.
-  void prepare(const Code& code) {
-    const std::set<uint32_t> own = assigned(code);
-    for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
-      demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t) {
-        if (!own.count(o)) prepareUnit(u);
-      });
-  }
-  void prepareUnit(uint32_t u) {
-    if (evaluated.count(u)) return;
-    const Plan::Unit& un = k.plan.units[u];
-    if (wires.count(u) || siteOf.at(u) == kShared) return unit(u);
-    if (!un.proc) demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { prepareUnit(v); });
-  }
-
   // ---- expressions ----
   // Index expression e as a distance from the end the count starts at, 64 bits: a word (`words`)
   // from the left bound, a bit from the right one. `good`: every bit known and the element there
@@ -908,6 +996,7 @@ struct FlowBody {
     store(b ? b : num(slow ? var.w : 1, 0), var.b);
     body->now[static_cast<size_t>(i)] = b ? Some : All;
   }
+  std::function<void(Place)> onPlace;             // told of each statement before it is made
   std::function<void(uint32_t r, V v)> onWrite;   // told before
   void writeReg(uint32_t r, V v) {
     if (onWrite) onWrite(r, v);
@@ -979,22 +1068,24 @@ struct FlowBody {
       LLVMBuildCondBr(B(), enable, in, arrive(static_cast<uint32_t>(n - 1)));
       to(in);
     }
-    bool running = true;
+    bool open1 = true;
     for (uint32_t pc = 1; pc + 1 < n; ++pc) {
       if (blocks[pc]) {
-        if (running) LLVMBuildBr(B(), arrive(pc));
+        if (open1) LLVMBuildBr(B(), arrive(pc));
         to(blocks[pc]);
         me.now = at[pc];
-        running = true;
+        open1 = true;
       }
-      if (!running) continue;
+      if (!open1) continue;
+      if (onPlace) onPlace(Place{running, pc});
+      evaluateAt(pc);
       const Instr& in = code.ins[pc];
       switch (in.op) {
         case SOp::Assign: write(in.a, ex(in.b), false); break;
         case SOp::AssignNB: write(in.a, ex(in.b), true); break;
         case SOp::Jump:
           LLVMBuildBr(B(), arrive(in.a));
-          running = false;
+          open1 = false;
           break;
         case SOp::JumpIfNot: {
           LLVMValueRef one, z;
@@ -1006,12 +1097,12 @@ struct FlowBody {
         }
         case SOp::Case:
           choose(code, in, arrive);
-          running = false;
+          open1 = false;
           break;
         default: break;
       }
     }
-    if (running) LLVMBuildBr(B(), arrive(static_cast<uint32_t>(n - 1)));
+    if (open1) LLVMBuildBr(B(), arrive(static_cast<uint32_t>(n - 1)));
     to(last);
     if (!at[n - 1].empty()) me.now = at[n - 1];
   }
@@ -1059,8 +1150,10 @@ struct FlowBody {
           eachReg(in.a, [&](uint32_t r) {
             if (late[r] && !old[r].a) old[r] = loadReg(r);
           });
-    prepare(code);
+    running = processText.at(pi);
+    evaluateAt(0);
     run(code, enable);
+    running = 0;
     for (uint32_t i = 0; i < mine.vars.size(); ++i) {
       const Ref& r = mine.vars[i].ref;
       if (d.cls[r.obj] == Class::State) writeReg(regOf[refOf(r.obj, r.elem)], readVar(i));

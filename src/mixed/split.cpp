@@ -93,6 +93,7 @@ struct DeclInfo {
   bool assignedA = false, assignedD = false, readA = false, readD = false;
   bool assignedAFree = false;    // assigned by an analog block outside any analog event statement
   bool digitalEvent = false;     // a digital event control waits on it (7.3.6.1: an A2D event per assignment)
+  uint32_t wrealRange = 0;       // the Range of a vector of wreal, 0: none
   bool mergedWreal = false;      // a `wire` or `tri` joined to a wreal port: it is a wreal (LRM 3.7:1001)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
@@ -761,6 +762,23 @@ struct Splitter {
     }
     m.endTok = t;
   }
+  // `wreal [1:0] v;` (A.2.1.3): for the analog half an array of real values, for the digital
+  // one a net of 64 bits for each.
+  void wrealVector(DeclInfo& d) const {
+    if (!d.vector || !isWreal(d)) return;
+    d.wrealRange = rangeOf(d);
+    d.array = true;
+    d.vector = false;
+  }
+  // The tokens of the dimension an analog cell array of `d` has: of an array `x[1:0]`, of a vector of wreal.
+  uint32_t dimensionOf(const DeclInfo& d) const {
+    if (const uint32_t r = d.wrealRange) {
+      uint32_t t = ast.firstToken(NodeId(r));
+      while (t > 0 && ts.kind(t) != TK::LBracket) --t;
+      return t;
+    }
+    return d.array && d.tok ? d.tok + 1 : 0;
+  }
   // The first token of a module item: a task, function, branch or alias declaration starts at
   // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
   uint32_t itemFirst(uint32_t raw) const {
@@ -1147,9 +1165,10 @@ struct Splitter {
           DeclInfo* up = nameTok == kNone32 ? nullptr : find(m, nameTok);
           if (up && up->kind == DeclInfo::Net && up->discipline != "wreal" && up->type != TK::KwWire && up->type != TK::KwTri)
             rule(e, "port `" + port + "` of instance `" + text(mainTok(body)) + "` is a `wreal`; it connects to a `wreal`, `wire` or `tri` net only, not to `" + text(nameTok) + "` (LRM 3.7)");
-          else if (up && up->kind == DeclInfo::Net && up->discipline.empty() && !up->vector && !up->port && isWreal(pd->second)) {
+          else if (up && up->kind == DeclInfo::Net && up->discipline.empty() && up->vector == (pd->second.wrealRange != 0) && !up->port && isWreal(pd->second)) {
             up->discipline = "wreal";   // "the resulting single net will be assigned as wreal"
             up->mergedWreal = true;
+            wrealVector(*up);
           }
         }
         if (pd == child.decls.end() || pd->second.kind != DeclInfo::Net || netDomain(pd->second) != Domain::Continuous) continue;
@@ -1158,7 +1177,12 @@ struct Splitter {
       }
     }
   }
-  std::unordered_map<std::string, int> wrealDrivers;
+  std::unordered_map<std::string, int> wrealDrivers;   // of a net, or an element of a vector by its index as written
+  std::string spelled(uint32_t n) const {
+    std::string s;
+    for (uint32_t t = ast.firstToken(NodeId(n)), e = exprEnd(n); t <= e; ++t) s += text(t);
+    return s;
+  }
   // A format string of the digital context with `%r` (LRM 9.4.7, a Verilog-AMS
   // conversion): each consuming conversion needs an argument.
   void checkFormat(uint32_t call) {
@@ -1230,7 +1254,7 @@ struct Splitter {
           std::vector<uint32_t> targets;
           lvalues(lhs(a), targets);
           for (uint32_t t : targets)
-            if (DeclInfo* d = find(m, t); d && d->discipline == "wreal" && ++wrealDrivers[m.name + "." + text(t)] == 2)
+            if (DeclInfo* d = find(m, t); d && d->discipline == "wreal" && ++wrealDrivers[m.name + "." + text(t) + (d->wrealRange && kind(lhs(a)) == NodeKind::Index ? "[" + spelled(rhs(lhs(a))) + "]" : "")] == 2)
               c.diags.report(DiagId::MixedRule, DiagSpan::token(t)).arg("`" + text(t) + "` is a real-valued net (`wreal`): it has at most one driver (LRM 6.5.3)");
           for (uint32_t t : targets) {
             DeclInfo* d = find(m, t);
@@ -1265,7 +1289,10 @@ struct Splitter {
 
   void analyseAll() {
     readGlobals();
-    for (ModuleInfo& m : modules) analyse(m);
+    for (ModuleInfo& m : modules) {
+      analyse(m);
+      for (auto& [name, d] : m.decls) wrealVector(d);
+    }
     for (ModuleInfo& m : modules) {
       checkModule(m);
       if (m.digital) md->digitalBehaviour = true;
@@ -1611,7 +1638,7 @@ struct Splitter {
       auto [name, at] = splitRead(read);
       // A one-dimensional array: the cell array `name$mxd` with the array's dimension.
       const DeclInfo& di = m.decls[name];
-      uint32_t dimOpen = di.array && di.tok ? di.tok + 1 : 0;
+      const uint32_t dimOpen = dimensionOf(di);
       if (dimOpen && ts.kind(dimOpen) == TK::LBracket && ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
         e.declsA.push_back(rw.kw(varTypeFor(di)));
         e.declsA.push_back(rw.ident(name + "$mxd" + at));
@@ -1712,12 +1739,20 @@ struct Splitter {
     } else {
       bodies.push_back(r);
     }
+    const auto child = moduleIndex.find(text(mainTok(inst)));
     for (uint32_t body : bodies)
-      for (uint32_t conn : list(body)) {
-        uint32_t e = conn;
-        if (kind(conn) == NodeKind::PortConn) e = lhs(conn);
-        if (!e || kind(e) == NodeKind::EmptyArg || kind(e) == NodeKind::Range) continue;
-        if (namesNets(m, e)) continue;
+      for (size_t pos = 0; uint32_t conn : list(body)) {
+        if (kind(conn) == NodeKind::Range) continue;
+        const uint32_t e = kind(conn) == NodeKind::PortConn ? lhs(conn) : conn;
+        const size_t at = pos++;
+        if (!e || kind(e) == NodeKind::EmptyArg) continue;
+        bool real = false;   // a real-valued port is no net of the analog program
+        if (child != moduleIndex.end()) {
+          const ModuleInfo& cm = modules[child->second];
+          const std::string port = kind(conn) == NodeKind::PortConn ? text(mainTok(conn)) : at < cm.ports.size() ? cm.ports[at] : std::string();
+          if (auto d = cm.decls.find(port); d != cm.decls.end()) real = isWreal(d->second);
+        }
+        if (!real && namesNets(m, e)) continue;
         rw.drop(ast.firstToken(NodeId(e)), exprEnd(e));
       }
   }
@@ -2435,7 +2470,7 @@ struct Splitter {
     if (digitalItems.empty()) return;
     uint32_t at = ast.firstToken(NodeId(ctl));
     while (at > 0 && ts.kind(at) != TK::At) --at;
-    uint32_t close = matching(at + 1);
+    uint32_t close = ts.kind(at + 1) == TK::LParen ? matching(at + 1) : exprEnd(lhs(list(ctl)[0]));   // `@e`
     if (rw.covered(at)) return;
     std::vector<Rewriter::Tok> cond;
     for (uint32_t item : digitalItems) {
@@ -2586,23 +2621,93 @@ struct Splitter {
     }
     return std::string();
   }
+  // The 64 bits of a real, or of each element of a vector [L:R] of them: `[63:0]`, `[(L-R)*64+63:0]`.
+  std::vector<Rewriter::Tok> wrealBits(Rewriter& rw, uint32_t range) {
+    std::vector<Rewriter::Tok> t{rw.punct(TK::LBracket)};
+    if (range) {
+      wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(lhs(range))), exprEnd(lhs(range))); });
+      t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::Plus)});
+    }
+    t.insert(t.end(), {rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+    return t;
+  }
+  // How far an index is from the right bound, whichever way the range runs: `(L>=R?i-R:R-i)`.
+  template <class F>
+  void wrealSpan(Rewriter& rw, std::vector<Rewriter::Tok>& t, uint32_t range, F&& index) {
+    auto bound = [&](uint32_t n) {
+      t.push_back(rw.punct(TK::LParen));
+      copyRange(rw, t, ast.firstToken(NodeId(n)), exprEnd(n));
+      t.push_back(rw.punct(TK::RParen));
+    };
+    auto at = [&] {
+      t.push_back(rw.punct(TK::LParen));
+      index();
+      t.push_back(rw.punct(TK::RParen));
+    };
+    t.push_back(rw.punct(TK::LParen));
+    bound(lhs(range)), t.push_back(rw.punct(TK::Ge)), bound(rhs(range)), t.push_back(rw.punct(TK::Question));
+    at(), t.push_back(rw.punct(TK::Minus)), bound(rhs(range)), t.push_back(rw.punct(TK::Colon));
+    bound(rhs(range)), t.push_back(rw.punct(TK::Minus)), at(), t.push_back(rw.punct(TK::RParen));
+  }
+  // `v[i]` of a vector of wreal: `v[(offset)*64+:64]`.
+  std::vector<Rewriter::Tok> wrealElement(Rewriter& rw, uint32_t index, uint32_t range) {
+    std::vector<Rewriter::Tok> t{rw.orig(mainTok(lhs(index))), rw.punct(TK::LBracket)};
+    wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(rhs(index))), exprEnd(rhs(index))); });
+    t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::PlusColon), rw.intLit(64), rw.punct(TK::RBracket)});
+    return t;
+  }
+  // A read of the bits of a real: `((^b)===1'bx?0.0:$bitstoreal(b))`.
+  std::vector<Rewriter::Tok> wrealValue(Rewriter& rw, const std::vector<Rewriter::Tok>& b) {
+    std::vector<Rewriter::Tok> t{rw.punct(TK::LParen), rw.punct(TK::LParen), rw.punct(TK::Caret)};
+    t.insert(t.end(), b.begin(), b.end());
+    t.insert(t.end(), {rw.punct(TK::RParen), rw.punct(TK::CaseEq), rw.tok(TK::IntLiteral, "1"), rw.tok(TK::BasedLiteral, "'bx"), rw.punct(TK::Question), rw.tok(TK::RealLiteral, "0.0"),
+                       rw.punct(TK::Colon), rw.tok(TK::SystemIdentifier, "$bitstoreal"), rw.punct(TK::LParen)});
+    t.insert(t.end(), b.begin(), b.end());
+    t.insert(t.end(), {rw.punct(TK::RParen), rw.punct(TK::RParen)});
+    return t;
+  }
+  // The connection of an expression to a real-valued port (LRM 3.7): a net or an element
+  // of one connects its bits, any other real expression is driven onto the port.
+  void wrealConnection(Rewriter& rw, ModuleInfo& m, uint32_t e) {
+    if (!e || kind(e) == NodeKind::EmptyArg) return;
+    if (kind(e) == NodeKind::Index && lhs(e) && kind(lhs(e)) == NodeKind::Ident)
+      if (DeclInfo* d = find(m, mainTok(lhs(e))); d && d->wrealRange) {
+        rw.replace(ast.firstToken(NodeId(e)), exprEnd(e), wrealElement(rw, e, d->wrealRange));
+        return;
+      }
+    if (kind(e) == NodeKind::Concat || (lvalueName(e) != kNone32 && [&] { DeclInfo* d = find(m, lvalueName(e)); return !d || d->kind == DeclInfo::Net; }())) return;
+    rw.insertBefore(ast.firstToken(NodeId(e)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+    rw.insertBefore(exprEnd(e) + 1, {rw.punct(TK::RParen)});
+  }
   // `input a; wreal a;`: the port declaration takes the 64 bits of the net.
   void wrealPortRange(Rewriter& rw, ModuleInfo& m, uint32_t pd) {
     bool any = false, all = true;
+    uint32_t range = 0;
     for (uint32_t ch : list(pd)) {
-      if (kind(ch) == NodeKind::Range) return;
+      if (kind(ch) == NodeKind::Range) range = ch;
       if (kind(ch) != NodeKind::Ident && kind(ch) != NodeKind::Declarator) continue;
       auto d = m.decls.find(text(mainTok(ch)));
       bool w = d != m.decls.end() && isWreal(d->second);
       any = any || w;
       all = all && w;
     }
-    if (!any || !all) return;
+    if (!any) return;
+    if (!all) {
+      report(DiagId::MixedUnsupported, pd).arg("one port declaration of `wreal` and other nets");
+      return;
+    }
     // `input wreal a`: the discipline goes (the net declaration says it), the range comes
     uint32_t at = mainTok(pd) + 1;
     for (uint32_t ch : list(pd))
       if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::Identifier) rw.drop(mainTok(ch), mainTok(ch));
-    rw.insertBefore(at, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+    if (range) replaceRange(rw, range);
+    else rw.insertBefore(at, wrealBits(rw, 0));
+  }
+  void replaceRange(Rewriter& rw, uint32_t range) {
+    uint32_t open = ast.firstToken(NodeId(range));
+    while (open > 0 && ts.kind(open) != TK::LBracket) --open;
+    std::vector<Rewriter::Tok> bits = wrealBits(rw, range);
+    rw.replace(open, matching(open), bits);
   }
   void buildDigital(Rewriter& rw) {
     for (uint32_t it : rootItems) {
@@ -2630,7 +2735,13 @@ struct Splitter {
         // real's bits ($realtobits on every continuous assignment to it, $bitstoreal on
         // every read; undriven, it reads 0.0).
         if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
-          rw.replace(mainTok(u), mainTok(u), {rw.kw(TK::KwWire), rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+          std::vector<Rewriter::Tok> net{rw.kw(TK::KwWire)};
+          uint32_t range = 0;
+          for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Range) range = g;
+          if (!range) for (const Rewriter::Tok& t : wrealBits(rw, 0)) net.push_back(t);
+          rw.replace(mainTok(u), mainTok(u), net);
+          if (range) replaceRange(rw, range);
           for (uint32_t g : list(u))   // `wreal w = 2.5;`: a net declaration assignment of the real's bits
             if (kind(g) == NodeKind::Declarator && !list(g).empty() && kind(list(g).back()) != NodeKind::Range) {
               uint32_t v = list(g).back();
@@ -2663,8 +2774,30 @@ struct Splitter {
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }
       for (auto& [name, d] : m.decls)   // a wire joined to a wreal port carries the real's 64 bits too
-        if (d.mergedWreal && !rw.covered(d.tok))
-          rw.insertBefore(d.tok, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+        if (d.mergedWreal && !rw.covered(d.tok)) {
+          if (const uint32_t r = d.wrealRange) replaceRange(rw, r);
+          else rw.insertBefore(d.tok, wrealBits(rw, 0));
+        }
+      for (const Item& it : items) {   // what an instance connects to a real-valued port
+        const uint32_t u = it.u;
+        auto child = kind(u) == NodeKind::Instance ? moduleIndex.find(text(mainTok(u))) : moduleIndex.end();
+        if (child == moduleIndex.end()) continue;
+        ModuleInfo& cm = modules[child->second];
+        std::vector<uint32_t> bodies;
+        if (const uint32_t r = rhs(u); r && kind(r) == NodeKind::InstanceBodies) bodies.assign(list(r).begin(), list(r).end());
+        else if (r) bodies.push_back(r);
+        for (uint32_t body : bodies) {
+          size_t pos = 0;
+          for (uint32_t conn : list(body)) {
+            if (kind(conn) == NodeKind::Range) continue;
+            const bool named = kind(conn) == NodeKind::PortConn;
+            const std::string port = named ? text(mainTok(conn)) : pos < cm.ports.size() ? cm.ports[pos] : std::string();
+            ++pos;
+            auto pd = cm.decls.find(port);
+            if (pd != cm.decls.end() && isWreal(pd->second)) wrealConnection(rw, m, unwrap(named ? lhs(conn) : conn));
+          }
+        }
+      }
       for (const Item& it : items) {
         const uint32_t u = it.u;
         const bool routine = isDigitalRoutine(u);
@@ -2680,6 +2813,14 @@ struct Splitter {
           uint32_t t = lvalueName(lhs(ca));
           DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
           if (!d || !isWreal(*d)) continue;
+          const uint32_t range = d->wrealRange, to = lhs(ca), from = rhs(ca);
+          if (range && kind(to) == NodeKind::Ident) {   // all of it: from a vector of the same kind
+            DeclInfo* v = kind(from) == NodeKind::Ident ? find(m, mainTok(from)) : nullptr;
+            if (v && v->wrealRange) rw.replace(mainTok(from), mainTok(from), {rw.orig(mainTok(from))});
+            else report(DiagId::MixedRule, from).arg("a vector of real-valued nets (`wreal`) is assigned element by element, or from another one (LRM 3.7)");
+            continue;
+          }
+          if (range && kind(to) == NodeKind::Index && kind(lhs(to)) == NodeKind::Ident) rw.replace(ast.firstToken(NodeId(to)), exprEnd(to), wrealElement(rw, to, range));
           rw.insertBefore(ast.firstToken(NodeId(rhs(ca))), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
           rw.insertBefore(exprEnd(rhs(ca)) + 1, {rw.punct(TK::RParen)});
         }
@@ -2700,13 +2841,13 @@ struct Splitter {
           }
           if (kind(n) == NodeKind::Ident && !rw.covered(mainTok(n))) {
             DeclInfo* d = find(m, mainTok(n));
-            if (d && isWreal(*d)) {
-              Rewriter::Tok w = rw.orig(mainTok(n));
-              rw.replace(mainTok(n), mainTok(n),
-                         {rw.punct(TK::LParen), rw.punct(TK::LParen), rw.punct(TK::Caret), w, rw.punct(TK::RParen), rw.punct(TK::CaseEq), rw.tok(TK::IntLiteral, "1"),
-                          rw.tok(TK::BasedLiteral, "'bx"), rw.punct(TK::Question), rw.tok(TK::RealLiteral, "0.0"), rw.punct(TK::Colon), rw.tok(TK::SystemIdentifier, "$bitstoreal"),
-                          rw.punct(TK::LParen), w, rw.punct(TK::RParen), rw.punct(TK::RParen)});
-            }
+            if (d && d->wrealRange) report(DiagId::MixedRule, n).arg("`" + text(mainTok(n)) + "` is a vector of real-valued nets (`wreal`): an expression reads one element of it (LRM 3.7)");
+            else if (d && isWreal(*d)) rw.replace(mainTok(n), mainTok(n), wrealValue(rw, {rw.orig(mainTok(n))}));
+            return;
+          }
+          if (kind(n) == NodeKind::Index && lhs(n) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
+            DeclInfo* d = find(m, mainTok(lhs(n)));
+            if (d && d->wrealRange) rw.replace(ast.firstToken(NodeId(n)), exprEnd(n), wrealValue(rw, wrealElement(rw, n, d->wrealRange)));
             return;
           }
           if (auto p = probe.find(n); p != probe.end()) {
@@ -2774,6 +2915,14 @@ bool digitalContent(const Compilation& c) {
     // `wreal` is an identifier to the parser.
     if ((k == NodeKind::NetDecl || k == NodeKind::Modifier) && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "wreal") return true;
     if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) return true;
+    // `input signed [3:0] a;`, `output reg q;`, `output integer n;`; an automatic function, a task
+    if (k == NodeKind::PortDecl)
+      for (uint32_t ch : ast.list(NodeId(i)))
+        if (ast.kind(NodeId(ch)) == NodeKind::Modifier && isKeyword(c.tokens.kind(ast.mainToken(NodeId(ch))))) return true;
+    if (k == NodeKind::TaskDecl) return true;
+    if (k == NodeKind::FunctionDecl)
+      for (uint32_t ch : ast.list(NodeId(i)))
+        if (ast.kind(NodeId(ch)) == NodeKind::Modifier && c.tokens.kind(ast.mainToken(NodeId(ch))) == TK::KwAutomatic) return true;
     if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) return true;
   }
   return false;

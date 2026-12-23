@@ -390,7 +390,7 @@ module m(p); inout p; electrical p,q; r #(.k(6)) u(q); analog begin V(p)<+0; `C(
 //= rej_genvar_assign reject VA0632 -x verilog-a
 module m(p); inout p; electrical p; genvar i; analog begin for(i=0;i<3;i=i+1) begin i=2; I(p)<+1; end end endmodule
 
-//= rej_gnd_branch reject VA0313 -x verilog-a
+//= rej_gnd_branch reject VA0302 -x verilog-a
 module m(p); inout p; electrical p; ground p; ground q; endmodule
 
 //= rej_two_mod reject VA0301 -x verilog-a
@@ -464,3 +464,19 @@ module m; electrical p; electrical k.x; d k(); analog begin V(p)<+V(k.x); `C("p"
 //! print none
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; c u(x); analog begin V(x)<+2; `C("x",V(x),2,1e-12) end endmodule
+//= branch_hier_terminal ok
+// A.2.1.3: a branch terminal may be a net of an instance: 2-n = n + (n-b), n-b = b.
+//! solve
+//! print none
+module c(p); inout p; electrical p, n; electrical [1:0] w; analog begin I(p,n) <+ V(p,n); I(n) <+ V(n); V(w[1]) <+ 5; end endmodule
+module m; electrical a, b; c u(a); branch (u.n, b) x; branch (u.n) y; branch (u.w[1], b) z;
+  analog begin V(a) <+ 2; I(b) <+ V(b); I(x) <+ V(x); `C("x",V(x),0.4,1e-9) `C("y",V(y),0.8,1e-9) `C("z",V(z),4.6,1e-9) end endmodule
+//= ground_vector ok
+//! solve
+//! print none
+module m; electrical a; ground electrical [1:0] g; analog begin V(a,g[1])<+3; `C("a",V(a,g[0]),3,1e-12) end endmodule
+//= rej_ground_undeclared reject VA0302
+// 3.6.4: "associated with an already declared net of continuous discipline".
+module m; electrical a; ground g; analog V(a)<+1; endmodule
+//= rej_port_twice reject VA0301
+module m(p); input p; output p; electrical p; endmodule

@@ -265,7 +265,11 @@ uint32_t Parser::parseDefparam() {
 uint32_t Parser::parseGenerateRegion() {
   uint32_t kw = advance();
   size_t m = mark();
-  while (!at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) push(parseModuleItem());
+  while (!at(TK::KwEndgenerate) && !at(TK::KwEndmodule) && !at(TK::Eof) && !kItemStart.has(peek())) {
+    if (at(TK::KwSpecify) || at(TK::KwSpecparam) || at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))   // A.1.4, A.4.2
+      error(DiagId::ParseExpectedToken, pos_).arg("a module_or_generate_item").arg(describe(pos_)).label("a generate region holds no such item (A.1.4: it is a non_port_module_item)");
+    push(parseModuleItem());
+  }
   expect(TK::KwEndgenerate, kw);
   return addList(NodeKind::GenerateRegion, kw, m);
 }
@@ -344,6 +348,8 @@ uint32_t Parser::parseGenCase() {
     push(parseGenerateBlock());
     push(addList(NodeKind::CaseItem, t, im));
   }
+  if (mark() == m + 1 && at(TK::KwEndcase))   // A.4.2: case_generate_item { case_generate_item }
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case generate construct needs at least one item (A.4.2)");
   expect(TK::KwEndcase, kw);
   leave();
   return addList(NodeKind::GenCase, kw, m);

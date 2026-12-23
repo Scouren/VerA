@@ -71,7 +71,11 @@ uint32_t Parser::parseConnectRules() {
     // connect_insertion (7.7.1), mode (7.7.4) and parameters (7.7.3) in their slots.
     push(first);
     if (at(TK::KwMerged) || at(TK::KwSplit)) push(modifier());
-    if (at(TK::Hash)) push(parseParamAssigns());
+    if (at(TK::Hash)) {
+      const uint32_t hash = pos_, assigns = parseParamAssigns();
+      if (ast_.list(NodeId(assigns)).empty()) error(DiagId::ParseExpectedToken, hash).arg("a parameter value in `#(...)`").arg(describe(hash));   // A.4.1 parameter_value_assignment
+      push(assigns);
+    }
     if (!at(TK::Semi)) {
       uint32_t aDir = direction(peek());
       if (aDir) advance();

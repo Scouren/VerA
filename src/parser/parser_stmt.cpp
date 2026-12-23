@@ -53,12 +53,12 @@ uint32_t Parser::parseStatementNoAttrs() {
       expect(TK::LParen);
       uint32_t cond = parseExpr();
       expect(TK::RParen, open);
-      return addNode(isWhile ? NodeKind::While : NodeKind::Repeat, t, cond, parseStatement());
+      return addNode(isWhile ? NodeKind::While : NodeKind::Repeat, t, cond, parseLoopBody());
     }
     case TK::KwForever:
       advance();
       requireLang(NodeKind::Forever, t, "a `forever` loop");
-      return addNode(NodeKind::Forever, t, parseStatement());
+      return addNode(NodeKind::Forever, t, parseLoopBody());
     case TK::Hash: {   // #delay statement
       advance();
       requireLang(NodeKind::DelayStmt, t, "a delay control (`#`)");
@@ -213,13 +213,19 @@ uint32_t Parser::parseCase() {
     push(parseStatement());
     push(addList(NodeKind::CaseItem, t, im));
   }
-  if (lang_ == Language::Verilog && mark() == m + 1 && at(TK::KwEndcase))   // A.6.7: case_item { case_item }
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case statement needs at least one case item (IEEE 1364-2005 A.6.7)");
+  if (mark() == m + 1 && at(TK::KwEndcase))   // A.6.7: case_item { case_item }
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case statement needs at least one case item (A.6.7)");
   expect(TK::KwEndcase, kw);
   return addList(NodeKind::Case, kw, m);
 }
 
 // for (lvalue = e; condition; lvalue = e) statement
+// A.6.8: a loop's body is a statement, not statement_or_null.
+uint32_t Parser::parseLoopBody() {
+  if (at(TK::Semi)) error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("a loop needs a statement, not a null statement (A.6.8)").help("write `begin end`");
+  return parseStatement();
+}
+
 uint32_t Parser::parseFor() {
   uint32_t kw = advance();
   size_t m = mark();
@@ -232,7 +238,7 @@ uint32_t Parser::parseFor() {
   push(ok ? parseVariableAssignment() : addNode(NodeKind::Error, pos_));
   if (ok) expect(TK::RParen, open);
   else skipForHeader();
-  push(parseStatement());
+  push(ok ? parseLoopBody() : parseStatement());
   return addList(NodeKind::For, kw, m);
 }
 

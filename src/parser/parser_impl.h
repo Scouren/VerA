@@ -193,6 +193,7 @@ class Parser {
   // ---- parser_stmt.cpp ----------------------------------------------------------------------
   uint32_t parseStatement();                        // EXTEND(syntax): a new statement gets a `case` there
   uint32_t parseStatementNoAttrs();
+  uint32_t parseLoopBody();
   uint32_t parseBlock(bool parallel);
   uint32_t parseCase();
   uint32_t parseFor();
@@ -230,6 +231,7 @@ class Parser {
   bool muted_ = false;
   bool inDefparamTarget_ = false;   // `defparam u.$xposition = ...` (LRM 6.3.6): a system parameter after the last dot
   bool languageReported_ = false;   // the current module item already got a VA0207
+  bool inValueRange_ = false;       // `from`, `exclude`: `inf` is an expression there only (A.2.5)
   bool inParamset_ = false;         // a paramset statement: `.name` reads the module's output variable (LRM 6.4.1)
   bool inTimingCheck_ = false;      // `&&&` separates a timing-check event from its condition
   DiagSink mutedSink_;

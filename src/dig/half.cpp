@@ -21,6 +21,13 @@ double KernelHalf::readElement(uint32_t sig, uint32_t elem) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return 0.0;
   const elab::Decl& o = k_->objects[obj];
+  if (sig < wreal_.size() && wreal_[sig] && o.width > 64) {   // a vector of wreal: element `elem` from the left bound, 64 bits each
+    const uint32_t n = o.width / 64;
+    if (elem >= n) return 0.0;
+    const LogicVec e = lv::select(k_->objVal(k_->rep(obj), 0), (n - 1 - elem) * 64, 64);
+    uint64_t bits = 0;
+    return !e.hasUnknown() && lv::toUint64(e, bits) ? std::bit_cast<double>(bits) : 0.0;
+  }
   if (elem >= std::max<uint32_t>(o.count, 1)) return 0.0;
   if (o.kind == elab::ObjKind::Real) return k_->objReal(k_->rep(obj), elem);
   const LogicVec& v = k_->objVal(k_->rep(obj), elem);

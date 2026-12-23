@@ -149,8 +149,11 @@ uint32_t Parser::parseDelay() {
 uint32_t Parser::parsePortDecl(bool inHeader) {
   uint32_t dir = advance();
   size_t m = mark();
+  // A.2.1.2: [discipline] [net type | wreal | reg]; `wreal` is an identifier to the parser.
+  const TK next = peek(1);
+  if (analogLang() && at(TK::Identifier) && (next == TK::Identifier || next == TK::LBracket || next == TK::KwSigned || next == TK::KwReg || kNetTypeKw.has(next))) push(modifier());
   if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) || at(TK::KwRealtime)) push(modifier());
-  else if (analogLang() && at(TK::Identifier) && (peek(1) == TK::Identifier || peek(1) == TK::LBracket)) push(modifier());   // a discipline
+  else if (analogLang() && at(TK::Identifier) && text(pos_) == "wreal" && (peek(1) == TK::Identifier || peek(1) == TK::LBracket)) push(modifier());   // `input logic wreal x`
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());
   if (!inHeader) {
@@ -187,6 +190,8 @@ uint32_t Parser::parseNetOrRegDecl() {
   // keyword: a Modifier, as in a port declaration (`input electrical p`).
   if (analogLang() && at(TK::Identifier)) {
     uint32_t i = pos_ + 1;
+    if (k_[i] == TK::LParen && i + 1 < n_) i = matching(i) + 1;   // a strength
+    if (k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
     if (k_[i] == TK::KwSigned || k_[i] == TK::KwUnsigned || k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
     while (k_[i] == TK::LBracket && i + 1 < n_) i = matching(i) + 1;
     if (k_[i] == TK::Identifier || k_[i] == TK::Hash) push(addNode(NodeKind::Modifier, advance()));
@@ -291,6 +296,7 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
   } else {
     init = parseMinTypMax();
   }
+  const bool outer = std::exchange(inValueRange_, true);
   while (at(TK::KwFrom) || at(TK::KwExclude)) {
     uint32_t kw = advance();
     bool exclude = k_[kw] == TK::KwExclude;
@@ -328,6 +334,7 @@ uint32_t Parser::parseParamAssignment(bool specparam) {
     expect(TK::LBracket);   // `from` needs an interval or a list
     break;
   }
+  inValueRange_ = outer;
   uint32_t range = 0;
   if (spec) range = addList(NodeKind::ParamSpec, name, m);
   else if (scratch_.size() > m) range = scratch_.back();

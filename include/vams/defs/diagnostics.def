@@ -137,7 +137,7 @@ DIAG(DriverCannotOpen,          "VA1001", Fatal,   "driver","", "cannot open `{0
 
 // 12xx: what the digital reference simulator reports while a design runs (vamsc --run).
 DIAG(PpDirectiveRule,           "VA1100", Error,   "pp",    "", "`{0}`: {1}")
-DIAG(PpNotPortable,             "VA1101", Warning, "pp",    "portability", "{0} is not part of IEEE {1}: the source is not portable to that standard")
+DIAG(PpNotPortable,             "VA1101", Warning, "pp",    "portability", "{0} is not part of {1}: the source is not portable to that standard")
 DIAG(RunError,                  "VA1200", Error,   "driver","", "run-time error: {0}")
 DIAG(RunWarning,                "VA1201", Warning, "driver","run", "{0}")
 DIAG(RunNoProgress,             "VA1202", Error,   "driver","", "the run made no progress in simulated time: more than {0} statements ran at time {1}")

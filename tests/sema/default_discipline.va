@@ -1,7 +1,7 @@
 //@ stage: sema
 // The bare `default_discipline (and `resetall) clears every default (Verilog-AMS 10.2).
 `include "disciplines.vams"
-`default_discipline electrical
+`default_discipline electrical                  //~ WARN VA1101
 `default_discipline
 module no_default(p);
   inout p;

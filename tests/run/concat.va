@@ -1,6 +1,7 @@
 //@ args: --run
 // Concatenation and replication (LRM 4.2.12, 4.2.13): strings, sized integers, string
 // literals as bytes, run-time string replication, signed and long sized literals.
+//! analysis static
 `include "disciplines.vams"
 module concat(p);
   inout p;

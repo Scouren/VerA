@@ -12,21 +12,27 @@ error[VA0318]: a net declaration that mixes names with nodesets and bare names i
    |
    = help: declare the nets with nodesets in a declaration of their own
 
+error[VA0207]: a net of a discrete discipline (`dd`) is not part of Verilog-A
+  --> tests/sema/nodeset_attributes.va:12:3
+   |
+12 |   dd flag = 1.0;                              //~ ERROR VA0207
+   |   ^^ Verilog-A has continuous disciplines only (LRM C.4)
+
 error[VA0318]: a nodeset is not allowed in a net of the discrete discipline `dd` (LRM 3.6.3.2)
   --> tests/sema/nodeset_attributes.va:12:3
    |
-12 |   dd flag = 1.0;                              //~ ERROR VA0318
+12 |   dd flag = 1.0;                              //~ ERROR VA0207
    |   ^^^^^^^^^^^^^
 
 error[VA0628]: invalid array value: an element of an assignment pattern is blank
-  --> tests/sema/nodeset_attributes.va:13:34
+  --> tests/sema/nodeset_attributes.va:14:34
    |
-13 |   parameter real k[0:2] = '{1.0, , 3.0};      //~ ERROR VA0628
+14 |   parameter real k[0:2] = '{1.0, , 3.0};      //~ ERROR VA0628
    |                                  ^ a value is missing here
 
 error[VA0317]: invalid value for `access`: expected a value: `access` names a function or a nature
-  --> tests/sema/nodeset_attributes.va:14:33
+  --> tests/sema/nodeset_attributes.va:15:33
    |
-14 |   analog I(p, n) <+ p.potential.access;       //~ ERROR VA0317
+15 |   analog I(p, n) <+ p.potential.access;       //~ ERROR VA0317
    |                                 ^^^^^^
 

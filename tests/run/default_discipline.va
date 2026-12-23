@@ -1,4 +1,4 @@
-//@ args: --run
+//@ args: --run -Wno-portability
 //! bias V(p) = 0.5
 // `default_discipline (Verilog-AMS 10.2): nets declared without a discipline take the
 // default in force where they are declared (here the undeclared ports, unqualified

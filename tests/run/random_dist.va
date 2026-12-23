@@ -3,6 +3,7 @@
 // $random, $dist_* (integers) and $rdist_* (the listing's doubles, Table 9-26); the seed
 // variable takes the advanced seed; a literal seed draws from a hidden variable of the
 // call that advances from it.
+//! analysis static
 `include "disciplines.vams"
 module random_dist(p);
   inout p;

@@ -152,6 +152,7 @@ uint32_t Parser::parsePortDecl(bool inHeader) {
   // A.2.1.2: [discipline] [net type | wreal | reg]; `wreal` is an identifier to the parser.
   const TK next = peek(1);
   if (analogLang() && at(TK::Identifier) && (next == TK::Identifier || next == TK::LBracket || next == TK::KwSigned || next == TK::KwReg || kNetTypeKw.has(next))) push(modifier());
+  if (lang_ == Language::VerilogA && (kNetTypeKw.has(peek()) || at(TK::KwReg))) requireLang(NodeKind::WireDecl, pos_, "a net type or `reg` in a port declaration");
   if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) || at(TK::KwRealtime)) push(modifier());
   else if (analogLang() && at(TK::Identifier) && text(pos_) == "wreal" && (peek(1) == TK::Identifier || peek(1) == TK::LBracket)) push(modifier());   // `input logic wreal x`
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
@@ -385,6 +386,7 @@ uint32_t Parser::parseFunction(uint32_t analogTok) {
   uint32_t kw = advance();
   size_t m = mark();
   if (analogTok != kNone32) push(addNode(NodeKind::Modifier, analogTok));
+  else if (lang_ == Language::VerilogA) requireLang(NodeKind::TaskDecl, kw, "a function declared without `analog`");
   if (at(TK::KwAutomatic)) push(modifier());
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());

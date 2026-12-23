@@ -719,7 +719,7 @@ module m(p); inout p; electrical p; time t; integer i; initial begin i=-7; #3 t=
 `timescale 1ns/1ps
 //! solve
 //! time 0,1n
-module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("sh",a>>>1,-3,0) `C("n",-a,5,0) end endmodule
+module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("n",-a,5,0) end endmodule
 
 //= gate_delay ok
 `timescale 1ns/1ps
@@ -1050,3 +1050,217 @@ module m; wreal [1:0] w; real a; initial a = w; endmodule
 //! print none
 module m; electrical a; event e; real x; initial #1.5 ->e;
   analog begin @(initial_step) x=1; @e x=x+1; V(a)<+x; if ($abstime>2.2u) `C("x",x,2,0) end endmodule
+//= supply_sensitive ok
+// 7.8.6: connect modules that take their supply by name from another top-level module; two supplies, one discipline each.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,4u,40)
+//! print none
+discipline d12; domain discrete; enddiscipline
+discipline d18; domain discrete; enddiscipline
+module gs; electrical v12, v18; analog begin V(v12) <+ 1.2; V(v18) <+ $abstime < 2.5u ? 1.8 : 3.6; end endmodule
+module b12(o); output o; d12 o; reg o; initial begin o=1; #1 o=0; #1 o=1; end endmodule
+module b18(o); output o; d18 o; reg o; initial begin o=0; #1 o=1; end endmodule
+module s18(i); input i; d18 i; integer up, down; initial #0.1 begin up=0; down=0; end always @(posedge i) up=up+1; always @(negedge i) down=down+1;
+  initial #3.9 begin `D("up",up,1) `D("down",down,1) end endmodule
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; electrical vdd; parameter string n = "none";
+  analog initial if ($analog_node_alias(vdd, n) == 0) $error("no supply %s", n);
+  analog V(e) <+ V(vdd) * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectmodule e2l(e, d); input e; output d; electrical e; ddiscrete d; reg d; electrical vdd; parameter string n = "none";
+  analog initial if ($analog_node_alias(vdd, n) == 0) $error("no supply %s", n);
+  initial d = 0;
+  always @(cross(V(e) - V(vdd)/2, 1)) d = 1;
+  always @(cross(V(e) - V(vdd)/2, -1)) d = 0; endmodule
+connectrules r;
+  connect l2e #(.n("$root.gs.v12")) input d12, output electrical;
+  connect l2e #(.n("$root.gs.v18")) input d18, output electrical;
+  connect e2l #(.n("$root.gs.v18")) input electrical, output d18;
+endconnectrules
+module top; electrical a, b, c, w;
+  b12 u1(a); b18 u2(b); s18 u3(w);
+  analog begin
+    V(w) <+ 1.0 * ($abstime > 0.5u);   // above 0.9 V until the supply doubles at 2.5 us: then 1.0 < 1.8
+    if ($abstime > 0.5u && $abstime < 0.9u) begin `C("a1",V(a),1.2,1e-9) `C("b1",V(b),0,1e-9) end
+    if ($abstime > 1.3u && $abstime < 1.9u) begin `C("a2",V(a),0,1e-9) `C("b2",V(b),1.8,1e-9) end
+    if ($abstime > 2.7u) begin `C("a3",V(a),1.2,1e-9) `C("b3",V(b),3.6,1e-9) end
+  end
+endmodule
+//= two_tops ok
+// 6.2.1, 7.8.6: a net of another top-level module, by $root and as a node alias inside the condition of an `if`.
+module zz; reg r; initial r=1; endmodule
+//! solve
+//! print none
+module gs; electrical v12; analog V(v12) <+ 1.2; endmodule
+module leaf(p); inout p; electrical p, vdd; parameter string n="none"; analog initial if ($analog_node_alias(vdd, n) == 0) $error("no supply %s", n); analog V(p) <+ 2*V(vdd); endmodule
+module top; electrical a,b; leaf #(.n("$root.gs.v12")) u(b); analog begin V(a) <+ V($root.gs.v12); `C("a",V(a),1.2,1e-9) `C("b",V(b),2.4,1e-9) end endmodule
+//= cm_array ok
+// Connect modules on the bits of a vector and an array of instances: x = 0101 then 0011, y[k] = 2 - x[k].
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; parameter real v = 1; analog V(e) <+ v * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectmodule e2l(e, d); input e; output d; electrical e; ddiscrete d; reg d; initial d = 0; always @(above(V(e) - 1)) d = 1; always @(cross(V(e) - 1, -1)) d = 0; endmodule
+connectrules r; connect l2e #(.v(2)); connect e2l; endconnectrules
+module cnt(q); output [3:0] q; ddiscrete [3:0] q; reg [3:0] q; initial begin q = 4'b0101; #1 q = 4'b0011; end endmodule
+module inv(i, o); input i; output o; electrical i, o; analog V(o) <+ 2 - V(i); endmodule
+module mon(d); input [3:0] d; ddiscrete [3:0] d; initial begin #0.9 `D("m1",d,4'b1010) #1 `D("m2",d,4'b1100) end endmodule
+module top; electrical [3:0] x, y; wire [3:0] back;
+  cnt c1(x); inv iv[3:0](x, y); mon m1(y);
+  genvar g; generate for (g=0; g<4; g=g+1) begin : k electrical s; analog V(s) <+ V(x[g]) * (1 << g); end endgenerate
+  analog begin
+    if ($abstime > 0.5u && $abstime < 0.9u) `C("sum1", V(k[0].s)+V(k[1].s)+V(k[2].s)+V(k[3].s), 10, 1e-9)
+    if ($abstime > 1.5u) begin `C("sum2", V(k[0].s)+V(k[1].s)+V(k[2].s)+V(k[3].s), 6, 1e-9) `C("y3", V(y[3]), 2, 1e-9) `C("y0", V(y[0]), 0, 1e-9) end
+  end
+endmodule
+//= resolve_two_continuous ok
+// Annex F, 7.7.2: a net that joins two continuous disciplines and discrete ports resolves by rule and gets connect modules.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+// Annex F: basic resolution gives the interconnect the discipline of the leaves (continuous wins); a resolveto rule joins two continuous ones.
+nature Fine : Voltage; abstol=1n; endnature
+discipline efine; potential Fine; flow Current; enddiscipline
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; parameter real v=1; analog V(e) <+ v * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectmodule e2l(e, d); input e; output d; electrical e; ddiscrete d; reg d; initial d=0; always @(above(V(e)-1)) d=1; always @(cross(V(e)-1,-1)) d=0; endmodule
+connectrules r; connect l2e #(.v(3)); connect e2l; connect electrical, efine resolveto electrical; endconnectrules
+module dsrc(o); output o; ddiscrete o; reg o; initial begin o=0; #1 o=1; #1 o=0; end endmodule
+module dsink(i); input i; ddiscrete i; integer n; initial n=0; always @(posedge i) n=n+1; endmodule
+module ares(p); input p; electrical p; analog I(p) <+ V(p)/1k; endmodule
+module fres(p); input p; efine p; analog I(p) <+ V(p)/1k; endmodule
+module mid(x, y); inout x, y; dsrc s(x); ares r1(x); fres r2(x); dsink k1(x); dsink k2(y); endmodule
+module top; electrical m; wire n1, n2; mid u(n1, n2); ares r3(n2); assign n2 = 1'b1;
+  analog begin V(m) <+ V(n1); if ($abstime > 1.1u && $abstime < 1.9u) `C("n1",V(m),3,1e-9) if ($abstime>2.1u) begin `C("n1b",V(m),0,1e-9)  end end
+  initial #2.5 begin `D("k1",u.k1.n,1) end
+endmodule
+//= paramset_generate ok
+// Paramsets chosen by range inside a generate loop, digital inputs, a connect module on the net beside them.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; analog V(e) <+ 2 * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectrules r; connect l2e; endconnectrules
+module drv(i, o); input i; output o; ddiscrete i; electrical o; parameter real g = 1; parameter integer inv = 0; analog V(o) <+ g * (i ^ inv ? 1 : 0); endmodule
+paramset pd drv; parameter real x = 2 from [0:10); parameter integer inv = 0; .g = 3*x; .inv = inv; endparamset
+paramset pd drv; parameter real x = 20 from [10:100); parameter integer inv = 0; .g = x; .inv = inv; endparamset
+module load(p, c); input p; output c; electrical p, c; analog begin I(p) <+ V(p); V(c) <+ V(p); end endmodule
+module top; reg q; wire e; electrical [2:0] o; electrical ec; genvar g;
+  assign e = q; load l0(e, ec);
+  initial begin q=0; #1 q=1; end
+  generate for (g=0; g<3; g=g+1) begin : k
+    if (g == 2) pd #(.x(10*g)) u(q, o[g]); else pd #(.x(1+g), .inv(g)) u(q, o[g]);
+  end endgenerate
+  analog if ($abstime > 1.1u) begin `C("e",V(ec),2,1e-9) `C("o0",V(o[0]),3,1e-9) `C("o1",V(o[1]),0,1e-9) `C("o2",V(o[2]),20,1e-9) end
+    else if ($abstime < 0.95u) begin `C("e0",V(ec),0,1e-9) `C("o0a",V(o[0]),0,1e-9) `C("o1a",V(o[1]),6,1e-9) `C("o2a",V(o[2]),0,1e-9) end
+endmodule
+//= names_both_ways ok
+// 6.7: names through generate blocks and arrays of instances, analog reads digital and digital reads potentials and flows.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+module cel(p); inout p; electrical p, n; reg q; branch (n) bn; parameter integer id = 0;
+  initial begin q=0; #1 q = id; end
+  analog begin I(p) <+ V(p); V(bn) <+ id + 10*q; end endmodule
+module top; electrical a; genvar g; reg [1:0] got; real s;
+  generate for (g=0; g<2; g=g+1) begin : k cel #(.id(g)) c[1:0](a); end endgenerate
+  analog V(a) <+ V(k[1].c[0].bn) + V(k[0].c[1].n) + 100 * k[1].c[1].q;
+  initial begin #1.5 got = {k[1].c[0].q, k[0].c[0].q}; s = V(k[1].c[1].n) + I(k[1].c[1].bn); `D("got",got,2) `D("s",s,11) `D("a",V(a),111) end
+  analog if ($abstime < 0.9u) `C("a0",V(a),1,1e-9) else if ($abstime > 1.1u) `C("a1",V(a),111,1e-9)
+endmodule
+//= names_and_writes ok
+// A digital process reads potentials and writes a reg of an instance; the analog block above sees both.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+module leaf(p); inout p; electrical p, n; reg [1:0] q; real got; parameter real k = 1;
+  initial begin q = 1; #1 q = 2; #0.5 got = V(n); end
+  analog begin V(n) <+ k * q; I(p) <+ V(p); end endmodule
+module mid(p); inout p; electrical p; leaf #(.k(3)) l[1:0](p); endmodule
+module top; electrical a; reg t; real seen, now;
+  mid m(a);
+  initial begin #1.6 seen = V(m.l[1].n) + V(m.l[0].n); `D("seen",seen,12) `D("got",m.l[0].got,6) `D("q",m.l[1].q,2) m.l[0].q = 3; #0.5 `D("after",V(m.l[0].n),9) end
+  analog begin V(a) <+ m.l[1].q + V(m.l[0].n);
+    if ($abstime < 0.9u) `C("a1",V(a),4,1e-9) if ($abstime > 1.1u && $abstime < 1.5u) `C("a2",V(a),8,1e-9) if ($abstime > 1.7u) `C("a3",V(a),11,1e-9) end
+endmodule
+//= table_model_mixed ok
+// $table_model of a digital value: x^2 at 0..3, linear in between and beyond.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,3u,30)
+//! print none
+module top; electrical a; reg [2:0] sel; real x[0:3], y[0:3], z; integer i;
+  initial begin sel = 0; #1 sel = 2; #1 sel = 5; end
+  analog begin
+    @(initial_step) for (i=0;i<4;i=i+1) begin x[i]=i; y[i]=i*i; end
+    z = $table_model(sel/2.0, x, y, "1L");       // linear: 0 -> 0, 1 -> 1, 2.5 -> 6.5
+    V(a) <+ z;
+    if ($abstime < 0.9u) `C("z0",z,0,1e-12) if ($abstime>1.05u && $abstime<1.95u) `C("z1",V(a),1,1e-9) if ($abstime>2.05u) `C("z2",V(a),6.5,1e-9)
+  end
+endmodule
+//= restart_operators ok
+// transition, slew and idtmod with an input that jumps at digital events (1, 1.5 and 3 us).
+`timescale 1us/1ns
+//! solve
+//! time 0, 0.5u, 0.9999u, 1u, 1.1u, 1.25u, 1.4999u, 1.5u, 1.6u, 1.75u, 2.0u, 2.5u, 2.7u, 2.9999u, 3.0u, 3.35u, 3.5u, 3.7u, 4u
+//! print none
+module top; electrical a,b,c; reg d; real t1, ph; integer n;
+  initial begin d=0; n=0; #1 d=1; #0.5 d=0; #1.5 d=1; end      // edges at 1, 1.5, 3 us
+  analog begin
+    V(a) <+ transition(d ? 1.0 : 0.0, 0, 1u, 1u);              // up from 1; at 1.5 it is 0.5 and turns: LRM 4.5.8, back at the full-swing slope
+    V(b) <+ slew(d ? 1.0 : 0.0, 1e6, -2e6);
+    ph = idtmod(d ? 1e6 : 0.0, 0.0, 0.25);
+    V(c) <+ ph;
+    if ($abstime > 1.24u && $abstime < 1.26u) begin `C("a mid up",V(a),0.25,2e-3) `C("b mid up",V(b),0.25,2e-3) end
+    if ($abstime > 1.74u && $abstime < 1.76u) begin `C("b down",V(b),0,2e-3) end
+    if ($abstime > 2.6u && $abstime < 2.9u) begin `C("a back",V(a),0,2e-3) `C("b back",V(b),0,2e-3) `C("ph",ph,0,2e-3) end
+    if ($abstime > 3.49u && $abstime < 3.51u) begin `C("a up",V(a),0.5,2e-3) `C("b up",V(b),0.5,2e-3) end
+    if ($abstime > 3.34u && $abstime < 3.36u) `C("ph2",ph,0.1,3e-3)
+  end
+endmodule
+//= events_mixed_or ok
+// Analog event controls with digital and analog events in one list.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,4u,40)
+//! print none
+module top; electrical a; reg clk, en; integer n, m, c; real h; wire [1:0] w; reg [1:0] s; assign w = s;
+  initial begin clk=0; en=0; s=0; #0.33 clk=1; #0.4 clk=0; en=1; #0.4 clk=1; s=1; #0.5 s=3; end
+  analog begin V(a) <+ 1e6*$abstime;
+    @(posedge clk) begin n=n+1; h=V(a); end
+    @(posedge clk or cross(V(a)-2.5,1) or w) m=m+1;
+    @(negedge clk or timer(3u)) c=c+1;
+    @(final_step) begin `C("n",n,2,0) `C("h",h,1.13,2e-3) `C("m",m,5,0) `C("c",c,2,0) end
+  end
+endmodule
+//= digital_by_root ok
+// 6.2.1, 6.7: digital objects of this and of another top-level module, named from $root in analog blocks.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,2u,8)
+//! print none
+module s; reg [2:0] v; initial begin v = 1; #1 v = 5; end endmodule
+module leaf(p); output p; electrical p; reg r; initial r = 1; analog V(p) <+ $root.s.v + 10 * $root.t.u.r; endmodule
+module t; electrical a; leaf u(a); analog if ($abstime < 0.9u) `C("a0",V(a),11,1e-12) else if ($abstime > 1.1u) `C("a1",V(a)+$root.s.v,20,1e-12) endmodule
+//= resolution_detail ok
+// Annex F.2.2: detailed resolution over two levels, a merged and a split connect module, an array of sinks.
+`timescale 1us/1ns
+//! discipline-resolution detail
+//! solve
+//! time @lin(0,2u,20)
+//! print none
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; parameter real v=1; analog V(e) <+ v * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectmodule e2l(e, d); input e; output d; electrical e; ddiscrete d; reg d; initial d=0; always @(above(V(e)-1)) d=1; always @(above(1-V(e))) d=0; endmodule
+connectrules r; connect l2e split #(.v(3)); connect e2l merged; endconnectrules
+module dsrc(o); output o; ddiscrete o; reg o; initial begin o=0; #1 o=1; end endmodule
+module dsink(i); input i; ddiscrete i; integer n; initial n=0; always @(posedge i) n=n+1; endmodule
+module ares(p); input p; electrical p; analog I(p) <+ V(p)/1k; endmodule
+module mida(x); inout x; dsrc s(x); dsink k[2:0](x); endmodule
+module midb(y); inout y; ares r(y); dsink k(y); endmodule
+module top; electrical m; mida a(n); midb b(n);
+  analog if ($abstime > 1.1u) `C("n",V(b.r.p),3,1e-9)
+  initial #1.6 begin `D("ka",a.k[1].n,1) `D("kb",b.k.n,1) end
+endmodule

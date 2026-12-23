@@ -426,8 +426,8 @@ struct Lowering {
     internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
-    auto scanned = [&](bool conditions, bool& any) {
-      ReadBeforeAssigned scan(arena, h, pool, conditions);
+    auto scanned = [&](auto conditions, bool& any) {
+      ReadBeforeAssigned<conditions()> scan(arena, h, pool);
       const VarSet assigned = scan.empty();
       for (const HProcess& p : h.processes)
         if (p.kind == ProcessKind::Analog) scan.scan(p.body, assigned);
@@ -435,8 +435,8 @@ struct Lowering {
       return scan.found();
     };
     bool any = false;
-    VarSet persistent = scanned(false, any);
-    if (any) persistent = scanned(true, any);
+    VarSet persistent = scanned(std::false_type(), any);
+    if (any) persistent = scanned(std::true_type(), any);
     bool loops = false;   // what a loop assigns is only looked for where there is one
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
@@ -1187,7 +1187,7 @@ struct Lowering {
           b.effect(AOp::ContribIndirect, h.a(target), h.b(target), value, origin);
           break;
         }
-        if (h.op(target) == HOp::Flow && onlyNoise(HExprId(bb))) {
+        if (!potentialFlows.on.empty() && h.op(target) == HOp::Flow && onlyNoise(HExprId(bb))) {
           if (uint32_t key = noiseBeside(target, sign); key != kNone32) {
             if (sign < 0) value = b.value(AOp::Neg, Type::Real, value, kNone32, kNone32, origin);
             b.effect(AOp::ContribKeyed, key, 1u, value, origin);

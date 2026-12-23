@@ -27,12 +27,16 @@ struct VarSet {
   void insert(uint32_t v) { words[v >> 6] |= uint64_t(1) << (v & 63); }
 };
 
+// `conditions_` false: only "assigned on every path" counts; quick, and mostly enough.
+template <bool conditions_>
 class ReadBeforeAssigned {
  public:
-  // `conditions` false: only "assigned on every path" counts; quick, and mostly enough.
-  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool, bool conditions)
-      : arena_(arena), h_(h), conditions_(conditions), pool_(pool), words_((h.vars.size() + 63) / 64), found_(empty()), path_(arena), entries_(arena), literals_(arena), version_(arena, h.vars.size(), 0),
-        newest_(arena, h.vars.size(), kNone32) {}
+  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool)
+      : arena_(arena), h_(h), pool_(pool), words_((h.vars.size() + 63) / 64), found_(empty()), path_(arena), entries_(arena), literals_(arena), version_(arena), newest_(arena) {
+    if constexpr (!conditions_) return;
+    version_.assign(h.vars.size(), 0);
+    newest_.assign(h.vars.size(), kNone32);
+  }
 
   // Scans the statements of one analog block; `assigned` goes from block to block.
   void scan(HStmtId s, VarSet assigned) { statement(s, assigned); }
@@ -153,8 +157,11 @@ class ReadBeforeAssigned {
 
   // ---- assignments ----------------------------------------------------------------------------
   void assign(uint32_t var, VarSet assigned) {
-    ++version_[var];
+    touch(var);
     assigned.insert(var);
+  }
+  void touch(uint32_t var) {   // a literal on it is another one from here on
+    if constexpr (conditions_) ++version_[var];
   }
   void remember(uint32_t var, const Literal* first, uint32_t count) {
     if (count > kMost) return;
@@ -168,6 +175,7 @@ class ReadBeforeAssigned {
   }
   bool assignedHere(uint32_t var, VarSet assigned) const {
     if (assigned.has(var)) return true;
+    if constexpr (!conditions_) return false;
     Literal open[kPerRead];   // what a conjunction still asks for, where that is one literal
     uint32_t numOpen = 0, looked = 0;
     for (uint32_t k = newest_[var]; k != kNone32 && looked < kPerRead; k = entries_[k].older, ++looked) {
@@ -187,7 +195,13 @@ class ReadBeforeAssigned {
 
   void reads(HExprId e, VarSet assigned, bool always) {
     if (!e.valid()) return;
+    if constexpr (!conditions_)   // the leaves without a call
+      if (h_.op(e) == HOp::VarRef) {
+        if (!assigned.has(h_.a(e))) found_.insert(h_.a(e));
+        return;
+      }
     const HOp op = h_.op(e);
+    if (op == HOp::Const || op == HOp::ParamRef || op == HOp::Potential || op == HOp::IntImm) return;
     switch (info(op).shape) {
       case HShape::Leaf:
         if (op == HOp::VarRef && !assignedHere(h_.a(e), assigned)) found_.insert(h_.a(e));
@@ -218,13 +232,13 @@ class ReadBeforeAssigned {
           each([&](PortDir dir, HExprId a) {
             if (dir == PortDir::Input || !a.valid() || h_.op(a) != HOp::VarRef) return;
             if (always) assign(h_.a(a), assigned);
-            else ++version_[h_.a(a)];
+            else touch(h_.a(a));
           });
         } else if (op == HOp::Call) {
           for (uint32_t i = 0; i < h_.extra[x]; ++i) {
             const HExprId a(h_.extra[x + 1 + i]);
             reads(a, assigned, always);
-            if (a.valid() && h_.op(a) == HOp::VarRef && info(static_cast<Builtin>(h_.a(e))).cls == BuiltinClass::Impure) ++version_[h_.a(a)];   // it may write into it
+            if (a.valid() && h_.op(a) == HOp::VarRef && info(static_cast<Builtin>(h_.a(e))).cls == BuiltinClass::Impure) touch(h_.a(a));   // it may write into it
           }
         } else if (op == HOp::VarIndex) {
           reads(HExprId(x), assigned, always);
@@ -237,7 +251,7 @@ class ReadBeforeAssigned {
   }
   template <class Body>
   void under(HExprId condition, bool truth, Body&& body) {
-    if (!conditions_) return body();
+    if constexpr (!conditions_) return body();
     const uint32_t mark = path_.size();
     if (!literals(condition, truth, path_)) path_.resize(mark);
     body();
@@ -278,7 +292,7 @@ class ReadBeforeAssigned {
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
         VarSet arms[2] = {copy(assigned), copy(assigned)};
-        if (!conditions_) {
+        if constexpr (!conditions_) {
           statement(HStmtId(b), arms[0]);
           if (c != kNone32) statement(HStmtId(c), arms[1]);
           for (size_t w = 0; w < words_; ++w) assigned.words[w] = arms[0].words[w] & arms[1].words[w];
@@ -324,12 +338,11 @@ class ReadBeforeAssigned {
   void skippable(HStmtId body, VarSet assigned) {
     const uint32_t entries = entries_.size();
     statement(body, copy(assigned));
-    forget(entries);
+    if constexpr (conditions_) forget(entries);
   }
 
   Arena& arena_;
   const HModule& h_;
-  bool conditions_;
   const InternPool& pool_;
   size_t words_;
   VarSet found_;

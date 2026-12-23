@@ -5,8 +5,8 @@
 // error with --strict-lrm.
 `define NOT_GIVEN -1.0e21
 module m;
-  parameter real t = -`NOT_GIVEN;     //[lenient]~ WARN VA0208
-                                      //[strict]~^ ERROR VA0208
+  parameter real t = -`NOT_GIVEN;     //[lenient]~^^ WARN VA0208
+                                      //[strict]~^^^ ERROR VA0208
   parameter real u = - -2.0;          //[lenient]~ WARN VA0208
                                       //[strict]~^ ERROR VA0208
   parameter integer k = ~ -2;         //~ ERROR VA0202

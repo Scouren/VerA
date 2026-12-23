@@ -1,5 +1,6 @@
+//@ check: filecheck
 //@ dump: amir
-//@ stage: lower
+//@ args: --passes=none
 // A variable assigned and read under the same condition in different statements keeps no
 // value from point to point: no memory. `k` is read where it was not assigned: memory.
 `include "disciplines.vams"
@@ -24,3 +25,10 @@ module guarded_variables(a, b);
     if (mode == 1) I(a, b) <+ k;
   end
 endmodule
+// CHECK: b0:
+// CHECK-NOT: load $g
+// CHECK: load $k
+// CHECK-NOT: load $
+// CHECK: store $k
+// CHECK-NOT: store $
+// CHECK: ret

@@ -1,17 +1,16 @@
 //@ check: osdi
 //@ revisions: source inductor memory describe transcript
-//@[source] eval: a=0.7 b=0.2 c=0.1 I(a,b)=2e-3 I(c)=-1e-3 ddt0=0.5
-//@[inductor] eval: a=0.3 b=-0.4 c=0.9 I(a,b)=-4e-3 I(c)=2e-4 ddt0=-3 vdc=1.1 inst.$mfactor=3
+//@[source] eval: a=0.7 b=0.2 c=0.1 I(a,b)=2e-3 I(c)=-1e-3
+//@[inductor] eval: a=0.3 b=-0.4 c=0.9 I(a,b)=-4e-3 I(c)=2e-4 vdc=1.1 inst.$mfactor=3
 //@[memory] eval: a=1.2 b=0.2 c=0.4 I(a,b)=1e-3
 //@[describe] run: --describe
-//@[transcript] run: a=0.7 b=0.2 c=0.1 I(a,b)=2e-3 I(c)=-1e-3 ddt0=0.5
+//@[transcript] run: a=0.7 b=0.2 c=0.1 I(a,b)=2e-3 I(c)=-1e-3
 // Branch flows as OSDI nodes (is_flow, units A, residual units V): a potential source
 // with a series resistance and an inductance (`V(a, b) <+ vdc + rs * I(a, b) + l *
 // ddt(I(a, b))`) and a probe that reads the current of a short circuit (`I(c)` with no
 // contribution to it). Such a module has no node form in the plan; the CFG kernels give
-// it one: nodes a, b, c, then the flows I(a,b) and I(c), then the implicit unknown ddt0
-// (the derivative of I(a,b), with its row  d/dt I(a,b) - ddt0 = 0). A variable that keeps
-// its value (`held`) is an OSDI state. What the OSDI host loads is compared with the node
+// it one: nodes a, b, c, then the flows I(a,b) and I(c); the ddt is a charge of I(a,b)'s row.
+// A variable that keeps its value (`held`) stays in the instance. What the OSDI host loads is compared with the node
 // form of a shared library of the same file (which `check: backend` compares with the
 // interpreter); `describe` pins the tables, `transcript` the numbers.
 `include "disciplines.vams"

@@ -968,8 +968,9 @@ class Analyzer {
   }
 
   HExprId toReal(HExprId e) {
+    if (m_.type(e) == Type::Real) return e;
     e = literalAsInt(e);
-    if (m_.type(e) == Type::Real || isError(e)) return e;
+    if (isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
     if (m_.type(e) == Type::Long) return longToReal(e);
     return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
@@ -2258,6 +2259,7 @@ class Analyzer {
     if (op == HOp::LogAnd || op == HOp::LogOr)
       if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
     HExprId r = expr(ast_.rhsNode(n), rc);
+    if (op <= HOp::Div && m_.type(l) == Type::Real && m_.type(r) == Type::Real) return add(op, Type::Real, l.v, r.v, n);   // + - * / of two reals: most operations
     if (isError(l) || isError(r)) return errorExpr(n);
     // A string literal next to a number, or two literals, are integers; a literal next to
     // a string expression is a string.

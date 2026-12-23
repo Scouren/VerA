@@ -83,6 +83,8 @@ std::string usageText() {
       "  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural\n"
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
       "  --osdi-version=<v>     0.4 (default: ngspice 44 and later, VACASK), 0.3 (ngspice 43, SPICE OPUS) or 0.5\n"
+      "  --osdi-absdelay=<m>    history (default: exact in time, its input undelayed in ac) | pade[:<n>] (a rational\n"
+      "                         filter of order n, 1 to 10, default 4, in every analysis) for a delay the card decides\n"
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)\n"
@@ -283,6 +285,11 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--osdi-calc", v)) {
       if (v != "flags" && v != "all") return std::unexpected("unknown --osdi-calc mode `" + v + "` (expected flags or all)");
       o.codegen.osdiCalcAll = v == "all";
+    } else if (value(nullptr, "--osdi-absdelay", v)) {
+      if (v == "history") o.codegen.osdiPade = 0;
+      else if (v == "pade") o.codegen.osdiPade = 4;
+      else if (v.starts_with("pade:") && (v.size() == 6 ? v[5] >= '1' && v[5] <= '9' : v == "pade:10")) o.codegen.osdiPade = v.size() == 6 ? v[5] - '0' : 10;
+      else return std::unexpected("unknown --osdi-absdelay `" + v + "` (expected history, pade or pade:<1 to 10>)");
     } else if (value(nullptr, "--osdi-version", v)) {
       if (v != "0.3" && v != "0.4" && v != "0.5") return std::unexpected("unknown --osdi-version `" + v + "` (expected 0.3, 0.4 or 0.5)");
       o.codegen.osdiVersion = v[2] - '0';

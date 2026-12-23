@@ -7,10 +7,12 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -274,6 +276,97 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
 }
 
 // What the published compact models and ngspice 47 need of a library, on small models of ours.
+// The ac analysis of a simulator: (G + j omega C) x = b at the operating point, with V(in) = 1 imposed and
+// every other unknown solved for, against the closed form of the transfer function.
+TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
+  using cplx = std::complex<double>;
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-ac-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  constexpr double w0 = 6.283185307179586e6;
+  const auto root = [](cplx s, cplx r) { return 1.0 - s / r; };
+  struct Case {
+    const char *name, *call;
+    std::vector<std::string> options;
+    std::function<cplx(cplx)> h;
+    double dc;   // the gain of the operating point
+  };
+  const cplx j(0.0, 1.0);
+  const auto pade = [](int n, cplx x) {
+    cplx up = 0.0, down = 0.0, term = 1.0;
+    for (int k = 0; k <= n; ++k) up += term * (k % 2 ? -1.0 : 1.0), down += term, term *= x * (double(n - k) / (double(2 * n - k) * double(k + 1)));
+    return up / down;
+  };
+  const Case cases[] = {
+      {"lnd", "laplace_nd(V(in), '{1.0}, '{1.0, 1.0 / (0.7 * w0), 1.0 / (w0 * w0)})", {}, [&](cplx s) { return 1.0 / (1.0 + s / (0.7 * w0) + s * s / (w0 * w0)); }, 1.0},
+      {"lzp", "laplace_zp(V(in), '{-w0 / 10, 0}, '{-w0, w0, -w0, -w0, -3 * w0, 0})", {},
+       [&](cplx s) { return root(s, -w0 / 10) / (root(s, w0 * (-1.0 + j)) * root(s, w0 * (-1.0 - j)) * root(s, -3 * w0)); }, 1.0},
+      {"lpole", "laplace_np(V(in), '{w0}, '{0, 0, -10 * w0, 0})", {}, [&](cplx s) { return w0 / (s * root(s, -10 * w0)); }, 0.0},
+      {"lzero", "laplace_zd(V(in), '{0, 0, -w0, 0}, '{1.0, 2.0 / w0, 3.0 / (w0 * w0), 1.0 / (w0 * w0 * w0)}) / w0", {},
+       [&](cplx s) { return s / w0 * root(s, -w0) / (1.0 + 2.0 * s / w0 + 3.0 * s * s / (w0 * w0) + s * s * s / (w0 * w0 * w0)); }, 0.0},
+      {"limproper", "laplace_nd(V(in), '{1.0, 2.0 / w0, 1.0 / (w0 * w0)}, '{1.0, 0.1 / w0})", {}, [&](cplx s) { return root(s, -w0) * root(s, -w0) / (1.0 + 0.1 * s / w0); }, 1.0},
+      {"lcommon", "laplace_nd(V(in), '{0.0, 2.0 / w0}, '{0.0, 1.0 / w0, 1.0 / (w0 * w0)})", {}, [&](cplx s) { return 2.0 / (1.0 + s / w0); }, 2.0},
+      {"ltop", "laplace_nd(V(in), '{3.0}, '{1.5, 1.5 / w0, off})", {}, [&](cplx s) { return 2.0 / (1.0 + s / w0); }, 2.0},   // the last coefficient is 0 on this card
+      {"lgain", "laplace_nd(V(in), '{3.0}, '{1.5})", {}, [&](cplx) { return cplx(2.0); }, 2.0},
+      {"pade4", "absdelay(V(in), 1.0 / w0)", {"--osdi-absdelay=pade"}, [&](cplx s) { return pade(4, s / w0); }, 1.0},
+      {"pade7", "absdelay(V(in), 1.0 / w0)", {"--osdi-absdelay=pade:7", "-Wno-osdi-ac"}, [&](cplx s) { return pade(7, s / w0); }, 1.0},
+  };
+  std::vector<Host> hosts;
+  hosts.reserve(std::size(cases));
+  for (const Case& c : cases) {
+    Host& h = hosts.emplace_back();
+    if (!load(h, dir, c.name, std::format("module {}(in, out); inout in, out; electrical in, out; parameter real w0 = 6.283185307179586e6; parameter real off = 0.0;\n"
+                                          "  analog I(out) <+ V(out) - {}; endmodule\n", c.name, c.call), c.options) || !setUp(h, 1.0, 300.15, true)) {
+      CHECK(false);
+      continue;
+    }
+    const uint32_t n = h.d->num_nodes, *map = reinterpret_cast<uint32_t*>(at(h.inst, h.d->node_mapping_offset));
+    uint32_t in = UINT32_MAX, out = UINT32_MAX;
+    for (uint32_t k = 0; k < n; ++k) {
+      if (std::string_view(h.d->nodes[k].name) == "in") in = map[k];
+      if (std::string_view(h.d->nodes[k].name) == "out") out = map[k];
+    }
+    std::vector<uint32_t> others;
+    for (uint32_t k = 0; k < n; ++k)
+      if (map[k] != 0 && map[k] != in && std::ranges::find(others, map[k]) == others.end()) others.push_back(map[k]);
+    const size_t m = others.size();
+    auto gain = [&](uint32_t flags, double omega) -> cplx {
+      OsdiSimInfo info{};
+      info.paras = paras(), info.flags = flags | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL;
+      info.prev_solve = h.solution.data(), info.prev_state = info.next_state = h.next.data();
+      h.d->eval(nullptr, h.inst.data(), h.model.data(), &info);
+      std::ranges::fill(h.G, 0.0), std::ranges::fill(h.C, 0.0);
+      h.d->load_jacobian_resist(h.inst.data(), h.model.data()), h.d->load_jacobian_react(h.inst.data(), h.model.data(), 1.0);
+      auto y = [&](uint32_t row, uint32_t col) { return cplx(h.G[size_t(row) * (n + 1) + col], omega * h.C[size_t(row) * (n + 1) + col]); };
+      std::vector<cplx> a(m * (m + 1));
+      for (size_t r = 0; r < m; ++r) {
+        for (size_t k = 0; k < m; ++k) a[r * (m + 1) + k] = y(others[r], others[k]);
+        a[r * (m + 1) + m] = -y(others[r], in);
+      }
+      for (size_t k = 0; k < m; ++k) {   // Gauss-Jordan with partial pivoting
+        size_t best = k;
+        for (size_t r = k + 1; r < m; ++r)
+          if (std::abs(a[r * (m + 1) + k]) > std::abs(a[best * (m + 1) + k])) best = r;
+        for (size_t e = 0; e <= m; ++e) std::swap(a[k * (m + 1) + e], a[best * (m + 1) + e]);
+        const cplx pivot = a[k * (m + 1) + k];
+        for (size_t e = 0; e <= m; ++e) a[k * (m + 1) + e] /= pivot;
+        for (size_t r = 0; r < m; ++r) {
+          const cplx f = r == k ? cplx(0.0) : a[r * (m + 1) + k];
+          for (size_t e = 0; e <= m && f != cplx(0.0); ++e) a[r * (m + 1) + e] -= f * a[k * (m + 1) + e];
+        }
+      }
+      return a[size_t(std::ranges::find(others, out) - others.begin()) * (m + 1) + m];
+    };
+    auto near = [&](cplx got, cplx want, double omega) {
+      const bool ok = std::abs(got - want) <= 1e-10 * std::max(std::abs(want), 1e-3);
+      if (!ok) std::fprintf(stderr, "    %s at w0 * %g: %g %+g j, expected %g %+g j\n", c.name, omega / w0, got.real(), got.imag(), want.real(), want.imag());
+      return ok;
+    };
+    CHECK(near(gain(ANALYSIS_DC | ANALYSIS_STATIC, 0.0), c.dc, 0.0));
+    for (double ratio : {1e-3, 0.3, 1.0, 3.0, 100.0}) CHECK(near(gain(ANALYSIS_AC, ratio * w0), c.h(j * ratio * w0), ratio * w0));
+  }
+  fs::remove_all(dir);
+}
+
 TEST(an_osdi_library_has_what_the_published_models_need) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-models-" + std::to_string(getpid()));
   fs::create_directories(dir);

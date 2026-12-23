@@ -256,8 +256,9 @@ class Gen:
             elif k == 4:
                 w = self.pick([4, 5, 8])
                 y, z = self.name("c"), self.name("z")
+                arg = lambda: self.expr(1, sigs) if self.disable else self.sized(w, 0, sigs)   # noqa: E731
                 o += [f"wire [{w - 1}:0] {c}; wire [{w}:0] {z};",
-                      f"{leaf} #(.W({w}){self.pick(['', ', .K(-5)'])}) {y} (.clk(clk), .a({self.expr(1, sigs)}), .b({self.expr(1, sigs)}), .y({c}), .z({z}));"]
+                      f"{leaf} #(.W({w}){self.pick(['', ', .K(-5)'])}) {y} (.clk(clk), .a({arg()}), .b({arg()}), .y({c}), .z({z}));"]
                 sigs.append((z, w + 1, False, "wire"))
                 s = False
             else:
@@ -317,7 +318,8 @@ class Gen:
 def design(seed, yosys=False):
     """`yosys`: only what its Verilog front end takes and can be proven (no `disable`, no
     exponent that is a signal, no concatenated targets, no `-:` targets that may begin below
-    the vector: it loses the bits that are inside)."""
+    the vector (it loses the bits that are inside), no expression on a port that the port's
+    size would widen (it does not: IEEE 1364-2005 12.3.9.1 makes it an assignment)."""
     g = Gen(seed)
     g.disable = not yosys
     return g.make("dut")

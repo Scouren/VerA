@@ -78,6 +78,11 @@ struct DesignGen {
   bool hasAttribute(uint32_t node, std::string_view name) const;
   const std::string& source(uint32_t node);              // `file.v:12.3-12.20`
   uint32_t counter = 0;                                  // of the names of cells
+  // The state of a process by declaration (ModuleGen::cur): one table for all modules, left
+  // empty by each process.
+  std::vector<Sig> cur;
+  std::vector<uint32_t> stampOf, slotOf;
+  uint32_t stamp = 0;
   void parameterValue(const elab::Param& p, std::string& out) const;   // as Yosys puts it into a derived name
 
  private:
@@ -91,7 +96,7 @@ struct DesignGen {
 // ---- one module -------------------------------------------------------------------------------
 class ModuleGen {
  public:
-  ModuleGen(DesignGen& d, uint32_t module) : D(d), sim(d.sim), self(module), M(d.modules[module].scope) {}
+  ModuleGen(DesignGen& d, uint32_t module) : D(d), sim(d.sim), self(module), M(d.modules[module].scope), cur(d.cur), stampOf(d.stampOf), slotOf(d.slotOf), stamp(d.stamp) {}
   void run(std::string& out);
 
  private:
@@ -188,15 +193,15 @@ class ModuleGen {
   // memory writes have three keys of their own each (enable, address, data) past the declarations.
   enum class Mode : uint8_t { Expression, Level, Clocked, Initial } mode = Mode::Expression;
   uint32_t processId = 0;
-  std::vector<Sig> cur;                              // width 0: as at the start of the process
+  std::vector<Sig>& cur;                             // width 0: as at the start of the process
   struct Undo {
     uint32_t key;
     Sig old;
   };
   std::vector<Undo> log;
   using Delta = std::vector<std::pair<uint32_t, Sig>>;
-  std::vector<uint32_t> stampOf, slotOf;
-  uint32_t stamp = 0;
+  std::vector<uint32_t>&stampOf, &slotOf;
+  uint32_t& stamp;
   std::unordered_set<uint32_t> mixed;                // assigned with both `=` and `<=` in this process
   std::unordered_map<uint32_t, uint32_t> pendingWire;   // of those: "no `<=` so far"
   Sig base(uint32_t key);

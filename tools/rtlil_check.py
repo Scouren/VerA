@@ -56,7 +56,7 @@ def controls(flat, top_ports):
             for c in conns.get(port, ()):
                 if c[0] is not None:
                     driver.setdefault(c[0], []).append(conns)
-    inputs = {w: n for n, (w, d, _) in flat.ports.items() if d == "input"}
+    inputs = {w: n for n, (w, d, _) in flat.ports.items() if d != "output"}
     found = {}
 
     def walk(sig, off, seen, direct):
@@ -90,7 +90,7 @@ def stimulus(flat, seed, steps, exclusive=False):
     asynchronous control at a time, and nothing but clocks moves while it is active."""
     r = random.Random(seed)
     ctl = controls(flat, None)
-    ins = {n: w for n, (_, d, w) in flat.ports.items() if d == "input"}
+    ins = {n: w for n, (_, d, w) in flat.ports.items() if d != "output"}
     data = {n: [b for b in range(w) if (n, b) not in ctl] for n, w in ins.items()}
     now = {n: 0 for n in ins}
 
@@ -170,14 +170,19 @@ def ident(name):
 def testbench(flat, top, steps, names):
     """The same steps as Verilog; prints the named signals after each."""
     out = ["module rtlil_tb;"]
-    conns = []
+    conns, late = [], []
     for i, (n, (_, d, w)) in enumerate(flat.ports.items()):
         # The first values by declaration: no process waits for an edge yet when x becomes 0.
-        out.append(f"  reg [{w - 1}:0] p{i} = {w}'h{steps[0][n]:x};" if d == "input" else f"  wire [{w - 1}:0] p{i};")
-        conns.append(f".{ident(n)}(p{i})")
+        out.append(f"  reg [{w - 1}:0] p{i} = {w}'h{steps[0][n]:x};" if d != "output" else f"  wire [{w - 1}:0] p{i};")
+        if d == "inout":
+            out.append(f"  wire [{w - 1}:0] w{i};")
+            late.append(f"  assign w{i} = p{list(flat.ports).index(n + '$on')} ? p{i} : {w}'bz;")
+        if not n.endswith("$on"):
+            conns.append(f".{ident(n)}({'w' if d == 'inout' else 'p'}{i})")
     ports = {n: i for i, n in enumerate(flat.ports)}
+    out += late
     out.append(f"  {ident(top)} dut ({', '.join(conns)});")
-    show = f'$display("{" ".join(["%b"] * len(names))}"' + "".join(", " + (f"p{ports[chr(92) + n]}" if chr(92) + n in ports else f"dut.{n}") for n in names) + ");"
+    show = f'$display("{" ".join(["%b"] * len(names))}"' + "".join(", " + (f"{'w' if flat.ports[chr(92) + n][1] == 'inout' else 'p'}{ports[chr(92) + n]}" if chr(92) + n in ports else "dut." + re.sub(r"[A-Za-z_]\w*", lambda m: "\\" + m.group() + " ", n)) for n in names) + ");"
     out += ["  task show; " + show + " endtask", "  initial begin"]
     last = steps[0]
     for s in steps:
@@ -203,8 +208,6 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
     top = design.top()
     source_top = design.modules[top].attrs.get("\\hdlname", top)
     flat = M.Flat(design, top)
-    if any(d == "inout" for _, d, _ in flat.ports.values()):
-        raise Problem("inout ports of the top module are not driven here")
     four = M.Sim(flat, four=True)
     loops = M.bit_loops(four.loops)
     if loops:
@@ -231,6 +234,8 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
         for kind, s in sims:
             s.step({n[1:]: v for n, v in step.items()})
             if kind != "four-state" and i < warm:
+                continue
+            if i < 2:   # an `always @*` has not run where nothing it reads has changed yet
                 continue
             for n, want in zip(names, row):
                 v, x = s.read(n)

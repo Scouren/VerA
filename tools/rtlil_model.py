@@ -451,6 +451,11 @@ class Flat:
         self.build(design, design.modules[top], "", {})
         for w in design.modules[top].ports():
             self.ports[w.name] = (self.names[w.name][0][0], w.dir, w.width)
+            if w.dir == "inout":   # what is outside drives it, too: two more inputs, `p` and `p$on`
+                value, on = self.new(w.width), self.new(1)
+                self.ports[w.name] = (value, "inout", w.width)
+                self.ports[w.name + "$on"] = (on, "input", 1)
+                self.cells.append(("$tribuf", "outside", {"WIDTH": w.width}, {"A": [(value, 0, w.width)], "EN": [(on, 0, 1)], "Y": self.names[w.name]}))
 
     def new(self, w):
         self.width.append(w)
@@ -463,7 +468,7 @@ class Flat:
             if sig is None:
                 sig = [(self.new(w.width), 0, w.width)]
             where[w.name] = sig
-            self.names[path + w.name] = sig
+            self.names["\\" + path + w.name[1:] if w.name[0] == "\\" else path + w.name] = sig
             if "\\init" in w.attrs:
                 v = w.attrs["\\init"]
                 self.init_bits(sig, v if isinstance(v, str) else format(v, "032b")[::-1])
@@ -494,7 +499,7 @@ class Flat:
                 else:
                     self.cells.append((c.type, path + c.name, p, conns))
                 continue
-            self.build(design, child, path + c.name + ".", {k: get(s) for k, s in c.conns.items()})
+            self.build(design, child, path + c.name.lstrip("\\") + ".", {k: get(s) for k, s in c.conns.items()})
 
     def init_bits(self, sig, bits):
         pos = 0

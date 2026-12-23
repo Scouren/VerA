@@ -95,6 +95,8 @@ def plain(text):
         names[n] = names.get(parent, "") + tail
     text = re.sub(r"\b(\d+)'([01xz])(?=\s|$)", lambda k: f"{k.group(1)}'{k.group(2) * int(k.group(1))}", text)   # 7'x
     m = re.search(r"^metadata\n.*?^end\n", text, re.M | re.S)
+    text = re.sub(r"^(?: *attribute .*\n)* *cell \$scopeinfo .*\n(?:.*\n)*? *end\n", "", text, flags=re.M)   # names of what was flattened
+    m = re.search(r"^metadata\n.*?^end\n", text, re.M | re.S)
     return re.sub(r"\$pub@(\d+)", lambda k: "\\" + names[k.group(1)], text[:m.start()] + text[m.end():])
 
 

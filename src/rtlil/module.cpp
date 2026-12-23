@@ -127,6 +127,7 @@ void ModuleGen::resolve(uint32_t obj) {
   if (o.kind == ObjKind::Net && o.dir == PortDir::Input && directPort.count(obj))
     for (uint32_t d : x.drivers) return refuse(drivers_[d].node, "a module that drives its own input `" + nameOf(obj) + "`");
   if (o.net == NetType::Supply0 || o.net == NetType::Supply1) {
+    if (o.dir == PortDir::Input) return;
     connects.push_back({home(obj), net.filled(total, o.net == NetType::Supply0 ? '0' : '1'), obj});
     return;
   }
@@ -188,8 +189,12 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
     if (reported.insert((uint64_t(obj) << 32) | 0xD1u).second) {
       failed = true;
       auto b = sim.err(DiagId::SynthRefused, drivers_[ds.back()].node);
-      b.arg("`" + nameOf(obj) + "`, which has " + std::to_string(ds.size()) + " drivers,").arg(std::string(why));
-      b.secondary(sim.span(drivers_[ds[0]].node), "driven here, too");
+      if (ds.size() == 1) {
+        b.arg("`" + nameOf(obj) + "`, a pulled net that an instance may let go,").arg("");
+      } else {
+        b.arg("`" + nameOf(obj) + "`, which has " + std::to_string(ds.size()) + " drivers,").arg(std::string(why));
+        b.secondary(sim.span(drivers_[ds[0]].node), "driven here, too");
+      }
     }
   };
   if (o.kind != ObjKind::Net && ds.size() > 1) return many(": a variable is assigned by one process");
@@ -231,7 +236,7 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   }
   net.node = drivers_[ds[0]].node;
   if (type == NetType::Wand || type == NetType::Triand || type == NetType::Wor || type == NetType::Trior) {
-    if (wired) return many(": a wired net takes drivers of this module");   // instance outputs come through a wire of their own
+    if (wired || (directPort.count(obj) && o.dir == PortDir::Inout)) return many(": a wired net takes drivers of its own module only");   // instance outputs come through a wire of their own
     const bool isAnd = type == NetType::Wand || type == NetType::Triand;
     Sig r = net.filled(width, isAnd ? '1' : '0');
     for (const Source& s : sources) r = net.bitwise(isAnd ? Op::And : Op::Or, r, isAnd ? net.bitwise(Op::Or, s.val, net.bitNot(s.en)) : net.bitwise(Op::And, s.val, s.en));
@@ -1026,12 +1031,12 @@ void ModuleGen::build() {
   objIndex.clear(), objs.clear(), drivers_.clear(), connects.clear(), instances.clear();
   stmts.assign(1, Stmt{}), list.clear(), texts.clear(), routineBody.clear();
   memInit.clear(), memPorts.clear(), memVariable.clear(), initVal.clear(), clockedReads.clear();
-  cur.assign(sim.objects.size() * 2, Sig{});
-  stampOf.assign(cur.size(), 0), slotOf.assign(cur.size(), 0);
-  stamp = 0;
-  log.clear();
   restart = failed = false;
   processId = 0;
+  if (cur.size() < sim.objects.size() * 2) {
+    cur.resize(sim.objects.size() * 2);
+    stampOf.resize(cur.size(), 0), slotOf.resize(cur.size(), 0);
+  }
   resetState();
   ports();
   // Initial values first: a process may read what they leave in a memory that is never written.

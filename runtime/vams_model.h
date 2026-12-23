@@ -105,8 +105,8 @@
  * copy its bytes into the columns.
  *
  * A module can have both parts (Verilog-AMS); a count of zero means the part is absent
- * and its function pointers are null. That digital part is the two-state cycle model
- * (`--cycle-model`, DMIR). A Verilog library built by `vamsc --emit=shared design.v`
+ * and its function pointers are null. That digital part is a two-state cycle model
+ * (DMIR) of the processes the analog part does not touch. A Verilog library built by `vamsc --emit=shared design.v`
  * has the event-driven four-state model instead: `digital` (ABI 6, vams_digital below),
  * the design as `vamsc --run` simulates it, one model per top-level module.
  */

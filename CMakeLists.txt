@@ -420,7 +420,7 @@ if(TARGET vamsc-fuzz-smoke)
   add_test(NAME fuzz-smoke COMMAND vamsc-fuzz-smoke --root ${CMAKE_SOURCE_DIR} --iterations 2000)
 endif()
 # The RTLIL output read back by a second reader: structure of every golden in
-# tests/rtlil/, and co-simulation with the compiled digital model.
+# tests/rtlil/, and co-simulation beside `vamsc --run`.
 find_program(VAMS_PYTHON3 python3)
 if(TARGET vamsc AND VAMS_PYTHON3)
   add_test(NAME rtlil-check COMMAND ${VAMS_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tools/rtlil_check.py

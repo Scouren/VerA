@@ -720,9 +720,9 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   // `--run` of a Verilog design does not go through sema and AMIR (see below).
   // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
   // (src/backend/digital_exe.cpp, backend-digital hook).
-  if (options.emit == EmitKind::Executable && !options.run && !options.codegen.cycleModel && languageFor(options, options.inputs[0]) == Language::Verilog)
+  if (options.emit == EmitKind::Executable && !options.run && languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalExecutable(options, out, err, stderrIsTerminal);
-  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run && !options.codegen.cycleModel &&
+  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run &&
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;

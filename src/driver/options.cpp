@@ -60,7 +60,7 @@ std::string usageText() {
       "                         lib     a static library, lib<name>.a\n"
       "                         shared  a shared library, lib<name>.so\n"
       "                         osdi    an OSDI 0.4 library for ngspice, <name>.osdi\n"
-      "                         rtlil   Yosys RTLIL text for a digital-only design, on standard output\n"
+      "                         rtlil   a netlist for Yosys (RTLIL text) of a digital design, on standard output\n"
       "                                 (or the file -o names)\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
@@ -73,7 +73,6 @@ std::string usageText() {
       "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
-      "  --cycle-model          --emit=exe/shared/lib of Verilog: the two-state cycle model of DMIR (RTLIL co-simulation)\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
       "                         branch flows, memory variables, loops) for modules that have the other kernels\n"
       "  --small-signal         also generate eval_small_signal (an ac analysis with every operator's frequency\n"
@@ -246,7 +245,6 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--point-kernel") o.codegen.pointKernel = true;
     else if (a == "--small-signal") o.codegen.smallSignal = true;
     else if (a == "--testbench-device") o.codegen.testbenchDevice = true;
-    else if (a == "--cycle-model") o.codegen.cycleModel = true;
     else if (a == "--domain-errors") o.codegen.domainErrors = true;
     else if (a == "--skip-systasks") o.codegen.skipSysTasks = true;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';

@@ -163,7 +163,7 @@ typedef struct vams_contribution {
 #define VAMS_PARAM_LO_INCLUSIVE 4u  /* `[lo:` rather than `(lo:` */
 #define VAMS_PARAM_HI_INCLUSIVE 8u
 #define VAMS_PARAM_STRING 16u       /* a string parameter: P[i] is unused, its text is vams_env.param_text[i] */
-#define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time, or not at all): a card may not change it */
+#define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time: an array bound, a generate construct): a card may not change it */
 #define VAMS_PARAM_LONG 64u         /* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value
                                        (memcpy of an int64_t); a card is given, and card_get reports, the number. */
 
@@ -216,7 +216,7 @@ typedef struct vams_env {
   double* lim_rhs_q;                     /* out: [num_nodes] the same for the charges */
   double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
   double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
-  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source */
+  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source of a constant 0 V: a short */
   double* ac_dyn;                        /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
   double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
@@ -296,9 +296,12 @@ typedef struct vams_limit_site {
 #define VAMS_GROUND 0xffffffffu
 /* When the branch of flow node `flow` is a short (the card makes its potential
  * contribution 0 V), node `node` merges into `into` (VAMS_GROUND: ground) and the flow
- * node into ground. node > into, or into == VAMS_GROUND. */
+ * node into ground. node > into, or into == VAMS_GROUND. VAMS_COLLAPSE_FLOW (OSDI libraries
+ * only): the flow node goes into ground in either case: the kernels stamp the branch's flow
+ * into the equations of its nodes, and the node has no equation. */
+enum { VAMS_COLLAPSE_FLOW = 1 };
 typedef struct vams_collapsible {
-  uint32_t node, into, flow, reserved;
+  uint32_t node, into, flow, flags;
 } vams_collapsible;
 
 enum { VAMS_NOISE_WHITE = 0, VAMS_NOISE_FLICKER = 1 };
@@ -378,7 +381,15 @@ enum { VAMS_CARD_OK = 0, VAMS_CARD_SHAPE = 1, VAMS_CARD_RANGE = 2, VAMS_CARD_TYP
 #define VAMS_STATUS_UNKNOWN 8192u /* with VAMS_HOST_DOMAIN_ERRORS: a digital value with x or z bits was used; an error if this is a solution (LRM 7.3.2) */
 #define VAMS_STATUS_DOMAIN 32768u /* with VAMS_STATUS_FATAL: only a math function outside its domain or a modulus by 0; an error if this is a solution */
 #define VAMS_STATUS_NO_RUN 16384u /* with VAMS_STATUS_FINISH: $finish in an analog initial block, no simulation follows (LRM 9.7.1) */
-enum { VAMS_STATE_COMMIT = 0, VAMS_STATE_REVERT = 1, VAMS_STATE_QUERY = 2 };
+enum {
+  VAMS_STATE_COMMIT = 0,
+  VAMS_STATE_REVERT = 1,
+  VAMS_STATE_QUERY = 2,
+  /* At a discontinuity (LRM 8.4.5) the last update is a point just before it: the operators that hold a waveform (absdelay, transition,
+   * idt, slew, laplace_*) take their state from it, events, variables and files do not. The host does the same with its charges,
+   * evaluates the time of the discontinuity with `dt` the short step from there, and commits. Returns 3; a library without it returns 0. */
+  VAMS_STATE_COMMIT_WAVEFORMS = 3
+};
 
 struct vams_model;
 typedef struct vams_contract {
@@ -397,7 +408,7 @@ typedef struct vams_contract {
   int (*instance_set_text)(void* inst, uint32_t param, const char* text); /* a string override; the text must outlive the instance */
   uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size); /* VAMS_CARD_* */
   void (*instance_free)(void* inst);
-  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node it merges into (itself, another, VAMS_GROUND) */
+  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node that stands for it (itself, the lowest node of its group, VAMS_GROUND) */
   int (*set_simparam)(void* inst, const char* name, double value);
   int (*set_simparam_text)(void* inst, const char* name, const char* text);
   void (*init_state)(void* inst);                                     /* before the first solve of an analysis */
@@ -598,8 +609,9 @@ typedef struct vams_model {
   /* ABI 11: the noise generators (above). eval_noise is eval_point (dt and flags as there; next
    * is scratch) with noise call number `probe` giving 1 (-1: none) and the others their
    * large-signal value; it adds every contribution to a key into sums[num_noise_keys] (zeroed
-   * by the caller) and writes the calls' arguments to args[2 num_noise_cells]. Null without
-   * noise calls or a point form. */
+   * by the caller) and writes the calls' arguments to args[2 num_noise_cells]. residual and
+   * jacobian are scratch: only the sums and the arguments are an answer. Null without noise
+   * calls or a point form. */
   uint32_t num_noise_gens, num_noise_keys, num_noise_sites, num_noise_cells;
   const vams_noise_gen* noise_gens;
   const vams_noise_site* noise_sites;

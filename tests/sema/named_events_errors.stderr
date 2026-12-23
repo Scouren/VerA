@@ -1,0 +1,37 @@
+error[VA0318]: an event trigger is not allowed in an analog block outside an analog event statement (LRM 5.10.4)
+  --> tests/sema/named_events_errors.va:11:5
+   |
+11 |     -> ev;                          //~ ERROR VA0318
+   |     ^^
+   |
+   = help: trigger it from an event control: `@(timer(1n)) -> ev;`
+
+error[VA0302]: cannot find event `x` in this scope
+  --> tests/sema/named_events_errors.va:12:21
+   |
+12 |     @(timer(1n)) -> x;              //~ ERROR VA0302
+   |                     ^ not declared
+   |
+   = help: a similar name exists: `a`
+
+error[VA0302]: cannot find event `gone` in this scope
+  --> tests/sema/named_events_errors.va:13:21
+   |
+13 |     @(timer(1n)) -> gone;           //~ ERROR VA0302
+   |                     ^^^^ not declared
+
+error[VA0311]: event `ev` cannot be used as a value
+  --> tests/sema/named_events_errors.va:14:9
+   |
+14 |     x = ev;                         //~ ERROR VA0311
+   |         ^^ not a value
+
+error[VA0613]: an event control statement cannot be executed conditionally
+  --> tests/sema/named_events_errors.va:15:19
+   |
+15 |     if (V(a) > 0) @(ev) x = 1.0;    //~ ERROR VA0613
+   |     -- under this condition
+   |                   ^ this event control is executed conditionally
+   |
+   = note: cross, above and timer watch a signal over time; they must be evaluated at every point
+

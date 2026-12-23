@@ -1,5 +1,6 @@
 // Built-in functions (defs/builtins.def) and their compile-time lookup table.
 #pragma once
+#include <limits>
 #include <span>
 
 #include "vams/base/language.h"
@@ -67,6 +68,14 @@ double evalBuiltinN(Builtin b, std::span<const double> args);
 // Written independently of builtinDerivative in src/ir/autodiff.cpp on purpose: the
 // reference interpreter uses this one, and the two are compared.
 void builtinPartials(Builtin b, std::span<const double> args, double v, std::span<double> partials);
+// d pow(x, y) / dx where v = pow(x, y): one call of pow, not two (it is the dearest function of a compact
+// model). At x == 0, where y v / x is 0 / 0, the limit of y pow(0, y - 1). The interpreter and the CFG kernels
+// (cfg_kernel.cpp powSlope) compute exactly this; autodiff.cpp has it with 0 for an infinite slope.
+inline double powSlope(double x, double y, double v) {
+  if (y == 2.0) return y * x;
+  if (x != 0.0) return y * v / x;
+  return y == 1.0 ? 1.0 : y < 1.0 && y != 0.0 ? std::numeric_limits<double>::infinity() : 0.0;
+}
 
 // How sema types a call (src/sema/builtins.cpp, builtinSignature).
 enum class ArgKind : uint8_t {

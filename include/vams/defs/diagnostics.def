@@ -18,6 +18,7 @@ DIAG(LexInvalidChar,            "VA0001", Error,   "lex",   "", "invalid charact
 DIAG(LexUnterminatedString,     "VA0002", Error,   "lex",   "", "unterminated string literal")
 DIAG(LexUnterminatedComment,    "VA0003", Error,   "lex",   "", "unterminated block comment")
 DIAG(LexBadNumber,              "VA0004", Error,   "lex",   "", "malformed number literal `{0}`")
+DIAG(LexContinuedString,        "VA0005", Warning, "lex",   "lrm",  "a string literal is continued over the end of the line")
 
 DIAG(PpUndefinedMacro,          "VA0101", Error,   "pp",    "", "macro or directive `{0}` is not defined")
 DIAG(PpExpected,                "VA0102", Error,   "pp",    "", "expected {0} after `{1}`")
@@ -38,6 +39,7 @@ DIAG(ParseExpectedModuleItem,   "VA0204", Error,   "parse", "", "expected a modu
 DIAG(ParseExpectedStatement,    "VA0205", Error,   "parse", "", "expected a statement, found {0}")
 DIAG(ParseTooDeep,              "VA0206", Error,   "parse", "", "nesting is deeper than {0} levels")
 DIAG(ParseNotInLanguage,        "VA0207", Error,   "parse", "", "{0} is not part of {1}")
+DIAG(ParseNotInLrm,             "VA0208", Warning, "parse", "lrm", "{0} is not in the language reference manual")
 
 DIAG(SemaRedefinition,          "VA0301", Error,   "sema",  "", "redefinition of {0} `{1}`")
 DIAG(SemaUnknownName,           "VA0302", Error,   "sema",  "", "cannot find {0} `{1}` in this scope")
@@ -104,6 +106,8 @@ DIAG(SemaUnregisteredSystf,     "VA0636", Warning, "sema",  "unregistered-systf"
 DIAG(SemaContribRule,           "VA0637", Error,   "sema",  "", "this branch takes no contribution: {0}")
 DIAG(SemaFunctionRule,          "VA0638", Error,   "sema",  "", "invalid analog function `{0}`: {1}")
 DIAG(ContributionNet,           "VA0639", Warning, "sema",  "contribution-net", "contribution to net `{0}`, which is not declared with a discipline")
+DIAG(PortRangeOnce,             "VA0640", Warning, "sema",  "port-range", "port `{0}`: the range `{1}` stands only in the declaration of its {2}")
+DIAG(PortRangesDiffer,          "VA0641", Error,   "sema",  "", "port `{0}` is declared with two ranges, `{1}` and `{2}`")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")

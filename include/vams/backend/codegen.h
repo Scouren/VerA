@@ -107,6 +107,7 @@ struct CodegenOptions {
   // also where a model needs nothing else of the run-time library. --testbench-device implies it.
   bool domainErrors = false;
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
+  int osdiVersion = 4;           // --osdi-version=0.3|0.4|0.5: the minor version an OSDI library is written in
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
   bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`
                                  // testbench sees it (structural `//! param` values, every analog module, contributions or not),
@@ -184,6 +185,14 @@ struct ModelInput {
     bool hasDesc = false, hasUnits = false;
   };
   std::vector<Meta> meta;
+  // --emit=osdi, per unknown: its nature and the nature of its balance (a net: potential and
+  // flow; a branch flow: flow and potential). A nature without a name: none.
+  struct Nature {
+    std::string name, access, units;
+    double abstol = 0.0;
+    bool operator==(const Nature&) const = default;
+  };
+  std::vector<Nature> unknownNature, residualNature;
   Symbol name() const { return analog ? analog->name : digital->name; }
 };
 
@@ -194,11 +203,13 @@ struct OsdiModel {
   std::string name;
   uint32_t numNodes = 0, numTerminals = 0, numEntries = 0, numResistEntries = 0, numReactEntries = 0;
   uint32_t numParams = 0;   // parameters of the module (the OSDI table has 2 * numParams + 1 records)
-  uint32_t numStates = 0;   // doubles of state (OsdiSimInfo prev_state / next_state): the memory cells, then one per $limit
+  uint32_t numStates = 0;   // doubles of state (OsdiSimInfo prev_state / next_state): one per $limit
   uint32_t numCollapsible = 0, numNoise = 0, numOpvars = 0;
   uint32_t limitKinds = 0;  // bit k: a $limit asks for limiting function k (vams_lim_kind)
   uint32_t nodeMappingOffset = 0, jacobianPtrResistOffset = 0, stateIdxOffset = 0, collapsedOffset = 0, instanceSize = 0, modelSize = 0;
   uint32_t boundStepOffset = 0xffffffffu;
+  uint32_t moduleFlags = 0;                                         // MODULEFLAG_*
+  std::vector<ModelInput::Nature> unknownNature, residualNature;    // per node (0.4 on)
 };
 
 // What the back end makes of one unit: LLVM modules, still to be compiled (each in an
@@ -290,7 +301,8 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 
-uint32_t contributionCount(const AmirModule& m);
+uint32_t contributionCount(const AmirModule& m);   // the direct ones to a pair of nets (the branch form's values)
+bool hasContributions(const AmirModule& m);        // of any kind
 
 // What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)
 // cannot compile in `m`: the first op that needs the run-time library (an analog

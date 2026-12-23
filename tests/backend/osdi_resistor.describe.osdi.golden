@@ -1,4 +1,4 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 device vres
   nodes: 2, of which terminals: 2
     0 p  units V  residual A  terminal  charge
@@ -15,5 +15,5 @@ device vres
     3 r  real  model
     4 c  real  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 1488 bytes, model: 208 bytes
+  instance: 1504 bytes, model: 208 bytes
 checks: 56 passed, 0 failed

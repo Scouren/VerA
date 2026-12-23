@@ -12,6 +12,7 @@
 // ordinary receivers of the signal (input ports of ordinary modules) read what the connect
 // module drives, and the port no longer sees the signal's drivers (it reads them through
 // the driver access functions); without such a driver, the receivers read the net.
+#include <algorithm>
 #include <cmath>
 
 #include "vams/dig/kernel.h"
@@ -39,16 +40,16 @@ void Kernel::bindDriverAccess() {
     const ContAssign& c = assigns[a];
     if (!c.isPort) continue;
     if (c.pathOut != kNone32) {
-      if (objConnect(c.pathOut) && lvals[c.lval].op == LOp::Whole) accessOf.emplace(c.pathOut, accessSignal(rep(lvals[c.lval].obj)));
+      if (objConnect(c.pathOut) && lvals[c.lval].op == LOp::Whole) accessNet.emplace(c.pathOut, rep(lvals[c.lval].obj));
       continue;
     }
     uint32_t inner = lvals[c.lval].op == LOp::Whole ? lvals[c.lval].obj : kNone32;
     uint32_t outer = plainRead(exprs, c.expr);
     if (inner == kNone32 || outer == kNone32 || !objConnect(inner) || objConnect(outer)) continue;
-    accessOf.emplace(inner, accessSignal(rep(outer)));
+    accessNet.emplace(inner, rep(outer));
   }
   for (uint32_t o = 0; o < objects.size() && o < objRt.size(); ++o)
-    if (objRt[o].alias != kNone32 && objects[o].isPort && objConnect(o)) accessOf.emplace(o, accessSignal(rep(o)));
+    if (objRt[o].alias != kNone32 && objects[o].isPort && objConnect(o)) accessNet.emplace(o, rep(o));
   // driver_update: what advances each counter.
   for (auto [obj, counter] : driverUpdates) {
     const AccessSignal& s = accessSignals[accessSignal(obj)];
@@ -120,20 +121,47 @@ void Kernel::segregateReceivers() {
   }
 }
 
-// The signal a connect module names by `obj`: its index in accessSignals.
+// What every signal's drivers and receivers are found with, in one pass over the design.
+void Kernel::indexAccess() {
+  if (!accessAssignOf.empty()) return;
+  accessAssignOf.assign(drivers.size() + 1, kNone32);
+  accessGateOf.assign(drivers.size() + 1, kNone32);
+  accessReceivers.assign(objects.size(), 0);
+  accessIndex.assign(objects.size(), kNone32);
+  auto objConnect = [&](uint32_t o) { return o < objects.size() && inConnect(objects[o].scope); };
+  for (uint32_t a = 0; a < assigns.size(); ++a)
+    for (uint32_t d : assigns[a].drivers) accessAssignOf[d] = a;
+  for (uint32_t g = 0; g < gates.size(); ++g)
+    for (uint32_t d : gates[g].outDrivers) accessGateOf[d] = g;
+  // Receivers (9.22.2): input ports of ordinary module instances on the net, and inout
+  // ports collapsed into it.
+  std::unordered_map<uint32_t, std::vector<uint32_t>> segregatedOf;   // connect module port -> the signals whose receivers read it
+  for (auto [port, sig] : segregated) segregatedOf[port].push_back(sig);
+  for (const ContAssign& c : assigns) {
+    if (!c.isPort || c.pathOut != kNone32 || lvals[c.lval].op != LOp::Whole || objConnect(lvals[c.lval].obj)) continue;
+    if (lvals[c.lval].obj < objRt.size() && objRt[lvals[c.lval].obj].alias != kNone32) continue;   // collapsed: counted below
+    const uint32_t read = plainRead(exprs, c.expr);
+    if (read == kNone32) continue;
+    const uint32_t net = rep(read);
+    ++accessReceivers[net];
+    if (auto it = segregatedOf.find(read); it != segregatedOf.end())
+      for (size_t k = 0; k < it->second.size(); ++k)
+        if (it->second[k] != net && std::find(it->second.begin(), it->second.begin() + static_cast<std::ptrdiff_t>(k), it->second[k]) == it->second.begin() + static_cast<std::ptrdiff_t>(k)) ++accessReceivers[it->second[k]];
+  }
+  for (uint32_t o = 0; o < objects.size() && o < objRt.size(); ++o)
+    if (objRt[o].alias != kNone32 && objects[o].isPort && (objects[o].dir == PortDir::Inout || objects[o].dir == PortDir::Input) && !objConnect(o))
+      ++accessReceivers[rep(o)];   // an inout port, or an input port collapsed onto the net (src/run collapseInputPorts)
+}
+
+// The signal a connect module names by `obj`: its index in accessSignals. Worked out where one is
+// asked for: most connect modules ask for none.
 uint32_t Kernel::accessSignal(uint32_t obj) {
-  if (auto it = accessOf.find(obj); it != accessOf.end()) return it->second;
-  uint32_t net = rep(obj);
-  for (uint32_t i = 0; i < accessSignals.size(); ++i)
-    if (accessSignals[i].net == net) return accessOf[obj] = i;
+  indexAccess();
+  const auto outside = accessNet.find(obj);
+  const uint32_t net = outside != accessNet.end() ? outside->second : rep(obj);
+  if (net < accessIndex.size() && accessIndex[net] != kNone32) return accessIndex[net];
   AccessSignal s;
   s.net = net;
-  auto objConnect = [&](uint32_t o) { return o < objects.size() && inConnect(objects[o].scope); };
-  std::unordered_map<uint32_t, uint32_t> assignOf, gateOf;
-  for (uint32_t a = 0; a < assigns.size(); ++a)
-    for (uint32_t d : assigns[a].drivers) assignOf[d] = a;
-  for (uint32_t g = 0; g < gates.size(); ++g)
-    for (uint32_t d : gates[g].outDrivers) gateOf[d] = g;
   uint32_t netBits = objects[net].net == NetType::Wor || objects[net].net == NetType::Trior ? kWor
                      : objects[net].net == NetType::Wand || objects[net].net == NetType::Triand ? kWand : 0;
   if (net < objDrivers.size())
@@ -141,9 +169,9 @@ uint32_t Kernel::accessSignal(uint32_t obj) {
       AccessDriver ad;
       ad.driver = d;
       uint32_t origin = drivers[d].scope;
-      if (auto it = assignOf.find(d); it != assignOf.end()) {
-        const ContAssign& c = assigns[it->second];
-        ad.assign = it->second;
+      if (const uint32_t a = accessAssignOf[d]; a != kNone32) {
+        const ContAssign& c = assigns[a];
+        ad.assign = a;
         origin = c.isPort && c.pathOut != kNone32 ? objects[c.pathOut].scope : c.scope;
         uint32_t src = c.isPort ? plainRead(exprs, c.expr) : kNone32;
         if (src != kNone32 && objects[src].kind != ObjKind::Net) {
@@ -154,37 +182,26 @@ uint32_t Kernel::accessSignal(uint32_t obj) {
           uint32_t inner = rep(src);
           if (inner < objDrivers.size() && objDrivers[inner].size() == 1) {
             uint32_t d2 = objDrivers[inner][0];
-            if (auto g = gateOf.find(d2); g != gateOf.end()) ad.type = gates[g->second].kind == GateKind::Udp ? kUdp : kGate;
-            else if (auto a2 = assignOf.find(d2); a2 != assignOf.end() && !assigns[a2->second].isPort) ad.type = kAssign | (assigns[a2->second].delays ? kDelayed : 0);
+            if (const uint32_t g = accessGateOf[d2]; g != kNone32) ad.type = gates[g].kind == GateKind::Udp ? kUdp : kGate;
+            else if (const uint32_t a2 = accessAssignOf[d2]; a2 != kNone32 && !assigns[a2].isPort) ad.type = kAssign | (assigns[a2].delays ? kDelayed : 0);
           }
         } else {
           ad.type = kAssign | (c.delays || c.sdfDelay ? kDelayed : 0);
         }
-      } else if (auto g = gateOf.find(d); g != gateOf.end()) {
-        ad.gate = g->second;
-        origin = gates[g->second].scope;
-        ad.type = (gates[g->second].kind == GateKind::Udp ? kUdp : kGate) | (gates[g->second].delays ? kDelayed : 0);
+      } else if (const uint32_t g = accessGateOf[d]; g != kNone32) {
+        ad.gate = g;
+        origin = gates[g].scope;
+        ad.type = (gates[g].kind == GateKind::Udp ? kUdp : kGate) | (gates[g].delays ? kDelayed : 0);
       }
       if (inConnect(origin)) continue;   // 9.22: a connect module's own drivers are not counted
       if (ad.type) ad.type |= netBits;
       s.drivers.push_back(ad);
     }
-  // Receivers (9.22.2): input ports of ordinary module instances on the net, and inout
-  // ports collapsed into it.
-  for (const ContAssign& c : assigns) {
-    if (!c.isPort || c.pathOut != kNone32 || lvals[c.lval].op != LOp::Whole || objConnect(lvals[c.lval].obj)) continue;
-    if (lvals[c.lval].obj < objRt.size() && objRt[lvals[c.lval].obj].alias != kNone32) continue;   // collapsed: counted below
-    uint32_t read = plainRead(exprs, c.expr);
-    if (read == kNone32) continue;
-    bool reads = rep(read) == net;
-    for (auto [port, sig] : segregated) reads = reads || (sig == net && read == port);
-    if (reads) ++s.receivers;
-  }
-  for (uint32_t o = 0; o < objects.size() && o < objRt.size(); ++o)
-    if (objRt[o].alias != kNone32 && rep(o) == net && objects[o].isPort && (objects[o].dir == PortDir::Inout || objects[o].dir == PortDir::Input) && !objConnect(o))
-      ++s.receivers;   // an inout port, or an input port collapsed onto the net (src/run collapseInputPorts)
+  if (net < accessReceivers.size()) s.receivers = accessReceivers[net];
   accessSignals.push_back(std::move(s));
-  return accessOf[obj] = static_cast<uint32_t>(accessSignals.size() - 1);
+  const uint32_t index = static_cast<uint32_t>(accessSignals.size() - 1);
+  if (net < accessIndex.size()) accessIndex[net] = index;
+  return index;
 }
 
 void Kernel::bumpDriverUpdates(const std::vector<uint32_t>& counters) {

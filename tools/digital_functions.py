@@ -3,10 +3,11 @@
 
     tools/digital_functions.py SEED
 
-They aim at src/dig/rewrite.h: functions with and without `automatic`, that call one another, with loops
+Functions with and without `automatic`, that call one another, with loops
 over bits, `case`, a result that some path leaves out, variables that keep their values from call to
 call, module variables read inside; tasks with outputs in clocked blocks; the same function called from
-several blocks, twice in one expression, from `assign` and `always @*`. No races.
+several blocks, twice in one expression, from `assign` and `always @*`; nets and arrays of nets driven in
+parts, one part with a call and another without. No races.
 """
 import random
 import sys
@@ -19,6 +20,7 @@ class Design:
         self.r = random.Random(seed)
         self.funcs = []   # name, result width, argument widths
         self.tasks = []
+        self.race = False
 
     def const(self, w):
         r = self.r
@@ -100,6 +102,7 @@ class Design:
         sc = list(args)
         if r.random() < 0.15:
             sc += module
+            self.race = True
         for a, x in locs:
             if r.random() < 0.97:
                 out.append(f"      {a} = {self.expr(sc, x, 2)};")
@@ -125,6 +128,7 @@ class Design:
 
     def source(self):
         r = self.r
+        blocks = r.random() < 0.5   # calls in clocked blocks too, or in nets alone
         regs = [(f"r{i}", r.choice(W)) for i in range(r.randrange(3, 7))]
         nets = [(f"n{i}", r.choice(W)) for i in range(r.randrange(2, 5))]
         combs = [(f"c{i}", r.choice(W)) for i in range(r.randrange(1, 4))]
@@ -133,31 +137,63 @@ class Design:
         t += [f"  reg [{w - 1}:0] {n};" for n, w in regs] + [f"  wire [{w - 1}:0] {n};" for n, w in nets] + [f"  reg [{w - 1}:0] {n};" for n, w in combs] + ["  reg [15:0] shared; integer k, m;"]
         for i in range(r.randrange(2, 5)):
             t.append(self.function(i, regs[:2]))
-        for i in range(r.randrange(0, 3)):
+        for i in range(r.randrange(0, 3) if blocks else 0):
             t.append(self.task(i))
         sc = regs + ins
         for n, w in nets:
-            t.append(f"  assign {n} = {self.expr(sc, w, 3)};")
+            if w > 3 and r.random() < 0.4:   # by parts: one of them with calls, one without
+                cut = r.randrange(1, w)
+                b = self.expr(sc, w - cut, 2, False)
+                part = [f"  assign {n}[{w - 1}:{cut}] = {self.expr(sc, w - cut, 3)};", f"  assign {n}[{cut - 1}:0] = {self.expr(sc, cut, 2, False)};"]
+                if r.random() < 0.5:
+                    part = [f"  assign {n}[{w - 1}:{cut}] = {b};", f"  assign {n}[{cut - 1}:0] = {self.expr(sc, cut, 3)};"]
+                r.shuffle(part)
+                t += part
+            else:
+                t.append(f"  assign {n} = {self.expr(sc, w, 3)};")
             sc = sc + [(n, w)]
+        if r.random() < 0.4:   # an array of nets, an element or a part of one at a time, read by a variable index
+            w, depth = r.choice([4, 8, 16]), r.choice([2, 4])
+            t.append(f"  wire [{w - 1}:0] av [0:{depth - 1}]; wire [{w - 1}:0] pick = av[y[{1 if depth == 4 else 0}:0]];")
+            for i in range(depth):
+                if i and r.random() < 0.4:
+                    t.append(f"  assign av[{i}][{w - 1}:2] = {self.expr(sc, w - 2, 2, r.random() < 0.5)}; assign av[{i}][1:0] = av[{i - 1}][{w - 1}:{w - 2}] ^ {self.expr(sc, 2, 1, r.random() < 0.5)};")
+                else:
+                    t.append(f"  assign av[{i}] = {f'av[{i - 1}] + ' if i and r.random() < 0.6 else ''}{self.expr(sc, w, 2, r.random() < 0.5)};")
+            sc = sc + [("pick", w)]
+        if r.random() < 0.5:   # stages between flip-flop modules in the elements or parts of one net, some of them through a function
+            w, k, flat = r.choice([4, 8, 16]), r.randrange(3, 7), r.random() < 0.5
+            at = (lambda i: f"s[{i * w + w - 1}:{i * w}]") if flat else (lambda i: f"s[{i}]")
+            t.append(f"  wire [{k * w - 1}:0] s;" if flat else f"  wire [{w - 1}:0] s [0:{k - 1}];")
+            t.append(f"  assign {at(0)} = {self.expr(sc, w, 1, False)};")
+            for i in range(1, k):
+                f, fw, args = r.choice(self.funcs)
+                t.append(f"  wire [{w - 1}:0] sd{i}, st{i}; assign st{i} = {at(r.randrange(i))};")
+                call = f"{f}({', '.join([f'st{i}'] + [r.choice(['x', 'y', f'st{i}', 'r0']) for _ in args[1:]])})"
+                t.append(f"  assign sd{i} = {call if r.random() < 0.4 else f'st{i}' + r.choice(['', ' + 1', ' ^ y'])};")
+                t.append(f"  ff #({w}) sf{i}(clk, rst, {r.choice(['e', chr(49) + chr(39) + 'b1', 'y[0]'])}, sd{i}, {at(i)});" if r.random() < 0.8 else f"  assign {at(i)} = sd{i};")
+            t.append(f"  wire [{w - 1}:0] last = {at(k - 1)};")
+            sc = sc + [("last", w)]
         for n, w in combs:
-            t.append(f"  always @* begin {n} = {self.expr(sc, w, 2)}; {self.body(sc + [(n, w)], [(n, w)], 2, ['k', 'm']) if r.random() < 0.6 else ''} end".replace("(k ", "(k ", 1))
+            t.append(f"  always @* begin {n} = {self.expr(sc, w, 2)}; {self.body(sc + [(n, w)], [(n, w)], 2, ['k', 'm']) if r.random() < 0.6 else ''} end")
             sc = sc + [(n, w)]
-        t.append("  always @(posedge clk) if (rst) shared <= 0;" + (" else begin " + " ".join(f"if ({self.expr(ins, 1, 1, False)}) {n}(x, {'hold' + str(i)});" for i, (n, _, _) in enumerate(self.tasks)) + " end" if self.tasks else ""))
+        t.append("  always @(posedge clk) if (rst) shared <= 0;" + (" else begin " + " ".join(f"if ({self.expr(ins, 1, 1, False)}) begin {n}(x, tmp{i}); hold{i} <= tmp{i}; end" for i, (n, _, _) in enumerate(self.tasks)) + " end" if self.tasks else ""))
         for i, (_, _, wo) in enumerate(self.tasks):
-            t.insert(1, f"  reg [{wo - 1}:0] hold{i};")
+            t.insert(1, f"  reg [{wo - 1}:0] hold{i}, tmp{i};")
             sc.append((f"hold{i}", wo))
         for n, w in regs:
-            s = f"{n} <= {self.expr(sc, w, 3)};"
+            s = f"{n} <= {self.expr(sc, w, 3, blocks)};"
             if w > 1 and r.random() < 0.25:
                 v = "k" + n
                 t.append(f"  integer {v};")
-                s = f"for ({v} = 0; {v} < {w}; {v} = {v} + 1) {n}[{v}] <= {self.expr(sc, 1, 2)};"
+                s = f"for ({v} = 0; {v} < {w}; {v} = {v} + 1) {n}[{v}] <= {self.expr(sc, 1, 2, blocks)};"
             if r.random() < 0.4:
-                s = f"if ({self.expr(sc, 1, 1)}) {s}"
+                s = f"if ({self.expr(sc, 1, 1, blocks)}) {s}"
             t.append(f"  always @(posedge clk) if (rst) {n} <= {w}'h{r.getrandbits(w):x}; else {s}")
         t.append("  assign q = " + " ^ ".join(n for n, _ in regs + nets + combs) + " ^ shared;")
         t.append("endmodule")
         n = r.randrange(30, 120)
+        t.append("module ff #(parameter W = 1)(input clk, input rst, input en, input [W-1:0] d, output reg [W-1:0] q); always @(posedge clk) if (rst) q <= 1; else if (en) q <= d; endmodule")
         t.append(f"""module top;
   reg clk, rst, e; reg [31:0] x; reg [7:0] y; wire [31:0] q; integer i, seed;
   dut u(.clk(clk), .rst(rst), .x(x), .y(y), .e(e), .q(q));
@@ -173,6 +209,8 @@ class Design:
     $finish;
   end
 endmodule""")
+        if self.race:
+            t.append("// race: a function reads a register that wakes none of its callers")
         return "\n".join(x for x in t if x) + "\n"
 
 

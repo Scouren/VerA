@@ -64,7 +64,7 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
     if (h != kNone32) {
       uint32_t sc = sim.objects[h].scope;
       while (sc != kNone32 && sim.design.scopes[sc].kind != elab::ScopeKind::Module) sc = sim.design.scopes[sc].parent;
-      if (sc != kNone32) real = md.wreals.count(std::string(sim.strings.str(sim.design.scopes[sc].moduleName)) + "." + name) != 0;
+      if (sc != kNone32) real = md.wreals.count(std::string(sim.strings.str(sim.design.scopes[sc].moduleName)) + "." + std::string(sim.strings.str(sim.design.objects[h].name))) != 0;
     }
     wreal.push_back(real);
   }
@@ -78,8 +78,9 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
       const bool down = o.range.left >= o.range.right;
       if (down != (l.offsets > 0) && o.width > 1 && reported.insert(h).second)
         diags.report(DiagId::MixedUnsupported, DiagSpan::token(o.declTok)).arg("an analog block's select of `" + name + "`, whose range changes its direction with a parameter,");
-      const int64_t sign = down ? 1 : -1;
-      l.first = o.range.right + sign * l.first, l.last = o.range.right + sign * l.last;
+      const int64_t sign = down ? 1 : -1, pieces = std::max<int64_t>(1, l.last / std::max<uint32_t>(o.count, 1)), low = 31 * (l.first % pieces);
+      l.elem = static_cast<uint32_t>(l.first / pieces);
+      l.first = o.range.right + sign * (low + 30), l.last = o.range.right + sign * low;
       l.offsets = 0;
     } else if (!l.select && l.plane < 3 && o.width > 31 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
       diags.report(DiagId::MixedRule, DiagSpan::token(o.declTok)).arg("the analog context reads `" + name + "`, a discrete bit grouping of " + std::to_string(o.width) + " bits, wider than 31 bits (LRM 7.3.2)");
@@ -159,7 +160,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     size_t dot = full.rfind('.');
     std::string rel = dot == std::string::npos ? std::string() : full.substr(0, dot);
     std::string base = dot == std::string::npos ? full : full.substr(dot + 1);
-    std::string path = rel.empty() ? topName : topName + "." + rel;
+    std::string path = rel.empty() ? topName : c.mixed->joinedTops.contains(rel.substr(0, rel.find('.'))) ? rel : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
     if ((l.text = mv.type == Type::String)) l.length = length, length += mv.count;
@@ -173,16 +174,16 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
         l.cell = mv.first + j, l.elem = j;
         links.inputs.push_back(l);
       }
-    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits
+    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxoad[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits; of an array, `[element][k]`
       const std::string_view at = std::string_view(base).substr(so + 4);
-      l.plane = at.starts_with('b') ? 2 : 0;
-      l.offsets = at.substr(l.plane ? 1 : 0).starts_with('d') ? 1 : -1;
+      l.plane = at.starts_with('b') ? 2 : 1;
+      l.offsets = at.ends_with('d') ? 1 : -1;
       l.select = true;
       l.sig = sig(path, base.substr(0, so));
+      l.last = mv.count;   // mixedLinks knows how many elements they are of
       for (uint32_t j = 0; j < mv.count; ++j) {
         l.cell = mv.first + j;
-        l.last = 31 * static_cast<int64_t>(j);
-        l.first = l.last + 30;
+        l.first = j;
         links.inputs.push_back(l);
       }
     } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {

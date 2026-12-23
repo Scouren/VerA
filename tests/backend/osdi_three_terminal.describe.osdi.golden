@@ -1,4 +1,4 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 device nmos3
   nodes: 3, of which terminals: 3
     0 d  units V  residual A  terminal  charge
@@ -29,5 +29,5 @@ device nmos3
     11 cgd  real  model
     12 nf  integer  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 2016 bytes, model: 368 bytes
+  instance: 2032 bytes, model: 368 bytes
 checks: 127 passed, 0 failed

@@ -291,6 +291,7 @@ static void init_state(void* inst) {
   for (uint32_t k = 0; k < m->num_opvars; ++k) /* the variables' values before the first point */
     if (m->opvars[k].cell < m->num_state) AT(double, inst, l.inst_opvars)[k] = prev[m->opvars[k].cell];
   d->has_accepted = 0;
+  d->restart = 0;
   d->t_accepted = d->t_eval = 0.0;
   d->env.analog_initial = 1;   /* the analog initial blocks run until the first accepted point (LRM 5.2.1) */
   d->reject = 0;
@@ -482,7 +483,7 @@ static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, 
       for (uint32_t k = 0; k < m->num_collapsible; ++k) {
         uint32_t flow = m->collapsible[k].flow;
         uint32_t f = flow >= m->num_nets ? flow - m->num_nets : 0;
-        collapsed[k] = f < m->num_flows && mode[f] == 2;
+        collapsed[k] = f < m->num_flows && mode[f] == 4;
       }
       free(x);
     }
@@ -503,12 +504,20 @@ static void collapse(const void* inst, uint32_t* target) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   const vams_model* m = d->m;
   const uint8_t* collapsed = CAT(uint8_t, inst, inst_layout(d).inst_collapsed);
-  for (uint32_t i = 0; i < m->num_nodes; ++i) target[i] = i;
+  const uint32_t n = m->num_nodes;
+  for (uint32_t i = 0; i < n; ++i) target[i] = i;
+  /* A node can be in several shorts (d-fp4, fp4-fp3, ...): every group of nodes gets one
+   * representative, ground or its lowest node. target[] stays resolved throughout. */
   for (uint32_t k = 0; k < m->num_collapsible; ++k) {
-    if (!collapsed[k]) continue;
     const vams_collapsible* c = &m->collapsible[k];
-    if (c->node < m->num_nodes) target[c->node] = c->into;
-    if (c->flow < m->num_nodes) target[c->flow] = VAMS_GROUND;
+    if (c->flow < n && (collapsed[k] || (c->flags & VAMS_COLLAPSE_FLOW))) target[c->flow] = VAMS_GROUND;
+    if (!collapsed[k]) continue;
+    if (c->node >= n) continue;
+    const uint32_t a = target[c->node], b = c->into < n ? target[c->into] : VAMS_GROUND;
+    if (a == b) continue;
+    const uint32_t into = a == VAMS_GROUND || b == VAMS_GROUND ? VAMS_GROUND : a < b ? a : b, from = into == a ? b : a;
+    for (uint32_t i = 0; i < n; ++i)
+      if (target[i] == from) target[i] = into;
   }
 }
 
@@ -611,6 +620,7 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   s->final_step = sim.final_step;
   s->analysis = sim.kind;
   s->iteration = (int32_t)sim.iteration;
+  s->event_dt = d->restart ? sim.t - d->t_accepted : 0.0;
   vams_env* e = &d->env;
   if (d->where_new && d->ctx) tell_where(d);
   e->index_name = NULL;
@@ -778,7 +788,16 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
       d->has_accepted = 1;
       d->env.analog_initial = 0;
       d->reject = 0;
+      d->restart = 0;
       return 0;
+    }
+    case VAMS_STATE_COMMIT_WAVEFORMS: {
+      vams_op_state* acc = AT(vams_op_state, inst, l.inst_op_acc);
+      const vams_op_state* nx = AT(vams_op_state, inst, l.inst_op_next);
+      for (uint32_t k = 0; k < m->num_op_sites; ++k)
+        if (nx[k].flags & VAMS_OP_DYNAMIC) vams_op_state_copy(&acc[k], &nx[k]);
+      d->restart = 1;
+      return VAMS_STATE_COMMIT_WAVEFORMS;
     }
     case VAMS_STATE_REVERT:
       if (m->num_state) memcpy(next, prev, 8u * m->num_state);

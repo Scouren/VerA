@@ -99,6 +99,11 @@ double ExprEval::evalReal(uint32_t id) {
     case EOp::Sub: return evalReal(e.a) - evalReal(e.b);
     case EOp::Mul: return evalReal(e.a) * evalReal(e.b);
     case EOp::Div: return evalReal(e.a) / evalReal(e.b);
+    case EOp::Mod: {   // Verilog-AMS LRM 4.2.4: a - trunc(a / b) * b, the sign of a; exact, as in an analog block
+      const double a = evalReal(e.a), b = evalReal(e.b);
+      if (b == 0.0) modulusByZero(e);
+      return vams_gm_fmod(a, b);
+    }
     case EOp::Pow: return vams_gm_pow(evalReal(e.a), evalReal(e.b));
     case EOp::Cond: {
       Bit c = evalCond(e.a);

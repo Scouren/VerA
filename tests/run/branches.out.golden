@@ -24,3 +24,16 @@ one=0.75 two=0.375 pn=0.1875 b=2 pg=2 port=1.5625
     d res[I(<p>)]/d x[p] = -8.750000e-1
     d res[I(<p>)]/d x[n] = 8.750000e-1
     d res[I(<p>)]/d x[I(<p>)] = 1.000000e0
+--- diagnostics ---
+warning[VA0640]: port `b`: the range `[1:0]` stands only in the declaration of its direction
+  --> tests/run/branches.va:12:14
+   |
+10 |   inout [1:0] b;
+   |               - its direction is declared here
+  ...
+12 |   electrical b;
+   |              ^ without the range here
+   |
+   = help: write `[1:0]` in both declarations (LRM 6.5.2.2)
+
+warning: `tests/run/branches.va`: 1 warning

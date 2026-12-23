@@ -261,6 +261,17 @@ class Preprocessor {
           .help("add `endif` before the end of this file");
   }
 
+  // `discipline.h`, `disciplines.va`, `constants.vh`, ...: the standard file meant, or "".
+  static std::string_view standardFile(std::string_view name) {
+    size_t dot = name.find('.');
+    if (dot == std::string_view::npos) return {};
+    std::string_view stem = name.substr(0, dot), ext = name.substr(dot + 1);
+    if (ext != "h" && ext != "va" && ext != "vh" && ext != "vams" && ext != "inc") return {};
+    if (stem == "discipline" || stem == "disciplines") return "disciplines.vams";
+    if (stem == "constant" || stem == "constants") return "constants.vams";
+    return {};
+  }
+
   // Opens and preprocesses the file an `include names (relative to `from`, then the -I
   // directories); false after a diagnostic.
   bool includeFile(FileId from, const std::string& name, DiagSpan nameSpan, SourceLoc dirLoc, uint32_t depth) {
@@ -271,6 +282,10 @@ class Preprocessor {
     if (fileDirs_)
       for (const std::string& dir : *fileDirs_) candidates.push_back(dir + "/" + name);
     for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
+    // The other spellings models use for the two standard files (LRM Annex D): a file of the
+    // written name comes first, wherever it is; then the standard file.
+    if (std::string_view standard = standardFile(name); !standard.empty() && standard != name)
+      for (size_t i = 0, n = candidates.size(); i < n; ++i) candidates.push_back(candidates[i].substr(0, candidates[i].size() - name.size()) + std::string(standard));
     FileId inc;
     for (const std::string& c : candidates) {
       inc = host_.openFile(c);

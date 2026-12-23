@@ -1,0 +1,325 @@
+//@ check: cases
+// Verilog-AMS LRM 7.3.1, 7.3.2: every way a digital value enters an analog expression. A bit grouping of up to
+// 31 bits is an integer whose sign bit is 0, a wider one is illegal, and x or z bits are an error where a solution
+// uses them. Expected values come from these rules, not from a run.
+`include "disciplines.vams"
+`include "constants.vams"
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= fn_array ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] a[0:2]; integer b[2:0]; reg [2:0] g[1:0][0:1];
+analog function integer sum; input x; integer x[0:2]; sum = x[0] + 10*x[1] + 100*x[2]; endfunction
+analog function integer four; input x; integer x[0:1][0:1]; four = x[0][0] + 10*x[0][1] + 100*x[1][0] + 1000*x[1][1]; endfunction
+initial begin a[0]=1; a[1]=15; a[2]=7; b[0]=-4; b[1]=2; b[2]=3; g[0][0]=1; g[0][1]=2; g[1][0]=3; g[1][1]=4; end
+analog begin `C("a", sum(a), 851, 0) `C("b", sum(b), 3+20-400, 0) `C("g", four(g), 3+40+100+2000, 0) end endmodule
+
+//= fn_array_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] a[0:2]; integer k;
+analog function integer sum; input x; integer x[0:2]; sum = x[0] + x[1] + x[2]; endfunction
+initial begin a[0]=1; a[2]=7; end
+analog k = sum(a); endmodule
+
+//= fn_array_z2 fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] g[0:1][0:1]; integer k;
+analog function integer four; input x; integer x[0:1][0:1]; four = x[0][0] + x[1][1]; endfunction
+initial begin g[0][0]=1; g[0][1]=1; g[1][0]=1; g[1][1]=4'b0z00; end
+analog k = four(g); endmodule
+
+//= fn_array_int_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer a[0:1]; integer r;
+analog function integer first; input x; integer x[0:1]; first = x[0] + x[1]; endfunction
+initial a[0]=1;
+analog r = first(a); endmodule
+
+//= fn_array_wide reject VA1400
+module m(p); inout p; electrical p; reg [35:0] a[0:1]; integer r; initial a[0]=1;
+analog function integer first; input x; integer x[0:1]; first = x[0]; endfunction
+analog r = first(a); endmodule
+
+//= fn_array_wide_int reject VA1400
+module m(p); inout p; electrical p; reg [31:0] a[0:1]; integer r; initial a[0]=1;
+analog function integer first; input x; integer x[0:1]; first = x[0]; endfunction
+analog r = first(a); endmodule
+
+//= fn_array_wide_par reject VA1400
+module m(p); inout p; electrical p; parameter integer W = 40; reg [W-1:0] a[0:1]; integer r; initial a[0]=1;
+analog function integer first; input x; integer x[0:1]; first = x[0]; endfunction
+analog begin r = first(a); `C("r", r, 1, 0) end endmodule
+
+//= table_array ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer xs[0:2]; real ys[0:2];
+initial begin xs[0]=0; xs[1]=1; xs[2]=3; ys[0]=0.0; ys[1]=2.0; ys[2]=8.0; end
+analog `C("t", $table_model(2.0, xs, ys, "1L"), 5, 1e-12) endmodule
+
+//= table_array_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer xs[0:2]; real ys[0:2], r;
+initial begin xs[0]=0; xs[1]=1; ys[0]=0.0; ys[1]=2.0; ys[2]=8.0; end
+analog r = $table_model(0.5, xs, ys, "1L"); endmodule
+
+//= pattern_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer x0, x1; real r; initial x0=0;
+analog r = $table_model(0.5, '{x0, x1}, '{1.0, 2.0}, "1L"); endmodule
+
+//= concat ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; reg e; reg [2:0] w[0:1]; reg signed [3:0] s; integer i;
+initial begin d=4'b1010; e=1; w[0]=5; w[1]=2; s=-1; i=-2; end
+analog begin `C("de", {d,e}, 21, 0) `C("ed", {e,d}, 26, 0) `C("rep", {2{d}}, 170, 0) `C("w", {w[1],w[0]}, 21, 0) `C("lit", {d,2'b01}, 41, 0)
+`C("part", {d[2:1],e,d[3]}, 7, 0) `C("s", s, 15, 0) `C("ss", {s,1'b0}, 30, 0) `C("i", i, -2, 0) end endmodule
+
+//= concat_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; reg e; integer k; initial begin d=4'b1010; end
+analog k = {d,e}; endmodule
+
+//= repl_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; integer k; initial begin d=4'b1x10; end
+analog k = {2{d}}; endmodule
+
+//= concat_word_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [2:0] w[0:1]; integer k; initial w[0]=1;
+analog k = {w[1],w[0]}; endmodule
+
+//= eq_concat ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d, e; reg [1:0] w[0:1]; integer k; initial begin d=2'b1x; e=2'b0z; w[0]=2'bx1; w[1]=2; end
+analog begin `C("a", {d,e}===4'b1x0z, 1, 0) `C("b", {d,e}===4'b1000, 0, 0) `C("c", {d,e}!==4'b1x00, 1, 0) `C("d", {2{d}}===4'b1x1x, 1, 0)
+`C("e", {w[1],w[0]}==={2'b10,2'bx1}, 1, 0) `C("f", {e[0],d[1],1'b1}===3'bz11, 1, 0) case ({d,e}) 4'b1000: k=1; 4'b1x0z: k=2; default: k=3; endcase `C("g", k, 2, 0) end endmodule
+
+//= eq_arith_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; reg [3:0] e; integer k; initial begin d=4'b1x10; e=0; end
+analog k = (d + 1) === e; endmodule
+
+//= eq_cond_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [3:0] d; reg s; integer k; initial begin d=0; end
+analog k = (s ? 1 : 2) === d; endmodule
+
+//= sel_param ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter integer W = 6; reg [W-1:0] w[0:2]; reg [0:W-1] u[0:2]; integer j; initial begin w[1]=6'b101100; u[1]=6'b101100; end
+analog begin j = 1; `C("a", w[1][3:2], 3, 0) `C("b", w[j][5], 1, 0) `C("c", w[j][j+1 +: 2], 3, 0) `C("d", w[j][j+4 -: 3], 5, 0) `C("e", u[1][0:2], 5, 0) `C("f", u[j][j+1], 1, 0) `C("g", u[j][j+1 +: 3], 6, 0) end endmodule
+
+//= sel_param_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter integer W = 6; reg [W-1:0] w[0:2]; integer k; initial w[1]=6'b1011x0;
+analog k = w[1][1]; endmodule
+
+//= sel_param_out fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter integer W = 6; reg [W-1:0] w[0:2]; integer k; initial w[1]=6'b101100;
+analog k = w[1][6]; endmodule
+
+//= eq_run_select ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [7:0] d; reg [7:0] w[0:1]; integer i; initial begin d=8'b1x0z0110; w[1]=8'b0011x01z; w[0]=0; end
+analog begin i = 1; `C("a", d[i+5]===1'bx, 1, 0) `C("b", d[i +: 4]===4'bz011, 1, 0) `C("c", d[i+6 -: 3]===3'b1x0, 1, 0) `C("d", w[i][i-1]===1'bz, 1, 0) `C("e", w[i][i +: 3]===3'bx01, 1, 0)
+`C("f", (d[i+1]+1)===2, 1, 0) `C("g", {d[i+5],d[i]}===2'bx1, 1, 0) `C("h", d[i+9]===1'bx, 1, 0) `C("i", (w[i-1]+d[i])===1, 1, 0) end endmodule
+
+//= eq_run_arith_x fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [7:0] d; integer i, k; initial d=8'b1x0z0110;
+analog begin i = 6; k = (d[i]+1)===1; end endmodule
+
+//= hier_values ok
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; integer i; real r; reg [7:0] d; reg [39:0] w; reg [3:0] a[0:1]; initial begin d=8'hA5; w=40'h85_0000_0003; i=-3; r=2.5; a[1]=9; end endmodule
+module m(p); inout p; electrical p; b u(p); integer k;
+analog begin k = 1; `C("d", u.d, 165, 0) `C("i", u.i, -3, 0) `C("r", u.r, 2.5, 0) `C("s", u.d[7:4], 10, 0) `C("s1", u.d[2], 1, 0) `C("ws", u.w[39:32], 133, 0) `C("rs", u.d[k+4], 1, 0) end endmodule
+
+//= hier_word ok
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; reg [3:0] a[0:1]; initial begin a[1]=9; a[0]=2; end endmodule
+module m(p); inout p; electrical p; b u(p); integer k;
+analog begin k = 1; `C("a", u.a[1], 9, 0) `C("ak", u.a[k-1], 2, 0) end endmodule
+
+//= hier_x fail
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; reg [7:0] d; initial d=8'b1000000x; endmodule
+module m(p); inout p; electrical p; b u(p); integer k; analog k = u.d; endmodule
+
+//= hier_sel_x fail
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; reg [7:0] d; initial d=8'b1000000x; endmodule
+module m(p); inout p; electrical p; b u(p); integer k; analog k = u.d[1:0]; endmodule
+
+//= hier_wide reject VA1400
+module b(q); inout q; electrical q; reg [35:0] d; initial d=1; endmodule
+module m(p); inout p; electrical p; b u(p); real k; analog begin k = u.d; `C("k", k, 1, 0) end endmodule
+
+//= hier_eq ok
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; reg [3:0] d; initial d=4'b1x0z; endmodule
+module m(p); inout p; electrical p; b u(p); analog begin `C("a", u.d===4'b1x0z, 1, 0) `C("b", u.d===4'b1000, 0, 0) end endmodule
+
+//= width31 ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [30:0] d; reg [63:0] w; real r; initial begin d=31'h7fffffff; w=64'hC000_0000_8000_0001; end
+analog begin r = d; `C("d", r, 2147483647.0, 0) `C("w", w[63:33], 1610612736.0, 0) `C("w0", w[30:0], 1, 0) `C("b", w[31], 1, 0) end endmodule
+
+//= width32 reject VA1400
+module m(p); inout p; electrical p; reg [31:0] d; real r; initial d=1; analog r = d; endmodule
+
+//= width32_sel reject VA1400
+module m(p); inout p; electrical p; reg [63:0] d; real r; initial d=1; analog r = d[40:9]; endmodule
+
+//= width_concat ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [19:0] d, e; reg [23:0] f; real r; integer i; initial begin d=1; e=5; f=24'h800001; end
+analog begin r = {d,e}; i = {d,e}; `C("r", r, 1048581.0, 0) `C("i", i, 1048581, 0) r = {f,d,e}; `C("s", r, 9223373136367452165.0, 2048) `C("e", {f,d,e}==={24'h800001,20'h1,20'h5}, 1, 0) end endmodule
+
+//= width_par reject VA1400
+module m(p); inout p; electrical p; parameter integer W = 40; reg [W-1:0] d; real r; initial d=1; analog r = d; endmodule
+
+//= width_par_inst fail
+//! solve
+//! time 0,1n
+module b(q); inout q; electrical q; parameter integer W = 8; reg [W-1:0] d; real r; initial d=1; analog begin r = d; `C("r", r, 1, 0) end endmodule
+module m(p); inout p; electrical p; b #(.W(40)) u(p); endmodule
+
+//= time_var ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; time t; initial t=1000; analog `C("t", t[30:0], 1000, 0) endmodule
+
+//= time_value ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; time t; initial t=2147483647; analog `C("t", t, 2147483647.0, 0) endmodule
+
+//= time_wide fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; time t; real r; initial t=40'h80_0000_0001; analog begin r = t; $strobe("%g", r); end endmodule
+
+//= param_x reject VA0902
+module m(p); inout p; electrical p; parameter [3:0] P = 4'b1x01; reg d; integer k; initial d=P[0]; analog k = P; endmodule
+
+//= param_wide ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter [39:0] P = 40'hFF_FFFF_FFFF; localparam [3:0] Q = 4'hF; reg d; real r; initial d=P[0]; analog begin r = P; `C("P", r, 1099511627775.0, 0) `C("Q", Q+d, 16, 0) end endmodule
+
+//= uses_x_index fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; integer a[0:3]; integer k; initial d=2'b0x; analog begin a[0]=1; k = a[d]; end endmodule
+
+//= uses_x_lindex fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; integer a[0:3]; initial d=2'b0x; analog a[d]=1; endmodule
+
+//= uses_x_repeat fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; integer k; initial d=2'b0x; analog begin k=0; repeat (d) k=k+1; end endmodule
+
+//= uses_x_arg fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; initial d=2'b0x; analog V(p) <+ transition(d, 0, 1n); endmodule
+
+//= uses_x_show fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; initial d=2'b0x; analog $strobe("%b", d); endmodule
+
+//= uses_x_bound fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg [1:0] d; initial d=2'b0x; analog $bound_step(d+1); endmodule
+
+//= uses_x_event ok
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; reg d; integer k; initial d=1'bx; analog begin if (d === 1'bx) k = 4; else k = d; `C("k", k, 4, 0) `C("s", d === 1'bx ? 7 : d, 7, 0) end endmodule
+
+//= net_undriven fail
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; wire w; integer k; reg d; initial d=0; analog k = w; endmodule
+
+//= connect_x fail
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; ddiscrete d; electrical a; analog V(a) <+ d ? 1 : 0; endmodule
+connectrules r; connect d2a; endconnectrules
+module src(q); output q; ddiscrete q; reg q; initial #20 q = 1; endmodule
+module m(p); inout p; electrical p; src u(p); endmodule
+
+//= connect_plain ok
+// F.2.1, step 4.a: a port that digital behaviour uses is digital, also without a discipline.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,20)
+connectmodule d2a(d,a); input d; output a; ddiscrete d; electrical a; analog V(a) <+ d ? 3 : 1; endmodule
+connectrules r; connect d2a; endconnectrules
+module src(q); output q; reg q; initial begin q = 0; #4 q = 1; end endmodule
+module asg(q); output q; assign q = 1; endmodule
+module gat(q); output q; buf b(q, 1'b1); endmodule
+module m(p); inout p; electrical p; electrical a, b, c; src u(a); asg v(b); gat w(c);
+analog begin I(a) <+ V(a)/1M; I(b) <+ V(b)/1M; I(c) <+ V(c)/1M; if ($abstime > 5n) begin `C("a", V(a), 3, 1e-9) `C("b", V(b), 3, 1e-9) `C("c", V(c), 3, 1e-9) end end endmodule
+
+//= connect_plain_none reject VA1404
+module src(q); output q; reg q; initial q = 0; endmodule
+module m(p); inout p; electrical p; src u(p); endmodule
+
+//= sel_expr_bounds ok
+// The bounds of a select are declared indices, also where they are expressions; 5.2.1.
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter integer W = 7; reg [7:4] d; reg [4:7] u; initial begin d = 4'b1100; u = 4'b1101; end
+analog begin `C("d", d[W:6], 3, 0) `C("d1", d[W-2:4], 0, 0) `C("u", u[4:W-1], 6, 0) `C("x", d[W-1], 1, 0) end endmodule
+
+//= event_arg ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [7:4] d; integer n; initial begin d = 4'b0110; n = 0; end always @(cross(V(p) - d[6:5] - 0.5, 1)) n = n + 1;
+initial #9 `D("n", n, 1) analog V(p) <+ $abstime*1e9; endmodule
+
+//= event_arg_x fail
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [3:0] d; integer n; initial n = 0; always @(cross(V(p) - d, 1)) n = n + 1;
+initial #9 $display("%d", n); analog V(p) <+ $abstime*1e9; endmodule

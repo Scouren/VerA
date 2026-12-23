@@ -1,4 +1,4 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 device vdiode
   nodes: 3, of which terminals: 2
     0 a  units V  residual A  terminal
@@ -27,5 +27,5 @@ device vdiode
     11 vj  real  model
     12 tt  real  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 1968 bytes, model: 368 bytes
+  instance: 1984 bytes, model: 368 bytes
 checks: 104 passed, 0 failed

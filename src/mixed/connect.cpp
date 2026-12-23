@@ -418,7 +418,7 @@ struct Inserter {
       if (it == segs.end() || it->second.declared) continue;
       auto lo = lowerOf.find(obj);
       auto gl = gateLower.find(obj);
-      if (lo == lowerOf.end() && gl == gateLower.end()) continue;
+      if (lo == lowerOf.end() && gl == gateLower.end() && !(it->second.behavioral && d.dir != elab::PortDir::None)) continue;
       std::vector<std::string> cont, disc;
       if (lo != lowerOf.end())
         for (size_t e : lo->second) {
@@ -670,7 +670,8 @@ void insertConnectModules(Compilation& c) {
     else if (auto m = varDisc.find(moduleOf(o.scope)); m != varDisc.end()) {   // `reg q; ddiscrete q;`, `wire q; ddiscrete q;`
       if (auto v = m->second.find(std::string(el.symText(o.name))); v != m->second.end()) s.disc = v->second;
     }
-    if (o.kind != elab::ObjKind::Net && s.disc.empty()) continue;
+    s.behavioral = o.kind != elab::ObjKind::Net && o.dir != elab::PortDir::None;   // `output reg q;` without a discipline
+    if (o.kind != elab::ObjKind::Net && s.disc.empty() && !s.behavioral) continue;
     if (!s.disc.empty() && !ins.discs.count(s.disc)) s.disc.clear();   // `wreal` and the like
     s.declared = !s.disc.empty();
     ins.segs[obj] = s;
@@ -750,6 +751,9 @@ void insertConnectModules(Compilation& c) {
   // Nets used in digital behaviour (processes, continuous assignments) of their module.
   {
     std::unordered_map<std::string, std::unordered_set<std::string>> used;   // module -> names
+    std::unordered_set<std::string> udps;
+    for (uint32_t it : c.ast.list(NodeId(0)))
+      if (const uint32_t n = ins.unwrap(it); c.ast.kind(NodeId(n)) == NodeKind::Primitive) udps.insert(ins.text(c.ast.mainToken(NodeId(n))));
     for (uint32_t it : c.ast.list(NodeId(0))) {
       uint32_t n = ins.unwrap(it);
       if (c.ast.kind(NodeId(n)) != NodeKind::Module) continue;
@@ -763,7 +767,9 @@ void insertConnectModules(Compilation& c) {
         if (!ch) return;
         uint32_t u = ins.unwrap(ch);
         NodeKind k = c.ast.kind(NodeId(u));
-        if (k == NodeKind::InitialBlock || k == NodeKind::AlwaysBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup) collect(u);
+        if (k == NodeKind::InitialBlock || k == NodeKind::AlwaysBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup || k == NodeKind::GateInst ||
+            (k == NodeKind::Instance && udps.count(ins.text(c.ast.mainToken(NodeId(u))))))
+          collect(u);
         else if (k == NodeKind::GenerateRegion || k == NodeKind::GenIf || k == NodeKind::GenFor || k == NodeKind::GenCase || k == NodeKind::GenBlock || k == NodeKind::CaseItem || k == NodeKind::CaseDefault)
           c.ast.forEachChild(NodeId(u), [&](NodeId in) { item(in.v); });
       };
@@ -933,7 +939,7 @@ void insertConnectModules(Compilation& c) {
       } else if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_') {
         while (j < textIn.size() && (std::isalnum(static_cast<unsigned char>(textIn[j])) || textIn[j] == '_' || textIn[j] == '$')) ++j;
         std::string w = textIn.substr(i, j - i);
-        out.push_back(rw.ident(w));
+        out.push_back(w == "wire" ? rw.kw(TK::KwWire) : rw.ident(w));
       } else if (std::isdigit(static_cast<unsigned char>(ch)) || ch == '"') {
         // parameter values: copied as the original text, re-lexed by kind
         if (ch == '"') {
@@ -1200,7 +1206,7 @@ void insertConnectModules(Compilation& c) {
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = rw.build("<mixed>");
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 }  // namespace vams::mixed

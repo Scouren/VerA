@@ -14,14 +14,6 @@ error[VA0207]: a net declaration with a net type is not part of Verilog-A
    |
    = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
 
-error[VA0207]: an `event` declaration is not part of Verilog-A
-  --> tests/parser/digital_in_verilog_a.va:12:3
-   |
-12 |   event e;                            //~ ERROR VA0207
-   |   ^^^^^ this file is being compiled as Verilog-A
-   |
-   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
-
 error[VA0207]: a gate or switch instance is not part of Verilog-A
   --> tests/parser/digital_in_verilog_a.va:13:3
    |
@@ -91,14 +83,6 @@ error[VA0207]: a `fork` ... `join` block is not part of Verilog-A
    |
 26 |     fork join                         //~ ERROR VA0207
    |     ^^^^ this file is being compiled as Verilog-A
-   |
-   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
-
-error[VA0207]: an event trigger (`->`) is not part of Verilog-A
-  --> tests/parser/digital_in_verilog_a.va:27:5
-   |
-27 |     -> e;                             //~ ERROR VA0207
-   |     ^^ this file is being compiled as Verilog-A
    |
    = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
 

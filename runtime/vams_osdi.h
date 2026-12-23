@@ -38,8 +38,8 @@ extern "C" {
  * a contract instance: OSDI is a client of the device contract. */
 typedef struct vams_osdi_layout {
   /* model blob */
-  uint32_t model_slots; /* [n] 8-byte slots the simulator reads and writes through access() */
-  uint32_t model_given; /* uint8_t[n] */
+  uint32_t model_slots; /* [n + 1] 8-byte slots (the last: $mfactor given on the model card) the simulator reads and writes through access() */
+  uint32_t model_given; /* uint8_t[n + 1] */
   uint32_t model_card;  /* the contract's card (vams_model.card_size bytes) */
   uint32_t model_size;
   /* instance blob */
@@ -56,7 +56,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_jac_ptr;      /* double*[num_jac]: written by the simulator (jacobian_ptr_resist_offset) */
   uint32_t inst_react_ptr;    /* double*[num_jac]: written by the simulator (OsdiJacobianEntry.react_ptr_off) */
   uint32_t inst_node_mapping; /* uint32_t[num_nodes]: written by the simulator (node_mapping_offset) */
-  uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator: where each $limit keeps its last value */
+  uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator: where each $limit keeps its last value (the variables that keep theirs are in inst_dev) */
   uint32_t inst_collapsed;    /* bool[max(num_collapsible, 1)]: written by setup_instance (collapsed_offset) */
   uint32_t inst_status;       /* uint32_t: VAMS_OSDI_READY once setup_instance succeeded, VAMS_OSDI_EVALUATED after an eval */
   uint32_t inst_flags;        /* uint32_t: OsdiSimInfo.flags of the last eval, without CALC_OP */
@@ -68,7 +68,9 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
 #define VAMS_OSDI_READY 1u
 #define VAMS_OSDI_EVALUATED 2u
-#define VAMS_OSDI_OP_COMMITS 4u /* the simulator marks its accepted points with CALC_OP: commit only there */
+#define VAMS_OSDI_OP_COMMITS 4u /* the host marks its accepted points with CALC_OP (simparam vamsc_calc_op_accepts): commit only there */
+#define VAMS_OSDI_ACCEPTS 8u    /* the host calls accept (0.5): commit only what it accepted */
+#define VAMS_OSDI_ACCEPTED 16u  /* ... and it accepted the last evaluation: committed when the next one begins */
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
@@ -76,8 +78,8 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   vams_osdi_layout l;
   uint32_t at = 0;
 #define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
-  VAMS_OSDI_AT(model_slots, 8u * num_params, 8u);
-  VAMS_OSDI_AT(model_given, num_params, 1u);
+  VAMS_OSDI_AT(model_slots, 8u * (num_params + 1u), 8u);
+  VAMS_OSDI_AT(model_given, num_params + 1u, 1u);
   VAMS_OSDI_AT(model_card, card_size, 16u);
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;
@@ -110,13 +112,7 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   return l;
 }
 
-/* A limiting function the library asks the simulator for (OSDI_LIM_TABLE; UNCONFIRMED, U3:
- * the layout of OpenVAF's OsdiLimFunction). The simulator fills func_ptr at load time. */
-typedef struct vams_osdi_lim_function {
-  char* name;
-  uint32_t num_args;
-  void* func_ptr;
-} vams_osdi_lim_function;
+typedef OsdiLimFunction vams_osdi_lim_function;
 
 /* One per module, generated. */
 typedef struct vams_osdi_module {
@@ -142,6 +138,7 @@ typedef struct vams_osdi_noise {
   const vams_model* model;
   void* dev; /* the contract instance inside the OSDI instance */
 } vams_osdi_noise;
+#define VAMS_OSDI_V05 2u      /* a 0.5 library: INITIAL_STEP and FINAL_STEP are read */
 #define VAMS_OSDI_CALC_ALL 1u /* --osdi-calc=all: eval ignores the CALC_* flags and always computes everything */
 
 /* The callbacks of OsdiDescriptor with the module in front (vams_osdi.c). */
@@ -165,8 +162,12 @@ void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void*
  * numbers have not), returns the Newton iteration; commit: the last evaluation's text and state, when something was printed or
  * an operator has a history; finish: what follows a kernel that ended with `status` or used the context. */
 uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* paras);
-void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t tran);
+void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t aloud);
 uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t status);
+void vams_osdi_load_jacobian_with_offset_resist(const vams_osdi_module* mod, void* inst, void* model, size_t offset);
+void vams_osdi_load_jacobian_with_offset_react(const vams_osdi_module* mod, void* inst, void* model, size_t offset);
+void vams_osdi_load_noise_params(const vams_osdi_module* mod, void* inst, void* model, double* power, double* exponent);
+void vams_osdi_accept(const vams_osdi_module* mod, void* inst, void* model, OsdiSimInfo* info);
 uint32_t vams_osdi_given_flag_model(const vams_osdi_module* mod, void* model, uint32_t id);
 uint32_t vams_osdi_given_flag_instance(const vams_osdi_module* mod, void* inst, uint32_t id);
 void vams_osdi_write_jacobian_array_resist(const vams_osdi_module* mod, void* inst, void* model, double* dst);

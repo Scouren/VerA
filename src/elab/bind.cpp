@@ -954,7 +954,8 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
         case EOp::Mul:
         case EOp::Div:
         case EOp::Pow:
-          if (real) {
+        case EOp::Mod:   // of reals: Verilog-AMS only (LRM 4.2.4: 10 % 3.75 is 2.5)
+          if (real && (op != EOp::Mod || elabOptions.analogMath)) {
             e.a = toRealExpr(a);
             e.b = toRealExpr(b);
             e.flags = EF_Real | EF_Signed;
@@ -970,7 +971,6 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
             return addExpr(e);
           }
           [[fallthrough]];
-        case EOp::Mod:
         case EOp::BitAnd:
         case EOp::BitOr:
         case EOp::BitXor:

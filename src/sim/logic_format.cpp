@@ -408,6 +408,11 @@ std::string unescapeVerilogString(std::string_view s) {
       case 'v': out += '\v'; break;
       case 'f': out += '\f'; break;
       case 'a': out += '\a'; break;
+      case '\r':
+        if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+        else out += n;
+        break;
+      case '\n': break;   // a backslash-newline continues the literal
       case 'x': {
         unsigned v = 0, k = 0;
         auto hex = [](char h) { return h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1; };

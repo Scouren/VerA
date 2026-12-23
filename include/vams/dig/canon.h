@@ -86,6 +86,8 @@ struct Canon {
     u32(d.count);
     u32(static_cast<uint32_t>(d.dims.size()));
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
+    u64(static_cast<uint64_t>(d.range.left)), u64(static_cast<uint64_t>(d.range.right));
+    u32(img.accessVarWatch.count(o) ? 1 : 0);
     u32(slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
     if (marks && o < marks->size()) u32((*marks)[o]);
   }
@@ -180,7 +182,8 @@ struct Canon {
           if (in.c != kNone32) u32(1);   // a timing control: the kernel's
           else u32(0), lval(in.a), expr(in.b);
           break;
-        case SOp::Jump: u32(in.a); break;
+        case SOp::Jump:
+        case SOp::RepeatTest: u32(in.a); break;
         case SOp::JumpIfNot: u32(in.a), expr(in.b); break;
         case SOp::Delay:
         case SOp::RepeatBegin: expr(in.b); break;

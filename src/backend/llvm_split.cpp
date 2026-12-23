@@ -213,10 +213,16 @@ struct Splitter {
 
 }  // namespace
 
+static bool marked(LLVMValueRef f, std::string_view with) {
+  return LLVMGetStringAttributeAtIndex(f, LLVMAttributeFunctionIndex, with.data(), static_cast<unsigned>(with.size())) != nullptr;
+}
+bool wholeFunction(LLVMValueRef f) { return marked(f, kWholeFunction); }
+bool coldFunction(LLVMValueRef f) { return marked(f, kColdFunction); }
+
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk) {
   std::vector<LLVMValueRef> big;
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f) && instructionCount(f) > limit) big.push_back(f);
+    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > limit) big.push_back(f);
   size_t parts = 0;
   for (LLVMValueRef f : big) {
     Splitter s(x, td);

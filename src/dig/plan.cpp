@@ -403,7 +403,7 @@ struct Planner {
   bool possible() {
     const char* e = std::getenv("VAMSC_DIG_PLAN");
     if (e && e[0] == '0') return false;
-    if (k.vpiOn || !k.driverUpdates.empty() || !k.segregated.empty() || !k.accessOf.empty()) return false;
+    if (k.vpiOn || !k.driverUpdates.empty() || !k.segregated.empty() || !k.accessNet.empty()) return false;
     for (uint8_t c : k.connectScope)
       if (c) return false;
     for (const Code& c : k.codes)

@@ -1,0 +1,34 @@
+//@ check: filecheck
+//@ dump: amir
+//@ args: --passes=none
+// A variable assigned and read under the same condition in different statements keeps no
+// value from point to point: no memory. `k` is read where it was not assigned: memory.
+`include "disciplines.vams"
+module guarded_variables(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter integer mode = 1, side = 0;
+  parameter real r = 1k;
+  real g, h, i, j, k;
+  analog begin
+    if (mode != 0 && side > 0) g = 1.0 / r;
+    if (mode == 1) h = 2.0;
+    if (side == 0) i = 1.0;
+    if (side != 0) i = 2.0;
+    if (V(a) > 0) begin
+      if (mode == 1) j = V(a);
+    end
+    if (mode == 2) k = 5.0;
+    if (side > 0) if (mode) I(a, b) <+ g * V(a, b);
+    if (mode != 2 && mode == 1) I(a, b) <+ h * i;
+    if (mode == 1 && V(a) > 0) I(a, b) <+ j;
+    if (mode == 1) I(a, b) <+ k;
+  end
+endmodule
+// CHECK: b0:
+// CHECK-NOT: load $g
+// CHECK: load $k
+// CHECK-NOT: load $
+// CHECK: store $k
+// CHECK-NOT: store $
+// CHECK: ret

@@ -1,4 +1,4 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 device vdiode at 300.15 K, 2 of 2 terminals connected
   instance parameter is = 1e-14
   instance parameter n = 1
@@ -14,15 +14,13 @@ eval(flags 35023) returned 0
   node c: V = 0, I = -12.935364370530712, Q = -9e-13
   node ai: V = 0.9, I = 12.935364370530712, Q = 9e-13
   node I(a,ai): V = 0, I = 0, Q = 0
-  d(a)/dV(I(a,ai)): dI = 1
+  d(a)/dV(a): dI = 0
+  d(a)/dV(ai): dI = 0
   d(c)/dV(c): dI = 500.1121780665568 dQ = 1e-12
   d(c)/dV(ai): dI = -500.1121780665568 dQ = -1e-12
+  d(ai)/dV(a): dI = 0
   d(ai)/dV(c): dI = -500.1121780665568 dQ = -1e-12
   d(ai)/dV(ai): dI = 500.1121780665568 dQ = 1e-12
-  d(ai)/dV(I(a,ai)): dI = -1
-  d(I(a,ai))/dV(a): dI = 1
-  d(I(a,ai))/dV(ai): dI = -1
-  d(I(a,ai))/dV(I(a,ai)): dI = 0
 collapsible (ai, a): collapsed
 collapsible (I(a,ai), gnd): collapsed
 noise shot (ai, c) at 1000 Hz: 4.14494726e-18
@@ -46,4 +44,4 @@ limit iterate 3 (ENABLE_LIM): returned 1, pnjlim called 1 time(s)
   node ai: I = 0.76591241, -lim_rhs = 2.16496819, 0
   node I(a,ai): I = 0, -lim_rhs = 0, 0
   state 0 = 0.826888844
-checks: 169 passed, 0 failed
+checks: 146 passed, 0 failed

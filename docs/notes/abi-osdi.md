@@ -130,9 +130,14 @@ against `eval_nodes`.
 
 ## OSDI 0.4 (`--emit=osdi`)
 
+(Written before there was an OSDI header or a simulator to compare with. Since branch real-models the
+header is checked against the official ones and the libraries run in ngspice 47: what the descriptor
+holds now, the versions 0.3 and 0.5, when a point is accepted and how shorts are merged are in
+`docs/notes/real-models.md`.)
+
 ### Layers
 
-    runtime/osdi_0_4.h     the OSDI structs and constants (from the research report; see "Unconfirmed")
+    runtime/osdi_0_4.h     the OSDI structs and constants (equal to the official headers of 0.4 and 0.5)
     runtime/vams_osdi.h    how a vamsc model is laid out behind OSDI: the two blobs, parameter ids
     runtime/vams_osdi.c    the OSDI callbacks, written once in C  ->  libvamsosdi.a
     src/backend/osdi.cpp   per module: the OSDI tables and one small function per callback;
@@ -159,7 +164,7 @@ Exactly the six OSDI symbols; everything vamsc adds has hidden visibility.
 |---|---|
 | `OSDI_VERSION_MAJOR`, `OSDI_VERSION_MINOR` | 0, 4 |
 | `OSDI_NUM_DESCRIPTORS` | the number of analog modules (VerA: always 1; vamsc: all of them) |
-| `OSDI_DESCRIPTOR_SIZE` | 360 |
+| `OSDI_DESCRIPTOR_SIZE` | 352 (0.5: 400) |
 | `OSDI_DESCRIPTORS` | the array of descriptors |
 | `osdi_log` | a pointer the simulator sets; NULL until then, and tolerated as NULL |
 
@@ -228,7 +233,7 @@ data-driven tests (30 before the merge, when it stood at 84 and 139 from 82 and 
 | `tests/backend/osdi_param_range.va` (5) | out-of-range model, instance and integer parameters: goldens of what setup reports; in-range values against the interpreter |
 | `tests/backend/osdi_refused_ddt.va`, `osdi_refused_potential.va` | `VA0902` for `--emit=osdi` |
 | `tests/backend/const_div_zero.va` (2) | the code-generation abort; NaN and infinite outputs equal the interpreter's |
-| `unittests/test_backend.cpp` | `static_assert`s: `sizeof(OsdiDescriptor) == 360`, every member offset, the other struct sizes, the confirmed flag values. The node form through the ABI of a shared library. A two-module `.osdi` loaded in process: the six symbols and nothing else, the parameter id scheme, `access`, given flags, defaults written back, the too-many-terminals refusal through `osdi_log`. `planNodeForm` on linear and non-linear `ddt` |
+| `unittests/test_backend.cpp` | `static_assert`s: `sizeof(OsdiDescriptor) == 352`, every member offset, the other struct sizes, the confirmed flag values. The node form through the ABI of a shared library. A two-module `.osdi` loaded in process: the six symbols and nothing else, the parameter id scheme, `access`, given flags, defaults written back, the too-many-terminals refusal through `osdi_log`. `planNodeForm` on linear and non-linear `ddt` |
 
 **The reference** for the node form is derived from the interpreter
 (`nodeReference` in `tools/vamsc-test/main.cpp`): contributions with every `ddt` at zero
@@ -259,12 +264,11 @@ so did the host's own finite-difference check.
 
 ### Not verified
 
-* **That ngspice (or any simulator) loads these libraries.** ngspice is not installed
-  where this was built and there is no OSDI header to compare with. The host shows that
+* (Since verified, `docs/notes/real-models.md`.) **That ngspice (or any simulator) loads these
+  libraries.** ngspice was not installed where this was built and there was no OSDI header to compare with. The host shows that
   a library is self-consistent, follows the interface as `runtime/osdi_0_4.h` records it,
   and computes the interpreter's numbers. If the report's transcription of the header is
   wrong somewhere, the host is wrong in the same place.
-* The values marked UNCONFIRMED below.
 * A transient or AC analysis: no solver was written around the library. The pieces such
   an analysis uses (`load_jacobian_tran`, `load_jacobian_react`, `load_spice_rhs_tran`)
   are checked algebraically against the DC stamps.
@@ -337,29 +341,11 @@ so did the host's own finite-difference check.
   `SimState`, and the optional functions (limit, seed, collapse, state, breakpoints,
   noise, AC, op-vars), each of which needs front-end support first.
 
-## Unconfirmed OSDI facts the code depends on
+## Unconfirmed OSDI facts the code depended on
 
-`runtime/osdi_0_4.h` marks every value the research report could not confirm in VerA's
-sources. Those a *generated library* depends on:
-
-| Fact | Where it is used | If it is wrong |
-|---|---|---|
-| U2: the names behind the flag values 1, 4, 8, 64, 128 (`CALC_RESIST_RESIDUAL`, `CALC_RESIST_JACOBIAN`, `CALC_REACT_JACOBIAN`, `CALC_RESIST_LIM_RHS`, `CALC_REACT_LIM_RHS`); `CALC_REACT_RESIDUAL = 2` is confirmed | `vams_osdi_eval`: which requests need the reactive part | `eval` could skip the charges when they are wanted. `--osdi-calc=all` removes the dependency |
-| U1: `PARA_KIND_MODEL = 0` (a model parameter has no kind bit) | the parameter table | the simulator would misread which records are model parameters |
-| U1: `INIT_ERR_OUT_OF_BOUNDS = 1`, and `OsdiInitError`'s second member being the parameter id | `out_of_range` in `vams_osdi.c` | the simulator would print a wrong reason; the fatal flag and the log line do not depend on it |
-| U5: the simulator frees `OsdiInitInfo.errors` with `free` | the same | a small leak per failed setup, or, if a simulator does not expect `errors` to be set, nothing |
-| U5: ngspice's behaviour in general: flag combinations per analysis, the reactive pointer being the imaginary matrix slot, when `setup_instance` is repeated | `vams_osdi.c` as a whole | unknown until run |
-| U6: the members from `num_inputs` on may be 0 / NULL | `compileOsdiRegistry` | a simulator that calls one of them would crash; VerA makes the same choice |
-| U4: OSDI 0.4 defines no further library-level symbol that a host requires | the registry | the library would fail to load |
-| U8: that a library built to this description loads and simulates in ngspice | everything | |
-
-Used only by the host and the tests, not by libraries: `PARA_TY_MASK`, `PARA_KIND_MASK`,
-`ANALYSIS_DC`, `ANALYSIS_STATIC` (their values are confirmed, the names are not).
-Defined and not used anywhere: `ACCESS_FLAG_READ`, `JACOBIAN_ENTRY_*_CONST`,
-`CALC_NOISE`, `CALC_OP`, `ANALYSIS_IC`, `ANALYSIS_NODESET`, `EVAL_RET_FLAG_FINISH`,
-`EVAL_RET_FLAG_STOP`, `LOG_LVL_DEBUG/DISPLAY/INFO/MASK`, `LOG_FMT_ERR`, `PARA_KIND_OPVAR`,
-`OsdiNatureRef`, `OsdiAbsDelayInfo`, and the limit-function table (U3), which is not
-declared at all.
+None is left: `docs/notes/real-models.md`, "The header". Of the 34 marked values two were wrong, the
+end of the descriptor (360 bytes instead of 352: the 0.4 header ends with `module_flags`) and
+`LOG_LVL_MASK` (7).
 
 ## The code-generation abort on constant expressions
 

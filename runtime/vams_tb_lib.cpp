@@ -139,6 +139,12 @@ class LibraryDevice : public Device {
     hasAccepted_ = true;
     commit();
   }
+  bool holdsWaveforms() const override { return top_->num_op_sites != 0 || std::ranges::any_of(chg_, [](double q) { return q != 0.0; }); }
+  bool acceptWaveforms() override {
+    if (!hasAccepted_ || !holdsWaveforms() || !commitWaveforms()) return false;
+    qAcc_ = chg_;
+    return true;
+  }
   void reset() override {
     std::fill(qAcc_.begin(), qAcc_.end(), 0.0);
     std::fill(y_.begin(), y_.end(), 0.0);
@@ -197,6 +203,7 @@ class LibraryDevice : public Device {
   // N_), $mfactor divided out; and in r what the evaluation said besides its numbers.
   virtual void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) = 0;
   virtual void commit() = 0;
+  virtual bool commitWaveforms() { return false; }   // of the operators in the library (VAMS_STATE_COMMIT_WAVEFORMS); false: it cannot
   virtual void restart() = 0;
   virtual void publish() = 0;
 
@@ -405,6 +412,7 @@ class ContractDevice final : public LibraryDevice {
     return compiledNoise(m_, probe, out, why);
   }
   void commit() override { C_->state_ctl(inst_->p, VAMS_STATE_COMMIT); }
+  bool commitWaveforms() override { return C_->state_ctl(inst_->p, VAMS_STATE_COMMIT_WAVEFORMS) == VAMS_STATE_COMMIT_WAVEFORMS; }
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
   }

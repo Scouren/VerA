@@ -91,12 +91,12 @@ Runs of 22 and 23 December 2026; Yosys 0.72 (WebAssembly build). "Simulated": th
 | what | result |
 |---|---|
 | `tests/rtlil/`, 23 designs and 3 refusals | goldens; simulated (but two that are not meant to be: black boxes, ignored constructs) |
-| the same through Yosys | all 22 without unknown modules pass `hierarchy -check; proc; check -assert; synth; check -assert`; 12 proven equal to `read_verilog`; the others use what it does not read, `$pow`, or a construct listed below |
+| the same through Yosys | all 22 without unknown modules pass `hierarchy -check; proc; check -assert; synth; check -assert`; 11 proven equal to `read_verilog`; the others use what it does not read, `$pow`, or a construct listed below |
 | random designs, 1,000 (seeds 20000 to 20999) | 999 agree; in one the simulation compares an x (`0 ** -1`) with `!==`: the generator no longer writes that |
 | random designs through Yosys, 100 (seeds 100 to 139, 5000 to 5059) | all synthesise; 96 equal (3 of them in a bounded check of 12 steps), 4 undecided: out of time |
 | RV32I system (`tests/bench/rtl`) | simulated for 12,000 steps running its program; its core, ALU, decoder, register file, UART and timer proven equal; as a whole Yosys synthesises it with 16 words of memory and runs out of memory in the proof |
 | `digital_sources.cpp` (5 kinds), `tools/digital_rtl.py mix` (3 seeds of 24 blocks, about 4,000 cells) | simulated |
-| suite, Verilog fixtures | 591 of those the front end accepts are test benches with delays and are refused; of the modules inside them and the rest 146 simulated without a difference, 10 differ for a known reason: 9 registers that a timing check writes, and a latch made of gates, a loop the evaluator refuses |
+| suite, Verilog fixtures | 591 of those the front end accepts are test benches with delays and are refused; of the modules inside them and the rest 146 simulated without a difference, 10 differ for a known reason: 9 registers that a timing check writes, and a latch made of gates, a loop the evaluator refuses. 218 more are written but end at time 0 or name no signal: checked as text only |
 | 50,000 lines, 28,701 cells, 8.6 MB of text | 0.21 s of processor time for the whole run (-O1 build), of which two thirds of the instructions are the emitter's |
 
 Where Yosys' `read_verilog` and the standard differ (the netlist follows the standard; `--run` agrees):

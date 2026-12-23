@@ -47,6 +47,15 @@ struct vams_ctx {
 
   // What the evaluation in progress produced.
   std::string text, strobeText, debugText;
+  // The lines of the display calls of the last evaluation, in the order of the calls: a compact model that warns
+  // about its card does so at every iterate, with the same arguments (vams_sys_display).
+  struct Shown {
+    uint32_t what = 0;
+    std::vector<vams_arg> args;   // their strings are in `strings`, one after the other
+    std::string strings, line;
+  };
+  std::vector<Shown> shown;
+  size_t shownCount = 0;          // calls of this evaluation
   std::vector<std::string> messages;
   bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
   uint8_t fatalCode = 1;   // $fatal's finish number as an exit status (9.7.3: "implementation-specific"): 2 for 2, else 1

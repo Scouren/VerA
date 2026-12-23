@@ -891,14 +891,21 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
     if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card", dev[w].path);
   const int k = split(1);
   double* x[2][PLACES];
-  for (int p = 0; p < PLACES; ++p) {
+  for (int w = 0; w < 2; ++w)
+    for (int p = 0; p < PLACES; ++p) x[w][p] = calloc(dev[w].n + 1, 8);
+  /* Only where both libraries have a solution: what Newton's method left of a failed one is a point no simulator
+   * stays at, another one per library, and can be full of subnormal numbers (some 150 cycles an operation). */
+  for (int p = 0, tries = 0; p < PLACES; ++tries) {
     double v[MAXN];
+    int solved = 1;
+    if (tries == 50 * PLACES) die("%s: no bias points that both libraries solve", dev[0].path);
     for (int i = 0; i < k; ++i) v[i] = temperature_like(i) ? 0 : random_in(0, span);
     for (int w = 0; w < 2; ++w) {
-      x[w][p] = calloc(dev[w].n + 1, 8);
+      memset(x[w][p], 0, 8 * (dev[w].n + 1));
       for (int i = 0; i < k; ++i) x[w][p][dev[w].kept[i]] = v[i];
-      newton(&dev[w], x[w][p], NULL, 0, CALC_DC, 0);
+      solved &= newton(&dev[w], x[w][p], NULL, 0, CALC_DC, 0) != 0;
     }
+    p += solved;
   }
   for (int mode = 0; mode < 4; ++mode) {   /* dc and tran, each with CALC_OP and CALC_NOISE (as ngspice always asks) and without */
     static double t[2][2][ROUNDS], ratio[ROUNDS];

@@ -112,11 +112,14 @@ struct Diagnostic {
   std::vector<FixIt> fixits;
 };
 
-// -W / -Werror / --error-limit.
+// The warning groups about source that the standard forbids and vamsc accepts: errors with --strict-lrm.
+inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "portability"};
+
+// -W / -Werror / --strict-lrm / --error-limit.
 struct DiagOptions {
   bool warningsAsErrors = false;            // -Werror
   bool noWarnings = false;                  // -w
-  std::vector<std::string> errorGroups{"contribution-net"};   // -Werror=<group>; errors unless -W<group> says otherwise: rules of the LRM that much code breaks
+  std::vector<std::string> errorGroups;     // -Werror=<group>
   std::vector<std::string> disabledGroups;  // -Wno-<group>
   uint32_t errorLimit = 500;                // deliberately high: report as much as possible per run
 };

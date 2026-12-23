@@ -15,4 +15,6 @@ Results: docs/conformance/vams-audit.md. For README.md:
   empty one; an expression of that type has `EF_StrId`; the binder makes calls of `$string of/concat/repeat/compare`.
   Across the halves `MixedLinks::Link::text`: AnalogCells::text/setText (compiled cells: pointer bits and a length cell).
 * `$mx$word(count, cells..., index...[, low])` in the split analog program: a word of a discrete array or bits of it.
-* VA0639 is a warning of a group that is an error by default (`DiagOptions::errorGroups`).
+* VA0639 (group `contribution-net`): a contribution to a net that has its discipline from resolution only. `--strict-lrm`
+  makes the warnings about source that the standard forbids errors: `kLrmRuleGroups` (`contribution-net`, `portability`).
+  The connect pass notes the nets it writes a declaration for in `Compilation::resolvedNets`; the flattener looks there.

@@ -427,22 +427,22 @@ module m(p); inout p; electrical p,a,b,g; ground g; tline #(.z0(50),.f(1M),.nl(0
 //= rej_cccs reject VA0501 -x verilog-a
 module m(p); inout p; electrical p,a,b,c,g; ground g; cccs #(.gain(10)) f(c,g,a,b); analog V(p)<+0; endmodule
 
-//= rej_contrib_implicit reject VA0639
+//= rej_contrib_implicit reject VA0639 --strict-lrm
 // 5.6.1: no contributions to an implicit net, nor to a net declared without a continuous discipline.
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; electrical p; c u(x); analog V(x)<+V(p); endmodule
-//= rej_contrib_wire reject VA0639
+//= rej_contrib_wire reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; electrical p; wire x; c u(x); analog I(x,p)<+V(p); endmodule
-//= rej_contrib_branch reject VA0639
+//= rej_contrib_branch reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; electrical p; c u(x); branch (x,p) b; analog I(b)<+V(p); endmodule
-//= rej_contrib_indirect reject VA0639
+//= rej_contrib_indirect reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; electrical p; c u(x); analog V(x): I(p)==0; endmodule
 //= rej_contrib_port reject VA0639
 module m(x); inout x; analog V(x)<+1; endmodule
-//= rej_contrib_hier reject VA0639
+//= rej_contrib_hier reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule module d; electrical p; c u(x); endmodule
 module m; electrical q; d k(); analog V(k.x)<+V(q); endmodule
 //= rej_contrib_ansi reject VA0639
@@ -459,7 +459,7 @@ module m; electrical p; c u(x); d k(); analog begin V(p)<+2*V(x); `C("p",V(p),6,
 //! print none
 module d(); wire x; analog V(x)<+4; endmodule
 module m; electrical p; electrical k.x; d k(); analog begin V(p)<+V(k.x); `C("p",V(p),4,1e-12) end endmodule
-//= contrib_warned ok -Wcontribution-net
+//= contrib_warned ok
 //! solve
 //! print none
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule

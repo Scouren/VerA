@@ -731,18 +731,11 @@ class Flattener {
   std::multiset<uint32_t> liveGenvars_;   // genvars that index an analog `for` being collected
   // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
   // connection on) cannot be used in analog behaviour, whatever it is connected to.
-  // A contribution wants more (LRM 5.6.1): "There shall be no contributions to an implicit
-  // net; contributions shall be done only on analog nets declared with a continuous
-  // discipline", whatever discipline resolution gives the net.
-  void checkBehaviouralNet(elab::Entity e, uint32_t tok, bool contributes = false) {
+  // A contribution wants more (LRM 5.6.1): contributedNet().
+  void checkBehaviouralNet(elab::Entity e, uint32_t tok) {
     if (!inAnalog_ || e.kind != elab::Entity::Object) return;
     const elab::Decl& o = d.objects[e.id];
     if (o.kind != elab::ObjKind::Net || o.discipline.valid() || oocDisc_.count(e.id)) return;   // an out-of-context declaration gives it one (LRM 3.10)
-    if (contributes && !oocClass(e.id) && reportedNoDisc_.insert(e.id).second) {
-      auto r = sink().report(DiagId::ContributionNet, DiagSpan::token(tok));
-      r.arg(c.strings.str(o.name)).label("a contribution needs a net declared with a continuous discipline (LRM 5.6.1)").help("declare it, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
-      if (!o.implicit) r.secondary(el.span(o.node), "declared without a discipline");
-    }
     if (o.implicit && classDisc_.count(e.id)) return;   // an implicit net takes the discipline of the ports it connects (discipline resolution)
     // A net declared without a discipline takes one from its lower connections (Annex F.2
     // step 4: a child's port segment, its own or set out of context), not from above.
@@ -760,7 +753,22 @@ class Flattener {
         .secondary(el.span(o.node), "declared without a discipline").help("declare it with a discipline, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
     failed_ = true;
   }
-  std::unordered_set<uint32_t> reportedNoDisc_;
+  std::unordered_set<uint32_t> reportedNoDisc_, reportedContribution_;
+  // LRM 5.6.1: a contribution is made to a net declared with a continuous discipline: in its
+  // declaration, by an out-of-context one (3.10) or by `default_discipline (10.2). One that
+  // only discipline resolution gave a discipline (7.4) is accepted with a warning, VA0639.
+  void contributedNet(uint32_t obj, uint32_t tok, uint32_t branchTok = kNone32) {
+    const elab::Decl& o = d.objects[obj];
+    if (o.kind != elab::ObjKind::Net) return;
+    if (o.discipline.valid() && (c.resolvedNets.empty() || !c.resolvedNets.contains(Compilation::netKey(d.scopes[d.scopes[o.scope].module].name, o.name)))) return;
+    if (isPrimitive(o.scope) || oocClass(obj) || !defaultDisciplineAt(ts, o.implicit ? tok : o.declTok, !o.implicit && o.typeDecl ? "wire" : "").empty()) return;
+    if (!reportedContribution_.insert(obj).second) return;
+    const std::string net(c.strings.str(o.name));
+    auto r = sink().report(DiagId::ContributionNet, DiagSpan::token(tok));
+    r.arg(net).label("a contribution needs a net declared with a continuous discipline (LRM 5.6.1)").help("declare it, e.g. `electrical " + net + ";`");
+    r.note("it has the discipline that its connections give it (LRM 7.4)");
+    if (branchTok != kNone32) r.secondary(DiagSpan::token(branchTok), "through this branch");
+  }
   std::unordered_set<uint32_t> ansiPorts_;   // ports of the top declared in its header
   std::unordered_map<uint64_t, uint32_t> declByTok_;   // (scope, name token) -> the declaration it declares (module-level variables)
 
@@ -1270,6 +1278,14 @@ class Flattener {
       ++el.quiet;
       elab::Entity e = el.resolvePath(netScope, comps, used, &found);
       --el.quiet;
+      if (src && e.kind == elab::Entity::Branch) {   // its terminals
+        const elab::Branch& br = d.branches[e.id];
+        for (uint32_t t : {ast.lhs(NodeId(br.node)), ast.rhs(NodeId(br.node))}) {
+          while (t && ast.kind(NodeId(t)) == NodeKind::Index) t = ast.lhs(NodeId(t));
+          if (!t || ast.kind(NodeId(t)) != NodeKind::Ident) continue;
+          if (elab::Entity net = d.lookupLexical(br.scope, el.tokSym(ast.mainToken(NodeId(t)))); net.kind == elab::Entity::Object) contributedNet(net.id, ast.mainToken(NodeId(t)), ast.mainToken(a));
+        }
+      }
       if (e.kind != elab::Entity::Object || d.objects[e.id].kind != elab::ObjKind::Net) return false;
       int64_t index = kWhole;
       if (used + 1 == comps.size() && comps.back().isIndex) {
@@ -1285,7 +1301,8 @@ class Flattener {
         hier = true;
         if (hierTarget == kNone32) hierTarget = d.scopes[d.objects[e.id].scope].module;
       }
-      checkBehaviouralNet(e, ast.mainToken(a), src && hier);   // (the module's own nets: mixed::checkContributionNets)
+      checkBehaviouralNet(e, ast.mainToken(a));
+      if (src) contributedNet(e.id, ast.mainToken(a));
       // The access function is one of the net's own discipline, as its module declares it
       // (LRM 4.4, 5.4.1), whatever discipline its connections give the node.
       if (uint32_t ct = ast.mainToken(n); ts.kind(ct) == TK::Identifier && !hier)
@@ -3637,7 +3654,7 @@ void flatten(Compilation& c) {
     }
     Flattener f(c, el, sink);
     const bool flattened = f.run(flat, patches);
-    for (const Diagnostic& dg : sink.all())   // a warning by its group, an error by default: the options decide
+    for (const Diagnostic& dg : sink.all())   // a warning: the options decide
       if (dg.id == DiagId::ContributionNet) c.diags.append({dg}, true);
     if (c.diags.hasErrors()) return;
     if (!flattened || sink.hasErrors()) {

@@ -1053,6 +1053,7 @@ void insertConnectModules(Compilation& c) {
     uint32_t mod = origOf(defNodeOf(o.scope));
     if (!mod) continue;
     std::string name(el.symText(o.name));
+    if (s.disc != "$discrete") c.resolvedNets.insert(Compilation::netKey(c.strings.intern(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(mod)))), o.name));
     if (d.scopes[o.scope].kind != elab::ScopeKind::Module) {
       const uint32_t at = s.disc == "$discrete" ? kNone32 : blockPlace(obj);
       if (at != kNone32 && inBlocks.insert({at, name}).second) rw.insertBefore(at, declaration(s.disc, o, name));

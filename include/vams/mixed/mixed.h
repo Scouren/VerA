@@ -56,7 +56,5 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
 // Whether the compiled back end must refuse `c`: its digital half was split off (the
 // compiled path has no code for it yet). `why` names it.
 bool digitalHalfDropped(const Compilation& c, std::string& why);
-// LRM 5.6.1: a contribution names nets declared with a continuous discipline (contribution_nets.cpp).
-void checkContributionNets(Compilation& c);
 
 }  // namespace vams::mixed

@@ -769,8 +769,9 @@ class Runner:
                         os.symlink(src, os.path.join(work, word))
                     except OSError:
                         pass
+        # --error-format=short: a warning quotes no source, whose text (`ok=`) is not output of the run
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
-                 "--color=never", "-j", "1", "--run"] + (at_options(path, d) if lang == "verilog" else std_options(path)) + [path]
+                 "--color=never", "--error-format=short", "-j", "1", "--run"] + (at_options(path, d) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
         na = None
         if self.via in ("exe", "lib", "osdi"):

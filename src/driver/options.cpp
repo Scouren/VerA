@@ -103,6 +103,8 @@ std::string usageText() {
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
+      "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
+      "                         contribution-net and portability (a -W<g> or -Wno-<g> after it undoes it for one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
@@ -186,12 +188,13 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a == "--strict-lrm") o.diag.errorGroups.insert(o.diag.errorGroups.end(), std::begin(kLrmRuleGroups), std::end(kLrmRuleGroups));
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
       std::string group = a.substr(isError ? 8 : isNo ? 5 : 2);
       if (!warningGroupExists(group)) return std::unexpected("unknown warning group `" + group + "` (known groups: " + warningGroups() + ")");
       if (isError) o.diag.errorGroups.push_back(group);
-      else std::erase(o.diag.errorGroups, group);   // -Wcontribution-net: a warning, not the error it is by default
+      else std::erase(o.diag.errorGroups, group);   // after --strict-lrm: a warning again
       if (isNo) o.diag.disabledGroups.push_back(group);
     } else if (value("-x", "--language", v)) {
       if (!languageFromName(v, o.language)) return std::unexpected("unknown language `" + v + "` (expected verilog, verilog-a or verilog-ams)");

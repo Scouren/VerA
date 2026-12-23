@@ -88,8 +88,8 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
 * **Libraries** report domain errors and `x % 0` when built with `--domain-errors`.
 * **Keyword sets** VAMS-2.3 and VAMS-2.4 are their own (what changed is in Annex G); 2.4's printing also listed `assert`,
   which this LRM does not mention: it stays an identifier.
-* **5.6.1** A contribution to an implicit net without a discipline is accepted (LRM 5.6.1 forbids it): the
-  suite's fixture `undeclared_interconnect_port_binding.va` requires it.
+* **5.6.1** A contribution to a net that only discipline resolution gives a discipline is warned about (VA0639), an error
+  with `--strict-lrm`; 35 fixtures of the suite rely on it, and 7.4 and Annex F say what the net is.
 * OSDI cannot carry: the last point, a retry at an event, small-signal sources, frequency
   responses other than a charge's, a digital half.
 * VPI (11, 12) got no new tests here, and the suite's VPI applications were not run.

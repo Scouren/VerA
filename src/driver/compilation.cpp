@@ -395,7 +395,6 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
   if (!c.diags.hasErrors() && !dumping("elab")) {
     StageTimer t(c, Stage::Hier);
-    mixed::checkContributionNets(c);   // before discipline resolution rewrites the source
     if (mixed::wantsSplit(c, threads)) {
       mixed::split(c);
       if (mixed::digitalOnly(c)) return;   // nothing analog: the digital simulator has checked it all

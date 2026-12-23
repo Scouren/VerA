@@ -1,8 +1,8 @@
-//@ args: --run -Wno-contribution-net
+//@ args: --run
 //! bias V(p) = 0.5
 // `default_discipline (Verilog-AMS 10.2): nets declared without a discipline take the
 // default in force where they are declared (here the undeclared ports, unqualified
-// default (which LRM 5.6.1 does not let a contribution use: -Wno-contribution-net); a `wire`-qualified one applies to `wire` nets); the bare directive clears every
+// default; a `wire`-qualified one applies to `wire` nets); the bare directive clears every
 // default, for what follows it only.
 `include "disciplines.vams"
 `default_discipline voltage wire

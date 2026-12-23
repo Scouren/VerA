@@ -40,6 +40,7 @@ struct Obj {
   uint64_t a = 0, b = 0, c = 0;   // the host's identity of the object
   bool freed = false;
   class Host* owner = nullptr;    // a mixed-signal run: the half that made it (Vpi::maker)
+  Obj* frame = nullptr;           // an automatic variable as one activation has it (26.6.20): the vpiFrame it is of
   // An iterator (vpiIterator): what vpi_scan returns, and what it was made from.
   std::vector<Obj*> items;
   size_t pos = 0;
@@ -111,6 +112,7 @@ class Host {
   virtual int32_t control(int32_t op, va_list ap);
   virtual bool compare(Obj* a, Obj* b) { return a->type == b->type && a->a == b->a && a->b == b->b && a->c == b->c; }
   virtual sim::FileTable* files() { return nullptr; }
+  virtual void release(Obj* obj) { (void)obj; }   // vpi_free_object of a handle that holds something (a frame)
   virtual int32_t timePrecision() { return 0; }   // the simulation time unit, a power of ten
 };
 
@@ -160,6 +162,7 @@ class Vpi {
 
   // ---- for hosts ----
   Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);
+  Obj* makeIn(Obj* frame, Obj* object);   // `object` as the activation `frame` has it
   void error(int32_t level, const std::string& code, const std::string& message);
   // An error of the simulation itself (state vpiRun) at a source position; fires cbError.
   // Returns how many cbError callbacks ran.
@@ -208,6 +211,7 @@ class Vpi {
   std::unordered_set<int32_t> fired_;   // the simulator actions a composite run has fired
   std::deque<Obj> objs_;
   std::unordered_set<const Obj*> known_;   // every Obj given out: what valid() accepts as a handle
+  std::map<std::pair<Obj*, Obj*>, Obj*> inFrame_;   // makeIn
   std::map<std::tuple<int32_t, uint64_t, uint64_t, uint64_t, Host*>, Obj*> interned_;   // one handle per object: a handle compares equal as a pointer
   std::vector<Obj*> free_;
   std::vector<std::unique_ptr<Callback>> cbs_;

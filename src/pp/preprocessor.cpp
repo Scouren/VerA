@@ -99,6 +99,8 @@ class Preprocessor {
     }
     processFile(root, 0);
     // A `begin_keywords still open here held to the end, across files (IEEE 1364-2005 19.11, LRM 10.6).
+    for (uint32_t loc : keywordsOpened_)
+      diags_.report(DiagId::PpKeywordRegionOpen, spanOf(loc, TokenKind::TickIdentifier)).label("this one").help("close it with `end_keywords: each pair must match (IEEE 1364-2005 19.11)");
     out_.toks.push(TokenKind::Eof, sm_.loc(root, static_cast<uint32_t>(sm_.text(root).size())).raw);
   }
 
@@ -425,7 +427,14 @@ class Preprocessor {
       case Directive::Undef:
         if (needName("a macro name")) {
           auto m = macros_.find(std::string(identName(textAt(s.loc(i + 1), s.kinds[i + 1]))));
-          if (m != macros_.end() && !m->second.predefined) macros_.erase(m);   // a predefined macro stays (LRM 10.4)
+          const std::string undefined(identName(textAt(s.loc(i + 1), s.kinds[i + 1])));
+          if (vamsEnable_ && (isPredefinedMacro(undefined) || (m != macros_.end() && m->second.predefined))) {   // it stays (LRM 10.4)
+            diags_.report(DiagId::PpPredefinedMacro, spanOf(s.loc(i + 1), s.kinds[i + 1])).arg("`undef`").arg(undefined).label("it stays defined (LRM 10.4)");
+          } else if (m == macros_.end()) {
+            diags_.report(DiagId::PpUndefUnknown, spanOf(s.loc(i + 1), s.kinds[i + 1])).arg(undefined).label("no `define of it is in force here (IEEE 1364-2005 19.3.2)");
+          } else if (!m->second.predefined) {
+            macros_.erase(m);
+          }
         }
         return eol;
       case Directive::Include: {
@@ -453,6 +462,7 @@ class Preprocessor {
       }
       case Directive::BeginKeywords: {
         ++keywordDepth_;
+        keywordsOpened_.push_back(dirLoc);
         if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.11)", hasOperand ? i + 1 : i);
         if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
           diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a version string such as \"VAMS-2.4\"").arg(dirName);
@@ -498,6 +508,7 @@ class Preprocessor {
       case Directive::EndKeywords:
         if (keywordDepth_ == 0) return directiveError(dirLoc, dirName, "it has no matching `begin_keywords (IEEE 1364-2005 19.11)", i);
         --keywordDepth_;
+        keywordsOpened_.pop_back();
         if (!langStack_.empty()) {
           excluded_ = versionStack_.back();
           versionStack_.pop_back();
@@ -1043,6 +1054,7 @@ class Preprocessor {
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
+  std::vector<uint32_t> keywordsOpened_;   // where
   uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
   std::vector<uint8_t> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)

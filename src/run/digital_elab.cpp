@@ -2,6 +2,7 @@
 // elaborator (src/elab/); this binds its Items into run-time objects: processes,
 // continuous assignments, port connections, primitives (digital_stmt.cpp).
 #include "digital_sim.h"
+#include "vams/dig/operands.h"
 
 namespace vams::dig {
 
@@ -9,6 +10,7 @@ Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInter
          std::string& output, const elab::Options& eo)
     : elab::Elaborator(a, t, s, st, tv, eo, d), Kernel(Elaborator::design, st, output), options(o) {
   eventBudget = o.eventBudget;
+  if (o.verify) verifier = verifyOrEnd;
   vamsFormats = eo.analogMath;   // Verilog-AMS
   plusargs = o.plusargs;
   fio.workDir = o.workDir;

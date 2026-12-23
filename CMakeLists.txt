@@ -439,8 +439,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/fuzz_frontend.cpp)
   target_link_libraries(vamsc-fuzz-smoke PRIVATE vams)
   if(VAMS_FUZZ)
     # vamsc-fuzz lets the input choose the stage; the others pin it (lexer, preprocessor,
-    # parser, full pipeline) so each stage can be fuzzed on its own corpus.
-    set(FUZZ_STAGES "" lex pp parse full)
+    # parser, full pipeline, `--run` and RTLIL) so each stage can be fuzzed on its own corpus.
+    set(FUZZ_STAGES "" lex pp parse full run)
     set(stage_index -1)
     foreach(stage IN LISTS FUZZ_STAGES)
       if(stage STREQUAL "")

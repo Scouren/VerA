@@ -77,7 +77,8 @@ fi
 
 echo "== digital designs against the standard's rules (tools/digital_fuzz.py, tools/verilog_model.py)"
 if command -v python3 > /dev/null 2>&1; then
-  for kind in exprs clocks races benches functions instances; do
+  # designs and blocks: large clocked designs, the ones that reach the kernels of digital_cycle.cpp.
+  for kind in exprs clocks races benches functions instances designs blocks; do
     python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds 1..12 -j "$jobs"
   done
 else

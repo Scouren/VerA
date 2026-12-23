@@ -684,6 +684,7 @@ struct Kernel : elab::ExprEval {
   // ---- the static schedule (dig/plan.h; planrun.cpp runs it) ----
   Plan plan;
   void buildPlan();             // plan.cpp: before start(); a program finds it in its image
+  void (*verifier)(const Kernel&) = nullptr;   // --verify-each: looks at the design and the plan (verify.cpp)
   struct PlanRun {
     std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
     std::vector<uint8_t> ran;                     // per unit: an `always` block that has run: from then on what it computes is a function of what it reads

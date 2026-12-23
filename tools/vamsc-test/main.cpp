@@ -1633,7 +1633,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
   fs::path root = fs::absolute(".");
   const ScratchRoot scratch;
   std::vector<fs::path> sources;
-  for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi"})
+  for (const char* d : {"tests/run", "tests/backend", "tests/mixed", "tests/vpi", "tests/bench/rtl"})
     for (const auto& entry : fs::recursive_directory_iterator(d))
       if (entry.is_regular_file() && isTestSource(entry.path()) && entry.path().generic_string().find("/inputs/") == std::string::npos) sources.push_back(entry.path());
   std::ranges::sort(sources);
@@ -1734,6 +1734,19 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
     };
     judge("", status, exeOut, exeErr, runOut, "compiled program");
+    // A Verilog program again with two threads; a large design (tests/bench/rtl) also compiled
+    // without the static schedule, as the event queue alone runs it.
+    auto again = [&](const std::string& via, const char* env, bool rebuild, const std::string& what) {
+      const std::string e = env, in = quote(exeDir.string());
+      int st = 0;
+      if (rebuild) st = exitStatus(std::system(std::format("cd {} && {} {} --emit=exe -o model {} > aout.txt 2> aerr.txt", in, e, common, file).c_str()));
+      if (st == 0) st = exitStatus(std::system(std::format("cd {} && {} ./model{} > aout.txt 2> aerr.txt", in, e, params).c_str()));
+      judge(via, st, readFile(exeDir / "aout.txt"), readFile(exeDir / "aerr.txt"), runOut, what);
+    };
+    if (path.extension() == ".v" && status == 0) {
+      again("threads:", "VAMSC_DIG_THREADS=2", false, "the program with two threads");
+      if (name.starts_with("tests/bench/")) again("events:", "VAMSC_DIG_PLAN=0", true, "the program without the static schedule");
+    }
     // The two libraries of the same source (an analog testbench or a split Verilog-AMS
     // design; a Verilog design has no library route), loaded by the program with --device
     // and driven through the device contract and through OSDI (analog only). Through OSDI the text of a point is printed when the
@@ -1743,23 +1756,30 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       fs::remove_all(scratch);
       return;
     }
+    bool hasDigitalHalf = false;
     auto osdiOnly = [](const char* kind) { return std::string(kind) == "osdi"; };
-    for (const char* kind : {"lib", "osdi"}) {
-      std::string lib = std::string(kind) == "lib" ? "libmodel.so" : "model.osdi";
-      int st = exitStatus(std::system(std::format("cd {} && {} --emit={} --testbench-device -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common,
-                                                  std::string(kind) == "lib" ? "shared" : "osdi", lib, file)
+    // `plain`: the library as a user builds it, without --testbench-device: of a design with a
+    // digital half, whose instances do not depend on what the testbench asks for.
+    for (const char* kind : {"lib", "osdi", "plain"}) {
+      const bool plain = std::string(kind) == "plain";
+      if (plain && !hasDigitalHalf) continue;
+      std::string lib = std::string(kind) == "osdi" ? "model.osdi" : "libmodel.so";
+      int st = exitStatus(std::system(std::format("cd {} && {} --emit={}{} -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common, osdiOnly(kind) ? "osdi" : "shared",
+                                                  plain ? "" : " --testbench-device", lib, file)
                                           .c_str()));
       std::string lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
       // a split design: no OSDI route (an OSDI device is analog only)
       if (st != 0 && osdiOnly(kind) && ((lo + le).find("the digital half of a mixed-signal design") != std::string::npos ||
-                                        (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos))
+                                        (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos)) {
+        hasDigitalHalf = true;
         continue;
+      }
       if (st == 0) {
-        st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, kind, lib).c_str()));
+        st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, plain ? "lib" : kind, lib).c_str()));
         lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
       }
       bool osdi = std::string(kind) == "osdi";
-      judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, std::string("the program through --device=") + kind);
+      judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, plain ? std::string("the program through a library built without --testbench-device") : std::string("the program through --device=") + kind);
     }
     fs::remove_all(scratch);
   };
@@ -1780,7 +1800,7 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
     same += r.same, differ += r.differ, skipped += r.skipped, expected += r.expected, stale += r.stale;
   }
   fs::remove_all(scratchBase);
-  std::cout << std::format("exe, lib, osdi vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected,
+  std::cout << std::format("exe, threads, events, lib, osdi, plain vs --run: {} same, {} differ, {} known to differ (tests/exe_vs_run.known), {} only compile\n", same, differ, expected,
                            skipped);
   return differ || stale ? 1 : 0;
 }

@@ -471,7 +471,8 @@ struct Emitter {
     return LLVMBuildGEP2(B(), x.i8, p, &i, 1, "");
   }
   LLVMValueRef gather(const Field& f, LLVMValueRef at) {
-    LLVMValueRef p = wordPtr(f, at);
+    LLVMValueRef p = rowPtr(f, at);
+    if (!p) p = wordPtr(f, at);
     if (f.bytes * 8 != T) {   // a view's elements are wider
       LLVMTypeRef have = LLVMIntTypeInContext(x.c, f.bytes * 8), all1 = W > 1 ? LLVMVectorType(have, W) : have;
       std::swap(elemTy, have), std::swap(laneTy, all1);
@@ -482,11 +483,31 @@ struct Emitter {
     }
     return gather(f, p, true);
   }
+  // The same word in every lane, known here (a loop that has been written out): they lie side by side.
+  LLVMValueRef rowPtr(const Field& f, LLVMValueRef at) {
+    if (W == 1 || !LLVMIsConstant(at)) return nullptr;
+    LLVMValueRef first = LLVMGetAggregateElement(at, 0);
+    if (!first || !LLVMIsAConstantInt(first)) return nullptr;
+    for (unsigned l = 1; l < W; ++l)
+      if (LLVMGetAggregateElement(at, l) != first) return nullptr;
+    return bytePtr(tile, f.offset + uint64_t(LLVMConstIntGetZExtValue(first)) * W * f.bytes);
+  }
   LLVMValueRef gather(const Field&, LLVMValueRef p, bool) {
     if (W == 1) return LLVMBuildLoad2(B(), elemTy, p, "");
+    if (LLVMGetTypeKind(LLVMTypeOf(p)) == LLVMPointerTypeKind) {
+      LLVMValueRef v = LLVMBuildLoad2(B(), laneTy, p, "");
+      LLVMSetAlignment(v, T / 8);
+      return v;
+    }
     return maskedGather(x, B(), laneTy, p, T / 8, LLVMConstAllOnes(boolTy), LLVMConstNull(laneTy));
   }
   void scatter(const Field& f, LLVMValueRef at, LLVMValueRef v, LLVMValueRef mask) {
+    if (LLVMValueRef row = rowPtr(f, at)) {
+      const bool every = full(mask);
+      LLVMValueRef was = every ? nullptr : gather(f, row, true);
+      LLVMSetAlignment(LLVMBuildStore(B(), every ? v : LLVMBuildSelect(B(), toBool(mask), v, was, ""), row), T / 8);
+      return;
+    }
     LLVMValueRef p = wordPtr(f, at);
     if (W == 1) {
       LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(B()));

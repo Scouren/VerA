@@ -884,12 +884,15 @@ struct Kernel : elab::ExprEval {
   std::vector<std::pair<uint32_t, uint32_t>> segregated;          // 9.22.6: (connect module input port, signal) its receivers read
   std::vector<uint32_t> segregatedAssigns;                        // the receivers' port connections that segregateReceivers rewired (binding only)
   std::vector<AccessSignal> accessSignals;
-  std::unordered_map<uint32_t, uint32_t> accessOf;                 // object as written -> accessSignals index
+  std::unordered_map<uint32_t, uint32_t> accessNet;                // a connect module's port -> the net outside it
+  std::vector<uint32_t> accessIndex, accessReceivers;              // by net: its accessSignals index, its ordinary receivers
+  std::vector<uint32_t> accessAssignOf, accessGateOf;              // by driver: the assignment, the gate it belongs to
   std::unordered_map<uint32_t, std::vector<uint32_t>> accessVarWatch, accessAssignWatch;   // source variable / assignment -> counters
   bool accessBound = false;
   bool inConnect(uint32_t scope) const { return scope < connectScope.size() && connectScope[scope]; }
   void segregateReceivers();   // the binder, after the port connections
   void bindDriverAccess();    // start()
+  void indexAccess();
   uint32_t accessSignal(uint32_t obj);
   Value driverAccessCall(const Expr& e);
   void bumpDriverUpdates(const std::vector<uint32_t>& counters);
@@ -900,6 +903,7 @@ struct Kernel : elab::ExprEval {
   double readReal(uint32_t obj, uint32_t elem) override { return objReal(rep(obj), elem); }
   Value callFunction(const Expr& e) override { return callFunction(e.a, e.b, e.node); }
   Value callSystem(const Expr& e) override { return evalSysCall(e); }
+  void modulusByZero(const Expr& e) override { runTimeError(e.node, "the second operand of `%` is 0 (Verilog-AMS LRM 4.2.4)"); }
   // The cell of element elem of a declaration (inline: a static vector declaration's slot
   // from staticSlot_, which start() fills once every such declaration has its storage).
   LogicVec& objVal(uint32_t obj, uint32_t elem) {

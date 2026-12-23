@@ -132,7 +132,7 @@ module m(p); inout p; electrical p; wreal w; wreal nd; s u(w); analog begin if (
 `timescale 1ns/1ps
 //! solve
 //! time 0,2n
-module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,-3,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
+module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,13,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
 
 //= analog_var_event ok
 `timescale 1ns/1ps
@@ -716,10 +716,11 @@ module m(p); inout p; electrical p; parameter string s="abc"; parameter real td=
 module m(p); inout p; electrical p; time t; integer i; initial begin i=-7; #3 t=$time; end analog begin V(p)<+0; `C("i",i,-7,0) if($abstime>4n) `C("t",t,3,0) end endmodule
 
 //= dig_signed ok
+// Table 7-1: the sign bit of the integer is 0, whatever the vector is.
 `timescale 1ns/1ps
 //! solve
 //! time 0,1n
-module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("n",-a,5,0) end endmodule
+module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,251,0) `C("b",b,251,0) `C("w",w,14,0) `C("ab",a+b,502,0) `C("n",-a,-251,0) end endmodule
 
 //= gate_delay ok
 `timescale 1ns/1ps
@@ -1264,3 +1265,86 @@ module top; electrical m; mida a(n); midb b(n);
   analog if ($abstime > 1.1u) `C("n",V(b.r.p),3,1e-9)
   initial #1.6 begin `D("ka",a.k[1].n,1) `D("kb",b.k.n,1) end
 endmodule
+
+//= dig_real_mod ok
+// 4.2.4: `%` with a real operand, a - trunc(a / b) * b: exact in binary for these numbers, the sign of a.
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; integer i; reg [7:0] v; wire [31:0] w; parameter real Q = 10 % 3.75; localparam integer K = -7.5 % 2;
+assign w = b == 0 ? 0 : 9.5 % b; real n; analog n = 10 % 3.75;
+initial begin b = 3.75; a = 10; i = -10; v = 11; `D("p", a % b, 2.5) `D("m", -a % b, -2.5) `D("mb", a % -b, 2.5) `D("i", i % 3.75, -2.5) `D("v", v % 2.5, 1.0) `D("rl", 5.5 % 2, 1.5)
+`D("prec", 1 + a % 4.5 * 2, 3.0) `D("q", Q, 2.5) `D("k", K, -2) `D("small", 0.5 % 3.0, 0.5) i = 10 % 3.75; `D("round", i, 3) i = -7; `D("int", i % 4, -3) #1 `D("w", w, 2) end endmodule
+
+//= dig_real_mod_zero fail
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; initial begin b = 0; a = 1; r = a % b; $display("%g", r); end endmodule
+
+//= dig_real_mod_const reject VA0402
+module m(p); inout p; electrical p; localparam real R = 1.5 % 0; reg d; real r; initial begin d = 0; r = R; end endmodule
+
+//= left_limit ok
+// 8.4.5: the digital value changes at 5 ns: what integrates goes on from the solution there with the old value.
+// Backward Euler from 0 at 5 ns in n equal steps h: 1 - (1 + h/tau)^-n; the integral of the step is t - 5 ns, exactly; the
+// trapezoidal filter 1 - ((1 - h/2tau)/(1 + h/2tau))^n; a slew of 0.1/ns; a delay of 3 ns jumps at 8 ns.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; electrical c, f; reg d; real h, n, q, sl; initial begin d = 0; #5 d = 1; end
+analog begin V(p) <+ 0; q = idt(d, 0); sl = slew(d, 0.1e9); h = 1n; n = floor(($abstime - 5n)/h + 0.5); I(c) <+ (V(c) - d)/1k; I(c) <+ ddt(10p*V(c)); V(f) <+ laplace_nd(d, '{1.0}, '{1.0, 10n});
+if ($abstime > 4.9n) begin `C("rc", V(c), 1 - pow(1 + h/10n, -n), 2e-6) `C("idt", q*1e9, n, 2e-5) `C("lap", V(f), 1 - pow((1 - h/20n)/(1 + h/20n), n), 2e-6) `C("slew", sl, min(1, 0.1*n), 1e-6) end
+`C("del", absdelay(d, 3n), $abstime > 7.9n, 1e-9) end endmodule
+
+//= left_limit_grid ok
+// The event lies between the declared times; the delayed value holds until 8 ns all the same.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,51)
+module m(p); inout p; electrical p; electrical c; reg d; real h1, h, k, q; initial begin d = 0; #5 d = 1; end
+analog begin V(p) <+ 0; q = idt(d, 0); I(c) <+ (V(c) - d)/1k; I(c) <+ ddt(10p*V(c)); h = 20n/51; h1 = ceil(5n/h)*h - 5n; k = floor(($abstime - 5n - h1)/h + 0.5);
+if ($abstime > 5.001n) begin `C("rc", V(c), 1 - pow(1 + h/10n, -k)/(1 + h1/10n), 2e-6) `C("idt", q*1e9, $abstime*1e9 - 5, 2e-5) end else begin `C("rc0", V(c), 0, 2e-6) `C("i0", q, 0, 1e-14) end
+`C("del", absdelay(d, 3n), $abstime > 7.9999n, 1e-9) end endmodule
+
+//= left_limit_order ok
+// The error against the exact solution is that of backward Euler alone, h/(2 tau) (s/tau) exp(-s/tau): first order, with this constant.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,200)
+module m(p); inout p; electrical p; electrical c; reg d; real s, e; initial begin d = 0; #5 d = 1; end
+analog begin V(p) <+ 0; I(c) <+ (V(c) - d)/1k; I(c) <+ ddt(10p*V(c)); s = ($abstime - 5n)/10n; e = 0.1/20*s*exp(-s);
+if (s > 0.1) `C("order", (1 - exp(-s) - V(c))/e, 1, 0.02) end endmodule
+
+//= left_limit_clock ok
+// Many changes: the integral of a clock is the time it was high; a charge that a source moves at a jump is C times the jump.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,40n,13)
+module m(p); inout p; electrical p; electrical c; reg clk; real want; integer n; initial begin clk = 0; repeat (20) #1.5 clk = ~clk; end
+analog begin V(p) <+ 0; V(c) <+ 2*clk; n = floor($abstime/3n + 1e-9); want = $abstime < 30n ? n*1.5 + max(0, $abstime*1e9 - 3*n - 1.5) : 15; `C("high", idt(clk, 0)*1e9, want, 1e-4) `C("q", idt(1p*ddt(V(c)), 0)*1e12, 2*clk, 1e-6) end endmodule
+
+//= left_limit_sync ok
+// The same where a digital process reads the analog half, and the change answers an analog event of the same time.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,20n,20)
+module m(p); inout p; electrical p; electrical c; reg d; integer n, crossings; real q; initial d = 0; always @(cross(V(p) - 5.5, 1)) d = 1;
+analog begin V(p) <+ $abstime*1e9; @(cross(V(p) - 5.5, 1)) crossings = crossings + 1; q = idt(d, 0); @(timer(5.5n, 100n)) n = n + 1; I(c) <+ (V(c) - d)/1k; I(c) <+ ddt(10p*V(c));
+if ($abstime > 5.6n) begin `C("idt", q*1e9, ($abstime - 5.5n)*1e9, 1e-3) `C("rc", V(c), 1 - pow(1.1, -floor($abstime*1e9 + 1e-6 - 5.5))/1.05, 1e-3) `C("n", n, 1, 0) `C("x", crossings, 1, 0) end end endmodule
+
+//= left_limit_text ok
+// The point is one point: its statements run once, its text appears once, its variables count it once.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg d; integer n, f; real q; initial begin d = 0; #5 d = 1; end
+analog begin V(p) <+ 0; n = n + 1; q = ddt(1p*d); @(final_step) `C("points", n, 11, 0) end endmodule
+
+//= tops_mixed ok
+// 6.2.1: both halves of every top-level module run, and each analog block reads the digital values of its own module.
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module one(p); inout p; electrical p; reg [3:0] d; real seen; initial begin d = 3; #4 d = 9; #1 seen = V(p); #1 `D("seen", seen, 18) end
+analog begin V(p) <+ 2*d; if ($abstime > 5n) `C("one", V(p), 18, 1e-9) end endmodule
+module two(q); inout q; electrical q; reg [3:0] d; integer n; initial begin d = 5; #2 d = 7; end
+analog begin V(q) <+ -d; @(d) n = n + 1; if ($abstime > 5n) begin `C("two", V(q), -7, 1e-9) `C("n", n >= 1, 1, 0) end end endmodule

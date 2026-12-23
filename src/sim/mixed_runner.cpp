@@ -160,13 +160,14 @@ struct Mixed {
   };
   PointInfo accInfo;
 
+  double restart = 0.0;   // the step from the left limit to the discontinuity (leftLimit); 0: none
   void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
     p.reportAt = pi.reportAt;
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
-    p.dt = pi.dt;
+    p.dt = restart > 0.0 ? restart : pi.dt;
     p.analysis = pi.analysis;
     p.analysisName = tb.analysisName;
     p.initialStep = pi.initialStep;
@@ -382,7 +383,7 @@ struct Mixed {
         if (links.inputs[k].atEvent && !same(atEvent[k], inputValue(links.inputs[k]))) again = true;
     }
     if (again && acc) {
-      if (waiting && !(t <= *acc ? solve(*acc) : accept(t))) {
+      if (waiting && !(t <= *acc ? solveAgain() : acceptChanged(t))) {
         macroFailed = true;
         return false;
       }
@@ -489,6 +490,7 @@ struct Mixed {
     // the same point again), as the reference runner does.
     if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
       int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
+      if (verdict == 1 && restart > 0.0) verdict = 2;   // no step to halve: the left limit stands
       if (verdict == 1) return solve(*prev + (t - *prev) / 2, depth + 1);
       if (verdict == 2) return solve(t, depth + 1);
     }
@@ -517,13 +519,14 @@ struct Mixed {
       if (!solve(*acc)) return false;
     }
     if (result.unknownRead) {
-      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them)\n";
+      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them), or a `time` of more than 31 bits\n";
       status = kRunFailed;
       return false;
     }
     printPoint(accInfo, result);
     ++solves;
     device.accept();
+    restart = 0.0;
     if (options.observer) {
       options.observer->accepted(accInfo.time, accInfo.dt, accInfo.analysis, accInfo.initialStep, accInfo.finalStep, xAcc);
       if (options.observer->stopRequested()) stopRun = true;
@@ -556,7 +559,38 @@ struct Mixed {
     if (stopRun) return true;
     return solve(t);
   }
-
+  // LRM 8.4.5: a digital value the analog block reads changes at t. What the analog half does up to
+  // t it does with the old value (its cells still hold it): a solution just before t is the left limit.
+  // Charges, integrals, delays, ramps and filters go on from it, over the short step to t, with the
+  // new value: a restart. The rest of the point (events, variables, its text) is that of the solution
+  // at t, which looks back over the whole step.
+  static constexpr double kRestart = 1e-6;   // of the step: short to the waveforms, long enough for the difference of two charges
+  bool leftLimit(double t) {
+    if (restart > 0.0 || !prev || !device.holdsWaveforms()) return true;
+    PointInfo pi;
+    pi.time = t - kRestart * (t - *prev);
+    if (!(pi.time > *prev) || !(pi.time < t)) return true;
+    pi.dt = pi.time - *prev;
+    pi.analysis = analysis;
+    if (times.size() >= 2) pi.reportAt = "t = " + formatShortest(t);
+    if (!xAcc.empty()) x = xAcc;
+    for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
+    applyWaves(pi.time);
+    std::span<double> mem = cells.accepted();
+    for (const MixedLinks::Link& f : links.flags)
+      if (f.cell < mem.size()) mem[f.cell] = 0.0;
+    DeviceResult r;
+    if (!newton(pi, r)) return false;
+    if (device.acceptWaveforms()) restart = t - pi.time;
+    return true;
+  }
+  // The point of the tentative solution again: digital values have changed.
+  bool solveAgain() { return leftLimit(*acc) && solve(*acc); }
+  // accept(t) where the digital half has already gone to t and changed values there.
+  bool acceptChanged(double t) {
+    if (acc && *acc != t && !finish()) return false;
+    return stopRun || (leftLimit(t) && solve(t));
+  }
   // A2D events of the tentative solution: an analog counter above what the last final
   // solution had (and not delivered yet) is an event at the tick nearest the solution.
   void deliverEvents() {
@@ -589,7 +623,7 @@ struct Mixed {
         break;
       }
       if (digitalChanged() && acc) {
-        if (!solve(*acc)) return false;
+        if (!solveAgain()) return false;
         deliverEvents();   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
       }
     }
@@ -649,7 +683,7 @@ struct Mixed {
   bool macroProcess() {
     if (!macroAtAcc || stopRun || !acc || macroFailed) return false;
     if (!digitalChanged()) return false;
-    if (!solve(*acc)) {
+    if (!solveAgain()) {
       macroFailed = true;
       return false;
     }
@@ -671,6 +705,7 @@ struct Mixed {
     publishSimParams();
     acc.reset();
     prev.reset();
+    restart = 0.0;
     xAcc.clear();
     fired.assign(links.flags.size(), 0);
     pending.assign(links.flags.size(), 0);
@@ -744,8 +779,8 @@ struct Mixed {
         if (digitalChanged()) {
           double t = timeOf(k, target);
           if (t <= *acc) {
-            if (!solve(*acc)) return false;
-          } else if (!accept(t)) {
+            if (!solveAgain()) return false;
+          } else if (!acceptChanged(t)) {
             return false;
           }
         }

@@ -90,7 +90,7 @@ defaults are the constants they were.
 | step bound | `bound_step_offset` (models that need the run-time library): min(`$bound_step`, next breakpoint - t) |
 | exported symbols | the six, plus the two limit-table symbols when needed; the run-time archives are linked with `--exclude-libs` |
 
-UNCONFIRMED values this depends on (runtime/osdi_0_4.h): the limit table's layout and the
+Values this depends on (all confirmed since, see real-models.md) (runtime/osdi_0_4.h): the limit table's layout and the
 limiting functions' signature (U3), `PARA_KIND_OPVAR`, `EVAL_RET_FLAG_FINISH/STOP`,
 `LOG_LVL_DISPLAY`, `ANALYSIS_IC` (U1), and as before U2/U5. Not run in ngspice.
 

@@ -390,3 +390,18 @@ module m(p); inout p; electrical p,q; real y; reg r; initial r=1; analog begin V
 //= dom_iterate_mixed ok
 //! solve
 module m(p); inout p; electrical p,q; real y; reg r; initial r=1; analog begin V(p)<+0; y=ln(V(q)); I(q)<+(V(q)-2*r)*100; `C("y",y,ln(2),1e-9) end endmodule
+
+//= concat_wide ok
+// IEEE 1364-2005 5.1.14: a concatenation is as wide as its operands together, here 64 bits, unsigned.
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; integer i, j, k; real r; analog begin @(initial_step) begin i = 3; j = -1; end
+r = {i,j}; k = {i,j}; `C("r", r, 3*4294967296.0 + 4294967295.0, 0) `C("k", k, -1, 0) r = {1'b1,i}; `C("one", r, 4294967299.0, 0)
+r = {j,1'b0}; `C("over", r, 8589934590.0, 0) `C("cst", {32'd1,32'd0} + 0.0, 4294967296.0, 0) case ({i,j}) {32'd3,32'hffffffff}: k = 7; default: k = 8; endcase `C("case", k, 7, 0) end endmodule
+
+//= bits_kept ok
+// A variable keeps its value from point to point (LRM 3.2), also where only its 64-bit form is read.
+//! solve
+//! time 0,1n,2n
+module m(p); inout p; electrical p; real x, y; analog begin y = $bitstoreal({32'h3ff00000, 32'd0}); `C("one", y, 1, 0)
+if ($abstime > 1.5n) `C("kept", $bitstoreal($realtobits(x)), 2.5, 0) x = 2.5; end endmodule

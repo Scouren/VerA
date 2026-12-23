@@ -106,7 +106,7 @@ std::string usageText() {
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
       "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
-      "                         contribution-net, portability and lrm (a -W<g> or -Wno-<g> after it undoes it for one)\n"
+      "                         contribution-net, port-range, portability and lrm (a -W<g> after it undoes it for one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"

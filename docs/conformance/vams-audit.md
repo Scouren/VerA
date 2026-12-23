@@ -122,10 +122,26 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   responses other than a charge's, a digital half.
 * VPI: named blocks and generate blocks are no objects; contributions in generate blocks are not listed.
 * A top module whose port list selects bits (`module m(p[1:0], p[2]);`) is refused (VA0902); in an instance it works.
-* Refused with VA1400: bits of an array word whose range depends on a parameter, run-time selects inside a larger
-  operand of `===`. Not seen: x in an array passed whole to a function.
 * Several top-level modules that do not name each other: the one `--run` picks is simulated, the others are not.
 * The suite's VPI applications were not run by this pass.
+
+## Third pass (branch conf-rest)
+
+* **Digital values in analog expressions (7.3.1, 7.3.2)**, every way in: `tests/lrm/07_values.vams`. **S** x and z in an array
+  passed whole (functions, `$table_model`). **S** `{w[1], w[0]}` of array words took 32 bits for each; a concatenation of more
+  than 32 bits lost its upper bits, also in Verilog-A (now up to 64, more is an error unless an integer variable takes it).
+  **S** A signed vector was read as signed: Table 7-1 sets the sign bit to 0. **S** `===` on a concatenation, or an operand
+  with arithmetic, compared x as 0. **S** Bits past the end of a vector read 0 in a run-time select. **S** Bits of a range
+  written with an expression (`d[W:4]`) were taken by position. **S** A `time` beyond 31 bits was cut (now an error of the run).
+  **S** Selects by a hierarchical name were not checked for x. **S** A digital value in the argument of an analog event a
+  digital process waits for (`@(cross(V(p) - d))`) was not either. New: words, bits, arrays and `===` by hierarchical names, bits
+  of words whose range depends on a parameter, run-time selects inside operands of `===`, x in concatenated labels.
+* **S A digital port without a discipline on an electrical net was left out without a word** (`output reg q;`, `buf(q, ...)`):
+  F.2.1 step 4.a makes it digital, so it gets a connect module, or an error (VA1404) if no rule names one.
+* **S** A variable read only through a 64-bit operation (`$realtobits(x)`, `{i, j}`) was 0 at every point (Verilog-A too).
+* **4.2.4** `%` with a real operand in digital processes; a zero second operand is an error. **6.5.2.2** differing ranges of
+  a port's two declarations are an error that names both (VA0641); a range that only one of them has is a warning (VA0640, group
+  `port-range`, an error with `--strict-lrm`).
 
 Decisions where the LRM leaves room: `limexp` is allowed under run-time conditions; a Z filter with
 a pole at z = 1 starts from 0; a table with a single isoline is held constant; surplus ordered

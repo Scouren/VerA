@@ -375,6 +375,7 @@ class CompiledDevice final : public Device {
     step_.final_step = p.finalStep;
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
+    step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
     std::string where(p.reportAt), name(p.analysisName);
     vams_ctx_set_report_at(ctx_, view(where));
     vams_ctx_set_analysis_name(ctx_, view(name));
@@ -426,6 +427,7 @@ class CompiledDevice final : public Device {
     step_.final_step = p.finalStep;
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
+    step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     std::vector<double> res(U_ + 1, 0.0), jac(size_t(U_) * U_ + 1, 0.0), scratch(next_.size() + 1, 0.0);
@@ -453,6 +455,19 @@ class CompiledDevice final : public Device {
     vams_ctx_accept(ctx_);
     tAccepted_ = tEval_;
     hasAccepted_ = true;
+    restart_ = false;
+  }
+  // The history of ddt follows the memory cells in the state (cfg_kernel.cpp).
+  bool holdsWaveforms() const override {
+    return m_->point_num_state > m_->num_state || std::ranges::any_of(nextOps_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
+  }
+  bool acceptWaveforms() override {
+    if (!hasAccepted_ || !holdsWaveforms()) return false;
+    for (uint32_t k = m_->num_state; k < m_->point_num_state; ++k) prev_[k] = next_[k];
+    for (size_t k = 0; k < acc_.size(); ++k)
+      if (nextOps_[k].flags & VAMS_OP_DYNAMIC) vams_op_state_copy(&acc_[k], &nextOps_[k]);
+    restart_ = true;
+    return true;
   }
 
   // The memory cells of the point form (cfg_kernel.cpp: the state's first cells): what the
@@ -473,7 +488,7 @@ class CompiledDevice final : public Device {
       }
     vams_ctx_reset(ctx_);
     tAccepted_ = tEval_ = 0.0;
-    hasAccepted_ = false;
+    hasAccepted_ = restart_ = false;
   }
 
  private:
@@ -491,7 +506,7 @@ class CompiledDevice final : public Device {
   vams_env env_{};
   vams_step step_{};
   double tAccepted_ = 0.0, tEval_ = 0.0;
-  bool hasAccepted_ = false;
+  bool hasAccepted_ = false, restart_ = false;
 };
 
 class CompiledCells final : public AnalogCells {

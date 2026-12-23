@@ -30,6 +30,8 @@ void setPartial(double* partials, uint32_t nargs, uint32_t k, double value) {
 
 // A transient step from an accepted point at which this site was evaluated.
 bool stepping(const vams_step* step, const vams_op_state* acc) { return step->dt > 0.0 && acc->valid; }
+// The step an event function looks back over.
+double eventStep(const vams_step* step) { return step->event_dt > 0.0 ? step->event_dt : step->dt; }
 
 void histReserve(vams_op_state* s, uint32_t n) {
   if (n <= s->hist_cap) return;
@@ -136,7 +138,7 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
 static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, uint32_t at) {
   double x = arg(args, nargs, 0, 0.0), ttol = arg(args, nargs, at, 0.0), etol = arg(args, nargs, at + 1, 0.0);
   if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || (!given(args, nargs, at) && !given(args, nargs, at + 1)) || x == acc->a) return;
-  double dt = step->dt, t = step->abstime;
+  double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
   bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
   if (!late) return;
@@ -222,7 +224,7 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
   if (!(etol > 0.0)) etol = 1e-12;
   if (!(ttol > 0.0)) ttol = 0.0;
   bool enabled = arg(args, nargs, 4, 1.0) != 0.0;
-  const double t = step->abstime;
+  const double t = step->abstime, dt = eventStep(step);
   histReserve(next, 4);
   next->hist_len = 4;
   bool first = !acc->valid || acc->hist_len < 4;
@@ -251,13 +253,13 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
       // Where x first passed ref +- delta inside the step (by half of expr_tol, so that the
       // retried point is past the threshold), at the earliest time_tol after the last event.
       double tc = t;
-      if (step->dt > 0.0 && std::fabs(change) > delta + etol) {
+      if (dt > 0.0 && std::fabs(change) > delta + etol) {
         double target = ref + (change > 0 ? delta + 0.5 * etol : -delta - 0.5 * etol);
         double f = (target - xPrev) / (x - xPrev);
-        if (f > 0.0 && f < 1.0) tc = (t - step->dt) + f * step->dt;
+        if (f > 0.0 && f < 1.0) tc = (t - dt) + f * dt;
       }
       if (ttol > 0.0) tc = std::max(tc, acc->b + ttol);
-      if (step->dt > 0.0 && tc < t - 1e-9 * step->dt) requestRetry(next, tc);
+      if (dt > 0.0 && tc < t - 1e-9 * dt) requestRetry(next, tc);
       else event();
     } else {
       // A turn of direction by more than expr_tol.
@@ -298,6 +300,7 @@ double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_stat
     if (given(args, nargs, 1)) setPartial(partials, nargs, 1, 1.0);
   }
   next->valid = 1;
+  next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
   return y;
 }
@@ -326,6 +329,7 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
     }
   }
   next->valid = 1;
+  next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
   return y;
 }
@@ -344,6 +348,7 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   bool moving = stepping(step, acc);
   vams_op_state_copy(next, acc);
   next->valid = 1;
+  next->flags = VAMS_OP_DYNAMIC;
   next->a = maxdelay;
   next->b = td;
   // A point takes the place of what was there at its time: a static solve is accepted iterate
@@ -390,7 +395,7 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
   double fall = given(args, nargs, 3) ? std::max(0.0, args[3]) : rise;
   if (!stepping(step, acc)) {   // a static solve, or the first point: the output is the input
     next->valid = 1;
-    next->flags = 0;
+    next->flags = VAMS_OP_DYNAMIC;
     next->a = x;
     next->b = x;
     next->hist_len = 0;
@@ -431,7 +436,7 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
     next->a = x;
   }
   // The corners of the ramps still ahead are breakpoints.
-  next->flags = 0;
+  next->flags = VAMS_OP_DYNAMIC;
   for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3)
     for (int j = 0; j < 2; ++j)
       if (next->hist[k + j] > step->abstime) requestBreakpoint(next, next->hist[k + j]);
@@ -454,6 +459,7 @@ double vams_op_slew(const vams_step* step, const vams_op_state* acc, vams_op_sta
   }
   if (!limited) setPartial(partials, nargs, 0, 1.0);
   next->valid = 1;
+  next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
   return y;
 }

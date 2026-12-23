@@ -24,14 +24,14 @@ vamsc provides no encryption service: an encryption envelope (`` `pragma protect
 
 | Clause 28 item | vamsc |
 |---|---|
-| encodings (28.4.9) | uuencode (historical lines + zero-length line, no begin/end), base64 (RFC 4648), quoted-printable (RFC 2045), raw; `bytes=` checked |
+| encodings (28.4.9) | uuencode (historical lines + zero-length line, with or without the begin/end frame), base64 (RFC 4648), quoted-printable (RFC 2045), raw; `bytes=` checked |
 | data/key/digest methods (Table 28-3) | des-cbc, 3des-cbc (EDE), PKCS#7 padding. Others: VA1503 |
 | digests (Table 28-4) | sha1, md5. A `digest_block` follows its key_block/data_block; it is decrypted with the digest key (`digest_decrypt_key` from the key_block, else `digest_keyowner`/`digest_keyname`) under `digest_key_method`, or compared as is if no digest key is named. Mismatch: VA1505 |
-| key_block (28.4.27) | decrypted with `key_keyowner`/`key_keyname`/`key_method`; its cleartext is `` `pragma protect `` lines: `data_method`, `encoding`, `data_decrypt_key` (next line: the encoded session key), `digest_key_method`, `digest_decrypt_key` |
+| key_block (28.4.27) | several of them are alternatives: the first whose key is known counts. It is decrypted with `key_keyowner`/`key_keyname`/`key_method`; its cleartext is `` `pragma protect `` lines: `data_method`, `encoding`, `data_decrypt_key` (next line: the encoded session key), `digest_key_method`, `digest_decrypt_key` |
 | scope (28.3) and `reset` (28.4.31) | values set outside an envelope hold for later envelopes; `begin_protected` copies them, `end_protected` restores the values from before it; `reset` restores the defaults (no key, no method, enctype uuencode) |
 | nesting | the cleartext is preprocessed like an included file, so an envelope in it is read in turn (depth limit = the include limit) |
 | metadata | author, author_info, encrypt_agent, encrypt_agent_info, comment: accepted, no effect on decryption |
-| licenses (28.4.28, 28.4.29) | vamsc loads no library that a source file names, so a `decrypt_license`/`runtime_license` (in the envelope or in its cleartext, checked before the cleartext is processed) means "not licensed": VA1507, nothing compiled |
+| licenses (28.4.28, 28.4.29) | asked only of a library named by `--license-library=<file>`, never of one a source file names; without the option a `decrypt_license`/`runtime_license` means "not licensed": VA1507, nothing compiled |
 | viewport (28.4.32) | the object must occur in the envelope's cleartext (VA1508). Access `read`, `write`, `readwrite`, `none`: what VPI may do with the object's value |
 | structure | clear text inside an envelope, a missing `end_protected`, a stray `end_protected`, a block outside an envelope: VA1506. Unknown keyword or malformed value: VA1500 |
 

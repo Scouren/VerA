@@ -52,6 +52,11 @@ class FileTable {
   // gives out neither.
   bool vpiChannels = false;
   std::string logName = "vamsc.log";
+  // $log / $nolog (1364-2005 Annex C.6): a copy of the standard output in the log file.
+  bool logging = false;
+  bool startLog(const std::string* name);            // null: goes on in the current file; false: it cannot be opened
+  void toLog(std::string_view text);                 // when `logging`
+  void takeLog(FileTable& other);                    // the log goes on in another table (a run after $reset)
   uint32_t findMcd(const std::string& name) const;   // the open mcd channel of that file, 0 if none
   bool name(uint32_t fd, std::string& out) const;    // the file of one channel or descriptor
   bool file(uint32_t fd, std::string& path, bool& write) const;   // the file a descriptor or channel has open (not stdout), and whether it writes

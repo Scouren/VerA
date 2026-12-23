@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -93,6 +94,9 @@ struct Sim : elab::Elaborator, Kernel {
   void compileStmt(uint32_t scope, uint32_t node, Code& code);
   uint32_t compileEventControl(uint32_t scope, uint32_t node, uint32_t stmtForStar);
   void compileRoutine(uint32_t routineId);
+  void wideTerminal(uint32_t node, uint32_t expr);
+  std::set<uint32_t> wideTerminals;   // warned about
+  bool onlyScalars(uint32_t lval) const;
   void bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode);
   void makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t node, uint8_t s0 = 6, uint8_t s1 = 6);
   void bindGate(uint32_t scope, uint32_t node);
@@ -108,11 +112,17 @@ struct Sim : elab::Elaborator, Kernel {
     code.ins.push_back(in);
     return static_cast<uint32_t>(code.ins.size() - 1);
   }
-  bool hasSpecify(uint32_t scope) const {
-    for (const elab::Item& it : design.items)
-      if (it.kind == elab::Item::Specify && it.scope == scope) return true;
-    return false;
+  bool hasSpecify(uint32_t scope) {
+    if (specifyScopes.empty()) {   // the items are all there when behaviour is bound
+      specifyScopes.assign(design.scopes.size(), 0);
+      for (const elab::Item& it : design.items)
+        if (it.kind == elab::Item::Specify && it.scope < specifyScopes.size()) specifyScopes[it.scope] = hasModulePath(it.node) ? 3 : 1;
+    }
+    return scope < specifyScopes.size() && specifyScopes[scope];
   }
+  bool hasPaths(uint32_t scope) { return hasSpecify(scope) && (specifyScopes[scope] & 2); }
+  bool hasModulePath(uint32_t specify) const;
+  std::vector<uint8_t> specifyScopes;   // per scope: 1 has a specify block, 2 with a module path
   void aliasNets(uint32_t from, uint32_t to);
   // Input ports connected to a whole net or variable of their width (assign id, port, actual):
   // collapsed onto the actual after binding when nothing else needs the port as a net of its own.
@@ -131,7 +141,9 @@ struct Sim : elab::Elaborator, Kernel {
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
   bool continuousInFunction(uint32_t node);
-  uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]);
+  uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bool structural = true);   // structural: `delay_mode_* applies (Annex D)
+  bool delayModeDropsPaths(uint32_t scope) const { return scopes[moduleOfScope(scope)].delayMode >= 2; }   // distributed, unit, zero
+  bool delayModeDropsChecks(uint32_t scope) const { return scopes[moduleOfScope(scope)].delayMode >= 3; }  // unit, zero
   uint32_t readExpr(uint32_t obj, uint32_t node);
   uint32_t driverUpdateItem(uint32_t scope, uint32_t item);   // @(driver_update s): its counter (digital_driver_access.cpp)
   void markConnectModules();
@@ -146,7 +158,7 @@ struct Sim : elab::Elaborator, Kernel {
   void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);
   std::string conditionText(uint32_t node) const;
   uint32_t sliceLval(uint32_t l, uint32_t lo, uint32_t width);
-  void pathOntoInout(uint32_t port);
+  void pathOntoPort(uint32_t port);
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them
   bool timingTerminal(uint32_t scope, uint32_t node, uint32_t& expr, sim::EdgeSet& edges, TimingCond& cond, bool& edged);
   TimingCond timingCondition(uint32_t scope, uint32_t node);
@@ -156,6 +168,7 @@ struct Sim : elab::Elaborator, Kernel {
   void reportNoProgress(uint32_t node) override;
   bool isStringLiteral(uint32_t node) override;
   std::string nodeText(uint32_t node) override;
+  std::string scopeText(uint32_t scope) override;
   bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) override;
   bool ensureCompiled(uint32_t routine, uint32_t node) override;
 
@@ -177,6 +190,7 @@ struct Sim : elab::Elaborator, Kernel {
   bool vpiReadWrite() override;                   // true: callbacks ran (they may have scheduled events)
   bool vpiSynch(bool atEnd) override;             // cbNBASynch; cbAtEndOfSimTime
   void vpiReadOnly() override;
+  bool vpiResetting() override;                   // cbStartOfReset
   void vpiStopped() override;                     // $stop: cbEnterInteractive
   void vpiExecute(const Event& ev) override;
   void vpiStatement(uint32_t code, uint32_t pc, uint32_t scope) override;

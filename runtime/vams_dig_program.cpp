@@ -173,7 +173,20 @@ int runProgram(const vd_program* program, int argc, char** argv) {
     return status;
   }
   if (k->info.mixed) k->reportElaboration();
+  k->restartable = !k->info.mixed;
   int status = k->run();
+  while (k->reset.requested) {   // $reset (IEEE 1364-2005 Annex C.7): the design again from time 0
+    ProgramKernel* next = makeKernel(program);
+    next->plusargs = k->plusargs;
+    next->out = std::move(k->out);
+    next->ownDiags = std::move(k->ownDiags);
+    next->continueFrom(*k);
+    next->restartable = true;
+    k->fio.closeAll();
+    delete k;
+    k = next;
+    status = k->run();
+  }
   // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.
   std::fputs(k->out.c_str(), stdout);
   std::fflush(stdout);

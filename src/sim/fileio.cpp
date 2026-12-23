@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace vams::sim {
 
@@ -140,11 +141,33 @@ void FileTable::closeAll() {
   files_.clear();
 }
 
+bool FileTable::startLog(const std::string* name) {
+  if (name) {
+    if (log_) std::fclose(log_);
+    log_ = nullptr;
+    logName = *name;
+  }
+  if (!log_) log_ = std::fopen(resolve(logName, false).c_str(), "w");
+  logging = log_ != nullptr;
+  return logging;
+}
+
+void FileTable::toLog(std::string_view text) {
+  if (logging && log_) std::fwrite(text.data(), 1, text.size(), log_);
+}
+
+void FileTable::takeLog(FileTable& other) {
+  log_ = std::exchange(other.log_, nullptr);
+  logName = other.logName;
+  logging = std::exchange(other.logging, false);
+}
+
 void FileTable::write(uint32_t fd, std::string_view text) {
   if (fd & kFdBit) {
     uint32_t n = fd & ~kFdBit;
     if (n == 1) {
       if (toStdout) toStdout(text);
+      toLog(text);
     } else if (n == 2) {
       std::fwrite(text.data(), 1, text.size(), stderr);
     } else if (File* f = find(fd)) {
@@ -153,8 +176,9 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     return;
   }
   if ((fd & 1u) && toStdout) toStdout(text);
+  if (fd & 1u) toLog(text);
   if (vpiChannels && (fd & 2u)) std::fwrite(text.data(), 1, text.size(), stderr);
-  if (vpiChannels && (fd & 4u)) {
+  if (vpiChannels && (fd & 4u) && !(logging && (fd & 1u))) {
     if (!log_) log_ = std::fopen(resolve(logName, false).c_str(), "w");
     if (log_) std::fwrite(text.data(), 1, text.size(), log_);
   }

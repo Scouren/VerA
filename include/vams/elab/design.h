@@ -233,6 +233,10 @@ struct Scope {
   int8_t timeUnit = 0, timePrec = 0;   // powers of ten, in seconds: `timescale 1ns/10ps -> -9, -11
   bool hasTimescale = false;
   uint8_t unconnectedDrive = 0;   // a module instance: `unconnected_drive in force at its module (19.9): 0 none, 1 pull0, 2 pull1
+  // Annex D: the directives in force at a module (informative).
+  uint8_t delayMode = 0;           // `delay_mode_*: 0 none, 1 path, 2 distributed, 3 unit, 4 zero
+  int16_t triregStrength = -1;     // `default_trireg_strength 0 to 250, -1: none
+  double decayTime = -1.0;         // `default_decay_time in the module's time unit, negative: no decay
   ScopeNames names;                             // Symbol -> entity
   std::vector<uint32_t> children;               // child scopes, in elaboration order
   std::string path;                             // hierarchical name

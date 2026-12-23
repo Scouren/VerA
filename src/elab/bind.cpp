@@ -439,6 +439,10 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     }
     case Entity::Param: {
       const Param p = params[ent.id];
+      if (p.specparam && rangeContext) {
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a specify parameter is not used in the range of a declaration (IEEE 1364-2005 4.10.3)");
+        return errorExpr(node);
+      }
       if (p.specparam && paramContext) {
         err(DiagId::DigParamRule, node).arg(nameText).arg("a parameter's value cannot use a specify parameter (IEEE 1364-2005 4.10.3)");
         return errorExpr(node);
@@ -473,10 +477,20 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       return addExpr(e);
     }
     case Entity::Function:
-      err(DiagId::DigBadCall, node).arg(nameText).arg("a function call needs its argument list (IEEE 1364-2005 10.4.3)");
-      return errorExpr(node);
     case Entity::Task:
-      err(DiagId::DigBadCall, node).arg(nameText).arg("a task is enabled by a statement; it has no value (IEEE 1364-2005 10.2.2)");
+      if (routineArgs && comps.size() == used && !rangeNode) {   // $list, $scope: the scope of a task or function
+        Expr e;
+        e.op = EOp::Scope;
+        e.a = routines[ent.id].scope;
+        e.width = 1;
+        e.node = node;
+        return addExpr(e);
+      }
+      if (ent.kind == Entity::Task) {
+        err(DiagId::DigBadCall, node).arg(nameText).arg("a task is enabled by a statement; it has no value (IEEE 1364-2005 10.2.2)");
+        return errorExpr(node);
+      }
+      err(DiagId::DigBadCall, node).arg(nameText).arg("a function call needs its argument list (IEEE 1364-2005 10.4.3)");
       return errorExpr(node);
     default:
       return errorExpr(node);
@@ -775,6 +789,13 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
     uint32_t before = sink().errorCount();
     checkSystemCall(node, id, bound);
     if (sink().errorCount() != before) return errorExpr(node);
+  }
+  if (id == static_cast<uint32_t>(Sys::Getpattern)) return bound[0];
+  if (id == static_cast<uint32_t>(Sys::Scale)) {   // the time unit of the module the value is declared in over this one's (Annex C.9)
+    uint32_t arg = unwrap(ast.list(NodeId(node))[0]), found = kNone32;
+    if (kind(arg) == NodeKind::Member || kind(arg) == NodeKind::Index) lookupHier(scope, arg, &found, true);
+    auto unitOf = [&](uint32_t s) { return scopes[s].module == kNone32 ? scopes[s].timeUnit : scopes[scopes[s].module].timeUnit; };
+    bound.push_back(addRealConst(found == kNone32 ? 1.0 : std::pow(10.0, unitOf(found) - unitOf(scope)), node));
   }
   Expr e;
   e.op = EOp::SysCall;

@@ -21,16 +21,17 @@ struct FileSource final : sim::CharSource {
 }  // namespace
 
 // $readmemb / $readmemh (17.2.8): file, memory [, start [, finish]].
-void Kernel::readmem(const Instr& in, bool hex) {
+// $sreadmemb / $sreadmemh (Annex C.13): memory, start, finish, strings with the text of a file.
+void Kernel::readmem(const Instr& in, bool hex, bool fromStrings) {
   uint32_t n = extra[in.b];
-  auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
+  auto arg = [&](uint32_t i) { return extra[in.b + 1 + (fromStrings ? i == 0 ? 3 : i - 1 : i)]; };   // the order of $readmemb: text, memory, start, finish
   auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
   std::string task(kSysTable[in.a].name);
   if (n < 2 || exprs[arg(1)].op != EOp::Read || objects[exprs[arg(1)].a].dims.empty()) {
     runTimeError(in.node, "`" + task + "` takes a file name and a memory (IEEE 1364-2005 17.2.8)");
     return;
   }
-  std::string name = stringArg(arg(0));
+  std::string name = fromStrings ? "the string" : stringArg(arg(0));
   uint32_t mem = rep(exprs[arg(1)].a);
   const Object& o = objects[mem];
   const Dim d = o.dims[0];
@@ -46,14 +47,19 @@ void Kernel::readmem(const Instr& in, bool hex) {
     start = std::clamp(start, lo, hi);
     finish = std::clamp(finish, lo, hi);
   }
-  std::ifstream file(fio.resolve(name, true), std::ios::binary);
-  if (!file) {
-    runTimeWarning(in.node, "`" + task + "`: cannot open `" + name + "`");
-    return;
+  std::string text;
+  if (fromStrings) {
+    for (uint32_t i = 3; i < n; ++i) text += stringArg(extra[in.b + 1 + i]) + "\n";
+  } else {
+    std::ifstream file(fio.resolve(name, true), std::ios::binary);
+    if (!file) {
+      runTimeWarning(in.node, "`" + task + "`: cannot open `" + name + "`");
+      return;
+    }
+    std::stringstream ss;
+    ss << file.rdbuf();
+    text = ss.str();
   }
-  std::stringstream ss;
-  ss << file.rdbuf();
-  std::string text = ss.str();
   std::vector<sim::ReadmemItem> items;
   std::string why = sim::parseReadmem(text, hex, o.width, items);
   struct Report {   // a malformed file is reported once the words before the error are loaded

@@ -34,6 +34,7 @@ struct ProgramKernel final : ProgramStore, Kernel {
   void reportNoProgress(uint32_t node) override;
   bool isStringLiteral(uint32_t node) override { return info.stringLiterals.count(node) != 0; }
   std::string nodeText(uint32_t node) override;
+  std::string scopeText(uint32_t scope) override { return nodeText(scopes[scope].defNode); }   // recorded for the scopes a `$list` may show
   bool printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) override;
   bool ensureCompiled(uint32_t routine, uint32_t node) override;
 

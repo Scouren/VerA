@@ -151,6 +151,7 @@ class DiagSink {
 
   const std::vector<Diagnostic>& all() const { return diags_; }
   std::vector<Diagnostic> take();
+  void truncate(size_t n);                 // forgets the diagnostics after the first n
   void append(const std::vector<Diagnostic>& ds);   // replays stored diagnostics (cached queries, worker threads)
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }

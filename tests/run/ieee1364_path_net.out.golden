@@ -1,0 +1,16 @@
+1.1 top.u3 y=01
+1.1 top.u4 y=01
+7.2 top.u3 y=10
+7.2 top.u4 y=10
+14.0 top.u1 q=1
+14.0 top.u2 q=1
+14.0 top u2.q=1
+14.0 top q=1
+14.0 top qn=0
+14.0 top qn2=0
+26.0 top.u1 q=0
+26.0 top.u2 q=0
+26.0 top u2.q=0
+26.0 top q=0
+26.0 top qn=1
+26.0 top qn2=1

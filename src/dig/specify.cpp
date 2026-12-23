@@ -116,6 +116,7 @@ bool Kernel::pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit fr
   for (uint32_t id : active)
     if (const PathRt& p = paths[id]; leads(p) && time(p) != PathRt::kNever) latest = latest == PathRt::kNever ? time(p) : std::max(latest, time(p));
   delay = UINT64_MAX;
+  if (latest == PathRt::kNever) return false;   // no source has changed yet: no path is active, the change is not theirs
   for (uint32_t id : active) {
     const PathRt& p = paths[id];
     if (!leads(p) || time(p) != latest || p.delay[slot] >= delay) continue;
@@ -123,7 +124,7 @@ bool Kernel::pathDelay(const std::vector<uint32_t>& active, uint32_t bit, Bit fr
     chosen = id;
   }
   if (delay == UINT64_MAX) return false;
-  at = std::max(now, (latest == PathRt::kNever ? now : latest) + delay);
+  at = std::max(now, latest + delay);
   return true;
 }
 

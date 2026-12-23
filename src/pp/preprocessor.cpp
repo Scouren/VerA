@@ -600,6 +600,31 @@ class Preprocessor {
         if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module (IEEE 1364-2005 19.9)", i);
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::NoUnconnectedDrive, out_.toks.size(), 0, 0});
         return i;
+      case Directive::DefaultDecayTime:
+      case Directive::DefaultTriregStrength: {   // Annex D.1, D.2
+        const bool decay = d == Directive::DefaultDecayTime;
+        uint32_t op = i + 1;
+        TokenKind k = op < s.n ? s.kinds[op] : TokenKind::Eof;
+        std::string num(k == TokenKind::Eof ? std::string_view() : textAt(s.loc(op), k));
+        std::erase(num, '_');
+        bool number = (k == TokenKind::IntLiteral && num.find_first_not_of("0123456789") == std::string::npos) || (decay && k == TokenKind::RealLiteral);
+        bool ok = number || (decay && k == TokenKind::Identifier && num == "infinite");
+        double value = number ? std::strtod(num.c_str(), nullptr) : -1.0;
+        if (!ok || (!decay && value > 250.0))
+          return directiveError(op > eol ? dirLoc : s.loc(op), dirName, decay ? "a time or `infinite` follows (IEEE 1364-2005 Annex D.1)" : "an integer from 0 to 250 follows (IEEE 1364-2005 Annex D.2)", op > eol ? i : eol);
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written outside a module: it holds for the modules that follow it (IEEE 1364-2005 Annex D)", op);
+        uint64_t bits = std::bit_cast<uint64_t>(value);
+        if (decay) out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DecayTime, out_.toks.size(), static_cast<int32_t>(static_cast<uint32_t>(bits)), static_cast<int32_t>(static_cast<uint32_t>(bits >> 32))});
+        else out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::TriregStrength, out_.toks.size(), static_cast<int32_t>(value), 0});
+        return op;
+      }
+      case Directive::DelayModePath:
+      case Directive::DelayModeDistributed:
+      case Directive::DelayModeUnit:
+      case Directive::DelayModeZero:   // Annex D.3 to D.6
+        if (insideModule()) return directiveError(dirLoc, dirName, "it is written before the declaration of the module it controls (IEEE 1364-2005 Annex D)", i);
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DelayMode, out_.toks.size(), 1 + static_cast<int32_t>(d) - static_cast<int32_t>(Directive::DelayModePath), 0});
+        return i;
       case Directive::Celldefine:
       case Directive::Endcelldefine:
         out_.marks.push_back(TokenStream::Mark{d == Directive::Celldefine ? TokenStream::Mark::Celldefine : TokenStream::Mark::EndCelldefine, out_.toks.size(), 0, 0});

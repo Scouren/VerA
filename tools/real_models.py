@@ -265,6 +265,13 @@ def deviation(a, b):
     return worst
 
 
+def ends(a, b):
+    """Which of two curves stopped early: "" (neither), "vamsc", "reference"."""
+    if not a or not b or abs(a[-1][0] - b[-1][0]) <= 1e-3 * abs(a[-1][0] - a[0][0]):
+        return ""
+    return "vamsc" if a[-1][0] < b[-1][0] else "reference"
+
+
 def spice(ngspice, lib, text, work):
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
@@ -406,10 +413,14 @@ def main():
                         d = abs(p - q) / max(p, q) if p and q else 0.0 if p == q else math.inf
                     else:
                         d = deviation(*curves)
+                    early = ends(*curves)
                     its = [g[2][i] if i < len(g[2]) else None for g in got]
                     if d is None:
                         state = "-" if got[0][1][f] is None and got[1][1][f] is None else "only %s" % ("reference" if got[0][1][f] is None else "vamsc")
                         failed += state != "-"
+                    elif early:
+                        state = "%s stops" % early
+                        failed += 1
                     else:
                         state = "%.1e" % d
                         failed += d > 1e-3

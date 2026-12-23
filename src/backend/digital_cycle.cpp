@@ -1995,6 +1995,102 @@ LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name)
   return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
 }
 
+// What the kernels run of a design they never let go of: each a `flow` (which takes x and z), nobody else writes what they
+// hold, and no two clocks wake them. Outside them it runs until the design has settled for the first time: the
+// interpreter does, and it gets no machine code. All other code keeps its own, and so does the logic of nets no view gives.
+void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const std::deque<std::vector<Shape*>>& kinds, CycleTables& out) {
+  const Kernel& k = d.k;
+  std::vector<uint8_t> mine(k.codes.size(), 0), swept(k.assigns.size(), 0);
+  for (const auto& [pi, g] : d.procs) mine[k.processes[pi].first] = 1;
+  for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) {
+    const Plan::Unit& un = k.plan.units[u];
+    if (un.id != kNone32) (un.proc ? mine[k.processes[un.id].first] : swept[un.id]) = 1;
+  }
+  // Who else writes. (An `initial` that never waits has done so before the first clock.)
+  bool alone = !k.vpiOn;
+  auto written = [&](uint32_t lval) {
+    d.leaves(lval, [&](const LVal& l) { alone = alone && (l.obj == kNone32 || !captured.count(k.rep(l.obj))); });
+  };
+  for (uint32_t c = 0; c < k.codes.size() && alone; ++c) {
+    if (mine[c]) continue;
+    const std::vector<Instr>& ins = k.codes[c].ins;
+    if (std::ranges::any_of(ins, [](const Instr& in) { return in.op == SOp::Force || in.op == SOp::ProcAssign || in.op == SOp::Deassign || in.op == SOp::Release; })) alone = false;
+    const bool waits = std::ranges::any_of(ins, [](const Instr& in) {
+      return in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask || in.op == SOp::Fork || (in.op == SOp::AssignNB && in.c != kNone32);
+    });
+    const bool thread = std::ranges::any_of(k.processes, [&](const auto& p) { return p.first == c; });
+    if (thread && !waits) continue;
+    for (const Instr& in : ins) {
+      if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) written(in.a);
+      if (in.op == SOp::CallTask)
+        for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i) written(k.extra[at + 2 + 2 * i]);
+      if (in.op == SOp::SysTask) {
+        std::vector<uint32_t> objs;
+        for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+        const bool prints = !(in.a & kUserSys) && in.a <= static_cast<uint32_t>(Sys::Strobeh);
+        for (uint32_t o : objs) alone = alone && (prints || !captured.count(k.rep(o)));
+      }
+    }
+  }
+  // Two clocks at one time, and a write between: the second group would find other inputs than the first.
+  std::set<uint32_t> clocks, groups;
+  for (uint32_t o = 0; o < k.objects.size(); ++o)
+    for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+      if (s->target < k.plan.groups.size() && d.cls[o] == Class::Ext) clocks.insert(o), groups.insert(s->target);
+  alone = alone && (clocks.size() < 2 || groups.size() < 2);
+  for (const CycleComponent& c : out.comps) alone = alone && c.clockInputs.empty();
+  // Logic that no change ever runs (nothing it reads is ever written) keeps the design out.
+  for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size() && alone; ++u) {
+    const Plan::Unit& un = k.plan.units[u];
+    if (un.id == kNone32 || !un.proc) continue;
+    std::set<uint32_t> seen;
+    bool moves = false;
+    auto from = [&](uint32_t o, auto&& self) -> void {
+      if (moves || !seen.insert(o).second) return;
+      if (captured.count(o)) {
+        moves = !d.rom[o];
+        return;
+      }
+      for (uint32_t v : d.drivers[o]) {
+        const Plan::Unit& un1 = k.plan.units[v];
+        if (un1.proc) {
+          for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un1.id].first].ins[0].a].deps)
+            for (uint32_t r : ds) self(k.rep(r), self);
+        } else {
+          eachRead(k, k.assigns[un1.id].expr, [&](uint32_t r, uint32_t) { self(k.rep(r), self); }, [](const Expr&) {});
+        }
+      }
+    };
+    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+      for (uint32_t r : ds) from(k.rep(r), from);
+    alone = moves;
+  }
+  if (!alone) return;
+  // The nets that threads read and no view gives: somebody works them out from the registers (src/dig/ondemand.cpp).
+  std::set<uint32_t> viewed, seen;
+  for (const std::vector<Shape*>& lanes : kinds)
+    for (const Shape* s : lanes)
+      for (uint32_t r : s->outs) viewed.insert(s->refs[r].obj);
+  auto keep = [&](uint32_t o, auto&& self) -> void {
+    if (captured.count(o) || !seen.insert(o).second) return;
+    for (uint32_t v : d.drivers[o]) {
+      const Plan::Unit& un = k.plan.units[v];
+      if (un.proc) {
+        mine[k.processes[un.id].first] = 0;
+        for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+          for (uint32_t r : ds) self(k.rep(r), self);
+      } else {
+        swept[un.id] = 0;
+        eachRead(k, k.assigns[un.id].expr, [&](uint32_t r, uint32_t) { self(k.rep(r), self); }, [](const Expr&) {});
+      }
+    }
+  };
+  for (uint32_t o = 0; o < k.objects.size(); ++o)
+    if (k.plan.threadReads[o] && d.cls[o] == Class::Net && !viewed.count(o)) keep(o, keep);
+  out.idleCode = std::move(mine), out.idleAssign = std::move(swept);
+  out.note += " idle";
+}
+
 }  // namespace
 
 CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
@@ -2324,6 +2420,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.uniformList = uniforms.list;
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size();
     out.nearly = !out.numLeads;
+    if (out.closed && std::ranges::all_of(flows, [](const auto& f) { return f != nullptr; })) idle(d, captured, kinds, out);
     std::set<uint32_t> took;
     for (size_t i = 0; i < members.size(); i += 2) took.insert(members[i]);
     for (uint32_t g = 0; g < k.plan.groups.size(); ++g)

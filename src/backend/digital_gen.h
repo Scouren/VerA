@@ -70,6 +70,7 @@ struct CycleTables {
   std::map<std::pair<uint32_t, uint32_t>, CyclePlace> places;   // (object, element)
   std::vector<std::array<uint32_t, 5>> uniformList;             // cell, object, width, net, word (dig::vd_uniform)
   std::vector<uint8_t> perLane;     // per object: a kernel reads it lane by lane from outside
+  std::vector<uint8_t> idleCode, idleAssign;                    // per code and assignment: only a kernel runs it, but for some first moments (digital_cycle.cpp, idle)
 };
 CycleTables emitCycles(Unit& x, const dig::Kernel& k);
 // Links it with libvamsdig.a and libvamssim.a.

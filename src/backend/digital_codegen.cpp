@@ -2442,14 +2442,17 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     groups[it->second].members.push_back(id);
     return it->second;
   };
+  auto idle = [](const std::vector<uint8_t>& of, size_t i) { return i < of.size() && of[i]; };   // no code: the interpreter does what there is to do outside the kernels
   std::vector<uint32_t> codeGroup(image.codes.size(), kNone32);
   if (share)
-    for (uint32_t k = 0; k < image.codes.size(); ++k) codeGroup[k] = classify(k, true);
+    for (uint32_t k = 0; k < image.codes.size(); ++k)
+      if (!idle(cycles.idleCode, k)) codeGroup[k] = classify(k, true);
   std::vector<uint8_t> wanted(image.exprs.size(), 0);
   auto want = [&](uint32_t id) {
     if (id < wanted.size() && g.narrow(id) && g.compiled(id)) wanted[id] = 1;
   };
-  for (const dig::ContAssign& a : image.assigns) want(a.expr);
+  for (size_t a = 0; a < image.assigns.size(); ++a)
+    if (!idle(cycles.idleAssign, a)) want(image.assigns[a].expr);
   for (const dig::EventControl& ec : image.eventControls)
     for (const dig::EventItem& it : ec.items)
       if (it.edge != 4) want(it.expr);
@@ -2498,6 +2501,10 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   std::vector<LLVMValueRef> codes;
   for (uint32_t k = 0; k < image.codes.size(); ++k) {
     uint32_t gi = codeGroup[k];
+    if (idle(cycles.idleCode, k)) {
+      codes.push_back(LLVMConstNull(x.ptr));
+      continue;
+    }
     if (gi == kNone32 || groups[gi].members.size() < 2) {
       codes.push_back(g.body(k));
       continue;

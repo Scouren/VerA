@@ -408,7 +408,7 @@ class Preprocessor {
             if (k == TokenKind::MacroQuote || k == TokenKind::MacroEscQuote || k == TokenKind::MacroPaste) {
               diags_.report(DiagId::PpNotPortable, spanOf(s.loc(nameTok), s.kinds[nameTok]))
                   .arg("the macro text form `\"`, `\\`\"` or ``` `` ``` (IEEE 1800-2017 22.5.1)")
-                  .arg(opts_.std)
+                  .arg("IEEE " + opts_.std)
                   .label("this macro uses it");
               break;
             }
@@ -715,6 +715,8 @@ class Preprocessor {
           out_.markTexts.push_back(words[1]);
           qual = static_cast<int32_t>(out_.markTexts.size() - 1);
         }
+        if (disc >= 0 && opts_.language == Language::VerilogA)   // LRM C.4: every net of Verilog-A has a discipline of its own
+          diags_.report(DiagId::PpNotPortable, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("the directive `default_discipline").arg("Verilog-A (LRM C.4)").label("declare the discipline of each net");
         out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::DefaultDiscipline, out_.toks.size(), disc, qual});
         return eol;
       }

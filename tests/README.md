@@ -33,13 +33,13 @@ conformance suite is not part of `check.sh` (it needs a checkout of the suite): 
 | `lrm/` | the rules of the Verilog-AMS LRM clause by clause: many small programs per file, legal ones that check themselves against the rule or a closed form, illegal ones with the code of their diagnostic (docs/conformance/vams-audit.md) | `cases` |
 | `hir/` | typed HIR, the item tree | FileCheck on `--dump=hir`, golden `--dump=items` |
 | `amir/` | analog lowering, each pass, `--dump-after` | FileCheck on `--dump=amir` |
-| `dmir/` | the two-state digital lowering (`--cycle-model`, RTLIL) | golden / FileCheck on `--dump=dmir` |
+| `dmir/` | the two-state digital lowering | golden / FileCheck on `--dump=dmir` |
 | `autodiff/` | the Jacobian from the autodiff pass | numeric: against finite differences; `backend` |
 | `backend/` | the LLVM back end: kernel plans (binding times, packs, the node form), LLVM IR, both kernel families under every code-generation option (`point_*.va`, `cfg_operators.va`, `simt_*.va`), OSDI libraries (`osdi_*.va`), compiled Verilog programs (`digital_*.v`) | golden, FileCheck, `backend`, `osdi`, `run` |
 | `diff/` | the back end on more models | `backend`; `run_external.sh` vs other compilers (never run: OpenVAF is not installed) |
 | `run/` | the references: analog `//!` testbenches (display tasks, events, analog operators, filters, functions, branch flows, retained variables, strings and files, random numbers, ac, noise claims, `$table_model`, ...), Verilog designs on the digital simulator (`*.v`) | golden: the transcript of `vamsc --run`, `<name>.out.golden`; UI for refusals |
 | `vpi/` | VPI applications against digital, analog and mixed designs | `vpi`: the application built with `cc`, run in `vamsc --run --vpi=`, its output golden |
-| `rtlil/` | the Yosys RTLIL output (`--emit=rtlil`) and its refusals | golden (`<name>.out.golden`); then `tools/rtlil_check.py` reads every golden back, checks its structure and co-simulates it with the cycle model |
+| `rtlil/` | the Yosys RTLIL output (`--emit=rtlil`) and its refusals | golden (`<name>.out.golden`); then `tools/rtlil_check.py` reads every golden back, checks its structure and simulates it beside `--run`; Yosys where it is installed |
 | `host/` | not a suite: `osdi_host.c` (`build/vamsc-osdi-host`, run by `check: osdi`), `contract_host.c` (`build/vamsc-contract-host`), and its inputs: `*.cva` (Verilog-A) and `*.cv` (Verilog) with `*.expected` goldens, run by the unit test `the_device_contract_serves_a_c_host` | `//@ host[NAME]: ARGS` lines, golden |
 | `incremental/` | which queries re-run after an edit | multi-step `.inc` scripts |
 | `driver/` | CLI flags, JSON schema, exit codes | golden |
@@ -222,25 +222,23 @@ the step too. OSDI transcripts are compared with each point's text moved behind 
 numbers (OSDI delivers it at accept time). Nothing to write: a new transcript test is
 covered automatically.
 
-**RTLIL** (`tests/rtlil/`). A golden test whose command is `--emit=rtlil`, plus lines for
-the second checker:
+**RTLIL** (`tests/rtlil/`). A golden test whose command is `--emit=rtlil`, plus a line for the
+other checkers:
 
     //@ args: --emit=rtlil
     //@ exit: 1                           only for a refusal (the golden then holds the diagnostics)
-    // cosim: en=1 : clk=1 : clk=0        a stimulus (any number of such lines)
-    // cosim: no-random                   only the listed stimuli
-    // cosim: reference inputs/flat.v     compare the ports with the cycle model of this
-    //                                    other source (a design with instances)
-    // cosim: skip <why>                  structure only
+    // cosim: clean                       simulate it; no value is x once every register is set
+    // cosim: exclusive                   ... with asynchronous controls one at a time
+    // cosim: weak                        ... compare only what both sides know
+    // cosim: none                        structure only
+    // yosys: <why>                       Yosys' own reading of the source is known to differ
 
 `vamsc-test` compares the text with `<name>.out.golden`. `check.sh` then runs
-`tools/rtlil_check.py --suite tests/rtlil --vamsc <build>/vamsc --fuzz 60`, which parses
-every golden, checks its structure, evaluates it with a small RTLIL interpreter and
-compares it, signal by signal and step by step, with the two-state cycle model
-(`--emit=exe --cycle-model`) of the same source on the `cosim:` stimuli and on random
-sequences; then it does the same for 60 generated designs. Yosys is the real judge of an
-RTLIL file and has never been run on these: read a new golden against its source before
-blessing it. `docs/notes/rtlil.md` says what must be written for each construct.
+`tools/rtlil_check.py --suite tests/rtlil --vamsc <build>/vamsc --fuzz 60`: it parses every
+golden, checks the rules of each cell and one driver per bit, and evaluates the netlist beside
+`vamsc --run` on random inputs, every named signal after every step, then the same for 60
+random designs. Where Yosys is installed (or `YOSYS=<path>` names it), `tools/rtlil_yosys.py`
+synthesises each design and proves it equal to what `read_verilog` makes of the source.
 
 **Contract host** (`tests/host/*.cva`, `*.cv`). Not run by `vamsc-test` (the extensions
 keep them out): the unit test `the_device_contract_serves_a_c_host` builds each file with

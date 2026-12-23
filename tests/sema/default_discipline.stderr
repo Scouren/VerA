@@ -1,3 +1,9 @@
+warning[VA1101]: the directive `default_discipline is not part of Verilog-A (LRM C.4): the source is not portable to that standard
+ --> tests/sema/default_discipline.va:4:1
+  |
+4 | `default_discipline electrical                  //~ WARN VA1101
+  | ^^^^^^^^^^^^^^^^^^^ declare the discipline of each net
+
 error[VA0313]: net `p` has no discipline
  --> tests/sema/default_discipline.va:8:10
   |

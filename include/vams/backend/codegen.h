@@ -44,7 +44,7 @@ class ObjectCache;
 }
 
 // Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
-// digital-only design (written by src/backend/rtlil.cpp, not through LLVM).
+// digital-only design (written by src/rtlil/, not through LLVM).
 enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
 
 // The persistent object cache (src/backend/object_cache.h). Off unless the driver switches
@@ -97,7 +97,6 @@ struct CodegenOptions {
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
-  bool cycleModel = false;       // --cycle-model: `--emit=exe/shared/lib` of Verilog build the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   // --small-signal: also generate eval_small_signal (vams_contract.small_signal: an ac
   // analysis with every operator's frequency response); the driver sets it for an executable

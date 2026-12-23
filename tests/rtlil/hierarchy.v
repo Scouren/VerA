@@ -1,12 +1,10 @@
 //@ args: --emit=rtlil
 // A module instance is a cell whose type is the child module, with one `connect` per
 // port, by name (the source connects by position). Every module of the input is
-// written once (parameters cannot reach digital code yet, so the override on `h2` does
-// not make a second variant), and the one module nobody instantiates gets the `top`
+// written once, `h2`'s for its parameter value once more, and the one module nobody instantiates gets the `top`
 // attribute. Three levels: registered_adder > full_adder > half_adder, and a clocked
 // child beside the combinational ones.
-// cosim: reference inputs/registered_adder_flat.v
-// cosim: a=1 : b=1 : clk=1 : clk=0 cin=1 : clk=1 : a=0 clk=0 : clk=1 : b=0 cin=0 clk=0 : clk=1
+// cosim: clean
 module half_adder(a, b, s, c);
   input a, b;
   output s, c;

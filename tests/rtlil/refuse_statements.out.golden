@@ -1,0 +1,144 @@
+--- diagnostics ---
+error[VA1600]: a delay (`#`) before a statement cannot be written as RTLIL
+ --> tests/rtlil/refuse_statements.v:9:42
+  |
+9 |   always @(posedge clk) begin q[0] <= d; #5 q[0] <= 0; end
+  |                                          ^^^^^^^^^^^^
+
+error[VA1600]: an event control (`@`) inside a process cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:10:42
+   |
+10 |   always @(posedge clk) begin q[1] <= d; @(posedge clk2) q[1] <= 0; end
+   |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: a `wait` statement cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:11:31
+   |
+11 |   always @(posedge clk) begin wait (d); q[2] <= d; end
+   |                               ^^^^^^^^^
+
+error[VA1600]: a `fork` ... `join` block cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:12:25
+   |
+12 |   always @(posedge clk) fork q[3] <= d; join
+   |                         ^^^^^^^^^^^^^^
+
+error[VA1600]: `force` cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:13:25
+   |
+13 |   always @(posedge clk) force f1 = d;
+   |                         ^^^^^^^^^^^^
+
+error[VA1600]: a procedural continuous assignment (`assign` in a process) cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:14:25
+   |
+14 |   always @(posedge clk) assign f2 = d;
+   |                         ^^^^^^^^^^^^^
+
+error[VA1600]: an assignment to a real variable cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:15:25
+   |
+15 |   always @(posedge clk) x = d;
+   |                         ^^^^^
+
+error[VA1600]: the system function `$random` cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:16:33
+   |
+16 |   always @(posedge clk) q[6] <= $random;
+   |                                 ^^^^^^^
+
+error[VA1600]: an event trigger (`->`) cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:17:25
+   |
+17 |   always @(posedge clk) -> e;
+   |                         ^^^^
+
+error[VA1600]: a loop whose end is not known at compile time cannot be written as RTLIL: its condition stays true or a signal for 4096 iterations
+  --> tests/rtlil/refuse_statements.v:18:38
+   |
+18 |   always @(posedge clk) begin i = 0; while (d) i = i + 1; end
+   |                                      ^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: an `always` without an event control at its start cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:19:3
+   |
+19 |   always #5 q[7] = ~q[7];
+   |   ^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: an event control that mixes edges with plain signals cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:20:10
+   |
+20 |   always @(posedge clk or rst) q[8] <= d;
+   |          ^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: a process with more than one clock cannot be written as RTLIL: an edge of an asynchronous set or reset is one whose signal the first `if` of the process tests
+  --> tests/rtlil/refuse_statements.v:21:3
+   |
+21 |   always @(posedge clk or posedge clk2) q[9] <= d;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: a process with more than one clock cannot be written as RTLIL: an edge of an asynchronous set or reset is one whose signal the first `if` of the process tests
+  --> tests/rtlil/refuse_statements.v:22:3
+   |
+22 |   always @(posedge clk or negedge clk) q[10] <= d;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: a register that holds z (`q`) cannot be written as RTLIL: assign the z where the register is read
+  --> tests/rtlil/refuse_statements.v:23:3
+   |
+23 |   always @(posedge clk) q[11] <= 1'bz;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: `q`, which has 2 drivers, cannot be written as RTLIL: a variable is assigned by one process
+  --> tests/rtlil/refuse_statements.v:25:3
+   |
+24 |   always @(posedge clk) q[12] <= d;
+   |   -------------------------------- driven here, too
+25 |   always @(posedge clk2) q[12] <= d;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: a hierarchical reference to `refuse_statements.other.hidden`, which is in another module, cannot be written as RTLIL: connect it through a port
+  --> tests/rtlil/refuse_statements.v:26:48
+   |
+26 |   always @(posedge clk) begin : named q[13] <= other.hidden; end
+   |                                                ^^^^^^^^^^^^
+
+error[VA1600]: an asynchronous set or reset of `q` that depends on another condition cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:27:3
+   |
+27 |   always @(posedge clk or posedge rst) if (rst) begin if (d) q[14] <= 1; end else q[14] <= d;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1600]: an initial block that reads the net `d` cannot be written as RTLIL: an initial value is a constant
+  --> tests/rtlil/refuse_statements.v:28:19
+   |
+28 |   initial q[15] = d;
+   |                   ^
+
+error[VA1600]: the bidirectional switch `tran` cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:29:3
+   |
+29 |   tran (io, w);
+   |   ^^^^^^^^^^^
+
+error[VA1600]: `d2`, which has 2 drivers, cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:34:18
+   |
+34 |   assign d2 = d, d2 = ~d;
+   |   ------------- driven here, too
+   |                  ^^^^^^^
+
+error[VA1600]: a module that drives its own input `d` cannot be written as RTLIL
+  --> tests/rtlil/refuse_statements.v:35:3
+   |
+35 |   assign d = 1'b0;
+   |   ^^^^^^^^^^^^^^^
+
+error[VA1600]: the trireg net `t` cannot be written as RTLIL: it keeps a charge
+  --> tests/rtlil/refuse_statements.v:36:3
+   |
+36 |   trireg t;
+   |   ^^^^^^^^
+
+error: `tests/rtlil/refuse_statements.v`: 23 errors
+note: run `vamsc --explain VA1600` for a detailed explanation of the first error

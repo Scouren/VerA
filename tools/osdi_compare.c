@@ -14,6 +14,10 @@
  *     --connect N          connect only the first N terminals
  *     --rtol R             what counts as a difference (default 1e-9)
  *     --time               ns per iterate of both, in turns: eval and load_* apart
+ *     --instances N,N,...  with --time: a circuit of N instances instead, each evaluated once per round, in the
+ *                          order they were made; ns per instance and iterate, eval and loads together
+ *     --unlike P,P,...     ... whose instances differ in these (real) instance parameters; `card`: each has a model
+ *                          of its own, every real parameter of which differs a little (the sixth digit)
  *     --describe           the unknowns of both, what collapsed, and their terminal currents at the first bias
  *     --at V,V,...         --describe at these potentials of the common nets; with --verbose the op-vars that differ
  *     --verbose            every difference, not only the first ones
@@ -893,7 +897,8 @@ static int ascending(const void* a, const void* b) {
   const double x = *(const double*)a, y = *(const double*)b;
   return x < y ? -1 : x > y;
 }
-static void timing(const card* model, const card* inst, uint32_t connected, double span) {
+static void circuit_timing(int count, const char* unlike, double* const* a, double* const* b, int num_places);
+static void timing(const card* model, const card* inst, uint32_t connected, double span, const char* instances, const char* unlike) {
   enum { ROUNDS = 400, SLICE = 20, PLACES = 8 };
   for (int w = 0; w < 2; ++w)
     if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card", dev[w].path);
@@ -915,6 +920,14 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
     }
     p += solved;
   }
+  for (const char* at = instances; at && *at; at += strspn(at, ",")) {
+    char* end;
+    const long count = strtol(at, &end, 10);
+    if (end == at || count < 1 || count > 1000000) die("--instances takes numbers separated by commas");
+    circuit_timing((int)count, unlike, x[0], x[1], PLACES);
+    at = end;
+  }
+  if (instances) return;
   for (int mode = 0; mode < 4; ++mode) {   /* dc and tran, each with CALC_OP and CALC_NOISE (as ngspice always asks) and without */
     static double t[2][2][ROUNDS], ratio[ROUNDS];
     const int tran = mode & 1, extra = mode < 2;
@@ -947,13 +960,118 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
   }
 }
 
+/* A circuit of `count` like or unlike instances per library. What a simulator allocates per instance (the instance, its
+ * part of the matrix and of the vectors) is allocated per instance here. */
+typedef struct {
+  char **inst, **model;
+  double *x, *rhs, *state;
+  OsdiSimInfo info;
+} circuit;
+static void differ_a_little(const device* v, char* model, int k) {
+  const OsdiDescriptor* d = v->d;
+  for (uint32_t i = 0; i < d->num_params; ++i) {
+    if ((d->param_opvar[i].flags & PARA_TY_MASK) != PARA_TY_REAL || d->param_opvar[i].len) continue;
+    if (strcmp(d->param_opvar[i].name[0], "$mfactor") == 0) continue;
+    const double* now = d->access(NULL, model, i, 0);   /* what setup_model left there: the default or the card's */
+    if (!now || *now == 0 || *now == rint(*now) || !isfinite(*now)) continue;
+    const double value = *now * (1 + 1e-6 * (k + 1));
+    double* to = d->access(NULL, model, i, ACCESS_FLAG_SET);
+    if (to) *to = value;
+  }
+}
+static circuit make_circuit(device* v, int count, const char* unlike, double* const* places, int num_places) {
+  const OsdiDescriptor* d = v->d;
+  const size_t w = v->n + 1, states = d->num_states;
+  const int own_models = unlike && strcmp(unlike, "card") == 0;
+  circuit c = {calloc((size_t)count, sizeof(char*)), calloc((size_t)count, sizeof(char*)), zeroed(8 * (v->n * (size_t)count + 1)), zeroed(8 * (v->n * (size_t)count + 1)),
+               zeroed(8 * (states * (size_t)count + 1)), v->sim.info};
+  init_info init;
+  for (int k = 0; k < count; ++k) {
+    c.model[k] = v->model;
+    if (own_models) {
+      char* model = c.model[k] = zeroed(d->model_size);
+      memcpy(model, v->model, d->model_size);   /* the given values and flags */
+      differ_a_little(v, model, k);
+      memset(&init, 0, sizeof init);
+      d->setup_model(v, model, &c.info.paras, &init.info);
+    }
+    char* inst = c.inst[k] = zeroed(d->instance_size);
+    for (uint32_t i = 0; i < d->num_instance_params; ++i) {   /* the instance parameters of the first instance, and what differs */
+      const OsdiParamOpvar* p = &d->param_opvar[i];
+      if ((p->flags & PARA_TY_MASK) != PARA_TY_REAL || p->len) continue;
+      int differs = 0;
+      const size_t len = strlen(p->name[0]);
+      for (const char* at = unlike; at && !own_models && (at = strcasestr(at, p->name[0])); ++at) differs |= (at == unlike || at[-1] == ',') && (at[len] == ',' || !at[len]);
+      if (!differs && !d->given_flag_instance(v->inst, i)) continue;
+      const double* first = d->access(v->inst, v->model, i, ACCESS_FLAG_INSTANCE);
+      const double value = first ? *first * (differs ? 1 + 1e-6 * (k + 1) : 1) : 0;
+      double* to = d->access(inst, c.model[k], i, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE);
+      if (first && to) *to = value;
+    }
+    memset(&init, 0, sizeof init);
+    d->setup_instance(v, inst, c.model[k], 300.15, v->connected, &c.info.paras, &init.info);
+    if ((init.info.flags & EVAL_RET_FLAG_FATAL) || init.info.num_errors) die("%s: setup_instance refuses instance %d", v->path, k);
+    double *G = zeroed(8 * w * w), *C = zeroed(8 * w * w);
+    uint32_t* mapping = (uint32_t*)(inst + d->node_mapping_offset);
+    for (uint32_t i = 0; i < d->num_nodes; ++i) mapping[i] = v->map[i] ? (uint32_t)(v->n * (size_t)k) + v->map[i] : 0;
+    double** ptr = (double**)(inst + d->jacobian_ptr_resist_offset);
+    for (uint32_t e = 0; e < d->num_jacobian_entries; ++e) {
+      const OsdiJacobianEntry* j = &d->jacobian_entries[e];
+      const size_t at = v->map[j->nodes.node_1] * w + v->map[j->nodes.node_2];
+      ptr[e] = &G[at];
+      if (j->react_ptr_off != OSDI_NO_OFFSET) *(double**)(inst + j->react_ptr_off) = &C[at];
+    }
+    uint32_t* state = (uint32_t*)(inst + d->state_idx_off);
+    for (uint32_t i = 0; i < states; ++i) state[i] = (uint32_t)(states * (size_t)k) + i;
+    for (uint32_t i = 1; i <= v->n; ++i) c.x[v->n * (size_t)k + i] = places[k % num_places][i];
+  }
+  c.info.prev_solve = c.x, c.info.prev_state = c.info.next_state = c.state;
+  return c;
+}
+static void circuit_timing(int count, const char* unlike, double* const* a, double* const* b, int num_places) {
+  enum { ROUNDS = 600 };
+  static double t[2][ROUNDS], ratio[ROUNDS];
+  circuit c[2] = {make_circuit(&dev[0], count, unlike, a, num_places), make_circuit(&dev[1], count, unlike, b, num_places)};
+  const int slice = count < 64 ? count : 64, repeat = count < 8 ? 8 : 1;
+  for (int mode = 0; mode < 4; ++mode) {
+    const int tran = mode & 1, extra = mode < 2;
+    const uint32_t flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS | ENABLE_LIM | (extra ? CALC_OP | CALC_NOISE : 0u) |
+                           (tran ? CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS | ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC);
+    int at = 0, passes = 0;
+    for (int r = 0; r < ROUNDS; ++r) {
+      for (int side = 0; side < 2; ++side) {
+        const int w = (r + side) & 1;
+        const OsdiDescriptor* d = dev[w].d;
+        c[w].info.flags = flags, c[w].info.abstime = tran ? 1e-9 * (1 + passes / 4) : 0;
+        const double t0 = now();
+        for (int again = 0; again < repeat; ++again)
+          for (int k = at; k < at + slice; ++k) {
+            char *inst = c[w].inst[k], *model = c[w].model[k];
+            d->eval(&dev[w], inst, model, &c[w].info);
+            if (tran) d->load_jacobian_tran(inst, model, 1e9), d->load_spice_rhs_tran(inst, model, c[w].rhs, c[w].x, 1e9);
+            else d->load_jacobian_resist(inst, model), d->load_spice_rhs_dc(inst, model, c[w].rhs, c[w].x);
+          }
+        t[w][r] = (now() - t0) / (slice * repeat);
+      }
+      ratio[r] = t[1][r] / t[0][r];
+      at += slice;
+      if (at + slice > count) at = 0, ++passes;
+    }
+    for (int w = 0; w < 2; ++w) qsort(t[w], ROUNDS, 8, ascending);
+    qsort(ratio, ROUNDS, 8, ascending);
+    printf("circuit %5d %-9s %-4s %-8s p10 %9.1f %9.1f  p50 %9.1f %9.1f ns  median ratio B/A %.3f\n", count, unlike ? unlike : "alike", tran ? "tran" : "dc", extra ? "op+noise" : "", t[0][ROUNDS / 10],
+           t[1][ROUNDS / 10], t[0][ROUNDS / 2], t[1][ROUNDS / 2], ratio[ROUNDS / 2]);
+    fflush(stdout);
+  }
+}
+
 int main(int argc, char** argv) {
   static card cards[32], over, inst, c;
   int num_cards = 0, count = 200, vary = 0, switches = 0, time_it = 0, tell = 0, num_temps = 1, libs = 0;
   long seed = 1;
   double span = 1.2, temps[16] = {27};
   uint32_t connected = UINT32_MAX;
-  const char *module = NULL, *lib[2];
+  const char *module = NULL, *instances = NULL, *unlike = NULL, *lib[2];
   for (int i = 1; i < argc; ++i) {
     const char* a = argv[i];
 #define VALUE (++i < argc ? argv[i] : (die("%s needs a value", a), ""))
@@ -971,6 +1089,8 @@ int main(int argc, char** argv) {
     else if (strcmp(a, "--switches") == 0) switches = 1;
     else if (strcmp(a, "--connect") == 0) connected = (uint32_t)atoi(VALUE);
     else if (strcmp(a, "--time") == 0) time_it = 1;
+    else if (strcmp(a, "--instances") == 0) instances = VALUE;
+    else if (strcmp(a, "--unlike") == 0) unlike = VALUE;
     else if (strcmp(a, "--describe") == 0) tell = 1;
     else if (strcmp(a, "--at") == 0) at_values = VALUE, tell = 1;
     else if (strcmp(a, "--verbose") == 0) verbose = 1;
@@ -993,7 +1113,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < over.n; ++i) put(&cards[n], over.s[i].name, over.s[i].text);
   srand48(seed);
   if (tell) return describe(&cards[0], &inst, connected, span), 0;
-  if (time_it) return timing(&cards[0], &inst, connected, span), 0;
+  if (time_it) return timing(&cards[0], &inst, connected, span, instances, unlike), 0;
   for (int n = 0; n < num_cards; ++n)
     for (int t = 0; t < num_temps; ++t) compare_card(&cards[n], &inst, temps[t], connected, count, span);
   printf("unknowns %u and %u, states %u and %u, noise sources %u and %u, op-vars %u and %u\n", dev[0].n, dev[1].n, dev[0].d->num_states, dev[1].d->num_states, dev[0].d->num_noise_src,

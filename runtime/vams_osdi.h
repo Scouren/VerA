@@ -63,6 +63,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_t_eval;       /* double: abstime of the last eval */
   uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
   uint32_t inst_published;    /* vams_osdi_paras: what of OsdiSimInfo.paras the instance has heard of (vams_osdi_publish) */
+  uint32_t inst_observed;     /* double[num_observed]: the variables as the observer left them (vams_osdi_module.observe) */
   uint32_t inst_size;
 } vams_osdi_layout;
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
@@ -71,6 +72,8 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_OP_COMMITS 4u /* the host marks its accepted points with CALC_OP (simparam vamsc_calc_op_accepts): commit only there */
 #define VAMS_OSDI_ACCEPTS 8u    /* the host calls accept (0.5): commit only what it accepted */
 #define VAMS_OSDI_ACCEPTED 16u  /* ... and it accepted the last evaluation: committed when the next one begins */
+#define VAMS_OSDI_OBSERVED 32u  /* the op-vars and noise arguments are those of the last evaluation */
+#define VAMS_OSDI_WATCHED 64u   /* the simulator has an op-var's address, or commits within eval: every evaluation is observed */
 
 /* The simulator parameters an instance was told of last. A model that reads a few by constant names, all
  * of them known to the simulator, is told again when one of these, a text or the list itself changes; any
@@ -88,7 +91,7 @@ typedef struct vams_osdi_paras {
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
-                                                   uint32_t card_size, uint32_t instance_size) {
+                                                   uint32_t card_size, uint32_t instance_size, uint32_t num_observed) {
   vams_osdi_layout l;
   uint32_t at = 0;
 #define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
@@ -121,6 +124,7 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_slots, 8u * (num_params + 1u), 8u);
   VAMS_OSDI_AT(inst_given, num_params + 1u, 1u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
+  VAMS_OSDI_AT(inst_observed, 8u * num_observed, 8u);
 #undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;
   return l;
@@ -133,6 +137,11 @@ typedef struct vams_osdi_module {
   const vams_model* model; /* names, defaults, param_info, jac_entries, the kernels */
   vams_osdi_layout layout;
   uint32_t options; /* VAMS_OSDI_* */
+  uint32_t num_observed;
+  /* What no solver reads, for the point of the last evaluation: the variables (op-vars among them; all num_observed cells,
+   * of which the model's num_state are the first) into `next`, the noise arguments into env->noise. Null: every evaluation
+   * computes them, and num_observed is 0. */
+  void (*observe)(const double* x, const double* P, const double* cache, double temperature, double abstime, const double* prev, double* next, vams_env* env);
 } vams_osdi_module;
 /* vamsc's extension of OSDI 0.4, which has no call that ends an instance: access(inst,
  * model, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE) frees what the instance's set-up
@@ -182,6 +191,8 @@ void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void*
 uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* paras);
 void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t aloud);
 uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t status);
+/* The op-vars and noise arguments of the last evaluation, if they are not there yet. */
+void vams_osdi_observe(const vams_osdi_module* mod, void* inst);
 void vams_osdi_load_jacobian_with_offset_resist(const vams_osdi_module* mod, void* inst, void* model, size_t offset);
 void vams_osdi_load_jacobian_with_offset_react(const vams_osdi_module* mod, void* inst, void* model, size_t offset);
 void vams_osdi_load_noise_params(const vams_osdi_module* mod, void* inst, void* model, double* power, double* exponent);

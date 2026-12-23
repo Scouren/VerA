@@ -147,6 +147,20 @@ static void* card_of(const vams_osdi_module* mod, void* model) { return AT(char,
 static vams_dev_instance* dev_of(const vams_osdi_module* mod, void* inst) { return AT(vams_dev_instance, inst, mod->layout.inst_dev); }
 static vams_dev_layout dev_layout(const vams_model* m) { return *m->dev_layout; }
 
+/* Op-vars and noise arguments are computed when something reads them, from what the last evaluation left in the instance:
+ * its point, time, analysis (dev->step) and limiting history, and the state it started from, which the next evaluation is
+ * the first to change. An op-var's address stays with the simulator, so from the first one on every evaluation of the
+ * instance is observed. */
+void vams_osdi_observe(const vams_osdi_module* mod, void* inst) {
+  uint32_t* status = AT(uint32_t, inst, mod->layout.inst_status);
+  if (!mod->observe || (*status & VAMS_OSDI_OBSERVED) || !(*status & VAMS_OSDI_EVALUATED)) return;
+  vams_dev_instance* dev = dev_of(mod, inst);
+  const vams_dev_layout* l = mod->model->dev_layout;
+  mod->observe(AT(double, inst, mod->layout.inst_x), AT(double, dev, l->inst_row), AT(double, dev, l->inst_cache), dev->temperature,
+               *AT(double, inst, mod->layout.inst_t_eval), AT(double, dev, l->inst_prev), AT(double, inst, mod->layout.inst_observed), &dev->env);
+  *status |= VAMS_OSDI_OBSERVED;
+}
+
 void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uint32_t id, uint32_t flags) {
   const vams_model* m = mod->model;
   const vams_osdi_layout* l = &mod->layout;
@@ -172,7 +186,10 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
   if (id > 2 * n) { /* an op-var: what the last evaluation left in the variable */
     uint32_t k = id - 2 * n - 1;
     if (!inst || k >= m->num_opvars || set) return NULL;
-    return AT(double, dev_of(mod, inst), dev_layout(m).inst_next) + m->opvars[k].cell;
+    if (!mod->observe) return AT(double, dev_of(mod, inst), dev_layout(m).inst_next) + m->opvars[k].cell;
+    *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_WATCHED;
+    vams_osdi_observe(mod, inst);
+    return AT(double, inst, l->inst_observed) + m->opvars[k].cell;
   }
   uint32_t i = id <= n ? id : id - n - 1; /* an instance parameter asked without the instance flag: the model card's value of it */
   if (!model) return NULL;
@@ -300,7 +317,8 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
     res->flags |= EVAL_RET_FLAG_FATAL;
     return;
   }
-  *AT(uint32_t, inst, l->inst_status) = 0;
+  const uint32_t watched = *AT(uint32_t, inst, l->inst_status) & VAMS_OSDI_WATCHED;
+  *AT(uint32_t, inst, l->inst_status) = watched;
   char where[300];
   snprintf(where, sizeof where, "instance of `%s`", m->name);
   if (num_terminals > m->num_terminals) {
@@ -374,10 +392,12 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   memset(AT(double, inst, l->inst_jac_q), 0, 8u * jac);
   *AT(double, inst, l->inst_t_eval) = 0.0;
   *AT(double, inst, l->inst_bound) = INFINITY;
-  *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY;
+  *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY | watched;
+  for (uint32_t k = 0; k < mod->num_observed; ++k) AT(double, inst, l->inst_observed)[k] = m->state_init ? m->state_init[k] : 0.0;
+  if (mod->observe) dev->env.flow_mode = NULL; /* what collapses is decided; no evaluation says it again */
   /* a host that marks its accepted points with CALC_OP says so (committing state, at the top) */
   for (uint32_t k = 0; sim_params && sim_params->names && sim_params->names[k] && k < 256; ++k)
-    if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS;
+    if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS | VAMS_OSDI_WATCHED;
 }
 
 /* what an accepted point printed ($strobe, $display), and its run-time warnings */
@@ -525,6 +545,8 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   }
   *t_eval = info->abstime;
   *status |= VAMS_OSDI_EVALUATED;
+  if (!again) *status &= ~VAMS_OSDI_OBSERVED;
+  if (*status & VAMS_OSDI_WATCHED) vams_osdi_observe(mod, inst); /* before a commit changes the state it starts from */
   const uint32_t ret = conclude(mod, handle, inst, info->abstime, s, again, op);
   if (op) *status &= ~VAMS_OSDI_EVALUATED;   /* committed: the next evaluation is another one */
   return ret;
@@ -536,6 +558,7 @@ uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst,
 
 void vams_osdi_load_noise(const vams_osdi_module* mod, void* inst, void* model, double freq, double* noise_dens) {
   (void)model;
+  vams_osdi_observe(mod, inst);
   if (mod->model->num_noise) mod->model->contract->noise_psd(dev_of(mod, inst), freq, noise_dens);
 }
 
@@ -544,6 +567,7 @@ void vams_osdi_load_noise_params(const vams_osdi_module* mod, void* inst, void* 
   const vams_model* m = mod->model;
   (void)model;
   if (!m->num_noise) return;
+  vams_osdi_observe(mod, inst);
   m->contract->noise_psd(dev_of(mod, inst), 2.0, exponent);
   m->contract->noise_psd(dev_of(mod, inst), 1.0, power);
   for (uint32_t k = 0; k < m->num_noise; ++k)

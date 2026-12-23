@@ -30,6 +30,7 @@ static char* vals_str[] = {NULL};
 
 typedef struct {
   const OsdiDescriptor* d;
+  const char* path;
   char** inst;
   char* model;
   size_t unknowns;
@@ -58,6 +59,30 @@ static void* zeroed(size_t bytes) {   /* as a simulator's calloc gives it: align
   memset(p, 0, bytes + 64);
   return p + 16;
 }
+/* instance i, afresh: its memory, set-up, places in the matrix and the vectors */
+static void make_instance(host* h, int i, double temperature) {
+  const OsdiDescriptor* d = h->d;
+  const size_t n = d->num_nodes, e = d->num_jacobian_entries, per = n * n;
+  OsdiSimParas paras = {names, vals, names_str, vals_str};
+  OsdiInitInfo init;
+  char* inst = h->inst[i] = zeroed(d->instance_size);
+  d->setup_instance(h, inst, h->model, temperature, d->num_terminals, &paras, &init);
+  if (init.flags || init.num_errors) printf("%s: setup_instance: flags %u, %u errors\n", h->path, init.flags, init.num_errors), exit(2);
+  uint32_t* map = (uint32_t*)(inst + d->node_mapping_offset);
+  for (uint32_t k = 0; k < n; ++k) map[k] = (uint32_t)(n * (size_t)i + k + 1);
+  const bool* collapsed = (const bool*)(inst + d->collapsed_offset);
+  for (uint32_t k = 0; k < d->num_collapsible; ++k)
+    if (collapsed[k]) map[d->collapsible[k].node_1] = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d->collapsible[k].node_2];
+  double** ptr = (double**)(inst + d->jacobian_ptr_resist_offset);
+  for (uint32_t k = 0; k < e; ++k) {
+    const OsdiJacobianEntry* j = &d->jacobian_entries[k];
+    const size_t at = per * (size_t)i + (size_t)j->nodes.node_1 * n + j->nodes.node_2;
+    ptr[k] = &h->G[at];
+    if (j->react_ptr_off != OSDI_NO_OFFSET) *(double**)(inst + j->react_ptr_off) = &h->C[at];
+  }
+  uint32_t* state = (uint32_t*)(inst + d->state_idx_off);
+  for (uint32_t k = 0; k < d->num_states; ++k) state[k] = d->num_states * (uint32_t)i + k;
+}
 static void open_library(host* h, const char* path, int instances) {
   void* lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
   if (!lib) {
@@ -74,31 +99,14 @@ static void open_library(host* h, const char* path, int instances) {
   d->setup_model(h, h->model, &paras, &init);
   if (init.flags || init.num_errors) printf("%s: setup_model: flags %u, %u errors\n", path, init.flags, init.num_errors), exit(2);
   h->inst = calloc((size_t)instances, sizeof(char*));
-  const size_t n = d->num_nodes, e = d->num_jacobian_entries, per = n * n;
+  const size_t n = d->num_nodes, per = n * n;
   h->unknowns = n * (size_t)instances + 1;
   h->solution = zeroed(8 * h->unknowns), h->rhs = zeroed(8 * h->unknowns);
   h->G = zeroed(8 * per * (size_t)instances), h->C = zeroed(8 * per * (size_t)instances);
   h->prev = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1)), h->next = zeroed(8 * ((size_t)d->num_states * (size_t)instances + 1));
   h->noise = zeroed(8 * (d->num_noise_src + 1));
-  for (int i = 0; i < instances; ++i) {
-    char* inst = h->inst[i] = zeroed(d->instance_size);
-    d->setup_instance(h, inst, h->model, 300.15, d->num_terminals, &paras, &init);
-    if (init.flags || init.num_errors) printf("%s: setup_instance: flags %u, %u errors\n", path, init.flags, init.num_errors), exit(2);
-    uint32_t* map = (uint32_t*)(inst + d->node_mapping_offset);
-    for (uint32_t k = 0; k < n; ++k) map[k] = (uint32_t)(n * (size_t)i + k + 1);
-    const bool* collapsed = (const bool*)(inst + d->collapsed_offset);
-    for (uint32_t k = 0; k < d->num_collapsible; ++k)
-      if (collapsed[k]) map[d->collapsible[k].node_1] = d->collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d->collapsible[k].node_2];
-    double** ptr = (double**)(inst + d->jacobian_ptr_resist_offset);
-    for (uint32_t k = 0; k < e; ++k) {
-      const OsdiJacobianEntry* j = &d->jacobian_entries[k];
-      const size_t at = per * (size_t)i + (size_t)j->nodes.node_1 * n + j->nodes.node_2;
-      ptr[k] = &h->G[at];
-      if (j->react_ptr_off != OSDI_NO_OFFSET) *(double**)(inst + j->react_ptr_off) = &h->C[at];
-    }
-    uint32_t* state = (uint32_t*)(inst + d->state_idx_off);
-    for (uint32_t k = 0; k < d->num_states; ++k) state[k] = d->num_states * (uint32_t)i + k;
-  }
+  h->path = path;
+  for (int i = 0; i < instances; ++i) make_instance(h, i, 300.15);
   memset(&h->info, 0, sizeof h->info);
   h->info.paras = paras;
   h->info.prev_solve = h->solution, h->info.prev_state = h->prev, h->info.next_state = h->next;
@@ -133,15 +141,17 @@ static int check(host* h, double span) {
   static const uint32_t analysis[] = {ANALYSIS_DC | ANALYSIS_STATIC, ANALYSIS_TRAN, ANALYSIS_AC, ANALYSIS_NOISE, ANALYSIS_IC | ANALYSIS_STATIC};
   static const uint32_t limiting[] = {0, INIT_LIM, ENABLE_LIM};
   static const uint32_t calc[] = {CALC_ALL, CALC_DC, 0, CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN, CALC_ALL};
-  /* phase 0: one instance's life with $mfactor 1; 1: the same with 2.5; 2: a host that marks its accepted points with CALC_OP */
-  for (int phase = 0; phase < 3; ++phase) {
+  /* phase 0: one instance's life with $mfactor 1; 1: the same with 2.5; 2: a host that marks its accepted points with CALC_OP;
+   * 3: many short lives, op-vars and noise read at one point of each only (a library may compute them when asked) */
+  for (int phase = 0; phase < 4; ++phase) {
     double time = 0.0;
+    long look = 0;
     for (int w = 0; w < 2; ++w) {
       OsdiInitInfo init;
       OsdiSimParas paras = {names, vals, names_str, vals_str};
       memset(h[w].prev, 0, 8 * d[w]->num_states), memset(h[w].next, 0, 8 * d[w]->num_states);
       const uint32_t mfactor = d[w]->num_instance_params - 1;
-      if (phase) *(double*)d[w]->access(h[w].inst[0], h[w].model, mfactor, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE) = phase == 1 ? 2.5 : 1.0;
+      if (phase) *(double*)d[w]->access(h[w].inst[0], h[w].model, mfactor, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE) = phase & 1 ? 2.5 : 1.0;
       logging = &h[w];
       d[w]->setup_instance(&h[w], h[w].inst[0], h[w].model, 300.15 + 20 * phase, d[w]->num_terminals, &paras, &init);
     }
@@ -157,6 +167,11 @@ static int check(host* h, double span) {
         h[0].solution[k + 1] = h[1].solution[k + 1] = near ? h[0].solution[k + 1] + 0.05 * span * r : span * r;
       }
       vals[7] = 1 + step % 4, vals[0] = step % 1000 < 500 ? 1e-12 : 1e-9;
+      if (phase == 3 && step % 40 == 0) {
+        look = lrand48() % 40;
+        for (int w = 0; w < 2; ++w) free(h[w].inst[0] - 16), logging = &h[w], make_instance(&h[w], 0, 300.15 + step % 3 * 30);
+      }
+      const int looks = phase != 3 || step % 40 == look || step % 40 == look + 3;
       const double alpha = step % 11 ? 1e9 * drand48() : 0.0;
       uint32_t ret[2];
       for (int w = 0; w < 2; ++w) {
@@ -195,9 +210,9 @@ static int check(host* h, double span) {
 #define CHECK same
       BOTH(write_jacobian_array_resist, h[w].G);
       BOTH(write_jacobian_array_react, h[w].C);
-      BOTH(load_noise, 1e3 * (1 + step % 5), h[w].noise);
-      same("noise", h[0].noise, h[1].noise, d[0]->num_noise_src, step);
-      for (uint32_t k = 0; k < d[0]->num_opvars; ++k) {
+      if (looks) BOTH(load_noise, 1e3 * (1 + step % 5), h[w].noise);
+      if (looks) same("noise", h[0].noise, h[1].noise, d[0]->num_noise_src, step);
+      for (uint32_t k = 0; k < d[0]->num_opvars && looks && (phase != 3 || step % 80 < 60); ++k) {
         const uint32_t id = d[0]->num_params + k;
         same("opvar", d[0]->access(h[0].inst[0], h[0].model, id, 0), d[1]->access(h[1].inst[0], h[1].model, id, 0), 1, step);
       }

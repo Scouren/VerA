@@ -244,6 +244,7 @@ struct NodeTable {
   };
   std::vector<Dyn> dyn;
   uint32_t dynSites = 0;
+  uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };
 // The op-vars of the device contract: the scalar numbers among the variables the compiled
 // model keeps in its node form's state. First the output variables (LRM 3.2.1: with a desc or
@@ -262,7 +263,7 @@ inline Opvars opvarsOf(const AmirModule& m, const NodeTable& t) {
   std::vector<uint8_t> listed(m.memory.size(), 0);
   auto add = [&](uint32_t k, Symbol desc, Symbol units) {
     const AmirModule::MemoryVar& mv = m.memory[k];
-    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= t.state) return;
+    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= std::max(t.state, t.observed)) return;
     listed[k] = 1;
     out.vars.push_back({&mv, desc, units});
   };
@@ -282,7 +283,7 @@ std::string describeNodeTable(const NodeTable& t);
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
                                                     const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
-                                                    LLVMValueRef vamsModel);
+                                                    LLVMValueRef vamsModel, LLVMValueRef observe);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
@@ -309,6 +310,10 @@ struct CfgNodeKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
   LLVMValueRef setup = nullptr;      // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
   LLVMValueRef setupEnv = nullptr;   // the same with a vams_env, if it reads the given flags, the ports or $mfactor
+  // OSDI: the op-vars and noise arguments on their own (splitObservers), and the module in the order its memory has
+  // then; null: every evaluation computes them.
+  LLVMValueRef observe = nullptr;
+  std::unique_ptr<AmirModule> whole;
 };
 // The node form for the instance `lane` of a struct of arrays (internal functions), of either
 // family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
@@ -387,7 +392,7 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
 // others as in a large-signal evaluation), sums[k] what the contributions to key k add up
 // to, args[] the noise calls' arguments; the state is read, next is scratch.
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan);
+                                                            const StringInterner& strings, const NoisePlan& plan, uint32_t carried = kNone32);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
 // instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).

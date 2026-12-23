@@ -413,6 +413,7 @@ struct Direct {
     bool env = false;                         // the kernels read a vams_env
     CfgEnvUse use;
     bool retained = false;                    // a variable keeps its value from point to point
+    bool observed = false;                    // the op-vars and noise arguments have a kernel of their own
   };
   void eval(LLVMValueRef module, LLVMValueRef general, const vams_dev_layout& dev, const EvalOf& of) {
     begin("eval", "pppp", 'i');
@@ -551,9 +552,17 @@ struct Direct {
     LLVMBuildBr(b, kept);
     LLVMPositionBuilderAtEnd(b, kept);
     forRange(limits, [&](LLVMValueRef k) { store(load(x.f64, element(x.f64, l.inst_dev + dev.inst_lim_next, k)), simulators(nextState, k)); });
-    store(LLVMBuildOr(b, LLVMBuildAnd(b, state, x.ci32(~uint32_t(VAMS_OSDI_ACCEPTED)), ""), x.ci32(VAMS_OSDI_EVALUATED), ""), statusAt);
+    store(LLVMBuildOr(b, LLVMBuildAnd(b, state, x.ci32(~uint32_t(VAMS_OSDI_ACCEPTED | VAMS_OSDI_OBSERVED)), ""), x.ci32(VAMS_OSDI_EVALUATED), ""), statusAt);
     store(LLVMBuildAnd(b, flags, x.ci32(~uint32_t(CALC_OP)), ""), bytes(inst, l.inst_flags));
     store(time, bytes(inst, l.inst_t_eval));
+    if (of.observed) {
+      LLVMBasicBlockRef look = block("observe"), on = block("solve");
+      LLVMBuildCondBr(b, any(state, VAMS_OSDI_WATCHED), look, on);
+      LLVMPositionBuilderAtEnd(b, look);
+      callRuntime("vams_osdi_observe", 'v', "pp", {module, inst});
+      LLVMBuildBr(b, on);
+      LLVMPositionBuilderAtEnd(b, on);
+    }
     if (of.use.ctx || of.use.ops) {
       LLVMBasicBlockRef more = block("finish"), quiet = block("quiet");
       LLVMValueRef used = of.use.ops ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildICmp(b, LLVMIntNE, load(x.i32, envField(offsetof(vams_env, ctx_used))), x.ci32(0), "");
@@ -600,7 +609,7 @@ LLVMValueRef table(Unit& x, LLVMValueRef init, const std::string& name) {
 
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
                                                     const NodeTable& t, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
-                                                    LLVMValueRef vamsModel) {
+                                                    LLVMValueRef vamsModel, LLVMValueRef observe) {
   const HModule* hir = in.hir;
   const uint32_t nets = t.nets, nodes = t.size(), params = static_cast<uint32_t>(m.params.size());
   const uint32_t entries = static_cast<uint32_t>(t.entries.size());
@@ -612,7 +621,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size, t.observed);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
   auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
@@ -737,8 +746,9 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   std::memcpy(words.data(), &l, sizeof l);
   std::vector<LLVMValueRef> layout;
   for (uint32_t w : words) layout.push_back(x.ci32(w));
-  std::array<LLVMValueRef, 3> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32((x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u) | (x.opt.osdiVersion >= 5 ? VAMS_OSDI_V05 : 0u))};
-  LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 3, 0), ".osdi_module");
+  std::array<LLVMValueRef, 5> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32((x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u) | (x.opt.osdiVersion >= 5 ? VAMS_OSDI_V05 : 0u)),
+                                            x.ci32(t.observed), observe ? observe : null};
+  LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 5, 0), ".osdi_module");
   if (!std::getenv("VAMSC_OSDI_GENERAL")) {   // measurement switch
     Direct d{x, name, t, l};
     const std::vector<uint8_t> all(nodes, 1);
@@ -755,6 +765,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     d.array("write_jacobian_array_react", l.inst_jac_q, true);
     Direct::EvalOf of;
     of.env = needsEnv;
+    of.observed = observe != nullptr;
     of.use = needsEnv ? cfgEnvUse(m, x.opt.skipSysTasks) : CfgEnvUse{};
     for (const AmirModule::MemoryVar& v : m.memory) of.retained |= v.retained && v.first < t.state;
     {

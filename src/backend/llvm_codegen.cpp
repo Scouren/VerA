@@ -2007,6 +2007,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
+    std::unique_ptr<AmirModule> whole;   // the module with its memory in the order of the kernels' state (CfgNodeKernels::whole)
+    LLVMValueRef observe = nullptr;
     x.terminals = osdi && !x.opt.testbenchDevice && in.analog && in.hir ? portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size())) : kNone32;
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form, on request the
@@ -2115,6 +2117,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;
+        observe = cfg->observe;
+        if ((whole = std::move(cfg->whole))) analog.source = whole.get();
         analog.nodes = cfg->nodes;
         analog.nodesResist = cfg->resist;
         analog.nodesBatch = cfg->batch;
@@ -2143,9 +2147,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       // The noise generators (Device::noise): eval_noise, in every kind of output.
       const bool noisy = std::ranges::any_of(in.analog->body.insts, [](const ir::Inst& i) { return static_cast<AOp>(i.op) == AOp::CallN && info(static_cast<Builtin>(i.a)).cls == BuiltinClass::Noise; });
       if (pointGap.empty() && noisy) {   // (the plan looks at every contribution's operands)
-        NoisePlan np = cfgNoisePlan(*in.analog, strings);
+        NoisePlan np = cfgNoisePlan(*analog.source, strings);
         if (!np.empty()) {
-          auto nf = emitCfgNoiseKernel(x, *in.analog, name, textDefaults, strings, np);
+          auto nf = emitCfgNoiseKernel(x, *analog.source, name, textDefaults, strings, np, whole ? nodeTable.state : kNone32);
           if (!nf) return failed("the noise kernel: " + nf.error());
           analog.noise = *nf;
           analog.noisePlan = std::move(np);
@@ -2166,7 +2170,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     vams_dev_layout devLayout{};
     LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in, descriptor);
+      auto model = emitOsdiModel(x, name, strings, *analog.source, nodeTable, devLayout, analog.needsEnv, in, descriptor, observe);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

@@ -443,6 +443,20 @@ Sig Net::power(Sig a, bool aSigned, Sig b, bool bSigned) {
       return shift(Op::Shl, number(w, 1), arith(Op::Mul, extend(b, wide, false), number(wide, static_cast<uint64_t>(k)), false));
     }
   }
+  if (b.width <= 8) {   // by squares: Yosys has the cell $pow, but nothing to map it to
+    Sig r = number(w, 1), square = a;
+    const uint32_t digits = b.width - (bSigned ? 1 : 0);
+    for (uint32_t i = 0; i < digits; ++i) {
+      r = mux(slice(b, i, 1), r, arith(Op::Mul, r, square, false));
+      if (i + 1 < digits) square = arith(Op::Mul, square, square, false);
+    }
+    if (!bSigned) return r;
+    // Table 5-6, a negative exponent: 1 and -1 have inverses, the others give 0.
+    const Sig one = number(w, 1), minus = filled(w, '1');
+    Sig inverse = mux(compare(Op::Eq, a, one, false), filled(w, '0'), one);
+    if (aSigned && w > 1) inverse = mux(compare(Op::Eq, a, minus, false), inverse, mux(slice(b, 0, 1), one, minus));
+    return mux(slice(b, b.width - 1, 1), r, inverse);
+  }
   return raw(Op::Pow, static_cast<uint8_t>((aSigned ? F_Signed : 0) | (bSigned ? F_BSigned : 0)), w, {a, b});
 }
 
@@ -465,6 +479,8 @@ Sig Net::compare(Op op, Sig a, Sig b, bool sgn) {
     if (hasUnknown(a) || hasUnknown(b)) return filled(1, 'x');
     if (same(a, b)) return bit(op == Op::Le || op == Op::Ge);
     narrow(a, b, sgn);
+    if (!sgn && a.width != b.width && isConst(a.width > b.width ? a : b))   // a constant beyond what the other side can be
+      return bit((a.width > b.width) == (op == Op::Gt || op == Op::Ge));
     return raw(op, sgn ? F_Signed | F_BSigned : 0, 1, {a, b});
   }
   // Equality: bits that are equal by construction drop out, constants that differ decide.

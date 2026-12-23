@@ -40,6 +40,14 @@ struct SynthSim : dig::Sim {
   std::vector<std::pair<uint32_t, uint32_t>> unknown;   // (scope, Instance)
   bool externalInstance(uint32_t scope, uint32_t node) override {
     unknown.emplace_back(scope, node);
+    const uint32_t body = ast.rhs(NodeId(node));
+    auto connections = [&](uint32_t b) {
+      for (uint32_t c : ast.list(NodeId(b)))
+        if (const uint32_t e = kind(c) == NodeKind::PortConn ? ast.lhs(NodeId(c)) : c; e != 0 && kind(e) != NodeKind::Range) alsoImplicit.emplace_back(scope, e);
+    };
+    if (kind(body) != NodeKind::InstanceBodies) connections(body);
+    else
+      for (uint32_t b : ast.list(NodeId(body))) connections(b);
     return true;
   }
 };

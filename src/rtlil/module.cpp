@@ -62,7 +62,7 @@ std::string ModuleGen::nameOf(uint32_t obj) const {
 // An array that turned out not to be a memory: the module is built again with registers.
 void ModuleGen::toRegisters(uint32_t obj, uint32_t node, const char* why) {
   if (totalWidth(obj) > (1u << 18)) {
-    refuse(node, "the memory `" + nameOf(obj) + "`, which " + why, "it would need " + std::to_string(totalWidth(obj)) + " registers");
+    refuse(node, "the memory `" + nameOf(obj) + "`, which " + why + ",", "it would need " + std::to_string(totalWidth(obj)) + " registers");
     live = false;
     return;
   }
@@ -188,7 +188,7 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
     if (reported.insert((uint64_t(obj) << 32) | 0xD1u).second) {
       failed = true;
       auto b = sim.err(DiagId::SynthRefused, drivers_[ds.back()].node);
-      b.arg("`" + nameOf(obj) + "`, which has " + std::to_string(ds.size()) + " drivers").arg(std::string(why));
+      b.arg("`" + nameOf(obj) + "`, which has " + std::to_string(ds.size()) + " drivers,").arg(std::string(why));
       b.secondary(sim.span(drivers_[ds[0]].node), "driven here, too");
     }
   };
@@ -217,6 +217,18 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
     }
     sources.push_back(s);
   }
+  // Bits that are always driven apart from those that may be let go.
+  uint32_t same = width;
+  for (const Source& x : sources) {
+    const bool on = net.bitAt(x.en, 0) == '1';
+    for (uint32_t b = 1; b < same; ++b)
+      if ((net.bitAt(x.en, b) == '1') != on) same = b;
+  }
+  if (same < width) {
+    netRun(obj, lo, same, ds);
+    netRun(obj, lo + same, width - same, ds);
+    return;
+  }
   net.node = drivers_[ds[0]].node;
   if (type == NetType::Wand || type == NetType::Triand || type == NetType::Wor || type == NetType::Trior) {
     if (wired) return many(": a wired net takes drivers of this module");   // instance outputs come through a wire of their own
@@ -231,7 +243,8 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   bool level = true, free = true;   // one strength; every driver may let go
   for (const Source& s : sources) {
     level = level && s.strength == sources[0].strength;
-    free = free && !net.isFilled(s.en, '1');
+    for (const Chunk& c : net.of(s.en))   // no bit of it is always driven
+      for (uint32_t i = 0; c.wire == kConstWire && i < c.width; ++i) free = free && net.bits[c.lo + i] != '1';
   }
   if (sources.size() == 1 && !wired && net.isFilled(sources[0].en, '1')) {
     connects.push_back({to, sources[0].val, obj});
@@ -239,64 +252,51 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
   }
   if (type == NetType::Trireg) return refuse(o.node, "the trireg net `" + nameOf(obj) + "`", "it keeps a charge");
   const bool shared = wired || (directPort.count(obj) && o.dir == PortDir::Inout);   // others outside this list may drive it
-  if (free && (level || shared)) {
-    if (!level) return many(": drivers of several strengths on a net that is shared with other modules");
-    if (wired > wiredZ) return many("");
-    for (const Source& s : sources) {
-      if (net.isFilled(s.en, '0')) continue;
-      for (uint32_t i = 0; i < width;) {   // one buffer per run of bits with one enable
-        uint32_t w = 1;
-        const Sig e = net.slice(s.en, i, 1);
-        while (i + w < width && net.same(e, net.slice(s.en, i + w, 1))) ++w;
-        Cell c;
-        c.op = Op::Tribuf;
-        c.y = net.slice(to, i, w);
-        c.in[0] = net.slice(s.val, i, w), c.in[1] = e;
-        net.addCell(c);
-        i += w;
+  // The strongest that is on decides; two of one strength with different values make x,
+  // which is any value. One multiplexer per run of bits on which every enable is one signal.
+  std::stable_sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) { return a.strength > b.strength; });
+  auto runs = [&](size_t count, auto&& each) {
+    for (uint32_t i = 0; i < width;) {
+      uint32_t w = width - i;
+      for (size_t s = 0; s < count; ++s) {
+        uint32_t k = 1;
+        const Sig e = net.slice(sources[s].en, i, 1);
+        while (k < w && net.same(e, net.slice(sources[s].en, i + k, 1))) ++k;
+        w = std::min(w, k);
       }
+      each(i, w);
+      i += w;
     }
+  };
+  if (free) {   // nothing is always on: one tristate buffer for the drivers of this module
+    if (shared && !level) return many(": drivers of several strengths on a net that is shared with other modules");
+    if (wired > wiredZ) return many("");
+    runs(sources.size(), [&](uint32_t i, uint32_t w) {
+      Cell c;
+      c.op = Op::Tribuf;
+      c.y = net.slice(to, i, w);
+      c.in[0] = net.filled(w, 'x'), c.in[1] = net.bit(false);
+      for (size_t s = sources.size(); s-- > 0;) {
+        const Sig e = net.slice(sources[s].en, i, 1), v = net.slice(sources[s].val, i, w);
+        c.in[0] = net.mux(e, c.in[0], v);
+        c.in[1] = net.orBit(e, c.in[1]);
+      }
+      if (!net.isFilled(c.in[1], '0')) net.addCell(c);
+    });
     return;
   }
   if (shared) return many(pulls || !level ? ": a pull on a net that is shared with other modules" : "");
-  // All drivers are here: the strongest that is on decides; two of one strength with
-  // different values make x, which is any value.
-  std::stable_sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) { return a.strength > b.strength; });
   size_t last = 0;
-  while (last < sources.size() && !net.isFilled(sources[last].en, '1')) ++last;
-  if (last < sources.size() && last + 1 < sources.size() && sources[last + 1].strength == sources[last].strength) return many("");
-  if (last == sources.size()) {
-    // Several strengths and nothing that is always on: one buffer for all.
-    std::vector<Sig> vals, ens;
-    for (uint32_t i = 0; i < width; ++i) {
-      Sig v = net.filled(1, 'x'), en = net.bit(false);
-      for (size_t s = sources.size(); s-- > 0;) {
-        const Sig e = net.slice(sources[s].en, i, 1);
-        v = net.mux(e, v, net.slice(sources[s].val, i, 1));
-        en = net.orBit(en, e);
-      }
-      Cell c;
-      c.op = Op::Tribuf;
-      c.y = net.slice(to, i, 1);
-      c.in[0] = v, c.in[1] = en;
-      net.addCell(c);
-    }
-    return;
+  while (!net.isFilled(sources[last].en, '1')) {
+    if (++last == sources.size()) return many("");   // on for some of the bits only
   }
+  if (last + 1 < sources.size() && sources[last + 1].strength == sources[last].strength) return many("");
   std::vector<Sig> bits;
-  for (uint32_t i = 0; i < width;) {
-    uint32_t w = width - i;
-    for (size_t s = 0; s <= last; ++s) {
-      uint32_t k = 1;
-      const Sig e = net.slice(sources[s].en, i, 1);
-      while (k < w && net.same(e, net.slice(sources[s].en, i + k, 1))) ++k;
-      w = std::min(w, k);
-    }
+  runs(last, [&](uint32_t i, uint32_t w) {
     Sig v = net.slice(sources[last].val, i, w);
     for (size_t s = last; s-- > 0;) v = net.mux(net.slice(sources[s].en, i, 1), v, net.slice(sources[s].val, i, w));
     bits.push_back(v);
-    i += w;
-  }
+  });
   connects.push_back({to, net.concat(bits), obj});
 }
 
@@ -983,6 +983,10 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
       }
       cells.push_back(c);
       los.push_back(lo);
+    }
+    for (const Cell& c : cells) {
+      if (c.op == Op::Aldff) mismatch(node, "`" + nameOf(obj) + "` is loaded asynchronously with a value that is not constant: the netlist follows the value while the control is active, a simulation takes it at the edge");
+      if (c.op == Op::Dffsr) mismatch(node, "`" + nameOf(obj) + "` has an asynchronous set and an asynchronous reset: where one ends while the other is still active, a simulation waits for the next edge, the netlist does not");
     }
     for (size_t i = 0; i < cells.size(); ++i) {
       Driver d;

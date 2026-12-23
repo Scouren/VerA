@@ -79,7 +79,7 @@ class Gen:
         if k == 2 and (not self.clean or w & (w - 1) == 0):
             return f"{name}[{self.index(w, 0, rest)}]"
         if k == 3 and not self.clean:
-            return f"{name}[{self.expr(0, rest)} {self.pick(['+:', '-:'])} {self.r.randint(1, w)}]"
+            return f"{name}[{self.expr(0, rest)} {self.pick(['+:', '-:'] if self.disable else ['+:'])} {self.r.randint(1, w)}]"
         return name
 
     def expr(self, d, sigs):
@@ -112,8 +112,8 @@ class Gen:
             f, args = self.pick(self.funcs)
             return f"{f}({', '.join(e() for _ in range(args))})"
         if k == 17:
-            base = self.pick(["2", "3", "4'd2", self.sized(3, 0, sigs)])
-            return f"({base} ** {self.pick(['2', '3', self.sized(2, 0, sigs)])})"
+            base = self.pick(["2", "3", "4'd2"] + [self.sized(3, 0, sigs)] * self.disable)
+            return f"({base} ** {self.pick(['2', '3', self.sized(2, 0, sigs)] if self.disable else ['2', '3'])})"
         return self.leaf(d, sigs)
 
     def closed(self, d, sigs):
@@ -142,8 +142,8 @@ class Gen:
         if w > 1 and k == 2:   # an index outside the vector is known: nothing is written
             return f"{name}[{self.pick([self.sized(self.r.randint(1, 5), 0, rest), self.expr(1, rest)])}]"
         if w > 1 and k in (3, 5):
-            return f"{name}[{self.pick([self.sized(self.r.randint(1, 5), 0, rest), self.expr(1, rest)])} {self.pick(['+:', '-:'])} {self.r.randint(1, w)}]"
-        if k == 4 and len(ts) > 1:
+            return f"{name}[{self.pick([self.sized(self.r.randint(1, 5), 0, rest), self.expr(1, rest)])} {self.pick(['+:', '-:'] if self.disable else ['+:'])} {self.r.randint(1, w)}]"
+        if k == 4 and len(ts) > 1 and self.disable:
             a, b = self.r.sample(ts, 2)
             return f"{{{a[0]}, {b[0]}}}"
         return name
@@ -178,7 +178,7 @@ class Gen:
             name, w = self.pick(ts)
             i, label = "i", self.name("loop")
             body = [f"{name}[i] {o} {self.expr(2, sigs)};" if w > 1 else f"{name} {o} {self.expr(2, sigs)};"]
-            if self.chance(0.4):
+            if self.disable and self.chance(0.4):
                 body.append(f"if ({self.expr(1, sigs)}) disable {label};")
             body.append(f"{self.target(ts, sigs)} {o} {self.expr(1, sigs + [(i, 32, True, 'int')])};")
             return [f"begin : {label}", f"for (i = 0; i < {w}; i = i + 1) begin"] + body + ["end", "end"]
@@ -314,5 +314,10 @@ class Gen:
         return "\n".join(self.out) + "\n"
 
 
-def design(seed):
-    return Gen(seed).make("dut")
+def design(seed, yosys=False):
+    """`yosys`: only what its Verilog front end takes and can be proven (no `disable`, no
+    exponent that is a signal, no concatenated targets, no `-:` targets that may begin below
+    the vector: it loses the bits that are inside)."""
+    g = Gen(seed)
+    g.disable = not yosys
+    return g.make("dut")

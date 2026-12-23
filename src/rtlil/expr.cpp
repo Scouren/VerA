@@ -83,7 +83,7 @@ bool ModuleGen::usable(uint32_t obj, uint32_t node) {
     return false;
   }
   if (!isLocal(obj) && D.moduleScope(o.scope) != M) {
-    refuse(node, "a hierarchical reference to `" + sim.scopePath(o.scope) + "." + std::string(sim.symText(o.name)) + "`, which is in another module", "connect it through a port");
+    refuse(node, "a hierarchical reference to `" + sim.scopePath(o.scope) + "." + std::string(sim.symText(o.name)) + "`, which is in another module,", "connect it through a port");
     return false;
   }
   return true;
@@ -450,11 +450,11 @@ void ModuleGen::assign(uint32_t lval, Sig val, bool later, uint32_t node) {
   if (obj == kNone32 || !usable(obj, node)) return;
   const Decl& o = decl(obj);
   if (mode == Mode::Expression && !isLocal(obj)) {
-    refuse(node, "a function that assigns `" + nameOf(obj) + "`, a variable outside it, called where no process runs");
+    refuse(node, "a function that assigns `" + nameOf(obj) + "`, a variable outside it, called where no process runs,");
     return;
   }
   if (later && isLocal(obj)) {
-    refuse(node, "a non-blocking assignment to `" + std::string(sim.symText(o.name)) + "`, a variable of a task");
+    refuse(node, "a non-blocking assignment to `" + std::string(sim.symText(o.name)) + "`, a variable of a task,");
     return;
   }
   const uint32_t width = o.width;

@@ -26,7 +26,7 @@ import rtlil_gen  # noqa: E402
 import rtlil_model as M  # noqa: E402
 
 NAME = re.compile(r"[A-Za-z_]\w*(\[-?\d+\])*(\.[A-Za-z_]\w*(\[-?\d+\])*)*$")
-RESET = re.compile(r"rst|reset|clr|clear", re.I)
+RESET = re.compile(r"rst|reset|set|load|clr|clear", re.I)
 
 
 class Problem(Exception):
@@ -85,8 +85,9 @@ def controls(flat, top_ports):
     return found
 
 
-def stimulus(flat, seed, steps):
-    """A list of {input: value}; controls change alone, one bit at a time."""
+def stimulus(flat, seed, steps, exclusive=False):
+    """A list of {input: value}; controls change alone, one bit at a time. `exclusive`: one
+    asynchronous control at a time, and nothing but clocks moves while it is active."""
     r = random.Random(seed)
     ctl = controls(flat, None)
     ins = {n: w for n, (_, d, w) in flat.ports.items() if d == "input"}
@@ -99,6 +100,10 @@ def stimulus(flat, seed, steps):
         if off in (0, 1):
             put(n, b, off)
     level = {n: 0 if re.search(r"(_n|n|_b|_ni)$", n) else 1 for n in ins if ins[n] == 1 and RESET.search(n)}
+    for n, v in level.items():
+        now[n] = 1 - v
+        if ctl.get((n, 0), 0) is None:
+            ctl[(n, 0)] = 1 - v
     out = [dict(now)]
     # Every data input moves once: an `always @*` runs when something it reads has changed.
     for flip in (True, False):
@@ -112,6 +117,9 @@ def stimulus(flat, seed, steps):
         if off in (0, 1):
             put(n, b, 1 - off)
             out.append(dict(now))
+            if exclusive:
+                put(n, b, off)
+                out.append(dict(now))
     for n, v in level.items():
         if data[n]:
             now[n] = v
@@ -125,7 +133,14 @@ def stimulus(flat, seed, steps):
         if off in (0, 1):
             put(n, b, off)
             out.append(dict(now))
+    offs = {k: off for k, off in ctl.items() if off in (0, 1)}
     while len(out) < steps:
+        active = [k for k, off in offs.items() if (now[k[0]] >> k[1] & 1) != off] if exclusive else []
+        if active:
+            n, b = active[0] if r.random() < 0.5 or not clocks else r.choice(clocks)
+            put(n, b, 1 - (now[n] >> b & 1))
+            out.append(dict(now))
+            continue
         if ctl and r.random() < 0.6:
             n, b = r.choice(list(ctl))
             off = ctl[(n, b)]
@@ -168,12 +183,12 @@ def testbench(flat, top, steps, names):
     for s in steps:
         sets = [f"p{ports[n]} = {flat.ports[n][2]}'h{v:x};" for n, v in s.items() if last.get(n) != v]
         last = s
-        out.append("    " + " ".join(sets) + " #1 show;")
+        out.append("    " + " ".join(sets) + " #1000 show;")
     out += ["  end", "endmodule"]
     return "\n".join(out) + "\n"
 
 
-def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, verbose=False, warned_ok=True):
+def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, verbose=False, warned_ok=True, exclusive=False):
     """Compares one design with its netlist; returns a short account."""
     if text is None:
         text, diags = emit(vamsc, sources, flags)
@@ -194,7 +209,7 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
     loops = M.bit_loops(four.loops)
     if loops:
         raise Problem(f"combinational loop through {loops[0][:4]}")
-    given = stimulus(flat, seed, steps)
+    given = stimulus(flat, seed, steps, exclusive)
     names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and not re.search(r"\$", n)][:600]
     if not names:
         raise Problem("nothing to compare")
@@ -226,11 +241,21 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
                     if want[k] in "01" and unknown[k] == "0":
                         known += 1
                         if want[k] != got[k]:
-                            state = " ".join(f"{m}={r}" for m, r in zip(names, row)) if verbose else f"inputs {step}"
+                            state = differing(s, names, row) if verbose else f"inputs {step}"
                             raise Problem(f"step {i} ({kind}): `{n}` is {want} in the simulation, {got} in the netlist; {state}")
     if known == 0:
         raise Problem("no bit was ever known on both sides")
     return f"{len(design.modules)} modules, {len(flat.cells)} cells, {len(names)} signals, {len(rows)} steps, {known} bits"
+
+
+def differing(s, names, row):
+    out = []
+    for n, want in zip(names, row):
+        v, x = s.read(n)
+        got = "".join("x" if u == "1" else b for b, u in zip(format(v, f"0{len(want)}b"), format(x, f"0{len(want)}b")))
+        differs = any(a in "01" and b in "01" and a != b for a, b in zip(want, got))
+        out.append(f"{'*' if differs else ''}{n}={want}" + (f"({got})" if differs else ""))
+    return " ".join(out)
 
 
 def first_error(diags):
@@ -270,7 +295,7 @@ def suite(root, vamsc):
             how = how.group(1) if how else "clean"
             if vamsc and how != "none":
                 for seed in (1, 2):
-                    cosim(vamsc, [source], seed, 300, clean="clean" in how, flags=how.replace("clean", "").replace("weak", "").split())
+                    cosim(vamsc, [source], seed, 300, clean="weak" not in how, exclusive="exclusive" in how, flags=[w for w in how.split() if w[0] == "-"])
         except (Problem, M.Bad) as e:
             print(f"{base}: {e}")
             failed += 1
@@ -311,7 +336,8 @@ def main():
     ap.add_argument("--fuzz", type=int, default=0)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--steps", type=int, default=120)
-    ap.add_argument("--verbose", action="store_true", help="with --cosim: every signal of the step that differs")
+    ap.add_argument("--exclusive", action="store_true", help="with --cosim: asynchronous controls one at a time")
+    ap.add_argument("--verbose", action="store_true", help="with --cosim: every signal at the first difference")
     ap.add_argument("--keep", help="directory for random designs that fail")
     ap.add_argument("--flag", action="append", default=[], help="an option for vamsc")
     a = ap.parse_args()
@@ -323,7 +349,7 @@ def main():
     for f in a.files:
         try:
             if a.cosim:
-                print(f"{f}: {cosim(a.vamsc, [f], a.seed, a.steps, a.clean, a.flag, verbose=a.verbose)}")
+                print(f"{f}: {cosim(a.vamsc, [f], a.seed, a.steps, a.clean, a.flag, verbose=a.verbose, exclusive=a.exclusive)}")
             else:
                 with open(f) as h:
                     d = M.parse(h.read())

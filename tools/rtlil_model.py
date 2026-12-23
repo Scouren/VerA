@@ -185,7 +185,8 @@ class Reader:
                 i = 2 if t[1] in ("signed", "real") else 1
                 if len(t) != i + 2 or not is_id(t[i]) or t[i] in c.params:
                     raise Bad(f"line {n}: malformed or repeated parameter")
-                c.params[t[i]] = constant(t[i + 1], n)
+                v = constant(t[i + 1], n)
+                c.params[t[i]] = int(v) if t[i].endswith(("_POLARITY", "_ENABLE")) and v in ("0", "1") else v
             elif word == "connect":
                 if not is_id(t[1]) or t[1] in c.conns:
                     raise Bad(f"line {n}: malformed or repeated connection")
@@ -283,13 +284,14 @@ FIXED = {
     "$dffsr": ("WIDTH CLK_POLARITY SET_POLARITY CLR_POLARITY", {"CLK": 1, "SET": "WIDTH", "CLR": "WIDTH", "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$dffsre": ("WIDTH CLK_POLARITY SET_POLARITY CLR_POLARITY EN_POLARITY", {"CLK": 1, "SET": "WIDTH", "CLR": "WIDTH", "EN": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$dlatch": ("WIDTH EN_POLARITY", {"EN": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
+    "$adlatch": ("WIDTH EN_POLARITY ARST_POLARITY ARST_VALUE", {"EN": 1, "ARST": 1, "D": "WIDTH"}, {"Q": "WIDTH"}),
     "$memrd": ("MEMID ABITS WIDTH CLK_ENABLE CLK_POLARITY TRANSPARENT", {"CLK": 1, "EN": 1, "ADDR": "ABITS"}, {"DATA": "WIDTH"}),
     "$memwr": ("MEMID ABITS WIDTH CLK_ENABLE CLK_POLARITY PRIORITY", {"CLK": 1, "EN": "WIDTH", "ADDR": "ABITS", "DATA": "WIDTH"}, {}),
     "$meminit": ("MEMID ABITS WIDTH WORDS PRIORITY", {"ADDR": "ABITS", "DATA": "WIDTH*WORDS"}, {}),
 }
 SAME_SIGN = {"$and", "$or", "$xor", "$xnor", "$lt", "$le", "$eq", "$ne", "$eqx", "$nex", "$ge", "$gt", "$add", "$sub", "$mul", "$div", "$mod"}
 FFS = {"$dff", "$dffe", "$adff", "$adffe", "$aldff", "$aldffe", "$dffsr", "$dffsre"}
-BITWISE = {"$and", "$or", "$xor", "$xnor", "$not", "$mux", "$pmux", "$tribuf", "$dlatch"}
+BITWISE = {"$and", "$or", "$xor", "$xnor", "$not", "$mux", "$pmux", "$tribuf", "$dlatch", "$adlatch"}
 
 
 def shape(cell):
@@ -504,7 +506,7 @@ class Flat:
             pos += len(c[1]) if c[0] is None else c[2]
 
 
-OUT = {"$memrd": "DATA", "$tribuf": "Y", "$dlatch": "Q", **{t: "Q" for t in FFS}}
+OUT = {"$memrd": "DATA", "$tribuf": "Y", "$dlatch": "Q", "$adlatch": "Q", **{t: "Q" for t in FFS}}
 
 
 def output_of(kind):
@@ -695,6 +697,9 @@ def cell2(kind, p, a, b, s, fill):
             return sa >> b & y
         if kind == "$shiftx":
             return shift2((a, aw), sb, p["Y_WIDTH"], fill)
+        if kind == "$shift":
+            ext = sa & ((1 << max(aw, p["Y_WIDTH"])) - 1)
+            return (ext >> sb if sb >= 0 else ext << min(-sb, p["Y_WIDTH"])) & y
         if kind == "$logic_and":
             return int(a != 0 and b != 0)
         if kind == "$logic_or":
@@ -783,7 +788,7 @@ def cell4(kind, p, a, b, s):
             sb = signed(bv, bw) if p["B_SIGNED"] else bv
             x = shift2((ax, aw), sb, yw, -1)
             return shift2((av, aw), sb, yw, 0) & ~x, x
-        if kind in ("$shl", "$sshl", "$shr", "$sshr") and not bx:
+        if kind in ("$shl", "$sshl", "$shr", "$sshr", "$shift") and not bx:
             q = dict(p, B_WIDTH=bw)
             x = cell2(kind, q, ax, bv, 0, 0)
             return cell2(kind, q, av, bv, 0, 0) & ~x, x
@@ -950,6 +955,10 @@ class Sim:
                 if not four:
                     lines.append(" r = r & ~u | F & u")
                 lines += self.store(y, names)
+            elif kind == "$adlatch":   # two latches in a row of priority: the asynchronous value wins
+                lines += self.latch(p["EN_POLARITY"], raw("EN"), raw("EN", "X"), raw("D"), raw("D", "X"), y, names, raw("Q"), raw("Q", "X"))
+                bits = p["ARST_VALUE"] if isinstance(p["ARST_VALUE"], str) else format(p["ARST_VALUE"], "032b")[::-1]
+                lines += self.latch(p["ARST_POLARITY"], raw("ARST"), raw("ARST", "X"), self.text([(None, bits)], "V"), self.text([(None, bits)], "X"), y, names, raw("Q"), raw("Q", "X"))
             elif kind == "$dlatch" or kind in FFS:
                 if kind == "$dlatch":
                     en, pol, data = "EN", p["EN_POLARITY"], "D"
@@ -977,16 +986,7 @@ class Sim:
                     bits = p["ARST_VALUE"]
                     bits = bits if isinstance(bits, str) else format(bits, "032b")[::-1]
                     v, x = self.text([(None, bits)], "V"), self.text([(None, bits)], "X")
-                on = f"{raw(en)} == {pol}"
-                if four:
-                    lines.append(f" e = {raw(en, 'X')}")
-                    lines.append(f" if e or {on}:")
-                    lines.append(f"  r, u = {v}, {x}")
-                    lines.append(f"  if e: u = u | {raw('Q', 'X')} | (r ^ {raw('Q')}); r &= ~u")
-                else:
-                    lines.append(f" if {on}:")
-                    lines.append(f"  r = {v}")
-                lines += self.store(y, names, "  ")
+                lines += self.latch(pol, raw(en), raw(en, "X"), v, x, y, names, raw("Q"), raw("Q", "X"))
             else:
                 env[f"P{i}"] = p
                 zero = "(0, 0)" if four else "0"
@@ -1032,6 +1032,11 @@ class Sim:
         out.append(" return")
         exec("\n".join(out), env)   # noqa: S102 -- source made above from numbers only
         return env["run"]
+
+    def latch(self, polarity, en, enx, v, x, y, names, q, qx):
+        if not self.four:
+            return [f" if {en} == {polarity}:", f"  r = {v}"] + self.store(y, names, "  ")
+        return [f" e = {enx}", f" if e or {en} == {polarity}:", f"  r, u = {v}, {x}", f"  if e: u = u | {qx} | (r ^ {q}); r &= ~u"] + self.store(y, names, "  ")
 
     @staticmethod
     def quick(kind, p, a, b, s):

@@ -105,10 +105,10 @@ void ModuleGen::markPending() {
 }
 
 void ModuleGen::markLive() {
-  for (uint32_t i = 0; i < connects.size(); ++i) {
-    if (connects[i].obj == kNone32) markSig(connects[i].lhs), markSig(connects[i].rhs);
-    else connectsOf[connects[i].obj].push_back(i);
-  }
+  for (uint32_t i = 0; i < connects.size(); ++i)
+    if (connects[i].obj != kNone32) connectsOf[connects[i].obj].push_back(i);
+  for (const Connect& c : connects)
+    if (c.obj == kNone32) markSig(c.lhs), markSig(c.rhs);
   for (uint32_t i = D.objectsAt[M]; i < D.objectsAt[M + 1]; ++i) {
     const uint32_t obj = D.objects[i];
     const Decl& o = decl(obj);

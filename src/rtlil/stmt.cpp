@@ -538,7 +538,7 @@ void ModuleGen::exec(uint32_t id) {
 void ModuleGen::callBody(uint32_t r, std::span<const uint32_t> ins, const std::vector<Sig>& args, std::vector<Sig>& outs, std::span<const uint32_t> outPorts) {
   const uint32_t node = net.node;
   if (++callDepth > kMaxCallDepth) {
-    refuse(sim.routines[r].node, "`" + std::string(sim.symText(sim.routines[r].name)) + "`, which calls itself without an end that is known at compile time");
+    refuse(sim.routines[r].node, "`" + std::string(sim.symText(sim.routines[r].name)) + "`, which calls itself without an end that is known at compile time,");
     live = false;
     --callDepth;
     return;
@@ -702,8 +702,9 @@ void ModuleGen::execCase(const Stmt& s) {
         std::string p(item.width, '-');
         bool never = false;
         for (uint32_t b = 0; b < item.width; ++b) {
-          const char v = net.bitAt(item, b);
-          if (v <= '1') p[b] = v;
+          const char v = net.bitAt(item, b), k = net.bitAt(sel, b);
+          if (k == '0' || k == '1') never = never || (v <= '1' && v != k);   // a bit of the selector that is only an extension
+          else if (v <= '1') p[b] = v;
           else never = never || !((kind >= 1 && v == 'z') || kind == 2);
         }
         if (!never) {

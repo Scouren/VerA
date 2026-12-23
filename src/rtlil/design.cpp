@@ -62,7 +62,12 @@ void DesignGen::index() {
       if (uint32_t s = scopeOf(i); s != kNone32) ids[next[s]++] = i;
   };
   group(itemsAt, items, sim.design.items.size(), [&](uint32_t i) { return moduleScope(sim.design.items[i].scope); });
-  group(objectsAt, objects, sim.objects.size(), [&](uint32_t i) { return sim.scopes[sim.objects[i].scope].routine != kNone32 ? kNone32 : moduleScope(sim.objects[i].scope); });
+  group(objectsAt, objects, sim.objects.size(), [&](uint32_t i) {
+    const Decl& o = sim.objects[i];
+    const elab::Entity named = sim.design.member(o.scope, o.name);   // the simulator adds nets of its own for module paths
+    if (sim.scopes[o.scope].routine != kNone32 || named.kind != elab::Entity::Object || named.id != i) return kNone32;
+    return moduleScope(o.scope);
+  });
   group(paramsAt, params, sim.params.size(), [&](uint32_t i) { return sim.params[i].scope; });
   routineObjects.resize(sim.routines.size());
   for (uint32_t i = 0; i < sim.objects.size(); ++i)
@@ -173,6 +178,20 @@ int emitOnThisStack(const Options& options, std::string& out, std::string& err, 
   const bool timed = options.time;
   auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
   if (timed) t0 = now();
+  // An analog block is refused by its module, before the digital elaborator meets it.
+  if (c.ast.mayHave(NodeKind::AnalogBlock)) {
+    for (uint32_t child : c.ast.list(NodeId(0))) {
+      while (c.ast.kind(NodeId(child)) == NodeKind::Attributed) child = c.ast.rhs(NodeId(child));
+      if (c.ast.kind(NodeId(child)) != NodeKind::Module) continue;
+      for (uint32_t it : c.ast.list(NodeId(child))) {
+        while (c.ast.kind(NodeId(it)) == NodeKind::Attributed) it = c.ast.rhs(NodeId(it));
+        if (c.ast.kind(NodeId(it)) != NodeKind::AnalogBlock) continue;
+        c.diags.report(DiagId::SynthRefused, tokenSpan(c.ast, NodeId(it))).arg("the analog block of module `" + std::string(identName(tokenText(c.tokens, c.sm, c.ast.mainToken(NodeId(child))))) + "`").arg("");
+        break;
+      }
+    }
+    if (c.diags.hasErrors()) return finish(1);
+  }
   rtlil::SynthSim sim(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
   if (!sim.elaborate() || c.diags.hasErrors()) return finish(1);
   const double t1 = timed ? now() : 0;

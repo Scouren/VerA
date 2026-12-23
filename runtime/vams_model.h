@@ -296,9 +296,12 @@ typedef struct vams_limit_site {
 #define VAMS_GROUND 0xffffffffu
 /* When the branch of flow node `flow` is a short (the card makes its potential
  * contribution 0 V), node `node` merges into `into` (VAMS_GROUND: ground) and the flow
- * node into ground. node > into, or into == VAMS_GROUND. */
+ * node into ground. node > into, or into == VAMS_GROUND. VAMS_COLLAPSE_FLOW (OSDI libraries
+ * only): the flow node goes into ground in either case: the kernels stamp the branch's flow
+ * into the equations of its nodes, and the node has no equation. */
+enum { VAMS_COLLAPSE_FLOW = 1 };
 typedef struct vams_collapsible {
-  uint32_t node, into, flow, reserved;
+  uint32_t node, into, flow, flags;
 } vams_collapsible;
 
 enum { VAMS_NOISE_WHITE = 0, VAMS_NOISE_FLICKER = 1 };

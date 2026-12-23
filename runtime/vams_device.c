@@ -508,9 +508,9 @@ static void collapse(const void* inst, uint32_t* target) {
   /* A node can be in several shorts (d-fp4, fp4-fp3, ...): every group of nodes gets one
    * representative, ground or its lowest node. target[] stays resolved throughout. */
   for (uint32_t k = 0; k < m->num_collapsible; ++k) {
-    if (!collapsed[k]) continue;
     const vams_collapsible* c = &m->collapsible[k];
-    if (c->flow < n) target[c->flow] = VAMS_GROUND;
+    if (c->flow < n && (collapsed[k] || (c->flags & VAMS_COLLAPSE_FLOW))) target[c->flow] = VAMS_GROUND;
+    if (!collapsed[k]) continue;
     if (c->node >= n) continue;
     const uint32_t a = target[c->node], b = c->into < n ? target[c->into] : VAMS_GROUND;
     if (a == b) continue;

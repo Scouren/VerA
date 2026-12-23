@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "vams/sim/context.h"
+#include "vams/sim/fileio.h"
 #include "vams/sim/linear_solve.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/small_signal.h"
@@ -535,6 +536,7 @@ struct Mixed {
     }
     printPoint(accInfo, result);
     ++solves;
+    sim::letOut(out);
     device.accept();
     restart = 0.0;
     if (options.observer) {

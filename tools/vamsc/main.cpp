@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "vams/driver/compilation.h"
+#include "vams/sim/fileio.h"
 
 int main(int argc, char** argv) {
   std::vector<std::string> args(argv + 1, argv + argc);
@@ -20,6 +21,7 @@ int main(int argc, char** argv) {
   options->includeDirs.push_back(VAMS_STDLIB_DIR);   // searched last: disciplines.vams, constants.vams
 #endif
   std::string out, err;
+  vams::sim::streamTranscript(out);
   bool terminal = isatty(STDERR_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr;
   // The LRM bounds no nesting depth, and the parser and every later stage recurse on the
   // source's nesting: the compiler runs on a stack of its own, large enough for
@@ -42,7 +44,8 @@ int main(int argc, char** argv) {
   if (started) pthread_join(thread, nullptr);
   else job.code = vams::runCompiler(*options, out, err, terminal);
   int code = job.code;
-  std::fputs(out.c_str(), stdout);
-  std::fputs(err.c_str(), stderr);
+  vams::sim::printAll(out, stdout);
+  std::fflush(stdout);
+  vams::sim::printAll(err, stderr);
   return code;
 }

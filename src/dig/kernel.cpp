@@ -11,7 +11,7 @@ namespace vams::dig {
 
 Kernel::Kernel(elab::Design& d, StringInterner& s, std::string& output) : elab::ExprEval(d), design(d), strings(s), out(output) {
   hot.kernel = this;
-  fio.toStdout = [this](std::string_view text) { out += text; };
+  fio.toStdout = [this](std::string_view text) { sim::toTranscript(out, text); };
 }
 
 Kernel::~Kernel() = default;

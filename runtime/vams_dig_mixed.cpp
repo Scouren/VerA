@@ -22,7 +22,7 @@ class ProgramHalf final : public KernelHalf {
  public:
   ProgramHalf(Session& s, std::string* out) : k_(makeKernel(s.program)) {
     if (!k_) return;
-    k_->fio.toStdout = [out](std::string_view text) { *out += text; };   // the runner's transcript, in order
+    k_->fio.toStdout = [out](std::string_view text) { sim::toTranscript(*out, text); };   // the runner's transcript, in order
     k_->diagList = &s.list;
     k_->reportElaboration();
     k_->start();

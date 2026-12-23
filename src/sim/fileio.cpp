@@ -8,6 +8,26 @@
 
 namespace vams::sim {
 
+static std::string* streamed = nullptr;
+void streamTranscript(std::string& standardOutput) { streamed = &standardOutput; }
+void printAll(std::string_view text, std::FILE* f) { std::fwrite(text.data(), 1, text.size(), f); }
+void letOut(std::string& collected) {
+  if (&collected != streamed || collected.empty()) return;
+  printAll(collected, stdout);
+  collected.clear();
+}
+void toTranscript(std::string& to, std::string_view text) {
+  if (&to != streamed) {
+    to += text;
+    return;
+  }
+  letOut(to);   // from before the run
+  printAll(text, stdout);
+}
+void flushTranscript() {
+  if (streamed) letOut(*streamed), std::fflush(stdout);
+}
+
 std::string FileTable::resolve(const std::string& name, bool forRead) const {
   if (name.empty() || name[0] == '/') return name;
   std::string path = workDir.empty() ? name : workDir + "/" + name;
@@ -169,6 +189,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
       if (toStdout) toStdout(text);
       toLog(text);
     } else if (n == 2) {
+      flushTranscript();
       std::fwrite(text.data(), 1, text.size(), stderr);
     } else if (File* f = find(fd)) {
       std::fwrite(text.data(), 1, text.size(), f->f);
@@ -177,7 +198,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
   }
   if ((fd & 1u) && toStdout) toStdout(text);
   if (fd & 1u) toLog(text);
-  if (vpiChannels && (fd & 2u)) std::fwrite(text.data(), 1, text.size(), stderr);
+  if (vpiChannels && (fd & 2u)) flushTranscript(), std::fwrite(text.data(), 1, text.size(), stderr);
   if (vpiChannels && (fd & 4u) && !(logging && (fd & 1u))) {
     if (!log_) log_ = std::fopen(resolve(logName, false).c_str(), "w");
     if (log_) std::fwrite(text.data(), 1, text.size(), log_);
@@ -187,6 +208,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
 }
 
 void FileTable::flush(uint32_t fd) {
+  if (fd == 0 || fd == (kFdBit | 1u) || (!(fd & kFdBit) && (fd & 1u))) flushTranscript();
   if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);   // the VPI's log file (mcd 4)
   for (File& f : files_)
     if (f.f && (fd == 0 || f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) std::fflush(f.f);

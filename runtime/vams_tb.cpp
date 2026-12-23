@@ -23,6 +23,7 @@
 
 #include "vams/sim/context.h"
 #include "vams/sim/device.h"
+#include "vams/sim/fileio.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/testbench.h"
@@ -580,6 +581,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
 extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
   std::string out, err;
   int status = 0;
+  sim::streamTranscript(out);
   RunOptions ro;
   ro.title = tb->title;
   if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;   // runTimescale, src/run/run.cpp
@@ -628,7 +630,8 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
   // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
   if (tb->diagnostics) err.insert(0, tb->diagnostics);
-  std::fputs(out.c_str(), stdout);
-  std::fputs(err.c_str(), stderr);
+  sim::printAll(out, stdout);
+  sim::flushTranscript();
+  sim::printAll(err, stderr);
   return status;
 }

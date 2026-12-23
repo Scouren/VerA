@@ -2,6 +2,7 @@
 // through sim/device.h.
 #include "vams/sim/runner.h"
 #include "vams/sim/small_signal.h"
+#include "vams/sim/fileio.h"
 #include "vams/sim/linear_solve.h"
 
 #include <algorithm>
@@ -422,6 +423,7 @@ struct Runner {
     }
     printPoint(pi, r);
     ++solves;
+    sim::letOut(out);
     device.accept();
     nextBreak = r.breakpoint;
     if (options.observer) {

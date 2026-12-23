@@ -172,6 +172,7 @@ int runProgram(const vd_program* program, int argc, char** argv) {
     delete k;
     return status;
   }
+  sim::streamTranscript(k->out);
   if (k->info.mixed) k->reportElaboration();
   k->restartable = !k->info.mixed;
   int status = k->run();
@@ -181,17 +182,17 @@ int runProgram(const vd_program* program, int argc, char** argv) {
     next->out = std::move(k->out);
     next->ownDiags = std::move(k->ownDiags);
     next->continueFrom(*k);
+    sim::streamTranscript(next->out);
     next->restartable = true;
     k->fio.closeAll();
     delete k;
     k = next;
     status = k->run();
   }
-  // As vamsc prints them (tools/vamsc/main.cpp): C strings, so a NUL ends the text.
-  std::fputs(k->out.c_str(), stdout);
+  sim::printAll(k->out, stdout);
   std::fflush(stdout);
   std::string err = renderAll(*k) + k->endText;
-  std::fputs(err.c_str(), stderr);
+  sim::printAll(err, stderr);
   std::fflush(stderr);
   k->fio.closeAll();
 #if defined(__SANITIZE_ADDRESS__)

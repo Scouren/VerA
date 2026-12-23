@@ -961,6 +961,9 @@ struct Planner {
       uint32_t i = todo.back();
       todo.pop_back();
       for (uint32_t j : before[i]) leads(j);
+      if (i >= n) continue;
+      for (const Bits& w : nodes[i].out)   // ... and with it the rest of the variable: a component takes it from there whole
+        for (auto& [bits, j] : writers[w.obj]) leads(j);
     }
     // shapes
     std::unordered_map<std::string, uint32_t> shapes;

@@ -32,6 +32,15 @@ inline SRange unpackRange(uint8_t b) { return SRange{static_cast<int8_t>(int(b &
 // an undriven trireg keeps its value at that strength.
 SRange resolveBit(std::span<const SRange> drivers, NetKind type, Bit previous, uint8_t charge);
 
+// A trireg bit whose drivers may all be off (one end of `r` is high impedance: a switch with an
+// unknown control): it then keeps the charge it had, so that belongs to the range (4.6.3, 7.13).
+// `before` is the range it had, `charge` the charge strength.
+inline SRange withCharge(SRange r, SRange before, uint8_t charge) {
+  if (r.lo == 0 && r.hi > 0 && before.lo < 0) r.lo = static_cast<int8_t>(-charge);
+  else if (r.hi == 0 && r.lo < 0 && before.hi > 0) r.hi = static_cast<int8_t>(charge);
+  return r;
+}
+
 // The plain case: drivers of equal strong strength on a wire (4.6.1): equal values stand,
 // different ones are x, z yields.
 inline Bit resolveWire(Bit a, Bit b) { return a == Bit::Z ? b : b == Bit::Z ? a : (a == b && a != Bit::X) ? a : Bit::X; }

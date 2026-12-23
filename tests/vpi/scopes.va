@@ -1,0 +1,51 @@
+//@ check: vpi
+//@ run: scopes.c
+//@ args: -w
+// Named blocks and generate blocks as scopes of an analog design (Verilog-AMS 11.6.3, IEEE 1364-2005
+// 26.6.3, 26.6.44): what each declares, the contributions inside generate blocks with their own values.
+// Values by hand: 6 mS on `in` against 12 mA is 2 V.
+//! analysis static
+//! solve
+//! print none
+`include "disciplines.vams"
+module leaf(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1;
+  analog begin : load
+    real g;
+    g = 1 / r;
+    I(p, n) <+ g * V(p, n);
+  end
+endmodule
+module top;
+  parameter integer N = 3;
+  electrical in, out, gnd;
+  ground gnd;
+  genvar i;
+  generate
+    for (i = 0; i < N; i = i + 1) begin : stage
+      electrical mid;
+      branch (mid, gnd) store;
+      real level;
+      analog begin
+        level = (i + 1) * 0.5;
+        V(store) <+ level;
+        I(in, gnd) <+ (i + 1) * 1e-3 * V(in, gnd);
+      end
+      leaf #(.r(100 * (i + 1))) l(mid, gnd);
+    end
+    if (N > 2) begin : extra
+      analog I(out, gnd) <+ V(out, gnd) - 2.0;
+    end
+  endgenerate
+  analog begin : main
+    real total;
+    total = V(in, gnd);
+    begin : inner
+      real total;
+      total = 7;
+    end
+    I(in, gnd) <+ -12e-3;
+  end
+endmodule

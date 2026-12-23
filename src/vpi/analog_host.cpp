@@ -191,16 +191,28 @@ class AnalogHost final : public Host, public RunObserver {
     return n;
   }
   NodeKind kindOf(uint32_t n) const { return ast().kind(NodeId(n)); }
-  // The module definition an instance is of.
+  // The declaration a scope is of: its module, its generate block (or the one item a generate
+  // construct without begin/end has), its named block.
   uint32_t moduleNode(uint32_t inst) {
-    if (inst >= moduleNodes_.size()) moduleNodes_.resize(insts_.size(), UINT32_MAX);
-    uint32_t& m = moduleNodes_[inst];
-    if (m != UINT32_MAX) return m;
-    m = 0;
+    if (insts_[inst].node) return insts_[inst].node;
+    uint32_t m = 0;
     for (uint32_t n = 1; n < ast().size() && !m; ++n)
       if (kindOf(n) == NodeKind::Module && tok(ast().mainToken(NodeId(n))) == insts_[inst].module) m = n;
-    if (!m) m = c_.hir.modules[top_].node.v;
-    return m;
+    return insts_[inst].node = m ? m : c_.hir.modules[top_].node.v;
+  }
+  // What stands in a scope, `generate` regions opened.
+  std::vector<uint32_t> itemsOf(uint32_t inst) {
+    const uint32_t m = moduleNode(inst);
+    std::vector<uint32_t> r;
+    auto add = [&](auto&& self, uint32_t n) -> void {
+      if (const uint32_t u = unwrapNode(n); kindOf(u) != NodeKind::GenerateRegion) r.push_back(u);
+      else
+        for (uint32_t c : ast().list(NodeId(u))) self(self, c);
+    };
+    if (const NodeKind k = kindOf(m); k == NodeKind::Module || k == NodeKind::GenBlock || k == NodeKind::Block)
+      for (uint32_t c : ast().list(NodeId(m))) add(add, c);
+    else if (m) add(add, m);
+    return r;
   }
   // Access functions and disciplines, from the nature and discipline declarations.
   void buildNatures() {
@@ -261,6 +273,7 @@ class AnalogHost final : public Host, public RunObserver {
   }
   Obj* stmtObj(uint32_t n, uint32_t inst) {
     n = unwrapNode(n);
+    if (const uint32_t b = blockOf(n, inst); b != kNone32) return unit(b);
     return n ? syn(stmtType(n), n, inst) : nullptr;
   }
   bool isAccess(uint32_t call, bool* flow = nullptr) {
@@ -287,16 +300,19 @@ class AnalogHost final : public Host, public RunObserver {
       }
       case NodeKind::Ident: {
         std::string name(tok(ast().mainToken(NodeId(n))));
-        if (Obj* o = handleByName(name, module(inst))) return o;
-        Vpi::get().clearError();
-        return nullptr;
+        for (uint32_t u = inst;; u = insts_[u].parent) {   // its own scope, then the ones around it in the module
+          if (Obj* o = handleByName(name, unit(u))) return o;
+          Vpi::get().clearError();
+          if (insts_[u].genvar == name) return constant(insts_[u].genvarValue);
+          if (isModule(u)) return nullptr;
+        }
       }
       default: return syn(vpiOperation, n, inst);
     }
   }
-  // The branch an access function or a contribution's target names in the instance: one
-  // that is declared, else the unnamed one of its nets (5.4.2; made here if only probes
-  // name it). Null for an index that is no constant.
+  // The branch an access function or a contribution's target names in a scope: one that is
+  // declared, else the unnamed one of its nets, of which a module instance has one (5.4.2;
+  // made here if only probes name it). Null for an index that is no constant.
   Obj* accessBranch(uint32_t call, uint32_t inst) {
     std::vector<uint32_t> args;
     for (uint32_t a : ast().list(NodeId(call))) args.push_back(unwrapNode(a));
@@ -306,21 +322,24 @@ class AnalogHost final : public Host, public RunObserver {
     std::string name;
     if (!nameOf(args[0], inst, name)) return nullptr;
     if (args.size() == 1)
-      for (uint32_t i = 0; i < branches_.size(); ++i)
-        if (branches_[i].inst == inst && !branches_[i].name.empty() && branches_[i].name == name) return branchObj(i);
+      for (uint32_t u = inst;; u = insts_[u].parent) {
+        for (uint32_t i = 0; i < branches_.size(); ++i)
+          if (branches_[i].inst == u && !branches_[i].name.empty() && branches_[i].name == name) return branchObj(i);
+        if (isModule(u) || findLocal(u, name, local, bit)) break;   // a net of this scope hides a branch further out
+      }
     uint32_t net[2] = {kNone32, kNone32};
     for (size_t k = 0; k < args.size(); ++k) {
-      if (!nameOf(args[k], inst, name) || !findLocal(inst, name, local, bit)) return nullptr;
+      if (!nameOf(args[k], inst, name) || !visibleLocal(inst, name, local, bit)) return nullptr;
       if (locals_[local].vector && bit < 0) return nullptr;   // a whole vector: a branch per bit
       net[k] = locals_[local].bits[bit < 0 ? 0 : static_cast<uint32_t>(bit)];
     }
     if (net[0] == kNone32) return nullptr;
-    const uint32_t pos = node(net[0]), neg = node(net[1]);
+    const uint32_t pos = node(net[0]), neg = node(net[1]), owner = moduleOf(inst);
     for (uint32_t i = 0; i < branches_.size(); ++i)
-      if (branches_[i].inst == inst && branches_[i].name.empty() && branches_[i].flowUnknown == kNone32 && branches_[i].pos == pos && branches_[i].neg == neg) return branchObj(i);
+      if (branches_[i].inst == owner && branches_[i].name.empty() && branches_[i].flowUnknown == kNone32 && branches_[i].pos == pos && branches_[i].neg == neg) return branchObj(i);
     Branch br;
     br.pos = pos, br.neg = neg, br.rawPos = ground(net[0]), br.rawNeg = ground(net[1]);
-    br.inst = inst;
+    br.inst = owner;
     br.probe = true;
     branches_.push_back(br);
     return branchObj(static_cast<uint32_t>(branches_.size() - 1));
@@ -367,26 +386,39 @@ class AnalogHost final : public Host, public RunObserver {
     uint32_t n = br.rawPos != kNone32 ? br.rawPos : br.pos;
     return disciplineObj(n == kNone32 ? 0 : disciplineOfNet(n));
   }
-  // The contributions of the instance's analog blocks (11.6.20), in source order.
-  std::vector<uint32_t> contribNodes(uint32_t inst) {
-    std::vector<uint32_t> r;
-    std::function<void(NodeId)> walk = [&](NodeId n) {
-      if (ast().kind(n) == NodeKind::Contribution) return r.push_back(n.v);
-      ast().forEachChild(n, walk);
+  // The contributions of a module instance (11.6.20), scope by scope in source order, those of its generate
+  // blocks included, each with the innermost scope it is in.
+  struct Site {
+    uint32_t node, scope;
+  };
+  std::vector<Site> contribNodes(uint32_t module) {
+    std::vector<Site> r;
+    std::function<void(NodeId, uint32_t)> walk = [&](NodeId n, uint32_t scope) {
+      if (ast().kind(n) == NodeKind::Contribution) return r.push_back({n.v, scope});
+      if (const uint32_t b = blockOf(n.v, scope); b != kNone32) scope = b;
+      ast().forEachChild(n, [&](NodeId c) { walk(c, scope); });
     };
-    for (uint32_t c : ast().list(NodeId(moduleNode(inst))))
-      if (uint32_t u = unwrapNode(c); kindOf(u) == NodeKind::AnalogBlock) walk(NodeId(u));
+    for (uint32_t u = 0; u < insts_.size(); ++u)
+      if (!isBlock(u) && moduleOf(u) == module)
+        for (uint32_t c : itemsOf(u))
+          if (kindOf(c) == NodeKind::AnalogBlock) walk(NodeId(c), u);
     return r;
   }
+  // The named block a statement of a scope is (kNone32: none).
+  uint32_t blockOf(uint32_t n, uint32_t scope) const {
+    if (kindOf(n) == NodeKind::Block)
+      for (uint32_t k = 0; k < insts_.size(); ++k)
+        if (insts_[k].node == n && insts_[k].parent == scope && isBlock(k)) return k;
+    return kNone32;
+  }
   // Those whose target is the branch (quantity 0) or its potential (1) or flow (2).
-  std::vector<uint32_t> contribsOf(uint32_t branch, uint64_t quantity) {
-    std::vector<uint32_t> r;
-    const uint32_t inst = branches_[branch].inst;
-    for (uint32_t n : contribNodes(inst)) {
-      const uint32_t target = unwrapNode(ast().lhs(NodeId(n)));
+  std::vector<Site> contribsOf(uint32_t branch, uint64_t quantity) {
+    std::vector<Site> r;
+    for (const Site& at : contribNodes(moduleOf(branches_[branch].inst))) {
+      const uint32_t target = unwrapNode(ast().lhs(NodeId(at.node)));
       bool flow = false;
       if (kindOf(target) != NodeKind::Call || !isAccess(target, &flow) || (quantity && flow != (quantity == 2))) continue;
-      if (Obj* b = accessBranch(target, inst); b && b->a == branch + 1) r.push_back(n);
+      if (Obj* b = accessBranch(target, at.scope); b && b->a == branch + 1) r.push_back(at);
     }
     return r;
   }
@@ -403,6 +435,7 @@ class AnalogHost final : public Host, public RunObserver {
     }
     const uint32_t at = c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n)))).raw;
     value = 0.0;
+    while (isBlock(inst)) inst = insts_[inst].parent;
     for (const ContribValue& k : contributions_)
       if (k.inst == inst && k.loc == at) value += imag_.empty() ? k.value : k.re;
     return true;
@@ -443,7 +476,7 @@ class AnalogHost final : public Host, public RunObserver {
       if (type == vpiParent) return natureObj(natureBase(n));   // none for a base nature: no error
       return failObj("VPI-REL", "vpi_handle: a nature has no relationship " + std::to_string(type) + " (11.6.2)");
     }
-    if (type == vpiModule || type == vpiScope) return module(inst);
+    if (type == vpiModule || type == vpiScope) return type == vpiScope ? unit(inst) : module(inst);
     switch (ref->type) {
       case vpiAnalog:
         if (type == vpiStmt) return stmtObj(ast().lhs(NodeId(n)), inst);
@@ -492,6 +525,12 @@ class AnalogHost final : public Host, public RunObserver {
     }
     return failObj("VPI-REL", std::string("vpi_handle: a ") + typeName(ref->type) + " has no relationship " + std::to_string(type) + " in an analog run");
   }
+  void blockStmts(uint32_t block, uint32_t inst, std::vector<Obj*>& out) {
+    for (uint32_t c : ast().list(NodeId(block))) {
+      const uint32_t u = unwrapNode(c);
+      if (const NodeKind k = kindOf(u); k != NodeKind::Label && k != NodeKind::VarDecl && k != NodeKind::ParamGroup) out.push_back(stmtObj(u, inst));
+    }
+  }
   bool synIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
     uint32_t n = static_cast<uint32_t>(ref->a), inst = static_cast<uint32_t>(ref->b);
     switch (ref->type) {
@@ -514,12 +553,7 @@ class AnalogHost final : public Host, public RunObserver {
         break;
       case vpiBegin:
         if (type != vpiStmt) break;
-        for (uint32_t c : ast().list(NodeId(n))) {
-          uint32_t u = unwrapNode(c);
-          NodeKind k = kindOf(u);
-          if (k == NodeKind::Label || k == NodeKind::VarDecl || k == NodeKind::ParamGroup) continue;
-          out.push_back(stmtObj(u, inst));
-        }
+        blockStmts(n, inst, out);
         return true;
       case vpiSysTaskCall:
       case vpiTaskCall:
@@ -679,9 +713,9 @@ class AnalogHost final : public Host, public RunObserver {
   Obj* varByName(uint32_t inst, const std::string& rest) {
     const HModule& m = c_.hir.modules[top_];
     const size_t at = rest.back() == ']' ? rest.find('[') : std::string::npos;
-    std::string flat = insts_[inst].prefix + rest.substr(0, at);
+    const std::string name = rest.substr(0, at);
     for (uint32_t i = 0; i < m.vars.size(); ++i) {
-      if (m.vars[i].function != kNone32 || c_.strings.str(m.vars[i].name) != flat || varInst(i) != inst) continue;
+      if (m.vars[i].function != kNone32 || varInst(i) != inst || varName(i) != name) continue;
       if (at == std::string::npos) return varObj(inst, i);
       std::vector<int32_t> index;
       for (size_t p = at; p < rest.size() && rest[p] == '['; p = rest.find(']', p) + 1) index.push_back(static_cast<int32_t>(std::strtol(rest.c_str() + p + 1, nullptr, 10)));
@@ -697,7 +731,36 @@ class AnalogHost final : public Host, public RunObserver {
       if (flat.starts_with(insts_[i].prefix) && insts_[i].prefix.size() > insts_[best].prefix.size()) best = i;
     return best;
   }
-  uint32_t varInst(uint32_t i) const { return ownerOf(c_.strings.str(c_.hir.modules[top_].vars[i].name)); }
+  // The scope a variable is declared in and its name there. The flat module names one of a named
+  // block as the block does, so that it is found by its declaration (findBlockVars).
+  uint32_t varInst(uint32_t i) const {
+    auto b = blockVars_.find(i);
+    return b != blockVars_.end() ? b->second : ownerOf(c_.strings.str(c_.hir.modules[top_].vars[i].name));
+  }
+  std::string varName(uint32_t i) const {
+    const std::string_view flat = c_.strings.str(c_.hir.modules[top_].vars[i].name);
+    if (auto b = blockVars_.find(i); b != blockVars_.end()) return std::string(tokenText(c_.tokens, c_.sm, c_.ast.mainToken(c_.hir.modules[top_].vars[i].node)));
+    return localName(ownerOf(flat), flat);
+  }
+  std::unordered_map<uint32_t, uint32_t> blockVars_;
+  void findBlockVars() {
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> declared;   // (module or generate block, place of the declared name) -> named block
+    for (uint32_t b = 0; b < insts_.size(); ++b) {
+      if (!isBlock(b)) continue;
+      uint32_t outer = b;
+      while (isBlock(outer)) outer = insts_[outer].parent;
+      for (uint32_t item : itemsOf(b))
+        if (kindOf(item) == NodeKind::VarDecl)
+          for (uint32_t id : ast().list(NodeId(item)))
+            if (kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) declared[{outer, c_.sm.spelling(toks().loc(ast().mainToken(NodeId(id)))).raw}] = b;
+    }
+    const HModule& m = c_.hir.modules[top_];
+    for (uint32_t i = 0; i < m.vars.size() && !declared.empty(); ++i) {
+      if (m.vars[i].function != kNone32 || !m.vars[i].node.valid()) continue;
+      auto b = declared.find({instanceOf(m.vars[i].node), c_.sm.spelling(c_.tokens.loc(c_.ast.mainToken(m.vars[i].node))).raw});
+      if (b != declared.end()) blockVars_[i] = b->second;
+    }
+  }
   static std::vector<HDim> varDims(const HVar& v) {
     if (!v.dims.empty() || !v.isArray) return v.dims;
     HDim d;
@@ -740,11 +803,12 @@ class AnalogHost final : public Host, public RunObserver {
     if (o->c == kVar && v.isArray) return fail("VPI-VALUE", std::string(routine) + ": an array has no value: take a handle to an element (11.6.10)");
     if (!device_ || top_ >= c_.amir.modules.size()) return fail("VPI-VALUE", std::string(routine) + ": the variables of this run are not kept");
     const AmirModule& am = c_.amir.modules[top_];
-    for (const AmirModule::OutputVar& out : am.outputs)
-      if (out.name == v.name && out.memory < am.memory.size()) {
-        cell = am.memory[out.memory].first + (isVarSel(o) ? static_cast<uint32_t>(o->c & ~kHigh) : 0);
-        return true;
-      }
+    size_t k = 0;   // the outputs are the variables marked so, in order: two blocks may have one name each
+    for (uint32_t i = 0; i < o->a; ++i) k += c_.hir.modules[top_].vars[i].output;
+    if (v.output && k < am.outputs.size() && am.outputs[k].name == v.name && am.outputs[k].memory < am.memory.size()) {
+      cell = am.memory[am.outputs[k].memory].first + (isVarSel(o) ? static_cast<uint32_t>(o->c & ~kHigh) : 0);
+      return true;
+    }
     return fail("VPI-VALUE", std::string(routine) + ": the variable is not kept in this run");
   }
   void varValue(Obj* o, p_vpi_value v) {
@@ -897,9 +961,7 @@ class AnalogHost final : public Host, public RunObserver {
   }
   // The declaration node of a name in a module: the Ident in a declaration list.
   uint32_t declOf(uint32_t inst, std::string_view name, NodeKind kind) {
-    uint32_t m = moduleNode(inst);
-    for (uint32_t c : ast().list(NodeId(m))) {
-      uint32_t u = unwrapNode(c);
+    for (uint32_t u : itemsOf(inst)) {
       if (kindOf(u) != kind) continue;
       for (uint32_t id : ast().list(NodeId(u)))
         if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) && tok(ast().mainToken(NodeId(id))) == name) return id;
@@ -953,8 +1015,7 @@ class AnalogHost final : public Host, public RunObserver {
       uint32_t up = insts_[inst].parent;
       if (up != UINT32_MAX) {   // the instantiation in the parent's module
         std::string name = insts_[inst].path.substr(insts_[inst].path.rfind('.') + 1);
-        for (uint32_t c : ast().list(NodeId(moduleNode(up)))) {
-          uint32_t u = unwrapNode(c);
+        for (uint32_t u : itemsOf(up)) {
           if (kindOf(u) != NodeKind::Instance) continue;
           bool mine = false;
           auto check = [&](uint32_t b) { mine = mine || (kindOf(b) == NodeKind::InstanceBody && tok(ast().mainToken(NodeId(b))) == name); };
@@ -974,9 +1035,7 @@ class AnalogHost final : public Host, public RunObserver {
       }
     } else if (o->c == kVar) {
       uint32_t inst = static_cast<uint32_t>(o->b);
-      std::string flat(c_.strings.str(c_.hir.modules[top_].vars[o->a].name));
-      std::string name = flat.substr(insts_[inst].prefix.size());
-      if (uint32_t d = declOf(inst, name, NodeKind::VarDecl)) r.push_back({d, inst, false});
+      if (uint32_t d = declOf(inst, varName(static_cast<uint32_t>(o->a)), NodeKind::VarDecl)) r.push_back({d, inst, false});
     } else if (isSyn(o) && o->type != vpiDiscipline) {
       r.push_back({static_cast<uint32_t>(o->a), static_cast<uint32_t>(o->b), false});
     }
@@ -1008,7 +1067,7 @@ class AnalogHost final : public Host, public RunObserver {
     std::string name;
     uint32_t local = 0;
     int32_t bit = -1;
-    if (n && (kindOf(n) == NodeKind::Ident || kindOf(n) == NodeKind::Index) && nameOf(n, inst, name) && findLocal(inst, name, local, bit)) return netObj(vpiNet, local, bit);
+    if (n && (kindOf(n) == NodeKind::Ident || kindOf(n) == NodeKind::Index) && nameOf(n, inst, name) && visibleLocal(inst, name, local, bit)) return netObj(vpiNet, local, bit);
     return exprObj(n, inst);
   }
   // A constant of the instance: numbers, its parameters, arithmetic, $clog2/$rtoi/$itor.
@@ -1018,14 +1077,18 @@ class AnalogHost final : public Host, public RunObserver {
       case NodeKind::IntLit: integer = true; return parseTbNumber(std::string(tok(ast().mainToken(NodeId(n)))), v);
       case NodeKind::RealLit: integer = false; return parseTbNumber(std::string(tok(ast().mainToken(NodeId(n)))), v);
       case NodeKind::Ident: {
-        std::string flat = insts_[inst].prefix + std::string(tok(ast().mainToken(NodeId(n))));
-        for (const HParam& p : c_.hir.modules[top_].params)
-          if (c_.strings.str(p.name) == flat && p.value.isNumeric()) {
-            integer = p.value.type == Type::Integer;
-            v = integer ? static_cast<double>(p.value.i) : p.value.r;
-            return true;
-          }
-        return false;
+        const std::string name(tok(ast().mainToken(NodeId(n))));
+        for (uint32_t u = inst;; u = insts_[u].parent) {
+          const std::string flat = insts_[u].prefix + name;
+          for (const HParam& p : c_.hir.modules[top_].params)
+            if (c_.strings.str(p.name) == flat && p.value.isNumeric()) {
+              integer = p.value.type == Type::Integer;
+              v = integer ? static_cast<double>(p.value.i) : p.value.r;
+              return true;
+            }
+          if (insts_[u].genvar == name) return integer = true, v = static_cast<double>(insts_[u].genvarValue), true;
+          if (isModule(u)) return false;
+        }
       }
       case NodeKind::Unary: {
         if (!constOf(ast().lhs(NodeId(n)), inst, v, integer)) return false;
@@ -1102,12 +1165,59 @@ class AnalogHost final : public Host, public RunObserver {
   }
   // The analog blocks of an instance's module.
   void processes(uint32_t inst, std::vector<Obj*>& out) {
-    uint32_t m = moduleNode(inst);
-    if (!m) return;
-    for (uint32_t c : ast().list(NodeId(m))) {
-      uint32_t u = unwrapNode(c);
+    for (uint32_t u : itemsOf(inst))
       if (kindOf(u) == NodeKind::AnalogBlock) out.push_back(syn(vpiAnalog, u, inst));
+  }
+
+  // ---- scopes: a module instance, a generate block, a named block of an analog block ----
+  // (vpiModule | vpiGenScope | vpiNamedBegin, scope); the blocks of a generate loop together:
+  // (vpiGenScopeArray, the first of them).
+  static bool isScope(const Obj* o) { return o && o->c == 0 && (o->type == vpiModule || o->type == vpiGenScope || o->type == vpiNamedBegin); }
+  bool isModule(uint32_t i) const { return insts_[i].type == vpiModule; }
+  bool isBlock(uint32_t i) const { return insts_[i].type == vpiNamedBegin; }
+  uint32_t moduleOf(uint32_t i) const {
+    while (!isModule(i)) i = insts_[i].parent;
+    return i;
+  }
+  Obj* unit(uint32_t i) { return Vpi::get().make(insts_[i].type, i); }
+  static std::string lastName(const std::string& path) { return path.substr(path.rfind('.') + 1); }
+  // The blocks of the generate loop one is of, in order (none: it is of no loop).
+  std::vector<uint32_t> loopBlocks(uint32_t member) const {
+    std::vector<uint32_t> r;
+    if (insts_[member].genvar.empty()) return r;
+    for (uint32_t i = 0; i < insts_.size(); ++i)
+      if (insts_[i].parent == insts_[member].parent && !insts_[i].genvar.empty() && loopName(i) == loopName(member)) r.push_back(i);
+    return r;
+  }
+  std::string loopName(uint32_t member) const {
+    const std::string& path = insts_[member].path;
+    return path.substr(0, path.rfind('['));
+  }
+  Obj* scopeHandle(int32_t type, Obj* ref) {
+    const uint32_t i = static_cast<uint32_t>(ref->a), up = insts_[i].parent;
+    if (ref->type == vpiGenScopeArray) {
+      if (type == vpiModule) return module(i);
+      if (type == vpiScope || type == vpiParent) return unit(up);
+    } else {
+      if (type == vpiModule) return !isModule(i) ? module(i) : up == UINT32_MAX ? nullptr : module(up);
+      if (type == vpiGenScopeArray && ref->type == vpiGenScope) return insts_[i].genvar.empty() ? nullptr : Vpi::get().make(vpiGenScopeArray, loopBlocks(i)[0]);
+      if (type == vpiScope || type == vpiParent) return up == UINT32_MAX ? nullptr : unit(up);
+      if (type == vpiIndex && ref->type == vpiGenScope) return insts_[i].genvar.empty() ? nullptr : constant(insts_[i].genvarValue);
     }
+    return failObj("VPI-REL", "vpi_handle: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) + " in an analog run");
+  }
+  // The scopes in a scope: false for a relation that is not one of these.
+  bool scopeIterate(int32_t type, uint32_t m, std::vector<Obj*>& out) {
+    if (type != vpiInternalScope && type != vpiGenScope && type != vpiNamedBegin && type != vpiGenScopeArray && type != vpiModule) return false;
+    for (uint32_t i = 0; i < insts_.size(); ++i) {
+      if (insts_[i].parent == UINT32_MAX) continue;
+      bool in = insts_[i].parent == m;
+      if (type == vpiModule) in = isModule(i) && (in || (isModule(m) && moduleOf(insts_[i].parent) == m));   // a generate block is no instance: a module has those in its own (as in digital runs)
+      else if (type == vpiGenScopeArray) in = in && !insts_[i].genvar.empty() && loopBlocks(i)[0] == i;
+      else in = in && (type == vpiInternalScope || insts_[i].type == type);
+      if (in) out.push_back(type == vpiGenScopeArray ? Vpi::get().make(type, i) : unit(i));
+    }
+    return true;
   }
 
   // ---- Host ----
@@ -1144,16 +1254,14 @@ class AnalogHost final : public Host, public RunObserver {
     }
     switch (ref->type) {
       case vpiModule:
-        if (type == vpiModule || type == vpiParent || type == vpiScope) {
-          uint32_t up = insts_[ref->a].parent;
-          return up == UINT32_MAX ? nullptr : module(up);
-        }
-        break;
+      case vpiGenScope:
+      case vpiGenScopeArray:
+      case vpiNamedBegin: return scopeHandle(type, ref);
       case vpiNet:
       case vpiNode: {
         const NetRef n = netRef(ref);
-        if (type == vpiModule || type == vpiScope) return module(n.inst);
-        if (type == vpiParent && n.bit < 0) return module(n.inst);
+        if (type == vpiModule) return module(n.inst);
+        if (type == vpiScope || (type == vpiParent && n.bit < 0)) return unit(n.inst);
         if (type == vpiParent) return netObj(ref->type, n.local);   // 11.6.5: a bit's vector
         if (type == vpiNode && ref->type == vpiNet) return n.local == kNone32 ? net(n.flat, vpiNode) : netObj(vpiNode, n.local, n.bit);   // 11.6.8
         if (type == vpiDiscipline) return n.flat == kNone32 ? nullptr : disciplineObj(disciplineOfNet(n.flat));
@@ -1166,11 +1274,11 @@ class AnalogHost final : public Host, public RunObserver {
         const uint32_t i = static_cast<uint32_t>(ref->a - 1);
         const Branch& br = branches_[i];
         const BranchGroup* g = groupOf(ref);
-        if (type == vpiModule || type == vpiScope) return module(br.inst);
+        if (type == vpiModule || type == vpiScope) return type == vpiScope ? unit(br.inst) : module(br.inst);
         if (type == vpiPosNode || type == vpiNegNode) return terminal(ref, type == vpiPosNode);
         if (type == vpiPotential || type == vpiFlow) return Vpi::get().make(vpiQuantity, ref->a, type == vpiPotential ? 1 : 2, ref->c);
         if (type == vpiDiscipline) return branchDiscipline(i);
-        if (Obj* r = nullptr; bitRelation(type, g, i, r)) return type == vpiParent ? (r ? branchGroup(static_cast<uint32_t>(r->a)) : module(br.inst)) : r;
+        if (Obj* r = nullptr; bitRelation(type, g, i, r)) return type == vpiParent ? (r ? branchGroup(static_cast<uint32_t>(r->a)) : unit(br.inst)) : r;
         break;
       }
       case vpiQuantity: {   // 11.6.7: its branch and nature; no module arrow
@@ -1207,6 +1315,11 @@ class AnalogHost final : public Host, public RunObserver {
       return failObj("VPI-INDEX", "vpi_handle_by_index: the object has no element " + std::to_string(index));
     }
     if (obj->c == kVar) return varElement(obj, std::span<const int32_t>(&index, 1));
+    if (obj->type == vpiGenScopeArray) {
+      for (uint32_t i : loopBlocks(static_cast<uint32_t>(obj->a)))
+        if (insts_[i].genvarValue == index) return unit(i);
+      return failObj("VPI-INDEX", "vpi_handle_by_index: the generate loop has no block " + std::to_string(index));
+    }
     return failObj("VPI-ARG", "vpi_handle_by_index: this object has no indexed members in an analog run");
   }
   Obj* handleByMultiIndex(Obj* obj, int32_t n, const int32_t* index) override {
@@ -1223,11 +1336,13 @@ class AnalogHost final : public Host, public RunObserver {
   Obj* handleByName(const std::string& name, Obj* scope) override {
     std::string full = name;
     if (scope) {
-      if (scope->type != vpiModule) return failObj("VPI-NAME", "vpi_handle_by_name: the scope is not a module");
+      if (!isScope(scope)) return failObj("VPI-NAME", "vpi_handle_by_name: the object is not a scope");
       full = insts_[scope->a].path + "." + name;
     }
     for (uint32_t i = 0; i < insts_.size(); ++i)
-      if (insts_[i].path == full) return module(i);
+      if (insts_[i].path == full) return unit(i);
+    for (uint32_t i = 0; i < insts_.size(); ++i)
+      if (!insts_[i].genvar.empty() && loopName(i) == full) return Vpi::get().make(vpiGenScopeArray, i);
     // The longest instance path that prefixes the name; the rest is a name inside it.
     uint32_t in = UINT32_MAX;
     for (uint32_t i = 0; i < insts_.size(); ++i)
@@ -1235,7 +1350,7 @@ class AnalogHost final : public Host, public RunObserver {
     if (in == UINT32_MAX) return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "`");
     std::string rest = full.substr(insts_[in].path.size() + 1);
     std::string flat = insts_[in].prefix + rest;
-    {   // a port of the module is named for itself, not for its net (11.6.4)
+    if (isModule(in)) {   // a port of the module is named for itself, not for its net (11.6.4)
       std::vector<uint32_t> names = portNames(in);
       for (size_t k = 0; k < names.size(); ++k)
         if (tok(ast().mainToken(NodeId(names[k]))) == rest) return Vpi::get().make(vpiPort, in, k, kPort);
@@ -1279,7 +1394,7 @@ class AnalogHost final : public Host, public RunObserver {
       for (size_t k = 0; k < names.size(); ++k) out.push_back(Vpi::get().make(type, ref->a, k, kPort));
       return true;
     }
-    if (ref && ref->type == vpiModule && type == vpiProcess) {
+    if (ref && (isScope(ref) && !isBlock(static_cast<uint32_t>(ref->a))) && type == vpiProcess) {
       processes(static_cast<uint32_t>(ref->a), out);
       return true;
     }
@@ -1305,9 +1420,15 @@ class AnalogHost final : public Host, public RunObserver {
       }
       return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from NULL");
     }
-    if (ref->type == vpiModule) {
+    if (ref->type == vpiGenScopeArray && type == vpiGenScope) {
+      for (uint32_t i : loopBlocks(static_cast<uint32_t>(ref->a))) out.push_back(unit(i));
+      return true;
+    }
+    if (isScope(ref)) {
       uint32_t m = static_cast<uint32_t>(ref->a);
-      if (type == vpiNet || type == vpiNode) {   // in declaration order; those of its generate blocks by their path in the module
+      if (scopeIterate(type, m, out)) return true;
+      if (type == vpiStmt && isBlock(m)) return blockStmts(moduleNode(m), m, out), true;
+      if (type == vpiNet || type == vpiNode) {   // in declaration order
         for (uint32_t i = 0; i < locals_.size(); ++i)
           if (locals_[i].inst == m) out.push_back(netObj(type, i));
         return true;
@@ -1315,7 +1436,7 @@ class AnalogHost final : public Host, public RunObserver {
       if (type == vpiVariables) {
         const HModule& hm = c_.hir.modules[top_];
         for (uint32_t i = 0; i < hm.vars.size(); ++i)
-          if (hm.vars[i].function == kNone32 && varInst(i) == m && c_.strings.str(hm.vars[i].name).find("$mx") == std::string_view::npos && declOf(m, localName(m, c_.strings.str(hm.vars[i].name)), NodeKind::VarDecl)) out.push_back(varObj(m, i));
+          if (hm.vars[i].function == kNone32 && varInst(i) == m && c_.strings.str(hm.vars[i].name).find("$mx") == std::string_view::npos && declOf(m, varName(i), NodeKind::VarDecl)) out.push_back(varObj(m, i));
         return true;
       }
       if (type == vpiParameter) {
@@ -1330,8 +1451,7 @@ class AnalogHost final : public Host, public RunObserver {
       if (type == vpiReg || type == vpiMemory || type == vpiNamedEvent || type == vpiContAssign || type == vpiPrimitive || type == vpiModPath || type == vpiTchk || type == vpiSpecParam) return true;
       if (type == vpiBranch) {   // 11.6.6: the declared branches in declaration order, then the unnamed ones
         std::vector<bool> done(branches_.size(), false);
-        for (uint32_t c : ast().list(NodeId(moduleNode(m)))) {
-          uint32_t u = unwrapNode(c);
+        for (uint32_t u : itemsOf(m)) {
           if (kindOf(u) != NodeKind::BranchDecl) continue;
           std::string_view name = tok(ast().mainToken(NodeId(u)));
           for (uint32_t i = 0; i < branches_.size(); ++i) {
@@ -1345,11 +1465,6 @@ class AnalogHost final : public Host, public RunObserver {
         }
         for (uint32_t i = 0; i < branches_.size(); ++i)
           if (!done[i] && !branches_[i].probe && branches_[i].inst == m) out.push_back(branchObj(i));
-        return true;
-      }
-      if (type == vpiModule) {
-        for (uint32_t i = 0; i < insts_.size(); ++i)
-          if (insts_[i].parent == m) out.push_back(module(i));
         return true;
       }
     }
@@ -1374,6 +1489,14 @@ class AnalogHost final : public Host, public RunObserver {
       if (prop == vpiSize) return 32;
     }
     if (isSystfObj(o)) return systfGet(prop, o);
+    if ((isScope(o) || o->type == vpiGenScopeArray) && o->type != vpiModule) {
+      const Inst& in = insts_[o->a];
+      if (prop == vpiLineNo) return nodeLine(in.node);
+      if (prop == vpiProtected) return 0;
+      if (o->type == vpiGenScope && prop == vpiArray) return !in.genvar.empty();
+      if (o->type == vpiGenScope && prop == vpiImplicitDecl) return in.unnamed;
+      if (o->type == vpiGenScopeArray && prop == vpiSize) return static_cast<int32_t>(loopBlocks(static_cast<uint32_t>(o->a)).size());
+    }
     if (o->type == vpiModule && prop == vpiTopModule) return insts_[o->a].parent == UINT32_MAX;
     if (o->type == vpiModule && prop == vpiLineNo) return static_cast<int32_t>(insts_[o->a].line);
     if (o->type == vpiModule) {
@@ -1425,8 +1548,8 @@ class AnalogHost final : public Host, public RunObserver {
       const uint32_t i = static_cast<uint32_t>(o->a - 1);
       auto contributed = [&](bool target) {
         for (uint32_t k : g ? g->members : std::vector<uint32_t>{i})
-          for (uint32_t n : contribsOf(k, o->b))
-            if (!target || indirect(n)) return true;
+          for (const Site& at : contribsOf(k, o->b))
+            if (!target || indirect(at.node)) return true;
         return false;
       };
       switch (prop) {
@@ -1462,7 +1585,7 @@ class AnalogHost final : public Host, public RunObserver {
     }
     if (o->type == vpiPortBit) return fail("VPI-PROP", "vpi_get_str: a port bit has no name (11.6.4 NOTE 4)");
     if ((o->c == kVar || isVarSel(o)) && (prop == vpiName || prop == vpiFullName)) {
-      std::string name = localName(static_cast<uint32_t>(o->b), c_.strings.str(c_.hir.modules[top_].vars[o->a].name));
+      std::string name = varName(static_cast<uint32_t>(o->a));
       if (isVarSel(o)) for (int64_t k : varIndex(o)) name += "[" + std::to_string(k) + "]";
       out = prop == vpiName ? name : insts_[o->b].path + "." + name;
       return true;
@@ -1485,6 +1608,13 @@ class AnalogHost final : public Host, public RunObserver {
         name = full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
         break;
       }
+      case vpiGenScope:
+      case vpiGenScopeArray:
+      case vpiNamedBegin:
+        if (prop == vpiFile) return out = nodeFile(insts_[o->a].node), true;
+        full = o->type == vpiGenScopeArray ? loopName(static_cast<uint32_t>(o->a)) : insts_[o->a].path;
+        name = lastName(full);
+        break;
       case vpiNet:
       case vpiNode: {
         const NetRef n = netRef(o);
@@ -1642,7 +1772,12 @@ class AnalogHost final : public Host, public RunObserver {
  private:
   struct Inst {
     std::string path, module, prefix, file;   // prefix: what the flat names of its own nets start with ("" for the top)
-    uint32_t parent = UINT32_MAX, line = 0, fileId = UINT32_MAX, begin = 0, end = 0;
+    uint32_t parent = UINT32_MAX, line = 0;
+    int32_t type = vpiModule;       // or vpiGenScope, vpiNamedBegin; of a block, `module` is empty and `parent` the scope it is in
+    uint32_t node = 0;              // its declaration (moduleNode)
+    std::string genvar;             // a block of a generate loop: ... and its value
+    int64_t genvarValue = 0;
+    bool unnamed = false;
   };
   // A net of an instance (11.6.5, 11.6.8) as its module declares it: `bits` are its flat nets.
   struct Local {
@@ -1681,7 +1816,14 @@ class AnalogHost final : public Host, public RunObserver {
     return Vpi::get().make(type, flat == kNone32 ? 0 : flat + 1, local + 1, kLocal | static_cast<uint32_t>(bit + 1));
   }
   static int64_t bitIndex(const Local& l, int32_t bit) { return l.left >= l.right ? l.left - bit : l.left + bit; }
-  // `a`, `a[1]` or a generate block's `g.a` in an instance.
+  // A net a name means in a scope: its own, or one of the scopes around it in the module.
+  bool visibleLocal(uint32_t inst, const std::string& name, uint32_t& local, int32_t& bit) const {
+    for (uint32_t u = inst;; u = insts_[u].parent) {
+      if (findLocal(u, name, local, bit)) return true;
+      if (isModule(u)) return false;
+    }
+  }
+  // `a` or `a[1]` declared in a scope.
   bool findLocal(uint32_t inst, const std::string& name, uint32_t& local, int32_t& bit) const {
     bit = -1;
     for (uint32_t i = 0; i < locals_.size(); ++i)
@@ -1731,7 +1873,7 @@ class AnalogHost final : public Host, public RunObserver {
   }
   uint32_t varDecl(Obj* o) {
     const uint32_t inst = static_cast<uint32_t>(o->b);
-    return declOf(inst, localName(inst, c_.strings.str(c_.hir.modules[top_].vars[o->a].name)), NodeKind::VarDecl);
+    return declOf(inst, varName(static_cast<uint32_t>(o->a)), NodeKind::VarDecl);
   }
 
   // ---- ports (11.6.4) ----
@@ -1824,11 +1966,11 @@ class AnalogHost final : public Host, public RunObserver {
       if (type == vpiParent) return varObj(inst, static_cast<uint32_t>(ref->a));
       if (type == vpiIndex && dims.size() == 1) return constant(varIndex(ref)[0]);
     } else if (type == vpiParent) {
-      return module(inst);
+      return unit(inst);
     } else if ((type == vpiLeftRange || type == vpiRightRange) && dims.size() <= 1) {
       return dims.empty() ? nullptr : constant(type == vpiLeftRange ? dims[0].left : dims[0].right);
     }
-    if (type == vpiModule || type == vpiScope) return module(inst);
+    if (type == vpiModule || type == vpiScope) return type == vpiScope ? unit(inst) : module(inst);
     return failObj("VPI-REL", "vpi_handle: a variable has no relationship " + std::to_string(type) + " in an analog run");
   }
   int32_t varGet(int32_t prop, Obj* o) {
@@ -1886,11 +2028,11 @@ class AnalogHost final : public Host, public RunObserver {
         return true;
       }
       for (uint32_t i = 0; i < insts_.size(); ++i) {   // the ports of instances it is the high connection of
-        if (insts_[i].parent != n.inst) continue;
+        if (!isModule(i) || insts_[i].parent == UINT32_MAX || moduleOf(insts_[i].parent) != moduleOf(n.inst)) continue;
         for (size_t k = 0; k < portNames(i).size(); ++k) {
           bool byName = false;
           Obj* high = nullptr;
-          if (const uint32_t e = connection(i, static_cast<uint32_t>(k), byName)) high = netExpr(e, n.inst);
+          if (const uint32_t e = connection(i, static_cast<uint32_t>(k), byName)) high = netExpr(e, insts_[i].parent);
           if (high && high->type == vpiNet && netRef(high).local == n.local && (n.bit < 0 || netRef(high).bit == n.bit)) out.push_back(Vpi::get().make(vpiPort, i, k, kPort));
         }
       }
@@ -1951,15 +2093,14 @@ class AnalogHost final : public Host, public RunObserver {
     const Branch& br = branches_[i];
     if (!br.name.empty()) {
       const std::string_view name = br.group != kNone32 ? std::string_view(groups_[br.group].name) : std::string_view(br.name);
-      for (uint32_t c : ast().list(NodeId(moduleNode(br.inst)))) {
-        uint32_t u = unwrapNode(c);
+      for (uint32_t u : itemsOf(br.inst)) {
         if (kindOf(u) == NodeKind::BranchArray) u = ast().lhs(NodeId(u));
         if (kindOf(u) == NodeKind::BranchDecl && tok(ast().mainToken(NodeId(u))) == name) return u;
       }
       return 0;
     }
-    const std::vector<uint32_t> all = contribsOf(i, 0);
-    return all.empty() ? 0 : all[0];
+    const std::vector<Site> all = contribsOf(i, 0);
+    return all.empty() ? 0 : all[0].node;
   }
   bool branchIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
     const BranchGroup* g = groupOf(ref);
@@ -1970,7 +2111,7 @@ class AnalogHost final : public Host, public RunObserver {
     }
     if (type == vpiContrib) {   // 11.6.7, 11.6.20
       for (uint32_t k : g ? g->members : std::vector<uint32_t>{i})
-        for (uint32_t n : contribsOf(k, ref->b)) out.push_back(syn(vpiContrib, n, branches_[k].inst));
+        for (const Site& at : contribsOf(k, ref->b)) out.push_back(syn(vpiContrib, at.node, at.scope));
       return true;
     }
     return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) + " in an analog run");
@@ -1998,31 +2139,53 @@ class AnalogHost final : public Host, public RunObserver {
       in.path = in.module = top;
       insts_.push_back(in);
     } else {
-      // The flat module is that of one top-level instance: its own and its descendants.
-      uint32_t root = UINT32_MAX;
+      // The flat module's own top-level instance first, then what else is in it: the instances
+      // and generate blocks below it, and those of the other top-level modules it was joined with.
+      uint32_t root = 0;
       for (uint32_t i = 0; i < c_.flatInstances.size(); ++i)
         if (c_.flatInstances[i].parent == UINT32_MAX && c_.flatInstances[i].module == top) root = i;
-      if (root == UINT32_MAX) root = 0;
-      std::vector<uint32_t> map(c_.flatInstances.size(), UINT32_MAX);
-      for (uint32_t i = 0; i < c_.flatInstances.size(); ++i) {
+      scopeOf_.assign(c_.flatInstances.size(), UINT32_MAX);
+      auto add = [&](uint32_t i) {
         const hier::FlatInstance& f = c_.flatInstances[i];
-        if (i != root && (f.parent == UINT32_MAX || map[f.parent] == UINT32_MAX)) continue;
         Inst in;
         in.path = f.path;
         in.module = f.module;
-        in.parent = i == root ? UINT32_MAX : map[f.parent];
+        in.parent = f.parent == UINT32_MAX ? UINT32_MAX : scopeOf_[f.parent];
         in.line = f.line;
-        in.fileId = f.file;
-        in.begin = f.begin;
-        in.end = f.end;
         in.file = c_.sm.path(FileId(f.file));
-        map[i] = static_cast<uint32_t>(insts_.size());
+        in.node = c_.sourceAst ? f.node : 0;
+        if (f.generate) in.type = vpiGenScope, in.genvar = f.genvar, in.genvarValue = f.genvarValue, in.unnamed = f.unnamed;
+        scopeOf_[i] = static_cast<uint32_t>(insts_.size());
         insts_.push_back(in);
+      };
+      add(root);
+      for (uint32_t i = 0; i < c_.flatInstances.size(); ++i) {
+        const hier::FlatInstance& f = c_.flatInstances[i];
+        if (i != root && f.inFlat && (f.parent == UINT32_MAX || scopeOf_[f.parent] != UINT32_MAX)) add(i);
       }
-      const std::string& rootPath = insts_[0].path;
-      for (Inst& in : insts_)
-        if (in.path.size() > rootPath.size()) in.prefix = in.path.substr(rootPath.size() + 1) + ".";
+      const std::string rootPath = insts_[0].path + ".";
+      for (Inst& in : insts_) in.prefix = in.path.starts_with(rootPath) ? in.path.substr(rootPath.size()) + "." : &in == insts_.data() ? "" : in.path + ".";
     }
+    // The named blocks of the analog blocks: each a scope with declarations of its own.
+    for (uint32_t u = 0, n = static_cast<uint32_t>(insts_.size()); u < n; ++u) {
+      std::function<void(NodeId, uint32_t)> walk = [&](NodeId at, uint32_t scope) {
+        if (ast().kind(at) == NodeKind::Block && !ast().list(at).empty() && kindOf(ast().list(at)[0]) == NodeKind::Label) {
+          const std::string name(tok(ast().mainToken(NodeId(ast().list(at)[0]))));
+          Inst in;
+          in.type = vpiNamedBegin;
+          in.path = insts_[scope].path + "." + name;
+          in.prefix = insts_[scope].prefix + name + ".";
+          in.parent = scope;
+          in.node = at.v;
+          scope = static_cast<uint32_t>(insts_.size());
+          insts_.push_back(std::move(in));
+        }
+        ast().forEachChild(at, [&](NodeId c) { walk(c, scope); });
+      };
+      for (uint32_t item : itemsOf(u))
+        if (kindOf(item) == NodeKind::AnalogBlock) walk(NodeId(item), u);
+    }
+    findBlockVars();
     for (const HNet& n : m.nets) {
       nets_.push_back(std::string(c_.strings.str(n.name)));
       if (n.ground && groundNet_ == kNone32) groundNet_ = static_cast<uint32_t>(nets_.size() - 1);
@@ -2065,7 +2228,6 @@ class AnalogHost final : public Host, public RunObserver {
       groups_.back().index.push_back(std::strtol(br.name.c_str() + at + 1, nullptr, 10));
       branches_.back().group = static_cast<uint32_t>(groups_.size() - 1);
     }
-    std::map<uint64_t, uint32_t> seen;   // a contribution's source location -> how many times it was seen
     for (uint32_t s = 0; s < m.stmts.size(); ++s) {
       if (m.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute || tie_[s]) continue;
       HExprId target(m.stmts.at<HModule::SA>(s));
@@ -2076,7 +2238,7 @@ class AnalogHost final : public Host, public RunObserver {
       br.ownPos = m.a(target), br.ownNeg = m.b(target);
       br.rawPos = ground(br.ownPos), br.rawNeg = ground(br.ownNeg);
       br.pos = node(br.ownPos), br.neg = node(br.ownNeg);
-      br.inst = instanceOf(NodeId(m.stmts.at<HModule::SNode>(s)), seen);
+      br.inst = moduleOf(instanceOf(NodeId(m.stmts.at<HModule::SNode>(s))));
       bool dup = false;
       for (const Branch& b : branches_) dup = dup || (b.name.empty() && b.inst == br.inst && b.pos == br.pos && b.neg == br.neg);   // I(a,b) and I(b,a) are two branches
       if (!dup) branches_.push_back(br);
@@ -2160,7 +2322,6 @@ class AnalogHost final : public Host, public RunObserver {
     const HModule& m = c_.hir.modules[top_];
     const ir::Body& body = c_.amir.modules[top_].body;
     contribAt_.assign(body.insts.size(), {});
-    std::map<uint64_t, uint32_t> seen;
     std::multimap<uint32_t, uint32_t> named;   // a statement's node -> the declared branch it contributes to
     for (uint32_t st = 0; st < m.stmts.size(); ++st)
       if (m.stmts.at<HModule::SKind>(st) == HStmtKind::Contribute)
@@ -2170,31 +2331,19 @@ class AnalogHost final : public Host, public RunObserver {
       if (op != AOp::ContribFlow && op != AOp::ContribPotential && op != AOp::ContribKeyed && op != AOp::ContribIndirect) continue;
       const uint32_t node = i < body.origin.size() ? body.origin[i] : 0;
       ContribAt& at = contribAt_[i];
-      at.inst = instanceOf(NodeId(node), seen);
+      at.inst = instanceOf(NodeId(node));
       if (node) at.loc = c_.sm.spelling(c_.tokens.loc(c_.ast.firstToken(NodeId(node)))).raw;
       for (auto [it, end] = named.equal_range(node); it != end; ++it) at.named.push_back(it->second);
     }
   }
-  uint32_t instanceOf(NodeId node, std::map<uint64_t, uint32_t>& seen) {
-    if (insts_.size() == 1 || !node.v) return 0;
-    SourceLoc loc = c_.sm.spelling(c_.tokens.loc(c_.ast.firstToken(node)));
-    uint32_t file = c_.sm.fileOf(loc).v, off = c_.sm.offsetOf(loc);
-    // The instances whose module holds the location; the k-th time it is seen is the k-th
-    // of them (the flat module lists the instances in pre-order).
-    std::vector<uint32_t> cands;
-    uint32_t best = UINT32_MAX;
-    for (uint32_t i = 0; i < insts_.size(); ++i) {
-      const Inst& in = insts_[i];
-      if (in.fileId != file || off < in.begin || off > in.end) continue;
-      if (best == UINT32_MAX || in.end - in.begin < insts_[best].end - insts_[best].begin) {
-        best = i;
-        cands.clear();
-      }
-      if (in.begin == insts_[best].begin && in.end == insts_[best].end) cands.push_back(i);
-    }
-    if (cands.empty()) return 0;
-    uint32_t k = seen[(uint64_t(file) << 32) | off]++;
-    return cands[k % cands.size()];
+  // The scope (a module instance or generate block) a statement of the flat module comes from.
+  uint32_t instanceOf(NodeId node) const {
+    if (c_.flatOrigins.empty() || !node.v) return 0;
+    const uint32_t at = c_.ast.firstToken(node);
+    auto it = std::upper_bound(c_.flatOrigins.begin(), c_.flatOrigins.end(), at, [](uint32_t t, const auto& o) { return t < o.first; });
+    if (it == c_.flatOrigins.begin()) return 0;
+    const uint32_t i = std::prev(it)->second;
+    return i < scopeOf_.size() && scopeOf_[i] != UINT32_MAX ? scopeOf_[i] : 0;
   }
   uint32_t flowBranch(size_t unknown) {
     for (uint32_t i = 0; i < branches_.size(); ++i)
@@ -2230,7 +2379,7 @@ class AnalogHost final : public Host, public RunObserver {
       }
   }
   bool isDc() const { return analysis_ != AnalysisKind::Tran; }
-  Obj* module(uint32_t i) { return Vpi::get().make(vpiModule, i); }
+  Obj* module(uint32_t i) { return Vpi::get().make(vpiModule, moduleOf(i)); }
   Obj* net(uint32_t n, int32_t type = vpiNet) {
     if (home_[n].first == kNone32) return Vpi::get().make(type, n + 1);
     return netObj(type, home_[n].first, locals_[home_[n].first].vector ? static_cast<int32_t>(home_[n].second) : -1);
@@ -2250,7 +2399,7 @@ class AnalogHost final : public Host, public RunObserver {
     }
     double sum = 0.0;
     for (const ContribValue& k : contributions_) {
-      if (!k.flow || k.inst != br.inst) continue;
+      if (!k.flow || moduleOf(k.inst) != moduleOf(br.inst)) continue;
       // A declared branch and the unnamed one of the same nets are two (5.4.2).
       if (k.named.empty() ? !br.name.empty() : std::none_of(k.named.begin(), k.named.end(), [&](uint32_t bi) { return bi < hirBranch_.size() && hirBranch_[bi] == index; })) continue;
       const uint32_t pos = ground(k.pos), neg = ground(k.neg);
@@ -2298,13 +2447,13 @@ class AnalogHost final : public Host, public RunObserver {
   }
 
   const Compilation& c_;
-  std::vector<uint32_t> moduleNodes_;
   bool naturesBuilt_ = false;
   std::map<std::string, bool> access_;   // access function -> it is a flow
   std::vector<uint32_t> disciplines_;    // discipline declarations
   size_t top_;
   AmirDevice* device_;
-  std::vector<Inst> insts_;
+  std::vector<Inst> insts_;                // the scopes: module instances, generate blocks, then named blocks
+  std::vector<uint32_t> scopeOf_;          // hier::flatten's instance -> its scope here
   std::vector<std::string> nets_;
   std::vector<uint32_t> alias_;   // a net hier::flatten made for an isolated branch -> the net it stands for
   std::vector<bool> tie_;          // per statement: the 0 V source of an isolated branch

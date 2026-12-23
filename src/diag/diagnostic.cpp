@@ -122,7 +122,14 @@ DiagSink::Builder& DiagSink::Builder::fixit(DiagSpan where, std::string replacem
 }
 
 // ---- DiagSink ---------------------------------------------------------------------------
+bool DiagSink::asks(DiagId id) const {
+  const std::string_view group = info(id).group;
+  auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), group) != v.end(); };
+  return options_ && (has(options_->enabledGroups) || has(options_->errorGroups));
+}
+
 void DiagSink::commit(Diagnostic&& d, bool applyOptions) {
+  if (applyOptions && d.severity == Severity::Warning && std::ranges::find(kQuietGroups, info(d.id).group) != std::ranges::end(kQuietGroups) && !asks(d.id)) return;
   if (applyOptions && options_ && d.severity == Severity::Warning) {
     std::string_view group = info(d.id).group;
     auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), group) != v.end(); };

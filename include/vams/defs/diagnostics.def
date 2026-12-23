@@ -31,6 +31,9 @@ DIAG(PpMacroArgs,               "VA0108", Error,   "pp",    "", "macro `{0}` tak
 DIAG(PpMacroRedefined,          "VA0109", Warning, "pp",    "macro-redefined", "macro `{0}` is redefined")
 DIAG(PpUnsupportedDirective,    "VA0110", Warning, "pp",    "unsupported-directive", "directive `{0}` is recognised but not implemented; the rest of its line is ignored")
 DIAG(PpUnknownKeywordVersion,   "VA0111", Error,   "pp",    "", "unknown keyword set \"{0}\" in `begin_keywords`")
+DIAG(PpKeywordRegionOpen,       "VA0112", Warning, "pp",    "keyword-region", "`begin_keywords` without a matching `end_keywords`: it holds to the end of the compilation")
+DIAG(PpUndefUnknown,            "VA0113", Warning, "pp",    "undef", "`undef` of `{0}`, which is not defined")
+DIAG(PpPredefinedMacro,         "VA0114", Warning, "pp",    "predefined-macro", "{0} of `{1}`, a predefined Verilog-AMS macro, has no effect")
 
 DIAG(ParseExpectedToken,        "VA0201", Error,   "parse", "", "expected {0}, found {1}")
 DIAG(ParseExpectedExpr,         "VA0202", Error,   "parse", "", "expected an expression, found {0}")
@@ -108,6 +111,8 @@ DIAG(SemaFunctionRule,          "VA0638", Error,   "sema",  "", "invalid analog 
 DIAG(ContributionNet,           "VA0639", Warning, "sema",  "contribution-net", "contribution to net `{0}`, which is not declared with a discipline")
 DIAG(PortRangeOnce,             "VA0640", Warning, "sema",  "port-range", "port `{0}`: the range `{1}` stands only in the declaration of its {2}")
 DIAG(PortRangesDiffer,          "VA0641", Error,   "sema",  "", "port `{0}` is declared with two ranges, `{1}` and `{2}`")
+DIAG(InputContribution,         "VA0642", Warning, "sema",  "input-contribution", "contribution to port `{0}`, which is declared as an input")
+DIAG(PrimitiveShadow,           "VA0643", Warning, "sema",  "primitive-shadow", "module `{0}` replaces the SPICE primitive of that name")
 // 08xx: rules of IEEE 1364-2005 checked when a digital design is elaborated (each doc names its clause).
 DIAG(DigUnsupported,            "VA0800", Error,   "elab",  "", "{0} is not supported by the digital simulator yet")
 DIAG(DigAssignTarget,           "VA0801", Error,   "elab",  "", "{0} to `{1}`, which is {2}")
@@ -128,6 +133,7 @@ DIAG(DigWarning,                "VA0815", Warning, "elab",  "digital", "{0}")
 DIAG(DigUdpRule,                "VA0816", Error,   "elab",  "", "user-defined primitive `{0}`: {1}")
 DIAG(DigLibraryMap,             "VA0817", Error,   "elab",  "", "library map `{0}`: {1}")
 DIAG(DigConfigRule,             "VA0818", Error,   "elab",  "", "configuration: `{0}`: {1}")
+DIAG(DigTruncation,             "VA0819", Warning, "elab",  "truncation", "a value of {0} bits is assigned to {1} bits")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

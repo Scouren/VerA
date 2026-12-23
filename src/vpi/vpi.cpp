@@ -94,6 +94,18 @@ void Vpi::writeStdout(const std::string& text) {
   std::fwrite(text.data(), 1, text.size(), stdout);
 }
 
+Obj* Vpi::makeIn(Obj* frame, Obj* object) {
+  Obj*& known = inFrame_[{frame, object}];
+  if (known) return known;
+  known = &objs_.emplace_back();
+  known_.insert(known);
+  known->type = object->type, known->a = object->a, known->b = object->b, known->c = object->c;
+  known->owner = object->owner;
+  known->frame = frame;
+  known->ref = object;
+  return known;
+}
+
 Obj* Vpi::make(int32_t type, uint64_t a, uint64_t b, uint64_t c) {
   if (type != vpiIterator) {
     auto key = std::make_tuple(type, a, b, c, maker);
@@ -1093,6 +1105,7 @@ VPI_EXPORT PLI_INT32 vpi_compare_objects(vpiHandle object1, vpiHandle object2) {
   if (a == b) return 1;
   if (a->type == vpiIterator || b->type == vpiIterator) return 0;
   if (a->type == vpiCallback || a->type == vpiUserSystf) return a->type == b->type && a->a == b->a && a->b == b->b;
+  if (a->frame != b->frame) return 0;   // the same variable of two activations
   return V.host() ? V.host()->compare(a, b) : (a->type == b->type && a->a == b->a && a->b == b->b && a->c == b->c);
 }
 
@@ -1112,6 +1125,7 @@ VPI_EXPORT PLI_INT32 vpi_free_object(vpiHandle object) {
     return 1;
   }
   if (o->type == vpiIterator) o->freed = true;
+  if (o->type == vpiFrame && V.host()) V.host()->release(o), o->freed = true;   // 26.6.20: a frame's handle keeps its activation until it is freed
   return 1;
 }
 

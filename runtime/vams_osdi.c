@@ -321,7 +321,8 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
       const vams_collapsible* c = &m->collapsible[k];
       const uint32_t a = group[c->node + 1], b = c->into < nodes ? group[c->into + 1] : 0, into = a < b ? a : b, from = a < b ? b : a;
       const int merges = shorted[k] && (a == b || from > num_terminals);
-      collapsed[2 * k] = collapsed[2 * k + 1] = merges != 0;
+      collapsed[2 * k] = merges != 0;
+      collapsed[2 * k + 1] = merges || (c->flags & VAMS_COLLAPSE_FLOW);
       if (merges && a != b)
         for (uint32_t i = 0; i <= nodes; ++i)
           if (group[i] == from) group[i] = into;

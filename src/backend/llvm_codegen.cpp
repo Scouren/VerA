@@ -1440,7 +1440,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numLimits = static_cast<uint32_t>(e.size());
       limits = array(e, ".limits");
       e.clear();
-      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(0)}));
+      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(c.direct ? VAMS_COLLAPSE_FLOW : 0)}));
       numCollapsible = static_cast<uint32_t>(e.size());
       collapsible = array(e, ".collapsible");
       e.clear();
@@ -2002,6 +2002,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
+    x.terminals = osdi && in.analog && in.hir ? portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size())) : kNone32;
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form, on request the
       // branch form) need a module that if-conversion makes straight-line and whose

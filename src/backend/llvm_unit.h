@@ -60,6 +60,7 @@ const char* mathIntrinsic(Builtin b);
 struct Unit {
   std::string tag = "unit";                  // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;    // the functions cut out of large ones (llvm_split.cpp)
+  uint32_t terminals = kNone32;   // of the module being emitted, for an OSDI library (cfg_kernel.cpp directBranches); kNone32: not said
   bool largeBody = false;   // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -210,6 +211,7 @@ struct NodeTable {
   };
   struct Collapsible {
     uint32_t node = 0, into = kNone32, flow = 0;
+    bool direct = false;   // the flow needs no unknown (cfg_kernel.cpp directBranches): VAMS_COLLAPSE_FLOW
   };
   std::vector<Limit> limits;
   std::vector<Source> noise, ac;

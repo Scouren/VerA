@@ -57,6 +57,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <numbers>
 #include <optional>
 #include <unordered_map>
@@ -394,6 +395,8 @@ struct CfgDeps {
   std::vector<Set> branchDep;          // per flow unknown: what its branch equation's contributions depend on
   std::vector<Set> branchQ;            // ... and their charges (folded ddt values)
   std::vector<uint8_t> branchHasQ;     // a contribution to it carries a charge
+  std::vector<uint8_t> direct;         // per flow unknown: none is needed (directBranches); empty: all are
+  bool isDirect(uint32_t k) const { return k < direct.size() && direct[k]; }
   std::vector<Set> chargeDep;          // per implicit unknown: what the quantity under the ddt depends on
   // Auxiliary columns (node form only), after the unknowns: one per $limit call, noise
   // source call and ac_stim call. A value's tangent along such a column is its
@@ -807,6 +810,7 @@ std::pair<uint32_t, uint32_t> sourceRows(const AmirModule& m, const CfgDeps& D, 
   switch (static_cast<AOp>(in.op)) {
     case AOp::ContribKeyed: {   // a keyed branch (LRM 3.12): its flow unknown's equation, or its nets
       const AmirModule::KeyedBranch& kb = m.keyed[in.a];
+      if (D.isDirect(kb.flow)) return {m.flows[kb.flow].pos, m.flows[kb.flow].neg};
       if (kb.flow != kNone32) return {D.nets + kb.flow, kNone32};
       return {kb.pos, kb.neg};
     }
@@ -815,7 +819,10 @@ std::pair<uint32_t, uint32_t> sourceRows(const AmirModule& m, const CfgDeps& D, 
       return {kNone32, kNone32};
     default: break;
   }
-  if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) return {D.nets + k, kNone32};
+  if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) {
+    if (D.isDirect(k)) return {m.flows[k].pos, m.flows[k].neg};
+    return {D.nets + k, kNone32};
+  }
   return {in.a, in.b};
 }
 // A contribution of any kind (flow, potential, to a keyed branch, an indirect assignment).
@@ -1014,6 +1021,47 @@ bool CardOnly::phi(uint32_t i, const ir::Inst& in) {
   return true;
 }
 
+// The branches of an OSDI device that need no unknown for their flow: the card alone makes each a short of
+// constant 0 V, whose nodes the simulator makes one, or a source of flow, which goes into the equations of its
+// nodes; nothing reads the flow. Only where the nodes the shorts can join have one node at most that the
+// simulator cannot merge with another (a terminal, ground): a short between two of those is a current to solve
+// for (vams_osdi.c). The unknown keeps its number, without an equation, and is always collapsed into ground.
+std::vector<uint8_t> directBranches(const AmirModule& m, const CfgDeps& D, uint32_t terminals) {
+  std::vector<uint8_t> ok(D.flows, 0), shorts(D.flows, 0);
+  for (uint32_t k = 0; k < D.flows; ++k) ok[k] = !m.flows[k].port && !m.flows[k].probeOnly && m.flows[k].pos != m.flows[k].neg;
+  if (std::ranges::find(ok, 1) == ok.end()) return {};
+  CardOnly cardOnly(m);
+  ControlDeps on(m.body);
+  for (uint32_t blk = 0; blk < m.body.blocks.size(); ++blk)
+    for (uint32_t i = m.body.blocks[blk].first; i < m.body.blocks[blk].first + m.body.blocks[blk].count; ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      if (op == AOp::FlowUnknown) ok[in.a] = 0;
+      const uint32_t k = D.branchOf(in);
+      if (k == kNone32) continue;
+      const bool potential = op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0);
+      if (op == AOp::ContribIndirect || (potential && !isZeroConstant(m, in.c))) ok[k] = 0;
+      shorts[k] |= potential && isZeroConstant(m, in.c);
+      for (uint32_t a : on.of(blk)) {
+        const ir::Inst& br = m.body.insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+        if (static_cast<AOp>(br.op) == AOp::CondBr && !cardOnly(br.a)) ok[k] = 0;
+      }
+    }
+  std::vector<uint32_t> group(size_t(D.nets) + 1);   // what the shorts can join; the last: ground
+  std::iota(group.begin(), group.end(), 0u);
+  auto root = [&](uint32_t n) {
+    for (n = std::min(n, D.nets); group[n] != n;) n = group[n];
+    return n;
+  };
+  for (uint32_t k = 0; k < D.flows; ++k)
+    if (shorts[k]) group[root(m.flows[k].pos)] = root(m.flows[k].neg);
+  std::vector<uint32_t> fixed(group.size(), 0);
+  for (uint32_t n = 0; n <= D.nets; ++n)
+    if (n < terminals || n == D.nets) ++fixed[root(n)];
+  for (uint32_t k = 0; k < D.flows; ++k) ok[k] = ok[k] && shorts[k] && fixed[root(m.flows[k].pos)] <= 1;
+  return ok;
+}
+
 // The node table of the CFG node form: nets, flows, implicit unknowns; the pattern.
 NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringInterner& strings) {
   NodeTable t;
@@ -1077,6 +1125,23 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     const AmirModule::FlowBranch& f = m.flows[k];
     const uint32_t row = D.nets + k;
     if (f.port) continue;   // below, once the node rows are complete
+    if (D.isDirect(k)) {    // its contributions are the nodes'
+      for (uint32_t node : {f.pos, f.neg}) {
+        if (node == kNone32 || node >= D.nets) continue;
+        t.resist[node] = 1;
+        for (uint32_t u : D.branchDep[k])
+          if (!D.isAux(u)) resist(node, u, BindingTime::Bias);
+        if (!D.branchHasQ[k]) continue;
+        t.react[node] = 1;
+        for (uint32_t u : D.branchQ[k])
+          if (!D.isAux(u)) {
+            NodeForm::Entry& e = entry(node, u);
+            e.react = true;
+            e.reactTime = BindingTime::Bias;
+          }
+      }
+      continue;
+    }
     t.resist[row] = 1;
     for (uint32_t node : {f.pos, f.neg})
       if (node != kNone32 && node < D.nets) {
@@ -1212,6 +1277,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
       if (!fixed || !zeroVolts) continue;
       NodeTable::Collapsible c;
       c.flow = D.nets + k;
+      c.direct = D.isDirect(k);
       if (f.pos == kNone32 || f.neg == kNone32) c.node = f.pos == kNone32 ? f.neg : f.pos, c.into = kNone32;
       else c.node = std::max(f.pos, f.neg), c.into = std::min(f.pos, f.neg);
       t.collapsible.push_back(c);
@@ -2016,7 +2082,9 @@ class CfgFn {
     for (uint32_t u = 0; u < cols; ++u)
       if (uses[u]) present.push_back(u);
     if (present.size() < 2 || present.size() > 256) return;
-    unsigned w = std::min(8u, x.target.vectorWidth);
+    // Four lanes also where eight would do: a compact model has 4 to 10 unknowns, so a 512-bit vector is half
+    // empty and costs its two ports whole (PSP103 2.25 us an iterate against 3.0, HICUM 0.86 / 1.05).
+    unsigned w = std::min(4u, x.target.vectorWidth);
     while (w > 2 && w / 2 >= present.size()) w /= 2;
     if (w < 2) return;
     std::vector<std::vector<uint32_t>> members;
@@ -2062,7 +2130,7 @@ class CfgFn {
     used_.assign(cols, 0);
     for (uint32_t u : present) used_[u] = 1;
     for (uint32_t u = 0; u < T_->size() && u < cols; ++u)   // what the kernel itself adds to a row (a branch's flow, an implicit unknown) needs a lane too
-      if (!used_[u]) {
+      if (!used_[u] && !(u >= D.nets && D.isDirect(u - D.nets))) {
         size_t g = 0;
         while (g < members.size() && members[g].size() == w) ++g;
         if (g == members.size()) members.emplace_back();
@@ -2243,6 +2311,20 @@ class CfgFn {
       if (k == one) return LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, t, "");   // 1.0 * t is t; -0.0 still becomes 0.0
     }
     return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t));
+  }
+  // d(a / c) = (da - dc * v) * (1 / c), as autodiff.cpp has it: one division however many unknowns there are.
+  // No test for a zero tangent: where 1 / c or v is infinite the value is lost anyway.
+  void quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMValueRef y) {
+    LLVMValueRef r = fdiv(one, y);
+    if (W_) return vectors(i, [&](uint32_t g) -> LLVMValueRef {
+      LLVMValueRef t = addVector(vectorOf(a, g), scaledVector(v, vectorOf(c, g), true), true);
+      return t ? scaledVector(r, t, true) : nullptr;
+    });
+    tangents(i, [&](uint32_t u) {
+      LLVMValueRef s = tangent(a, u), t = scaled(v, tangent(c, u), true);
+      if (LLVMIsAConstantFP(t) && LLVMIsNull(t)) return scaled(r, s, true);
+      return scaled(r, LLVMIsAConstantFP(s) && LLVMIsNull(s) ? fneg(t) : fsub(s, t), true);
+    });
   }
   // a + c or a - c: no test for a zero tangent, as nothing is multiplied
   void sum(uint32_t i, uint32_t a, uint32_t c, bool minus) {
@@ -2473,6 +2555,14 @@ class CfgFn {
   struct Math {
     LLVMValueRef v = nullptr, dx = nullptr, dy = nullptr;   // dx, dy null: a constant 0 partial
   };
+  // d pow(x, y) / dx where v = pow(x, y): powSlope of sema/builtins.h, without a branch.
+  LLVMValueRef powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v) {
+    LLVMValueRef quotient = fdiv(fmul(y, v), a);
+    LLVMValueRef below = LLVMBuildAnd(b, less(y, one), LLVMBuildFCmp(b, LLVMRealUNE, y, zero, ""), "");
+    LLVMValueRef atZero = select(LLVMBuildFCmp(b, LLVMRealOEQ, y, one, ""), one, select(below, c(std::numeric_limits<double>::infinity()), zero));
+    LLVMValueRef slope = select(LLVMBuildFCmp(b, LLVMRealUNE, a, zero, ""), quotient, atZero);
+    return select(LLVMBuildFCmp(b, LLVMRealOEQ, y, c(2.0), ""), fmul(y, a), slope);
+  }
   // The derivative is finite wherever the function is (not: ln, sqrt, pow, asin, ... at the end of their domain).
   static bool finiteSlope(Builtin bi) {
     switch (bi) {
@@ -2502,7 +2592,7 @@ class CfgFn {
       case Builtin::Pow:
         r.v = libm("pow", a, y);
         d([&] {
-          r.dx = fmul(y, libm("pow", a, fsub(y, one)));
+          r.dx = powSlope(a, y, r.v);
           r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
         });
         break;
@@ -2802,9 +2892,9 @@ class CfgFn {
           case AOp::Add: sum(i, in.a, in.b, false); break;
           case AOp::Sub: sum(i, in.a, in.b, true); break;
           case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
-          case AOp::Div: lin(i, in.a, fdiv(one, y), true, in.b, fdiv(fneg(v), y), false); break;   // v / y overflows long before v does
+          case AOp::Div: quotient(i, in.a, in.b, v, y); break;
           case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
-          default: lin(i, in.a, fmul(y, libm("pow", a, fsub(y, one))), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
+          default: lin(i, in.a, powSlope(a, y, v), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
         }
         return;
       }
@@ -4056,6 +4146,47 @@ class CfgFn {
     }
   }
 
+  void flowMode(uint32_t k) {
+    if (!flowBuf_) return;
+    const Sum& s = branch_[k];   // 4: a short, whatever the bias (vams_env.flow_mode)
+    LLVMValueRef mode = load(s.mode);
+    LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
+    storeAt(select(isShort, c(4.0), mode), flowBuf_, k);
+  }
+  // A branch without an unknown for its flow (directBranches): what was contributed flows from pos to neg; a short: nothing.
+  void stampBranch(uint32_t k, uint32_t pos, uint32_t neg) {
+    flowMode(k);
+    const Sum& s = branch_[k];
+    const Set &own = D.branchDep[k], &all = D.branchQ[k];
+    auto alongOf = [&](const std::vector<LLVMValueRef>& groups, const std::vector<LLVMValueRef>& each, const Set& set, size_t u) {
+      return W_ ? lane(loadVector(groups[place_[set[u]] / W_]), set[u]) : load(each[u]);
+    };
+    for (int side = 0; side < 2; ++side) {
+      const uint32_t node = side == 0 ? pos : neg;
+      if (node == kNone32 || node >= D.nets) continue;
+      add(at(RES, node), load(s.value), side == 1);
+      for (uint32_t g = 0; g < s.groups.size(); ++g)
+        if (s.groups[g]) addRow(rowJ_, node, g, loadVector(s.groups[g]), side == 1);
+      for (size_t u = 0; u < own.size() && !W_; ++u)
+        if (!D.isAux(own[u])) addJacobian(node, own[u], load(s.tangent[u]), side == 1);
+      if (!s.charge) continue;
+      add(at(CHG, node), load(s.charge), side == 1);
+      for (uint32_t g = 0; g < s.qGroups.size(); ++g)
+        if (s.qGroups[g]) addRow(rowQ_, node, g, loadVector(s.qGroups[g]), side == 1);
+      for (size_t u = 0; u < all.size(); ++u) {
+        if (D.isAux(all[u])) {
+          if (limQ_ && D.auxCol(all[u]).kind == CfgDeps::Aux::Limit) add(at(limQ_, node), fmul(alongOf(s.qGroups, s.qTangent, all, u), load(delta_[D.auxCol(all[u]).index])), side == 1);
+          continue;
+        }
+        if (W_) continue;
+        const uint32_t e = entryOf(node, all[u]);
+        if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, all[u]));
+        else add(at(JQ, e), load(s.qTangent[u]), side == 1);
+      }
+    }
+    for (size_t u = 0; u < own.size(); ++u)
+      if (D.isAux(own[u])) auxRow(pos, neg, own[u], alongOf(s.groups, s.tangent, own, u), false);
+  }
   // Branches whose flow is an unknown: the flow enters the node equations, and the branch
   // gets its own equation in row nets + k:
   //   potential source   V(pos) - V(neg) - (what was contributed) = 0
@@ -4072,19 +4203,20 @@ class CfgFn {
       const AmirModule::FlowBranch& f = m.flows[k];
       if (f.port) continue;   // after every other flow is in the node equations
       const uint32_t row = D.nets + k;
+      if (D.isDirect(k)) {
+        stampBranch(k, f.pos, f.neg);
+        continue;
+      }
       LLVMValueRef flow = loadAt(X, row);
-      const Sum& s = branch_[k];
-      LLVMValueRef mode = load(s.mode), contributed = load(s.value), isShort = nullptr;
       for (int side = 0; side < 2; ++side) {
         uint32_t node = side == 0 ? f.pos : f.neg;
         if (node == kNone32 || node >= D.nets) continue;
         add(at(RES, node), flow, side == 1);
         addJacobian(node, row, one, side == 1);
       }
-      if (flowBuf_) {   // 4: a short, whatever the bias (vams_env.flow_mode)
-        isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
-        storeAt(select(isShort, c(4.0), mode), flowBuf_, k);
-      }
+      const Sum& s = branch_[k];
+      LLVMValueRef mode = load(s.mode), contributed = load(s.value);
+      flowMode(k);
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
       if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
       LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
@@ -4098,7 +4230,8 @@ class CfgFn {
       // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
       // model without self-heating) stays an equation, which is empty when the circuit ties both to
       // the same node. With 1 pOhm the matrix is regular then, too.
-      if (isShort && x.opt.emit == EmitKind::Osdi) {
+      if (s.live && x.opt.emit == EmitKind::Osdi) {
+        LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
         LLVMValueRef ohms = select(isShort, c(1e-12), zero);
         add(at(RES, row), fmul(ohms, flow), true);
         addJacobian(row, row, ohms, true);
@@ -4920,6 +5053,8 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults, bool cacheSetup) {
   CfgDeps deps(m, true);
+  const char* flowsOff = std::getenv("VAMSC_DIRECT_FLOWS");   // measurement switch: 0: every branch keeps its flow unknown
+  if (x.terminals != kNone32 && !(flowsOff && flowsOff[0] == '0')) deps.direct = directBranches(m, deps, x.terminals);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
   SetupPlan plan;

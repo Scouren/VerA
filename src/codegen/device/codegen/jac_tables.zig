@@ -24,7 +24,8 @@ const switch_row = @import("switch_row.zig");
 const gen_dispatch = @import("dispatch.zig");
 const dispatch_q = @import("dispatch_q.zig");
 
-/// Emits `deriv_reads`, `ddx_reads` and `jac_const` (`contract.derivReads`).
+/// Emits `deriv_reads`, `ddx_reads`, `jac_const` (`contract.derivReads`) and,
+/// where a PSD argument reads a lane, `noise_ddx_reads`.
 /// Must run after every unit and residual is written, since all three are
 /// read off them. Sound because an unknown's lane matters only if emitted
 /// text reads `x[u]` or `.ddxAt(u)`: `renderValueRef` marks every read in a
@@ -34,7 +35,7 @@ const dispatch_q = @import("dispatch_q.zig");
 pub fn emitDerivReads(self: *Gen, limit_writes: []const u64) Error!void {
     assert(limit_writes.len == self.mw);
     assert(self.jac.lin[0].len == self.jac.lin[1].len);
-    const jc = try plan_jac.plan(self.arena, self.names.n_u, self.jac.deriv_reads, self.jac.ddx_reads, limit_writes, .{ self.jac.lin[0], self.jac.lin[1] }, self.jac.guarded.items);
+    const jc = try plan_jac.plan(self.arena, self.names.n_u, self.jac.deriv_reads, try gen_mask.join(self.arena, self.jac.ddx_reads, self.jac.noise_ddx), limit_writes, .{ self.jac.lin[0], self.jac.lin[1] }, self.jac.guarded.items);
     assert(jc.mask.len == self.mw);
     var tb: [16]u8 = undefined;
     const ty = gen_mask.typeName(&tb, self.names.n_u);
@@ -62,6 +63,13 @@ pub fn emitDerivReads(self: *Gen, limit_writes: []const u64) Error!void {
     }
     try self.w("}};\n\n", .{});
     assert(std.mem.endsWith(u8, self.out.items, "};\n\n"));
+    if (self.noise_reads_ddx) try self.w(
+        \\/// The lanes a §4.5.14 `ddx` in `noisePsd` reads; see
+        \\/// `contract.noiseDdxReads`.
+        \\pub const noise_ddx_reads: {s} = 0x{f};
+        \\
+        \\
+    , .{ ty, gen_mask.hex(self.jac.noise_ddx, true) });
     try family.emitLaneMasks(self, jc.mask);
 }
 

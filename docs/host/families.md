@@ -60,7 +60,8 @@ A device publishes masks so you carry no lane it never reads:
 | `jac_const` | those constants, exact, as `JacConst(U)` entries `{ row, col, g, c, when }`: `g` is ∂eval/∂x, `c` is ∂q/∂x. Stamp them yourself (`contract.jacConst`, `jacConstApplies`) |
 | `jac_pattern`, `q_pattern` | per row, the columns whose partial can be nonzero (over-approximate: a set bit may be a zero, a clear bit is never a missing entry) |
 | `jac_rows`, `q_rows` | which rows `eval`/`q` ever write. A clear bit is the only licence to skip a row: a row can be written with no column in it (a constant current source) |
-| `ddx_reads` | the unknowns LRM §4.5.14 `ddx` reads, through `ddxAt` |
+| `ddx_reads` | the unknowns LRM §4.5.14 `ddx` reads in `eval`, `q` and `opVars`, through `ddxAt` |
+| `noise_ddx_reads` | those it reads in `noisePsd`, where there are any |
 | `lane_masks` | every distinct mask the device declares values at, with a count (`LaneUse`): data for choosing a width, never a width |
 | `constant` | `.{ .g, .c }`: dF/dx (or dQ/dx) does not depend on x, so a stamp built once may be reused. A wrong promise freezes the Jacobian |
 

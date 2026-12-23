@@ -15,6 +15,7 @@
 //! - `pub fn limitReads(comptime D: type) Mask(D)`
 //! - `pub fn limitWrites(comptime D: type) Mask(D)`
 //! - `pub fn ddxReads(comptime D: type) Mask(D)`
+//! - `pub fn noiseDdxReads(comptime D: type) Mask(D)`
 //! - `pub fn JacConst(comptime U: type) type`
 //! - `pub const JacWhen = struct { flag: []const u8, collapse_open: bool }`
 //! - `pub fn jacConstApplies(comptime D: type, comptime e: JacConst(D.U), model: *const D.Model, collapsed: bool) bool`
@@ -82,7 +83,7 @@ pub fn Mask(comptime D: type) type {
 /// because the host's limiting correction is lane-indexed; (c) `jac_const` is
 /// sorted by (row, col), has no duplicate, no all-zero entry and no column
 /// inside the mask, and a guard's `when.flag` names a `Model` field; (d)
-/// `ddxReads ⊆ derivReads`.
+/// `ddxReads ⊆ derivReads`, and `noiseDdxReads` too.
 pub fn derivReads(comptime D: type) Mask(D) {
     return if (@hasDecl(D, "deriv_reads")) D.deriv_reads else ~@as(u64, 0);
 }
@@ -101,12 +102,20 @@ pub fn limitWrites(comptime D: type) Mask(D) {
     return if (@hasDecl(D, "limit_writes")) D.limit_writes else ~@as(Mask(D), 0);
 }
 
-/// Returns the unknowns whose partial §4.5.14 `ddx` reads, as a bit mask over
-/// `U`: `D.ddx_reads`, or all ones when undeclared. The device calls
+/// Returns the unknowns whose partial a §4.5.14 `ddx` in `eval`, `q` or
+/// `opVars` reads, as a bit mask over `U`: `D.ddx_reads`, or all ones when undeclared. The device calls
 /// `S.ddxAt(u)` with `u` an unknown index and uses the result as a value, so a
 /// family must map `u` to its own lane; a wrong map is a wrong residual.
 pub fn ddxReads(comptime D: type) Mask(D) {
     return if (@hasDecl(D, "ddx_reads")) D.ddx_reads else ~@as(Mask(D), 0);
+}
+
+/// Returns the unknowns whose partial a §4.5.14 `ddx` in a PSD argument
+/// reads, as a bit mask over `U`: `D.noise_ddx_reads`, or `ddxReads` when
+/// undeclared. A family without these lanes reads such a density as 0; one
+/// that evaluates the residual alone need not carry them.
+pub fn noiseDdxReads(comptime D: type) Mask(D) {
+    return if (@hasDecl(D, "noise_ddx_reads")) D.noise_ddx_reads else ddxReads(D);
 }
 
 /// One constant entry of the local Jacobian, for a column outside
@@ -185,6 +194,9 @@ pub fn derivReadsError(comptime D: type, comptime n: usize) ?[]const u8 {
     if (@hasDecl(D, "ddx_reads") and @TypeOf(D.ddx_reads) != Mask(D)) return name ++ ".ddx_reads must be a " ++ @typeName(Mask(D)) ++ " mask over U, deriv_reads' type";
     if ((ddxReads(D) & ~derivReads(D)) != 0)
         return name ++ ".ddx_reads has a bit deriv_reads does not: ddx() reads that lane";
+    if (@hasDecl(D, "noise_ddx_reads") and @TypeOf(D.noise_ddx_reads) != Mask(D)) return name ++ ".noise_ddx_reads must be a " ++ @typeName(Mask(D)) ++ " mask over U, deriv_reads' type";
+    if ((noiseDdxReads(D) & ~derivReads(D)) != 0)
+        return name ++ ".noise_ddx_reads has a bit deriv_reads does not: ddx() reads that lane";
     if (!@hasDecl(D, "jac_const")) return null;
     const mask = derivReads(D);
     const t = jacConst(D);
@@ -266,6 +278,15 @@ test "deriv_reads: the four rules each refuse their own mistake" {
         pub const ddx_reads: u64 = 0b10;
     };
     try testing.expect(comptime (derivReadsError(Ddx, 2) != null));
+    const NoiseDdx = struct {
+        pub const U = enum(u8) { a, b };
+        pub const deriv_reads: u64 = 0b01;
+        pub const ddx_reads: u64 = 0;
+        pub const noise_ddx_reads: u64 = 0b10;
+    };
+    try testing.expect(comptime (derivReadsError(NoiseDdx, 2) != null));
+    try testing.expectEqual(0b10, noiseDdxReads(NoiseDdx));
+    try testing.expectEqual(0b10, noiseDdxReads(Ddx));
     const DdxAll = struct {
         pub const U = enum(u8) { a, b };
         pub const deriv_reads: u64 = 0b01;

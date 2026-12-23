@@ -40,7 +40,7 @@
 //! - from `contract/host_callbacks.zig`: `Systf`, `SystfHost`, `FileIo`, `fileIo`
 //! - from `contract/ac.zig`: `AcGen`, `AcPhasor`, `acStimActive`, `acDynSlots`
 //! - from `contract/masks.zig`: `nU`, `MaskOf`, `Mask`, `derivReads`,
-//!   `limitReads`, `limitWrites`, `ddxReads`, `JacConst`, `JacWhen`,
+//!   `limitReads`, `limitWrites`, `ddxReads`, `noiseDdxReads`, `JacConst`, `JacWhen`,
 //!   `jacConstApplies`, `jacConst`, `denseMask`, `rowMask`, `siteMask`,
 //!   `LaneUse`, `laneMasks`
 //! - from `contract/rows.zig`: `QStamp`, `nQ`, `qStamps`, `qLte`, `qRowMask`,
@@ -159,6 +159,7 @@ pub const derivReads = masks.derivReads;
 pub const limitReads = masks.limitReads;
 pub const limitWrites = masks.limitWrites;
 pub const ddxReads = masks.ddxReads;
+pub const noiseDdxReads = masks.noiseDdxReads;
 pub const JacConst = masks.JacConst;
 pub const JacWhen = masks.JacWhen;
 pub const jacConstApplies = masks.jacConstApplies;

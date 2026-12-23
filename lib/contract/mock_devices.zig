@@ -25,7 +25,7 @@
 //!   `mc_param`, `constant`, `noise_gens`, `noise_tables`, `noiseTablePoints`,
 //!   `noisePsd`, `ac_gens`, `acStim`, `ac_dyn_slots`, `acDyn`, `systf_calls`,
 //!   `fileIo`, `deinitInstance`, `jac_pattern`, `q_pattern`, `jac_rows`, `q_rows`,
-//!   `deriv_reads`, `ddx_reads`, `jac_const`, `n_q`, `q_stamps`, `q_lte`,
+//!   `deriv_reads`, `ddx_reads`, `noise_ddx_reads`, `jac_const`, `n_q`, `q_stamps`, `q_lte`,
 //!   `q_site_pattern`, `status_sites`, `say_sites`, `say`, `derive`,
 //!   `checkShape`, `checkCard`, `checkRange`, `precompute`, `nextBreakpoint`,
 //!   `pendingBreakpoint`, `delays`, `display`, `displayPass`,
@@ -323,6 +323,7 @@ pub const MockAll = struct {
     // rule (b) would demand both lanes anyway, since `limit` writes both.
     pub const deriv_reads: u64 = 0b11;
     pub const ddx_reads: u64 = 0b01;
+    pub const noise_ddx_reads: u64 = 0b01;
     pub const jac_const = [_]JacConst(U){};
     // §5.6.1.2 two charge sites, one per row; the second is left out of
     // truncation, the way a junction charge is.

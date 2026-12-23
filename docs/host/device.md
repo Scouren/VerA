@@ -164,7 +164,7 @@ can.
 
 | Job | Declarations | Page |
 |---|---|---|
-| sparsity and lanes | `jac_pattern`, `jac_rows`, `q_pattern`, `q_rows`, `deriv_reads`, `ddx_reads`, `jac_const`, `constant`, `lane_masks`, `jac_f32`, `jac_f32_host` | [families](families.md) |
+| sparsity and lanes | `jac_pattern`, `jac_rows`, `q_pattern`, `q_rows`, `deriv_reads`, `ddx_reads`, `noise_ddx_reads`, `jac_const`, `constant`, `lane_masks`, `jac_f32`, `jac_f32_host` | [families](families.md) |
 | charges and state | `n_q`, `q_stamps`, `q_lte`, `q_site_pattern`, `State`, `state_class`, `initState`, `updateState`, `acceptQ`, `stateCtl`, `advanceIteration`, `checkConvergence` | [state](state.md) |
 | limiting and start | `limit`, `limit_reads`, `limit_writes`, `seed`, `collapse`, `collapse_full`, `u_nodeset` | [state](state.md) |
 | time | `nextBreakpoint`, `pendingBreakpoint`, `delays` | [state](state.md) |

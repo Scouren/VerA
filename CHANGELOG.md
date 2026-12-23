@@ -6,6 +6,11 @@
   (§4.6.4): the arguments of `noisePsd` were live-outs of the core that every
   Newton iterate runs, and what the optimizer could not drop of them stayed;
   they are fields of the core's `__noise` slice alone. No value changes.
+- **`contract.noiseDdxReads`, a device's `noise_ddx_reads`** (§4.5.14): the
+  lanes a `ddx` in a PSD argument reads, apart from `ddx_reads`, which now
+  names those of `eval`, `q` and `opVars` alone. A host that evaluates the
+  residual without partials carried noise's lanes too. A family for
+  `noisePsd` must carry `noiseDdxReads`.
 - **A device that reads `ddx` keeps `batch_ok`** (§4.5.14): the partial is
   rendered as `zDdx`, a value per operating point (the family's `partial`),
   so it no longer pins a lane; bsim4va and psp103 now declare `batch_ok`,

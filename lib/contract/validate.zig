@@ -40,6 +40,7 @@ const AllowedPubDecl = enum {
     sim_reads,
     deriv_reads,
     ddx_reads,
+    noise_ddx_reads,
     jac_const,
     seed,
     seed_writes,

@@ -74,6 +74,9 @@ pub const Jac = struct {
     /// The lanes a §4.5.14 `ddx` reads BY INDEX (`.ddxAt(u)`): the emitted
     /// `ddx_reads`, and a subset of `deriv_reads` by construction.
     ddx_reads: []u64 = &.{},
+    /// Those a `ddx` in a §4.6.4 PSD argument reads: the emitted
+    /// `noise_ddx_reads`, which `eval` need not carry.
+    noise_ddx: []const u64 = &.{},
     /// The dispatcher's constant-coefficient terms, per half and row:
     /// `lin[react][row]` holds the exact coefficient of each `x[col]` in
     /// `res[row]` as far as the stamps are linear (`plan_jac.lookup`). Only
@@ -133,6 +136,7 @@ pub fn alloc(self: *Gen) Error!void {
     assert(self.jac.deriv_reads.len == 0);
     self.jac.deriv_reads = try gen_mask.zero(self.arena, self.mw);
     self.jac.ddx_reads = try gen_mask.zero(self.arena, self.mw);
+    self.jac.noise_ddx = try gen_mask.zero(self.arena, self.mw);
     assert(self.jac.deriv_reads.len == self.mw);
     assert(self.jac.ddx_reads.len == self.mw);
 }

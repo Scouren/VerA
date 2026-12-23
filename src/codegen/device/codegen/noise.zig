@@ -183,8 +183,9 @@ pub fn emitNoiseCore(self: *Gen) Error!void {
         \\
     );
     self.noise_core = slice;
-    self.noise_reads_ddx = !std.mem.allEqual(u64, self.jac.ddx_reads, 0);
-    gen_mask.orIn(self.jac.ddx_reads, ddx_before);
+    self.jac.noise_ddx = self.jac.ddx_reads;
+    self.jac.ddx_reads = ddx_before;
+    self.noise_reads_ddx = !std.mem.allEqual(u64, self.jac.noise_ddx, 0);
     assert(self.noise_core.name.len != 0);
 }
 

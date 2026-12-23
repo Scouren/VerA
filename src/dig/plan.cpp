@@ -5,7 +5,7 @@
 // The conditions are the ones under which nobody can tell the plan from the event queue
 // (every one is checked here, on the bound tables, before anything runs):
 //
-//   assignment in the sweep   no delay, plain net, one strong driver per bit, at most 64 bits, no real
+//   assignment in the sweep   no delay, plain net, one strong driver per bit, no real
 //   `always` in the sweep     woken by any change of everything it reads; forward jumps only; blocking
 //                             writes of variables that nothing else writes, none read before it is
 //                             written: running it once more or once less cannot show
@@ -31,18 +31,32 @@ namespace {
 
 constexpr uint32_t kAny = kNone32;   // any element of an array
 
+constexpr uint32_t kWidest = 4096;   // bits of a value the plan takes
+
 struct Bits {   // bits of one element (or of any: kAny) of an object
   uint32_t obj, elem;
-  uint64_t mask;
+  uint64_t mask;   // of an object of more than 64 bits: a bit for every `grain` of them
 };
 uint64_t maskOf(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1; }
+uint64_t grain(uint32_t width) { return (uint64_t(width) + 63) / 64; }
+// The mask bits of [lo, lo + w) of a vector: all that it touches, or those it covers.
+uint64_t touches(uint32_t width, uint64_t lo, uint32_t w) {
+  const uint64_t g = grain(width), from = lo / g, to = (lo + w - 1) / g;
+  return maskOf(static_cast<uint32_t>(to - from + 1)) << from;
+}
+uint64_t covers(uint32_t width, uint64_t lo, uint32_t w) {
+  const uint64_t g = grain(width), from = (lo + g - 1) / g, to = lo + w == width ? (uint64_t(width) + g - 1) / g : (lo + w) / g;
+  return to > from ? maskOf(static_cast<uint32_t>(to - from)) << from : 0;
+}
+uint64_t whole(uint32_t width) { return touches(width, 0, width); }
 bool overlap(const Bits& x, const Bits& y) { return x.obj == y.obj && (x.elem == y.elem || x.elem == kAny || y.elem == kAny) && (x.mask & y.mask); }
 
 struct Write {
   Bits to;
   uint32_t pc;
   bool nba;
-  bool exactBits;   // a constant place: these bits are written, not some of them
+  bool exactBits;     // a constant place: these bits are written, not some of them
+  uint64_t sure = 0;  // ... those of them that are wholly written
 };
 struct Body {
   std::vector<Write> writes;
@@ -56,10 +70,10 @@ struct Planner {
 
   explicit Planner(Kernel& kernel) : k(kernel), p(kernel.plan), known(kernel.exprs.size(), -1) {}
 
-  // ---- expressions: values of at most 64 bits of static vectors, no calls ----
+  // ---- expressions: values of static vectors, no calls ----
   bool cell(uint32_t o) const {
     const Object& d = k.objects[o];
-    return !d.isAuto && (d.kind == ObjKind::Net || d.kind == ObjKind::Var) && d.width >= 1 && d.width <= 64;
+    return !d.isAuto && (d.kind == ObjKind::Net || d.kind == ObjKind::Var) && d.width >= 1 && d.width <= kWidest;
   }
   bool fusable(uint32_t id) {
     if (known[id] < 0) {
@@ -71,7 +85,7 @@ struct Planner {
   bool index(uint32_t id) { return fusable(id) && (k.exprs[id].isSigned() || k.exprs[id].width < 64); }
   bool decide(uint32_t id) {
     const Expr e = k.exprs[id];
-    if (e.isReal() || e.width < 1 || e.width > 64) return false;
+    if (e.isReal() || e.width < 1 || e.width > kWidest) return false;
     switch (e.op) {
       case EOp::Const: return true;
       case EOp::Read: {
@@ -135,7 +149,7 @@ struct Planner {
   // The bits of storage `id` reads, when only `mask` of its value matters.
   void reads(uint32_t id, uint64_t mask, std::vector<Bits>& out) {
     const Expr e = k.exprs[id];
-    auto all = [&](uint32_t c) { reads(c, maskOf(k.exprs[c].width), out); };
+    auto all = [&](uint32_t c) { reads(c, whole(k.exprs[c].width), out); };
     auto direct = [&](uint32_t c) { return k.exprs[c].op == EOp::Read || k.exprs[c].op == EOp::ReadElem; };
     switch (e.op) {
       case EOp::Const:
@@ -159,6 +173,10 @@ struct Planner {
       case EOp::PartSel: {
         int64_t lo = static_cast<int32_t>(e.b);
         if (!direct(e.a)) return all(e.a);
+        if (const uint32_t of = k.exprs[e.a].width; of > 64) {
+          const int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + int64_t(e.width), of);
+          return to > from ? reads(e.a, touches(of, static_cast<uint64_t>(from), static_cast<uint32_t>(to - from)), out) : void();
+        }
         uint64_t m = mask & maskOf(e.width);
         m = lo >= 64 || lo <= -64 ? 0 : lo >= 0 ? m << lo : m >> -lo;
         return reads(e.a, m & maskOf(k.exprs[e.a].width), out);
@@ -170,7 +188,7 @@ struct Planner {
         if (!constant || !direct(e.a)) return all(e.a), all(e.b);
         if (!good) return;
         int64_t at = elab::dimAt(k.extra, e.c).offset(v);
-        if (at >= 0 && at < 64) reads(e.a, uint64_t(1) << at, out);
+        if (at >= 0 && at < int64_t(k.exprs[e.a].width)) reads(e.a, touches(k.exprs[e.a].width, static_cast<uint64_t>(at), 1), out);
         return;
       }
       case EOp::Concat:
@@ -194,7 +212,7 @@ struct Planner {
   bool target(uint32_t lval, uint32_t pc, bool nba, Body& b) {
     const LVal l = k.lvals[lval];
     if (l.op == LOp::Concat) {
-      if (l.width > 64) return false;
+      if (l.width > kWidest) return false;
       for (uint32_t i = 0; i < k.extra[l.a]; ++i)
         if (!target(k.extra[l.a + 1 + i], pc, nba, b)) return false;
       return true;
@@ -206,7 +224,7 @@ struct Planner {
     Write w{Bits{o, 0, 0}, pc, nba, true};
     auto readIdx = [&](uint32_t e) {
       std::vector<Bits> r;
-      reads(e, maskOf(k.exprs[e].width), r);
+      reads(e, whole(k.exprs[e].width), r);
       for (const Bits& x : r) b.reads.emplace_back(pc, x);
     };
     if (l.index != kNone32) {
@@ -228,12 +246,12 @@ struct Planner {
       case LOp::Whole:
       case LOp::Elem:
         if (l.width != d.width) return false;
-        w.to.mask = maskOf(d.width);
+        w.to.mask = w.sure = whole(d.width);
         break;
       case LOp::Part: {
         int64_t lo = static_cast<int32_t>(l.a);
         if (lo < 0 || lo + l.width > d.width) return false;
-        w.to.mask = maskOf(l.width) << lo;
+        w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.sure = covers(d.width, static_cast<uint64_t>(lo), l.width);
         break;
       }
       case LOp::Bit:
@@ -245,9 +263,9 @@ struct Planner {
         if (constant) {
           int64_t lo = !good ? -1 : l.op == LOp::Bit ? d.range.offset(v) : d.range.indexedLow(v, l.width, l.b != 0);
           if (lo < 0 || lo + l.width > d.width) return false;
-          w.to.mask = maskOf(l.width) << lo;
+          w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.sure = covers(d.width, static_cast<uint64_t>(lo), l.width);
         } else {
-          w.to.mask = maskOf(d.width);
+          w.to.mask = whole(d.width);
           w.exactBits = false;
           readIdx(l.a);
         }
@@ -264,7 +282,7 @@ struct Planner {
     auto read = [&](uint32_t e, uint32_t pc) {
       if (!fusable(e)) return false;
       std::vector<Bits> r;
-      reads(e, maskOf(k.exprs[e].width), r);
+      reads(e, whole(k.exprs[e].width), r);
       for (const Bits& x : r) b.reads.emplace_back(pc, x);
       return true;
     };
@@ -351,14 +369,14 @@ struct Planner {
       }
       std::vector<uint64_t> after(def.begin() + static_cast<ptrdiff_t>(pc * n), def.begin() + static_cast<ptrdiff_t>((pc + 1) * n));
       for (const Write& w : b.writes)
-        if (w.pc == pc && w.exactBits) after[static_cast<size_t>(std::find(own.begin(), own.end(), w.to.obj) - own.begin())] |= w.to.mask;
+        if (w.pc == pc && w.exactBits) after[static_cast<size_t>(std::find(own.begin(), own.end(), w.to.obj) - own.begin())] |= w.sure;
       successors(c, pc, [&](uint32_t to) {
         reached[to] = 1;
         for (size_t i = 0; i < n; ++i) def[to * n + i] &= after[i];
       });
     }
     if (latch)
-      for (size_t i = 0; i < n; ++i) *latch = *latch || (maskOf(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
+      for (size_t i = 0; i < n; ++i) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
     return true;
   }
   // A body that runs to its end whatever happens: no timing control, no task call.
@@ -494,7 +512,7 @@ struct Planner {
   bool assignOk(uint32_t id) {
     const ContAssign& a = k.assigns[id];
     if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !a.pathInside && !k.portPaths.empty())) return false;
-    if (k.lvals[a.lval].width > 64 || !fusable(a.expr)) return false;
+    if (k.lvals[a.lval].width > kWidest || !fusable(a.expr)) return false;
     if (a.isPort && readsWeak(a.expr)) return false;   // it has strengths to pass on
     for (uint32_t d : a.drivers) {
       const Driver& dr = k.drivers[d];
@@ -553,14 +571,21 @@ struct Planner {
       for (uint32_t o = 0; o < nObj && o < k.objDrivers.size(); ++o) {
         const std::vector<uint32_t>& ds = k.objDrivers[o];
         if (ds.empty()) continue;
-        std::map<uint32_t, std::pair<uint64_t, bool>> elems;   // element -> bits driven, all well
+        std::map<uint32_t, std::pair<std::vector<uint64_t>, bool>> elems;   // element -> bits driven, all well
         for (uint32_t d : ds) {
           const Driver& dr = k.drivers[d];
-          auto [it, isNew] = elems.try_emplace(dr.elem, 0, true);
-          bool in = ownerOf[d] != kNone32 && p.swept[ownerOf[d]];
-          uint64_t m = in ? maskOf(dr.width) << dr.lo : 0;
-          if (!in || (it->second.first & m)) it->second.second = false;
-          it->second.first |= m;
+          auto [it, isNew] = elems.try_emplace(dr.elem, std::vector<uint64_t>(), true);
+          auto& [driven, good] = it->second;
+          good = good && ownerOf[d] != kNone32 && p.swept[ownerOf[d]];
+          if (!good) continue;
+          driven.resize((k.objects[o].width + 63) / 64, 0);
+          for (uint32_t b = static_cast<uint32_t>(dr.lo), left = dr.width; left;) {
+            const uint32_t n = std::min(left, 64 - b % 64);
+            const uint64_t m = maskOf(n) << b % 64;
+            good = good && !(driven[b / 64] & m);
+            driven[b / 64] |= m;
+            b += n, left -= n;
+          }
         }
         for (uint32_t d : ds)
           if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]] && !elems[k.drivers[d].elem].second) p.swept[ownerOf[d]] = 0, again = true;
@@ -569,10 +594,10 @@ struct Planner {
     for (uint32_t i = 0; i < k.assigns.size(); ++i) {
       if (!p.swept[i]) continue;
       const ContAssign& a = k.assigns[i];
-      reads(a.expr, maskOf(k.exprs[a.expr].width), assignReads[i]);
+      reads(a.expr, whole(k.exprs[a.expr].width), assignReads[i]);
       for (uint32_t d : a.drivers) {
         const Driver& dr = k.drivers[d];
-        assignWrites[i].push_back(Bits{k.rep(dr.obj), dr.elem, maskOf(dr.width) << dr.lo});
+        assignWrites[i].push_back(Bits{k.rep(dr.obj), dr.elem, touches(k.objects[k.rep(dr.obj)].width, static_cast<uint64_t>(dr.lo), dr.width)});
       }
     }
 
@@ -790,10 +815,10 @@ struct Planner {
         }
         x.steps.push_back(s);
       }
-      if (!fits || p.objFan.begin(x.obj) != p.objFan.end(x.obj)) continue;
+      if (!fits) continue;
       for (const Plan::Sense* s = p.senses.begin(x.obj); s != p.senses.end(x.obj); ++s)
         fits = fits && s->target < p.groups.size() && s->target < 32 && s->edge != 0 && !p.groups[s->target].batches[0].alone;
-      if (fits && p.senses.begin(x.obj) != p.senses.end(x.obj)) p.clocks.push_back(std::move(x));
+      if (fits && (p.senses.begin(x.obj) != p.senses.end(x.obj) || p.objFan.begin(x.obj) != p.objFan.end(x.obj))) p.clocks.push_back(std::move(x));
     }
   }
 
@@ -837,7 +862,7 @@ struct Planner {
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
       if (p.mode[i] == Plan::Mode::Sweep) continue;
       for (auto& [o, e] : sense[i])
-        if (p.mode[i] != Plan::Mode::Thread) p.observed[o] = 1;
+        if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Group && !p.observed[o])) p.observed[o] = p.mode[i] == Plan::Mode::Exact ? 1 : 2;
       if (p.mode[i] == Plan::Mode::Group) continue;
       one.ins.clear();
       for (const Instr& in : k.codes[k.processes[i].first].ins)
@@ -929,7 +954,7 @@ struct Planner {
     };
     for (uint32_t i = 0; i < n; ++i)
       for (const Bits& w : nodes[i].out)
-        if (p.observed[w.obj]) leads(i);
+        if (p.observed[w.obj] == 1) leads(i);   // (clocks alone: they take their edges from settled logic)
     for (uint32_t i = 0; i < n; ++i)
       if (nodes[i].unit.proc && latches[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
     while (!todo.empty()) {
@@ -1031,7 +1056,7 @@ struct Planner {
       auto [it, isNew] = byList.try_emplace(sense[i], static_cast<uint32_t>(members.size()));
       if (isNew) members.emplace_back(), shapes.emplace_back(), lists.push_back(&sense[i]);
       bool observed = false;   // its writes wake somebody: in the order of the processes, so not in a batch
-      for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj];
+      for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj] == 1;
       if (observed) {
         alone[it->first].push_back(i);
         continue;
@@ -1042,6 +1067,12 @@ struct Planner {
       if (newShape) members[it->second].emplace_back();
       members[it->second][s->second].push_back(i);
     }
+    std::vector<uint8_t> byPlan(k.objects.size(), 0);   // written by a process or an assignment of the plan
+    for (uint32_t i = 0; i < p.mode.size(); ++i)
+      if (p.mode[i] == Plan::Mode::Group || p.mode[i] == Plan::Mode::Sweep)
+        for (const Write& w : bodies[i].writes) byPlan[w.to.obj] = 1;
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      for (const Bits& w : assignWrites[i]) byPlan[w.obj] = 1;
     std::vector<std::pair<uint32_t, Plan::Sense>> all;
     for (uint32_t g = 0; g < members.size(); ++g) {
       Plan::Group gr;
@@ -1055,7 +1086,10 @@ struct Planner {
         for (uint32_t m : ms) p.placeOf[m] = static_cast<uint32_t>(p.members.size()), p.members.push_back(m);
       }
       p.groups.push_back(std::move(gr));
-      for (auto& [o, e] : *lists[g]) all.push_back({o, {g, e}});
+      for (auto& [o, e] : *lists[g]) {
+        all.push_back({o, {g, e}});
+        p.groups.back().derived = p.groups.back().derived || byPlan[o];
+      }
     }
     for (uint32_t x = 0; x < p.exact.size(); ++x)
       for (auto& [o, e] : sense[p.exact[x]]) all.push_back({o, {static_cast<uint32_t>(p.groups.size()) + x, e}});

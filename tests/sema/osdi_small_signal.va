@@ -1,0 +1,17 @@
+//@ args: --emit=osdi -o /dev/null
+// VA0907: operators whose small signal an OSDI simulator cannot be given; idt and a laplace filter of
+// constants and parameters are equations of their own, exact in ac.
+`include "disciplines.vams"
+module osdi_small_signal(in, out);
+  inout in, out;
+  electrical in, out;
+  parameter real w0 = 1e6, td = 1n;
+  analog begin
+    I(out) <+ V(out) - absdelay(V(in), td);
+    I(out) <+ zi_nd(V(in), '{1.0}, '{1.0, -0.5}, 1u);
+    I(out) <+ idtmod(V(in), 0.0, 1.0);
+    I(out) <+ laplace_nd(V(in), '{1.0}, '{1.0, V(in) / w0});
+    I(out) <+ ac_stim("ac", 1.0);
+    I(out) <+ laplace_nd(V(in), '{1.0}, '{1.0, 1.0 / w0}) + idt(V(in), 0.0);
+  end
+endmodule

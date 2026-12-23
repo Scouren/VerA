@@ -1501,7 +1501,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.collapsible = numCollapsible;
   counts.op_sites = am && a.needsEnv ? am->numStates : 0;
   counts.terminals = terminals;
-  counts.opvars = numOpvars;
   counts.ac_dyn = numAcDyn;
   counts.ac_dyn_sites = numAcDynSites;
   counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;

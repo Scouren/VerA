@@ -372,6 +372,7 @@ std::optional<RollPlan> planRoll(const RollInput& input, bool always) {
     const ir::Inst& in = body.insts[i];
     const ir::OpInfo& oi = kAmirOps[in.op];
     const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::FlowUnknown) return std::nullopt;   // the body reads flows as nets (RollInput): the key does not name one
     if (op == AOp::Potential) {
       special[i] = (in.a != kNone32 && in.a >= input.nets) || (in.b != kNone32 && in.b >= input.nets);
       continue;

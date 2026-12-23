@@ -755,3 +755,21 @@ A host adds these to a matrix and a right-hand side it cleared to +0. A sum that
 such a sum as it is. So the arrays the host factors are the same bits, and so is its solution. `ab_osdi check` holds it to that: every bit, a zero's sign included, of every array the
 callbacks add to; on the bench models no value in the instance had another sign either. What stays different needs an unknown or an `alpha` that is infinite: `0 * inf`
 is a NaN the general code added to rows without that part (small devices no longer do; the loops of large ones do for `alpha`).
+
+## Small signal of the analog operators in OSDI
+
+The host solves G + j w C. What has another small signal gets equations of its own, or a warning (VA0907,
+group `osdi-ac`); the executable and the contract library have all of them exactly.
+
+| Operator | In an OSDI library | ac |
+|---|---|---|
+| `ddt`, `idt`, `laplace_*` with coefficients from the card | charges and nets (src/ir/osdi_nets.cpp) | exact |
+| `laplace_*` with coefficients of the run | the operator, coefficients of the first point | static gain, VA0907 |
+| `absdelay` | the operator with its history; `--osdi-absdelay=pade[:n]`: an all-pass of order n in nets, in transients too | undelayed, VA0907; with Pade 0.6 % off at w td = 4 (n = 4) |
+| `zi_*` | the operator | gain at z = 1, VA0907 |
+| `idtmod` | the operator (a net would hold the unwrapped integral, against which the simulator's relative tolerance is worthless) | 0, VA0907 |
+| `ac_stim` | 0 | 0, VA0907 |
+
+A filter of order d takes d nets when it is strictly proper, else max(orders) + 1. A library for a testbench
+(`--testbench-device`) keeps the source's unknowns and the operators. Checked: unittests/test_osdi.cpp solves
+the matrices, tools/osdi_ac.py runs ngspice, tests/run/ac_closed_forms.va the other routes, all against closed forms.

@@ -321,6 +321,7 @@ std::unique_ptr<Half> elaborateHalf(Compilation& c, DiagSink& sink) {
   h->ro.top = md.top;
   h->ro.plusargs = c.options.plusargs;
   h->ro.elaborateOnly = true;
+  h->ro.verify = c.options.passes.verifyEach;
   std::error_code ec;
   fs::path p = fs::absolute(c.options.inputs[0], ec);
   if (!ec) h->ro.sourceDir = p.parent_path().string();

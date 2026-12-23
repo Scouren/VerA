@@ -9,6 +9,7 @@ statement by statement in four-state arithmetic. The designs aim at where the tw
 x and z from memories, selects out of range and divisions; registers without a reset;
 parts of vectors written by several blocks; loops, `casez`, signed arithmetic; test benches
 that look every cycle, sometimes or only at the end, and that write into the design.
+The compiler checks its own tables on the way (--verify-each).
 Every design also runs without the static schedule (VAMSC_DIG_PLAN=0: the event queue alone).
 
 --kind blocks takes them from tools/digital_rtl.py: different blocks side by side, memories, wide buses, clocks
@@ -309,7 +310,7 @@ def one(job):
         src = __import__(f"digital_{job[4]}").source(seed)
     else:
         src = Gen(seed).source()
-    with tempfile.TemporaryDirectory(dir=keep and None) as t:
+    with tempfile.TemporaryDirectory() as t:
         v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
         open(v, "w").write(src)
 
@@ -319,7 +320,7 @@ def one(job):
                 return p.returncode, p.stdout, p.stderr
             except subprocess.TimeoutExpired:
                 return 124, "", "timeout"
-        a = run([vamsc, "-w", "--run", "d.v"])
+        a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
         if a[0] == 1:
             return seed, "refused", a[2]
 
@@ -335,7 +336,7 @@ def one(job):
             return seed, "DIFFERS", differs(("event queue", "schedule"), plain, a)
         if not programs:
             return seed, "same", ""
-        c = run([vamsc, "-w", "--emit=exe", "-o", exe, "d.v"])
+        c = run([vamsc, "-w", "--verify-each", "--emit=exe", "-o", exe, "d.v"])
         note = next((l.split(":", 1)[1] for l in c[2].splitlines() if "digital components" in l), "")
         if c[0]:
             return seed, "build", c[2][-800:]
@@ -377,9 +378,9 @@ def modelled(job):
 
         def run(cmd, **env):
             return subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=t, env={**os.environ, **env})
-        sides = [("--run", [vamsc, "-w", "--run", "d.v"], {}), ("event queue", [vamsc, "-w", "--run", "d.v"], {"VAMSC_DIG_PLAN": "0"})]
+        sides = [("--run", [vamsc, "-w", "--verify-each", "--run", "d.v"], {}), ("event queue", [vamsc, "-w", "--run", "d.v"], {"VAMSC_DIG_PLAN": "0"})]
         if programs:
-            sides += [("build", [vamsc, "-w", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VAMSC_DIG_THREADS": "2"})]
+            sides += [("build", [vamsc, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VAMSC_DIG_THREADS": "2"})]
         for name, cmd, env in sides:
             p = run(cmd, **(env or {}))
             why = p.stderr[:400] if p.returncode else "" if env is None else judge(p.stdout)

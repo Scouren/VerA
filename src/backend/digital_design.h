@@ -499,6 +499,10 @@ struct Shape {
   }
 };
 
+// The components as the emitters take them (digital_verify.cpp; --verify-each): what each reads is
+// its own, settled or outside; the lanes of a kind differ in ids and constants only. Empty: all well.
+std::string verifyComponents(const Design& d, const std::vector<const std::vector<Shape*>*>& kinds);
+
 struct Uniforms {   // of all components
   std::vector<std::array<uint32_t, 5>> list;   // slot, object, width, net, word
   uint32_t of(uint32_t slot, uint32_t obj, uint32_t width, bool net) {   // the first of its words

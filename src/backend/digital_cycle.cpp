@@ -2242,6 +2242,14 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
     }
   }
+  if (x.opt.verify && none.empty()) {
+    std::vector<const std::vector<Shape*>*> all;
+    for (const std::vector<Shape*>& lanes : kinds) all.push_back(&lanes);
+    if (const std::string why = verifyComponents(*design, all); !why.empty()) {
+      std::fprintf(stderr, "vamsc: internal error: digital components: %s\n", why.c_str());
+      std::abort();
+    }
+  }
   std::map<std::string, uint32_t> reasons;
   for (auto& [process, why] : refused) ++reasons[why];
   auto tell = [&] {

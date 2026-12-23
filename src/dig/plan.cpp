@@ -1298,6 +1298,7 @@ void Kernel::buildPlan() {
       std::fprintf(stderr, "vamsc: internal error: digital plan: an assignment's function is not evaluated with the logic\n");
       std::abort();
     }
+  if (verifier) verifier(*this);
 }
 
 }  // namespace vams::dig

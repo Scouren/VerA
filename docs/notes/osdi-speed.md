@@ -37,6 +37,22 @@ abi-osdi.md, the math library in mathlib.md.
 * **eval_noise** (the probes of the noise generators, never part of an iteration) has no tangents and only the
   contributions a generator reaches; above `kLongModel` it is compiled without optimisation.
 
+* **One pass for flows read back.** A flow probe (`I(d,s)` for an op-var) reads the running sum of the pass when
+  every contribution to its branch comes before it and no loop has both (`findLateProbes`). Otherwise the body
+  runs again until the value has settled. PSP103 went from 1.84 to 1.00 us.
+* **ddx for observers.** A `ddx` whose value only op-vars and system tasks see stays a call
+  (`keepObservedDdx`, src/ir/autodiff.cpp) and takes the tangent the Jacobian has made. Expanded, it is a second
+  derivative chain through the model. BSIM-CMG went from 2.32 to 1.54 us.
+
+## Tried, and not kept
+
+* Eight tangent lanes (above).
+* Scalar math functions in the module with `preserve_allcc`, so that live tangents stay in registers across a
+  call: a quarter less stack traffic in BSIM-BULK, but gm_ir.cpp's `pow` and `log` have no branches and execute up
+  to twice the instructions of the library's. 5 to 13 % slower on most models. Worth another try with the library's
+  own bodies.
+* The SLP vectoriser on compact kernels: no model faster, up to 40 % of the compile time.
+
 ## Measuring
 
 | Switch | Effect |

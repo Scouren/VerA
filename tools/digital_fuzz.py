@@ -17,6 +17,8 @@ that the design divides itself.
 --kind benches: small designs under benches of several processes (tools/digital_benches.py), full of races that
 the program must take in the order of --run.
 
+--kind functions: functions, tasks and loops (tools/digital_functions.py).
+
 VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
 a program of its own, src/backend/digital_flow.cpp), 3 such programs with their four-state version alone,
 4 cut into parts however small.
@@ -300,6 +302,9 @@ def one(job):
     elif job[4:] == ("benches",):
         import digital_benches
         src = digital_benches.source(seed)
+    elif job[4:] == ("functions",):
+        import digital_functions
+        src = digital_functions.source(seed)
     else:
         src = Gen(seed).source()
     with tempfile.TemporaryDirectory(dir=keep and None) as t:
@@ -390,7 +395,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
@@ -401,7 +406,7 @@ def main():
         jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
         if a.kind != "designs":
             jobs = [j + (a.kind,) for j in jobs]
-        for seed, verdict, text in ex.map(one if a.kind in ("designs", "blocks", "benches") else modelled, jobs):
+        for seed, verdict, text in ex.map(one if a.kind in ("designs", "blocks", "benches", "functions") else modelled, jobs):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)

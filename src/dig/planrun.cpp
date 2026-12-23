@@ -24,11 +24,11 @@ void Kernel::startPlan() {
   r.serial.assign(targets, 0);
   hot.dirty = r.dirty.data();
   for (uint32_t u = 0; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && !plan.units[u].proc) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
+    if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
   r.ran.assign(plan.units.size(), 1);
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && plan.units[u].proc) r.ran[u] = 0, ++r.unran;
-  for (Plan::Mode m : plan.mode) r.unarmed += m != Plan::Mode::Thread;
+    if (plan.units[u].id != kNone32 && plan.units[u].proc && plan.units[u].id < plan.made) r.ran[u] = 0, ++r.unran;
+  for (uint32_t i = 0; i < plan.mode.size() && i < plan.made; ++i) r.unarmed += plan.mode[i] != Plan::Mode::Thread;
   r.last.assign(objects.size(), 0);
   for (uint32_t o = 0; o < objects.size(); ++o)
     for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)

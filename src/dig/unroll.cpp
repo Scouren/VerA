@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <map>
 
+#include "rewrite.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {
@@ -55,6 +56,24 @@ struct Unroller {
   Known env;
   std::vector<uint32_t> back;                  // per pc: the jump that comes back to it, or 0
   std::vector<std::vector<uint32_t>> writes;   // per pc: the variables it writes
+  Rewriter* edit = nullptr;                    // the values known take the place of the variables
+
+  // The statement as it is where `env` stands.
+  Instr now(Instr in) {
+    if (!edit) return in;
+    const std::function<uint32_t(uint32_t)> each = [&](uint32_t id) {
+      const elab::Expr e = k.exprs[id];
+      if (e.op == EOp::Const || !env.can(id)) return kNone32;
+      const uint32_t c1 = edit->constant(env.evalVec(id));
+      edit->k.exprs[c1].flags = e.flags, edit->k.exprs[c1].node = e.node;
+      return c1;
+    };
+    auto expr = [&](uint32_t e) { return edit->copy(e, each); };
+    if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot) in.b = expr(in.b);
+    if (in.op == SOp::Assign || in.op == SOp::AssignNB) in.a = edit->copyLval(in.a, [](uint32_t o) { return o; }, expr);
+    if (in.op == SOp::Case) in.a = expr(in.a);
+    return in;
+  }
 
   Unroller(const Kernel& kernel, const Code& code, Code& o) : k(kernel), c(code), out(o), env(kernel), back(code.ins.size(), 0), writes(code.ins.size()) {}
 
@@ -81,7 +100,7 @@ struct Unroller {
       for (auto& [s, t] : forward)
         if (t == pc) forget(s, pc);
       at[pc - from] = static_cast<uint32_t>(out.ins.size());
-      const Instr& in = c.ins[pc];
+      const Instr in = c.ins[pc];
       if (back[pc]) {   // a loop: [pc] is its test, [back] its jump back
         const uint32_t end = back[pc];
         int64_t left = -1;
@@ -112,7 +131,7 @@ struct Unroller {
         case SOp::JumpIfNot:
           if (in.a <= pc || in.a > to) return false;
           forward.emplace_back(pc, in.a);
-          out.ins.push_back(in);
+          out.ins.push_back(now(in));
           break;
         case SOp::Case: {
           if (in.c <= pc || in.c > to) return false;
@@ -123,23 +142,26 @@ struct Unroller {
             forward.emplace_back(pc, t);
           }
           cases.emplace_back(out.ins.size(), pc);
-          out.ins.push_back(in);
+          out.ins.push_back(now(in));
           break;
         }
         case SOp::Assign: {
-          const LVal& l = k.lvals[in.a];
+          const LVal l = k.lvals[in.a];
           bool known = l.op == LOp::Whole && !l.isReal && l.obj != kNone32 && l.index == kNone32 && !k.objects[k.rep(l.obj)].isAuto && env.can(in.b);
           LogicVec v;
           if (known) v = lv::resize(env.evalVec(in.b), l.width, false);
+          const Instr mine = now(in);
           for (uint32_t o : writes[pc]) env.vars.erase(o);
           if (known) env.vars[k.rep(l.obj)] = std::move(v);
-          out.ins.push_back(in);
+          out.ins.push_back(mine);
           break;
         }
-        default:
+        default: {
+          const Instr mine = now(in);
           for (uint32_t o : writes[pc]) env.vars.erase(o);
-          out.ins.push_back(in);
+          out.ins.push_back(mine);
           break;
+        }
       }
       ++pc;
     }
@@ -167,9 +189,10 @@ struct Unroller {
 
 }  // namespace
 
-bool unrollLoops(const Kernel& k, const Code& c, Code& out) {
+bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit) {
   out = Code();
   Unroller u(k, c, out);
+  u.edit = edit;
   const uint32_t last = static_cast<uint32_t>(c.ins.size()) - 1;   // `always @(...) body`: 0 waits, the last jumps back to it
   for (uint32_t pc = 1; pc < last; ++pc) {
     const Instr& in = c.ins[pc];

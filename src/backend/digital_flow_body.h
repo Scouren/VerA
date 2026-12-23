@@ -181,6 +181,7 @@ struct FlowBody {
   std::vector<uint8_t> wrote, late;      // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
   bool inView = false;                   // a view is being made
+  bool checked = false;                  // fast, but the registers may have unknown bits: they are looked at
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
   struct Site {   // a write of a memory word, done at the end of the cycle: cells of this function, or of the state
@@ -273,6 +274,7 @@ struct FlowBody {
   }
   V loadReg(uint32_t r) {
     reads.regs.insert(r);
+    if (checked) return V{loadCell(cur[r], regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB[r], regs[r].w))};
     return V{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
   }
   V external(uint32_t o, uint32_t elem) {

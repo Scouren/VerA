@@ -24,6 +24,7 @@
 #include <map>
 
 #include "vams/dig/canon.h"
+#include "rewrite.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {
@@ -376,7 +377,8 @@ struct Planner {
       });
     }
     if (latch)
-      for (size_t i = 0; i < n; ++i) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
+      for (size_t i = 0; i < n; ++i)
+        if (obj == kNone32 || own[i] == obj) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
     return true;
   }
   // A body that runs to its end whatever happens: no timing control, no task call.
@@ -551,9 +553,95 @@ struct Planner {
     for (uint32_t o : objs) read[k.rep(o)] = 1;
   }
 
+  // Calls and loops written out (rewrite.h).
+  void rewrite() {
+    p.made = static_cast<uint32_t>(k.processes.size()), p.madeObjects = static_cast<uint32_t>(k.objects.size());
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins)
+        if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit)) return;   // a dump shows the variables of functions
+    Rewriter w(k);
+    w.closed = [&](const Code& c, uint32_t result) {
+      Code f;
+      Body b;
+      bool latch = false;
+      known.resize(k.exprs.size(), -1);
+      if (!unrollLoops(k, c, f) || !body(f, b)) return false;
+      if (result == kNone32) return writesFirst(f, b);
+      return std::any_of(b.writes.begin(), b.writes.end(), [&](const Write& x) { return x.to.obj == result; }) && writesFirst(f, b, result, &latch) && !latch;
+    };
+    const bool routines = w.look();
+    for (uint32_t i = 0; i < p.made; ++i) {
+      if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
+      const uint32_t at = k.processes[i].first;
+      Code c = k.codes[at];
+      if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
+      bool some = false;
+      if (routines && !w.inlineCalls(c, some)) c = k.codes[at], some = false;
+      bool jumps = false;
+      for (uint32_t pc = 1; pc < c.ins.size(); ++pc) jumps = jumps || c.ins[pc].op == SOp::WaitEvent || c.ins[pc].op == SOp::Delay || c.ins[pc].op == SOp::WaitCond;
+      if (jumps) continue;   // a thread, whatever is written out
+      if (Rewriter::loops(c))
+        if (Code e = c; w.expand(e)) c = std::move(e), some = true;
+      if (some) k.codes[at] = std::move(c);
+    }
+    const size_t assigns = routines ? k.assigns.size() : 0;
+    for (uint32_t i = 0; i < assigns; ++i) {
+      const uint32_t old = k.assigns[i].expr, scope = k.assigns[i].scope, node = k.assigns[i].node, width = k.exprs[old].width;
+      if (k.assigns[i].collapsed || k.exprs[old].isReal() || width > kWidest || !w.hasCall(old) || !w.callsGood(old) || w.looksOutside(old)) continue;
+      std::vector<uint32_t> objs;
+      k.collectReads(old, objs);
+      for (uint32_t& o : objs) o = k.rep(o);
+      std::sort(objs.begin(), objs.end());
+      objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+      if (objs.empty()) continue;
+      const uint32_t made = w.object(k.rep(k.drivers[k.assigns[i].drivers.empty() ? 0 : k.assigns[i].drivers[0]].obj), width);
+      k.assigns[i].expr = w.read(made, k.exprs[old].flags, node);
+      known.resize(k.exprs.size(), -1);
+      if (!assignOk(i)) {
+        k.assigns[i].expr = old;
+        continue;
+      }
+      Code c;
+      EventControl ec;
+      for (uint32_t o : objs) ec.items.push_back(EventItem{w.read(o, 0, node), 4}), ec.deps.push_back({o});
+      Instr wait, back;
+      wait.op = SOp::WaitEvent, wait.a = static_cast<uint32_t>(k.eventControls.size()), wait.scope = scope, wait.node = node;
+      back.op = SOp::Jump, back.scope = scope, back.node = node;
+      c.ins.push_back(wait);
+      const uint32_t value = w.written(old, c, scope);
+      c.ins.push_back(w.assign(made, value, scope, node));
+      c.ins.push_back(back);
+      bool some = false;
+      Body b;
+      Code f;
+      const bool good = w.inlineCalls(c, some) && (!Rewriter::loops(c) || w.expand(c));
+      known.resize(k.exprs.size(), -1);
+      if (!good || !unrollLoops(k, c, f) || !body(f, b) || !writesFirst(f, b)) {
+        k.assigns[i].expr = old;
+        continue;
+      }
+      k.eventControls.push_back(std::move(ec));
+      k.codes.push_back(std::move(c));
+      k.processes.emplace_back(static_cast<uint32_t>(k.codes.size() - 1), scope);
+      k.processIsAlways.resize(k.processes.size(), 0);
+      k.processIsAlways.back() = 1;
+      k.watchers.resize(k.objects.size());
+      k.watch(made, Watch{Watch::Assign, i});
+    }
+    if (routines) w.dropUnused();
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')   // what became of the processes
+      for (uint32_t i = 0; i < k.processes.size(); ++i) {
+        std::fprintf(stderr, "vamsc digital: process %u%s:", i, i >= p.made ? " (made)" : "");
+        for (const Instr& in : k.codes[k.processes[i].first].ins) std::fprintf(stderr, " %d(%u,%u)", static_cast<int>(in.op), in.a, in.b);
+        std::fputc('\n', stderr);
+      }
+  }
+
   void build() {
     p = Plan();
     if (!possible()) return;
+    k.watchers.resize(k.objects.size());
+    rewrite();
     const uint32_t nObj = static_cast<uint32_t>(k.objects.size()), nProc = static_cast<uint32_t>(k.processes.size());
     k.watchers.resize(nObj);
     lowerGates();
@@ -1105,6 +1193,13 @@ struct Planner {
 
 }  // namespace
 
-void Kernel::buildPlan() { Planner(*this).build(); }
+void Kernel::buildPlan() {
+  Planner(*this).build();
+  for (uint32_t i = plan.made; i < plan.mode.size(); ++i)
+    if (plan.mode[i] != Plan::Mode::Sweep) {
+      std::fprintf(stderr, "vamsc: internal error: digital plan: an assignment's function is not evaluated with the logic\n");
+      std::abort();
+    }
+}
 
 }  // namespace vams::dig

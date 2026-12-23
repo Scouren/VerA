@@ -44,6 +44,8 @@ struct Rows {
 
 struct Plan {
   bool on = false;   // false: every table is empty and the kernel runs threads and events only
+  uint32_t made = 0xFFFFFFFFu;   // processes from this one on are the plan's own (src/dig/rewrite.h): logic that is evaluated at time 0, as an assignment is
+  uint32_t madeObjects = 0xFFFFFFFFu;   // ... and variables: in a clocked process nothing of them is left when it ends
 
   // ---- the sweep ----
   // Unit = a continuous assignment, or an `always` block that computes combinational values.
@@ -114,6 +116,8 @@ struct Code;
 // The body with its loops of constant length written out: forward jumps only. False: it has
 // a loop whose length the text does not give (or too long a one). A body without loops is
 // copied. (unroll.cpp)
-bool unrollLoops(const Kernel& k, const Code& c, Code& out);
+// `edit`: with the values of the loop variables in place of them (src/dig/rewrite.h).
+struct Rewriter;
+bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit = nullptr);
 
 }  // namespace vams::dig

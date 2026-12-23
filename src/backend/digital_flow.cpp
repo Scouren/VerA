@@ -21,8 +21,10 @@
 // `edges` says which groups they wake, and those run next, as in the event queue: with the
 // logic settled, all on the same state.
 //
-// `tick` chooses between the two versions of the code: the fast one while no register has an
-// unknown bit; when it gives up, the slow one does that cycle, and more of them each time.
+// Of the two versions of the code the fast one runs while no register has an unknown bit; when it
+// gives up, the slow one does that cycle. In a component of one part `tick` chooses, and stays with the
+// slow one longer each time. Of several parts each has its own choice (`dimAt`): the slow version as
+// long as something it reads or writes is unknown, so an x that never goes away costs its readers alone.
 #include <cmath>
 
 #include "digital_flow_body.h"
@@ -43,6 +45,7 @@ struct Part {
   uint32_t from = 0, to = 0;          // its registers' bytes
   uint32_t place = 0;                 // its turn: a bit of the marks
   std::vector<uint32_t> shadows;      // registers whose new value waits: somebody after it reads them ...
+  uint32_t wordAt = 0;                // (of single bits) all of them, as they were
   uint32_t shadowAt = 0;              // ... here, at the same distances as at `from`
   std::set<uint32_t> late;            // memories that somebody after it reads
   struct Log {                        // a write of a word of one of these, until all parts have run
@@ -272,8 +275,39 @@ struct Flow : FlowBody {
       else may = may && n > 10;
       if (may && steady(u)) chosen.push_back(u), weight[u] = 1;
     }
-    std::vector<Part> logic;
+    // Single bits that hang on registers alone come first, together by the clocks of those: 64 of
+    // them are a word, and most of the time it is what it was (logicFunction).
+    std::map<uint32_t, uint32_t> writer;   // variable -> the groups that write it
+    for (auto& [pi, g] : c.procs)
+      for (const Instr& in : d.codeOf(pi).ins)
+        if (in.op == SOp::AssignNB || in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << g; });
+    const std::set<uint32_t> kept(chosen.begin(), chosen.end());
+    std::map<uint32_t, std::vector<uint32_t>> bits;   // by those groups
     for (uint32_t u : chosen) {
+      if (k.assigns[k.plan.units[u].id].drivers.size() != 1 || k.drivers[k.assigns[k.plan.units[u].id].drivers[0]].width != 1) continue;
+      uint32_t from = 0;
+      bool alone = true;
+      std::set<uint32_t> seen;
+      auto look = [&](uint32_t v, auto&& self) -> void {
+        if (!seen.insert(v).second) return;
+        alone = alone && !k.plan.units[v].proc && (v == u || !kept.count(v));
+        if (!alone) return;
+        eachRead(k, k.assigns[k.plan.units[v].id].expr, [&](uint32_t o, uint32_t) { from |= writer.count(o) ? writer[o] : 0; }, [](const Expr&) {});
+        demand(k.assigns[k.plan.units[v].id].expr, [&](uint32_t w, uint32_t, uint32_t) { self(w, self); });
+      };
+      look(u, look);
+      if (alone) bits[from].push_back(u);
+    }
+    std::vector<Part> logic;
+    std::set<uint32_t> packed;
+    for (auto& [from, us] : bits)
+      for (size_t i = 0; i < us.size(); ++i) {
+        if (us.size() < 4) break;
+        if (i % 64 == 0) logic.emplace_back(), logic.back().cost = 1u << 20;   // (nothing else joins it)
+        logic.back().units.push_back(us[i]), packed.insert(us[i]);
+      }
+    for (uint32_t u : chosen) {
+      if (packed.count(u)) continue;
       if (logic.empty() || logic.back().cost > 100) logic.emplace_back();
       logic.back().units.push_back(u);
       logic.back().cost += unitCost(u) + 1;
@@ -749,14 +783,14 @@ struct Flow : FlowBody {
             storeCell(loadCell(next[r], regs[r].w), shadowPtr(p, r, false), regs[r].w);
             if (slow) storeCell(loadCell(nextB[r], regs[r].w), shadowPtr(p, r, true), regs[r].w);
           }
-          LLVMValueRef w = bytePtr(st, pendAt + 8 * uint64_t(p.place / 64));
-          store(Or(load(x.i64, w), x.ci64(uint64_t(1) << p.place % 64)), w);
+          putBit(pendAt, p, num(1, 1));
+          if (slow) putBit(murkyAt, p, num(1, 1));
         });
       }
       if (p.guarded) {
-        LLVMValueRef w = bytePtr(st, openAt + 8 * uint64_t(p.place / 64)), bit = x.ci64(uint64_t(1) << p.place % 64);
-        store(Or(And(load(x.i64, w), LLVMConstNot(bit)), sel(load(x.i1, opened), bit, x.ci64(0))), w);
+        putBit(openAt, p, load(x.i1, opened));
       }
+      if (slow) settleDim(p);
       markChanges();
     }
     LLVMBuildRet(B(), num(1, 1));
@@ -766,7 +800,34 @@ struct Flow : FlowBody {
   LLVMValueRef shadowPtr(const Part& p, uint32_t r, bool plane) { return bytePtr(st, p.shadowAt + (regs[r].at - p.from) + (plane ? span(p) : 0)); }
   static uint32_t span(const Part& p) { return (p.to - p.from + 63) / 64 * 64; }
   Site siteOfLog(const Part::Log& l) { return Site{l.mem, bytePtr(st, l.on), bytePtr(st, l.at), bytePtr(st, l.a), bytePtr(st, l.b), l.bits ? bytePtr(st, l.bits) : nullptr}; }
-  uint32_t pendAt = 0, openAt = 0;           // a bit per part: its new values wait; it has come to its guard
+  // A bit per part: its new values wait (they may have unknown bits); it has come to its guard; it
+  // must run in its slow version.
+  uint32_t pendAt = 0, murkyAt = 0, openAt = 0, dimAt = 0;
+  LLVMValueRef bitWord(uint32_t base, const Part& p) { return bytePtr(st, base + 8 * uint64_t(p.place / 64)); }
+  void putBit(uint32_t base, const Part& p, LLVMValueRef on) {
+    LLVMValueRef w = bitWord(base, p), bit = x.ci64(uint64_t(1) << p.place % 64);
+    store(Or(And(load(x.i64, w), LLVMConstNot(bit)), sel(on, bit, x.ci64(0))), w);
+  }
+  // At the end of a slow version: whether the next run has to be one, too.
+  void settleDim(const Part& p) {
+    LLVMValueRef some = nullptr;
+    auto plane = [&](LLVMValueRef at1, uint32_t w) {
+      LLVMValueRef b = loadCell(at1, w);
+      b = w > 64 ? LLVMBuildZExt(B(), nonzero(b), x.i64, "") : LLVMTypeOf(b) == x.i64 ? b : LLVMBuildZExt(B(), b, x.i64, "");
+      some = Or(some, b);
+    };
+    std::set<uint32_t> mine(p.reads.regs.begin(), p.reads.regs.end());
+    mine.insert(p.regs.begin(), p.regs.end());
+    for (uint32_t r : mine) plane(curB[r], regs[r].w);
+    for (uint32_t r : p.shadows) plane(nextB[r], regs[r].w);
+    auto wire = [&](uint32_t u) {
+      const ContAssign& a = k.assigns[k.plan.units[u].id];
+      for (size_t i = 0; i < a.drivers.size(); ++i) plane(bytePtr(st, wires.at(u)[i] + wirePlanes), k.drivers[a.drivers[i]].width);
+    };
+    for (uint32_t u : p.reads.wires) wire(u);
+    for (uint32_t u : p.units) wire(u);
+    putBit(dimAt, p, some ? nonzero(some) : num(1, 0));
+  }
   LLVMValueRef opened = nullptr;             // an i1 cell
   template <class Fn>
   void when(LLVMValueRef cond1, Fn&& then1) {
@@ -778,7 +839,7 @@ struct Flow : FlowBody {
     to(done);
   }
   // What changed, by who reads it: one word (not 0: something did) for all registers with the same readers.
-  std::map<Readers, LLVMValueRef> accs;
+  std::map<Readers, LLVMValueRef> accs, dims;   // dims: ... and has an unknown bit now
   LLVMBasicBlockRef top = nullptr;           // where the function's code begins: what is written there is written every time
   void changes1(uint32_t r, V v, LLVMValueRef was, LLVMValueRef wasB) {
     if (regReaders[r].empty()) return;
@@ -794,11 +855,17 @@ struct Flow : FlowBody {
       diff = v.w > 64 ? LLVMBuildZExt(B(), nonzero(diff), x.i64, "") : wide64(diff);
     }
     store(Or(load(x.i64, acc), diff), acc);
+    if (wasB && v.b) dim(regReaders[r], LLVMBuildZExt(B(), nonzero(v.b), x.i64, ""));
+  }
+  void dim(const Readers& who, LLVMValueRef some) {
+    LLVMValueRef& acc = dims[who];
+    if (!acc) acc = cell(x.i64, x.ci64(0));
+    store(Or(load(x.i64, acc), some), acc);
   }
   void markChanges() {
     std::map<uint32_t, LLVMValueRef> words, open1;
     for (auto& [who, acc] : accs) {
-      LLVMValueRef some = nonzero(load(x.i64, acc));
+      LLVMValueRef some = LLVMIsConstant(acc) ? num(1, 1) : nonzero(load(x.i64, acc));
       for (uint32_t w = 0; w < std::max(who.always.size(), who.open.size()); ++w) {
         const uint64_t a = w < who.always.size() ? who.always[w] : 0, o = w < who.open.size() ? who.open[w] : 0;
         LLVMValueRef m = x.ci64(a);
@@ -810,7 +877,13 @@ struct Flow : FlowBody {
       }
     }
     for (auto& [w, v] : words) store(Or(load(x.i64, actPtr(w)), v), actPtr(w));
-    accs.clear();
+    for (auto& [who, acc] : dims)
+      when(nonzero(load(x.i64, acc)), [&] {
+        for (const Bits* bits : {&who.always, &who.open})
+          for (uint32_t w = 0; w < bits->size(); ++w)
+            if (LLVMValueRef q = bytePtr(st, dimAt + 8 * uint64_t(w)); (*bits)[w]) store(Or(load(x.i64, q), x.ci64((*bits)[w])), q);
+      });
+    accs.clear(), dims.clear();
   }
   // The values of part p that wait go to their registers and memories.
   LLVMValueRef commitFunction(Part& p, uint32_t number, bool isSlow) {
@@ -834,6 +907,7 @@ struct Flow : FlowBody {
         mark(memReaders[l.mem]);
       });
     }
+    if (slow) putBit(murkyAt, p, num(1, 0));
     markChanges();
     LLVMBuildRetVoid(B());
     LLVMValueRef f = end();
@@ -865,10 +939,20 @@ struct Flow : FlowBody {
     places();
     bail = cell(x.i1, num(1, 0));
     accs.clear();
-    for (uint32_t u : p.units) {
+    const bool bits = p.cost >= 1u << 20;   // findShared: single bits
+    if (bits && !p.wordAt) p.wordAt = more(8, 8);
+    LLVMValueRef word = nullptr;
+    for (uint32_t at1 = 0; at1 < p.units.size(); ++at1) {
+      const uint32_t u = p.units[at1];
       const ContAssign& a = k.assigns[k.plan.units[u].id];
       unit(u);
       LLVMValueRef changed = nullptr;
+      if (bits) {
+        const V v = netBits(k.rep(k.drivers[a.drivers[0]].obj), k.drivers[a.drivers[0]].elem, k.drivers[a.drivers[0]].lo, 1);
+        if (v.u && !zero(v.u)) throw Refuse{"shared logic with an unknown value"};
+        word = Or(word, up(LLVMBuildZExt(B(), v.a, x.i64, ""), at1));
+        if (!slow) continue;
+      }
       for (size_t i = 0; i < a.drivers.size(); ++i) {
         const Driver& r = k.drivers[a.drivers[i]];
         for (const Seg& s : nets[Ref{k.rep(r.obj), r.elem}]) {
@@ -882,6 +966,7 @@ struct Flow : FlowBody {
           LLVMValueRef b = s.v.b ? s.v.b : num(r.width, 0);
           changed = Or(changed, cmp(LLVMIntNE, loadCell(q, r.width), b));
           storeCell(b, q, r.width);
+          if (!isTrial) dim(wireReaders[u], LLVMBuildZExt(B(), nonzero(b), x.i64, ""));
         }
       }
       if (isTrial || !changed) continue;
@@ -889,9 +974,25 @@ struct Flow : FlowBody {
       if (!acc) acc = cell(x.i64, x.ci64(0));
       store(Or(load(x.i64, acc), LLVMBuildZExt(B(), changed, x.i64, "")), acc);
     }
+    if (bits) {
+      LLVMValueRef was = load(x.i64, bytePtr(st, p.wordAt)), diff = Xor(was, word);
+      if (slow) store(word, bytePtr(st, p.wordAt));
+      else
+        when(nonzero(diff), [&] {
+          store(word, bytePtr(st, p.wordAt));
+          for (size_t i = 0; i < p.units.size(); ++i)
+            when(LLVMBuildTrunc(B(), down(diff, static_cast<uint32_t>(i)), x.i1, ""), [&] {
+              storeCell(LLVMBuildTrunc(B(), down(word, static_cast<uint32_t>(i)), x.i1, ""), bytePtr(st, all.at(p.units[i])[0]), 1);
+              if (isTrial) return;
+              accs[wireReaders[p.units[i]]] = x.ci64(1);
+              markChanges();
+            });
+        });
+    }
     wires = all;
     for (uint32_t u : reads.wires)
       if (std::none_of(parts.begin(), parts.begin() + number, [&](const Part& q) { return std::find(q.units.begin(), q.units.end(), u) != q.units.end(); })) throw Refuse{"shared logic in a loop"};
+    if (slow && !isTrial) settleDim(p);
     markChanges();
     LLVMBuildRet(B(), num(1, 1));
     return finish(p);
@@ -917,7 +1018,7 @@ struct Flow : FlowBody {
       if (!p.shadows.empty()) LLVMBuildMemSet(B(), bytePtr(st, p.shadowAt + span(p)), LLVMConstInt(x.i8, 0, 0), x.ci64(span(p)), 64);
     std::vector<uint64_t> all(actWords(), 0);
     for (const Part& p : parts) all[p.place / 64] |= uint64_t(1) << p.place % 64;
-    for (uint32_t w = 0; w < actWords(); ++w) store(x.ci64(all[w]), actPtr(w)), store(x.ci64(0), bytePtr(st, pendAt + 8 * uint64_t(w))), store(x.ci64(all[w]), bytePtr(st, openAt + 8 * uint64_t(w)));
+    for (uint32_t w = 0; w < actWords(); ++w) store(x.ci64(all[w]), actPtr(w)), store(x.ci64(0), bytePtr(st, pendAt + 8 * uint64_t(w))), store(x.ci64(all[w]), bytePtr(st, openAt + 8 * uint64_t(w))), store(x.ci64(all[w]), bytePtr(st, dimAt + 8 * uint64_t(w))), store(x.ci64(0), bytePtr(st, murkyAt + 8 * uint64_t(w)));
     LLVMBuildRetVoid(B());
     LLVMValueRef f = end();
     x.attr(f, LLVMAttributeFunctionIndex, "noinline"), x.attr(f, LLVMAttributeFunctionIndex, "cold");
@@ -930,8 +1031,7 @@ struct Flow : FlowBody {
       if (LLVMValueRef f = of(p)) fs[p.place] = f;
     return x.privateConstant(LLVMConstArray2(x.ptr, fs.data(), fs.size()), (name + suffix).c_str());
   }
-  // One cycle of the groups `fired`, by the fast versions unless `slowly`; true: a slow one ran, and
-  // may have left something unknown.
+  // One cycle of the groups `fired`.
   LLVMValueRef stepFunction() {
     LLVMValueRef fast = tableOf("_fast", [](const Part& p) { return p.fast; }), other = tableOf("_slow", [](const Part& p) { return p.slow; });
     LLVMValueRef commits = tableOf("_commit", [](const Part& p) { return p.commit[0]; }), commitsSlow = tableOf("_commit_slow", [](const Part& p) { return p.commit[1]; });
@@ -939,19 +1039,20 @@ struct Flow : FlowBody {
     std::vector<uint32_t> groups;
     for (const Part& p : parts)
       if (p.group != kNone32 && std::find(groups.begin(), groups.end(), p.group) == groups.end()) groups.push_back(p.group);
-    begin(name + "_step", x.i1, {x.i32, x.i1});
-    LLVMValueRef fired = LLVMGetParam(fn, 2), table = cell(x.ptr, nullptr), slowly = cell(x.i1, nullptr);
-    store(LLVMGetParam(fn, 3), slowly);
-    store(sel(LLVMGetParam(fn, 3), other, fast), table);
+    begin(name + "_step", x.voidTy, {x.i32});
+    LLVMValueRef fired = LLVMGetParam(fn, 2);
     LLVMTypeRef partTy = LLVMFunctionType(x.i1, std::array<LLVMTypeRef, 2>{x.ptr, x.ptr}.data(), 2, 0), commitTy = LLVMFunctionType(x.voidTy, std::array<LLVMTypeRef, 2>{x.ptr, x.ptr}.data(), 2, 0);
     auto entry = [&](LLVMValueRef t, LLVMValueRef i) { return load(x.ptr, LLVMBuildInBoundsGEP2(B(), x.ptr, t, &i, 1, "")); };
+    // Whether bit i of the words at `base` is set.
+    auto bitOf = [&](uint32_t base, LLVMValueRef i) {
+      LLVMValueRef w = down(i, 6), word = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, bytePtr(st, base), &w, 1, ""));
+      return LLVMBuildTrunc(B(), LLVMBuildLShr(B(), word, And(i, x.ci64(63)), ""), x.i1, "");
+    };
     auto run1 = [&](LLVMValueRef i) {
-      LLVMValueRef args[] = {st, uni}, ok = LLVMBuildCall2(B(), partTy, entry(load(x.ptr, table), i), args, 2, "");
+      LLVMValueRef args[] = {st, uni}, by = test == '3' ? other : sel(bitOf(dimAt, i), other, fast), ok = LLVMBuildCall2(B(), partTy, entry(by, i), args, 2, "");
       LLVMBasicBlockRef stop = block("stop"), done = block("done");
-      LLVMValueRef br = LLVMBuildCondBr(B(), ok, done, stop);
-      (void)br;
-      to(stop);   // it, and those after it
-      store(other, table), store(num(1, 1), slowly);
+      LLVMBuildCondBr(B(), ok, done, stop);
+      to(stop);
       LLVMBuildCall2(B(), partTy, entry(other, i), args, 2, "");
       LLVMBuildBr(B(), done);
       to(done);
@@ -1021,34 +1122,14 @@ struct Flow : FlowBody {
       to(done);
     };
     each(actAt, true, run1);
-    if (some) {
-      LLVMValueRef t = sel(load(x.i1, slowly), commitsSlow, commits);
+    if (some)
       each(pendAt, false, [&](LLVMValueRef i) {
         LLVMValueRef args[] = {st, uni};
-        LLVMBuildCall2(B(), commitTy, entry(t, i), args, 2, "");
+        LLVMBuildCall2(B(), commitTy, entry(sel(bitOf(murkyAt, i), commitsSlow, commits), i), args, 2, "");
       });
-    }
-    LLVMBuildRet(B(), load(x.i1, slowly));
+    LLVMBuildRetVoid(B());
     LLVMValueRef f = end();
     x.attr(f, LLVMAttributeFunctionIndex, "noinline");
-    out.made.push_back(f);
-    return f;
-  }
-  // ... and `tick` of a component in parts.
-  LLVMValueRef tickOfParts(LLVMValueRef step) {
-    LLVMValueRef looked = nullptr;
-    begin(name + "_look", x.voidTy, {});
-    lookForUnknown();
-    LLVMBuildRetVoid(B());
-    looked = end();
-    x.attr(looked, LLVMAttributeFunctionIndex, "noinline"), x.attr(looked, LLVMAttributeFunctionIndex, "cold");
-    out.made.push_back(looked);
-    begin(name + "_tick", x.voidTy, {x.i32});
-    LLVMValueRef by = test == '3' ? num(1, 1) : cmp(LLVMIntNE, load(x.i64, bytePtr(st, kUnknown)), x.ci64(0));
-    LLVMValueRef slowly = call(step, {LLVMGetParam(fn, 2), by});
-    when(slowly, [&] { call(looked); });
-    LLVMBuildRetVoid(B());
-    LLVMValueRef f = end();
     out.made.push_back(f);
     return f;
   }
@@ -1284,8 +1365,10 @@ struct Flow : FlowBody {
     places();
     // While no register has an unknown bit: without their planes, unless one comes from elsewhere.
     LLVMBasicBlockRef quick = block("quick"), full1 = block("full"), good = block("good");
-    LLVMBuildCondBr(B(), cmp(LLVMIntEQ, load(x.i64, bytePtr(st, kUnknown)), x.ci64(0)), quick, full1);
+    if (split) LLVMBuildBr(B(), quick);   // (each value it loads says whether it is known)
+    else LLVMBuildCondBr(B(), cmp(LLVMIntEQ, load(x.i64, bytePtr(st, kUnknown)), x.ci64(0)), quick, full1);
     to(quick);
+    checked = split;
     slow = false;
     bail = cell(x.i1, num(1, 0));
     LLVMValueRef bad = nullptr;
@@ -1295,7 +1378,7 @@ struct Flow : FlowBody {
       bad = Or(bad, vs.back().u);
     }
     bad = Or(bad, load(x.i1, bail));
-    slow = true, bail = nullptr;
+    slow = true, checked = false, bail = nullptr;
     LLVMBuildCondBr(B(), bad, full1, good);
     to(good);
     for (size_t i = 0; i < mine.size(); ++i) {
@@ -1332,7 +1415,7 @@ struct Flow : FlowBody {
       if (isTrial) LLVMDeleteFunction(f), out.made.pop_back();
       return f;
     };
-    if (split) pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64);
+    if (split) pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64), murkyAt = more(8 * actWords(), 64);
     for (bool isTrial : {true, false}) {
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].slow = version(parts[i], i, true, isTrial);
@@ -1349,7 +1432,7 @@ struct Flow : FlowBody {
     } else {
       other = wrapSlow(other);
     }
-    LLVMValueRef tick = split ? tickOfParts(step) : tickFunction(fast, other), edges = clocks.empty() ? nullptr : edgesFunction(), wake = wakeFunction(undo);
+    LLVMValueRef tick = split ? step : tickFunction(fast, other), edges = clocks.empty() ? nullptr : edgesFunction(), wake = wakeFunction(undo);
     out.run = runFunction("", true, wake, tick, edges);
     out.single = clocks.empty() ? out.run : runFunction("_single", false, wake, tick, edges);
     out.window = windowFunction(wake, tick, edges);

@@ -1726,7 +1726,7 @@ void Kernel::start() {
     schedule(0, std::move(ev), 0);
   }
   for (uint32_t u = 0; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && !plan.units[u].proc) mark(u);
+    if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) mark(u);
   for (uint32_t i = 0; i < gates.size(); ++i) {
     gates[i].pending = true;
     Event ev;
@@ -1740,12 +1740,16 @@ void Kernel::start() {
   // (the order of the two is the simulator's, 11.4.1).
   struct Settle {
     Kernel& s;
-    void beginSlot(uint64_t t) { s.now = t; }
+    void beginSlot(uint64_t t) {
+      s.now = t;
+      s.statements = 0;
+      s.stepBudget = s.eventBudget;
+    }
     void execute(Event& ev) { s.execute(ev); }
     void endOfSlot() {}
   } settle{*this};
   if (settleFirst) sched.run(settle, 0);
-  for (uint32_t i = 0; i < processes.size(); ++i) {
+  for (uint32_t i = 0; i < processes.size() && i < plan.made; ++i) {
     auto [code, scope] = processes[i];
     if (plan.on && plan.mode[i] != Plan::Mode::Thread) {
       Event ev;

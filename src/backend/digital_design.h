@@ -257,7 +257,7 @@ struct Design {
     }
     // A blocking-assigned variable: a local one when several blocks use it (each writes it first) or nobody reads it later.
     for (uint32_t o = 0; o < n; ++o)
-      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] ? Class::Local : Class::State;
+      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects ? Class::Local : Class::State;
     for (uint32_t u = p.queuedUnits; u < p.units.size(); ++u) {
       if (p.units[u].id == kNone32) continue;
       if (p.units[u].proc) scanCode(codeOf(p.units[u].id));

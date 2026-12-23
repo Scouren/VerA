@@ -1,4 +1,5 @@
 #include "gate.h"
+#include "osdi_iterate.h"
 
 #include <atomic>
 #include <cmath>
@@ -11,6 +12,11 @@
 #include <map>
 #include <sstream>
 #include <unistd.h>
+#ifdef __linux__
+#include <csignal>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
+#endif
 
 #if __has_include(<valgrind/callgrind.h>)
 #include <valgrind/callgrind.h>
@@ -126,8 +132,69 @@ bool countRun(const std::string& workload, const std::string& file, std::string 
   return status == 0 || failed(workload, err);
 }
 
-// ---- LLVM IR ----------------------------------------------------------------------------------------
 using Counts = std::map<std::string, double>;
+
+// Instructions per OSDI iterate of the models in `from`: each library is built here, and a child that calls it is
+// single-stepped (ptrace) through a few iterates. Exact, whatever the instructions are; valgrind knows neither
+// AVX-512 nor every encoding of AVX that LLVM uses.
+constexpr int kIterates = 8;
+constexpr const char* kKinds[] = {"dc", "tran"};
+bool osdiCounts(const fs::path& from, Counts& counts, std::string& skipped) {
+#ifdef __linux__
+  const fs::path to = fs::temp_directory_path() / ("vamsc-gate-osdi-" + std::to_string(getpid()));
+  fs::create_directories(to);
+  bool ok = true;
+  for (const auto& entry : fs::directory_iterator(from)) {
+    const std::string stem = entry.path().stem().string(), library = (to / (stem + ".osdi")).string();
+    std::string out, err;
+    auto options = parseArgs(std::vector<std::string>{"--emit=osdi", "--target-cpu=x86-64-v3", "--no-cache", "-j1", "-w", "-I", VAMS_STDLIB_DIR, "-o", library, entry.path().string()});
+    if (!options || runCompiler(*options, out, err) != 0) {
+      ok = failed("osdi/" + stem, options ? err : options.error());
+      continue;
+    }
+    std::cout.flush();
+    const pid_t child = fork();
+    if (child == 0) {
+      if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) != 0) _exit(3);
+      std::string why;
+      raise(SIGUSR1), raise(SIGUSR1);   // what the marks themselves take
+      const bool done = osdiIterates(library, kIterates, [](const char*, const std::function<void()>& run) {
+        raise(SIGUSR1);
+        run();
+        raise(SIGUSR1);
+      }, why);
+      if (!done) std::cerr << "vamsc-bench: osdi/" << stem << ": " << why << "\n";
+      _exit(done ? 0 : 1);
+    }
+    int status = 0, marks = 0;
+    uint64_t steps[1 + std::size(kKinds)] = {};
+    while (waitpid(child, &status, 0) == child && WIFSTOPPED(status)) {
+      const int signal = WSTOPSIG(status);
+      if (signal == SIGUSR1) ++marks;
+      const bool counting = (marks & 1) != 0 && size_t(marks) / 2 < std::size(steps);
+      if (counting) ++steps[marks / 2];
+      if (ptrace(counting ? PTRACE_SINGLESTEP : PTRACE_CONT, child, nullptr, signal == SIGUSR1 || signal == SIGTRAP ? 0 : signal) != 0) break;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 3) {
+      skipped = "instructions per OSDI iterate (this process may not trace another)";
+      break;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || marks != 2 * int(std::size(steps))) {
+      ok = failed("osdi/" + stem, "the counted run failed");
+      continue;
+    }
+    for (size_t k = 0; k < std::size(kKinds); ++k) counts["osdi/" + stem + "/" + kKinds[k]] = double(steps[k + 1] - steps[0]) / kIterates;
+  }
+  std::error_code ignored;
+  fs::remove_all(to, ignored);
+  return ok;
+#else
+  skipped = "instructions per OSDI iterate (needs Linux's ptrace)";
+  return true;
+#endif
+}
+
+// ---- LLVM IR ----------------------------------------------------------------------------------------
 
 // Instructions per function of an IR dump: the lines of a body that are indented by two spaces.
 void countIr(const std::string& ir, const std::string& prefix, Counts& counts) {
@@ -198,6 +265,7 @@ bool processCounts(const std::string& self, Counts& counts, std::string& skipped
   }
   if (!instructions) skipped = "instructions (needs valgrind, and valgrind/callgrind.h when this program is built)";
   fs::path dir = fs::temp_directory_path() / ("vamsc-gate-" + std::to_string(getpid()));
+  fs::remove_all(dir);
   fs::create_directories(dir);
   const std::string log = (dir / "log").string();
   std::string command = "'" + self + "' --count";
@@ -288,13 +356,17 @@ int countWorkloads() {
 }
 
 int runGate(const GateOptions& o, const std::string& self) {
-  Counts process, ir;
+  Counts process, osdi, ir;
   unsigned llvm = 0, minor = 0, patch = 0;
   LLVMGetVersion(&llvm, &minor, &patch);
   std::string skipped;
-  bool ok = processCounts(self, process, skipped) && irCounts(o.dir, ir);
+  std::string untraced;
+  bool ok = processCounts(self, process, skipped);
+  ok = ok && osdiCounts(o.dir + "/ir", osdi, untraced) && irCounts(o.dir, ir);
+  if (!untraced.empty()) std::cout << "skipped: " << untraced << "\n";
   if (!skipped.empty()) std::cout << "skipped: " << skipped << "\n";
   ok &= judge(o, o.dir + "/counts-" + VAMS_BUILD_TYPE + "-" + kCompiler + ".txt", "instructions and allocations per stage", process);
+  ok &= judge(o, o.dir + "/osdi-" + VAMS_BUILD_TYPE + "-llvm" + std::to_string(llvm) + ".txt", "instructions per OSDI iterate", osdi);
   ok &= judge(o, o.dir + "/ir-llvm" + std::to_string(llvm) + ".txt", "LLVM instructions per kernel", ir);
   return ok ? 0 : 1;
 }

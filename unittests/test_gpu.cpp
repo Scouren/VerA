@@ -81,7 +81,7 @@ Device device(const Dir& dir, const std::string& name, const std::string& text) 
   d.nodes = reinterpret_cast<NodesFn>(symbol("_gpu_eval_nodes"));
   d.resist = reinterpret_cast<ResistFn>(symbol("_gpu_eval_nodes_resist"));
   d.setup = reinterpret_cast<SetupFn>(symbol("_gpu_setup"));
-  CHECK(d.nodes && d.resist && (d.setup != nullptr) == (d.m->setup != nullptr));
+  CHECK(d.nodes && d.resist && (!d.setup || d.m->setup));   // a control-flow kernel has a set-up on the CPU, none on a GPU
   if (!d.nodes || !d.resist) d.m = nullptr;
   return d;
 }
@@ -116,7 +116,7 @@ TEST(a_gpu_thread_computes_the_bits_of_eval_nodes) {
     for (size_t j = 0; j < cards; ++j) {
       for (size_t k = 0; k < params; ++k) cardP[j][k] = P[k * stride + j];
       if (m->setup) m->setup(cardP[j].data(), T, cardC[j].data());
-      for (size_t k = 0; k < caches; ++k) setupDiffer += std::bit_cast<uint64_t>(cardC[j][k]) != std::bit_cast<uint64_t>(C[k * stride + j]);
+      for (size_t k = 0; k < caches && setupFn; ++k) setupDiffer += std::bit_cast<uint64_t>(cardC[j][k]) != std::bit_cast<uint64_t>(C[k * stride + j]);
     }
     for (size_t k = 0; k < caches; ++k)
       for (size_t j = cards; j < stride; ++j) stray += C[k * stride + j] != kGuard;
@@ -247,7 +247,11 @@ TEST(a_gpu_thread_has_the_limits_sources_and_tasks_of_eval_nodes) {
         vams_env e{};
         e.step = &step, e.ctx = ctx, e.op_acc = accepted.data(), e.op_next = sites.data(), e.param_given = env.param_given ? g.data() : nullptr, e.port_connected = env.port_connected ? pc.data() : nullptr, e.mfactor = mfactor[i], e.lim_flags = env.lim_flags;
         e.lim_prev = lp.data(), e.lim_next = ln.data(), e.lim_rhs = lr.data(), e.lim_rhs_q = lq.data(), e.noise = no.data(), e.ac = a.data(), e.flow_mode = fm.data();
-        uint32_t st = m->eval_nodes(v.data(), p.data(), nullptr, T, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(), t.data(), &e);
+        e.ctx_used = 1;   // the instances share a context
+        std::vector<double> c(m->num_cache + 1);
+        if (m->setup_env) m->setup_env(p.data(), T, c.data(), &e);
+        else if (m->setup) m->setup(p.data(), T, c.data());
+        uint32_t st = m->eval_nodes(v.data(), p.data(), c.data(), T, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(), t.data(), &e);
         // the bits vams_contract.eval adds (runtime/vams_device.c run)
         const vams_outcome o = vams_ctx_outcome(ctx);
         st |= (e.limited ? VAMS_STATUS_LIMITED : 0) | (o.fatal || vams_ctx_failure(ctx).len ? VAMS_STATUS_FATAL : 0) | (o.fatal == 2 ? VAMS_STATUS_FATAL2 : 0) | (o.errors ? VAMS_STATUS_ERROR : 0) |

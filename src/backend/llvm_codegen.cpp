@@ -18,6 +18,7 @@
 
 #include "../../runtime/vams_device.h"
 #include "llvm_unit.h"
+#include "tangent_pack.h"
 #include "reroll.h"
 
 namespace vams {
@@ -602,16 +603,181 @@ class KernelFn {
       size_t whole = 0;
       for (size_t p = 0; p < use.size(); ++p) {
         const PackPlan::Pack& pk = k.packs.packs[p];
-        use[p] = !live || std::ranges::all_of(std::span(&k.packs.members[pk.first], pk.lanes), [&](uint32_t i) { return (*live)[i] != 0; });
+        use[p] = std::ranges::all_of(std::span(&k.packs.members[pk.first], pk.lanes), [&](uint32_t i) { return (!live || (*live)[i]) && (!tangents_.lanes || tangents_.scalar[i]); });
         whole += use[p];
       }
       if (x.opt.pack != PackMode::All && whole * kPackSpacing < order.size()) use.assign(use.size(), 0), whole = 0;
       if (whole != 0) std::ranges::stable_sort(order, {}, [&](uint32_t i) { return k.packs.depth[i]; });
     }
-    for (uint32_t i : order) {
-      const uint32_t p = packed() ? k.packs.packOf[i] : kNone32;
-      if (p == kNone32 || !use[p]) inst(i);
+    const std::vector<std::vector<uint32_t>> ready = vectorsAfter(order);
+    if (!ready.empty())
+      for (uint32_t v : ready[0]) tangentNode(v);
+    for (size_t at = 0; at < order.size(); ++at) {
+      const uint32_t i = order[at], p = packed() ? k.packs.packOf[i] : kNone32;
+      if (tangents_.lanes && !tangents_.scalar[i]) {}   // only vectors have it
+      else if (p == kNone32 || !use[p]) inst(i);
       else if (!packVal_[p]) pack(p);
+      if (!ready.empty())
+        for (uint32_t v : ready[at + 1]) tangentNode(v);
+    }
+  }
+
+  // ---- vectors along the tangents (tangent_pack.h) ------------------------------------------------
+  // The vector operations to emit after each instruction of `order` (index 0: before the first).
+  std::vector<std::vector<uint32_t>> vectorsAfter(const std::vector<uint32_t>& order) {
+    if (!tangents_.lanes) return {};
+    std::vector<std::vector<uint32_t>> ready(order.size() + 1);
+    std::vector<uint32_t> position(body.insts.size(), 0), after(tangents_.nodes.size(), 0);
+    for (size_t at = 0; at < order.size(); ++at) position[order[at]] = static_cast<uint32_t>(at + 1);
+    for (size_t n = 0; n < tangents_.nodes.size(); ++n) {
+      const TangentPlan::Node& node = tangents_.nodes[n];
+      for (unsigned l = 0; l < tangents_.lanes; ++l)
+        if (node.lane[l] < position.size()) after[n] = std::max(after[n], position[node.lane[l]]);
+      if (node.kind == TangentPlan::Kind::Blend) after[n] = std::max(after[node.a], after[node.b]);
+      if (node.kind != TangentPlan::Kind::Op) continue;   // put together where it is first used
+      if (node.cond != TangentPlan::kHole) after[n] = std::max(after[n], position[node.cond]);
+      for (uint32_t operand : {node.a, node.b})
+        if (operand != TangentPlan::kHole) after[n] = std::max(after[n], after[operand]);
+      ready[after[n]].push_back(static_cast<uint32_t>(n));
+    }
+    return ready;
+  }
+  LLVMValueRef laneNumber(uint32_t v) {
+    switch (v) {
+      case TangentPlan::kOne: return LLVMConstReal(x.f64, 1.0);
+      case TangentPlan::kMinusOne: return LLVMConstReal(x.f64, -1.0);
+      case TangentPlan::kMinusZero: return LLVMConstReal(x.f64, -0.0);
+      case TangentPlan::kHole: return LLVMConstReal(x.f64, 0.0);
+      default: return num(v);
+    }
+  }
+  LLVMValueRef tangentNode(uint32_t n) {
+    if (tangentVal_[n]) return tangentVal_[n];
+    const TangentPlan::Node& node = tangents_.nodes[n];
+    const unsigned lanes = tangents_.lanes;
+    LLVMValueRef r = nullptr;
+    if (node.kind == TangentPlan::Kind::Op) {
+      LLVMValueRef a = tangentNode(node.a), c = node.b == TangentPlan::kHole ? nullptr : tangentNode(node.b);
+      switch (node.op) {   // keep in step with Planner::vectorOp
+        case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, "")); break;
+        case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, "")); break;
+        case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, "")); break;
+        case AOp::Div: r = x.fp(LLVMBuildFDiv(b, a, c, "")); break;
+        case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, "")); break;
+        case AOp::Select: r = LLVMBuildSelect(b, cond(node.cond), a, c, ""); break;
+        default: ice("codegen: this op cannot be a vector along the tangents");
+      }
+      return tangentVal_[n] = r;
+    }
+    if (node.kind == TangentPlan::Kind::Blend) {
+      const TangentPlan::Node& rest = tangents_.nodes[node.b];
+      r = tangentNode(node.a);
+      if (rest.kind == TangentPlan::Kind::Gather) {   // its values straight into the vector; its constants together
+        std::array<LLVMValueRef, 8> with{}, from{};
+        bool constants = false;
+        auto fixed = [&](uint32_t v) { return v >= TangentPlan::kMinusZero || static_cast<AOp>(body.insts[v].op) == AOp::Const; };
+        for (unsigned l = 0; l < lanes; ++l) {
+          const bool in = (node.mask >> l & 1) && fixed(node.lane[l]);
+          with[l] = in ? laneNumber(node.lane[l]) : LLVMConstReal(x.f64, 0.0);
+          from[l] = x.ci32(in ? lanes + l : l);
+          constants = constants || in;
+        }
+        if (constants) r = LLVMBuildShuffleVector(b, r, LLVMConstVector(with.data(), lanes), LLVMConstVector(from.data(), lanes), "");
+        for (unsigned l = 0; l < lanes; ++l)
+          if ((node.mask >> l & 1) && !fixed(node.lane[l])) r = LLVMBuildInsertElement(b, r, num(node.lane[l]), x.ci32(l), "");
+        return tangentVal_[n] = r;
+      }
+      std::array<LLVMValueRef, 8> from{};
+      for (unsigned l = 0; l < lanes; ++l) from[l] = x.ci32(node.mask >> l & 1 ? lanes + l : l);
+      return tangentVal_[n] = LLVMBuildShuffleVector(b, r, tangentNode(node.b), LLVMConstVector(from.data(), lanes), "");
+    }
+    std::array<LLVMValueRef, 8> e{};
+    uint32_t single = TangentPlan::kHole;
+    bool one = true;
+    for (unsigned l = 0; l < lanes; ++l) {
+      const uint32_t v = node.lane[l];
+      const bool constant = v >= TangentPlan::kMinusZero || static_cast<AOp>(body.insts[v].op) == AOp::Const;
+      e[l] = constant ? laneNumber(v) : nullptr;
+      if (constant) continue;
+      one = one && (single == TangentPlan::kHole || single == v);
+      single = v;
+    }
+    if (single == TangentPlan::kHole) return tangentVal_[n] = LLVMConstVector(e.data(), lanes);
+    if (one) {   // one value, beside constants or alone
+      r = x.splat(num(single), lanes);
+      std::array<LLVMValueRef, 8> from{}, rest{};
+      bool mixed = false;
+      for (unsigned l = 0; l < lanes; ++l) {
+        const bool constant = e[l] && node.lane[l] != TangentPlan::kHole;
+        rest[l] = constant ? e[l] : LLVMConstReal(x.f64, 0.0);
+        from[l] = x.ci32(constant ? lanes + l : l);
+        mixed = mixed || constant;
+      }
+      if (mixed) r = LLVMBuildShuffleVector(b, r, LLVMConstVector(rest.data(), lanes), LLVMConstVector(from.data(), lanes), "");
+      return tangentVal_[n] = r;
+    }
+    std::array<LLVMValueRef, 8> base{};
+    for (unsigned l = 0; l < lanes; ++l) base[l] = e[l] ? e[l] : LLVMConstReal(x.f64, 0.0);
+    r = LLVMConstVector(base.data(), lanes);
+    for (unsigned l = 0; l < lanes; ++l)
+      if (!e[l]) r = LLVMBuildInsertElement(b, r, num(node.lane[l]), x.ci32(l), "");
+    return tangentVal_[n] = r;
+  }
+  // The rows of dI/dV and dQ/dV as `stamp` adds them up, a vector at a time: a lane that only one side has
+  // is that side's (v + -0, v - 0 and -0 - v change no bit), and to the entries, neighbours together.
+  struct RowSum {
+    LLVMValueRef sum = nullptr;
+    uint8_t present = 0;
+  };
+  LLVMValueRef filled(LLVMValueRef v, uint8_t missing, double with) {
+    if (!missing) return v;
+    const unsigned lanes = tangents_.lanes;
+    std::array<LLVMValueRef, 8> from{}, rest{};
+    for (unsigned l = 0; l < lanes; ++l) rest[l] = LLVMConstReal(x.f64, with), from[l] = x.ci32(missing >> l & 1 ? lanes + l : l);
+    return LLVMBuildShuffleVector(b, v, LLVMConstVector(rest.data(), lanes), LLVMConstVector(from.data(), lanes), "");
+  }
+  void tangentRows() {
+    const NodeForm& nf = k.nodes;
+    std::array<std::vector<RowSum>, 2> sums;
+    for (auto& s : sums) s.assign(size_t(L.numNets) * tangents_.groups, {});
+    for (const TangentPlan::Row& r : tangents_.rows) {
+      const ir::Inst& contrib = body.insts[r.contribution];
+      LLVMValueRef v = tangentNode(r.node);
+      for (int side = 0; side < 2; ++side) {
+        const uint32_t row = side == 0 ? contrib.a : contrib.b;
+        if (row == kNone32) continue;
+        RowSum& s = sums[r.react][size_t(row) * tangents_.groups + r.group];
+        const uint8_t only = s.present & static_cast<uint8_t>(~r.present), fresh = r.present & static_cast<uint8_t>(~s.present);
+        if (!s.sum) s.sum = side ? x.fp(LLVMBuildFNeg(b, v, "")) : v;
+        else s.sum = x.fp((side ? LLVMBuildFSub : LLVMBuildFAdd)(b, filled(s.sum, fresh, -0.0), filled(v, only, side ? 0.0 : -0.0), ""));
+        s.present |= r.present;
+      }
+    }
+    const unsigned lanes = tangents_.lanes;
+    for (int react = 0; react < (reactive() ? 2 : 1); ++react) {
+      LLVMValueRef to = react ? JQ : JR;
+      auto wanted = [&](uint32_t e) { return react ? nf.entries[e].react : nf.entries[e].resist; };
+      for (uint32_t e = 0, n; e < nf.entries.size(); e += n) {
+        n = 1;
+        if (!wanted(e)) continue;
+        const uint32_t row = nf.entries[e].row, at = tangents_.place[nf.entries[e].col];
+        const RowSum* s = at == TangentPlan::kHole ? nullptr : &sums[react][size_t(row) * tangents_.groups + at / lanes];
+        if (!s || !s->sum) {
+          store(x.constF(0.0, 1), to, e);
+          continue;
+        }
+        while (n < lanes && e + n < nf.entries.size() && nf.entries[e + n].row == row && wanted(e + n) && tangents_.place[nf.entries[e + n].col] != TangentPlan::kHole &&
+               tangents_.place[nf.entries[e + n].col] / lanes == at / lanes)
+          ++n;
+        n = std::bit_floor(n);
+        std::array<LLVMValueRef, 8> from{};
+        for (uint32_t j = 0; j < n; ++j) {
+          const uint32_t l = tangents_.place[nf.entries[e + j].col] % lanes;
+          from[j] = x.ci32(s->present >> l & 1 ? l : lanes);   // nothing contributes: 0
+        }
+        if (n == 1) store((s->present >> (at % lanes) & 1) ? LLVMBuildExtractElement(b, s->sum, x.ci32(at % lanes), "") : x.constF(0.0, 1), to, e);
+        else store(LLVMBuildShuffleVector(b, s->sum, LLVMConstNull(x.vec(lanes)), LLVMConstVector(from.data(), n), ""), to, e);
+      }
     }
   }
 
@@ -644,9 +810,16 @@ class KernelFn {
         use(oi.c, in.c);
       }
     }
+    static const bool vectors = !(std::getenv("VAMSC_TANGENT_LANES") && std::getenv("VAMSC_TANGENT_LANES")[0] == '0');   // measurement switch
+    if (packed() && !soa_ && !part_ && vectors && x.opt.pack != PackMode::Off && !x.opt.fastMath) tangents_ = planTangents(k, x.target.vectorWidth, reactive());
+    tangentVal_.assign(tangents_.nodes.size(), nullptr);
     emitBiasValues(reactive() ? nullptr : &live);
-    for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t i = 0; i < n; ++i) {
+      const AOp op = static_cast<AOp>(body.insts[i].op);
+      if (tangents_.lanes && (op == AOp::JacResist || op == AOp::JacReact)) continue;
       if (!(kAmirOps[body.insts[i].op].flags & ir::Pure)) inst(i);
+    }
+    if (tangents_.lanes) tangentRows();
     if (part_) {
       for (uint32_t i = 0; i < L.numNets; ++i) {
         if (sumC_[i]) store(sumC_[i], RES, i);
@@ -663,7 +836,7 @@ class KernelFn {
       store(sumC_[i] ? sumC_[i] : zero, RES, i);
       if (reactive()) store(sumQ_[i] ? sumQ_[i] : zero, CHG, i);
     }
-    for (uint32_t e = 0; e < nf.entries.size(); ++e) {
+    for (uint32_t e = 0; e < nf.entries.size() && !tangents_.lanes; ++e) {
       if (nf.entries[e].resist) store(sumJR_[e] ? sumJR_[e] : zero, JR, e);
       if (reactive() && nf.entries[e].react) store(sumJQ_[e] ? sumJQ_[e] : zero, JQ, e);
     }
@@ -678,6 +851,8 @@ class KernelFn {
   unsigned W;
   std::vector<LLVMValueRef> num_, bool_, packVal_, sumC_, sumQ_, sumJR_, sumJQ_, chg_;
   std::vector<uint8_t> onDemand_;
+  TangentPlan tangents_;                    // node form, one instance: the derivatives in vectors, or an empty plan
+  std::vector<LLVMValueRef> tangentVal_;
   LLVMValueRef V = nullptr, P = nullptr, cache = nullptr, DDT = nullptr, temperature = nullptr, abstime = nullptr, Q = nullptr, C = nullptr,
                JR = nullptr, JQ = nullptr, RES = nullptr, CHG = nullptr, count = nullptr, stride = nullptr, index = nullptr;
   bool soa_ = false;   // one instance (`index`) of a struct of arrays
@@ -1071,7 +1246,8 @@ struct AnalogPart {
   const std::vector<double>* nodeset = nullptr;
   const ModelInput* input = nullptr;            // the published tables (ABI 13)
   LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
-  uint32_t cache = 0;                           // without k: what setup computes, for re-rolled control-flow kernels
+  uint32_t cache = 0;                           // without k: what setup computes, for control-flow kernels
+  LLVMValueRef setupEnv = nullptr;              // setup with a vams_env, or null
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1079,7 +1255,7 @@ struct DigitalPart {
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
-                            LLVMValueRef eventModel = nullptr) {
+                            LLVMValueRef eventModel = nullptr, LLVMValueRef* stateInitOut = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1327,8 +1503,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.opvars = numOpvars;
   counts.ac_dyn = numAcDyn;
   counts.ac_dyn_sites = numAcDynSites;
+  counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
+  if (stateInitOut) *stateInitOut = stateInit;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
   if (!contract) {
     contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
@@ -1469,13 +1647,21 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
         }
     }
     std::vector<LLVMValueRef> simparams;   // ABI 15
-    if (!images.empty())
+    if (am && (!images.empty() || a.needsEnv))
       for (const std::string& s : cfgSimparams(*am)) simparams.push_back(x.cstring(s));
     fields.push_back(x.ci32(static_cast<uint32_t>(images.size())));
     fields.push_back(x.ci32(static_cast<uint32_t>(simparams.size())));
     fields.push_back(images.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, images.data(), images.size()), ".gpu_images"));
     fields.push_back(why);
     fields.push_back(simparams.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, simparams.data(), simparams.size()), ".simparams"));
+  }
+  {   // ABI 16: the layout of cards and instances, all of uint32_t
+    std::array<uint32_t, sizeof(vams_dev_layout) / sizeof(uint32_t)> words;
+    std::memcpy(words.data(), &devLayout, sizeof devLayout);
+    std::vector<LLVMValueRef> e;
+    for (uint32_t w : words) e.push_back(x.ci32(w));
+    fields.push_back(x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".dev_layout"));
+    fields.push_back(fnOrNull(a.setupEnv));
   }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
@@ -1618,7 +1804,7 @@ namespace {
 std::optional<ClassKernels> emitClassKernels(Unit& x, const RollClass& cls, const StringInterner& strings, const std::string& name) {
   const AmirModule& sub = cls.sub;
   if (cls.cfg) {
-    auto cfg = emitCfgNodeKernels(x, sub, strings, name, true, {});
+    auto cfg = emitCfgNodeKernels(x, sub, strings, name, true, {}, false);
     if (!cfg) return std::nullopt;
     for (LLVMValueRef fn : {cfg->resist, cfg->nodes, cfg->batch}) LLVMSetLinkage(fn, LLVMInternalLinkage);
     for (LLVMValueRef fn : {cfg->resist, cfg->nodes})   // one instance at a time: not needed where the lanes have a kernel
@@ -1882,7 +2068,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodes = rolled->nodes;
         analog.nodesResist = rolled->resist;
         if (!osdi) analog.nodesBatch = emitRolledBatch(x, target, *rolled, name);
-      } else if (planned) {
+      } else if (planned && (plannedNodes || (!osdi && o.branchForm))) {
         L = makeLayout(k);
         analog.k = &k;
         analog.L = &L;
@@ -1918,13 +2104,18 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           analog.nodesBatch = nodesBatch.fn;
         }
       } else if (cfgGap.empty()) {
-        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults);
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, !analog.k);
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;
         analog.nodes = cfg->nodes;
         analog.nodesResist = cfg->resist;
         analog.nodesBatch = cfg->batch;
+        if (!analog.k) {
+          analog.setup = cfg->setup;
+          analog.setupEnv = cfg->setupEnv;
+          analog.cache = nodeTable.cache;
+        }
       }
       // The point form, for a runner that integrates in time itself (executables).
       if (pointGap.empty() && wantPoint) {
@@ -1966,9 +2157,10 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
     vams_dev_layout devLayout{};
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
+    LLVMValueRef stateInit = nullptr;
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout, nullptr, &stateInit);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout.card_size, devLayout.inst_size, analog.needsEnv, in.hir, descriptor);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in.hir, descriptor, stateInit);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

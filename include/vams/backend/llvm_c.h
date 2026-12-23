@@ -7,6 +7,11 @@
 // ship libLLVM.so without headers) the declarations below stand in for them: they are
 // copied from llvm-c and limited to what src/backend/llvm_codegen.cpp calls.
 //
+// The headers have to be of the library's version (CMakeLists.txt sees to it): with a library alone, or one
+// whose headers are not found, VAMS_LLVM_FORCE_DECLS keeps another version's headers out. A name that is not
+// in every version since 18 is not used here (LLVMBr is gone in 23: isBranch, src/backend/llvm_unit.h);
+// tools/llvm_decls.py compares the declarations below with a version's headers.
+//
 // EXTEND(llvm): to call another LLVM C function, add its declaration to the fallback
 // block (the real headers already have it).
 #pragma once
@@ -20,6 +25,7 @@
 #include <llvm-c/Core.h>
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
+#include <llvm-c/Support.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
@@ -195,7 +201,7 @@ void LLVMSetFastMathFlags(LLVMValueRef FPMathInst, LLVMFastMathFlags FMF);
 LLVMFastMathFlags LLVMGetFastMathFlags(LLVMValueRef FPMathInst);
 // Reading instructions (src/backend/wfv.cpp).
 typedef enum {
-  LLVMRet = 1, LLVMBr = 2, LLVMSwitch = 3, LLVMIndirectBr = 4, LLVMInvoke = 5, LLVMUnreachable = 7, LLVMCallBr = 67,
+  LLVMRet = 1, LLVMSwitch = 3, LLVMIndirectBr = 4, LLVMInvoke = 5, LLVMUnreachable = 7, LLVMCallBr = 67,
   LLVMFNeg = 66, LLVMAdd = 8, LLVMFAdd = 9, LLVMSub = 10, LLVMFSub = 11, LLVMMul = 12, LLVMFMul = 13, LLVMUDiv = 14, LLVMSDiv = 15,
   LLVMFDiv = 16, LLVMURem = 17, LLVMSRem = 18, LLVMFRem = 19, LLVMShl = 20, LLVMLShr = 21, LLVMAShr = 22, LLVMAnd = 23, LLVMOr = 24,
   LLVMXor = 25, LLVMAlloca = 26, LLVMLoad = 27, LLVMStore = 28, LLVMGetElementPtr = 29, LLVMTrunc = 30, LLVMZExt = 31, LLVMSExt = 32,
@@ -225,6 +231,7 @@ LLVMValueRef LLVMGetCondition(LLVMValueRef Branch);
 LLVMValueRef LLVMGetCalledValue(LLVMValueRef Instr);
 LLVMTypeRef LLVMGetCalledFunctionType(LLVMValueRef C);
 unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
+void LLVMSetTailCall(LLVMValueRef CallInst, LLVMBool IsTailCall);
 LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
 unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);
 LLVMTypeRef LLVMGetElementType(LLVMTypeRef Ty);

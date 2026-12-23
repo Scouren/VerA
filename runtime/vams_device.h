@@ -27,7 +27,7 @@ extern "C" {
 
 /* The counts a layout depends on (all from the descriptor). */
 typedef struct vams_dev_counts {
-  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars, ac_dyn, ac_dyn_sites;
+  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars, ac_dyn, ac_dyn_sites, simparams;
 } vams_dev_counts;
 
 /* Byte offsets inside a card and an instance. */
@@ -57,27 +57,35 @@ typedef struct vams_dev_layout {
   uint32_t inst_op_acc, inst_op_next;     /* vams_op_state[op_sites] */
   uint32_t inst_opvars;                   /* double[opvars] at the last accepted point */
   uint32_t inst_ac_dyn, inst_ac_dyn_site; /* double[ac_dyn], double[2 * ac_dyn_sites] */
+  uint32_t inst_simparam;                 /* double[simparams]: vams_env.simparam */
+  uint32_t inst_texts;                    /* vams_dev_texts */
   uint32_t inst_size;
 } vams_dev_layout;
 
-/* The fixed part of an instance; the arrays follow it. */
+/* The fixed part of an instance; the arrays follow it. What an evaluation reads and writes stands
+ * together, here and in the arrays (vams_dev_layout_of); what only set-up or a message needs is at the
+ * end of the instance. */
 typedef struct vams_dev_instance {
   const vams_model* m;
-  const void* card;
-  vams_ctx* ctx;                 /* null unless the model needs the run-time library */
   uint32_t ready;                /* instance_init succeeded */
-  uint32_t connected;
-  uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
   uint32_t last_status;          /* of the last eval */
-  uint32_t reject;               /* the last update_state asked to reject the step */
+  uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
   uint32_t has_accepted;
   double temperature, mfactor;
   double t_accepted, t_eval, retry_at, breakpoint, bound_step;
-  vams_step step;
+  uint32_t failed;               /* vams_dev_texts.failure says why the last eval could not be completed */
+  uint32_t where_new;            /* the context has not heard of report_at and analysis_name yet */
   vams_env env;
-  char failure[320];             /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */
-  char report_at[160], analysis_name[96]; /* set_where (ABI 8) */
+  vams_step step;
+  uint32_t reject;               /* the last update_state asked to reject the step */
+  uint32_t connected;
+  const void* card;
+  vams_ctx* ctx;                 /* null unless the model needs the run-time library */
 } vams_dev_instance;
+typedef struct vams_dev_texts {
+  char failure[320];                       /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */
+  char report_at[160], analysis_name[96];  /* set_where (ABI 8) */
+} vams_dev_texts;
 
 typedef struct vams_dev_card {
   const vams_model* m;
@@ -102,9 +110,12 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   c.opvars = m->num_opvars;
   c.ac_dyn = m->num_ac_dyn;
   c.ac_dyn_sites = m->num_ac_dyn_sites;
+  c.simparams = (m->flags & VAMS_FLAG_NEEDS_ENV) ? m->num_simparams : 0;
   return c;
 }
 
+/* What every function asks at every call is in the descriptor (vams_model.dev_layout); this is how the
+ * compiler, or a descriptor older than ABI 16, comes by it. */
 static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   vams_dev_layout l;
   uint32_t at = (uint32_t)((sizeof(vams_dev_card) + 15u) & ~(size_t)15u);
@@ -116,33 +127,37 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(card_out_text, sizeof(char*) * c->params);
   l.card_size = (at + 15u) & ~15u;
   at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
-  VAMS_DEV_ARRAY(inst_row, 8u * c->params);
-  VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 2u));
-  VAMS_DEV_ARRAY(inst_over_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over_given, c->params + 2u);
-  VAMS_DEV_ARRAY(inst_given, c->params);
-  VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+  /* what an evaluation touches */
   VAMS_DEV_ARRAY(inst_prev, 8u * c->state);
   VAMS_DEV_ARRAY(inst_next, 8u * c->state);
   VAMS_DEV_ARRAY(inst_lim_prev, 8u * c->limits);
   VAMS_DEV_ARRAY(inst_lim_next, 8u * c->limits);
+  VAMS_DEV_ARRAY(inst_simparam, 8u * c->simparams);
+  VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+  VAMS_DEV_ARRAY(inst_row, 8u * c->params);
+  VAMS_DEV_ARRAY(inst_given, c->params);
+  VAMS_DEV_ARRAY(inst_ports, c->terminals);
+  VAMS_DEV_ARRAY(inst_flow_mode, c->flows);
+  VAMS_DEV_ARRAY(inst_noise, 24u * c->noise);
+  VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
+  VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
+  VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
+  VAMS_DEV_ARRAY(inst_opvars, 8u * c->opvars);
   VAMS_DEV_ARRAY(inst_lim_rhs, 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_lim_rhs_q, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_ac_dyn, 8u * c->ac_dyn);
+  VAMS_DEV_ARRAY(inst_ac_dyn_site, 16u * c->ac_dyn_sites);
+  /* what set-up, a commit or a message touches */
   VAMS_DEV_ARRAY(inst_res, 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_chg, 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_jr, 8u * c->entries);
   VAMS_DEV_ARRAY(inst_jq, 8u * c->entries);
-  VAMS_DEV_ARRAY(inst_noise, 24u * c->noise);
-  VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
-  VAMS_DEV_ARRAY(inst_flow_mode, c->flows);
   VAMS_DEV_ARRAY(inst_collapsed, c->collapsible);
-  VAMS_DEV_ARRAY(inst_ports, c->terminals);
-  VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
-  VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
-  VAMS_DEV_ARRAY(inst_opvars, 8u * c->opvars);
-  VAMS_DEV_ARRAY(inst_ac_dyn, 8u * c->ac_dyn);
-  VAMS_DEV_ARRAY(inst_ac_dyn_site, 16u * c->ac_dyn_sites);
+  VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 2u));
+  VAMS_DEV_ARRAY(inst_over_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over_given, c->params + 2u);
+  VAMS_DEV_ARRAY(inst_texts, sizeof(vams_dev_texts));
 #undef VAMS_DEV_ARRAY
   l.inst_size = (at + 15u) & ~15u;
   return l;
@@ -174,6 +189,14 @@ typedef double vams_table_fn(vams_ctx* ctx, const vams_step* step, const vams_op
                              double* partials);
 double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, const vams_op_state* acc, vams_op_state* next, const vams_arg* tmpl, uint32_t n,
                       const double* num, const vams_str* str, double* partials);
+
+/* What follows a kernel's call, given its status and the evaluation's time (run in vams_device.c, and an OSDI library's own eval): the outcome of the
+ * context's tasks, why it failed, the latches. */
+uint32_t vams_dev_evaluated(vams_dev_instance* d, uint32_t status, double t);
+/* For vams_contract.eval, besides VAMS_EVAL_*: a resistive evaluation leaves the reactive limiting right-hand side alone. */
+#define VAMS_DEV_KEEP_LIM_Q 0x80000000u
+/* The first use of the context in an evaluation (vams_env.ctx_used): vams_ctx_begin. */
+void vams_dev_ctx_use(vams_env* env);
 
 /* The environment a kernel that needs one uses when it is called with env == NULL. */
 vams_env* vams_dev_scratch_env(uint32_t num_op_sites);

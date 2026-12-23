@@ -503,7 +503,10 @@ void Kernel::cycleEvent() {
     return;
   }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
-  const bool watched = !sched.idleNow();
+  bool watched = !sched.idleNow();
+  // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
+  for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)
+    if (c.comps[i].pending && (program->components[i].flow & 6)) watched = c.netLater || hot.sweepDirty || !loadExternal(i, false, true);
   const bool whole = program->numMembers == plan.members.size();   // no process of a group runs beside the kernels
   if (c.stale && watched && !c.hide) settleForReaders();
   ++c.single;

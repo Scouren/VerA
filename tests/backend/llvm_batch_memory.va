@@ -2,7 +2,7 @@
 //@ dump: llvm
 //@ args: --target-cpu=x86-64-v4 -w
 // What a batch does about memory (docs/notes/mathlib.md, the audit): from 2 MiB of columns on, the
-// loop over the groups prefetches the lines the kernel reads and writes four groups ahead, for writing
+// loop over the groups prefetches the lines the kernel reads and writes for the next group, for writing
 // where it writes; and a function on 64-byte vectors has its stack frame aligned.
 // The module goes through its control-flow graph (a `$limit`): a group function, vectorised whole.
 `include "disciplines.vams"
@@ -28,9 +28,9 @@ endmodule
 // CHECK: icmp ugt i64
 // CHECK: prefetch:
 // CHECK: call void @llvm.prefetch
-// CHECK: i32 0, i32 3, i32 1)
+// CHECK: i32 0, i32 2, i32 1)
 // CHECK: call void @llvm.prefetch
-// CHECK: i32 1, i32 3, i32 1)
+// CHECK: i32 1, i32 2, i32 1)
 // CHECK: define i32 @mem_eval_nodes_batch(
 // CHECK: call i32 @vams_dev_batch(
 // CHECK: define i32 @plan_eval_nodes_batch(

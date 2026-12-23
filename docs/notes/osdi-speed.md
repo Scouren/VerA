@@ -51,13 +51,47 @@ abi-osdi.md, the math library in mathlib.md.
   HiSIM2 6.41 -> 5.64 us an evaluation, HiSIMHV 2.83 -> 2.48, HiSIM-SOTB 3.57 -> 3.30, and they
   compile faster.
 
+- **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
+  2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
+  first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up
+  packs the bits with one vector comparison per word. The layout is the library's own: `num_cache` still counts
+  doubles, and no host reads them.
+- **Set-up kernels are cut** (`kSetupFunction`, llvm_split.cpp) into parts of 1,000 instructions from 3,000 on: LLVM's
+  time for BSIM4's one block of 19,000 grew faster than its length, and the parts compile next to each other.
+- **exp, log and pow in the module** (`keptMath`, gm_ir.cpp), for kernels whose tangents are vectors: the library's own
+  body, with its branches, in LLVM's `preserve_all` convention, so that live vectors stay in registers. The rare
+  arguments go to the library through a function that saves everything. LLVM 18 and 23 put a `vzeroupper` after the
+  registers are restored, which clears their upper halves: `-vzeroupper` on these functions (the test `krare` finds it).
+
+## Batches (`eval_nodes_batch`)
+
+A lane kernel ran every path of a model, in parts that passed 512-bit values through memory. Now:
+* regions (wfv.cpp `plan`): what one side of a branch dominates is laid out together and skipped if no lane goes there,
+  from a cost of 100 on; a counter that is the same for all lanes stays one number (both from the audit of Dec 23);
+* the vector kernel stays one function, as the scalar one does (a quarter to a third fewer instructions);
+* what has no lanes (operators with a history, strings) goes through `emitLaneLoop` in groups of a vector: a column's line
+  is touched once per group, and the card is gathered again only if a group has another one;
+* prefetch: one group ahead into the second-level cache, and only columns that every evaluation touches (the CMC diode
+  took 1.5 times as long with the columns of its other modes).
+
+ns per instance, one card, CPU time, best of 5 interleaved, load 6 (`--bench`; the scalar column has its one card, state and
+output in the first-level cache, which a batch does not):
+
+| | scalar | batch of 8, before -> after | 64 | 1,024 |
+|---|---|---|---|---|
+| EKV | 370 | 159 -> 161 | 158 -> 148 | 287 -> 244 |
+| CMC diode | 260 | 194 -> 121 | 230 -> 153 | 401 -> 275 |
+| HICUM L2 | 510 | 508 -> 304 | 587 -> 418 | 1669 -> 1165 |
+| BSIM4 | 446 | 932 -> 526 | 881 -> 580 | 2275 -> 1730 |
+| PSP103 | 810 | 910 -> 557 | 1065 -> 664 | 2689 -> 1867 |
+
+("before" already has the regions and the packed cache; without them BSIM4 took 7,800 and PSP103 9,800, measured by the audit.)
+
 ## Tried, and not kept
 
+* Packing equal math calls of one block into one vector call: 80 to 97 % of the calls of twelve models have no partner.
+
 * Eight tangent lanes (above).
-* Scalar math functions in the module with `preserve_allcc`, so that live tangents stay in registers across a
-  call: a quarter less stack traffic in BSIM-BULK, but gm_ir.cpp's `pow` and `log` have no branches and execute up
-  to twice the instructions of the library's. 5 to 13 % slower on most models. Worth another try with the library's
-  own bodies.
 * The SLP vectoriser on compact kernels: no model faster, up to 40 % of the compile time.
 
 ## Measuring
@@ -68,6 +102,8 @@ abi-osdi.md, the math library in mathlib.md.
 | `VAMSC_TANGENT_LANES=0` | scalar tangents (both kernel families) |
 | `VAMSC_DIRECT_FLOWS=0` | every branch keeps its flow unknown |
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
+| `VAMSC_KEPT_MATH=0`, `VAMSC_PACKED_CACHE=0` | the library's math; a double per cached value |
+| `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 | `VAMSC_TANGENT_STATS=1` or `2` | what tangent_pack.cpp found |
 

@@ -4,7 +4,9 @@
 // Jacobian entry): 50 streams for a small transistor, hundreds for a large one, and a CPU's own
 // prefetcher follows some 32. Beyond the L2 cache every group of lanes then waits for memory
 // column by column. So the loop over the groups asks for the lines of a later group, if the
-// batch is large; a small one pays a compare. Which columns: those the kernel loads and stores.
+// batch is large; a small one pays a compare. Which columns: those the kernel loads and stores in every
+// evaluation. What only one arm of a branch reads (the parameters of a model's other modes, most of a
+// diode's card) would push out what is needed: the CMC diode took 1.5 times as long with them.
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -14,8 +16,8 @@
 namespace vams::be {
 namespace {
 
-struct Settings {   // VAMSC_PREFETCH=<groups ahead>[,<locality 0..3>[,<batch size in KiB from which>]] (measurement switch; 0: none)
-  uint64_t ahead = 4, locality = 3, fromKiB = 2048;
+struct Settings {   // VAMSC_PREFETCH=<groups ahead>[,<locality 0..3>[,<batch size in KiB from which>[,<1: only what every evaluation touches>]]] (measurement switch; 0: none)
+  uint64_t ahead = 1, locality = 2, fromKiB = 2048, always = 1;
   Settings() {
     const char* v = std::getenv("VAMSC_PREFETCH");
     if (!v) return;
@@ -23,6 +25,7 @@ struct Settings {   // VAMSC_PREFETCH=<groups ahead>[,<locality 0..3>[,<batch si
     ahead = std::strtoull(v, &end, 10);
     if (*end == ',') locality = std::strtoull(end + 1, &end, 10);
     if (*end == ',') fromKiB = std::strtoull(end + 1, &end, 10);
+    if (*end == ',') always = std::strtoull(end + 1, &end, 10);
   }
 };
 
@@ -41,6 +44,56 @@ bool column(LLVMValueRef index, LLVMValueRef lane, LLVMValueRef stride, uint64_t
   return true;
 }
 
+// The blocks on every way from a function's entry to its end: the entry's postdominators (Cooper, Harvey, Kennedy
+// on the reversed graph).
+std::unordered_map<LLVMBasicBlockRef, bool> alwaysRun(LLVMValueRef fn) {
+  std::vector<LLVMBasicBlockRef> blocks;
+  std::unordered_map<LLVMBasicBlockRef, uint32_t> index;
+  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb; bb = LLVMGetNextBasicBlock(bb)) index[bb] = static_cast<uint32_t>(blocks.size()), blocks.push_back(bb);
+  const uint32_t end = static_cast<uint32_t>(blocks.size());   // a virtual end after every return
+  std::vector<std::vector<uint32_t>> to(end + 1), from(end + 1);
+  for (uint32_t k = 0; k < end; ++k) {
+    LLVMValueRef t = LLVMGetBasicBlockTerminator(blocks[k]);
+    const unsigned n = t ? LLVMGetNumSuccessors(t) : 0;
+    for (unsigned s = 0; s < n; ++s) to[k].push_back(index[LLVMGetSuccessor(t, s)]);
+    if (n == 0) to[k].push_back(end);
+    for (uint32_t s : to[k]) from[s].push_back(k);
+  }
+  constexpr uint32_t kNone = ~0u;
+  std::vector<uint32_t> order(end + 1, kNone), post, up(end + 1, kNone);   // `order`: the number in postorder from the end
+  std::vector<std::pair<uint32_t, size_t>> stack{{end, 0}};
+  std::vector<uint8_t> seen(end + 1, 0);
+  seen[end] = 1;
+  while (!stack.empty()) {
+    auto& [k, i] = stack.back();
+    if (i < from[k].size()) {
+      const uint32_t p = from[k][i++];
+      if (!seen[p]) seen[p] = 1, stack.emplace_back(p, 0);
+    } else {
+      order[k] = static_cast<uint32_t>(post.size()), post.push_back(k), stack.pop_back();
+    }
+  }
+  up[end] = end;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (size_t r = post.size() - 1; r-- > 0;) {
+      uint32_t k = post[r], into = kNone;
+      for (uint32_t s : to[k]) {
+        if (up[s] == kNone) continue;
+        if (into == kNone) into = s;
+        for (uint32_t t = s; into != t;) {
+          while (order[into] < order[t]) into = up[into];
+          while (order[t] < order[into]) t = up[t];
+        }
+      }
+      if (up[k] != into) up[k] = into, changed = true;
+    }
+  }
+  std::unordered_map<LLVMBasicBlockRef, bool> result;
+  for (uint32_t k = 0; k != end && k != kNone; k = up[k]) result[blocks[k]] = true;
+  return result;
+}
+
 }  // namespace
 
 void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at) {
@@ -51,7 +104,10 @@ void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueR
   if (set.ahead != 0) {
     std::unordered_map<LLVMValueRef, unsigned> parameter;
     for (unsigned i = 0; i < LLVMCountParams(kernel); ++i) parameter[LLVMGetParam(kernel, i)] = i;
-    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(kernel); bb; bb = LLVMGetNextBasicBlock(bb))
+    // (a loop over the groups inside the kernel: its body is one block)
+    const std::unordered_map<LLVMBasicBlockRef, bool> always = LLVMIsAArgument(lane) && set.always ? alwaysRun(kernel) : std::unordered_map<LLVMBasicBlockRef, bool>();
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(kernel); bb; bb = LLVMGetNextBasicBlock(bb)) {
+      if (!always.empty() && !always.contains(bb)) continue;
       for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in)) {
         const LLVMOpcode op = LLVMGetInstructionOpcode(in);
         if (op != LLVMLoad && op != LLVMStore) continue;
@@ -63,6 +119,7 @@ void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueR
         bool& written = columns[{base->second, k}];
         written = written || op == LLVMStore;
       }
+    }
   }
   LLVMPositionBuilderAtEnd(b, at.check);
   if (columns.empty()) {

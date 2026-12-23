@@ -20,6 +20,7 @@ struct Native {
   static I sel(M m, I a, I b) { return m ? a : b; }
   static M odd(I x) { return (x & 1) != 0; }
   static M isNeg(F x) { return (bits(x) >> 63) != 0; }
+  static M normalPositive(F x) { return (x >= 0x1p-1022) & (x < __builtin_inf()); }
   static M unordered(F a, F b) { return a != a || b != b; }
   static F abs(F x) { return __builtin_fabs(x); }
   static F withSign(F y, F x) { return __builtin_copysign(y, x); }

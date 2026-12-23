@@ -36,6 +36,15 @@ inline const char* const kKernelModels[][2] = {
      "module kflow(a, c); inout a, c; electrical a, c, i; parameter real r = 3.0 from (0:inf); integer k; real s;\n"
      "  analog begin k = V(a, c) * 3.0; s = 0; if (k > 0) s = (k + 2) ** 3 % 7; else s = k ** 2;\n"
      "    V(a, i) <+ r * I(a, i) + 1e-9 * ddt(I(a, i)); I(i, c) <+ 1e-3 * V(i, c) * (1.0 + s) + limexp(V(i, c)) * 1e-6; end endmodule\n"},
+    // exp, log and pow outside their ordinary range while the derivatives of `t` and `u` wait in registers.
+    {"krare",
+     "module krare(a, b, c, d, e); inout a, b, c, d, e; electrical a, b, c, d, e; parameter real far = 800.0; parameter integer how = 1; real t, u, x, l, p; integer k;\n"
+     "  analog begin t = V(a, e) * V(b, e) + V(c, d) * V(a, d); u = V(d, e) * t + V(b, c);\n"
+     "    x = exp(-far * (1.0 + V(a, e) * V(a, e))) + exp(-V(b, d)); l = ln(1e-310 * (1.0 + V(b, e) * V(b, e))) + ln(1.0 + V(c, e) * V(c, e));\n"
+     "    for (k = 0; k < how; k = k + 1) t = t * (1.0 + 0.1 * V(c, e));\n"
+     "    p = pow(1e-310 * (1.0 + V(c, d) * V(c, d)), 0.25) + pow(1.0 + V(a, c) * V(a, c), 1.5) + pow(1.0 + V(d, e) * V(d, e), far);\n"
+     "    if (how > 1 && V(a, b) > 0.0) x = x + u * t; if (how < 2 || V(c, e) > 0.2) l = how > 1 ? l - u : l * u;\n"
+     "    I(a, e) <+ t * (1.0 + x) + 1e-3 * l; I(b, d) <+ u * (1.0 + 1e-3 * l) + ddt(1e-12 * t * u); I(c, e) <+ t * u + 1e-9 * p; I(d, e) <+ (t - u) * x; end endmodule\n"},
 };
 
 // What needs more of its caller than the numbers (vams_env on a CPU, vams_lane_env on a GPU):

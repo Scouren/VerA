@@ -260,7 +260,7 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
                        long threads) {
   uint32_t nets = m->num_nodes, entries = m->num_jac_entries, W = m->vector_width, S = m->num_state;
   vams_env* env = make_env(m);
-  size_t n = instances > 0 ? (size_t)instances : 256, stride = (n + W - 1) / W * W; /* 256: small enough that every array stays in the L1/L2 cache */
+  size_t n = instances > 0 ? (size_t)instances : 256, stride = vams_batch_stride(n, W); /* 256: small enough that every array stays in the L1/L2 cache */
   vams_env* envs = make_envs(m, n);
   double* prev = xcalloc(S, sizeof(double));
   double* next = xcalloc(S, sizeof(double));

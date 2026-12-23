@@ -50,6 +50,7 @@ struct Unit;
 // Names as in vams_gm.h without the prefix ("exp", "log", "fmod", ...).
 std::string_view mathName(Builtin b);   // empty: not a library function (a single instruction, or no function of reals)
 LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
+LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c);   // one lane, a call that keeps the vector registers, or null
 std::string_view mathCallee(std::string_view symbol);   // the function a one-lane callee is ("exp"), or empty
 LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c, unsigned lanes);   // c: null for one argument
 void limitMathInlining(Unit& x);   // before the passes
@@ -137,6 +138,13 @@ struct Unit {
   void exported(LLVMValueRef global) const {
     if (opt.emit == EmitKind::Osdi) LLVMSetVisibility(global, LLVMHiddenVisibility);
   }
+  // The same address, in a register, from where LLVM does not know it.
+  LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef pointer) const {
+    constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";   // x86 names what every asm changes
+    const std::string_view kept = target.triple.starts_with("x86_64") ? constraints : constraints.substr(0, 4);
+    LLVMTypeRef arg = ptr, ty = LLVMFunctionType(ptr, &arg, 1, 0);
+    return LLVMBuildCall2(at, ty, LLVMGetInlineAsm(ty, "", 0, kept.data(), kept.size(), 0, 0, LLVMInlineAsmDialectATT, 0), &pointer, 1, "");
+  }
   LLVMValueRef cstring(std::string_view s) const {
     return privateConstant(LLVMConstStringInContext(c, s.data(), static_cast<unsigned>(s.size()), 0), ".str");
   }
@@ -159,6 +167,10 @@ inline constexpr std::string_view kWholeFunction = "vamsc-whole";
 bool wholeFunction(LLVMValueRef function);
 // A long function that runs a few times per analysis: a module of its own, optimised lightly and compiled to
 // machine code without a register allocator that takes seconds for it (llvm_partition.cpp, llvm_compile.cpp).
+// Straight code that runs once per instance and card (<m>_setup_env): cut from kSetupLimit instructions on, into
+// parts of about kSetupChunk. LLVM's time for one block of 19,000 (BSIM4) grows faster than its length, and the
+// parts are modules that compile next to each other; that their values go through memory costs nothing that counts.
+inline constexpr std::string_view kSetupFunction = "vamsc-setup";
 inline constexpr std::string_view kColdFunction = "vamsc-cold";
 bool coldFunction(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
@@ -373,11 +385,9 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
                                                             const StringInterner& strings, const NoisePlan& plan);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
-// instance after the other through eval_nodes (emitLaneLoop; numCache: a planned kernel's
-// cache columns, gathered per instance).
+// instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).
 bool hugeBody(const AmirModule& m);
 LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name);
-LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name, uint32_t numCache);
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // The table emitCfgNodeKernels gives the kernels of `m`, without the kernels (reroll.h).
 NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);

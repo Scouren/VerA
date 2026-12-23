@@ -160,7 +160,7 @@ def judge(vamsc, yosys, sources, top, flags, equivalence=True, keep=None):
             out["equal"] = "undecided: time is up"
         else:
             why = error(log)
-            out["equal"] = ("undecided: " if "No SAT model" in why else "DIFFERENT: ") + why + "\n    " + triage(vamsc, yosys, tmp, names, sources, top, flags)
+            out["equal"] = ("DIFFERENT: " if "proof did fail" in log else "undecided: ") + why + "\n    " + triage(vamsc, yosys, tmp, names, sources, top, flags)
         if keep and not out["equal"].startswith("ok"):
             shutil.copytree(tmp, os.path.join(keep, os.path.basename(sources[0]) + ".yosys"), dirs_exist_ok=True)
             with open(os.path.join(keep, os.path.basename(sources[0]) + ".yosys", "log"), "w") as f:

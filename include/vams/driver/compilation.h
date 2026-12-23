@@ -44,7 +44,8 @@ struct Compilation {
   ItemTree items;
   TokenValues tokenValues;
   std::vector<hier::TokenPatch> tokenPatches;   // a flattened hierarchy (hier/flatten.h): the tokens whose meaning changed
-  std::vector<hier::FlatInstance> flatInstances;   // ... and its module instances, pre-order (for the VPI)
+  std::vector<hier::FlatInstance> flatInstances;   // ... and its module instances and generate blocks, pre-order (for the VPI)
+  std::vector<std::pair<uint32_t, uint32_t>> flatOrigins;   // ... and the first token of each of its analog blocks -> the one it is from
   std::unordered_set<std::string> benchParams;     // the top module's parameters the testbench of this run gives (`//! param`, `//! psweep`, --param)
   std::vector<hier::FlatBus> flatBuses;            // ... and its vector ports whose bits are different nets
   std::vector<hier::NetSegments> netSegments;      // ... and the disciplines each flat net joins (LRM 7.2.4)

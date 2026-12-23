@@ -1,0 +1,66 @@
+=== ac_closed_forms ===
+--- point 0 ---
+  x[in] = 1.000000e0
+  x[nd] = 1.000000e0
+  x[zp] = 1.000000e0
+  x[np] = 0.000000e0
+  x[zd] = 0.000000e0
+  x[im] = 1.000000e0
+  x[dl] = 1.000000e0
+  x[zi] = 1.000000e0
+  x[it] = 0.000000e0
+  x[md] = 0.000000e0
+  res[in] = 0.000000e0
+    d res[in]/d x[in] = 1.000000e0
+  res[nd] = 0.000000e0
+    d res[nd]/d x[in] = -1.000000e0
+    d res[nd]/d x[nd] = 1.000000e0
+  res[zp] = 0.000000e0
+    d res[zp]/d x[in] = -1.000000e0
+    d res[zp]/d x[zp] = 1.000000e0
+  res[np] = 0.000000e0
+    d res[np]/d x[np] = 1.000000e0
+  res[zd] = 0.000000e0
+    d res[zd]/d x[zd] = 1.000000e0
+  res[im] = 0.000000e0
+    d res[im]/d x[in] = -1.000000e0
+    d res[im]/d x[im] = 1.000000e0
+  res[dl] = 0.000000e0
+    d res[dl]/d x[in] = -1.000000e0
+    d res[dl]/d x[dl] = 1.000000e0
+  res[zi] = 0.000000e0
+    d res[zi]/d x[in] = -1.000000e0
+    d res[zi]/d x[zi] = 1.000000e0
+  res[it] = 0.000000e0
+    d res[it]/d x[it] = 1.000000e0
+  res[md] = 0.000000e0
+    d res[md]/d x[md] = 1.000000e0
+--- ac f = 1e+06 ---
+  x[in] = (1.000000e0, -0.000000e0)
+  x[nd] = (-0.000000e0, -7.000000e-1)
+  x[zp] = (8.520000e0, 3.600000e-1)
+  x[np] = (-9.900990e-2, -9.900990e-1)
+  x[zd] = (6.000000e-1, -2.000000e-1)
+  x[im] = (1.980198e-1, 1.980198e0)
+  x[dl] = (7.071068e-1, -7.071068e-1)
+  x[zi] = (5.127797e-1, -4.998367e-1)
+  x[it] = (-0.000000e0, -1.591549e-7)
+  x[md] = (-0.000000e0, -1.591549e-7)
+acdyn (nd,in) f=1M re got=0 want=0 ok=1
+acdyn (nd,in) f=1M im got=0.7 want=0.7 ok=1
+acdyn (zp,in) f=1M re got=-8.520000000000001 want=-8.52 ok=1
+acdyn (zp,in) f=1M im got=-0.35999999999999993 want=-0.36 ok=1
+acdyn (np,in) f=1M re got=0.099009900990099 want=0.099009900990099 ok=1
+acdyn (np,in) f=1M im got=0.9900990099009901 want=0.9900990099009901 ok=1
+acdyn (zd,in) f=1M re got=-0.5999999999999998 want=-0.6 ok=1
+acdyn (zd,in) f=1M im got=0.19999999999999998 want=0.2 ok=1
+acdyn (im,in) f=1M re got=-0.198019801980198 want=-0.198019801980198 ok=1
+acdyn (im,in) f=1M im got=-1.9801980198019802 want=-1.9801980198019802 ok=1
+acdyn (dl,in) f=1M re got=-0.7071067811865476 want=-0.7071067811865476 ok=1
+acdyn (dl,in) f=1M im got=0.7071067811865475 want=0.7071067811865475 ok=1
+acdyn (zi,in) f=1M re got=-0.512779679517024 want=-0.512779679517024 ok=1
+acdyn (zi,in) f=1M im got=0.4998366531092355 want=0.4998366531092355 ok=1
+acdyn (it,in) f=1M re got=0 want=0 ok=1
+acdyn (it,in) f=1M im got=1.5915494309189535e-07 want=1.5915494309189535e-07 ok=1
+acdyn (md,in) f=1M re got=0 want=0 ok=1
+acdyn (md,in) f=1M im got=1.5915494309189535e-07 want=1.5915494309189535e-07 ok=1

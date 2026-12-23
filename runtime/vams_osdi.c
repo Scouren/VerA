@@ -180,22 +180,19 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
   return AT(vams_slot, model, l->model_slots) + i;
 }
 
-/* A number that tells two sets of simulator parameters apart: where the names are, the numbers (of
- * "iteration", which changes at every iterate, only that it is there) and the text. The products do
- * not wait for each other. */
+/* A number that tells two sets of simulator parameters apart, in what `told` says the instance depends
+ * on: where the names are, the numbers (of "iteration", which changes at every iterate, only that it is
+ * there) and the text. The products do not wait for each other. */
 __extension__ typedef unsigned __int128 vams_u128;
 static uint64_t fold(uint64_t a, uint64_t b) {
   vams_u128 p = (vams_u128)a * b;
   return (uint64_t)p ^ (uint64_t)(p >> 64);
 }
-static uint64_t paras_id(const OsdiSimParas* p, uint32_t iteration_at) {
-  uint64_t h = 0x9e3779b97f4a7c15ull ^ iteration_at;
-  uint32_t k = 0;
-  for (; p->names && p->names[k] && k < 256; ++k) {
-    uint64_t v = 0;
-    if (k != iteration_at) memcpy(&v, &p->vals[k], sizeof v);
-    h += fold((uint64_t)(uintptr_t)p->names[k] ^ 0xa0761d6478bd642full, v ^ (0xe7037ed1a0b428dbull + 0x8ebc6af09c88c6e3ull * k));
-  }
+static uint64_t one_id(const char* name, uint64_t v, uint32_t k) {
+  return fold((uint64_t)(uintptr_t)name ^ 0xa0761d6478bd642full, v ^ (0xe7037ed1a0b428dbull + 0x8ebc6af09c88c6e3ull * k));
+}
+static uint64_t text_id(const OsdiSimParas* p) {
+  uint64_t h = 0;
   for (uint32_t j = 0; p->names_str && p->names_str[j] && j < 256; ++j) {
     const char* const texts[2] = {p->names_str[j], p->vals_str[j] ? p->vals_str[j] : ""};
     for (int t = 0; t < 2; ++t)
@@ -204,28 +201,52 @@ static uint64_t paras_id(const OsdiSimParas* p, uint32_t iteration_at) {
         if (!*c) break;
       }
   }
-  h = fold(h ^ k, 0x589965cc75374cc3ull);
+  return h;
+}
+static uint64_t paras_id(const OsdiSimParas* p, const vams_osdi_paras* told) {
+  uint64_t h = 0x9e3779b97f4a7c15ull + text_id(p), v;
+  if (told->num_read <= VAMS_OSDI_PARAS_READ) {
+    if (p->names != told->names || (p->names && p->names[told->count])) return 0;
+    for (uint32_t k = 0; k < told->num_read; ++k) {
+      memcpy(&v, &p->vals[told->read[k]], sizeof v);
+      h += one_id(p->names[told->read[k]], v, k);
+    }
+    if (told->iteration != 0xffffu) h += one_id(p->names[told->iteration], 0, 256);
+  } else {
+    uint32_t k = 0;
+    for (; p->names && p->names[k] && k < 256; ++k) {
+      memcpy(&v, &p->vals[k], sizeof v);
+      h += one_id(p->names[k], k == told->iteration ? 0 : v, k);
+    }
+    h = fold(h ^ k, 0x589965cc75374cc3ull);
+  }
   return h ? h : 1u;
 }
-static uint32_t iteration_index(const OsdiSimParas* p) {
+static uint32_t name_index(const OsdiSimParas* p, const char* name) {
   for (uint32_t k = 0; p->names && p->names[k] && k < 256; ++k)
-    if (strcmp(p->names[k], "iteration") == 0) return k;
-  return 256;
+    if (strcmp(p->names[k], name) == 0) return k;
+  return 0xffffu;
 }
 uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* p) {
-  const vams_contract* C = mod->model->contract;
-  /* inst_published: the id, its low 9 bits where "iteration" is (which the id then vouches for) */
-  uint64_t* told = AT(uint64_t, inst, mod->layout.inst_published);
+  const vams_model* m = mod->model;
+  vams_osdi_paras* told = AT(vams_osdi_paras, inst, mod->layout.inst_published);
   if (!p) return 1;
-  uint32_t at = (uint32_t)(*told & 511u);
-  if (*told == 0 || (paras_id(p, at) & ~(uint64_t)511u) != (*told & ~(uint64_t)511u)) {
-    at = iteration_index(p);
-    *told = (paras_id(p, at) & ~(uint64_t)511u) | at;
+  if (told->id == 0 || paras_id(p, told) != told->id) {
     void* dev = dev_of(mod, inst);   /* $simparam, and the names the run-time library reads ("module", "path") */
-    for (uint32_t k = 0; p->names && p->names[k] && k < 256; ++k) C->set_simparam(dev, p->names[k], p->vals[k]);
-    for (uint32_t k = 0; p->names_str && p->names_str[k] && k < 256; ++k) C->set_simparam_text(dev, p->names_str[k], p->vals_str[k] ? p->vals_str[k] : "");
+    uint32_t count = 0;
+    for (; p->names && p->names[count] && count < 256; ++count) m->contract->set_simparam(dev, p->names[count], p->vals[count]);
+    for (uint32_t k = 0; p->names_str && p->names_str[k] && k < 256; ++k) m->contract->set_simparam_text(dev, p->names_str[k], p->vals_str[k] ? p->vals_str[k] : "");
+    told->names = p->names;
+    told->count = (uint16_t)count;
+    told->iteration = (uint16_t)name_index(p, "iteration");
+    told->num_read = m->num_simparams <= VAMS_OSDI_PARAS_READ && count < 256 ? (uint16_t)m->num_simparams : 0xffffu;
+    for (uint32_t k = 0; told->num_read <= VAMS_OSDI_PARAS_READ && k < told->num_read; ++k) {
+      told->read[k] = (uint16_t)name_index(p, m->simparams[k]);
+      if (told->read[k] == 0xffffu) told->num_read = 0xffffu;   /* it may appear; a name that is not constant is "" here */
+    }
+    told->id = paras_id(p, told);
   }
-  return at < 256 && p->vals[at] >= 1.0 ? (uint32_t)p->vals[at] : 1u;
+  return told->iteration != 0xffffu && p->vals[told->iteration] >= 1.0 ? (uint32_t)p->vals[told->iteration] : 1u;
 }
 
 void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* model, OsdiSimParas* sim_params, OsdiInitInfo* res) {
@@ -333,7 +354,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   } else {
     collapsed[0] = false;
   }
-  *AT(uint64_t, inst, l->inst_published) = 0;
+  AT(vams_osdi_paras, inst, l->inst_published)->id = 0;
   if (m->flags & (VAMS_FLAG_SIMPARAM | VAMS_FLAG_NEEDS_ENV)) (void)vams_osdi_publish(mod, inst, sim_params);
   dev->env.lim_fns = lim_fns;
   dev->env.lim_rhs = AT(double, inst, l->inst_lim_res); /* the kernel writes where the simulator reads */

@@ -201,8 +201,7 @@ UNCONFIRMED all were right but two: `LOG_LVL_MASK` is 7, and the descriptor ends
 
 * Sources from the CMC, the BSIM group and VACASK's device library: the user has approved downloads of yosys,
   ngspice and openvaf-r only, so none was fetched.
-* absdelay, laplace and zi functions keep their large-signal partials in an OSDI ac analysis (the interface is
-  G + j w C); `transition` likewise.
+* absdelay, zi functions and idtmod have no small signal in OSDI: VA0907 says so (abi-osdi.md). `laplace_*` has.
 * A port's current in an op-var (MEXTRAM, HICUM) costs an unknown with a full row each.
 * `%` on reals in a digital process, and a port range in only one of its two declarations (LRM 6.5.2.2), are with
   the language work.

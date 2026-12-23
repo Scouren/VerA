@@ -273,7 +273,7 @@ struct Splitter {
         if (!x.node || (kind(x.node) != NodeKind::NetDecl && kind(x.node) != NodeKind::WireDecl)) return -1;
         for (uint32_t ch : list(x.node))
           if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right) ? 1 : -1;
-        return 0;
+        return ts.kind(mainTok(x.node)) == TK::KwGround ? -1 : 0;   // `ground g;` names a net declared before, a vector or not (LRM 3.6.4)
       };
       int64_t l1 = 0, r1 = 0, l2 = 0, r2 = 0;
       const int one = range(e, l1, r1), two = range(d, l2, r2);

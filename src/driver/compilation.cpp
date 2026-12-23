@@ -14,6 +14,7 @@
 #include "vams/run/amir_device.h"
 #include "vams/run/digital_run.h"
 #include "vams/run/runner.h"
+#include "vams/sema/lints.h"
 #include "vams/sema/port_ranges.h"
 #include "vams/simd/kernels.h"
 
@@ -322,6 +323,27 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     c.finishEmit = nullptr;
   }
 }
+// VA0907: what an ac analysis of the library will have in place of the operator's small signal.
+void reportOsdiSmallSignal(Compilation& c, DiagSink& sink, const AmirModule& m, uint32_t call) {
+  const Builtin b = static_cast<Builtin>(m.body.insts[call].a);
+  const char* instead = "in an ac analysis its static gain stands at every frequency";
+  const char* help = nullptr;
+  switch (b) {
+    case Builtin::Absdelay:
+      instead = "in an ac analysis the input passes without its delay";
+      help = "--osdi-absdelay=pade makes a delay that only parameters decide a rational filter, in every analysis";
+      break;
+    case Builtin::AcStim: instead = "OSDI has no small-signal sources, it is 0 in an ac analysis"; break;
+    case Builtin::Idtmod: instead = "in an ac analysis its output does not follow the input"; break;
+    case Builtin::LaplaceZp: case Builtin::LaplaceZd: case Builtin::LaplaceNp: case Builtin::LaplaceNd:
+      help = "a laplace filter whose coefficients are constants or expressions of parameters is exact";
+      break;
+    default: break;
+  }
+  const DiagSpan at = tokenSpan(c.ast, NodeId(m.body.origin[call]));
+  if (help) sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead).help(help);
+  else sink.report(DiagId::OsdiSmallSignal, at).arg(info(b).spelling).arg(instead);
+}
 }  // namespace
 
 void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
@@ -404,7 +426,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
   // the analog program goes on from here. An analog hierarchy becomes one flat module per
   // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
-  if (!c.diags.hasErrors()) checkPortRanges(c);
+  if (!c.diags.hasErrors()) checkPortRanges(c), lintSource(c);
   if (!c.diags.hasErrors() && !dumping("elab")) {
     StageTimer t(c, Stage::Hier);
     if (mixed::wantsSplit(c, threads)) {
@@ -472,7 +494,11 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     StageTimer t(c, Stage::Lower);
     forEachModule([&](size_t i) { lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]); });
     if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
-      for (AmirModule& m : c.amir.modules) osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); });
+      for (size_t i = 0; i < n; ++i) {
+        AmirModule& m = c.amir.modules[i];
+        osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); }, static_cast<uint32_t>(o.codegen.osdiPade));
+        for (uint32_t call : osdiWithoutSmallSignal(m)) reportOsdiSmallSignal(c, sinks[i], m, call);
+      }
   }
   if (wants(Stage::Opt)) {
     StageTimer t(c, Stage::Opt);

@@ -47,15 +47,20 @@ bool runsDesign(const Compilation& c);
 std::unordered_set<uint32_t> designTops(const Compilation& c);
 uint32_t testbenchTop(const Compilation& c);
 
-// A module instance of the flattened hierarchy, kept for the VPI (src/vpi/analog_host.cpp):
-// its hierarchical name, its module, its parent (an index into the same list; kNone for a
-// top) and where its module is written (the flat tokens keep their source locations, so
-// what the flat module has from this instance can be found).
+// A module instance or generate block of the flattened hierarchy, kept for the VPI
+// (src/vpi/analog_host.cpp): its hierarchical name, its module (a block: none) and its
+// parent, the instance or block it stands in (an index into the same list; kNone for a top).
+// Compilation::flatOrigins says which of them a token of the flat module is from.
 struct FlatInstance {
   std::string path, module;
   uint32_t parent = UINT32_MAX;
-  uint32_t file = 0, begin = 0, end = 0;   // FileId and the offsets of the module declaration
+  uint32_t node = 0;                       // its declaration, in the design as written (Compilation::sourceAst)
+  uint32_t file = 0;                       // FileId of the declaration
   uint32_t line = 0;                       // of the instantiation (of the module, for a top)
+  bool generate = false, unnamed = false;  // a generate block; one without a name (`genblk1`)
+  std::string genvar;                      // ... of a loop: its genvar and the value it has there
+  int64_t genvarValue = 0;
+  bool inFlat = true;                      // the flat module has it (not another top-level module's)
   // Its own nets (LRM 11.6.5, 11.6.8), as its module declares them, and the flat net each is
   // (of a vector: each bit, from `left`). `name` starts with the generate block it is in, if any.
   struct Net {

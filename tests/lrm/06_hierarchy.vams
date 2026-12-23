@@ -578,3 +578,24 @@ module m(p[3], p[0]); inout [2:0] p; electrical [2:0] p; analog V(p[0]) <+ 1; en
 
 //= top_port_bits_scalar reject VA0318
 module m(p[0]); inout p; electrical p; analog V(p) <+ 1; endmodule
+//= ground_child ok
+// 3.6.4: a net declared `ground` inside an instance is the reference node too. 1 mA into 1 kOhm: -1 V.
+//! solve
+module i1(p); inout p; electrical p, g; ground g; analog I(p,g)<+1m; endmodule
+module m; electrical a, z; ground z; i1 x(a); analog begin I(a,z)<+V(a,z)*1m; `C("a",V(a),-1,1e-9) `C("g",V(x.g),0,1e-12) end endmodule
+//= ground_child_vector ok
+//! solve
+module i2(p); inout p; electrical p; electrical [1:0] g; ground g; analog begin I(p,g[0])<+1m; I(p,g[1])<+2m; end endmodule
+module m; electrical a, z; ground z; i2 x(a); analog begin I(a,z)<+V(a,z)*1m; `C("a",V(a),-3,1e-9) end endmodule
+//= ground_child_port ok
+// A port declared `ground` inside an instance makes what it is connected to the reference: a net, or one bit of a vector.
+//! solve
+module i3(p, g); inout p, g; electrical p, g; ground g; analog I(p,g)<+1m; endmodule
+module m; electrical a, n; electrical [2:0] v; i3 x(a, n); i3 y(v[2], v[1]); analog begin I(a,n)<+V(a,n)*1m; I(v[2])<+V(v[2])*1m; I(v[0])<+V(v[0])*1m-2m; `C("a",V(a),-1,1e-9) `C("n",V(n),0,1e-12) `C("v2",V(v[2]),-1,1e-9) `C("v1",V(v[1]),0,1e-12) `C("v0",V(v[0]),2,1e-9) end endmodule
+//= ground_generate ok
+//! solve
+module m; electrical [0:1] a; genvar i; generate for (i=0;i<2;i=i+1) begin : b electrical g; ground g; analog I(a[i],g)<+V(a[i],g)*1m+(i+1)*1m; end endgenerate analog begin `C("a0",V(a[0]),-1,1e-9) `C("a1",V(a[1]),-2,1e-9) end endmodule
+//= ground_other_top ok
+//! solve
+module m2; electrical a, g; ground g; analog begin I(a,g)<+V(a,g)*1m+1m; `C("a",V(a),-1,1e-9) end endmodule
+module m; electrical a, g; ground g; analog begin I(a,g)<+V(a,g)*1m+2m; `C("a",V(a),-2,1e-9) end endmodule

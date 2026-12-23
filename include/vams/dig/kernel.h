@@ -312,6 +312,7 @@ struct Frame {   // the storage of one activation of an automatic task or functi
   uint32_t routine = 0;
   std::vector<LogicVec> vals;
   std::vector<double> reals;
+  std::shared_ptr<Frame> caller;   // the activation it was called from: kept only for an application (vpiFrame)
 };
 
 struct ScopeEntry {

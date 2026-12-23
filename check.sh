@@ -56,6 +56,11 @@ if command -v python3 > /dev/null 2>&1; then
   python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
 fi
 
+if command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}" > /dev/null 2>&1; then
+  echo "== OSDI filters and delays in ngspice against closed forms (tools/osdi_ac.py; NGSPICE=... names it)"
+  python3 -I tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}"
+fi
+
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # A second reader checks the structure of every golden output and simulates it, and 60 random
 # designs, beside `vamsc --run`. Where Yosys is installed (YOSYS=... names it) it has the

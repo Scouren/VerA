@@ -83,6 +83,8 @@ std::string usageText() {
       "  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural\n"
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
       "  --osdi-version=<v>     0.4 (default: ngspice 44 and later, VACASK), 0.3 (ngspice 43, SPICE OPUS) or 0.5\n"
+      "  --osdi-absdelay=<m>    history (default: exact in time, its input undelayed in ac) | pade[:<n>] (a rational\n"
+      "                         filter of order n, 1 to 10, default 4, in every analysis) for a delay the card decides\n"
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)\n"
@@ -106,6 +108,8 @@ std::string usageText() {
       "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
       "                         contribution-net, port-range, portability and lrm (a -W<g> after it undoes it for one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
+      "  -W<g>, -Wextra         one / all of the warnings the standards only suggest, off by default: keyword-region,\n"
+      "                         undef, predefined-macro, input-contribution, primitive-shadow, truncation\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
       "information:\n"
@@ -188,6 +192,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a == "-Wextra") o.diag.enabledGroups.insert(o.diag.enabledGroups.end(), std::begin(kQuietGroups), std::end(kQuietGroups));
     else if (a == "--strict-lrm") o.diag.errorGroups.insert(o.diag.errorGroups.end(), std::begin(kLrmRuleGroups), std::end(kLrmRuleGroups));
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
@@ -196,6 +201,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       if (isError) o.diag.errorGroups.push_back(group);
       else std::erase(o.diag.errorGroups, group);   // after --strict-lrm: a warning again
       if (isNo) o.diag.disabledGroups.push_back(group);
+      else if (!isError) std::erase(o.diag.disabledGroups, group), o.diag.enabledGroups.push_back(group);
     } else if (value("-x", "--language", v)) {
       if (!languageFromName(v, o.language)) return std::unexpected("unknown language `" + v + "` (expected verilog, verilog-a or verilog-ams)");
       o.languageSet = true;
@@ -283,6 +289,11 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--osdi-calc", v)) {
       if (v != "flags" && v != "all") return std::unexpected("unknown --osdi-calc mode `" + v + "` (expected flags or all)");
       o.codegen.osdiCalcAll = v == "all";
+    } else if (value(nullptr, "--osdi-absdelay", v)) {
+      if (v == "history") o.codegen.osdiPade = 0;
+      else if (v == "pade") o.codegen.osdiPade = 4;
+      else if (v.starts_with("pade:") && (v.size() == 6 ? v[5] >= '1' && v[5] <= '9' : v == "pade:10")) o.codegen.osdiPade = v.size() == 6 ? v[5] - '0' : 10;
+      else return std::unexpected("unknown --osdi-absdelay `" + v + "` (expected history, pade or pade:<1 to 10>)");
     } else if (value(nullptr, "--osdi-version", v)) {
       if (v != "0.3" && v != "0.4" && v != "0.5") return std::unexpected("unknown --osdi-version `" + v + "` (expected 0.3, 0.4 or 0.5)");
       o.codegen.osdiVersion = v[2] - '0';

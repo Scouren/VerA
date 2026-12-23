@@ -126,7 +126,7 @@ as it arrives.
 | a `$discontinuity(-1)` veto | `EVAL_RET_FLAG_LIM` (not converged); without limiting the adapter reads it as the veto |
 | an OSDI device needs its ports as its first nets, and analog disciplines on every net | VA0902 at `--emit=osdi` (a net declared between two ports; a digital net in a mixed module) |
 | `ac_stim` and the noise sources are small-signal sources | as in the contract library (below) |
-| an ac analysis sees G + j omega C only: no stimulus, and absdelay, laplace, zi and idt keep their large-signal partials | OSDI's small-signal interface is the reactive Jacobian (M6) |
+| an ac analysis sees G + j omega C only: no stimulus, and in a testbench library absdelay, laplace, zi and idt keep their large-signal partials (for simulators: abi-osdi.md, "Small signal of the analog operators") | OSDI's small-signal interface is the reactive Jacobian (M6) |
 
 ### What both libraries do differently from the runner (rules of `--device=lib` too)
 

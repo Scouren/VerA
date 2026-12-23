@@ -309,6 +309,8 @@ struct Elaborator {
   uint32_t fixWidth(uint32_t expr, uint32_t width, bool isSigned);          // propagate a context (5.4.1)
   uint32_t toRealExpr(uint32_t expr);
   uint32_t toVecExpr(uint32_t expr, uint32_t width, bool isSigned);
+  uint32_t neededBits(uint32_t expr) const;
+  std::unordered_set<uint32_t> warned_;   // right-hand sides the lint `truncation` has named: once, not per instance
   uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal, bool lhsString = false);   // right-hand side in an assignment context
   uint32_t bindCondition(uint32_t scope, uint32_t node);
   // A constant expression's value; optionally whether it is signed and whether it is a string.

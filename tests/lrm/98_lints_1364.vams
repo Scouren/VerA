@@ -1,0 +1,7 @@
+//@ check: cases
+// As 98_lints.vams, for plain Verilog.
+
+//= lint_predefined_verilog reject VA0113 -x verilog -Werror=undef
+`undef __VAMS_ENABLE__
+module m; endmodule
+

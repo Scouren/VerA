@@ -23,6 +23,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <tuple>
+#include <unordered_set>
 
 #include "digital_sim.h"
 #include "../vpi/vpi.h"
@@ -347,7 +350,88 @@ struct Sim::VpiHost final : vpi::Host {
     if (sc == kNone32) return nullptr;
     return member(sc, path.substr(dot + 1));
   }
+  // ======================================================================================
+  // Frames (26.6.20): an activation of an automatic task or function. a = its number
+  // here. An automatic variable reached through a frame (Obj::frame) is the frame's own.
+  // ======================================================================================
+  std::vector<std::shared_ptr<dig::Frame>> frames_;
+  Obj* frameHandle(const std::shared_ptr<dig::Frame>& frame) {
+    for (size_t i = 0; i < frames_.size(); ++i)
+      if (frames_[i] == frame) return make(vpiFrame, i);
+    frames_.push_back(frame);
+    return make(vpiFrame, frames_.size() - 1);
+  }
+  // Calls f(frame) for every activation there is, those of the running thread first, a caller after what it called.
+  template <class F>
+  void eachFrame(F&& f) {
+    std::unordered_set<const dig::Frame*> seen;
+    auto walk = [&](const std::vector<std::shared_ptr<dig::Frame>>& list) {
+      for (size_t k = list.size(); k-- > 0;)
+        for (std::shared_ptr<dig::Frame> at = list[k]; at && seen.insert(at.get()).second; at = at->caller) f(at);
+    };
+    if (runningFrames()) walk(*runningFrames());
+    for (const dig::Thread& th : s.threads) walk(th.frames);
+  }
+  // The activation that is executing: the newest of its thread, unless that has gone on into a static routine.
+  std::shared_ptr<dig::Frame> activeFrame() const {
+    const auto* list = runningFrames();
+    if (!list || list->empty()) return nullptr;
+    return inScope(callStack.empty() ? s.curScope : sites[callStack.back()].scope, s.routines[list->back()->routine].scope) ? list->back() : nullptr;
+  }
+  bool inScope(uint32_t sc, uint32_t outer) const {
+    while (sc != outer && sc != kNone32 && s.scopes[sc].kind != ScopeKind::Module) sc = s.scopes[sc].parent;
+    return sc == outer;
+  }
+  bool frameValid(const Obj* o) {
+    bool found = false;
+    eachFrame([&](const std::shared_ptr<dig::Frame>& f) { found = found || f == frames_[o->a]; });
+    return found;
+  }
+  uint32_t frameScope(const Obj* o) const { return s.routines[frames_[o->a]->routine].scope; }
+  Obj* ofFrame(Obj* frame, Obj* o) {
+    if (!o || !isObjType(o->type) || o->frame || isExprHandle(o)) return o;
+    const Object& ob = s.objects[o->a];
+    return ob.isAuto && inScope(ob.scope, frameScope(frame)) ? V().makeIn(frame, o) : o;
+  }
+  // While it lives the kernel reads and writes automatic variables in the frame of `o`.
+  std::vector<std::shared_ptr<dig::Frame>>* outside_ = nullptr;   // the thread's own frames meanwhile
+  bool guarded_ = false;
+  const std::vector<std::shared_ptr<dig::Frame>>* runningFrames() const { return guarded_ ? outside_ : s.curFrames; }
+  struct InFrame {
+    VpiHost& v;
+    std::vector<std::shared_ptr<dig::Frame>> only;
+    bool on;
+    InFrame(VpiHost& host, const Obj* o) : v(host), on(o && o->frame && !host.guarded_) {
+      if (!on) return;
+      only = {v.frames_[o->frame->a]};
+      v.outside_ = std::exchange(v.s.curFrames, &only), v.guarded_ = true;
+    }
+    ~InFrame() {
+      if (on) v.s.curFrames = v.outside_, v.guarded_ = false;
+    }
+    InFrame(const InFrame&) = delete;
+    InFrame& operator=(const InFrame&) = delete;
+  };
+  bool frameFreed(const Obj* o) {
+    return o->frame && o->frame->freed && !fail("VPI-HANDLE", "the frame this variable belongs to was freed (IEEE 1364-2005 26.6.20)");
+  }
+  void release(Obj* o) override { frames_[o->a] = std::make_shared<dig::Frame>(*frames_[o->a]); }   // no activation's any more
+  Obj* frameRelation(int32_t type, Obj* o) {
+    switch (type) {
+      case vpiScope:
+      case vpiTaskFunc: return scopeHandle(frameScope(o));
+      case vpiModule: return scopeHandle(moduleOf(frameScope(o)));
+      case vpiParent:   // the activation it was called from; none: not from an automatic one
+        return frames_[o->a]->caller ? frameHandle(frames_[o->a]->caller) : nullptr;
+      case vpiStmt:   // the statement being executed is the one that calls the application
+        if (frames_[o->a] == activeFrame()) return handle(vpiSysTfCall, nullptr);
+        return failObj("VPI-REL", "vpi_handle: only the active frame has a statement (IEEE 1364-2005 26.6.20)");
+      default: return failObj("VPI-REL", "vpi_handle: a frame has no relationship " + std::to_string(type) + " (IEEE 1364-2005 26.6.20)");
+    }
+  }
+
   Obj* handleByName(const std::string& name, Obj* scope) override {
+    if (scope && scope->type == vpiFrame) return ofFrame(scope, handleByName(name, scopeHandle(frameScope(scope))));
     if (!scope) {
       if (Obj* o = byPath(name)) return o;
       return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "`");
@@ -816,6 +900,40 @@ struct Sim::VpiHost final : vpi::Host {
     s_vpi_time t = d->da[i];
     t.type = d->time_type;
     return ticksOf(t, scope) + (d->append_flag ? old : 0);
+  }
+  // ---- min and max of a delay (27.8, mtm_flag) ----
+  // As written in `min:typ:max`, or as an application put them; where the delay in use is neither
+  // (SDF, a specparam that changed), it is all three.
+  struct Mtm {
+    uint64_t min = 0, typ = 0, max = 0;
+    static Mtm all(uint64_t t) { return {t, t, t}; }
+    static Mtm of(const Mtm& known, uint64_t inUse) { return known.typ == inUse ? known : all(inUse); }
+  };
+  std::map<std::tuple<int32_t, uint64_t, int>, Mtm> putMtm_;   // object type and id, which delay -> what was put
+  uint64_t constTicks(uint32_t scope, uint32_t node, uint64_t otherwise) {
+    Value v;
+    bool sg = false;
+    s.quiet++;
+    const bool ok = node && s.constValue(scope, node, v, true, &sg);
+    s.quiet--;
+    int64_t k = 0;
+    if (!ok || (!v.isReal && !lv::toInt64(v.v, sg, k))) return otherwise;
+    return s.delayTicks(v.isReal ? v.r : static_cast<double>(k), scope);
+  }
+  Mtm written(uint32_t scope, uint32_t node, uint64_t inUse) {
+    node = s.unwrap(node);
+    if (!node || s.kind(node) != NodeKind::MinTypMax) return Mtm::all(inUse);
+    const uint32_t rest = s.ast.rhs(NodeId(node));
+    return Mtm::of({constTicks(scope, s.ast.lhs(NodeId(node)), inUse), constTicks(scope, s.ast.extra[rest], inUse), constTicks(scope, s.ast.extra[rest + 1], inUse)}, inUse);
+  }
+  Mtm mtmOf(const Obj* o, int i, Mtm source) {
+    const auto put = putMtm_.find({o->type, o->a, i});
+    return put != putMtm_.end() && put->second.typ == source.typ ? put->second : source;
+  }
+  void notePut(const Obj* o, int i, const s_vpi_delay* d, uint32_t scope, uint64_t inUse, uint64_t old) {
+    const int per = 3 * (d->pulsere_flag ? 3 : 1);
+    if (d->mtm_flag) putMtm_[{o->type, o->a, i}] = {putTicks(d, static_cast<size_t>(i * per), scope, old), inUse, putTicks(d, static_cast<size_t>(i * per + 2), scope, old)};
+    else putMtm_.erase({o->type, o->a, i});
   }
   uint64_t ticksOf(const s_vpi_time& t, uint32_t scope) const {
     if (t.type == vpiSimTime) return (uint64_t(t.high) << 32) | t.low;
@@ -1415,10 +1533,23 @@ struct Sim::VpiHost final : vpi::Host {
       }
       PathRt& p = s.paths[o->a];
       if (!put) {
+        uint64_t low[12], typical[12], high[12];   // as written, in the order of Table 14-3
+        {
+          std::vector<uint64_t> a, b, c;
+          for (uint32_t n : s.ast.list(NodeId(p.delayNode))) {
+            const uint64_t t = constTicks(p.scope, s.unwrap(n), 0);
+            const Mtm m = written(p.scope, n, t);
+            a.push_back(m.min), b.push_back(t), c.push_back(m.max);
+          }
+          if (a.empty()) a = b = c = {0};
+          s.spreadDelays(a, low), s.spreadDelays(b, typical), s.spreadDelays(c, high);
+        }
         for (int i = 0; i < k; ++i)
           for (int j = 0; j < per; ++j) {
             int which = d->pulsere_flag ? j / (d->mtm_flag ? 3 : 1) : 0;   // 0 delay, 1 reject, 2 error
             uint64_t ticks = p.delay[i];
+            const Mtm m = mtmOf(o, i, Mtm::of({low[i], typical[i], high[i]}, ticks));
+            if (d->mtm_flag) ticks = j % 3 == 0 ? m.min : j % 3 == 1 ? m.typ : m.max;
             if (which && !p.limits.empty()) ticks = p.limits[static_cast<size_t>((which - 1) * 12 + i)];
             s_vpi_time& t = d->da[i * per + j];
             t.type = d->time_type;
@@ -1438,6 +1569,15 @@ struct Sim::VpiHost final : vpi::Host {
       }
       uint64_t d12[12], r12[12], e12[12];
       s.spreadDelays(v, d12);
+      if (d->mtm_flag) {
+        std::vector<uint64_t> lo(v.size()), hi(v.size());
+        for (int i = 0; i < k; ++i) lo[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per), p.scope, p.delay[i]), hi[static_cast<size_t>(i)] = putTicks(d, static_cast<size_t>(i * per + 2), p.scope, p.delay[i]);
+        uint64_t lo12[12], hi12[12];
+        s.spreadDelays(lo, lo12), s.spreadDelays(hi, hi12);
+        for (int i = 0; i < 12; ++i) putMtm_[{o->type, o->a, i}] = {lo12[i], d12[i], hi12[i]};
+      } else {
+        for (int i = 0; i < 12; ++i) putMtm_.erase({o->type, o->a, i});
+      }
       if (d->pulsere_flag) {
         s.spreadDelays(rej, r12);
         s.spreadDelays(errl, e12);
@@ -1464,11 +1604,15 @@ struct Sim::VpiHost final : vpi::Host {
       InterMod& im = interMods[o->a];
       uint32_t scope = im.inScope;
       if (!put) {
-        for (int i = 0; i < k; ++i) setDelay(d, i, im.delay[i], scope);
+        for (int i = 0; i < k; ++i) setDelay(d, i, mtmOf(o, i, Mtm::all(im.delay[i])), scope);
         return true;
       }
       int typ = d->mtm_flag ? 1 : 0;
-      for (int i = 0; i < k; ++i) im.delay[i] = putTicks(d, static_cast<size_t>(i * per + typ), scope, im.delay[i]);
+      for (int i = 0; i < k; ++i) {
+        const uint64_t old = im.delay[i];
+        im.delay[i] = putTicks(d, static_cast<size_t>(i * per + typ), scope, old);
+        notePut(o, i, d, scope, im.delay[i], old);
+      }
       if (k == 2) im.delay[2] = std::min(im.delay[0], im.delay[1]);
       // From now on what leaves the output port takes this time into the input port (as an SDF INTERCONNECT, IEEE 1364-2005 16.2.4).
       uint32_t from = s.modulePorts[im.outScope][im.outPort].obj, to = s.modulePorts[im.inScope][im.inPort].obj;
@@ -1518,13 +1662,15 @@ struct Sim::VpiHost final : vpi::Host {
         return true;
       }
       if (!put) {
-        for (int i = 0; i < k; ++i) setDelay(d, i, limitOf(t, i), t.scope);
+        const std::vector<uint32_t> nodes = tchkLimits(t);
+        for (int i = 0; i < k; ++i) setDelay(d, i, mtmOf(o, i, written(t.scope, static_cast<size_t>(i) < nodes.size() ? nodes[static_cast<size_t>(i)] : 0, limitOf(t, i))), t.scope);
         return true;
       }
       sim::TimingCheckSpec sp = t.check.spec();
       int typ = d->mtm_flag ? 1 : 0;
       for (int i = 0; i < k; ++i) {
         uint64_t ticks = putTicks(d, static_cast<size_t>(i * per + typ), t.scope, limitOf(t, i));
+        notePut(o, i, d, t.scope, ticks, limitOf(t, i));
         if (tchkType(t) == vpiWidth) sp.limit = ticks;
         else if (tchkType(t) == vpiNoChange) (i == 0 ? sp.startOffset : sp.limit2) = ticks;
         else (i == 0 ? sp.limit : sp.limit2) = ticks;
@@ -1536,6 +1682,15 @@ struct Sim::VpiHost final : vpi::Host {
   }
 
   Obj* handle(int32_t type, Obj* ref) override {
+    if (ref && ref->frame) {
+      if (type == vpiFrame) return ref->frame;
+      return ofFrame(ref->frame, handle(type, ref->ref));
+    }
+    if (ref && ref->type == vpiFrame) return frameRelation(type, ref);
+    if (type == vpiFrame && !ref) {
+      const std::shared_ptr<dig::Frame> active = activeFrame();
+      return active ? frameHandle(active) : nullptr;
+    }
     if (Obj* r = nullptr; ref && passHandleOf(type, ref, r)) return r;
     if (ref && ref->type == vpiAttribute) {
       if (type == vpiParent) return reinterpret_cast<Obj*>(ref->c);
@@ -2014,7 +2169,7 @@ struct Sim::VpiHost final : vpi::Host {
 
   // Loop generate blocks (26.6.44): a member is a generate block with a genvar; its array
   // is every sibling of the same name, the handle (vpiGenScopeArray, first member).
-  bool genMember(uint32_t sc) const { return s.scopes[sc].kind == ScopeKind::GenBlock && s.scopes[sc].genvarName.v != 0; }
+  bool genMember(uint32_t sc) const { return s.scopes[sc].kind == ScopeKind::GenBlock && s.scopes[sc].genvarName.valid(); }
   std::string genBase(uint32_t sc) const {
     std::string n = scopeName(sc);
     return n.substr(0, n.find('['));
@@ -2028,6 +2183,7 @@ struct Sim::VpiHost final : vpi::Host {
   }
 
   Obj* handleByIndex(Obj* o, int32_t index) override {
+    if (o->frame) return ofFrame(o->frame, handleByIndex(o->ref, index));
     if (isEvSel(o)) return failObj("VPI-INDEX", "vpi_handle_by_index: an event select has no elements");
     int64_t i = index;
     if (isPrimArray(o->type)) {
@@ -2076,6 +2232,7 @@ struct Sim::VpiHost final : vpi::Host {
     return failObj("VPI-INDEX", "vpi_handle_by_index: this object has no elements by index");
   }
   Obj* handleByMultiIndex(Obj* o, int32_t n, const int32_t* index) override {
+    if (o->frame) return ofFrame(o->frame, handleByMultiIndex(o->ref, n, index));
     if (isEvSel(o)) return failObj("VPI-INDEX", "vpi_handle_by_multi_index: an event select has no elements");
     if (!isWholeObj(o)) {
       if (n == 1) return handleByIndex(o, index[0]);
@@ -2414,6 +2571,25 @@ struct Sim::VpiHost final : vpi::Host {
   // One-to-many relationships (27.17)
   // ======================================================================================
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override {
+    if (ref && ref->frame) {
+      if (!iterate(type, ref->ref, out)) return false;
+      for (Obj*& o : out) o = ofFrame(ref->frame, o);
+      return true;
+    }
+    if (ref && ref->type == vpiFrame) {   // its automatic variables
+      std::vector<Obj*> all;
+      if (!iterate(type, scopeHandle(frameScope(ref)), all)) return false;
+      for (Obj* o : all)
+        if (Obj* own = ofFrame(ref, o); own != o) out.push_back(own);
+      return true;
+    }
+    if (type == vpiFrame) {   // of a task or function: its activations
+      if (!ref || (ref->type != vpiTask && ref->type != vpiFunction)) return fail("VPI-REL", "vpi_iterate: vpiFrame is a relationship of a task or a function (IEEE 1364-2005 26.6.20)");
+      eachFrame([&](const std::shared_ptr<dig::Frame>& f) {
+        if (s.routines[f->routine].scope == ref->a) out.push_back(frameHandle(f));
+      });
+      return true;
+    }
     if (ref && type == vpiAttribute) return attrIterate(ref, out);
     if (ref && isEvSel(ref)) {
       if (type != vpiIndex) return fail("VPI-REL", "vpi_iterate: an event select has no relationship " + std::to_string(type));
@@ -2964,6 +3140,12 @@ struct Sim::VpiHost final : vpi::Host {
     return false;
   }
   int32_t get(int32_t prop, Obj* o) override {
+    if (o->type == vpiFrame) {
+      if (prop == vpiValid) return frameValid(o) ? vpiValidTrue : vpiValidFalse;
+      if (prop == vpiActive) return frames_[o->a] == activeFrame();
+      undefinedProp(prop, o);
+      return vpiUndefined;
+    }
     if (o->type == vpiAttribute) {
       if (prop == vpiDefAttribute) return static_cast<int32_t>(o->b & 1);
       if (prop == vpiLineNo) {
@@ -3991,6 +4173,8 @@ struct Sim::VpiHost final : vpi::Host {
   }
 
   void getValue(Obj* o, p_vpi_value out) override {
+    if (frameFreed(o)) return;
+    const InFrame in(*this, o);
     if (udpValue(o, out)) return;
     if (isEvSel(o)) {
       fail("VPI-VALUE", "vpi_get_value: a named event has no value");
@@ -4206,6 +4390,8 @@ struct Sim::VpiHost final : vpi::Host {
   }
 
   Obj* putValue(Obj* o, p_vpi_value in, p_vpi_time t, int32_t flags) override {
+    if (frameFreed(o)) return nullptr;
+    const InFrame inFrame(*this, o);
     int32_t mode = flags & 0xFFF;
     bool returnEvent = (flags & vpiReturnEvent) != 0;
     if (mode == vpiCancelEvent) {
@@ -4452,21 +4638,28 @@ struct Sim::VpiHost final : vpi::Host {
       uint32_t e = kNone32;
       if (n == 1) e = exprs3[0];
       else if (n >= 2) e = i < n ? exprs3[i] : kNone32;
+      auto source = [&](uint32_t expr) {
+        const uint64_t inUse = s.delayOf(expr, scope);
+        const auto node = s.mtmDelays.find(expr);
+        return node == s.mtmDelays.end() ? Mtm::all(inUse) : written(node->second.first, node->second.second, inUse);
+      };
+      Mtm m = Mtm::all(ticks);
       if (n == 2 && i == 2) {   // turn-off: the smaller of rise and fall
-        uint64_t a = s.delayOf(exprs3[0], scope), b = s.delayOf(exprs3[1], scope);
-        ticks = std::min(a, b);
+        const Mtm a = mtmOf(o, 0, source(exprs3[0])), b = mtmOf(o, 1, source(exprs3[1]));
+        m = {std::min(a.min, b.min), std::min(a.typ, b.typ), std::min(a.max, b.max)};
       } else if (e != kNone32) {
-        ticks = s.delayOf(e, scope);
+        m = mtmOf(o, n == 1 ? 0 : i, source(e));
       }
-      setDelay(d, i, ticks, scope);
+      setDelay(d, i, m, scope);
     }
   }
-  void setDelay(p_vpi_delay d, int i, uint64_t ticks, uint32_t scope) {
+  void setDelay(p_vpi_delay d, int i, uint64_t ticks, uint32_t scope) { setDelay(d, i, Mtm::all(ticks), scope); }
+  void setDelay(p_vpi_delay d, int i, const Mtm& m, uint32_t scope) {
     int per = (d->mtm_flag ? 3 : 1) * (d->pulsere_flag ? 3 : 1);
     for (int j = 0; j < per; ++j) {
       s_vpi_time& t = d->da[i * per + j];
       t.type = d->time_type;
-      fillTime(t, ticks, scope);
+      fillTime(t, !d->mtm_flag || j % 3 == 1 ? m.typ : j % 3 == 0 ? m.min : m.max, scope);
     }
   }
   void putDelays(Obj* o, p_vpi_delay d) override {
@@ -4510,7 +4703,9 @@ struct Sim::VpiHost final : vpi::Host {
       const s_vpi_time& t = d->da[i * per + pick];
       double units = d->time_type == vpiSimTime ? static_cast<double>((uint64_t(t.high) << 32) | t.low) * std::pow(10.0, s.precision - s.scopes[scope].timeUnit) : t.real;
       if (d->append_flag && i < *n) units += static_cast<double>(s.delayOf(exprs3[i], scope)) * std::pow(10.0, s.precision - s.scopes[scope].timeUnit);
+      const uint64_t old = i < *n ? s.delayOf(exprs3[i], scope) : 0;
       exprs3[i] = s.addRealConst(units, 0);
+      notePut(o, i, d, scope, s.delayOf(exprs3[i], scope), old);
     }
     *n = static_cast<uint8_t>(k);
   }

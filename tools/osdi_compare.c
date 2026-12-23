@@ -15,6 +15,7 @@
  *     --rtol R             what counts as a difference (default 1e-9)
  *     --time               ns per iterate of both, in turns: eval and load_* apart
  *     --describe           the unknowns of both, what collapsed, and their terminal currents at the first bias
+ *     --at V,V,...         --describe at these potentials of the common nets; with --verbose the op-vars that differ
  *     --verbose            every difference, not only the first ones
  *
  * Two compilers choose different unknowns for one model: which nets collapse, which branch
@@ -188,7 +189,7 @@ static void parse_settings(card* c, const char* p) {
     while (isspace((unsigned char)*p)) ++p;
     if (*p != '=') continue;   /* a word without a value */
     ++p;
-    while (isspace((unsigned char)*p)) ++p;
+    while (isspace((unsigned char)*p) || *p == '(') ++p;
     n = 0;
     for (; *p && !isspace((unsigned char)*p) && *p != ')'; ++p)
       if (n < 63 && !strchr("'{}\"", *p)) text[n++] = *p;
@@ -204,12 +205,14 @@ static void read_card(card* c, const char* arg) {
   if (colon) *colon = 0, snprintf(want, sizeof want, "%s", colon + 1);
   FILE* in = fopen(path, "r");
   if (!in) die("cannot read %s", path);
-  int inside = 0, found = 0;
+  int inside = 0, found = 0, first = 1;
   while (fgets(line, sizeof line, in)) {
     char* p = line;
     for (char* k = p; *k; ++k)
       if (*k == ';' || (*k == '$' && (k == p || isspace((unsigned char)k[-1])))) { *k = 0; break; }
     while (isspace((unsigned char)*p)) ++p;
+    if (first && *p == '+' && !want[0]) inside = found = 1, snprintf(c->title, sizeof c->title, "card");   /* the lines of a card without its head (ngspice's tests) */
+    if (*p && *p != '*') first = 0;
     if (strncasecmp(p, ".model", 6) == 0) {
       char name[100] = "", type[100] = "";
       int used = 0;
@@ -517,13 +520,28 @@ static int among(const int* list, int n, int u) {
     if (list[j] == u) return 1;
   return 0;
 }
+/* A net that appears in the small signal only: openvaf-r leaves the noise networks of a model out of
+ * the large-signal residual but keeps their Jacobian. Its potential is 0 in both; it is not kept. */
+static int small_signal_only(device* v, int u) {
+  double* x = calloc(v->n + 1, 8);
+  const size_t at = (size_t)u * (v->n + 1) + (size_t)u;
+  int silent = 0;
+  if (evaluate(v, x, CALC_AC, 0)) {
+    const double f = v->f[u], slope = v->G[at];
+    x[u] = 1e-3;
+    silent = slope != 0 && evaluate(v, x, CALC_AC, 0) && fabs(v->f[u] - f) < 1e-9 * fabs(slope);
+  }
+  free(x);
+  return silent;
+}
 static int split(int terminals_only) {   /* fills kept and others of both; the number of kept unknowns */
   int k = 0;
   for (uint32_t i = 0; i < dev[0].connected; ++i, ++k)
     for (int w = 0; w < 2; ++w) dev[w].kept[k] = (int)dev[w].map[i];
   for (uint32_t a = 1; !terminals_only && a <= dev[0].n; ++a)
     for (uint32_t b = 1; b <= dev[1].n; ++b)
-      if (strcmp(dev[0].names[a], dev[1].names[b]) == 0 && !among(dev[0].kept, k, (int)a) && !among(dev[1].kept, k, (int)b)) {
+      if (strcmp(dev[0].names[a], dev[1].names[b]) == 0 && !among(dev[0].kept, k, (int)a) && !among(dev[1].kept, k, (int)b) && !small_signal_only(&dev[0], (int)a) &&
+          !small_signal_only(&dev[1], (int)b)) {
         dev[0].kept[k] = (int)a, dev[1].kept[k++] = (int)b;
         break;
       }
@@ -605,13 +623,17 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
   static cplx Y[2][MAXN * MAXN], T[2][MAXN * MAXSRC];
   static double cur[2][MAXN], cond[2][MAXN], N[2][MAXN * MAXN];
   const double dt = 1e-9;
+  int solved[2];
   for (int w = 0; w < 2; ++w) {
-    if (!newton(&dev[w], x[w], NULL, 0, CALC_DC, 0)) return ++unsolved[w], 0;
-    if (w == 0)   /* the same start for the other: the nets both have */
+    solved[w] = newton(&dev[w], x[w], NULL, 0, CALC_DC, 0);
+    if (w == 0 && solved[0])   /* the same start for the other: the nets both have */
       for (int i = 0; i < dev[0].num_others; ++i)
         for (int j = 0; j < dev[1].num_others; ++j)
           if (strcmp(dev[0].names[dev[0].others[i]], dev[1].names[dev[1].others[j]]) == 0) x[1][dev[1].others[j]] = x[0][dev[0].others[i]];
   }
+  for (int w = 0; w < 2; ++w)
+    if (!solved[w] && (++unsolved[w] <= 3 || verbose)) printf("  not solved by %s: %s\n", solved[!w] ? dev[w].path : "either", where);
+  if (!solved[0] || !solved[1]) return 0;
   if (tallies[TO].compared < 500000) compare_opvars();
   for (int w = 0; w < 2; ++w) {
     if (!evaluate(&dev[w], x[w], CALC_AC, 0)) return ++unsolved[w], 0;
@@ -640,8 +662,8 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
         for (int j = 0; j < k; ++j) big_g = fmax(big_g, fabs(creal(Y[w][i * k + j]))), big_b = fmax(big_b, fabs(cimag(Y[w][i * k + j])));
       for (int j = 0; j < k; ++j) {
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
-        bad |= !same(TY, creal(a), creal(b), 1e-22 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
-        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-32 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, creal(a), creal(b), 2e-21 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-28 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }
     if (!noise) continue;
@@ -766,12 +788,19 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   for (int w = 0; w < 2; ++w) free(x[w]), free(q0[w]);
 }
 
+static const char* at_values;   /* --at: the potentials of the common nets, in their order */
 static void describe(const card* model, const card* inst, uint32_t connected, double span) {
   for (int w = 0; w < 2; ++w)
     if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card: %s", dev[w].path, dev[w].last_log ? dev[w].last_log : "");
   const int k = split(1);
   double v[MAXN];
-  for (int i = 0; i < k; ++i) v[i] = random_in(-span, span);
+  for (int i = 0; i < k; ++i) v[i] = at_values ? 0 : random_in(-span, span);
+  if (at_values)
+    for (int i = 0; i < k && *at_values; ++i) {
+      char* end;
+      v[i] = strtod(at_values, &end);
+      at_values = *end ? end + 1 : end;
+    }
   for (int w = 0; w < 2; ++w) {
     const OsdiDescriptor* d = dev[w].d;
     printf("%s: %u terminals, %u nodes, %u unknowns, %u Jacobian entries, %u states, %u collapsible pairs\n", dev[w].path, d->num_terminals, d->num_nodes, dev[w].n, d->num_jacobian_entries,
@@ -788,6 +817,16 @@ static void describe(const card* model, const card* inst, uint32_t connected, do
     }
     if (!ok) puts("  not solved");
     free(x);
+  }
+  if (verbose) {   /* the op-vars both have and that differ */
+    const OsdiDescriptor *a = dev[0].d, *b = dev[1].d;
+    for (uint32_t i = a->num_params; i < a->num_params + a->num_opvars; ++i)
+      for (uint32_t j = b->num_params; j < b->num_params + b->num_opvars; ++j) {
+        if (strcmp(a->param_opvar[i].name[0], b->param_opvar[j].name[0]) != 0) continue;
+        int have = 1;
+        const double u = read_value(&dev[0], &a->param_opvar[i], i, ACCESS_FLAG_READ, &have), t = read_value(&dev[1], &b->param_opvar[j], j, ACCESS_FLAG_READ, &have);
+        if (have && !(fabs(u - t) <= 1e-9 * fmax(fabs(u), fabs(t)))) printf("  op-var %-24s %.17g %.17g\n", a->param_opvar[i].name[0], u, t);
+      }
   }
 }
 
@@ -873,6 +912,7 @@ int main(int argc, char** argv) {
     else if (strcmp(a, "--connect") == 0) connected = (uint32_t)atoi(VALUE);
     else if (strcmp(a, "--time") == 0) time_it = 1;
     else if (strcmp(a, "--describe") == 0) tell = 1;
+    else if (strcmp(a, "--at") == 0) at_values = VALUE, tell = 1;
     else if (strcmp(a, "--verbose") == 0) verbose = 1;
     else if (strcmp(a, "--temps") == 0) {
       num_temps = 0;

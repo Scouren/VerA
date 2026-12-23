@@ -163,7 +163,7 @@ typedef struct vams_contribution {
 #define VAMS_PARAM_LO_INCLUSIVE 4u  /* `[lo:` rather than `(lo:` */
 #define VAMS_PARAM_HI_INCLUSIVE 8u
 #define VAMS_PARAM_STRING 16u       /* a string parameter: P[i] is unused, its text is vams_env.param_text[i] */
-#define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time, or not at all): a card may not change it */
+#define VAMS_PARAM_SHAPE 32u        /* the compiled code does not read it (its value was used at compile time: an array bound, a generate construct): a card may not change it */
 #define VAMS_PARAM_LONG 64u         /* a 64-bit integer (Type::Long): P[i] and param_defaults[i] hold the bits of its two's complement value
                                        (memcpy of an int64_t); a card is given, and card_get reports, the number. */
 

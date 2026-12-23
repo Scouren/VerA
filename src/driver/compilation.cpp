@@ -452,6 +452,9 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // ---- lower + optimise: one independent task per module -------------------------------
   // Each task reads its HModule and writes its own slot; diagnostics go to a per-task
   // sink and are merged in module order, so the result is identical for any -j.
+  if (c.shapedByParams)
+    for (HModule& m : c.hir.modules)
+      for (HParam& p : m.params) p.compileTime = true;
   size_t n = c.hir.modules.size();
   bool analog = c.language != Language::Verilog, digital = c.language != Language::VerilogA;
   c.amir.modules.resize(analog ? n : 0);
@@ -469,6 +472,8 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]);
       if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
     });
+    if (o.emit == EmitKind::Osdi)   // in order: the names are interned
+      for (AmirModule& m : c.amir.modules) noiseNets(m, [&](std::string_view s) { return c.strings.intern(s); });
   }
   if (wants(Stage::Opt)) {
     StageTimer t(c, Stage::Opt);

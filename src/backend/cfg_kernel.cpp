@@ -4025,9 +4025,9 @@ class CfgFn {
         addJacobian(node, row, one, side == 1);
       }
       const Sum& s = branch_[k];
-      LLVMValueRef mode = load(s.mode), contributed = load(s.value);
+      LLVMValueRef mode = load(s.mode), contributed = load(s.value), isShort = nullptr;
       if (flowBuf_) {   // 4: a short, whatever the bias (vams_env.flow_mode)
-        LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
+        isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
         storeAt(select(isShort, c(4.0), mode), flowBuf_, k);
       }
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
@@ -4040,6 +4040,14 @@ class CfgFn {
       if (f.pos != kNone32) addJacobian(row, f.pos, select(potential, one, zero), false);
       if (f.neg != kNone32) addJacobian(row, f.neg, select(potential, one, zero), true);
       addJacobian(row, row, select(LLVMBuildOr(b, potential, indirect, ""), zero, one), false);
+      // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
+      // model without self-heating) stays an equation, which is empty when the circuit ties both to
+      // the same node. With 1 pOhm the matrix is regular then, too.
+      if (isShort && x.opt.emit == EmitKind::Osdi) {
+        LLVMValueRef ohms = select(isShort, c(1e-12), zero);
+        add(at(RES, row), fmul(ohms, flow), true);
+        addJacobian(row, row, ohms, true);
+      }
       const Set& own = D.branchDep[k];
       for (size_t u = 0; u < own.size(); ++u) {
         if (W_ && !D.isAux(own[u])) continue;

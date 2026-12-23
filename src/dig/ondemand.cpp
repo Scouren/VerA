@@ -191,6 +191,11 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
     LogicVec& cell = vals[slot];
+    if (!cell.isInline()) {   // whole words
+      std::memcpy(cell.a(), c.at, 8 * size_t(cell.words()));
+      std::memcpy(cell.b(), c.unknown, 8 * size_t(cell.words()));
+      return;
+    }
     cell.a()[0] = load64(c.at) >> c.shift & c.mask;
     cell.b()[0] = c.unknown ? load64(c.unknown) >> c.shift & c.mask : 0;
     return;
@@ -230,6 +235,9 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
   curScope = a.scope;
   curFrames = nullptr;
   const LogicVec v = evalVec(a.expr);   // reads through objVal
+  bool narrow = lvals[a.lval].width <= 64;
+  for (uint32_t d : a.drivers) narrow = narrow && objects[rep(drivers[d].obj)].width <= 64;
+  if (!narrow) return driveWide(a, v, obj, elem, false);
   const uint64_t va = v.a()[0], vb = v.b()[0];
   uint32_t pos = lvals[a.lval].width;
   for (uint32_t d : a.drivers) {
@@ -484,10 +492,13 @@ void Kernel::flushDirect() {
 void Kernel::runDirect() {
   std::vector<uint32_t> woken;
   woken.swap(direct_);
-  for (uint32_t g : woken) {
-    if (g == kNone32) {
+  for (size_t i = 0; i < woken.size(); ++i) {   // the logic may wake more: the clocks it makes
+    const uint32_t g = woken[i];
+    if (g == kNone32 || (plan.groups[g].derived && planRun.sweepQueued)) {
+      woken_ = cycle.hide ? &woken : nullptr;
       planEvent(sweepEvent_);
-      continue;
+      woken_ = nullptr;
+      if (g == kNone32) continue;
     }
     cycleGroup(g, true);
     if (!cycle.hide)

@@ -1458,9 +1458,10 @@ void Kernel::driveGate(uint32_t id, Bit v) {
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(Event& ev) {
-  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
+  const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe || (ev.kind == Event::RunGroup && plan.groups[ev.a].derived);
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
+  // So does a group whose clock comes from that logic, or changed together with what it reads.
   if (reader && planRun.sweepQueued) planEvent(sweepEvent_);
   if (cycle.stale && !cycle.hide && ev.kind != Event::Cycle && ev.kind != Event::Sweep && ev.kind != Event::EvalUnit && (ev.kind != Event::RunGroup || cycle.apart[ev.a]))
     settleForReaders();   // somebody may look (cycle.cpp)

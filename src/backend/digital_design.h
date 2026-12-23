@@ -299,6 +299,15 @@ struct Shape {
       for (const Dim& m : x.dims) u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
     }
   }
+  // The nets that wake its groups.
+  void clocks() {
+    for (uint32_t o = 0; o < k.objects.size(); ++o)
+      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+        if (d.cls[o] == Class::Net && s->target < 32 && (groups >> s->target & 1)) {
+          netOf(o, 0, 0, k.objects[o].width);
+          break;
+        }
+  }
   // Bits [lo, lo + w) of a net: the units that drive them.
   void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (d.memory[o]) throw Refuse{"a net array read with a variable index"};
@@ -369,7 +378,7 @@ struct Shape {
     switch (e.op) {
       case EOp::Const: {
         const LogicVec& c = k.consts[e.a];
-        u64(c.a()[0]), u64(c.b()[0]);
+        for (uint32_t i = 0; i < c.words(); ++i) u64(c.a()[i]), u64(c.b()[i]);
         return;
       }
       case EOp::Read: return read(k.rep(e.a), 0, 0, e.width);
@@ -453,14 +462,14 @@ struct Shape {
 };
 
 struct Uniforms {   // of all components
-  std::vector<std::array<uint32_t, 4>> list;   // slot, object, width, net
-  uint32_t of(uint32_t slot, uint32_t obj, uint32_t width, bool net) {
-    std::array<uint32_t, 4> u{slot, obj, width, net};
-    for (uint32_t i = 0; i < list.size(); ++i)
-      if (list[i] == u) return i;
-    list.push_back(u);
-    return static_cast<uint32_t>(list.size() - 1);
+  std::vector<std::array<uint32_t, 5>> list;   // slot, object, width, net, word
+  uint32_t of(uint32_t slot, uint32_t obj, uint32_t width, bool net) {   // the first of its words
+    std::array<uint32_t, 5> u{slot, obj, width, net, 0};
+    auto [it, isNew] = index.try_emplace(u, static_cast<uint32_t>(list.size()));
+    for (; isNew && u[4] < (width + 63) / 64; ++u[4]) list.push_back(u);
+    return it->second;
   }
+  std::map<std::array<uint32_t, 5>, uint32_t> index;
 };
 
 struct Field {   // a vd_field, by what the first lane's Shape calls it
@@ -475,7 +484,10 @@ struct FlowKernel {
   std::vector<Field> fields;
   std::set<uint32_t> reads;                      // the uniforms it uses
   uint32_t bytes = 0;                            // of its state
-  LLVMValueRef run = nullptr;                    // never stops early
+  LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
+  LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
+  bool clockNets = false;                        // some of its own clocks are nets
+  uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards
 };

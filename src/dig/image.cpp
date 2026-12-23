@@ -151,7 +151,7 @@ template <class A, class Fn> void fields(A&, Watch& w, Fn&& f) { F(w.kind, w.id,
 template <class A, class Fn> void fields(A&, Plan::Unit& u, Fn&& f) { F(u.id, u.proc); }
 template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first, b.count, b.constant, b.alone); }
 template <class A, class Fn> void fields(A&, Plan::Fan& x, Fn&& f) { F(x.unit, x.mask); }
-template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches); }
+template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches, g.derived); }
 template <class A, class Fn> void fields(A&, Plan::Sense& s, Fn&& f) { F(s.target, s.edge); }
 template <class A, class Fn> void fields(A&, Plan::Clock::Step& s, Fn&& f) { F(s.delay, s.value); }
 template <class A, class Fn> void fields(A&, Plan::Clock& c, Fn&& f) { F(c.code, c.head, c.obj, c.scope, c.counted, c.steps); }

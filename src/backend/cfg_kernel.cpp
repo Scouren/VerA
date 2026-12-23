@@ -1111,6 +1111,11 @@ std::vector<uint8_t> directBranches(const AmirModule& m, const CfgDeps& D, uint3
       const ir::Inst& in = m.body.insts[i];
       const AOp op = static_cast<AOp>(in.op);
       if (op == AOp::FlowUnknown) ok[in.a] = 0;
+      if (op == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx) {   // a derivative along it
+        const uint32_t cell = m.body.insts[in.b].b, at = cell == kNone32 ? kNone32 : m.body.insts[cell].a;
+        const double u = at != kNone32 && static_cast<AOp>(m.body.insts[at].op) == AOp::Const ? m.consts[m.body.insts[at].a] : -1.0;
+        if (u >= D.nets && u < D.nets + D.flows) ok[static_cast<uint32_t>(u) - D.nets] = 0;
+      }
       const uint32_t k = D.branchOf(in);
       if (k == kNone32) continue;
       const bool potential = op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0);

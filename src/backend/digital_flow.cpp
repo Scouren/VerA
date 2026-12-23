@@ -900,14 +900,14 @@ struct Flow : FlowBody {
     out.made.push_back(f);
     return f;
   }
-  // Whole periods of a clock (vd_window): each of its steps gives it a value, which wakes groups.
+  // Whole periods of a clock (vd_steps): each step gives it a value, which wakes groups.
   LLVMValueRef windowFunction(LLVMValueRef wake, LLVMValueRef tick, LLVMValueRef edges) {
     begin(name + "_window", x.voidTy, {x.ptr});
     LLVMValueRef w = LLVMGetParam(fn, 2);
     auto field = [&](LLVMTypeRef t, size_t at) { return load(t, bytePtr(w, at)); };
-    LLVMValueRef cycles = field(x.i64, offsetof(vd_window, cycles)), steps = field(x.i64, offsetof(vd_window, steps)), firedAt = field(x.ptr, offsetof(vd_window, fired)),
-                 values = field(x.ptr, offsetof(vd_window, values));
-    LLVMValueRef at1[] = {field(x.i64, offsetof(vd_window, run)), field(x.i64, offsetof(vd_window, net))};
+    LLVMValueRef cycles = field(x.i64, offsetof(vd_steps, cycles)), steps = field(x.i64, offsetof(vd_steps, steps)), firedAt = field(x.ptr, offsetof(vd_steps, fired)),
+                 values = field(x.ptr, offsetof(vd_steps, values));
+    LLVMValueRef at1[] = {field(x.i64, offsetof(vd_steps, run)), field(x.i64, offsetof(vd_steps, net))};
     LLVMValueRef run1 = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &at1[0], 1, ""), net = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &at1[1], 1, "");
     LLVMValueRef n = cell(x.i64, x.ci64(0)), s = cell(x.i64, nullptr);
     bool outside = false;

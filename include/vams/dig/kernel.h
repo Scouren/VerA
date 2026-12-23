@@ -495,13 +495,13 @@ struct vd_uniform {
 typedef uint64_t (*vd_cycle_fn)(uint8_t* tiles, const uint64_t* uniforms, uint64_t count, uint64_t cycles, uint32_t fired);
 // Whole periods of a clock: in each, `steps` times the clock (uniforms `run` and `net`) gets a
 // value, which wakes the groups `fired`.
-struct vd_window {
+struct vd_steps {
   uint64_t cycles, steps;
   const uint32_t* fired;
   const uint64_t* values;
   uint64_t run, net;
 };
-typedef void (*vd_window_fn)(uint8_t* tiles, uint64_t* uniforms, const vd_window* w);
+typedef void (*vd_window_fn)(uint8_t* tiles, uint64_t* uniforms, const vd_steps* w);
 struct vd_component {
   uint32_t lanes, tileLanes, tileBytes, numFields;
   uint32_t groups;             // the groups its processes belong to, a bit each

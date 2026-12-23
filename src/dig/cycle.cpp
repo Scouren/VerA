@@ -555,11 +555,11 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     from = to;
   }
   if (from != start || !some || delayOf(clock->steps[0].delay, clock->scope) == 0) return false;
-  if (!direct_.empty()) {   // what the thread changed on the way here settles before the first edge
-    if (direct_.size() != 1 || direct_[0] != kNone32) return false;
-    direct_.clear();
-    planEvent(sweepEvent_);
-    if (!cycle.hide) return false;
+  if (!direct_.empty()) {   // the thread is about to wait: what it changed on the way here settles, and the groups it woke run
+    segment_ = false;
+    runDirect();
+    segment_ = true;
+    if (!cycle.hide || finished || !direct_.empty() || planRun.sweepQueued || c.queued || !sched.idleNow()) return false;
   }
   uint64_t n = clock->counted ? static_cast<uint64_t>(std::max<int64_t>(th.loops.back(), 0)) : uint64_t(1) << 20;
   // After the last turn the thread goes on in the same instant: with an edge at its end the
@@ -612,7 +612,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
   for (uint32_t i = 0; i < c.comps.size(); ++i) {
     const vd_component& f = program->components[i];
     if (!f.flow) continue;
-    vd_window w{n, fired.size(), fired.data(), values.data(), program->numUniforms, program->numUniforms};
+    vd_steps w{n, fired.size(), fired.data(), values.data(), program->numUniforms, program->numUniforms};
     for (uint32_t j = 0; j < f.numUniforms; ++j)
       if (const vd_uniform& u = program->uniforms[f.uniforms[j]]; u.obj == clock->obj) (u.net ? w.net : w.run) = f.uniforms[j];
     if (!(f.flow & 4) && w.run == w.net) {   // only the steps that wake somebody

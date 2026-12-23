@@ -444,6 +444,7 @@ struct MonitorState {
 // ---- a compiled program (src/backend/digital_codegen.cpp) ------------------------------------------
 struct Kernel;
 extern "C" {
+struct vd_fuse;
 // What generated code reads and writes directly (a plain struct: its offsets are fixed).
 struct vd_hot {
   uint64_t statements, stepBudget;   // statements run in this time slot, and the limit (a runaway)
@@ -467,6 +468,7 @@ struct vd_loop {
   uint32_t pending;                  // groups whose edge has come: they run when the thread waits
   uint32_t unsettled, netFirst;      // which of the inputs were written since then; before the first of those edges
   uint32_t pad;
+  int32_t* seed;                     // of `$random` without an argument
   const uint32_t* objs;              // the variables the loop writes: first the `inputs` the design reads
   uint32_t inputs, count;
   uint64_t before[2 * 32];           // per input: the value the logic goes by
@@ -489,7 +491,7 @@ struct vd_field {
 // Something every lane reads alike and no component writes (a reset): its value when the group
 // ran, or (net) when the combinational logic last settled.
 struct vd_uniform {
-  uint32_t slot, obj, width, net;
+  uint32_t slot, obj, width, net;   // net: 2: only views read it
   uint32_t word;   // of the value: a wide one is several, one after the other
 };
 // `cycles` clock cycles of tiles [0, count) at `tiles`. Returns `cycles`, or the first one
@@ -522,6 +524,7 @@ struct vd_component {
   vd_cycle_fn single, edges;
   vd_window_fn window;
 };
+struct vd_fusion;   // vams/dig/fuse.h
 struct vd_program {
   uint64_t layout;             // programLayout() of the compiler that made it
   const void* abi;             // ProgramAbi<layout>::tag: only a library of the same layout has it
@@ -542,13 +545,14 @@ struct vd_program {
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
   const uint32_t* members;     // (index in Plan::members, component): the processes the components run
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
+  const vd_fusion* fusion;     // null: none
 };
 }
 
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 6;
+  constexpr uint64_t kVersion = 7;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -704,11 +708,13 @@ struct Kernel : elab::ExprEval {
       bool in = false, pending = false;           // pending: its next cycle waits in the Nba region ...
       uint32_t fired = 0;                         // ... for these groups
       bool unknown = false, memories = false;     // a memory has unknown words
+      bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
     };
     std::vector<Component> comps;
     uint32_t active = 0;                          // components that are in
+    uint32_t blind = 0;                           // ... and blind
     uint32_t threads = 1;                         // VAMSC_DIG_THREADS
     std::shared_ptr<Workers> workers;             // made when there is work for them
     bool stale = false;                           // vals is behind
@@ -817,8 +823,12 @@ struct Kernel : elab::ExprEval {
   bool quietWait(uint64_t ticks);
   vd_loop loop_ = {};
   uint32_t loopWait_ = 0, loopBackoff_ = 1;       // tries to let pass before the next loopEnter that may succeed
-  vd_loop* loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired);
+  vd_loop* loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count);
   void loopLeave();
+  std::shared_ptr<vd_fuse> fuse_;                 // the bench's threads as one function (fuse.cpp)
+  uint32_t fuseWait_ = 0, fuseBackoff_ = 1, quietWaits_ = 0;
+  std::vector<uint32_t> fuseTask_;                // per code: its task + 1
+  uint32_t fuse(uint32_t tid);
   bool quickCycle(uint32_t group);
   void findPlain();
   bool notifyPlain(uint32_t obj);
@@ -852,7 +862,7 @@ struct Kernel : elab::ExprEval {
   void requestSweep();
   void markReaders(uint32_t obj, uint32_t elem, uint64_t mask);
   void fire(uint32_t target);
-  void runBody(uint32_t code, bool interpret = false);
+  void runBody(uint32_t code, bool interpret = false, uint32_t pc = 1);
   void runSweep();
   void evalUnit(uint32_t unit);
   void driveWide(const ContAssign& a, const LogicVec& v, uint32_t obj, uint32_t elem, bool tell);

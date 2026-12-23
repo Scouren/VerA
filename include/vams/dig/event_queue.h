@@ -65,12 +65,31 @@ class EventQueue {
     const Slot& s = slots_[heap_.front().second];
     return s.active.done() && s.inactive.done() && s.nba.done() && s.postponed.done();
   }
+  // ... whether an event of its non-blocking region is one of those.
+  template <class Fn>
+  bool anyNba(Fn&& fn) const {
+    const Region& r = slots_[heap_.front().second].nba;
+    return std::any_of(r.items.begin() + static_cast<std::ptrdiff_t>(r.head), r.items.end(), fn);
+  }
   // ... the time of the next slot, if any.
   bool nextAfterNow(uint64_t& t) const {
     if (heap_.size() < 2) return false;
     t = heap_[1].first;
     if (heap_.size() > 2) t = std::min(t, heap_[2].first);
     return true;
+  }
+
+  // While a slot runs: every event there is goes; the running slot stays.
+  void clear() {
+    const Entry mine = heap_.front();
+    for (const Entry& e : heap_) {
+      slots_[e.second].clear();
+      if (e.second == mine.second) continue;
+      erase(e.first);
+      free_.push_back(e.second);
+    }
+    heap_.assign(1, mine);
+    lastTime_ = mine.first, lastSlot_ = mine.second;
   }
 
   // The running slot, in which nothing is left, becomes the slot of time `t`: later than now,

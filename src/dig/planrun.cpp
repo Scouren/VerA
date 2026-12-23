@@ -134,10 +134,10 @@ void Kernel::fire(uint32_t target) {
 
 // The body of `always @(...) body`, from after its event control to its end.
 // `interpret`: not its machine code, which reads vals as it is (Kernel::touch).
-void Kernel::runBody(uint32_t code, bool interpret) {
+void Kernel::runBody(uint32_t code, bool interpret, uint32_t pc) {
   Thread& th = *planRun.thread;
   th.code = code;
-  th.pc = 1;
+  th.pc = pc;
   th.tid = kNone32;
   th.state = ThreadState::Ready;
   curFrames = &th.frames;

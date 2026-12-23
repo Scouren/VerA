@@ -181,6 +181,7 @@ struct FlowBody {
   std::vector<V> old;                    // ... its value of this cycle, loaded before it is written
   std::vector<uint8_t> wrote, late;      // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
+  bool inView = false;                   // a view is being made
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
   struct Site {   // a write of a memory word, done at the end of the cycle: cells of this function, or of the state
@@ -281,7 +282,10 @@ struct FlowBody {
   V external(uint32_t o, uint32_t elem) {
     const uint32_t w = k.objects[o].width;
     const uint32_t u = uniforms.of(k.objRt[o].slot + elem, o, w, body ? body->where : InNet);
-    for (uint32_t n = 0; n < wordsOf(w); ++n) out.reads.insert(u + n), reads.inputs.insert(u + n);
+    for (uint32_t n = 0; n < wordsOf(w); ++n) {
+      out.reads.insert(u + n), reads.inputs.insert(u + n);
+      if (!inView) uniforms.hard.insert(u + n);
+    }
     LLVMValueRef i = x.ci64(u), p = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
     if (w > 64) {
       LLVMValueRef v = load(ty(w), p);
@@ -369,6 +373,10 @@ struct FlowBody {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return list(e.b);
+        if (d.varies(o, e.b)) {
+          for (uint32_t i = 0; i < k.objects[o].count; ++i) net(o, i, 0, e.width);
+          return list(e.b);
+        }
         d.element(o, e.b, elem);
         if (elem < k.objects[o].count) net(o, elem, 0, e.width);
         return;
@@ -511,6 +519,28 @@ struct FlowBody {
     else v.u = nonzero(unk);
     return full(good) ? v : select(good, v, unknown(m.w));
   }
+  V oneOf(uint32_t o, uint32_t list) {   // Design::varies
+    const uint32_t n = k.objects[o].count, w = k.objects[o].width;
+    LLVMValueRef good, at = word(o, list, good);
+    std::vector<V> all;
+    for (uint32_t i = 0; i < n; ++i) all.push_back(readRef(o, i, 0, w));
+    V r = all[0];
+    if (n <= 8) {
+      for (uint32_t i = 1; i < n; ++i) r = select(cmp(LLVMIntEQ, at, x.ci64(i)), all[i], r);
+    } else {   // through memory
+      auto pick = [&](auto&& plane, LLVMTypeRef t, LLVMValueRef none) -> LLVMValueRef {
+        if (std::none_of(all.begin(), all.end(), [&](const V& v) { return plane(v) != nullptr; })) return nullptr;
+        LLVMValueRef p = cell(LLVMArrayType2(t, n), nullptr);
+        auto place = [&](LLVMValueRef i) { return LLVMBuildInBoundsGEP2(B(), t, p, &i, 1, ""); };
+        for (uint32_t i = 0; i < n; ++i) store(plane(all[i]) ? plane(all[i]) : none, place(x.ci64(i)));
+        return load(t, place(at));
+      };
+      r.a = pick([](const V& v) { return v.a; }, ty(w), nullptr);
+      r.b = pick([](const V& v) { return v.b; }, ty(w), num(w, 0));
+      r.u = pick([](const V& v) { return v.u; }, x.i1, num(1, 0));
+    }
+    return full(good) ? r : select(good, r, unknown(w));
+  }
   LLVMValueRef shift(LLVMValueRef v, LLVMValueRef by, uint32_t wBy, uint32_t t, bool left, bool arithmetic) {   // v: t bits; more than it has: 0, or the sign
     LLVMTypeRef vt = LLVMTypeOf(v);
     if (LLVMTypeOf(by) == x.i1) by = LLVMBuildZExt(B(), by, x.i32, "");
@@ -548,6 +578,7 @@ struct FlowBody {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return readWord(o, e.b);
+        if (d.varies(o, e.b)) return oneOf(o, e.b);
         d.element(o, e.b, elem);
         return elem >= k.objects[o].count ? unknown(w) : readRef(o, elem, 0, w);
       case EOp::PartSel: {

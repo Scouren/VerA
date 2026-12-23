@@ -30,6 +30,7 @@
 #include "digital_gen.h"
 #include "llvm_unit.h"
 #include "vams/dig/canon.h"
+#include "vams/dig/fuse.h"
 
 namespace vams::be {
 namespace {
@@ -256,7 +257,7 @@ struct Gen {
           uint32_t a = img.extra[e.b + 1];
           return img.exprs[a].op != EOp::Empty && compiled(a);
         }
-        return false;
+        return draws.count(id) != 0;
       }
       case EOp::Shl:
       case EOp::Shr:
@@ -282,6 +283,100 @@ struct Gen {
     }
   }
 
+  // `$random` and `$random(seed)`, where code that evaluates every operand once, the parts of a
+  // concatenation in their order, draws the numbers that the kernel would: expression -> the
+  // variable of the seed, or kNone32.
+  std::map<uint32_t, uint32_t> draws;
+  void findDraws() {
+    bool some = false;
+    for (const Expr& e : img.exprs) some = some || (e.op == EOp::SysCall && e.a == static_cast<uint32_t>(dig::Sys::Random));
+    if (!some) return;
+    for (uint32_t c = 0; c < img.codes.size(); ++c)
+      for (const dig::Instr& in : img.codes[c].ins) {
+        if (in.op != dig::SOp::Assign) continue;
+        std::map<uint32_t, uint32_t> here;
+        if (scanDraws(in.b, here)) draws.insert(here.begin(), here.end());
+      }
+  }
+  bool scanDraws(uint32_t id, std::map<uint32_t, uint32_t>& here) const {
+    const Expr& e = img.exprs[id];
+    auto pair = [&](uint32_t p, uint32_t q) {   // C++ does not say which the kernel evaluates first: one draws, and the other does not read its seed
+      std::map<uint32_t, uint32_t> a, b;
+      if (!scanDraws(p, a) || !scanDraws(q, b) || (!a.empty() && !b.empty())) return false;
+      const uint32_t other = a.empty() ? p : q;
+      for (const std::map<uint32_t, uint32_t>* m : {&a, &b})
+        for (auto& [d1, seed] : *m) {
+          bool reads = false;
+          dig::eachRead(img, other, [&](uint32_t o, uint32_t) { reads = reads || o == seed; }, [](const Expr&) {});
+          if (reads) return false;
+          here[d1] = seed;
+        }
+      return true;
+    };
+    auto none = [&](uint32_t c) {
+      std::map<uint32_t, uint32_t> m;
+      return scanDraws(c, m) && m.empty();
+    };
+    switch (e.op) {
+      case EOp::Const: case EOp::Read: return true;
+      case EOp::Resize: case EOp::BitNot: case EOp::Neg: case EOp::LogNot: case EOp::PartSel:
+      case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor: case EOp::RedXor: case EOp::RedXnor: return scanDraws(e.a, here);
+      case EOp::Repl: return scanDraws(e.b, here);
+      case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor:
+      case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
+      case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: case EOp::BitSel: case EOp::IdxPartSel: return pair(e.a, e.b);
+      case EOp::Cond: return none(e.a) && none(e.b) && none(e.c);
+      case EOp::LogAnd: case EOp::LogOr: return none(e.a) && none(e.b);
+      case EOp::ReadElem:
+        for (uint32_t i = 0; i < img.extra[e.b]; ++i)
+          if (!none(img.extra[e.b + 1 + i])) return false;
+        return true;
+      case EOp::Concat:
+        for (uint32_t i = 0; i < img.extra[e.a]; ++i) {
+          std::map<uint32_t, uint32_t> m;
+          if (!scanDraws(img.extra[e.a + 1 + i], m)) return false;
+          for (auto& [d1, seed] : here)
+            dig::eachRead(img, img.extra[e.a + 1 + i], [&, s = seed](uint32_t o, uint32_t) { if (o == s) m[kNone32] = 0; }, [](const Expr&) {});
+          if (m.count(kNone32)) return false;   // (a seed drawn from twice: left to the kernel)
+          here.insert(m.begin(), m.end());
+        }
+        return true;
+      case EOp::SysCall: {
+        const auto sys = static_cast<dig::Sys>(e.a);
+        const uint32_t n = img.extra[e.b];
+        if (sys == dig::Sys::Signed || sys == dig::Sys::Unsigned) return n == 1 && scanDraws(img.extra[e.b + 1], here);
+        if (sys != dig::Sys::Random) return sys == dig::Sys::Time || sys == dig::Sys::Stime;
+        if (e.width != 32 || n > 1) return false;
+        uint32_t seed = kNone32;
+        if (n == 1 && img.exprs[img.extra[e.b + 1]].op != EOp::Empty) {
+          const Expr& s = img.exprs[img.extra[e.b + 1]];
+          if (s.op != EOp::Read || s.width != 32) return false;
+          seed = rep(s.a);
+        }
+        here[id] = seed;
+        return true;
+      }
+      default: return false;
+    }
+  }
+  // The draw itself in an express loop: vams::dist::random.
+  LLVMValueRef drawn(uint32_t seedObj) {
+    LLVMValueRef hidden = seedObj == kNone32 ? get(x.ptr, at(get(x.ptr, xp->e), offsetof(dig::vd_loop, seed))) : nullptr;
+    LLVMValueRef s = hidden ? get(x.i32, hidden) : LLVMBuildTrunc(B(), get(x.i64, xp->vars.at(seedObj).a), x.i32, "");
+    s = sel(LLVMBuildICmp(B(), LLVMIntEQ, s, x.ci32(0), ""), x.ci32(259341593), s);
+    s = LLVMBuildAdd(B(), LLVMBuildMul(B(), s, x.ci32(69069), ""), x.ci32(1), "");
+    if (hidden) set(hidden, s);
+    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, *xpBack);
+    auto f = [&](double v) { return LLVMConstReal(x.f64, v); };
+    LLVMValueRef bits = LLVMBuildOr(B(), LLVMBuildLShr(B(), s, x.ci32(9), ""), x.ci32(0x3f800000u), "");
+    LLVMValueRef c = LLVMBuildFPExt(B(), LLVMBuildBitCast(B(), bits, LLVMFloatTypeInContext(x.c), ""), x.f64, "");
+    c = LLVMBuildFAdd(B(), c, LLVMBuildFMul(B(), c, f(0.00000011920928955078125), ""), "");
+    c = LLVMBuildFAdd(B(), LLVMBuildFMul(B(), f(4294967295.0), LLVMBuildFSub(B(), c, f(1.0), ""), ""), f(-2147483648.0), "");
+    c = LLVMBuildFDiv(B(), LLVMBuildFAdd(B(), c, f(2147483648.0), ""), f(4294967295.0), "");
+    c = LLVMBuildFSub(B(), LLVMBuildFMul(B(), c, f(4294967296.0), ""), f(2147483648.0), "");
+    c = LLVMBuildSelect(B(), LLVMBuildFCmp(B(), LLVMRealOGE, c, f(0.0), ""), c, LLVMBuildFSub(B(), c, f(1.0), ""), "");
+    return And(LLVMBuildFPToSI(B(), c, x.i64, ""), c64(0xFFFFFFFFu));
+  }
   // An index (evalInt / evalIndex): a compiled vector whose value fits a signed 64-bit integer.
   bool indexCompiled(uint32_t id) {
     if (!narrow(id) || !compiled(id)) return false;
@@ -346,7 +441,7 @@ struct Gen {
   struct Express {
     uint32_t first = 0, last = 0;                  // the statements it has
     struct Var {
-      LLVMValueRef a = nullptr, b = nullptr;       // allocas: the thread's value (also in vals)
+      LLVMValueRef a = nullptr, b = nullptr;       // allocas: the thread's value (in vals when the loop is left)
       LLVMValueRef sa = nullptr, sb = nullptr;     // of an input: the value the logic goes by
       uint32_t input = kNone32;
     };
@@ -355,14 +450,18 @@ struct Gen {
     uint32_t inputs = 0, fires = 0;                // fires: the groups it can wake
     LLVMValueRef e = nullptr, state = nullptr, uniforms = nullptr, until = nullptr;
     LLVMValueRef now = nullptr, count = nullptr, steps = nullptr, pending = nullptr, unsettled = nullptr, netFirst = nullptr;   // allocas
+    LLVMValueRef looked = nullptr;                 // alloca: the inputs written since the kernels last looked at them (CycleComponent::wake)
+    uint32_t clockInputs = 0;                      // the inputs that clocks made of nets hang on
     std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef> viewed;   // (component, view) -> alloca: the tile it was last run for since the state changed, + 1
     std::vector<LLVMBasicBlockRef> bb, out;        // per statement: its block; the way out to the body before it
-    LLVMBasicBlockRef entry = nullptr;
     uint32_t at = 0;                               // the statement being generated
+    std::function<LLVMBasicBlockRef(uint32_t)> leave;            // digital_fuse.h: in place of leaveAt ...
+    std::function<void(uint32_t, Val, uint32_t)> write;          // ... and writeExpress
   };
   Express* xp = nullptr;
   bool settledReads = false;                       // the logic reads: the inputs as they were when it settled
   std::vector<std::vector<uint32_t>> netUnits;     // per object: the units of the sweep that drive it
+  std::set<uint32_t> apart;                        // arrays whose elements do not lie alike (canRead)
   std::map<std::pair<uint32_t, uint32_t>, int> readable;   // (object, element or kNone32) -> 1 yes, 0 no, 2 being looked at
 
   bool isDerived(uint32_t o) const { return derived && !derived->empty() && ((*derived)[o] & 1); }
@@ -380,6 +479,11 @@ struct Gen {
         auto p = cycles->places.find({o, i});
         good = p != cycles->places.end() && p->second.comp == first->second.comp && p->second.view == first->second.view && p->second.bytes == first->second.bytes &&
                p->second.width == first->second.width && p->second.plane - p->second.offset == first->second.plane - first->second.offset;
+      }
+      if (!good && n <= 64) {   // each by itself, then one is chosen
+        good = true;
+        for (uint32_t i = 0; i < n && good; ++i) good = canRead(o, i);
+        if (good) apart.insert(o);
       }
     } else if (!cycles->places.count({o, elem})) {
       if (netUnits.empty()) {
@@ -420,16 +524,32 @@ struct Gen {
   bool canExpress(uint32_t id) {
     if (!narrow(id) || !compiled(id)) return false;
     bool good = true;
-    dig::eachRead(img, id, [&](uint32_t o, uint32_t elem) { good = good && canRead(o, elem); }, [&](const Expr& e) { good = good && e.op == EOp::SysCall && (static_cast<dig::Sys>(e.a) == dig::Sys::Signed || static_cast<dig::Sys>(e.a) == dig::Sys::Unsigned); });
+    dig::eachRead(img, id, [&](uint32_t o, uint32_t elem) { good = good && canRead(o, elem); }, [&](const Expr& e) {
+      good = good && e.op == EOp::SysCall && (static_cast<dig::Sys>(e.a) == dig::Sys::Signed || static_cast<dig::Sys>(e.a) == dig::Sys::Unsigned || static_cast<dig::Sys>(e.a) == dig::Sys::Random);
+    });
+    if (good) eachSeed(id, [&](uint32_t o) { good = good && canWrite(o); });
     return good;
+  }
+  // The variables an expression draws from.
+  template <class Fn>
+  void eachSeed(uint32_t id, Fn&& f) const {
+    if (draws.empty()) return;
+    dig::eachRead(img, id, [](uint32_t, uint32_t) {}, [&](const Expr& e) {
+      auto it = e.op == EOp::SysCall ? draws.find(static_cast<uint32_t>(&e - img.exprs.data())) : draws.end();
+      if (it != draws.end() && it->second != kNone32) f(it->second);
+    });
   }
   bool canWrite(const dig::LVal& l) const {
     if (l.op != dig::LOp::Whole || l.isReal || l.obj == kNone32 || l.index != kNone32) return false;
-    const uint32_t o = rep(l.obj);
+    return img.objects[rep(l.obj)].width == l.width && canWrite(rep(l.obj));
+  }
+  bool fused = false;                              // the threads are one function: no loops of their own
+  bool fusing = false;                             // digital_fuse.h: the processes of Plan::exact are in the function too
+  bool canWrite(uint32_t o) const {
     const elab::Decl& d = img.objects[o];
-    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.width != l.width || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
+    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
     for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
-      if (s->target >= img.plan.groups.size() || s->target >= 32) return false;
+      if (s->target >= img.plan.groups.size() ? !fusing : s->target >= 32) return false;
     for (const dig::Plan::Fan* f = img.plan.objFan.begin(o); f != img.plan.objFan.end(o); ++f)
       if (f->unit < img.plan.queuedUnits) return false;
     return img.plan.cellBase[o] == kNone32;
@@ -455,7 +575,7 @@ struct Gen {
   // The outermost loops of a thread that wait and can be expressed, as [first, last] statements.
   std::vector<Express> findExpress(uint32_t code) {
     std::vector<Express> all;
-    if (!cycles || !cycles->closed) return all;
+    if (!cycles || !cycles->closed || fused) return all;
     bool thread = false;
     for (uint32_t i = 0; i < img.processes.size(); ++i) thread = thread || (img.processes[i].first == code && img.plan.mode[i] == dig::Plan::Mode::Thread);
     if (!thread) return all;
@@ -484,7 +604,10 @@ struct Gen {
           continue;
         }
         waits += ins[pc].op == dig::SOp::Delay;
-        if (ins[pc].op == dig::SOp::Assign) written.insert(rep(img.lvals[ins[pc].a].obj));
+        if (ins[pc].op == dig::SOp::Assign) {
+          written.insert(rep(img.lvals[ins[pc].a].obj));
+          eachSeed(ins[pc].b, [&](uint32_t o) { written.insert(o); });
+        }
       }
       if (!waits || others > (e.last - e.first + 1) / 2) return true;
       std::set<uint32_t> read;
@@ -498,7 +621,10 @@ struct Gen {
       if (tell) std::fprintf(stderr, "vamsc digital: loop %u..%u of body %u: %u waits, %u statements left to the body, %u inputs, wakes %x\n", e.first, e.last, code, waits, others, e.inputs, e.fires);
       bool way = false;   // a head where it can be entered
       for (auto [from, to] : loops) way = way || (from >= e.first && to <= e.last && !clockHead(code, from));
-      return !way || e.inputs > 32 || !e.fires;
+      for (const CycleComponent& c : cycles->comps)
+        for (uint32_t o : c.clockInputs)
+          if (auto v = e.vars.find(o); v != e.vars.end() && v->second.input < 32) e.clockInputs |= 1u << v->second.input;
+      return !way || e.inputs > 32 || !(e.fires || e.clockInputs);
     });
     return all;
   }
@@ -520,11 +646,12 @@ struct Gen {
   }
   // The blocks and variables of an express loop, and the way into it (the builder is lost).
   void openExpress(Express& e) {
-    const uint32_t n = e.last - e.first + 1;
+    const uint32_t n = fusing ? 0 : e.last - e.first + 1;
     e.bb.resize(n), e.out.assign(n, nullptr);
     for (uint32_t i = 0; i < n; ++i) e.bb[i] = block(std::format("x{}", e.first + i).c_str());
     e.e = slotOf(x.ptr, "loop"), e.state = slotOf(x.ptr, "tiles"), e.uniforms = slotOf(x.ptr, "uniforms"), e.until = slotOf(x.i64, "until");
     e.now = slotOf(x.i64, "now"), e.count = slotOf(x.i64, "cycles"), e.steps = slotOf(x.i64, "steps");
+    e.looked = slotOf(x.i32, "looked");
     e.pending = slotOf(x.i32, "pending"), e.unsettled = slotOf(x.i32, "unsettled"), e.netFirst = slotOf(x.i32, "netfirst");
     for (auto& [o, v] : e.vars) {
       v.a = slotOf(x.i64, "a"), v.b = slotOf(x.i64, "b");
@@ -535,14 +662,14 @@ struct Gen {
   }
   // In the body, before a loop's head: into the express loop if it may run now.
   void tryExpress(Express& e, uint32_t pc) {
-    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i32, x.i32, x.i32};
-    LLVMTypeRef ty = LLVMFunctionType(x.ptr, params, 5, 0);
+    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i32, x.i32};
+    LLVMTypeRef ty = LLVMFunctionType(x.ptr, params, 4, 0);
     LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_loop_enter");
     if (!f) f = LLVMAddFunction(x.mod, "vd_loop_enter", ty);
     std::vector<LLVMValueRef> ids;
     for (uint32_t o : e.objs) ids.push_back(x.ci32(o));
-    LLVMValueRef args[] = {h, x.privateConstant(LLVMConstArray2(x.i32, ids.data(), ids.size()), ".written"), x.ci32(e.inputs), x.ci32(static_cast<uint32_t>(ids.size())), x.ci32(e.fires)};
-    LLVMValueRef p = LLVMBuildCall2(B(), ty, f, args, 5, "loop");
+    LLVMValueRef args[] = {h, x.privateConstant(LLVMConstArray2(x.i32, ids.data(), ids.size()), ".written"), x.ci32(e.inputs), x.ci32(static_cast<uint32_t>(ids.size()))};
+    LLVMValueRef p = LLVMBuildCall2(B(), ty, f, args, 4, "loop");
     LLVMBasicBlockRef go = block("express"), stay = block("body");
     LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, p, LLVMConstNull(x.ptr), ""), stay, go);
     LLVMPositionBuilderAtEnd(B(), go);
@@ -552,7 +679,7 @@ struct Gen {
     set(e.until, get(x.i64, at(p, offsetof(dig::vd_loop, until))));
     set(e.now, get(x.i64, at(p, offsetof(dig::vd_loop, now))));
     set(e.count, c64(0)), set(e.steps, c64(0));
-    set(e.pending, x.ci32(0)), set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0));
+    set(e.pending, x.ci32(0)), set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0)), set(e.looked, x.ci32(1));
     for (auto& [o, v] : e.vars) {
       LLVMValueRef cell = cellOf(o), a = get(x.i64, cell), b = get(x.i64, at(cell, 8));
       set(v.a, a), set(v.b, b);
@@ -568,6 +695,7 @@ struct Gen {
   // The block that leaves the express loop for the body's statement `pc`.
   LLVMBasicBlockRef leaveAt(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
     Express& e = *xp;
+    if (e.leave) return e.leave(pc);
     LLVMBasicBlockRef fresh = nullptr, &b = pc >= e.first && pc <= e.last ? e.out[pc - e.first] : fresh;
     if (b) return b;
     b = block("leave");
@@ -580,6 +708,10 @@ struct Gen {
     set(at(p, offsetof(dig::vd_loop, pending)), get(x.i32, e.pending));
     set(at(p, offsetof(dig::vd_loop, unsettled)), get(x.i32, e.unsettled));
     set(at(p, offsetof(dig::vd_loop, netFirst)), get(x.i32, e.netFirst));
+    for (auto& [o, v] : e.vars) {
+      LLVMValueRef cell = cellOf(o);
+      set(cell, get(x.i64, v.a)), set(at(cell, 8), get(x.i64, v.b));
+    }
     for (auto& [o, v] : e.vars)
       if (v.sa) {
         set(at(p, offsetof(dig::vd_loop, before) + 16 * size_t(v.input)), get(x.i64, v.sa));
@@ -601,6 +733,7 @@ struct Gen {
   }
   void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
     Express& e = *xp;
+    if (e.write) return e.write(o, v, vw);
     const Express::Var& var = e.vars.at(o);
     const uint32_t w = img.objects[o].width;
     if (vw > w) v = Val{And(v.a, c64(maskOf(w))), And(v.b, c64(maskOf(w)))};
@@ -622,9 +755,7 @@ struct Gen {
         if (masks[i]) woken = LLVMBuildOr(B(), woken, LLVMBuildSelect(B(), when[i], x.ci32(masks[i]), x.ci32(0), ""), "");
       set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), woken, ""));
     }
-    set(var.a, v.a), set(var.b, v.b);
-    LLVMValueRef cell = cellOf(o);
-    set(cell, v.a), set(at(cell, 8), v.b);
+    set(var.a, v.a), set(var.b, v.b);   // (vals: when the loop is left)
   }
   // The inputs reach the logic (net), or what the processes read themselves.
   void settleExpress(bool net) {
@@ -634,6 +765,7 @@ struct Gen {
       auto it = e.vars.find(cycles->uniformList[u][1]);
       if (it != e.vars.end() && (cycles->uniformList[u][3] != 0) == net) set(at(us, 8 * size_t(u)), get(x.i64, it->second.a));
     }
+    set(e.looked, x.ci32(1));
     if (!net) return;
     for (auto& [o, v] : e.vars)
       if (v.sa) set(v.sa, get(x.i64, v.a)), set(v.sb, get(x.i64, v.b));
@@ -657,27 +789,50 @@ struct Gen {
       LLVMPositionBuilderAtEnd(B(), after);
     };
     auto nonzero = [&](LLVMValueRef v) { return LLVMBuildICmp(B(), LLVMIntNE, v, x.ci32(0), ""); };
+    auto comp = [&](const CycleComponent& c, LLVMValueRef f, std::vector<LLVMValueRef> more) {
+      std::vector<LLVMValueRef> args{at(get(x.ptr, e.state), c.at), get(x.ptr, e.uniforms)};
+      args.insert(args.end(), more.begin(), more.end());
+      return LLVMBuildCall2(B(), LLVMGlobalGetValueType(f), f, args.data(), static_cast<unsigned>(args.size()), "");
+    };
     if (e.inputs) {
-      settleExpress(false);
-      when(LLVMBuildAnd(B(), nonzero(get(x.i32, e.unsettled)), LLVMBuildOr(B(), nonzero(get(x.i32, e.netFirst)), LLVMBuildNot(B(), nonzero(get(x.i32, e.pending)), ""), ""), ""), [&] { settleExpress(true); });
+      LLVMValueRef us = get(x.i32, e.unsettled), first = nonzero(get(x.i32, e.netFirst)), none = LLVMBuildNot(B(), nonzero(get(x.i32, e.pending)), "");
+      LLVMValueRef before = LLVMBuildOr(B(), first, none, "");   // the logic settles before the groups that were woken run
+      if (e.clockInputs)   // else: a clock would move while they have run and not written yet
+        unless(LLVMBuildOr(B(), before, LLVMBuildNot(B(), nonzero(LLVMBuildAnd(B(), us, x.ci32(e.clockInputs), "")), ""), ""), pc, back);
+      when(nonzero(us), [&] { settleExpress(false); });
+      when(LLVMBuildAnd(B(), nonzero(us), before, ""), [&] {
+        settleExpress(true);
+        if (!e.clockInputs) return;
+        when(nonzero(LLVMBuildAnd(B(), us, x.ci32(e.clockInputs), "")), [&] {
+          for (const CycleComponent& c : cycles->comps)
+            if (!c.clockInputs.empty())
+              set(e.pending, LLVMBuildOr(B(), get(x.i32, e.pending), LLVMBuildTrunc(B(), comp(c, c.edges, {c64(1), c64(2), x.ci32(0)}), x.i32, ""), ""));
+        });
+      });
     }
-    LLVMTypeRef params[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
-    LLVMTypeRef ty = LLVMFunctionType(x.i64, params, 5, 0);
     LLVMValueRef p = get(x.i32, e.pending);
     auto each = [&](bool check) {
       for (const CycleComponent& c : cycles->comps) {
-        if (!(c.groups & e.fires) || (check && !c.check)) continue;
+        if (!(c.groups & e.fires) && c.clockInputs.empty()) continue;
+        if (check && !c.check) continue;
         LLVMValueRef fired = LLVMBuildAnd(B(), p, x.ci32(c.groups), "");
         when(nonzero(fired), [&] {
-          LLVMValueRef tiles = at(get(x.ptr, e.state), c.at);
-          LLVMValueRef args[] = {tiles, get(x.ptr, e.uniforms), c64(c.tiles), c64(1), fired};
-          LLVMValueRef r = LLVMBuildCall2(B(), ty, check ? c.check : c.run, args, 5, "");
+          if (c.step) {
+            comp(c, c.step, {fired});
+            return;
+          }
+          LLVMValueRef r = comp(c, check ? c.check : c.run, {c64(c.tiles), c64(1), fired});
           if (check) unless(ne0(r), pc, back);
         });
       }
     };
     when(nonzero(p), [&] {
       each(true);
+      when(nonzero(get(x.i32, e.looked)), [&] {
+        for (const CycleComponent& c : cycles->comps)
+          if (c.wake) comp(c, c.wake, {});
+        set(e.looked, x.ci32(0));
+      });
       each(false);
       set(e.count, LLVMBuildAdd(B(), get(x.i64, e.count), c64(1), ""));
       set(e.pending, x.ci32(0));
@@ -746,6 +901,15 @@ struct Gen {
   }
   Val readExpress(uint32_t o, LLVMValueRef elem) {   // elem: in range
     const uint32_t n = img.objects[o].count;
+    if (apart.count(o)) {
+      Val r = readExpress(o, uint32_t(0));
+      for (uint32_t i = 1; i < n; ++i) {
+        const Val one = readExpress(o, i);
+        LLVMValueRef hit = LLVMBuildICmp(B(), LLVMIntEQ, elem, c64(i), "");
+        r = Val{sel(hit, one.a, r.a), sel(hit, one.b, r.b)};
+      }
+      return r;
+    }
     const CyclePlace& p0 = cycles->places.at({o, 0});
     std::vector<LLVMValueRef> offs, tiles, shifts;
     for (uint32_t i = 0; i < n; ++i) {
@@ -1113,6 +1277,12 @@ struct Gen {
           LLVMValueRef t = LLVMBuildCall2(B(), timeTy, timeFn, args, 1, "");
           return Val{And(t, m), cv(0)};
         }
+        if (sys == dig::Sys::Random) {
+          if (xp) return Val{drawn(draws.at(id)), c64(0)};
+          LLVMValueRef buf = alloca2(), args[] = {h, exprId(id), buf};
+          LLVMBuildCall2(B(), evalTy, evalFn, args, 3, "");
+          return Val{LLVMBuildLoad2(B(), x.i64, buf, ""), LLVMBuildLoad2(B(), x.i64, at(buf, 8), "")};
+        }
         // $signed / $unsigned: the operand's bits, sized as the call (ExprEval::evalVec).
         uint32_t a = img.extra[e.b + 1];
         Val v = ex(a);
@@ -1258,6 +1428,11 @@ struct Gen {
   }
 
   // ---- bodies ----
+  LLVMValueRef caseHit(uint8_t kind, Val s, Val v) {   // lv::caseMatch: casex (2) ignores x and z bits of either side, casez (1) z bits
+    if (kind == 0) return And(LLVMBuildICmp(B(), LLVMIntEQ, s.a, v.a, ""), LLVMBuildICmp(B(), LLVMIntEQ, s.b, v.b, ""));
+    LLVMValueRef dont = kind == 2 ? Or(s.b, v.b) : Or(And(Not(s.a), s.b), And(Not(v.a), v.b));
+    return eq0(And(Or(Xor(s.a, v.a), Xor(s.b, v.b)), Not(dont)));
+  }
   void storePc(uint32_t pc) { LLVMBuildStore(B(), x.ci32(pc), at(th, offsetof(dig::Thread, pc))); }
   void ret(int32_t v) { LLVMBuildRet(B(), x.ci32(static_cast<uint32_t>(v))); }
   void count() {
@@ -1413,6 +1588,7 @@ struct Gen {
           continue;
         }
         if (in.op == dig::SOp::Assign) {
+          eachSeed(in.b, [&](uint32_t o) { unless(eq0(get(x.i64, xp->vars.at(o).b)), i, inner); });
           writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, inner);
           LLVMBuildBr(B(), target(i + 1));
           continue;
@@ -1571,14 +1747,7 @@ struct Gen {
           Val sv = ex(in.a);
           for (uint32_t k = 0; k < nItems; k += 2) {
             Val iv = ex(img.extra[in.b + 1 + k]);
-            LLVMValueRef match;
-            if (in.flags == 0) {
-              match = And(LLVMBuildICmp(B(), LLVMIntEQ, sv.a, iv.a, ""), LLVMBuildICmp(B(), LLVMIntEQ, sv.b, iv.b, ""));
-            } else {
-              // lv::caseMatch: casex ignores x and z bits of either side, casez z bits.
-              LLVMValueRef dont = in.flags == 2 ? Or(sv.b, iv.b) : Or(And(Not(sv.a), sv.b), And(Not(iv.a), iv.b));
-              match = eq0(And(Or(Xor(sv.a, iv.a), Xor(sv.b, iv.b)), Not(dont)));
-            }
+            LLVMValueRef match = caseHit(in.flags, sv, iv);
             uint32_t tpc = img.extra[in.b + 2 + k];
             LLVMBasicBlockRef hit = block("hit"), next = block("next");
             LLVMBuildCondBr(B(), match, hit, next);
@@ -1628,6 +1797,8 @@ struct Gen {
   }
 };
 
+
+#include "digital_fuse.h"
 
 // ---- the two-state batch: N copies of the design, one per SIMD lane -----------------------------------
 // vams_digital.batch_init / batch_eval (runtime/vams_model.h): word k of copy i at
@@ -2238,6 +2409,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   Unit x(options, target);
   x.tag = model ? model->name : programName ? programName : "program";
   Gen g(x, image);
+  g.findDraws();
   CycleTables cycles;
   if (!model && !programName) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
@@ -2318,6 +2490,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   }
   std::vector<LLVMValueRef> groupFn(groups.size(), nullptr);
   uint32_t sharedCodes = 0, sharedExprs = 0;
+  LLVMValueRef fusion = Fuse(g).make();
+  g.fused = fusion;
   std::vector<LLVMValueRef> codes;
   for (uint32_t k = 0; k < image.codes.size(); ++k) {
     uint32_t gi = codeGroup[k];
@@ -2351,8 +2525,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef tag = LLVMAddGlobal(x.mod, x.i8, std::format("_ZN4vams3dig10ProgramAbiILm{}EE3tagE", dig::programLayout()).c_str());
   LLVMValueRef progVals[] = {x.ci64(dig::programLayout()), tag, blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
                              x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 20, 0);
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr), or0(fusion)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 21, 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

@@ -839,8 +839,7 @@ LogicVec Kernel::evalNarrow(uint32_t expr) {
 }
 
 void Kernel::runThread(uint32_t tid) {
-  Thread& th = threads[tid];
-  if (th.detached) {
+  if (Thread& th = threads[tid]; th.detached) {
     // A non-blocking assignment whose event occurred.
     if (--th.nbaRepeat > 0) {
       th.state = ThreadState::Waiting;
@@ -851,7 +850,13 @@ void Kernel::runThread(uint32_t tid) {
     endThread(tid);
     return;
   }
+  const bool fused = program && program->fusion;
   for (;;) {
+    if (fused && cycle.hide) {
+      tid = fuse(tid);   // as far as that goes: it may be another thread that goes on, or none
+      if (tid == kNone32) break;
+    }
+    Thread& th = threads[tid];
     curThread = tid;
     curFrames = &th.frames;
     th.state = ThreadState::Ready;
@@ -869,7 +874,7 @@ void Kernel::runThread(uint32_t tid) {
     const uint64_t ticks = std::exchange(sleep_, 0);
     if (!ticks) break;
     if (skipAhead(ticks)) {
-      beginQuiet();
+      if (!fused || fuseBackoff_ > 64) beginQuiet();
       continue;
     }
     Event ev;

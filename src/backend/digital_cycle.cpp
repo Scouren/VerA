@@ -536,6 +536,16 @@ struct Emitter {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return resized(readWord(o, e.b), need);
+        if (d.varies(o, e.b)) {
+          LLVMValueRef good, at = word(o, e.b, good);
+          V v = readRef(o, 0, 0, need);
+          for (uint32_t i = 1; i < k.objects[o].count; ++i) {
+            const V one = readRef(o, i, 0, need);
+            note(static_cast<uint32_t>(std::bit_width(i)) + 1);
+            v = select(cmp(LLVMIntEQ, at, lane(i)), one, v);
+          }
+          return full(good) ? v : select(good, v, unknown(need));
+        }
         d.element(o, e.b, elem);
         if (elem >= k.objects[o].count) return unknown(need);
         return readRef(o, elem, 0, need);
@@ -1614,12 +1624,13 @@ struct Emitter {
     ext[0].assign(nr, V{}), ext[1].assign(nr, V{});
     for (uint32_t r = 0; r < nr; ++r) {
       const Ref& ref = c.refs[r];
-      if (d.cls[ref.obj] != Class::Ext || !uniform(r)) continue;
+      if (d.cls[ref.obj] != Class::Ext || !uniform(r) || (from == 0 && r >= c.ownRefs)) continue;
       const uint32_t w = k.objects[ref.obj].width;
       note(w);
       for (int net = from; net < 2; ++net) {
         const uint32_t u = uniforms.of(k.objRt[ref.obj].slot + ref.elem, ref.obj, w, net);
         reads.insert(u);
+        if (from == 0) uniforms.hard.insert(u);
         LLVMValueRef i = x.ci64(u), v = LLVMBuildLoad2(B(), x.i64, LLVMBuildGEP2(B(), x.i64, uni, &i, 1, ""), "");
         if (w == 1) {
           LLVMValueRef bit = LLVMBuildTrunc(B(), v, x.i1, "");
@@ -1903,7 +1914,12 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
     for (const Ref& x : cone.refs) {
       if (!good) break;
       if (d.cls[x.obj] == Class::Net) continue;
-      auto it = lane->refN.find(x);   // nothing the cycle does not load
+      if (d.cls[x.obj] == Class::Ext) {   // an input: the same one for every lane
+        good = k.objects[x.obj].width <= 64 && k.objects[x.obj].kind != elab::ObjKind::Real && !k.objects[x.obj].isAuto && k.objRt[x.obj].slot != kNone32 && x.elem != kNone32;
+        cone.u32(0xFFFF0020u), cone.u32(x.obj), cone.u32(x.elem);
+        continue;
+      }
+      auto it = lane->refN.find(x);   // no variable the cycle does not load
       good = it != lane->refN.end();
       if (good) cone.u32(it->second);
     }
@@ -1942,6 +1958,7 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
     const size_t refs = lanes[0]->refs.size(), consts = lanes[0]->consts.size();
     for (size_t l = 0; l < lanes.size(); ++l) {
       Shape& s = *lanes[l];
+      s.ownRefs = static_cast<uint32_t>(s.refs.size());
       for (const Ref& r : cells[l]) {
         s.netOf(r.obj, r.elem, 0, k.objects[r.obj].width);
         s.outs.push_back(s.refN.at(r));
@@ -2208,7 +2225,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
                           flows[i] ? flows[i]->single : null, flows[i] && flows[i]->edges ? flows[i]->edges : null, flows[i] ? flows[i]->window : null};
       comps.push_back(LLVMConstStructInContext(x.c, v, 19, 0));
       const uint32_t tiles = (e.n + e.W - 1) / e.W;
-      out.comps.push_back(CycleComponent{run, e.mayStop ? check : nullptr, byView, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
+      out.comps.push_back(CycleComponent{run, e.mayStop ? check : nullptr, byView, nullptr, nullptr, nullptr, nullptr, false, {}, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
+      if (const FlowKernel* f = flows[i].get()) out.comps.back().step = f->step, out.comps.back().tick = f->tick, out.comps.back().clockNets = f->clockNets, out.comps.back().wake = f->wake, out.comps.back().edges = f->edges, out.comps.back().clockInputs = f->clockInputs;
       for (size_t fi = 0; fi < e.fields.size(); ++fi) {
         const auto& f = e.fields[fi];
         if (f.kind == vd_field::ExtRun || f.kind == vd_field::ExtNet)
@@ -2270,8 +2288,9 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (fan) out.derived[o] |= 2;
     }
     std::vector<LLVMValueRef> us;
-    for (auto& u : uniforms.list) {
-      LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3]), x.ci32(u[4])};
+    for (uint32_t i = 0; i < uniforms.list.size(); ++i) {
+      const auto& u = uniforms.list[i];
+      LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3] && !uniforms.hard.count(i) ? 2 : u[3]), x.ci32(u[4])};
       us.push_back(LLVMConstStructInContext(x.c, v, 5, 0));
     }
     std::vector<uint32_t> cap;
@@ -2288,7 +2307,13 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.members = u32Table(x, members, "vd_members");
     out.uniformList = uniforms.list;
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size();
-    for (const auto& f : flows) out.closed = out.closed && !(f && f->outside);   // an input that changes can wake a group: `Express` does not look
+    out.nearly = !out.numLeads;
+    std::set<uint32_t> took;
+    for (size_t i = 0; i < members.size(); i += 2) took.insert(members[i]);
+    for (uint32_t g = 0; g < k.plan.groups.size(); ++g)
+      for (const Plan::Batch& b : k.plan.groups[g].batches)
+        for (uint32_t m = b.first; m < b.first + b.count; ++m)
+          if (!took.count(m)) out.others.emplace_back(m, g);
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {   // the trial runs found nothing wrong: the design runs without kernels
     out = CycleTables();

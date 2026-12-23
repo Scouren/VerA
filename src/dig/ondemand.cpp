@@ -176,7 +176,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   uint32_t& at = cycle.touched[slot];
   if (at == cycle.epoch) return;
   at = cycle.epoch;
-  if (cycle.before.empty() && !cycle.touching && !cycle.netLater) {
+  if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
     uint32_t& r = cycle.recipeOf[slot];
     if (r == 2) {   // the third time
       const uint32_t made = makeRecipe(obj, elem);   // may write recipes of other cells
@@ -186,7 +186,8 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     }
     if (cycle.recipeOf[slot] > 3) return runRecipe(cycle.recipeOf[slot] - 4);
   }
-  const uint32_t out = cycle.netLater ? 0 : cycle.outOf[slot];   // (netLater: the kernels do not have the inputs that the logic goes by yet)
+  uint32_t out = cycle.netLater ? 0 : cycle.outOf[slot];   // (netLater: the kernels do not have the inputs that the logic goes by yet)
+  if (out && cycle.comps[cycle.outs[out - 1].comp].blind) out = 0;
   if (cycle.derived[obj] == 1 || out) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
@@ -557,6 +558,7 @@ void Kernel::beginQuiet() {
 // `#ticks` in a quiet stretch, all of it: the thread goes on. False: Kernel::delayThread.
 bool Kernel::quietWait(uint64_t ticks) {
   if (!quiet_ || finished || ticks == 0 || ticks >= quietUntil_ - now) return false;
+  if (program->fusion && ++quietWaits_ % 4096 == 0) return false;   // the bench may have come to where it can be one function (fuse)
   if (!direct_.empty() && !(direct_.size() == 1 && direct_[0] != kNone32 && quickCycle(direct_[0]))) {
     segment_ = false;
     runDirect();
@@ -592,14 +594,15 @@ bool Kernel::quickCycle(uint32_t group) {
 }
 
 // ---- loops with the kernels in them (vd_loop) ----
-vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired) {
+vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count) {
   if (loopWait_) return --loopWait_, nullptr;
   CycleRun& c = cycle;
-  bool good = !finished && direct_.empty() && c.before.empty() && !c.queued && !planRun.sweepQueued && (c.fresh & fired) == fired && objOverrides.empty();
-  for (uint32_t i = 0; i < c.comps.size() && good; ++i) {
+  bool good = !finished && direct_.empty() && c.before.empty() && !c.queued && !planRun.sweepQueued && objOverrides.empty();
+  for (uint32_t i = 0; i < c.comps.size() && good; ++i) {   // nothing waits: what the processes and the logic read from outside is what vals has
     if (c.comps[i].unknown) lookForUnknown(i);
-    good = !c.comps[i].unknown;
+    good = (!c.comps[i].unknown || program->components[i].flow) && loadExternal(i, true, false) && ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
   }
+  good = good && !c.blind;
   for (uint32_t i = 0; i < count && good; ++i) {
     good = watchers[objs[i]].empty();
     if (i < inputs || plan.senses.begin(objs[i]) != plan.senses.end(objs[i])) good = good && !vals[staticSlot_[objs[i]]].b()[0];
@@ -615,6 +618,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   l.now = now, l.until = quietUntil_;
   l.cycles = l.steps = 0;
   l.pending = l.unsettled = l.netFirst = 0;
+  l.seed = &hiddenSeed;
   l.objs = objs, l.inputs = inputs, l.count = count;
   return &l;
 }

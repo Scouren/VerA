@@ -114,7 +114,7 @@ struct Flow : FlowBody {
       auto from = [&](uint32_t obj, auto&& self) -> void {
         if (!seen.insert(obj).second) return;
         if (auto it = writer.find(obj); it != writer.end()) influences |= it->second;
-        if (d.cls[obj] == Class::Ext) x1.outside = true;
+        if (d.cls[obj] == Class::Ext) x1.outside = true, (x1.net ? void(out.clockInputs.insert(obj)) : void());
         for (uint32_t u : d.drivers[obj]) {
           if (d.cls[obj] != Class::Net) break;
           const Plan::Unit& un = k.plan.units[u];
@@ -908,6 +908,18 @@ struct Flow : FlowBody {
     out.made.push_back(f);
     return f;
   }
+  // One cycle of the groups `fired`, and of those that they wake; the inputs are what they were.
+  LLVMValueRef stepOf(LLVMValueRef tick, LLVMValueRef edges) {
+    if (clocks.empty() || !influences) return tick;
+    begin(name + "_chain", x.voidTy, {x.i32});
+    LLVMValueRef fired = LLVMGetParam(fn, 2);
+    call(tick, {fired});
+    chain(edges, tick, fired);
+    LLVMBuildRetVoid(B());
+    LLVMValueRef f = end();
+    out.made.push_back(f);
+    return f;
+  }
   // Whole periods of a clock (vd_steps): each step gives it a value, which wakes groups.
   LLVMValueRef windowFunction(LLVMValueRef wake, LLVMValueRef tick, LLVMValueRef edges) {
     begin(name + "_window", x.voidTy, {x.ptr});
@@ -953,7 +965,7 @@ struct Flow : FlowBody {
   }
   // Nets that others read (Shape::outs), when somebody looks.
   LLVMValueRef viewFunction(uint32_t part) {
-    slow = true, trial = true;
+    slow = true, trial = true, inView = true;
     siteOf.clear(), numSites = 0;
     std::map<uint32_t, std::vector<uint32_t>> none;
     std::swap(none, wires);
@@ -965,6 +977,29 @@ struct Flow : FlowBody {
         if (c.drives(u, c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width)) need(u, kShared);
     begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
     places();
+    // While no register has an unknown bit: without their planes, unless one comes from elsewhere.
+    LLVMBasicBlockRef quick = block("quick"), full1 = block("full"), good = block("good");
+    LLVMBuildCondBr(B(), cmp(LLVMIntEQ, load(x.i64, bytePtr(st, kUnknown)), x.ci64(0)), quick, full1);
+    to(quick);
+    slow = false;
+    bail = cell(x.i1, num(1, 0));
+    LLVMValueRef bad = nullptr;
+    std::vector<V> vs;
+    for (const Field* f : mine) {
+      vs.push_back(netBits(c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width));
+      bad = Or(bad, vs.back().u);
+    }
+    bad = Or(bad, load(x.i1, bail));
+    slow = true, bail = nullptr;
+    LLVMBuildCondBr(B(), bad, full1, good);
+    to(good);
+    for (size_t i = 0; i < mine.size(); ++i) {
+      storeCell(vs[i].a, bytePtr(st, mine[i]->offset), mine[i]->width);
+      storeCell(num(mine[i]->width, 0), bytePtr(st, mine[i][1].offset), mine[i]->width);
+    }
+    LLVMBuildRet(B(), x.ci64(1));
+    to(full1);
+    nets.clear(), evaluated.clear(), evaluating.clear();
     for (const Field* f : mine) {
       const Ref& r = c.refs[f->ref];
       V v = netBits(r.obj, r.elem, 0, f->width);
@@ -973,6 +1008,7 @@ struct Flow : FlowBody {
     }
     LLVMBuildRet(B(), x.ci64(1));
     std::swap(none, wires);
+    inView = false;
     LLVMValueRef f = end();
     x.attr(f, LLVMAttributeFunctionIndex, "optsize");
     out.made.push_back(f);
@@ -1016,7 +1052,8 @@ struct Flow : FlowBody {
     for (uint32_t p = 0; p < numViews(); ++p) out.views.push_back(viewFunction(p));
     out.bytes = static_cast<uint32_t>((stateEnd + 63) / 64 * 64);
     out.parts = static_cast<uint32_t>(parts.size()), out.logic = numLogic;
-    for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net, out.outside = out.outside || (x1.net && x1.outside);
+    for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net;
+    out.wake = wake, out.tick = tick, out.step = stepOf(tick, edges);
     return std::move(out);
   }
   // The slow version of a component in one part says itself what it left unknown.

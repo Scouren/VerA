@@ -14,6 +14,9 @@ Every design also runs without the static schedule (VAMSC_DIG_PLAN=0: the event 
 --kind blocks takes them from tools/digital_rtl.py: different blocks side by side, memories, wide buses, clocks
 that the design divides itself.
 
+--kind benches: small designs under benches of several processes (tools/digital_benches.py), full of races that
+the program must take in the order of --run.
+
 VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
 a program of its own, src/backend/digital_flow.cpp), 3 such programs with their four-state version alone,
 4 cut into parts however small.
@@ -294,6 +297,9 @@ def one(job):
     if job[4:] == ("blocks",):   # half of them read the output every cycle
         import digital_rtl
         src = digital_rtl.source(f"{'obs-' if seed % 2 else ''}mix:{seed}:{2 + seed % 15}:{60 + seed % 7 * 20}")[0]
+    elif job[4:] == ("benches",):
+        import digital_benches
+        src = digital_benches.source(seed)
     else:
         src = Gen(seed).source()
     with tempfile.TemporaryDirectory(dir=keep and None) as t:
@@ -318,7 +324,7 @@ def one(job):
             at = next((i for i, (p, q) in enumerate(zip(la, lb)) if p != q), min(len(la), len(lb)))
             return f"line {at + 1}: {what[0]} `{la[at] if at < len(la) else ''}` {what[1]} `{lb[at] if at < len(lb) else ''}` (status {x[0]} {y[0]})"
         plain = run([vamsc, "-w", "--run", "d.v"], VAMSC_DIG_PLAN="0")   # the event queue alone, without the static schedule
-        if plain[:2] != a[:2] and "// race" not in src:   # 11.4.2 leaves the order of a race open
+        if plain[:2] != a[:2] and "// race" not in src and job[4:] != ("benches",):   # 11.4.2 leaves the order of a race open
             return seed, "DIFFERS", differs(("event queue", "schedule"), plain, a)
         if not programs:
             return seed, "same", ""
@@ -384,7 +390,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
@@ -395,7 +401,7 @@ def main():
         jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
         if a.kind != "designs":
             jobs = [j + (a.kind,) for j in jobs]
-        for seed, verdict, text in ex.map(one if a.kind in ("designs", "blocks") else modelled, jobs):
+        for seed, verdict, text in ex.map(one if a.kind in ("designs", "blocks", "benches") else modelled, jobs):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)

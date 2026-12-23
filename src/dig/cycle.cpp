@@ -106,11 +106,19 @@ void Kernel::startCycles() {
 // False: it is not, or it has an x or z bit.
 bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
   const vd_component& c = program->components[i];
+  CycleRun::Component& mine = cycle.comps[i];
+  if (net && !compare && mine.blind) mine.blind = false, --cycle.blind;
   for (uint32_t j = 0; j < c.numUniforms; ++j) {
     const uint32_t n = c.uniforms[j];
     const vd_uniform& u = program->uniforms[n];
     if ((u.net != 0) != net) continue;
     const LogicVec& v = vals[u.slot];
+    if (u.net == 2) {   // for the views: without them for as long as it has unknown bits
+      if (compare) continue;
+      if (v.b()[u.word] && !mine.blind) mine.blind = true, ++cycle.blind;
+      cycle.uniforms[n] = v.a()[u.word];
+      continue;
+    }
     if (v.b()[u.word]) return false;
     if (cycle.uniforms[n] == v.a()[u.word]) continue;
     if (compare) return false;
@@ -137,7 +145,11 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
 // only if none has an x or z bit. (An `always @*` that has never run, because nothing it reads
 // has changed since it began to wait, does not show the value its text would give.)
 bool Kernel::enterCycles(uint32_t i) {
-  if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued || !loadExternal(i, true, false)) return false;
+  if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued) return false;
+  // A write of one of their variables that is still to come would make it leave at once, and what its
+  // groups write too late: after that write, not beside it.
+  if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return false;
+  if (!loadExternal(i, true, false)) return false;
   const vd_component& c = program->components[i];
   CycleRun::Component& x = cycle.comps[i];
   x.unknown = c.flow;
@@ -315,7 +327,7 @@ void Kernel::runPendingInCells(uint32_t i) {
   CycleRun::Component& x = cycle.comps[i];
   auto outside = [&](bool net) {
     for (uint32_t j = 0; j < c.numUniforms; ++j)
-      if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; (u.net != 0) == net) put(u.slot, cycle.uniforms[c.uniforms[j]], 0, u.word);
+      if (const vd_uniform& u = program->uniforms[c.uniforms[j]]; u.net == uint32_t(net)) put(u.slot, cycle.uniforms[c.uniforms[j]], 0, u.word);
     for (uint32_t k = 0; k < c.numFields; ++k) {
       const vd_field& f = c.fields[k];
       if (f.kind != (net ? vd_field::ExtNet : vd_field::ExtRun)) continue;

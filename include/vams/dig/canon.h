@@ -182,7 +182,8 @@ struct Canon {
           break;
         case SOp::Jump: u32(in.a); break;
         case SOp::JumpIfNot: u32(in.a), expr(in.b); break;
-        case SOp::Delay: expr(in.b); break;
+        case SOp::Delay:
+        case SOp::RepeatBegin: expr(in.b); break;
         case SOp::Case: {
           expr(in.a);
           uint32_t m = img.extra[in.b];

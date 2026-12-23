@@ -160,9 +160,11 @@ struct Elaborator {
   uint32_t implicitNet(uint32_t scope, uint32_t nameTok);
   void strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) const;   // (strong0, weak1) -> 6, 3
   bool checkDriveStrength(uint32_t strengthNode, bool single);
+  bool rangeContext = false;   // evaluating the range of a declaration: no specparams either
   bool paramContext = false;
   bool eventContext = false;   // binding an event control or a trigger: a named event is allowed (9.7.3)   // evaluating a parameter's value: specparams are not allowed (4.10.3)
   bool evalRange(uint32_t scope, uint32_t rangeNode, Dim& out);
+  bool evalDeclRange(uint32_t scope, uint32_t rangeNode, Dim& out);
 
   // ---- hierarchy (elaborate.cpp) ----
   void collectDefinitions();
@@ -171,6 +173,7 @@ struct Elaborator {
   void elabModuleItems(uint32_t scope, std::span<const uint32_t> items, bool inGenerate);
   void elabItem(uint32_t scope, uint32_t node, bool inGenerate);
   void declarePorts(uint32_t scope, uint32_t moduleNode);
+  void defaultCharge(Decl& d) const;
   void declareData(uint32_t scope, uint32_t node, bool ansiPort = false);
   uint32_t declareObject(uint32_t scope, uint32_t nameTok, Decl proto, bool typeGiven, bool portDecl, bool ansiPort);
   void checkPortExpr(uint32_t scope, uint32_t node);
@@ -352,6 +355,8 @@ struct Elaborator {
   bool inConnectModule(uint32_t scope) const;   // Verilog-AMS 7.6: inside an instance of a `connectmodule`
   bool formatLiteral(uint32_t expr, std::string& out) const;
   bool implicitNetsAllowed = false;   // an undeclared name becomes a scalar net (4.5): port connections, assign targets, gate terminals
+  bool routineArgs = false;           // ... and tasks and functions by name ($list, $scope)
+  bool getpatternAllowed = false;     // binding the right-hand side of `assign {scalar nets} = ...` (1364-2005 Annex C.2)
   bool sysTaskArgs = false;           // binding the arguments of a system task: scopes and whole arrays may appear
   bool constantContext = false;
   std::unique_ptr<ConstEval> constEval;

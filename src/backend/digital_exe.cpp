@@ -94,6 +94,12 @@ dig::ProgramInfo programInfo(Sim& sim, Compilation& c, const Options& options, c
       site(in.node, true);
       if (in.op != dig::SOp::SysTask || (in.a & dig::kUserSys)) continue;
       uint32_t nargs = d.extra[in.b];
+      if (auto t = static_cast<elab::Sys>(in.a); t == elab::Sys::List || t == elab::Sys::SetScope) {
+        // What a $list may show: its argument, or the scope set ($scope), at first the top module.
+        uint32_t scope = nargs ? d.exprs[d.extra[in.b + 1]].op == elab::EOp::Scope ? d.exprs[d.extra[in.b + 1]].a : kNone32 : sim.currentScope();
+        if (scope != kNone32 && scope < d.scopes.size()) m.nodeText[d.scopes[scope].defNode] = sim.scopeText(scope);
+        continue;
+      }
       if (nargs == 0) continue;
       const elab::Expr& a0 = d.exprs[d.extra[in.b + 1]];
       auto sys = static_cast<elab::Sys>(in.a);

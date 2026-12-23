@@ -155,6 +155,7 @@ class DiagSink {
 
   const std::vector<Diagnostic>& all() const { return diags_; }
   std::vector<Diagnostic> take();
+  void truncate(size_t n);                 // forgets the diagnostics after the first n
   void append(const std::vector<Diagnostic>& ds, bool applyOptions = false);   // replays stored diagnostics (cached queries, worker threads)
   // Turns token spans into source positions (render.cpp): before the token stream they index is replaced.
   void pinSpans(const DiagContext& ctx);

@@ -2,6 +2,7 @@
 #include "vams/run/digital_run.h"
 
 #include <filesystem>
+#include <memory>
 #include <pthread.h>
 
 #include "digital_sim.h"
@@ -18,17 +19,27 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
   eo.top = options.top;
   eo.analogMath = options.analogMath;
   if (!dig::loadLibraryMap(options, eo, diags)) return r;
+  std::unique_ptr<dig::Sim> last;   // the run a reset ended
   for (;;) {
-    dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
-    if (!sim.elaborate() || diags.hasErrors()) return r;
+    size_t reported = diags.all().size();
+    auto run = std::make_unique<dig::Sim>(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
+    dig::Sim& sim = *run;
+    if (!sim.elaborate() || (!last && diags.hasErrors())) return r;
     r.elaborated = true;
+    if (last) {   // what the first elaboration found is reported once
+      diags.truncate(reported);
+      sim.continueFrom(*last);
+      last.reset();
+    }
+    sim.restartable = true;
     if (options.elaborateOnly) return r;
     r.exitCode = sim.run();
     r.finalTime = sim.now;
     r.endText = sim.endText;
-    // VPI hook: vpi_control(vpiReset) ended the run; a new one starts at time 0 (src/run/digital_vpi.cpp).
-    if (options.vpi.empty() || !vpi::Vpi::get().resetRequested) return r;
-    vpi::Vpi::get().restarting = true;
+    // $reset or vpi_control(vpiReset) ended the run; a new one starts at time 0 (Annex C.7).
+    if (!sim.reset.requested) return r;
+    if (!options.vpi.empty()) vpi::Vpi::get().restarting = true;
+    last = std::move(run);
   }
 }
 

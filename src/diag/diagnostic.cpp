@@ -145,6 +145,13 @@ std::vector<Diagnostic> DiagSink::take() {
   return out;
 }
 
+void DiagSink::truncate(size_t n) {
+  for (; diags_.size() > n; diags_.pop_back()) {
+    if (diags_.back().severity >= Severity::Error) --errors_;
+    else if (diags_.back().severity == Severity::Warning) --warnings_;
+  }
+}
+
 void DiagSink::append(const std::vector<Diagnostic>& ds, bool applyOptions) {
   for (const Diagnostic& d : ds) {
     Diagnostic copy = d;

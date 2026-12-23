@@ -1,0 +1,32 @@
+17 good 0 bad
+Scopes in top:
+  top.check (task)
+  top.s (module slow)
+  top.u (module leaf)
+Scopes in and below top:
+  top.check (task)
+  top.s (module slow)
+  top.u (module leaf)
+  top.u.f (function)
+  top.u.tick (task)
+  top.u.tick.body (named block)
+Scopes in top.u:
+  top.u.f (function)
+  top.u.tick (task)
+Variables of top.u:
+  a               wire                  1'bx
+  y               wire                  1'bx
+Listing of top.u:
+   10  module leaf(input a, output y);
+   11    assign y = ~a;
+   12    function f(input x); f = x; endfunction
+   13    task tick; begin : body end endtask
+   14  endmodule
+Listing of top.u.f:
+   12    function f(input x); f = x; endfunction
+Variable of top:
+  bus             wire [3:0]            4'bzzxz
+Variable of top:
+  d               reg [2:0]             3'b110
+Variable of top.s:
+  t               real                  2.5

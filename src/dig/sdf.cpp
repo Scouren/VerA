@@ -101,10 +101,27 @@ std::string conditionOf(const SNode& n) {
   };
   for (size_t i = 1; i + 1 < n.kids.size(); ++i)
     if (!n.kids[i].quoted) add(add, n.kids[i]);
-  return s;
+  return Kernel::normalCondition(s);
 }
 
 }  // namespace
+
+std::string Kernel::normalCondition(const std::string& text) {
+  auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '?'; };
+  std::string s;
+  for (size_t i = 0; i < text.size(); ++i) {
+    size_t q = i;
+    if (text[q] == '1') ++q;
+    const bool starts = i == 0 || !word(text[i - 1]);
+    if (starts && q + 2 < text.size() && text[q] == '\'' && (text[q + 1] | 0x20) == 'b' && (text[q + 2] == '0' || text[q + 2] == '1') && (q + 3 == text.size() || !word(text[q + 3]))) {
+      s += text[q + 2];
+      i = q + 2;
+    } else {
+      s += text[i];
+    }
+  }
+  return s;
+}
 
 void Kernel::sdfAnnotate(const Instr& in) {
   fastAssigns_.clear();   // an annotation may give continuous assignments delays: the general path from now on

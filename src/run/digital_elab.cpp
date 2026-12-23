@@ -47,6 +47,44 @@ std::string Sim::nodeText(uint32_t node) {
   return text;
 }
 
+// The lines the scope is written on, numbered; text of a protected envelope stays hidden (28.3).
+std::string Sim::scopeText(uint32_t scope) {
+  uint32_t node = scopes[scope].defNode;
+  if (!node) return "";
+  auto loc = [&](uint32_t tok) {
+    SourceLoc l = ts.loc(tok);
+    while (const ExpansionInfo* x = sm.expansion(l)) l = x->callBegin;
+    return l;
+  };
+  uint32_t first = ast.firstToken(NodeId(node)), end = ast.lastToken(NodeId(node));
+  if (kind(node) == NodeKind::Module && first > 0) first = std::min(first, ast.mainToken(NodeId(node)) - 1);
+  {   // the closing keyword is not part of the node
+    NodeKind nk = kind(node);
+    TK want = nk == NodeKind::Module ? TK::KwEndmodule : nk == NodeKind::FunctionDecl ? TK::KwEndfunction : nk == NodeKind::TaskDecl ? TK::KwEndtask : TK::Eof;
+    uint32_t t = end;
+    if (want != TK::Eof)
+      while (t + 1 < ts.size() && tokKind(t) != want) ++t;
+    else if (t + 1 < ts.size() && (tokKind(t + 1) == TK::KwEnd || tokKind(t + 1) == TK::KwJoin) && tokKind(t) != TK::KwEnd && tokKind(t) != TK::KwJoin) ++t;
+    end = t;
+  }
+  SourceLoc a = loc(first), b = loc(end);
+  if (sm.protectedEnvelope(a).valid()) return "    (protected)\n";
+  if (sm.fileOf(a) != sm.fileOf(b)) b = a;
+  std::string_view text = sm.text(sm.fileOf(a));
+  size_t p = sm.offsetOf(a), stop = text.find('\n', sm.offsetOf(b));
+  p = p == 0 ? 0 : text.rfind('\n', p - 1) == std::string_view::npos ? 0 : text.rfind('\n', p - 1) + 1;
+  if (stop == std::string_view::npos) stop = text.size();
+  std::string out;
+  uint32_t line = sm.lineCol(a).line;
+  while (p < stop) {
+    size_t e = std::min(text.find('\n', p), stop);
+    std::string number = std::to_string(line++);
+    out += std::string(number.size() < 5 ? 5 - number.size() : 0, ' ') + number + "  " + std::string(text.substr(p, e - p)) + "\n";
+    p = e + 1;
+  }
+  return out;
+}
+
 bool Sim::printtimescaleName(uint32_t scope, uint32_t node, uint32_t& found, std::string& name) {
   found = kNone32;
   if (lookupHier(scope, node, &found, true).kind == Entity::None || found == kNone32) return false;
@@ -71,7 +109,7 @@ bool Sim::ensureCompiled(uint32_t rid, uint32_t node) {
   return rrt(rid).compiled;
 }
 
-void Sim::pathOntoInout(uint32_t port) {
+void Sim::pathOntoPort(uint32_t port) {
   const uint32_t net = rep(port), scope = objects[port].scope;
   auto inside = [&](uint32_t s) { return within(s, scope); };
   if (net >= objDrivers.size() || std::none_of(objDrivers[net].begin(), objDrivers[net].end(), [&](uint32_t d) { return inside(drivers[d].scope); })) return;
@@ -102,6 +140,8 @@ void Sim::pathOntoInout(uint32_t port) {
   e.width = own.width;
   e.node = own.node;
   exprs.push_back(e);
+  for (ContAssign& a : assigns)
+    if (a.pathOut == port) a.pathInside = true;
   makeContAssign(scope, static_cast<uint32_t>(lvals.size() - 1), static_cast<uint32_t>(exprs.size() - 1), own.node);
   assigns.back().isPort = true;
   assigns.back().pathOut = port;
@@ -179,10 +219,25 @@ void Sim::bindBehaviour() {
     if (inside > 1)
       errTok(DiagId::DigNotAllowed, objects[port].declTok).arg("`" + std::string(symText(objects[port].name)) + "` with " + std::to_string(inside) + " drivers").arg("as a module path destination: it has one driver inside the module (IEEE 1364-2005 14.5)");
   }
-  // An inout port is one net with its actual (12.3.9.3): the module path delays what the module
-  // drives onto it, through a net of its own.
-  for (uint32_t port = 0, n = static_cast<uint32_t>(objects.size()); port < n; ++port)
-    if (objects[port].isPort && objects[port].dir == elab::PortDir::Inout && portPaths.count(port)) pathOntoInout(port);
+  // A module path delays what the module drives onto the net of its destination: through a net of
+  // its own for the drivers. An inout port is one net with its actual (12.3.9.3); for an output
+  // port the delay is that of the connection, unless something looks at the port itself.
+  if (!portPaths.empty()) {
+    std::vector<uint32_t> reads(objects.size(), 0);
+    for (const Expr& e : exprs)
+      if ((e.op == EOp::Read || e.op == EOp::ReadElem) && e.a < reads.size()) ++reads[e.a];
+    for (const ContAssign& a : assigns)
+      if (a.isPort && a.pathOut != kNone32 && a.pathOut < reads.size() && exprs[a.expr].op == EOp::Read && exprs[a.expr].a == a.pathOut) --reads[a.pathOut];
+    bool dumped = vpi != nullptr;
+    for (const Code& c : codes)
+      for (const Instr& in : c.ins)
+        if (in.op == SOp::SysTask && !(in.a & kUserSys))
+          if (Sys t = static_cast<Sys>(in.a); t == Sys::Dumpvars || t == Sys::Dumpports || t == Sys::Showvars) dumped = true;
+    for (uint32_t port = 0, n = static_cast<uint32_t>(objects.size()); port < n; ++port) {
+      if (!objects[port].isPort || objects[port].kind != ObjKind::Net || !portPaths.count(port)) continue;
+      if (objects[port].dir == elab::PortDir::Inout || (objects[port].dir == elab::PortDir::Output && (dumped || reads[port]))) pathOntoPort(port);
+    }
+  }
   // 4.6.1? uwire: one driver (4.6.6).
   for (uint32_t i = 0; i < objects.size() && i < objDrivers.size(); ++i) {
     if (objects[i].kind != ObjKind::Net || objects[i].net != NetType::Uwire || objDrivers[i].size() < 2) continue;
@@ -202,10 +257,25 @@ void Sim::bindBehaviour() {
   // Net delays (7.14); a delay in a net declaration assignment is one too (6.1.3).
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];
-    if (o.kind != ObjKind::Net || o.delayNode == 0 || o.initialised || ort(i).alias != kNone32) continue;
+    if (o.kind != ObjKind::Net || ort(i).alias != kNone32) continue;
     NetDelayRt d;
-    d.scope = o.delayScope;
-    d.n = static_cast<uint8_t>(delayExprs(o.delayScope, o.delayNode, d.delay));
+    if (o.delayNode != 0 && !o.initialised) {
+      d.scope = o.delayScope;
+      d.n = static_cast<uint8_t>(delayExprs(o.delayScope, o.delayNode, d.delay));
+    }
+    if (o.net == NetType::Trireg) {
+      const Scope& m = scopes[moduleOfScope(o.scope)];
+      if (o.delayNode != 0 && m.delayMode != 0) {   // a decay time is no propagation delay: every `delay_mode_* leaves it
+        uint32_t own[3] = {kNone32, kNone32, kNone32};
+        uint32_t n = delayExprs(o.delayScope, o.delayNode, own, false);
+        if (n < 3) d.delay[2] = kNone32;
+        else d.delay[2] = own[2], d.scope = o.delayScope, d.n = 3;
+      } else if (m.decayTime >= 0.0 && d.n < 3) {   // `default_decay_time (Annex D.1)
+        if (d.n == 1) d.delay[1] = d.delay[0];
+        if (d.n == 0) d.scope = o.scope;
+        d.delay[2] = addRealConst(m.decayTime, o.node), d.n = 3;
+      }
+    }
     if (d.n) netDelays[i] = d;
   }
 }

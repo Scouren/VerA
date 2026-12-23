@@ -7,6 +7,7 @@
 // net may be implied by (4.5) are declared. Behaviour is not bound here: a client binds
 // the Items (Design::items) once every declaration of the design exists, which is what
 // lets a hierarchical name reach any object wherever it is declared.
+#include <bit>
 #include <algorithm>
 
 #include "vams/elab/elaborator.h"
@@ -618,6 +619,8 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
   s.timePrec = 0;
   s.hasTimescale = false;
   s.unconnectedDrive = 0;
+  auto annexD = [&] { s.delayMode = 0, s.triregStrength = -1, s.decayTime = -1.0; };
+  annexD();
   uint32_t tok = ast.mainToken(NodeId(moduleNode));
   for (const TokenStream::Mark& m : ts.marks) {
     if (m.token > tok) break;
@@ -629,6 +632,13 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
       s.timeUnit = s.timePrec = 0;
       s.hasTimescale = false;
       s.unconnectedDrive = 0;
+      annexD();
+    } else if (m.kind == TokenStream::Mark::DelayMode) {
+      s.delayMode = static_cast<uint8_t>(m.a);
+    } else if (m.kind == TokenStream::Mark::TriregStrength) {
+      s.triregStrength = static_cast<int16_t>(m.a);
+    } else if (m.kind == TokenStream::Mark::DecayTime) {
+      s.decayTime = std::bit_cast<double>((uint64_t(static_cast<uint32_t>(m.b)) << 32) | static_cast<uint32_t>(m.a));
     } else if (m.kind == TokenStream::Mark::UnconnectedDrive) {
       s.unconnectedDrive = static_cast<TK>(m.a) == TK::KwPull0 ? 1 : 2;
     } else if (m.kind == TokenStream::Mark::NoUnconnectedDrive) {
@@ -1189,10 +1199,25 @@ bool Elaborator::evalRange(uint32_t scope, uint32_t rangeNode, Dim& out) {
   return true;
 }
 
+// The range of a declaration: no specify parameter in it (4.10.3).
+bool Elaborator::evalDeclRange(uint32_t scope, uint32_t rangeNode, Dim& out) {
+  bool saved = rangeContext;
+  rangeContext = true;
+  bool ok = evalRange(scope, rangeNode, out);
+  rangeContext = saved;
+  return ok;
+}
+
 std::string_view Elaborator::firstDeclared(uint32_t decl) const {
   for (uint32_t c : ast.list(NodeId(decl)))
     if (kind(c) == NodeKind::Ident || kind(c) == NodeKind::Declarator) return tokText(ast.mainToken(NodeId(c)));
   return tokText(ast.mainToken(NodeId(decl)));
+}
+
+// `default_trireg_strength (Annex D.2): its scale in thirds, small, medium, large.
+void Elaborator::defaultCharge(Decl& d) const {
+  const Scope& m = scopes[scopes[d.scope].module == kNone32 ? d.scope : scopes[d.scope].module];
+  if (d.kind == ObjKind::Net && d.net == NetType::Trireg && !d.chargeStrength && m.triregStrength >= 0) d.chargeStrength = m.triregStrength <= 83 ? 1 : m.triregStrength <= 166 ? 2 : 4;
 }
 
 void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
@@ -1286,7 +1311,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           break;
         }
         if (rangeUsesDeclared(c)) break;
-        if (evalRange(scope, c, proto.range)) {
+        if (evalDeclRange(scope, c, proto.range)) {
           proto.hasRange = true;
           proto.width = proto.range.size();
           rangeGiven = true;
@@ -1314,12 +1339,13 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
       case NodeKind::Declarator: {
         if (k == NodeKind::NetDecl && kind(c) == NodeKind::Declarator && ast.list(NodeId(c)).size() == 2 && kind(ast.list(NodeId(c))[0]) == NodeKind::Member) break;   // Verilog-AMS `electrical inst.net = v;`: out of context (src/hier)
         Decl o = proto;
+        defaultCharge(o);
         uint32_t init = 0;
         if (kind(c) == NodeKind::Declarator)
           for (uint32_t d : ast.list(NodeId(c))) {
             if (kind(d) == NodeKind::Range) {
               Dim dim;
-              if (evalRange(scope, d, dim)) {
+              if (evalDeclRange(scope, d, dim)) {
                 o.dims.push_back(dim);
                 if (uint64_t(o.count) * dim.size() > (1u << 26)) {
                   err(DiagId::DigBadRange, d).arg("the array has more than 2**26 elements");
@@ -1455,6 +1481,7 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
       o.dims = proto.dims, o.count = proto.count;
       o.node = proto.node;
       o.chargeStrength = proto.chargeStrength;
+      defaultCharge(o);
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
       if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
       const bool analogArgument = sc.routine != kNone32 && routines[sc.routine].analog;   // Verilog-AMS 4.7.2.3: an array argument
@@ -1514,7 +1541,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       if (m == TK::KwSigned) isSigned = true;
       else if (m != TK::KwUnsigned) type = m;
     } else if (kind(c) == NodeKind::Range) {
-      hasRange = evalRange(scope, c, range);
+      hasRange = evalDeclRange(scope, c, range);
     }
   }
   // Only the parameters of a module itself can be overridden by its instance; those of a
@@ -1661,7 +1688,7 @@ void Elaborator::declareRoutine(uint32_t scope, uint32_t node, RoutineKind rk) {
       else if (m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) setVarType(result, m);
       else if (m != TK::KwUnsigned && !routines[rid].analog) err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a function");
     } else if (kind(c) == NodeKind::Range) {
-      if (evalRange(scope, c, result.range)) result.hasRange = true, result.width = result.range.size();
+      if (evalDeclRange(scope, c, result.range)) result.hasRange = true, result.width = result.range.size();
     }
   }
   routines[rid].automatic = automatic;

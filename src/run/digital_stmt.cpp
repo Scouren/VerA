@@ -20,7 +20,7 @@ uint32_t Sim::readExpr(uint32_t obj, uint32_t node) {
 }
 
 // The delays of a Delay node as bound expressions; returns how many there are.
-uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]) {
+uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bool structural) {
   uint32_t n = 0;
   for (uint32_t d : ast.list(NodeId(delayNode))) {
     if (n == 3) {
@@ -29,6 +29,20 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3]) {
     }
     uint32_t e = noString(bindSelf(scope, d, false), "as a number");
     out[n++] = exprs[e].isReal() ? e : finish(e);
+  }
+  // Annex D.3 to D.6: gates, continuous assignments and nets of the module.
+  const uint32_t module = moduleOfScope(scope);
+  const uint8_t mode = structural ? scopes[module].delayMode : 0;
+  if (mode == 4 || (mode == 1 && hasPaths(module))) {
+    n = 0;
+  } else if (mode == 3) {   // one simulation time unit, unless the delay is 0
+    for (uint32_t i = 0; i < n; ++i) {
+      if (isConstExpr(out[i])) {
+        Value v = constEval->eval(out[i]);
+        if (v.isReal ? delayTicks(v.r, scope) == 0 : v.v.hasUnknown() || v.v.isZero()) continue;
+      }
+      out[i] = addRealConst(kOneTick, exprs[out[i]].node);
+    }
   }
   return n;
 }
@@ -650,7 +664,7 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
   switch (kind(timing)) {
     case NodeKind::Delay: {
       uint32_t d[3];
-      if (delayExprs(scope, timing, d) == 0) return;
+      if (delayExprs(scope, timing, d, false) == 0) return;
       tk = 1, a = d[0];
       break;
     }
@@ -767,11 +781,13 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
     std::vector<uint32_t> bound;
     bool saved = sysTaskArgs;
     sysTaskArgs = true;
+    routineArgs = static_cast<Sys>(id) == Sys::List || static_cast<Sys>(id) == Sys::SetScope;
     for (uint32_t a : args) {
       uint32_t x = bindSelf(scope, a, false);
       bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
     }
     sysTaskArgs = saved;
+    routineArgs = false;
     checkSystemCall(call, id, bound);
     {
       Sys s = static_cast<Sys>(id);
@@ -917,12 +933,30 @@ void Sim::makeContAssign(uint32_t scope, uint32_t lval, uint32_t expr, uint32_t 
   for (uint32_t o : objs) watch(o, Watch{Watch::Assign, id});
 }
 
+// A vector on an input terminal of a primitive, which is one bit: its least significant bit counts.
+void Sim::wideTerminal(uint32_t node, uint32_t expr) {
+  const Expr& e = exprs[expr];
+  if (e.width == 1 || (e.op != EOp::Read && e.op != EOp::PartSel && e.op != EOp::IdxPartSel && e.op != EOp::Concat) || !wideTerminals.insert(node).second) return;
+  err(DiagId::DigWarning, node).arg("a " + std::to_string(e.width) + "-bit expression on a terminal of a primitive, which is one bit: only its least significant bit is connected (IEEE 1364-2005 7.1.6)");
+}
+
+// A concatenation of scalar nets (Annex C.2).
+bool Sim::onlyScalars(uint32_t lval) const {
+  const LVal& l = lvals[lval];
+  if (l.op != LOp::Concat) return l.op == LOp::Whole && l.width == 1;
+  for (uint32_t i = 0; i < extra[l.a]; ++i)
+    if (!onlyScalars(extra[l.a + 1 + i])) return false;
+  return true;
+}
+
 void Sim::bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode) {
   bool saved = implicitNetsAllowed;
   implicitNetsAllowed = true;   // 4.5: an undeclared target is an implicit net
   uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), true, false);
   implicitNetsAllowed = saved;
+  getpatternAllowed = kind(unwrap(ast.rhs(NodeId(node)))) == NodeKind::Call && lvals[l].op == LOp::Concat && onlyScalars(l);
   uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal, lvals[l].isString);
+  getpatternAllowed = false;
   uint8_t s0 = 6, s1 = 6;
   if (strengthNode) strengthOf(strengthNode, s0, s1);
   makeContAssign(scope, l, e, node, s0, s1);
@@ -1461,6 +1495,7 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
             continue;
           }
           // A wider expression: its slice for an array of instances, else its least significant bit.
+          if (count == 1) wideTerminal(terms[t], e);
           uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
           if (exprs[e].width != 1) {
             Expr part;
@@ -1591,6 +1626,12 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
         continue;
       }
       e = finish(e);
+      if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
+        if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("an input terminal of a UDP is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)");
+        ok = false;
+        continue;
+      }
+      if (count == 1) wideTerminal(terms[t], e);
       uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
       if (exprs[e].width != 1) {
         Expr part;

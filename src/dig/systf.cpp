@@ -482,6 +482,7 @@ void Kernel::execSysTask(const Instr& in, Thread*) {
       queueTask(in);
       return;
     default:
+      if (annexTask(in)) return;
       if (in.a >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && in.a <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
         plaTask(in);
         return;
@@ -611,6 +612,16 @@ Value Kernel::evalSysCall(const Expr& e) {
       uint32_t fd = present(1) ? fio.open(name, stringArg(arg(1))) : fio.openMcd(name);
       r.v = LogicVec(32, fd);
       return r;
+    }
+    case Sys::Countdrivers:
+      return countDrivers(e);
+    case Sys::ResetCount:
+      return integer(reset.count);
+    case Sys::ResetValue:
+      return integer(reset.value);
+    case Sys::Scale: {
+      Value v = eval(arg(0));
+      return real((v.isReal ? v.r : lv::toReal(v.v, exprs[arg(0)].isSigned())) * evalReal(arg(1)));
     }
     case Sys::QFull: {
       int64_t q = 0;

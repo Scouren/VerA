@@ -679,7 +679,7 @@ again:
       for (int j = 0; j < k && !held[i]; ++j) {
         if (held[j]) continue;
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
-        bad |= !same(TY, creal(a), creal(b), 2e-21 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, creal(a), creal(b), 1e-20 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
         bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-28 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }

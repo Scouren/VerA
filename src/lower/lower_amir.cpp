@@ -426,15 +426,21 @@ struct Lowering {
     internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
-    ReadBeforeAssigned scan(arena, h, pool);
-    const VarSet persistent = scan.found(), assigned = scan.empty();
+    auto scanned = [&](bool conditions, bool& any) {
+      ReadBeforeAssigned scan(arena, h, pool, conditions);
+      const VarSet assigned = scan.empty();
+      for (const HProcess& p : h.processes)
+        if (p.kind == ProcessKind::Analog) scan.scan(p.body, assigned);
+      any = scan.anyFound();
+      return scan.found();
+    };
+    bool any = false;
+    VarSet persistent = scanned(false, any);
+    if (any) persistent = scanned(true, any);
     bool loops = false;   // what a loop assigns is only looked for where there is one
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
-      if (p.kind == ProcessKind::Analog) {
-        scan.scan(p.body, assigned);
-        if (loops) markLoopAssignments(p.body, false);
-      }
+      if (p.kind == ProcessKind::Analog && loops) markLoopAssignments(p.body, false);
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
       if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
@@ -475,9 +481,9 @@ struct Lowering {
   struct FunctionPlace {
     bool known = false;
     uint32_t active = 0;           // calls being inlined
-    std::vector<uint32_t> slots;   // per variable of the function: its memory entry, or kNone32
+    uint32_t* slots = nullptr;     // per variable of the function: its memory entry, or kNone32
   };
-  std::unordered_map<uint32_t, FunctionPlace> functionPlaces;   // by function; references into it stay valid
+  ArenaVec<FunctionPlace> functionPlaces{arena};   // by function
   // A call of an analog function, inlined: fresh storage for the function's variables
   // (they start at zero on every call, LRM 4.7.1), the arguments copied in, the body, the
   // `output` and `inout` arguments copied back, and the result read.
@@ -506,14 +512,16 @@ struct Lowering {
     // Storage of the function's variables: SSA values like the module's, but memory for arrays
     // and for what a loop of the body assigns. The cells are the same for every call (no two
     // calls of one function are active at once, but for a recursion, which is refused above).
+    if (functionPlaces.empty()) functionPlaces.assign(h.functions.size(), FunctionPlace());
     FunctionPlace& place = functionPlaces[h.a(call)];
     if (!place.known) {
       place.known = true;
+      place.slots = arena.array<uint32_t>(f.numVars);
       if (f.body.valid()) markLoopAssignments(f.body, false);
       for (uint32_t k = 0; k < f.numVars; ++k) {
         const uint32_t v = f.firstVar + k;
-        place.slots.push_back(inMemory[v] || h.vars[v].isArray ? addMemory(v) : kNone32);
-        if (place.slots.back() != kNone32) out.memory.back().retained = false;
+        place.slots[k] = inMemory[v] || h.vars[v].isArray ? addMemory(v) : kNone32;
+        if (place.slots[k] != kNone32) out.memory.back().retained = false;
       }
     }
     const bool nested = place.active++ != 0;

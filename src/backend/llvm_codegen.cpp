@@ -1673,6 +1673,12 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
 
 }  // namespace
 
+bool hasContributions(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
+    const AOp op = static_cast<AOp>(i.op);
+    return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect;
+  });
+}
 uint32_t contributionCount(const AmirModule& m) {
   uint32_t n = 0;
   for (const ir::Inst& i : m.body.insts) n += static_cast<AOp>(i.op) == AOp::ContribFlow || static_cast<AOp>(i.op) == AOp::ContribPotential;

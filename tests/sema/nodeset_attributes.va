@@ -9,7 +9,8 @@ module nodeset_rules(p, n);
   electrical p, n;
   electrical a = V(p);                        //~ ERROR VA0401
   electrical b = 1.0, c;                      //~ ERROR VA0318
-  dd flag = 1.0;                              //~ ERROR VA0318
+  dd flag = 1.0;                              //~ ERROR VA0207
+                                              //~^ ERROR VA0318
   parameter real k[0:2] = '{1.0, , 3.0};      //~ ERROR VA0628
   analog I(p, n) <+ p.potential.access;       //~ ERROR VA0317
 endmodule

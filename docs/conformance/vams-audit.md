@@ -96,6 +96,23 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   **S** a variable that an analog block assigns read 0.
 * **S** A mixed module with a digital declaration right before `branch (...)` did not parse; `aliasparam` was refused in
   one.
+* **Annex A**: 629 legal and illegal forms of its productions, `tests/lrm/inputs/grammar_forms.py` (in `check.sh`). **S** a
+  wreal port on an integer expression passed the integer's bits. New: vectors of `wreal` (3.7), wreal ports on real
+  expressions, branch terminals and `ground` with every form of A.2.1.3, `[discipline] [net type]` in port declarations,
+  `@e`. Refused now: a case without items, a null loop body, `analog ;`, `inf` outside a parameter's range, a port
+  declared twice, two natures bound as potential or flow, `ground` of a net nobody declares, `<<<` and `>>>` in an analog
+  block of Verilog-AMS too (4.2.11).
+* **Annex C** (`tests/lrm/C_subset.vams`): `===`, casex, nets of discrete disciplines, net types and `reg` in port
+  declarations and functions without `analog` are refused in Verilog-A; `default_discipline` is warned about (C.4 leaves
+  it out, C.12 does not). `time` and `realtime` variables stay: C.4 names the data types it excludes. **Annex D**: every
+  nature, discipline and constant of our headers was compared with the text. **Annex G**: obsolete forms, no deviation.
+* **Several top-level modules** (6.2.1, 7.8.6): one that names what is in another (`$root.supply.vdd`, a node alias, a
+  parameter) is one system with it. **S** `$analog_node_alias` in the condition of an `if`, as 7.8.6 writes it, was never
+  resolved. The rules of 9.20 for its arguments are enforced in hierarchies too; a path without `$root` is searched upward (6.7).
+* **Interactions** (end of `tests/lrm/07_mixed.vams`): supply-sensitive connect modules, arrays of instances, paramsets in
+  generate loops, two continuous disciplines on one net, names both ways, `$table_model`, restarts of
+  transition/slew/idtmod, event lists of both contexts. A solution that is repeated at the time of a digital event
+  integrates its whole step with the new value (one backward Euler step): the runner's accuracy, not a rule.
 * **Libraries** report domain errors and `x % 0` when built with `--domain-errors`.
 * **Keyword sets** VAMS-2.3 and VAMS-2.4 are their own (what changed is in Annex G); 2.4's printing also listed `assert`,
   which this LRM does not mention: it stays an identifier.
@@ -103,7 +120,12 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   with `--strict-lrm`; 35 fixtures of the suite rely on it, and 7.4 and Annex F say what the net is.
 * OSDI cannot carry: the last point, a retry at an event, small-signal sources, frequency
   responses other than a charge's, a digital half.
-* The suite's VPI applications were not run.
+* VPI: named blocks and generate blocks are no objects; contributions in generate blocks are not listed.
+* A top module whose port list selects bits (`module m(p[1:0], p[2]);`) is refused (VA0902); in an instance it works.
+* Refused with VA1400: bits of an array word whose range depends on a parameter, run-time selects inside a larger
+  operand of `===`. Not seen: x in an array passed whole to a function.
+* Several top-level modules that do not name each other: the one `--run` picks is simulated, the others are not.
+* The suite's VPI applications were not run by this pass.
 
 Decisions where the LRM leaves room: `limexp` is allowed under run-time conditions; a Z filter with
 a pole at z = 1 starts from 0; a table with a single isoline is held constant; surplus ordered

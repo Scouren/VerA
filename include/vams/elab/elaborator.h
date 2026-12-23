@@ -209,6 +209,7 @@ struct Elaborator {
   void bindPorts(uint32_t child);                   // Scope::bindings of a module instance
   void declareImplicitNets();                       // 4.5: names used where a net may be implied
   void implicitNetsIn(uint32_t scope, uint32_t node);
+  std::vector<std::pair<uint32_t, uint32_t>> alsoImplicit;   // (scope, expression): connections of a client's externalInstance, in which a net may be implied
   uint32_t addItem(Item::Kind k, uint32_t scope, uint32_t node, uint32_t aux = 0, uint32_t aux2 = 0);
 
   // ---- configurations (config.cpp) ----

@@ -277,6 +277,37 @@ def spice(ngspice, lib, text, work):
     return status, {n: read_columns(os.path.join(work, n + ".data")) or read_columns(os.path.join(work, n)) for n in names}, iterations, log
 
 
+def table(path):
+    """The runs of a --tsv file as a Markdown table: `=` is no deviation above rounding."""
+    with open(path) as f:
+        head = f.readline().rstrip("\n").split("\t")
+        rows = [dict(zip(head, line.rstrip("\n").split("\t"))) for line in f]
+    groups = [("op", ["op"]), ("dc", ["dc", "dc_out", "dc_gate", "dc_gummel", "dc_inv"]), ("ac", ["ac"]), ("noise", ["noise"]), ("tran", ["tran", "tran_amp", "tran_inv", "tran_ring"])]
+    print("| Model | compiles | warnings | I, T | Y | N | wrong Jacobians (ours : theirs) of points | " + " | ".join(g for g, _ in groups) + " | iterations (ours : theirs) |")
+    print("|" + "---|" * (8 + len(groups)))
+    for r in rows:
+        parts = {k: (int(d), w) for k, d, w in re.findall(r"([IYTNLOP]):(\d+)/(\S+)", r.get("devices", ""))}
+        def worst(kinds):
+            found = [parts[k] for k in kinds if k in parts]
+            bad = [w for d, w in found if d]
+            return "-" if not found else max(bad, key=float) if bad else "="
+        wrong = re.search(r"wrong Jacobian (\d+):(\d+)", r.get("devices", ""))
+        cells = [r["model"], r.get("compile", "-"), r.get("warnings", ""), worst("IT"), worst("Y"), worst("N"), "%s : %s of %s" % (wrong.group(1), wrong.group(2), r["points"]) if wrong else "0" if parts else "-"]
+        counts = [0, 0]
+        for _, names in groups:
+            seen = [re.match(r"(.*) \((\S+):(\S+)\)$", r[n]) for n in names if r.get(n)]
+            for m in seen:
+                if m and m.group(2) != "None" and m.group(3) != "None" and m.group(1)[0].isdigit():
+                    counts[0] += int(m.group(2))
+                    counts[1] += int(m.group(3))
+            values = [m.group(1) for m in seen if m]
+            numbers = [v for v in values if v[0].isdigit() or v == "inf"]
+            words = sorted({v for v in values if v not in numbers})
+            cells.append(", ".join(([max(numbers, key=float)] if numbers else []) + words) or "-")
+        print("| " + " | ".join(cells + ["%d : %d" % tuple(counts) if counts[0] else "-"]) + " |")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--vamsc", default=os.path.join(ROOT, "build", "vamsc"))
@@ -289,8 +320,11 @@ def main():
     ap.add_argument("--vary", default="30", help="cards with varied parameters")
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
+    ap.add_argument("--from-tsv", default="", help="only print the table of docs/notes/real-models.md from an earlier --tsv file")
     ap.add_argument("--flags", default="", help="more vamsc options")
     a = ap.parse_args()
+    if a.from_tsv:
+        return table(a.from_tsv)
     keep = a.keep or os.path.join(a.ext, "rm")
     ours, theirs, work = os.path.join(keep, "ours"), os.path.join(keep, "v" + a.reference), os.path.join(keep, "work")
     theirs += "r"   # r: of the rewritten sources

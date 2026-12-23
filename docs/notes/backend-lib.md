@@ -79,12 +79,16 @@ What a host needs to run a testbench as the reference runner does, added to
 
 ### OSDI: the accepted point is the evaluation with `CALC_OP`
 
+(Of a host that sets the simparam `vamsc_calc_op_accepts`, as `OsdiDevice` does. ngspice sets
+`CALC_OP` in every evaluation, so without the simparam a point is accepted when the time moves on:
+`docs/notes/real-models.md`, "When a point is accepted".)
+
 OSDI has no "point accepted" call. vams_osdi.c committed operator state, files and text
 as VerA does (a transient point when the time moves on, a static solve at every
 iterate), which loses the last point, every static point's text, and commits rejected
 static iterates. New rule (runtime/vams_osdi.c): an evaluation with `CALC_OP` (the
 simulator asks for the operating-point variables, which it does at an accepted solution;
-the flag's meaning is UNCONFIRMED, U1) is an accepted point: its display text goes to
+in ngspice's case not true) is an accepted point: its display text goes to
 `osdi_log` at `LOG_LVL_DISPLAY`, its run-time warnings at `LOG_LVL_WARN`, and its state
 is committed. An instance that has seen one, or whose `setup_instance` got the simparam
 `vamsc_calc_op_accepts` = 1 (so that the first point is not committed iterate by iterate),

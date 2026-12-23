@@ -44,7 +44,7 @@ class ObjectCache;
 }
 
 // Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
-// digital-only design (written by src/backend/rtlil.cpp, not through LLVM).
+// digital-only design (written by src/rtlil/, not through LLVM).
 enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
 
 // The persistent object cache (src/backend/object_cache.h). Off unless the driver switches
@@ -97,7 +97,6 @@ struct CodegenOptions {
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
-  bool cycleModel = false;       // --cycle-model: `--emit=exe/shared/lib` of Verilog build the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   // --small-signal: also generate eval_small_signal (vams_contract.small_signal: an ac
   // analysis with every operator's frequency response); the driver sets it for an executable
@@ -302,7 +301,8 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 
-uint32_t contributionCount(const AmirModule& m);
+uint32_t contributionCount(const AmirModule& m);   // the direct ones to a pair of nets (the branch form's values)
+bool hasContributions(const AmirModule& m);        // of any kind
 
 // What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)
 // cannot compile in `m`: the first op that needs the run-time library (an analog

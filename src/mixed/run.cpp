@@ -42,6 +42,7 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
         auto e = sim.design.scopes[s->second].names.find(member.v);
         return e != sim.design.scopes[s->second].names.end() && e->second.kind == elab::Entity::Object ? e->second.id : kNone32;
       };
+      if (way.starts_with("$root.")) return in(way.substr(6));
       for (uint32_t at = it == scopeByPath.end() ? kNone32 : it->second; at != kNone32; at = sim.design.scopes[at].parent)
         if (uint32_t o = in(sim.design.scopes[at].path + "." + way); o != kNone32) return o;
       return in(way);

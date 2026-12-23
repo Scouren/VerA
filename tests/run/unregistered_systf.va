@@ -2,6 +2,7 @@
 // A `$name` no standard defines and no VPI application registered (LRM 2.8.3, 12.32):
 // warning VA0636 at each call site; a function's value is 0.0, a task enable does nothing
 // and the block runs on past it.
+//! analysis static
 `include "disciplines.vams"
 module unregistered_systf(p);
   inout p;

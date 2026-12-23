@@ -24,7 +24,7 @@
 #include <map>
 
 #include "vams/dig/canon.h"
-#include "rewrite.h"
+#include "vams/dig/rewrite.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {

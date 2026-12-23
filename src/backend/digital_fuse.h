@@ -462,6 +462,8 @@ struct Fuse {
   void cycle() {
     set(cycleQueued, i32(0));
     LLVMValueRef idle = !g.cycles->closed ? LLVMConstNull(x.i1) : And(eq(get(x.i32, head), get(x.i32, tail)), eq(get(x.i32, nbaTail), i32(0)));
+    // The groups that the design's own clocks wake are later: they see what was written since these were woken.
+    if (e.inputs && g.cycles->closed) idle = And(idle, eq(Or(get(x.i32, runDirty), get(x.i32, netLater)), i32(0)));
     LLVMValueRef p = get(x.i32, e.pending);
     bool wakes = false;
     for (const CycleComponent& c : g.cycles->comps) wakes = wakes || c.wake;

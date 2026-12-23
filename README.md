@@ -1487,6 +1487,12 @@ Read these with care: the designs are ours, all but the first are many copies of
 lanes, and the bench reads its result at the end. With a bench that reads an output every
 cycle vamsc is 7.6 (CPU), 4.5 (LFSRs) and 16 times (gates) faster. Verilator ran with a C++ driver,
 `-O3 -march=native` (`-O1` for the gates, whose C++ did not compile in 50 minutes at `-O3`).
+
+**Designs without equal parts are the weak spot.** On this tree a hand-written RV32I system
+runs at 16.0 M cycles/s against Verilator's 8.1 when read at the end, but at 2.8 M (0.34x) when an output is
+read every cycle, and generated designs of 60 and 250 different blocks reach only 0.04x and 0.02x of
+Verilator. The branch `digital-speed` compiles such a component as a program of its own.
+
 Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 
 | Rebuilding 200 models (`--emit=shared`, 2 threads) | |

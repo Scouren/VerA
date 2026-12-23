@@ -299,8 +299,8 @@ struct Lowering {
   // loaded on entry, stored on exit (assigned.h).
   ArenaVec<uint32_t> memoryOf{arena};   // per variable: its AmirModule::memory entry, or kNone32
   // Variables that are read and written through memory at every use, instead of being an
-  // SSA value: arrays, variables a loop assigns (so that a loop needs no phi), and the
-  // variables of a function while a call of it is being inlined.
+  // SSA value: arrays, and in a loop what the loop assigns (so that a loop needs no phi):
+  // stored before it, loaded after it (loopVariables).
   ArenaVec<uint8_t> inMemory{arena};
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
@@ -386,6 +386,17 @@ struct Lowering {
     }
   }
 
+  // The scalar variables the loop `s` assigns that are SSA values where it stands.
+  void loopVariables(HStmtId s, ArenaVec<uint32_t>& found) {
+    ArenaVec<uint8_t> outer(arena, inMemory.size(), 0);
+    for (size_t v = 0; v < outer.size(); ++v) outer[v] = std::exchange(inMemory[v], uint8_t(0));
+    markLoopAssignments(s, true);
+    for (uint32_t v = 0; v < outer.size(); ++v) {
+      if (inMemory[v] && !outer[v] && memoryOf[v] != kNone32) found.push_back(v);
+      inMemory[v] = outer[v];
+    }
+  }
+
   uint32_t addMemory(uint32_t v) {
     AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
     const ConstValue& init = h.vars[v].init;
@@ -431,6 +442,7 @@ struct Lowering {
       if (!persistent.has(v) && !inMemory[v] && !h.vars[v].output) continue;   // an output variable: observable after the evaluation
       memoryOf[v] = addMemory(v);
       out.memory.back().retained = persistent.has(v) || h.vars[v].isArray;
+      inMemory[v] = h.vars[v].isArray;
       if (h.vars[v].output) out.outputs.push_back(AmirModule::OutputVar{h.vars[v].name, h.vars[v].desc, h.vars[v].units, memoryOf[v]});
     }
   }
@@ -513,9 +525,9 @@ struct Lowering {
       savedValue[k] = vars[v];
       memoryOf[v] = place.slots[k];
       if (nested && memoryOf[v] != kNone32) memoryOf[v] = addMemory(v);
-      inMemory[v] = memoryOf[v] != kNone32;
+      inMemory[v] = memoryOf[v] != kNone32 && h.vars[v].isArray;
       // Not static: every call starts from zero (or the declared initial value).
-      if (memoryOf[v] == kNone32) {
+      if (!inMemory[v]) {
         const ConstValue& init = h.vars[v].init;
         assign(v, h.vars[v].type == Type::String ? b.stringConstant(init.type == Type::String ? withoutNul(strings.str(init.s)) : std::string())
                                                  : b.constant(init.isNumeric() ? init.asReal() : 0.0, h.vars[v].type));
@@ -1128,6 +1140,14 @@ struct Lowering {
         // pre: br H     H: cond; condbr cond, B, X     B: body; br H     X:
         // Every variable the body assigns lives in memory (placeVariables), so no value
         // flows around the back edge and the loop needs no phi.
+        ArenaVec<uint32_t> assigned(arena);
+        loopVariables(s, assigned);
+        for (uint32_t v : assigned) {
+          uint32_t value = vars[v];
+          if (value == b.zero() && h.vars[v].type != Type::Real) value = h.vars[v].type == Type::String ? b.stringConstant("") : b.constant(0.0, h.vars[v].type);   // not assigned yet
+          b.effect(AOp::Store, memoryOf[v], kNone32, value, origin);
+          inMemory[v] = 1;
+        }
         uint32_t pre = b.currentBlock();
         uint32_t enter = b.effect(AOp::Br, 0, kNone32, kNone32, origin);
         uint32_t header = b.startBlock(pre, kNone32);
@@ -1145,6 +1165,10 @@ struct Lowering {
         out.body.blocks[header].pred[1] = latch;
         uint32_t exit = b.startBlock(headerEnd);
         b.inst(br).c = exit;
+        for (uint32_t v : assigned) {
+          inMemory[v] = 0;
+          assign(v, b.value(AOp::Load, h.vars[v].type, memoryOf[v], kNone32, kNone32, origin));
+        }
         break;
       }
       case HStmtKind::Contribute: {
@@ -1334,12 +1358,13 @@ void lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
+  auto kept = [&](uint32_t v) { return l.memoryOf[v] != kNone32 && !l.inMemory[v] && (h.vars[v].output || out.memory[l.memoryOf[v]].retained); };
   for (uint32_t v = 0; v < h.vars.size(); ++v)
-    if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
+    if (kept(v)) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
   for (const HProcess& p : h.processes)
     if (p.kind == ProcessKind::Analog) l.stmt(p.body);
   for (uint32_t v = 0; v < h.vars.size(); ++v)
-    if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
+    if (kept(v)) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
   refuseNonFiniteContributions(out, ast, arena, diags);
 }

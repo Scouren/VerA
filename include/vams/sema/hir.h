@@ -124,6 +124,7 @@ struct HParam {
   // parameter; else a model parameter).
   Symbol desc, units;
   bool instance = false;
+  bool compileTime = false;   // its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
   // True if v satisfies every value-range clause: inside one `from` (if there is any) and

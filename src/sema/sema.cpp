@@ -5565,6 +5565,11 @@ class Analyzer {
   bool rangeSigned_ = false;  // ... and `signed`
   bool paramInit_ = false;    // paramDecl: converting a parameter's default
   void paramDecl(NodeId n, TK typeTok) {
+    const bool outer = std::exchange(paramDecl_, true);
+    declareParam(n, typeTok);
+    paramDecl_ = outer;
+  }
+  void declareParam(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();
     HParam p;
@@ -5754,12 +5759,23 @@ class Analyzer {
     }
   }
 
+  // A constant whose value shapes the module was computed from parameters: theirs are fixed.
+  bool paramDecl_ = false;   // a parameter's default or range: the set-up code computes it again
+  void shapedBy(HExprId e) {
+    const NodeId n = m_.nodeOf(e);
+    if (!n.valid()) return;
+    for (uint32_t t = ast_.firstToken(n), last = ast_.lastToken(n); t <= last; ++t)
+      if (c_.ts.kind(t) == TK::Identifier)
+        if (const Entity* found = scope_.find(sym(t)); found && found->kind == Entity::Param) m_.params[found->index].compileTime = true;
+  }
+
   // Evaluates a constant expression, reporting evaluation errors.
   bool constValue(HExprId e, ConstValue& out) {
     if (!e.valid() || isError(e)) return false;
     auto result = evalConst(m_, e, paramValues_, c_.pool);
     if (result) {
       out = *result;
+      if (!paramDecl_ && usesParam(e)) shapedBy(e);
       return true;
     }
     const ConstEvalError& err = result.error();
@@ -6436,7 +6452,7 @@ class Analyzer {
         c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a ground declaration").arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")
             .label("ground is the reference of a continuous discipline");
     for (const HVar& v : m_.vars)
-      if (!v.read && v.function == kNone32 && str(v.name).find("$mx") == std::string::npos)   // (not a cell the mixed-signal split declares)
+      if (!v.read && !v.output && v.function == kNone32 && str(v.name).find("$mx") == std::string::npos)   // (not a cell the mixed-signal split declares)
         c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
   }
 

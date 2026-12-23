@@ -41,32 +41,34 @@ class Model:
         self.cards = o.get("cards", [])        # (file below --ext, card) pairs for osdi_compare: n, p
         self.span = o.get("span", self.vdd)
         self.extra = o.get("extra", "")        # more osdi_compare options
+        self.connect = o.get("connect", 0)     # terminals connected in osdi_compare (0: all): without the thermal one, which a short to ground holds
         self.module = o.get("module", "")
         self.ro = o.get("ro", True)            # oscillators and chains make sense
 
 
 T = "integration_tests/"
 NG = "ngspice-47/"
-MOS = "TYPE=-1"
+# Their defaults depend on VERSION * 10 % 10, which openvaf-r takes as 0 where it is 5 (VERSION=2.5).
+DDLT = " DDLTSLP=10 DDLTICT=0"
 MODELS = [
     Model("asmhemt", T + "ASMHEMT/asmhemt.va", "mos", vdd=5.0, ro=False),
     Model("bsim3", T + "BSIM3/bsim3.va", "mos", set="l=0.18u w=2u version=3.3", pset="type=-1", vdd=1.8,
           cards=[(NG + "tests/bsim3/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim3/pmos/parameters/pmosParameters", "")]),
     Model("bsim4", T + "BSIM4/bsim4.va", "mos", set="type=1 l=0.1u w=1u", pset="type=-1",
           cards=[(NG + "tests/bsim4/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim4/pmos/parameters/pmosParameters", "")]),
-    Model("bsim6", T + "BSIM6/bsim6.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
+    Model("bsim6", T + "BSIM6/bsim6.va", "mos", connect=4, inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("bsimbulk", T + "BSIMBULK/bsimbulk.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1",
           cards=[(NG + "examples/osdi/bsimbulk/Modelcards/model.l", "nch"), (NG + "examples/osdi/bsimbulk/Modelcards/model.l", "pch")]),
     Model("bsimcmg", T + "BSIMCMG/bsimcmg.va", "mos", inst="l=30n tfin=15n nfin=10", set="type=1", pset="type=0", vdd=1.0,
           cards=[(NG + "examples/osdi/bsimcmg/Modelcards/modelcard.nmos", ""), (NG + "examples/osdi/bsimcmg/Modelcards/modelcard.pmos", "")]),
     Model("bsimimg", T + "BSIMIMG/bsimimg.va", "mos", inst="l=50n w=1u", set="type=1", pset="type=0", vdd=1.0),
-    Model("bsimsoi", T + "BSIMSOI/bsimsoi.va", "mos", inst="l=0.15u w=1u", set="type=1", pset="type=-1"),
+    Model("bsimsoi", T + "BSIMSOI/bsimsoi.va", "mos", inst="l=0.15u w=1u", set="type=1", pset="type=-1", connect=4),
     Model("ekv", T + "EKV/ekv.va", "mos", set="type=1 l=0.5u w=5u", pset="type=-1", vdd=1.8),
     Model("ekv_longchannel", T + "EKV_LONGCHANNEL/ekv_longchannel.va", "mos", ro=False),
     Model("hisim2", T + "HiSIM2/hisim2.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
-    Model("hisimhv", T + "HiSIMHV/hisimhv.va", "mos", inst="l=1u w=10u", set="type=1", pset="type=-1", vdd=5.0),
-    Model("hisimhv_n4", T + "HiSIMHV/hisimhv_n4.va", "mos", inst="l=1u w=10u", set="type=1", pset="type=-1", vdd=5.0),
-    Model("hisimhv_n5", T + "HiSIMHV/hisimhv_n5.va", "mos", inst="l=1u w=10u", set="type=1", pset="type=-1", vdd=5.0),
+    Model("hisimhv", T + "HiSIMHV/hisimhv.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
+    Model("hisimhv_n4", T + "HiSIMHV/hisimhv_n4.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
+    Model("hisimhv_n5", T + "HiSIMHV/hisimhv_n5.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
     Model("hisimsotb", T + "HiSIMSOTB/hisimsotb.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1", vdd=1.0),
     Model("mvsg_cmc", T + "MVSG_CMC/mvsg_cmc.va", "mos", vdd=5.0, ro=False),
     Model("psp102", T + "PSP102/psp102.va", "mos", set="type=1 l=0.1u w=1u", pset="type=-1"),
@@ -78,9 +80,9 @@ MODELS = [
     Model("psp103t", T + "PSP103/psp103t.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("psp103_nqs", T + "PSP103/psp103_nqs.va", "mos", inst="l=0.1u w=1u", set="type=1 swnqs=5", pset="type=-1"),
     Model("juncap200", T + "PSP103/juncap200.va", "diode", span=0.9),
-    Model("diode", T + "DIODE/diode.va", "diode", set="is=1e-14 rs=5 cj0=1p", span=0.45),
+    Model("diode", T + "DIODE/diode.va", "diode", connect=2, set="is=1e-14 rs=5 cj0=1p", span=0.45),
     Model("diode_cmc", T + "DIODE_CMC/diode_cmc.va", "diode", span=0.5),
-    Model("hicuml2", T + "HICUML2/hicuml2.va", "bjt", span=0.9, vdd=1.5,
+    Model("hicuml2", T + "HICUML2/hicuml2.va", "bjt", connect=4, span=0.9, vdd=1.5,
           cards=[(NG + "tests/hicum2/npn/parameters/npnParameters", "")]),
     Model("bjt505", T + "MEXTRAM/bjt505.va", "bjt", span=0.9, vdd=1.5),
     Model("bjtd505", T + "MEXTRAM/bjtd505.va", "bjt", nodes=3, span=0.9, vdd=1.5),
@@ -103,6 +105,42 @@ MODELS = [
     Model("vams2023_string_fun", T + "VAMS2023_STRING_FUN/vams2023_string_fun.va", "other"),
     Model("vams2023_transition_tol", T + "VAMS2023_TRANSITION_TOL/vams2023_transition_tol.va", "other"),
 ]
+
+
+# What openvaf-r 25.x does its own way, written so that it does what the model says; the copies go
+# below --keep. docs/notes/real-models.md explains each.
+REWRITES = [
+    # $vt with the constants of 2010; vamsc and disciplines.vams have those of 2018
+    (r"\$vt\b(?:\s*\(\s*([^()]*)\))?", lambda m: "(1.380649e-23/1.602176634e-19*(%s))" % (m.group(1) or "$temperature")),
+    # limexp is linearised above a limit; here it is the exponential of LRM 4.5.13
+    (r"\blimexp(?=\s*\()", lambda m: "exp"),
+    # x + y - 0.5 * (2 * a + b) loses the subtraction (HiSIM2, HiSIM_HV)
+    (r"0\.5e0\s*\*\s*\(\s*2\.0e0\s*\*\s*Ps0\s*\+\s*Pds\s*\)", lambda m: "(Ps0 + 0.5e0 * Pds)"),
+]
+
+
+def reference_source(source, keep):
+    """The source for the reference compiler: a rewritten copy of its directory if REWRITES apply."""
+    folder, hits, texts = os.path.dirname(source), 0, {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path) or os.path.getsize(path) > 1 << 23:
+            continue
+        with open(path, encoding="latin-1", newline="") as f:
+            text = f.read()
+        if name.endswith((".va", ".vh", ".inc", ".include", ".h", ".vams")):
+            for pattern, to in REWRITES:
+                text, n = re.subn(pattern, to, text)
+                hits += n
+        texts[name] = text
+    if not hits:
+        return source
+    out = os.path.join(keep, "patched", os.path.basename(folder))
+    os.makedirs(out, exist_ok=True)
+    for name, text in texts.items():
+        with open(os.path.join(out, name), "w", encoding="latin-1", newline="") as f:
+            f.write(text)
+    return os.path.join(out, os.path.basename(source))
 
 
 def run(argv, timeout=900, cwd=None, env=None):
@@ -247,12 +285,14 @@ def main():
     ap.add_argument("--models", default="")
     ap.add_argument("--stages", default="compile,devices,ngspice")
     ap.add_argument("--points", default="200")
+    ap.add_argument("--vary", default="30", help="cards with varied parameters")
     ap.add_argument("--keep", default="")
     ap.add_argument("--tsv", default="")
     ap.add_argument("--flags", default="", help="more vamsc options")
     a = ap.parse_args()
     keep = a.keep or os.path.join(a.ext, "rm")
     ours, theirs, work = os.path.join(keep, "ours"), os.path.join(keep, "v" + a.reference), os.path.join(keep, "work")
+    theirs += "r"   # r: of the rewritten sources
     for d in (ours, theirs, work):
         os.makedirs(d, exist_ok=True)
     vamsc, openvaf, ngspice = os.path.abspath(a.vamsc), os.path.join(a.ext, "openvaf" + a.reference, "openvaf-r"), os.path.join(a.ext, "ngspice", "bin", "ngspice")
@@ -290,12 +330,14 @@ def main():
                 failed += 1
                 print("%-24s %s" % (m.name, next((l for l in log.splitlines() if "error" in l), "exit %s" % status)))
             if not os.path.exists(other) and os.path.exists(openvaf):
-                run([openvaf, "-o", other, source])
+                run([openvaf, "-o", other, reference_source(source, keep)])
         have = os.path.exists(mine) and os.path.exists(other)
         if "devices" in stages and have:
-            argv = [compare, "--points", a.points, "--span", str(m.span), "--temps", "27,-40,125", "--vary", "30", "--switches"] + m.extra.split()
+            argv = [compare, "--points", a.points, "--span", str(m.span), "--temps", "27,-40,125", "--vary", a.vary, "--switches"] + m.extra.split()
             if m.inst:
                 argv += ["--inst", m.inst]
+            if m.connect:
+                argv += ["--connect", str(m.connect)]
             cards = [c for c in m.cards if os.path.exists(os.path.join(a.ext, c[0]))]
             for path, card in cards:
                 argv += ["--card", os.path.join(a.ext, path) + (":" + card if card else "")]

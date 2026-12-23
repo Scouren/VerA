@@ -5,6 +5,7 @@ same whatever else the machine is doing.
 |---|---|
 | `counts-<build type>-<compiler>.txt` | per pipeline stage and kind of design: instructions executed (callgrind; skipped without valgrind) and allocations |
 | `digital-<build type>.txt` | instructions of compiled digital programs, start and 2000 cycles (tools/digital_speed.py) |
+| `osdi-<build type>-llvm<version>.txt` | instructions per dc and per transient iterate (eval, `load_*`) of each model in `ir/` through its OSDI library |
 | `ir-llvm<version>.txt` | per function of the models in `ir/` and of a ladder of 200 cells: LLVM instructions as emitted, and after LLVM's passes |
 
     build/vamsc-bench --check tests/bench              # fails when a count grew by more than 4 %

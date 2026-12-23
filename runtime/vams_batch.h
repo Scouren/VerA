@@ -25,7 +25,7 @@ typedef uint32_t vams_nodes_fn(const double* V, const double* P, const double* c
 typedef struct vams_batch_kernel {
   vams_group_fn* group;
   vams_nodes_fn* one; /* eval_nodes */
-  uint32_t flags, num_nodes, num_params, num_state, num_entries, num_ports /* 0: not read */, num_limits, num_noise, num_ac, num_flows, num_given, num_simparams;
+  uint32_t flags, num_nodes, num_params, num_state, num_entries, num_ports /* 0: not read */, num_limits, num_noise, num_ac, num_flows, num_given, num_simparams, num_cache, reserved;
   const uint32_t* given;   /* the parameters $param_given asks about; param_given[k] is of given[k] */
   const uint8_t* parts;    /* [num_entries] VAMS_JAC_RESIST | VAMS_JAC_REACT */
   const char* const* simparams;

@@ -13,21 +13,24 @@ mkdir -p "$out/gen" "$out/obj"
 FLAGS="-std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type -Iinclude -Iruntime -I$out/gen -pthread"
 
 # The LLVM shared library (C API, version 18 or newer).
+headers=""
 if [ -z "$LLVM_LIB" ]; then
-  for config in llvm-config llvm-config-20 llvm-config-19 llvm-config-18; do
+  for config in llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config-18 llvm-config; do
     if command -v $config > /dev/null 2>&1; then
       major=$($config --version | cut -d. -f1)
       for candidate in "$($config --libdir)/libLLVM-$major.so" "$($config --libdir)/libLLVM.so" "$($config --libdir)/libLLVM.so.1"; do
         if [ -e "$candidate" ]; then LLVM_LIB=$candidate; break; fi
       done
       inc=$($config --includedir)
-      if [ -e "$inc/llvm-c/Core.h" ]; then FLAGS="$FLAGS -isystem $inc"; fi
+      if [ -e "$inc/llvm-c/Core.h" ]; then headers=$inc; fi   # of the library found above, by the same llvm-config
       break
     fi
   done
 fi
 if [ -z "$LLVM_LIB" ]; then echo "build.sh: cannot find libLLVM; set LLVM_LIB=/path/to/libLLVM.so"; exit 1; fi
-echo "LLVM: $LLVM_LIB"
+# The library's own headers or none: another version's name other opcodes (include/vams/backend/llvm_c.h).
+if [ -n "$headers" ]; then FLAGS="$FLAGS -isystem $headers"; else FLAGS="$FLAGS -DVAMS_LLVM_FORCE_DECLS"; fi
+echo "LLVM: $LLVM_LIB, headers: ${headers:-none (own declarations)}"
 
 # 1. the build-time generator, then the generated include
 $CXX -std=c++23 -O1 -o "$out/embed_docs" tools/gen/embed_docs.cpp

@@ -222,8 +222,58 @@ if(NOT VAMS_LLVM_LIBRARY)
 endif()
 message(STATUS "vamsc: LLVM library ${VAMS_LLVM_LIBRARY}")
 target_link_libraries(vams PUBLIC ${VAMS_LLVM_LIBRARY})
-if(VAMS_LLVM_INCLUDEDIR AND EXISTS ${VAMS_LLVM_INCLUDEDIR}/llvm-c/Core.h)
-  target_include_directories(vams SYSTEM PRIVATE ${VAMS_LLVM_INCLUDEDIR})
+# The C API's headers, if they are of this library's version: an opcode or a name can differ (LLVM 23 renumbered the
+# branches). Looked for beside the library, where Debian (lib/llvm-N/include), an LLVM build and its own installer
+# (include) put them, and where llvm-config says. None, or only others: vamsc's own declarations.
+file(REAL_PATH ${VAMS_LLVM_LIBRARY} VAMS_LLVM_REAL)
+if(NOT "${VAMS_LLVM_ASKED}" STREQUAL "${VAMS_LLVM_REAL}")   # its version, from the library: a file can be called libLLVM.so.1
+  file(WRITE ${CMAKE_BINARY_DIR}/llvm_version.c "#include <dlfcn.h>
+#include <stdio.h>
+int main(int c, char** v) {
+  void* lib = c > 1 ? dlopen(v[1], RTLD_LAZY) : 0;
+  void (*version)(unsigned*, unsigned*, unsigned*) = 0;
+  unsigned major = 0, minor = 0, patch = 0;
+  if (lib) *(void**)&version = dlsym(lib, \"LLVMGetVersion\");
+  if (!version) return 1;
+  version(&major, &minor, &patch);
+  printf(\"%u\", major);
+  return 0;
+}
+")
+  try_run(VAMS_LLVM_RAN VAMS_LLVM_BUILT ${CMAKE_BINARY_DIR}/llvm_version ${CMAKE_BINARY_DIR}/llvm_version.c LINK_LIBRARIES ${CMAKE_DL_LIBS}
+          RUN_OUTPUT_VARIABLE VAMS_LLVM_SAYS ARGS ${VAMS_LLVM_REAL})
+  if(NOT VAMS_LLVM_BUILT OR NOT "${VAMS_LLVM_RAN}" STREQUAL "0")   # cross-compiling, or a library it needs is not on the path
+    string(REGEX MATCH "LLVM[^0-9]*([0-9]+)[^/]*$" _ "${VAMS_LLVM_REAL}")
+    set(VAMS_LLVM_SAYS "${CMAKE_MATCH_1}")
+    if(NOT VAMS_LLVM_SAYS OR VAMS_LLVM_SAYS LESS 18)
+      string(REGEX MATCH "llvm-([0-9]+)/" _ "${VAMS_LLVM_REAL}")
+      set(VAMS_LLVM_SAYS "${CMAKE_MATCH_1}")
+    endif()
+  endif()
+  unset(VAMS_LLVM_RAN CACHE)
+  set(VAMS_LLVM_ASKED "${VAMS_LLVM_REAL}" CACHE INTERNAL "the library VAMS_LLVM_LIBRARY_MAJOR is the version of")
+  set(VAMS_LLVM_LIBRARY_MAJOR "${VAMS_LLVM_SAYS}" CACHE INTERNAL "")
+endif()
+message(STATUS "vamsc: LLVM version ${VAMS_LLVM_LIBRARY_MAJOR}")
+get_filename_component(VAMS_LLVM_DIR ${VAMS_LLVM_REAL} DIRECTORY)
+set(VAMS_LLVM_HEADERS "")
+foreach(dir ${VAMS_LLVM_INCLUDEDIR} ${VAMS_LLVM_DIR}/llvm-${VAMS_LLVM_LIBRARY_MAJOR}/include ${VAMS_LLVM_DIR}/../llvm-${VAMS_LLVM_LIBRARY_MAJOR}/include ${VAMS_LLVM_DIR}/../include
+            /usr/lib/llvm-${VAMS_LLVM_LIBRARY_MAJOR}/include)
+  if(NOT VAMS_LLVM_HEADERS AND EXISTS ${dir}/llvm-c/Core.h AND EXISTS ${dir}/llvm/Config/llvm-config.h)
+    file(STRINGS ${dir}/llvm/Config/llvm-config.h VAMS_LLVM_LINE REGEX "define LLVM_VERSION_MAJOR")
+    string(REGEX MATCH "[0-9]+" VAMS_LLVM_HEADER_MAJOR "${VAMS_LLVM_LINE}")
+    if(VAMS_LLVM_LIBRARY_MAJOR AND VAMS_LLVM_HEADER_MAJOR STREQUAL VAMS_LLVM_LIBRARY_MAJOR)
+      set(VAMS_LLVM_HEADERS ${dir})
+    endif()
+  endif()
+endforeach()
+option(VAMS_LLVM_USE_HEADERS "Use the LLVM library's own headers when they are installed" ON)
+if(VAMS_LLVM_HEADERS AND VAMS_LLVM_USE_HEADERS)
+  message(STATUS "vamsc: LLVM headers ${VAMS_LLVM_HEADERS}")
+  target_include_directories(vams SYSTEM PUBLIC ${VAMS_LLVM_HEADERS})
+else()
+  message(STATUS "vamsc: LLVM headers: none of version ${VAMS_LLVM_LIBRARY_MAJOR}, own declarations (include/vams/backend/llvm_c.h)")
+  target_compile_definitions(vams PUBLIC VAMS_LLVM_FORCE_DECLS)
 endif()
 
 # --- the runtime linked into generated executables (plain C, no sanitizers) -----------------
@@ -265,10 +315,9 @@ option(VAMS_RUNTIME_LTO "Build the run-time libraries as LLVM bitcode too, when 
 set(VAMS_LTO_DIR ${CMAKE_BINARY_DIR}/lto)
 set(VAMS_LTO_READY OFF)
 if(VAMS_RUNTIME_LTO AND NOT VAMS_SANITIZE AND NOT CMAKE_VERSION VERSION_LESS 3.20)
-  string(REGEX MATCH "LLVM[^0-9]*([0-9]+)" _ "${VAMS_LLVM_LIBRARY}")
   set(VAMS_LTO_CLANG_NAMES clang)
-  if(CMAKE_MATCH_1)
-    list(INSERT VAMS_LTO_CLANG_NAMES 0 clang-${CMAKE_MATCH_1})
+  if(VAMS_LLVM_LIBRARY_MAJOR)
+    list(INSERT VAMS_LTO_CLANG_NAMES 0 clang-${VAMS_LLVM_LIBRARY_MAJOR})
   endif()
   find_program(VAMS_LTO_CLANG NAMES ${VAMS_LTO_CLANG_NAMES})
   if(VAMS_LTO_CLANG)
@@ -355,6 +404,8 @@ foreach(tool vamsc vamsc-test vamsc-bench vamsc-gm)
     target_link_libraries(${tool} PRIVATE vams)
   endif()
 endforeach()
+target_link_libraries(vamsc-bench PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(vamsc-bench vamsosdi vamsdev vamssim vamsrt)   # it links OSDI libraries (the speed gate)
 target_include_directories(vamsc-gm PRIVATE runtime)
 target_link_libraries(vamsc-gm PRIVATE ${CMAKE_DL_LIBS})
 target_compile_definitions(vamsc-gm PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")

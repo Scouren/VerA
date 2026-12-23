@@ -3616,10 +3616,12 @@ void recordInstances(Compilation& c, const elab::Design& d) {
 
 void flatten(Compilation& c) {
   for (NodeKind k : {NodeKind::Instance, NodeKind::GenFor, NodeKind::GenIf, NodeKind::GenCase, NodeKind::Defparam, NodeKind::Paramset}) c.shapedByParams |= c.ast.mayHave(k) && std::ranges::contains(c.ast.nodes.column<Ast::Kind>(), k);
-  if (!c.shapedByParams && c.ast.mayHave(NodeKind::Range))
-    for (uint32_t i = 1; i < c.ast.size() && !c.shapedByParams; ++i)
-      if (NodeId n(i); c.ast.kind(n) == NodeKind::Range)
+  for (uint32_t i = 1; i < c.ast.size() && !c.shapedByParams; ++i)   // a bus with bounds that are computed (sema sees those of a variable)
+    if (NodeKind k = c.ast.kind(NodeId(i)); k == NodeKind::NetDecl || k == NodeKind::PortDecl || k == NodeKind::BranchDecl || k == NodeKind::BranchArray)
+      c.ast.forEachChild(NodeId(i), [&](NodeId n) {
+        if (c.ast.kind(n) != NodeKind::Range) return;
         for (uint32_t t = c.ast.firstToken(n); t <= c.ast.lastToken(n); ++t) c.shapedByParams |= c.tokens.kind(t) == TK::Identifier;
+      });
   addTestbenchOverrides(c);
   if (c.diags.hasErrors()) return;
   SpiceNames spice;

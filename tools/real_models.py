@@ -58,7 +58,7 @@ MODELS = [
           cards=[(NG + "tests/bsim4/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim4/pmos/parameters/pmosParameters", "")]),
     Model("bsim6", T + "BSIM6/bsim6.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("bsimbulk", T + "BSIMBULK/bsimbulk.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1",
-          cards=[(NG + "examples/osdi/bsimbulk/Modelcards/model.l", "nch"), (NG + "examples/osdi/bsimbulk/Modelcards/model.l", "pch")]),
+          cards=[(NG + "examples/osdi/bsimbulk/Modelcards/model.l", "BSIMBULK_osdi_N"), (NG + "examples/osdi/bsimbulk/Modelcards/model.l", "BSIMBULK_osdi_P")]),
     Model("bsimcmg", T + "BSIMCMG/bsimcmg.va", "mos", inst="l=30n tfin=15n nfin=10", set="type=1", pset="type=0", vdd=1.0,
           cards=[(NG + "examples/osdi/bsimcmg/Modelcards/modelcard.nmos", ""), (NG + "examples/osdi/bsimcmg/Modelcards/modelcard.pmos", "")]),
     Model("bsimimg", T + "BSIMIMG/bsimimg.va", "mos", inst="l=50n w=1u", set="type=1", pset="type=-1", vdd=1.0),

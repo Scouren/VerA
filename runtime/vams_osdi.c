@@ -164,7 +164,7 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
     ext.dev = dev_of(mod, inst);
     return &ext;
   }
-  if (id == n || (id < n && (flags & ACCESS_FLAG_INSTANCE))) { /* the instance's own value; $mfactor exists only there */
+  if (id <= n && (flags & ACCESS_FLAG_INSTANCE || (id == n && !set && inst))) { /* the instance's own value ($mfactor: also what a reader without the flag wants) */
     if (!inst) return NULL;
     if (set) AT(uint8_t, inst, l->inst_given)[id] = 1;
     return AT(vams_slot, inst, l->inst_slots) + id;
@@ -174,7 +174,7 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
     if (!inst || k >= m->num_opvars || set) return NULL;
     return AT(double, dev_of(mod, inst), dev_layout(m).inst_next) + m->opvars[k].cell;
   }
-  uint32_t i = id < n ? id : id - n - 1; /* an instance parameter asked without the instance flag: the model card's value of it */
+  uint32_t i = id <= n ? id : id - n - 1; /* an instance parameter asked without the instance flag: the model card's value of it */
   if (!model) return NULL;
   if (set) AT(uint8_t, model, l->model_given)[i] = 1;
   return AT(vams_slot, model, l->model_slots) + i;
@@ -297,7 +297,8 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
     else C->instance_set(dev, i, slot_get(m, i, &slots[i]));
     if (!in_range(m, i, slot_get(m, i, &slots[i]))) out_of_range(res, i);
   }
-  C->instance_set(dev, n, given[n] ? slots[n].real : 1.0); /* $mfactor */
+  const double copies = given[n] ? slots[n].real : AT(uint8_t, model, mod->layout.model_given)[n] ? AT(vams_slot, model, mod->layout.model_slots)[n].real : 1.0;
+  C->instance_set(dev, n, copies); /* $mfactor */
   C->instance_set(dev, n + 1, temperature);
   char report[2048];
   if (C->instance_init(dev, card, num_terminals, report, sizeof report) != VAMS_CARD_OK) {
@@ -307,7 +308,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   const double* row = AT(double, dev, dev_layout(m).inst_row);
   for (uint32_t i = 0; i < n; ++i) /* the values the instance uses, for the simulator to show: a default may follow an instance's parameter */
     if (!given[i] && !is_string(m, i)) slot_put(m, i, &slots[i], row[i]);
-  if (!given[n]) slots[n].real = 1.0;
+  if (!given[n]) slots[n].real = copies;
   /* collapsed pairs: two per collapsible branch (vams_model.h), as the contract decided */
   bool* collapsed = AT(bool, inst, l->inst_collapsed);
   if (m->num_collapsible) {

@@ -38,8 +38,8 @@ extern "C" {
  * a contract instance: OSDI is a client of the device contract. */
 typedef struct vams_osdi_layout {
   /* model blob */
-  uint32_t model_slots; /* [n] 8-byte slots the simulator reads and writes through access() */
-  uint32_t model_given; /* uint8_t[n] */
+  uint32_t model_slots; /* [n + 1] 8-byte slots (the last: $mfactor given on the model card) the simulator reads and writes through access() */
+  uint32_t model_given; /* uint8_t[n + 1] */
   uint32_t model_card;  /* the contract's card (vams_model.card_size bytes) */
   uint32_t model_size;
   /* instance blob */
@@ -78,8 +78,8 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   vams_osdi_layout l;
   uint32_t at = 0;
 #define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
-  VAMS_OSDI_AT(model_slots, 8u * num_params, 8u);
-  VAMS_OSDI_AT(model_given, num_params, 1u);
+  VAMS_OSDI_AT(model_slots, 8u * (num_params + 1u), 8u);
+  VAMS_OSDI_AT(model_given, num_params + 1u, 1u);
   VAMS_OSDI_AT(model_card, card_size, 16u);
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;

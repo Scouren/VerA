@@ -106,7 +106,7 @@ bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
   logging = &h;
   d.setup_model(nullptr, h.model.data(), &p, &info);
   if (info.flags) return false;
-  *static_cast<double*>(d.access(h.inst.data(), h.model.data(), d.num_instance_params - 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = mfactor;
+  if (mfactor == mfactor) *static_cast<double*>(d.access(h.inst.data(), h.model.data(), d.num_instance_params - 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = mfactor;
   d.setup_instance(nullptr, h.inst.data(), h.model.data(), temperature, d.num_terminals, &p, &info);
   if (info.flags) return false;
   auto* map = reinterpret_cast<uint32_t*>(at(h.inst, d.node_mapping_offset));
@@ -368,6 +368,21 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
     CHECK_EQ(element(*h, h->G, "a", "a"), 721.0);
     CHECK_EQ(*static_cast<double*>(h->d->access(h->inst.data(), h->model.data(), 1, ACCESS_FLAG_INSTANCE)), 7.0);
+  }
+  // $mfactor on a model card, where there is no instance yet (ngspice: `.model x m=3`).
+  if (Host* h = device("copies", "module copies(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 0.5 * V(a, c); endmodule\n")) {
+    void* to = h->d->access(nullptr, h->model.data(), h->d->num_instance_params - 1, ACCESS_FLAG_SET);
+    CHECK(to != nullptr);
+    if (to) *static_cast<double*>(to) = 3.0;
+    CHECK(setUp(*h, NAN, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 1.5);
+  }
+  // A module of indirect assignments only is a device.
+  if (Host* h = device("opamp", "module opamp(out, p, n); inout out, p, n; electrical out, p, n; analog V(out) : V(p, n) == 0; endmodule\n")) {
+    CHECK(setUp(*h, 1.0, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "I(out)", "p"), 1.0);
   }
   // The versions: each announces its own number; 0.3 has no descriptor size to announce.
   for (const auto& [option, minor, sized] : {std::tuple{"--osdi-version=0.3", 3u, false}, std::tuple{"--osdi-version=0.4", 4u, true}, std::tuple{"--osdi-version=0.5", 5u, true}}) {

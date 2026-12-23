@@ -230,10 +230,10 @@ static void read_card(card* c, const char* arg) {
   if (!found) die("no .model card %s in %s", want, path);
 }
 
-static int named(const OsdiParamOpvar* p, const char* name) {
+static int named(const OsdiParamOpvar* p, const char* name) {   /* `m` is $mfactor for a model without a parameter m of its own: find_param */
   for (uint32_t k = 0; k <= p->num_alias; ++k) {
     const char* own = p->name[k];
-    if (strcasecmp(own, name) == 0 || (own[0] == '$' && strcasecmp(own + 1, name) == 0) || (strcmp(own, "$mfactor") == 0 && strcasecmp(name, "m") == 0)) return 1;
+    if (strcasecmp(own, name) == 0 || (own[0] == '$' && strcasecmp(own + 1, name) == 0)) return 1;
   }
   return 0;
 }
@@ -247,7 +247,7 @@ static int find_param(const OsdiDescriptor* d, const char* name, int on_instance
   if (!on_instance)   /* an instance parameter given on the card: the model's default of it */
     for (uint32_t i = 0; i < d->num_instance_params; ++i)
       if (named(&d->param_opvar[i], name)) return (int)i;
-  return -1;
+  return strcasecmp(name, "m") == 0 ? find_param(d, "$mfactor", on_instance) : -1;
 }
 static int unknown_params;
 static void set_param(device* v, const setting* s, int on_instance) {
@@ -529,10 +529,12 @@ static int among(const int* list, int n, int u) {
 static int small_signal_only(device* v, int u) {
   double* x = calloc(v->n + 1, 8);
   const size_t at = (size_t)u * (v->n + 1) + (size_t)u;
-  int silent = 0;
-  if (evaluate(v, x, CALC_AC, 0)) {
+  int silent = 1;
+  for (int at_zero = 1; at_zero >= 0 && silent; --at_zero) {
+    for (uint32_t j = 1; j <= v->n; ++j) x[j] = at_zero ? 0 : 0.05 * (1 + j % 5);
+    if (!evaluate(v, x, CALC_AC, 0)) { silent = 0; break; }
     const double f = v->f[u], slope = v->G[at];
-    x[u] = 1e-3;
+    x[u] += 1e-3;
     silent = slope != 0 && evaluate(v, x, CALC_AC, 0) && fabs(v->f[u] - f) < 1e-9 * fabs(slope);
   }
   free(x);
@@ -792,9 +794,11 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   double *x[2], *q0[2];
   for (int w = 0; w < 2; ++w) x[w] = calloc(dev[w].n + 1, 8), q0[w] = calloc(dev[w].n + 1, 8);
   memset(held, 0, sizeof held);
-  {
+  for (int off = 0; off < 2; ++off) {   /* at 0 V and, where a device's matrix is singular there, off it */
     const int k = split(1);
     static cplx Y[MAXN * MAXN];
+    for (int w = 0; w < 2; ++w)
+      for (int i = 0; i < k; ++i) x[w][dev[w].kept[i]] = off ? 0.1 * (1 + i % 4) : 0;
     for (int w = 0; w < 2; ++w)
       if (newton(&dev[w], x[w], NULL, 0, CALC_DC, 0) && evaluate(&dev[w], x[w], CALC_AC, 0) && reduce(&dev[w], k, 0, Y, NULL))
         for (int i = 0; i < k; ++i) held[i] |= cabs(Y[i * k + i]) >= 1e10;

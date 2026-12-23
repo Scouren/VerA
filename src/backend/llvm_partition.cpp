@@ -300,7 +300,7 @@ ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
   const std::unordered_set<std::string>* runtime = x.opt.services ? &x.opt.services->ltoSymbols : nullptr;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-    if (isDefined(f)) im.code = true;
+    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f);
     else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
       for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }
@@ -399,7 +399,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
     std::vector<uint32_t> of(fns.size(), 0);
     for (size_t i = 0; i < fns.size(); ++i) {
       if (find(i) != i || stays[i] || helpers.count(fns[i])) continue;
-      if (!one && weight[i] >= o.target) {   // a module of its own; what is open ends here
+      if ((!one && weight[i] >= o.target) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
         of[i] = ++modules;
         open = false;
         continue;

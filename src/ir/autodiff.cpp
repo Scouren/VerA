@@ -517,7 +517,45 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
 // as 0. Innermost calls first. Where f reaches x through something without a rule here
 // (a variable kept in memory, an analog operator with state), the call stays: its value is
 // then the evaluation's own tangent, and its derivative is still not tracked.
+//
+// A call whose result only observers see (an output variable nothing reads back, a system task: the gm and
+// Cgg of a compact model's operating point) needs no derivative of its own. It stays a call as well, and takes
+// the tangent the Jacobian has made anyway, where the expansion is a second forward-mode chain through the
+// whole model for every unknown asked for (a third of BSIM-CMG's arithmetic).
+static void keepObservedDdx(AmirModule& m) {
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  std::vector<uint8_t> steers(n, 0), read(m.memory.size(), 0);   // values, and variables, something else than an observer uses
+  std::vector<std::vector<uint32_t>> stored(m.memory.size());
+  std::vector<uint32_t> work;
+  auto mark = [&](uint32_t v) {
+    if (v < n && !steers[v]) steers[v] = 1, work.push_back(v);
+  };
+  auto operands = [&](const ir::Inst& in) {
+    const uint32_t traits = kAmirTraits[in.op];
+    if (traits & ir::kRefA) mark(in.a);
+    if (traits & ir::kRefB) mark(in.b);
+    if (traits & ir::kRefC) mark(in.c);
+  };
+  for (const ir::Inst& in : m.body.insts) {
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::SysTask) continue;
+    if (op == AOp::Store && in.a < stored.size()) stored[in.a].push_back(in.c), mark(in.b);
+    else if (kAmirTraits[in.op] & ir::kRoot) operands(in);
+  }
+  while (!work.empty()) {
+    const ir::Inst& in = m.body.insts[work.back()];
+    work.pop_back();
+    operands(in);
+    if (static_cast<AOp>(in.op) != AOp::Load || in.a >= read.size() || read[in.a]) continue;
+    read[in.a] = 1;   // so does what is stored there, in this evaluation or an earlier one
+    for (uint32_t v : stored[in.a]) mark(v);
+  }
+  for (uint32_t i = 0; i < n; ++i)
+    if (ir::Inst& in = m.body.insts[i]; !steers[i] && static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx) in.flags |= ir::kDdxKept;
+}
+
 void expandDdx(AmirModule& m) {
+  keepObservedDdx(m);
   for (int round = 0; round < 64; ++round) {
     const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
     std::vector<uint32_t> calls;

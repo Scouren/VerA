@@ -125,4 +125,7 @@ struct Code;
 struct Rewriter;
 bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit = nullptr);
 
+// The selector of a `case` before it was widened to its items (`case (a) 0: ...`).
+uint32_t selector(const Kernel& k, uint32_t expr);
+
 }  // namespace vams::dig

@@ -208,4 +208,9 @@ bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit) {
   return true;
 }
 
+uint32_t selector(const Kernel& k, uint32_t expr) {
+  while (k.exprs[expr].op == EOp::Resize && !k.exprs[expr].isSigned() && k.exprs[k.exprs[expr].a].width <= k.exprs[expr].width && !k.exprs[k.exprs[expr].a].isReal()) expr = k.exprs[expr].a;
+  return expr;
+}
+
 }  // namespace vams::dig

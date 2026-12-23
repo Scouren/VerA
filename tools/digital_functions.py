@@ -6,7 +6,7 @@
 Functions with and without `automatic`, that call one another, with loops
 over bits, `case`, a result that some path leaves out, module variables read inside; tasks with outputs in clocked blocks; the same function called from
 several blocks, twice in one expression, from `assign` and `always @*`; nets and arrays of nets driven in
-parts, one part with a call and another without. No races.
+parts, one part with a call and another without; tables, with a default and without. No races.
 """
 import random
 import sys
@@ -133,7 +133,7 @@ class Design:
         combs = [(f"c{i}", r.choice(W)) for i in range(r.randrange(1, 4))]
         ins = [("x", 32), ("y", 8), ("e", 1)]
         t = ["module dut(input clk, input rst, input [31:0] x, input [7:0] y, input e, output [31:0] q);"]
-        t += [f"  reg [{w - 1}:0] {n};" for n, w in regs] + [f"  wire [{w - 1}:0] {n};" for n, w in nets] + [f"  reg [{w - 1}:0] {n};" for n, w in combs] + ["  reg [15:0] shared; integer k, m;"]
+        t += [f"  reg [{w - 1}:0] {n};" for n, w in regs] + [f"  wire [{w - 1}:0] {n};" for n, w in nets] + [f"  reg [{w - 1}:0] {n};" for n, w in combs] + ["  reg [15:0] shared;"]
         for i in range(r.randrange(2, 5)):
             t.append(self.function(i, regs[:2]))
         for i in range(r.randrange(0, 3) if blocks else 0):
@@ -173,8 +173,18 @@ class Design:
                 t.append(f"  ff #({w}) sf{i}(clk, rst, {r.choice(['e', chr(49) + chr(39) + 'b1', 'y[0]'])}, sd{i}, {at(i)});" if r.random() < 0.8 else f"  assign {at(i)} = sd{i};")
             t.append(f"  wire [{w - 1}:0] last = {at(k - 1)};")
             sc = sc + [("last", w)]
+        for i in range(r.choice([0, 0, 1, 2])):   # a table: every value named, often without a default: it keeps its value at an unknown selector
+            w, ow = r.choice([2, 3, 4, 5]), r.choice([1, 4, 8, 16])
+            some = [f"{w}'d{v}" if r.random() < 0.97 else f"{w}'d{r.randrange(1 << w)}" for v in range(1 << w)] if r.random() < 0.5 else [str(v) for v in range(1 << w)]
+            r.shuffle(some)
+            of = " + ".join(x for x, _ in (r.sample(regs, min(2, len(regs))) if r.random() < 0.7 else [r.choice(sc)]))
+            arms = " ".join(f"{v}: tb{i} = {ow}'h{r.getrandbits(ow):x};" for v in some)
+            rest = f" default: tb{i} = {ow}'h{r.getrandbits(ow):x};" if r.random() < 0.3 else ""
+            t.append(f"  reg [{ow - 1}:0] tb{i}; wire [{w - 1}:0] ts{i}; assign ts{i} = {of}; always @* case (ts{i}) {arms}{rest} endcase")
+            sc = sc + [(f"tb{i}", ow)]
         for n, w in combs:
-            t.append(f"  always @* begin {n} = {self.expr(sc, w, 2)}; {self.body(sc + [(n, w)], [(n, w)], 2, ['k', 'm']) if r.random() < 0.6 else ''} end")
+            t.append(f"  integer k{n}, m{n};")   # (its own: `@*` waits for them)
+            t.append(f"  always @* begin {n} = {self.expr(sc, w, 2)}; {self.body(sc + [(n, w)], [(n, w)], 2, [f'k{n}', f'm{n}']) if r.random() < 0.6 else ''} end")
             sc = sc + [(n, w)]
         t.append("  always @(posedge clk) if (rst) shared <= 0;" + (" else begin " + " ".join(f"if ({self.expr(ins, 1, 1, False)}) begin {n}(x, tmp{i}); hold{i} <= tmp{i}; end" for i, (n, _, _) in enumerate(self.tasks)) + " end" if self.tasks else ""))
         for i, (_, _, wo) in enumerate(self.tasks):
@@ -182,6 +192,9 @@ class Design:
             sc.append((f"hold{i}", wo))
         for n, w in regs:
             s = f"{n} <= {self.expr(sc, w, 3, blocks)};"
+            if r.random() < 0.08:   # unknown bits now and then
+                s += f" if (x[4:0] == 5'd{r.randrange(32)}) {n}[{r.randrange(w)}] <= 1'bx;"
+                s = f"begin {s} end"
             if w > 1 and r.random() < 0.25:
                 v = "k" + n
                 t.append(f"  integer {v};")

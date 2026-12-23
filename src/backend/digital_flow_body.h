@@ -1123,10 +1123,66 @@ struct FlowBody {
     to(last);
     if (!at[n - 1].empty()) me.now = at[n - 1];
   }
+  // A `case` that is a table: a constant for every value of the selector, all into one variable.
+  std::map<std::string, LLVMValueRef> tables;
+  template <class Arrive>
+  bool lookUp(const Code& code, const Instr& in, Arrive&& arrive) {
+    const std::vector<uint32_t>& t = code.caseTables[in.b];
+    const uint32_t sel = dig::selector(k, in.a);
+    uint32_t end = kNone32, lval = kNone32;
+    auto constant = [&](uint32_t pc, uint64_t& v) {   // what the arm at pc assigns
+      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !Design::value(k, code.ins[pc].b, v)) return false;
+      const LVal& l = k.lvals[code.ins[pc].a];
+      if (l.op != LOp::Whole || l.index != kNone32 || l.width > 64 || l.width != k.objects[k.rep(l.obj)].width) return false;
+      if (lval == kNone32) lval = code.ins[pc].a;
+      if (k.rep(k.lvals[lval].obj) != k.rep(l.obj)) return false;
+      v &= ones(l.width);
+      const uint32_t to1 = code.ins[pc + 1].op == SOp::Jump ? code.ins[pc + 1].a : pc + 1;
+      return std::exchange(end, to1) == kNone32 || end == to1;
+    };
+    std::vector<uint64_t> rows(size_t(1) << k.exprs[sel].width, 0);
+    std::vector<uint8_t> named(rows.size(), 0);
+    size_t n = 0;
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      uint64_t at, v;
+      const uint32_t was = end;
+      if (!Design::value(k, t[1 + i], at)) return false;
+      if (at >= rows.size()) continue;
+      if (!constant(t[2 + i], v) || (was != kNone32 && was != end)) return false;
+      if (!std::exchange(named[at], 1)) rows[at] = v, ++n;
+    }
+    if (varOf(Ref{k.rep(k.lvals[lval].obj), 0}) < 0) return false;
+    uint64_t other = 0;
+    const bool rest = in.c != end;
+    if (rest) {
+      const uint32_t was = end;
+      if (!constant(in.c, other) || was != end) return false;
+      for (size_t i = 0; i < rows.size(); ++i)
+        if (!named[i]) rows[i] = other;
+    } else if (n != rows.size()) {
+      return false;
+    }
+    const uint32_t w = k.lvals[lval].width, bytes = cellBytes(w);
+    LLVMValueRef& all = tables[std::string(reinterpret_cast<const char*>(rows.data()), rows.size() * 8) + static_cast<char>(bytes)];
+    LLVMTypeRef ty1 = intTy(8 * bytes);
+    if (!all) {
+      std::vector<LLVMValueRef> es;
+      for (uint64_t v : rows) es.push_back(LLVMConstInt(ty1, v, 0));
+      all = x.privateConstant(LLVMConstArray2(ty1, es.data(), es.size()), "vd_case");
+    }
+    const V s = decided(ex(sel));
+    LLVMValueRef at = LLVMBuildZExt(B(), s.a, x.i64, "");
+    V v{loadCell(LLVMBuildInBoundsGEP2(B(), ty1, all, &at, 1, ""), w), nullptr, w};
+    if (s.b) v = select(nonzero(s.b), rest ? lit(other, w) : readVar(static_cast<uint32_t>(varOf(Ref{k.rep(k.lvals[lval].obj), 0}))), v);
+    write(lval, v, false);
+    LLVMBuildBr(B(), arrive(end));
+    return true;
+  }
   template <class Arrive>
   void choose(const Code& code, const Instr& in, Arrive&& arrive) {
-    V s = decided(ex(in.a));
     const std::vector<uint32_t>& t = code.caseTables[in.b];
+    if (const uint32_t w = k.exprs[dig::selector(k, in.a)].width; !in.flags && w >= 3 && w <= 12 && t[0] >= 16 && lookUp(code, in, arrive)) return;
+    V s = decided(ex(in.a));
     bool plain = !s.b && s.w <= 64 && s.w > 1;
     std::vector<std::pair<uint64_t, uint32_t>> items;
     std::set<uint64_t> seen;

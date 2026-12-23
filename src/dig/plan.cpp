@@ -390,7 +390,7 @@ struct Planner {
   // The items of a `case` are constants, and every value of the selector is among them.
   bool namesAll(const Code& c, const Instr& in) const {
     const std::vector<uint32_t>& t = c.caseTables[in.b];
-    const uint32_t w = k.exprs[in.a].width;
+    const uint32_t w = k.exprs[selector(k, in.a)].width;
     if (in.flags || w > 12 || t[0] / 2 < (1u << w)) return false;
     std::vector<uint8_t> named(size_t(1) << w, 0);
     size_t n = 0;

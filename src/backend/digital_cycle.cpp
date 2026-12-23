@@ -920,7 +920,10 @@ struct Emitter {
       if (l.b) base.left += int64_t(w) - 1, base.right += int64_t(w) - 1;
     }
     LLVMValueRef off = offset(l.a, base, w, x1.range.left >= x1.range.right, valid, false);
-    if (w > 1 && !full(valid) && nba) nba->partial = Or(nba->partial, And(mask, Not(valid)));   // x, outside, or partly outside: the four-state code decides
+    if (w > 1 && !full(valid)) {   // x, outside, or partly outside: the four-state code decides
+      LLVMValueRef& where = nba ? nba->partial : forced;
+      where = Or(where, And(mask, Not(valid)));
+    }
     if (!full(valid)) off = selPlane(valid, off, lane(0), T);
     if (full1 == 1) return select(And(mask, valid), v, old);
     note(full1);

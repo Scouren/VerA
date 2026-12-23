@@ -153,6 +153,9 @@ std::string compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int
 std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error);
 
 size_t instructionCount(LLVMValueRef function);
+// A function with this attribute is never cut into parts (splitLargeFunctions).
+inline constexpr std::string_view kWholeFunction = "vamsc-whole";
+bool wholeFunction(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.

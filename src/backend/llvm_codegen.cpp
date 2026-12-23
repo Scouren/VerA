@@ -18,6 +18,7 @@
 
 #include "../../runtime/vams_device.h"
 #include "llvm_unit.h"
+#include "promote.h"
 #include "tangent_pack.h"
 #include "reroll.h"
 
@@ -1874,6 +1875,11 @@ Reroll rerolling() {
   const char* v = std::getenv("VAMSC_REROLL");
   return !v ? Reroll::WhereItPays : *v == '0' ? Reroll::Off : *v == 'a' ? Reroll::All : Reroll::WhereItPays;
 }
+// VAMSC_PROMOTE=0: memory variables stay in memory (measurements; test_osdi compares both).
+bool promotionOff() {
+  const char* v = std::getenv("VAMSC_PROMOTE");
+  return v && *v == '0';
+}
 // A module with branch flows that are unknowns, made ready to be cut up (reroll.h): a flow is
 // read like the potential of a net behind the nets, so that conditions can become selections.
 // Null: something in it needs the kernels of the whole control-flow graph.
@@ -1979,7 +1985,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
   Unit x(o, t);
   if (!models.empty()) x.tag = std::string(strings.str(models[0].name()));
   std::vector<OsdiModel> osdiModels;
-  for (const ModelInput& in : models) {
+  for (const ModelInput& given : models) {
+    ModelInput in = given;
     std::string name(strings.str(in.name()));
     auto failed = [&](const std::string& why) { 
       ObjectCode code;
@@ -2001,7 +2008,11 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
+    std::optional<AmirModule> promoted;   // what the CFG kernels compile instead of a module with memory variables
     if (in.analog) {
+      const std::string planGap = amirKernelGap(*in.analog);   // of the module as it came: the promoted one has no Jacobian of its own
+      if (!planGap.empty() && !in.digital && o.gpu.empty() && !promotionOff())   // (a mixed design and a GPU image share the module's cells)
+        if ((promoted = promoteMemory(*in.analog))) in.analog = &*promoted;
       // Two families of kernels. The planned ones (setup, the node form, on request the
       // branch form) need a module that if-conversion makes straight-line and whose
       // derivatives the autodiff pass wrote out; they cache what parameters determine and
@@ -2024,7 +2035,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       if (!in.analog->setup.empty() && !analog.paramSetup)
         if (auto fn = emitCfgSetupKernel(x, in.analog->setup[0], name)) analog.paramSetup = *fn;
       analog.needsEnv = cfgNeedsEnv(*in.analog, o.skipSysTasks);
-      std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks),
+      std::string cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks),
                   pointGap = cfgKernelGap(*in.analog, o.skipSysTasks, true);
       const bool wantPoint = !osdi && (o.pointKernel || o.emit == EmitKind::Executable);
       bool planned = planGap.empty();
@@ -2054,7 +2065,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         roll(k, nodeTableOf(k, strings), false);
       if (!plannedNodes && cfgGap.empty() && !analog.needsEnv && !o.branchForm && o.gpu.empty() && rerolling() != Reroll::Off &&
           (in.analog->body.insts.size() >= kLeastToRoll || rerolling() == Reroll::All))
-        if (auto open = planWithFlows(*in.analog, o, t)) roll(*open, cfgNodeTableOf(*in.analog, strings), true);
+        if (auto open = promoted ? std::nullopt : planWithFlows(*in.analog, o, t)) roll(*open, cfgNodeTableOf(*in.analog, strings), true);
       if (rolled) {
         if (plannedNodes) {
           L = makeLayout(k);

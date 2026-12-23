@@ -5344,6 +5344,18 @@ class Analyzer {
   };
   ScratchVec<PortRange> portRanges_;
   // Makes net `net` (named `name`) a vector: it becomes element `left`, the others are new.
+  // Whether a net declaration of a continuous discipline names `port`.
+  bool disciplineFollows(std::span<const uint32_t> items, Symbol port) {
+    for (uint32_t item : items) {
+      const NodeId n = unwrap(NodeId(item));
+      if (ast_.kind(n) != NodeKind::NetDecl) continue;
+      const HGlobals::Decl* d = g_.findDiscipline(sym(ast_.mainToken(n)));
+      if (!d || !c_.pool.discipline(d->id).continuous) continue;
+      for (uint32_t id : ast_.list(n))
+        if ((ast_.kind(NodeId(id)) == NodeKind::Ident || ast_.kind(NodeId(id)) == NodeKind::Declarator) && sym(ast_.mainToken(NodeId(id))) == port) return true;
+    }
+    return false;
+  }
   void busify(uint32_t net, const HDim& dim) {
     Symbol name = m_.nets[net].name;
     Bus bus;
@@ -6217,7 +6229,12 @@ class Analyzer {
               continue;
             }
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
-              if (range && !buses_.count(sym(tok).v)) portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
+              if (range && !buses_.count(sym(tok).v)) {
+                portRanges_.push_back(PortRange{sym(tok), *range, NodeId(id), false});
+                // `inout [1:0] b; electrical g; electrical b;`: the bits of a port come before
+                // the module's own nets, as the ports of an OSDI device must.
+                if (const HNet& hn = m_.nets[e->index]; hn.kind == NetKind::Unknown && disciplineFollows(mv.children(), sym(tok))) busify(e->index, *range);
+              }
               if (auto b = buses_.find(sym(tok).v); b != buses_.end())
                 for (uint32_t net : b->second.nets) m_.nets[net].dir = dir;
               else

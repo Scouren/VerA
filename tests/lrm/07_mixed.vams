@@ -1236,3 +1236,31 @@ module top; electrical a; reg clk, en; integer n, m, c; real h; wire [1:0] w; re
     @(final_step) begin `C("n",n,2,0) `C("h",h,1.13,2e-3) `C("m",m,5,0) `C("c",c,2,0) end
   end
 endmodule
+//= digital_by_root ok
+// 6.2.1, 6.7: digital objects of this and of another top-level module, named from $root in analog blocks.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,2u,8)
+//! print none
+module s; reg [2:0] v; initial begin v = 1; #1 v = 5; end endmodule
+module leaf(p); output p; electrical p; reg r; initial r = 1; analog V(p) <+ $root.s.v + 10 * $root.t.u.r; endmodule
+module t; electrical a; leaf u(a); analog if ($abstime < 0.9u) `C("a0",V(a),11,1e-12) else if ($abstime > 1.1u) `C("a1",V(a)+$root.s.v,20,1e-12) endmodule
+//= resolution_detail ok
+// Annex F.2.2: detailed resolution over two levels, a merged and a split connect module, an array of sinks.
+`timescale 1us/1ns
+//! discipline-resolution detail
+//! solve
+//! time @lin(0,2u,20)
+//! print none
+connectmodule l2e(d, e); input d; output e; ddiscrete d; electrical e; parameter real v=1; analog V(e) <+ v * transition(d === 1'b1 ? 1 : 0, 0, 10n); endmodule
+connectmodule e2l(e, d); input e; output d; electrical e; ddiscrete d; reg d; initial d=0; always @(above(V(e)-1)) d=1; always @(above(1-V(e))) d=0; endmodule
+connectrules r; connect l2e split #(.v(3)); connect e2l merged; endconnectrules
+module dsrc(o); output o; ddiscrete o; reg o; initial begin o=0; #1 o=1; end endmodule
+module dsink(i); input i; ddiscrete i; integer n; initial n=0; always @(posedge i) n=n+1; endmodule
+module ares(p); input p; electrical p; analog I(p) <+ V(p)/1k; endmodule
+module mida(x); inout x; dsrc s(x); dsink k[2:0](x); endmodule
+module midb(y); inout y; ares r(y); dsink k(y); endmodule
+module top; electrical m; mida a(n); midb b(n);
+  analog if ($abstime > 1.1u) `C("n",V(b.r.p),3,1e-9)
+  initial #1.6 begin `D("ka",a.k[1].n,1) `D("kb",b.k.n,1) end
+endmodule

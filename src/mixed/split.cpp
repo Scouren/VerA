@@ -1774,7 +1774,7 @@ struct Splitter {
         index = "[" + std::to_string(k) + "]";
         x = lhs(x);
       }
-      if (kind(x) != NodeKind::Member && kind(x) != NodeKind::Ident) return false;
+      if (kind(x) != NodeKind::Member && kind(x) != NodeKind::Ident && !(kind(x) == NodeKind::Call && text(mainTok(x)) == "$root")) return false;
       comps.insert(comps.begin(), {text(mainTok(x)), index});
       x = kind(x) == NodeKind::Member ? lhs(x) : 0;
     }
@@ -1809,7 +1809,15 @@ struct Splitter {
       return target;
     };
     ModuleInfo* cur = &m;
-    for (size_t k = 0; k + 1 < comps.size(); ++k) {
+    const bool rooted = comps.size() > 2 && comps[0].first == "$root";   // `$root.top.u.q` (LRM 6.2.1)
+    if (rooted) {
+      comps.erase(comps.begin());
+      auto top = moduleIndex.find(comps[0].first);
+      if (top == moduleIndex.end()) return false;
+      cur = &modules[top->second];
+      path = "$root." + comps[0].first + ".";
+    }
+    for (size_t k = rooted ? 1 : 0; k + 1 < comps.size(); ++k) {
       if (labels(*cur).contains(comps[k].first)) {
       } else if (ModuleInfo* below = instanceOf(*cur, comps[k].first)) {
         cur = below;

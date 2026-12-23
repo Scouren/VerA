@@ -23,3 +23,7 @@ Results: docs/conformance/vams-audit.md. For README.md:
   the comment at the top of `src/vpi/analog_host.cpp`. New constants (ours, the LRM gives no numbers): `vpiSource`,
   `vpiEquationTarget`, `vpiDomain` with `vpiContinuous` and `vpiDiscrete`.
 * Callbacks with `acb...` reasons are registered from cbEndOfCompile on, not in a startup routine.
+* `Flattener::joinTops`: top-level modules that name each other become one flat module, of the last one that names the rest.
+* A vector of `wreal` is a net of 64 bits per element in the digital program and an array of cells in the analog one
+  (`DeclInfo::wrealRange`, src/mixed/split.cpp).
+* `python3 tests/lrm/inputs/grammar_forms.py <vamsc>`: the grammar table; a new syntax rule gets its forms there.

@@ -1828,6 +1828,7 @@ class Flattener {
       std::span<const uint32_t> args = ast.list(n);
       if ((fn == "$analog_node_alias" || fn == "$analog_port_alias") && args.size() == 2) {
         int64_t result = 0;
+        uint32_t target = kNone32;
         uint32_t a0 = el.unwrap(args[0]), a1 = el.unwrap(args[1]);
         elab::Entity local = ast.kind(NodeId(a0)) == NodeKind::Ident ? d.member(scope, el.tokSym(ast.mainToken(NodeId(a0)))) : elab::Entity{};
         // The path: a string literal, or a constant string expression (a string parameter
@@ -1899,9 +1900,21 @@ class Flattener {
           }
           if (ok) {
             result = 1;
+            target = obj;
             if (!aliasConds_.empty() && index == kWhole && !d.objects[local.id].hasRange) condTies_.push_back(CondTie{local.id, obj, aliasConds_});
             else joins.emplace_back(local.id, Alias{obj, index});   // the last call for a net wins
           }
+        }
+        const std::string name(fn);
+        if (local.kind != elab::Entity::Object || d.objects[local.id].kind != elab::ObjKind::Net) {
+          rule(a0, "the first argument of `" + name + "` is a net the module declares with a continuous discipline (LRM 9.20)");
+        } else if (d.objects[local.id].isPort || connected_.contains(local.id)) {
+          rule(a0, "the first argument of `" + name + "`, `" + std::string(c.strings.str(d.objects[local.id].name)) + "`, is a port or connected to one: it must be a net of the module alone (LRM 9.20)");
+        } else if (!known) {
+          rule(a1, "the second argument of `" + name + "` is a constant string: a literal or a string parameter (LRM 9.20)");
+        } else {
+          aliasNets_.insert(local.id);
+          if (result) aliasTargets_.emplace_back(target, a1);
         }
         aliasCalls_[{scope, node}] = result;
         return;
@@ -1967,8 +1980,18 @@ class Flattener {
         if (!both || by > t) absorbed_.push_back(t);
       }
   }
+  std::unordered_set<uint32_t> connected_;   // nets that a port of an instance is connected to
+  std::unordered_set<uint32_t> aliasNets_;   // the first arguments of the alias calls ...
+  std::vector<std::pair<uint32_t, uint32_t>> aliasTargets_;   // ... and what they reach, with the argument that says so
   void resolveAliases() {
     std::vector<std::pair<uint32_t, Alias>> joins;
+    if (ts.toks.size() && std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::SystemIdentifier)) {
+      for (const Alias& a : alias_)
+        if (a.obj != kNone32) connected_.insert(a.obj);
+      for (const auto& [obj, bits] : elems_)
+        for (const Alias& bit : bits)
+          if (bit.obj != kNone32) connected_.insert(bit.obj);
+    }
     for (uint32_t s = 0; s < d.scopes.size(); ++s) {
       const elab::Scope& sc = d.scopes[s];
       if (sc.kind != elab::ScopeKind::Module) continue;
@@ -1977,6 +2000,9 @@ class Flattener {
         if (ast.kind(NodeId(node)) == NodeKind::AnalogBlock && ts.kind(ast.mainToken(NodeId(node)) + 1) == TK::KwInitial) aliasCallsIn(s, ast.lhs(NodeId(node)), joins);
       }
     }
+    for (const auto& [target, node] : aliasTargets_)
+      if (aliasNets_.contains(target))
+        rule(node, "`" + std::string(c.strings.str(d.objects[target].name)) + "` is itself the net of an alias call: an alias refers to a node that is none (LRM 9.20)");
     std::unordered_map<uint32_t, Alias> last;
     for (const auto& [local, target] : joins) last[local] = target;
     std::erase_if(condTies_, [&](const CondTie& t) { return last.count(t.local) != 0; });   // an unconditional call wins
@@ -3509,6 +3535,19 @@ bool needsFlattening(Language language, const Ast& ast, const TokenStream& token
       const std::span<const NodeKind> kinds = ast.nodes.column<Ast::Kind>();
       if (std::ranges::contains(kinds, k)) return true;
     }
+  // A name of another top-level module (LRM 6.2.1): `$root.supply.vdd`, `supply.vdd`.
+  if (ast.mayHave(NodeKind::Member)) {
+    std::unordered_set<std::string_view> modules;
+    for (uint32_t it : ast.list(NodeId(0))) {
+      NodeId n(it);
+      while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+      if (ast.kind(n) == NodeKind::Module) modules.insert(tokenText(tokens, sm, ast.mainToken(n)));
+    }
+    if (modules.size() > 1)
+      for (uint32_t i = 1; i < ast.size(); ++i)
+        if (ast.kind(NodeId(i)) == NodeKind::Member && ast.lhs(NodeId(i)) && ast.kind(ast.lhsNode(NodeId(i))) == NodeKind::Ident)
+          if (std::string_view t = tokenText(tokens, sm, ast.mainToken(ast.lhsNode(NodeId(i)))); t == "$root" || modules.contains(t)) return true;
+  }
   // Ports declared in the module header.
   auto eachOf = [](const auto* column, size_t n, auto kind, auto&& f) {   // f(index) for every row of this kind until one says true
     static_assert(sizeof(kind) == 1);

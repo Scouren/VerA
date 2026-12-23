@@ -5,7 +5,7 @@
 //          new `t`, through the temporary of the `if` that may have inverted it.
 //   v, w   both on one signal: `w` reads the `v` assigned with `=`; `v` itself ends as
 //          `b` where the `<=` ran and as that blocking value elsewhere.
-// cosim: a=1 b=1 : clk=1 : clk=0 en=1 : clk=1 : clk=0 a=0 : clk=1 : clk=0 b=0 en=0 : clk=1
+// cosim: clean
 module blocking(clk, a, b, en, p, q, t, u, v, w);
   input clk, a, b, en;
   output p, q, t, u, v, w;

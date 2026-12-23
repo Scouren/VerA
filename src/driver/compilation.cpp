@@ -498,11 +498,6 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   }
 
   // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
-  if (o.emit == EmitKind::Rtlil) {   // text for Yosys; does not go through LLVM
-    StageTimer t(c, Stage::Emit);
-    emitRtlil(c.hir, c.dmir, c.elab, c.ast, c.strings, c.diags, c.output);
-    return;
-  }
   if (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping("kernel") || dumping("llvm") || dumping("llvm-opt")) emitMachineCode(c, threads, queue);
 }
 
@@ -683,7 +678,9 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
 
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
-  if (options.emit == EmitKind::None || options.emit == EmitKind::Rtlil) return compileInputs(options, pool.get(), out, err, stderrIsTerminal);
+  // Text for Yosys, from the elaborated design (src/rtlil/); no LLVM.
+  if (options.emit == EmitKind::Rtlil && !options.run) return emitRtlil(options, out, err, stderrIsTerminal);
+  if (options.emit == EmitKind::None) return compileInputs(options, pool.get(), out, err, stderrIsTerminal);
 
   // Machine code: the object cache, the threads and the link tools (BackendServices).
   std::string whyNoCache;
@@ -726,9 +723,9 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   // `--run` of a Verilog design does not go through sema and AMIR (see below).
   // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
   // (src/backend/digital_exe.cpp, backend-digital hook).
-  if (options.emit == EmitKind::Executable && !options.run && !options.codegen.cycleModel && languageFor(options, options.inputs[0]) == Language::Verilog)
+  if (options.emit == EmitKind::Executable && !options.run && languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalExecutable(options, out, err, stderrIsTerminal);
-  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run && !options.codegen.cycleModel &&
+  if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run &&
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
@@ -792,7 +789,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     }
     if (options.stats) err += statsReport(c);
   }
-  if (options.emit != EmitKind::None && options.emit != EmitKind::Rtlil) {
+  if (options.emit != EmitKind::None) {
     out += emitted;
     if (failed) return 1;
     // Link: the objects of every unit, plus the table of models (and, for an

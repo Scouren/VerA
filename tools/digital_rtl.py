@@ -2,6 +2,7 @@
 """Large designs without many equal instances, as Verilog, for measuring compiled digital programs.
 
     tools/digital_rtl.py rv32[:N]:CYCLES        tests/bench/rtl/rv32_soc.v: a RISC-V system that runs a program
+    tools/digital_rtl.py crypto[:N]:CYCLES      tests/bench/rtl/crypto_soc.v: AES-128 and SHA-256 behind a DMA engine
     tools/digital_rtl.py mix:SEED:BLOCKS:CYCLES BLOCKS different blocks, generated: random logic, state
                                                 machines, memories, wide buses, several clocks
 
@@ -123,18 +124,25 @@ def rv32(n, top):
     code = assemble(open(os.path.join(d, "rv32_soc.s")).read())
     program = "\n".join(f"    mem[{i}] = 32'h{w:08x};" + (f"  // {t}" if t else "") for i, (w, t) in enumerate(code))
     text = open(os.path.join(d, "rv32_soc.v")).read().replace("    //PROGRAM", program)
-    text += """
+    return text + copies("rv32_soc", n) + top(8 * n)
+
+
+def crypto(n, top):
+    return open(os.path.join(HERE, "tests", "bench", "rtl", "crypto_soc.v")).read() + copies("crypto_soc", n) + top(8 * n)
+
+
+def copies(name, n):
+    return """
 module bench(input clk, input rst, input [31:0] sel, output [31:0] q);
   parameter N = %d;
   wire [31:0] out [0:N-1];
   genvar i;
   generate for (i = 0; i < N; i = i + 1) begin : soc
-    rv32_soc u(.clk(clk), .rst(rst), .sel(sel), .q(out[i]));
+    %s u(.clk(clk), .rst(rst), .sel(sel), .q(out[i]));
   end endgenerate
   assign q = out[sel[31:3] %% N];
 endmodule
-""" % n
-    return text + top(8 * n)
+""" % (n, name)
 
 
 # ---- the generated design -------------------------------------------------------------------------------
@@ -376,6 +384,8 @@ def source(spec):
     kind = kind.removeprefix("obs-")
     if kind == "rv32" and len(part) in (2, 3):
         return rv32(int(part[1]) if len(part) == 3 else 1, top), words[0]
+    if kind == "crypto" and len(part) in (2, 3):
+        return crypto(int(part[1]) if len(part) == 3 else 1, top), words[0]
     if kind == "mix" and len(part) == 4:
         return mix(int(part[1]), int(part[2]), top), words[0]
     raise SystemExit(__doc__)

@@ -4,7 +4,7 @@ same whatever else the machine is doing.
 | File | Counts |
 |---|---|
 | `counts-<build type>-<compiler>.txt` | per pipeline stage and kind of design: instructions executed (callgrind; skipped without valgrind) and allocations |
-| `digital-<build type>.txt` | instructions of compiled digital programs, start and 2000 cycles (tools/digital_speed.py; Dev with LLVM 18, Release with LLVM 23) |
+| `digital-<build type>-llvm<version>.txt` | instructions of compiled digital programs, start and 2000 cycles (tools/digital_speed.py, which takes the file of the build's type and LLVM version and says when there is none) |
 | `osdi-<build type>-llvm<version>.txt` | instructions per dc and per transient iterate (eval, `load_*`) of each model in `ir/` through its OSDI library |
 | `ir-llvm<version>.txt` | per function of the models in `ir/` and of a ladder of 200 cells: LLVM instructions as emitted, and after LLVM's passes |
 

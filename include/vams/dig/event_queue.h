@@ -65,6 +65,12 @@ class EventQueue {
     const Slot& s = slots_[heap_.front().second];
     return s.active.done() && s.inactive.done() && s.nba.done() && s.postponed.done();
   }
+  // ... whether an event of its non-blocking region is one of those.
+  template <class Fn>
+  bool anyNba(Fn&& fn) const {
+    const Region& r = slots_[heap_.front().second].nba;
+    return std::any_of(r.items.begin() + static_cast<std::ptrdiff_t>(r.head), r.items.end(), fn);
+  }
   // ... the time of the next slot, if any.
   bool nextAfterNow(uint64_t& t) const {
     if (heap_.size() < 2) return false;

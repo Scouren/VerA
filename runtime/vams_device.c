@@ -288,9 +288,6 @@ static void init_state(void* inst) {
   if (d->ctx) vams_ctx_reset(d->ctx);
   memset(AT(double, inst, l.inst_lim_prev), 0, 8u * m->num_limits);
   memset(AT(double, inst, l.inst_lim_next), 0, 8u * m->num_limits);
-  memset(AT(double, inst, l.inst_opvars), 0, 8u * m->num_opvars);
-  for (uint32_t k = 0; k < m->num_opvars; ++k) /* the variables' values before the first point */
-    if (m->opvars[k].cell < m->num_state) AT(double, inst, l.inst_opvars)[k] = prev[m->opvars[k].cell];
   d->has_accepted = 0;
   d->restart = 0;
   d->t_accepted = d->t_eval = 0.0;
@@ -445,6 +442,7 @@ static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, 
   e->ac_dyn = m->num_ac_dyn ? AT(double, inst, l.inst_ac_dyn) : NULL;
   e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, inst, l.inst_ac_dyn_site) : NULL;
   e->domain_errors = c->host[VAMS_HOST_DOMAIN_ERRORS] != 0.0;
+  if (d->ctx) vams_ctx_new_card(d->ctx);
   if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, AT(double, inst, l.inst_cache), e);
   else if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
   if (d->ctx) {
@@ -783,8 +781,6 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
       const vams_op_state* nx = AT(vams_op_state, inst, l.inst_op_next);
       for (uint32_t k = 0; k < m->num_op_sites; ++k) vams_op_state_copy(&acc[k], &nx[k]);
       if (d->ctx) vams_ctx_accept(d->ctx);
-      for (uint32_t k = 0; k < m->num_opvars; ++k)
-        if (m->opvars[k].cell < m->num_state) AT(double, inst, l.inst_opvars)[k] = prev[m->opvars[k].cell];
       d->t_accepted = d->t_eval;
       d->has_accepted = 1;
       d->env.analog_initial = 0;
@@ -850,7 +846,8 @@ static void ac_stim(const void* inst, double* mag_phase) {
 }
 static void op_vars(const void* inst, double* values) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
-  memcpy(values, CAT(double, inst, inst_layout(d).inst_opvars), 8u * d->m->num_opvars);
+  const double* accepted = CAT(double, inst, inst_layout(d).inst_prev); /* before the first point: the variables' initial values */
+  for (uint32_t k = 0; k < d->m->num_opvars; ++k) values[k] = d->m->opvars[k].cell < d->m->num_state ? accepted[d->m->opvars[k].cell] : 0.0;
 }
 /* The entries whose value does not depend on the unknowns: one evaluation at x = 0. */
 static void const_jacobian(const void* inst, double* JR, double* JQ) {

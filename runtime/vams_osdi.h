@@ -62,7 +62,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_flags;        /* uint32_t: OsdiSimInfo.flags of the last eval, without CALC_OP */
   uint32_t inst_t_eval;       /* double: abstime of the last eval */
   uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
-  uint32_t inst_published;    /* uint64_t: what of OsdiSimInfo.paras the instance has heard of (vams_osdi_publish) */
+  uint32_t inst_published;    /* vams_osdi_paras: what of OsdiSimInfo.paras the instance has heard of (vams_osdi_publish) */
   uint32_t inst_size;
 } vams_osdi_layout;
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
@@ -71,6 +71,20 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_OP_COMMITS 4u /* the host marks its accepted points with CALC_OP (simparam vamsc_calc_op_accepts): commit only there */
 #define VAMS_OSDI_ACCEPTS 8u    /* the host calls accept (0.5): commit only what it accepted */
 #define VAMS_OSDI_ACCEPTED 16u  /* ... and it accepted the last evaluation: committed when the next one begins */
+
+/* The simulator parameters an instance was told of last. A model that reads a few by constant names, all
+ * of them known to the simulator, is told again when one of these, a text or the list itself changes; any
+ * other model when anything but "iteration" does. */
+#define VAMS_OSDI_PARAS_READ 8u
+typedef struct vams_osdi_paras {
+  uint64_t id;         /* 0: none yet */
+  const void* names;   /* OsdiSimParas.names */
+  uint16_t count;      /* its length */
+  uint16_t iteration;  /* where "iteration" is; 0xffff: nowhere */
+  uint16_t num_read;   /* 0xffff: `id` is of all of them */
+  uint16_t read[VAMS_OSDI_PARAS_READ];
+  uint16_t reserved;
+} vams_osdi_paras;
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
@@ -89,7 +103,7 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_flags, 4u, 4u);
   VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
   VAMS_OSDI_AT(inst_bound, 8u, 8u);
-  VAMS_OSDI_AT(inst_published, 8u, 8u);
+  VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
   VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);

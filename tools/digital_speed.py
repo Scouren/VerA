@@ -4,6 +4,8 @@
     tools/digital_speed.py --build build                 # fails when a design needs over 4 % more
     tools/digital_speed.py --build build --write-baseline
 
+The program of 2010 cycles must also print what `vamsc --run` prints.
+
 Two counts per design of `vamsc-bench --source dig-...`: `start`, a run of 10 cycles, and `cycles`,
 what 2000 more cost. A count is the same whatever the machine is doing; the target CPU is fixed.
 Another version of LLVM gives other counts, so the baseline is that of the build's type and version:
@@ -20,6 +22,7 @@ import tempfile
 DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "soc:1",
            "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16",
            "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
+WRONG = []   # designs whose program printed something else than --run
 
 
 def count(build, tmp, design, cycles):
@@ -33,6 +36,11 @@ def count(build, tmp, design, cycles):
     subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True)
     env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
     r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env)
+    if cycles > 10:   # the large designs beside the reference, once
+        want = subprocess.run([build + "/vamsc", "-w", "--run", v], check=True, capture_output=True, text=True, env=env).stdout
+        if r.stdout != want:
+            print(f"  {design}: the program does not print what --run prints ({len(r.stdout)} and {len(want)} characters)  WRONG")
+            WRONG.append(design)
     return int(re.search(r"Collected : (\d+)", r.stderr).group(1))
 
 
@@ -63,6 +71,8 @@ def main():
             start = count(a.build, tmp, d, 10)
             now[f"start {d}"] = start
             now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start
+    if WRONG:
+        return 1
     if a.write_baseline:
         with open(path, "w") as f:
             f.write("# instructions of compiled digital programs, written by tools/digital_speed.py --write-baseline\n")

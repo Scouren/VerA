@@ -1,0 +1,26 @@
+//@ args: --passes=none
+//@ dump: amir
+// A loop whose trip count follows from constants, with a small body that only computes, is its
+// turns one after the other: no block, no memory, the counter a number in each. The count may
+// come out of an `if` on constants, as in the macros of compact models.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  real d;
+  integer i, turns;
+  analog begin
+    d = V(a, b) + 1.0;
+    if (4 == 2) turns = 1;
+    else turns = 2;
+    for (i = 0; i < turns; i = i + 1) d = sqrt(d);
+    I(a, b) <+ d + i;
+  end
+endmodule
+// CHECK-NOT: store
+// CHECK-NOT: load
+// CHECK: b3:
+// CHECK: %12 = call sqrt, %[[#]]
+// CHECK: %15 = call sqrt, %12
+// CHECK-NOT: condbr
+// CHECK: contrib_flow a, b, %[[#]]

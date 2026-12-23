@@ -27,5 +27,5 @@ device vdiode
     11 vj  real  model
     12 tt  real  model
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 1984 bytes, model: 368 bytes
+  instance: 2016 bytes, model: 368 bytes
 checks: 104 passed, 0 failed

@@ -1,19 +1,25 @@
 //@ args: --passes=none
 //@ dump: amir
-// A loop is a back edge to its header block. Every variable the body assigns lives in
-// memory (`load` / `store`), so no value flows around the back edge and there is no phi.
+// A loop is a back edge to its header block. Every variable that carries a value from turn to
+// turn or out of the loop lives in memory (`load` / `store`), so no value flows around the back
+// edge and there is no phi. A temporary of the body (`t`) stays a value.
 `include "disciplines.vams"
 module m(a, b);
   inout a, b;
   electrical a, b;
-  real acc;
+  parameter integer n = 3;
+  real acc, t;
   integer i;
   analog begin
     acc = 0.0;
-    for (i = 0; i < 3; i = i + 1) acc = acc + V(a, b);
+    for (i = 0; i < n; i = i + 1) begin
+      t = 2.0 * V(a, b);
+      acc = acc + t;
+    end
     I(a, b) <+ acc;
   end
 endmodule
+// CHECK-NOT: $t
 // CHECK: store $acc, %[[#]]
 // CHECK: store $i, %[[#]]
 // CHECK-NEXT: br b1

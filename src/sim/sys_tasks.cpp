@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -228,10 +229,13 @@ void vams_ctx_reset(vams_ctx* ctx) {
   ctx->failure.clear();
 }
 
+static bool untouched(const vams_files& f) { return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.foreignClosing.empty() && f.monitors.empty(); }
+
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->step = *step;
   ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
-  ctx->files = ctx->filesAccepted;
+  if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->files = ctx->filesAccepted;   // (a model that prints rarely has files)
+  ctx->shownCount = 0;
   ctx->text.clear();
   ctx->strobeText.clear();
   ctx->debugText.clear();
@@ -245,13 +249,13 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
 }
 
 void vams_ctx_quiet(vams_ctx* ctx, const vams_step* step, double bound) {
-  auto untouched = [](const vams_files& f) { return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.foreignClosing.empty() && f.monitors.empty(); };
   const bool clean = ctx->text.empty() && ctx->strobeText.empty() && ctx->debugText.empty() && ctx->messages.empty() && ctx->fatalText.empty() && ctx->failure.empty() &&
                      untouched(ctx->files) && untouched(ctx->filesAccepted);
   if (!clean) {
     vams_ctx_begin(ctx, step);
   } else {   // the same without a look at anything that owns memory
     ctx->step = *step;
+    ctx->shownCount = 0;
     ctx->initialStop = ctx->initialError = false;
     ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
     ctx->fatalCode = 1;
@@ -287,10 +291,12 @@ void vams_ctx_accept(vams_ctx* ctx) {
   for (const std::string& path : ctx->files.truncated)
     if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
   ctx->files.truncated.clear();
-  ctx->filesAccepted = ctx->files;
+  if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->filesAccepted = ctx->files;
 }
 
 void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell) {
+  ctx->shown.clear();   // %m and %l
+  ctx->shownCount = 0;
   ctx->hierName = view(hier_name);
   ctx->libraryCell = view(library_cell);
 }
@@ -390,19 +396,72 @@ static bool monitorChanged(vams_ctx* ctx, uint32_t what, const vams_arg* args, u
   return true;
 }
 
+// A display call's line depends on its arguments and on the context's names alone. The same call of the
+// evaluation before with the same arguments has made it already.
+static bool sameCall(const vams_ctx::Shown& s, uint32_t what, const vams_arg* args, uint32_t nargs) {
+  if (s.what != what || s.args.size() != nargs) return false;
+  const char* text = s.strings.data();
+  for (uint32_t k = 0; k < nargs; ++k) {
+    const vams_arg &a = args[k], &b = s.args[k];
+    if (a.kind != b.kind || a.flags != b.flags || a.bits != b.bits) return false;
+    if (a.kind == VAMS_ARG_STRING) {
+      if (a.string.len != b.string.len || (a.string.len != 0 && std::memcmp(a.string.ptr, text, a.string.len) != 0)) return false;
+      text += a.string.len;
+    } else if (std::bit_cast<uint64_t>(a.real) != std::bit_cast<uint64_t>(b.real) || (a.kind == VAMS_ARG_INTEGER && a.integer != b.integer)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
-  if (!monitorChanged(ctx, what, args, nargs, 0)) return;
+  if ((what & 0xff) == VAMS_MONITOR && !monitorChanged(ctx, what, args, nargs, 0)) return;
   if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0) what = (what & 0xff00) | VAMS_STROBE;   // reported with the strobes
+  const uint32_t site = std::exchange(ctx->shownSite, 0u);
   uint32_t variant = what & 0xff;
+  std::string& to = variant == VAMS_DEBUG ? ctx->debugText : variant == VAMS_STROBE ? ctx->strobeText : ctx->text;
+  constexpr size_t kShown = 64;   // more calls in one evaluation (a loop that prints) are formatted each time
+  const size_t at = ctx->shownCount < kShown ? ctx->shownCount++ : kShown;
+  if (at < ctx->shown.size() && sameCall(ctx->shown[at], what, args, nargs)) {
+    to += ctx->shown[at].line;
+    ctx->shown[at].site = site;
+    return;
+  }
   std::vector<FormatArg> fa = formatArgs(args, nargs);
   std::vector<FormatIssue> issues;
   std::string line;
   vams::formatDisplay(fa, options(ctx, static_cast<char>(what >> 8 & 0xff)), line, &issues);
   if (variant != VAMS_WRITE) line += '\n';
-  if (variant == VAMS_DEBUG) ctx->debugText += line;
-  else if (variant == VAMS_STROBE) ctx->strobeText += line;
-  else ctx->text += line;
+  to += line;
   reportIssues(ctx, displayName(what, false), issues);
+  if (at == kShown) return;
+  if (ctx->shown.size() <= at) ctx->shown.resize(at + 1);
+  vams_ctx::Shown& s = ctx->shown[at];
+  s.what = issues.empty() ? what : ~0u;   // one with something to report is made, and reported, again
+  s.site = issues.empty() ? site : 0;
+  s.args.assign(args, args + nargs);
+  s.strings.clear();
+  for (uint32_t k = 0; k < nargs; ++k)
+    if (args[k].kind == VAMS_ARG_STRING) s.strings.append(args[k].string.ptr ? args[k].string.ptr : "", args[k].string.len);
+  s.line = std::move(line);
+}
+
+void vams_ctx_line(vams_ctx* ctx, uint32_t variant, const char* text, uint32_t length) {
+  (variant == VAMS_STROBE ? ctx->strobeText : ctx->text).append(text, length);
+}
+
+void vams_ctx_new_card(vams_ctx* ctx) {
+  for (vams_ctx::Shown& s : ctx->shown) s.site = 0;
+}
+int vams_ctx_again(vams_ctx* ctx, uint32_t variant, uint32_t site) {
+  const size_t at = ctx->shownCount;
+  if (at < ctx->shown.size() && ctx->shown[at].site == site) {
+    ++ctx->shownCount;
+    vams_ctx_line(ctx, variant, ctx->shown[at].line.data(), static_cast<uint32_t>(ctx->shown[at].line.size()));
+    return 1;
+  }
+  ctx->shownSite = site;
+  return 0;
 }
 
 // $fdisplay, $fwrite, $fstrobe, $fmonitor, $fdebug: the same text, to the file(s) the descriptor names (LRM 9.5.2).

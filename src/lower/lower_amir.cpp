@@ -17,6 +17,7 @@
 #include "vams/base/pair_table.h"
 #include "vams/lower/lower.h"
 #include "assigned.h"
+#include "live.h"
 
 namespace vams {
 namespace {
@@ -310,6 +311,7 @@ struct Lowering {
   // SSA value: arrays, and in a loop what the loop assigns (so that a loop needs no phi):
   // stored before it, loaded after it (loopVariables).
   ArenaVec<uint8_t> inMemory{arena};
+  std::optional<LiveInLoops> carried;   // of a module with a loop: what goes from turn to turn
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
 
@@ -394,13 +396,14 @@ struct Lowering {
     }
   }
 
-  // The scalar variables the loop `s` assigns that are SSA values where it stands.
-  void loopVariables(HStmtId s, ArenaVec<uint32_t>& found) {
+  // The scalar variables the loop `s` assigns that are SSA values where it stands: `found`
+  // carry a value from turn to turn or out of the loop, `local` do not.
+  void loopVariables(HStmtId s, ArenaVec<uint32_t>& found, ArenaVec<uint32_t>& local) {
     ArenaVec<uint8_t> outer(arena, inMemory.size(), 0);
     for (size_t v = 0; v < outer.size(); ++v) outer[v] = std::exchange(inMemory[v], uint8_t(0));
     markLoopAssignments(s, true);
     for (uint32_t v = 0; v < outer.size(); ++v) {
-      if (inMemory[v] && !outer[v] && memoryOf[v] != kNone32) found.push_back(v);
+      if (inMemory[v] && !outer[v]) (memoryOf[v] != kNone32 && (!carried || carried->carried(s, v)) ? found : local).push_back(v);
       inMemory[v] = outer[v];
     }
   }
@@ -466,6 +469,23 @@ struct Lowering {
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
       if (p.kind == ProcessKind::Analog && loops) markLoopAssignments(p.body, false);
+    if (loops) {
+      carried.emplace(arena, h, [this](HExprId e, double& v) { return known(e, v); });
+      VarSet live = carried->set();   // read after the evaluation
+      for (uint32_t v = 0; v < h.vars.size(); ++v)
+        if (persistent.has(v) || h.vars[v].output || h.vars[v].isArray) live.insert(v);
+      for (size_t k = h.processes.size(); k-- > 0;)
+        if (h.processes[k].kind == ProcessKind::Analog) carried->scan(h.processes[k].body, live);
+      for (const HFunction& f : h.functions) {
+        if (!f.body.valid()) continue;
+        VarSet after = carried->set();
+        after.insert(f.result);
+        for (const auto& arg : f.args)
+          if (arg.dir != PortDir::Input) after.insert(arg.var);
+        carried->scan(f.body, after);
+      }
+      for (uint32_t v = 0; v < h.vars.size(); ++v) inMemory[v] &= h.vars[v].isArray || carried->carriedByAny(v);
+    }
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
       if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
@@ -545,6 +565,7 @@ struct Lowering {
       if (f.body.valid()) markLoopAssignments(f.body, false);
       for (uint32_t k = 0; k < f.numVars; ++k) {
         const uint32_t v = f.firstVar + k;
+        if (carried && !carried->carriedByAny(v)) inMemory[v] = 0;
         place.slots[k] = inMemory[v] || h.vars[v].isArray ? addMemory(v) : kNone32;
         if (place.slots[k] != kNone32) out.memory.back().retained = false;
       }
@@ -1106,8 +1127,137 @@ struct Lowering {
 
   // `if (cond) thenBody else elseBody`. Structured control flow -> CFG, then SSA: a
   // variable that ends the two arms with different values becomes a phi (in variable order).
+  // ---- loops with a constant trip count ---------------------------------------------------------
+  // The number an instruction computes from constants alone.
+  bool constantOf(uint32_t id, double& v, int depth = 6) const {
+    if (b.isConst(id, &v)) return true;
+    if (depth == 0 || id >= out.body.insts.size()) return false;
+    const ir::Inst& i = out.body.insts[id];
+    const AOp op = static_cast<AOp>(i.op);
+    if (i.type != Type::Real && i.type != Type::Integer) return false;
+    const bool unary = op == AOp::Neg || op == AOp::IntToReal || op == AOp::RealToInt;
+    double x = 0.0, y = 0.0;
+    if (!unary && op != AOp::Add && op != AOp::Sub && op != AOp::Mul) return false;
+    if (!constantOf(i.a, x, depth - 1) || (!unary && !constantOf(i.b, y, depth - 1))) return false;
+    v = evalArith(op, i.type, x, y);
+    return true;
+  }
+  // The number an expression has here, if it follows from constants; `var` counts as `value`.
+  bool known(HExprId e, double& v, uint32_t var = kNone32, double value = 0.0) const {
+    if (!e.valid()) return false;
+    const HOp op = h.op(e);
+    if (op == HOp::IntImm) return v = h.b(e) != 0 && !(h.b(e) & 0x100) ? static_cast<double>(h.a(e)) : static_cast<double>(static_cast<int32_t>(h.a(e))), true;
+    if (op == HOp::Const) {
+      const ConstValue c = pool.value(InternId(h.a(e)));
+      return (c.type == Type::Real || c.type == Type::Integer) && (v = c.asReal(), true);
+    }
+    if (op == HOp::VarRef) {
+      const uint32_t which = h.a(e);
+      if (which == var) return v = value, true;
+      if (vars.empty() || (h.vars[which].type != Type::Real && h.vars[which].type != Type::Integer)) return false;   // empty: before the first statement
+      return !inMemory[which] && constantOf(vars[which], v);
+    }
+    const HShape shape = info(op).shape;
+    if (shape != HShape::Unary && shape != HShape::Binary) return false;
+    const HExprId x(h.a(e)), y(shape == HShape::Binary ? h.b(e) : kNone32);
+    const AOp aop = kHopToAop[idx(op)];
+    if (aop == AOp::None_ || op == HOp::Cvt || op == HOp::Bitcast || op == HOp::Div || op == HOp::Mod) return false;
+    auto number = [&](HExprId o) { return h.type(o) == Type::Real || h.type(o) == Type::Integer; };
+    double p = 0.0, q = 0.0;
+    if (!number(e) || !number(x) || (y.valid() && !number(y))) return false;
+    if (!known(x, p, var, value) || (y.valid() && !known(y, q, var, value))) return false;
+    v = evalArith(aop, h.type(e), p, q);
+    return true;
+  }
+  // The size of a statement or an expression that computes and assigns, no more; 0 for one that
+  // keeps a state, has an effect or is a loop: it stays one site.
+  static constexpr uint32_t kUnrolledSize = 256, kMostTurns = 16;
+  uint32_t plainSize(HExprId e) const {
+    if (!e.valid()) return 0;
+    const HOp op = h.op(e);
+    uint32_t size = 1;
+    auto add = [&](HExprId x) {
+      const uint32_t n = size ? plainSize(x) : 0;
+      size = n ? size + n : 0;
+    };
+    switch (info(op).shape) {
+      case HShape::Leaf: return op == HOp::Error ? 0 : 1;
+      case HShape::Unary: add(HExprId(h.a(e))); return size;
+      case HShape::Binary: add(HExprId(h.a(e))), add(HExprId(h.b(e))); return size;
+      case HShape::Special: break;
+    }
+    const uint32_t x = h.b(e);
+    if (op == HOp::VarIndex) return add(HExprId(x)), size;
+    if (op == HOp::Select) return add(HExprId(h.a(e))), add(HExprId(h.extra[x])), add(HExprId(h.extra[x + 1])), size;
+    if (op != HOp::Call || info(static_cast<Builtin>(h.a(e))).cls != BuiltinClass::Math) return 0;
+    for (uint32_t i = 0; i < h.extra[x]; ++i) add(HExprId(h.extra[x + 1 + i]));
+    return size;
+  }
+  uint32_t plainSize(HStmtId s, uint32_t var, uint32_t& assignments) const {
+    const uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
+    switch (h.stmts.at<HModule::SKind>(s.v)) {
+      case HStmtKind::Block: {
+        uint32_t size = 1;
+        for (uint32_t i = 0; i < h.extra[a]; ++i) {
+          const uint32_t n = plainSize(HStmtId(h.extra[a + 1 + i]), var, assignments);
+          if (n == 0 || (size += n) > kUnrolledSize) return 0;
+        }
+        return size;
+      }
+      case HStmtKind::Assign: assignments += a == var; return plainSize(HExprId(bb));
+      case HStmtKind::AssignIndex: {
+        const uint32_t x = plainSize(HExprId(bb)), y = plainSize(HExprId(c));
+        return x && y ? x + y : 0;
+      }
+      case HStmtKind::If: {
+        const uint32_t x = plainSize(HExprId(a)), y = plainSize(HStmtId(bb), var, assignments), z = c == kNone32 ? 1 : plainSize(HStmtId(c), var, assignments);
+        return x && y && z ? x + y + z : 0;
+      }
+      default: return 0;
+    }
+  }
+  // `for (k = 0; k < 3; k = k + 1) ...` with a small body: its turns one after the other.
+  bool unrolled(HExprId cond, HStmtId body) {
+    HExprId counter = cond;   // the variable on the left of the comparison
+    if (h.op(cond) < HOp::CmpLt || h.op(cond) > HOp::CmpNe) return false;
+    counter = HExprId(h.a(cond));
+    while (counter.valid() && h.op(counter) == HOp::IntToReal) counter = HExprId(h.a(counter));
+    double value, holds;
+    if (!counter.valid() || h.op(counter) != HOp::VarRef || !known(counter, value) || !known(cond, holds) || holds == 0.0) return false;
+    const uint32_t var = h.a(counter);
+    if (h.stmts.at<HModule::SKind>(body.v) != HStmtKind::Block) return false;
+    uint32_t assignments = 0;
+    const uint32_t size = plainSize(body, var, assignments), list = h.stmts.at<HModule::SA>(body.v);
+    if (size == 0 || assignments != 1) return false;
+    HExprId next;   // the counter's assignment, on every way through the body
+    for (uint32_t i = 0; i < h.extra[list]; ++i) {
+      const HStmtId s(h.extra[list + 1 + i]);
+      if (h.stmts.at<HModule::SKind>(s.v) == HStmtKind::Assign && h.stmts.at<HModule::SA>(s.v) == var) next = HExprId(h.stmts.at<HModule::SB>(s.v));
+    }
+    if (!next.valid()) return false;
+    ArenaVec<uint8_t> outer(arena, inMemory.size(), 0);   // what the body assigns is no constant of the loop
+    for (size_t v = 0; v < outer.size(); ++v) outer[v] = std::exchange(inMemory[v], uint8_t(0));
+    markLoopAssignments(body, true);
+    for (size_t v = 0; v < outer.size(); ++v) inMemory[v] |= outer[v];
+    double after[kMostTurns];   // the counter after each turn
+    uint32_t turns = 0;
+    bool counted = true;
+    while (counted && holds != 0.0 && turns < kMostTurns && (turns + 1) * size <= kUnrolledSize) {
+      counted = known(next, value, var, value) && known(cond, holds, var, value);
+      after[turns++] = value;
+    }
+    counted = counted && holds == 0.0;
+    for (size_t v = 0; v < outer.size(); ++v) inMemory[v] = outer[v];
+    if (!counted) return false;
+    for (uint32_t k = 0; k < turns; ++k) {
+      stmt(body);
+      assign(var, b.constant(after[k], h.vars[var].type));
+    }
+    return true;
+  }
+
   template <class Then, class Else>
-  void ifElse(uint32_t cond, uint32_t origin, Then&& thenBody, Else&& elseBody) {
+  void ifElse(uint32_t cond, uint32_t origin, Then&& thenBody, Else&& elseBody, std::optional<bool> taken = {}) {
     size_t mark = trail.size(), firstJoin = joins.size(), elseJoin = 0;
     ++armDepth;
     diamond(
@@ -1127,15 +1277,24 @@ struct Lowering {
     // `vars` is back to what it was before the `if`; joins[firstJoin, elseJoin) is
     // what the then-arm assigned and joins[elseJoin, end) what the else-arm did.
     size_t t = firstJoin, e = elseJoin, end = joins.size();
+    ArenaVec<Saved> numbers(arena);
+    ArenaVec<double> values(arena);
     while (t < elseJoin || e < end) {
       bool inThen = t < elseJoin && (e == end || joins[t].var <= joins[e].var);
       bool inElse = e < end && (t == elseJoin || joins[e].var <= joins[t].var);
       uint32_t var = inThen ? joins[t].var : joins[e].var;
       uint32_t thenValue = inThen ? joins[t++].value : vars[var];
       uint32_t elseValue = inElse ? joins[e++].value : vars[var];
+      double number;
+      if (thenValue != elseValue && taken && constantOf(*taken ? thenValue : elseValue, number)) {
+        numbers.push_back(Saved{var, 0});   // after the block's phis
+        values.push_back(number);
+        continue;
+      }
       uint32_t merged = thenValue == elseValue ? elseValue : b.value(AOp::Phi, h.vars[var].type, thenValue, elseValue);
       assign(var, merged);   // an assignment of the enclosing arm, if there is one
     }
+    for (uint32_t k = 0; k < numbers.size(); ++k) assign(numbers[k].var, b.constant(values[k], h.vars[numbers[k].var].type));
     joins.resize(firstJoin);
   }
 
@@ -1171,10 +1330,12 @@ struct Lowering {
       }
       case HStmtKind::While: {
         // pre: br H     H: cond; condbr cond, B, X     B: body; br H     X:
-        // Every variable the body assigns lives in memory (placeVariables), so no value
-        // flows around the back edge and the loop needs no phi.
-        ArenaVec<uint32_t> assigned(arena);
-        loopVariables(s, assigned);
+        // Every variable that carries a value around the back edge or out of the loop lives in
+        // memory (placeVariables), so the loop needs no phi.
+        if (unrolled(HExprId(a), HStmtId(bb))) break;
+        ArenaVec<uint32_t> assigned(arena), local(arena), before(arena);
+        loopVariables(s, assigned, local);
+        for (uint32_t v : local) before.push_back(vars[v]);
         for (uint32_t v : assigned) {
           uint32_t value = vars[v];
           if (value == b.zero() && h.vars[v].type != Type::Real) value = h.vars[v].type == Type::String ? b.stringConstant("") : b.constant(0.0, h.vars[v].type);   // not assigned yet
@@ -1198,6 +1359,7 @@ struct Lowering {
         out.body.blocks[header].pred[1] = latch;
         uint32_t exit = b.startBlock(headerEnd);
         b.inst(br).c = exit;
+        for (uint32_t k = 0; k < local.size(); ++k) assign(local[k], before[k]);   // the body does not dominate what follows; nothing there reads it
         for (uint32_t v : assigned) {
           inMemory[v] = 0;
           assign(v, b.value(AOp::Load, h.vars[v].type, memoryOf[v], kNone32, kNone32, origin));
@@ -1228,8 +1390,13 @@ struct Lowering {
         break;
       }
       case HStmtKind::If: {
+        // Where the condition is a constant, a number the taken arm assigns stays one after the
+        // `if`: the trip count of a loop may depend on it.
+        std::optional<bool> taken;
+        double number;
+        if (carried && known(HExprId(a), number)) taken = number != 0.0;   // (carried: the module has a loop)
         uint32_t cond = expr(HExprId(a));
-        ifElse(cond, origin, [&] { stmt(HStmtId(bb)); }, [&] { if (c != kNone32) stmt(HStmtId(c)); });
+        ifElse(cond, origin, [&] { stmt(HStmtId(bb)); }, [&] { if (c != kNone32) stmt(HStmtId(c)); }, taken);
         break;
       }
       case HStmtKind::SysTask: {

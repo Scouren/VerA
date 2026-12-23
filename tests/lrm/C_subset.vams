@@ -1,0 +1,41 @@
+//@ check: cases
+// Verilog-AMS LRM, Annex C: what Verilog-A does not have (C.4 to C.9) is refused in it.
+`include "disciplines.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= rej_discrete reject VA0207 -x verilog-a
+module m; electrical a; ddiscrete q; analog V(a)<+1; endmodule
+//= discrete_unused compile -x verilog-a
+// C.17: the definition of a discrete discipline is ignored.
+discipline d; domain discrete; enddiscipline module m; electrical a; analog V(a)<+1; endmodule
+//= rej_case_eq reject VA0318 -x verilog-a
+module m; electrical a; integer i; analog begin i=1; V(a)<+(i===1); end endmodule
+//= rej_case_ne reject VA0318 -x verilog-a
+module m; electrical a; integer i; analog begin i=1; V(a)<+(i!==1); end endmodule
+//= rej_casex reject VA0207 -x verilog-a
+module m; electrical a; integer i; analog begin i=1; casex(i) 1: V(a)<+1; endcase end endmodule
+//= rej_function reject VA0207 -x verilog-a
+module m; electrical a; function integer f; input i; integer i; f=i; endfunction analog V(a)<+1; endmodule
+//= rej_port_reg reject VA0207 -x verilog-a
+module m(p); output reg p; endmodule
+//= rej_port_wire reject VA0207 -x verilog-a
+module m(p); inout wire p; electrical p; endmodule
+//= rej_initial reject VA0207 -x verilog-a
+module m; electrical a; real x; initial x=1; analog V(a)<+x; endmodule
+//= rej_keyword reject VA0201 -x verilog-a
+// C.16: the keywords of Verilog-AMS stay reserved.
+module m; electrical a; real merged; analog V(a)<+1; endmodule
+//= rej_default_discipline reject VA1101 -x verilog-a --strict-lrm
+`default_discipline electrical
+module m; electrical a; analog V(a)<+1; endmodule
+//= default_discipline_warned compile -x verilog-a
+`default_discipline electrical
+module m; electrical a; analog V(a)<+1; endmodule
+//= time_variables ok -x verilog-a
+// C.4: the data types of clause 3 but for discrete domains and wreal.
+//! solve
+//! print none
+module m; electrical a; realtime t; analog begin t=1.5; V(a)<+t; `C("t",V(a),1.5,1e-12) end endmodule
+//= rej_ashift reject VA0318
+// 4.2.11: no arithmetic shift in an analog block, of Verilog-AMS either.
+module m; electrical a; integer i; analog begin i=-4; V(a)<+(i>>>1); end endmodule

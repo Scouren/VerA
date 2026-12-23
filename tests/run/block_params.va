@@ -2,6 +2,7 @@
 // Parameters of a named block and of an analog function (block item declarations): constants
 // of that scope that shadow the module's; `block.name` reads a named block's variable or
 // parameter from outside it (LRM 6.7).
+//! analysis static
 `include "disciplines.vams"
 module block_params(p);
   inout p;

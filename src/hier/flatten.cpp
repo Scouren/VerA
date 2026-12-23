@@ -91,6 +91,16 @@ class Flattener {
   std::vector<TokenPatch>* patches_ = nullptr;
   uint32_t top_ = 0;
   std::string topPath_;
+  std::vector<uint32_t> joined_;                     // the other top-level modules that belong to its flat module (joinTops)
+  std::unordered_map<uint32_t, std::vector<uint32_t>> joins_;   // top -> the tops its hierarchy names
+  // Whether what has this hierarchical path is in the flat module being written.
+  bool mine(const std::string& path) const {
+    auto in = [&](const std::string& top) { return path == top || (path.size() > top.size() && path.starts_with(top) && path[top.size()] == '.'); };
+    if (in(topPath_)) return true;
+    for (uint32_t t : joined_)
+      if (in(d.scopes[t].path)) return true;
+    return false;
+  }
   elab::ObjectsByScope objectsOf_;
 
   // Port binding: a child's port net is the net its parent connects to it.
@@ -538,6 +548,7 @@ class Flattener {
     std::string_view p = d.scopes[scope].path;
     if (!el.psPath.empty())
       if (auto ps = el.psPath.find(scope); ps != el.psPath.end()) p = ps->second;
+    if (!joined_.empty() && !(p.starts_with(topPath_) && (p.size() == topPath_.size() || p[topPath_.size()] == '.'))) return p;   // of another top: its own path
     return p.size() <= topPath_.size() ? std::string_view() : p.substr(topPath_.size() + 1);
   }
   // The flat module's name of `s` declared in `scope`.
@@ -1794,6 +1805,7 @@ class Flattener {
     NodeKind k = ast.kind(n);
     if (k == NodeKind::If || k == NodeKind::IfElse) {   // a constant condition picks its arm; another: neither is resolved
       IfView v{ast, n};
+      aliasCallsIn(scope, v.cond().v, joins);   // `if ($analog_node_alias(n, "...") == 0) $error(...);` (7.8.6)
       elab::Value cv;
       ++el.quiet;
       bool known = el.constValue(scope, v.cond().v, cv, true);
@@ -1838,7 +1850,8 @@ class Flattener {
         }
         if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && d.objects[local.id].dims.empty() &&
             !elems_.count(local.id) && known) {
-          if (path.starts_with("$root.")) path = path.substr(6);
+          const bool rooted = path.starts_with("$root.");
+          if (rooted) path = path.substr(6);
           std::vector<std::string> comps;
           for (size_t at = 0; at <= path.size();) {
             size_t dot = path.find('.', at);
@@ -1850,7 +1863,12 @@ class Flattener {
           // (a scalar, or an element `bus[k]` of a vector).
           uint32_t cur = kNone32, obj = kNone32;
           int64_t index = kWhole;
-          for (uint32_t t : d.topScopes)
+          if (!rooted && comps.size() >= 2) {   // the search of 6.7: from the module that calls it, upward
+            const Symbol first = c.strings.intern(comps[0]);
+            if (elab::Entity e = d.lookupLexical(scope, first); e.kind == elab::Entity::Scope) cur = e.id;
+            else if (uint32_t up = d.upwardScope(scope, first); up != kNone32) cur = up;
+          }
+          for (uint32_t t : cur == kNone32 ? d.topScopes : decltype(d.topScopes){})
             if (comps.size() >= 2 && (comps[0] == c.strings.str(d.scopes[t].name) || comps[0] == c.strings.str(d.scopes[t].moduleName))) cur = t;
           bool ok = cur != kNone32;
           for (size_t i = 1; ok && i < comps.size(); ++i) {
@@ -1890,6 +1908,64 @@ class Flattener {
       }
     }
     ast.forEachChild(n, [&](NodeId ch) { aliasCallsIn(scope, ch.v, joins); });
+  }
+  // Several top-level modules (LRM 6.2.1) are one system where one names what is in another
+  // (`$root.supply.vdd`, 7.8.6): the flat module of the one that names it holds the others
+  // too, under their own names. Of tops that name each other the last one is kept.
+  std::vector<uint32_t> absorbed_;
+  void joinTops() {
+    if (d.topScopes.size() < 2) return;
+    auto topOf = [&](uint32_t scope) {
+      while (scope != kNone32 && d.scopes[scope].parent != kNone32 && !std::ranges::contains(d.topScopes, scope)) scope = d.scopes[scope].parent;
+      return scope;
+    };
+    std::unordered_map<uint32_t, std::vector<uint32_t>> names;   // top -> the tops named directly
+    auto join = [&](uint32_t from, uint32_t to) {
+      from = topOf(from), to = topOf(to);
+      if (from != to && std::ranges::contains(d.topScopes, from) && std::ranges::contains(d.topScopes, to) && !std::ranges::contains(names[from], to)) names[from].push_back(to);
+    };
+    for (uint32_t o = 0; o < d.objects.size(); ++o)
+      if (d.objects[o].kind == elab::ObjKind::Net && alias_[o].obj != kNone32) join(d.objects[o].scope, d.objects[alias_[o].obj].scope);
+    for (const auto& [obj, bits] : elems_)
+      for (const Alias& bit : bits)
+        if (bit.obj != kNone32) join(d.objects[obj].scope, d.objects[bit.obj].scope);
+    for (const CondTie& t : condTies_) join(d.objects[t.local].scope, d.objects[t.target].scope);
+    if (ast.mayHave(NodeKind::Member))
+      for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+        if (d.scopes[s].kind != elab::ScopeKind::Module || !d.scopes[s].defNode) continue;
+        std::function<void(NodeId)> walk = [&](NodeId n) {
+          if (ast.kind(n) != NodeKind::Member) return ast.forEachChild(n, walk);
+          std::vector<elab::Elaborator::PathComp> comps;
+          el.flattenPath(n.v, comps);
+          size_t used = 0;
+          uint32_t found = kNone32;
+          ++el.quiet;
+          const elab::Entity e = el.resolvePath(s, comps, used, &found);
+          --el.quiet;
+          if (e.kind == elab::Entity::Object) join(s, d.objects[e.id].scope);
+          else if (e.kind == elab::Entity::Param) join(s, d.params[e.id].scope);
+          else if (e.kind == elab::Entity::Branch) join(s, d.branches[e.id].scope);
+          else if (e.kind == elab::Entity::Scope) join(s, e.id);
+        };
+        walk(NodeId(d.scopes[s].defNode));
+      }
+    if (names.empty()) return;
+    for (uint32_t t : d.topScopes) {
+      std::vector<uint32_t> all;
+      std::function<void(uint32_t)> reach = [&](uint32_t from) {
+        for (uint32_t to : names[from])
+          if (to != t && !std::ranges::contains(all, to)) all.push_back(to), reach(to);
+      };
+      reach(t);
+      if (!all.empty()) joins_[t] = std::move(all);
+    }
+    for (uint32_t t : d.topScopes)
+      for (uint32_t by : d.topScopes) {
+        auto j = joins_.find(by), back = joins_.find(t);
+        if (by == t || j == joins_.end() || !std::ranges::contains(j->second, t)) continue;
+        const bool both = back != joins_.end() && std::ranges::contains(back->second, by);
+        if (!both || by > t) absorbed_.push_back(t);
+      }
   }
   void resolveAliases() {
     std::vector<std::pair<uint32_t, Alias>> joins;
@@ -3210,11 +3286,15 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     if (ast.kind(n) == NodeKind::NatureDecl) emitRange(backward(ast.mainToken(n), TK::KwNature), forward(ast.mainToken(n), TK::KwEndnature));
     else if (ast.kind(n) == NodeKind::DisciplineDecl) emitRange(backward(ast.mainToken(n), TK::KwDiscipline), forward(ast.mainToken(n), TK::KwEnddiscipline));
   }
+  joinTops();
   for (uint32_t top : d.topScopes) {
+    if (std::ranges::contains(absorbed_, top)) continue;
     if (el.spiceNames.count(std::string(c.strings.str(d.scopes[top].moduleName)))) continue;   // a SPICE definition nobody uses
     if (uint32_t mt = ast.mainToken(NodeId(d.scopes[top].defNode)); mt > 0 && ts.kind(mt - 1) == TK::KwConnectmodule) continue;   // a connect module no rule inserted (7.8): no part of the design
     top_ = top;
     topPath_ = d.scopes[top].path;
+    joined_.clear();
+    if (auto j = joins_.find(top); j != joins_.end()) joined_ = j->second;
     netSyms_.clear();
     bits_.clear();
     uint32_t moduleNode = d.scopes[top].defNode;
@@ -3231,6 +3311,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       writerContributes_.clear();
       recordSources_ = true;
       walkModule(top, Pass::Behaviour);
+      for (uint32_t t : joined_) walkModule(t, Pass::Behaviour);
       recordSources_ = false;
       isolateBranches();
       out_ = &out;
@@ -3240,6 +3321,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     topHeader(moduleNode);
     for (Pass p : {Pass::Params, Pass::Nets, Pass::Decls}) {
       walkModule(top, p);
+      for (uint32_t t : joined_) walkModule(t, p);
       if (p != Pass::Nets) continue;
       for (const Iso* isolated : isoOrder_) {
       const Iso& iso = *isolated;
@@ -3251,12 +3333,13 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     }
     quietDiags_ = true;
     walkModule(top, Pass::Behaviour);
+    for (uint32_t t : joined_) walkModule(t, Pass::Behaviour);
     quietDiags_ = false;
     // `unconnected_drive (1364 19.9): an input port of an instance left unconnected, of a
     // module declared under pull0 / pull1, is held at 0 / 1 (a potential source to ground).
     for (uint32_t s = 0; s < d.scopes.size(); ++s) {
       const elab::Scope& sc = d.scopes[s];
-      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0 || !sc.path.starts_with(topPath_ + ".")) continue;
+      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0 || !mine(sc.path)) continue;
       const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
       std::vector<uint8_t> bound(ports.size(), 0);
       for (const elab::PortBinding& pb : sc.bindings)
@@ -3281,17 +3364,17 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     }
     for (const auto& [rep, discs] : segDisc_) {   // the segments of each net of this top (LRM 7.2.4)
       const std::string& path = d.scopes[d.objects[rep].scope].path;
-      if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
+      if (discs.size() < 2 || !mine(path)) continue;
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(rep), discs});
     }
     for (const auto& [bit, discs] : bitDisc_) {
       const std::string& path = d.scopes[d.objects[bit.first].scope].path;
-      if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
+      if (discs.size() < 2 || !mine(path)) continue;
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(bit.first) + "[" + std::to_string(bit.second) + "]", discs});
     }
     for (uint32_t obj : usedBuses_) {
       const std::string& path = d.scopes[d.objects[obj].scope].path;
-      if (path != topPath_ && !path.starts_with(topPath_ + ".")) continue;
+      if (!mine(path)) continue;
       const elab::Decl& o = d.objects[obj];
       FlatBus bus{d.scopes[top].moduleName, netSym(obj), o.range.left, o.range.right, {}};
       for (int64_t k = o.range.left;; k += o.range.left >= o.range.right ? -1 : 1) {
@@ -3302,7 +3385,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       c.flatBuses.push_back(std::move(bus));
     }
     for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
-      if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;
+      if (outside.obj == kNone32 || !mine(d.scopes[d.objects[obj].scope].path)) continue;
       Symbol disc = declDisc(obj);
       if (Symbol cd = netClassDisc(obj); cd.valid()) disc = cd;
       auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
@@ -3338,7 +3421,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     }
     for (const CondTie& t : condTies_) {   // `$analog_node_alias` under a parameter's condition (LRM 9.20:10)
       const std::string& path = d.scopes[d.objects[t.local].scope].path;
-      if (path != topPath_ && !path.starts_with(topPath_ + ".")) continue;
+      if (!mine(path)) continue;
       Symbol disc = declDisc(t.local);
       if (Symbol cd = netClassDisc(t.local); cd.valid()) disc = cd;
       auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();

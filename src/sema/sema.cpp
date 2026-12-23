@@ -1941,9 +1941,14 @@ class Analyzer {
           if (folded.valid()) return folded;
         }
         HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
-        if ((tok == TK::AShl || tok == TK::AShr) && c_.language == Language::VerilogA && c.mode != Ctx::Constant) {   // LRM 4.2.11: not in an analog block (a parameter's value may)
-          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`").arg("Verilog-A")
-              .label("an arithmetic shift is Verilog-AMS").help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
+        if ((tok == TK::CaseEq || tok == TK::CaseNe) && c_.language == Language::VerilogA) {   // LRM C.5
+          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::CaseEq ? "===" : "!==") + "`").arg("Verilog-A")
+              .label("case equality is Verilog-AMS (LRM C.5)").help(tok == TK::CaseEq ? "write `==`" : "write `!=`");
+          return errorExpr(n);
+        }
+        if ((tok == TK::AShl || tok == TK::AShr) && c.mode != Ctx::Constant) {   // LRM 4.2.11: not in an analog block (a parameter's value may)
+          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg(std::string("operator `") + (tok == TK::AShl ? "<<<" : ">>>") + "`").arg("an analog block")
+              .label("an arithmetic shift is for digital processes (LRM 4.2.11)").help(tok == TK::AShl ? "write `<<`" : "write `>>` for a logical shift");
           return errorExpr(n);
         }
         return derivedBinary(tok, l, r, n);
@@ -4491,6 +4496,10 @@ class Analyzer {
     std::span<const uint32_t> parts = ast_.list(n);
     auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
     TK caseKind = c_.ts.kind(ast_.mainToken(n));
+    if (caseKind != TK::KwCase && c_.language == Language::VerilogA) {   // LRM C.7
+      c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(ast_.mainToken(n))).arg("`" + std::string(text(ast_.mainToken(n))) + "`").arg("Verilog-A").label("write `case` (LRM C.7)");
+      return err();
+    }
     if ((caseKind != TK::KwCase && c_.language != Language::VerilogAMS) || parts.empty()) {   // casex, casez: Verilog-AMS (Annex C)
       unimplemented(n);
       return err();
@@ -6243,6 +6252,8 @@ class Analyzer {
             if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
             else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
           }
+          if (d && c_.language == Language::VerilogA && !c_.pool.discipline(d->id).continuous)   // LRM C.4, C.17
+            c_.diags.report(DiagId::ParseNotInLanguage, DiagSpan::token(mainTok)).arg("a net of a discrete discipline (`" + std::string(text(mainTok)) + "`)").arg("Verilog-A").label("Verilog-A has continuous disciplines only (LRM C.4)");
           std::optional<HDim> range;
           {   // A.2.1.3: names with nodesets and bare names are two kinds of list, not one
             bool assigned = false, bare = false;

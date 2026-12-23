@@ -14,7 +14,7 @@ module m(a);
   assign w = t;                       //~ ERROR VA0207
   specify endspecify                  //~ ERROR VA0207
   task tk; endtask                    //~ ERROR VA0207
-  function integer f; input integer x; f = x; endfunction
+  function integer f; input integer x; f = x; endfunction   //~ ERROR VA0207
   analog begin
     for (i = 0; i < 4; i = i + 1) v[i] = i;
     case (i) 0: i = 1; default: i = 2; endcase

@@ -390,7 +390,7 @@ module m(p); inout p; electrical p,q; r #(.k(6)) u(q); analog begin V(p)<+0; `C(
 //= rej_genvar_assign reject VA0632 -x verilog-a
 module m(p); inout p; electrical p; genvar i; analog begin for(i=0;i<3;i=i+1) begin i=2; I(p)<+1; end end endmodule
 
-//= rej_gnd_branch reject VA0313 -x verilog-a
+//= rej_gnd_branch reject VA0302 -x verilog-a
 module m(p); inout p; electrical p; ground p; ground q; endmodule
 
 //= rej_two_mod reject VA0301 -x verilog-a
@@ -426,3 +426,57 @@ module m(p); inout p; electrical p,a,b,g; ground g; tline #(.z0(50),.f(1M),.nl(0
 
 //= rej_cccs reject VA0501 -x verilog-a
 module m(p); inout p; electrical p,a,b,c,g; ground g; cccs #(.gain(10)) f(c,g,a,b); analog V(p)<+0; endmodule
+
+//= rej_contrib_implicit reject VA0639 --strict-lrm
+// 5.6.1: no contributions to an implicit net, nor to a net declared without a continuous discipline.
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule
+module m; electrical p; c u(x); analog V(x)<+V(p); endmodule
+//= rej_contrib_wire reject VA0639 --strict-lrm
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule
+module m; electrical p; wire x; c u(x); analog I(x,p)<+V(p); endmodule
+//= rej_contrib_branch reject VA0639 --strict-lrm
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule
+module m; electrical p; c u(x); branch (x,p) b; analog I(b)<+V(p); endmodule
+//= rej_contrib_indirect reject VA0639 --strict-lrm
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule
+module m; electrical p; c u(x); analog V(x): I(p)==0; endmodule
+//= rej_contrib_port reject VA0313
+module m(x); inout x; analog V(x)<+1; endmodule
+//= rej_contrib_hier reject VA0639 --strict-lrm
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule module d; electrical p; c u(x); endmodule
+module m; electrical q; d k(); analog V(k.x)<+V(q); endmodule
+//= rej_contrib_ansi reject VA0313
+module m(inout x); analog V(x)<+1; endmodule
+//= contrib_probe ok
+// ... but it may be probed, and its discipline may be declared by a hierarchical reference (3.10).
+//! solve
+//! print none
+module c(s); inout s; electrical s; analog V(s)<+3; endmodule
+module d; c u(x); analog V(y)<+1; electrical y; endmodule
+module m; electrical p; c u(x); d k(); analog begin V(p)<+2*V(x); `C("p",V(p),6,1e-12) end endmodule
+//= contrib_ooc ok
+//! solve
+//! print none
+module d(); wire x; analog V(x)<+4; endmodule
+module m; electrical p; electrical k.x; d k(); analog begin V(p)<+V(k.x); `C("p",V(p),4,1e-12) end endmodule
+//= contrib_warned ok
+//! solve
+//! print none
+module c(s); inout s; electrical s; analog I(s)<+0; endmodule
+module m; c u(x); analog begin V(x)<+2; `C("x",V(x),2,1e-12) end endmodule
+//= branch_hier_terminal ok
+// A.2.1.3: a branch terminal may be a net of an instance: 2-n = n + (n-b), n-b = b.
+//! solve
+//! print none
+module c(p); inout p; electrical p, n; electrical [1:0] w; analog begin I(p,n) <+ V(p,n); I(n) <+ V(n); V(w[1]) <+ 5; end endmodule
+module m; electrical a, b; c u(a); branch (u.n, b) x; branch (u.n) y; branch (u.w[1], b) z;
+  analog begin V(a) <+ 2; I(b) <+ V(b); I(x) <+ V(x); `C("x",V(x),0.4,1e-9) `C("y",V(y),0.8,1e-9) `C("z",V(z),4.6,1e-9) end endmodule
+//= ground_vector ok
+//! solve
+//! print none
+module m; electrical a; ground electrical [1:0] g; analog begin V(a,g[1])<+3; `C("a",V(a,g[0]),3,1e-12) end endmodule
+//= rej_ground_undeclared reject VA0302
+// 3.6.4: "associated with an already declared net of continuous discipline".
+module m; electrical a; ground g; analog V(a)<+1; endmodule
+//= rej_port_twice reject VA0301
+module m(p); input p; output p; electrical p; endmodule

@@ -11,7 +11,14 @@ parts of vectors written by several blocks; loops, `casez`, signed arithmetic; t
 that look every cycle, sometimes or only at the end, and that write into the design.
 Every design also runs without the static schedule (VAMSC_DIG_PLAN=0: the event queue alone).
 
---kind asks for other designs, which tools/verilog_model.py judges from the standard's rules alone:
+--kind blocks takes them from tools/digital_rtl.py: different blocks side by side, memories, wide buses, clocks
+that the design divides itself.
+
+VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
+a program of its own, src/backend/digital_flow.cpp), 3 such programs with their four-state version alone,
+4 cut into parts however small.
+
+The other kinds are designs that tools/verilog_model.py judges from the standard's rules alone:
 exprs   expressions and statements in every size, sign and x/z context, at run time and in constants
 clocks  several clocks, gated and derived ones, asynchronous resets, memories, wide values, writes
         from outside in mid-cycle: without a race, so the transcript is known
@@ -283,8 +290,12 @@ class Gen:
 
 
 def one(job):
-    seed, vamsc, keep, programs = job
-    src = Gen(seed).source()
+    seed, vamsc, keep, programs = job[:4]
+    if job[4:] == ("blocks",):   # half of them read the output every cycle
+        import digital_rtl
+        src = digital_rtl.source(f"{'obs-' if seed % 2 else ''}mix:{seed}:{2 + seed % 15}:{60 + seed % 7 * 20}")[0]
+    else:
+        src = Gen(seed).source()
     with tempfile.TemporaryDirectory(dir=keep and None) as t:
         v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
         open(v, "w").write(src)
@@ -373,7 +384,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
@@ -384,7 +395,7 @@ def main():
         jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
         if a.kind != "designs":
             jobs = [j + (a.kind,) for j in jobs]
-        for seed, verdict, text in ex.map(one if a.kind == "designs" else modelled, jobs):
+        for seed, verdict, text in ex.map(one if a.kind in ("designs", "blocks") else modelled, jobs):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)

@@ -68,8 +68,9 @@ class Preprocessor {
     out_.files.clear();
     out_.files.push_back(root);
     // --std=1364-xxxx: that standard's keyword set is the default one (19.11).
-    if (opts_.std.starts_with("1364-")) {
+    if (opts_.std.starts_with("1364-") || opts_.std == "VAMS-2.3" || opts_.std == "VAMS-2.4") {
       setVersionExclusions(opts_.std);
+      if (defaultSet() > 1) out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, 0, defaultSet(), 0});
       allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
     }
     // __VAMS_ENABLE__ "shall always be defined during the parsing of Verilog-AMS source
@@ -484,8 +485,8 @@ class Preprocessor {
             for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
               if (!(kTokenInfo[k].langs & lang::V) && std::ranges::find(kKept, kTokenInfo[k].spelling) == std::ranges::end(kKept)) excluded_.set(k);
           allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
-          keywordSets_.push_back(!ieee);
-          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), ieee ? 0 : 1, 0});
+          keywordSets_.push_back(static_cast<uint8_t>(keywordSetNumber(version)));
+          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), keywordSets_.back(), 0});
         } else {
           diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
               .arg(version)
@@ -504,7 +505,7 @@ class Preprocessor {
           allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
           langStack_.pop_back();
           keywordSets_.pop_back();
-          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), keywordSets_.empty() || keywordSets_.back() ? 1 : 0, 0});
+          out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::KeywordSet, out_.toks.size(), keywordSets_.empty() ? defaultSet() : keywordSets_.back(), 0});
         }
         return i;
       case Directive::Timescale: {
@@ -1041,13 +1042,14 @@ class Preprocessor {
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
   bool allReserved_ = false;
   uint32_t keywordDepth_ = 0;       // `begin_keywords directives not yet ended (recognised or not)
-  std::vector<bool> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
+  std::vector<uint8_t> keywordSets_;   // per open `begin_keywords region: its set reserves the Verilog-AMS words
   bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)
   std::vector<uint8_t> langStack_;
   // The keywords an earlier 1364 version did not have are identifiers under its
   // `begin_keywords (19.11, Tables 19-2 to 19-4).
   std::bitset<256> excluded_;
   std::vector<std::bitset<256>> versionStack_;
+  int32_t defaultSet() const { return opts_.std.starts_with("VAMS-") ? keywordSetNumber(opts_.std) : 1; }
   void setVersionExclusions(std::string_view version) {
     excluded_.reset();
     static constexpr std::string_view k2001[] = {"automatic", "cell", "config", "design", "endconfig", "endgenerate", "generate", "genvar", "incdir", "include",
@@ -1058,6 +1060,8 @@ class Preprocessor {
       for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
         if (kTokenInfo[k].spelling == w) excluded_.set(k);
     };
+    for (size_t k = kFirstKeyword; k < kNumTokens; ++k)   // an earlier Verilog-AMS set: without the words added since
+      if (keywordSetNumber(version) > 1 && !inKeywordSet(kTokenInfo[k].spelling, true, keywordSetNumber(version))) excluded_.set(k);
     if (version == "1364-1995") {
       for (std::string_view w : k2001) drop(w);
       drop("uwire");

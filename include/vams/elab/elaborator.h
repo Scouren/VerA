@@ -308,7 +308,7 @@ struct Elaborator {
   uint32_t fixWidth(uint32_t expr, uint32_t width, bool isSigned);          // propagate a context (5.4.1)
   uint32_t toRealExpr(uint32_t expr);
   uint32_t toVecExpr(uint32_t expr, uint32_t width, bool isSigned);
-  uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal);   // right-hand side in an assignment context
+  uint32_t bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal, bool lhsString = false);   // right-hand side in an assignment context
   uint32_t bindCondition(uint32_t scope, uint32_t node);
   // A constant expression's value; optionally whether it is signed and whether it is a string.
   bool replicationInConcat = false;   // the Replicate being bound is an operand of a concatenation (5.1.14)
@@ -336,6 +336,12 @@ struct Elaborator {
   virtual void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) { (void)scope, (void)node, (void)index, (void)expr; }
   uint32_t bindName(uint32_t scope, uint32_t node, bool constant);
   uint32_t errorExpr(uint32_t node) { return addConst(LogicVec::filled(1, Bit::X), false, node); }
+  // The type string (Verilog-AMS 3.3): a literal becomes one where an operand is one.
+  bool isString(uint32_t expr) const { return (exprs[expr].flags & EF_StrId) != 0; }
+  bool isStringLike(uint32_t expr) const;          // a string, a string literal, or a concatenation of literals
+  uint32_t toStringExpr(uint32_t expr);
+  uint32_t stringCall(Sys f, const std::vector<uint32_t>& args, uint32_t node);
+  uint32_t noString(uint32_t expr, const char* where);   // an operand that cannot be a string
   uint32_t finish(uint32_t expr) { return fixWidth(expr, exprs[expr].width, exprs[expr].isSigned()); }   // a self-determined operand
   uint32_t selectOf(uint32_t scope, uint32_t base, Dim range, bool hasRange, const std::vector<PathComp>& comps, size_t from, uint32_t rangeNode, uint32_t node,
                     std::string_view name, bool constant);

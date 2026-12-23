@@ -45,6 +45,16 @@ struct FlatInstance {
   uint32_t parent = UINT32_MAX;
   uint32_t file = 0, begin = 0, end = 0;   // FileId and the offsets of the module declaration
   uint32_t line = 0;                       // of the instantiation (of the module, for a top)
+  // Its own nets (LRM 11.6.5, 11.6.8), as its module declares them, and the flat net each is
+  // (of a vector: each bit, from `left`). `name` starts with the generate block it is in, if any.
+  struct Net {
+    std::string name;
+    std::vector<std::string> bits;
+    int64_t left = 0, right = 0;
+    bool vector = false, implicit = false;
+    uint32_t file = 0, line = 0;           // of the declaration; of an implicit net: its first use
+  };
+  std::vector<Net> nets;
 };
 
 // The disciplines of the continuous segments a net of a flat module joins (LRM 7.2.4: the

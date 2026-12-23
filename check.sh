@@ -49,6 +49,12 @@ echo "== compiled programs and libraries against the interpreter (vamsc-test --e
 "$dir/vamsc-test" --exe-vs-run --root .
 # The programs of tests/lrm/ (each checks itself) through the same routes.
 for route in exe lib osdi; do "$dir/vamsc-test" --cases $route --root .; done
+"$dir/vamsc-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
+
+if command -v python3 > /dev/null 2>&1; then
+  echo "== legal and illegal forms of the grammar (tests/lrm/inputs/grammar_forms.py)"
+  python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
+fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # Yosys is the real judge of an RTLIL file; without it, a second reader checks the

@@ -126,7 +126,7 @@ void DiagSink::commit(Diagnostic&& d, bool applyOptions) {
   if (applyOptions && options_ && d.severity == Severity::Warning) {
     std::string_view group = info(d.id).group;
     auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), group) != v.end(); };
-    if (options_->noWarnings || has(options_->disabledGroups)) return;
+    if ((options_->noWarnings && !has(options_->errorGroups)) || has(options_->disabledGroups)) return;
     if (options_->warningsAsErrors || has(options_->errorGroups)) d.severity = Severity::Error;
   }
   if (d.severity >= Severity::Error) {
@@ -152,10 +152,10 @@ void DiagSink::truncate(size_t n) {
   }
 }
 
-void DiagSink::append(const std::vector<Diagnostic>& ds) {
+void DiagSink::append(const std::vector<Diagnostic>& ds, bool applyOptions) {
   for (const Diagnostic& d : ds) {
     Diagnostic copy = d;
-    commit(std::move(copy), false);
+    commit(std::move(copy), applyOptions);
   }
 }
 

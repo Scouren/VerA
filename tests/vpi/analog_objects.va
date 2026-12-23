@@ -1,0 +1,48 @@
+//@ check: vpi
+//@ run: analog_objects.c
+//@ args: -w --vpi-testbench={here}/analog_objects.c
+`include "disciplines.vams"
+module objects;
+  parameter real gain = 2.5;
+  parameter integer n = 3;
+  localparam string mode = "fast";
+  electrical a, b, gnd;
+  ground gnd;
+  electrical [2:0] bus;
+  branch (a, b) ab;
+  branch (bus, gnd) bb;
+  leaf #(.R(2)) u1(a, b);
+  leaf u2(.m(gnd), .p(b));
+  wide u3(bus, a);
+  analog begin
+    V(a, gnd) <+ 2;
+    I(bb[0]) <+ V(bb[0]) - 1;
+    I(bb[1]) <+ V(bb[1]) - 2;
+    I(bb[2]) <+ V(bb[2]) - 3;
+  end
+endmodule
+
+module leaf(p, m);
+  inout p;
+  input m;
+  electrical p, m;
+  parameter real R = 1.0;
+  real v, hist[3:1];
+  integer count;
+  string name;
+  analog begin
+    v = V(p, m);
+    hist[2] = 2 * v;
+    count = -7;
+    name = "leaf";
+    I(p, m) <+ v / R;
+  end
+endmodule
+
+module wide(q, s);
+  inout [0:2] q;
+  inout s;
+  electrical [0:2] q;
+  electrical s, x;
+  analog V(x): V(q[0], x) == 1;
+endmodule

@@ -73,20 +73,10 @@ TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* orig
 }
 
 void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const SourceManager& sm, const TokenStream& ts) {
-  DiagContext ctx{sm, &ts};
-  auto fix = [&](DiagSpan& sp) {
-    if (sp.kind != DiagSpan::Tokens && sp.kind != DiagSpan::AfterToken) return;
-    ResolvedSpan r = resolveSpan(sp, ctx);
-    sp = r.valid ? DiagSpan::source(r.range) : DiagSpan{};
-  };
-  std::vector<Diagnostic> out = ds;
-  for (Diagnostic& d : out) {
-    fix(d.primary.span);
-    for (Label& l : d.secondary) fix(l.span);
-    for (SubDiag& sd : d.subs) fix(sd.span);
-    for (FixIt& f : d.fixits) fix(f.span);
-  }
-  to.append(out);
+  DiagSink pinned;
+  pinned.append(ds);
+  pinned.pinSpans(DiagContext{sm, &ts});
+  to.append(pinned.all());
 }
 
 namespace {
@@ -103,6 +93,7 @@ struct DeclInfo {
   bool assignedA = false, assignedD = false, readA = false, readD = false;
   bool assignedAFree = false;    // assigned by an analog block outside any analog event statement
   bool digitalEvent = false;     // a digital event control waits on it (7.3.6.1: an A2D event per assignment)
+  uint32_t wrealRange = 0;       // the Range of a vector of wreal, 0: none
   bool mergedWreal = false;      // a `wire` or `tri` joined to a wreal port: it is a wreal (LRM 3.7:1001)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
@@ -771,8 +762,25 @@ struct Splitter {
     }
     m.endTok = t;
   }
-  // The first token of a module item: a task or function declaration starts at its keyword
-  // (`task`, `function`, `analog function`), which its node's tokens may not include.
+  // `wreal [1:0] v;` (A.2.1.3): for the analog half an array of real values, for the digital
+  // one a net of 64 bits for each.
+  void wrealVector(DeclInfo& d) const {
+    if (!d.vector || !isWreal(d)) return;
+    d.wrealRange = rangeOf(d);
+    d.array = true;
+    d.vector = false;
+  }
+  // The tokens of the dimension an analog cell array of `d` has: of an array `x[1:0]`, of a vector of wreal.
+  uint32_t dimensionOf(const DeclInfo& d) const {
+    if (const uint32_t r = d.wrealRange) {
+      uint32_t t = ast.firstToken(NodeId(r));
+      while (t > 0 && ts.kind(t) != TK::LBracket) --t;
+      return t;
+    }
+    return d.array && d.tok ? d.tok + 1 : 0;
+  }
+  // The first token of a module item: a task, function, branch or alias declaration starts at
+  // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
   uint32_t itemFirst(uint32_t raw) const {
     uint32_t first = ast.firstToken(NodeId(raw));
     NodeKind k = kind(raw);
@@ -780,6 +788,12 @@ struct Splitter {
       uint32_t t = first;
       while (t > 0 && first - t < 4 && ts.kind(t) != TK::KwTask && ts.kind(t) != TK::KwFunction) --t;
       if (ts.kind(t) == TK::KwTask || ts.kind(t) == TK::KwFunction) first = t > 0 && ts.kind(t - 1) == TK::KwAnalog ? t - 1 : t;
+    }
+    if (k == NodeKind::BranchDecl || k == NodeKind::BranchArray || k == NodeKind::AliasParam) {
+      if (const uint32_t name = mainTok(raw); name > 0 && ts.kind(name - 1) == TK::Comma) return name - 1;   // a later name of `branch (p, n) a, b;`
+      const TK keyword = k == NodeKind::AliasParam ? TK::KwAliasparam : TK::KwBranch;
+      for (uint32_t t = first; t > 0 && ts.kind(t) != TK::Semi; --t)
+        if (ts.kind(t) == keyword) return t;
     }
     return first;
   }
@@ -1151,9 +1165,10 @@ struct Splitter {
           DeclInfo* up = nameTok == kNone32 ? nullptr : find(m, nameTok);
           if (up && up->kind == DeclInfo::Net && up->discipline != "wreal" && up->type != TK::KwWire && up->type != TK::KwTri)
             rule(e, "port `" + port + "` of instance `" + text(mainTok(body)) + "` is a `wreal`; it connects to a `wreal`, `wire` or `tri` net only, not to `" + text(nameTok) + "` (LRM 3.7)");
-          else if (up && up->kind == DeclInfo::Net && up->discipline.empty() && !up->vector && !up->port && isWreal(pd->second)) {
+          else if (up && up->kind == DeclInfo::Net && up->discipline.empty() && up->vector == (pd->second.wrealRange != 0) && !up->port && isWreal(pd->second)) {
             up->discipline = "wreal";   // "the resulting single net will be assigned as wreal"
             up->mergedWreal = true;
+            wrealVector(*up);
           }
         }
         if (pd == child.decls.end() || pd->second.kind != DeclInfo::Net || netDomain(pd->second) != Domain::Continuous) continue;
@@ -1162,7 +1177,12 @@ struct Splitter {
       }
     }
   }
-  std::unordered_map<std::string, int> wrealDrivers;
+  std::unordered_map<std::string, int> wrealDrivers;   // of a net, or an element of a vector by its index as written
+  std::string spelled(uint32_t n) const {
+    std::string s;
+    for (uint32_t t = ast.firstToken(NodeId(n)), e = exprEnd(n); t <= e; ++t) s += text(t);
+    return s;
+  }
   // A format string of the digital context with `%r` (LRM 9.4.7, a Verilog-AMS
   // conversion): each consuming conversion needs an argument.
   void checkFormat(uint32_t call) {
@@ -1234,7 +1254,7 @@ struct Splitter {
           std::vector<uint32_t> targets;
           lvalues(lhs(a), targets);
           for (uint32_t t : targets)
-            if (DeclInfo* d = find(m, t); d && d->discipline == "wreal" && ++wrealDrivers[m.name + "." + text(t)] == 2)
+            if (DeclInfo* d = find(m, t); d && d->discipline == "wreal" && ++wrealDrivers[m.name + "." + text(t) + (d->wrealRange && kind(lhs(a)) == NodeKind::Index ? "[" + spelled(rhs(lhs(a))) + "]" : "")] == 2)
               c.diags.report(DiagId::MixedRule, DiagSpan::token(t)).arg("`" + text(t) + "` is a real-valued net (`wreal`): it has at most one driver (LRM 6.5.3)");
           for (uint32_t t : targets) {
             DeclInfo* d = find(m, t);
@@ -1269,7 +1289,10 @@ struct Splitter {
 
   void analyseAll() {
     readGlobals();
-    for (ModuleInfo& m : modules) analyse(m);
+    for (ModuleInfo& m : modules) {
+      analyse(m);
+      for (auto& [name, d] : m.decls) wrealVector(d);
+    }
     for (ModuleInfo& m : modules) {
       checkModule(m);
       if (m.digital) md->digitalBehaviour = true;
@@ -1441,6 +1464,7 @@ struct Splitter {
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
     if (isWreal(d)) return TK::KwReal;
+    if (d.kind == DeclInfo::Var && d.type == TK::KwString) return TK::KwString;
     return TK::KwInteger;
   }
 
@@ -1560,13 +1584,22 @@ struct Splitter {
       for (auto& [scope, in] : scopes) declareCells(rw, m, in);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
-        if (d.kind == DeclInfo::Var && d.assignedA && d.readD && d.type != TK::KwString) {
+        if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || !c.options.vpi.empty())) {   // with a VPI application: any, it may wait for a change
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
-        } else if (d.kind == DeclInfo::Var && d.type == TK::KwString && ((d.assignedA && d.readD) || (d.assignedD && d.readA))) {
-          c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(d.tok)).arg("the string variable `" + name + "`, assigned in one context and read in the other,");
         }
-      rw.insertBefore(m.headerSemi + 1, e.declsA);
+      // The cells behind the parameters their dimensions may use, before the first analog block.
+      uint32_t cellsAt = m.headerSemi + 1;
+      for (const Item& it : items) {
+        if (it.scope != 0) continue;
+        const uint32_t u = unwrap(it.u);
+        if (kind(u) == NodeKind::AnalogBlock) break;
+        if (kind(u) != NodeKind::ParamGroup) continue;
+        uint32_t t = std::max(cellsAt, ast.firstToken(NodeId(u)));
+        while (ts.kind(t) != TK::Semi && t + 1 < ts.size()) ++t;
+        cellsAt = t + 1;
+      }
+      rw.insertBefore(cellsAt, e.declsA);
       for (auto& [scope, in] : scopes) {
         digitalAdds[m.name][scope] = {in.declsD, in.processesD};
         if (scope == 0) continue;
@@ -1605,7 +1638,7 @@ struct Splitter {
       auto [name, at] = splitRead(read);
       // A one-dimensional array: the cell array `name$mxd` with the array's dimension.
       const DeclInfo& di = m.decls[name];
-      uint32_t dimOpen = di.array && di.tok ? di.tok + 1 : 0;
+      const uint32_t dimOpen = dimensionOf(di);
       if (dimOpen && ts.kind(dimOpen) == TK::LBracket && ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
         e.declsA.push_back(rw.kw(varTypeFor(di)));
         e.declsA.push_back(rw.ident(name + "$mxd" + at));
@@ -1706,12 +1739,20 @@ struct Splitter {
     } else {
       bodies.push_back(r);
     }
+    const auto child = moduleIndex.find(text(mainTok(inst)));
     for (uint32_t body : bodies)
-      for (uint32_t conn : list(body)) {
-        uint32_t e = conn;
-        if (kind(conn) == NodeKind::PortConn) e = lhs(conn);
-        if (!e || kind(e) == NodeKind::EmptyArg || kind(e) == NodeKind::Range) continue;
-        if (namesNets(m, e)) continue;
+      for (size_t pos = 0; uint32_t conn : list(body)) {
+        if (kind(conn) == NodeKind::Range) continue;
+        const uint32_t e = kind(conn) == NodeKind::PortConn ? lhs(conn) : conn;
+        const size_t at = pos++;
+        if (!e || kind(e) == NodeKind::EmptyArg) continue;
+        bool real = false;   // a real-valued port is no net of the analog program
+        if (child != moduleIndex.end()) {
+          const ModuleInfo& cm = modules[child->second];
+          const std::string port = kind(conn) == NodeKind::PortConn ? text(mainTok(conn)) : at < cm.ports.size() ? cm.ports[at] : std::string();
+          if (auto d = cm.decls.find(port); d != cm.decls.end()) real = isWreal(d->second);
+        }
+        if (!real && namesNets(m, e)) continue;
         rw.drop(ast.firstToken(NodeId(e)), exprEnd(e));
       }
   }
@@ -1801,11 +1842,139 @@ struct Splitter {
     return known(rw, value, name + "$mxb" + atEvent());
   }
 
+  // ---- words of discrete arrays: `r[i]`, `u[i][j]`, `r[i][7:4]`, `r[i][j +: 3]` ----
+  struct WordRead {
+    DeclInfo* d = nullptr;
+    std::string name;
+    std::vector<uint32_t> index;   // per dimension of the array
+    uint32_t bits = 0;             // the select of the word, if any: an Index or a RangeSelect
+  };
+  uint32_t dimensions(const DeclInfo& d) const {
+    uint32_t n = 0;
+    for (uint32_t t = d.tok + 1; ts.kind(t) == TK::LBracket; t = matching(t) + 1) ++n;
+    return n;
+  }
+  bool wordRead(ModuleInfo& m, uint32_t n, WordRead& w) {
+    std::vector<uint32_t> chain;   // outermost first
+    for (uint32_t x = n; kind(x) == NodeKind::Index || kind(x) == NodeKind::RangeSelect; x = lhs(x)) chain.insert(chain.begin(), x);
+    if (chain.empty() || kind(lhs(chain[0])) != NodeKind::Ident) return false;
+    w.d = find(m, mainTok(lhs(chain[0])));
+    if (!w.d || !w.d->array || !w.d->tok || !discreteRead(*w.d)) return false;
+    w.name = text(mainTok(lhs(chain[0])));
+    const uint32_t dims = dimensions(*w.d);
+    if (!dims || chain.size() < dims || chain.size() > dims + 1) return false;
+    for (uint32_t k = 0; k < dims; ++k) {
+      if (kind(chain[k]) != NodeKind::Index) return false;
+      w.index.push_back(rhs(chain[k]));
+    }
+    w.bits = chain.size() > dims ? chain[dims] : 0;
+    return true;
+  }
+  // A cell array with the dimensions of the array itself.
+  std::string wordCells(Rewriter& rw, const DeclInfo& d, const std::string& cell) {
+    const std::string full = cell + atEvent();
+    if (cur->selectCells.insert(full).second) {
+      const TK type = cell.ends_with("$mxd") ? varTypeFor(d) : TK::KwInteger;
+      cur->declsA.insert(cur->declsA.end(), {rw.kw(type), rw.ident(full)});
+      uint32_t last = d.tok + 1;
+      while (ts.kind(matching(last) + 1) == TK::LBracket) last = matching(last) + 1;
+      copyRange(rw, cur->declsA, d.tok + 1, matching(last));
+      cur->declsA.push_back(rw.punct(TK::Semi));
+    }
+    return full;
+  }
+  // The word becomes `$mx$word(<bits, 0: all>, <value cells>, <their x and z bits>, ..., index...[, offset])`
+  // (sema.cpp, mixedWord); the index expressions stay where they are.
+  bool rewriteWord(Rewriter& rw, ModuleInfo& m, uint32_t n) {
+    WordRead w;
+    if (rw.covered(exprStart(n)) || !wordRead(m, n, w)) return false;
+    const TK type = varTypeFor(*w.d);
+    int64_t left = 0, right = 0, count = 0;
+    std::vector<std::string> cells;
+    if (type != TK::KwInteger && w.bits) return false;   // no bits in a real or a string: sema reports it
+    const bool ranged = w.d->vector || w.d->type == TK::KwTime, known = isWord(*w.d, left, right);
+    const int64_t width = !ranged && !(w.d->kind == DeclInfo::Var && w.d->type == TK::KwInteger) ? 1 : known ? (left > right ? left - right : right - left) + 1 : 0;
+    const bool down = left >= right;
+    std::vector<Rewriter::Tok> before, after;
+    if (!w.bits) {
+      if (type == TK::KwInteger && width > (w.d->type == TK::KwInteger ? 32 : 31) && w.d->type != TK::KwTime)
+        rule(n, "the analog context reads a word of `" + w.name + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
+      cells.push_back(wordCells(rw, *w.d, w.name + "$mxd"));
+      if (type != TK::KwInteger) {   // a real, a string: the element of the cell array
+        for (uint32_t t = exprStart(n); t < exprStart(w.index[0]); ++t)
+          if (t == exprStart(n)) rw.replace(t, t, {rw.ident(cells[0])});
+        return true;
+      }
+      cells.push_back(wordCells(rw, *w.d, w.name + "$mxb"));
+    } else {
+      if (!known && ranged) {
+        rule(w.bits, "bits of a word of `" + w.name + "`, whose range depends on a parameter, in an analog block: not supported");
+        return true;
+      }
+      const bool part = kind(w.bits) == NodeKind::RangeSelect;
+      int64_t a = 0, b = 0;
+      after.push_back(rw.punct(TK::RParen));
+      if (part && ts.kind(mainTok(w.bits)) == TK::Colon) {
+        if (!constInt(ast.pairFirst(rhs(w.bits)).v, a) || !constInt(ast.pairSecond(rhs(w.bits)).v, b)) return false;
+        count = (a > b ? a - b : b - a) + 1;
+      } else if (part) {
+        if (!constInt(ast.pairSecond(rhs(w.bits)).v, count)) return false;
+      } else {
+        count = 1;
+      }
+      if (count < 1 || count > 31) {
+        rule(w.bits, "the analog context reads a discrete bit grouping of " + std::to_string(count) + " bits, wider than 31 bits (LRM 7.3.2)");
+        return true;
+      }
+      for (int64_t low = 0; low < width; low += width <= 32 ? 32 : 31) {
+        if (width <= 32) {
+          cells = {wordCells(rw, *w.d, w.name + "$mxa"), wordCells(rw, *w.d, w.name + "$mxb")};
+          break;
+        }
+        const int64_t high = std::min(low + 30, width - 1);
+        const std::string bits = down ? std::to_string(right + high) + "_" + std::to_string(right + low) : std::to_string(right - high) + "_" + std::to_string(right - low);
+        cells.push_back(wordCells(rw, *w.d, w.name + "$mxs" + bits));
+        cells.push_back(wordCells(rw, *w.d, w.name + "$mxsb" + bits));
+      }
+      // The offset of the lowest bit: (declared index - right) downward, (right - index) upward.
+      const bool upward = !part || ts.kind(mainTok(w.bits)) == TK::PlusColon;
+      after.clear();
+      if (part && ts.kind(mainTok(w.bits)) == TK::Colon) {
+        const int64_t offset = down ? std::min(a, b) - right : right - std::max(a, b);
+        after = offset < 0 ? std::vector<Rewriter::Tok>{rw.punct(TK::Minus), rw.intLit(-offset)} : std::vector<Rewriter::Tok>{rw.intLit(offset)};
+      } else {
+        const int64_t shift = (down ? -right : right) - (down == upward ? 0 : count - 1);
+        after = {rw.punct(TK::RParen), rw.punct(shift < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(shift))};
+      }
+    }
+    before = {rw.tok(TK::SystemIdentifier, "$mx$word"), rw.punct(TK::LParen), rw.intLit(count)};
+    for (const std::string& c2 : cells) before.insert(before.end(), {rw.punct(TK::Comma), rw.ident(c2)});
+    before.insert(before.end(), {rw.punct(TK::Comma), rw.punct(TK::LParen)});
+    rw.replace(exprStart(n), exprStart(w.index[0]) - 1, before);
+    for (size_t k = 0; k + 1 < w.index.size(); ++k) rw.replace(exprEnd(w.index[k]) + 1, exprStart(w.index[k + 1]) - 1, {rw.punct(TK::RParen), rw.punct(TK::Comma), rw.punct(TK::LParen)});
+    const uint32_t lastEnd = exprEnd(w.index.back());
+    if (!w.bits) {
+      rw.replace(lastEnd + 1, exprEnd(n), {rw.punct(TK::RParen), rw.punct(TK::RParen)});
+    } else if (kind(w.bits) == NodeKind::RangeSelect && ts.kind(mainTok(w.bits)) == TK::Colon) {
+      std::vector<Rewriter::Tok> with{rw.punct(TK::RParen), rw.punct(TK::Comma)};
+      with.insert(with.end(), after.begin(), after.end());
+      with.push_back(rw.punct(TK::RParen));
+      rw.replace(lastEnd + 1, exprEnd(n), with);
+    } else {
+      const uint32_t at = kind(w.bits) == NodeKind::RangeSelect ? ast.pairFirst(rhs(w.bits)).v : rhs(w.bits);
+      rw.replace(lastEnd + 1, exprStart(at) - 1, {rw.punct(TK::RParen), rw.punct(TK::Comma), rw.punct(down ? TK::Plus : TK::Minus), rw.punct(TK::LParen)});
+      after.push_back(rw.punct(TK::RParen));
+      rw.replace(exprEnd(at) + 1, exprEnd(n), after);
+    }
+    return true;
+  }
+
   // An analog block: discrete reads become cells; digital events become flags.
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ScopeEdits& e, uint32_t block) {
     cur = &e;
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
+      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && rewriteWord(rw, m, n)) return;
       if (k == NodeKind::Ident) {
         if (rw.covered(mainTok(n))) return;
         DeclInfo* d = find(m, mainTok(n));
@@ -1932,12 +2101,17 @@ struct Splitter {
             copy(tail, down ? second : first);
             tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
           }
-          for (int low = 0; low < 4 * 31; low += 31)   // beyond 124 bits: x, an error of the run
-            for (const char* plane : {"", "b"}) {
-              const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + std::to_string(low) + atEvent();
-              if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-              tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
+          for (const char* plane : {"", "b"}) {   // arrays of cells, 31 bits each: `integer d$mxod[0:(left - right)/31];`
+            const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + atEvent();
+            if (e.selectCells.insert(cell).second) {
+              e.declsA.insert(e.declsA.end(), {rw.kw(TK::KwInteger), rw.ident(cell), rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.punct(TK::LParen)});
+              copy(e.declsA, down ? lhs(range) : rhs(range));
+              e.declsA.push_back(rw.punct(TK::Minus));
+              copy(e.declsA, down ? rhs(range) : lhs(range));
+              e.declsA.insert(e.declsA.end(), {rw.punct(TK::RParen), rw.punct(TK::Slash), rw.intLit(31), rw.punct(TK::RBracket), rw.punct(TK::Semi)});
             }
+            tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
+          }
           tail.push_back(rw.punct(TK::RParen));
           rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, head);
           rw.replace(exprEnd(idx) + 1, exprEnd(n), tail);
@@ -2085,14 +2259,41 @@ struct Splitter {
       b = {rw.ident(name + "b" + at)};
       return;
     }
+    if (WordRead w; wordRead(m, n, w) && varTypeFor(*w.d) == TK::KwInteger) {   // a word of an array, or constant bits of one
+      std::string plane = "$mx";
+      int64_t first = 0, last = 0;
+      bool ok = !w.bits;
+      if (w.bits && kind(w.bits) == NodeKind::Index) ok = constInt(rhs(w.bits), first) && (last = first, true);
+      else if (w.bits) ok = ts.kind(mainTok(w.bits)) == TK::Colon && constInt(ast.pairFirst(rhs(w.bits)).v, first) && constInt(ast.pairSecond(rhs(w.bits)).v, last);
+      if (ok) {
+        const std::string bits = w.bits ? std::to_string(first) + "_" + std::to_string(last) : std::string();
+        for (const char* which : {"a", "b"}) {
+          std::vector<Rewriter::Tok>& to = which[0] == 'a' ? a : b;
+          to = {rw.ident(wordCells(rw, *w.d, w.name + (w.bits ? "$mxs" : "$mx") + which + bits))};
+          for (uint32_t ix : w.index) {
+            to.push_back(rw.punct(TK::LBracket));
+            copyWithReads(rw, m, ix, to);
+            to.push_back(rw.punct(TK::RBracket));
+          }
+        }
+        return;
+      }
+      rule(n, "run-time bits of an array word compared as four-state values in an analog block: not supported");
+    }
     if (literalPlanes(n, la, lb)) {
       a = {rw.intLit(la)};
       b = {rw.intLit(lb)};
       return;
     }
     a = {rw.punct(TK::LParen)};
-    // copied, with the discrete reads inside as their cells
+    copyWithReads(rw, m, n, a);
+    a.push_back(rw.punct(TK::RParen));
+    b = {rw.intLit(0)};
+  }
+  // `n` copied, with the discrete reads inside as their cells.
+  void copyWithReads(Rewriter& rw, ModuleInfo& m, uint32_t n, std::vector<Rewriter::Tok>& a) {
     std::unordered_set<uint32_t> reads;
+    std::map<uint32_t, std::pair<uint32_t, std::vector<Rewriter::Tok>>> selects;   // first token -> last token, what stands for it
     std::function<void(uint32_t)> collect = [&](uint32_t x) {
       if (!x) return;
       if (kind(x) == NodeKind::Ident) {
@@ -2100,20 +2301,36 @@ struct Splitter {
         if (d && discreteRead(*d)) reads.insert(mainTok(x));
         return;
       }
+      if (kind(x) == NodeKind::Index || kind(x) == NodeKind::RangeSelect) {
+        uint32_t base = x;
+        while (kind(base) == NodeKind::Index || kind(base) == NodeKind::RangeSelect) base = lhs(base);
+        DeclInfo* d = kind(base) == NodeKind::Ident ? find(m, mainTok(base)) : nullptr;
+        if (d && discreteRead(*d)) {   // bits by their declared index: a cell of their own
+          if (int64_t first = 0, last = 0; constSelect(m, x, first, last)) {
+            const std::string cell = text(mainTok(base)) + "$mxs" + std::to_string(first) + "_" + std::to_string(last) + atEvent();
+            if (cur->selectCells.insert(cell).second) addDecl(rw, cur->declsA, TK::KwInteger, cell);
+            selects[exprStart(x)] = {exprEnd(x), {rw.ident(cell)}};
+          } else {
+            rule(x, "a run-time select or an array word inside an operand of `===`, `!==` or `case` in an analog block: not supported; assign it to a variable first");
+          }
+          return;
+        }
+      }
       if (kind(x) == NodeKind::Call && isAccess(x)) return;
       ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
     };
     collect(n);
     for (uint32_t t = exprStart(n), e = exprEnd(n); t <= e; ++t) {
-      if (reads.count(t)) {
+      if (auto it = selects.find(t); it != selects.end()) {
+        a.insert(a.end(), it->second.second.begin(), it->second.second.end());
+        t = it->second.first;
+      } else if (reads.count(t)) {
         a.push_back(rw.ident(text(t) + "$mxd" + atEvent()));
         cur->inputs.insert(readName(t));
       } else {
         a.push_back(rw.orig(t));
       }
     }
-    a.push_back(rw.punct(TK::RParen));
-    b = {rw.intLit(0)};
   }
   // `r[7:4]`, `r[3]` of a discrete vector, with constant bounds.
   bool constSelect(ModuleInfo& m, uint32_t n, int64_t& first, int64_t& last) {
@@ -2127,6 +2344,7 @@ struct Splitter {
   ScopeEdits* cur = nullptr;   // of the analog block being rewritten
   bool fourStateOperand(ModuleInfo& m, uint32_t n) {
     if (fourStateLiteral(n)) return true;
+    if (WordRead w; wordRead(m, n, w)) return varTypeFor(*w.d) == TK::KwInteger;
     if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) return true;
     if (kind(n) != NodeKind::Ident) return false;
     DeclInfo* d = find(m, mainTok(n));
@@ -2252,7 +2470,7 @@ struct Splitter {
     if (digitalItems.empty()) return;
     uint32_t at = ast.firstToken(NodeId(ctl));
     while (at > 0 && ts.kind(at) != TK::At) --at;
-    uint32_t close = matching(at + 1);
+    uint32_t close = ts.kind(at + 1) == TK::LParen ? matching(at + 1) : exprEnd(lhs(list(ctl)[0]));   // `@e`
     if (rw.covered(at)) return;
     std::vector<Rewriter::Tok> cond;
     for (uint32_t item : digitalItems) {
@@ -2403,23 +2621,93 @@ struct Splitter {
     }
     return std::string();
   }
+  // The 64 bits of a real, or of each element of a vector [L:R] of them: `[63:0]`, `[(L-R)*64+63:0]`.
+  std::vector<Rewriter::Tok> wrealBits(Rewriter& rw, uint32_t range) {
+    std::vector<Rewriter::Tok> t{rw.punct(TK::LBracket)};
+    if (range) {
+      wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(lhs(range))), exprEnd(lhs(range))); });
+      t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::Plus)});
+    }
+    t.insert(t.end(), {rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+    return t;
+  }
+  // How far an index is from the right bound, whichever way the range runs: `(L>=R?i-R:R-i)`.
+  template <class F>
+  void wrealSpan(Rewriter& rw, std::vector<Rewriter::Tok>& t, uint32_t range, F&& index) {
+    auto bound = [&](uint32_t n) {
+      t.push_back(rw.punct(TK::LParen));
+      copyRange(rw, t, ast.firstToken(NodeId(n)), exprEnd(n));
+      t.push_back(rw.punct(TK::RParen));
+    };
+    auto at = [&] {
+      t.push_back(rw.punct(TK::LParen));
+      index();
+      t.push_back(rw.punct(TK::RParen));
+    };
+    t.push_back(rw.punct(TK::LParen));
+    bound(lhs(range)), t.push_back(rw.punct(TK::Ge)), bound(rhs(range)), t.push_back(rw.punct(TK::Question));
+    at(), t.push_back(rw.punct(TK::Minus)), bound(rhs(range)), t.push_back(rw.punct(TK::Colon));
+    bound(rhs(range)), t.push_back(rw.punct(TK::Minus)), at(), t.push_back(rw.punct(TK::RParen));
+  }
+  // `v[i]` of a vector of wreal: `v[(offset)*64+:64]`.
+  std::vector<Rewriter::Tok> wrealElement(Rewriter& rw, uint32_t index, uint32_t range) {
+    std::vector<Rewriter::Tok> t{rw.orig(mainTok(lhs(index))), rw.punct(TK::LBracket)};
+    wrealSpan(rw, t, range, [&] { copyRange(rw, t, ast.firstToken(NodeId(rhs(index))), exprEnd(rhs(index))); });
+    t.insert(t.end(), {rw.punct(TK::Star), rw.intLit(64), rw.punct(TK::PlusColon), rw.intLit(64), rw.punct(TK::RBracket)});
+    return t;
+  }
+  // A read of the bits of a real: `((^b)===1'bx?0.0:$bitstoreal(b))`.
+  std::vector<Rewriter::Tok> wrealValue(Rewriter& rw, const std::vector<Rewriter::Tok>& b) {
+    std::vector<Rewriter::Tok> t{rw.punct(TK::LParen), rw.punct(TK::LParen), rw.punct(TK::Caret)};
+    t.insert(t.end(), b.begin(), b.end());
+    t.insert(t.end(), {rw.punct(TK::RParen), rw.punct(TK::CaseEq), rw.tok(TK::IntLiteral, "1"), rw.tok(TK::BasedLiteral, "'bx"), rw.punct(TK::Question), rw.tok(TK::RealLiteral, "0.0"),
+                       rw.punct(TK::Colon), rw.tok(TK::SystemIdentifier, "$bitstoreal"), rw.punct(TK::LParen)});
+    t.insert(t.end(), b.begin(), b.end());
+    t.insert(t.end(), {rw.punct(TK::RParen), rw.punct(TK::RParen)});
+    return t;
+  }
+  // The connection of an expression to a real-valued port (LRM 3.7): a net or an element
+  // of one connects its bits, any other real expression is driven onto the port.
+  void wrealConnection(Rewriter& rw, ModuleInfo& m, uint32_t e) {
+    if (!e || kind(e) == NodeKind::EmptyArg) return;
+    if (kind(e) == NodeKind::Index && lhs(e) && kind(lhs(e)) == NodeKind::Ident)
+      if (DeclInfo* d = find(m, mainTok(lhs(e))); d && d->wrealRange) {
+        rw.replace(ast.firstToken(NodeId(e)), exprEnd(e), wrealElement(rw, e, d->wrealRange));
+        return;
+      }
+    if (kind(e) == NodeKind::Concat || (lvalueName(e) != kNone32 && [&] { DeclInfo* d = find(m, lvalueName(e)); return !d || d->kind == DeclInfo::Net; }())) return;
+    rw.insertBefore(ast.firstToken(NodeId(e)), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
+    rw.insertBefore(exprEnd(e) + 1, {rw.punct(TK::RParen)});
+  }
   // `input a; wreal a;`: the port declaration takes the 64 bits of the net.
   void wrealPortRange(Rewriter& rw, ModuleInfo& m, uint32_t pd) {
     bool any = false, all = true;
+    uint32_t range = 0;
     for (uint32_t ch : list(pd)) {
-      if (kind(ch) == NodeKind::Range) return;
+      if (kind(ch) == NodeKind::Range) range = ch;
       if (kind(ch) != NodeKind::Ident && kind(ch) != NodeKind::Declarator) continue;
       auto d = m.decls.find(text(mainTok(ch)));
       bool w = d != m.decls.end() && isWreal(d->second);
       any = any || w;
       all = all && w;
     }
-    if (!any || !all) return;
+    if (!any) return;
+    if (!all) {
+      report(DiagId::MixedUnsupported, pd).arg("one port declaration of `wreal` and other nets");
+      return;
+    }
     // `input wreal a`: the discipline goes (the net declaration says it), the range comes
     uint32_t at = mainTok(pd) + 1;
     for (uint32_t ch : list(pd))
       if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::Identifier) rw.drop(mainTok(ch), mainTok(ch));
-    rw.insertBefore(at, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+    if (range) replaceRange(rw, range);
+    else rw.insertBefore(at, wrealBits(rw, 0));
+  }
+  void replaceRange(Rewriter& rw, uint32_t range) {
+    uint32_t open = ast.firstToken(NodeId(range));
+    while (open > 0 && ts.kind(open) != TK::LBracket) --open;
+    std::vector<Rewriter::Tok> bits = wrealBits(rw, range);
+    rw.replace(open, matching(open), bits);
   }
   void buildDigital(Rewriter& rw) {
     for (uint32_t it : rootItems) {
@@ -2447,7 +2735,13 @@ struct Splitter {
         // real's bits ($realtobits on every continuous assignment to it, $bitstoreal on
         // every read; undriven, it reads 0.0).
         if (kind(u) == NodeKind::NetDecl && text(mainTok(u)) == "wreal" && !disciplines.count("wreal")) {
-          rw.replace(mainTok(u), mainTok(u), {rw.kw(TK::KwWire), rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+          std::vector<Rewriter::Tok> net{rw.kw(TK::KwWire)};
+          uint32_t range = 0;
+          for (uint32_t g : list(u))
+            if (kind(g) == NodeKind::Range) range = g;
+          if (!range) for (const Rewriter::Tok& t : wrealBits(rw, 0)) net.push_back(t);
+          rw.replace(mainTok(u), mainTok(u), net);
+          if (range) replaceRange(rw, range);
           for (uint32_t g : list(u))   // `wreal w = 2.5;`: a net declaration assignment of the real's bits
             if (kind(g) == NodeKind::Declarator && !list(g).empty() && kind(list(g).back()) != NodeKind::Range) {
               uint32_t v = list(g).back();
@@ -2480,8 +2774,30 @@ struct Splitter {
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }
       for (auto& [name, d] : m.decls)   // a wire joined to a wreal port carries the real's 64 bits too
-        if (d.mergedWreal && !rw.covered(d.tok))
-          rw.insertBefore(d.tok, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
+        if (d.mergedWreal && !rw.covered(d.tok)) {
+          if (const uint32_t r = d.wrealRange) replaceRange(rw, r);
+          else rw.insertBefore(d.tok, wrealBits(rw, 0));
+        }
+      for (const Item& it : items) {   // what an instance connects to a real-valued port
+        const uint32_t u = it.u;
+        auto child = kind(u) == NodeKind::Instance ? moduleIndex.find(text(mainTok(u))) : moduleIndex.end();
+        if (child == moduleIndex.end()) continue;
+        ModuleInfo& cm = modules[child->second];
+        std::vector<uint32_t> bodies;
+        if (const uint32_t r = rhs(u); r && kind(r) == NodeKind::InstanceBodies) bodies.assign(list(r).begin(), list(r).end());
+        else if (r) bodies.push_back(r);
+        for (uint32_t body : bodies) {
+          size_t pos = 0;
+          for (uint32_t conn : list(body)) {
+            if (kind(conn) == NodeKind::Range) continue;
+            const bool named = kind(conn) == NodeKind::PortConn;
+            const std::string port = named ? text(mainTok(conn)) : pos < cm.ports.size() ? cm.ports[pos] : std::string();
+            ++pos;
+            auto pd = cm.decls.find(port);
+            if (pd != cm.decls.end() && isWreal(pd->second)) wrealConnection(rw, m, unwrap(named ? lhs(conn) : conn));
+          }
+        }
+      }
       for (const Item& it : items) {
         const uint32_t u = it.u;
         const bool routine = isDigitalRoutine(u);
@@ -2497,6 +2813,14 @@ struct Splitter {
           uint32_t t = lvalueName(lhs(ca));
           DeclInfo* d = t == kNone32 ? nullptr : find(m, t);
           if (!d || !isWreal(*d)) continue;
+          const uint32_t range = d->wrealRange, to = lhs(ca), from = rhs(ca);
+          if (range && kind(to) == NodeKind::Ident) {   // all of it: from a vector of the same kind
+            DeclInfo* v = kind(from) == NodeKind::Ident ? find(m, mainTok(from)) : nullptr;
+            if (v && v->wrealRange) rw.replace(mainTok(from), mainTok(from), {rw.orig(mainTok(from))});
+            else report(DiagId::MixedRule, from).arg("a vector of real-valued nets (`wreal`) is assigned element by element, or from another one (LRM 3.7)");
+            continue;
+          }
+          if (range && kind(to) == NodeKind::Index && kind(lhs(to)) == NodeKind::Ident) rw.replace(ast.firstToken(NodeId(to)), exprEnd(to), wrealElement(rw, to, range));
           rw.insertBefore(ast.firstToken(NodeId(rhs(ca))), {rw.tok(TK::SystemIdentifier, "$realtobits"), rw.punct(TK::LParen)});
           rw.insertBefore(exprEnd(rhs(ca)) + 1, {rw.punct(TK::RParen)});
         }
@@ -2517,13 +2841,13 @@ struct Splitter {
           }
           if (kind(n) == NodeKind::Ident && !rw.covered(mainTok(n))) {
             DeclInfo* d = find(m, mainTok(n));
-            if (d && isWreal(*d)) {
-              Rewriter::Tok w = rw.orig(mainTok(n));
-              rw.replace(mainTok(n), mainTok(n),
-                         {rw.punct(TK::LParen), rw.punct(TK::LParen), rw.punct(TK::Caret), w, rw.punct(TK::RParen), rw.punct(TK::CaseEq), rw.tok(TK::IntLiteral, "1"),
-                          rw.tok(TK::BasedLiteral, "'bx"), rw.punct(TK::Question), rw.tok(TK::RealLiteral, "0.0"), rw.punct(TK::Colon), rw.tok(TK::SystemIdentifier, "$bitstoreal"),
-                          rw.punct(TK::LParen), w, rw.punct(TK::RParen), rw.punct(TK::RParen)});
-            }
+            if (d && d->wrealRange) report(DiagId::MixedRule, n).arg("`" + text(mainTok(n)) + "` is a vector of real-valued nets (`wreal`): an expression reads one element of it (LRM 3.7)");
+            else if (d && isWreal(*d)) rw.replace(mainTok(n), mainTok(n), wrealValue(rw, {rw.orig(mainTok(n))}));
+            return;
+          }
+          if (kind(n) == NodeKind::Index && lhs(n) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
+            DeclInfo* d = find(m, mainTok(lhs(n)));
+            if (d && d->wrealRange) rw.replace(ast.firstToken(NodeId(n)), exprEnd(n), wrealValue(rw, wrealElement(rw, n, d->wrealRange)));
             return;
           }
           if (auto p = probe.find(n); p != probe.end()) {
@@ -2591,6 +2915,14 @@ bool digitalContent(const Compilation& c) {
     // `wreal` is an identifier to the parser.
     if ((k == NodeKind::NetDecl || k == NodeKind::Modifier) && tokenText(c.tokens, c.sm, ast.mainToken(NodeId(i))) == "wreal") return true;
     if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) return true;
+    // `input signed [3:0] a;`, `output reg q;`, `output integer n;`; an automatic function, a task
+    if (k == NodeKind::PortDecl)
+      for (uint32_t ch : ast.list(NodeId(i)))
+        if (ast.kind(NodeId(ch)) == NodeKind::Modifier && isKeyword(c.tokens.kind(ast.mainToken(NodeId(ch))))) return true;
+    if (k == NodeKind::TaskDecl) return true;
+    if (k == NodeKind::FunctionDecl)
+      for (uint32_t ch : ast.list(NodeId(i)))
+        if (ast.kind(NodeId(ch)) == NodeKind::Modifier && c.tokens.kind(ast.mainToken(NodeId(ch))) == TK::KwAutomatic) return true;
     if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) return true;
   }
   return false;
@@ -2618,7 +2950,7 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
                   o.dump == "llvm-opt" || o.dump == "consts" || o.dump == "items";
   // An executable runs what `--run` runs: always split (backend-digital hook); so does a
   // library built as the testbench sees the source (--testbench-device, backend-lib hook).
-  if (!compiled || o.run || o.emit == EmitKind::Executable || (o.emit == EmitKind::SharedLib && o.codegen.testbenchDevice)) return true;
+  if (!compiled || o.run || o.emit == EmitKind::Executable || ((o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib || o.emit == EmitKind::Osdi) && o.codegen.testbenchDevice)) return true;
   Options po = o;
   po.dump.clear();
   po.emit = EmitKind::None;
@@ -2700,6 +3032,7 @@ void split(Compilation& c) {
   if (c.diags.hasErrors()) return;
   for (const ModuleInfo& m : s.modules)
     if (m.relevantA) md->analogModules = true;
+  c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = std::move(analog);
   c.ast = Ast();
   reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
@@ -2709,14 +3042,14 @@ void split(Compilation& c) {
 bool digitalOnly(Compilation& c) {
   if (!c.mixed || c.mixed->analogModules || c.diags.hasErrors()) return false;
   // An executable runs the digital half alone (src/backend/digital_exe.cpp, backend-digital hook).
-  if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable && c.options.emit != EmitKind::SharedLib)
+  if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable && c.options.emit != EmitKind::SharedLib && c.options.emit != EmitKind::StaticLib)
     c.diags.report(DiagId::Unimplemented).arg("compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
   return true;
 }
 
 bool digitalHalfDropped(const Compilation& c, std::string& why) {
   if (!c.mixed || !c.mixed->digitalBehaviour) return false;
-  if (c.options.emit == EmitKind::Executable || c.options.emit == EmitKind::SharedLib) return false;   // compiled by src/backend/digital_exe.cpp (backend-digital, backend-lib hooks)
+  if (c.options.emit == EmitKind::Executable || c.options.emit == EmitKind::SharedLib || c.options.emit == EmitKind::StaticLib) return false;   // compiled by src/backend/digital_exe.cpp (backend-digital, backend-lib hooks)
   why = "the digital half of a mixed-signal design (it runs with --run)";
   return true;
 }

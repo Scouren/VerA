@@ -74,7 +74,7 @@ template <class A, class Fn> void fields(A&, elab::PortInfo& p, Fn&& f) { F(p.na
 template <class A, class Fn> void fields(A&, elab::PortBinding& p, Fn&& f) { F(p.port, p.actual); }
 template <class A, class Fn>
 void fields(A&, elab::Param& p, Fn&& f) {
-  F(p.name, p.scope, p.isLocal, p.isReal, p.isSigned, p.isString, p.hasRange, p.typed, p.resolved, p.specparam, p.range, p.value, p.real);
+  F(p.name, p.scope, p.isLocal, p.isReal, p.isSigned, p.isString, p.stringType, p.hasRange, p.typed, p.resolved, p.specparam, p.range, p.value, p.real);
   F(p.node, p.group, p.valueNode, p.valueScope, p.source);
 }
 template <class A, class Fn> void fields(A&, elab::Entity& e, Fn&& f) { F(e.kind, e.id); }
@@ -151,7 +151,7 @@ template <class A, class Fn> void fields(A&, Watch& w, Fn&& f) { F(w.kind, w.id,
 template <class A, class Fn> void fields(A&, Plan::Unit& u, Fn&& f) { F(u.id, u.proc); }
 template <class A, class Fn> void fields(A&, Plan::Batch& b, Fn&& f) { F(b.first, b.count, b.constant, b.alone); }
 template <class A, class Fn> void fields(A&, Plan::Fan& x, Fn&& f) { F(x.unit, x.mask); }
-template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches); }
+template <class A, class Fn> void fields(A&, Plan::Group& g, Fn&& f) { F(g.batches, g.derived); }
 template <class A, class Fn> void fields(A&, Plan::Sense& s, Fn&& f) { F(s.target, s.edge); }
 template <class A, class Fn> void fields(A&, Plan::Clock::Step& s, Fn&& f) { F(s.delay, s.value); }
 template <class A, class Fn> void fields(A&, Plan::Clock& c, Fn&& f) { F(c.code, c.head, c.obj, c.scope, c.counted, c.steps); }
@@ -162,7 +162,7 @@ void fields(A&, Plan& p, Fn&& f) {
 }
 template <class A, class Fn> void fields(A&, DiagSite& d, Fn&& f) { F(d.file, d.offset, d.error, d.warning, d.noProgress); }
 template <class A, class Fn> void fields(A&, CompiledDiag& d, Fn&& f) { F(d.file, d.offset, d.seq, d.severity, d.text); }
-template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.cell, l.sig, l.plane, l.first, l.last, l.select, l.sameTime, l.elem, l.atEvent); }
+template <class A, class Fn> void fields(A&, MixedLinks::Link& l, Fn&& f) { F(l.cell, l.sig, l.plane, l.first, l.last, l.select, l.sameTime, l.elem, l.text, l.length, l.atEvent); }
 template <class A, class Fn> void fields(A&, MixedLinks& m, Fn&& f) { F(m.inputs, m.flags, m.outputs, m.probes, m.events, m.latched); }
 #undef F
 

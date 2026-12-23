@@ -38,11 +38,12 @@ bool isDigitalSystf(std::string_view name);
 struct AnalogSiteArg {
   std::string text;       // as written
   int32_t type = 0;       // its VPI object type (vpiRealVar, vpiIntegerVar, vpiConstant, vpiOperation, ...)
-  bool integer = false;
+  bool integer = false, string = false;
   bool omitted = false;
   std::string var;        // a variable argument: its name
   bool constant = false;  // its value is known when the design is built (a literal, a parameter's default)
   double value = 0.0;
+  std::string constText;  // ... of a string
 };
 struct AnalogSite {
   uint32_t systf = 0;
@@ -59,7 +60,13 @@ const AnalogSite& analogSite(uint32_t site);
 // `outs` (1 + args.size(): [0] the returned value, [k] argument k as the application put
 // it, else as it came in) and `partials` ((1 + n) x n, row-major: d outs[i] / d args[j];
 // an argument nobody put has d outs[k] / d args[k] = 1).
-void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs, std::vector<double>& partials);
+// The value of a string argument is the machine's number for its text: `strings` converts.
+struct StringValues {
+  virtual ~StringValues() = default;
+  virtual std::string text(double value) = 0;
+  virtual double value(const std::string& text) = 0;
+};
+void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs, std::vector<double>& partials, StringValues* strings = nullptr);
 
 // compiletf of every site (before cbEndOfCompile).
 void compileAnalogSites();

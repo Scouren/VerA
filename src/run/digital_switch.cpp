@@ -59,7 +59,7 @@ void Sim::bindSwitch(uint32_t scope, uint32_t node, TK kw) {
     if (lvals[la].obj == kNone32 || lvals[lb].obj == kNone32) continue;
     uint32_t ctl = kNone32;
     if (enable) {
-      uint32_t e = bindSelf(scope, terms[2], false);
+      uint32_t e = noString(bindSelf(scope, terms[2], false), "as a number");
       if (exprs[e].isReal()) {
         err(DiagId::DigRealOperand, terms[2]).arg(kwText).label("a switch terminal cannot be a real");
         continue;

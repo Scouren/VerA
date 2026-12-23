@@ -12,7 +12,9 @@
 //     `always @*` blocks that are functions of what they read): units in dependency order
 //     with a dirty bit each. A change marks the units that read the changed bits; one event
 //     evaluates the marked units in that order, each at most once unless there is a loop
-//     (units that lead to a variable somebody waits for: an event each, Plan::queuedUnits);
+//     (units that lead to a variable somebody waits for: an event each, Plan::queuedUnits;
+//     not when groups alone wait: they take the edges of the settled logic, and a group whose
+//     clock the plan itself makes runs after the sweep that is pending then);
 //   * an *exact* process is any other `always @(...)` whose body cannot suspend: an event of
 //     its own, in the order the thread would have had, but no thread and no waiter.
 //
@@ -74,6 +76,7 @@ struct Plan {
   // ---- groups and exact processes ----
   struct Group {
     std::vector<Batch> batches;      // of `members`
+    bool derived = false;            // the plan's own processes or logic make a clock of it: it runs when the logic has settled
   };
   std::vector<Group> groups;
   std::vector<uint32_t> members;     // processes, by group and batch
@@ -102,7 +105,7 @@ struct Plan {
   enum class Mode : uint8_t { Thread, Group, Sweep, Exact };
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
-  std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt)
+  std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
 };
 

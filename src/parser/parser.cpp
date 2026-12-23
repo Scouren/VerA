@@ -465,6 +465,8 @@ uint32_t Parser::parseModuleItemNoAttrs() {
       requireLang(NodeKind::AnalogBlock, t, "an `analog` block");
       if (at(TK::KwFunction)) return parseFunction(t);   // analog function (LRM 4.7.1)
       if (at(TK::KwInitial)) advance();   // `analog initial` (LRM 5.2.1): the token after the main token says so
+      if (at(TK::Semi))   // A.6.2: analog_statement, not analog_statement_or_null
+        error(DiagId::ParseExpectedStatement, pos_).arg(describe(pos_)).label("an `analog` construct needs a statement, not a null statement (LRM A.6.2)");
       return addNode(NodeKind::AnalogBlock, t, parseStatement());
     }
     case TK::KwAssign:
@@ -563,7 +565,7 @@ uint32_t Parser::parseBranchDecl() {
       advance();
       return addNode(NodeKind::PortBranch, name);
     }
-    if (at(TK::Identifier) && peek(1) == TK::LBracket) return parsePostfix(addNode(NodeKind::Ident, advance()));
+    if (at(TK::Identifier) && (peek(1) == TK::LBracket || peek(1) == TK::Dot)) return parsePostfix(addNode(NodeKind::Ident, advance()));   // `u1.n`: a net of an instance (A.2.1.3)
     return identNode();
   };
   uint32_t first = pos_;
@@ -608,7 +610,7 @@ uint32_t Parser::parseDisciplineNetDecl() {
   requireLang(NodeKind::NetDecl, t, "a net declaration with a discipline");
   size_t m = mark();
   bool ok = true;
-  if (k_[t] == TK::KwGround && at(TK::Identifier) && peek(1) == TK::Identifier) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
+  if (k_[t] == TK::KwGround && at(TK::Identifier) && (peek(1) == TK::Identifier || (peek(1) == TK::LBracket && matching(pos_ + 1) + 1 < n_ && k_[matching(pos_ + 1) + 1] == TK::Identifier))) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
   if (at(TK::LBracket)) push(parseRange());   // a vector net: electrical [3:0] b;
   do {
     // `electrical $root.top.inst.net;`: an out-of-context name anchored at the root (A.9.3).
@@ -780,11 +782,11 @@ static void reservedVariables(const TokenStream& ts, const SourceManager& sm, Di
       if (ast.kind(NodeId(c)) != NodeKind::Ident && ast.kind(NodeId(c)) != NodeKind::Declarator) continue;
       uint32_t tok = ast.mainToken(NodeId(c));
       std::string_view name = tokenText(ts, sm, tok);
-      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || !TokenValues::nameInfo(name).reserved) continue;
+      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || (!TokenValues::nameInfo(name).reserved && name != "net_resolution")) continue;
       int keywordSet = 1;   // the Verilog-AMS words are names in a `begin_keywords region of an IEEE 1364 set (LRM 10.6)
       for (const TokenStream::Mark& mk : ts.marks)
         if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-      if (keywordSet) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
+      if (inKeywordSet(name, TokenValues::nameInfo(name).reserved, keywordSet)) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
     }
   }
 }

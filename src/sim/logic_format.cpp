@@ -445,7 +445,8 @@ void formatLogic(std::span<const LogicArg> args, const LogicFormatContext& ctx, 
   size_t i = 0;
   while (i < args.size()) {
     const LogicArg& a = args[i++];
-    if (a.kind == LogicArg::Literal) f.run(a.text, args, i);
+    if (a.kind == LogicArg::Literal && a.verbatim) out += a.text;
+    else if (a.kind == LogicArg::Literal) f.run(a.text, args, i);
     else f.plain(a);
   }
 }

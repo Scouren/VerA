@@ -1488,10 +1488,10 @@ lanes, and the bench reads its result at the end. With a bench that reads an out
 cycle vamsc is 7.6 (CPU), 4.5 (LFSRs) and 16 times (gates) faster. Verilator ran with a C++ driver,
 `-O3 -march=native` (`-O1` for the gates, whose C++ did not compile in 50 minutes at `-O3`).
 
-**Designs without equal parts are the weak spot.** On this tree a hand-written RV32I system
-runs at 16.0 M cycles/s against Verilator's 8.1 when read at the end, but at 2.8 M (0.34x) when an output is
-read every cycle, and generated designs of 60 and 250 different blocks reach only 0.04x and 0.02x of
-Verilator. The branch `digital-speed` compiles such a component as a program of its own.
+**Designs without equal parts** are compiled as a program of their own (`src/backend/digital_flow.cpp`): a hand-written
+RV32I system runs at 27 M cycles/s against Verilator's 8.0 when read at the end, but at 3.9 M against 7.8
+when an output is read every cycle, where **Verilator is still faster**. A generated design of 60 different blocks
+runs at 2.7 M against 1.8, one of 250 (15,000 lines) at 0.33 M against 0.31.
 
 Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 
@@ -2076,8 +2076,8 @@ Toolchains: see [Build](#build).
 Stated first, because everything else is read in their light:
 
 * **Few external tools have checked any output.** Verilator 5.054 prints the same checksums
-  as compiled Verilog on the benchmark designs. ngspice never loaded an OSDI library or a contract library, Yosys
-  never read the RTLIL, no GPU ran a kernel ([Outputs](#outputs-what-each-does-and-does-not-do)).
+  as compiled Verilog on the benchmark designs. ngspice 47 runs a diode compiled by vamsc in dc, ac, transient and
+  noise analyses with openvaf-r's results to six digits. No GPU ran a kernel ([Outputs](#outputs-what-each-does-and-does-not-do)).
 * **`runtime/osdi_0_4.h` is a transcription** with 34 `UNCONFIRMED` values, some of which
   the library depends on (the meaning of `CALC_OP`, the limit table's layout).
 * **OSDI cannot carry everything a testbench asks** (event location, `$final_step`,

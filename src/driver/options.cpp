@@ -44,7 +44,7 @@ std::string usageText() {
       "  -L <library>, --liblist=<library>   search this library next when no configuration binds (13.7.1; repeatable)\n"
       "  -v <file>, -y <dir>    a library file of a Verilog design; a directory with a file `<module>.v` a module\n"
       "                         (+libext+.v+.vg: these extensions). Only what the sources do not define comes from there\n"
-      "  --std=<standard>       1364-1995, 1364-2001, 1364-2005 or VAMS-2023 (default): the default keyword set\n"
+      "  --std=<standard>       1364-1995, 1364-2001, 1364-2005, VAMS-2.3, VAMS-2.4 or VAMS-2023 (default): the default keyword set\n"
       "                         (IEEE 1364-2005 19.11) and the rules a design is checked against\n"
       "  --vpi=<lib.so>         with --run: load a VPI application (vlog_startup_routines; repeatable)\n"
       "  --vpi-testbench=<file> with --run of an analog design: take the testbench (` *! ` lines) from this\n"
@@ -79,6 +79,8 @@ std::string usageText() {
       "  --small-signal         also generate eval_small_signal (an ac analysis with every operator's frequency\n"
       "                         response; vams_contract.small_signal); automatic for a testbench with an ac analysis\n"
       "  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)\n"
+      "  --domain-errors        --emit=shared|lib: the models report a function outside its domain and `x % 0`\n"
+      "                         to a host that asks (VAMS_HOST_DOMAIN_ERRORS), at some cost in speed\n"
       "  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural\n"
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
       "  --osdi-version=<v>     0.4 (default: ngspice 44 and later, VACASK), 0.3 (ngspice 43, SPICE OPUS) or 0.5\n"
@@ -102,7 +104,8 @@ std::string usageText() {
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
-      "  --strict-lrm           constructs the LRM forbids but every tool accepts are errors (-Werror=lrm)\n"
+      "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
+      "                         contribution-net, portability and lrm (a -W<g> or -Wno-<g> after it undoes it for one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
@@ -186,12 +189,13 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
-    else if (a == "--strict-lrm") o.diag.errorGroups.emplace_back("lrm");
+    else if (a == "--strict-lrm") o.diag.errorGroups.insert(o.diag.errorGroups.end(), std::begin(kLrmRuleGroups), std::end(kLrmRuleGroups));
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
       std::string group = a.substr(isError ? 8 : isNo ? 5 : 2);
       if (!warningGroupExists(group)) return std::unexpected("unknown warning group `" + group + "` (known groups: " + warningGroups() + ")");
       if (isError) o.diag.errorGroups.push_back(group);
+      else std::erase(o.diag.errorGroups, group);   // after --strict-lrm: a warning again
       if (isNo) o.diag.disabledGroups.push_back(group);
     } else if (value("-x", "--language", v)) {
       if (!languageFromName(v, o.language)) return std::unexpected("unknown language `" + v + "` (expected verilog, verilog-a or verilog-ams)");
@@ -220,8 +224,8 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       }
     }
     else if (value(nullptr, "--std", v)) {
-      if (v != "1364-1995" && v != "1364-2001" && v != "1364-2001-noconfig" && v != "1364-2005" && v != "VAMS-2023")
-        return std::unexpected("unknown standard `" + v + "` (expected 1364-1995, 1364-2001, 1364-2005 or VAMS-2023)");
+      if (v != "1364-1995" && v != "1364-2001" && v != "1364-2001-noconfig" && v != "1364-2005" && v != "VAMS-2.3" && v != "VAMS-2.4" && v != "VAMS-2023")
+        return std::unexpected("unknown standard `" + v + "` (expected 1364-1995, 1364-2001, 1364-2005, VAMS-2.3, VAMS-2.4 or VAMS-2023)");
       o.std = v;
     } else if (value(nullptr, "--vpi", v)) o.vpi.push_back(v);
     else if (value(nullptr, "--vpi-testbench", v)) o.vpiTestbench = v;
@@ -244,6 +248,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--small-signal") o.codegen.smallSignal = true;
     else if (a == "--testbench-device") o.codegen.testbenchDevice = true;
     else if (a == "--cycle-model") o.codegen.cycleModel = true;
+    else if (a == "--domain-errors") o.codegen.domainErrors = true;
     else if (a == "--skip-systasks") o.codegen.skipSysTasks = true;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;

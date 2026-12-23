@@ -223,22 +223,60 @@ uint32_t Elaborator::fixWidth(uint32_t id, uint32_t width, bool isSigned) {
 }
 
 uint32_t Elaborator::bindExpr(uint32_t scope, uint32_t node, uint32_t ctxWidth, bool constant) {
-  uint32_t e = bindSelf(scope, node, constant);
+  uint32_t e = noString(bindSelf(scope, node, constant), "as a number");
   if (exprs[e].isReal()) return e;
   return fixWidth(e, std::max(ctxWidth, exprs[e].width), exprs[e].isSigned());
 }
 
 // The right-hand side of an assignment: its context is the wider of the two sides (5.4.1),
 // its sign comes from the right-hand side alone (5.5.1).
-uint32_t Elaborator::bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal) {
+uint32_t Elaborator::bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal, bool lhsString) {
   uint32_t e = bindSelf(scope, node, constantContext);
+  if (lhsString) return toStringExpr(e);
+  e = noString(e, "where a variable, net or argument of another type takes the value");
   if (lhsReal) return toRealExpr(e);
   if (exprs[e].isReal()) return toVecExpr(e, lhsWidth, true);
   return fixWidth(e, std::max(lhsWidth, exprs[e].width), exprs[e].isSigned());
 }
 
+bool Elaborator::isStringLike(uint32_t expr) const {
+  const Expr& e = exprs[expr];
+  if (e.flags & EF_StrId) return true;
+  if (e.op == EOp::Const) return (e.flags & EF_String) != 0;   // (an errorExpr is none)
+  if (e.op == EOp::Repl) return isStringLike(e.b);
+  if (e.op != EOp::Concat) return false;
+  for (uint32_t i = 0; i < extra[e.a]; ++i)
+    if (!isStringLike(extra[e.a + 1 + i])) return false;
+  return true;
+}
+uint32_t Elaborator::stringCall(Sys f, const std::vector<uint32_t>& args, uint32_t node) {
+  Expr e;
+  e.op = EOp::SysCall;
+  e.a = static_cast<uint32_t>(f);
+  e.b = addExtra(args);
+  e.c = e.node = node;
+  e.width = 32;
+  e.flags = static_cast<uint8_t>(f == Sys::StrCmp ? EF_Signed : EF_StrId);
+  return addExpr(e);
+}
+uint32_t Elaborator::toStringExpr(uint32_t expr) {
+  if (isString(expr)) return expr;
+  uint32_t node = exprs[expr].node;
+  if (!isStringLike(expr)) {
+    err(DiagId::SemaTypeMismatch, node).arg("a string or a string literal").arg(exprs[expr].isReal() ? "a real" : "an integral value").label("(LRM 3.3)");
+    return errorExpr(node);
+  }
+  return stringCall(Sys::StrOf, {finish(expr)}, node);
+}
+uint32_t Elaborator::noString(uint32_t expr, const char* where) {
+  if (!isString(expr)) return expr;
+  uint32_t node = exprs[expr].node;
+  err(DiagId::SemaTypeMismatch, node).arg("a number").arg("a string").label(std::string("a string cannot be used ") + where + " (LRM 3.3)");
+  return errorExpr(node);
+}
+
 uint32_t Elaborator::bindCondition(uint32_t scope, uint32_t node) {
-  uint32_t e = bindSelf(scope, node, constantContext);
+  uint32_t e = noString(bindSelf(scope, node, constantContext), "as a condition");
   return exprs[e].isReal() ? e : finish(e);
 }
 
@@ -406,7 +444,8 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       Expr e;
       e.node = node;
       e.width = o.kind == ObjKind::Event ? 32 : o.width;
-      e.flags = static_cast<uint8_t>((o.isSigned ? EF_Signed : 0) | (o.kind == ObjKind::Real ? (EF_Real | EF_Signed) : 0) | EF_Lvalue);
+      e.flags = static_cast<uint8_t>((o.isSigned ? EF_Signed : 0) | (o.kind == ObjKind::Real ? (EF_Real | EF_Signed) : 0) | EF_Lvalue |
+                                     (o.kind == ObjKind::Var && o.var == VarType::String ? EF_StrId : 0));
       size_t dims = o.dims.size();
       if (dims == 0) {
         e.op = EOp::Read;
@@ -434,6 +473,10 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
         e.b = addExtra(idx);
       }
       uint32_t baseExpr = addExpr(e);
+      if ((e.flags & EF_StrId) && (nIdx > dims || rangeNode)) {
+        err(DiagId::DigBadSelect, node).arg(nameText).arg("a string has no bits to select (Verilog-AMS 3.3)");
+        return errorExpr(node);
+      }
       bool hasRange = o.hasRange || (o.kind == ObjKind::Var && o.var != VarType::Reg);
       return selectOf(scope, baseExpr, o.range, hasRange, comps, used + dims, rangeNode, node, nameText, false);
     }
@@ -453,6 +496,7 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));
       if (paramConstsOut) paramConstsOut->emplace_back(c, ent.id);
+      if (p.stringType && !constant && comps.size() == used && !rangeNode) return toStringExpr(c);
       Dim range = p.hasRange ? p.range : Dim{static_cast<int64_t>(p.value.width()) - 1, 0};
       return selectOf(scope, c, range, true, comps, used, rangeNode, node, nameText, constant);
     }
@@ -657,7 +701,7 @@ uint32_t Elaborator::bindSysCall(uint32_t scope, uint32_t node, bool constant, s
         bound.push_back(addExpr(ex));
         continue;
       }
-      uint32_t x = bindSelf(scope, a, false);
+      uint32_t x = noString(bindSelf(scope, a, false), "as an argument of a VPI application's function");
       bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
     }
     sysTaskArgs = savedArgs;
@@ -849,7 +893,7 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
     case NodeKind::Unary: {
       uint32_t opTok = ast.mainToken(NodeId(node));
       TK op = tokKind(opTok);
-      uint32_t a = bindSelf(scope, ast.lhs(NodeId(node)), constant);
+      uint32_t a = noString(bindSelf(scope, ast.lhs(NodeId(node)), constant), "as an operand of this operator");
       Expr e;
       e.node = node;
       bool real = exprs[a].isReal();
@@ -889,10 +933,21 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       uint32_t opTok = ast.mainToken(NodeId(node));
       EOp op = binaryOp(tokKind(opTok));
       uint32_t a = bindSelf(scope, ast.lhs(NodeId(node)), constant), b = bindSelf(scope, ast.rhs(NodeId(node)), constant);
-      bool ra = exprs[a].isReal(), rb = exprs[b].isReal(), real = ra || rb;
       Expr e;
       e.op = op;
       e.node = node;
+      if (isString(a) || isString(b)) {
+        if (op == EOp::Eq || op == EOp::Ne || op == EOp::Lt || op == EOp::Le || op == EOp::Gt || op == EOp::Ge) {   // Table 3-3
+          e.a = stringCall(Sys::StrCmp, {toStringExpr(a), toStringExpr(b)}, node);
+          e.b = addConst(LogicVec(32, 0), true, node);
+          e.c = 1;
+          e.width = 1;
+          return addExpr(e);
+        }
+        noString(isString(a) ? a : b, "as an operand of this operator");
+        return errorExpr(node);
+      }
+      bool ra = exprs[a].isReal(), rb = exprs[b].isReal(), real = ra || rb;
       switch (op) {
         case EOp::Add:
         case EOp::Sub:
@@ -973,14 +1028,19 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       }
     }
     case NodeKind::Ternary: {
-      uint32_t c = bindSelf(scope, ast.lhs(NodeId(node)), constant);
+      uint32_t c = noString(bindSelf(scope, ast.lhs(NodeId(node)), constant), "as a condition");
       uint32_t pair = ast.rhs(NodeId(node));
       uint32_t t = bindSelf(scope, ast.extra[pair], constant), f = bindSelf(scope, ast.extra[pair + 1], constant);
       Expr e;
       e.op = EOp::Cond;
       e.node = node;
       e.a = exprs[c].isReal() ? c : finish(c);
-      if (exprs[t].isReal() || exprs[f].isReal()) {
+      if (isString(t) || isString(f)) {
+        e.b = toStringExpr(t);
+        e.c = toStringExpr(f);
+        e.flags = EF_StrId;
+        e.width = 32;
+      } else if (exprs[t].isReal() || exprs[f].isReal()) {
         e.b = toRealExpr(t);
         e.c = toRealExpr(f);
         e.flags = EF_Real | EF_Signed;
@@ -994,11 +1054,19 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       return addExpr(e);
     }
     case NodeKind::Concat: {
-      std::vector<uint32_t> parts;
+      std::vector<uint32_t> parts, bound;
       uint64_t width = 0;
       for (uint32_t p : ast.list(NodeId(node))) {
         replicationInConcat = kind(p) == NodeKind::Replicate;
-        uint32_t x = bindSelf(scope, p, constant);
+        bound.push_back(bindSelf(scope, p, constant));
+      }
+      if (std::ranges::any_of(bound, [&](uint32_t x) { return isString(x); })) {   // Table 3-3
+        for (uint32_t& x : bound) x = toStringExpr(x);
+        return stringCall(Sys::StrCat, bound, node);
+      }
+      size_t at = 0;
+      for (uint32_t p : ast.list(NodeId(node))) {
+        uint32_t x = bound[at++];
         if (exprs[x].isReal()) {
           err(DiagId::DigRealOperand, p).arg("{ }").label("a concatenation cannot have a real operand (IEEE 1364-2005 5.1.3)");
           return errorExpr(node);
@@ -1027,6 +1095,18 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
       replicationInConcat = false;
       Value count;
       bool countSigned = false;
+      if (elabOptions.analogMath && !constant) {   // Verilog-AMS Table 3-3: a string repeated, or a literal a number of times that is no constant
+        uint32_t one = bindSelf(scope, ast.rhs(NodeId(node)), false);
+        Value ignored;
+        if (isString(one) || (isStringLike(one) && !constValue(scope, ast.lhs(NodeId(node)), ignored, true))) {
+          uint32_t times = bindExpr(scope, ast.lhs(NodeId(node)), 0, false);
+          if (exprs[times].isReal()) {
+            err(DiagId::DigBadConcat, ast.lhs(NodeId(node))).arg("a replication count is an integer (Verilog-AMS 3.3)");
+            return errorExpr(node);
+          }
+          return stringCall(Sys::StrRep, {times, toStringExpr(one)}, node);
+        }
+      }
       if (!constValue(scope, ast.lhs(NodeId(node)), count, false, &countSigned)) return errorExpr(node);
       uint64_t n = 0;
       if (count.isReal || count.v.hasUnknown()) {

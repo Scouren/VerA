@@ -113,6 +113,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiPortBit                   45
 #define vpiPrimTerm                  46
 #define vpiRealVar                   47
+#define vpiStringVar                616   /* a variable of type string (Verilog-AMS 3.3); the number is IEEE 1800's, the LRM gives none */
 #define vpiReg                       48
 #define vpiRegBit                    49
 #define vpiRelease                   50
@@ -553,6 +554,11 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiContrib                   734   /* 11.6.20 a contribution */
 #define vpiDirect                    735   /* bool: `<+` rather than an indirect contribution */
 #define vpiAccessFunc                736   /* 11.6.19 */
+#define vpiSource                    737   /* 11.6.7 bool: something contributes to the quantity */
+#define vpiEquationTarget            738   /* 11.6.7 bool: the target of an indirect contribution */
+#define vpiDomain                    739   /* 11.6.8, 11.6.10 int: one of the next two */
+#define vpiContinuous                747
+#define vpiDiscrete                  748
 #define vpiDerivative                730   /* vpi_handle_multi(vpiDerivative, ...) (12.22.1) */
 #define vpiAnalogSysTask             740   /* s_vpi_analog_systf_data.type (12.32) */
 #define vpiSysAnalogTask             740

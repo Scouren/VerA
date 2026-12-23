@@ -7,6 +7,5 @@ m.root = 17.5
 m.flag = 1
 m.cap = 1e-11  in [0:inf)
 m.tau = 4.7e-08
-m.neg = -inf
 m.mask = 9
 m.name = "model"

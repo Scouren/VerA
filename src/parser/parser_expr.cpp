@@ -264,7 +264,10 @@ uint32_t Parser::parsePrimary() {
     case TK::RealLiteral:
     case TK::BasedLiteral: return parseNumber();
     case TK::StringLiteral: return addNode(NodeKind::StringLit, advance());
-    case TK::KwInf: return addNode(NodeKind::InfLit, advance());
+    case TK::KwInf:
+      if (!inValueRange_)   // A.2.5: `inf` is a value_range_expression, no constant_primary
+        error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("`inf` is written in the range of a parameter only (LRM 3.4.2, A.2.5)");
+      return addNode(NodeKind::InfLit, advance());
     case TK::Identifier: return parsePostfix(addNode(NodeKind::Ident, advance()));
     case TK::Dot:   // `.gm` in a paramset statement: an output variable of the module (LRM 6.4.1); the Ident's token follows the dot
       if (inParamset_ && peek(1) == TK::Identifier) {

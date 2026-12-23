@@ -80,7 +80,7 @@ void mixedLinks(const dig::Sim& sim, const MixedDesign& md, const std::vector<st
       const int64_t sign = down ? 1 : -1;
       l.first = o.range.right + sign * l.first, l.last = o.range.right + sign * l.last;
       l.offsets = 0;
-    } else if (!l.select && l.plane < 3 && o.width > 32 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
+    } else if (!l.select && l.plane < 3 && o.width > 31 && (o.kind == elab::ObjKind::Net || (o.kind == elab::ObjKind::Var && o.var == elab::VarType::Reg)) && !wreal[l.sig] && reported.insert(h).second) {
       diags.report(DiagId::MixedRule, DiagSpan::token(o.declTok)).arg("the analog context reads `" + name + "`, a discrete bit grouping of " + std::to_string(o.width) + " bits, wider than 31 bits (LRM 7.3.2)");
     }
   }
@@ -131,6 +131,8 @@ class Cells final : public AnalogCells {
   explicit Cells(AmirMachine& m) : m_(m) {}
   std::span<double> accepted() override { return m_.acceptedMemory(); }
   std::span<const double> evaluated() override { return m_.evaluatedMemory(); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override { return std::string(m_.stringValue(accepted ? m_.acceptedMemory()[l.cell] : m_.evaluatedMemory()[l.cell])); }
+  void setText(const MixedLinks::Link& l, std::string_view text) override { m_.acceptedMemory()[l.cell] = m_.stringHandle(text); }
 
  private:
   AmirMachine& m_;
@@ -150,6 +152,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     return static_cast<uint32_t>(sigs.size() - 1);
   };
   const AmirModule& am = c.amir.modules[top];
+  uint32_t length = am.memoryCells();   // compiled code: the lengths of the strings follow the memory cells (cfg_kernel.cpp, stringCellOf)
   for (const AmirModule::MemoryVar& mv : am.memory) {
     std::string full(c.strings.str(mv.name));
     size_t dot = full.rfind('.');
@@ -158,22 +161,29 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     std::string path = rel.empty() ? topName : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
+    if ((l.text = mv.type == Type::String)) l.length = length, length += mv.count;
     if ((l.atEvent = base.ends_with("$1b"))) base.resize(base.size() - 3);   // read by the statement of an explicit D2A event
     if (c.mixed->latched.contains(base))
       for (uint32_t j = 0; j < mv.count; ++j) links.latched.push_back(mv.first + j);
     if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
-      links.inputs.push_back(l);
-    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod31`: 31 bits from offset 31; `$mxob...`: their x and z bits
+      for (uint32_t j = 0; j < mv.count; ++j) {   // an array: per element, from the left bound
+        l.cell = mv.first + j, l.elem = j;
+        links.inputs.push_back(l);
+      }
+    } else if (size_t so = base.find("$mxo"); so != std::string::npos && so > 0) {   // `$mxod[k]`: 31 bits from offset 31*k; `$mxobd`: their x and z bits
       const std::string_view at = std::string_view(base).substr(so + 4);
       l.plane = at.starts_with('b') ? 2 : 0;
       l.offsets = at.substr(l.plane ? 1 : 0).starts_with('d') ? 1 : -1;
       l.select = true;
       l.sig = sig(path, base.substr(0, so));
-      l.last = std::strtoll(at.data() + (l.plane ? 2 : 1), nullptr, 10);
-      l.first = l.last + 30;
-      links.inputs.push_back(l);
+      for (uint32_t j = 0; j < mv.count; ++j) {
+        l.cell = mv.first + j;
+        l.last = 31 * static_cast<int64_t>(j);
+        l.first = l.last + 30;
+        links.inputs.push_back(l);
+      }
     } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
       std::string range = base.substr(sp + 4);   // `7_4`, or a plane of these bits: `a7_4`, `b7_4`
       if (range.starts_with('a') || range.starts_with('b')) {
@@ -185,7 +195,10 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base.substr(0, sp));
       l.first = std::strtoll(range.c_str(), nullptr, 10);
       l.last = us == std::string::npos ? l.first : std::strtoll(range.c_str() + us + 1, nullptr, 10);
-      links.inputs.push_back(l);
+      for (uint32_t j = 0; j < mv.count; ++j) {
+        l.cell = mv.first + j, l.elem = j;
+        links.inputs.push_back(l);
+      }
     } else if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       if (mv.count > 1) {   // a discrete array an analog block indexes: cell j reads element j from the left bound
@@ -194,6 +207,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
           l.cell = mv.first + j;
           l.elem = j;
           links.inputs.push_back(l);
+          ++l.length;
         }
       } else {
         links.inputs.push_back(l);
@@ -221,7 +235,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       l.sig = sig(path, base);
       for (uint32_t j = 1; j < mv.count; ++j) {   // an array: a cell and a link per element, from the left bound
         MixedLinks::Link el = l;
-        el.cell = mv.first + j, el.elem = j;
+        el.cell = mv.first + j, el.elem = j, el.length = l.length + j;
         links.outputs.push_back(el);
       }
       links.outputs.push_back(l);   // kept only if the digital half has such an object (below)
@@ -281,7 +295,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   }
   if (!md.analogModules || top == SIZE_MAX) {
     // A digital design: the digital half alone.
-    DigitalAdapter d(c, md, out, runDiags, {});
+    DigitalAdapter d(c, md, out, runDiags, {}, true);   // (with the VPI applications, if any)
     if (!d.ok()) {
       flushDiags();
       return 1;

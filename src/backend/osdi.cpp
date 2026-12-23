@@ -104,7 +104,8 @@ struct Direct {
   LLVMBuilderRef b = x.b;
   LLVMValueRef fn = nullptr, inst = nullptr;
 
-  static constexpr size_t kEntries = 256;    // the right-hand side of a larger device (a flattened circuit) stays the loop over tables
+  static constexpr size_t kEntries = 256;    // a larger device (a flattened circuit): loops over constant tables
+  static constexpr uint32_t kPieces = 128;   // ... and any callback of more pieces of straight code than this
   static constexpr uint32_t kRun = 12;       // so many like elements in a row are a loop: straight code is no faster, and LLVM's time grows with its square
 
   void begin(const char* callback, const char* arguments, char result) {
@@ -135,37 +136,69 @@ struct Direct {
     return LLVMBuildGEP2(b, x.f64, dst, &at, 1, "");
   }
   LLVMValueRef element(LLVMTypeRef ty, uint32_t array, LLVMValueRef k) { return LLVMBuildGEP2(b, ty, bytes(inst, array), &k, 1, ""); }
-  // body(k) for the elements 0 .. n-1 of kind != 0, in order: a loop for a long run of one kind.
-  template <class Kind, class Body>
-  void forEach(uint32_t n, Kind&& kind, Body&& body) {
+  // body(k) for k = first .. end-1, a loop
+  template <class Body>
+  void loop(uint64_t first, uint64_t end, uint64_t step, Body&& body) {
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), head = block("each"), done = block("done");
+    LLVMBuildBr(b, head);
+    LLVMPositionBuilderAtEnd(b, head);
+    LLVMValueRef k = LLVMBuildPhi(b, x.i64, "k"), start = x.ci64(first);
+    body(k);
+    LLVMValueRef next = LLVMBuildAdd(b, k, x.ci64(step), "");
+    LLVMBasicBlockRef last = LLVMGetInsertBlock(b);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, x.ci64(end), ""), head, done);
+    LLVMAddIncoming(k, &start, &from, 1);
+    LLVMAddIncoming(k, &next, &last, 1);
+    LLVMPositionBuilderAtEnd(b, done);
+  }
+  LLVMValueRef numbers(const std::vector<uint32_t>& v) {   // a constant table
+    std::vector<LLVMValueRef> e;
+    for (uint32_t n : v) e.push_back(x.ci32(n));
+    return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".osdi_index");
+  }
+  LLVMValueRef entryOf(LLVMValueRef table, LLVMValueRef k) { return LLVMBuildZExt(b, load(x.i32, LLVMBuildGEP2(b, x.i32, table, &k, 1, "")), x.i64, ""); }
+  // body(k) for the elements 0 .. n-1 that are wanted, in order: a loop for a long run, straight code for a short
+  // one, and where that is a lot of code, one loop over a table of them.
+  template <class Wanted, class Body>
+  void forEach(uint32_t n, Wanted&& wanted, Body&& body) {
+    std::vector<uint32_t> list;
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    uint32_t pieces = 0;
     for (uint32_t first = 0, end; first < n; first = end) {
-      const int of = kind(first);
-      for (end = first + 1; end < n && kind(end) == of;) ++end;
-      if (!of) continue;
-      if (end - first < kRun) {
-        for (uint32_t k = first; k < end; ++k) body(x.ci64(k), of);
-        continue;
-      }
-      LLVMBasicBlockRef from = LLVMGetInsertBlock(b), loop = block("each"), done = block("done");
-      LLVMBuildBr(b, loop);
-      LLVMPositionBuilderAtEnd(b, loop);
-      LLVMValueRef k = LLVMBuildPhi(b, x.i64, "k"), start = x.ci64(first);
-      body(k, of);
-      LLVMValueRef next = LLVMBuildAdd(b, k, x.ci64(1), "");
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, next, x.ci64(end), ""), done, loop);
-      LLVMAddIncoming(k, &start, &from, 1);
-      LLVMAddIncoming(k, &next, &loop, 1);
-      LLVMPositionBuilderAtEnd(b, done);
+      const bool on = wanted(first);
+      for (end = first + 1; end < n && wanted(end) == on;) ++end;
+      if (!on) continue;
+      runs.push_back({first, end});
+      pieces += end - first < kRun ? end - first : 4;
+      for (uint32_t k = first; k < end; ++k) list.push_back(k);
+    }
+    if (pieces > kPieces) {
+      LLVMValueRef table = numbers(list);
+      return loop(0, list.size(), 1, [&](LLVMValueRef k) { body(entryOf(table, k)); });
+    }
+    for (auto [first, end] : runs) {
+      if (end - first >= kRun) loop(first, end, 1, body);
+      else
+        for (uint32_t k = first; k < end; ++k) body(x.ci64(k));
     }
   }
   // array[0 .. n) *= by, in vectors
   void scaleArray(uint32_t array, uint32_t n, LLVMValueRef by) {
-    for (uint32_t k = 0; k < n;) {
-      unsigned lanes = std::clamp(x.target.vectorWidth, 1u, 8u);
-      while (k + lanes > n) lanes /= 2;
-      LLVMValueRef at = bytes(inst, array + 8ull * k), v = LLVMBuildLoad2(b, x.vec(lanes), at, "");
+    const unsigned widest = std::clamp(x.target.vectorWidth, 1u, 8u);
+    auto scale = [&](LLVMValueRef k, unsigned lanes) {
+      LLVMValueRef at = element(x.f64, array, k), v = LLVMBuildLoad2(b, x.vec(lanes), at, "");
       LLVMSetAlignment(v, 8);
       LLVMSetAlignment(LLVMBuildStore(b, mul(v, x.splat(by, lanes)), at), 8);
+    };
+    uint32_t k = 0;
+    if (n > 8 * widest) {
+      k = n / widest * widest;
+      loop(0, k, widest, [&](LLVMValueRef i) { scale(i, widest); });
+    }
+    while (k < n) {
+      unsigned lanes = widest;
+      while (k + lanes > n) lanes /= 2;
+      scale(x.ci64(k), lanes);
       k += lanes;
     }
   }
@@ -174,7 +207,7 @@ struct Direct {
   void perNode(const char* callback, uint32_t array, const std::vector<uint8_t>* rows, bool negative) {
     begin(callback, "ppp", 'v');
     if (rows)
-      forEach(t.size(), [&](uint32_t i) { return int((*rows)[i] != 0); }, [&](LLVMValueRef i, int) {
+      forEach(t.size(), [&](uint32_t i) { return (*rows)[i] != 0; }, [&](LLVMValueRef i) {
         LLVMValueRef to = target(LLVMGetParam(fn, 2), i), v = load(x.f64, element(x.f64, array, i));
         store(add(load(x.f64, to), negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v), to);
       });
@@ -195,6 +228,7 @@ struct Direct {
       LLVMBuildRetVoid(b);
       LLVMPositionBuilderAtEnd(b, moving);
     }
+    if (t.entries.size() > kEntries) return rhsLoops(dst, alpha);
     std::vector<LLVMValueRef> to(t.size()), known(t.size());
     for (uint32_t i = 0; i < t.size(); ++i)
       if (t.resist[i] || t.react[i]) to[i] = target(dst, i);
@@ -224,30 +258,84 @@ struct Direct {
     }
     LLVMBuildRetVoid(b);
   }
+  // The same for a large device: a row at a time, its sum in a register, over tables of the rows and the columns.
+  void rhsLoops(LLVMValueRef dst, LLVMValueRef alpha) {
+    std::vector<uint32_t> rows, starts, cols;
+    for (uint32_t e = 0; e < t.entries.size(); ++e) {
+      if (rows.empty() || rows.back() != t.entries[e].row) rows.push_back(t.entries[e].row), starts.push_back(e);
+      cols.push_back(t.entries[e].col);
+    }
+    starts.push_back(static_cast<uint32_t>(t.entries.size()));
+    LLVMValueRef rowTable = numbers(rows), startTable = numbers(starts), colTable = numbers(cols);
+    loop(0, rows.size(), 1, [&](LLVMValueRef r) {
+      LLVMValueRef to = target(dst, entryOf(rowTable, r)), begin = load(x.f64, to), first = entryOf(startTable, r);
+      LLVMValueRef end = entryOf(startTable, LLVMBuildAdd(b, r, x.ci64(1), ""));
+      LLVMBasicBlockRef from = LLVMGetInsertBlock(b), each = block("entry"), done = block("row");
+      LLVMBuildBr(b, each);
+      LLVMPositionBuilderAtEnd(b, each);
+      LLVMValueRef k = LLVMBuildPhi(b, x.i64, "k"), sum = LLVMBuildPhi(b, x.f64, "sum");
+      LLVMValueRef g = load(x.f64, element(x.f64, l.inst_jac, k));   // 0 for an entry without the part
+      if (alpha) g = add(g, mul(alpha, load(x.f64, element(x.f64, l.inst_jac_q, k))));
+      LLVMValueRef more = add(sum, mul(g, load(x.f64, element(x.f64, l.inst_x, entryOf(colTable, k))))), next = LLVMBuildAdd(b, k, x.ci64(1), "");
+      LLVMAddIncoming(k, &first, &from, 1);
+      LLVMAddIncoming(k, &next, &each, 1);
+      LLVMAddIncoming(sum, &begin, &from, 1);
+      LLVMAddIncoming(sum, &more, &each, 1);
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, next, end, ""), each, done);
+      LLVMPositionBuilderAtEnd(b, done);
+      store(more, to);
+    });
+    forEach(t.size(), [](uint32_t) { return true; }, [&](LLVMValueRef i) {
+      auto of = [&](uint32_t array) { return load(x.f64, element(x.f64, array, i)); };
+      LLVMValueRef v = t.limits.empty() ? x.fp(LLVMBuildFNeg(b, of(l.inst_res), "")) : x.fp(LLVMBuildFSub(b, of(l.inst_lim_res), of(l.inst_res), ""));
+      if (alpha && !t.limits.empty()) v = add(v, mul(alpha, of(l.inst_lim_q)));
+      LLVMValueRef to = target(dst, i);
+      store(add(load(x.f64, to), v), to);
+    });
+    LLVMBuildRetVoid(b);
+  }
   // *pointer[k] += resist[k] and / or alpha * react[k]; a null pointer: nothing wants the entry
   void jacobian(const char* callback, uint32_t pointers, bool resist, bool react) {
     begin(callback, react ? "ppd" : "pp", 'v');
     LLVMValueRef nowhere = LLVMBuildAlloca(b, x.f64, "nowhere");
     store(LLVMConstReal(x.f64, 0.0), nowhere);
-    auto parts = [&](uint32_t k) { return (resist && t.entries[k].resist ? 1 : 0) | (react && t.entries[k].react ? 2 : 0); };
-    forEach(static_cast<uint32_t>(t.entries.size()), parts, [&](LLVMValueRef k, int part) {
-      LLVMValueRef g = part & 1 ? load(x.f64, element(x.f64, l.inst_jac, k)) : nullptr;
-      if (part & 2) {
+    const uint32_t entries = static_cast<uint32_t>(t.entries.size());
+    auto part = [&](LLVMValueRef k, bool r, bool q) {
+      LLVMValueRef g = r ? load(x.f64, element(x.f64, l.inst_jac, k)) : nullptr;
+      if (q) {
         LLVMValueRef c = mul(LLVMGetParam(fn, 2), load(x.f64, element(x.f64, l.inst_jac_q, k)));
         g = g ? add(g, c) : c;
       }
       LLVMValueRef p = load(x.ptr, element(x.ptr, pointers, k));
       p = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, p, LLVMConstNull(x.ptr), ""), nowhere, p, "");
       store(add(load(x.f64, p), g), p);
-    });
+    };
+    if (resist && react) {   // every entry has a part; the part it has not is a 0 no kernel writes
+      if (entries > kPieces) loop(0, entries, 1, [&](LLVMValueRef k) { part(k, true, true); });
+      else
+        for (uint32_t k = 0; k < entries; ++k) part(x.ci64(k), t.entries[k].resist, t.entries[k].react);
+    } else {
+      forEach(entries, [&](uint32_t k) { return react ? t.entries[k].react : t.entries[k].resist; }, [&](LLVMValueRef k) { part(k, resist, react); });
+    }
     LLVMBuildRetVoid(b);
   }
   void array(const char* callback, uint32_t from, bool react) {   // the entries that have the part, one after the other
     begin(callback, "ppp", 'v');
     // where the caller's array is, nothing of the instance is
-    uint32_t n = 0, first = 0;
-    std::vector<uint32_t> to(t.entries.size());
+    uint32_t n = 0, first = 0, runs = 0;
+    std::vector<uint32_t> to(t.entries.size()), list;
     for (uint32_t k = 0; k < t.entries.size(); ++k) to[k] = (react ? t.entries[k].react : t.entries[k].resist) ? n++ : UINT32_MAX;
+    for (uint32_t k = 0; k < t.entries.size(); ++k)
+      if (to[k] != UINT32_MAX) list.push_back(k), runs += k == 0 || to[k - 1] == UINT32_MAX;
+    if (runs > kPieces / 4) {
+      LLVMValueRef table = numbers(list);
+      loop(0, list.size(), 1, [&](LLVMValueRef k) {
+        LLVMValueRef v = load(x.f64, element(x.f64, from, entryOf(table, k)));
+        store(v, LLVMBuildGEP2(b, x.f64, LLVMGetParam(fn, 2), &k, 1, ""));
+      });
+      LLVMBuildRetVoid(b);
+      return;
+    }
     while (first < t.entries.size()) {   // runs, copied whole
       uint32_t end = first + 1;
       while (end < t.entries.size() && (to[end] == UINT32_MAX) == (to[first] == UINT32_MAX)) ++end;
@@ -357,7 +445,7 @@ struct Direct {
         store(iteration, step(offsetof(vams_step, iteration)));
       }
     }
-    forEach(nodes, [](uint32_t) { return 1; }, [&](LLVMValueRef i, int) { store(load(x.f64, target(solve, i)), element(x.f64, l.inst_x, i)); });
+    forEach(nodes, [](uint32_t) { return true; }, [&](LLVMValueRef i) { store(load(x.f64, target(solve, i)), element(x.f64, l.inst_x, i)); });
     auto simulators = [&](LLVMValueRef vector, uint32_t k) {   // &vector[state_idx[k]]
       LLVMValueRef at = LLVMBuildZExt(b, load(x.i32, bytes(inst, l.inst_state_idx + 4ull * k)), x.i64, "");
       return LLVMBuildGEP2(b, x.f64, vector, &at, 1, "");
@@ -582,10 +670,8 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     d.perNode("load_residual_react", l.inst_q, &t.react, false);
     d.perNode("load_limit_rhs_resist", l.inst_lim_res, t.limits.empty() ? nullptr : &all, true);
     d.perNode("load_limit_rhs_react", l.inst_lim_q, t.limits.empty() ? nullptr : &all, true);
-    if (entries <= Direct::kEntries) {
-      d.spiceRhs("load_spice_rhs_dc", false);
-      d.spiceRhs("load_spice_rhs_tran", true);
-    }
+    d.spiceRhs("load_spice_rhs_dc", false);
+    d.spiceRhs("load_spice_rhs_tran", true);
     d.jacobian("load_jacobian_resist", l.inst_jac_ptr, true, false);
     d.jacobian("load_jacobian_react", l.inst_react_ptr, false, true);
     d.jacobian("load_jacobian_tran", l.inst_jac_ptr, true, true);

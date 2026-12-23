@@ -734,3 +734,38 @@ definition), not from the back end.
 `kernels.py --systasks` over the 714 run fixtures the baseline interpreter passes: 689
 same, 13 gap (the string cases), 7 diff (the loop-tangent bug of the interpreter, above),
 5 without contributions.
+
+## ABI 16: an OSDI library's callbacks are made for the module (branch osdi-speed)
+
+Measured first (instructions per dc iterate, a host that publishes 8 simulator parameters): the `$limit` BJT of `tests/bench/ir` took 15,600, of which
+its model 390; 10,000 went into hashing the unchanged parameters, the rest into loops over tables, copies and a context nobody used. Now:
+
+| | |
+|---|---|
+| `load_*`, `write_jacobian_array_*` (`Direct`, src/backend/osdi.cpp) | code of the module: its offsets, rows and flags are constants. A long run of like elements is a loop; more than `kPieces` pieces, or a right-hand side of more than `kEntries` entries, is a loop over a constant table (LLVM's time grows with the square of straight code: ladder200 took 0.59 s for 0.18 s before that rule, 0.19 s with it) |
+| `eval` (`Direct::eval`) | for every module; only the parts of `vams_env`, the states and the limits the module has (`cfgEnvUse`). Rare work is called: `vams_osdi_finish` (an evaluation that printed, ended, failed or has operators), `vams_osdi_commit`. `vams_osdi_eval` does an accepted point (`CALC_OP`) of a module with a memory, and whatever is not as it should be, before anything was touched |
+| `vams_osdi_publish` | the simulator's parameters go to the instance when they changed: a number made of the names' addresses, the values and the strings' text. A host that puts another name of the same value at the same address would not be noticed |
+| `vams_env.ctx_used` | the run-time library's context is begun by the first task that uses it (`vams_dev_ctx_use`); an evaluation without one does not touch it |
+| `vams_env.simparam` | `$simparam` of a constant name is a load; `iteration` comes from the step |
+| layout | `vams_dev_layout` is in the descriptor; what an evaluation touches stands first in the instance, texts and overrides last; the kernel writes the limiting right-hand sides where the simulator reads them |
+| `setup`, `setup_env` | the control-flow kernels have a set-up cache as well (`planSetup`, cfg_kernel.cpp): whatever parameters, temperature, given flags, ports and `$mfactor` determine, through conditions too |
+| domain tests | an OSDI library's kernels have none: no OSDI host asks for them |
+
+`unittests/test_osdi.cpp` compares the module's callbacks with the general ones (`VAMSC_OSDI_GENERAL=1`) over three lives of every model; five
+faults put in on purpose showed it two holes, one a store that was not needed, one a model that was missing. `tools/gm/ab_osdi.c` compares and times two libraries.
+
+### Zeros of another sign
+
+The numbers are those of the general callbacks bit for bit, but a zero can have another sign in three places:
+
+* A tangent inside a control-flow kernel: `a + c` and `a - c` no longer turn a -0 operand into +0 first. No entry shows it: every residual, charge, entry and
+  limiting right-hand side is a sum that starts at +0, and `+0 + -0`, `+0 - +0` and `x - x` are +0.
+* The charge entries of an implicit `ddt` row used to be stored as they came, so -0 was possible (`ddt(-x)` at a zero slope); now they are +0. A host sees that in
+  `write_jacobian_array_react` and nowhere else.
+* `load_*` skips the parts an element does not have, where the general code added +0 (or 0 * x), and adds -0 where it added +0 for a zero residual or a zero
+  reactive entry. The target changes only if it holds -0 itself.
+
+A host adds these to a matrix and a right-hand side it cleared to +0. A sum that starts at +0 is never -0 (round to nearest), and adding a zero of either sign leaves
+such a sum as it is. So the arrays the host factors are the same bits, and so is its solution. `ab_osdi check` holds it to that: every bit, a zero's sign included, of every array the
+callbacks add to; on the bench models no value in the instance had another sign either. What stays different needs an unknown or an `alpha` that is infinite: `0 * inf`
+is a NaN the general code added to rows without that part (small devices no longer do; the loops of large ones do for `alpha`).

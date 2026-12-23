@@ -200,6 +200,12 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
   for (const auto& [name, text] : kKernelModels) models.emplace_back(name, text);
   for (const auto& [name, text] : kEnvModels) models.emplace_back(name, text);
   for (const auto& [name, text] : kOsdiModels) models.emplace_back(name, text);
+  {   // a device of some 400 entries, resistive and reactive ones mixed: the callbacks over tables
+    std::string cells;
+    for (int k = 0; k < 100; ++k)
+      cells += std::format("I(n[{0}], n[{1}]) <+ V(n[{0}], n[{1}]) / r + {2}e-3 * tanh(V(n[{1}]));{3}\n", k, k + 1, k % 7 + 1, k % 3 ? "" : std::format(" I(n[{0}], b) <+ ddt(1e-12 * V(n[{0}], b) * V(n[{0}]));", k));
+    models.emplace_back("oladder", "module oladder(a, b); inout a, b; electrical a, b; electrical [0:100] n; parameter real r = 10.0;\n analog begin I(a, n[0]) <+ V(a, n[0]) / r;\n" + cells + "end endmodule\n");
+  }
   size_t lines = 0;
   for (const auto& [name, text] : models) {
     const std::string source = (dir / (name + ".va")).string();

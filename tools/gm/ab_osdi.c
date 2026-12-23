@@ -107,14 +107,21 @@ static void open_library(host* h, const char* path, int instances) {
 
 /* ---- check ---------------------------------------------------------------------------------------- */
 
-static long compared, differing;
-static void same(const char* what, const double* a, const double* b, size_t n, int step) {
+static long compared, differing, signs;   /* signs: +0 against -0, counted apart where a host only reads the number */
+static void differ(const char* what, const double* a, const double* b, size_t n, int step, int strict) {
   for (size_t k = 0; k < n; ++k) {
     ++compared;
-    if (memcmp(&a[k], &b[k], 8) == 0 || (isnan(a[k]) && isnan(b[k])) || (a[k] == 0 && b[k] == 0)) continue;   /* (a zero's sign aside) */
+    if (memcmp(&a[k], &b[k], 8) == 0 || (isnan(a[k]) && isnan(b[k]))) continue;
+    if (!strict && a[k] == 0 && b[k] == 0) {
+      ++signs;
+      continue;
+    }
     if (++differing <= 20) printf("  step %d: %s[%zu]: %.17g and %.17g\n", step, what, k, a[k], b[k]);
   }
 }
+static void same(const char* what, const double* a, const double* b, size_t n, int step) { differ(what, a, b, n, step, 0); }
+/* what a host adds up in arrays it cleared (its matrix, its right-hand side): every bit, a zero's sign too */
+static void summed(const char* what, const double* a, const double* b, size_t n, int step) { differ(what, a, b, n, step, 1); }
 static void same_u(const char* what, uint64_t a, uint64_t b, int step) {
   ++compared;
   if (a != b && ++differing <= 20) printf("  step %d: %s: %llu and %llu\n", step, what, (unsigned long long)a, (unsigned long long)b);
@@ -170,9 +177,10 @@ static int check(host* h, double span) {
         if (a->react_residual_off != OSDI_NO_OFFSET) same("react_residual", (double*)(h[0].inst[0] + a->react_residual_off), (double*)(h[1].inst[0] + b->react_residual_off), 1, step);
         if (a->react_limit_rhs_off != OSDI_NO_OFFSET) same("react_limit_rhs", (double*)(h[0].inst[0] + a->react_limit_rhs_off), (double*)(h[1].inst[0] + b->react_limit_rhs_off), 1, step);
       }
+#define CHECK summed
 #define BOTH(callback, ...)                                                                          \
   for (int w = 0; w < 2; ++w) d[w]->callback(h[w].inst[0], h[w].model __VA_OPT__(, ) __VA_ARGS__);   \
-  same(#callback " rhs", h[0].rhs, h[1].rhs, h[0].unknowns, step), same(#callback " G", h[0].G, h[1].G, n * n, step), same(#callback " C", h[0].C, h[1].C, n * n, step)
+  CHECK(#callback " rhs", h[0].rhs, h[1].rhs, h[0].unknowns, step), CHECK(#callback " G", h[0].G, h[1].G, n * n, step), CHECK(#callback " C", h[0].C, h[1].C, n * n, step)
       BOTH(load_residual_resist, h[w].rhs);
       BOTH(load_residual_react, h[w].rhs);
       BOTH(load_limit_rhs_resist, h[w].rhs);
@@ -183,6 +191,8 @@ static int check(host* h, double span) {
       BOTH(load_jacobian_react, alpha);
       BOTH(load_jacobian_tran, alpha);
       memset(h[0].G, 0, 8 * n * n), memset(h[1].G, 0, 8 * n * n);
+#undef CHECK
+#define CHECK same
       BOTH(write_jacobian_array_resist, h[w].G);
       BOTH(write_jacobian_array_react, h[w].C);
       BOTH(load_noise, 1e3 * (1 + step % 5), h[w].noise);
@@ -197,7 +207,7 @@ static int check(host* h, double span) {
       same_u("log text", h[0].log_hash, h[1].log_hash, step);
     }
   }
-  printf("%ld values compared, %ld differ; %u log lines\n", compared, differing, h[0].log_lines);
+  printf("%ld values compared, %ld differ, %ld zeros of another sign in the instance; %u log lines\n", compared, differing, signs, h[0].log_lines);
   return differing != 0;
 }
 

@@ -2805,7 +2805,7 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
                   o.dump == "llvm-opt" || o.dump == "consts" || o.dump == "items";
   // An executable runs what `--run` runs: always split (backend-digital hook); so does a
   // library built as the testbench sees the source (--testbench-device, backend-lib hook).
-  if (!compiled || o.run || o.emit == EmitKind::Executable || ((o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib) && o.codegen.testbenchDevice)) return true;
+  if (!compiled || o.run || o.emit == EmitKind::Executable || ((o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib || o.emit == EmitKind::Osdi) && o.codegen.testbenchDevice)) return true;
   Options po = o;
   po.dump.clear();
   po.emit = EmitKind::None;

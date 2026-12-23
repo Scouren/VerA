@@ -186,7 +186,39 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
   return {};
 }
 
+// The operations whose operands have a domain (LRM 4.2.4, 4.3.2).
+namespace {
+bool domainFn(Builtin bi, uint32_t& fn) {
+  switch (bi) {
+    case Builtin::Sqrt: fn = VAMS_DOMAIN_SQRT; return true;
+    case Builtin::Ln: fn = VAMS_DOMAIN_LN; return true;
+    case Builtin::Log: fn = VAMS_DOMAIN_LOG; return true;
+    case Builtin::Ln1p: fn = VAMS_DOMAIN_LN1P; return true;
+    case Builtin::Pow: fn = VAMS_DOMAIN_POW; return true;
+    case Builtin::Asin: fn = VAMS_DOMAIN_ASIN; return true;
+    case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; return true;
+    case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; return true;
+    case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; return true;
+    case Builtin::KnownBits: fn = VAMS_DOMAIN_UNKNOWN; return true;
+    default: return false;
+  }
+}
+bool domainChecked(const ir::Inst& in) {
+  uint32_t fn;
+  if (in.flags & ir::kTangent) return false;
+  switch (static_cast<AOp>(in.op)) {
+    case AOp::Mod:
+    case AOp::Pow: return true;
+    case AOp::Call: return domainFn(static_cast<Builtin>(in.a), fn);
+    case AOp::CallN: return isPureMath(static_cast<Builtin>(in.a)) && domainFn(static_cast<Builtin>(in.a), fn);
+    default: return false;
+  }
+}
+}  // namespace
+bool amirDomainChecks(const AmirModule& m) { return m.domainErrors && std::ranges::any_of(m.body.insts, domainChecked); }
+
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks) {
+  if (amirDomainChecks(m)) return true;
   for (const ir::Inst& inst : m.body.insts) {
     switch (static_cast<AOp>(inst.op)) {
       case AOp::Param:   // a string parameter's text comes from vams_env.param_text
@@ -1236,7 +1268,8 @@ class CfgFn {
     strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
     // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
     // point form, and in the node form of a module that has the run-time library anyway (a
-    // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; OSDI does not).
+    // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; OSDI does not), or that is compiled
+    // with --domain-errors (AmirModule::domainErrors).
     const bool domainForm = !device_ && (point() || (!setup() && cfgNeedsEnv(m, x.opt.skipSysTasks)));
     for (const ir::Inst& in : body.insts) {
       AOp op = static_cast<AOp>(in.op);
@@ -2983,32 +3016,6 @@ class CfgFn {
 
   // Domain errors (LRM 4.2.4, 4.3.2), point form: before the operation, when the host asks
   // for them (vams_env.domain_errors: a runner's evaluation), vamssim decides and fails the run.
-  static bool domainFn(Builtin bi, uint32_t& fn) {
-    switch (bi) {
-      case Builtin::Sqrt: fn = VAMS_DOMAIN_SQRT; return true;
-      case Builtin::Ln: fn = VAMS_DOMAIN_LN; return true;
-      case Builtin::Log: fn = VAMS_DOMAIN_LOG; return true;
-      case Builtin::Ln1p: fn = VAMS_DOMAIN_LN1P; return true;
-      case Builtin::Pow: fn = VAMS_DOMAIN_POW; return true;
-      case Builtin::Asin: fn = VAMS_DOMAIN_ASIN; return true;
-      case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; return true;
-      case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; return true;
-      case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; return true;
-      case Builtin::KnownBits: fn = VAMS_DOMAIN_UNKNOWN; return true;
-      default: return false;
-    }
-  }
-  static bool domainChecked(const ir::Inst& in) {
-    uint32_t fn;
-    if (in.flags & ir::kTangent) return false;
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::Mod:
-      case AOp::Pow: return true;
-      case AOp::Call: return domainFn(static_cast<Builtin>(in.a), fn);
-      case AOp::CallN: return isPureMath(static_cast<Builtin>(in.a)) && domainFn(static_cast<Builtin>(in.a), fn);
-      default: return false;
-    }
-  }
   void domain(Builtin bi, LLVMValueRef a, LLVMValueRef y) {
     uint32_t fn;
     if (domainFn(bi, fn)) domainCall(fn, a, y);

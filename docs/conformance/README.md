@@ -438,6 +438,51 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog-a/ch09_system_tasks/display_argument_runs.va` | `$sformat` takes only its second argument as a format (LRM 9.5.3); the fixture formats later string arguments as formats too |
 | `verilog-a/ch03_data_types/integer_conversion_saturates.va` (rows 2-3), `verilog-a/exhaustive/bit_conversions.va` ("round trip of a negative") | they need integer variables wider than 32 bits; an `integer` is 32 bits and wraps (LRM 3.2, `integer_overflow_wrap.va`) |
 
+### Contributions to nets without a declared discipline (LRM 5.6.1)
+
+LRM 5.6.1: "There shall be no contributions to an implicit net; contributions shall be done only on analog nets declared
+with a continuous discipline." These 35 fixtures contribute (most often `I(x) <+ ...` or `V(x) <+ ...` in the top module)
+to an undeclared net, or to a port or `wire` declared without a discipline, and rely on discipline resolution to give it
+one. vamsc refuses the contribution: VA0639. With `-Wcontribution-net` it is a warning, and then all of them give their
+verdict of before (`compatible_hierarchical_override.va` is still counted as failed: the text the warning quotes holds a
+second `ok=`). The rejection fixtures among them are refused for this reason first, not for the one they test.
+
+* `verilog-a/ch03_data_types/compatible_hierarchical_override.va`
+* `verilog-a/ch03_data_types/incompatible_hierarchical_override_rejected.va`
+* `verilog-a/ch06_hierarchy/undeclared_interconnect_port_binding.va`
+* `verilog-ams/annex_c_analog_subset/default_discipline_accepted.va`
+* `verilog-ams/annex_f_resolution/conflicting_ooc_declarations.va`
+* `verilog-ams/annex_f_resolution/exclude_resolution.va`
+* `verilog-ams/annex_f_resolution/hierarchy_resolution.va`
+* `verilog-ams/annex_f_resolution/out_of_context_declaration.va`
+* `verilog-ams/annex_f_resolution/out_of_context_declaration_detail.va`
+* `verilog-ams/annex_f_resolution/resolveto_resolution.va`
+* `verilog-ams/annex_f_resolution/unknown_discipline_mixed_port.va`
+* `verilog-ams/ch07_mixed_signal/basic_resolution_continuous_beats_discrete.va`
+* `verilog-ams/ch07_mixed_signal/compatible_disciplines_without_resolveto_rejected.va`
+* `verilog-ams/ch07_mixed_signal/conflicting_discipline_declaration_rejected.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_generate_block_port.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_resolved_above.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_deep_paramset.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_generate_block.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_instance_array.va`
+* `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va`
+* `verilog-ams/ch07_mixed_signal/connect_rule_exact_then_subset_resolution.va`
+* `verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va`
+* `verilog-ams/ch07_mixed_signal/discipline_resolution_detail_one_level.va`
+* `verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va`
+* `verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va`
+* `verilog-ams/ch07_mixed_signal/reject_mixed_port_no_connect_statement.va`
+* `verilog-ams/ch07_mixed_signal/resolveto_two_exact_rules_warn.va`
+* `verilog-ams/ch07_mixed_signal/resolveto_two_subset_rules_warn.va`
+* `verilog-ams/ch10_directives/default_discipline_crosses_a_file_boundary.va`
+* `verilog-ams/ch10_directives/default_discipline_reset_leaves_no_default.va`
+* `verilog-ams/ch10_directives/default_discipline_reset_spares_earlier_nets.va`
+* `verilog-ams/ch10_directives/default_discipline_two_qualifiers.va`
+* `verilog-ams/ch10_directives/default_discipline_undeclared_net.va`
+* `verilog-ams/ch10_directives/escaped_names_in_directives.va`
+* `verilog-ams/ch10_directives/resetall_clears_default_discipline.va`
+
 ## Testbench directives that assert VerA's device contract (not implemented)
 
 Seven `spice/limit_*.va` fixtures (`//! seed`, and `//! limit` on a model that calls `$limit`) assert the numbers of

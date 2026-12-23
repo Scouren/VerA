@@ -1457,7 +1457,7 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
         }
         command += " --device=" + std::string(isStatic ? "lib" : route) + ":" + lib;
       }
-      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && out.find("digital") != std::string::npos) continue;   // OSDI has no digital half
+      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && (out.find("digital") != std::string::npos || out.find("without analog modules") != std::string::npos)) continue;   // OSDI has no digital half
       if (!code) {
         const int status = std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str());
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128;

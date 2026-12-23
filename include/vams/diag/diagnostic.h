@@ -116,7 +116,7 @@ struct Diagnostic {
 struct DiagOptions {
   bool warningsAsErrors = false;            // -Werror
   bool noWarnings = false;                  // -w
-  std::vector<std::string> errorGroups;     // -Werror=<group>
+  std::vector<std::string> errorGroups{"contribution-net"};   // -Werror=<group>; errors unless -W<group> says otherwise: rules of the LRM that much code breaks
   std::vector<std::string> disabledGroups;  // -Wno-<group>
   uint32_t errorLimit = 500;                // deliberately high: report as much as possible per run
 };
@@ -151,7 +151,7 @@ class DiagSink {
 
   const std::vector<Diagnostic>& all() const { return diags_; }
   std::vector<Diagnostic> take();
-  void append(const std::vector<Diagnostic>& ds);   // replays stored diagnostics (cached queries, worker threads)
+  void append(const std::vector<Diagnostic>& ds, bool applyOptions = false);   // replays stored diagnostics (cached queries, worker threads)
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }
   bool hasErrors() const { return errors_ != 0; }

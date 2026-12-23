@@ -14,7 +14,9 @@
 
 namespace vams {
 
+bool amirDomainChecks(const AmirModule& m);   // vams/backend/codegen.h
 std::string amirKernelGap(const AmirModule& m) {
+  if (amirDomainChecks(m)) return "operands checked against the domain of their function (--domain-errors)";
   for (const ir::Inst& inst : m.body.insts) {
     switch (static_cast<AOp>(inst.op)) {
       case AOp::SysTask: return "system task `" + std::string(kSysTasks[inst.a].spelling) + "`";

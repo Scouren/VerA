@@ -1,11 +1,10 @@
-error[VA0313]: net `p` has no discipline
- --> tests/sema/default_discipline.va:8:10
+error[VA0639]: contribution to net `p`, which is not declared with a discipline
+ --> tests/sema/default_discipline.va:8:12
   |
-6 | module no_default(p);
-  |                   - net declared here
- ...
-8 |   analog I(p) <+ V(p);                          //~ ERROR VA0313
-  |          ^^^ an access function needs a net with a discipline
+7 |   inout p;
+  |         - declared without a discipline
+8 |   analog I(p) <+ V(p);                          //~ ERROR VA0639
+  |            ^ a contribution needs a net declared with a continuous discipline (LRM 5.6.1)
   |
-  = help: declare it with a discipline, e.g. `electrical p;` after `include "disciplines.vams"
+  = help: declare it, e.g. `electrical p;`
 

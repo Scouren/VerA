@@ -924,13 +924,14 @@ class Analyzer {
   // `return` are keywords of Verilog-A/AMS (spelled without `$`): no declaration takes them.
   bool reservedName(Symbol s, uint32_t tok) {
     if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
-    if (!c_.values.name(s, c_.strings).reserved) return false;
+    const bool reserved = c_.values.name(s, c_.strings).reserved;
     std::string_view t = c_.strings.str(s);
+    if (!reserved && (c_.ts.marks.empty() || t != "net_resolution")) return false;
     if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
     int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
     for (const TokenStream::Mark& mk : c_.ts.marks)
       if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-    if (!keywordSet) return false;
+    if (!inKeywordSet(t, reserved, keywordSet)) return false;
     c_.diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(t).label("a reserved word");
     return true;
   }

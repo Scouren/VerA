@@ -191,8 +191,10 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // A model is a module with something to compute: analog contributions, digital
   // processes, or both. Both parts of a module go into the same descriptor.
   std::vector<ModelInput> models;
+  const bool library = o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib;
   for (size_t i = 0; i < n; ++i) {
     ModelInput in;
+    if (analog && library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
     // An executable takes every analog module, with contributions or not: its testbench
     // runs the module as `vamsc --run` does, whatever the module does.
     if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
@@ -201,7 +203,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
       AmirDevice device(c, i);
       for (const DeviceUnknown& u : device.unknowns()) {
-        in.abstol.push_back(u.abstol);
+        in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);   // (a net without a potential)
         in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
       }
       in.ddtAbstol = device.ddtAbstols();
@@ -393,6 +395,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
   if (!c.diags.hasErrors() && !dumping("elab")) {
     StageTimer t(c, Stage::Hier);
+    mixed::checkContributionNets(c);   // before discipline resolution rewrites the source
     if (mixed::wantsSplit(c, threads)) {
       mixed::split(c);
       if (mixed::digitalOnly(c)) return;   // nothing analog: the digital simulator has checked it all

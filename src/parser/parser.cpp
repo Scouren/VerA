@@ -780,11 +780,11 @@ static void reservedVariables(const TokenStream& ts, const SourceManager& sm, Di
       if (ast.kind(NodeId(c)) != NodeKind::Ident && ast.kind(NodeId(c)) != NodeKind::Declarator) continue;
       uint32_t tok = ast.mainToken(NodeId(c));
       std::string_view name = tokenText(ts, sm, tok);
-      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || !TokenValues::nameInfo(name).reserved) continue;
+      if (ts.kind(tok) != TK::Identifier || name.starts_with('\\') || (!TokenValues::nameInfo(name).reserved && name != "net_resolution")) continue;
       int keywordSet = 1;   // the Verilog-AMS words are names in a `begin_keywords region of an IEEE 1364 set (LRM 10.6)
       for (const TokenStream::Mark& mk : ts.marks)
         if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-      if (keywordSet) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
+      if (inKeywordSet(name, TokenValues::nameInfo(name).reserved, keywordSet)) diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(name).label("a reserved word");
     }
   }
 }

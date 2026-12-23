@@ -731,10 +731,18 @@ class Flattener {
   std::multiset<uint32_t> liveGenvars_;   // genvars that index an analog `for` being collected
   // LRM 3.6.2.4: a net without a discipline of its own (a port that only passes a
   // connection on) cannot be used in analog behaviour, whatever it is connected to.
-  void checkBehaviouralNet(elab::Entity e, uint32_t tok) {
+  // A contribution wants more (LRM 5.6.1): "There shall be no contributions to an implicit
+  // net; contributions shall be done only on analog nets declared with a continuous
+  // discipline", whatever discipline resolution gives the net.
+  void checkBehaviouralNet(elab::Entity e, uint32_t tok, bool contributes = false) {
     if (!inAnalog_ || e.kind != elab::Entity::Object) return;
     const elab::Decl& o = d.objects[e.id];
     if (o.kind != elab::ObjKind::Net || o.discipline.valid() || oocDisc_.count(e.id)) return;   // an out-of-context declaration gives it one (LRM 3.10)
+    if (contributes && !oocClass(e.id) && reportedNoDisc_.insert(e.id).second) {
+      auto r = sink().report(DiagId::ContributionNet, DiagSpan::token(tok));
+      r.arg(c.strings.str(o.name)).label("a contribution needs a net declared with a continuous discipline (LRM 5.6.1)").help("declare it, e.g. `electrical " + std::string(c.strings.str(o.name)) + ";`");
+      if (!o.implicit) r.secondary(el.span(o.node), "declared without a discipline");
+    }
     if (o.implicit && classDisc_.count(e.id)) return;   // an implicit net takes the discipline of the ports it connects (discipline resolution)
     // A net declared without a discipline takes one from its lower connections (Annex F.2
     // step 4: a child's port segment, its own or set out of context), not from above.
@@ -1277,7 +1285,7 @@ class Flattener {
         hier = true;
         if (hierTarget == kNone32) hierTarget = d.scopes[d.objects[e.id].scope].module;
       }
-      checkBehaviouralNet(e, ast.mainToken(a));
+      checkBehaviouralNet(e, ast.mainToken(a), src && hier);   // (the module's own nets: mixed::checkContributionNets)
       // The access function is one of the net's own discipline, as its module declares it
       // (LRM 4.4, 5.4.1), whatever discipline its connections give the node.
       if (uint32_t ct = ast.mainToken(n); ts.kind(ct) == TK::Identifier && !hier)
@@ -3628,7 +3636,11 @@ void flatten(Compilation& c) {
       return;
     }
     Flattener f(c, el, sink);
-    if (!f.run(flat, patches) || sink.hasErrors()) {
+    const bool flattened = f.run(flat, patches);
+    for (const Diagnostic& dg : sink.all())   // a warning by its group, an error by default: the options decide
+      if (dg.id == DiagId::ContributionNet) c.diags.append({dg}, true);
+    if (c.diags.hasErrors()) return;
+    if (!flattened || sink.hasErrors()) {
       for (const Diagnostic& dg : sink.all())
         if (dg.severity >= Severity::Error) c.diags.append({dg});
       return;

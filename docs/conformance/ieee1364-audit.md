@@ -73,8 +73,8 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 
 ## Open
 
-* VPI: delay terminals and devices (26.6.21). The diagram names `vpiDelayTerm` and `vpiDelayDevice`, but nothing in the
-  standard says which nets have one or when it is made; vamsc gives the delays with `vpi_get_delays` and `vpiDelay`.
+* VPI: delay terminals and devices (26.6.21). No design makes one here, and the suite's own notes call the
+  clause unspecified; the delays themselves are read with `vpi_get_delays` and `vpiDelay`.
 * `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
   never happen. What it would cost: `docs/notes/conf-rest.md`. `$input`, `$key`, `$nokey` have no effect: see C.
 
@@ -99,6 +99,7 @@ not among them: the points are known only when the table is read, in a run.
 
 * **26.6.20** `vpiFrame` (`tests/vpi/frames`): the activations of automatic tasks and functions, their variables one by one, `vpiParent`,
   `vpiActive`, `vpiValid`; a handle keeps its activation until it is freed.
+* **26.6.44** **S** a conditional generate block counted as an array of blocks (`vpiGenScopeArray`, `vpiArray`).
 * **27.8, 27.29** `mtm_flag` (`tests/vpi/mtm`): minimum and maximum as `min:typ:max` has them or as an application put them; they
   were the delay in use, three times.
 * **7.13, 4.6.3** `%v` of a trireg net behind a switch with an unknown control shows the charge that may remain

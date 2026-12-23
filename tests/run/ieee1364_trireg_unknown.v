@@ -1,4 +1,4 @@
-//@ check: run
+//@ args: --run --std=1364-2005 -w
 // A trireg net behind a switch with an unknown control (IEEE 1364-2005 4.6.3, 7.10, 7.13): the net has the
 // driver's value or keeps its charge, so %v shows both; a charge of the driver's own value adds nothing.
 module top;

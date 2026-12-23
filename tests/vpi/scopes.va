@@ -1,10 +1,12 @@
 //@ check: vpi
 //@ run: scopes.c
+//@ args: -w
 // Named blocks and generate blocks as scopes of an analog design (Verilog-AMS 11.6.3, IEEE 1364-2005
 // 26.6.3, 26.6.44): what each declares, the contributions inside generate blocks with their own values.
 // Values by hand: 6 mS on `in` against 12 mA is 2 V.
 //! analysis static
 //! solve
+//! print none
 `include "disciplines.vams"
 module leaf(p, n);
   inout p, n;

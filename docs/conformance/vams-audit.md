@@ -148,7 +148,11 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
 * **VPI scopes (11.6.3; 1364 26.6.3, 26.6.44)** (`tests/vpi/scopes`, `mixed_scopes`): generate blocks, the arrays loops make of
   them, and named blocks are objects of analog and mixed designs, with what they declare; nets of generate blocks were listed
   under the module. Contributions in generate blocks are listed. **S** Which instance a contribution belongs to was counted by
-  source position, and wrong where a loop repeats it: a branch flow could read another instance's.
+  source position, and wrong where an analog loop repeats it: with two instances a branch flow read the other one's value.
+  Not listed: parameters declared in a named block.
+* **S `ground` declared in an instance or a generate block (3.6.4)** (`ground_*` in `06_hierarchy.vams`) was lost: the net floated, and what
+  flowed into it had nowhere to go. A port declared so makes the net it is connected to the reference node, also one bit of a vector.
+  `ground g;` of a vector net was refused in Verilog-AMS (not in Verilog-A).
 * The warnings the LRM only suggests are groups that are off by default: see the end of `ieee1364-audit.md`.
 
 Decisions where the LRM leaves room: `limexp` is allowed under run-time conditions; a Z filter with

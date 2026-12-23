@@ -14,6 +14,7 @@
 #include "vams/run/amir_device.h"
 #include "vams/run/digital_run.h"
 #include "vams/run/runner.h"
+#include "vams/sema/port_ranges.h"
 #include "vams/simd/kernels.h"
 
 namespace vams {
@@ -393,6 +394,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
   // the analog program goes on from here. An analog hierarchy becomes one flat module per
   // top-level instance (hier/flatten.h); `--dump=elab` shows the hierarchy itself.
+  if (!c.diags.hasErrors()) checkPortRanges(c);
   if (!c.diags.hasErrors() && !dumping("elab")) {
     StageTimer t(c, Stage::Hier);
     if (mixed::wantsSplit(c, threads)) {

@@ -1442,11 +1442,12 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
     bool routinePort = sc.kind == ScopeKind::Function || sc.kind == ScopeKind::Task;
     if (portDecl && (o.isPort || routinePort) && !o.portDecl) {
       // The direction of a port that is in the port list (or was declared by its type first).
+      // A range that only the direction or only the discipline has is taken for both (VA0640, src/sema/port_ranges.cpp).
       o.dir = proto.dir;
       o.portDecl = true;
       o.isPort = true;
       bool fixed = o.typeDecl && (o.kind == ObjKind::Real || (o.kind == ObjKind::Var && o.var != VarType::Reg));
-      if (o.typeDecl && !routinePort && ((o.hasRange != proto.hasRange && !fixed) || (fixed && proto.hasRange)))
+      if (o.typeDecl && !routinePort && ((o.hasRange != proto.hasRange && !fixed && !o.discipline.valid()) || (fixed && proto.hasRange)))
         errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the port declaration differs from its net or variable declaration's range (IEEE 1364-2005 12.3.3)");
       if (proto.hasRange || !o.typeDecl) {
         if (o.typeDecl && o.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right))
@@ -1473,7 +1474,7 @@ uint32_t Elaborator::declareName(uint32_t scope, uint32_t nameTok, Decl proto, b
       // The net or variable type of a port.
       bool fixedType = proto.kind == ObjKind::Real || (proto.kind == ObjKind::Var && proto.var != VarType::Reg);
       if (o.portDecl && ((o.hasRange && proto.hasRange && (o.range.left != proto.range.left || o.range.right != proto.range.right)) ||
-                         (o.hasRange != proto.hasRange && !fixedType) || (fixedType && o.hasRange)))
+                         (o.hasRange != proto.hasRange && !fixedType && !proto.discipline.valid()) || (fixedType && o.hasRange)))
         errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("the net or variable declaration differs from its port declaration's range (IEEE 1364-2005 12.3.3)");
       o.kind = proto.kind, o.net = proto.net, o.var = proto.var, o.typeDecl = true;
       if (proto.hasRange || fixedType) o.range = proto.range, o.hasRange = proto.hasRange, o.width = proto.width;

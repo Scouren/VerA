@@ -44,6 +44,7 @@ class ExprEval {
   virtual double readReal(uint32_t obj, uint32_t elem) = 0;
   virtual Value callFunction(const Expr& e) = 0;    // EOp::Call
   virtual Value callSystem(const Expr& e) = 0;      // EOp::SysCall
+  virtual void modulusByZero(const Expr& e) { (void)e; }   // a real `x % 0`: an error (Verilog-AMS LRM 4.2.4)
 
   const Design& d_;
 };
@@ -60,6 +61,7 @@ class ConstEval final : public ExprEval {
   double readReal(uint32_t obj, uint32_t elem) override;
   Value callFunction(const Expr& e) override;
   Value callSystem(const Expr& e) override;
+  void modulusByZero(const Expr& e) override;
 
  private:
   struct Slot {

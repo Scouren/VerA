@@ -1265,3 +1265,20 @@ module top; electrical m; mida a(n); midb b(n);
   analog if ($abstime > 1.1u) `C("n",V(b.r.p),3,1e-9)
   initial #1.6 begin `D("ka",a.k[1].n,1) `D("kb",b.k.n,1) end
 endmodule
+
+//= dig_real_mod ok
+// 4.2.4: `%` with a real operand, a - trunc(a / b) * b: exact in binary for these numbers, the sign of a.
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; integer i; reg [7:0] v; wire [31:0] w; parameter real Q = 10 % 3.75; localparam integer K = -7.5 % 2;
+assign w = b == 0 ? 0 : 9.5 % b; real n; analog n = 10 % 3.75;
+initial begin b = 3.75; a = 10; i = -10; v = 11; `D("p", a % b, 2.5) `D("m", -a % b, -2.5) `D("mb", a % -b, 2.5) `D("i", i % 3.75, -2.5) `D("v", v % 2.5, 1.0) `D("rl", 5.5 % 2, 1.5)
+`D("prec", 1 + a % 4.5 * 2, 3.0) `D("q", Q, 2.5) `D("k", K, -2) `D("small", 0.5 % 3.0, 0.5) i = 10 % 3.75; `D("round", i, 3) i = -7; `D("int", i % 4, -3) #1 `D("w", w, 2) end endmodule
+
+//= dig_real_mod_zero fail
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; initial begin b = 0; a = 1; r = a % b; $display("%g", r); end endmodule
+
+//= dig_real_mod_const reject VA0402
+module m(p); inout p; electrical p; localparam real R = 1.5 % 0; reg d; real r; initial begin d = 0; r = R; end endmodule

@@ -208,6 +208,8 @@ analog begin r = {d,e}; i = {d,e}; `C("r", r, 1048581.0, 0) `C("i", i, 1048581, 
 module m(p); inout p; electrical p; parameter integer W = 40; reg [W-1:0] d; real r; initial d=1; analog r = d; endmodule
 
 //= width_par_inst fail
+//! solve
+//! time 0,1n
 module b(q); inout q; electrical q; parameter integer W = 8; reg [W-1:0] d; real r; initial d=1; analog begin r = d; `C("r", r, 1, 0) end endmodule
 module m(p); inout p; electrical p; b #(.W(40)) u(p); endmodule
 

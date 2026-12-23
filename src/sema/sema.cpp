@@ -58,6 +58,7 @@ struct Ctx {
   bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
   uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
+  bool lowBits = false;     // the value of an assignment to an integer variable: a concatenation of more than 64 bits may be cut
   bool fourState = false;   // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
   uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
@@ -1549,6 +1550,23 @@ class Analyzer {
   // 8 bits per character) an integer whose bits are the operands' side by side, the first
   // operand the most significant. A replication count is a constant (a real one rounds) not
   // below 0; only a string replication may take a count known at run time.
+  // An evaluation of `e` has an effect: a call of an analog function (its output arguments) or of a function that keeps a state.
+  bool actsWhenEvaluated(HExprId e) const {
+    if (!e.valid()) return false;
+    const HOp op = m_.op(e);
+    if (op == HOp::UserCall) return true;
+    if (op == HOp::Call) {
+      if (info(static_cast<Builtin>(m_.a(e))).cls == BuiltinClass::Impure) return true;
+      for (uint32_t k = 0; k < m_.extra[m_.b(e)]; ++k)
+        if (actsWhenEvaluated(HExprId(m_.extra[m_.b(e) + 1 + k]))) return true;
+      return false;
+    }
+    if (op == HOp::Select) return actsWhenEvaluated(HExprId(m_.a(e))) || actsWhenEvaluated(HExprId(m_.extra[m_.b(e)])) || actsWhenEvaluated(HExprId(m_.extra[m_.b(e) + 1]));
+    if (op == HOp::LongNorm) return actsWhenEvaluated(HExprId(m_.a(e)));
+    if (op == HOp::VarIndex) return actsWhenEvaluated(HExprId(m_.b(e)));
+    if (info(op).shape == HShape::Unary) return actsWhenEvaluated(HExprId(m_.a(e)));
+    return info(op).shape == HShape::Binary && (actsWhenEvaluated(HExprId(m_.a(e))) || actsWhenEvaluated(HExprId(m_.b(e))));
+  }
   struct CatItem {
     HExprId e;
     NodeId node;
@@ -1575,7 +1593,7 @@ class Analyzer {
           continue;
         }
         Ctx plain = c;
-        plain.fourState = false;
+        plain.fourState = plain.lowBits = false;
         HExprId e = expr(cn, plain);
         if (isError(e)) ok = false;
         else out.push_back(CatItem{e, cn});
@@ -1583,7 +1601,9 @@ class Analyzer {
       return ok;
     }
     // Replicate: lhs = count, rhs = Concat
-    HExprId count = expr(ast_.lhsNode(n), c);
+    Ctx plain = c;
+    plain.fourState = plain.lowBits = false;
+    HExprId count = expr(ast_.lhsNode(n), plain);
     ScratchVec<CatItem> inner;
     bool ok = catItems(ast_.rhsNode(n), c, inner);
     if (isError(count) || !ok) return false;
@@ -1598,6 +1618,20 @@ class Analyzer {
       if (k > 1'000'000 || static_cast<size_t>(k) * inner.size() > 1'000'000) {
         concatError(ast_.lhsNode(n), "a replication of more than 1000000 operands", "the count");
         return false;
+      }
+      if (k > 1 && !c.fourState && std::ranges::any_of(inner, [&](const CatItem& it) { return it.e.valid() && !it.noBits && m_.type(it.e) != Type::String && actsWhenEvaluated(it.e); })) {
+        // The operands are evaluated once (IEEE 1364-2005 5.1.14): side by side, times the number with a 1 where each copy starts.
+        uint32_t w = 0;
+        const HExprId once = joinItems(inner, n, true, nullptr, &w);
+        if (isError(once)) return false;
+        const uint64_t total = static_cast<uint64_t>(w) * static_cast<uint64_t>(k);
+        if (total > 64 && !c.lowBits) return tooManyBits(n, total), false;
+        uint64_t copies = 0;
+        for (uint64_t at = 0, j = 0; j < static_cast<uint64_t>(k) && at < 64; ++j, at += w) copies |= uint64_t(1) << at;
+        const uint32_t shape = total > 32 ? 64 : 32;
+        const HExprId value = shape == 64 ? fold(add(HOp::Mul, Type::Long, toLong(once, 64).v, longConst(static_cast<int64_t>(copies), 64, n).v, n)) : add(HOp::Mul, Type::Integer, once.v, intImm(static_cast<int32_t>(copies), n).v, n);
+        out.push_back(CatItem{value, n, false, false, {}, static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff))});
+        return true;
       }
       for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
       if (k == 0) {   // a zero replication: no bits, but it was written, and its operands are evaluated once
@@ -1690,7 +1724,7 @@ class Analyzer {
         }
         acc = acc.valid() ? fold(add(HOp::BitOr, Type::Long, acc.v, x.v, n)) : x;
       }
-      return norm(acc, static_cast<uint32_t>(total));
+      return norm(acc, static_cast<uint32_t>(std::min<uint64_t>(total, 64)));
     }
     for (const Bits& b : parts) {
       HExprId x = toInt(b.e);
@@ -1709,6 +1743,9 @@ class Analyzer {
   HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr) {
     ScratchVec<CatItem> items;
     if (!catItems(n, c, items)) return errorExpr(n);
+    return joinItems(items, n, c.lowBits, four);
+  }
+  HExprId joinItems(const ScratchVec<CatItem>& items, NodeId n, bool lowBits, Planes* four = nullptr, uint32_t* width = nullptr) {
     bool anyString = false, anyInteger = false, anyBits = false;
     for (const CatItem& it : items) {
       if (!it.e.valid() || it.noBits) continue;
@@ -1793,13 +1830,17 @@ class Analyzer {
     for (const Bits& b : bits) total += b.width;
     if (constant) {
       uint64_t acc = 0;
+      bool lost = false;   // a 1 beyond bit 63
       for (const Bits& b : bits) {
         auto v = quietConst(b.e);
         if (!v || !v->isNumeric()) return errorExpr(n);
         uint64_t x = static_cast<uint64_t>(v->i);
+        lost = lost || (b.width >= 64 ? acc != 0 : b.width && acc >> (64 - b.width) != 0);
         acc = b.width >= 64 ? x : (acc << b.width) | (x & ((uint64_t(1) << b.width) - 1));
       }
-      if (total > 32 && total <= 64) return longConst(static_cast<int64_t>(acc), static_cast<uint32_t>(total), n);
+      if (width) *width = static_cast<uint32_t>(total);
+      if (total > 64 && !lowBits && (lost || acc >> 63)) return tooManyBits(n, total);
+      if (total > 32 && !(lowBits && total > 64)) return longConst(static_cast<int64_t>(acc), static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff)), n);
       uint32_t w = static_cast<uint32_t>(std::min<uint64_t>(total, 32));
       uint32_t value = static_cast<uint32_t>(w < 32 ? acc & ((uint64_t(1) << w) - 1) : acc);
       return add(HOp::IntImm, Type::Integer, value, w, n);
@@ -1812,7 +1853,13 @@ class Analyzer {
       four->width = static_cast<uint32_t>(total);
       four->b = joinBits(unknown, total, n);
     }
+    if (width) *width = static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff));
+    if (total > 64 && !lowBits) return tooManyBits(n, total);
     return joinBits(bits, total, n);
+  }
+  HExprId tooManyBits(NodeId n, uint64_t bits) {   // never cut silently
+    c_.diags.report(DiagId::Unimplemented, span(n)).arg("a concatenation of " + std::to_string(bits) + " bits in an analog expression").label("at most 64 are held here (all of them where it is assigned to an integer variable, which takes the low 32)");
+    return errorExpr(n);
   }
 
   HExprId requireInt(HExprId e) {
@@ -5236,7 +5283,14 @@ class Analyzer {
         return addStmt(HStmtKind::Block, x, 0, 0, n);
       }
     }
-    HExprId value = expr(ast_.rhsNode(n), c);
+    Ctx valueCtx = c;
+    if (const NodeKind k = ast_.kind(unwrap(ast_.rhsNode(n))); k == NodeKind::Concat || k == NodeKind::Replicate) {   // an integer variable takes the low 32 bits
+      ScratchVec<NodeId> idx;
+      const NodeId base = indexChain(targetNode, idx);
+      const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+      valueCtx.lowBits = e && e->kind == Entity::Var && m_.vars[e->index].type == Type::Integer;
+    }
+    HExprId value = expr(ast_.rhsNode(n), valueCtx);
     if (nonBlocking && c.mode != Ctx::Digital) {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a non-blocking assignment (`<=`)").arg("an analog block").label("analog code assigns with `=`");
       return err();

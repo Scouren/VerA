@@ -190,9 +190,9 @@ std::expected<void, std::string> verifyAmir(const AmirModule& m);
 // `callop ddx` as the derivative's own instructions, where autodiff has a rule for every
 // operation in between (autodiff.cpp); part of lowering.
 void expandDdx(AmirModule& m);
-// A net for every noise call that reaches more than one branch (noise_nets.cpp), for an interface
-// whose noise sources are independent. Before the passes; the number of nets added.
-uint32_t noiseNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
+// Nets for what OSDI cannot express otherwise (osdi_nets.cpp): a noise call that reaches more than one
+// branch, idt. Before the passes; the number of nets added.
+uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
 uint64_t fingerprint(const AmirModule& m);
 
 // ---- passes (defs/passes.def) --------------------------------------------------------------

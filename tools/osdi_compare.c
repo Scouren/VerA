@@ -31,7 +31,8 @@
  *   L     Newton iterates with limiting on ($limit), where both libraries have the same unknowns
  * and, by name: O operating-point variables, P parameter defaults as the library reports them.
  * Where Y differs, each library's Jacobian is checked against differences of its own residual,
- * which tells who is wrong. */
+ * which tells who is wrong: such points are counted apart (`wrong Jacobian A B`), not under Y and N.
+ * A terminal that the card shorts to ground (the thermal node without self-heating) stays at 0 V. */
 #define _GNU_SOURCE
 #include <complex.h>
 #undef I
@@ -492,14 +493,17 @@ enum { TI, TY, TT, TN, TL, TO, TP, KINDS };
 static tally tallies[KINDS] = {{"I", 0, 0, 0}, {"Y", 0, 0, 0}, {"T", 0, 0, 0}, {"N", 0, 0, 0}, {"L", 0, 0, 0}, {"O", 0, 0, 0}, {"P", 0, 0, 0}};
 static long points, unsolved[2], refused_both, refused_one, shown;
 static char where[600];
+static int quiet;                 /* same() only answers */
+static long flawed[2];            /* points where the admittances differ and this library's Jacobian contradicts its own residual */
 
 /* |a - b| against the values, and against what rounding of the inputs does to them (`noise_floor`) */
 static int same(int kind, double a, double b, double noise_floor, const char* format, ...) {
   tally* t = &tallies[kind];
-  ++t->compared;
+  t->compared += !quiet;
   if (a == b || (isnan(a) && isnan(b))) return 1;
   const double diff = fabs(a - b), size = fmax(fabs(a), fabs(b));
   const double rel = isnan(diff) ? INFINITY : diff <= noise_floor ? 0 : diff / size;
+  if (quiet) return rel <= rtol;
   if (rel > t->worst) t->worst = rel;
   if (rel <= rtol) return 1;
   ++t->differ;
@@ -552,34 +556,43 @@ static int split(int terminals_only) {   /* fills kept and others of both; the n
   }
   return k;
 }
+static int held[MAXN];   /* kept terminals a card shorts together or to ground: they stay at 0 V */
 static const char* kept_name(int i) { return dev[0].names[dev[0].kept[i]]; }
 
 /* How far the library's own Jacobian is from differences of its own residual and charge. */
-static void self_check(device* v, double* x) {
+static double self_check(device* v, double* x, int tell) {
   const int w = (int)v->n + 1;
   const size_t square = 8 * (size_t)w * (size_t)w, row = 8 * (size_t)w;
   double *G = malloc(square), *C = malloc(square), *f = malloc(row), *q = malloc(row);
   evaluate(v, x, CALC_AC, 0);
   memcpy(G, v->G, square), memcpy(C, v->C, square);
-  double worst[2] = {0, 0};
+  double worst[2] = {0, 0}, *known = calloc((size_t)w, 8);
   int at[2][2] = {{0, 0}, {0, 0}};
+  for (int j = 1; j < w; ++j) known[j] = !small_signal_only(v, j);
   for (int j = 1; j < w; ++j) {
     const double h = 1e-5, keep = x[j];
+    if (!known[j]) continue;
     x[j] = keep + h, evaluate(v, x, CALC_AC, 0), memcpy(f, v->f, row), memcpy(q, v->q, row);
     x[j] = keep - h, evaluate(v, x, CALC_AC, 0), x[j] = keep;
+    int moves = 0;   /* no row does: an unknown of a noise network */
+    for (int i = 1; i < w; ++i) moves |= f[i] != v->f[i] || q[i] != v->q[i];
+    if (!moves) continue;
     for (int i = 1; i < w; ++i) {
       double row_g = 1e-30, row_c = 1e-40;
+      if (!known[i]) continue;
       for (int c = 1; c < w; ++c) row_g = fmax(row_g, fabs(G[i * w + c])), row_c = fmax(row_c, fabs(C[i * w + c]));
-      const double eg = fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) / row_g, ec = fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) / row_c;
+      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i])) / row_g;
+      const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c - 1e-15 / h * fabs(q[i])) / row_c;
       if (eg > worst[0]) worst[0] = eg, at[0][0] = i, at[0][1] = j;
       if (ec > worst[1]) worst[1] = ec, at[1][0] = i, at[1][1] = j;
     }
   }
 #define NAME(u) ((u) ? v->names[u] : "-")
-  printf("    %s: Jacobian against its own differences: G %.1e of the row at (%s, %s), C %.1e at (%s, %s)\n", v->path, worst[0], NAME(at[0][0]), NAME(at[0][1]), worst[1],
+  if (tell) printf("    %s: Jacobian against its own differences: G %.1e of the row at (%s, %s), C %.1e at (%s, %s)\n", v->path, worst[0], NAME(at[0][0]), NAME(at[0][1]), worst[1],
          NAME(at[1][0]), NAME(at[1][1]));
 #undef NAME
-  free(G), free(C), free(f), free(q);
+  free(G), free(C), free(f), free(q), free(known);
+  return fmax(worst[0], worst[1]);
 }
 
 static double random_in(double low, double high) { return low + (high - low) * drand48(); }
@@ -644,11 +657,14 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
       for (int j = 1; j < width; ++j) cond[w][i] += fabs(dev[w].G[dev[w].kept[i] * width + j]) * fmax(fabs(x[w][j]), 0.03);
     }
   }
-  for (int i = 0; i < k; ++i) same(TI, cur[0][i], cur[1][i], 1e-20 + 4e-14 * fmax(cond[0][i], cond[1][i]), "current of %s", kept_name(i));
+  for (int i = 0; i < k; ++i)
+    if (!held[i]) same(TI, cur[0][i], cur[1][i], 1e-20 + 4e-14 * fmax(cond[0][i], cond[1][i]), "current of %s", kept_name(i));
   static const double freq[] = {1e3, 1e9, 1e6};
   const uint32_t sources[2] = {dev[0].d->num_noise_src, dev[1].d->num_noise_src};
   const int noise = sources[0] && sources[1] && sources[0] < MAXSRC && sources[1] < MAXSRC;
-  int bad = 0;
+  int bad = 0, judged = 0;
+again:
+  quiet = !judged;   /* first: is there a difference, and is it a wrong Jacobian of one of them? */
   for (int fr = 0; fr < 3; ++fr) {
     const double omega = 2 * M_PI * freq[fr];
     int ok = 1;
@@ -660,13 +676,14 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
         for (uint32_t j = 1; j <= dev[w].n; ++j) raw = fmax(raw, fabs(dev[w].G[(uint32_t)dev[w].kept[i] * (dev[w].n + 1) + j]) * (dev[w].num_others != 0));
       for (int w = 0; w < 2; ++w)
         for (int j = 0; j < k; ++j) big_g = fmax(big_g, fabs(creal(Y[w][i * k + j]))), big_b = fmax(big_b, fabs(cimag(Y[w][i * k + j])));
-      for (int j = 0; j < k; ++j) {
+      for (int j = 0; j < k && !held[i]; ++j) {
+        if (held[j]) continue;
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
         bad |= !same(TY, creal(a), creal(b), 2e-21 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
         bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-28 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }
-    if (!noise) continue;
+    if (!noise || quiet) continue;
     for (int w = 0; w < 2; ++w) {
       const int src = (int)sources[w];
       memset(dev[w].noise, 0, 8 * (size_t)src);
@@ -680,10 +697,23 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
     }
     for (int i = 0; i < k; ++i)
       for (int j = 0; j <= i; ++j)
-        same(TN, N[0][i * k + j], N[1][i * k + j], 1e-40 + 1e-10 * sqrt(fabs(N[0][i * k + i] * N[0][j * k + j])), "noise (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        if (!held[i] && !held[j]) same(TN, N[0][i * k + j], N[1][i * k + j], 1e-40 + 1e-10 * sqrt(fabs(N[0][i * k + i] * N[0][j * k + j])), "noise (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
   }
-  if (bad && (verbose || shown < 40))
-    for (int w = 0; w < 2; ++w) self_check(&dev[w], x[w]);
+  quiet = 0;
+  if (!judged) {
+    judged = 1;
+    int wrong = -1;
+    if (bad) {
+      double off[2];
+      for (int w = 0; w < 2; ++w) off[w] = self_check(&dev[w], x[w], verbose || shown < 40);
+      if (off[0] > 1e-4 && off[1] < 0.1 * off[0]) wrong = 0;
+      if (off[1] > 1e-4 && off[0] < 0.1 * off[1]) wrong = 1;
+      for (int w = 0; w < 2; ++w) evaluate(&dev[w], x[w], CALC_AC, 0);
+      if (wrong >= 0 && ++flawed[wrong] <= 3) printf("  the Jacobian of %s contradicts its own residual (%.1e of the row): %s\n", dev[wrong].path, off[wrong], where);
+    }
+    bad = 0;
+    if (wrong < 0) goto again;
+  }
   /* a step in time from the previous point */
   if (have_q0) {
     int ok = 1;
@@ -700,7 +730,8 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
       }
       free(y);
     }
-    for (int i = 0; ok && i < k; ++i) same(TT, cur[0][i], cur[1][i], 1e-20 + 4e-13 * fmax(cond[0][i], cond[1][i]), "transient current of %s", kept_name(i));
+    for (int i = 0; ok && i < k; ++i)
+      if (!held[i]) same(TT, cur[0][i], cur[1][i], 1e-20 + 4e-13 * fmax(cond[0][i], cond[1][i]), "transient current of %s", kept_name(i));
   }
   for (int w = 0; w < 2; ++w) {   /* the static point's charges start the next step */
     evaluate(&dev[w], x[w], CALC_AC, 0);
@@ -760,6 +791,14 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   compare_defaults();
   double *x[2], *q0[2];
   for (int w = 0; w < 2; ++w) x[w] = calloc(dev[w].n + 1, 8), q0[w] = calloc(dev[w].n + 1, 8);
+  memset(held, 0, sizeof held);
+  {
+    const int k = split(1);
+    static cplx Y[MAXN * MAXN];
+    for (int w = 0; w < 2; ++w)
+      if (newton(&dev[w], x[w], NULL, 0, CALC_DC, 0) && evaluate(&dev[w], x[w], CALC_AC, 0) && reduce(&dev[w], k, 0, Y, NULL))
+        for (int i = 0; i < k; ++i) held[i] |= cabs(Y[i * k + i]) >= 1e10;
+  }
   for (int mode = 0; mode < 2; ++mode) {   /* 0: the terminals are kept, 1: all common nets */
     const int k = split(mode == 0), all = dev[0].num_others + dev[1].num_others == 0;
     if (mode == 0 || k > (int)dev[0].connected) {
@@ -772,6 +811,8 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
           else if (i < (int)dev[0].connected) v[i] = p == 0 ? 0 : p % 4 ? random_in(-s, s) : drand48() < 0.5 ? 0 : s, mean += v[i] / dev[0].connected;
           else v[i] = mean + random_in(-0.1, 0.1) * s;
         }
+        for (int i = 0; i < k; ++i)
+          if (held[i]) v[i] = 0;
         size_t used = (size_t)snprintf(where, sizeof where, "%s, %g C,", model->title, celsius);
         for (int w = 0; w < 2; ++w) memset(x[w], 0, 8 * (size_t)(dev[w].n + 1));
         for (int i = 0; i < k; ++i) {
@@ -963,9 +1004,10 @@ int main(int argc, char** argv) {
       compare_card(&c, &inst, 27, connected, 12, span);
     }
   }
-  long differ = refused_one;
+  long differ = refused_one + flawed[0] + flawed[1];
   for (int i = 0; i < KINDS; ++i) differ += tallies[i].differ;
   printf("points %ld, unsolved %ld %ld, cards refused by both %ld, by one %ld\n", points, unsolved[0], unsolved[1], refused_both, refused_one);
+  printf("wrong Jacobian %ld %ld\n", flawed[0], flawed[1]);
   for (int i = 0; i < KINDS; ++i)
     if (tallies[i].compared) printf("%s compared %ld differ %ld worst %.2g\n", tallies[i].what, tallies[i].compared, tallies[i].differ, tallies[i].worst);
   return differ != 0;

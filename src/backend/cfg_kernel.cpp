@@ -4655,7 +4655,7 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     const ir::Inst& in = body.insts[i];
     const AOp op = static_cast<AOp>(in.op);
     if (op == AOp::JacResist || op == AOp::JacReact || (op == AOp::SysTask && skipSysTasks)) continue;
-    const bool checked = domainChecks && CfgFn::domainChecked(in);
+    const bool checked = domainChecks && domainChecked(in);
     if (p.is[i]) {
       if (checked) work.push_back(i);   // the check reads its operands
     } else if (!CfgFn::skippable(op) || (in.flags & ir::kPinned) || checked) {

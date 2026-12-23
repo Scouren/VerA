@@ -4,6 +4,7 @@
 // uses them. Expected values come from these rules, not from a run.
 `include "disciplines.vams"
 `include "constants.vams"
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
 `define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
 
 //= fn_array ok
@@ -301,3 +302,24 @@ analog begin I(a) <+ V(a)/1M; I(b) <+ V(b)/1M; I(c) <+ V(c)/1M; if ($abstime > 5
 //= connect_plain_none reject VA1404
 module src(q); output q; reg q; initial q = 0; endmodule
 module m(p); inout p; electrical p; src u(p); endmodule
+
+//= sel_expr_bounds ok
+// The bounds of a select are declared indices, also where they are expressions; 5.2.1.
+//! solve
+//! time 0,1n
+module m(p); inout p; electrical p; parameter integer W = 7; reg [7:4] d; reg [4:7] u; initial begin d = 4'b1100; u = 4'b1101; end
+analog begin `C("d", d[W:6], 3, 0) `C("d1", d[W-2:4], 0, 0) `C("u", u[4:W-1], 6, 0) `C("x", d[W-1], 1, 0) end endmodule
+
+//= event_arg ok
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [7:4] d; integer n; initial begin d = 4'b0110; n = 0; end always @(cross(V(p) - d[6:5] - 0.5, 1)) n = n + 1;
+initial #9 `D("n", n, 1) analog V(p) <+ $abstime*1e9; endmodule
+
+//= event_arg_x fail
+`timescale 1ns/1ps
+//! solve
+//! time @lin(0,10n,10)
+module m(p); inout p; electrical p; reg [3:0] d; integer n; initial n = 0; always @(cross(V(p) - d, 1)) n = n + 1;
+initial #9 $display("%d", n); analog V(p) <+ $abstime*1e9; endmodule

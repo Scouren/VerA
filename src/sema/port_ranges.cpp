@@ -104,6 +104,16 @@ struct PortRanges {
   }
 
   void module(NodeId m) {
+    // Most modules have no vector port: nothing is compared then.
+    bool port = false, range = false;
+    for (uint32_t it : c.ast.list(m)) {
+      const NodeId n = unwrap(NodeId(it));
+      const NodeKind k = c.ast.kind(n);
+      if (k != NodeKind::PortDecl && k != NodeKind::NetDecl) continue;
+      port = port || k == NodeKind::PortDecl;
+      range = range || std::ranges::any_of(c.ast.list(n), [&](uint32_t ch) { return c.ast.kind(NodeId(ch)) == NodeKind::Range; });
+    }
+    if (!port || !range) return;
     params.clear();
     std::unordered_map<std::string, Declared> directions;
     std::vector<std::pair<std::string, Declared>> nets;

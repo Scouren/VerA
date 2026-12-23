@@ -302,20 +302,27 @@ struct Mixed {
   }
 
   // The `wave` values at time t: piecewise linear between the declared points (a short
-  // list holds its last value).
+  // list holds its last value). At a declared time the value is that of the segment that
+  // ends there, exactly.
+  size_t segment = 1;   // the first declared time from the second on that is not before the last t (times.size(): none)
+  void findSegment(double t) {
+    const size_t n = times.size();
+    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
+      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
+    while (segment < n && times[segment] < t) ++segment;
+  }
   void applyWaves(double t) {
+    findSegment(t);
     for (const Held& h : waves) {
       const std::vector<double>& v = h.binding->values;
-      size_t n = std::min(v.size(), times.size());
+      const size_t n = std::min(v.size(), times.size()), k = segment - 1;
       double value = v.back();
-      if (n > 0 && t <= times[0]) value = v[0];
-      else
-        for (size_t k = 0; k + 1 < n; ++k)
-          if (t >= times[k] && t <= times[k + 1]) {
-            double span = times[k + 1] - times[k];
-            value = span > 0 ? v[k] + (v[k + 1] - v[k]) * (t - times[k]) / span : v[k + 1];
-            break;
-          }
+      if (n > 0 && t <= times[0]) {
+        value = v[0];
+      } else if (segment < n) {
+        const double span = times[segment] - times[k];
+        value = span > 0 ? v[k] + (v[segment] - v[k]) * (t - times[k]) / span : v[segment];
+      }
       x[h.index] = h.sign * value;
     }
   }

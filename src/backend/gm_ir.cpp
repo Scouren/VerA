@@ -478,10 +478,11 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
 
 // exp, log and pow of one lane, called often by functions with many live values: the library's body in the
 // module, in a calling convention that keeps the vector registers. A library call has to be taken as one
-// that changes all of them, so everything alive across it would go through memory. Null: not on this
-// target, or another function.
+// that changes all of them, so everything alive across it would go through memory. Null: another function, or a target
+// without AVX-512: there the callee has no register that is free, and saving four costs what it saves (PSP103 for
+// x86-64-v3 ran 7 % more instructions).
 LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c) {
-  if (!x.target.fma || !x.target.avx2 || x.target.gpu || !x.target.triple.starts_with("x86_64") || !(name == "exp" || name == "log" || name == "pow")) return nullptr;
+  if (!x.target.fma || !x.target.avx512 || x.target.gpu || !x.target.triple.starts_with("x86_64") || !(name == "exp" || name == "log" || name == "pow")) return nullptr;
   for (const Entry& e : kEntries) {
     if (e.name != name) continue;
     std::array<LLVMTypeRef, 2> params{x.f64, x.f64};

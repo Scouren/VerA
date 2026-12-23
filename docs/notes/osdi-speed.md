@@ -60,7 +60,8 @@ abi-osdi.md, the math library in mathlib.md.
   time for BSIM4's one block of 19,000 grew faster than its length, and the parts compile next to each other.
 - **exp, log and pow in the module** (`keptMath`, gm_ir.cpp), for kernels whose tangents are vectors: the library's own
   body, with its branches, in LLVM's `preserve_all` convention, so that live vectors stay in registers. The rare
-  arguments go to the library through a function that saves everything. LLVM 18 and 23 put a `vzeroupper` after the
+  arguments go to the library through a function that saves everything. With AVX-512 only: its upper sixteen registers
+  are the callee's; for x86-64-v3 it has to save what it uses, and PSP103 ran 7 % more instructions. LLVM 18 and 23 put a `vzeroupper` after the
   registers are restored, which clears their upper halves: `-vzeroupper` on these functions (the test `krare` finds it).
 
 - **An instance's own lines** (osdi.cpp `prefetchInstance`). In a circuit an evaluation waits for its instance. Once

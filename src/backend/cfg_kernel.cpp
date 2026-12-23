@@ -51,6 +51,7 @@
 // EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
+#include <ranges>
 #include <cctype>
 #include <functional>
 #include <bit>
@@ -1583,7 +1584,10 @@ class CfgFn {
     // follow, or it would make one expression of 64 values of every word.
     LLVMValueRef bytes = nullptr;
     LLVMTypeRef byteWord = LLVMVectorType(x.i8, 64);
-    if (plan->bits) bytes = x.opaque(b, LLVMBuildAlloca(b, LLVMArrayType2(byteWord, plan->words), "bits"));
+    if (plan->bits) {
+      bytes = x.opaque(b, LLVMBuildAlloca(b, LLVMArrayType2(byteWord, plan->words), "bits"));
+      LLVMBuildMemSet(b, bytes, LLVMConstInt(x.i8, 0, 0), x.ci64(64ull * plan->words), 1);
+    }
     for (uint32_t i = 0; i < n; ++i) {
       if (!plan->needed[i]) continue;
       const ir::Inst& in = body.insts[i];
@@ -1600,10 +1604,6 @@ class CfgFn {
       } else if (plan->cached(i)) {
         storeAt(value(i, i), cache, plan->slot[i]);
       }
-    }
-    for (uint32_t w = plan->bits; w < 64 * plan->words; ++w) {
-      LLVMValueRef k = x.ci64(w);
-      LLVMSetAlignment(LLVMBuildStore(b, LLVMConstInt(x.i8, 0, 0), LLVMBuildGEP2(b, x.i8, bytes, &k, 1, "")), 1);
     }
     for (uint32_t w = 0; w < plan->words; ++w) {
       LLVMValueRef k = x.ci64(w), v = LLVMBuildLoad2(b, byteWord, LLVMBuildGEP2(b, byteWord, bytes, &k, 1, ""), "");
@@ -5364,6 +5364,8 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     operands(in, [&](uint32_t v) { readAt(v, blockOf[i], both || (first && v == in.a && v != in.b && v != in.c)); });
   }
   p.read = seen;
+  constexpr long kFewBits = 16;   // they are two lines at most as numbers, and nothing to pack
+  if (std::ranges::count_if(std::views::iota(0u, n), [&](uint32_t i) { return p.slot[i] != kNone32 && p.bit[i]; }) <= kFewBits) p.bit.assign(n, 0);
   std::vector<uint32_t> cells;
   for (uint32_t i = 0; i < n; ++i) {
     if (p.slot[i] == kNone32) p.bit[i] = 0;

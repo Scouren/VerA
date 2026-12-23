@@ -54,6 +54,9 @@ void setVarType(Decl& o, TK k) {
     case TK::KwRealtime:
       o.kind = ObjKind::Real, o.var = VarType::Realtime, o.isSigned = true, o.width = 64;
       break;
+    case TK::KwString:
+      o.kind = ObjKind::Var, o.var = VarType::String, o.isSigned = false, o.range = Dim{31, 0}, o.width = 32;
+      break;
     default:
       o.kind = ObjKind::Var, o.var = VarType::Reg;
       break;
@@ -1370,6 +1373,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         if (id == kNone32 || init == 0) break;
         if (k == NodeKind::NetDecl) break;   // Verilog-AMS: a nodeset (3.6.3.2), read by sema; no continuous assignment
         Decl& obj = objects[id];
+        if (!obj.dims.empty() && elabOptions.analogMath && obj.kind != ObjKind::Net && (kind(init) == NodeKind::AssignPattern || kind(init) == NodeKind::PatternRepeat)) {
+          obj.initialised = true;   // Verilog-AMS 3.2: element by element (Sim::bindItem)
+          addItem(Item::VarInit, scope, c, id, strengthNode);
+          break;
+        }
         if (!obj.dims.empty()) {
           err(DiagId::DigDeclRule, c).arg(tokText(nameTok)).arg("an array cannot have a declaration assignment (IEEE 1364-2005 4.9, 6.2.1)");
           break;
@@ -1379,7 +1387,7 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         // construct (6.2.1), with a constant expression.
         if (obj.kind != ObjKind::Net) {
           Value cv;
-          if (!constValue(scope, init, cv, true)) {
+          if (!(obj.kind == ObjKind::Var && obj.var == VarType::String) && !constValue(scope, init, cv, true)) {   // (a string's may read others: the examples of Verilog-AMS 3.3)
             err(DiagId::ConstNotConstant, init).arg("the declaration assignment of a variable").label("a constant expression is required here (IEEE 1364-2005 6.2.1)");
             break;
           }
@@ -1639,6 +1647,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.value = v.v;
       p.isSigned = isSigned || valueSigned;
       p.isString = valueString;
+      p.stringType = type == TK::KwString;
       p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;

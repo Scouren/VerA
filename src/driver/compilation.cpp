@@ -191,8 +191,10 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // A model is a module with something to compute: analog contributions, digital
   // processes, or both. Both parts of a module go into the same descriptor.
   std::vector<ModelInput> models;
+  const bool library = o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib;
   for (size_t i = 0; i < n; ++i) {
     ModelInput in;
+    if (analog && library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
     // An executable takes every analog module, with contributions or not: its testbench
     // runs the module as `vamsc --run` does, whatever the module does.
     if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
@@ -201,7 +203,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
       AmirDevice device(c, i);
       for (const DeviceUnknown& u : device.unknowns()) {
-        in.abstol.push_back(u.abstol);
+        in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);   // (a net without a potential)
         in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
       }
       in.ddtAbstol = device.ddtAbstols();
@@ -804,11 +806,12 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     // (src/backend/digital_exe.cpp, backend-digital hook).
     if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalOnly(*units[0], options, err, err);
     // ... and a shared library of it: one digital model (vams_digital).
-    if (options.emit == EmitKind::SharedLib && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
+    const bool library = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib;
+    if (library && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
     // and that is the executable's top unless --top says otherwise (and the analog half a
     // shared library's digital half links to).
-    const bool libraryMixed = options.emit == EmitKind::SharedLib && n == 1 && mixedWithDigital(*units[0]);
+    const bool libraryMixed = library && n == 1 && mixedWithDigital(*units[0]);
     if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() && units[0]->root.valid()) {
       const Compilation& c = *units[0];
       std::string_view text = c.sm.text(c.root);

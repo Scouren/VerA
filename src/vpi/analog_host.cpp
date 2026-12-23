@@ -565,7 +565,7 @@ class AnalogHost final : public Host, public RunObserver {
     std::string flat = insts_[inst].prefix + rest;
     for (uint32_t i = 0; i < m.vars.size(); ++i)
       if (c_.strings.str(m.vars[i].name) == flat)
-        return Vpi::get().make(m.vars[i].type == Type::Integer ? vpiIntegerVar : vpiRealVar, i, inst, kVar);
+        return Vpi::get().make(m.vars[i].type == Type::Integer ? vpiIntegerVar : m.vars[i].type == Type::String ? vpiStringVar : vpiRealVar, i, inst, kVar);
     return nullptr;
   }
   // The declaration node of a name in a module: the Ident in a declaration list.

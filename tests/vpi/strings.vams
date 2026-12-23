@@ -1,0 +1,7 @@
+//@ check: vpi
+//@ run: strings.c
+// Variables of type string through the VPI: their type, value, size, a value change, a value put.
+module strings;
+  string s, a[0:1];
+  initial begin s = "one"; a[1] = "elem"; #2 s = "three"; #2 $display("s=%s a=%s,%s", s, a[0], a[1]); end
+endmodule

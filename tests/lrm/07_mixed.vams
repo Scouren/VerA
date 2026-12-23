@@ -914,3 +914,61 @@ module m(p); inout p; electrical p; real x,y; integer n; initial n=0; always @(x
 //! solve
 //! time @lin(0,6n,60)
 module m(p); inout p; electrical p; integer x; string s; real z; integer n; initial n=0; always @(x or z) n=n+1; analog begin V(p)<+0; @(timer(2n)) $sscanf("42","%d",x); @(timer(4n)) z=2; if ($abstime>5n) begin `C("n",n,2,0) `C("x",x,42,0) end end endmodule
+
+//= pw_wide ok
+// Table 7-1: run-time selects of vectors of any parameter-dependent width, declared both ways.
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n
+`timescale 1ns/1ps
+module c(p); inout p; electrical p; parameter integer W = 8, L = 0; reg [W-1+L:L] d; reg [L:W-1+L] u; integer i,j; integer k;
+initial begin for (j=0;j<W;j=j+1) begin d[L+j] = (j*7 % 5) < 2; u[L+j] = (j*3 % 4) == 1; end end
+analog begin I(p)<+V(p); k = 0; if ($abstime == 1n) begin for (i=0;i<W;i=i+1) begin if (d[L+i] != ((i*7 % 5) < 2)) k = k + 1; if (u[L+i] != ((i*3 % 4) == 1)) k = k + 1000; end `C("mismatch",k,0,0)
+ i = L + W - 5; `C("part",d[i+:5],(((W-5)*7%5)<2)+2*(((W-4)*7%5)<2)+4*(((W-3)*7%5)<2)+8*(((W-2)*7%5)<2)+16*(((W-1)*7%5)<2),0) end end endmodule
+module m(p); inout p; electrical p; c #(8) a(p); c #(200,3) b(p); c #(.W(31),.L(-7)) e(p); c #(500) f(p); c #(32) g(p); endmodule
+
+//= pw_mem ok
+// Arrays of parameter-dependent size: words, and constant and run-time selects of their words.
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n
+`timescale 1ns/1ps
+module c(p); inout p; electrical p; parameter integer N = 4; reg [7:0] r[0:N-1]; integer im[N:1]; real rm[0:N-1]; integer i; integer j;
+initial for (j=0;j<N;j=j+1) begin r[j] = 8'h31 + j; im[j+1] = -j; rm[j] = j/2.0; end
+analog begin I(p)<+V(p); if ($abstime == 1n) for (i=0;i<N;i=i+1) begin `C("r",r[i],49+i,0) `C("im",im[i+1],-i,0) `C("rm",rm[i],i/2.0,0) end end endmodule
+module m(p); inout p; electrical p; c a(p); c #(40) b(p); endmodule
+
+//= rej_wide_caseeq reject VA1400
+// Table 7-1: "Access of discrete bit groupings with greater than 31 bits is illegal", with === too.
+module m(p); inout p; electrical p; reg [39:0] d; initial d = 0; analog V(p) <+ d === 40'd5; endmodule
+//= wide_param32 fail
+//! solve
+module c(p); inout p; electrical p; parameter W = 8; reg [W-1:0] d; initial d = 0; analog V(p) <+ d; endmodule
+module m(p); inout p; electrical p; c #(32) x(p); endmodule
+//= rej_wide_part reject VA1400
+module m(p); inout p; electrical p; parameter W = 40; reg [W-1:0] d; integer i; initial d = 0; analog begin i = 0; V(p) <+ d[i+:33]; end endmodule
+
+//= word_bits ok
+// Words of discrete arrays and their bits (Table 7-1: `reg [0:9] r[0:7]`), constant and run-time, both directions, and === of them.
+//! solve
+//! print none
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; reg [0:7] u[1:2][0:1]; reg [8:1] d; reg [63:0] w[1:0]; integer im[0:3]; integer i,j;
+initial begin r[0]=8'h35; r[1]=8'hA6; r[2]=8'b1x0z0101; r[3]=2; u[1][0]=8'h12; u[2][1]=8'h81; u[1][1]=7; u[2][0]=9; im[2]=77; im[0]=0;im[1]=0;im[3]=0; d=8'h81; w[0]=64'hF000_0000_8000_0005; w[1]=3; end
+analog begin V(p)<+0; i=1; j=1; `C("w",r[1],166,0) `C("wi",r[i],166,0) `C("b",r[1][2],1,0) `C("p",r[1][7:4],10,0) `C("bi",r[i][j],1,0) `C("pi",r[i][j+:3],3,0) `C("pd",r[i][j+2-:3],3,0)
+`C("u",u[2][1],129,0) `C("ui",u[i+1][j],129,0) `C("ub",u[2][1][0],1,0) `C("up",u[1][0][3:6],9,0) `C("upi",u[1][j-1][j+2+:4],9,0) `C("im",im[2],77,0) `C("imb",im[2][0],1,0) `C("rr",r[r[3]-1],166,0)
+`C("eq",r[1]===8'hA6,1,0) `C("eqx",r[2]===8'b1x0z0101,1,0) `C("nex",r[i+1]!==8'b1x0z0100,1,0) `C("bitx",r[2][6]===1'bx,1,0) `C("bitz",r[2][5:4]===2'b0z,1,0) `C("known bits",r[2][3:0],5,0)
+`C("wide",w[0][63:60],15,0) `C("wide31",w[0][i*31],1,0) `C("wide62",w[0][i*62+:2],3,0) `C("low",w[i-1][3:0],5,0) `C("copy",(d[1]+d[8]+1)===3,1,0) end endmodule
+
+//= word_x fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[1]; endmodule
+//= word_out fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial begin r[0]=1;r[1]=1;r[2]=1;r[3]=1; end analog begin i = 4; V(p)<+ r[i]; end endmodule
+//= word_xbit fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial r[1]=8'b1x; analog begin i = 1; V(p)<+ r[i][0]; end endmodule
+//= rej_word_wide reject VA1400
+module m(p); inout p; electrical p; reg [39:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[0]; endmodule

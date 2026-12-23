@@ -55,6 +55,11 @@ struct Compilation {
   Amir amir;
   Dmir dmir;
 
+  // The nets declared without a discipline that discipline resolution (mixed/connect.cpp) wrote a
+  // declaration for: (module name << 32) | net name. Empty for nearly every design.
+  std::unordered_set<uint64_t> resolvedNets;
+  static uint64_t netKey(Symbol module, Symbol net) { return (uint64_t(module.v) << 32) | net.v; }
+
   int lastStage = -1;                       // index of the last stage that ran
   double stageMs[kNumStages] = {};
   std::function<void(Stage, bool begin)> onStage;   // called as each stage begins and ends (vamsc-bench counts between them)

@@ -103,6 +103,10 @@ struct CodegenOptions {
   // analysis with every operator's frequency response); the driver sets it for an executable
   // or a --testbench-device library whose testbench has a small-signal analysis.
   bool smallSignal = false;
+  // --domain-errors: a library's models carry the checks of LRM 4.2.4 and 4.3.2 (a function
+  // outside its domain, `x % 0`), for a host that asks for them (VAMS_HOST_DOMAIN_ERRORS),
+  // also where a model needs nothing else of the run-time library. --testbench-device implies it.
+  bool domainErrors = false;
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
   bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`
@@ -296,6 +300,7 @@ uint32_t contributionCount(const AmirModule& m);
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm = false);   // pointForm: what eval_point lacks (it has port and keyed branch flows)
 // Do the CFG kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
+bool amirDomainChecks(const AmirModule& m);   // compiled with --domain-errors, and it has operations to check
 // The math library's functions as object code for `target`, for tests and measurements
 // (tools/vamsc-gm): `gmt_<name>_<lanes>(const double* a, const double* b, double* out, size_t n)`
 // for each of `lanes` (n a multiple of it). `ir`: the module after LLVM's passes, if not null.

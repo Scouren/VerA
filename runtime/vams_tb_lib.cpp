@@ -736,6 +736,8 @@ class ContractCells final : public AnalogCells {
   ContractCells(ContractDevice& d, uint32_t n) : d_(d), n_(n) {}
   std::span<double> accepted() override { return d_.cells(0, n_); }
   std::span<const double> evaluated() override { return d_.cells(1, n_); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(d_.cells(accepted ? 0 : 1, UINT32_MAX), l); }
+  void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.cells(0, UINT32_MAX), l, text); }
 
  private:
   ContractDevice& d_;

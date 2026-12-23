@@ -5678,6 +5678,37 @@ class Analyzer {
     Symbol name = m_.nets[net].name;
     Bus bus;
     bus.dim = dim;
+    for (const auto& [port, bits] : portBits_) {
+      if (std::ranges::none_of(bits, [&](const auto& b) { return b.second == net; })) continue;
+      // The port list has made some of the bits; the others are internal.
+      name = Symbol(port);
+      HNet inner = m_.nets[net];
+      inner.isPort = false;
+      size_t found = 0;
+      for (uint32_t k = 0; k < dim.count(); ++k) {
+        const int64_t index = dim.descending() ? dim.left - k : dim.left + k;
+        const auto bit = std::ranges::find_if(bits, [&](const auto& b) { return b.first == index; });
+        if (bit != bits.end()) {
+          HNet& own = m_.nets[bit->second];
+          const Symbol called = own.name;
+          own = m_.nets[net];
+          own.name = called;
+          own.isPort = true;
+          bus.nets.push_back(bit->second);
+          ++found;
+          continue;
+        }
+        inner.name = c_.strings.intern(str(name) + "[" + std::to_string(index) + "]");
+        m_.nets.push_back(inner);
+        bus.nets.push_back(static_cast<uint32_t>(m_.nets.size() - 1));
+      }
+      if (found != bits.size())
+        c_.diags.report(DiagId::SemaWrongContext, span(m_.nets[net].node)).arg("a bit of `" + str(name) + "` outside its range [" + std::to_string(dim.left) + ":" + std::to_string(dim.right) + "]").arg("the port list")
+            .label("selected in the port list");
+      portBits_.erase(port);
+      buses_[name.v] = bus;
+      return;
+    }
     for (uint32_t k = 0; k < dim.count(); ++k) {
       int64_t index = dim.descending() ? dim.left - k : dim.left + k;
       Symbol elem = c_.strings.intern(str(name) + "[" + std::to_string(index) + "]");
@@ -6364,10 +6395,21 @@ class Analyzer {
 
   // The nets of one entry of the port list. A name listed twice is one port.
   IdSet refusedPorts_;
+  std::unordered_map<uint32_t, std::vector<std::pair<int64_t, uint32_t>>> portBits_;   // a vector whose bits the port list names: index, net
+  bool portBit(NodeId n, int64_t& v) {   // a number, as the flattener writes it
+    n = unwrap(n);
+    const bool minus = ast_.kind(n) == NodeKind::Unary && c_.ts.kind(ast_.mainToken(n)) == TK::Minus;
+    if (minus) n = unwrap(ast_.lhsNode(n));
+    if (ast_.kind(n) != NodeKind::IntLit) return false;
+    const ConstValue value = c_.pool.value(InternId(c_.values.value[ast_.mainToken(n)]));
+    v = minus ? -value.i : value.i;
+    return true;
+  }
   void portExpr(NodeId p) {
     switch (ast_.kind(p)) {
       case NodeKind::Ident: {
         Symbol s = sym(ast_.mainToken(p));
+        if (portBits_.count(s.v)) return unimplemented(p);   // `(p[0], p)`: some of its bits are ports of their own already
         if (scope_.find(s) || refusedPorts_.count(s.v)) return;
         if (declareNet(ast_.mainToken(p), p, true) == kNone32) refusedPorts_.insert(s.v);   // reported once
         return;
@@ -6379,6 +6421,33 @@ class Analyzer {
         if (ast_.lhs(p)) portExpr(ast_.lhsNode(p));
         return;
       case NodeKind::EmptyArg: return;
+      case NodeKind::Index:
+      case NodeKind::RangeSelect: {   // bits of a vector net (IEEE 1364-2005 12.3.1): each is a port, in the order named; the flattener gives numbers
+        const bool part = ast_.kind(p) == NodeKind::RangeSelect;
+        int64_t left = 0, right = 0;
+        const NodeId base = unwrap(ast_.lhsNode(p));
+        if (ast_.kind(base) != NodeKind::Ident || !portBit(part ? ast_.pairFirst(ast_.rhs(p)) : ast_.rhsNode(p), left) || (part && !portBit(ast_.pairSecond(ast_.rhs(p)), right))) return unimplemented(p);
+        if (!part) right = left;
+        if (std::abs(left - right) > 65535) return unimplemented(p);
+        const Symbol s = sym(ast_.mainToken(base));
+        if (scope_.find(s) && !portBits_.count(s.v)) return;   // all of it is a port already
+        for (int64_t i = left;; i += left <= right ? 1 : -1) {
+          std::vector<std::pair<int64_t, uint32_t>>& bits = portBits_[s.v];
+          if (std::ranges::none_of(bits, [&](const auto& b) { return b.first == i; })) {
+            uint32_t net = static_cast<uint32_t>(m_.nets.size());
+            if (bits.empty()) {
+              net = declareNet(ast_.mainToken(base), base, true);
+              if (net == kNone32) return;
+            } else {
+              m_.nets.push_back(m_.nets[bits[0].second]);
+            }
+            m_.nets[net].name = c_.strings.intern(str(s) + "[" + std::to_string(i) + "]");
+            bits.emplace_back(i, net);
+          }
+          if (i == right) break;
+        }
+        return;
+      }
       case NodeKind::IntLit:
       case NodeKind::SizedLit:
       case NodeKind::BasedLit:
@@ -6856,6 +6925,8 @@ class Analyzer {
     }
     for (const PortRange& pr : portRanges_)
       if (!pr.used) unimplemented(pr.node);   // EXTEND: digital vector ports
+    for (const auto& [port, bits] : portBits_)   // never declared as a vector
+      c_.diags.report(DiagId::SemaWrongContext, span(m_.nets[bits[0].second].node)).arg("a bit of `" + str(Symbol(port)) + "`, which is not declared as a vector,").arg("the port list").label("selected in the port list");
     for (const HNet& net : m_.nets)   // LRM 3.6.4: the reference node of a continuous discipline
       if (net.ground && net.discipline.valid() && !c_.pool.discipline(net.discipline).continuous)
         c_.diags.report(DiagId::SemaWrongContext, span(net.node)).arg("a ground declaration").arg("a net of discrete discipline `" + str(c_.pool.discipline(net.discipline).name) + "`")

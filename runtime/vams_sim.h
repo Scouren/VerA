@@ -74,6 +74,10 @@ typedef struct vams_step {
   uint8_t final_step;   /* last point of the analysis */
   uint8_t analysis;     /* vams_analysis */
   int32_t iteration;    /* Newton iteration of this evaluation, from 1 ($simparam("iteration")) */
+  /* A restart at a discontinuity (LRM 8.4.5): not 0 where the operators that integrate or remember
+   * (VAMS_OP_DYNAMIC) hold the state just before it, and `dt` is the short step from there. The event
+   * functions still look back over the whole step from t_accepted: this is it. */
+  double event_dt;
 } vams_step;
 
 /* ---- analog operators and event functions (LRM 4.5, 5.10) --------------------------------- */
@@ -92,7 +96,8 @@ typedef struct vams_op_state {
 } vams_op_state;
 enum {
   VAMS_OP_RETRY = 1,      /* cross() with its own tolerances found its event outside them (LRM 5.10.3.1) */
-  VAMS_OP_BREAKPOINT = 2  /* timer() event or transition() corner ahead (LRM 5.10.3.3, 4.5.8) */
+  VAMS_OP_BREAKPOINT = 2, /* timer() event or transition() corner ahead (LRM 5.10.3.3, 4.5.8) */
+  VAMS_OP_DYNAMIC = 4     /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*), not of events */
 };
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);
 void vams_op_state_free(vams_op_state* state);

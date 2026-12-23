@@ -32,5 +32,5 @@ device vsource
     6 l  real  model
     7 held  real  opvar
   collapsible pairs: 0, noise sources: 0, states: 1, step bound: none
-  instance: 2336 bytes, model: 240 bytes
+  instance: 2352 bytes, model: 240 bytes
 checks: 206 passed, 0 failed

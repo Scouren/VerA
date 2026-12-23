@@ -70,7 +70,7 @@ typedef struct vams_dev_instance {
   uint32_t ready;                /* instance_init succeeded */
   uint32_t last_status;          /* of the last eval */
   uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
-  uint32_t has_accepted;
+  uint32_t has_accepted, restart;          /* restart: VAMS_STATE_COMMIT_WAVEFORMS since the last commit */
   double temperature, mfactor;
   double t_accepted, t_eval, retry_at, breakpoint, bound_step;
   uint32_t failed;               /* vams_dev_texts.failure says why the last eval could not be completed */

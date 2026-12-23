@@ -18,6 +18,7 @@
 #include "spice.h"
 #include "vams/diag/render.h"
 #include "vams/sim/testbench.h"
+#include "../mixed/mixed_impl.h"
 
 namespace vams::hier {
 namespace {
@@ -1962,7 +1963,7 @@ class Flattener {
         };
         walk(NodeId(d.scopes[s].defNode));
       }
-    if (names.empty()) return;
+    if (names.empty()) return joinDesign();
     for (uint32_t t : d.topScopes) {
       std::vector<uint32_t> all;
       std::function<void(uint32_t)> reach = [&](uint32_t from) {
@@ -1979,6 +1980,31 @@ class Flattener {
         const bool both = back != joins_.end() && std::ranges::contains(back->second, by);
         if (!both || by > t) absorbed_.push_back(t);
       }
+    joinDesign();
+  }
+  // A run simulates the design: every module nobody instantiates (6.2.1), related to the others or
+  // not. The one the testbench is of holds them. (A library has a device for each instead.)
+  void joinDesign() {
+    if (!runsDesign(c)) return;
+    const uint32_t main = testbenchTop(c);
+    uint32_t holder = kNone32;
+    std::vector<uint32_t> tops;
+    const std::unordered_set<uint32_t> design = designTops(c);
+    for (uint32_t t : d.topScopes) {
+      if (!design.contains(d.scopes[t].defNode) || el.spiceNames.count(std::string(c.strings.str(d.scopes[t].moduleName)))) continue;
+      tops.push_back(t);
+      if (d.scopes[t].defNode == main) holder = t;
+    }
+    if (holder == kNone32 || tops.size() < 2) return;
+    std::vector<uint32_t>& held = joins_[holder];
+    for (uint32_t t : tops) {
+      if (t == holder) continue;
+      if (!std::ranges::contains(held, t)) held.push_back(t);
+      if (!std::ranges::contains(absorbed_, t)) absorbed_.push_back(t);
+    }
+    std::erase(absorbed_, holder);
+    if (c.mixed)
+      for (uint32_t t : held) c.mixed->joinedTops.insert(d.scopes[t].path);
   }
   std::unordered_set<uint32_t> connected_;   // nets that a port of an instance is connected to
   std::unordered_set<uint32_t> aliasNets_;   // the first arguments of the alias calls ...
@@ -2980,10 +3006,25 @@ void Flattener::topHeader(uint32_t moduleNode) {
         case NodeKind::Ident: port(ast.mainToken(pn)); break;
         case NodeKind::EmptyArg: break;   // a null port connects nothing (LRM 6.5.1)
         case NodeKind::NamedPort:
+        case NodeKind::Index:
+        case NodeKind::RangeSelect:
         case NodeKind::Concat: {   // a port expression: the nets it names are ports of the flat module
           std::function<void(NodeId)> names = [&](NodeId x) {
             if (ast.kind(x) == NodeKind::Ident) port(ast.mainToken(x));
-            else if (ast.kind(x) == NodeKind::Concat) for (uint32_t ch : ast.list(x)) names(NodeId(ch));
+            else if ((ast.kind(x) == NodeKind::Index || ast.kind(x) == NodeKind::RangeSelect) && ast.kind(ast.lhsNode(x)) == NodeKind::Ident) {   // bits of a vector: with their values
+              const bool part = ast.kind(x) == NodeKind::RangeSelect;
+              const uint32_t base = ast.mainToken(ast.lhsNode(x)), left = part ? ast.pairFirst(ast.rhs(x)).v : ast.rhs(x), right = part ? ast.pairSecond(ast.rhs(x)).v : 0;
+              int64_t l = 0, r = 0;
+              if ((part && ts.kind(ast.mainToken(x)) != TK::Colon) || !el.constInt(top_, left, l, "a bit of a port") || (part && !el.constInt(top_, right, r, "a bit of a port"))) {
+                rule(x.v, "a port expression selects bits by constants (IEEE 1364-2005 12.3.1)");
+                return;
+              }
+              port(base);
+              push(TK::LBracket, base);
+              intLit(l, base);
+              if (part) push(TK::Colon, base), intLit(r, base);
+              push(TK::RBracket, base);
+            } else if (ast.kind(x) == NodeKind::Concat) for (uint32_t ch : ast.list(x)) names(NodeId(ch));
             else if (ast.kind(x) == NodeKind::NamedPort && ast.lhs(x)) names(ast.lhsNode(x));
             else if (ast.kind(x) != NodeKind::NamedPort) rule(x.v, "this kind of port of a top-level module is not supported yet");
           };
@@ -3523,7 +3564,85 @@ void dumpFlat(Compilation& c) {
 
 }  // namespace
 
+bool runsDesign(const Compilation& c) {
+  return (c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice) && c.root.valid();
+}
+
+std::unordered_set<uint32_t> designTops(const Compilation& c) {
+  const Ast& ast = c.ast;
+  auto text = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
+  std::unordered_set<std::string> used;
+  if (ast.mayHave(NodeKind::Instance) || ast.mayHave(NodeKind::Paramset))
+    for (uint32_t i = 1; i < ast.size(); ++i)
+      if (ast.kind(NodeId(i)) == NodeKind::Instance) used.insert(text(ast.mainToken(NodeId(i))));
+      else if (ast.kind(NodeId(i)) == NodeKind::Paramset && !ast.list(NodeId(i)).empty()) used.insert(text(ast.mainToken(NodeId(ast.list(NodeId(i))[0]))));   // the module a paramset leads to is a device of a library, no top
+  std::unordered_set<uint32_t> tops;
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+    if (ast.kind(n) != NodeKind::Module) continue;
+    if (const uint32_t t = ast.mainToken(n); t > 0 && c.tokens.kind(t - 1) == TK::KwConnectmodule) continue;   // placed by insertion only (7.6)
+    const std::string name = text(ast.mainToken(n));
+    if (!c.options.top.empty() ? name == c.options.top : !used.count(name)) tops.insert(n.v);
+  }
+  return tops;
+}
+
+uint32_t testbenchTop(const Compilation& c) {
+  const Ast& ast = c.ast;
+  const std::unordered_set<uint32_t> tops = designTops(c);
+  if (tops.empty()) return 0;
+  auto text = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
+  std::unordered_map<std::string, uint32_t> modules;
+  std::vector<uint32_t> order;   // the tops, as written
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
+    if (ast.kind(n) != NodeKind::Module) continue;
+    modules[text(ast.mainToken(n))] = n.v;
+    if (tops.contains(n.v)) order.push_back(n.v);
+  }
+  if (order.size() == 1) return order[0];
+  // Analog behaviour, its own or of what it instantiates.
+  std::unordered_map<uint32_t, bool> analog;
+  std::function<bool(uint32_t)> hasAnalog = [&](uint32_t module) {
+    auto [it, fresh] = analog.try_emplace(module, false);
+    if (!fresh) return it->second;
+    bool found = false;
+    std::function<void(NodeId)> look = [&](NodeId n) {
+      if (found) return;
+      if (ast.kind(n) == NodeKind::AnalogBlock) found = true;
+      else if (ast.kind(n) == NodeKind::Instance) {
+        auto m = modules.find(text(ast.mainToken(n)));
+        found = m == modules.end() || hasAnalog(m->second);   // a paramset or a SPICE name: analog
+      } else ast.forEachChild(n, look);
+    };
+    ast.forEachChild(NodeId(module), look);
+    return analog[module] = found;
+  };
+  const auto tb = parseTestbench(c.sm.text(c.root));
+  auto namesFit = [&](uint32_t module) {   // it has the nets that `bias`, `sweep` and `wave` name (one that is defined but used by a SPICE name only has not, E.2.1)
+    if (!tb) return true;
+    std::unordered_set<std::string> names;
+    std::function<void(NodeId)> look = [&](NodeId n) {
+      if (const NodeKind k = ast.kind(n); k == NodeKind::Ident || k == NodeKind::Declarator || k == NodeKind::PortConn) names.insert(text(ast.mainToken(n)));
+      ast.forEachChild(n, look);
+    };
+    look(NodeId(module));
+    auto has = [&](const std::string& n) { return n.empty() || n == "gnd" || (n.front() == '<' && n.back() == '>') || names.contains(n.substr(0, n.find_first_of(".["))) || names.contains(n) || modules.contains(n.substr(0, n.find('.'))); };
+    for (const auto* list : {&tb->biases, &tb->sweeps, &tb->waves})
+      for (const TbBinding& b : *list)
+        if (b.unknown.kind != TbUnknown::PortFlow && (!has(b.unknown.a) || !has(b.unknown.b))) return false;
+    return true;
+  };
+  for (const bool fit : {true, false})
+    for (size_t i = order.size(); i-- > 0;)
+      if (hasAnalog(order[i]) && (!fit || namesFit(order[i]))) return order[i];
+  return order.back();
+}
+
 bool needsFlattening(const Compilation& c) {
+  if (c.language != Language::Verilog && runsDesign(c) && designTops(c).size() > 1) return true;   // one system of all of them (6.2.1)
   return needsFlattening(c.language, c.ast, c.tokens, c.sm, c.root.valid() ? c.sm.text(c.root) : std::string_view());
 }
 bool needsFlattening(Language language, const Ast& ast, const TokenStream& tokens, const SourceManager& sm, std::string_view source) {
@@ -3559,6 +3678,18 @@ bool needsFlattening(Language language, const Ast& ast, const TokenStream& token
         return std::ranges::any_of(ast.list(NodeId(i)), [&](uint32_t p) { return ast.kind(NodeId(p)) == NodeKind::PortDecl; });
       }))
     return true;
+  // Bits of a vector in the port list (`module m(p[1:0], p[N]);`): the flat module's list has their numbers.
+  if (ast.mayHave(NodeKind::PortList) && (ast.mayHave(NodeKind::Index) || ast.mayHave(NodeKind::RangeSelect)) && eachOf(ast.nodes.col<Ast::Kind>(), ast.size(), NodeKind::PortList, [&](uint32_t i) {
+        std::function<bool(NodeId)> bits = [&](NodeId n) {
+          if (!n.valid() || !n.v) return false;
+          const NodeKind k = ast.kind(n);
+          if (k == NodeKind::Index || k == NodeKind::RangeSelect) return true;
+          if (k == NodeKind::NamedPort) return ast.lhs(n) != 0 && bits(ast.lhsNode(n));
+          return k == NodeKind::Concat && std::ranges::any_of(ast.list(n), [&](uint32_t ch) { return bits(NodeId(ch)); });
+        };
+        return std::ranges::any_of(ast.list(NodeId(i)), [&](uint32_t p) { return bits(NodeId(p)); });
+      }))
+    return true;
   // $mfactor: looked for among the system names first, of which there are few.
   bool named = eachOf(tokens.toks.col<TokenStream::Kind>(), tokens.size(), TK::SystemIdentifier, [&](uint32_t t) { return tokenText(tokens, sm, t) == "$mfactor"; });
   if (!named) return false;
@@ -3575,7 +3706,7 @@ namespace {
 // An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
 // testbench, so it is elaborated with the same values (backend-digital hook).
 void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>* only = nullptr) {
-  if (!(c.options.run || c.options.emit == EmitKind::Executable || c.options.codegen.testbenchDevice) || !c.root.valid()) return;
+  if (!runsDesign(c)) return;
   std::vector<std::pair<std::string, double>> values;
   if (auto tb = parseTestbench(c.sm.text(c.root)))
     for (const TbParam& p : tb->params)
@@ -3590,19 +3721,7 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   if (values.empty()) return;
   const Ast& ast = c.ast;
   auto text = [&](uint32_t tok) { return identName(tokenText(c.tokens, c.sm, tok)); };
-  std::unordered_set<std::string> instantiated;
-  for (uint32_t i = 1; i < ast.size(); ++i)
-    if (ast.kind(NodeId(i)) == NodeKind::Instance) instantiated.insert(std::string(text(ast.mainToken(NodeId(i)))));
-    else if (ast.kind(NodeId(i)) == NodeKind::Paramset && !ast.list(NodeId(i)).empty())   // the module a paramset leads to is no top
-      instantiated.insert(std::string(text(ast.mainToken(NodeId(ast.list(NodeId(i))[0])))));
-  uint32_t top = 0;
-  for (uint32_t child : ast.list(NodeId(0))) {
-    NodeId n(child);
-    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);
-    if (ast.kind(n) != NodeKind::Module) continue;
-    std::string name(text(ast.mainToken(n)));
-    if (!c.options.top.empty() ? name == c.options.top : !instantiated.count(name)) top = n.v;
-  }
+  const uint32_t top = testbenchTop(c);
   if (!top) return;
   // The default of each parameter the testbench sets: replaced by the value (a token
   // range of the root stream -> a literal lexed from a file of its own).

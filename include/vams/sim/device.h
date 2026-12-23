@@ -215,6 +215,13 @@ class Device {
   // The last evaluated point is a solution: analog operators, variables that keep their
   // value and files commit what that evaluation did.
   virtual void accept() = 0;
+  // A discontinuity right after the time of the last evaluation, a solution: it is the left limit
+  // (LRM 8.4.5). What integrates or remembers a waveform (ddt, idt, absdelay, transition, slew,
+  // laplace_*) takes its state from it; nothing else is committed (events, variables, files, text).
+  // The time of the discontinuity is then evaluated with `dt` the short step from there, and accepted. False, and
+  // nothing done: the device cannot. `holdsWaveforms`: it has something of the kind.
+  virtual bool acceptWaveforms() { return false; }
+  virtual bool holdsWaveforms() const { return false; }
   // Forget all state: the instance as it is before the first point of an analysis.
   virtual void reset() = 0;
   // The noise generators at the point (no state is committed). False with `why` if the

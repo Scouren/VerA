@@ -349,6 +349,7 @@ int countWorkloads() {
   ok &= countStages("tree", "tree.va", treeSource(8, 3));
   ok &= countStages("spice", "spice.va", spiceSource(300));
   ok &= countStages("mixed", "mixed.vams", mixedSource(200));
+  ok &= countStages("mixed800", "mixed800.vams", mixedSource(800));   // four times as many: about four times the counts, or something is quadratic
   ok &= countRun("mixed", "mixed.vams", mixedSource(20));
   ok &= countRun("analog", "analog.va", runSource(200));
   ok &= countRun("stages", "stages.v", stagesSource(1000));

@@ -43,6 +43,7 @@ struct MixedDesign {
   // (`mx$h0`) and the path from the module that reads (`u1.q`, `g[2].n`).
   std::unordered_map<std::string, std::string> hierReads;
   std::string top;                 // --top
+  std::unordered_set<std::string> joinedTops;   // the other top-level modules the analog program holds under their own names (hier/flatten.cpp, joinDesign)
   std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };
 

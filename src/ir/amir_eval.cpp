@@ -79,6 +79,8 @@ void AmirMachine::reset() {
   q_.assign(m_.numStates, 0.0);
   qAccepted_.assign(m_.numStates, 0.0);
   qValid_.assign(m_.numStates, 0);
+  qSeen_.assign(m_.numStates, 0);
+  restart_ = false;
   memAccepted_.assign(m_.memoryCells(), 0.0);
   for (const AmirModule::MemoryVar& mv : m_.memory)
     for (size_t k = 0; k < mv.init.size() && k < mv.count; ++k) memAccepted_[mv.first + k] = mv.init[k];
@@ -104,8 +106,23 @@ void AmirMachine::accept() {
   for (size_t k = 0; k < ops_.size(); ++k) vams_op_state_copy(&ops_[k], &opsNext_[k]);
   tAccepted_ = tEval_;
   hasAccepted_ = true;
+  restart_ = false;
   analogInitialPending = false;
   vams_ctx_accept(&ctx_);
+}
+
+bool AmirMachine::holdsWaveforms() const {
+  return std::ranges::any_of(qSeen_, [](uint8_t seen) { return seen != 0; }) || std::ranges::any_of(opsNext_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_DYNAMIC) != 0; });
+}
+
+bool AmirMachine::acceptWaveforms() {
+  if (!hasAccepted_ || !holdsWaveforms()) return false;
+  for (size_t k = 0; k < q_.size(); ++k)
+    if (qSeen_[k]) qAccepted_[k] = q_[k], qValid_[k] = 1;
+  for (size_t k = 0; k < ops_.size(); ++k)
+    if (opsNext_[k].flags & VAMS_OP_DYNAMIC) vams_op_state_copy(&ops_[k], &opsNext_[k]);
+  restart_ = true;
+  return true;
 }
 
 struct AmirMachine::Impl {
@@ -325,6 +342,7 @@ struct AmirMachine::Impl {
     step.final_step = p.finalStep;
     step.analysis = static_cast<uint8_t>(p.analysis);
     step.iteration = p.iteration;
+    step.event_dt = self.restart_ ? p.abstime - self.tAccepted_ : 0.0;
     self.ctx_.hierName = self.hierName;
     self.ctx_.reportAt = p.reportAt;
     self.ctx_.analysisName = p.analysisName;
@@ -437,6 +455,7 @@ struct AmirMachine::Impl {
             }
             // Backward Euler from the last accepted point; a static solve has no d/dt.
             self.q_[inst.b] = val[inst.a];
+            self.qSeen_[inst.b] = 1;
             if (ss) {   // small signal: j omega times the operand (nothing in the static part)
               acGain(i, inst.a, ss == 1 ? 0.0 : 0.0, ss == 1 ? omega : 0.0);
               break;

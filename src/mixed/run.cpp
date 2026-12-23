@@ -160,7 +160,7 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
     size_t dot = full.rfind('.');
     std::string rel = dot == std::string::npos ? std::string() : full.substr(0, dot);
     std::string base = dot == std::string::npos ? full : full.substr(dot + 1);
-    std::string path = rel.empty() ? topName : topName + "." + rel;
+    std::string path = rel.empty() ? topName : c.mixed->joinedTops.contains(rel.substr(0, rel.find('.'))) ? rel : topName + "." + rel;
     MixedLinks::Link l;
     l.cell = mv.first;
     if ((l.text = mv.type == Type::String)) l.length = length, length += mv.count;

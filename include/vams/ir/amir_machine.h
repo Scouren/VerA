@@ -115,6 +115,8 @@ class AmirMachine {
   void eval(const MachinePoint& p, MachineResult& r);
   // The last evaluated point is a solution of the system: commit the analog operators' state.
   void accept();
+  bool acceptWaveforms();   // Device::acceptWaveforms
+  bool holdsWaveforms() const;
   // Forget all state: the instance as it is before the first point of an analysis.
   void reset();
 
@@ -130,6 +132,8 @@ class AmirMachine {
   size_t spanWidth_ = 0;
   PairTable flowPairs_;                      // the pairs of nets whose branch has a flow unknown ...
   std::vector<uint32_t> flowOfPair_;         // ... and the first such unknown (AmirModule::flows)
+  std::vector<uint8_t> qSeen_;               // ... it was evaluated
+  bool restart_ = false;                     // acceptWaveforms since the last accept
   std::vector<double> q_, qAccepted_;        // per ddt state: the charge of this evaluation / of the last accepted point
   std::vector<uint8_t> qValid_;              // per ddt state: was it evaluated since the last reset
   std::vector<std::string> strs_;            // string values: constants first, then what was built at run time

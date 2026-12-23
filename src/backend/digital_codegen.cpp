@@ -679,11 +679,14 @@ struct Gen {
     set(e.until, get(x.i64, at(p, offsetof(dig::vd_loop, until))));
     set(e.now, get(x.i64, at(p, offsetof(dig::vd_loop, now))));
     set(e.count, c64(0)), set(e.steps, c64(0));
-    set(e.pending, x.ci32(0)), set(e.unsettled, x.ci32(0)), set(e.netFirst, x.ci32(0)), set(e.looked, x.ci32(1));
+    set(e.pending, get(x.i32, at(p, offsetof(dig::vd_loop, pending)))), set(e.unsettled, get(x.i32, at(p, offsetof(dig::vd_loop, unsettled))));
+    set(e.netFirst, get(x.i32, at(p, offsetof(dig::vd_loop, netFirst)))), set(e.looked, x.ci32(1));
     for (auto& [o, v] : e.vars) {
       LLVMValueRef cell = cellOf(o), a = get(x.i64, cell), b = get(x.i64, at(cell, 8));
       set(v.a, a), set(v.b, b);
-      if (v.sa) set(v.sa, a), set(v.sb, b);
+      if (!v.sa) continue;
+      const size_t was = offsetof(dig::vd_loop, before) + 16 * size_t(v.input);
+      set(v.sa, get(x.i64, at(p, was))), set(v.sb, get(x.i64, at(p, was + 8)));
     }
     forgetViews(e);
     LLVMBuildBr(B(), e.bb[pc - e.first]);

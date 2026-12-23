@@ -363,7 +363,10 @@ void Kernel::runPendingInCells(uint32_t i) {
           if (cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
   restore();
-  if (cycle.netLater) sweepAll();
+  if (!cycle.netLater) return;
+  sweepAll();
+  for (uint32_t o = 0; o < objects.size(); ++o)   // a clock that a change still to be told of moved: the sweeps here were silent
+    if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 && planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0))) notify(o, 0, 0);
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.
@@ -495,7 +498,10 @@ void Kernel::cycleEvent() {
   c.queued = false;
   bool any = false;
   for (const CycleRun::Component& x : c.comps) any = any || x.pending;
-  if (!any) return;
+  if (!any) {   // they left meanwhile
+    if (std::exchange(c.netLater, false) && c.active) loadNets();
+    return;
+  }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
   const bool watched = !sched.idleNow();
   const bool whole = program->numMembers == plan.members.size();   // no process of a group runs beside the kernels

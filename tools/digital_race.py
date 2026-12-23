@@ -32,7 +32,7 @@ DRIVER = """#include "Vbench.h"
 #include <cstdlib>
 #include <cstring>
 // $random(seed), as IEEE 1364-2005 17.9.3 gives it
-static int32_t vrandom(int32_t& seed) {
+__attribute__((optimize("fp-contract=off"))) static int32_t vrandom(int32_t& seed) {
   if (seed == 0) seed = 259341593;
   const uint32_t s = 69069u * static_cast<uint32_t>(seed) + 1u, bits = (s >> 9) | 0x3f800000u;
   seed = static_cast<int32_t>(s);

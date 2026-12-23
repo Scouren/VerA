@@ -594,13 +594,37 @@ bool Kernel::quickCycle(uint32_t group) {
 }
 
 // ---- loops with the kernels in them (vd_loop) ----
+// The thread may have written inputs and woken groups since it last waited (Kernel::direct_): the
+// loop goes on with those.
 vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count) {
   if (loopWait_) return --loopWait_, nullptr;
   CycleRun& c = cycle;
-  bool good = !finished && direct_.empty() && c.before.empty() && !c.queued && !planRun.sweepQueued && objOverrides.empty();
-  for (uint32_t i = 0; i < c.comps.size() && good; ++i) {   // nothing waits: what the processes and the logic read from outside is what vals has
+  vd_loop& l = loop_;
+  bool good = !finished && !c.queued && objOverrides.empty() && !c.blind;
+  l.pending = l.unsettled = l.netFirst = 0;
+  bool sweep = false;
+  for (uint32_t g : direct_) {
+    if (g == kNone32) sweep = true, l.netFirst = l.pending == 0;
+    else if (g < 32) l.pending |= 1u << g;
+    else good = false;
+  }
+  good = good && sweep == planRun.sweepQueued;
+  for (uint32_t i = 0; i < inputs && good; ++i) {
+    const LogicVec& v = vals[staticSlot_[objs[i]]];
+    l.before[2 * i] = v.a()[0], l.before[2 * i + 1] = v.b()[0];
+  }
+  for (const CycleRun::Before& b : c.before) {
+    const uint32_t* at = std::find(objs, objs + inputs, b.obj);
+    good = good && at != objs + inputs;
+    if (!good) break;
+    const size_t i = static_cast<size_t>(at - objs);
+    l.before[2 * i] = b.value.a()[0], l.before[2 * i + 1] = b.value.b()[0];
+    l.unsettled |= 1u << i;
+  }
+  for (uint32_t i = 0; i < c.comps.size() && good; ++i) {
     if (c.comps[i].unknown) lookForUnknown(i);
-    good = (!c.comps[i].unknown || program->components[i].flow) && loadExternal(i, true, false) && ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
+    good = (!c.comps[i].unknown || program->components[i].flow) && (!c.before.empty() || loadExternal(i, true, false)) &&
+           ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
   }
   good = good && !c.blind;
   for (uint32_t i = 0; i < count && good; ++i) {
@@ -612,12 +636,15 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
     loopBackoff_ = std::min(loopBackoff_ * 2, 1024u);
     return nullptr;
   }
-  vd_loop& l = loop_;
+  for (uint32_t g : direct_)
+    if (g != kNone32) planRun.queued[g] = 0;
+  direct_.clear();
+  c.before.clear();
+  planRun.sweepQueued = false;
   l.state = c.state;
   l.uniforms = c.uniforms.data();
   l.now = now, l.until = quietUntil_;
   l.cycles = l.steps = 0;
-  l.pending = l.unsettled = l.netFirst = 0;
   l.seed = &hiddenSeed;
   l.objs = objs, l.inputs = inputs, l.count = count;
   return &l;

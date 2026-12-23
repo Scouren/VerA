@@ -185,10 +185,10 @@ struct FlowBody {
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
   struct Site {   // a write of a memory word, done at the end of the cycle: cells of this function, or of the state
-    uint32_t mem;
-    LLVMValueRef on, at, a, b, bits;   // bits null: all
+    uint32_t mem = 0;
+    LLVMValueRef on = nullptr, at = nullptr, a = nullptr, b = nullptr, bits = nullptr;   // bits null: all
   };
-  std::function<Site(uint32_t mem, bool bits)> siteCells;   // where the next one is kept; null: here
+  std::function<Site(uint32_t mem, bool bits)> siteCells;   // where the next one is kept; null, or an empty one: here
   std::vector<Site> sites;
 
   LLVMBasicBlockRef block(const char* n = "") { return LLVMAppendBasicBlockInContext(x.c, fn, n); }
@@ -868,12 +868,13 @@ struct FlowBody {
       Site s;
       if (siteCells) {
         s = siteCells(mi, bits);
-      } else {
+      }
+      if (!s.on) {
         LLVMTypeRef t = intTy(8 * cellBytes(m.w));
         s = Site{mi, cell(x.i8, LLVMConstNull(x.i8)), cell(x.i64, LLVMGetPoison(x.i64)), cell(t, LLVMGetPoison(t)), slow ? cell(t, LLVMGetPoison(t)) : nullptr, bits ? cell(t, LLVMGetPoison(t)) : nullptr};
       }
       storeCell(on, s.on, 1), store(at, s.at), storeCell(value.a, s.a, m.w);
-      if (bits) storeCell(bits, s.bits, m.w);
+      if (s.bits) storeCell(bits ? bits : onesOf(m.w), s.bits, m.w);
       if (slow) storeCell(value.b ? value.b : num(m.w, 0), s.b, m.w);
       else if (value.u) giveUp(And(on, value.u));
       sites.push_back(s);
@@ -907,7 +908,9 @@ struct FlowBody {
     store(b ? b : num(slow ? var.w : 1, 0), var.b);
     body->now[static_cast<size_t>(i)] = b ? Some : All;
   }
+  std::function<void(uint32_t r, V v)> onWrite;   // told before
   void writeReg(uint32_t r, V v) {
+    if (onWrite) onWrite(r, v);
     wrote[r] = 1;
     storeCell(v.a, next[r], v.w);
     if (slow) {

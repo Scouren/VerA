@@ -503,12 +503,20 @@ static void collapse(const void* inst, uint32_t* target) {
   const vams_dev_instance* d = (const vams_dev_instance*)inst;
   const vams_model* m = d->m;
   const uint8_t* collapsed = CAT(uint8_t, inst, inst_layout(d).inst_collapsed);
-  for (uint32_t i = 0; i < m->num_nodes; ++i) target[i] = i;
+  const uint32_t n = m->num_nodes;
+  for (uint32_t i = 0; i < n; ++i) target[i] = i;
+  /* A node can be in several shorts (d-fp4, fp4-fp3, ...): every group of nodes gets one
+   * representative, ground or its lowest node. target[] stays resolved throughout. */
   for (uint32_t k = 0; k < m->num_collapsible; ++k) {
     if (!collapsed[k]) continue;
     const vams_collapsible* c = &m->collapsible[k];
-    if (c->node < m->num_nodes) target[c->node] = c->into;
-    if (c->flow < m->num_nodes) target[c->flow] = VAMS_GROUND;
+    if (c->flow < n) target[c->flow] = VAMS_GROUND;
+    if (c->node >= n) continue;
+    const uint32_t a = target[c->node], b = c->into < n ? target[c->into] : VAMS_GROUND;
+    if (a == b) continue;
+    const uint32_t into = a == VAMS_GROUND || b == VAMS_GROUND ? VAMS_GROUND : a < b ? a : b, from = into == a ? b : a;
+    for (uint32_t i = 0; i < n; ++i)
+      if (target[i] == from) target[i] = into;
   }
 }
 

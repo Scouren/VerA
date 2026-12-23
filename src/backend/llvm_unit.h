@@ -218,12 +218,31 @@ struct NodeTable {
   std::vector<Dyn> dyn;
   uint32_t dynSites = 0;
 };
-// The op-vars of the device contract: the variables the compiled model keeps in its node
-// form's state (scalar numbers), in memory order. The descriptor and OSDI use this list.
-inline std::vector<const AmirModule::MemoryVar*> opvarsOf(const AmirModule& m, const NodeTable& t) {
-  std::vector<const AmirModule::MemoryVar*> out;
-  for (const AmirModule::MemoryVar& mv : m.memory)
-    if (mv.count == 1 && mv.type != Type::String && mv.first < t.state) out.push_back(&mv);
+// The op-vars of the device contract: the scalar numbers among the variables the compiled
+// model keeps in its node form's state. First the output variables (LRM 3.2.1: with a desc or
+// units attribute; `outputs` of them), which are what an OSDI library publishes; then the
+// others, in memory order.
+struct Opvars {
+  struct Var {
+    const AmirModule::MemoryVar* memory;
+    Symbol desc, units;
+  };
+  std::vector<Var> vars;
+  uint32_t outputs = 0;
+};
+inline Opvars opvarsOf(const AmirModule& m, const NodeTable& t) {
+  Opvars out;
+  std::vector<uint8_t> listed(m.memory.size(), 0);
+  auto add = [&](uint32_t k, Symbol desc, Symbol units) {
+    const AmirModule::MemoryVar& mv = m.memory[k];
+    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= t.state) return;
+    listed[k] = 1;
+    out.vars.push_back({&mv, desc, units});
+  };
+  for (const AmirModule::OutputVar& v : m.outputs)
+    if (v.memory < m.memory.size()) add(v.memory, v.desc, v.units);
+  out.outputs = static_cast<uint32_t>(out.vars.size());
+  for (uint32_t k = 0; k < m.memory.size(); ++k) add(k, Symbol(), Symbol());
   return out;
 }
 // The planned node form of `k` as a table.
@@ -235,8 +254,8 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
-                                                    LLVMValueRef vamsModel, LLVMValueRef stateInit);
+                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
+                                                    LLVMValueRef vamsModel);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in

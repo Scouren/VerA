@@ -3482,7 +3482,7 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   }
   c.tokens = std::move(joined);   // the marks (`timescale) index tokens: a value is short, keep them
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 // E.2.1: an instance of a name no module or paramset defines exactly takes the SPICE
@@ -3645,7 +3645,7 @@ void flatten(Compilation& c) {
   c.tokenPatches = std::move(patches);
   if (c.options.dump == "flat") dumpFlat(c);
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values) {

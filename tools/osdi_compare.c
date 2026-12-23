@@ -14,6 +14,7 @@
  *     --connect N          connect only the first N terminals
  *     --rtol R             what counts as a difference (default 1e-9)
  *     --time               ns per iterate of both, in turns: eval and load_* apart
+ *     --describe           the unknowns of both, what collapsed, and their terminal currents at the first bias
  *     --verbose            every difference, not only the first ones
  *
  * Two compilers choose different unknowns for one model: which nets collapse, which branch
@@ -64,6 +65,7 @@ typedef struct {
   uint32_t* map;            /* node -> unknown (0: ground) */
   uint32_t n;               /* unknowns 1 .. n */
   const char** names;       /* [n + 1]: the node an unknown is named after */
+  bool* flow;               /* [n + 1]: a branch flow or an implicit unknown, no potential */
   double *f, *q, *G, *C;    /* [n + 1], [(n + 1)^2]; row and column 0 is ground */
   double *state, *noise;
   sim_info sim;
@@ -328,8 +330,13 @@ static int set_up(device* v, const card* model, const card* inst, double celsius
   }
   v->n = 0;
   free(v->names), v->names = calloc(nodes + 1, sizeof(char*));
+  free(v->flow), v->flow = calloc(nodes + 1, sizeof(bool));
   for (uint32_t i = 0; i < nodes; ++i)
-    if (parent[i] == i) unknown[i] = ++v->n, v->names[v->n] = d->nodes[i].name;
+    if (parent[i] == i) {
+      const OsdiNode* node = &d->nodes[i];
+      unknown[i] = ++v->n, v->names[v->n] = node->name;
+      v->flow[v->n] = i >= d->num_terminals && (node->is_flow || !node->units || !node->units[0] || strncmp(node->name, "implicit_equation", 17) == 0);
+    }
   uint32_t* mapping = (uint32_t*)(v->inst + d->node_mapping_offset);
   for (uint32_t i = 0; i < nodes; ++i) v->map[i] = mapping[i] = unknown[root_of(parent, i)];
   free(parent), free(unknown);
@@ -415,10 +422,10 @@ static int newton(device* v, double* x, const double* q0, double dt, uint32_t fl
   const int n = v->num_others, w = (int)v->n + 1;
   static cplx A[MAXN * MAXN], b[MAXN];
   double best = INFINITY;
-  int still = 0;
+  int still = 0, last = 0;
   for (int it = 0; it < 400; ++it) {
     if (!evaluate(v, x, flags, time)) return 0;
-    if (n == 0) return 1;
+    if (n == 0 || last) return 1;
     for (int i = 0; i < n; ++i) {
       const int r = v->others[i];
       b[i] = v->f[r] + (dt > 0 ? (v->q[r] - q0[r]) / dt : 0);
@@ -428,11 +435,13 @@ static int newton(device* v, double* x, const double* q0, double dt, uint32_t fl
     double step = 0;
     for (int i = 0; i < n; ++i) {
       if (isnan(creal(b[i]))) return 0;
-      step = fmax(step, fabs(creal(b[i])) / (1 + fabs(x[v->others[i]])));
+      if (!v->flow[v->others[i]]) step = fmax(step, fabs(creal(b[i])) / (1 + fabs(x[v->others[i]])));
     }
-    if (step < 1e-13) return 1;
+    /* One step more once the potentials stand still: the currents and time derivatives among
+     * the unknowns are linear in the rest, and too small for a tolerance in volts. */
+    if (step < 1e-13) last = 1;
     if (step < 1e-8) {   /* the rounding floor of an ill-conditioned device: polish until it stops falling */
-      if (step >= 0.5 * best && ++still >= 3) return 1;
+      if (step >= 0.5 * best && ++still >= 3) last = 1;
       best = fmin(best, step);
     }
     const double most = it < 40 ? 0.5 : it < 200 ? 0.1 : 0.02, scale = step > most ? most / step : 1;
@@ -755,6 +764,31 @@ static void compare_card(const card* model, const card* inst, double celsius, ui
   for (int w = 0; w < 2; ++w) free(x[w]), free(q0[w]);
 }
 
+static void describe(const card* model, const card* inst, uint32_t connected, double span) {
+  for (int w = 0; w < 2; ++w)
+    if (!set_up(&dev[w], model, inst, 27, connected)) die("%s refuses the card: %s", dev[w].path, dev[w].last_log ? dev[w].last_log : "");
+  const int k = split(1);
+  double v[MAXN];
+  for (int i = 0; i < k; ++i) v[i] = random_in(-span, span);
+  for (int w = 0; w < 2; ++w) {
+    const OsdiDescriptor* d = dev[w].d;
+    printf("%s: %u terminals, %u nodes, %u unknowns, %u Jacobian entries, %u states, %u collapsible pairs\n", dev[w].path, d->num_terminals, d->num_nodes, dev[w].n, d->num_jacobian_entries,
+           d->num_states, d->num_collapsible);
+    double* x = calloc(dev[w].n + 1, 8);
+    for (int i = 0; i < k; ++i) x[dev[w].kept[i]] = v[i];
+    const int ok = newton(&dev[w], x, NULL, 0, CALC_DC, 0);
+    evaluate(&dev[w], x, CALC_AC, 0);
+    for (uint32_t i = 0; i < d->num_nodes; ++i) {
+      const uint32_t u = dev[w].map[i];
+      printf("  %-24s -> %-20s", d->nodes[i].name, u ? dev[w].names[u] : "ground");
+      if (u && strcmp(dev[w].names[u], d->nodes[i].name) == 0) printf(" x %14.7g  f %14.7g  q %14.7g", x[u], dev[w].f[u], dev[w].q[u]);
+      putchar('\n');
+    }
+    if (!ok) puts("  not solved");
+    free(x);
+  }
+}
+
 /* ---- time ----------------------------------------------------------------------------------------- */
 static double now(void) {
   struct timespec t;
@@ -814,7 +848,7 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
 
 int main(int argc, char** argv) {
   static card cards[32], over, inst, c;
-  int num_cards = 0, count = 200, vary = 0, switches = 0, time_it = 0, num_temps = 1, libs = 0;
+  int num_cards = 0, count = 200, vary = 0, switches = 0, time_it = 0, tell = 0, num_temps = 1, libs = 0;
   long seed = 1;
   double span = 1.2, temps[16] = {27};
   uint32_t connected = UINT32_MAX;
@@ -836,6 +870,7 @@ int main(int argc, char** argv) {
     else if (strcmp(a, "--switches") == 0) switches = 1;
     else if (strcmp(a, "--connect") == 0) connected = (uint32_t)atoi(VALUE);
     else if (strcmp(a, "--time") == 0) time_it = 1;
+    else if (strcmp(a, "--describe") == 0) tell = 1;
     else if (strcmp(a, "--verbose") == 0) verbose = 1;
     else if (strcmp(a, "--temps") == 0) {
       num_temps = 0;
@@ -855,6 +890,7 @@ int main(int argc, char** argv) {
   for (int n = 0; n < num_cards; ++n)
     for (int i = 0; i < over.n; ++i) put(&cards[n], over.s[i].name, over.s[i].text);
   srand48(seed);
+  if (tell) return describe(&cards[0], &inst, connected, span), 0;
   if (time_it) return timing(&cards[0], &inst, connected, span), 0;
   for (int n = 0; n < num_cards; ++n)
     for (int t = 0; t < num_temps; ++t) compare_card(&cards[n], &inst, temps[t], connected, count, span);

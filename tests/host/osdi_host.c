@@ -317,11 +317,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "%s: `%s` does not export the OSDI symbols\n", argv[0], path);
     return 2;
   }
-  if (*major != OSDI_VERSION_MAJOR_CURR || *minor != OSDI_VERSION_MINOR_CURR) {
-    fprintf(stderr, "%s: `%s` is OSDI %u.%u, this host reads %d.%d\n", argv[0], path, *major, *minor, OSDI_VERSION_MAJOR_CURR, OSDI_VERSION_MINOR_CURR);
+  if (*major != 0 || *minor < 4 || *minor > 5) { /* a 0.5 descriptor begins with the 0.4 one */
+    fprintf(stderr, "%s: `%s` is OSDI %u.%u, this host reads 0.4 and 0.5\n", argv[0], path, *major, *minor);
     return 2;
   }
-  check(*stride == sizeof(OsdiDescriptor), "OSDI_DESCRIPTOR_SIZE is sizeof(OsdiDescriptor)");
+  check(*stride == (*minor == 4 ? sizeof(OsdiDescriptor) : sizeof(OsdiDescriptor_0_5)), "OSDI_DESCRIPTOR_SIZE is the size of the version's descriptor");
   check(*logger == NULL, "osdi_log is NULL until the simulator sets it");
   *logger = host_log;
   /* Step through the array by the exported stride, as a host that knows an older, shorter descriptor would. */

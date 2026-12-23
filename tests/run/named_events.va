@@ -1,0 +1,31 @@
+//@ args: --run
+// Analog named events in Verilog-A (LRM 5.10.4): triggered from an analog event statement,
+// conditionally or not, detected by a later @(name) of the same evaluation, combined with
+// `or`, and never set by an earlier point.
+//! bias V(a) = 1
+//! time 0, 1n, 2n, 3n, 4n, 5n
+`include "disciplines.vams"
+module named_events(a);
+  inout a;
+  electrical a;
+  parameter integer armed = 1;
+  event tick, never, both;
+  integer seen, skipped, any;
+  analog begin
+    @(initial_step) begin
+      seen = 0;
+      skipped = 0;
+      any = 0;
+    end
+    @(timer(1n, 2n)) begin
+      -> tick;
+      if (!armed) -> never;
+    end
+    @(timer(4n)) -> both;
+    @(tick) seen = seen + 1;
+    @(never) skipped = skipped + 1;
+    @(both or tick) any = any + 1;
+    $strobe("t=%g seen=%0d skipped=%0d any=%0d", $abstime, seen, skipped, any);
+    I(a) <+ V(a) * 1m;
+  end
+endmodule

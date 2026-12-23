@@ -397,7 +397,7 @@ typedef struct vams_contract {
   int (*instance_set_text)(void* inst, uint32_t param, const char* text); /* a string override; the text must outlive the instance */
   uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size); /* VAMS_CARD_* */
   void (*instance_free)(void* inst);
-  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node it merges into (itself, another, VAMS_GROUND) */
+  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node that stands for it (itself, the lowest node of its group, VAMS_GROUND) */
   int (*set_simparam)(void* inst, const char* name, double value);
   int (*set_simparam_text)(void* inst, const char* name, const char* text);
   void (*init_state)(void* inst);                                     /* before the first solve of an analysis */

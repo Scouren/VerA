@@ -204,6 +204,25 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
         in.abstol.push_back(u.abstol);
         in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
       }
+      if (o.emit == EmitKind::Osdi) {
+        const HModule& hm = c.hir.modules[i];
+        const AmirModule& am = c.amir.modules[i];
+        auto natureOf = [&](uint32_t net, bool potential) {
+          ModelInput::Nature out;
+          InternId d = net < hm.nets.size() ? hm.nets[net].discipline : InternId();
+          InternId nat = !d.valid() ? InternId() : potential ? c.pool.discipline(d).potential : c.pool.discipline(d).flow;
+          if (!nat.valid()) return out;
+          const InternPool::NatureKey k = c.pool.nature(nat);
+          auto str = [&](Symbol s) { return s.valid() ? std::string(c.strings.str(s)) : std::string(); };
+          out = {str(k.name), str(k.access), str(k.units), k.abstol.valid() ? c.pool.value(k.abstol).asReal() : 0.0};
+          return out;
+        };
+        for (uint32_t net = 0; net < am.nets.size(); ++net) in.unknownNature.push_back(natureOf(net, true)), in.residualNature.push_back(natureOf(net, false));
+        for (const AmirModule::FlowBranch& f : am.flows) {
+          const uint32_t net = f.pos != kNone32 ? f.pos : f.neg;
+          in.unknownNature.push_back(natureOf(net, false)), in.residualNature.push_back(natureOf(net, true));
+        }
+      }
       in.ddtAbstol = device.ddtAbstols();
       std::vector<DeclMeta> rows;
       std::string why;

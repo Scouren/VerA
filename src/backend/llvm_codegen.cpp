@@ -1255,7 +1255,7 @@ struct DigitalPart {
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
-                            LLVMValueRef eventModel = nullptr, LLVMValueRef* stateInitOut = nullptr) {
+                            LLVMValueRef eventModel = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1461,9 +1461,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
       std::vector<LLVMValueRef> e;
-      for (const AmirModule::MemoryVar* v : opvarsOf(*am, *t)) {
-        const AmirModule::MemoryVar& mv = *v;
-        e.push_back(i32s({x.cstring(strings.str(mv.name)), x.cstring(""), x.cstring(""), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
+      for (const Opvars::Var& v : opvarsOf(*am, *t).vars) {
+        const AmirModule::MemoryVar& mv = *v.memory;
+        auto text = [&](Symbol s) { return x.cstring(s.valid() ? strings.str(s) : std::string_view()); };
+        e.push_back(i32s({x.cstring(strings.str(mv.name)), text(v.desc), text(v.units), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
       }
       numOpvars = static_cast<uint32_t>(e.size());
       opvars = array(e, ".opvars");
@@ -1506,7 +1507,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
-  if (stateInitOut) *stateInitOut = stateInit;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
   if (!contract) {
     contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
@@ -2157,10 +2157,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
     vams_dev_layout devLayout{};
-    LLVMValueRef stateInit = nullptr;
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout, nullptr, &stateInit);
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in.hir, descriptor, stateInit);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

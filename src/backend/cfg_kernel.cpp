@@ -256,12 +256,13 @@ constexpr size_t kLargeBody = 16384;
 // little from lanes, and LLVM's time is per instruction). It has a long body and many unknowns; a
 // compact model as long has few, and all its kernels: that is what batches and a DC iteration are for.
 // By length alone only a body of long runs is one (HiSIMHV: 66,000 instructions in blocks of 7; a
-// flattened circuit: 100 and more).
-constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32;
+// flattened circuit: 100 and more), or one of more blocks than any compact model has (HiSIMHV: 8,200):
+// thousands of instances with an `if` each.
+constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32, kFlatBlocks = 16384;
 bool flattened(const AmirModule& m) {
   static const char* off = std::getenv("VAMSC_FLAT");   // measurement switch: 1: by the body's length alone
   if (off && off[0] == '1') return m.body.insts.size() > kFlatBody;
-  return (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
+  return m.body.blocks.size() > kFlatBlocks || (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
 }
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
 // A compact model this long gets no second copy of its computation for the evaluations without charges

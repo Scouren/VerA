@@ -27,6 +27,7 @@ struct LogicArg {
   };
   Kind kind = Null;
   bool isSigned = false;
+  bool verbatim = false;             // Literal: a value of type string (Verilog-AMS 3.3), never a format
   bool isString = false;             // a vector that holds characters (a string parameter): printed as text by default
   const LogicVec* vec = nullptr;
   double real = 0.0;

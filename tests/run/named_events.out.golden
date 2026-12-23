@@ -1,0 +1,36 @@
+=== named_events ===
+--- point 0 ---
+  x[a] = 1.000000e0
+t=0 seen=0 skipped=0 any=0
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3
+--- point 1 ---
+  x[a] = 1.000000e0
+  t = 1.000000e-9  dt = 1.000000e-9
+t=1e-09 seen=1 skipped=0 any=1
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3
+--- point 2 ---
+  x[a] = 1.000000e0
+  t = 2.000000e-9  dt = 1.000000e-9
+t=2e-09 seen=1 skipped=0 any=1
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3
+--- point 3 ---
+  x[a] = 1.000000e0
+  t = 3.000000e-9  dt = 1.000000e-9
+t=3e-09 seen=2 skipped=0 any=2
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3
+--- point 4 ---
+  x[a] = 1.000000e0
+  t = 4.000000e-9  dt = 1.000000e-9
+t=4e-09 seen=2 skipped=0 any=3
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3
+--- point 5 ---
+  x[a] = 1.000000e0
+  t = 5.000000e-9  dt = 1.000000e-9
+t=5e-09 seen=3 skipped=0 any=4
+  res[a] = 1.000000e-3
+    d res[a]/d x[a] = 1.000000e-3

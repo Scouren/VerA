@@ -86,4 +86,18 @@ inline bool languageFromKeywordsVersion(std::string_view v, Language& out) {
   return false;
 }
 
+// The keyword sets that reserve Verilog-AMS words (LRM 10.6, Annex B), as numbers: 0 an IEEE
+// 1364 set (none of them), 1 "VAMS-2023", 2 "VAMS-2.4", 3 "VAMS-2.3".
+inline int keywordSetNumber(std::string_view version) { return version == "VAMS-2.4" ? 2 : version == "VAMS-2.3" ? 3 : version.starts_with("1364-") ? 0 : 1; }
+// Whether set `set` reserves `name`; `reserved`: Table B.1 has it. Annex G says what changed:
+// 2023 added the jump statements, expm1 and ln1p and removed net_resolution (Table G.7),
+// 2.4 added absdelta and noise_table_log (Table G.6).
+inline bool inKeywordSet(std::string_view name, bool reserved, int set) {
+  if (set == 0) return false;
+  if (set > 1 && name == "net_resolution") return true;
+  if (set > 1 && (name == "break" || name == "continue" || name == "return" || name == "expm1" || name == "ln1p")) return false;
+  if (set > 2 && (name == "absdelta" || name == "noise_table_log")) return false;
+  return reserved;
+}
+
 }  // namespace vams

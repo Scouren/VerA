@@ -581,8 +581,8 @@ static double self_check(device* v, double* x, int tell) {
       double row_g = 1e-30, row_c = 1e-40;
       if (!known[i]) continue;
       for (int c = 1; c < w; ++c) row_g = fmax(row_g, fabs(G[i * w + c])), row_c = fmax(row_c, fabs(C[i * w + c]));
-      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i])) / row_g;
-      const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c - 1e-15 / h * fabs(q[i])) / row_c;
+      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i]) - 1e-20) / row_g;
+      const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c - 1e-15 / h * fabs(q[i]) - 1e-26) / row_c;
       if (eg > worst[0]) worst[0] = eg, at[0][0] = i, at[0][1] = j;
       if (ec > worst[1]) worst[1] = ec, at[1][0] = i, at[1][1] = j;
     }

@@ -499,6 +499,8 @@ class CompiledCells final : public AnalogCells {
   CompiledCells(CompiledDevice& d, uint32_t n) : d_(d), n_(n) {}
   std::span<double> accepted() override { return d_.accepted(n_); }
   std::span<const double> evaluated() override { return d_.evaluated(n_); }
+  std::string text(const MixedLinks::Link& l, bool accepted) override { return compiledText(accepted ? d_.accepted(UINT32_MAX) : d_.evaluated(UINT32_MAX), l); }
+  void setText(const MixedLinks::Link& l, std::string_view text) override { setCompiledText(d_.accepted(UINT32_MAX), l, text); }
 
  private:
   CompiledDevice& d_;

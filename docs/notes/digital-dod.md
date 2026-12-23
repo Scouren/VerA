@@ -7,7 +7,7 @@ the one below it, and each switched off by an environment variable:
 | layer | files | off |
 | --- | --- | --- |
 | static schedule | `dig/plan.h`, `src/dig/plan.cpp`, `planrun.cpp`, `unroll.cpp` | `VAMSC_DIG_PLAN=0` |
-| component kernels (programs only) | `src/backend/digital_cycle.cpp`, `src/dig/cycle.cpp` | `VAMSC_DIG_CYCLES=0` |
+| component kernels (programs only) | `src/backend/digital_cycle.cpp` (lanes), `digital_flow.cpp` (one after the other), `src/dig/cycle.cpp` | `VAMSC_DIG_CYCLES=0` |
 | observed cycles (programs only) | `src/dig/ondemand.cpp`, `Express` in `src/backend/digital_codegen.cpp` | with the kernels |
 
 `VAMSC_DIG_STATS=1` prints, when compiling, the components, why a process is in none and what
@@ -50,6 +50,33 @@ A process is refused, and runs on `vals` beside the kernels, when it writes a va
 with `=`, a memory that another kind of process writes, or a watched variable several times a cycle.
 Designs with a value change dump, and libraries (`--emit=shared`, mixed-signal halves), have no
 kernels.
+
+## Components without equals
+
+A component that has no equals, a value of more than 64 bits or a clock of its own is not worth lanes.
+`src/backend/digital_flow.cpp` compiles it as a program (a `flow` in `vd_component`); `digital_flow_body.h`
+makes the code of statements and logic, `digital_design.h` is what both kinds of kernel know of a design.
+
+* **Not the small ones** (`kCompact`, under 900 expressions): the lanes' code with one lane keeps their registers
+  in the processor. Instructions for 2,000 cycles of `dig-soc:1` as lanes and as a program: 2.71 M and 1.99 M at the end only,
+  3.65 M and 4.40 M observed, 3.74 M and 5.25 M observed and driven. The limit lies between two designs, no more.
+* **Registers stay in memory**, branches stay branches. Registers as SSA values over the cycle loop, and all
+  arms computed and selected, were both tried on `rv32` and were slower: spills and copies, and work a
+  branch would have skipped.
+* **Two versions.** The fast one keeps one bit `u` per value, "some bit is unknown", and gives a cycle up
+  when that reaches a register, a memory or a decision; the state is then what it was. The slow one has both
+  planes of everything and never stops. `tick` changes between them, so an x no longer sends the component back
+  to the event queue.
+* **Parts.** More than `kWhole` of cost, or several edge lists: a part per module instance and edge list.
+  Parts compute from `cur` into `next`; what changed is copied by whole vectors, and its readers are marked.
+  An unmarked part is passed over. Logic that several parts read is evaluated once when it costs enough.
+* **Clocks of the design's own** (dividers, gates): `edges` compares them with what they were and says which
+  groups they wake; a window follows them without the event queue. The plan has changed for `--run` too: such
+  a clock moves when the logic has settled, and its groups run after the sweep that is pending
+  (`Plan::Group::derived`, `Plan::observed` = 2).
+* The plan takes values of up to 4096 bits (`kWidest`); its masks then have a bit for every `grain` of bits.
+
+`VAMSC_DIG_FLOW` when compiling: 0 lanes alone, 2 to 4 for tests (see `tools/digital_fuzz.py --help`).
 
 ## Observed cycles
 
@@ -108,13 +135,39 @@ No difference is known. What the checks do not cover:
 * A runaway without delay in an express loop is found by a coarser count, so the statement that the
   diagnostic names can be another one of the loop.
 
+## Against Verilator 5.054
+
+`tools/digital_race.py` compares speed and checksums; `tools/digital_rtl.py` makes the designs that lanes do not
+suit. One thread, x86-64 with AVX-512, load average 5 to 7 (expect tens of percent of noise), Dec 22:
+
+| design | before `digital_flow.cpp` | after | Verilator |
+| --- | --- | --- | --- |
+| `rv32` (RV32I pipeline, caches, UART, timer; runs a program) | 16.0 M cycles/s | 28.8 M (3.6x) | 8.0 to 8.2 M |
+| `obs-rv32` (output read every cycle) | 2.8 M | 4.1 M (**0.5x: slower than Verilator**) | 8.0 to 8.2 M |
+| `mix:1:60` (60 different blocks, 3 clocks, 3,800 lines) | 0.069 M | 2.8 M (1.5x) | 1.8 M |
+| `mix:1:250` (14,900 lines) | 0.0047 M | about 0.32 M (about 1.07x, a tie) | 0.27 to 0.30 M |
+
+`mix:1:700` (40,400 lines) has not been run. The lanes' leads (7 to 400 times) hold for many equal copies only.
+
 ## Next
 
-1. (done: fuzzing against `VAMSC_DIG_PLAN=0`, with several clocks and gated clocks)
-2. Threads: measure on an idle machine; share the components out too (a heterogeneous design has few
-   tiles each); one-cycle calls of observed benches stay on one thread.
-3. Narrower lanes: one wide value sets the element size of a whole kernel.
-4. Heterogeneous designs (`dig-soc`): adders recognised from gates, small shared components as lanes.
-5. Start-up: `gates:64` spends most of its run reading an 8 MB image; the planner allocates per instance.
-6. The event path that is left (no plan, or refused processes): smaller records, prefetch, resuming
-   waiting threads in batches. None of this has been tried.
+1. **The observed loop** (`obs-rv32`): the bench's loop is left to the ordinary body at the read of `q`
+   (`VAMSC_DIG_STATS=1` says "left to the body"). Find why the view is not used there, then call `tick` directly:
+   `run` costs a wake-up and a cascade check a cycle. When that is faster, lower `kCompact`. Loops with a gated clock are not compiled with the
+   kernels at all (`CycleTables::closed`, `FlowKernel::outside`): the loop would have to ask `edges` when it
+   writes an input.
+2. **Activity**: count how many parts run per cycle on `mix:1:250` (nothing prints it yet). Inputs that change
+   every cycle mark parts whose `if (valid)` then does nothing: test that condition before the call. Commit
+   and evaluation walk the marks twice.
+3. **Code size**: `mix:1:250` makes an executable of 31 MB and takes 14 s of CPU to compile. The slow version doubles
+   the code; bodies and expression functions of processes the kernels run are compiled as well. Equal
+   instances could share a part's function (`Canon`), with their places as an argument.
+4. **`mix:1:700`**: build time, instruction cache, then speed.
+5. **Threads**: tiles are shared out for lanes only. A flow needs its parts in macro-tasks. Never measured on
+   an idle machine.
+6. **Limits to lift**: 32 edge lists in a design (an own clock per instance makes a list each); a clock divider written
+   with `=`; a memory with two writing blocks (both run as `exact`); a sweep that comes while a cycle waits
+   makes a design with a gated clock leave its kernel; value change dumps; an equal instance inside a large
+   component gets no lanes.
+7. Narrower lanes, adders recognised from gates, bit slices, a flat image without copies at start-up, and smaller
+   event records with prefetch: not begun.

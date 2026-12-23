@@ -756,7 +756,7 @@ module m(p); inout p; electrical p; real t; integer k; initial begin k=0; repeat
 `timescale 1ns/1ps
 //! solve
 //! time @lin(0,8n,16)
-module dut(clk,vin,q); input clk,vin; output q; ddiscrete clk; electrical vin; ddiscrete [1:0] q; output [1:0] q; endmodule
+module dut(clk,vin,q); input clk,vin; ddiscrete clk; electrical vin; ddiscrete [1:0] q; output [1:0] q; endmodule
 module m(p); inout p; electrical p; analog begin V(p)<+0; `C("one",1,1,0) end endmodule
 
 //= flash ok
@@ -914,3 +914,139 @@ module m(p); inout p; electrical p; real x,y; integer n; initial n=0; always @(x
 //! solve
 //! time @lin(0,6n,60)
 module m(p); inout p; electrical p; integer x; string s; real z; integer n; initial n=0; always @(x or z) n=n+1; analog begin V(p)<+0; @(timer(2n)) $sscanf("42","%d",x); @(timer(4n)) z=2; if ($abstime>5n) begin `C("n",n,2,0) `C("x",x,42,0) end end endmodule
+
+//= pw_wide ok
+// Table 7-1: run-time selects of vectors of any parameter-dependent width, declared both ways.
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n
+`timescale 1ns/1ps
+module c(p); inout p; electrical p; parameter integer W = 8, L = 0; reg [W-1+L:L] d; reg [L:W-1+L] u; integer i,j; integer k;
+initial begin for (j=0;j<W;j=j+1) begin d[L+j] = (j*7 % 5) < 2; u[L+j] = (j*3 % 4) == 1; end end
+analog begin I(p)<+V(p); k = 0; if ($abstime == 1n) begin for (i=0;i<W;i=i+1) begin if (d[L+i] != ((i*7 % 5) < 2)) k = k + 1; if (u[L+i] != ((i*3 % 4) == 1)) k = k + 1000; end `C("mismatch",k,0,0)
+ i = L + W - 5; `C("part",d[i+:5],(((W-5)*7%5)<2)+2*(((W-4)*7%5)<2)+4*(((W-3)*7%5)<2)+8*(((W-2)*7%5)<2)+16*(((W-1)*7%5)<2),0) end end endmodule
+module m(p); inout p; electrical p; c #(8) a(p); c #(200,3) b(p); c #(.W(31),.L(-7)) e(p); c #(500) f(p); c #(32) g(p); endmodule
+
+//= pw_mem ok
+// Arrays of parameter-dependent size: words, and constant and run-time selects of their words.
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n
+`timescale 1ns/1ps
+module c(p); inout p; electrical p; parameter integer N = 4; reg [7:0] r[0:N-1]; integer im[N:1]; real rm[0:N-1]; integer i; integer j;
+initial for (j=0;j<N;j=j+1) begin r[j] = 8'h31 + j; im[j+1] = -j; rm[j] = j/2.0; end
+analog begin I(p)<+V(p); if ($abstime == 1n) for (i=0;i<N;i=i+1) begin `C("r",r[i],49+i,0) `C("im",im[i+1],-i,0) `C("rm",rm[i],i/2.0,0) end end endmodule
+module m(p); inout p; electrical p; c a(p); c #(40) b(p); endmodule
+
+//= rej_wide_caseeq reject VA1400
+// Table 7-1: "Access of discrete bit groupings with greater than 31 bits is illegal", with === too.
+module m(p); inout p; electrical p; reg [39:0] d; initial d = 0; analog V(p) <+ d === 40'd5; endmodule
+//= wide_param32 fail
+//! solve
+module c(p); inout p; electrical p; parameter W = 8; reg [W-1:0] d; initial d = 0; analog V(p) <+ d; endmodule
+module m(p); inout p; electrical p; c #(32) x(p); endmodule
+//= rej_wide_part reject VA1400
+module m(p); inout p; electrical p; parameter W = 40; reg [W-1:0] d; integer i; initial d = 0; analog begin i = 0; V(p) <+ d[i+:33]; end endmodule
+
+//= word_bits ok
+// Words of discrete arrays and their bits (Table 7-1: `reg [0:9] r[0:7]`), constant and run-time, both directions, and === of them.
+//! solve
+//! print none
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; reg [0:7] u[1:2][0:1]; reg [8:1] d; reg [63:0] w[1:0]; integer im[0:3]; integer i,j;
+initial begin r[0]=8'h35; r[1]=8'hA6; r[2]=8'b1x0z0101; r[3]=2; u[1][0]=8'h12; u[2][1]=8'h81; u[1][1]=7; u[2][0]=9; im[2]=77; im[0]=0;im[1]=0;im[3]=0; d=8'h81; w[0]=64'hF000_0000_8000_0005; w[1]=3; end
+analog begin V(p)<+0; i=1; j=1; `C("w",r[1],166,0) `C("wi",r[i],166,0) `C("b",r[1][2],1,0) `C("p",r[1][7:4],10,0) `C("bi",r[i][j],1,0) `C("pi",r[i][j+:3],3,0) `C("pd",r[i][j+2-:3],3,0)
+`C("u",u[2][1],129,0) `C("ui",u[i+1][j],129,0) `C("ub",u[2][1][0],1,0) `C("up",u[1][0][3:6],9,0) `C("upi",u[1][j-1][j+2+:4],9,0) `C("im",im[2],77,0) `C("imb",im[2][0],1,0) `C("rr",r[r[3]-1],166,0)
+`C("eq",r[1]===8'hA6,1,0) `C("eqx",r[2]===8'b1x0z0101,1,0) `C("nex",r[i+1]!==8'b1x0z0100,1,0) `C("bitx",r[2][6]===1'bx,1,0) `C("bitz",r[2][5:4]===2'b0z,1,0) `C("known bits",r[2][3:0],5,0)
+`C("wide",w[0][63:60],15,0) `C("wide31",w[0][i*31],1,0) `C("wide62",w[0][i*62+:2],3,0) `C("low",w[i-1][3:0],5,0) `C("copy",(d[1]+d[8]+1)===3,1,0) end endmodule
+
+//= word_x fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[1]; endmodule
+//= word_out fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial begin r[0]=1;r[1]=1;r[2]=1;r[3]=1; end analog begin i = 4; V(p)<+ r[i]; end endmodule
+//= word_xbit fail
+//! solve
+module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial r[1]=8'b1x; analog begin i = 1; V(p)<+ r[i][0]; end endmodule
+//= rej_word_wide reject VA1400
+module m(p); inout p; electrical p; reg [39:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[0]; endmodule
+//= branch_after_digital_decl ok
+// 3.12: declarations of both contexts in any order; `branch (a, gnd) x, y;` declares two branches.
+//! solve
+//! print none
+module m;
+  parameter real g = 2;
+  electrical a, b, gnd; ground gnd;
+  reg q; integer n;
+  branch (a, gnd) x, y;
+  integer k;
+  branch (b, gnd) z[0:1];
+  integer j;
+  initial begin q = 1; n = 3; k = 4; j = 5; end
+  analog begin
+    I(x) <+ V(x) - 1; I(y) <+ V(y) - q;
+    I(z[0]) <+ V(z[0]); I(z[1]) <+ V(z[1]) - n - k - j;
+    `C("a",V(a),1,1e-9) `C("b",V(b),6,1e-9)
+  end
+endmodule
+//= alias_in_mixed_module ok
+// 3.4.7: an override through an alias reaches both contexts.
+//! solve
+//! print none
+module ch(o);
+  output o; electrical o;
+  parameter real g = 2; aliasparam gg = g;
+  real d;
+  initial d = 10 * g;
+  analog V(o) <+ g + d;
+endmodule
+module m;
+  electrical a, b;
+  ch #(.gg(5)) c1(a);
+  ch #(.g(7)) c2(b);
+  analog begin `C("a",V(a),55,1e-9) `C("b",V(b),77,1e-9) end
+endmodule
+//= wreal_vector ok
+// 3.7, A.2.1.3: `wreal [msb:lsb] v;` is a real value per element: assigned, read and connected
+// by element or whole, read by an analog block with any index; undriven elements are 0.0.
+`timescale 1us/1ns
+//! solve
+//! time 0, 1u, 2u
+//! print none
+module src(o); output [1:0] o; wreal [1:0] o; real r; initial begin r=1.5; #0.5 r=2.5; end assign o[0]=r; assign o[1]=2*r; endmodule
+module dac #(parameter integer N=2)(in, out); input [N-1:0] in; output out; wreal [N-1:0] in; electrical out; integer i; real s;
+  analog begin s=0; for (i=0;i<N;i=i+1) s=s+(i+1)*in[i]; V(out) <+ s + 10*in[1]; end endmodule
+module one(in, out); input in; output out; wreal in; electrical out; analog V(out) <+ in; endmodule
+module top;
+  wreal [1:0] w; wire [1:0] x; wreal [0:2] up; electrical a,b,c;
+  src s1(w); src s2(x); dac f1(w, a); dac f2(x, b); one f3(w[1], c);
+  assign up[0]=w[0]+1; assign up[2]=up[0]*2;
+  initial #1.5 begin `D("w0",w[0],2.5) `D("w1",w[1],5.0) `D("up0",up[0],3.5) `D("up1",up[1],0.0) `D("up2",up[2],7.0) end
+  analog if ($abstime > 1.2u) begin `C("a",V(a),62.5,1e-9) `C("b",V(b),62.5,1e-9) `C("c",V(c),5,1e-9) end
+endmodule
+//= wreal_expression_port ok
+// 3.7: a wreal connects to real expressions.
+`timescale 1us/1ns
+//! solve
+//! time 0, 1u, 2u
+//! print none
+module one(in, out); input in; output out; wreal in; electrical out; analog V(out) <+ in; endmodule
+module top; real r; integer k; electrical a,b,c,d;
+  initial begin r=1.25; k=3; #0.5 r=2.5; k=4; end
+  one f1(r, a), f2(r*2.0+0.5, b), f3(1.75, c), f4(k, d);
+  analog if ($abstime > 0.9u) begin `C("a",V(a),2.5,1e-12) `C("b",V(b),5.5,1e-12) `C("c",V(c),1.75,1e-12) `C("d",V(d),4,1e-12) end
+endmodule
+//= rej_wreal_element_drivers reject VA1400
+module m; wreal [1:0] w; real a,b; assign w[0]=a; assign w[0]=b; endmodule
+//= rej_wreal_vector_value reject VA1400
+module m; wreal [1:0] w; real a; initial a = w; endmodule
+//= event_name_bare ok
+// A.6.5: `@e` without parentheses in an analog block.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,4u,8)
+//! print none
+module m; electrical a; event e; real x; initial #1.5 ->e;
+  analog begin @(initial_step) x=1; @e x=x+1; V(a)<+x; if ($abstime>2.2u) `C("x",x,2,0) end endmodule

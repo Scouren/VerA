@@ -376,7 +376,7 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
     return false;
   }
   CodegenOptions codegen = options.codegen;
-  codegen.emit = options.emit == EmitKind::SharedLib ? EmitKind::SharedLib : EmitKind::Executable;
+  codegen.emit = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib ? options.emit : EmitKind::Executable;
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, "vd_mixed_program");
   if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
     err += "vamsc: " + error + "\n";
@@ -443,7 +443,7 @@ int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string
     return 2;
   }
   CodegenOptions codegen = options.codegen;
-  codegen.emit = EmitKind::SharedLib;
+  codegen.emit = options.emit;
   uint32_t top = sim.design.topScopes[0];
   be::DigitalModelSpec spec;
   spec.name = sim.symText(sim.design.scopes[top].moduleName);

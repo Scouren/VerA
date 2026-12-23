@@ -458,6 +458,7 @@ static const std::pair<int32_t, const char*> kTypeNames[] = {
     {23, "vpiIfElse"},
     {24, "vpiInitial"},
     {25, "vpiIntegerVar"},
+    {616, "vpiStringVar"},
     {26, "vpiInterModPath"},
     {27, "vpiIterator"},
     {28, "vpiIODecl"},

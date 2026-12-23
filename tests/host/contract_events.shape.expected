@@ -1,1 +1,1 @@
-card refused (1): `ev`: parameter `unused` = 4: the compiled model does not read it (its value 3 was used at compile time)
+card refused (1): `ev`: parameter `cells` = 4: the compiled model does not read it (its value 3 was used at compile time)

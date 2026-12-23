@@ -1,0 +1,25 @@
+//@ check: vpi
+//@ run: mixed_objects.c
+//@ args: -w
+// The objects of a design with both contexts: a module reaches the nodes, branches and variables of its analog blocks and the regs and nets of its digital ones.
+//! analysis tran
+//! solve
+//! time 0, 1u, 2u
+//! print none
+`include "disciplines.vams"
+`timescale 1us/1ns
+module top;
+  parameter real g = 2.0;
+  electrical a, gnd;
+  ground gnd;
+  reg [3:0] q;
+  real level, seen;
+  integer n;
+  branch (a, gnd) ba;
+  initial begin level = 1.5; #0.5 q = 5; end
+  always @(q) n = q;
+  analog begin
+    seen = 2 * V(ba);
+    V(ba) <+ g * level;
+  end
+endmodule

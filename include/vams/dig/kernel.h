@@ -72,6 +72,7 @@ using elab::Value;
 using elab::VarType;
 using elab::EF_Signed;
 using elab::EF_Real;
+using elab::EF_StrId;
 using elab::EF_String;
 using elab::EF_Unsized;
 using elab::EF_Lvalue;
@@ -100,6 +101,7 @@ struct LVal {
   uint32_t a = 0;             // Bit: index expr.  Part: low bit offset (int32).  IdxPart: base expr.  Concat: extra -> [n, lvals...]
   uint32_t b = 0;             // IdxPart: 1 = descending (-:)
   bool isReal = false;
+  bool isString = false;      // a string variable (elab::VarType::String)
   uint32_t node = 0;
 };
 
@@ -478,7 +480,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */ };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -488,21 +490,37 @@ struct vd_field {
 // ran, or (net) when the combinational logic last settled.
 struct vd_uniform {
   uint32_t slot, obj, width, net;
+  uint32_t word;   // of the value: a wide one is several, one after the other
 };
 // `cycles` clock cycles of tiles [0, count) at `tiles`. Returns `cycles`, or the first one
 // that would have written an x or z bit (the state is then of no use: the caller has a copy).
 typedef uint64_t (*vd_cycle_fn)(uint8_t* tiles, const uint64_t* uniforms, uint64_t count, uint64_t cycles, uint32_t fired);
+// Whole periods of a clock: in each, `steps` times the clock (uniforms `run` and `net`) gets a
+// value, which wakes the groups `fired`.
+struct vd_steps {
+  uint64_t cycles, steps;
+  const uint32_t* fired;
+  const uint64_t* values;
+  uint64_t run, net;
+};
+typedef void (*vd_window_fn)(uint8_t* tiles, uint64_t* uniforms, const vd_steps* w);
 struct vd_component {
   uint32_t lanes, tileLanes, tileBytes, numFields;
   uint32_t groups;             // the groups its processes belong to, a bit each
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
   uint32_t numUniforms;
+  uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
+                               // + 2: some of its clocks are its own variables, + 4: or nets
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
   vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
   uint64_t numViews;
   const vd_cycle_fn (*views)[2];   // compute Out fields of `count` tiles; [1]: while a memory has unknown words
+  // Of a `flow`. `run` goes on with the groups that its own clocks wake; `single` does not, and
+  // `edges` says which they are (`cycles`: 1 by variables, 2 by nets, 3 both): once each time.
+  vd_cycle_fn single, edges;
+  vd_window_fn window;
 };
 struct vd_program {
   uint64_t layout;             // programLayout() of the compiler that made it
@@ -530,7 +548,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 4;
+  constexpr uint64_t kVersion = 6;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -697,6 +715,7 @@ struct Kernel : elab::ExprEval {
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
+    bool still = false;                           // the logic is evaluated for a value it had: no edges
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
     // it was touched in this epoch; a cycle, or new inputs of the logic, start another.
@@ -822,8 +841,10 @@ struct Kernel : elab::ExprEval {
     return !cycle.member.empty() && cycle.member[member] && cycle.comps[cycle.member[member] - 1].in;
   }
   void cycleEvent();
+  uint32_t ownEdges(uint32_t which);
+  std::vector<uint32_t>* woken_ = nullptr;         // where `fire` puts groups while runDirect runs
   uint64_t runTiles(const vd_component& c, vd_cycle_fn run, uint8_t* tiles, uint64_t cycles, uint32_t fired);
-  uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired);
+  uint64_t runCycles(uint32_t comp, uint64_t cycles, uint32_t fired, bool watched = false);
   bool clockWindow(Thread& th, uint32_t code);    // the clock's thread at the head of its loop: runs cycles without the event queue
   void startPlan();
   [[noreturn]] void planMissed(uint32_t obj);   // the plan did not know somebody would watch it: an internal error
@@ -834,6 +855,7 @@ struct Kernel : elab::ExprEval {
   void runBody(uint32_t code, bool interpret = false);
   void runSweep();
   void evalUnit(uint32_t unit);
+  void driveWide(const ContAssign& a, const LogicVec& v, uint32_t obj, uint32_t elem, bool tell);
   void planEvent(const Event& ev);
   const Event sweepEvent_ = [] {
     Event e;
@@ -980,6 +1002,13 @@ struct Kernel : elab::ExprEval {
   void monitorTouched(uint32_t which, uint32_t serial);
   uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
+  // The strings of the type string (Verilog-AMS 3.3): a variable holds a number, equal
+  // strings have equal numbers, 0 is the empty one.
+  uint32_t stringId(std::string_view text);
+  const std::string& stringOf(uint32_t id) const { return id < stringTable.size() ? *stringTable[id] : *stringTable[0]; }
+  uint32_t stringIdOf(uint32_t expr);          // of an expression of type string (x: the empty one)
+  std::unordered_map<std::string, uint32_t> stringNumbers{{std::string(), 0}};
+  std::vector<const std::string*> stringTable{&stringNumbers.begin()->first};
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument

@@ -1130,6 +1130,48 @@ bool planHasNodeForm(const AmirModule& m, const Options& options) {
   return plan.m.body.blocks.size() == 1 && plan.nodes.ok;
 }
 
+// An OSDI device has no unknown for the flow of a branch that the card alone makes a source of flow or a
+// short: eliminates from the node form `want` the flows (rows from `nets` on) without an entry in `lines`.
+// A source: flow - f(x) = 0 is solved for the flow; a short (no derivative by its own flow) adds nothing
+// to its nodes. `point`: the evaluation's words; the flows' are in order.
+void withoutFlows(std::vector<std::pair<std::string, double>>& want, const std::vector<std::string>& lines, const std::vector<std::string>& point, size_t nets) {
+  auto value = [&](const std::string& key) {
+    for (const auto& [k, v] : want)
+      if (k == key) return v;
+    return 0.0;
+  };
+  auto has = [](const auto& list, const std::string& start, auto&& text) { return std::ranges::any_of(list, [&](const auto& e) { return text(e).starts_with(start); }); };
+  auto line = [](const std::string& l) { return l; };
+  auto key = [](const auto& e) { return e.first + " "; };
+  std::vector<double> given;
+  for (const std::string& w : point)
+    if (size_t eq = w.find('='); eq != std::string::npos && w.find('(') < eq) given.push_back(std::strtod(w.c_str() + eq + 1, nullptr));
+  bool any = false;
+  for (size_t f = 0; f < given.size(); ++f) {
+    const std::string name = std::to_string(nets + f);
+    if (has(lines, "JR " + name + " ", line) || !has(want, "JR " + name + " ", key)) continue;
+    any = true;
+    const double own = value("JR " + name + " " + name), left = value("R " + name);
+    std::vector<std::pair<std::string, double>> out;
+    auto gain = [&](const std::string& row, const std::string& col) { return own == 0.0 ? 0.0 : -value("JR " + row + " " + name) * value("JR " + name + " " + col) / own; };
+    for (const auto& [k, v] : want) {
+      std::vector<std::string> w = splitWords(k);
+      if (w[1] == name) {
+        if (w.size() == 2) out.emplace_back(k, 0.0);
+      } else if (w.size() == 2) {
+        out.emplace_back(k, w[0] == "R" ? v - value("JR " + w[1] + " " + name) * (own == 0.0 ? given[f] : left / own) : v);
+      } else if (w[2] != name) {
+        out.emplace_back(k, w[0] == "JR" ? v + gain(w[1], w[2]) : v);
+      }
+    }
+    for (const std::string& l : lines)   // the entries that only the elimination makes
+      if (std::vector<std::string> w = splitWords(l); w[0] == "JR" && !has(out, "JR " + w[1] + " " + w[2] + " ", key)) out.emplace_back("JR " + w[1] + " " + w[2], gain(w[1], w[2]));
+    want = std::move(out);
+  }
+  if (any)   // in the library's order
+    std::ranges::stable_sort(want, {}, [&](const auto& e) { return std::ranges::find_if(lines, [&](const std::string& l) { return l.starts_with(e.first + " "); }) - lines.begin(); });
+}
+
 Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
   static int linkerAvailable = -1;
   if (linkerAvailable < 0) linkerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
@@ -1203,6 +1245,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
       auto want = nodeFormFromLibrary(*options, std::string(c.strings.str(m.name)), splitWords(t.eval), dir);
       if (!want) return fail("    " + want.error() + "\n");
       std::vector<std::string> lines = splitLines(readFile(dir / "out.txt"));
+      withoutFlows(*want, lines, splitWords(t.eval), m.nets.size());
       if (lines.size() != want->size()) return fail(std::format("    the OSDI host printed {} values, the node form has {}\n", lines.size(), want->size()));
       for (size_t i = 0; i < lines.size(); ++i) {
         const auto& [key, value] = (*want)[i];
@@ -1369,7 +1412,7 @@ Outcome runIncremental(const fs::path& path) {
 //   compile  no error
 //   reject   the compiler reports CODE as an error
 // `@lin(a,b,n)` stands for n + 1 evenly spaced numbers. `route` is "run", or what a program that
-// runs is built as: "exe", or "lib" or "osdi" for its device with the executable as its simulator.
+// runs is built as: "exe", or "lib", "static" (an archive) or "osdi" for its device with the executable as its simulator.
 std::string expandGrids(const std::string& s) {
   std::string out;
   for (size_t i = 0;;) {
@@ -1447,10 +1490,17 @@ Outcome runCases(const fs::path& path, const TestSpec& t, const std::string& rou
       std::string command = (dir / "m").string();
       if (!code && route != "exe") {
         const std::string lib = (dir / ("m." + route)).string();
-        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : "--emit=shared", "-O1", "-o", lib}, out);
-        command += " --device=" + route + ":" + lib;
+        const bool isStatic = route == "static";   // an archive, linked into a library as a host would link it
+        const std::string built = isStatic ? lib + ".a" : lib;
+        code = compile({"--testbench-device", route == "osdi" ? "--emit=osdi" : isStatic ? "--emit=lib" : "--emit=shared", "-O1", "-o", built}, out);
+        if (!code && isStatic) {
+          const std::string at = fs::path(VAMS_VAMSC).parent_path().string();
+          code = std::system(std::format("c++ -shared -o {0} -Wl,--whole-archive {1} -Wl,--no-whole-archive {2}/libvamsdev.a {2}/libvamsdig.a {2}/libvamssim.a -lm > {3}/out.txt 2>&1", lib, built, at, dir.string()).c_str());
+          if (code) out += readFile(dir / "out.txt");
+        }
+        command += " --device=" + std::string(isStatic ? "lib" : route) + ":" + lib;
       }
-      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && out.find("digital") != std::string::npos) continue;   // OSDI has no digital half
+      if (code && route == "osdi" && out.find("error[VA0902]") != std::string::npos && (out.find("digital") != std::string::npos || out.find("without analog modules") != std::string::npos)) continue;   // OSDI has no digital half
       if (!code) {
         const int status = std::system(std::format("{} > {}/out.txt 2>&1 < /dev/null", command, dir.string()).c_str());
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
@@ -1764,7 +1814,7 @@ int main(int argc, char** argv) {
     else if (a == "--filter" && i + 1 < argc) cfg.filter = argv[++i];
     else if (a == "--case" && i + 1 < argc) only = argv[++i];
     else {
-      std::cerr << "usage: vamsc-test [--cases run|exe|lib|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
+      std::cerr << "usage: vamsc-test [--cases run|exe|lib|static|osdi] [--root <project dir>] [--bless] [--filter <substring>] [--case <substring>] [--list]\n";
       return 2;
     }
   }

@@ -11,6 +11,7 @@
 #include "analog_host.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <cstdarg>
 
 namespace vams::vpi {
@@ -54,6 +55,11 @@ class MixedHost final : public Host, public RunObserver {
     As a(this, analog_);
     return analogObs_->converged(time, dt, analysis, x);
   }
+  void smallSignal(double freq, const std::vector<double>& re, const std::vector<double>& im) override {
+    As a(this, analog_);
+    analogObs_->smallSignal(freq, re, im);
+  }
+  void frequencies(double first, double last) override { analogObs_->frequencies(first, last); }
   bool stopRequested() override { return analogObs_->stopRequested() || Vpi::get().endRequested; }
   void end() override {
     As a(this, analog_);
@@ -147,6 +153,7 @@ class MixedHost final : public Host, public RunObserver {
   }
   int32_t get(int32_t prop, Obj* o) override {
     Host* h = o ? of(o) : first();
+    if (prop == vpiDomain && variableTwin(o)) return vpiContinuous;
     As a(this, h);
     return h->get(prop, o);
   }
@@ -162,10 +169,18 @@ class MixedHost final : public Host, public RunObserver {
     return h->getReal(prop, o);
   }
   void getValue(Obj* o, p_vpi_value v) override {
+    if (Obj* twin = variableTwin(o)) {
+      As a(this, analog_);
+      return analog_->getValue(twin, v);
+    }
     As a(this, of(o));
     of(o)->getValue(o, v);
   }
   Obj* putValue(Obj* o, p_vpi_value v, p_vpi_time t, int32_t flags) override {
+    if (Obj* twin = variableTwin(o)) {
+      As a(this, analog_);
+      return analog_->putValue(twin, v, t, flags);
+    }
     As a(this, of(o));
     return of(o)->putValue(o, v, t, flags);
   }
@@ -246,6 +261,28 @@ class MixedHost final : public Host, public RunObserver {
     if (!twin || twin->type != vpiModule) return nullptr;
     return twin;
   }
+  // A variable an analog block assigns (its domain is continuous) is an object of both
+  // halves: the digital one waits for changes, the analog one has the value of the last
+  // accepted solution. The analog program names it as the source does; one of the digital
+  // half that an analog block reads has another name there.
+  Obj* variableTwin(Obj* o) {
+    if (!digital_ || !o || o->owner == analog_ || (o->type != vpiRealVar && o->type != vpiIntegerVar && o->type != vpiStringVar && o->type != vpiVarSelect)) return nullptr;
+    auto [it, fresh] = twins_.try_emplace(o, nullptr);
+    if (!fresh) return it->second;
+    std::string name;
+    {
+      As a(this, digital_);
+      if (!digital_->getStr(vpiFullName, o, name)) name.clear();
+    }
+    if (!name.empty()) {
+      As a(this, analog_);
+      Obj* twin = analog_->handleByName(name, nullptr);
+      if (twin && twin->type == o->type) it->second = twin;
+    }
+    Vpi::get().clearError();
+    return it->second;
+  }
+  std::unordered_map<const Obj*, Obj*> twins_;
   // Outside a call (the digital half's events): the digital half's objects.
   void idle() { Vpi::get().maker = digital_ ? digital_ : analog_; }
   Host* first() { return digital_ ? digital_ : analog_; }

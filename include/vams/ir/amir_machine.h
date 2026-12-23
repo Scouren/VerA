@@ -42,6 +42,7 @@ struct MachineResult : DeviceResult {
     bool flow;
     uint32_t pos, neg;
     double value;
+    std::vector<double> tangent;      // of a small-signal evaluation: d/d x and d/d stimulus, real parts, then imaginary parts
   };
   struct JacInst {
     uint32_t contribInst, net;
@@ -88,6 +89,12 @@ class AmirMachine {
   std::string_view stringValue(double handle) const {
     size_t k = static_cast<size_t>(handle);
     return handle >= 0 && k < strs_.size() ? std::string_view(strs_[k]) : std::string_view();
+  }
+  double stringHandle(std::string_view text) {   // ... and the value of a text
+    for (size_t k = 0; k < strs_.size(); ++k)
+      if (strs_[k] == text) return static_cast<double>(k);
+    strs_.emplace_back(text);
+    return static_cast<double>(strs_.size() - 1);
   }
   // LRM 4.2.4, 4.3.2: a math function outside its domain or a modulus by zero fails the
   // evaluation (the `--run` runners set it; the kernel comparisons compare values there).

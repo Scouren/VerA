@@ -1,3 +1,4 @@
+//@ stage: sema
 // Analog named events (LRM 5.10.4): only an analog event statement triggers one, the name
 // is an event's, and an event has no value.
 `include "disciplines.vams"

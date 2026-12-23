@@ -1,0 +1,32 @@
+=== model_dialect ===
+--- point 0 ---
+  x[a] = 1.500000e0
+sub=7 rest=2.5 back=-1.5
+tnom=1e+21 (one line)
+two arguments: 1 and 1, a comma (in, parentheses) "quoted"
+  res[a] = 1.050150e-2
+    d res[a]/d x[a] = 7.001000e-3
+--- diagnostics ---
+warning[VA0208]: a sign on an operand with a sign is not in the language reference manual
+  --> tests/run/model_dialect.va:11:19
+   |
+11 | `define NOT_GIVEN -1.0e21
+   |                   ^ the operand of a unary operator is a primary: parenthesize it (Verilog-AMS A.8.3)
+
+warning[VA0005]: a string literal is continued over the end of the line
+  --> tests/run/model_dialect.va:34:19
+   |
+34 |     `SAY("tnom=%g \
+   |                   ^ the string goes on in the next line
+   |
+   = note: a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line end are left out, as in IEEE 1800
+
+warning[VA0005]: a string literal is continued over the end of the line
+  --> tests/run/model_dialect.va:36:30
+   |
+36 |     `SAY2("two arguments: %g \
+   |                              ^ the string goes on in the next line
+   |
+   = note: a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line end are left out, as in IEEE 1800
+
+warning: `tests/run/model_dialect.va`: 3 warnings

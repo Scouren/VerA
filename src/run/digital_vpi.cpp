@@ -113,6 +113,7 @@ struct Sim::VpiHost final : vpi::Host {
           case VarType::Reg: return arr ? vpiRegArray : vpiReg;
           case VarType::Integer: return vpiIntegerVar;
           case VarType::Time: return vpiTimeVar;
+          case VarType::String: return vpiStringVar;
           default: return vpiRealVar;
         }
     }
@@ -124,6 +125,13 @@ struct Sim::VpiHost final : vpi::Host {
     if (o.kind == ObjKind::Event) return vpiNamedEvent;
     if (o.kind == ObjKind::Var && o.var == VarType::Reg) return vpiReg;
     return vpiVarSelect;
+  }
+  bool isStringObject(Obj* o) const {
+    return (o->type == vpiStringVar || (o->type == vpiVarSelect && !isExprHandle(o))) && s.objects[o->a].kind == ObjKind::Var && s.objects[o->a].var == VarType::String;
+  }
+  std::string textOf(const Obj* o) {
+    uint64_t id = 0;
+    return lv::toUint64(s.objVal(s.rep(static_cast<uint32_t>(o->a)), o->c ? o->c - 1 : 0), id) ? s.stringOf(static_cast<uint32_t>(id)) : std::string();
   }
   Obj* objHandle(uint32_t id) { return make(objType(id), id); }
   Obj* elemHandle(uint32_t id, uint32_t elem) { return make(elemType(id), id, 0, elem + 1); }
@@ -140,7 +148,7 @@ struct Sim::VpiHost final : vpi::Host {
   }
   Obj* scopeHandle(uint32_t sc) { return make(scopeType(sc), sc); }
   bool isObjType(int32_t t) const {
-    return t == vpiNet || t == vpiReg || t == vpiIntegerVar || t == vpiTimeVar || t == vpiRealVar || t == vpiNamedEvent || t == vpiNetArray ||
+    return t == vpiNet || t == vpiReg || t == vpiIntegerVar || t == vpiTimeVar || t == vpiRealVar || t == vpiStringVar || t == vpiNamedEvent || t == vpiNetArray ||
            t == vpiRegArray || t == vpiNamedEventArray || t == vpiVarSelect || t == vpiMemoryWord || t == vpiNetBit || t == vpiRegBit;
   }
   bool isScopeType(int32_t t) const {
@@ -2761,6 +2769,7 @@ struct Sim::VpiHost final : vpi::Host {
       case vpiRegArray:
       case vpiMemory: objectsWhere([](const Object& o) { return o.kind == ObjKind::Var && o.var == VarType::Reg && !o.dims.empty(); }); return true;
       case vpiIntegerVar: objectsWhere([](const Object& o) { return o.kind == ObjKind::Var && o.var == VarType::Integer; }); return true;
+      case vpiStringVar: objectsWhere([](const Object& o) { return o.kind == ObjKind::Var && o.var == VarType::String; }); return true;
       case vpiTimeVar: objectsWhere([](const Object& o) { return o.kind == ObjKind::Var && o.var == VarType::Time; }); return true;
       case vpiRealVar: objectsWhere([](const Object& o) { return o.kind == ObjKind::Real; }); return true;
       case vpiVariables:
@@ -3003,6 +3012,7 @@ struct Sim::VpiHost final : vpi::Host {
           if (arr) return static_cast<int32_t>(ob.count);
           if (bit) return 1;
           if (ob.kind == ObjKind::Real) return 64;
+          if (isStringObject(o)) return 8 * static_cast<int32_t>(textOf(o).size());
           if (ob.kind == ObjKind::Event) break;   // 26.6.11: a named event has no size
           return static_cast<int32_t>(ob.width);
         case vpiVector: return !bit && !arr && ob.kind != ObjKind::Real && ob.kind != ObjKind::Event && (ob.hasRange || ob.width > 1);
@@ -3030,6 +3040,7 @@ struct Sim::VpiHost final : vpi::Host {
           if (ob.kind != ObjKind::Net) break;
           return (ob.hasRange || ob.width > 1) && !declWord(ob, TK::KwVectored);
         case vpiAutomatic: return ob.isAuto;
+        case vpiDomain: return vpiDiscrete;   // Verilog-AMS 11.6.8, 11.6.10
         case vpiConstantSelect: return 1;
         case vpiChargeStrength:
           if (ob.kind != ObjKind::Net || ob.net != NetType::Trireg) break;
@@ -4016,6 +4027,15 @@ struct Sim::VpiHost final : vpi::Host {
     // 27.14: a string constant reads as vpiStringVal or vpiVectorVal; the closest is the string.
     if (out->format == vpiObjTypeVal && ((o->type == vpiConstant && constType(o->a) == vpiStringConst) || ((o->type == vpiParameter || o->type == vpiSpecParam) && s.params[o->a].isString)))
       out->format = vpiStringVal;
+    if (isStringObject(o)) {
+      if (out->format == vpiObjTypeVal) out->format = vpiStringVal;
+      if (out->format != vpiStringVal) {
+        fail("VPI-VALUE", "vpi_get_value: a variable of type string reads as vpiStringVal (Verilog-AMS 3.3)");
+        return;
+      }
+      out->value.str = V().valueBuf(textOf(o));
+      return;
+    }
     if (!read(o, v, isSigned, kind)) return;
     auto copyOut = [&](uint32_t n) {
       if (!userArray) return;
@@ -4216,6 +4236,13 @@ struct Sim::VpiHost final : vpi::Host {
     }
     if (isObjType(o->type) && !isExprHandle(o) && s.objects[o->a].kind == ObjKind::Event && s.objects[o->a].isAuto)
       return failObj("VPI-ARG", "vpi_put_value: an event of an automatic task or function lives in an activation frame, which the VPI does not reach (IEEE 1364-2005 26.6.20)");
+    s_vpi_value asNumber;
+    if (isStringObject(o) && in && mode != vpiReleaseFlag) {
+      if (in->format != vpiStringVal || !in->value.str) return failObj("VPI-VALUE", "vpi_put_value: a variable of type string takes a vpiStringVal (Verilog-AMS 3.3)");
+      asNumber.format = vpiIntVal;
+      asNumber.value.integer = static_cast<int32_t>(s.stringId(in->value.str));
+      in = &asNumber;
+    }
     if (inReadOnly)
       return failObj("VPI-TIME", "vpi_put_value: no value can be written from a read-only synchronisation callback (IEEE 1364-2005 27.33.2)");
     if (o->type == vpiParameter || o->type == vpiSpecParam) return failObj("VPI-ARG", "vpi_put_value: a parameter's value cannot be changed (IEEE 1364-2005 27.32)");

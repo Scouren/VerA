@@ -122,6 +122,25 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       bad(exprs[args[i]].node, std::string("its argument is the name of a module, task, function or named block (IEEE 1364-2005 Annex ") + where + ")");
   };
   auto noEffect = [&](const std::string& why) { err(DiagId::DigWarning, node).arg("`" + name + "` has no effect: " + why); };
+  // Values of type string (Verilog-AMS 3.3) go where a task takes characters: what a format
+  // shows, a name, a scanned text, and the variable that receives one.
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (!isString(args[i])) continue;
+    bool ok = false;
+    switch (s) {
+#define SHOWN(Base) case Sys::Base: case Sys::Base##b: case Sys::Base##o: case Sys::Base##h:
+      SHOWN(Display) SHOWN(Write) SHOWN(Strobe) SHOWN(Monitor) SHOWN(Swrite) ok = true; break;
+      SHOWN(Fdisplay) SHOWN(Fwrite) SHOWN(Fstrobe) SHOWN(Fmonitor) ok = i > 0; break;
+#undef SHOWN
+      case Sys::Sformat: case Sys::Fopen: case Sys::Sscanf: case Sys::TestPlusargs: case Sys::ValuePlusargs: ok = true; break;
+      case Sys::Fscanf: ok = i > 0; break;
+      case Sys::Fgets: case Sys::Readmemb: case Sys::Readmemh: case Sys::Dumpfile: ok = i == 0; break;
+      case Sys::Timeformat: ok = i == 2; break;
+      case Sys::Sreadmemb: case Sys::Sreadmemh: ok = i >= 3; break;   // the strings that hold the words (Annex C.10)
+      default: break;
+    }
+    if (!ok) bad(exprs[args[i]].node, "its argument " + std::to_string(i + 1) + " cannot be a string (Verilog-AMS 3.3)");
+  }
   auto realArg = [&](size_t i) { return present(i) && exprs[args[i]].isReal(); };
   switch (s) {
     case Sys::Clog2:

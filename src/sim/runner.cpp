@@ -479,6 +479,7 @@ struct Runner {
     AnalysisKind analysis = tb.analysisSet ? tb.analysis : grid ? AnalysisKind::Tran : AnalysisKind::Dc;
 
     if (tb.print == TbPrint::Residual) out += "=== " + options.title + " ===\n";
+    if (options.observer && !tb.frequencies.empty()) options.observer->frequencies(tb.frequencies.front(), tb.frequencies.back());
     if (options.observer) options.observer->begin(module, unknowns, analysis, times);
     struct EndObserver {
       RunObserver* o;

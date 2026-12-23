@@ -4,10 +4,11 @@ unknowns 3 (ports 3)
   0 p potential port abstol 1e-06
   1 n potential port abstol 1e-06
   2 q potential port abstol 1e-06
-params 3
+params 4
   0 g real default 0.001 range (0:inf)
   1 mode integer default 1 range [0:2]
-  2 unused real default 3 shape
+  2 unused real default 3
+  3 cells integer default 3 shape
 entries 5
   (p, p) G:bias
   (p, n) G:bias

@@ -1955,7 +1955,9 @@ class CfgFn {
     for (uint32_t u = 0; u < cols; ++u)
       if (uses[u]) present.push_back(u);
     if (present.size() < 2 || present.size() > 256) return;
-    unsigned w = std::min(8u, x.target.vectorWidth);
+    // Four lanes also where eight would do: a compact model has 4 to 10 unknowns, so a 512-bit vector is half
+    // empty and costs its two ports whole (PSP103 2.25 us an iterate against 3.0, HICUM 0.86 / 1.05).
+    unsigned w = std::min(4u, x.target.vectorWidth);
     while (w > 2 && w / 2 >= present.size()) w /= 2;
     if (w < 2) return;
     std::vector<std::vector<uint32_t>> members;
@@ -2182,6 +2184,20 @@ class CfgFn {
       if (k == one) return LLVMBuildSelect(b, LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, t, "");   // 1.0 * t is t; -0.0 still becomes 0.0
     }
     return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t));
+  }
+  // d(a / c) = (da - dc * v) * (1 / c), as autodiff.cpp has it: one division however many unknowns there are.
+  // No test for a zero tangent: where 1 / c or v is infinite the value is lost anyway.
+  void quotient(uint32_t i, uint32_t a, uint32_t c, LLVMValueRef v, LLVMValueRef y) {
+    LLVMValueRef r = fdiv(one, y);
+    if (W_) return vectors(i, [&](uint32_t g) -> LLVMValueRef {
+      LLVMValueRef t = addVector(vectorOf(a, g), scaledVector(v, vectorOf(c, g), true), true);
+      return t ? scaledVector(r, t, true) : nullptr;
+    });
+    tangents(i, [&](uint32_t u) {
+      LLVMValueRef s = tangent(a, u), t = scaled(v, tangent(c, u), true);
+      if (LLVMIsAConstantFP(t) && LLVMIsNull(t)) return scaled(r, s, true);
+      return scaled(r, LLVMIsAConstantFP(s) && LLVMIsNull(s) ? fneg(t) : fsub(s, t), true);
+    });
   }
   // a + c or a - c: no test for a zero tangent, as nothing is multiplied
   void sum(uint32_t i, uint32_t a, uint32_t c, bool minus) {
@@ -2749,7 +2765,7 @@ class CfgFn {
           case AOp::Add: sum(i, in.a, in.b, false); break;
           case AOp::Sub: sum(i, in.a, in.b, true); break;
           case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
-          case AOp::Div: lin(i, in.a, fdiv(one, y), true, in.b, fdiv(fneg(v), y), false); break;   // v / y overflows long before v does
+          case AOp::Div: quotient(i, in.a, in.b, v, y); break;
           case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
           default: lin(i, in.a, powSlope(a, y, v), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
         }

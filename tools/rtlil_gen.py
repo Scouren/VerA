@@ -60,6 +60,10 @@ class Gen:
             return x[0] if x[1] == w else f"{x[0]}[{lo + w - 1}:{lo}]" if w > 1 else f"{x[0]}[{lo}]"
         return f"{w}'d{self.r.getrandbits(w)}"
 
+    def exponent(self, sigs):
+        x = self.sized(2, 0, sigs)
+        return f"{{{x}}}" if self.clean else x   # 0 to a negative power is x
+
     def leaf(self, d, sigs):
         s = self.pick(sigs) if sigs and self.chance(0.85) else None
         if s is None:
@@ -113,7 +117,7 @@ class Gen:
             return f"{f}({', '.join(e() for _ in range(args))})"
         if k == 17:
             base = self.pick(["2", "3", "4'd2"] + [self.sized(3, 0, sigs)] * self.disable)
-            return f"({base} ** {self.pick(['2', '3', self.sized(2, 0, sigs)] if self.disable else ['2', '3'])})"
+            return f"({base} ** {self.pick(['2', '3', self.exponent(sigs)] if self.disable else ['2', '3'])})"
         return self.leaf(d, sigs)
 
     def closed(self, d, sigs):

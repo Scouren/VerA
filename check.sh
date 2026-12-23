@@ -62,6 +62,7 @@ echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # last word: synthesis, and a proof that our netlist is the one its own front end reads.
 if command -v python3 > /dev/null 2>&1; then
   python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
+  python3 -I tools/rtlil_check.py --vamsc "$dir/vamsc" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
   if command -v "${YOSYS:-yosys}" > /dev/null 2>&1; then
     python3 -I tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vamsc "$dir/vamsc"
   fi

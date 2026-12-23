@@ -36,6 +36,15 @@ struct V {   // a value: one bit (a word with a bit per lane) or `w` bits in a l
   uint32_t w = 1;
 };
 
+// How many lanes, of w or fewer, make a tile whose memories (`bytes` a lane) stay under 1 GB: offsets in a tile
+// and the numbers of a memory's elements (Emitter::wordPtr) are 32 bits, those with a sign.
+constexpr unsigned lanesThatFit(uint64_t bytes, unsigned w) {
+  while (w > 1 && bytes * w > uint64_t(1) << 30) w /= 2;
+  return w;
+}
+static_assert(lanesThatFit(0, 64) == 64 && lanesThatFit(uint64_t(1) << 26, 16) == 16 && lanesThatFit((uint64_t(1) << 26) + 1, 16) == 8);
+static_assert(lanesThatFit(uint64_t(1) << 29, 64) == 2 && lanesThatFit(uint64_t(1) << 40, 64) == 1);
+
 // The kernel of the components `lanes` (one shape; the first one is the text the code is made from).
 struct Emitter {
   Unit& x;
@@ -427,11 +436,10 @@ struct Emitter {
     }
     const bool simple = !i.isSigned() && lo == 0 && i.width <= 31 && ones(i.width) <= uint64_t(hi) + 1 - width;
     LLVMValueRef p = sized(v.a, v.w, std::max(v.w, 2u));
-    note(std::max<uint32_t>(2, static_cast<uint32_t>(std::bit_width(static_cast<uint64_t>(std::max(std::abs(lo), std::abs(hi))))) + 1));
+    const int64_t last = hi + 1 - int64_t(width);
+    note(std::max<uint32_t>(2, static_cast<uint32_t>(std::bit_width(static_cast<uint64_t>(std::max({std::abs(lo), std::abs(hi), std::abs(last)})))) + 1));   // the bounds, with a sign
     if (!simple) {
-      const int64_t last = hi + 1 - int64_t(width);
-      if (i.isSigned()) {
-        note(std::min(64u, i.width + 1));
+      if (i.isSigned()) {   // (as wide as the index: an `integer` does not ask for lanes of 64 bits)
         p = signedPlane(v.a, v.w);
         good = And(good, And(cmp(LLVMIntSGE, p, lane(static_cast<uint64_t>(lo))), cmp(LLVMIntSLE, p, lane(static_cast<uint64_t>(last)))));
       } else {
@@ -447,11 +455,12 @@ struct Emitter {
   LLVMValueRef wordPtr(const Field& f, LLVMValueRef at) {   // per lane: the element of word `at`
     LLVMTypeRef ty = f.bytes ? LLVMIntTypeInContext(x.c, f.bytes * 8) : elemTy;
     LLVMValueRef base = bytePtr(tile, f.offset);
-    LLVMTypeRef idxTy = W > 1 ? LLVMVectorType(x.i64, W) : x.i64;
-    LLVMValueRef i = T == 64 ? at : LLVMBuildZExt(B(), at, idxTy, "");
+    const unsigned bits = W > 1 && T <= 32 ? 32 : 64;   // of the numbers (lanesThatFit): 16 lanes by one gather, not by two
+    LLVMTypeRef idx1 = LLVMIntTypeInContext(x.c, bits), idxTy = W > 1 ? LLVMVectorType(idx1, W) : idx1;
+    LLVMValueRef i = T == bits ? at : LLVMBuildZExt(B(), at, idxTy, "");
     if (W > 1) {
       std::vector<LLVMValueRef> num, w;
-      for (unsigned l = 0; l < W; ++l) num.push_back(x.ci64(l)), w.push_back(x.ci64(W));
+      for (unsigned l = 0; l < W; ++l) num.push_back(LLVMConstInt(idx1, l, 0)), w.push_back(LLVMConstInt(idx1, W, 0));
       i = LLVMBuildAdd(B(), LLVMBuildMul(B(), i, LLVMConstVector(w.data(), W), ""), LLVMConstVector(num.data(), W), "");
     }
     return LLVMBuildGEP2(B(), ty, base, &i, 1, "");
@@ -1810,8 +1819,15 @@ struct Emitter {
     }
   }
 
+  uint64_t memoryBytes(uint32_t bytes) const {   // of a lane: both planes
+    uint64_t sum = 0;
+    for (const Ref& r : c.refs)
+      if (d.cls[r.obj] == Class::State && r.elem == kNone32 && !small(r.obj)) sum += 2 * uint64_t(k.objects[r.obj].count) * bytes;
+    return sum;
+  }
   // A trial run of the generator finds the widest value: the element type of the real one.
   void measure() {
+    if (memoryBytes(8) > uint64_t(1) << 30) throw Refuse{"memories of more than 1 GB"};
     setLanes(1, 64);
     for (;;) {
       findPacks();
@@ -1841,7 +1857,7 @@ struct Emitter {
     const unsigned bits = std::max(1u, x.target.vectorWidth) * 64;
     unsigned w = widest == 1 ? bits : bits / elem;
     if (widest > 1 && bits > 64) w *= laneRegs <= 4 ? 4 : laneRegs <= 8 ? 2 : 1;   // several vectors a step hide the latency of a chain
-    w = std::min(w, static_cast<unsigned>(std::bit_ceil(n)));
+    w = lanesThatFit(memoryBytes(elem / 8), std::min(w, static_cast<unsigned>(std::bit_ceil(n))));
     // The views: the same, apart. What they cannot do nobody misses: src/dig evaluates it.
     wide = elem;
     if (!c.outs.empty()) {
@@ -2114,7 +2130,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       try {
         emitters.back()->measure();
       } catch (const Refuse& r) {
-        LLVMDeleteFunction(emitters.back()->making);
+        if (LLVMValueRef f = emitters.back()->making) LLVMDeleteFunction(f);
         kinds.pop_back(), emitters.pop_back(), flows.pop_back();
         if (tell) std::fprintf(stderr, "vamsc digital: no lanes for %zu components: %s\n", lanes.size(), r.why.c_str());
         if (!mayFlow || (lanes.size() == 1 && !compact)) {

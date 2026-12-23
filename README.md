@@ -1257,29 +1257,23 @@ What does not exist, plainly:
 
     vamsc design.v --emit=rtlil              # RTLIL text on standard output
     vamsc design.v --emit=rtlil -o design.il # ... or in a file
+    yosys -p 'read_rtlil design.il; synth; stat'
 
-What exists. For a digital-only design inside the subset the analog pipeline's digital
-lowering (DMIR) accepts, one RTLIL module per source module, in the form Yosys's own
-Verilog front end produces before its `proc` pass: wires, cells for expressions, `connect`
-for `assign`, one `process` per `always` with a case tree and `sync` rules, `init`
-attributes from `initial` blocks, instance cells, a `top` attribute. Either the whole
-design is written or nothing is (`VA0903`, `VA0902` for an event list mixing edges and
-plain signals). Checked by `tools/rtlil_check.py`, a second reader written from the
-format's rules: structure, then co-simulation with the two-state cycle model of the same
-source on the test's stimuli, random sequences and 60 generated designs.
+`src/rtlil/` writes the design as the simulator's own elaborator (`src/elab`) sees it: one
+RTLIL module per module and parameter set (Yosys' `$paramod` names), finished cells
+rather than `process` objects, so every cell has its own definition. It takes the synthesizable part of IEEE 1364-2005: vectors and
+signedness, `case` in its three kinds, loops, functions and tasks, memories with initial
+contents, latches, flip-flops with every reset and enable, tri-state, gates, UDPs,
+generate, parameters, attributes, black boxes. What cannot be synthesised is refused by
+name (`VA1600`) and then nothing is written; what is ignored warns (`-Wno-synth-...`,
+`-Werror=synth-...`).
 
-What does not exist, plainly:
-
-* **Yosys has never read this text.**
-* **The subset is the old two-state one**: one-bit signals, `if`/`else`, ports declared in
-  the module body, positional connections; ANSI ports, vectors, `case`, loops, functions,
-  gates, delays, parameters are `VA0902` here, although the digital simulator and compiled
-  Verilog take all of them. Moving RTLIL onto the elaborated design (`src/elab`) is on the
-  roadmap.
-* **The meaning is the cycle model's**, not IEEE 1364's: expressions on 32-bit signed
-  integers (`if (~a)` is always taken), division by zero yields 0.
-  `docs/notes/rtlil.md` lists the cases.
-* The help text says `<name>.il`; without `-o` the text goes to standard output.
+Checked with **Yosys 0.72** (`tools/rtlil_yosys.py`; `check.sh` runs it when `yosys` is on the
+PATH or in `$YOSYS`): the directed tests and 100 random designs pass `hierarchy -check;
+check -assert; synth`, 96 of the random ones are proven equal to Yosys' own reading of the source
+(4 ran out of time). 1,000 random designs and an RV32I system agree with `--run`. Where Yosys departs from the
+standard, vamsc follows the standard. Limits and the two known departures:
+`docs/notes/rtlil.md`.
 
 ## Machine code (LLVM)
 
@@ -2084,9 +2078,6 @@ Stated first, because everything else is read in their light:
   analysis names, domain errors, small-signal sources, digital nets): 47 suite fixtures
   differ through `--device=osdi` for these reasons, and the libraries' `ac_stim` is a
   small-signal source where `--run` evaluates a value.
-* **RTLIL is still made from the old two-state digital lowering (DMIR)**: one-bit
-  signals, `if`/`else`, no vectors, `case`, ANSI ports or named connections, while the
-  digital simulator and compiled Verilog take all of IEEE 1364-2005.
 * **A compiled program cannot load a VPI application.**
 
 Language (each is refused with a diagnostic or listed as a known difference, never
@@ -2148,8 +2139,8 @@ Suggested order of work:
 1. Run what could not be run: ngspice with a `.osdi` (after comparing `runtime/osdi_0_4.h`
    with the real header), Yosys over the RTLIL, a GPU; Clang and the sanitizers on the current tree.
 2. The open lists of the two audits (`docs/conformance/`).
-3. RTLIL from the elaborated design (`src/elab`), so that synthesis covers what simulation
-   covers; then retire DMIR and `--cycle-model`.
+3. Retire DMIR: only the digital half of simple mixed modules in contract libraries still
+   uses it (`docs/notes/rtlil.md`).
 4. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
 5. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
 6. Hierarchies as templates; an on-disk query cache; a language server.

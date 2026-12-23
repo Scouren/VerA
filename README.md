@@ -31,8 +31,8 @@ exists once, in `src/dig/`; the interpreter, the simulator and generated code al
 them ([one implementation](#one-implementation-of-the-run-time)).
 
 Written in C++23, built with GCC 13.3 (Clang 18 checked on a snapshot, see
-[Build](#build)). Dependencies: the C++ compiler, the LLVM shared library (version 18 or
-newer; headers optional, see [Machine code](#machine-code-llvm)), a C compiler driver
+[Build](#build)). Dependencies: the C++ compiler, the LLVM shared library (developed with
+23.1, any version from 18 on works; headers optional, see [Machine code](#machine-code-llvm)), a C compiler driver
 (`cc`) to link what it produces and to build VPI applications, CMake (Ninja and lld are
 used when installed). Python 3 (standard library only) runs `tools/rtlil_check.py` and
 the conformance runner in `tools/conformance/`.
@@ -639,9 +639,9 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
 2. A `Math` row makes the build fail in three exhaustive switches until you supply: its
    value in `evalBuiltin` (`src/sema/builtins.cpp`; the constant evaluator, the
    simplifier and the interpreter all use it), its derivative in `builtinDerivative`
-   (`src/ir/autodiff.cpp`), and how it is computed in `mathFn`
-   (`src/backend/llvm_codegen.cpp`: a libm function, whose libmvec versions are then used
-   automatically, or an LLVM intrinsic). A rough cost for the packer goes in `scalarCost`
+   (`src/ir/autodiff.cpp`), and how it is computed: a template in `src/gm/gm_kernels.h`, which
+   gives the scalar, the vector and the LLVM IR form (`docs/notes/mathlib.md`; check its
+   error with `tools/gm/gm_ulp.c`), or an LLVM intrinsic. A rough cost for the packer goes in `scalarCost`
    (`src/ir/codegen_prep.cpp`). The build does **not** force the fourth place:
    `builtinPartials` (`src/sema/builtins.cpp`), the derivative the interpreter uses,
    written independently of `builtinDerivative` on purpose so the two can be compared.
@@ -1284,11 +1284,28 @@ What does not exist, plainly:
 ## Machine code (LLVM)
 
 AMIR goes straight into LLVM IR in memory, is optimised and turned into object code in
-the same process; there is no intermediate text and no C. One codegen unit (a group of
-modules, 16 units by default) is one LLVM module in its own `LLVMContext`, and units are
-compiled in parallel; the parts cut out of huge functions (`llvm_split.cpp`) are compiled
-after them on the same pool. The last step is the only one that leaves the process: `ar`
-for a static library, the C compiler driver (`cc`) for everything else. Run-time archives
+the same process; there is no intermediate text and no C. The work is cut for speed
+(`docs/notes/objcache.md`):
+
+* **Units.** Models are grouped by the content of the unit, not by its number
+  (`kUnitSize`, `boundaryAfter` in `src/driver/compilation.cpp`), so an edit moves only the
+  unit it is in.
+* **Partition.** The functions of a unit are written into small LLVM modules, tables apart
+  from code (`src/backend/llvm_partition.cpp`); parts cut out of huge functions
+  (`llvm_split.cpp`) are modules too. All of them go through one work queue without
+  barriers (`base/work_queue.h`), each in its own `LLVMContext` (`llvm_compile.cpp`).
+* **Object cache.** Every module, unit and link is stored under a BLAKE3 key of its bitcode
+  and of everything else that shapes the result (LLVM, CPU, options, linker, runtime):
+  `~/.cache/vamsc`, `--cache-dir`, `--no-cache`, `--cache-size` (1 GiB),
+  `--cache-stats`, `--cache-verify` (`src/backend/object_cache.cpp`).
+* **Link-time optimisation.** `--lto=auto` (default) inlines the run-time library into
+  kernels that call it, by ThinLTO through `lld` (`link.cpp`; the run-time libraries exist
+  as bitcode in `<build>/lto`); `all` and `off` are the other settings.
+* **Equal components once.** A flattened circuit of many equal cells becomes one SIMD loop over a
+  table of them (`src/backend/reroll.cpp`, `docs/notes/hir-flatten.md`).
+
+The last step is the only one that leaves the process: `ar` for a static library, the C
+compiler driver (`cc`, with `lld` when it is there) for everything else. Run-time archives
 are looked for in `$VAMSC_RUNTIME_DIR`, else `--runtime-dir`, else the directory the
 compiler was built in:
 
@@ -1296,21 +1313,37 @@ compiler was built in:
 |---|---|---|
 | `libvamsrt.a` | `runtime/vams_main.c` | executables (`main` of a model program) |
 | `libvamstb.a` | `runtime/vams_tb.cpp`, `vams_tb_lib.cpp` | executables (taken only by a program that embeds a testbench) |
-| `libvamsdev.a` | `runtime/vams_device.c` | executables, shared libraries, OSDI libraries |
+| `libvamsdev.a` | `runtime/vams_device.c`, `vams_batch.c`, `src/gm/` | executables, shared libraries, OSDI libraries |
 | `libvamsosdi.a` | `runtime/vams_osdi.c` | OSDI libraries (`libvamssim.a` and `libvamsdev.a` with `--exclude-libs`: only OSDI's symbols are exported) |
 | `libvamsdig.a` | `src/dig/`, parts of `src/elab/`, `runtime/vams_dig_*.cpp` | executables and shared libraries |
 | `libvamssim.a` | `src/sim/` | executables, shared libraries, OSDI libraries (only the members referred to) |
 
 A static library (`--emit=lib`) links nothing: its user links the archives.
 
-The back end uses LLVM's **C API**, the one LLVM interface with a stable ABI: the first
-skeleton was built and tested against LLVM 18.1 and, with only the library path changed,
-LLVM 20.1; everything since was built against LLVM 18.1 only. The machine this was built
-on has `libLLVM.so` but not the LLVM headers; `include/vams/backend/llvm_c.h` declares the
-functions used when `<llvm-c/Core.h>` is not installed. `$VAMSC_LLVM_ARGS` hands LLVM its
-own options (`-time-passes`).
+The back end uses LLVM's **C API**, the one LLVM interface with a stable ABI, and asks the
+loaded library for its version at run time. CMake takes the newest LLVM it finds
+(`-DVAMS_LLVM_LIBRARY=` names another). What differs between versions is handled in one
+place each: masked gather and scatter lost an argument (`maskedGather`, `llvm_unit.h`), the
+branch opcodes changed in 23 (`wfv.cpp`), and **LLVM below 23 miscompiles a masked merge of
+integer bits with AVX-512**: vamsc rewrites the pattern before code generation and scans
+LTO links for it (`avoidMaskedMerge`; `docs/notes/llvm-masked-merge.md`). Headers are not
+needed: `include/vams/backend/llvm_c.h` declares the functions used when
+`<llvm-c/Core.h>` is not installed. `$VAMSC_LLVM_ARGS` hands LLVM its own options
+(`-time-passes`).
 
-What a library contains per analog module `m` (`runtime/vams_model.h`, ABI 13):
+**One math library** (`src/gm`, `src/backend/gm_ir.cpp`, `docs/notes/mathlib.md`). `exp`, `ln`,
+`pow`, `sin` and 17 more exist once as templates that yield the scalar function, the vector
+form of 2, 4 and 8 lanes and LLVM IR. The constant folder, the interpreter, every kernel
+and the GPU use it, and nothing is fused by LLVM: a model computes the same bits on every
+route and CPU. The largest error seen is below 0.81 ulp.
+
+**GPU kernels** (`--gpu=nvptx64|amdgcn[:cpu]`, `src/backend/gpu_kernel.cpp`,
+`docs/gpu/README.md`, `docs/notes/gpu.md`). The node form and `setup` of a model as PTX or
+an AMD code object, embedded in the library beside the CPU code and described by
+`vams_gpu_image`. A construct that cannot run there is refused by name (`VA0905`,
+`VA0906`). The device code was compared bit for bit on the CPU; **no GPU has run it**.
+
+What a library contains per analog module `m` (`runtime/vams_model.h`; `VAMS_ABI_VERSION`):
 
 | Symbol | |
 |---|---|
@@ -1337,8 +1370,9 @@ operator states, the context and the outputs a host needs). Nodes of a CFG modul
 nets, then one per branch flow, then one implicit unknown per `ddt` that cannot be folded
 into a node charge. Its batch kernel is SIMD when LLVM's loop vectoriser takes the lane
 kernel (no loops) or through `vectorizeLaneKernel` (`wfv.cpp`: loops and flow probes under
-per-lane masks), and one instance after the other when the model needs the run-time
-library. `--dump=kernel` says which family a module got and which batch.
+per-lane masks), also for models with `$limit`, noise, `$simparam` and tasks (a lane that
+prints or fails is replayed alone); operators with a history, `$table_model`, strings,
+files and random numbers are evaluated one instance after the other. `--dump=kernel` says which family a module got and which batch.
 
 ### The node form, as a simulator sees it
 
@@ -1432,26 +1466,43 @@ protected object. Details: `docs/notes/protect.md`.
 
 ## Performance
 
-Three separate things are fast here: the compiler's own work (SIMD, threads), the code it
-generates (vectors, one lane per instance), and the run time that code calls (the digital
-kernel, the thread pool of the contract). Every number below was measured on the machine
-this was built on: 2 cores shared with other agents' builds, an AVX-512 Xeon at 2.1 GHz,
-GCC 13, LLVM 18. Timings move by 10 to 20 % between runs there; each figure is the best of
-several interleaved runs, with the load average given where the note recorded it, and
-instruction counts (callgrind) where the load made times unreliable. None was measured
-again for this revision of the README. Each table says which tree it describes:
+Three separate things are fast here: the compiler's own work (SIMD, threads, the cache), the
+code it generates (vectors, one lane per instance, state in registers), and the run time
+that code calls. The machine: 2 cores shared with other builds, an AVX-512 Xeon at 2.1 GHz;
+timings move by 10 to 20 % there, so each figure is the best of several interleaved runs.
 
-* *first skeleton*: the tree before the parser was extended to IEEE 1364-2005 (commit
-  `ff87768`). Still the only measurement for the per-stage front-end times, the SIMD
-  kernels of the compiler, the threads, and the planned diode kernel.
-* *from the notes*: measured by the branch that made the change, under the conditions
-  stated, against that branch's own baseline (`docs/notes/analog-opts.md`,
-  `abi-osdi.md`, `backend-lib.md`, `backend-perf.md`).
+**Today** (December 2026, LLVM 23, one thread; `race/` = the harness described in
+`docs/notes/digital-dod.md`, which compares the printed checksums):
 
-`build/vamsc-bench` measures the compiler's stages and the back end (`./check.sh` runs it,
-and would gate on `tests/bench/baseline.txt`, which does not exist today); `vamsc-bench --source ladder:N` and
-`--source lfsr:N:CYCLES` print the generated sources of the measurements below;
-`./model --bench N` times the kernels of any analog program.
+| Compiled Verilog, million cycles per second | vamsc | Verilator 5.054 |
+|---|---:|---:|
+| one small pipelined CPU | 131 | 9.6 |
+| 128 of them | 4.2 | 0.39 |
+| 512 32-bit LFSRs | 42.7 | 1.5 |
+| 128 FIFOs with memories | 9.8 | 0.32 |
+| 128 chains of 96 tiny modules | 48.5 | 0.43 |
+| 64 16-bit adders out of gates | 116 | 0.29 |
+
+Read these with care: the designs are ours, all but the first are many copies of one block, which suits SIMD
+lanes, and the bench reads its result at the end. With a bench that reads an output every
+cycle vamsc is 7.6 (CPU), 4.5 (LFSRs) and 16 times (gates) faster. Verilator ran with a C++ driver,
+`-O3 -march=native` (`-O1` for the gates, whose C++ did not compile in 50 minutes at `-O3`).
+Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
+
+| Rebuilding 200 models (`--emit=shared`, 2 threads) | |
+|---|---:|
+| from nothing | 5.2 s |
+| nothing changed | 0.15 s |
+| one model's body changed | 0.31 s |
+
+The rest of this chapter is the record of how it got there. Each table says which tree it
+describes: *first skeleton* is commit `ff87768`; *from the notes* was measured by the branch
+that made the change (`docs/notes/`), against that branch's own baseline.
+
+`./check.sh` ends with a **speed gate** (`vamsc-bench --check tests/bench`): instructions
+and allocations per stage on generated designs, LLVM instructions per kernel, instructions of
+compiled digital programs. It fails on growth of more than 4 %. `vamsc-bench --source KIND:N[:CYCLES]`
+prints the generated designs; `./model --bench N` times the kernels of an analog program.
 
 ### The compiler: before and after
 
@@ -1612,7 +1663,7 @@ Planned kernels:
 * **Batch kernels: every operation is a vector.** One device instance per SIMD lane, 2, 4
   or 8 instances per step (`--vector-width`, default the widest the CPU has). The body is
   the scalar kernel with a wider lane type; `if` has become `select` (if-conversion), and
-  `exp`, `log`, `tanh`, `pow`, ... call the vector math library (glibc's libmvec).
+  `exp`, `log`, `tanh`, `pow`, ... are the vector forms of vamsc's own math library.
 * **Packing inside one instance, sparingly.** `planPacks` groups independent instructions
   of the same kind into vector instructions; `--pack=profitable` (default) keeps a pack
   only when `scalarCost * (lanes - 1) > kMoveCost * (inserts or shuffles) + kMoveCost * lanes`.
@@ -1652,7 +1703,7 @@ blocks). The node kernels measured about 10 % slower than the branch ones on thi
 CFG kernels (*from the notes*, `backend-lib` M7 and `backend-perf` M3, M8). A CFG module
 without loops, flow probes or run-time calls gets its batch kernel as a loop over the
 instances that LLVM's loop vectoriser turns into one instance per lane (`cfgLanes`;
-math calls carry libmvec's vector-variant attributes): a diode with an `if`, `exp`,
+as measured then, with glibc's vector math): a diode with an `if`, `exp`,
 `tanh` and a non-linear `ddt` went from 15.8 to 7.9 ns per instance (load 3.3 to 3.7). A
 module with loops or flow probes gets `<m>_eval_nodes_simt` from `vectorizeLaneKernel`
 (`src/backend/wfv.cpp`): W instances per call, every value a vector, each block under the
@@ -1668,9 +1719,10 @@ to 2.6, `VAMSC_WFV=0` (the previous batch) against the default:
 | nested loops (`tests/backend/simt_loops.va`) | 648 | 420 |
 | `for` loop of `pow` calls | 151 | 156 (noise; the dev build measured 97 against 139) |
 
-The `pow` loop is the exception: inside masked lanes math functions are called once per
-lane (libmvec's last bits differ from the C library's, and a Newton loop turned that into
-values off by more than 1e-9), and the scalar calls spill the vector registers.
+The `pow` loop was the exception because math functions were called once per lane there. With
+the math library of `docs/notes/mathlib.md`, whose vector forms compute the scalar form's bits,
+it went from 230 to 31 ns per instance, a diode from 21 to 8.5; models with `$limit` or noise that
+used to run one by one went from 290 to 28 ns (BJT) and from 387 to 30 (FET).
 
 **Threads at run time** (`backend-perf` M3). `vams_contract.batch_parallel` runs
 `eval_nodes_batch` over a pool of threads (chunks of whole vectors of at least 64
@@ -1681,8 +1733,20 @@ threaded batch equals one thread bit for bit (`tests/host/contract_{rc,diode}.cv
 
 ### Digital run time
 
-Compiled Verilog runs on the same event-driven kernel as `--run`, so most of the work
-went into the kernel (`src/dig`, *from the notes*, `backend-perf` M1, M4-M6): an event
+**What runs a compiled design today** (`docs/notes/digital-dod.md`). `src/dig/plan.cpp` finds
+the processes and assignments that need no event of their own and orders them; both `--run`
+and compiled programs use that schedule. `src/backend/digital_cycle.cpp` then compiles the
+clocked components it covers: instances of one shape are SIMD lanes, their state is a
+structure of arrays kept in registers inside the loop, many clock cycles run in one call up to
+the next thing anybody can observe, outputs nobody stores are computed when they are read, and a bench's own
+loop is compiled together with the design. The kernels are two-state but exact: they are entered when no
+x or z is left in a component's state and left before an operation that could create one.
+Whatever does not fit (delays, force, VPI, dumps) runs on the event queue, with the same
+results: `tools/digital_fuzz.py` compares random designs with `--run`, with the plain event
+queue (`VAMSC_DIG_PLAN=0`) and with a model of the standard in Python
+(`tools/verilog_model.py`).
+
+**The event kernel itself** serves the rest, so earlier work went into the kernel (`src/dig`, *from the notes*, `backend-perf` M1, M4-M6): an event
 queue without allocation per event or slot, drivers indexed by element, a net with one
 strong driver takes the driver's value, plain continuous assignments write their planes
 straight through (`FastAssign`), input ports connected to a whole net of their width are
@@ -1724,7 +1788,9 @@ instances per vector.
 | Vector packing inside one instance | `--pack=profitable\|all\|off`; `--dump=kernel` shows the packs | `planPacks` in `src/ir/codegen_prep.cpp` |
 | Compile-time / setup-time / run-time split | automatic; `--freeze-params`; `--fast-math` adds reciprocals | `bindingTimes`, `freezeParams`, `reciprocalDivisors` |
 | Exact simplification; fused derivative arithmetic | automatic; `--fast-math` gives up both for the kernels | `AmirBuilder::simplified`, `AmirBuilder::facts`, `ir::kTangent`, `Unit::fp` |
-| Incremental compilation | `--watch`; `IncrementalSession` as a library | `query/query_engine.h`, `src/driver/session.cpp` |
+| Incremental compilation | the object cache (always on); `--watch`, also with `--emit`; `IncrementalSession` as a library | `src/backend/object_cache.cpp`; `query/query_engine.h`, `src/driver/session.cpp` |
+| GPU kernels | `--gpu=nvptx64\|amdgcn[:cpu]` | `src/backend/gpu_kernel.cpp` |
+| Link-time optimisation | `--lto=auto\|all\|off`, `--linker` | `src/backend/link.cpp` |
 | Parallel compilation | `-j N` (several inputs: one thread per unit; one input: sema, lowering, passes and code generation per module) | `base/thread_pool.h`, `runPipeline` |
 | SIMD in the compiler | automatic, from the CPU; `--simd=scalar\|sse2\|avx2\|avx512` | `base/simd.h`, `simd/kernels.h`, `src/simd/` |
 | Conformance measurement | `python3 tools/conformance/run.py --vamsc build/vamsc --suite <checkout>` | `tools/conformance/`, `docs/conformance/` |
@@ -1754,9 +1820,11 @@ After an edit, a query re-runs only if something it read changed, and if its res
 the same fingerprint as before, everything downstream of it is left alone. The tests in
 `tests/incremental/` pin the consequences: a comment edit re-lexes one file and stops; an
 edit in one module's body recompiles that module only; a changed parameter default re-runs
-elaboration; an edited header re-lexes only the header. `--watch` covers the analog
-pipeline and checks only (no `--emit`, no `--run`); the digital path, the
-split and the flattener are not queries yet.
+elaboration; an edited header re-lexes only the header. A declaration added to one of 200
+modules re-analyses that module and no other. `--watch` answers with diagnostics from the
+queries for flat Verilog-A and runs the batch compile, whose unchanged units come from the
+object cache, for `--emit`, `--run` and everything else; the digital path, the split and
+the flattener are not queries.
 
 ## Build
 
@@ -1784,7 +1852,7 @@ split and the flattener are not queries yet.
 * A sanitizer build of vamsc links what it generates with the sanitizers too
   (`VAMS_SANITIZE_LINK`), so the run time of generated programs and libraries is checked.
 
-Build time, measured for this README (a fresh `./check.sh --dev` of `9251d09` in a new
+Build time, measured at `9251d09` (a fresh `./check.sh --dev` in a new
 worktree, Ninja and lld, 2 cores shared, load average 2.6 to 3.9): 159 build steps in
 362 s wall; the slowest objects were `src/hier/flatten.cpp` (22 s), `cfg_kernel.cpp`,
 `mixed/split.cpp`, `run/digital_vpi.cpp` and `driver/compilation.cpp` (about 14 s each).
@@ -1804,35 +1872,18 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree** (`./check.sh --dev`, GCC 13.3, LLVM 18.1, main at `9251d09`,
-for this README): all checks passed.
+**What was run on this tree.** With LLVM 23.1.8, Release: 205 unit tests, 418 data-driven
+tests, `vamsc-test --exe-vs-run` (222 sources print the same through `--run`, the
+executable, the contract library and the OSDI library, 0 differ, 6 known differences, all rules of
+OSDI; 46 only compile) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
+`./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
+value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer
+against the model of the standard, a parser fuzz run and the speed gate. LLVM 20 passed the
+unit and data-driven tests on the branch that fixed the masked merge.
 
-* 171 unit tests;
-* 340 data-driven tests in 18 suites (258 source files and 6 incremental scripts; a
-  revision counts as a test): 131 golden, 55 UI, 25 FileCheck, 14 numeric, 46 `backend`,
-  34 `osdi`, 7 `run`, 22 `vpi`, 6 incremental;
-* `vamsc-test --exe-vs-run`: 159 sources print the same through `--run`, the executable,
-  the contract library and the OSDI library, 0 differ, 6 differences known and listed
-  (all OSDI rules), 43 sources only compile (no testbench to run);
-* `tools/rtlil_check.py`: 11 RTLIL files well formed, 5 refusals wrote no RTLIL, 11
-  designs co-simulated over 99 stimulus sequences (1 against a flat reference), 60 random
-  designs equal to the cycle model over 120 sequences;
-* the fuzz smoke run: 265 seeds in 3 languages and 3,000 mutated inputs without a crash,
-  an invalid tree, an IR verification failure or a difference between the SIMD and the
-  scalar lexer;
-* the benchmark ran (not a gate: there is no `tests/bench/baseline.txt`).
-
-**What was not run on this tree.** The Release build, the sanitizers, Clang, `./build.sh`,
-LLVM 20 and the conformance suite were not run for this README. The notes record: a full
-`./check.sh --sanitize` and a Clang 18 `./check.sh` passed on snapshots of the
-`backend-lib` branch (158 unit tests, 316 suite tests; Clang at `896e7ce`), and that run
-is where the sanitizers last found anything (leaks in the model runner and the OSDI
-context, a `memset(nullptr, 0, 0)`; all fixed, `docs/notes/backend-lib.md` M4); a Release
-`./check.sh` passed after `backend-perf` M8 (336 suite tests); `build.sh` was updated by
-`backend-lib` M4 (headers now make objects stale) and the notes record no complete run
-since; the first skeleton (not this tree) also passed against LLVM 20.1 and under 60,000
-fuzzer mutations. The coverage-guided libFuzzer targets (`-DVAMS_FUZZ=ON`) compile but
-were never linked here (no libFuzzer runtime installed).
+**What was not run on this tree**: Clang as the host compiler, `./build.sh`, and a complete
+`./check.sh --sanitize` (a partial one, and 28,000 mutated inputs under it, passed:
+`docs/notes/audit-2026-12.md`).
 
 How the parts are tested:
 
@@ -1899,31 +1950,30 @@ output, then write `docs/conformance/baseline.tsv` with `--tsv` and regenerate t
 with `tools/conformance/report.py` (the exact lines are in `docs/conformance/README.md`);
 in a branch, leave `baseline.tsv` and `gaps.tsv` to the main session.
 
-**The score** (`docs/conformance/baseline.tsv` as of `9251d09`, "after analog round 7"; its
-VPI fixtures ran, so it was made with `--vpi-apps`; `tests/` of the suite, without the
-external manifests):
+**The score** (`docs/conformance/baseline.tsv`, made with `--vpi-apps`; `tests/` of the
+suite, without the external manifests):
 
-| Language | Fixtures | Pass | Accepted, not verified | Rejected, not verified | Fail | Crash, timeout | Not an input vamsc takes |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2,065 | **1,849** | 1 | 195 | 20 | 0 | 0 |
-| Verilog | 1,274 | **1,193** | 0 | 80 | 1 | 0 | 0 |
-| Verilog-AMS | 739 | **667** | 7 | 52 | 13 | 0 | 0 |
-| SPICE decks | 1,110 | **0** | 0 | 0 | 0 | 0 | 1,110 |
+| Language | Fixtures | Pass | Accepted, not verified | Rejected, not verified | Fail |
+|---|---:|---:|---:|---:|---:|
+| Verilog | 1,274 | **1,273** | 0 | 0 | 1 |
+| Verilog-A | 2,065 | **2,043** | 0 | 6 | 16 |
+| Verilog-AMS | 739 | **729** | 7 | 0 | 3 |
 
-(Verilog counts the 42 VPI fixtures filed under `verilog/pli`, applications and the
-designs they drive, all of which pass; Verilog-AMS the 78 of its VPI chapters, of which one fails:
-`vlog_info.c` wants the product name `VerA`.) No fixture crashes vamsc, hangs it or
-produces an internal error. The SPICE decks are netlists for a simulator, not compiler
-input.
+(1,110 SPICE decks are netlists for a simulator, not input of a compiler.) No fixture crashes
+vamsc, hangs it or produces an internal error.
+
+**Beyond the suite.** The score no longer finds bugs, so both standards were gone through
+clause by clause with tests of our own: `docs/conformance/ieee1364-audit.md` and
+`vams-audit.md` list the rules checked, the deviations found and fixed (dozens, several of them
+silent wrong results), and what is open.
 
 **Stricter than the suite's own harness.** `Pass` is the only column that is a pass. A
 rejection test passes only if vamsc refuses it *and* accepts the legal twin the fixture
-names (`//! neighbour`), with a first diagnostic that is not "not implemented"; a refusal
-that cannot be tied to the rule is "rejected, not verified". The suite's harness counts
-every refusal of a rejection test as a pass, so under its rules the same run scores the
-pass and rejected-unverified columns together: Verilog-A 2,044, Verilog 1,273,
-Verilog-AMS 719. A run fixture that ends with status 77 ("cannot express this
-testbench") is "accepted, not verified" here and a skip there; neither counts it.
+names (`//! neighbour`), with a first diagnostic that is not "not implemented". 316 fixtures
+name no twin; for them `docs/conformance/reasons.tsv` states the rule that is broken, the
+diagnostic and line expected, and the smallest edit that makes the source legal, and `run.py`
+checks all of it. That table is ours, not the suite's: the runner counts those passes apart. The
+suite's harness counts every refusal of a rejection test as a pass.
 
 What the score does and does not say:
 
@@ -1946,10 +1996,9 @@ What the score does and does not say:
   that assert VerA's device contract (`//! limit`, `//! seed`: status 77). Each is listed
   with its reason in `docs/conformance/README.md`; a new entry needs the clause that
   justifies it.
-* **What is still open**: 3 legal Verilog-A, 0 Verilog and 2 Verilog-AMS fixtures refused,
-  17 + 1 + 10 illegal fixtures accepted (rules vamsc does not check), and the legal
-  fixtures that run but do not meet their expectation; `docs/conformance/README.md`
-  ("Fixtures still open in vamsc") names each with what it needs.
+* **What is still open**: every failing fixture is explained in `docs/conformance/README.md`: it pins a
+  limit of VerA, contradicts the LRM, or wants VerA's name printed; six refusals cannot be
+  tied to a rule of the standard (two of them are vamsc's own 64-bit limit of analog integers).
 * The suite's external manifests (2,771 more rows) were not run: their sources are git
   submodules that are empty in the checkout.
 
@@ -2020,10 +2069,9 @@ Toolchains: see [Build](#build).
 
 Stated first, because everything else is read in their light:
 
-* **No external tool has checked any output.** ngspice never loaded an OSDI library or a
-  contract library, Yosys never read the RTLIL, no other Verilog simulator ran the digital
-  designs: none is installed where vamsc is developed. The checks are this project's own
-  hosts and the suite's expectations ([Outputs](#outputs-what-each-does-and-does-not-do)).
+* **Few external tools have checked any output.** Verilator 5.054 prints the same checksums
+  as compiled Verilog on the benchmark designs. ngspice never loaded an OSDI library or a contract library, Yosys
+  never read the RTLIL, no GPU ran a kernel ([Outputs](#outputs-what-each-does-and-does-not-do)).
 * **`runtime/osdi_0_4.h` is a transcription** with 34 `UNCONFIRMED` values, some of which
   the library depends on (the meaning of `CALC_OP`, the limit table's layout).
 * **OSDI cannot carry everything a testbench asks** (event location, `$final_step`,
@@ -2056,16 +2104,12 @@ Run time:
   step control (the testbench's grid, refined at events and breakpoints), no noise
   analysis that solves for output noise (`//! noise` checks the generators), and
   `//! limit`, `//! seed` (VerA's device contract) and `qsite` end with status 77.
-* The digital kernel processes one instance after the other (an event, a waiter and a
-  thread record per instance per edge); grouping the instances one change wakes into one
-  batched resumption is the next step. The two-state batch exists for library models only.
-* Analog batch kernels of modules that need the run-time library (`$limit`, noise, AC
-  stimuli, `analysis()`, `$simparam`, operator state) take one instance after the other:
-  44 of the 53 CFG modules of `tests/backend` and the suite's Verilog-A when `backend-perf`
-  counted them. They need a vector of environments and per-lane calls under masks in
-  `wfv.cpp`.
-* Inside masked lanes math functions are called once per lane, not through libmvec
-  (exactness first; see the `pow` loop under [Performance](#vector-code-in-generated-analog-code)).
+* Digital kernels do not cover designs under VPI, force or dumps, and x that stays in the state; those
+  run on the event queue.
+* Analog batch kernels evaluate models with operator histories, `$table_model`, strings,
+  files or random numbers one instance after the other.
+* The scalar kernels, what OSDI and SPICE hosts call, do 9 to 16 % of their arithmetic in
+  vectors (`docs/notes/mathlib.md`, "the speed list").
 
 Compiler:
 
@@ -2077,19 +2121,12 @@ Compiler:
   README on `tests/run/retained_variable.va`): `runIfConvert` builds its module by hand and
   does not copy the whole header. The back end never runs if-conversion on such a module
   (it goes to the CFG kernels), so only an explicit `--passes` reaches this.
-* Compile time is still superlinear on a huge flattened module made of thousands of small
-  blocks (no long run to cut: `optnone`, machine code at `-O0`); splitting such a kernel
-  into several functions is the next step.
 * The planned packer's cost model is a per-op constant with every lane assumed extracted,
   and it does not pack comparisons or `select`.
-* What is still not exact: a folded math function uses the host's libm and planned batch
-  kernels use libmvec, which can differ in the last bit; `--fast-math` gives up exactness
-  by design; a constant domain error (`ln(-1.0)`) folds to NaN instead of being diagnosed.
-* Incremental compilation covers the analog pipeline (`--watch` checks only); the
-  flattener, the split and the digital path are not queries. An edit that changes the
-  number of tokens recomputes the results whose diagnostics point after it.
-* Only the host can be targeted (no cross-compilation); the vector math library is glibc's
-  libmvec on x86-64.
+* What is still not exact: `--fast-math` gives up exactness by design; a constant domain error (`ln(-1.0)`) folds to NaN instead of being diagnosed.
+* Every instance is still flattened by copying its tokens and parsing them again
+  (`docs/notes/hir-flatten.md` has the design of templates).
+* Only the host CPU and the two GPU targets can be compiled for.
 * Loose ends the documentation cannot fix: `vamsc --version` still says "(skeleton)";
   `--help` describes `--emit=exe` as "an executable that evaluates the top module" and
   `--run` as running "on the reference interpreter" (both now do more), does not list
@@ -2102,18 +2139,14 @@ Compiler:
 
 Suggested order of work:
 
-1. Run what could not be run: on a machine that has them, ngspice with a `.osdi` (after
-   comparing `runtime/osdi_0_4.h` with the real header), Yosys over
-   `tests/rtlil/*.out.golden`, Icarus Verilog or Verilator against the digital transcripts;
-   Clang, LLVM 20 and the sanitizers on the current tree.
-2. The open conformance fixtures (`docs/conformance/README.md`), and the illegal fixtures
-   still accepted.
+1. Run what could not be run: ngspice with a `.osdi` (after comparing `runtime/osdi_0_4.h`
+   with the real header), Yosys over the RTLIL, a GPU; Clang and the sanitizers on the current tree.
+2. The open lists of the two audits (`docs/conformance/`).
 3. RTLIL from the elaborated design (`src/elab`), so that synthesis covers what simulation
    covers; then retire DMIR and `--cycle-model`.
-4. Speed: batched resumption in the digital kernel; analog batch kernels for modules that
-   need the run-time library; splitting huge kernels of many small blocks.
+4. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
 5. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
-6. Item-relative positions → on-disk query cache → a language server.
+6. Hierarchies as templates; an on-disk query cache; a language server.
 
 ## Further reading
 

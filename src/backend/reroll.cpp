@@ -807,7 +807,8 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
         while (last < end && pieces[last].tile == tile) ++last;
         while (at < last) {
           size_t run = 1;   // rows from `at` on whose results stand side by side
-          while (run < W && at + run < last && number(pieces[at + run], 1) == number(pieces[at], 1) + run) ++run;
+          const uint32_t by = count ? 1 : 0;   // (rows without a term: their own numbers)
+          while (run < W && at + run < last && number(pieces[at + run], by) == number(pieces[at], by) + run) ++run;
           std::vector<const Piece*> rows;
           for (size_t r = 0; r < run; ++r) rows.push_back(&pieces[at + r]);
           if (run == W) push(tile, rows);

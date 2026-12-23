@@ -58,6 +58,7 @@ struct Ctx {
   bool dead = false;        // an operand that is never evaluated (`0 && x`, `1 ? a : x`): no value checks
   uint32_t function = kNone32;   // inside the body of this analog function
   uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
+  bool fourState = false;   // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
   uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
 
@@ -432,7 +433,7 @@ class Analyzer {
           }
           HVar& v = m_.vars[e->index];
           v.read = true;
-          for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, k, n).v, n));
+          for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(cellElement(e->index, cellIndexExpr(v, k, n), n));
           out.shape = shapeOf(v.dims);
           out.arrayType = v.type;
           out.ok = true;
@@ -480,7 +481,7 @@ class Analyzer {
           } else {
             HVar& v = m_.vars[e->index];
             v.read = true;
-            out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, static_cast<uint32_t>(k), n).v, n));
+            out.elems.push_back(cellElement(e->index, cellIndexExpr(v, static_cast<uint32_t>(k), n), n));
           }
         }
         out.shape.push_back(static_cast<uint32_t>(cr - cl + 1));
@@ -505,7 +506,7 @@ class Analyzer {
         if (!sliceCells(n, e->index, idx, c, cells, out.shape)) return out;
         HVar& v = m_.vars[e->index];
         v.read = true;
-        for (HExprId cell : cells) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cell.v, n));
+        for (HExprId cell : cells) out.elems.push_back(cellElement(e->index, cell, n));
         out.arrayType = v.type;
         out.ok = true;
         return out;
@@ -1553,6 +1554,8 @@ class Analyzer {
     NodeId node;
     bool runtimeRepeat = false;   // e is already `$str$repeat(...)`
     bool noBits = false;          // an operand of a zero replication: evaluated, no bits (1364 5.1.14)
+    HExprId xz = {};              // an operand of a four-state comparison: its x and z bits, `e` its bits that are 1 or x (planes)
+    uint32_t width = 0;           // ... and how wide it is; 0: as `e` says
   };
   void concatError(NodeId n, const std::string& what, const char* label) { c_.diags.report(DiagId::SemaConcat, span(n)).arg(what).label(label); }
   bool catItems(NodeId n, Ctx& c, ScratchVec<CatItem>& out) {
@@ -1565,7 +1568,15 @@ class Analyzer {
           ok = catItems(cn, c, out) && ok;
           continue;
         }
-        HExprId e = expr(cn, c);
+        if (c.fourState && fourStateOperand(cn)) {
+          Planes p = planes(cn, c);
+          if (!p.ok) ok = false;
+          else out.push_back(CatItem{p.a, cn, false, false, p.b, p.width});
+          continue;
+        }
+        Ctx plain = c;
+        plain.fourState = false;
+        HExprId e = expr(cn, plain);
         if (isError(e)) ok = false;
         else out.push_back(CatItem{e, cn});
       }
@@ -1654,7 +1665,48 @@ class Analyzer {
     for (HExprId p : parts) m_.extra.push_back(p.v);
     return add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::SFormat), x, n);
   }
-  HExprId concatExpr(NodeId n, Ctx& c) {
+  // An operand of a four-state comparison as its planes: a, the bits that are 1 or x; b, those that are x or z (invalid: none).
+  struct Planes {
+    HExprId a, b;
+    uint32_t width = 32;
+    bool isSigned = false, literal = false, ok = false;
+  };
+  // The bits of `parts`, the first the most significant, side by side: an Integer of up to 32 bits, a Long of up to 64.
+  struct Bits {
+    HExprId e;
+    uint32_t width;
+  };
+  HExprId joinBits(const ScratchVec<Bits>& parts, uint64_t total, NodeId n) {
+    HExprId acc;
+    if (total > 32) {
+      for (const Bits& b : parts) {
+        HExprId x = b.e;
+        if (b.width == 0) {   // evaluated for its effect, no bits
+          x = toLong(add(HOp::BitAnd, Type::Integer, toInt(x).v, intImm(0, n).v, n), 64);
+        } else {
+          if (m_.type(x) != Type::Long) x = fold(add(HOp::Cvt, Type::Long, toInt(x).v, 0, n));
+          if (b.width < 64) x = norm(x, b.width);
+          if (acc.valid()) acc = b.width >= 64 ? longConst(0, 64, n) : fold(add(HOp::Shl, Type::Long, acc.v, longConst(b.width, 64 | kSignedShape, n).v, n));
+        }
+        acc = acc.valid() ? fold(add(HOp::BitOr, Type::Long, acc.v, x.v, n)) : x;
+      }
+      return norm(acc, static_cast<uint32_t>(total));
+    }
+    for (const Bits& b : parts) {
+      HExprId x = toInt(b.e);
+      if (b.width == 0) {   // evaluated for its effect, no bits
+        x = add(HOp::BitAnd, Type::Integer, x.v, intImm(0, n).v, n);
+        acc = acc.valid() ? add(HOp::BitOr, Type::Integer, acc.v, x.v, n) : x;
+        continue;
+      }
+      if (b.width < 32) x = add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>((uint32_t(1) << b.width) - 1), n).v, n);
+      if (!acc.valid() || b.width >= 32) acc = x;
+      else acc = add(HOp::BitOr, Type::Integer, add(HOp::Mul, Type::Integer, acc.v, intImm(static_cast<int32_t>(uint32_t(1) << b.width), n).v, n).v, x.v, n);
+    }
+    return total > 0 && total < 32 && m_.op(acc) != HOp::VarRef ? ofWidth(acc, static_cast<uint32_t>(total)) : acc;
+  }
+  // `four`: gets the planes of an operand of `===`.
+  HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr) {
     ScratchVec<CatItem> items;
     if (!catItems(n, c, items)) return errorExpr(n);
     bool anyString = false, anyInteger = false, anyBits = false;
@@ -1684,11 +1736,7 @@ class Analyzer {
       return stringCat(items, n);
     }
     // Integer bits.
-    struct Bits {
-      HExprId e;
-      uint32_t width;
-    };
-    ScratchVec<Bits> bits;
+    ScratchVec<Bits> bits, unknown;
     bool constant = true;
     for (const CatItem& it : items) {
       if (!it.e.valid()) continue;
@@ -1699,6 +1747,12 @@ class Analyzer {
           return errorExpr(n);
         }
         bits.push_back(Bits{e, 0});
+        constant = false;
+        continue;
+      }
+      if (it.width) {
+        bits.push_back(Bits{e, it.width});
+        unknown.push_back(Bits{it.xz.valid() ? it.xz : intImm(0, n), it.width});
         constant = false;
         continue;
       }
@@ -1714,6 +1768,7 @@ class Analyzer {
         }
         size_t len = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s).size();
         bits.push_back(Bits{literalAsInt(e), static_cast<uint32_t>(8 * std::max<size_t>(len, 1))});
+        unknown.push_back(Bits{intImm(0, n), bits.back().width});
         continue;
       }
       uint32_t width = 32;
@@ -1722,9 +1777,17 @@ class Analyzer {
         concatError(it.node, "an unsized constant is not an operand of a concatenation", "give it a size, as in 8'd1");
         return errorExpr(n);
       }
-      else if (integral(e)) width = std::min<uint32_t>(shapeOf(e) & 0xffff, 32);   // a comparison is one bit, a select or a concatenation as wide as it says
+      else if (auto w = mixedWidth_.find(e.v); w != mixedWidth_.end()) {   // a discrete value, as wide as its declaration
+        if (w->second == 0) {
+          concatError(it.node, "the width of a discrete value read by a hierarchical name depends on a parameter of its module", "select the bits meant");
+          return errorExpr(n);
+        }
+        width = w->second;
+      }
+      else if (integral(e)) width = std::min<uint32_t>(shapeOf(e) & 0xffff, 64);   // a comparison is one bit, a select or a concatenation as wide as it says
       if (!isConstant(e) || usesParam(e)) constant = false;
       bits.push_back(Bits{e, width});
+      unknown.push_back(Bits{intImm(0, n), width});
     }
     uint64_t total = 0;
     for (const Bits& b : bits) total += b.width;
@@ -1736,23 +1799,20 @@ class Analyzer {
         uint64_t x = static_cast<uint64_t>(v->i);
         acc = b.width >= 64 ? x : (acc << b.width) | (x & ((uint64_t(1) << b.width) - 1));
       }
+      if (total > 32 && total <= 64) return longConst(static_cast<int64_t>(acc), static_cast<uint32_t>(total), n);
       uint32_t w = static_cast<uint32_t>(std::min<uint64_t>(total, 32));
       uint32_t value = static_cast<uint32_t>(w < 32 ? acc & ((uint64_t(1) << w) - 1) : acc);
       return add(HOp::IntImm, Type::Integer, value, w, n);
     }
-    HExprId acc;
-    for (const Bits& b : bits) {
-      HExprId x = toInt(b.e);
-      if (b.width == 0) {   // evaluated for its effect, no bits
-        x = add(HOp::BitAnd, Type::Integer, x.v, intImm(0, n).v, n);
-        acc = acc.valid() ? add(HOp::BitOr, Type::Integer, acc.v, x.v, n) : x;
-        continue;
+    if (four) {
+      if (total > 64) {
+        concatError(n, "a four-state value of " + std::to_string(total) + " bits in an analog block: at most 64 are compared", "compare it in parts");
+        return errorExpr(n);
       }
-      if (b.width < 32) x = add(HOp::BitAnd, Type::Integer, x.v, intImm(static_cast<int32_t>((uint32_t(1) << b.width) - 1), n).v, n);
-      if (!acc.valid() || b.width >= 32) acc = x;
-      else acc = add(HOp::BitOr, Type::Integer, add(HOp::Mul, Type::Integer, acc.v, intImm(static_cast<int32_t>(uint32_t(1) << b.width), n).v, n).v, x.v, n);
+      four->width = static_cast<uint32_t>(total);
+      four->b = joinBits(unknown, total, n);
     }
-    return total > 0 && total < 32 && m_.op(acc) != HOp::VarRef ? ofWidth(acc, static_cast<uint32_t>(total)) : acc;
+    return joinBits(bits, total, n);
   }
 
   HExprId requireInt(HExprId e) {
@@ -1930,6 +1990,195 @@ class Analyzer {
     return intImm((tok == TK::CaseEq) == equal ? 1 : 0, n);
   }
 
+  // ---- four-state comparisons of discrete values (LRM 7.3.2) ----
+  static bool mixedRead(std::string_view name) { return name == "$mx$known" || name == "$mx$bit" || name == "$mx$word"; }
+  // `n`, an operand, is or concatenates a discrete value (`literals`: or a literal with x or z digits).
+  bool fourStateOperand(NodeId n, bool literals = true) {
+    n = unwrap(n);
+    switch (ast_.kind(n)) {
+      case NodeKind::Call: return mixedRead(text(ast_.mainToken(n)));
+      case NodeKind::SizedLit:
+      case NodeKind::BasedLit: {
+        uint32_t w = 0;
+        bool sgn = false, xz = false;
+        uint64_t a = 0, b = 0;
+        return literals && literalPlanes(n, w, sgn, a, b, xz) && xz;
+      }
+      case NodeKind::Concat: return std::ranges::any_of(ast_.list(n), [&](uint32_t ch) { return fourStateOperand(NodeId(ch), literals); });
+      case NodeKind::Replicate: return fourStateOperand(ast_.rhsNode(n), literals);
+      default: return false;
+    }
+  }
+  bool readsFourState(NodeId n) {
+    n = unwrap(n);
+    return fourStateOperand(n, ast_.kind(n) == NodeKind::Concat || ast_.kind(n) == NodeKind::Replicate);
+  }
+  HExprId bitsConst(uint64_t v, uint32_t width, bool isSigned, NodeId n) {
+    if (width > 32) return longConst(static_cast<int64_t>(v), width | (isSigned ? kSignedShape : 0), n);
+    return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(v), width | (isSigned ? 0x100 : 0), n);
+  }
+  Planes planes(NodeId n, Ctx& c0) {
+    n = unwrap(n);
+    Ctx c = c0;
+    c.fourState = true;
+    Planes p;
+    uint64_t a = 0, b = 0;
+    bool xz = false;
+    if (literalPlanes(n, p.width, p.isSigned, a, b, xz)) {
+      p.a = bitsConst(a, p.width, p.isSigned, n);
+      if (b) p.b = bitsConst(b, p.width, p.isSigned, n);
+      p.literal = p.ok = true;
+      return p;
+    }
+    const NodeKind k = ast_.kind(n);
+    if ((k == NodeKind::Concat || k == NodeKind::Replicate) && fourStateOperand(n)) {
+      p.a = concatExpr(n, c, &p);
+      p.ok = !isError(p.a);
+      return p;
+    }
+    if (!fourStateOperand(n)) c.fourState = false;
+    HExprId e = expr(n, c);
+    if (isError(e)) return p;
+    if (m_.type(e) == Type::Real) {   // LRM 4.2.1, table 4-3: not for real operands
+      c_.diags.report(DiagId::SemaTypeMismatch, span(n)).arg("an integer").arg("a real").label("case equality does not take real operands");
+      return p;
+    }
+    e = literalAsInt(e);
+    if (!numeric(e)) return p;
+    p.ok = true;
+    p.isSigned = (shapeOf(e) & kSignedShape) != 0;
+    p.width = shapeOf(e) & 0xffff;
+    p.a = e;
+    if (c.fourState && isKnownBits(e)) {
+      p.a = HExprId(m_.extra[m_.b(e) + 1]);
+      p.b = HExprId(m_.extra[m_.b(e) + 2]);
+      if (auto w = mixedWidth_.find(e.v); w != mixedWidth_.end()) {
+        p.isSigned = false;
+        if (w->second) p.width = w->second;
+        if (w->second == 0 && c0.fourState) {   // in a concatenation
+          concatError(n, "the width of a discrete value read by a hierarchical name depends on a parameter of its module", "select the bits meant");
+          p.ok = false;
+        }
+      }
+    }
+    return p;
+  }
+  // Both operands signed: the shorter, a literal, is extended with its sign, x or z (IEEE 1364-2005 5.5.2).
+  void extendLiterals(Planes& x, Planes& y) {
+    if (!x.isSigned || !y.isSigned) return;
+    const uint32_t w = std::max(x.width, y.width);
+    for (Planes* p : {&x, &y}) {
+      if (!p->literal || p->width >= w) continue;
+      const NodeId n = m_.nodeOf(p->a);
+      auto wide = [&](HExprId e) {
+        const auto v = quietConst(e);
+        uint64_t bits = v ? static_cast<uint64_t>(v->i) : 0;
+        if (bits >> (p->width - 1) & 1) bits |= ~uint64_t(0) << p->width;
+        return bitsConst(w < 64 ? bits & ((uint64_t(1) << w) - 1) : bits, w, true, n);
+      };
+      p->a = wide(p->a);
+      if (p->b.valid()) p->b = wide(p->b);
+      p->width = w;
+    }
+  }
+  HExprId planeOp(HOp op, HExprId x, HExprId y, NodeId n) {
+    if (m_.type(x) == Type::Long || m_.type(y) == Type::Long) return longBinary(op, x, y, n);
+    return add(op, Type::Integer, x.v, y.v, n);
+  }
+  HExprId planeNot(HExprId x, NodeId n) { return m_.type(x) == Type::Long ? norm(add(HOp::BitNot, Type::Long, x.v, 0, n), 64) : add(HOp::BitNot, Type::Integer, x.v, 0, n); }
+  HExprId planesEqual(bool equalWanted, NodeId n, Ctx& c) {
+    Planes l = planes(ast_.lhsNode(n), c), r = planes(ast_.rhsNode(n), c);
+    if (!l.ok || !r.ok) return errorExpr(n);
+    extendLiterals(l, r);
+    const HExprId zero = intImm(0, n);
+    HExprId e = planeOp(HOp::CmpEq, l.a, r.a, n);
+    if (l.b.valid() || r.b.valid()) e = add(HOp::LogAnd, Type::Integer, e.v, planeOp(HOp::CmpEq, l.b.valid() ? l.b : zero, r.b.valid() ? r.b : zero, n).v, n);
+    return equalWanted ? e : add(HOp::LogNot, Type::Integer, e.v, 0, n);
+  }
+  // A `case` over a discrete value, or one of its labels is, or has x or z digits that `casez` and `casex` do not leave out.
+  bool fourStateCase(std::span<const uint32_t> parts, TK caseKind) {
+    if (readsFourState(NodeId(parts[0]))) return true;
+    for (uint32_t it : parts.subspan(1)) {
+      const NodeId item = unwrap(NodeId(it));
+      if (ast_.kind(item) != NodeKind::CaseItem) continue;
+      std::span<const uint32_t> labels = ast_.list(item);
+      for (size_t k = 0; k + 1 < labels.size(); ++k) {
+        uint32_t care = 0, want = 0;
+        if (readsFourState(NodeId(labels[k]))) return true;
+        if (fourStateOperand(NodeId(labels[k])) && !(caseKind != TK::KwCase && wildcardLabel(NodeId(labels[k]), caseKind == TK::KwCasex, care, want))) return true;
+      }
+    }
+    return false;
+  }
+  // IEEE 1364-2005 9.5, 9.5.1: the labels in their order; bits that are z (casez), or x or z (casex), on
+  // either side are not compared.
+  HStmtId planesCase(NodeId n, TK caseKind, Ctx& c) {
+    std::span<const uint32_t> parts = ast_.list(n);
+    Planes sel = planes(NodeId(parts[0]), c);
+    bool bad = !sel.ok;
+    ScratchVec<uint32_t> before;   // the selector is evaluated once
+    auto keep = [&](HExprId& e) {
+      if (!e.valid() || bad) return;
+      const uint32_t temp = hiddenVar(m_.type(e), n, c.function);
+      before.push_back(addStmt(HStmtKind::Assign, temp, e.v, 0, n).v);
+      const uint32_t shape = shapeOf(e);
+      e = add(HOp::VarRef, m_.type(e), temp, 0, n);
+      if (m_.type(e) == Type::Long) e = norm(e, shape);
+      else if ((shape & 0xffff) < 32) e = ofWidth(e, shape & 0xffff);
+    };
+    keep(sel.a);
+    keep(sel.b);
+    Ctx inner = c;
+    ++inner.condDepth;
+    inner.condTok = ast_.mainToken(n);
+    struct Arm {
+      HExprId cond;
+      HStmtId body;
+    };
+    ScratchVec<Arm> arms;
+    uint32_t chain = kNone32;
+    bool haveDefault = false;
+    const HExprId zero = intImm(0, n);
+    for (uint32_t it : parts.subspan(1)) {
+      const NodeId item = unwrap(NodeId(it));
+      if (ast_.kind(item) == NodeKind::CaseDefault) {
+        if (haveDefault) {   // LRM 5.8.3: at most one default
+          c_.diags.report(DiagId::SemaCaseDefault, span(item)).label("a second `default`");
+          bad = true;
+        }
+        haveDefault = true;
+        chain = stmt(ast_.lhsNode(item), inner).v;
+        continue;
+      }
+      if (ast_.kind(item) != NodeKind::CaseItem) continue;
+      std::span<const uint32_t> labels = ast_.list(item);
+      HExprId cond;
+      for (size_t k = 0; k + 1 < labels.size(); ++k) {
+        const NodeId at(labels[k]);
+        Planes lab = planes(at, c), s = sel;
+        if (!lab.ok) bad = true;
+        if (bad) continue;
+        extendLiterals(s, lab);
+        const HExprId sb = s.b.valid() ? s.b : zero, lb = lab.b.valid() ? lab.b : zero;
+        HExprId differ = planeOp(HOp::BitXor, s.a, lab.a, at);
+        if (s.b.valid() || lab.b.valid()) differ = planeOp(HOp::BitOr, differ, planeOp(HOp::BitXor, sb, lb, at), at);
+        for (int side = 0; caseKind != TK::KwCase && side < 2; ++side) {   // what is not compared
+          const HExprId b = side ? lab.b : s.b, a = side ? lab.a : s.a;
+          if (!b.valid()) continue;
+          differ = planeOp(HOp::BitAnd, differ, planeNot(caseKind == TK::KwCasex ? b : planeOp(HOp::BitAnd, b, planeNot(a, at), at), at), at);
+        }
+        const HExprId eq = planeOp(HOp::CmpEq, differ, zero, at);
+        cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, eq.v, at) : eq;
+      }
+      const HStmtId body = labels.empty() ? addStmt(HStmtKind::Error, 0, 0, 0, n) : stmt(NodeId(labels.back()), inner);
+      if (cond.valid()) arms.push_back(Arm{cond, body});
+    }
+    if (bad) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+    for (size_t i = arms.size(); i-- > 0;) chain = addStmt(HStmtKind::If, arms[i].cond.v, arms[i].body.v, chain, n).v;
+    if (chain != kNone32) before.push_back(chain);
+    return blockOf(before, n);
+  }
+
   HExprId binaryExpr(NodeId n, Ctx& c) {
     HOp op = kBinaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
     if (op == HOp::Error) {
@@ -1937,6 +2186,7 @@ class Analyzer {
       if (c.mode != Ctx::Digital &&   // EXTEND: digital code needs its own shift and case equality (x and z)
           (tok == TK::Shl || tok == TK::Shr || tok == TK::AShl || tok == TK::AShr || tok == TK::TildeCaret || tok == TK::CaretTilde || tok == TK::CaseEq || tok == TK::CaseNe)) {
         if ((tok == TK::CaseEq || tok == TK::CaseNe) && c_.language == Language::VerilogAMS) {
+          if (readsFourState(ast_.lhsNode(n)) || readsFourState(ast_.rhsNode(n))) return planesEqual(tok == TK::CaseEq, n, c);
           HExprId folded = fourStateCaseEquality(tok, n, c);
           if (folded.valid()) return folded;
         }
@@ -2354,134 +2604,146 @@ class Analyzer {
     c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("the width of a part-select").label("a select of a discrete value has a constant width (IEEE 1364-2005 5.2.1)");
     return errorExpr(n);
   }
-  // `$mx$bit(low, count, value, xz, ...)` of a mixed design (src/mixed/split.cpp): `count` bits of
-  // a discrete vector from the offset `low`, whose cells hold 31 bits each (a single one 32). A
-  // bit outside the vector is x.
-  HExprId mixedBits(NodeId n, Ctx& c) {
-    ScratchVec<HExprId> a;
-    uint32_t arrays[2] = {kNone32, kNone32};   // `$mx$bit(low, count, d$mxod, d$mxobd)`: the cells of a range that depends on parameters are two arrays
-    for (uint32_t id : ast_.list(n)) {
-      if (const Entity* v = a.size() >= 2 && ast_.kind(NodeId(id)) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(NodeId(id)))) : nullptr;
-          v && v->kind == Entity::Var && m_.vars[v->index].isArray && a.size() < 4) {
-        m_.vars[v->index].read = true;
-        arrays[a.size() - 2] = v->index;
-        a.push_back(intImm(0, n));
-        continue;
-      }
-      a.push_back(toInt(expr(NodeId(id), c)));
-      if (isError(a.back())) return errorExpr(n);
-    }
+  // ---- discrete values in the analog program of a mixed design (src/mixed/split.cpp, struct Read) ----
+  // Each is a KnownBits call of its two planes: a, the bits that are 1 or x, and b, those that are x
+  // or z. Its value is a (a solution that uses it with any bit in b is an error, LRM 7.3.2).
+  // The width a concatenation takes it with, by call: the bits of its declaration, though in an
+  // expression it is an analog integer (LRM 7.3.1). 0: not known.
+  std::unordered_map<uint32_t, uint32_t> mixedWidth_;
+  HExprId knownBits(HExprId a, HExprId b, uint32_t width, NodeId n) {
+    if (isError(a) || isError(b)) return errorExpr(n);
+    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(2);
+    m_.extra.push_back(a.v);
+    m_.extra.push_back(b.v);
+    const HExprId e = add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+    if (width != 32) mixedWidth_[e.v] = width;
+    return e;
+  }
+  bool isKnownBits(HExprId e) const { return m_.op(e) == HOp::Call && static_cast<Builtin>(m_.a(e)) == Builtin::KnownBits; }
+  // The width that ends the arguments: the declared bounds, or 0 (not known).
+  uint32_t mixedWidthArg(std::span<const uint32_t> args, Ctx& c) {
+    if (args.size() < 2) return 0;
+    ConstValue l, r;
+    if (!constValue(toInt(expr(NodeId(args[0]), c)), l) || !constValue(toInt(expr(NodeId(args[1]), c)), r)) return 0;
+    return static_cast<uint32_t>(std::min<int64_t>(std::abs(l.i - r.i) + 1, 0xffff));
+  }
+  // `$mx$known(a, b, left, right)`, `$mx$known(a, b, 0)`.
+  HExprId mixedValue(NodeId n, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    if (args.size() < 3) return selectWidth(n);
+    const HExprId a = expr(NodeId(args[0]), c), b = expr(NodeId(args[1]), c);
+    return knownBits(a, b, mixedWidthArg(args.subspan(2), c), n);
+  }
+  // An element of an array variable; of the cells `x$mxa` of a discrete array, with its x and z bits `x$mxb`.
+  HExprId cellElement(uint32_t var, HExprId index, NodeId n) {
+    const HExprId value = add(HOp::VarIndex, m_.vars[var].type, var, index.v, n);
+    std::string name(str(m_.vars[var].name));
+    const size_t at = name.rfind("$mxa");
+    if (at == std::string::npos || (at + 4 != name.size() && name.compare(at + 4, std::string::npos, "$1b") != 0)) return value;
+    name[at + 3] = 'b';
+    const Symbol other = c_.strings.find(name);
+    const Entity* e = other.valid() ? scope_.find(other) : nullptr;
+    if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) return value;
+    m_.vars[e->index].read = true;
+    return knownBits(value, add(HOp::VarIndex, Type::Integer, e->index, index.v, n), 0, n);
+  }
+  // `$mx$bit(low, count, width, a, b, ...)`: `count` bits from the offset `low` of a value of `width`
+  // bits, in pairs of cells of 31 bits each (a single pair: 32), or in two arrays of such cells.
+  // `$mx$word(count, width, a, b, ..., index..., low)`: the same of a word of an array; the cells are
+  // arrays with its dimensions (and one more for the pieces of 31 bits). `$mx$word(0, a, b, index...,
+  // left, right)`, `(..., 0)`: the whole word. A bit outside the value, and every bit of a word outside
+  // the array, is x (IEEE 1364-2005 5.2.1, 5.2.2).
+  HExprId mixedBits(NodeId n, bool isWord, Ctx& c0) {
+    Ctx c = c0;
+    c.fourState = false;
+    std::span<const uint32_t> args = ast_.list(n);
+    size_t at = 0;
+    auto next = [&] { return at < args.size() ? toInt(expr(NodeId(args[at++]), c)) : errorExpr(n); };
+    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
+    auto imm = [&](int64_t v) { return intImm(static_cast<int32_t>(v), n); };
+    HExprId low = isWord ? HExprId() : next();
+    const HExprId countExpr = next();
     ConstValue count;
-    if (a.size() < 4 || !constValue(a[1], count)) return selectWidth(n);
-    if (count.i < 1 || count.i > 31) {
+    if ((!isWord && isError(low)) || !constValue(countExpr, count)) return selectWidth(n);
+    if (count.i < (isWord ? 0 : 1) || count.i > 31) {
       c_.diags.report(DiagId::MixedRule, span(n)).arg("the analog context reads a discrete bit grouping of " + std::to_string(count.i) + " bits: 1 to 31 are legal (LRM 7.3.1, Table 7-1)");
       return errorExpr(n);
     }
-    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
-    auto imm = [&](int32_t v) { return intImm(v, n); };
-    HExprId value, xz;
-    if (arrays[0] != kNone32 && arrays[1] != kNone32) {
-      const int32_t bits = 31 * static_cast<int32_t>(m_.vars[arrays[0]].count);
-      for (int32_t k = 0; k < count.i; ++k) {
-        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0];
-        HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(0)), op(HOp::CmpLt, at, imm(bits)));
-        HExprId safe = select(in, at, imm(0), Type::Integer, n), offset = op(HOp::Mod, safe, imm(31));
-        const uint32_t cell = op(HOp::Div, op(HOp::Sub, safe, offset), imm(31)).v;
-        HExprId bit = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[0], cell, n), offset, 1), imm(0), Type::Integer, n);
-        HExprId un = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[1], cell, n), offset, 1), imm(1), Type::Integer, n);
-        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
-        xz = k ? op(HOp::BitOr, xz, un) : un;
-      }
-      value = ofWidth(value, static_cast<uint32_t>(count.i));
-    } else if (a.size() == 4) {
-      const uint32_t width = static_cast<uint32_t>(count.i);
-      HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, a[0], imm(0)), op(HOp::CmpLe, a[0], imm(static_cast<int32_t>(32 - width))));
-      value = selectBits(n, a[2], a[0], width);
-      xz = select(inside, selectBits(n, a[3], a[0], width), imm(1), Type::Integer, n);
-    } else {
-      for (int32_t k = 0; k < count.i; ++k) {
-        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0], bit = imm(0), un = imm(1);
-        for (size_t j = 2; j + 1 < a.size(); j += 2) {
-          const int32_t low = static_cast<int32_t>((j - 2) / 2) * 31;
-          HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(low)), op(HOp::CmpLt, at, imm(low + 31))), offset = op(HOp::Sub, at, imm(low));
-          bit = select(in, selectBits(n, a[j], offset, 1), bit, Type::Integer, n);
-          un = select(in, selectBits(n, a[j + 1], offset, 1), un, Type::Integer, n);
-        }
-        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
-        xz = k ? op(HOp::BitOr, xz, un) : un;
-      }
-      value = ofWidth(value, static_cast<uint32_t>(count.i));
-    }
-    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
-    m_.extra.push_back(2);
-    m_.extra.push_back(value.v);
-    m_.extra.push_back(xz.v);
-    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
-  }
-  // `$mx$word(count, value, xz, ..., index...[, low])`: a word of a discrete array (split.cpp,
-  // rewriteWord), or `count` of its bits from the offset `low`; the cells are arrays with the
-  // dimensions of the discrete one, each pair 31 bits of the word (a single pair 32). An index
-  // outside the array reads x.
-  HExprId mixedWord(NodeId n, Ctx& c) {
-    std::span<const uint32_t> args = ast_.list(n);
+    const bool wholeWord = isWord && count.i == 0;
+    const HExprId width = wholeWord ? HExprId() : next();
+    if (!wholeWord && isError(width)) return errorExpr(n);
     ScratchVec<uint32_t> cells;
-    size_t at = 1;
     for (; at < args.size() && ast_.kind(NodeId(args[at])) == NodeKind::Ident; ++at) {
       const Entity* v = scope_.find(sym(ast_.mainToken(NodeId(args[at]))));
-      if (!v || v->kind != Entity::Var || !m_.vars[v->index].isArray) break;   // an index
+      if (!v || v->kind != Entity::Var || str(m_.vars[v->index].name).find("$mx") == std::string::npos) break;   // an index
       m_.vars[v->index].read = true;
       cells.push_back(v->index);
     }
-    ConstValue count;
-    const HExprId width = toInt(expr(NodeId(args[0]), c));
-    if (cells.size() < 2 || !constValue(width, count)) return selectWidth(n);
-    const HVar& first = m_.vars[cells[0]];
-    const std::vector<HDim> dims = first.dims;
-    const bool descending = first.descending;
-    const int64_t left = first.left;
-    const uint32_t size = first.count;
+    if (cells.size() < 2 || cells.size() % 2) return selectWidth(n);
+    const std::vector<HDim> dims = m_.vars[cells[0]].dims;
+    const bool pieces = !wholeWord && cells.size() == 2 && isPieces(cells[0]);   // a dimension for the pieces of 31 bits
     ScratchVec<HExprId> idx;
-    for (size_t k = 0; k < dims.size() && at < args.size(); ++k, ++at) {
-      idx.push_back(toInt(expr(NodeId(args[at]), c)));
-      if (isError(idx.back())) return errorExpr(n);
-    }
-    if (idx.size() != dims.size()) return selectWidth(n);
-    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
-    auto imm = [&](int64_t v) { return intImm(static_cast<int32_t>(v), n); };
-    const HExprId index = dims.size() == 1 ? idx[0] : flatIndex(dims, idx, n);
-    const int64_t low1 = dims.size() == 1 && descending ? left - (static_cast<int64_t>(size) - 1) : dims.size() == 1 ? left : 0, high1 = low1 + static_cast<int64_t>(size) - 1;
-    const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, index, imm(low1)), op(HOp::CmpLe, index, imm(high1)));
-    const HExprId safe = select(inside, index, imm(low1), Type::Integer, n);
-    auto word = [&](uint32_t var) { return add(HOp::VarIndex, Type::Integer, var, safe.v, n); };
-    HExprId value, xz;
-    if (count.i == 0) {
-      value = word(cells[0]);
-      xz = word(cells[1]);
-    } else {
-      if (at >= args.size()) return selectWidth(n);
-      const HExprId from = toInt(expr(NodeId(args[at]), c));
-      if (isError(from)) return errorExpr(n);
-      const int32_t per = cells.size() == 2 ? 32 : 31;
-      for (int32_t k = 0; k < count.i; ++k) {
-        HExprId bitAt = k ? op(HOp::Add, from, imm(k)) : from, bit = imm(0), un = imm(1);
-        for (size_t j = 0; j + 1 < cells.size(); j += 2) {
-          const int32_t low = static_cast<int32_t>(j / 2) * per;
-          HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, bitAt, imm(low)), op(HOp::CmpLt, bitAt, imm(low + per))), offset = op(HOp::Sub, bitAt, imm(low));
-          bit = select(in, selectBits(n, word(cells[j]), offset, 1), bit, Type::Integer, n);
-          un = select(in, selectBits(n, word(cells[j + 1]), offset, 1), un, Type::Integer, n);
-        }
-        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
-        xz = k ? op(HOp::BitOr, xz, un) : un;
+    HExprId inArray, safeWord;   // the word is one of the array's; its index, or that of some word
+    if (isWord) {
+      const size_t rank = dims.size() - pieces;
+      for (size_t k = 0; k < rank; ++k) {
+        idx.push_back(next());
+        if (isError(idx.back())) return errorExpr(n);
       }
-      value = ofWidth(value, static_cast<uint32_t>(count.i));
+      ScratchVec<HExprId> safe;
+      for (size_t k = 0; k < rank; ++k) {
+        const int64_t lo = std::min(dims[k].left, dims[k].right), hi = std::max(dims[k].left, dims[k].right);
+        const HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, idx[k], imm(lo)), op(HOp::CmpLe, idx[k], imm(hi)));
+        inArray = k ? op(HOp::LogAnd, inArray, in) : in;
+        safe.push_back(select(in, idx[k], imm(lo), Type::Integer, n));
+      }
+      idx = safe;
     }
-    xz = select(inside, xz, imm(1), Type::Integer, n);
-    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
-    m_.extra.push_back(2);
-    m_.extra.push_back(value.v);
-    m_.extra.push_back(xz.v);
-    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+    auto cellAt = [&](uint32_t var, HExprId piece) {   // piece: which 31 bits, of an array of them
+      if (piece.valid()) idx.push_back(piece);
+      const std::vector<HDim>& d = m_.vars[var].dims;
+      const HExprId e = d.empty() ? add(HOp::VarRef, Type::Integer, var, 0, n) : add(HOp::VarIndex, Type::Integer, var, (d.size() == 1 ? idx[0] : flatIndex(d, idx, n)).v, n);
+      if (piece.valid()) idx.pop_back();
+      return e;
+    };
+    if (wholeWord) {
+      const uint32_t w = at + 1 < args.size() ? mixedWidthArg(args.subspan(at), c) : 0;
+      const int32_t all = w >= 1 && w < 32 ? static_cast<int32_t>((uint32_t(1) << w) - 1) : -1;
+      return knownBits(select(inArray, cellAt(cells[0], HExprId()), imm(all), Type::Integer, n), select(inArray, cellAt(cells[1], HExprId()), imm(all), Type::Integer, n), w, n);
+    }
+    if (isWord) low = next();
+    if (isError(low)) return errorExpr(n);
+    const uint32_t bits = static_cast<uint32_t>(count.i);
+    const int32_t all = static_cast<int32_t>((uint32_t(1) << bits) - 1);
+    HExprId plane[2];
+    if (cells.size() == 2 && !pieces && !c0.fourState) {   // one pair: the bits at once
+      const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, low, imm(0)), op(HOp::CmpLe, op(HOp::Add, low, imm(bits)), width));
+      plane[0] = selectBits(n, cellAt(cells[0], HExprId()), low, bits);
+      plane[1] = select(inside, selectBits(n, cellAt(cells[1], HExprId()), low, bits), imm(all), Type::Integer, n);
+    } else {
+      const int32_t per = cells.size() == 2 && !pieces ? 32 : 31;
+      for (uint32_t k = 0; k < bits; ++k) {
+        const HExprId where = k ? op(HOp::Add, low, imm(k)) : low;
+        const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, where, imm(0)), op(HOp::CmpLt, where, width)), safe = select(inside, where, imm(0), Type::Integer, n);
+        const HExprId offset = pieces ? op(HOp::Mod, safe, imm(per)) : safe, piece = pieces ? op(HOp::Div, op(HOp::Sub, safe, offset), imm(per)) : HExprId();
+        for (int side = 0; side < 2; ++side) {
+          HExprId bit = selectBits(n, cellAt(cells[static_cast<size_t>(side)], piece), offset, 1);
+          for (size_t j = 2; j < cells.size(); j += 2) {
+            const int32_t from = static_cast<int32_t>(j / 2) * per;
+            bit = select(op(HOp::CmpGe, safe, imm(from)), selectBits(n, cellAt(cells[j + static_cast<size_t>(side)], HExprId()), op(HOp::Sub, safe, imm(from)), 1), bit, Type::Integer, n);
+          }
+          bit = select(inside, bit, imm(1), Type::Integer, n);
+          plane[side] = k ? op(HOp::BitOr, plane[side], op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        }
+      }
+    }
+    if (isWord)
+      for (HExprId& p : plane) p = select(inArray, p, imm(all), Type::Integer, n);
+    plane[0] = ofWidth(plane[0], bits);
+    return knownBits(plane[0], plane[1], bits, n);
   }
+  bool isPieces(uint32_t var) const { return str(m_.vars[var].name).find("$mxo") != std::string::npos; }
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     const TK tk = c_.ts.kind(tok);
@@ -2505,8 +2767,8 @@ class Analyzer {
     const bool system = tk == TK::SystemIdentifier;
     if (system && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
-    if (system && name == "$mx$bit") return mixedBits(n, c);
-    if (system && name == "$mx$word") return mixedWord(n, c);
+    if (system && name == "$mx$known") return mixedValue(n, c);
+    if (system && (name == "$mx$bit" || name == "$mx$word")) return mixedBits(n, name == "$mx$word", c);
     if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal")) return bitsCall(n, name == "$realtobits", c);
     const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
     uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
@@ -4443,6 +4705,7 @@ class Analyzer {
       return add(HOp::CmpEq, Type::Integer, a.v, b.v, n);
     }
     if (!numeric(a) || !numeric(b)) return errorExpr(n);
+    if (integral(a) && integral(b) && (m_.type(a) == Type::Long || m_.type(b) == Type::Long)) return longBinary(HOp::CmpEq, a, b, n);
     if (m_.type(a) != m_.type(b)) {
       a = toReal(a);
       b = toReal(b);
@@ -4504,6 +4767,7 @@ class Analyzer {
       unimplemented(n);
       return err();
     }
+    if (c_.language == Language::VerilogAMS && fourStateCase(parts, caseKind)) return planesCase(n, caseKind, c);
     HExprId selector = expr(NodeId(parts[0]), c);
     bool bad = isError(selector);
     uint32_t temp = hiddenVar(bad ? Type::Real : m_.type(selector), n, c.function);

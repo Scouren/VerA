@@ -46,7 +46,8 @@ double KernelHalf::readPlane(uint32_t sig, int plane, uint32_t elem) {
   const LogicVec& v = k_->objVal(k_->rep(obj), elem);
   uint64_t w = (plane == 1 ? v.a()[0] : v.b()[0]) & 0xffffffffu;
   if (v.width() < 32) w &= (uint64_t(1) << v.width()) - 1;
-  return static_cast<double>(w);
+  if (plane == 2 && v.width() == 64 && ((v.a()[0] | v.b()[0]) >> 31) != 0) w |= 0x80000000u;   // a `time` beyond an analog integer: no value (split.cpp, struct Read)
+  return static_cast<double>(static_cast<int32_t>(w));   // the 32 bits of an analog integer
 }
 
 double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last, int plane, uint32_t elem) {
@@ -64,7 +65,7 @@ double KernelHalf::readSelect(uint32_t sig, int64_t first, int64_t last, int pla
     r = (r << 1) | (set ? 1u : 0u);
     if (i == last) break;
   }
-  return static_cast<double>(r);
+  return r <= 0xffffffffu ? static_cast<double>(static_cast<int32_t>(r)) : static_cast<double>(r);
 }
 
 void KernelHalf::write(uint32_t sig, double v, uint64_t at, uint32_t elem) {

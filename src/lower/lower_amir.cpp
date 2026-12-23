@@ -336,6 +336,8 @@ struct Lowering {
           for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) readsOf(HExprId(h.extra[h.b(e) + 1 + i]), assigned);
         } else if (h.op(e) == HOp::VarIndex) {
           readsOf(HExprId(h.b(e)), assigned);
+        } else if (h.op(e) == HOp::LongNorm) {
+          readsOf(HExprId(h.a(e)), assigned);
         }
         return;
     }

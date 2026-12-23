@@ -428,11 +428,6 @@ struct Splitter {
   int explicitDepth = 0;
   static constexpr std::string_view kAtEvent = "$1b";
   std::string atEvent() const { return explicitDepth ? std::string(kAtEvent) : std::string(); }
-  std::string readName(uint32_t t) const { return text(t) + atEvent(); }
-  // A read's name into its declaration's and the suffix of its cells.
-  static std::pair<std::string, std::string> splitRead(const std::string& name) {
-    return name.ends_with(kAtEvent) ? std::pair(name.substr(0, name.size() - kAtEvent.size()), std::string(kAtEvent)) : std::pair(name, std::string());
-  }
   void markAssigned(DeclInfo* d, char ctx, uint32_t tok) {
     if (!d) return;
     (ctx == 'A' ? d->assignedA : d->assignedD) = true;
@@ -932,6 +927,18 @@ struct Splitter {
   }
   int underEvent = 0;
   bool inInitial = false;   // in an analog initial block
+  // An operand of `===`, `!==` or a case label: x and z digits may stand in it, in a concatenation too.
+  void checkFourState(ModuleInfo& m, uint32_t n) {
+    if (!n || fourStateLiteral(n)) return;
+    if (kind(n) == NodeKind::Concat) {
+      for (uint32_t ch : list(n)) checkFourState(m, ch);
+    } else if (kind(n) == NodeKind::Replicate) {
+      checkAnalog(m, lhs(n));
+      checkFourState(m, rhs(n));
+    } else {
+      checkAnalog(m, n);
+    }
+  }
   void checkAnalog(ModuleInfo& m, uint32_t n) {
     if (!n) return;
     NodeKind k = kind(n);
@@ -948,17 +955,20 @@ struct Splitter {
       locals.pop_back();
       return;
     }
+    if (k == NodeKind::Case && !list(n).empty()) {
+      checkFourState(m, list(n)[0]);
+      for (uint32_t ch : list(n).subspan(1)) checkAnalog(m, ch);
+      return;
+    }
     // LRM 7.3.2: x and z exist in the analog context only as operands of === and !== and
     // as case labels.
     if (k == NodeKind::Binary && (ts.kind(mainTok(n)) == TK::CaseEq || ts.kind(mainTok(n)) == TK::CaseNe)) {
-      for (uint32_t op : {lhs(n), rhs(n)})
-        if (!fourStateLiteral(op)) checkAnalog(m, op);
+      for (uint32_t op : {lhs(n), rhs(n)}) checkFourState(m, op);
       return;
     }
     if (k == NodeKind::CaseItem) {
       std::span<const uint32_t> it = list(n);
-      for (size_t j = 0; j < it.size(); ++j)
-        if (j + 1 == it.size() || !fourStateLiteral(it[j])) checkAnalog(m, it[j]);
+      for (size_t j = 0; j < it.size(); ++j) j + 1 == it.size() ? checkAnalog(m, it[j]) : checkFourState(m, it[j]);
       return;
     }
     if ((k == NodeKind::SizedLit || k == NodeKind::BasedLit) && fourStateLiteral(n)) {
@@ -989,6 +999,11 @@ struct Splitter {
         rule(n, "an analog initial block reads `" + text(mainTok(n)) + "`, a digital value (LRM 5.2.1: digital values cannot be accessed from the analog initial block)");
       if (d && discreteRead(*d) && d->vector && vectorWidth(*d, &m) > 31)
         rule(n, "the analog context reads `" + text(mainTok(n)) + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
+    }
+    if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && inInitial) {
+      uint32_t base = lhs(n);
+      while (kind(base) == NodeKind::Index || kind(base) == NodeKind::RangeSelect) base = lhs(base);
+      if (DeclInfo* d = kind(base) == NodeKind::Ident ? find(m, mainTok(base)) : nullptr; d && discreteRead(*d)) return checkAnalog(m, base);
     }
     if (k == NodeKind::Index && kind(lhs(n)) == NodeKind::Ident) {
       DeclInfo* d = find(m, mainTok(lhs(n)));
@@ -1349,11 +1364,8 @@ struct Splitter {
   // The edits of one scope: the module's own, or a generate block's, whose declarations and
   // statements go into that block (each of its instances has its own cells).
   struct ScopeEdits : ModuleEdits {
-    std::unordered_set<std::string> inputs;      // names read through `$mxd`
+    std::unordered_set<std::string> cells;       // the cells of discrete values it declares (Read, below)
     std::unordered_set<std::string> events;      // the `$mxe` counters declared
-    std::unordered_set<std::string> planeCells;  // the discrete reads compared as four-state values (`$mxa`, `$mxb`)
-    std::unordered_set<std::string> unknownCells;   // ... and those whose x and z bits a read checks (`$mxb`)
-    std::unordered_set<std::string> selectCells; // the `$mxs` cells of constant selects, and their planes (`$mxsa`, `$mxsb`)
   };
   int linkCounter = 0;   // the k of `mx$p<k>`, `mx$f<k>`, ...
   struct Item {
@@ -1425,41 +1437,8 @@ struct Splitter {
     const bool known = boundValue(&m, lhs(range), left, 0, true) && boundValue(&m, rhs(range), right, 0, true);
     return !known || left >= right;
   }
-  // A vector, an integer or a time whose bits an index can name, with its bounds.
-  bool isWord(const DeclInfo& d, int64_t& left, int64_t& right) const {
-    if (declRange(d, left, right)) return true;
-    if (d.kind != DeclInfo::Var || (d.type != TK::KwInteger && d.type != TK::KwTime)) return false;
-    left = d.type == TK::KwTime ? 63 : 31, right = 0;
-    return true;
-  }
-  // The bits of a net or a reg; 0: not known here, or a variable of 32 bits or more.
-  int64_t declWidth(const DeclInfo& d) const {
-    if (d.array || isWreal(d) || (d.kind == DeclInfo::Var && d.type != TK::KwReg)) return 0;
-    if (!d.vector) return 1;
-    int64_t left = 0, right = 0;
-    return declRange(d, left, right) ? (left > right ? left - right : right - left) + 1 : 0;
-  }
-  // A cell as a value of `w` bits: `cell[w-1:0]`.
-  std::vector<Rewriter::Tok> withWidth(Rewriter& rw, const std::string& cell, int64_t w) {
-    std::vector<Rewriter::Tok> t{rw.ident(cell)};
-    if (w < 32) t.insert(t.end(), {rw.punct(TK::LBracket), rw.intLit(w - 1), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
-    return t;
-  }
   void copyRange(Rewriter& rw, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
     for (uint32_t t = a; t <= b; ++t) to.push_back(rw.orig(t));
-  }
-  // The same, for an expression the analog program evaluates for the digital one: a
-  // discrete value it reads becomes its D2A cell `name$mxd`.
-  void copyRangeD2A(Rewriter& rw, ModuleInfo& m, std::unordered_set<std::string>& inputs, std::vector<Rewriter::Tok>& to, uint32_t a, uint32_t b) {
-    for (uint32_t t = a; t <= b; ++t) {
-      DeclInfo* d = ts.kind(t) == TK::Identifier && ts.kind(t + 1) != TK::LParen ? find(m, t) : nullptr;
-      if (d && discreteRead(*d)) {
-        inputs.insert(text(t));
-        to.push_back(rw.ident(text(t) + "$mxd"));
-      } else {
-        to.push_back(rw.orig(t));
-      }
-    }
   }
   TK varTypeFor(const DeclInfo& d) const {
     if (d.kind == DeclInfo::Var && (d.type == TK::KwReal || d.type == TK::KwRealtime)) return TK::KwReal;
@@ -1581,7 +1560,6 @@ struct Splitter {
       // Digital probes and analog events of digital processes: evaluated by the analog program.
       for (const Item& it : items)
         if (isDigitalBehaviour(kind(it.u)) || isDigitalRoutine(it.u)) linkDigitalItem(rw, m, scopes[it.scope], it.u);
-      for (auto& [scope, in] : scopes) declareCells(rw, m, in);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
         if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || !c.options.vpi.empty())) {   // with a VPI application: any, it may wait for a change
@@ -1624,33 +1602,6 @@ struct Splitter {
       rw.insertBefore(firstAnalog->b + 1, post);
     }
   }
-  void declareCells(Rewriter& rw, ModuleInfo& m, ScopeEdits& e) {
-    for (const std::string& read : e.planeCells) {
-      auto [name, at] = splitRead(read);
-      addDecl(rw, e.declsA, TK::KwInteger, name + "$mxa" + at);
-      e.unknownCells.insert(read);
-    }
-    for (const std::string& read : e.unknownCells) {
-      auto [name, at] = splitRead(read);
-      addDecl(rw, e.declsA, TK::KwInteger, name + "$mxb" + at);
-    }
-    for (const std::string& read : e.inputs) {
-      auto [name, at] = splitRead(read);
-      // A one-dimensional array: the cell array `name$mxd` with the array's dimension.
-      const DeclInfo& di = m.decls[name];
-      const uint32_t dimOpen = dimensionOf(di);
-      if (dimOpen && ts.kind(dimOpen) == TK::LBracket && ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
-        e.declsA.push_back(rw.kw(varTypeFor(di)));
-        e.declsA.push_back(rw.ident(name + "$mxd" + at));
-        copyRange(rw, e.declsA, dimOpen, matching(dimOpen));
-        e.declsA.push_back(rw.punct(TK::Semi));
-      } else {
-        addDecl(rw, e.declsA, varTypeFor(di), name + "$mxd" + at);
-      }
-      if (isWreal(m.decls[name])) md->wreals.insert(m.name + "." + name);
-    }
-  }
-
   // The first token of a root item: its keyword precedes the name (the main token).
   uint32_t rootStart(uint32_t item) const {
     uint32_t a = ast.firstToken(NodeId(item));
@@ -1758,13 +1709,12 @@ struct Splitter {
   }
 
   std::map<std::string, std::string> hierIds;   // reading module and path -> the name of its cells
-  std::unordered_set<uint32_t> hierSelected;
   std::unordered_set<uint32_t> countedAssigns;   // statements with their event counters written
   std::unordered_map<std::string, std::unordered_set<std::string>> blockLabels;   // per module: its generate blocks
   // Whether the hierarchical name `n`, read in module m, is a digital object: through
   // instances and generate blocks, from here or from a module above (LRM 6.7). `path` as the
   // digital program spells it.
-  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, std::string& path) {
+  bool hierDigital(ModuleInfo& m, uint32_t n, const DeclInfo*& found, const ModuleInfo*& of, std::string& path) {
     std::vector<std::pair<std::string, std::string>> comps;   // name, `[k]`
     for (uint32_t x = n; x;) {
       std::string index;
@@ -1831,187 +1781,291 @@ struct Splitter {
     if (!comps.back().second.empty()) return false;
     path += comps.back().first;
     auto d = cur->decls.find(comps.back().first);
-    if (d == cur->decls.end() || !discreteRead(d->second) || d->second.array) return false;
+    if (d == cur->decls.end() || !discreteRead(d->second)) return false;
     found = &d->second;
+    of = cur;
     return true;
   }
 
-  // A read of a discrete value: `$mx$known(<value>, <its x and z bits>)`, an error where a
-  // solution uses it with any (LRM 7.3.2).
-  std::vector<Rewriter::Tok> known(Rewriter& rw, const std::vector<Rewriter::Tok>& value, const std::string& unknownBits) {
-    std::vector<Rewriter::Tok> t{rw.tok(TK::SystemIdentifier, "$mx$known"), rw.punct(TK::LParen)};
-    t.insert(t.end(), value.begin(), value.end());
-    t.insert(t.end(), {rw.punct(TK::Comma), rw.ident(unknownBits), rw.punct(TK::RParen)});
-    return t;
-  }
-  std::vector<Rewriter::Tok> knownRead(Rewriter& rw, const DeclInfo& d, const std::string& name, std::vector<Rewriter::Tok> value) {
-    if (d.array || varTypeFor(d) == TK::KwReal || d.type == TK::KwString) return value;   // a real has no x
-    cur->unknownCells.insert(name + atEvent());
-    return known(rw, value, name + "$mxb" + atEvent());
-  }
-
-  // ---- words of discrete arrays: `r[i]`, `u[i][j]`, `r[i][7:4]`, `r[i][j +: 3]` ----
-  struct WordRead {
-    DeclInfo* d = nullptr;
-    std::string name;
-    std::vector<uint32_t> index;   // per dimension of the array
-    uint32_t bits = 0;             // the select of the word, if any: an Index or a RangeSelect
+  // ---- reads of discrete objects in the analog program (LRM 7.3.1, 7.3.2) ----
+  // A read becomes a call that sema.cpp knows, of the value's two planes (a: 1 or x, b: x or z),
+  // cells the runner fills: `d` is `$mx$known(d$mxa, d$mxb, <left>, <right>)`, `r[i]` of an array
+  // `$mx$word(0, r$mxa, r$mxb, i, <left>, <right>)`, and bits at a run-time place are `$mx$bit(<lowest>,
+  // <how many>, <width>, <cells>...)` and `$mx$word(<how many>, <width>, <cells>..., i, <lowest>)`. x or z
+  // in it is an error where a solution uses the value; `===`, `!==` and `case` compare the planes.
+  // A `time` (Table 7-1 does not have it) is read as its value; one beyond 31 bits is an error of the run.
+  // The cells' names (mixedLinkPlan, run.cpp): `$mxa`, `$mxb` the whole value; `$mxsa7_4`, `$mxsb7_4`
+  // the bits [7:4]; `$mxoad[k]`, `$mxobd[k]` 31 bits from the offset 31*k of a range that depends on a
+  // parameter (`d` or `u`: which way it runs); `$mxd` a real or a string.
+  struct Read {
+    const DeclInfo* d = nullptr;
+    const ModuleInfo* of = nullptr;   // the module that declares it
+    std::string base, name;           // what its cells' names start with; its own name
+    bool here = true;                 // declared in the reading module: a parameter in its ranges means the same here
+    std::vector<uint32_t> chain;      // the selects written, innermost first
+    std::vector<uint32_t> index;      // the word of an array: an expression per dimension; empty: no word is selected
+    uint32_t bits = 0;                // the select of the vector or the word: an Index or a RangeSelect, 0: none
   };
-  uint32_t dimensions(const DeclInfo& d) const {
-    uint32_t n = 0;
-    for (uint32_t t = d.tok + 1; ts.kind(t) == TK::LBracket; t = matching(t) + 1) ++n;
-    return n;
+  // The dimensions of an array, or of a vector of wreal: Range nodes.
+  std::vector<uint32_t> dimensionsOf(const DeclInfo& d) const {
+    std::vector<uint32_t> dims;
+    if (d.wrealRange) return {d.wrealRange};
+    if (!d.array || !d.node || !d.tok) return dims;
+    for (uint32_t ch : list(unwrap(d.node)))
+      if (kind(ch) == NodeKind::Declarator && text(mainTok(ch)) == text(d.tok))
+        for (uint32_t g : list(ch))
+          if (kind(g) == NodeKind::Range) dims.push_back(g);
+    return dims;
   }
-  bool wordRead(ModuleInfo& m, uint32_t n, WordRead& w) {
-    std::vector<uint32_t> chain;   // outermost first
-    for (uint32_t x = n; kind(x) == NodeKind::Index || kind(x) == NodeKind::RangeSelect; x = lhs(x)) chain.insert(chain.begin(), x);
-    if (chain.empty() || kind(lhs(chain[0])) != NodeKind::Ident) return false;
-    w.d = find(m, mainTok(lhs(chain[0])));
-    if (!w.d || !w.d->array || !w.d->tok || !discreteRead(*w.d)) return false;
-    w.name = text(mainTok(lhs(chain[0])));
-    const uint32_t dims = dimensions(*w.d);
-    if (!dims || chain.size() < dims || chain.size() > dims + 1) return false;
-    for (uint32_t k = 0; k < dims; ++k) {
-      if (kind(chain[k]) != NodeKind::Index) return false;
-      w.index.push_back(rhs(chain[k]));
+  bool readOf(ModuleInfo& m, uint32_t n, Read& r) {
+    uint32_t x = n;
+    for (; kind(x) == NodeKind::Index || kind(x) == NodeKind::RangeSelect; x = lhs(x)) r.chain.insert(r.chain.begin(), x);
+    if (kind(x) == NodeKind::Ident) {
+      r.d = find(m, mainTok(x));
+      if (!r.d || !discreteRead(*r.d)) return false;
+      r.of = &m;
+      r.base = r.name = text(mainTok(x));
+    } else if (kind(x) == NodeKind::Member) {   // a digital object of another scope
+      std::string path;
+      if (!hierDigital(m, x, r.d, r.of, path)) return false;
+      std::string& id = hierIds[m.name + ":" + path];
+      if (id.empty()) {
+        id = "mx$h" + std::to_string(md->hierReads.size());
+        md->hierReads[id] = path;
+      }
+      r.base = id;
+      r.name = path.substr(path.rfind('.') + 1);
+      r.here = false;
+    } else {
+      return false;
     }
-    w.bits = chain.size() > dims ? chain[dims] : 0;
+    const size_t dims = dimensionsOf(*r.d).size();
+    if (r.chain.size() >= dims && std::all_of(r.chain.begin(), r.chain.begin() + static_cast<std::ptrdiff_t>(dims), [&](uint32_t s) { return kind(s) == NodeKind::Index; })) {
+      for (size_t k = 0; k < dims; ++k) r.index.push_back(rhs(r.chain[k]));
+      if (r.chain.size() > dims) r.bits = r.chain[dims];
+    }
     return true;
   }
-  // A cell array with the dimensions of the array itself.
-  std::string wordCells(Rewriter& rw, const DeclInfo& d, const std::string& cell) {
-    const std::string full = cell + atEvent();
-    if (cur->selectCells.insert(full).second) {
-      const TK type = cell.ends_with("$mxd") ? varTypeFor(d) : TK::KwInteger;
-      cur->declsA.insert(cur->declsA.end(), {rw.kw(type), rw.ident(full)});
-      uint32_t last = d.tok + 1;
-      while (ts.kind(matching(last) + 1) == TK::LBracket) last = matching(last) + 1;
-      copyRange(rw, cur->declsA, d.tok + 1, matching(last));
-      cur->declsA.push_back(rw.punct(TK::Semi));
+  // A bound of a range of the object read: its value, or its tokens if a parameter is in it. False: a
+  // parameter of another module.
+  bool boundTokens(Rewriter& rw, const Read& r, uint32_t bound, std::vector<Rewriter::Tok>& to) {
+    int64_t v = 0;
+    if (boundValue(nullptr, bound, v)) {
+      if (v < 0) to.insert(to.end(), {rw.punct(TK::LParen), rw.punct(TK::Minus), rw.intLit(-v), rw.punct(TK::RParen)});
+      else to.push_back(rw.intLit(v));
+      return true;
     }
+    if (!r.here) return false;
+    to.push_back(rw.punct(TK::LParen));
+    copyRange(rw, to, exprStart(bound), exprEnd(bound));
+    to.push_back(rw.punct(TK::RParen));
+    return true;
+  }
+  // The name of the cell `<base><suffix>`, declared once in the scope being rewritten, with the array's
+  // dimensions; `chunks`: and one for the 31-bit pieces of a word.
+  std::string cell(Rewriter& rw, const Read& r, const std::string& suffix, TK type, bool chunks = false, bool down = true) {
+    const std::string full = r.base + suffix + atEvent();
+    if (isWreal(*r.d)) md->wreals.insert(r.of->name + "." + r.name);
+    if (!cur->cells.insert(full).second) return full;
+    std::vector<Rewriter::Tok> decl{rw.kw(type), rw.ident(full)};
+    bool ok = true;
+    for (uint32_t dim : dimensionsOf(*r.d)) {
+      decl.push_back(rw.punct(TK::LBracket));
+      ok = boundTokens(rw, r, lhs(dim), decl) && ok;
+      decl.push_back(rw.punct(TK::Colon));
+      ok = boundTokens(rw, r, rhs(dim), decl) && ok;
+      decl.push_back(rw.punct(TK::RBracket));
+    }
+    if (chunks) {
+      const uint32_t range = rangeOf(*r.d);
+      decl.insert(decl.end(), {rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.punct(TK::LParen)});
+      ok = boundTokens(rw, r, down ? lhs(range) : rhs(range), decl) && ok;
+      decl.push_back(rw.punct(TK::Minus));
+      ok = boundTokens(rw, r, down ? rhs(range) : lhs(range), decl) && ok;
+      decl.insert(decl.end(), {rw.punct(TK::RParen), rw.punct(TK::Slash), rw.intLit(31), rw.punct(TK::RBracket)});
+    }
+    decl.push_back(rw.punct(TK::Semi));
+    if (!ok)
+      c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(r.d->tok)).arg("a hierarchical name, in an analog block, for a word or for run-time bits of `" + r.name + "`, whose range depends on a parameter,");
+    else cur->declsA.insert(cur->declsA.end(), decl.begin(), decl.end());
     return full;
   }
-  // The word becomes `$mx$word(<bits, 0: all>, <value cells>, <their x and z bits>, ..., index...[, offset])`
-  // (sema.cpp, mixedWord); the index expressions stay where they are.
-  bool rewriteWord(Rewriter& rw, ModuleInfo& m, uint32_t n) {
-    WordRead w;
-    if (rw.covered(exprStart(n)) || !wordRead(m, n, w)) return false;
-    const TK type = varTypeFor(*w.d);
-    int64_t left = 0, right = 0, count = 0;
-    std::vector<std::string> cells;
-    if (type != TK::KwInteger && w.bits) return false;   // no bits in a real or a string: sema reports it
-    const bool ranged = w.d->vector || w.d->type == TK::KwTime, known = isWord(*w.d, left, right);
-    const int64_t width = !ranged && !(w.d->kind == DeclInfo::Var && w.d->type == TK::KwInteger) ? 1 : known ? (left > right ? left - right : right - left) + 1 : 0;
-    const bool down = left >= right;
-    std::vector<Rewriter::Tok> before, after;
-    if (!w.bits) {
-      if (type == TK::KwInteger && width > (w.d->type == TK::KwInteger ? 32 : 31) && w.d->type != TK::KwTime)
-        rule(n, "the analog context reads a word of `" + w.name + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
-      cells.push_back(wordCells(rw, *w.d, w.name + "$mxd"));
-      if (type != TK::KwInteger) {   // a real, a string: the element of the cell array
-        for (uint32_t t = exprStart(n); t < exprStart(w.index[0]); ++t)
-          if (t == exprStart(n)) rw.replace(t, t, {rw.ident(cells[0])});
-        return true;
-      }
-      cells.push_back(wordCells(rw, *w.d, w.name + "$mxb"));
-    } else {
-      if (!known && ranged) {
-        rule(w.bits, "bits of a word of `" + w.name + "`, whose range depends on a parameter, in an analog block: not supported");
-        return true;
-      }
-      const bool part = kind(w.bits) == NodeKind::RangeSelect;
-      int64_t a = 0, b = 0;
-      after.push_back(rw.punct(TK::RParen));
-      if (part && ts.kind(mainTok(w.bits)) == TK::Colon) {
-        if (!constInt(ast.pairFirst(rhs(w.bits)).v, a) || !constInt(ast.pairSecond(rhs(w.bits)).v, b)) return false;
-        count = (a > b ? a - b : b - a) + 1;
-      } else if (part) {
-        if (!constInt(ast.pairSecond(rhs(w.bits)).v, count)) return false;
-      } else {
-        count = 1;
-      }
-      if (count < 1 || count > 31) {
-        rule(w.bits, "the analog context reads a discrete bit grouping of " + std::to_string(count) + " bits, wider than 31 bits (LRM 7.3.2)");
-        return true;
-      }
-      for (int64_t low = 0; low < width; low += width <= 32 ? 32 : 31) {
-        if (width <= 32) {
-          cells = {wordCells(rw, *w.d, w.name + "$mxa"), wordCells(rw, *w.d, w.name + "$mxb")};
-          break;
+  // What the read `n` is in the analog program; false: `n` is none.
+  bool readTokens(Rewriter& rw, ModuleInfo& m, uint32_t n, std::vector<Rewriter::Tok>& out) {
+    Read r;
+    if (!readOf(m, n, r)) return false;
+    using Toks = std::vector<Rewriter::Tok>;
+    const DeclInfo& d = *r.d;
+    const TK type = varTypeFor(d);
+    auto add = [](Toks& to, const Toks& from) { to.insert(to.end(), from.begin(), from.end()); };
+    const bool array = !dimensionsOf(d).empty();
+    if (type != TK::KwInteger || (array && r.index.empty())) {   // a real, a string, a whole array or a part of one: the cells under the selects written
+      out = {rw.ident(cell(rw, r, type == TK::KwInteger ? "$mxa" : "$mxd", type))};
+      if (type == TK::KwInteger) cell(rw, r, "$mxb", type);   // sema.cpp finds it by its name (cellElement)
+      for (uint32_t s : r.chain) {
+        out.push_back(rw.punct(TK::LBracket));
+        copyReads(rw, m, kind(s) == NodeKind::RangeSelect ? ast.pairFirst(rhs(s)).v : rhs(s), out);
+        if (kind(s) == NodeKind::RangeSelect) {
+          out.push_back(rw.orig(mainTok(s)));
+          copyReads(rw, m, ast.pairSecond(rhs(s)).v, out);
         }
-        const int64_t high = std::min(low + 30, width - 1);
-        const std::string bits = down ? std::to_string(right + high) + "_" + std::to_string(right + low) : std::to_string(right - high) + "_" + std::to_string(right - low);
-        cells.push_back(wordCells(rw, *w.d, w.name + "$mxs" + bits));
-        cells.push_back(wordCells(rw, *w.d, w.name + "$mxsb" + bits));
+        out.push_back(rw.punct(TK::RBracket));
       }
-      // The offset of the lowest bit: (declared index - right) downward, (right - index) upward.
-      const bool upward = !part || ts.kind(mainTok(w.bits)) == TK::PlusColon;
-      after.clear();
-      if (part && ts.kind(mainTok(w.bits)) == TK::Colon) {
-        const int64_t offset = down ? std::min(a, b) - right : right - std::max(a, b);
-        after = offset < 0 ? std::vector<Rewriter::Tok>{rw.punct(TK::Minus), rw.intLit(-offset)} : std::vector<Rewriter::Tok>{rw.intLit(offset)};
-      } else {
-        const int64_t shift = (down ? -right : right) - (down == upward ? 0 : count - 1);
-        after = {rw.punct(TK::RParen), rw.punct(shift < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(shift))};
-      }
+      return true;
     }
-    before = {rw.tok(TK::SystemIdentifier, "$mx$word"), rw.punct(TK::LParen), rw.intLit(count)};
-    for (const std::string& c2 : cells) before.insert(before.end(), {rw.punct(TK::Comma), rw.ident(c2)});
-    before.insert(before.end(), {rw.punct(TK::Comma), rw.punct(TK::LParen)});
-    rw.replace(exprStart(n), exprStart(w.index[0]) - 1, before);
-    for (size_t k = 0; k + 1 < w.index.size(); ++k) rw.replace(exprEnd(w.index[k]) + 1, exprStart(w.index[k + 1]) - 1, {rw.punct(TK::RParen), rw.punct(TK::Comma), rw.punct(TK::LParen)});
-    const uint32_t lastEnd = exprEnd(w.index.back());
-    if (!w.bits) {
-      rw.replace(lastEnd + 1, exprEnd(n), {rw.punct(TK::RParen), rw.punct(TK::RParen)});
-    } else if (kind(w.bits) == NodeKind::RangeSelect && ts.kind(mainTok(w.bits)) == TK::Colon) {
-      std::vector<Rewriter::Tok> with{rw.punct(TK::RParen), rw.punct(TK::Comma)};
-      with.insert(with.end(), after.begin(), after.end());
-      with.push_back(rw.punct(TK::RParen));
-      rw.replace(lastEnd + 1, exprEnd(n), with);
+    auto comma = [&](Toks& to) { to.push_back(rw.punct(TK::Comma)); };
+    const bool word = array;
+    const bool integer = d.kind == DeclInfo::Var && d.type == TK::KwInteger, time = d.kind == DeclInfo::Var && d.type == TK::KwTime;
+    const uint32_t range = rangeOf(d);
+    Toks left, right;   // the declared bounds
+    bool sized = true;
+    int64_t L = 0, R = 0;
+    bool known = true;
+    if (range) {
+      sized = boundTokens(rw, r, lhs(range), left) && boundTokens(rw, r, rhs(range), right);
+      known = boundValue(nullptr, lhs(range), L) && boundValue(nullptr, rhs(range), R);
     } else {
-      const uint32_t at = kind(w.bits) == NodeKind::RangeSelect ? ast.pairFirst(rhs(w.bits)).v : rhs(w.bits);
-      rw.replace(lastEnd + 1, exprStart(at) - 1, {rw.punct(TK::RParen), rw.punct(TK::Comma), rw.punct(down ? TK::Plus : TK::Minus), rw.punct(TK::LParen)});
-      after.push_back(rw.punct(TK::RParen));
-      rw.replace(exprEnd(at) + 1, exprEnd(n), after);
+      L = integer ? 31 : time ? 63 : 0;
+      left = {rw.intLit(L)};
+      right = {rw.intLit(0)};
     }
+    // `$mx$known(a, b, ...` or `$mx$word(0, a, b, index..., ...`, then how wide the value is.
+    auto wholeCells = [&](const std::string& suffixA, const std::string& suffixB, const Toks& l, const Toks& rt, bool haveWidth) {
+      out = {rw.tok(TK::SystemIdentifier, word ? "$mx$word" : "$mx$known"), rw.punct(TK::LParen)};
+      if (word) out.insert(out.end(), {rw.intLit(0), rw.punct(TK::Comma)});
+      out.insert(out.end(), {rw.ident(cell(rw, r, suffixA, TK::KwInteger)), rw.punct(TK::Comma), rw.ident(cell(rw, r, suffixB, TK::KwInteger))});
+      for (uint32_t ix : r.index) {
+        out.insert(out.end(), {rw.punct(TK::Comma), rw.punct(TK::LParen)});
+        copyReads(rw, m, ix, out);
+        out.push_back(rw.punct(TK::RParen));
+      }
+      comma(out);
+      if (haveWidth) add(out, l), comma(out), add(out, rt);
+      else out.push_back(rw.intLit(0));
+      out.push_back(rw.punct(TK::RParen));
+    };
+    auto tooWide = [&](uint32_t at, int64_t bits) {
+      if (bits <= 31) return false;
+      rule(at, "the analog context reads a discrete bit grouping of " + std::to_string(bits) + " bits, wider than 31 bits (LRM 7.3.2)");
+      return true;
+    };
+    out = {rw.intLit(0)};   // after an error
+    if (!r.bits) {
+      if (!integer && !time && known && (word || !r.here) && tooWide(n, (L > R ? L - R : R - L) + 1)) return true;   // (a vector of this module: checkAnalog)
+      wholeCells("$mxa", "$mxb", left, right, sized);
+      return true;
+    }
+    if (!range && !integer && !time) {
+      rule(r.bits, "`" + r.name + "` is one bit, no vector: nothing of it can be selected (IEEE 1364-2005 5.2.1)");
+      return true;
+    }
+    const bool down = known ? L >= R : declaredDown(*r.of, range);
+    const bool part = kind(r.bits) == NodeKind::RangeSelect, fixed = part && ts.kind(mainTok(r.bits)) == TK::Colon;
+    const uint32_t first = part ? ast.pairFirst(rhs(r.bits)).v : rhs(r.bits), second = part ? ast.pairSecond(rhs(r.bits)).v : 0;
+    int64_t a = 0, b = 0;
+    if (boundValue(nullptr, first, a) && (part ? fixed && boundValue(nullptr, second, b) : (b = a, true))) {   // bits known here: cells of their own
+      if (tooWide(r.bits, (a > b ? a - b : b - a) + 1)) return true;
+      if (a != b && known && (a > b) != down) {
+        rule(r.bits, "the part-select [" + std::to_string(a) + ":" + std::to_string(b) + "] of `" + r.name + "` runs against its declared range (IEEE 1364-2005 5.2.1)");
+        return true;
+      }
+      const std::string bits = std::to_string(a) + "_" + std::to_string(b), width = std::to_string(a > b ? a - b : b - a);
+      wholeCells("$mxsa" + bits, "$mxsb" + bits, {rw.tok(TK::IntLiteral, width)}, {rw.intLit(0)}, true);
+      return true;
+    }
+    if (!sized) {
+      rule(r.bits, "a run-time select, by a hierarchical name, of `" + r.name + "`, whose range depends on a parameter of its module, in an analog block: not supported");
+      return true;
+    }
+    auto paren = [&](Toks& to, uint32_t e) {
+      to.push_back(rw.punct(TK::LParen));
+      copyReads(rw, m, e, to);
+      to.push_back(rw.punct(TK::RParen));
+    };
+    // How far the lowest bit is from the right bound.
+    auto offset = [&](uint32_t e) {
+      Toks t{rw.punct(TK::LParen)};
+      if (!down) add(t, right), t.push_back(rw.punct(TK::Minus));
+      paren(t, e);
+      if (down) t.push_back(rw.punct(TK::Minus)), add(t, right);
+      t.push_back(rw.punct(TK::RParen));
+      return t;
+    };
+    Toks low = offset(fixed ? second : first), count;
+    if (part && !fixed && down != (ts.kind(mainTok(r.bits)) == TK::PlusColon)) {   // the other end of an indexed select
+      low.push_back(rw.punct(TK::Minus));
+      paren(low, second);
+      low.insert(low.end(), {rw.punct(TK::Plus), rw.intLit(1)});
+    }
+    if (!part) count = {rw.intLit(1)};
+    else if (!fixed) paren(count, second);
+    else {
+      paren(count, down ? first : second);
+      count.push_back(rw.punct(TK::Minus));
+      paren(count, down ? second : first);
+      count.insert(count.end(), {rw.punct(TK::Plus), rw.intLit(1)});
+    }
+    Toks cells;
+    auto pair = [&](const std::string& sa, const std::string& sb, bool chunks) {
+      cells.insert(cells.end(), {rw.punct(TK::Comma), rw.ident(cell(rw, r, sa, TK::KwInteger, chunks, down)), rw.punct(TK::Comma), rw.ident(cell(rw, r, sb, TK::KwInteger, chunks, down))});
+    };
+    if (!known) {
+      pair(down ? "$mxoad" : "$mxoau", down ? "$mxobd" : "$mxobu", true);
+    } else {
+      const int64_t width = (down ? L - R : R - L) + 1, step = width <= 32 ? 32 : 31;
+      for (int64_t at = 0; at < width; at += step) {
+        const int64_t high = std::min(at + step, width) - 1;
+        const std::string bits = down ? std::to_string(R + high) + "_" + std::to_string(R + at) : std::to_string(R - high) + "_" + std::to_string(R - at);
+        pair("$mxsa" + bits, "$mxsb" + bits, false);
+      }
+    }
+    out = {rw.tok(TK::SystemIdentifier, word ? "$mx$word" : "$mx$bit"), rw.punct(TK::LParen)};
+    if (!word) add(out, low), comma(out);
+    add(out, count), comma(out);
+    add(out, down ? left : right), out.push_back(rw.punct(TK::Minus)), add(out, down ? right : left);
+    out.insert(out.end(), {rw.punct(TK::Plus), rw.intLit(1)});
+    add(out, cells);
+    if (word) {
+      for (uint32_t ix : r.index) comma(out), paren(out, ix);
+      comma(out), add(out, low);
+    }
+    out.push_back(rw.punct(TK::RParen));
     return true;
   }
+  // Tokens from..to of the expression `e`, or all of it, with the discrete reads inside replaced.
+  void copyReads(Rewriter& rw, ModuleInfo& m, uint32_t e, uint32_t from, uint32_t to, std::vector<Rewriter::Tok>& out) {
+    std::map<uint32_t, std::pair<uint32_t, std::vector<Rewriter::Tok>>> reads;   // first token -> last token, what stands for it
+    std::function<void(uint32_t)> collect = [&](uint32_t x) {
+      if (!x || (kind(x) == NodeKind::Call && isAccess(x))) return;   // (the arguments name nets and branches)
+      if (const NodeKind k = kind(x); k == NodeKind::Ident || k == NodeKind::Member || k == NodeKind::Index || k == NodeKind::RangeSelect)
+        if (std::vector<Rewriter::Tok> with; readTokens(rw, m, x, with)) {
+          reads[exprStart(x)] = {exprEnd(x), std::move(with)};
+          return;
+        }
+      ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
+    };
+    collect(e);
+    for (uint32_t t = from; t <= to; ++t) {
+      if (auto it = reads.find(t); it != reads.end()) {
+        out.insert(out.end(), it->second.second.begin(), it->second.second.end());
+        t = it->second.first;
+      } else {
+        out.push_back(rw.orig(t));
+      }
+    }
+  }
+  void copyReads(Rewriter& rw, ModuleInfo& m, uint32_t e, std::vector<Rewriter::Tok>& out) { copyReads(rw, m, e, exprStart(e), exprEnd(e), out); }
 
   // An analog block: discrete reads become cells; digital events become flags.
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ScopeEdits& e, uint32_t block) {
     cur = &e;
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
-      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && rewriteWord(rw, m, n)) return;
-      if (k == NodeKind::Ident) {
-        if (rw.covered(mainTok(n))) return;
-        DeclInfo* d = find(m, mainTok(n));
-        if (!d || !discreteRead(*d)) return;
-        e.inputs.insert(readName(mainTok(n)));
-        rw.replace(mainTok(n), mainTok(n), knownRead(rw, *d, text(mainTok(n)), {rw.ident(text(mainTok(n)) + "$mxd" + atEvent())}));
+      if (k == NodeKind::Ident || k == NodeKind::Member || k == NodeKind::Index || k == NodeKind::RangeSelect) {
+        std::vector<Rewriter::Tok> with;
+        if (!rw.covered(exprStart(n)) && readTokens(rw, m, n, with)) rw.replace(exprStart(n), exprEnd(n), with);
         return;
       }
-      if (k == NodeKind::Member) {   // a digital object of another scope
-        const DeclInfo* d = nullptr;
-        std::string path;
-        if (rw.covered(ast.firstToken(NodeId(n))) || !hierDigital(m, n, d, path)) return;
-        std::string& id = hierIds[m.name + ":" + path];
-        if (id.empty()) {
-          id = "mx$h" + std::to_string(md->hierReads.size());
-          md->hierReads[id] = path;
-        }
-        const std::string cell = id + "$mxd" + atEvent(), xz = id + "$mxb" + atEvent();
-        const TK type = varTypeFor(*d);
-        if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, type, cell);
-        std::vector<Rewriter::Tok> with{rw.ident(cell)};
-        if (type != TK::KwReal && !hierSelected.contains(n)) {
-          if (e.selectCells.insert(xz).second) addDecl(rw, e.declsA, TK::KwInteger, xz);
-          with = known(rw, with, xz);
-        }
-        rw.replace(exprStart(n), exprEnd(n), with);
-        return;
-      }
-      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Member) hierSelected.insert(lhs(n));   // bits of the cell itself
       if (k == NodeKind::Assign || k == NodeKind::TaskEnable) {   // 7.3.6.1: each assignment of a variable a digital event control waits on is an event
         std::vector<uint32_t> names;
         if (k == NodeKind::Assign) lvalues(lhs(n), names);
@@ -2045,118 +2099,6 @@ struct Splitter {
         return;
       }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
-      if (k == NodeKind::Concat)   // an operand is as wide as its declaration: `d$mxd[7:0]`
-        for (uint32_t op : list(n)) {
-          if (kind(op) != NodeKind::Ident || rw.covered(mainTok(op))) continue;
-          DeclInfo* d = find(m, mainTok(op));
-          const int64_t w = d && discreteRead(*d) ? declWidth(*d) : 0;
-          if (w <= 0 || w >= 32) continue;
-          e.inputs.insert(readName(mainTok(op)));
-          rw.replace(mainTok(op), mainTok(op), knownRead(rw, *d, text(mainTok(op)), withWidth(rw, text(mainTok(op)) + "$mxd" + atEvent(), w)));
-        }
-      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
-        // `r[7:4]`, `r[3]` of a discrete vector: the cell `r$mxs7_4` holds those bits (LRM 7.3.2)
-        DeclInfo* d = find(m, mainTok(lhs(n)));
-        int64_t a = 0, b = 0;
-        bool ok = d && discreteRead(*d) && !d->array;   // an array element: `name$mxd[i]` (buildAnalog)
-        if (ok && k == NodeKind::Index) ok = constInt(rhs(n), a), b = a;
-        if (ok && k == NodeKind::RangeSelect) ok = ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, a) && constInt(ast.pairSecond(rhs(n)).v, b);
-        if (ok) {
-          std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
-          if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-          const std::string xz = text(mainTok(lhs(n))) + "$mxsb" + std::to_string(a) + "_" + std::to_string(b) + atEvent();
-          if (e.selectCells.insert(xz).second) addDecl(rw, e.declsA, TK::KwInteger, xz);
-          rw.replace(exprStart(n), exprEnd(n), known(rw, withWidth(rw, cell, (a > b ? a - b : b - a) + 1), xz));
-          return;
-        }
-        // Bits a run-time index names: `$mx$bit(<offset of the lowest from the right bound>, <how
-        // many>, <cell>, <its x and z bits>, ...)`, a pair of cells per 31 bits from the right.
-        int64_t left = 0, right = 0, count = 1;
-        const bool part = k == NodeKind::RangeSelect, fixed = part && ts.kind(mainTok(n)) == TK::Colon;
-        const uint32_t range = d ? rangeOf(*d) : 0;
-        if (d && discreteRead(*d) && !d->array && range && !declRange(*d, left, right)) {   // a range that depends on a parameter: cells by offset
-          const std::string name = text(mainTok(lhs(n)));
-          const bool down = declaredDown(m, range);
-          const uint32_t first = part ? ast.pairFirst(rhs(n)).v : rhs(n), second = part ? ast.pairSecond(rhs(n)).v : 0;
-          std::vector<Rewriter::Tok> head{rw.tok(TK::SystemIdentifier, "$mx$bit"), rw.punct(TK::LParen)}, tail;
-          auto copy = [&](std::vector<Rewriter::Tok>& to, uint32_t e) {
-            to.push_back(rw.punct(TK::LParen));
-            copyRange(rw, to, exprStart(e), exprEnd(e));
-            to.push_back(rw.punct(TK::RParen));
-          };
-          const uint32_t idx = fixed ? second : first;   // stays where it is: it may read discrete values
-          if (!down) {   // right - idx
-            copy(head, rhs(range));
-            head.push_back(rw.punct(TK::Minus));
-          }
-          head.push_back(rw.punct(TK::LParen));
-          tail.push_back(rw.punct(TK::RParen));
-          if (down) {   // idx - right
-            tail.push_back(rw.punct(TK::Minus));
-            copy(tail, rhs(range));
-          }
-          if (part && !fixed && down != (ts.kind(mainTok(n)) == TK::PlusColon)) {   // the other end of an indexed select: less count - 1
-            tail.push_back(rw.punct(TK::Minus));
-            copy(tail, second);
-            tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
-          }
-          tail.push_back(rw.punct(TK::Comma));
-          if (!part) tail.push_back(rw.intLit(1));
-          else if (!fixed) copy(tail, second);
-          else {
-            copy(tail, down ? first : second);
-            tail.push_back(rw.punct(TK::Minus));
-            copy(tail, down ? second : first);
-            tail.insert(tail.end(), {rw.punct(TK::Plus), rw.intLit(1)});
-          }
-          for (const char* plane : {"", "b"}) {   // arrays of cells, 31 bits each: `integer d$mxod[0:(left - right)/31];`
-            const std::string cell = name + "$mxo" + plane + (down ? "d" : "u") + atEvent();
-            if (e.selectCells.insert(cell).second) {
-              e.declsA.insert(e.declsA.end(), {rw.kw(TK::KwInteger), rw.ident(cell), rw.punct(TK::LBracket), rw.intLit(0), rw.punct(TK::Colon), rw.punct(TK::LParen)});
-              copy(e.declsA, down ? lhs(range) : rhs(range));
-              e.declsA.push_back(rw.punct(TK::Minus));
-              copy(e.declsA, down ? rhs(range) : lhs(range));
-              e.declsA.insert(e.declsA.end(), {rw.punct(TK::RParen), rw.punct(TK::Slash), rw.intLit(31), rw.punct(TK::RBracket), rw.punct(TK::Semi)});
-            }
-            tail.insert(tail.end(), {rw.punct(TK::Comma), rw.ident(cell)});
-          }
-          tail.push_back(rw.punct(TK::RParen));
-          rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, head);
-          rw.replace(exprEnd(idx) + 1, exprEnd(n), tail);
-          return;
-        }
-        if (d && discreteRead(*d) && !d->array && isWord(*d, left, right) && (!part || (ts.kind(mainTok(n)) != TK::Colon && constInt(ast.pairSecond(rhs(n)).v, count) && count > 0 && count < 32))) {
-          const uint32_t idx = part ? ast.pairFirst(rhs(n)).v : rhs(n);
-          const std::string name = text(mainTok(lhs(n)));
-          const bool down = left >= right, upward = !part || ts.kind(mainTok(n)) == TK::PlusColon;
-          const int64_t width = (down ? left - right : right - left) + 1;
-          // [left:right] downward: idx - right, less count - 1 for `-:`; upward: right - idx, less count - 1 for `+:`.
-          const int64_t shift = (down ? -right : right) - (down == upward ? 0 : count - 1);
-          rw.replace(mainTok(lhs(n)), exprStart(idx) - 1, {rw.tok(TK::SystemIdentifier, "$mx$bit"), rw.punct(TK::LParen), rw.punct(down ? TK::Plus : TK::Minus), rw.punct(TK::LParen)});
-          std::vector<Rewriter::Tok> with{rw.punct(TK::RParen), rw.punct(shift < 0 ? TK::Minus : TK::Plus), rw.intLit(std::abs(shift)), rw.punct(TK::Comma), rw.intLit(count)};
-          auto cells = [&](const std::string& value, const std::string& xz) { with.insert(with.end(), {rw.punct(TK::Comma), rw.ident(value), rw.punct(TK::Comma), rw.ident(xz)}); };
-          if (width <= 32) {
-            e.planeCells.insert(name + atEvent());   // `$mxa`: right in each bit, whatever the others are
-            cells(name + "$mxa" + atEvent(), name + "$mxb" + atEvent());
-          } else {
-            for (int64_t low = 0; low < width; low += 31) {
-              const int64_t high = std::min(low + 30, width - 1);
-              const std::string bits = down ? std::to_string(right + high) + "_" + std::to_string(right + low) : std::to_string(right - high) + "_" + std::to_string(right - low);
-              const std::string value = name + "$mxs" + bits + atEvent(), xz = name + "$mxsb" + bits + atEvent();
-              for (const std::string& cell : {value, xz})
-                if (e.selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
-              cells(value, xz);
-            }
-          }
-          with.push_back(rw.punct(TK::RParen));
-          rw.replace(exprEnd(idx) + 1, exprEnd(n), with);
-        } else if (d && discreteRead(*d) && !d->array) {   // bits of the cell itself
-          e.inputs.insert(readName(mainTok(lhs(n))));
-          rw.replace(mainTok(lhs(n)), mainTok(lhs(n)), {rw.ident(text(mainTok(lhs(n))) + "$mxd" + atEvent())});
-        }
-      }
-      if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n);
-      if (k == NodeKind::Case) rewriteFourStateCase(rw, m, n);
       if (k == NodeKind::EventTrigger) {   // `-> ev;`: counted in `ev$mxe`, a named event of the digital half (A2D)
         uint32_t name = lvalueName(lhs(n));
         if (name == kNone32 || rw.covered(ast.firstToken(NodeId(n)))) return;
@@ -2245,218 +2187,7 @@ struct Splitter {
     int64_t a, b;
     return n && kind(n) != NodeKind::IntLit && literalPlanes(n, a, b) && b != 0;
   }
-  // The planes of an operand as tokens: a discrete read is its two cells, a literal two
-  // numbers, anything else (copied) its value with a zero b plane.
-  void planes(Rewriter& rw, ModuleInfo& m, uint32_t n, std::vector<Rewriter::Tok>& a, std::vector<Rewriter::Tok>& b) {
-    int64_t la, lb;
-    if (kind(n) == NodeKind::Ident) {
-      DeclInfo* d = find(m, mainTok(n));
-      if (d && discreteRead(*d)) {
-        std::string name = text(mainTok(n)), at = atEvent();
-        cur->planeCells.insert(name + at);
-        a = {rw.ident(name + "$mxa" + at)};
-        b = {rw.ident(name + "$mxb" + at)};
-        return;
-      }
-    }
-    if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) {
-      const std::string name = text(mainTok(lhs(n))) + "$mxs", at = std::to_string(first) + "_" + std::to_string(last) + atEvent();
-      for (const char* plane : {"a", "b"})
-        if (cur->selectCells.insert(name + plane + at).second) addDecl(rw, cur->declsA, TK::KwInteger, name + plane + at);
-      a = {rw.ident(name + "a" + at)};
-      b = {rw.ident(name + "b" + at)};
-      return;
-    }
-    if (WordRead w; wordRead(m, n, w) && varTypeFor(*w.d) == TK::KwInteger) {   // a word of an array, or constant bits of one
-      std::string plane = "$mx";
-      int64_t first = 0, last = 0;
-      bool ok = !w.bits;
-      if (w.bits && kind(w.bits) == NodeKind::Index) ok = constInt(rhs(w.bits), first) && (last = first, true);
-      else if (w.bits) ok = ts.kind(mainTok(w.bits)) == TK::Colon && constInt(ast.pairFirst(rhs(w.bits)).v, first) && constInt(ast.pairSecond(rhs(w.bits)).v, last);
-      if (ok) {
-        const std::string bits = w.bits ? std::to_string(first) + "_" + std::to_string(last) : std::string();
-        for (const char* which : {"a", "b"}) {
-          std::vector<Rewriter::Tok>& to = which[0] == 'a' ? a : b;
-          to = {rw.ident(wordCells(rw, *w.d, w.name + (w.bits ? "$mxs" : "$mx") + which + bits))};
-          for (uint32_t ix : w.index) {
-            to.push_back(rw.punct(TK::LBracket));
-            copyWithReads(rw, m, ix, to);
-            to.push_back(rw.punct(TK::RBracket));
-          }
-        }
-        return;
-      }
-      rule(n, "run-time bits of an array word compared as four-state values in an analog block: not supported");
-    }
-    if (literalPlanes(n, la, lb)) {
-      a = {rw.intLit(la)};
-      b = {rw.intLit(lb)};
-      return;
-    }
-    a = {rw.punct(TK::LParen)};
-    copyWithReads(rw, m, n, a);
-    a.push_back(rw.punct(TK::RParen));
-    b = {rw.intLit(0)};
-  }
-  // `n` copied, with the discrete reads inside as their cells.
-  void copyWithReads(Rewriter& rw, ModuleInfo& m, uint32_t n, std::vector<Rewriter::Tok>& a) {
-    std::unordered_set<uint32_t> reads;
-    std::map<uint32_t, std::pair<uint32_t, std::vector<Rewriter::Tok>>> selects;   // first token -> last token, what stands for it
-    std::function<void(uint32_t)> collect = [&](uint32_t x) {
-      if (!x) return;
-      if (kind(x) == NodeKind::Ident) {
-        DeclInfo* d = find(m, mainTok(x));
-        if (d && discreteRead(*d)) reads.insert(mainTok(x));
-        return;
-      }
-      if (kind(x) == NodeKind::Index || kind(x) == NodeKind::RangeSelect) {
-        uint32_t base = x;
-        while (kind(base) == NodeKind::Index || kind(base) == NodeKind::RangeSelect) base = lhs(base);
-        DeclInfo* d = kind(base) == NodeKind::Ident ? find(m, mainTok(base)) : nullptr;
-        if (d && discreteRead(*d)) {   // bits by their declared index: a cell of their own
-          if (int64_t first = 0, last = 0; constSelect(m, x, first, last)) {
-            const std::string cell = text(mainTok(base)) + "$mxs" + std::to_string(first) + "_" + std::to_string(last) + atEvent();
-            if (cur->selectCells.insert(cell).second) addDecl(rw, cur->declsA, TK::KwInteger, cell);
-            selects[exprStart(x)] = {exprEnd(x), {rw.ident(cell)}};
-          } else {
-            rule(x, "a run-time select or an array word inside an operand of `===`, `!==` or `case` in an analog block: not supported; assign it to a variable first");
-          }
-          return;
-        }
-      }
-      if (kind(x) == NodeKind::Call && isAccess(x)) return;
-      ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
-    };
-    collect(n);
-    for (uint32_t t = exprStart(n), e = exprEnd(n); t <= e; ++t) {
-      if (auto it = selects.find(t); it != selects.end()) {
-        a.insert(a.end(), it->second.second.begin(), it->second.second.end());
-        t = it->second.first;
-      } else if (reads.count(t)) {
-        a.push_back(rw.ident(text(t) + "$mxd" + atEvent()));
-        cur->inputs.insert(readName(t));
-      } else {
-        a.push_back(rw.orig(t));
-      }
-    }
-  }
-  // `r[7:4]`, `r[3]` of a discrete vector, with constant bounds.
-  bool constSelect(ModuleInfo& m, uint32_t n, int64_t& first, int64_t& last) {
-    const NodeKind k = kind(n);
-    if ((k != NodeKind::Index && k != NodeKind::RangeSelect) || kind(lhs(n)) != NodeKind::Ident) return false;
-    DeclInfo* d = find(m, mainTok(lhs(n)));
-    if (!d || !discreteRead(*d) || d->array) return false;
-    if (k == NodeKind::Index) return constInt(rhs(n), first) && (last = first, true);
-    return ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, first) && constInt(ast.pairSecond(rhs(n)).v, last);
-  }
-  ScopeEdits* cur = nullptr;   // of the analog block being rewritten
-  bool fourStateOperand(ModuleInfo& m, uint32_t n) {
-    if (fourStateLiteral(n)) return true;
-    if (WordRead w; wordRead(m, n, w)) return varTypeFor(*w.d) == TK::KwInteger;
-    if (int64_t first = 0, last = 0; constSelect(m, n, first, last)) return true;
-    if (kind(n) != NodeKind::Ident) return false;
-    DeclInfo* d = find(m, mainTok(n));
-    return d && discreteRead(*d);
-  }
-  // `x === y`: `(xa == ya && xb == yb)`.
-  void rewriteCaseEquality(Rewriter& rw, ModuleInfo& m, uint32_t n) {
-    TK op = ts.kind(mainTok(n));
-    if (op != TK::CaseEq && op != TK::CaseNe) return;
-    if (!fourStateOperand(m, lhs(n)) && !fourStateOperand(m, rhs(n))) return;
-    uint32_t a0 = exprStart(n), a1 = exprEnd(n);
-    if (rw.covered(a0)) return;
-    std::vector<Rewriter::Tok> xa, xb, ya, yb, out;
-    planes(rw, m, lhs(n), xa, xb);
-    planes(rw, m, rhs(n), ya, yb);
-    out.push_back(rw.punct(TK::LParen));
-    if (op == TK::CaseNe) out.push_back(rw.punct(TK::Bang));
-    out.push_back(rw.punct(TK::LParen));
-    auto cmp = [&](std::vector<Rewriter::Tok>& l, std::vector<Rewriter::Tok>& r) {
-      out.push_back(rw.punct(TK::LParen));
-      out.insert(out.end(), l.begin(), l.end());
-      out.push_back(rw.punct(TK::EqEq));
-      out.insert(out.end(), r.begin(), r.end());
-      out.push_back(rw.punct(TK::RParen));
-    };
-    cmp(xa, ya);
-    out.push_back(rw.punct(TK::AndAnd));
-    cmp(xb, yb);
-    out.push_back(rw.punct(TK::RParen));
-    out.push_back(rw.punct(TK::RParen));
-    rw.replace(a0, a1, out);
-  }
-  // `case`, `casez`, `casex` over four-state values: `case (1)` with one condition per label.
-  void rewriteFourStateCase(Rewriter& rw, ModuleInfo& m, uint32_t n) {
-    std::span<const uint32_t> ch = list(n);
-    if (ch.empty()) return;
-    uint32_t sel = ch[0];
-    bool four = fourStateOperand(m, sel);
-    for (size_t i = 1; i < ch.size() && !four; ++i)
-      if (kind(ch[i]) == NodeKind::CaseItem) {
-        std::span<const uint32_t> it = list(ch[i]);
-        for (size_t j = 0; j + 1 < it.size(); ++j) four = four || fourStateLiteral(it[j]);
-      }
-    if (!four) return;
-    TK kw = ts.kind(mainTok(n));
-    uint32_t open = mainTok(n) + 1;
-    if (ts.kind(open) != TK::LParen || rw.covered(mainTok(n))) return;
-    std::vector<Rewriter::Tok> sa, sb;
-    planes(rw, m, sel, sa, sb);
-    rw.replace(mainTok(n), matching(open), {rw.kw(TK::KwCase), rw.punct(TK::LParen), rw.intLit(1), rw.punct(TK::RParen)});
-    for (size_t i = 1; i < ch.size(); ++i) {
-      if (kind(ch[i]) != NodeKind::CaseItem) continue;
-      std::span<const uint32_t> it = list(ch[i]);
-      for (size_t j = 0; j + 1 < it.size(); ++j) {
-        std::vector<Rewriter::Tok> la, lb, out;
-        planes(rw, m, it[j], la, lb);
-        auto app = [&](const std::vector<Rewriter::Tok>& v) { out.insert(out.end(), v.begin(), v.end()); };
-        // the bits compared: all (case), not z on either side (casez), neither x nor z (casex)
-        std::vector<Rewriter::Tok> mask;
-        if (kw == TK::KwCasez) {   // ~((sb & ~sa) | (lb & ~la))
-          mask = {rw.punct(TK::Tilde), rw.punct(TK::LParen), rw.punct(TK::LParen)};
-          mask.insert(mask.end(), sb.begin(), sb.end());
-          mask.push_back(rw.punct(TK::Amp));
-          mask.push_back(rw.punct(TK::Tilde));
-          mask.insert(mask.end(), sa.begin(), sa.end());
-          mask.push_back(rw.punct(TK::RParen));
-          mask.push_back(rw.punct(TK::Pipe));
-          mask.push_back(rw.punct(TK::LParen));
-          mask.insert(mask.end(), lb.begin(), lb.end());
-          mask.push_back(rw.punct(TK::Amp));
-          mask.push_back(rw.punct(TK::Tilde));
-          mask.insert(mask.end(), la.begin(), la.end());
-          mask.push_back(rw.punct(TK::RParen));
-          mask.push_back(rw.punct(TK::RParen));
-        } else if (kw == TK::KwCasex) {   // ~(sb | lb)
-          mask = {rw.punct(TK::Tilde), rw.punct(TK::LParen)};
-          mask.insert(mask.end(), sb.begin(), sb.end());
-          mask.push_back(rw.punct(TK::Pipe));
-          mask.insert(mask.end(), lb.begin(), lb.end());
-          mask.push_back(rw.punct(TK::RParen));
-        }
-        auto masked = [&](const std::vector<Rewriter::Tok>& v) {
-          if (mask.empty()) return app(v);
-          out.push_back(rw.punct(TK::LParen));
-          app(v);
-          out.push_back(rw.punct(TK::Amp));
-          out.push_back(rw.punct(TK::LParen));
-          app(mask);
-          out.push_back(rw.punct(TK::RParen));
-          out.push_back(rw.punct(TK::RParen));
-        };
-        out.push_back(rw.punct(TK::LParen));
-        masked(sa);
-        out.push_back(rw.punct(TK::EqEq));
-        masked(la);
-        out.push_back(rw.punct(TK::AndAnd));
-        masked(sb);
-        out.push_back(rw.punct(TK::EqEq));
-        masked(lb);
-        out.push_back(rw.punct(TK::RParen));
-        rw.replace(exprStart(it[j]), exprEnd(it[j]), out);
-      }
-    }
-  }
+  ScopeEdits* cur = nullptr;   // of the scope being rewritten
 
   // `@(posedge d) s` in an analog block is `if (mx$f<k>) s`, the digital program counting
   // the event; `@(posedge d or cross(...)) s` keeps the analog part.
@@ -2534,7 +2265,7 @@ struct Splitter {
   // A digital process: probes and analog events (both programs' halves).
   std::vector<std::pair<uint32_t, int>> probeIds, eventIds;   // node -> k (filled while building the analog program)
   void linkDigitalItem(Rewriter& rw, ModuleInfo& m, ScopeEdits& e, uint32_t item) {
-    std::unordered_set<std::string>& inputs = e.inputs;
+    cur = &e;
     Visit visit = [&](uint32_t n) {
       NodeKind k = kind(n);
       if (k == NodeKind::Call && isAccess(n)) {
@@ -2564,7 +2295,7 @@ struct Splitter {
         size_t nargs = list(ex).size();
         uint32_t close = exprEnd(ex);
         if ((fn == "cross" && nargs < 3) || (fn == "above" && nargs < 2)) {
-          copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex), close - 1);
+          copyReads(rw, m, ex, mainTok(ex), close - 1, e.postA);
           if (fn == "cross" && nargs < 2) {
             e.postA.push_back(rw.punct(TK::Comma));
             e.postA.push_back(rw.intLit(0));
@@ -2581,21 +2312,21 @@ struct Splitter {
             if (mk.kind == TokenStream::Mark::Timescale && mk.token <= mainTok(ex)) precision = std::pow(10.0, mk.b);
           if (args.size() >= 3 && precision > 0.0) {
             uint32_t a2 = exprStart(args[2]), e2 = exprEnd(args[2]);
-            copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex) + 1, a2 - 1);
+            copyReads(rw, m, ex, mainTok(ex) + 1, a2 - 1, e.postA);
             e.postA.push_back(rw.ident("max"));
             e.postA.push_back(rw.punct(TK::LParen));
-            copyRangeD2A(rw, m, inputs, e.postA, a2, e2);
+            copyReads(rw, m, ex, a2, e2, e.postA);
             e.postA.push_back(rw.punct(TK::Comma));
             char buf[32];
             std::snprintf(buf, sizeof buf, "%.17g", precision);
             e.postA.push_back(rw.tok(TK::RealLiteral, buf));
             e.postA.push_back(rw.punct(TK::RParen));
-            copyRangeD2A(rw, m, inputs, e.postA, e2 + 1, close);
+            copyReads(rw, m, ex, e2 + 1, close, e.postA);
           } else {
-            copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex) + 1, close);
+            copyReads(rw, m, ex, mainTok(ex) + 1, close, e.postA);
           }
         } else {
-          copyRangeD2A(rw, m, inputs, e.postA, mainTok(ex), close);
+          copyReads(rw, m, ex, mainTok(ex), close, e.postA);
         }
         e.postA.push_back(rw.punct(TK::RParen));
         e.postA.push_back(rw.ident(cnt));

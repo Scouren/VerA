@@ -132,7 +132,7 @@ module m(p); inout p; electrical p; wreal w; wreal nd; s u(w); analog begin if (
 `timescale 1ns/1ps
 //! solve
 //! time 0,2n
-module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,-3,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
+module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,13,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
 
 //= analog_var_event ok
 `timescale 1ns/1ps
@@ -716,10 +716,11 @@ module m(p); inout p; electrical p; parameter string s="abc"; parameter real td=
 module m(p); inout p; electrical p; time t; integer i; initial begin i=-7; #3 t=$time; end analog begin V(p)<+0; `C("i",i,-7,0) if($abstime>4n) `C("t",t,3,0) end endmodule
 
 //= dig_signed ok
+// Table 7-1: the sign bit of the integer is 0, whatever the vector is.
 `timescale 1ns/1ps
 //! solve
 //! time 0,1n
-module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("n",-a,5,0) end endmodule
+module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,251,0) `C("b",b,251,0) `C("w",w,14,0) `C("ab",a+b,502,0) `C("n",-a,-251,0) end endmodule
 
 //= gate_delay ok
 `timescale 1ns/1ps

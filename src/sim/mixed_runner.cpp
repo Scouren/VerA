@@ -517,7 +517,7 @@ struct Mixed {
       if (!solve(*acc)) return false;
     }
     if (result.unknownRead) {
-      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them)\n";
+      out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module + "` uses a digital value that has x or z bits (LRM 7.3.2; `===`, `!==` and `case` may test for them), or a `time` of more than 31 bits\n";
       status = kRunFailed;
       return false;
     }

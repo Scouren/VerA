@@ -88,8 +88,7 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
 * **Clause 11, analog objects** (diagrams 11.6.1-11.6.10, 11.6.12, 11.6.20; `tests/vpi/analog_objects`): **S** a variable
   had no value, a module no variables and parameters; branches only probed or declared, vectors of nets, ports and
   branches, the nets of a child's own ports, contributions of quantities, param assigns and most properties were missing.
-  **S** A named branch and the unnamed one of the same nets were one object. Not modelled: scopes (named blocks, generate
-  blocks: their nets appear under the module by path; contributions in generate blocks are not listed).
+  **S** A named branch and the unnamed one of the same nets were one object.
 * **Clause 12, analog routines** (`tests/vpi/analog_routines`): **S** the small-signal flow of a branch whose flow is no
   unknown read 0; vpi_get_real of the frequencies read 0; string arguments of an application's analog tasks and functions
   were refused; the ac points of a mixed design were not shown to applications. In a mixed design (`tests/vpi/mixed_objects`)
@@ -111,8 +110,7 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   resolved. The rules of 9.20 for its arguments are enforced in hierarchies too; a path without `$root` is searched upward (6.7).
 * **Interactions** (end of `tests/lrm/07_mixed.vams`): supply-sensitive connect modules, arrays of instances, paramsets in
   generate loops, two continuous disciplines on one net, names both ways, `$table_model`, restarts of
-  transition/slew/idtmod, event lists of both contexts. A solution that is repeated at the time of a digital event
-  integrates its whole step with the new value (one backward Euler step): the runner's accuracy, not a rule.
+  transition/slew/idtmod, event lists of both contexts.
 * **Libraries** report domain errors and `x % 0` when built with `--domain-errors`.
 * **Keyword sets** VAMS-2.3 and VAMS-2.4 are their own (what changed is in Annex G); 2.4's printing also listed `assert`,
   which this LRM does not mention: it stays an identifier.
@@ -120,9 +118,6 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   with `--strict-lrm`; 35 fixtures of the suite rely on it, and 7.4 and Annex F say what the net is.
 * OSDI cannot carry: the last point, a retry at an event, small-signal sources, frequency
   responses other than a charge's, a digital half.
-* VPI: named blocks and generate blocks are no objects; contributions in generate blocks are not listed.
-* A top module whose port list selects bits (`module m(p[1:0], p[2]);`) is refused (VA0902); in an instance it works.
-* Several top-level modules that do not name each other: the one `--run` picks is simulated, the others are not.
 * The suite's VPI applications were not run by this pass.
 
 ## Third pass (branch conf-rest)
@@ -142,6 +137,19 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
 * **4.2.4** `%` with a real operand in digital processes; a zero second operand is an error. **6.5.2.2** differing ranges of
   a port's two declarations are an error that names both (VA0641); a range that only one of them has is a warning (VA0640, group
   `port-range`, an error with `--strict-lrm`).
+* **Several top-level modules (6.2.1)** (`tests/lrm/06_hierarchy.vams` `tops_*`, `tests/run/tops.va`): **S** only one of them was
+  simulated. A run (`--run`, an executable, a library with a testbench) has them all; a testbench's lines are of the last one
+  with analog behaviour that has every net they name, another top is addressed by path (`V(probe.p)`). A library of devices
+  still has a device per top.
+* **Digital events (8.4, 8.5)** (`left_limit*` in `07_mixed.vams`, closed forms with the order of convergence): the step that
+  ends at an event was integrated with the new value of the digital signal. Now the left limit is solved with the old one, and
+  the solution restarts from it.
+* A top module whose port list selects bits (`module m(p[1:0], p[2]);`) works as an instance of it does.
+* **VPI scopes (11.6.3; 1364 26.6.3, 26.6.44)** (`tests/vpi/scopes`, `mixed_scopes`): generate blocks, the arrays loops make of
+  them, and named blocks are objects of analog and mixed designs, with what they declare; nets of generate blocks were listed
+  under the module. Contributions in generate blocks are listed. **S** Which instance a contribution belongs to was counted by
+  source position, and wrong where a loop repeats it: a branch flow could read another instance's.
+* The warnings the LRM only suggests are groups that are off by default: see the end of `ieee1364-audit.md`.
 
 Decisions where the LRM leaves room: `limexp` is allowed under run-time conditions; a Z filter with
 a pole at z = 1 starts from 0; a table with a single isoline is held constant; surplus ordered

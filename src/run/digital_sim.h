@@ -141,6 +141,7 @@ struct Sim : elab::Elaborator, Kernel {
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);
   bool continuousInFunction(uint32_t node);
+  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mtmDelays;   // with an application: a bound delay expression -> scope, its min:typ:max node
   uint32_t delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bool structural = true);   // structural: `delay_mode_* applies (Annex D)
   bool delayModeDropsPaths(uint32_t scope) const { return scopes[moduleOfScope(scope)].delayMode >= 2; }   // distributed, unit, zero
   bool delayModeDropsChecks(uint32_t scope) const { return scopes[moduleOfScope(scope)].delayMode >= 3; }  // unit, zero

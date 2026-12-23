@@ -228,6 +228,30 @@ uint32_t Elaborator::bindExpr(uint32_t scope, uint32_t node, uint32_t ctxWidth, 
   return fixWidth(e, std::max(ctxWidth, exprs[e].width), exprs[e].isSigned());
 }
 
+// How many bits a self-determined expression can fill, for the lint `truncation`: its width by
+// Table 5-22, but of an unsized constant (32 bits) only the bits its value takes, so that
+// `count = count + 1` is no truncation.
+uint32_t Elaborator::neededBits(uint32_t expr) const {
+  const Expr& e = exprs[expr];
+  switch (e.op) {
+    case EOp::Const: {
+      if (e.isReal() || (e.flags & EF_String)) return e.width;
+      const LogicVec& v = consts[e.a];
+      uint32_t n = v.width();
+      const Bit sign = e.isSigned() && n ? v.bit(n - 1) : Bit::Zero;
+      while (n > 1 && v.bit(n - 1) == sign) --n;
+      return sign == Bit::Zero ? n : std::min(n + 1, v.width());
+    }
+    case EOp::Resize: return std::min(e.width, neededBits(e.a));
+    case EOp::Neg: case EOp::BitNot: return neededBits(e.a);
+    case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return neededBits(e.a);
+    case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::Div: case EOp::Mod: case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor:
+      return std::max(neededBits(e.a), neededBits(e.b));
+    case EOp::Cond: return std::max(neededBits(e.b), neededBits(e.c));
+    default: return e.width;
+  }
+}
+
 // The right-hand side of an assignment: its context is the wider of the two sides (5.4.1),
 // its sign comes from the right-hand side alone (5.5.1).
 uint32_t Elaborator::bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWidth, bool lhsReal, bool lhsString) {
@@ -236,6 +260,9 @@ uint32_t Elaborator::bindAssignRhs(uint32_t scope, uint32_t node, uint32_t lhsWi
   e = noString(e, "where a variable, net or argument of another type takes the value");
   if (lhsReal) return toRealExpr(e);
   if (exprs[e].isReal()) return toVecExpr(e, lhsWidth, true);
+  if (exprs[e].width > lhsWidth && diags.asks(DiagId::DigTruncation) && !quiet)
+    if (const uint32_t bits = neededBits(e); bits > lhsWidth && warned_.insert(node).second)
+      err(DiagId::DigTruncation, node).arg(static_cast<long long>(bits)).arg(static_cast<long long>(lhsWidth)).label("its upper bits are lost (IEEE 1364-2005 5.6)");
   return fixWidth(e, std::max(lhsWidth, exprs[e].width), exprs[e].isSigned());
 }
 

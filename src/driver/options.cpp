@@ -105,6 +105,8 @@ std::string usageText() {
       "  --strict-lrm           errors for what the standard forbids and vamsc accepts with a warning: the groups\n"
       "                         contribution-net, port-range and portability (a -W<g> or -Wno-<g> after it undoes it for one)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
+      "  -W<g>, -Wextra         one / all of the warnings the standards only suggest, off by default: keyword-region,\n"
+      "                         undef, predefined-macro, input-contribution, primitive-shadow, truncation\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
       "information:\n"
@@ -187,6 +189,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a == "-Wextra") o.diag.enabledGroups.insert(o.diag.enabledGroups.end(), std::begin(kQuietGroups), std::end(kQuietGroups));
     else if (a == "--strict-lrm") o.diag.errorGroups.insert(o.diag.errorGroups.end(), std::begin(kLrmRuleGroups), std::end(kLrmRuleGroups));
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
@@ -195,6 +198,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       if (isError) o.diag.errorGroups.push_back(group);
       else std::erase(o.diag.errorGroups, group);   // after --strict-lrm: a warning again
       if (isNo) o.diag.disabledGroups.push_back(group);
+      else if (!isError) std::erase(o.diag.disabledGroups, group), o.diag.enabledGroups.push_back(group);
     } else if (value("-x", "--language", v)) {
       if (!languageFromName(v, o.language)) return std::unexpected("unknown language `" + v + "` (expected verilog, verilog-a or verilog-ams)");
       o.languageSet = true;

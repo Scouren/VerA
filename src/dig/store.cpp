@@ -289,6 +289,7 @@ Value Kernel::callFunction(uint32_t rid, uint32_t argList, uint32_t node) {
       if (o.kind != ObjKind::Real)
         for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
     }
+    if (vpiOn && !th.frames.empty()) f->caller = th.frames.back();
     th.frames.push_back(std::move(f));
   }
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;

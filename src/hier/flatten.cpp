@@ -46,19 +46,17 @@ class Flattener {
 
   bool run(TokenStream& out, std::vector<TokenPatch>& patches);
 
-  // The nets of module instance `scope` and of its generate blocks, for the VPI.
+  bool inFlat(uint32_t scope) const { return mine(d.scopes[scope].path); }
+  // Which scope each analog block of the flat module is of, by its first token (for the VPI).
+  std::vector<std::pair<uint32_t, uint32_t>> origins;
+  // The nets of module instance or generate block `scope`, for the VPI.
   void recordNets(uint32_t scope, FlatInstance& fi) const {
-    const std::string& own = d.scopes[scope].path;
-    std::vector<uint32_t> scopes{scope};
-    for (size_t i = 0; i < scopes.size(); ++i) {
-      const elab::Scope& sc = d.scopes[scopes[i]];
-      for (uint32_t ch : sc.children)
-        if (d.scopes[ch].kind == elab::ScopeKind::GenBlock) scopes.push_back(ch);
-      for (uint32_t obj : objectsOf_.of(scopes[i])) {
+    {
+      for (uint32_t obj : objectsOf_.of(scope)) {
         const elab::Decl& o = d.objects[obj];
         if (o.kind != elab::ObjKind::Net) continue;
         FlatInstance::Net n;
-        n.name = (sc.path.size() > own.size() ? sc.path.substr(own.size() + 1) + "." : "") + std::string(c.strings.str(o.name));
+        n.name = std::string(c.strings.str(o.name));
         n.vector = o.hasRange;
         n.implicit = o.implicit;
         if (o.hasRange) {
@@ -162,22 +160,46 @@ class Flattener {
   }
   static uint64_t keyOf(std::pair<Symbol, Symbol> p) { return (uint64_t(p.first.v) << 32) | p.second.v; }
   uint64_t pairKey(Symbol a, Symbol b) const { return keyOf(pairOf(a, b)); }
+  std::vector<std::pair<Symbol, uint32_t>> groundsBelow_;   // those a scope below the top declares ground (LRM 3.6.4), and where
   void readGroundNets() {
+    groundNets_.clear();
+    groundsBelow_.clear();
     if (!std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::KwGround)) return;
-    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
-      if (d.scopes[s].kind != elab::ScopeKind::Module) continue;
-      for (uint32_t item : ModuleView{ast, NodeId(d.scopes[s].defNode)}.children()) {
-        uint32_t node = el.unwrap(item);
-        if (ast.kind(NodeId(node)) != NodeKind::NetDecl || ts.kind(ast.mainToken(NodeId(node))) != TK::KwGround) continue;
+    auto read = [&](uint32_t s) {
+      auto item = [&](auto&& self, uint32_t written) -> void {
+        const uint32_t node = el.unwrap(written);
+        const NodeKind k = ast.kind(NodeId(node));
+        if (k == NodeKind::GenerateRegion) {
+          for (uint32_t ch : ast.list(NodeId(node))) self(self, ch);
+          return;
+        }
+        if (k != NodeKind::NetDecl || ts.kind(ast.mainToken(NodeId(node))) != TK::KwGround) return;
         for (uint32_t ch : ast.list(NodeId(node))) {
           if (ast.kind(NodeId(ch)) != NodeKind::Ident) continue;
-          elab::Entity e = d.member(s, el.tokSym(ast.mainToken(NodeId(ch))));
+          const uint32_t tok = ast.mainToken(NodeId(ch));
+          elab::Entity e = d.member(s, el.tokSym(tok));
           if (e.kind != elab::Entity::Object) continue;
-          Alias t = netTarget(e.id);
-          groundNets_.insert(bitSym(t).v);
+          auto add = [&](const Alias& t) {
+            const Symbol flat = bitSym(t);
+            if (groundNets_.insert(flat.v).second && s != top_) groundsBelow_.emplace_back(flat, tok);
+          };
+          const elab::Decl& o = d.objects[e.id];
+          if (!o.hasRange) add(netTarget(e.id));
+          else
+            for (int64_t b = o.range.left;; b += o.range.left >= o.range.right ? -1 : 1) {
+              add(elemTarget(e.id, b));
+              if (b == o.range.right) break;
+            }
         }
-      }
-    }
+      };
+      const NodeId def(d.scopes[s].defNode);
+      if (const NodeKind k = ast.kind(def); k == NodeKind::Module || k == NodeKind::GenBlock)
+        for (uint32_t it : ast.list(def)) item(item, it);
+      else item(item, def.v);
+    };
+    read(top_);
+    for (uint32_t s = 0; s < d.scopes.size(); ++s)
+      if (const elab::ScopeKind k = d.scopes[s].kind; s != top_ && d.scopes[s].defNode && (k == elab::ScopeKind::Module || k == elab::ScopeKind::GenBlock) && mine(d.scopes[s].path)) read(s);
   }
   void isolateBranches();
   std::unordered_map<uint32_t, uint32_t> accessOf_;   // nature Symbol -> access function Symbol
@@ -2286,7 +2308,6 @@ void Flattener::isolateBranches() {
   auto add = [](std::vector<uint32_t>& to, uint32_t owner) {
     if (!std::ranges::contains(to, owner)) to.push_back(owner);
   };
-  groundNets_.clear();
   readGroundNets();   // flat names: top_ is the top being flattened
   for (Access& acc : accesses_)
     if (acc.hierProbe) acc.owner = writerContributes_.count({acc.writer, pairKey(acc.a, acc.b)}) ? acc.writer : acc.target;
@@ -3202,6 +3223,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
     default:   // behaviour: analog blocks, processes, and what sema reports
       if (pass == Pass::Behaviour) {
         inAnalog_ = ast.kind(n) == NodeKind::AnalogBlock;
+        if (inAnalog_) origins.emplace_back(out_->size(), scope);
         copyNode(node, scope, itemStart(node), itemEnd(node));
         inAnalog_ = false;
       }
@@ -3230,6 +3252,7 @@ void Flattener::walkParamset(uint32_t scope, Pass pass) {
   auto leadsTo = psModuleOf_.find(scope);
   psModule_ = leadsTo != psModuleOf_.end() ? leadsTo->second : kNone32;
   uint32_t loc = ast.mainToken(p);
+  origins.emplace_back(out_->size(), psModule_ != kNone32 ? psModule_ : scope);
   push(TK::KwAnalog, loc);
   push(TK::KwBegin, loc);
   inAnalog_ = true;
@@ -3396,6 +3419,20 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
         else name("electrical", iso.loc);
         name(iso.net, iso.loc);
         push(TK::Semi, iso.loc);
+      }
+      for (auto [net, loc] : groundsBelow_) {
+        push(TK::KwGround, loc);
+        if (auto bit = bits_.find(net.v); bit == bits_.end() || bit->second.index == kWhole) {
+          name(net, loc);
+        } else {   // one bit of a vector: the declaration names a vector of that bit alone
+          FlatBus one;
+          one.module = d.scopes[top].moduleName;
+          one.name = c.strings.intern("ground(" + std::string(c.strings.str(net)) + ")");
+          one.bits.push_back({bit->second.net, true, bit->second.index});
+          name(one.name, loc);
+          c.flatBuses.push_back(std::move(one));
+        }
+        push(TK::Semi, loc);
       }
     }
     quietDiags_ = true;
@@ -3573,9 +3610,10 @@ std::unordered_set<uint32_t> designTops(const Compilation& c) {
   auto text = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
   std::unordered_set<std::string> used;
   if (ast.mayHave(NodeKind::Instance) || ast.mayHave(NodeKind::Paramset))
-    for (uint32_t i = 1; i < ast.size(); ++i)
+    for (uint32_t i = 1; i < ast.size(); ++i) {
       if (ast.kind(NodeId(i)) == NodeKind::Instance) used.insert(text(ast.mainToken(NodeId(i))));
       else if (ast.kind(NodeId(i)) == NodeKind::Paramset && !ast.list(NodeId(i)).empty()) used.insert(text(ast.mainToken(NodeId(ast.list(NodeId(i))[0]))));   // the module a paramset leads to is a device of a library, no top
+    }
   std::unordered_set<uint32_t> tops;
   for (uint32_t child : ast.list(NodeId(0))) {
     NodeId n(child);
@@ -3872,24 +3910,32 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
   std::unordered_map<uint32_t, uint32_t> index;   // scope -> flatInstances index
   for (uint32_t i = 0; i < d.scopes.size(); ++i) {
     const elab::Scope& sc = d.scopes[i];
-    if (sc.kind != elab::ScopeKind::Module || !sc.defNode || c.ast.kind(NodeId(sc.defNode)) != NodeKind::Module) continue;
+    const bool generate = sc.kind == elab::ScopeKind::GenBlock;
+    if (!sc.defNode || (!generate && (sc.kind != elab::ScopeKind::Module || c.ast.kind(NodeId(sc.defNode)) != NodeKind::Module))) continue;
     FlatInstance fi;
     fi.path = sc.path;
-    fi.module = std::string(c.strings.str(sc.moduleName));
+    fi.node = sc.defNode;
+    fi.inFlat = f.inFlat(i);
+    if (generate) {
+      fi.generate = true, fi.unnamed = sc.unnamedGen;
+      if (sc.genvarName.valid()) fi.genvar = std::string(c.strings.str(sc.genvarName)), fi.genvarValue = sc.genvarValue;
+    } else {
+      fi.module = std::string(c.strings.str(sc.moduleName));
+    }
     for (uint32_t up = sc.parent; up != kNone32; up = d.scopes[up].parent)
       if (auto it = index.find(up); it != index.end()) {
         fi.parent = it->second;
         break;
       }
-    SourceLoc b = c.sm.spelling(c.tokens.loc(c.ast.firstToken(NodeId(sc.defNode)))), e = c.sm.spelling(c.tokens.loc(c.ast.lastToken(NodeId(sc.defNode))));
-    fi.file = c.sm.fileOf(b).v;
-    fi.begin = c.sm.offsetOf(b);
-    fi.end = c.sm.offsetOf(e);
+    fi.file = c.sm.fileOf(c.sm.spelling(c.tokens.loc(c.ast.firstToken(NodeId(sc.defNode))))).v;
     fi.line = c.sm.lineCol(c.tokens.loc(sc.instNode ? c.ast.firstToken(NodeId(sc.instNode)) : c.ast.firstToken(NodeId(sc.defNode)))).line;
     f.recordNets(i, fi);
     index[i] = static_cast<uint32_t>(c.flatInstances.size());
     c.flatInstances.push_back(std::move(fi));
   }
+  c.flatOrigins.clear();
+  for (auto [token, scope] : f.origins)
+    if (auto it = index.find(scope); it != index.end()) c.flatOrigins.emplace_back(token, it->second);
 }
 }  // namespace
 

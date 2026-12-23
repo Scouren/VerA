@@ -73,12 +73,10 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 
 ## Open
 
-* VPI: `vpiFrame` (26.6.20), delay terminals and devices (26.6.21); `vpi_get_delays` with `mtm_flag` gives the
-  delay in use three times (min and max are in the expressions of `vpiDelay`); the callbacks of save and restart
-  never happen, there being neither.
-* `$save`, `$incsave`, `$restart` and the interactive tasks (`$input`, `$key`, `$nokey`) have no effect: see C.
-* A trireg net driven through a switch with an unknown control shows the driver's range in `%v`, without
-  the charge that may remain. Its value (x) is right.
+* VPI: delay terminals and devices (26.6.21). The diagram names `vpiDelayTerm` and `vpiDelayDevice`, but nothing in the
+  standard says which nets have one or when it is made; vamsc gives the delays with `vpi_get_delays` and `vpiDelay`.
+* `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
+  never happen. What it would cost: `docs/notes/conf-rest.md`. `$input`, `$key`, `$nokey` have no effect: see C.
 
 Left to the simulator by the standard, and what vamsc does:
 
@@ -88,6 +86,21 @@ Left to the simulator by the standard, and what vamsc does:
 * `` `timescale `` may stand inside a module; it holds from the next module on (19.8 does not say where it may stand).
 * A vector on an input terminal of a primitive: its lowest bit, with a warning. `$finish(7)` counts as 1, with a warning.
 * An open `` `begin_keywords `` holds to the end of the compilation; 19.11 also says each "must be paired", but
-  gives the open one a meaning across files, and LRM 10.6 does too. No diagnostic.
+  gives the open one a meaning across files, and LRM 10.6 does too. A warning if asked for (below).
 * `$countdrivers` counts the drivers at 0, 1 or x; it answers 1 when there are two or more of them.
 * `$reset` with stop_value 0 would enter interactive mode: a batch run ends there and says so.
+
+Warnings a standard suggests without demanding them are groups that are off by default (`-W<group>`, or `-Wextra` for all):
+`keyword-region` (19.11), `truncation` (5.6), `undef` (19.3.2); for Verilog-AMS `predefined-macro` (10.4), `input-contribution`
+(a contribution to an input port) and `primitive-shadow` (Annex E). The LRM's suggestion for equal points of a table (9.21) is
+not among them: the points are known only when the table is read, in a run.
+
+## Third pass (branch conf-rest)
+
+* **26.6.20** `vpiFrame` (`tests/vpi/frames`): the activations of automatic tasks and functions, their variables one by one, `vpiParent`,
+  `vpiActive`, `vpiValid`; a handle keeps its activation until it is freed.
+* **27.8, 27.29** `mtm_flag` (`tests/vpi/mtm`): minimum and maximum as `min:typ:max` has them or as an application put them; they
+  were the delay in use, three times.
+* **7.13, 4.6.3** `%v` of a trireg net behind a switch with an unknown control shows the charge that may remain
+  (`tests/run/ieee1364_trireg_unknown.v`).
+* Integers of an analog block over 64 bits: concatenations up to 64 bits work, more is refused unless an integer takes it.

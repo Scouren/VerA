@@ -149,14 +149,17 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
     LogicVec nv = LogicVec::filled(o.width, Bit::Z);
     std::vector<uint8_t> packed(o.width);
     const LogicVec& old = objVal(v.obj, v.elem);
+    const uint64_t key = (uint64_t(v.obj) << 32) | v.elem;
+    const auto before = netStrength.find(key);
     for (uint32_t i = 0; i < o.width && i < v.val.size(); ++i) {
       sim::SRange r = v.val[i];
+      if (o.net == NetType::Trireg)
+        r = sim::withCharge(r, before != netStrength.end() && i < before->second.size() ? sim::unpackRange(before->second[i]) : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength), o.chargeStrength);
       if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }
     if (!objOverrides.empty()) applyNetForces(v.obj, v.elem, nv);
-    uint64_t key = (uint64_t(v.obj) << 32) | v.elem;
     auto it = netStrength.find(key);
     bool strengthOnly = it == netStrength.end() || it->second != packed;
     netStrength[key] = std::move(packed);

@@ -5932,7 +5932,7 @@ class Analyzer {
         continue;
       }
       if (!plainName(cn)) continue;
-      if (!named && !scope_.find(sym(ast_.mainToken(cn)))) groundsAhead_.push_back(cn);   // declared further down, or not at all
+      if (!named && !scope_.find(sym(ast_.mainToken(cn))) && findBus(sym(ast_.mainToken(cn)).v) == buses_.end()) groundsAhead_.push_back(cn);   // declared further down, or not at all
       if (range && d && !scope_.find(sym(ast_.mainToken(cn))))   // `ground electrical [1:0] g;` declares the vector too
         if (uint32_t net = netForDecl(cn, "net"); net != kNone32) {
           const Symbol nm = sym(ast_.mainToken(cn));

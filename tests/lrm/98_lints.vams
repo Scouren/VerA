@@ -1,0 +1,65 @@
+//@ check: cases
+// The warnings the standards suggest without demanding them: groups that are off by default (kQuietGroups).
+`include "disciplines.vams"
+
+//= lint_keywords reject VA0112 -Werror=keyword-region
+`begin_keywords "1364-1995"
+module m; endmodule
+
+//= lint_keywords_closed compile -Werror=keyword-region
+`begin_keywords "1364-1995"
+module m; endmodule
+`end_keywords
+
+//= lint_off compile -Werror
+// None of them says a word unless asked.
+`undef NEVER
+`undef __VAMS_ENABLE__
+`begin_keywords "1364-1995"
+module resistor(p, n); input p; inout n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_undef reject VA0113 -Werror=undef
+`undef NEVER
+module m; endmodule
+
+//= lint_undef_known compile -Werror=undef
+`define KNOWN 1
+`undef KNOWN
+module m; endmodule
+
+//= lint_predefined reject VA0114 -Werror=predefined-macro
+`undef __VAMS_ENABLE__
+module m; endmodule
+
+//= lint_predefined_verilog reject VA0113 -x verilog -Werror=undef
+`undef __VAMS_ENABLE__
+module m; endmodule
+
+//= lint_input reject VA0642 -Werror=input-contribution
+module r(p, n); input p; inout n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_input_branch reject VA0642 -Werror=input-contribution
+module r(p, n); input [1:0] p; inout n; electrical [1:0] p; electrical n; branch (n, p[1]) b; analog I(b) <+ V(b); endmodule
+
+//= lint_input_read compile -Werror=input-contribution
+module r(p, n); input p; output n; electrical p, n; analog V(n) <+ V(p); endmodule
+
+//= lint_shadow reject VA0643 -Werror=primitive-shadow
+module resistor(p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_truncation reject VA0819 -x verilog -Werror=truncation
+module m; reg [3:0] a; reg [7:0] b; initial begin b = 200; a = b; end endmodule
+
+//= lint_truncation_assign reject VA0819 -x verilog -Werror=truncation
+module m; wire [3:0] a; reg [7:0] b; assign a = b; endmodule
+
+//= lint_truncation_constant reject VA0819 -x verilog -Werror=truncation
+module m; reg [2:0] a; initial a = 9; endmodule
+
+//= lint_truncation_none compile -x verilog -Werror=truncation
+// A carry, constants that fit, a wider target and a comparison lose nothing.
+module m; reg [3:0] a; reg [7:0] b; reg signed [3:0] s; reg c; initial begin a = a + 1; b = a; a = 15; s = -1; s = -8; c = a == b; a = c ? 3 : 4; a = b[3:0]; end endmodule
+
+//= lint_all reject VA0113 -Wextra -Werror
+`undef NEVER
+module m; endmodule

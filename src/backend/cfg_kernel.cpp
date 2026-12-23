@@ -262,8 +262,20 @@ struct CardOnly {
   const AmirModule& m;
   std::vector<int8_t> memo;   // -1 unknown, 0 no, 1 yes
   std::shared_ptr<ControlDeps> on;   // made for the first phi
-  explicit CardOnly(const AmirModule& module) : m(module), memo(module.body.insts.size(), -1) {}
+  bool atInitialStep;                    // of an evaluation in which initial_step is true
+  std::shared_ptr<CardOnly> initial;     // that view, for settled()
+  std::vector<uint32_t> storedOnce;      // per memory variable: the value of its only store, or kNone32
+  explicit CardOnly(const AmirModule& module, bool initialStep = false) : m(module), memo(module.body.insts.size(), -1), atInitialStep(initialStep) {}
   bool phi(uint32_t i, const ir::Inst& in);
+  bool runs(uint32_t block);             // the card alone decides whether this block runs
+  // A variable the card determines at the initial step and nothing assigns later (`@(initial_step)
+  // mode = ...;`, how BSIM4 sets itself up): the phi behind the event block, whose value is
+  // also what the evaluation leaves in the variable.
+  bool settled(uint32_t i, const ir::Inst& in);
+  bool isInitialStep(uint32_t v) const {
+    const ir::Inst& in = m.body.insts[v];
+    return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32;
+  }
   bool operator()(uint32_t i) {
     if (i == kNone32 || i >= memo.size()) return false;
     if (memo[i] >= 0) return memo[i] != 0;
@@ -300,6 +312,7 @@ struct CardOnly {
       case AOp::Select: ok = (*this)(in.a) && (*this)(in.b) && (*this)(in.c); break;
       case AOp::Call: ok = (*this)(in.b) && (in.c == kNone32 || (*this)(in.c)); break;
       case AOp::Arg: ok = in.a == kNone32 || (*this)(in.a); break;
+      case AOp::CallOp: ok = atInitialStep && isInitialStep(i); break;
       case AOp::CallN: {
         Builtin b = static_cast<Builtin>(in.a);
         if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt && b != Builtin::Temperature) break;
@@ -403,7 +416,9 @@ struct CfgDeps {
   // contributions to branches without a flow unknown is no unknown: its quantity is a
   // charge of the nets it is contributed to (value = R + sum of k_s * ddt(x_s), each k_s
   // decided by the card), as the planned kernels do it. The other sites keep an implicit
-  // unknown.
+  // unknown, also one whose contribution depends on the bias (`if (Vds > 0) I(d) <+ ddt_q; else
+  // I(s) <+ ddt_q;`, EKV 2.6): the derivative is that of the operand, wherever it was contributed at
+  // the last point.
   std::vector<uint8_t> folded;         // per state slot
   std::vector<uint8_t> lin;            // per instruction: carries folded ddt values linearly
   std::vector<Set> qdep;               // per instruction: what its charge depends on
@@ -417,6 +432,13 @@ struct CfgDeps {
     if (!nodes) return;
     std::vector<uint8_t> bad(m.numStates, 0);
     CardOnly cardOnly(m);
+    std::vector<int8_t> decided(m.body.blocks.size(), -1);   // per block: the card alone decides whether it runs
+    auto cardRuns = [&](uint32_t inst) {
+      const auto blk = std::ranges::upper_bound(m.body.blocks, inst, {}, &ir::Block::first) - 1;
+      int8_t& known = decided[static_cast<size_t>(blk - m.body.blocks.begin())];
+      if (known < 0) known = cardOnly.runs(static_cast<uint32_t>(blk - m.body.blocks.begin())) ? 1 : 0;
+      return known != 0;
+    };
     for (bool changed = true; changed;) {
       changed = false;
       std::vector<uint8_t> carries(n, 0);
@@ -460,19 +482,19 @@ struct CfgDeps {
           case AOp::Neg: ok = in.type == Type::Real && linear(in.a); break;
           case AOp::Mul: ok = in.type == Type::Real && ((has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b)) || (has(in.b) && lin[in.b] && !has(in.a) && cardOnly(in.a))); break;
           case AOp::Div: ok = in.type == Type::Real && has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b); break;
-          case AOp::Select: ok = !has(in.a) && linear(in.b) && linear(in.c); break;
+          case AOp::Select: ok = !has(in.a) && linear(in.b) && linear(in.c) && cardOnly(in.a); break;
           // A charge of the nets, or, where the branch's flow is an unknown, of its branch equation; not into a
           // branch whose flow a probe reads back from the contributions (it sees the current itself).
           case AOp::ContribFlow:
           case AOp::ContribPotential:
           case AOp::ContribIndirect: {
             bool reversed = false;
-            ok = lin[in.c] && (flowOf(in.a, in.b, &reversed) != kNone32 || (op == AOp::ContribFlow && probeOf(in.a, in.b, &reversed) == kNone32));
+            ok = lin[in.c] && cardRuns(i) && (flowOf(in.a, in.b, &reversed) != kNone32 || (op == AOp::ContribFlow && probeOf(in.a, in.b, &reversed) == kNone32));
             if (!ok) spoil(in.c);
             continue;
           }
           case AOp::ContribKeyed:
-            ok = lin[in.c] && (keyedFlow[in.a] != kNone32 || (in.b != 0 && probeOfKey(in.a) == kNone32));
+            ok = lin[in.c] && cardRuns(i) && (keyedFlow[in.a] != kNone32 || (in.b != 0 && probeOfKey(in.a) == kNone32));
             if (!ok) spoil(in.c);
             continue;
           default: break;
@@ -939,7 +961,49 @@ struct ControlDeps {
 };
 
 // A phi is the card's when its inputs are and every branch that decides between them.
+bool CardOnly::runs(uint32_t block) {
+  if (!on) on = std::make_shared<ControlDeps>(m.body);
+  for (uint32_t a : on->of(block)) {
+    const ir::Inst& br = m.body.insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+    if (static_cast<AOp>(br.op) == AOp::CondBr && !(*this)(br.a)) return false;
+  }
+  return true;
+}
+
+bool CardOnly::settled(uint32_t i, const ir::Inst& in) {
+  const auto& insts = m.body.insts;
+  if (atInitialStep || in.b >= insts.size() || static_cast<AOp>(insts[in.b].op) != AOp::Load || insts[in.b].b != kNone32) return false;
+  if (storedOnce.empty()) {
+    storedOnce.assign(m.memory.size(), kNone32);
+    std::vector<uint8_t> stores(m.memory.size(), 0);
+    for (const ir::Inst& s : insts)
+      if (static_cast<AOp>(s.op) == AOp::Store) storedOnce[s.a] = stores[s.a]++ == 0 && s.b == kNone32 ? s.c : kNone32;
+  }
+  if (storedOnce[insts[in.b].a] != i) return false;
+  if (!on) on = std::make_shared<ControlDeps>(m.body);
+  const auto blk = std::ranges::upper_bound(m.body.blocks, i, {}, &ir::Block::first) - 1;
+  const uint32_t self = static_cast<uint32_t>(blk - m.body.blocks.begin());
+  const std::vector<uint32_t> own = on->of(self);
+  bool event = false;
+  for (uint32_t p : blk->pred) {
+    if (p == kNone32) return false;
+    std::vector<uint32_t> deciding = on->of(p);
+    deciding.push_back(p);
+    for (uint32_t a : deciding) {
+      if (std::ranges::contains(own, a)) continue;
+      const ir::Inst& br = insts[m.body.blocks[a].first + m.body.blocks[a].count - 1];
+      if (static_cast<AOp>(br.op) != AOp::CondBr) continue;
+      if (!isInitialStep(br.a) || br.b == self) return false;
+      event = true;
+    }
+  }
+  if (!event) return false;
+  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on;
+  return (*initial)(in.a);
+}
+
 bool CardOnly::phi(uint32_t i, const ir::Inst& in) {
+  if (settled(i, in)) return true;
   if (!(*this)(in.a) || !(*this)(in.b)) return false;
   if (!on) on = std::make_shared<ControlDeps>(m.body);
   auto blk = std::ranges::upper_bound(m.body.blocks, i, {}, &ir::Block::first) - 1;
@@ -1193,19 +1257,10 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   }
   {
     CardOnly cardOnly(m);
-    std::optional<ControlDeps> on;   // only for a module with a branch flow
-    if (D.flows) on.emplace(m.body);
     std::vector<uint32_t> blockOf(m.body.insts.size(), 0);
     for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
       for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf[i] = k;
-    auto cardControlled = [&](uint32_t inst) {
-      for (uint32_t a : on->of(blockOf[inst])) {
-        const ir::Block& blk = m.body.blocks[a];
-        const ir::Inst& br = m.body.insts[blk.first + blk.count - 1];
-        if (static_cast<AOp>(br.op) == AOp::CondBr && !cardOnly(br.a)) return false;
-      }
-      return true;
-    };
+    auto cardControlled = [&](uint32_t inst) { return cardOnly.runs(blockOf[inst]); };
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       if (f.probeOnly) continue;
@@ -4091,13 +4146,12 @@ class CfgFn {
     }
   }
 
-  LLVMValueRef flowMode(uint32_t k) {   // whether it is a short; null: not asked for
-    if (!flowBuf_) return nullptr;
+  void flowMode(uint32_t k) {
+    if (!flowBuf_) return;
     const Sum& s = branch_[k];   // 4: a short, whatever the bias (vams_env.flow_mode)
     LLVMValueRef mode = load(s.mode);
     LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
     storeAt(select(isShort, c(4.0), mode), flowBuf_, k);
-    return isShort;
   }
   // A branch without an unknown for its flow (directBranches): what was contributed flows from pos to neg; a short: nothing.
   void stampBranch(uint32_t k, uint32_t pos, uint32_t neg) {
@@ -4161,7 +4215,8 @@ class CfgFn {
         addJacobian(node, row, one, side == 1);
       }
       const Sum& s = branch_[k];
-      LLVMValueRef mode = load(s.mode), contributed = load(s.value), isShort = flowMode(k);
+      LLVMValueRef mode = load(s.mode), contributed = load(s.value);
+      flowMode(k);
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
       if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
       LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
@@ -4175,7 +4230,8 @@ class CfgFn {
       // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
       // model without self-heating) stays an equation, which is empty when the circuit ties both to
       // the same node. With 1 pOhm the matrix is regular then, too.
-      if (isShort && x.opt.emit == EmitKind::Osdi) {
+      if (s.live && x.opt.emit == EmitKind::Osdi) {
+        LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
         LLVMValueRef ohms = select(isShort, c(1e-12), zero);
         add(at(RES, row), fmul(ohms, flow), true);
         addJacobian(row, row, ohms, true);

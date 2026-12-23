@@ -473,7 +473,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
     });
     if (o.emit == EmitKind::Osdi)   // in order: the names are interned
-      for (AmirModule& m : c.amir.modules) noiseNets(m, [&](std::string_view s) { return c.strings.intern(s); });
+      for (AmirModule& m : c.amir.modules) osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); });
   }
   if (wants(Stage::Opt)) {
     StageTimer t(c, Stage::Opt);

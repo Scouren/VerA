@@ -52,11 +52,11 @@ NG = "ngspice-47/"
 DDLT = " DDLTSLP=10 DDLTICT=0"
 MODELS = [
     Model("asmhemt", T + "ASMHEMT/asmhemt.va", "mos", vdd=5.0, ro=False),
-    Model("bsim3", T + "BSIM3/bsim3.va", "mos", set="l=0.18u w=2u version=3.3", pset="type=-1", vdd=1.8,
+    Model("bsim3", T + "BSIM3/bsim3.va", "mos", set="l=0.18u w=2u", pset="type=-1", vdd=1.8,
           cards=[(NG + "tests/bsim3/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim3/pmos/parameters/pmosParameters", "")]),
     Model("bsim4", T + "BSIM4/bsim4.va", "mos", set="type=1 l=0.1u w=1u", pset="type=-1",
           cards=[(NG + "tests/bsim4/nmos/parameters/nmosParameters", ""), (NG + "tests/bsim4/pmos/parameters/pmosParameters", "")]),
-    Model("bsim6", T + "BSIM6/bsim6.va", "mos", connect=4, inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
+    Model("bsim6", T + "BSIM6/bsim6.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("bsimbulk", T + "BSIMBULK/bsimbulk.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1",
           cards=[(NG + "examples/osdi/bsimbulk/Modelcards/model.l", "nch"), (NG + "examples/osdi/bsimbulk/Modelcards/model.l", "pch")]),
     Model("bsimcmg", T + "BSIMCMG/bsimcmg.va", "mos", inst="l=30n tfin=15n nfin=10", set="type=1", pset="type=0", vdd=1.0,
@@ -66,9 +66,9 @@ MODELS = [
     Model("ekv", T + "EKV/ekv.va", "mos", set="type=1 l=0.5u w=5u", pset="type=-1", vdd=1.8),
     Model("ekv_longchannel", T + "EKV_LONGCHANNEL/ekv_longchannel.va", "mos", ro=False),
     Model("hisim2", T + "HiSIM2/hisim2.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
-    Model("hisimhv", T + "HiSIMHV/hisimhv.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
-    Model("hisimhv_n4", T + "HiSIMHV/hisimhv_n4.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
-    Model("hisimhv_n5", T + "HiSIMHV/hisimhv_n5.va", "mos", inst="l=1u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
+    Model("hisimhv", T + "HiSIMHV/hisimhv.va", "mos", inst="l=2u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
+    Model("hisimhv_n4", T + "HiSIMHV/hisimhv_n4.va", "mos", inst="l=2u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
+    Model("hisimhv_n5", T + "HiSIMHV/hisimhv_n5.va", "mos", inst="l=2u w=10u", set="type=1" + DDLT, pset="type=-1", vdd=5.0),
     Model("hisimsotb", T + "HiSIMSOTB/hisimsotb.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1", vdd=1.0),
     Model("mvsg_cmc", T + "MVSG_CMC/mvsg_cmc.va", "mos", vdd=5.0, ro=False),
     Model("psp102", T + "PSP102/psp102.va", "mos", set="type=1 l=0.1u w=1u", pset="type=-1"),
@@ -80,9 +80,9 @@ MODELS = [
     Model("psp103t", T + "PSP103/psp103t.va", "mos", inst="l=0.1u w=1u", set="type=1", pset="type=-1"),
     Model("psp103_nqs", T + "PSP103/psp103_nqs.va", "mos", inst="l=0.1u w=1u", set="type=1 swnqs=5", pset="type=-1"),
     Model("juncap200", T + "PSP103/juncap200.va", "diode", span=0.9),
-    Model("diode", T + "DIODE/diode.va", "diode", connect=2, set="is=1e-14 rs=5 cj0=1p", span=0.45),
+    Model("diode", T + "DIODE/diode.va", "diode", set="is=1e-14 rs=5 cj0=1p", span=0.45),
     Model("diode_cmc", T + "DIODE_CMC/diode_cmc.va", "diode", span=0.5),
-    Model("hicuml2", T + "HICUML2/hicuml2.va", "bjt", connect=4, span=0.9, vdd=1.5,
+    Model("hicuml2", T + "HICUML2/hicuml2.va", "bjt", span=0.9, vdd=1.5,
           cards=[(NG + "tests/hicum2/npn/parameters/npnParameters", "")]),
     Model("bjt505", T + "MEXTRAM/bjt505.va", "bjt", span=0.9, vdd=1.5),
     Model("bjtd505", T + "MEXTRAM/bjtd505.va", "bjt", nodes=3, span=0.9, vdd=1.5),
@@ -348,6 +348,9 @@ def main():
                 f.write(log)
             parts = re.findall(r"^([IYTNLOP]) compared (\d+) differ (\d+) worst (\S+)$", log, re.M)
             row["devices"] = " ".join("%s:%s/%s" % (k, d, w) for k, n, d, w in parts) if parts else "exit %s" % status
+            wrong = re.findall(r"^wrong Jacobian (\d+) (\d+)$", log, re.M)
+            if wrong and wrong[0] != ("0", "0"):
+                row["devices"] += " wrong Jacobian %s:%s" % wrong[0]
             row["points"] = (re.findall(r"^points (\d+)", log, re.M) or ["0"])[0]
             failed += status != 0
         if "ngspice" in stages and have and os.path.exists(ngspice) and m.kind != "other":

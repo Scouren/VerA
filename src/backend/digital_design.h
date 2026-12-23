@@ -317,6 +317,7 @@ struct Shape {
   void netOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     ref(o, elem);
     u64(static_cast<uint64_t>(lo)), u32(w);
+    if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;   // beyond its ends: the emitters take bits of the whole
     for (uint32_t u : d.drivers[o]) {
       if (!drives(u, o, elem, lo, w)) continue;
       auto [it, isNew] = unitN.try_emplace(u, static_cast<uint32_t>(unitN.size()));

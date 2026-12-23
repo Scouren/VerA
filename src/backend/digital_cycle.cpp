@@ -1953,6 +1953,8 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   }
 }
 
+constexpr size_t kCompact = 900;   // expressions of a component that is not worth a program of its own (`dig-soc` has 726, `rv32` 1001)
+
 LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name) {
   if (v.empty()) return LLVMConstNull(x.ptr);
   std::vector<LLVMValueRef> e;
@@ -2084,7 +2086,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
     };
     for (std::vector<Shape*>& lanes : alike) {
-      if (mayFlow && lanes.size() == 1 && asFlow(lanes[0], ownClocks)) continue;
+      if (tell && lanes.size() == 1) std::fprintf(stderr, "vamsc digital: a component of %zu expressions\n", lanes[0]->exprN.size());
+      // A small one fits in the processor's registers: the lanes' code, with one lane, keeps them there.
+      const bool compact = lanes.size() == 1 && !ownClocks && !onlyFlow && lanes[0]->exprN.size() < kCompact;
+      if (mayFlow && lanes.size() == 1 && !compact && asFlow(lanes[0], ownClocks)) continue;
       if (again && ownClocks) continue;
       kinds.push_back(lanes);
       emitters.push_back(std::make_unique<Emitter>(x, d, kinds.back(), uniforms));
@@ -2095,7 +2100,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         LLVMDeleteFunction(emitters.back()->making);
         kinds.pop_back(), emitters.pop_back(), flows.pop_back();
         if (tell) std::fprintf(stderr, "vamsc digital: no lanes for %zu components: %s\n", lanes.size(), r.why.c_str());
-        if (!mayFlow || lanes.size() == 1) {
+        if (!mayFlow || (lanes.size() == 1 && !compact)) {
           for (const Shape* s : lanes)
             for (auto& [process, g] : s->procs) drop(process, r.why);
           continue;

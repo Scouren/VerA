@@ -16,13 +16,18 @@ import sys
 import tempfile
 
 DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "soc:1",
-           "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16"]
+           "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16",
+           "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
 
 
 def count(build, tmp, design, cycles):
     v, exe = os.path.join(tmp, "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
-        subprocess.run([build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"], check=True, stdout=f)
+        if design.removeprefix("obs-").startswith(("rv32", "mix")):
+            source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
+        else:
+            source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
+        subprocess.run(source, check=True, stdout=f)
     subprocess.run([build + "/vamsc", "-w", "--emit=exe", "--target-cpu=x86-64-v3", "-o", exe, v], check=True, capture_output=True)
     env = {k: x for k, x in os.environ.items() if not k.startswith("VAMSC_DIG_")}
     r = subprocess.run(["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null", exe], check=True, capture_output=True, text=True, env=env)

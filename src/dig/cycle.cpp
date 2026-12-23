@@ -137,7 +137,11 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
 // only if none has an x or z bit. (An `always @*` that has never run, because nothing it reads
 // has changed since it began to wait, does not show the value its text would give.)
 bool Kernel::enterCycles(uint32_t i) {
-  if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued || !loadExternal(i, true, false)) return false;
+  if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued) return false;
+  // A write of one of their variables that is still to come would make it leave at once, and what its
+  // groups write too late: after that write, not beside it.
+  if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return false;
+  if (!loadExternal(i, true, false)) return false;
   const vd_component& c = program->components[i];
   CycleRun::Component& x = cycle.comps[i];
   x.unknown = c.flow;
@@ -351,7 +355,10 @@ void Kernel::runPendingInCells(uint32_t i) {
           if (cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
   restore();
-  if (cycle.netLater) sweepAll();
+  if (!cycle.netLater) return;
+  sweepAll();
+  for (uint32_t o = 0; o < objects.size(); ++o)   // a clock that a change still to be told of moved: the sweeps here were silent
+    if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 && planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0))) notify(o, 0, 0);
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.
@@ -483,7 +490,10 @@ void Kernel::cycleEvent() {
   c.queued = false;
   bool any = false;
   for (const CycleRun::Component& x : c.comps) any = any || x.pending;
-  if (!any) return;
+  if (!any) {   // they left meanwhile
+    if (std::exchange(c.netLater, false) && c.active) loadNets();
+    return;
+  }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
   const bool watched = !sched.idleNow();
   const bool whole = program->numMembers == plan.members.size();   // no process of a group runs beside the kernels

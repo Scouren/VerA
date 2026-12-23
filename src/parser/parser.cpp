@@ -156,7 +156,7 @@ void Parser::runItems(uint32_t begin, uint32_t end) {
   ast_.nodes.clear();
   ast_.extra.clear();
   ast_.sideAttributes.clear();
-  ast_.nodes.reserve((end - begin) / 2 + 8);   // empirically about one node per two tokens
+  ast_.nodes.reserve((end - begin) / 4 * 3 + 8);   // compact models have 0.65 to 0.72 nodes per token
   ast_.extra.reserve((end - begin) / 4 + 8);
   ast_.nodes.push(NodeKind::Root, 0u, 0u, 0u);
   pos_ = begin;

@@ -17,7 +17,7 @@
 #include <optional>
 
 #include "vams/sim/context.h"
-#include "vams/sim/dense_solve.h"
+#include "vams/sim/linear_solve.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/small_signal.h"
 
@@ -176,7 +176,7 @@ struct Mixed {
     p.iteration = pi.iteration;
     device.eval(p, r);
   }
-  static double residualNorm(const DeviceResult& r, const std::vector<size_t>& rows) {
+  static double residualNorm(const DeviceResult& r, const std::vector<uint32_t>& rows) {
     double m = 0.0;
     for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
     return m;
@@ -195,9 +195,12 @@ struct Mixed {
     return false;
   }
 
+  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
+  std::vector<double> b;           // the Newton step
+  LinearSolver solver;
   bool newton(PointInfo& pi, DeviceResult& r) {
-    std::vector<size_t> freeIdx;
-    for (size_t i = 0; i < x.size(); ++i)
+    freeIdx.clear();
+    for (uint32_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
     if (!tb.solve || freeIdx.empty()) {
       pi.iteration = 1;
@@ -205,7 +208,9 @@ struct Mixed {
       out += r.debugText;
       return checkEval(r);
     }
-    const size_t n = freeIdx.size(), nU = x.size();
+    const size_t n = freeIdx.size();
+    solver.select(freeIdx, x.size());
+    MatrixScan jacobian;
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     constexpr double kGrowth = 1e6;
     std::vector<double> good = x;
@@ -219,7 +224,8 @@ struct Mixed {
       // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
       // is halved back towards that iterate. Past the halvings a finite one is taken.
       auto acceptable = [&] {
-        if (!finite(r.residual) || !finite(r.jacobian)) return false;
+        jacobian = scanMatrix(r.jacobian);
+        if (!finite(r.residual) || !jacobian.finite) return false;
         return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
       };
       bool ok = acceptable();
@@ -229,7 +235,7 @@ struct Mixed {
         if (!usable(r)) return false;
         ok = acceptable();
       }
-      if (!ok) ok = finite(r.residual) && finite(r.jacobian);
+      if (!ok) ok = finite(r.residual) && jacobian.finite;
       if (!ok) {
         if (!checkEval(r)) return false;
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
@@ -238,12 +244,9 @@ struct Mixed {
       }
       good = x;
       goodNorm = residualNorm(r, freeIdx);
-      std::vector<double> a(n * n), b(n);
-      for (size_t i = 0; i < n; ++i) {
-        b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
-        for (size_t j = 0; j < n; ++j) a[i * n + j] = r.jacobian[freeIdx[i] * nU + freeIdx[j]];
-      }
-      const Contradiction left = solveDense(a, b, n);
+      b.resize(n);
+      for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
+      const Contradiction left = solver.solve(r.jacobian, jacobian, b);
       bool converged = true;
       size_t worst = 0;
       double worstRatio = 0.0;

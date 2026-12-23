@@ -36,24 +36,24 @@
 //! Contents:
 //! - `pub const zRngRandNext = zRngNext`
 //! - `pub fn zRngCheck(previous: f64, rules: u4, a: f64, b: f64) f64`
-//! - `pub fn zRngNext(seed: i64) f64`
-//! - `pub fn zRngRand(seed: i64) f64`
-//! - `pub fn zRngIUniform(seed: i64, start: f64, end: f64) f64`
-//! - `pub fn zRngIUniformNext(seed: i64, start: f64, end: f64) f64`
-//! - `pub fn zRngUniform(seed: i64, start: f64, end: f64) f64`
-//! - `pub fn zRngUniformNext(seed: i64, start: f64, end: f64) f64`
-//! - `pub fn zRngNormal(seed: i64, mean: f64, sd: f64) f64`
-//! - `pub fn zRngNormalNext(seed: i64, mean: f64, sd: f64) f64`
-//! - `pub fn zRngExponential(seed: i64, mean: f64) f64`
-//! - `pub fn zRngExponentialNext(seed: i64, mean: f64) f64`
-//! - `pub fn zRngPoisson(seed: i64, mean: f64) f64`
-//! - `pub fn zRngPoissonNext(seed: i64, mean: f64) f64`
-//! - `pub fn zRngChiSquare(seed: i64, df: f64) f64`
-//! - `pub fn zRngChiSquareNext(seed: i64, df: f64) f64`
-//! - `pub fn zRngT(seed: i64, df: f64) f64`
-//! - `pub fn zRngTNext(seed: i64, df: f64) f64`
-//! - `pub fn zRngErlang(seed: i64, k_stage: f64, mean: f64) f64`
-//! - `pub fn zRngErlangNext(seed: i64, k_stage: f64, mean: f64) f64`
+//! - `pub fn zRngNext(seed0: i64) f64`
+//! - `pub fn zRngRand(seed0: i64) f64`
+//! - `pub fn zRngIUniform(seed0: i64, start: f64, end: f64) f64`
+//! - `pub fn zRngIUniformNext(seed0: i64, start: f64, end: f64) f64`
+//! - `pub fn zRngUniform(seed0: i64, start: f64, end: f64) f64`
+//! - `pub fn zRngUniformNext(seed0: i64, start: f64, end: f64) f64`
+//! - `pub fn zRngNormal(seed0: i64, mean: f64, sd: f64) f64`
+//! - `pub fn zRngNormalNext(seed0: i64, mean: f64, sd: f64) f64`
+//! - `pub fn zRngExponential(seed0: i64, mean: f64) f64`
+//! - `pub fn zRngExponentialNext(seed0: i64, mean: f64) f64`
+//! - `pub fn zRngPoisson(seed0: i64, mean: f64) f64`
+//! - `pub fn zRngPoissonNext(seed0: i64, mean: f64) f64`
+//! - `pub fn zRngChiSquare(seed0: i64, df: f64) f64`
+//! - `pub fn zRngChiSquareNext(seed0: i64, df: f64) f64`
+//! - `pub fn zRngT(seed0: i64, df: f64) f64`
+//! - `pub fn zRngTNext(seed0: i64, df: f64) f64`
+//! - `pub fn zRngErlang(seed0: i64, k_stage: f64, mean: f64) f64`
+//! - `pub fn zRngErlangNext(seed0: i64, k_stage: f64, mean: f64) f64`
 
 const zrstd = @import("std");
 
@@ -88,47 +88,47 @@ pub fn zRngCheck(previous: f64, rules: u4, a: f64, b: f64) f64 {
 /// `Instance` latch, advanced once per accepted point. The step has no fixed
 /// point on the 32-bit word (`69069·s + 1 = s (mod 2^32)` has no solution),
 /// so the latch always moves.
-pub fn zRngNext(seed: i64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngNext(seed0: i64) f64 {
+    var s = zRngS32(seed0);
     _ = zRngUniformCore(&s, 0.0, 1.0);
     return zRngSOut(s);
 }
 
 /// §9.13.1 `$random`/`$arandom`: "the random number returned is a 32-bit
 /// signed integer; it can be positive or negative".
-pub fn zRngRand(seed: i64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngRand(seed0: i64) f64 {
+    var s = zRngS32(seed0);
     return zRngRandCore(&s);
 }
 
 /// IEEE 1364 §17.9.2 `$dist_uniform(seed, start, end)`: an integer in the
 /// closed range [start, end]; `start >= end` gives `start`, as the listing
 /// does.
-pub fn zRngIUniform(seed: i64, start: f64, end: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngIUniform(seed0: i64, start: f64, end: f64) f64 {
+    var s = zRngS32(seed0);
     return zRngIUniformCore(&s, start, end);
 }
 
 /// The seed `zRngIUniform` leaves behind, for §9.13's inout write-back.
-pub fn zRngIUniformNext(seed: i64, start: f64, end: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngIUniformNext(seed0: i64, start: f64, end: f64) f64 {
+    var s = zRngS32(seed0);
     _ = zRngIUniformCore(&s, start, end);
     return zRngSOut(s);
 }
 
 /// §9.13.2 `$rdist_uniform`, Table 9-26's `uniform`, on real bounds.
 /// Exits with E0816 unless `start < end`.
-pub fn zRngUniform(seed: i64, start: f64, end: f64) f64 {
+pub fn zRngUniform(seed0: i64, start: f64, end: f64) f64 {
     if (!(start < end)) zRngDomain("random uniform start shall be smaller than end");
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngUniformCore(&s, start, end);
 }
 
 /// The seed `zRngUniform` leaves behind. Exits with E0816 unless
 /// `start < end`.
-pub fn zRngUniformNext(seed: i64, start: f64, end: f64) f64 {
+pub fn zRngUniformNext(seed0: i64, start: f64, end: f64) f64 {
     if (!(start < end)) zRngDomain("random uniform start shall be smaller than end");
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     _ = zRngUniformCore(&s, start, end);
     return zRngSOut(s);
 }
@@ -136,30 +136,30 @@ pub fn zRngUniformNext(seed: i64, start: f64, end: f64) f64 {
 /// §9.13.2 `$rdist_normal` / `$dist_normal`, Table 9-26's `normal`. The
 /// integer twin's `(r + 0.5)` rounding is lowering's `fi_cast`, §4.2.1.1's
 /// identical half-away-from-zero rule.
-pub fn zRngNormal(seed: i64, mean: f64, sd: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngNormal(seed0: i64, mean: f64, sd: f64) f64 {
+    var s = zRngS32(seed0);
     return zRngNormalCore(&s, mean, sd);
 }
 
 /// The seed `zRngNormal` leaves behind.
-pub fn zRngNormalNext(seed: i64, mean: f64, sd: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngNormalNext(seed0: i64, mean: f64, sd: f64) f64 {
+    var s = zRngS32(seed0);
     _ = zRngNormalCore(&s, mean, sd);
     return zRngSOut(s);
 }
 
 /// §9.13.2 `$rdist_exponential`, Table 9-26's `exponential`. Exits with
 /// E0816 unless `mean > 0`.
-pub fn zRngExponential(seed: i64, mean: f64) f64 {
+pub fn zRngExponential(seed0: i64, mean: f64) f64 {
     zRngPositive(mean);
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngExponentialCore(&s, mean);
 }
 
 /// The seed `zRngExponential` leaves behind. Exits with E0816 unless
 /// `mean > 0`.
-pub fn zRngExponentialNext(seed: i64, mean: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngExponentialNext(seed0: i64, mean: f64) f64 {
+    var s = zRngS32(seed0);
     zRngPositive(mean);
     _ = zRngExponentialCore(&s, mean);
     return zRngSOut(s);
@@ -167,15 +167,15 @@ pub fn zRngExponentialNext(seed: i64, mean: f64) f64 {
 
 /// §9.13.2 `$rdist_poisson`, Table 9-26's `poisson`. Exits with E0816 unless
 /// `mean > 0`.
-pub fn zRngPoisson(seed: i64, mean: f64) f64 {
+pub fn zRngPoisson(seed0: i64, mean: f64) f64 {
     zRngPositive(mean);
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngPoissonCore(&s, mean);
 }
 
 /// The seed `zRngPoisson` leaves behind. Exits with E0816 unless `mean > 0`.
-pub fn zRngPoissonNext(seed: i64, mean: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngPoissonNext(seed0: i64, mean: f64) f64 {
+    var s = zRngS32(seed0);
     zRngPositive(mean);
     _ = zRngPoissonCore(&s, mean);
     return zRngSOut(s);
@@ -183,29 +183,29 @@ pub fn zRngPoissonNext(seed: i64, mean: f64) f64 {
 
 /// §9.13.2 `$rdist_chi_square`, Table 9-26's `chi_square`. Exits with E0816
 /// unless `df` is a whole number in [1, 2^31 - 1].
-pub fn zRngChiSquare(seed: i64, df: f64) f64 {
+pub fn zRngChiSquare(seed0: i64, df: f64) f64 {
     const n = zRngDf(df);
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngChiSquareCore(&s, n);
 }
 
 /// The seed `zRngChiSquare` leaves behind; `zRngChiSquare`'s domain.
-pub fn zRngChiSquareNext(seed: i64, df: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngChiSquareNext(seed0: i64, df: f64) f64 {
+    var s = zRngS32(seed0);
     _ = zRngChiSquareCore(&s, zRngDf(df));
     return zRngSOut(s);
 }
 
 /// §9.13.2 `$rdist_t`, Table 9-26's `t`; `zRngChiSquare`'s domain.
-pub fn zRngT(seed: i64, df: f64) f64 {
+pub fn zRngT(seed0: i64, df: f64) f64 {
     const n = zRngDf(df);
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngTCore(&s, n);
 }
 
 /// The seed `zRngT` leaves behind; `zRngChiSquare`'s domain.
-pub fn zRngTNext(seed: i64, df: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngTNext(seed0: i64, df: f64) f64 {
+    var s = zRngS32(seed0);
     const n = zRngDf(df);
     _ = zRngTCore(&s, n);
     return zRngSOut(s);
@@ -214,16 +214,16 @@ pub fn zRngTNext(seed: i64, df: f64) f64 {
 /// §9.13.2 `$rdist_erlang`, Table 9-26's `erlang` (the listing's
 /// `erlangian`). Exits with E0816 unless `k_stage` is a whole number in
 /// [1, 2^31 - 1] and `mean > 0`.
-pub fn zRngErlang(seed: i64, k_stage: f64, mean: f64) f64 {
+pub fn zRngErlang(seed0: i64, k_stage: f64, mean: f64) f64 {
     const k = zRngDf(k_stage);
     zRngPositive(mean);
-    var s = zRngS32(seed);
+    var s = zRngS32(seed0);
     return zRngErlangCore(&s, k, mean);
 }
 
 /// The seed `zRngErlang` leaves behind; `zRngErlang`'s domain.
-pub fn zRngErlangNext(seed: i64, k_stage: f64, mean: f64) f64 {
-    var s = zRngS32(seed);
+pub fn zRngErlangNext(seed0: i64, k_stage: f64, mean: f64) f64 {
+    var s = zRngS32(seed0);
     const k = zRngDf(k_stage);
     zRngPositive(mean);
     _ = zRngErlangCore(&s, k, mean);
@@ -235,8 +235,8 @@ pub fn zRngErlangNext(seed: i64, k_stage: f64, mean: f64) f64 {
 /// The i64 the LRM's `integer` seed carries, folded onto the listing's
 /// 32-bit word: its low 32 bits, what assigning an `int32_t*` through the VPI
 /// did in the reference's callers.
-fn zRngS32(seed: i64) u32 {
-    return @truncate(@as(u64, @bitCast(seed)));
+fn zRngS32(seed0: i64) u32 {
+    return @truncate(@as(u64, @bitCast(seed0)));
 }
 
 /// The updated word read back as the signed value the listing's `long *seed`

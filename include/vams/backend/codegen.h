@@ -302,7 +302,8 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 
-uint32_t contributionCount(const AmirModule& m);
+uint32_t contributionCount(const AmirModule& m);   // the direct ones to a pair of nets (the branch form's values)
+bool hasContributions(const AmirModule& m);        // of any kind
 
 // What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)
 // cannot compile in `m`: the first op that needs the run-time library (an analog

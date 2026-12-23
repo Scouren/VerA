@@ -197,7 +197,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     if (analog && library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
     // An executable takes every analog module, with contributions or not: its testbench
     // runs the module as `vamsc --run` does, whatever the module does.
-    if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
+    if (analog && (hasContributions(c.amir.modules[i]) || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
     if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
     in.hir = &c.hir.modules[i];
     if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
@@ -504,7 +504,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     bool any = false;
     std::string why;
     for (const AmirModule& m : c.amir.modules) {
-      if (contributionCount(m) == 0) continue;
+      if (!hasContributions(m)) continue;
       auto point = parseEvalPoint(m, c.strings, o.evalPoint);
       if (!point) {   // the point names nets of another module
         why = point.error();

@@ -304,8 +304,9 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
     refused(handle, res, where, report);
     return; /* not set up: eval refuses the instance */
   }
-  for (uint32_t i = 0; i < n; ++i) /* the values the instance uses, for the simulator to show */
-    if (!given[i] && !is_string(m, i)) slot_put(m, i, &slots[i], C->card_get(card, i));
+  const double* row = AT(double, dev, dev_layout(m).inst_row);
+  for (uint32_t i = 0; i < n; ++i) /* the values the instance uses, for the simulator to show: a default may follow an instance's parameter */
+    if (!given[i] && !is_string(m, i)) slot_put(m, i, &slots[i], row[i]);
   if (!given[n]) slots[n].real = 1.0;
   /* collapsed pairs: two per collapsible branch (vams_model.h), as the contract decided */
   bool* collapsed = AT(bool, inst, l->inst_collapsed);

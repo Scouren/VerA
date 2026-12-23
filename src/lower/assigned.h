@@ -29,8 +29,9 @@ struct VarSet {
 
 class ReadBeforeAssigned {
  public:
-  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool)
-      : arena_(arena), h_(h), pool_(pool), words_((h.vars.size() + 63) / 64), found_(empty()), path_(arena), entries_(arena), literals_(arena), version_(arena, h.vars.size(), 0),
+  // `conditions` false: only "assigned on every path" counts; quick, and mostly enough.
+  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool, bool conditions)
+      : arena_(arena), h_(h), conditions_(conditions), pool_(pool), words_((h.vars.size() + 63) / 64), found_(empty()), path_(arena), entries_(arena), literals_(arena), version_(arena, h.vars.size(), 0),
         newest_(arena, h.vars.size(), kNone32) {}
 
   // Scans the statements of one analog block; `assigned` goes from block to block.
@@ -41,6 +42,7 @@ class ReadBeforeAssigned {
     return s;
   }
   const VarSet& found() const { return found_; }
+  bool anyFound() const { return std::any_of(found_.words, found_.words + words_, [](uint64_t w) { return w != 0; }); }
 
  private:
   struct Literal {
@@ -235,6 +237,7 @@ class ReadBeforeAssigned {
   }
   template <class Body>
   void under(HExprId condition, bool truth, Body&& body) {
+    if (!conditions_) return body();
     const uint32_t mark = path_.size();
     if (!literals(condition, truth, path_)) path_.resize(mark);
     body();
@@ -275,6 +278,12 @@ class ReadBeforeAssigned {
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
         VarSet arms[2] = {copy(assigned), copy(assigned)};
+        if (!conditions_) {
+          statement(HStmtId(b), arms[0]);
+          if (c != kNone32) statement(HStmtId(c), arms[1]);
+          for (size_t w = 0; w < words_; ++w) assigned.words[w] = arms[0].words[w] & arms[1].words[w];
+          break;
+        }
         // The literals of both arms before either changes a variable they name.
         ArenaVec<Literal> held[2] = {ArenaVec<Literal>(arena_), ArenaVec<Literal>(arena_)};
         bool said[2];
@@ -320,6 +329,7 @@ class ReadBeforeAssigned {
 
   Arena& arena_;
   const HModule& h_;
+  bool conditions_;
   const InternPool& pool_;
   size_t words_;
   VarSet found_;

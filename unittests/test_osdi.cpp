@@ -360,6 +360,15 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     CHECK(set(*h, "n", 3));
     CHECK(!setUp(*h, 1.0, 300.15, true));
   }
+  // A default that depends on an instance parameter follows the instance's value, and is shown so.
+  if (Host* h = device("dependent", "module dependent(a, c); inout a, c; electrical a, c; (* type=\"instance\" *) parameter real l = 2.0; (* type=\"instance\" *) parameter real k = l;\n"
+                                    "  parameter real m = 3 * l; analog I(a, c) <+ (100 * k + m) * V(a, c); endmodule\n")) {
+    *static_cast<double*>(h->d->access(h->inst.data(), h->model.data(), 0, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = 7.0;
+    CHECK(setUp(*h, 1.0, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 721.0);
+    CHECK_EQ(*static_cast<double*>(h->d->access(h->inst.data(), h->model.data(), 1, ACCESS_FLAG_INSTANCE)), 7.0);
+  }
   // The versions: each announces its own number; 0.3 has no descriptor size to announce.
   for (const auto& [option, minor, sized] : {std::tuple{"--osdi-version=0.3", 3u, false}, std::tuple{"--osdi-version=0.4", 4u, true}, std::tuple{"--osdi-version=0.5", 5u, true}}) {
     Host* h = device(("version" + std::to_string(minor)).c_str(), "module version(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 1e-3 * V(a, c); endmodule\n", {option});

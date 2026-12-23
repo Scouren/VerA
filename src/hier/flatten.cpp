@@ -1581,7 +1581,8 @@ class Flattener {
   void walkGenerate(uint32_t scope, uint32_t node, Pass pass);
   void walkGenArm(uint32_t scope, uint32_t arm, Pass pass);
   void walkParamset(uint32_t scope, Pass pass);
-  void params(uint32_t scope, uint32_t group);
+  void declAttributes(uint32_t item);
+  void params(uint32_t scope, uint32_t group, uint32_t item = 0);
   void netDecl(uint32_t obj, uint32_t locTok);
   void netsOfScope(uint32_t scope);
   void topHeader(uint32_t moduleNode);
@@ -2695,7 +2696,28 @@ void Flattener::netsOfScope(uint32_t scope) {
   }
 }
 
-void Flattener::params(uint32_t scope, uint32_t group) {
+// `(* desc="...", units="...", type="instance" *)` of a declaration of the top module: its
+// parameters', nets' and output variables' (LRM 3.2.1, 3.4.1) hold for the flat module too.
+void Flattener::declAttributes(uint32_t item) {
+  bool any = false;
+  uint32_t last = 0;
+  for (NodeId n(item); ast.kind(n) == NodeKind::Attributed; n = ast.rhsNode(n))
+    for (uint32_t spec : ast.list(ast.lhsNode(n))) {
+      NodeId s(spec);
+      if (ast.kind(s) != NodeKind::AttrSpec || !ast.lhs(s) || ast.kind(ast.lhsNode(s)) != NodeKind::StringLit) continue;
+      const uint32_t nameTok = ast.mainToken(s), value = ast.mainToken(ast.lhsNode(s));
+      if (std::string_view t = el.tokText(nameTok); t != "desc" && t != "units" && t != "type") continue;
+      push(any ? TK::Comma : TK::AttrOpen, nameTok);
+      copy(nameTok);
+      push(TK::Assign, nameTok);
+      copy(value);
+      any = true;
+      last = value;
+    }
+  if (any) push(TK::AttrClose, last);
+}
+
+void Flattener::params(uint32_t scope, uint32_t group, uint32_t item) {
   NodeId g(group);
   std::span<const uint32_t> parts = ast.list(g);
   uint32_t firstDecl = 0;
@@ -2717,6 +2739,7 @@ void Flattener::params(uint32_t scope, uint32_t group) {
     repl_.clear();
     for (uint32_t h : parts)
       if (ast.kind(NodeId(h)) != NodeKind::ParamDecl) collect(h, scope);
+    if (item) declAttributes(item);
     emitRange(headA, headB);
     repl_.clear();
     name(flatSym(scope, prm.name), nameTok);
@@ -2860,13 +2883,16 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
     case NodeKind::ParamPortList:
       if (pass == Pass::Params)
         for (uint32_t g : ast.list(n))
-          if (ast.kind(NodeId(g)) == NodeKind::ParamGroup) params(scope, g);
+          if (NodeId u(el.unwrap(g)); ast.kind(u) == NodeKind::ParamGroup) params(scope, u.v, isTopScope ? g : 0);
       return;
     case NodeKind::ParamGroup:
-      if (pass == Pass::Params) params(scope, node);
+      if (pass == Pass::Params) params(scope, node, isTopScope ? item : 0);
       return;
     case NodeKind::PortDecl:
-      if (pass == Pass::Nets && isTopScope) copyNode(node, scope, itemStart(node), itemEnd(node));
+      if (pass == Pass::Nets && isTopScope) {
+        declAttributes(item);
+        copyNode(node, scope, itemStart(node), itemEnd(node));
+      }
       return;
     case NodeKind::NetDecl:
       if (std::ranges::all_of(ast.list(n), [&](uint32_t ch) { return ast.kind(NodeId(ch)) == NodeKind::Range || oocName(ast, NodeId(ch)); })) return;   // out of context: read by bindPorts
@@ -2912,6 +2938,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         if (same && resolved.valid() && resolved != declared && ts.kind(discTok) != TK::KwGround) {
           repl_.addFirst(Repl{discTok, discTok, discTok, Emit{Emit::Name, resolved, 0}, nullptr});
         }
+        declAttributes(item);
         emitRange(itemStart(node), itemEnd(node));
         repl_.clear();
       }
@@ -2930,6 +2957,7 @@ void Flattener::walkItem(uint32_t scope, uint32_t item, Pass pass, bool isTopSco
         repl_.clear();
         collect(node, scope);
         for (uint32_t t = ast.mainToken(n) + 2; t < itemEnd(node) && ts.kind(t) == TK::Identifier && ts.kind(t - 1) == TK::Comma; t += 2) resolveIdent(scope, t);
+        if (isTopScope && ast.kind(n) == NodeKind::VarDecl) declAttributes(item);
         emitRange(itemStart(node), itemEnd(node));
         repl_.clear();
       }
@@ -3482,7 +3510,7 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
   }
   c.tokens = std::move(joined);   // the marks (`timescale) index tokens: a value is short, keep them
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 // E.2.1: an instance of a name no module or paramset defines exactly takes the SPICE
@@ -3645,7 +3673,7 @@ void flatten(Compilation& c) {
   c.tokenPatches = std::move(patches);
   if (c.options.dump == "flat") dumpFlat(c);
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 void applyTokenPatches(const std::vector<TokenPatch>& patches, TokenValues& values) {

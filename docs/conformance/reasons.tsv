@@ -238,7 +238,7 @@ verilog-ams/digital/reject_wreal_two_drivers.v	LRM 3.7, 6.5.3	a wreal net has on
 verilog-ams/digital/std_1364_analog_block_rejected.v	LRM 10.6, IEEE 1364 A.1.4	IEEE 1364 has no analog block	VA0207@11	[[11, "analog", "initial"]]
 verilog/03_lexical_conventions/attribute_value_is_constant_rejected.v	IEEE 1364 3.8	the value of an attribute is a constant expression	VA0809@9	[[9, "= N", "= 1"]]
 verilog/03_lexical_conventions/lexical_decimal_z_digit_rejected.v	IEEE 1364 3.5.1	a decimal number is one x or z digit, or digits without x and z	VA0004@8	[[8, "dz1", "dz"]]
-verilog/03_lexical_conventions/string_line_continuation_rejected.v	IEEE 1364 3.6	a string is on one line	VA0002@7	[[7, "\"this\\", "\"this matches\""], [8, " matches\")", ")"]]
+verilog/03_lexical_conventions/string_line_continuation_rejected.v	IEEE 1364 3.6	a string is on one line	VA0005@7	[[7, "\"this\\", "\"this matches\""], [8, " matches\")", ")"]]
 verilog/04_data_types/native_real_edge_rejected.v	IEEE 1364 4.8.1	no posedge or negedge of a real variable	VA0809@9	[[9, "posedge ", ""]]
 verilog/04_data_types/parameter_assigned_specify_block_specparam_rejected.v	IEEE 1364 4.10.3	the value of a parameter reads no specparam	VA0812@17	[[17, "dhold", "1"]]
 verilog/04_data_types/parameter_assigned_specparam_rejected.v	IEEE 1364 4.10.3	the value of a parameter reads no specparam	VA0812@15	[[15, "dhold", "1"]]

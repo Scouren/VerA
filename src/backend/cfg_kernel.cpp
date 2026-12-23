@@ -252,6 +252,11 @@ bool unite(Set& into, const Set& from) {
 // card decides (parameters, temperature, given flags), is a short whenever the card makes
 // it a potential source; its two nodes can then be merged and its flow is 0.
 struct ControlDeps;
+bool isZeroConstant(const AmirModule& m, uint32_t value) {
+  const ir::Inst& v = m.body.insts[value];
+  return static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String && m.consts[v.a] == 0.0;
+}
+
 struct CardOnly {
   const AmirModule& m;
   std::vector<int8_t> memo;   // -1 unknown, 0 no, 1 yes
@@ -1139,19 +1144,17 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       if (f.probeOnly) continue;
-      bool zeroOnly = true, anyPotential = false;
-      for (uint32_t i = 0; i < m.body.insts.size() && zeroOnly; ++i) {
+      // It can be a short under some card: the card alone decides what is contributed, and one
+      // of the contributions is the constant 0 V. Which ones ran the kernel says (flow_mode 4).
+      bool fixed = f.pos != f.neg, zeroVolts = false;
+      for (uint32_t i = 0; i < m.body.insts.size() && fixed; ++i) {
         const ir::Inst& in = m.body.insts[i];
         AOp op = static_cast<AOp>(in.op);
         if (D.branchOf(in) != k) continue;
-        if (op == AOp::ContribIndirect || !cardControlled(i)) zeroOnly = false;   // (an indirect assignment is no plain short)
-        if (op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0)) {
-          anyPotential = true;
-          const ir::Inst& v = m.body.insts[in.c];
-          zeroOnly = zeroOnly && static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String && m.consts[v.a] == 0.0;
-        }
+        if (op == AOp::ContribIndirect || !cardControlled(i)) fixed = false;   // (an indirect assignment is no plain short)
+        if (op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0)) zeroVolts |= isZeroConstant(m, in.c);
       }
-      if (!zeroOnly || !anyPotential || f.pos == f.neg) continue;
+      if (!fixed || !zeroVolts) continue;
       NodeTable::Collapsible c;
       c.flow = D.nets + k;
       if (f.pos == kNone32 || f.neg == kNone32) c.node = f.pos == kNone32 ? f.neg : f.pos, c.into = kNone32;
@@ -1447,6 +1450,7 @@ class CfgFn {
       if (mv.tangents) LLVMBuildMemSet(b, mv.tangents, LLVMConstInt(x.i8, 0, 0), x.ci64(8ull * mv.count * mv.deps), 8);
     for (Sum& s : branch_) {
       store(zero, s.mode);
+      if (s.live) store(zero, s.live);
       store(zero, s.value);
       s.cells([&](LLVMValueRef t, bool vector) { if (t) LLVMBuildStore(b, vector ? zeros() : zero, t); });
     }
@@ -1685,6 +1689,7 @@ class CfgFn {
   // Locals of the evaluation, all in the entry block: LLVM keeps them in registers.
   struct Sum {
     LLVMValueRef mode = nullptr, value = nullptr, ok = nullptr;
+    LLVMValueRef live = nullptr;   // 1 once a potential source got something else than a constant 0 V (only where flow_mode is wanted)
     std::vector<LLVMValueRef> tangent;   // parallel to the dependence set
     // A branch equation's: with tangents in vectors, per group in place of `tangent`; the charge of the
     // folded ddt values, its tangents likewise (parallel to CfgDeps::branchQ, or per group).
@@ -1746,6 +1751,7 @@ class CfgFn {
     auto sum = [&](const Set& deps, bool withMode) {
       Sum s;
       if (withMode) s.mode = slot();
+      if (withMode && flowBuf_) s.live = slot();
       s.value = slot();
       for (size_t u = 0; u < deps.size(); ++u) s.tangent.push_back(slot());
       return s;
@@ -4005,6 +4011,7 @@ class CfgFn {
       LLVMValueRef mode = c(flow ? 1.0 : 2.0);
       LLVMValueRef same = LLVMBuildFCmp(b, LLVMRealOEQ, load(s.mode), mode, "");
       store(mode, s.mode);
+      if (s.live) store(isZeroConstant(m, vi) ? select(same, load(s.live), zero) : c(1.0), s.live);
       addToBranch(k, same, v, vi, reversed);
       return;
     }
@@ -4043,7 +4050,10 @@ class CfgFn {
       }
       const Sum& s = branch_[k];
       LLVMValueRef mode = load(s.mode), contributed = load(s.value);
-      if (flowBuf_) storeAt(mode, flowBuf_, k);
+      if (flowBuf_) {   // 4: a short, whatever the bias (vams_env.flow_mode)
+        LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
+        storeAt(select(isShort, c(4.0), mode), flowBuf_, k);
+      }
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
       if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
       LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));

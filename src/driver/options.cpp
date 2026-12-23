@@ -59,7 +59,7 @@ std::string usageText() {
       "                                 lines: the executable runs that testbench (as --run does)\n"
       "                         lib     a static library, lib<name>.a\n"
       "                         shared  a shared library, lib<name>.so\n"
-      "                         osdi    an OSDI 0.4 library for ngspice, <name>.osdi\n"
+      "                         osdi    an OSDI library for ngspice and VACASK, <name>.osdi\n"
       "                         rtlil   Yosys RTLIL text for a digital-only design, on standard output\n"
       "                                 (or the file -o names)\n"
       "  -o <file>              output file\n"
@@ -81,6 +81,7 @@ std::string usageText() {
       "  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)\n"
       "  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural\n"
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
+      "  --osdi-version=<v>     0.4 (default: ngspice 44 and later, VACASK), 0.3 (ngspice 43, SPICE OPUS) or 0.5\n"
       "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
       "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)\n"
@@ -101,6 +102,7 @@ std::string usageText() {
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
+      "  --strict-lrm           constructs the LRM forbids but every tool accepts are errors (-Werror=lrm)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
@@ -184,6 +186,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a == "--strict-lrm") o.diag.errorGroups.emplace_back("lrm");
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
       std::string group = a.substr(isError ? 8 : isNo ? 5 : 2);
@@ -277,6 +280,9 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--osdi-calc", v)) {
       if (v != "flags" && v != "all") return std::unexpected("unknown --osdi-calc mode `" + v + "` (expected flags or all)");
       o.codegen.osdiCalcAll = v == "all";
+    } else if (value(nullptr, "--osdi-version", v)) {
+      if (v != "0.3" && v != "0.4" && v != "0.5") return std::unexpected("unknown --osdi-version `" + v + "` (expected 0.3, 0.4 or 0.5)");
+      o.codegen.osdiVersion = v[2] - '0';
     } else if (value(nullptr, "--pack", v)) {
       if (v == "off") o.codegen.pack = PackMode::Off;
       else if (v == "profitable") o.codegen.pack = PackMode::Profitable;

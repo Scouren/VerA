@@ -1,0 +1,17 @@
+// Analog named events (LRM 5.10.4): only an analog event statement triggers one, the name
+// is an event's, and an event has no value.
+`include "disciplines.vams"
+module m(a);
+  inout a;
+  electrical a;
+  event ev;
+  real x;
+  analog begin
+    -> ev;                          //~ ERROR VA0318
+    @(timer(1n)) -> x;              //~ ERROR VA0302
+    @(timer(1n)) -> gone;           //~ ERROR VA0302
+    x = ev;                         //~ ERROR VA0311
+    if (V(a) > 0) @(ev) x = 1.0;    //~ ERROR VA0613
+    I(a) <+ V(a) + x;
+  end
+endmodule

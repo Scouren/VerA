@@ -18,6 +18,7 @@ DIAG(LexInvalidChar,            "VA0001", Error,   "lex",   "", "invalid charact
 DIAG(LexUnterminatedString,     "VA0002", Error,   "lex",   "", "unterminated string literal")
 DIAG(LexUnterminatedComment,    "VA0003", Error,   "lex",   "", "unterminated block comment")
 DIAG(LexBadNumber,              "VA0004", Error,   "lex",   "", "malformed number literal `{0}`")
+DIAG(LexContinuedString,        "VA0005", Warning, "lex",   "lrm",  "a string literal is continued over the end of the line")
 
 DIAG(PpUndefinedMacro,          "VA0101", Error,   "pp",    "", "macro or directive `{0}` is not defined")
 DIAG(PpExpected,                "VA0102", Error,   "pp",    "", "expected {0} after `{1}`")
@@ -38,6 +39,7 @@ DIAG(ParseExpectedModuleItem,   "VA0204", Error,   "parse", "", "expected a modu
 DIAG(ParseExpectedStatement,    "VA0205", Error,   "parse", "", "expected a statement, found {0}")
 DIAG(ParseTooDeep,              "VA0206", Error,   "parse", "", "nesting is deeper than {0} levels")
 DIAG(ParseNotInLanguage,        "VA0207", Error,   "parse", "", "{0} is not part of {1}")
+DIAG(ParseNotInLrm,             "VA0208", Warning, "parse", "lrm", "{0} is not in the language reference manual")
 
 DIAG(SemaRedefinition,          "VA0301", Error,   "sema",  "", "redefinition of {0} `{1}`")
 DIAG(SemaUnknownName,           "VA0302", Error,   "sema",  "", "cannot find {0} `{1}` in this scope")

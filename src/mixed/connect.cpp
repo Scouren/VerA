@@ -1198,7 +1198,7 @@ void insertConnectModules(Compilation& c) {
   }
   c.tokens = rw.build("<mixed>");
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 }  // namespace vams::mixed

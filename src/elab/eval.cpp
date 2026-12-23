@@ -99,6 +99,7 @@ double ExprEval::evalReal(uint32_t id) {
     case EOp::Sub: return evalReal(e.a) - evalReal(e.b);
     case EOp::Mul: return evalReal(e.a) * evalReal(e.b);
     case EOp::Div: return evalReal(e.a) / evalReal(e.b);
+    case EOp::Mod: return std::fmod(evalReal(e.a), evalReal(e.b));   // LRM 4.2.4
     case EOp::Pow: return vams_gm_pow(evalReal(e.a), evalReal(e.b));
     case EOp::Cond: {
       Bit c = evalCond(e.a);

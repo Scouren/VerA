@@ -929,7 +929,12 @@ std::optional<RolledKernels> emitRolled(Unit& x, const RollInput& input, const R
     for (uint32_t f = 0; f < modes.size(); ++f) flowAt[key(input.flows[f].pos, input.flows[f].neg)] = f;
     for (const ir::Inst& in : m.body.insts)
       if (static_cast<AOp>(in.op) == AOp::ContribFlow || static_cast<AOp>(in.op) == AOp::ContribPotential)
-        if (auto it = flowAt.find(key(in.a, in.b)); it != flowAt.end()) modes[it->second] = static_cast<AOp>(in.op) == AOp::ContribPotential ? 2 : 1;
+        if (auto it = flowAt.find(key(in.a, in.b)); it != flowAt.end()) {
+          uint8_t& mode = modes[it->second];   // 4: a constant 0 V and nothing else
+          const ir::Inst& v = m.body.insts[in.c];
+          const bool nought = static_cast<AOp>(v.op) == AOp::Const && m.consts[v.a] == 0.0;
+          mode = static_cast<AOp>(in.op) != AOp::ContribPotential ? 1 : nought && (mode < 2 || mode == 4) ? 4 : 2;
+        }
   }
   LLVMValueRef modeTable = modes.empty() ? nullptr : rawTable(x, modes, ".flows.mode");
   std::vector<LLVMValueRef> groupRange, groupColumns;

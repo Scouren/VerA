@@ -62,7 +62,7 @@ NODE(ParamGroup,        "params",     RB, RE, true,  lang::All)      // main = p
 NODE(ParamPortList,     "param-ports",RB, RE, false, lang::All)      // module m #( ... ): children = ParamGroup
 NODE(NamedPort,         "named-port", N,  X,  true,  lang::All)      // .name(expr) in a module header: main = name; lhs = expression (0 = none)
 NODE(EmptyArg,          "empty",      X,  X,  false, lang::All)      // a position left blank: m u (a, , b), $display(a, , b)
-NODE(EventDecl,         "event-decl", RB, RE, false, lang::Digital)  // event e1, e2;
+NODE(EventDecl,         "event-decl", RB, RE, false, lang::All)      // event e1, e2;  (Verilog-A: analog named events, LRM 5.10.4)
 NODE(GenvarDecl,        "genvar",     RB, RE, false, lang::All)
 NODE(AssignGroup,       "assigns",    RB, RE, false, lang::Digital)  // assign with a strength, a delay or several targets: [Strength] [Delay] ContinuousAssign...
 NODE(InstanceBodies,    "insts",      RB, RE, false, lang::All)      // several instances in one statement: children = InstanceBody
@@ -113,7 +113,7 @@ NODE(Forever,           "forever",    N,  X,  false, lang::Digital)
 NODE(DelayStmt,         "delay-stmt", N,  N,  false, lang::Digital)  // #lhs rhs: lhs = delay value; rhs = statement
 NODE(EventStmt,         "event-stmt", N,  N,  false, lang::All)      // @... statement: lhs = EventControl; rhs = statement
 NODE(Wait,              "wait",       N,  N,  false, lang::Digital)  // lhs = condition; rhs = statement
-NODE(EventTrigger,      "trigger",    N,  X,  false, lang::Digital)  // -> lhs
+NODE(EventTrigger,      "trigger",    N,  X,  false, lang::All)      // -> lhs
 NODE(Disable,           "disable",    N,  X,  false, lang::All)      // lhs = task or block name (analog: only under an event control, LRM A.6.4)
 NODE(Jump,              "jump",       N,  X,  true,  lang::Analog)   // main = `break` | `continue` | `return` (LRM 5.11); lhs = the returned value (0: none)
 NODE(ProcAssign,        "proc-assign",N,  N,  false, lang::Digital)  // procedural continuous `assign lhs = rhs`

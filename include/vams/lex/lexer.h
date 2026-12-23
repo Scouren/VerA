@@ -52,6 +52,7 @@ NumberScan scanNumber(const char* p);
 struct StringScan {
   const char* end;
   bool terminated;
+  const char* continued = nullptr;   // the first backslash that is followed by a line end
 };
 StringScan scanString(const char* p);   // p points at the opening quote
 // A based literal without its size: `'` [s|S] base-letter, optional white space, digits

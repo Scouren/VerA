@@ -552,7 +552,7 @@ void prepend(Compilation& c, const std::string& name, const std::string& text) {
   joined.markTexts = c.tokens.markTexts;
   c.tokens = std::move(joined);
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
 }
 
 }  // namespace

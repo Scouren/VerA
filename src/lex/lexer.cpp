@@ -50,12 +50,20 @@ NumberScan scanNumber(const char* p) {
 
 StringScan scanString(const char* p) {
   ++p;   // opening quote
+  const char* continued = nullptr;
   while (*p != '\0' && *p != '"' && *p != '\n') {
-    if (*p == '\\' && p[1] != '\0' && p[1] != '\n') ++p;
+    if (*p == '\\') {
+      if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {   // continued on the next line (IEEE 1800 5.9; not LRM 2.6)
+        if (!continued) continued = p;
+        p += p[1] == '\n' ? 2 : 3;
+        continue;
+      }
+      if (p[1] != '\0') ++p;
+    }
     ++p;
   }
-  if (*p == '"') return StringScan{p + 1, true};
-  return StringScan{p, false};
+  if (*p == '"') return StringScan{p + 1, true, continued};
+  return StringScan{p, false, continued};
 }
 
 const char* scanBased(const char* p) {
@@ -329,6 +337,10 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
           diags.report(DiagId::LexUnterminatedString, range(start, p))
               .label("this string is never closed")
               .help("add a closing `\"` before the end of the line");
+        else if (s.continued) [[unlikely]]
+          diags.report(DiagId::LexContinuedString, range(s.continued, s.continued + 1))
+              .label("the string goes on in the next line")
+              .note("a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line end are left out, as in IEEE 1800");
         add(TokenKind::StringLiteral, start);
         continue;
       }

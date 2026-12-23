@@ -37,12 +37,12 @@ std::string aType(Type t) {
 using TK = TokenKind;
 
 struct Entity {
-  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar, Const } kind;   // Const: a block's or function's parameter
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance, Function, Alias, Genvar, Event, Const } kind;   // Const: a block's or function's parameter
   uint32_t index;
   uint32_t tok;   // declaring token, for "previous declaration here"
 };
 const char* kindName(Entity::Kind k) {
-  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar", "parameter"};
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance", "function", "parameter alias", "genvar", "event", "parameter"};
   return names[k];
 }
 
@@ -2175,6 +2175,7 @@ class Analyzer {
       }
       case Entity::Branch:
       case Entity::Instance:
+      case Entity::Event:
         c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg(kindName(e->kind)).arg(text(tok)).label("not a value");
         return errorExpr(n);
       case Entity::Genvar: {   // LRM 3.5: the value of the analog for loop it controls
@@ -3865,7 +3866,7 @@ class Analyzer {
           } else if (ast_.kind(child) == NodeKind::Block && c_.ts.kind(ast_.mainToken(child)) == TK::Semi && c.mode == Ctx::Analog && c.condDepth == 0 && c.eventTok == 0 &&
                      c.loopTok == 0 && c.function == kNone32) {
             // LRM A.6.4: a null statement is the arm of a conditional or a case item, nothing else
-            c_.diags.report(DiagId::SemaWrongContext, span(child)).arg("a null statement (`;`)").arg("a block").label("only an `if` arm or a case item may be empty");
+            c_.diags.report(DiagId::ParseNotInLrm, span(child)).arg("a null statement (`;`) in a block").label("only an `if` arm or a case item may be empty (A.6.4)");
           } else {
             ids.push_back(stmt(child, c).v);
           }
@@ -3979,6 +3980,8 @@ class Analyzer {
         return taskEnable(n, c);
       case NodeKind::EventStmt:
         return analogEvent(n, c);
+      case NodeKind::EventTrigger:
+        return eventTrigger(n, c);
       case NodeKind::Jump:
         return jumpStmt(n, c);
       case NodeKind::Disable:
@@ -4508,6 +4511,11 @@ class Analyzer {
           continue;
         }
         node = ast_.lhsNode(node);
+      }
+      if (const Entity* named = ast_.kind(node) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(node))) : nullptr; named && named->kind == Entity::Event) {
+        HExprId e = add(HOp::VarRef, Type::Integer, namedEvents_[named->index], 0, node);
+        cond = cond.valid() ? add(HOp::LogOr, Type::Integer, cond.v, e.v, node) : e;
+        continue;
       }
       HExprId e = expr(node, ec);
       if (isError(e)) {
@@ -5835,7 +5843,34 @@ class Analyzer {
           p.events.push_back(HEvent{edge == TK::KwPosedge ? Edge::Pos : edge == TK::KwNegedge ? Edge::Neg : Edge::Any, NetId(e->index)});
       }
     p.body = stmt(body, c);
+    if (kind == ProcessKind::Analog && !newEvents_.empty()) {   // no named event has occurred when an evaluation begins
+      ScratchVec<uint32_t> ids;
+      for (uint32_t var : newEvents_) ids.push_back(addStmt(HStmtKind::Assign, var, intImm(0, n).v, 0, n).v);
+      ids.push_back(p.body.v);
+      p.body = blockOf(ids, n);
+      newEvents_.clear();
+    }
     m_.processes.push_back(std::move(p));
+  }
+
+  // Analog named events (LRM 5.10.4): a flag per event, 0 when an evaluation begins, set by
+  // `-> ev;` in an analog event statement and read by a later `@(ev)` of the same evaluation.
+  std::vector<uint32_t> namedEvents_, newEvents_;   // their hidden variables; those no analog block clears yet
+  HStmtId eventTrigger(NodeId n, Ctx& c) {
+    uint32_t arrow = ast_.mainToken(n);
+    NodeId target = ast_.lhsNode(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (c.mode != Ctx::Analog || c.function != kNone32 || c.eventTok == 0) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(arrow)).arg("an event trigger").arg("an analog block outside an analog event statement (LRM 5.10.4)")
+          .help("trigger it from an event control: `@(timer(1n)) -> ev;`");
+      return err();
+    }
+    const Entity* e = ast_.kind(target) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(target))) : nullptr;
+    if (!e || e->kind != Entity::Event) {
+      unknownName("event", ast_.mainToken(target));
+      return err();
+    }
+    return addStmt(HStmtKind::Assign, namedEvents_[e->index], intImm(1, n).v, 0, n);
   }
 
   // `analog initial statement` (LRM 5.2.1, 8.2): runs before the analog blocks, once per
@@ -6278,6 +6313,23 @@ class Analyzer {
             if (ast_.kind(NodeId(id)) != NodeKind::Ident) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             if (declare(sym(tok), Entity{Entity::Genvar, static_cast<uint32_t>(genvars_.size()), tok}, "genvar")) genvars_.push_back(Genvar{sym(tok), false, 0});
+          }
+          break;
+        case NodeKind::EventDecl:   // Verilog-A only: a Verilog-AMS design's named events belong to its digital half (src/mixed/split.cpp)
+          if (c_.language != Language::VerilogA) {
+            unimplemented(n);
+            break;
+          }
+          for (uint32_t id : ast_.list(n)) {
+            if (ast_.kind(NodeId(id)) != NodeKind::Ident && ast_.kind(NodeId(id)) != NodeKind::Declarator) continue;
+            uint32_t tok = ast_.mainToken(NodeId(id));
+            if (ast_.kind(NodeId(id)) == NodeKind::Declarator && !ast_.list(NodeId(id)).empty()) {   // EXTEND: arrays of events
+              unimplemented(NodeId(id));
+              continue;
+            }
+            if (!declare(sym(tok), Entity{Entity::Event, static_cast<uint32_t>(namedEvents_.size()), tok}, "event")) continue;
+            namedEvents_.push_back(hiddenVar(Type::Integer, NodeId(id), kNone32));
+            newEvents_.push_back(namedEvents_.back());
           }
           break;
         case NodeKind::BranchDecl:

@@ -1,0 +1,40 @@
+//@ args: --run
+// What published compact models write and every Verilog-A compiler takes: other names of the
+// standard files, a string continued with backslash-newline (also inside a macro's argument
+// and with the format's arguments after it), a signed macro after a sign (warnings of group
+// `lrm`), and the modulus of reals in a parameter's default that the hierarchy needs early.
+//! bias V(a) = 1.5
+//! solve
+`include "discipline.h"
+`include "constants.vh"
+`include "disciplines.va"
+`define NOT_GIVEN -1.0e21
+`define SAY(X, Y) $strobe(X, Y)
+`define SAY2(X, Y, Z) \
+  $strobe(X, Y, \
+    Z)
+module stage(p);
+  inout p;
+  electrical p;
+  parameter real version = 2.50;
+  parameter integer sub = version*10 % 10;
+  localparam real rest = 10 % 3.75, back = -7.5 % 2;
+  analog begin
+    I(p) <+ V(p) * sub * 1m;
+    $strobe("sub=%0d rest=%g back=%g", sub, rest, back);
+  end
+endmodule
+module model_dialect(a);
+  inout a;
+  electrical a;
+  parameter real tnom = -`NOT_GIVEN;
+  parameter real v = 2.70;
+  stage #(.version(v)) s(a);
+  analog begin
+    `SAY("tnom=%g \
+(one line)", tnom);
+    `SAY2("two arguments: %g \
+and %g, a comma (in, parentheses) \"quoted\"", 1.0, tnom / 1e21);
+    I(a) <+ V(a) * 1u;
+  end
+endmodule

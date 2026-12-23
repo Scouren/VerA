@@ -73,7 +73,12 @@ uint32_t Parser::parseUnary() {
   uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
   // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
   if (kPrefixOps[idx(peek())]) {   // also Verilog-A/AMS A.8.3: unary_operator analog_primary
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3, Verilog-AMS A.8.3)");
+    // A sign on a signed number (`-`NOT_GIVEN` of a macro `-1.0e21`): every tool takes it.
+    auto sign = [](TK k) { return k == TK::Minus || k == TK::Plus; };
+    if (lang_ != Language::Verilog && sign(k_[op]) && sign(peek()))
+      warn(DiagId::ParseNotInLrm, pos_).arg("a sign on an operand with a sign").label("the operand of a unary operator is a primary: parenthesize it (Verilog-AMS A.8.3)");
+    else
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3, Verilog-AMS A.8.3)");
   }
   uint32_t operand = parseUnary();
   leave();

@@ -216,7 +216,7 @@ typedef struct vams_env {
   double* lim_rhs_q;                     /* out: [num_nodes] the same for the charges */
   double* noise;                         /* out: [3 * num_noise] per noise source: coefficient, power, exponent (flicker) */
   double* ac;                            /* out: [3 * num_ac] per AC source: coefficient, magnitude, phase (radians) */
-  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source */
+  uint8_t* flow_mode;                    /* out: [num_flows] 0 nothing contributed, 1 a flow source, 2 a potential source, 3 indirect, 4 a potential source of a constant 0 V: a short */
   double* ac_dyn;                        /* out: [num_ac_dyn] per ac_dyn entry: dRES[row]/d(delayed value) * d(operand)/dx[col] */
   double* ac_dyn_site;                   /* out: [2 * num_ac_dyn_sites] per absdelay: its delay, the large-signal partial */
   const char* index_name;                /* out: with VAMS_STATUS_INDEX, the variable an index was outside of (the last one) */
@@ -397,7 +397,7 @@ typedef struct vams_contract {
   int (*instance_set_text)(void* inst, uint32_t param, const char* text); /* a string override; the text must outlive the instance */
   uint32_t (*instance_init)(void* inst, const void* card, uint32_t connected, char* report, uint32_t size); /* VAMS_CARD_* */
   void (*instance_free)(void* inst);
-  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node it merges into (itself, another, VAMS_GROUND) */
+  void (*collapse)(const void* inst, uint32_t* target);              /* [num_nodes]: the node that stands for it (itself, the lowest node of its group, VAMS_GROUND) */
   int (*set_simparam)(void* inst, const char* name, double value);
   int (*set_simparam_text)(void* inst, const char* name, const char* text);
   void (*init_state)(void* inst);                                     /* before the first solve of an analysis */

@@ -97,6 +97,8 @@ DigitalRunOptions digitalRunOptions(const Options& options, const Options& parse
   ro.top = options.top;
   ro.plusargs = options.plusargs;
   ro.negativeTiming = options.negativeTiming;
+  ro.verify = options.passes.verifyEach;
+  if (options.eventBudget) ro.eventBudget = options.eventBudget;
   ro.libmap = options.libmap;
   ro.liblist = options.liblist;
   ro.vamsRules = !options.std.starts_with("1364-");

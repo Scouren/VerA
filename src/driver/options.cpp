@@ -185,7 +185,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     error.clear();
     if (a == "--help" || a == "-h") o.help = true;
     else if (a == "--version") o.version = true;
-    else if (a == "--verify-each") o.passes.verifyEach = true;
+    else if (a == "--verify-each") o.passes.verifyEach = o.codegen.verify = true;
     else if (a == "--time") o.time = true;
     else if (a == "--stats") o.stats = true;
     else if (a == "--watch") o.watch = true;

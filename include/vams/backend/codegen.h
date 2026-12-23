@@ -106,6 +106,7 @@ struct CodegenOptions {
   // outside its domain, `x % 0`), for a host that asks for them (VAMS_HOST_DOMAIN_ERRORS),
   // also where a model needs nothing else of the run-time library. --testbench-device implies it.
   bool domainErrors = false;
+  bool verify = false;           // --verify-each: also the components of a digital design
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   int osdiPade = 0;              // --osdi-absdelay=pade[:n]: absdelay in an OSDI library as a rational filter of that order; 0: the operator with its history
   int osdiVersion = 4;           // --osdi-version=0.3|0.4|0.5: the minor version an OSDI library is written in

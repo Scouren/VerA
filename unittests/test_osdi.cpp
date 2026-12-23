@@ -487,6 +487,51 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     CHECK_EQ(size != nullptr, sized);
     if (size) CHECK_EQ(*size, minor == 5 ? 400u : 352u);
   }
+  // A warning that follows from the card is made once per card, and what the model reads of the simulator is
+  // current at every evaluation, wherever the simulator keeps it.
+  if (Host* h = device("warnings",
+                       "module warnings(a, c); inout a, c; electrical a, c; parameter real w = 1; parameter integer say = 1; real n;\n"
+                       "  analog begin n = $simparam(\"needed\", 0) + 10 * $simparam(\"later\", 7);\n"
+                       "    if (say) begin $strobe(\"w is %g at %g\", w, $temperature); if (w > 2) $strobe(\"large\"); $strobe(\"V %g w2 %g\", V(a, c), 2 * w); end\n"
+                       "    I(a, c) <+ n * V(a, c); end endmodule\n");
+      h && setUp(*h, 1.0, 300.15, true)) {
+    const uint32_t a = mapped(*h, "a");
+    double time = 0.0;
+    auto next = [&](double v) {   // the text of a point comes when the next one begins, which accepts it
+      evaluate(*h, ANALYSIS_TRAN);   // (what the loads below read)
+      for (int k = 0; k < 2; ++k) {
+        OsdiSimInfo info{};
+        info.paras = paras(), info.flags = ANALYSIS_TRAN | CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN;
+        info.abstime = time += 1e-9, info.prev_solve = h->solution.data(), info.prev_state = info.next_state = h->next.data();
+        h->log.clear(), h->solution[a] = v;
+        h->d->eval(nullptr, h->inst.data(), h->model.data(), &info);
+      }
+      return h->log;
+    };
+    const std::string one = next(1.0);
+    CHECK(one.find("w is 1 at 300.15\nV 1 w2 2\n") != std::string::npos);
+    CHECK_EQ(next(1.0), one);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 75.0);
+    CHECK(next(0.5).find("w is 1 at 300.15\nV 0.5 w2 2\n") != std::string::npos);
+    CHECK(set(*h, "w", 3.0) && setUp(*h, 1.0, 310.0, true));
+    for (int k = 0; k < 3; ++k) CHECK(next(0.5).find("w is 3 at 310\nlarge\nV 0.5 w2 6\n") != std::string::npos);
+    CHECK(set(*h, "say", 0.0) && setUp(*h, 1.0, 310.0, true));
+    CHECK_EQ(next(0.5), std::string());
+    const auto names = gNames;
+    const auto values = gValues;
+    gValues[1] = 6.0;   // another value
+    next(0.5);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 76.0);
+    std::swap(gNames[0], gNames[1]), std::swap(gValues[0], gValues[1]);   // another place
+    next(0.5);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 76.0);
+    gNames[1] = const_cast<char*>("later"), gValues[1] = 2.0;   // one the simulator did not have
+    next(0.5);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 26.0);
+    gNames = names, gValues = values;
+    next(0.5);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 25.0);   // a simulator does not take a name back: the value it had
+  }
   logging = nullptr;
   for (Host& x : hosts) {
     release(x);

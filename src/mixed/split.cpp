@@ -761,8 +761,8 @@ struct Splitter {
     }
     m.endTok = t;
   }
-  // The first token of a module item: a task or function declaration starts at its keyword
-  // (`task`, `function`, `analog function`), which its node's tokens may not include.
+  // The first token of a module item: a task, function, branch or alias declaration starts at
+  // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
   uint32_t itemFirst(uint32_t raw) const {
     uint32_t first = ast.firstToken(NodeId(raw));
     NodeKind k = kind(raw);
@@ -770,6 +770,12 @@ struct Splitter {
       uint32_t t = first;
       while (t > 0 && first - t < 4 && ts.kind(t) != TK::KwTask && ts.kind(t) != TK::KwFunction) --t;
       if (ts.kind(t) == TK::KwTask || ts.kind(t) == TK::KwFunction) first = t > 0 && ts.kind(t - 1) == TK::KwAnalog ? t - 1 : t;
+    }
+    if (k == NodeKind::BranchDecl || k == NodeKind::BranchArray || k == NodeKind::AliasParam) {
+      if (const uint32_t name = mainTok(raw); name > 0 && ts.kind(name - 1) == TK::Comma) return name - 1;   // a later name of `branch (p, n) a, b;`
+      const TK keyword = k == NodeKind::AliasParam ? TK::KwAliasparam : TK::KwBranch;
+      for (uint32_t t = first; t > 0 && ts.kind(t) != TK::Semi; --t)
+        if (ts.kind(t) == keyword) return t;
     }
     return first;
   }
@@ -1551,7 +1557,7 @@ struct Splitter {
       for (auto& [scope, in] : scopes) declareCells(rw, m, in);
       // Analog variables read by the digital half are made to keep their value (cells).
       for (auto& [name, d] : m.decls)
-        if (d.kind == DeclInfo::Var && d.assignedA && d.readD) {
+        if (d.kind == DeclInfo::Var && d.assignedA && (d.readD || !c.options.vpi.empty())) {   // with a VPI application: any, it may wait for a change
           keep(rw, scopes[d.scope], name);
           md->outputs[m.name].push_back(name);
         }

@@ -2236,15 +2236,12 @@ class Analyzer {
       }
       HExprId e = expr(an, c);
       bad = bad || isError(e);
-      if (!bad && m_.type(e) == Type::String) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a real or integer value").arg("a string").label("an argument of an analog system task or function is a number");
-        bad = true;
-      }
       if (bad) continue;
+      arg.string = m_.type(e) == Type::String;
       arg.integer = m_.type(e) == Type::Integer;
       switch (m_.op(e)) {
         case HOp::VarRef:
-          arg.type = arg.integer ? vpiIntegerVar : vpiRealVar;
+          arg.type = arg.integer ? vpiIntegerVar : arg.string ? vpiStringVar : vpiRealVar;
           arg.var = str(m_.vars[m_.a(e)].name);
           vars.emplace_back(static_cast<uint32_t>(site.args.size() + 1), m_.a(e));
           break;
@@ -2259,6 +2256,9 @@ class Analyzer {
       if (auto v = quietConst(e); v && v->isNumeric()) {
         arg.constant = true;
         arg.value = v->asReal();
+      } else if (v && v->type == Type::String) {
+        arg.constant = true;
+        arg.constText = str(v->s);
       }
       ids.push_back(e.v);
       site.args.push_back(std::move(arg));

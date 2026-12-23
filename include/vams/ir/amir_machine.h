@@ -42,6 +42,7 @@ struct MachineResult : DeviceResult {
     bool flow;
     uint32_t pos, neg;
     double value;
+    std::vector<double> tangent;      // of a small-signal evaluation: d/d x and d/d stimulus, real parts, then imaginary parts
   };
   struct JacInst {
     uint32_t contribInst, net;

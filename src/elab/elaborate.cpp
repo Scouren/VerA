@@ -1151,6 +1151,8 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
     case NodeKind::NetDecl:   // Verilog-AMS: nets of a discipline
       declareData(scope, node);
       break;
+    case NodeKind::AliasParam:   // Verilog-AMS 3.4.7: read where an instance or a defparam overrides through it
+      break;
     case NodeKind::BranchDecl:
     case NodeKind::BranchArray: {   // `branch (p, n) b[0:1];`: the name of the whole array
       uint32_t id = static_cast<uint32_t>(design.branches.size());

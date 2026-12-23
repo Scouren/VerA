@@ -23,6 +23,7 @@ struct SiteState {
   std::vector<std::pair<int32_t, int32_t>> declared;   // (of, wrt) pairs derivtf declared
   bool called = false;                           // its last call: what it read and returned
   std::vector<double> args, outs;
+  std::vector<std::string> texts;                // per argument: the text of a string one, as the last call left it
 };
 std::vector<SiteState>& sites() {
   static std::vector<SiteState> s;
@@ -152,7 +153,7 @@ void askPartials(uint32_t site) {
     }
 }
 
-void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs, std::vector<double>& partials) {
+void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<double>& outs, std::vector<double>& partials, StringValues* strings) {
   const size_t n = args.size();
   outs.assign(1 + n, 0.0);
   partials.assign((1 + n) * n, 0.0);
@@ -168,6 +169,9 @@ void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<do
   active.outs = &outs;
   active.partials = &partials;
   active.put.assign(1 + n, false);
+  s.texts.resize(n);
+  for (size_t k = 0; k < n && k < s.site.args.size(); ++k)
+    if (s.site.args[k].string) s.texts[k] = strings ? strings->text(args[k]) : s.site.args[k].constText;
   Obj* call = callObj(site);
   s_cb_data d = callbackData(s, call);
   askPartials(site);
@@ -179,6 +183,7 @@ void callAnalogSystf(uint32_t site, std::span<const double> args, std::vector<do
   // An argument the application did not put passes through.
   for (size_t k = 0; k < n; ++k)
     if (!active.put[1 + k]) partials[(1 + k) * n + k] = 1.0;
+    else if (s.site.args[k].string && strings) outs[1 + k] = strings->value(s.texts[k]);
   s.called = true;
   s.args.assign(args.begin(), args.end());
   s.outs = outs;
@@ -237,6 +242,8 @@ bool systfIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
 
 namespace {
 int32_t derivOf(const Obj* o) { return static_cast<int32_t>((o->b - 0x1000000u) / 0x10000u); }
+// The text of string argument k: the running or last call's, else what is known when the design is built.
+const std::string& textOf(const SiteState& s, uint64_t k) { return s.called || active.outs ? s.texts[k - 1] : s.site.args[k - 1].constText; }
 int32_t derivWrt(const Obj* o) { return static_cast<int32_t>(o->b & 0xFFu); }
 }  // namespace
 
@@ -254,9 +261,9 @@ int32_t systfGet(int32_t prop, Obj* o) {
   } else if (!isDeriv(o)) {
     const AnalogSiteArg& a = s.site.args[o->b - 1];
     switch (prop) {
-      case vpiSize: return a.integer ? 32 : 1;
+      case vpiSize: return a.string ? static_cast<int32_t>(8 * textOf(s, o->b).size()) : a.integer ? 32 : 1;
       case vpiLineNo: return static_cast<int32_t>(s.site.line);
-      case vpiConstType: if (a.type == vpiConstant) return a.integer ? vpiIntConst : vpiRealConst; break;
+      case vpiConstType: if (a.type == vpiConstant) return a.string ? vpiStringConst : a.integer ? vpiIntConst : vpiRealConst; break;
       default: break;
     }
   }
@@ -286,6 +293,13 @@ void systfGetValue(Obj* o, p_vpi_value v) {
   uint32_t site = static_cast<uint32_t>(o->a - 1);
   const SiteState& s = sites()[site];
   bool running = active.site == site && active.outs;
+  if (!isCall(o) && !isDeriv(o) && s.site.args[o->b - 1].string) {
+    const AnalogSiteArg& a = s.site.args[o->b - 1];
+    if (!running && !s.called && !a.constant) fail("VPI-VALUE", "vpi_get_value: `" + s.site.name + "` has not been called yet, so this has no value");
+    else if (v->format != vpiStringVal && v->format != vpiObjTypeVal) fail("VPI-FORMAT", "vpi_get_value: a string argument reads as vpiStringVal");
+    else v->format = vpiStringVal, v->value.str = V().valueBuf(running || s.called ? s.texts[o->b - 1] : a.constText);
+    return;
+  }
   if (isDeriv(o) && !running && !live(o, "vpi_get_value")) return;
   double x = 0.0;
   bool integer = false;
@@ -326,6 +340,14 @@ void systfGetValue(Obj* o, p_vpi_value v) {
 Obj* systfPutValue(Obj* o, p_vpi_value v) {
   if (!live(o, "vpi_put_value")) return nullptr;
   if (!v) return failObj("VPI-ARG", "vpi_put_value: no value");
+  if (!isCall(o) && !isDeriv(o) && sites()[active.site].site.args[o->b - 1].string) {
+    SiteState& st = sites()[active.site];
+    if (st.site.args[o->b - 1].var.empty()) return failObj("VPI-VALUE", "vpi_put_value: argument " + std::to_string(o->b) + " of `" + st.site.name + "` is not a variable, so it takes no value");
+    if (v->format != vpiStringVal || !v->value.str) return failObj("VPI-FORMAT", "vpi_put_value: a string argument takes vpiStringVal");
+    st.texts[o->b - 1] = v->value.str;
+    active.put[o->b] = true;
+    return nullptr;
+  }
   double x;
   if (v->format == vpiRealVal) x = v->value.real;
   else if (v->format == vpiIntVal) x = v->value.integer;

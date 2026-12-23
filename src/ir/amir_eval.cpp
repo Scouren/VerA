@@ -669,7 +669,13 @@ struct AmirMachine::Impl {
     size_t n = cells.size() - 2;
     std::vector<double> args(n), partials;
     for (size_t k = 0; k < n; ++k) args[k] = val[cells[2 + k]];
-    vpi::callAnalogSystf(site, args, r.outs, partials);
+    struct Texts final : vpi::StringValues {
+      AmirMachine& m;
+      explicit Texts(AmirMachine& machine) : m(machine) {}
+      std::string text(double value) override { return std::string(m.stringValue(value)); }
+      double value(const std::string& text) override { return m.stringHandle(text); }
+    } texts(self);
+    vpi::callAnalogSystf(site, args, r.outs, partials, &texts);
     r.tan.assign(tangents ? (1 + n) * nT : 0, 0.0);
     if (tangents)
       for (size_t o = 0; o <= n; ++o)
@@ -888,10 +894,15 @@ struct AmirMachine::Impl {
     vams_sys_domain_error(&self.ctx_, fn, x, y);
   }
 
+  void traceContribution(uint32_t i, const ir::Inst& inst, bool flow, uint32_t pos, uint32_t neg) {
+    MachineResult::Contribution k{i, flow, pos, neg, self.val_[inst.c], {}};
+    if (ss) k.tangent.assign(T(inst.c), T(inst.c) + nT);
+    r.contributions.push_back(std::move(k));
+  }
   // A contribution to the branch (pos, neg). A flow leaves `pos` and enters `neg`.
   void contribute(uint32_t i, const ir::Inst& inst, bool flow) {
     double v = self.val_[inst.c];
-    if (self.trace) r.contributions.push_back(MachineResult::Contribution{i, flow, inst.a, inst.b, v});
+    if (self.trace) traceContribution(i, inst, flow, inst.a, inst.b);
     const double* t = tangents ? T(inst.c) : nullptr;
     double sign = 1.0;
     if (uint32_t k = flowOf(inst.a, inst.b, sign); k != kNone32) {
@@ -921,7 +932,7 @@ struct AmirMachine::Impl {
   // branch's flow unknown (mode 3); the flow enters the node equations like any other.
   void contributeIndirect(uint32_t i, const ir::Inst& inst) {
     double v = self.val_[inst.c];
-    if (self.trace) r.contributions.push_back(MachineResult::Contribution{i, false, inst.a, inst.b, v});
+    if (self.trace) traceContribution(i, inst, false, inst.a, inst.b);
     const double* t = tangents ? T(inst.c) : nullptr;
     double sign = 1.0;
     uint32_t k = flowOf(inst.a, inst.b, sign);
@@ -943,7 +954,7 @@ struct AmirMachine::Impl {
     const AmirModule::KeyedBranch& kb = m.keyed[inst.a];
     bool flow = inst.b != 0;
     double v = self.val_[inst.c];
-    if (self.trace) r.contributions.push_back(MachineResult::Contribution{i, flow, kb.pos, kb.neg, v});
+    if (self.trace) traceContribution(i, inst, flow, kb.pos, kb.neg);
     const double* t = tangents ? T(inst.c) : nullptr;
     if (kb.flow != kNone32) {
       BranchSum& bs = branch[kb.flow];

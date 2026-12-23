@@ -972,3 +972,39 @@ module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial begin r
 module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial r[1]=8'b1x; analog begin i = 1; V(p)<+ r[i][0]; end endmodule
 //= rej_word_wide reject VA1400
 module m(p); inout p; electrical p; reg [39:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[0]; endmodule
+//= branch_after_digital_decl ok
+// 3.12: declarations of both contexts in any order; `branch (a, gnd) x, y;` declares two branches.
+//! solve
+//! print none
+module m;
+  parameter real g = 2;
+  electrical a, b, gnd; ground gnd;
+  reg q; integer n;
+  branch (a, gnd) x, y;
+  integer k;
+  branch (b, gnd) z[0:1];
+  integer j;
+  initial begin q = 1; n = 3; k = 4; j = 5; end
+  analog begin
+    I(x) <+ V(x) - 1; I(y) <+ V(y) - q;
+    I(z[0]) <+ V(z[0]); I(z[1]) <+ V(z[1]) - n - k - j;
+    `C("a",V(a),1,1e-9) `C("b",V(b),6,1e-9)
+  end
+endmodule
+//= alias_in_mixed_module ok
+// 3.4.7: an override through an alias reaches both contexts.
+//! solve
+//! print none
+module ch(o);
+  output o; electrical o;
+  parameter real g = 2; aliasparam gg = g;
+  real d;
+  initial d = 10 * g;
+  analog V(o) <+ g + d;
+endmodule
+module m;
+  electrical a, b;
+  ch #(.gg(5)) c1(a);
+  ch #(.g(7)) c2(b);
+  analog begin `C("a",V(a),55,1e-9) `C("b",V(b),77,1e-9) end
+endmodule

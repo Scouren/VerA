@@ -419,6 +419,9 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
 
   // ---- sema ---------------------------------------------------------------------------
   analyzeUnit(c, threads);
+  if (!o.vpi.empty())   // an application may read the variables of analog blocks (LRM 11.6.10): each keeps its value in memory
+    for (HModule& m : c.hir.modules)
+      for (HVar& v : m.vars) v.output |= v.function == kNone32;
   if (!wants(Stage::Elab) || c.diags.hasErrors()) return;
 
   // ---- elaborate ----------------------------------------------------------------------

@@ -27,7 +27,7 @@ extern "C" {
 
 /* The counts a layout depends on (all from the descriptor). */
 typedef struct vams_dev_counts {
-  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars, ac_dyn, ac_dyn_sites, simparams;
+  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, ac_dyn, ac_dyn_sites, simparams;
 } vams_dev_counts;
 
 /* Byte offsets inside a card and an instance. */
@@ -55,7 +55,6 @@ typedef struct vams_dev_layout {
   uint32_t inst_collapsed;                /* uint8_t[collapsible] */
   uint32_t inst_ports;                    /* uint8_t[terminals] */
   uint32_t inst_op_acc, inst_op_next;     /* vams_op_state[op_sites] */
-  uint32_t inst_opvars;                   /* double[opvars] at the last accepted point */
   uint32_t inst_ac_dyn, inst_ac_dyn_site; /* double[ac_dyn], double[2 * ac_dyn_sites] */
   uint32_t inst_simparam;                 /* double[simparams]: vams_env.simparam */
   uint32_t inst_texts;                    /* vams_dev_texts */
@@ -107,7 +106,6 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   c.collapsible = m->num_collapsible;
   c.op_sites = m->num_op_sites;
   c.terminals = m->num_terminals;
-  c.opvars = m->num_opvars;
   c.ac_dyn = m->num_ac_dyn;
   c.ac_dyn_sites = m->num_ac_dyn_sites;
   c.simparams = (m->flags & VAMS_FLAG_NEEDS_ENV) ? m->num_simparams : 0;
@@ -142,7 +140,6 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
   VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
   VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
-  VAMS_DEV_ARRAY(inst_opvars, 8u * c->opvars);
   VAMS_DEV_ARRAY(inst_lim_rhs, 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_lim_rhs_q, 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_ac_dyn, 8u * c->ac_dyn);

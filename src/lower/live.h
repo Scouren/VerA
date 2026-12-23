@@ -4,6 +4,7 @@
 // constants fold and whose derivatives are known one by one.
 #pragma once
 #include <algorithm>
+#include <functional>
 #include <unordered_map>
 
 #include "assigned.h"
@@ -12,7 +13,9 @@ namespace vams {
 
 class LiveInLoops {
  public:
-  LiveInLoops(Arena& arena, const HModule& h) : arena_(arena), h_(h), words_((h.vars.size() + 63) / 64), carried_(set()) {}
+  // `constant`: the number of an expression that has one whatever the inputs are.
+  using Constant = std::function<bool(HExprId, double&)>;
+  LiveInLoops(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), words_((h.vars.size() + 63) / 64), carried_(set()) {}
 
   VarSet set() {
     VarSet s{arena_.array<uint64_t>(words_)};
@@ -108,6 +111,12 @@ class LiveInLoops {
         break;
       }
       case HStmtKind::If: {
+        double number;
+        if (constant_(HExprId(a), number)) {   // the other arm never runs: what it leaves unassigned does not count
+          if (number != 0.0) statement(HStmtId(b), live);
+          else if (c != kNone32) statement(HStmtId(c), live);
+          break;
+        }
         VarSet other = copy(live);
         statement(HStmtId(b), live);
         if (c != kNone32) statement(HStmtId(c), other);
@@ -135,6 +144,7 @@ class LiveInLoops {
 
   Arena& arena_;
   const HModule& h_;
+  Constant constant_;
   size_t words_;
   VarSet carried_;                              // by some loop
   std::unordered_map<uint32_t, VarSet> loops_;  // by loop statement

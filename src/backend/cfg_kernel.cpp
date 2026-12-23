@@ -3500,9 +3500,30 @@ class CfgFn {
     std::vector<uint32_t> cells = cellsOf(in);
     if (device_) return deviceTask(static_cast<SysTask>(in.a), cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
-    ArgList a = argCells(kNone32, cells);
     uint32_t what = task.what;
-    useCtx();
+    // A warning of a compact model, printed at every evaluation while its card asks for it.
+    if (const uint32_t variant = what & 0xff; in.flags == 0 && cells.size() == 1 && std::string_view(task.symbol) == "vams_sys_display" && variant <= VAMS_STROBE)
+      if (std::optional<std::string> text = constantText(m, cells[0]); text && text->find('%') == std::string::npos && text->find('\0') == std::string::npos) {
+        if (variant != VAMS_WRITE) *text += '\n';
+        useCtx();
+        runtime("vams_ctx_line", x.voidTy, {ctx, x.ci32(variant), x.cstring(*text), x.ci32(static_cast<uint32_t>(text->size()))});
+        return;
+      }
+    // Of arguments that follow from the card, the line is made once.
+    LLVMBasicBlockRef done = nullptr;
+    if (in.flags == 0 && std::string_view(task.symbol) == "vams_sys_display" && (what & 0xff) <= VAMS_STROBE && std::ranges::all_of(cells, [&](uint32_t cell) {
+          const uint32_t from = body.insts[cell].a;
+          return from == kNone32 || static_cast<AOp>(body.insts[from].op) == AOp::Const || (plan && plan->cached(from));
+        })) {
+      useCtx();
+      LLVMBasicBlockRef make = block("text_made");
+      done = block("text_done");
+      LLVMValueRef again = runtime("vams_ctx_again", x.i32, {ctx, x.ci32(what & 0xff), x.ci32(static_cast<uint32_t>(&in - body.insts.data()) + 1)});
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, again, x.ci32(0), ""), done, make);
+      LLVMPositionBuilderAtEnd(b, make);
+    }
+    ArgList a = argCells(kNone32, cells);
+    if (!done) useCtx();
     if (in.flags & ir::kMonitorEmit) what |= (static_cast<uint32_t>(&in - body.insts.data()) % 65535u + 1u) << 16;
     if (!(in.flags & ir::kMonitorEmit) && (in.flags & ir::kInitialTask)) {
       runtime("vams_dev_task_wrapped", x.voidTy,
@@ -3510,6 +3531,9 @@ class CfgFn {
       return;
     }
     runtime("vams_dev_task", x.voidTy, {functionAddress(task.symbol), ctx, x.ci32(what), a.tmpl, x.ci32(a.n), a.nums, a.strs});
+    if (!done) return;
+    LLVMBuildBr(b, done);
+    LLVMPositionBuilderAtEnd(b, done);
   }
 
   // ---- a GPU's kernels: what the run-time library does elsewhere, without it -----------------------

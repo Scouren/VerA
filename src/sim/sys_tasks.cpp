@@ -291,7 +291,7 @@ void vams_ctx_accept(vams_ctx* ctx) {
   for (const std::string& path : ctx->files.truncated)
     if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
   ctx->files.truncated.clear();
-  ctx->filesAccepted = ctx->files;
+  if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->filesAccepted = ctx->files;
 }
 
 void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell) {
@@ -417,12 +417,14 @@ static bool sameCall(const vams_ctx::Shown& s, uint32_t what, const vams_arg* ar
 void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if ((what & 0xff) == VAMS_MONITOR && !monitorChanged(ctx, what, args, nargs, 0)) return;
   if ((what & 0xff) == VAMS_MONITOR && (what >> 16) != 0) what = (what & 0xff00) | VAMS_STROBE;   // reported with the strobes
+  const uint32_t site = std::exchange(ctx->shownSite, 0u);
   uint32_t variant = what & 0xff;
   std::string& to = variant == VAMS_DEBUG ? ctx->debugText : variant == VAMS_STROBE ? ctx->strobeText : ctx->text;
   constexpr size_t kShown = 64;   // more calls in one evaluation (a loop that prints) are formatted each time
   const size_t at = ctx->shownCount < kShown ? ctx->shownCount++ : kShown;
   if (at < ctx->shown.size() && sameCall(ctx->shown[at], what, args, nargs)) {
     to += ctx->shown[at].line;
+    ctx->shown[at].site = site;
     return;
   }
   std::vector<FormatArg> fa = formatArgs(args, nargs);
@@ -436,11 +438,30 @@ void vams_sys_display(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32
   if (ctx->shown.size() <= at) ctx->shown.resize(at + 1);
   vams_ctx::Shown& s = ctx->shown[at];
   s.what = issues.empty() ? what : ~0u;   // one with something to report is made, and reported, again
+  s.site = issues.empty() ? site : 0;
   s.args.assign(args, args + nargs);
   s.strings.clear();
   for (uint32_t k = 0; k < nargs; ++k)
     if (args[k].kind == VAMS_ARG_STRING) s.strings.append(args[k].string.ptr ? args[k].string.ptr : "", args[k].string.len);
   s.line = std::move(line);
+}
+
+void vams_ctx_line(vams_ctx* ctx, uint32_t variant, const char* text, uint32_t length) {
+  (variant == VAMS_STROBE ? ctx->strobeText : ctx->text).append(text, length);
+}
+
+void vams_ctx_new_card(vams_ctx* ctx) {
+  for (vams_ctx::Shown& s : ctx->shown) s.site = 0;
+}
+int vams_ctx_again(vams_ctx* ctx, uint32_t variant, uint32_t site) {
+  const size_t at = ctx->shownCount;
+  if (at < ctx->shown.size() && ctx->shown[at].site == site) {
+    ++ctx->shownCount;
+    vams_ctx_line(ctx, variant, ctx->shown[at].line.data(), static_cast<uint32_t>(ctx->shown[at].line.size()));
+    return 1;
+  }
+  ctx->shownSite = site;
+  return 0;
 }
 
 // $fdisplay, $fwrite, $fstrobe, $fmonitor, $fdebug: the same text, to the file(s) the descriptor names (LRM 9.5.2).

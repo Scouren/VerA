@@ -445,7 +445,7 @@ struct Lowering {
     for (const HProcess& p : h.processes)
       if (p.kind == ProcessKind::Analog && loops) markLoopAssignments(p.body, false);
     if (loops) {
-      carried.emplace(arena, h);
+      carried.emplace(arena, h, [this](HExprId e, double& v) { return known(e, v); });
       VarSet live = carried->set();   // read after the evaluation
       for (uint32_t v = 0; v < h.vars.size(); ++v)
         if (persistent.has(v) || h.vars[v].output || h.vars[v].isArray) live.insert(v);
@@ -1129,7 +1129,7 @@ struct Lowering {
     if (op == HOp::VarRef) {
       const uint32_t which = h.a(e);
       if (which == var) return v = value, true;
-      if (h.vars[which].type != Type::Real && h.vars[which].type != Type::Integer) return false;
+      if (vars.empty() || (h.vars[which].type != Type::Real && h.vars[which].type != Type::Integer)) return false;   // empty: before the first statement
       return !inMemory[which] && constantOf(vars[which], v);
     }
     const HShape shape = info(op).shape;

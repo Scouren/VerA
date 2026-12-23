@@ -218,6 +218,12 @@ enum vams_display_variant { VAMS_DISPLAY = 0, VAMS_WRITE = 1, VAMS_STROBE = 2, V
  * end of an evaluation. It prints only when an argument other than a time (VAMS_ARG_TIME)
  * differs from what this site printed last (accepted points only); $monitor's text comes
  * with the strobes. Without a site number, $monitor prints like $display. */
+/* What vams_sys_display adds for a constant text without a `%`, already with its line end. */
+void vams_ctx_line(vams_ctx* ctx, uint32_t variant, const char* text, uint32_t length);
+/* 1: the text call `site` (from 1) added the line it made at the evaluation before: its arguments follow
+ * from the card alone. 0: vams_sys_display has to be called next. */
+void vams_ctx_new_card(vams_ctx* ctx); /* what the card alone decides may be different from here on */
+int vams_ctx_again(vams_ctx* ctx, uint32_t variant, uint32_t site);
 vams_sys_task_fn vams_sys_display;  /* $display $write $strobe $monitor $debug and their b/o/h forms (LRM 9.4) */
 vams_sys_task_fn vams_sys_fdisplay; /* $fdisplay $fwrite $fstrobe $fmonitor $fdebug: args[0] is the descriptor (LRM 9.5.2) */
 enum vams_severity { VAMS_INFO = 0, VAMS_WARNING = 1, VAMS_ERROR = 2, VAMS_FATAL = 3 };

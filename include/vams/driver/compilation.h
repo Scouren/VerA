@@ -54,7 +54,6 @@ struct Compilation {
   Hir hir;
   Elaboration elab;
   Amir amir;
-  Dmir dmir;
 
   // The nets declared without a discipline that discipline resolution (mixed/connect.cpp) wrote a
   // declaration for: (module name << 32) | net name. Empty for nearly every design.

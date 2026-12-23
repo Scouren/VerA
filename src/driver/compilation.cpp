@@ -76,14 +76,9 @@ struct EmitJob {
 // groups of about kUnitSize that end where a model's own name and size say so
 // (be::boundaryAfter), so that growing, adding or removing a model changes its own unit
 // and no other. Never derived from -j: the objects are the same whatever the threads.
-constexpr size_t kUnitSize = 1200;   // AMIR and DMIR instructions
+constexpr size_t kUnitSize = 1200;   // AMIR instructions
 std::vector<size_t> codegenUnits(std::span<const ModelInput> models, const StringInterner& strings, size_t count) {
-  auto size = [](const ModelInput& in) {
-    size_t insts = in.analog ? in.analog->body.insts.size() : 0;
-    if (in.digital)
-      for (const DmirProcess& p : in.digital->processes) insts += p.body.insts.size();
-    return insts;
-  };
+  auto size = [](const ModelInput& in) { return in.analog->body.insts.size(); };
   std::vector<size_t> begin{0};
   if (count != 0) {
     count = std::min(count, models.size());
@@ -161,12 +156,11 @@ void analyzeUnit(Compilation& c, ThreadPool* threads) {
     for (const HModule& m : c.hir.modules) dumpParamValues(m, c.strings, c.output);
 }
 
-// AMIR and DMIR -> LLVM -> object code, one task per codegen unit; or an IR dump.
+// AMIR -> LLVM -> object code, one task per codegen unit; or an IR dump.
 void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   const Options& o = c.options;
   const bool kernelDump = dumping(c, "kernel"), irDump = dumping(c, "llvm") || dumping(c, "llvm-opt");
-  const bool analog = !c.amir.modules.empty(), digital = !c.dmir.modules.empty();
-  const size_t n = c.hir.modules.size();
+  const size_t n = c.amir.modules.size();
   StageTimer t(c, Stage::Emit);
   auto target = resolveTarget(o.codegen);
   if (!target) {
@@ -189,19 +183,19 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
         if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
     }
   }
-  // A model is a module with something to compute: analog contributions, digital
-  // processes, or both. Both parts of a module go into the same descriptor.
+  // A model is a module with contributions. (The digital models of a library: addDigitalModels.)
   std::vector<ModelInput> models;
   const bool library = o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib;
   for (size_t i = 0; i < n; ++i) {
     ModelInput in;
-    if (analog && library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
+    if (library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
     // An executable takes every analog module, with contributions or not: its testbench
     // runs the module as `vamsc --run` does, whatever the module does.
-    if (analog && (hasContributions(c.amir.modules[i]) || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
-    if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
+    if (!hasContributions(c.amir.modules[i]) && o.emit != EmitKind::Executable && !o.codegen.testbenchDevice) continue;
+    in.analog = &c.amir.modules[i];
+    in.digital = library && !o.codegen.testbenchDevice && mixed::ownDigitalModel(c, std::string(c.strings.str(in.name())));   // a testbench runs the whole digital half
     in.hir = &c.hir.modules[i];
-    if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
+    {   // the device contract's per-unknown tables, as the interpreter's device has them
       AmirDevice device(c, i);
       for (const DeviceUnknown& u : device.unknowns()) {
         in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);   // (a net without a potential)
@@ -232,18 +226,16 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       if (device.declMeta(rows, why))
         for (const DeclMeta& r : rows) in.meta.push_back(ModelInput::Meta{r.kind, r.name, r.desc, r.units, r.hasDesc, r.hasUnits});
     }
-    if (in.analog || in.digital) models.push_back(in);
+    models.push_back(in);
   }
   if (kernelDump) {
     for (const ModelInput& in : models)
-      if (in.analog) {
-        if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
-          c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
-      }
+      if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+        c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
     return;
   }
   if (models.empty()) {
-    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    if ((o.emit != EmitKind::None && !(library && c.mixed)) || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
     return;
   }
   // --gpu: the modules that can be GPU kernels; the others are named, each construct once at
@@ -258,7 +250,6 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
         return;
       }
     for (size_t i = 0; i < models.size(); ++i) {
-      if (!models[i].analog) continue;
       const std::vector<GpuGap> gaps = gpuGaps(*models[i].analog, codegen, c.strings);
       if (gaps.empty()) {
         onGpu.push_back(i);
@@ -463,9 +454,13 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     for (HModule& m : c.hir.modules)
       for (HParam& p : m.params) p.compileTime = true;
   size_t n = c.hir.modules.size();
-  bool analog = c.language != Language::Verilog, digital = c.language != Language::VerilogA;
-  c.amir.modules.resize(analog ? n : 0);
-  c.dmir.modules.resize(digital ? n : 0);
+  if (c.language == Language::Verilog) {   // no analog IR: `--run`, programs and libraries come from the digital simulator's elaboration
+    if (!wants(Stage::Emit)) return;
+    if (o.emit == EmitKind::Osdi) c.diags.report(DiagId::Unimplemented).arg("an OSDI device from a Verilog design");
+    else if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    return;
+  }
+  c.amir.modules.resize(n);
   std::vector<DiagSink> sinks(n, DiagSink(&c.options.diag));
   std::vector<std::string> passDumps(n);
   auto forEachModule = [&](auto&& fn) {
@@ -475,21 +470,14 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   };
   {
     StageTimer t(c, Stage::Lower);
-    forEachModule([&](size_t i) {
-      if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]);
-      if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
-    });
+    forEachModule([&](size_t i) { lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]); });
     if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
       for (AmirModule& m : c.amir.modules) osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); });
   }
   if (wants(Stage::Opt)) {
     StageTimer t(c, Stage::Opt);
     forEachModule([&](size_t i) {
-      if (sinks[i].hasErrors()) return;
-      if (analog) runPasses(c.amir.modules[i], o.passes, c.strings, sinks[i], &passDumps[i]);
-      if (digital && o.passes.verifyEach)
-        if (auto ok = verifyDmir(c.dmir.modules[i]); !ok)
-          sinks[i].report(DiagId::IrVerifyFailed).arg("DMIR of module `" + std::string(c.strings.str(c.dmir.modules[i].name)) + "`").arg("lower").arg(ok.error());
+      if (!sinks[i].hasErrors()) runPasses(c.amir.modules[i], o.passes, c.strings, sinks[i], &passDumps[i]);
     });
   }
   for (size_t i = 0; i < n; ++i) {
@@ -499,9 +487,6 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   if (c.diags.hasErrors() || !wants(Stage::Opt)) return;
   if (dumping("amir"))
     for (const AmirModule& m : c.amir.modules) printAmir(m, c.strings, c.output);
-  if (dumping("dmir"))
-    for (const DmirModule& m : c.dmir.modules)
-      if (!m.processes.empty()) printDmir(m, c.strings, c.output);
   if (!o.evalPoint.empty()) {
     bool any = false;
     std::string why;
@@ -833,10 +818,8 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     }
     // A split Verilog-AMS design without analog modules: the digital half is the program
     // (src/backend/digital_exe.cpp, backend-digital hook).
-    if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalOnly(*units[0], options, err, err);
-    // ... and a shared library of it: one digital model (vams_digital).
+    if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return buildMixedDigitalOnly(*units[0], options, err, err);
     const bool library = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib;
-    if (library && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
     // and that is the executable's top unless --top says otherwise (and the analog half a
     // shared library's digital half links to).
@@ -874,11 +857,29 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
       if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
       TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)
-      if (libraryMixed && !std::ranges::contains(names, top)) {
+      // ... which it needs when the top module shares anything with it (a testbench runs all of it);
+      // digital behaviour that shares nothing is a model of its own.
+      for (size_t i = 0; library && i < n; ++i) {
+        Compilation& c = *units[i];
+        if (!c.mixed) continue;
+        for (const std::string& name : c.modelNames)
+          if (!options.codegen.testbenchDevice && mixed::sharesDigital(c, name) && (n > 1 || name != top)) {
+            err += "vamsc: module `" + name + "` shares signals with its digital behaviour: a library holds one such module, of one input (--top names it)\n";
+            return 1;
+          }
+        if (!options.codegen.testbenchDevice || mixedDigitalOnly(c))
+          if (!addDigitalModels(c, options, names, objects, err)) return 1;
+      }
+      const bool wholeHalf = libraryMixed && (options.codegen.testbenchDevice || mixed::sharesDigital(*units[0], top));
+      if (wholeHalf && !std::ranges::contains(names, top)) {
         err += "vamsc: a split mixed-signal design whose top module `" + top + "` has no analog model\n";
         return 1;
       }
-      if (libraryMixed && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
+      if (wholeHalf && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
+      if (library && names.empty()) {
+        err += "vamsc: no top-level module to build a model from\n";
+        return 1;
+      }
       registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr, &half);
     }
     if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {

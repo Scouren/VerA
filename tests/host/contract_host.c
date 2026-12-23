@@ -29,7 +29,7 @@
  *   collapse          which node each node merges into
  *   static            an `analog initial` static point, committed
  * A model with an event-driven digital part (vams_digital: `vamsc --emit=shared design.v`)
- * takes these actions instead:
+ * takes these actions instead; of a model with both parts (Verilog-AMS), after the word `digital`:
  *   ports             the top module's ports
  *   set NAME BITS     the port takes BITS (MSB first, 0 1 x z) now; set NAME BITS@T: at time T
  *   run T             every time slot at times <= T
@@ -521,7 +521,8 @@ int main(int argc, char** argv) {
   for (uint32_t k = 0; k < *count && !M; ++k)
     if (!want || strcmp(models[k]->name, want) == 0) M = models[k];
   if (!M) return fprintf(stderr, "no model `%s`\n", want ? want : ""), 2;
-  if (M->abi_version == VAMS_ABI_VERSION && vams_contract_compatible(M) && M->digital) return digital_main(M, argc, argv, a);
+  const int digital = a < argc && strcmp(argv[a], "digital") == 0;
+  if (M->abi_version == VAMS_ABI_VERSION && vams_contract_compatible(M) && M->digital && (digital || !M->contract)) return digital_main(M, argc, argv, a + digital);
   if (M->abi_version != VAMS_ABI_VERSION || !vams_contract_compatible(M) || !M->contract)
     return fprintf(stderr, "`%s`: contract %s, this host expects %s\n", M->name, M->abi_version >= 5 ? M->version : "(none)", VAMS_CONTRACT_VERSION), 2;
   C = M->contract;

@@ -142,6 +142,8 @@ struct Unit {
   }
 };
 
+// The digital part of a module whose descriptor is made with its analog one.
+inline std::string digitalPartSymbol(const std::string& model) { return "vams_digital_" + model; }
 // vams_model_<name> with only `digital` (ABI 6) set (llvm_codegen.cpp).
 LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital);
 

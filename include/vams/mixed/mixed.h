@@ -33,9 +33,8 @@ struct MixedDesign;
 // Whether `c` (parsed, not yet flattened) is a Verilog-AMS design the split applies to.
 bool isMixed(const Compilation& c);
 
-// Whether runPipeline splits `c`: a mixed design, unless compiled code or an IR dump is
-// asked for and the whole design gets through the compiled path as it is (the compiled
-// path has digital code for the small subset sema takes; `threads` is unused).
+// Whether runPipeline splits `c`: a mixed design, unless a dump of a stage is asked for that
+// can show the modules as they are written (sema takes a small digital subset; `threads` is unused).
 bool wantsSplit(Compilation& c, ThreadPool* threads);
 
 // The mixed-signal rules alone, for a Verilog-AMS design that is not split.
@@ -52,6 +51,11 @@ bool digitalOnly(Compilation& c);
 // `vamsc --run` of a split design (c lowered without errors). Returns the exit status.
 // `testbench`: the testbench text when it is not the input's own (a VPI application's banner).
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench = {});
+
+// Whether top-level module `name` shares anything with the digital half: then a library has that half as
+// vams_library_mixed. Else its digital behaviour, if it has any, is a model of its own (vams_digital).
+bool sharesDigital(const Compilation& c, const std::string& name);
+bool ownDigitalModel(const Compilation& c, const std::string& name);
 
 // Whether the compiled back end must refuse `c`: its digital half was split off (the
 // compiled path has no code for it yet). `why` names it.

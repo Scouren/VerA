@@ -2390,7 +2390,13 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
       if (std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital batch of `%s`: %s\n", model->name.c_str(), ok ? std::format("{} lanes, {} words", bg.W, bg.words).c_str() : bg.why.c_str());
     }
     LLVMValueRef digital = x.privateConstant(LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0), ".digital");
-    emitDigitalDescriptor(x, model->name, *model->strings, digital);
+    if (!model->part) {
+      emitDigitalDescriptor(x, model->name, *model->strings, digital);
+    } else {
+      LLVMSetValueName2(digital, digitalPartSymbol(model->name).c_str(), digitalPartSymbol(model->name).size());
+      LLVMSetLinkage(digital, LLVMExternalLinkage);
+      LLVMSetVisibility(digital, LLVMHiddenVisibility);
+    }
     return finish(x, dump, true);
   }
   if (programName) {   // the digital half of a mixed design: the testbench's vams_mixed refers to it

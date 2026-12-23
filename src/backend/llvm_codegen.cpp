@@ -864,352 +864,6 @@ class KernelFn {
   bool hasCharge(uint32_t net) const { return sumQ_[net] != nullptr; }
 };
 
-// ---- digital: a compiled, cycle-based model (the Verilator approach) ---------------------------
-// A digital module is not turned into a netlist with an event queue. Its processes are
-// classified and ordered at compile time and become one straight-line `eval`:
-//
-//   repeat
-//     settle     combinational processes (assign, always @*), in dependency order
-//     detect     which clocked processes saw their edge (current vs previous clock value)
-//     run        those processes; `=` writes the state, `<=` writes a shadow slot
-//     commit     shadow slots -> state; remember the clock values
-//   while a clocked process ran (a register may itself be a clock)
-//
-// The state is data-oriented: one flat byte array, signal i at byte i, then the private
-// slots. Control flow inside a process becomes masks (the same if-conversion as on the
-// analog side), so the code is branch-free and one emitter serves a single instance and
-// W instances per SIMD step. Values are two-state 32-bit integers; a write keeps bit 0
-// (signals are one bit wide until vectors exist in the front end).
-struct DigitalLayout {
-  uint32_t numSignals = 0, stateBytes = 0;
-  std::vector<uint32_t> prevSlot, nbaValue, nbaPending;   // per signal: private slot, or kNone32
-  std::vector<uint32_t> comb, clocked, initial;           // process indices; comb in evaluation order
-  bool cyclic = false;                                    // combinational processes feed each other in a loop
-  std::string error;
-};
-
-bool isClocked(const DmirProcess& p) {
-  return p.kind == ProcessKind::Always && std::ranges::any_of(p.events, [](const HEvent& e) { return e.edge != Edge::Any; });
-}
-
-DigitalLayout makeDigitalLayout(const DmirModule& m) {
-  DigitalLayout L;
-  L.numSignals = static_cast<uint32_t>(m.signals.size());
-  uint32_t next = L.numSignals;
-  L.prevSlot.assign(L.numSignals, kNone32);
-  L.nbaValue.assign(L.numSignals, kNone32);
-  L.nbaPending.assign(L.numSignals, kNone32);
-  const uint32_t n = static_cast<uint32_t>(m.processes.size());
-  std::vector<std::vector<uint32_t>> reads(n), writersOf(L.numSignals);
-  for (uint32_t p = 0; p < n; ++p) {
-    const DmirProcess& proc = m.processes[p];
-    bool clocked = isClocked(proc);
-    (proc.kind == ProcessKind::Initial ? L.initial : clocked ? L.clocked : L.comb).push_back(p);
-    if (clocked)
-      for (const HEvent& e : proc.events)
-        if (L.prevSlot[e.net.v] == kNone32) L.prevSlot[e.net.v] = next++;
-    for (uint32_t b = 0; b < proc.body.blocks.size(); ++b)
-      for (uint32_t pred : proc.body.blocks[b].pred)
-        if (pred != kNone32 && pred >= b) L.error = "code generation for a loop in a digital process";
-    for (const ir::Inst& in : proc.body.insts) {
-      DOp op = static_cast<DOp>(in.op);
-      if (op == DOp::ReadSig && proc.kind != ProcessKind::Initial && !clocked) reads[p].push_back(in.a);
-      if ((op == DOp::WriteBlocking || op == DOp::WriteNonBlocking) && proc.kind != ProcessKind::Initial && !clocked) writersOf[in.a].push_back(p);
-      if (op == DOp::WriteNonBlocking && L.nbaValue[in.a] == kNone32) {
-        L.nbaValue[in.a] = next++;
-        L.nbaPending[in.a] = next++;
-      }
-    }
-  }
-  L.stateBytes = next;
-  // Order the combinational processes so that whoever computes a signal runs before
-  // whoever reads it (Kahn's algorithm). What is left over is a combinational loop: it
-  // is evaluated in source order and iterated until nothing changes.
-  std::vector<std::vector<uint32_t>> users(n);
-  std::vector<uint32_t> waiting(n, 0);
-  for (uint32_t r : L.comb)
-    for (uint32_t signal : reads[r])
-      for (uint32_t w : writersOf[signal])
-        if (w != r && std::ranges::find(users[w], r) == users[w].end()) {
-          users[w].push_back(r);
-          ++waiting[r];
-        }
-  std::vector<uint32_t> order, ready;
-  for (uint32_t p : L.comb)
-    if (waiting[p] == 0) ready.push_back(p);
-  for (size_t i = 0; i < ready.size(); ++i) {
-    order.push_back(ready[i]);
-    for (uint32_t r : users[ready[i]])
-      if (--waiting[r] == 0) ready.push_back(r);
-  }
-  for (uint32_t p : L.comb)
-    if (waiting[p] != 0) {
-      order.push_back(p);
-      L.cyclic = true;
-    }
-  L.comb = order;
-  return L;
-}
-
-class DigitalFn {
- public:
-  DigitalFn(Unit& unit, const DmirModule& module, const DigitalLayout& layout, bool batch, const std::string& name)
-      : x(unit), b(unit.b), m(module), L(layout), batch_(batch), W(batch ? unit.target.vectorWidth * 2 : 1) {
-    auto lanes = [&](LLVMTypeRef t) { return W == 1 ? t : LLVMVectorType(t, W); };
-    byteTy = lanes(x.i8);
-    laneTy = lanes(x.i32);
-    wideTy = lanes(x.i64);
-    maskTy = lanes(x.i1);
-    std::vector<LLVMTypeRef> params = batch ? std::vector<LLVMTypeRef>{x.i64, x.i64, x.ptr} : std::vector<LLVMTypeRef>{x.ptr};
-    fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
-    x.exported(fn);
-    x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-    if (W == 16) {
-      x.attr(fn, "min-legal-vector-width", "512");
-      x.attr(fn, "prefer-vector-width", "512");
-    }
-    if (batch) {
-      count = LLVMGetParam(fn, 0);
-      stride = LLVMGetParam(fn, 1);
-    }
-    state = LLVMGetParam(fn, batch ? 2 : 0);
-  }
-
-  // <name>_dinit: everything zero, then the `initial` processes in source order.
-  void emitInit() {
-    LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
-    LLVMBuildMemSet(b, state, LLVMConstInt(x.i8, 0, 0), x.ci64(L.stateBytes), 1);
-    for (uint32_t p : L.initial) {
-      process(p, nullptr);
-      commit(nbaTargets({p}));
-    }
-    LLVMBuildRetVoid(b);
-  }
-
-  void emitEval() {
-    LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), step = LLVMAppendBasicBlockInContext(x.c, fn, "step"),
-                      done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
-    LLVMBasicBlockRef header = nullptr, latch = nullptr;
-    LLVMPositionBuilderAtEnd(b, entry);
-    LLVMValueRef zero64 = x.ci64(0);
-    if (batch_) {   // for (i = 0; i < n; i += W) { one group of W instances }
-      header = LLVMAppendBasicBlockInContext(x.c, fn, "group");
-      latch = LLVMAppendBasicBlockInContext(x.c, fn, "next");
-      LLVMBuildBr(b, header);
-      LLVMPositionBuilderAtEnd(b, header);
-      index = LLVMBuildPhi(b, x.i64, "i");
-      LLVMAddIncoming(index, &zero64, &entry, 1);
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, index, count, ""), step, done);
-    } else {
-      LLVMBuildBr(b, step);
-    }
-    // One pass of the schedule; repeated while a clocked process ran.
-    LLVMPositionBuilderAtEnd(b, step);
-    LLVMValueRef pass = LLVMBuildPhi(b, x.i32, "pass");
-    LLVMValueRef zero32 = x.ci32(0);
-    LLVMBasicBlockRef from = batch_ ? header : entry;
-    LLVMAddIncoming(pass, &zero32, &from, 1);
-    changed_ = L.cyclic ? constMask(false) : nullptr;
-    for (uint32_t p : L.comb) {
-      process(p, nullptr);
-      commit(nbaTargets({p}));   // `<=` in a combinational process takes effect when the process ends
-    }
-    LLVMValueRef combChanged = changed_;
-    changed_ = nullptr;
-    // Edge detection against the clock values remembered by the previous pass.
-    std::vector<LLVMValueRef> current(L.numSignals, nullptr), trigger;
-    LLVMValueRef any = constMask(false);
-    for (uint32_t p : L.clocked) {
-      LLVMValueRef t = constMask(false);
-      for (const HEvent& e : m.processes[p].events) {
-        uint32_t s = e.net.v;
-        if (!current[s]) current[s] = loadBit(s);
-        LLVMValueRef cur = current[s], prev = loadBit(L.prevSlot[s]), one = c32(1), edge;
-        if (e.edge == Edge::Pos) edge = LLVMBuildAnd(b, cur, LLVMBuildXor(b, prev, one, ""), "");
-        else if (e.edge == Edge::Neg) edge = LLVMBuildAnd(b, prev, LLVMBuildXor(b, cur, one, ""), "");
-        else edge = LLVMBuildXor(b, cur, prev, "");
-        t = LLVMBuildOr(b, t, truth(edge), "");
-      }
-      trigger.push_back(t);
-      any = LLVMBuildOr(b, any, t, "");
-    }
-    for (size_t i = 0; i < L.clocked.size(); ++i) process(L.clocked[i], trigger[i]);
-    commit(nbaTargets(L.clocked));
-    for (uint32_t s = 0; s < L.numSignals; ++s)
-      if (current[s]) storeBit(L.prevSlot[s], current[s]);
-    LLVMValueRef again = anyLane(combChanged ? LLVMBuildOr(b, any, combChanged, "") : any);
-    LLVMValueRef nextPass = LLVMBuildAdd(b, pass, x.ci32(1), "");
-    LLVMAddIncoming(pass, &nextPass, &step, 1);
-    // A design that never settles (an oscillating loop) stops after 100 passes.
-    again = LLVMBuildAnd(b, again, LLVMBuildICmp(b, LLVMIntULT, nextPass, x.ci32(100), ""), "");
-    LLVMBuildCondBr(b, again, step, batch_ ? latch : done);
-    if (batch_) {
-      LLVMPositionBuilderAtEnd(b, latch);
-      LLVMValueRef next = LLVMBuildAdd(b, index, x.ci64(W), "");
-      LLVMAddIncoming(index, &next, &latch, 1);
-      LLVMBuildBr(b, header);
-    }
-    LLVMPositionBuilderAtEnd(b, done);
-    LLVMBuildRetVoid(b);
-  }
-
-  LLVMValueRef fn = nullptr;
-
- private:
-  // ---- lanes -------------------------------------------------------------------------------
-  LLVMValueRef splat(LLVMValueRef scalar) const {
-    if (W == 1) return scalar;
-    std::array<LLVMValueRef, 16> e;
-    e.fill(scalar);
-    return LLVMConstVector(e.data(), W);
-  }
-  LLVMValueRef c32(uint64_t v) const { return splat(LLVMConstInt(x.i32, v, 0)); }
-  LLVMValueRef constMask(bool v) const { return splat(LLVMConstInt(x.i1, v, 0)); }
-  LLVMValueRef truth(LLVMValueRef v) { return LLVMBuildICmp(b, LLVMIntNE, v, c32(0), ""); }
-  LLVMValueRef anyLane(LLVMValueRef mask) {   // does any instance of the group need another pass?
-    if (W == 1) return mask;
-    const char* name = "llvm.vector.reduce.or";
-    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID(name, std::strlen(name)), &maskTy, 1);
-    return LLVMBuildCall2(b, LLVMFunctionType(x.i1, &maskTy, 1, 0), f, &mask, 1, "");
-  }
-
-  // ---- state: byte `slot` of this instance (of this group of instances, in batch mode) ---------
-  LLVMValueRef slotPtr(uint32_t slot) {
-    LLVMValueRef at = x.ci64(slot);
-    if (batch_) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: state[slot * stride + i]
-    return LLVMBuildGEP2(b, x.i8, state, &at, 1, "");
-  }
-  LLVMValueRef loadBit(uint32_t slot) {
-    LLVMValueRef v = LLVMBuildLoad2(b, byteTy, slotPtr(slot), "");
-    LLVMSetAlignment(v, 1);
-    return LLVMBuildZExt(b, v, laneTy, "");
-  }
-  void storeBit(uint32_t slot, LLVMValueRef value) { LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildTrunc(b, value, byteTy, ""), slotPtr(slot)), 1); }
-
-  // `=`: the signal changes now, in the instances where `mask` holds (null = all).
-  void write(uint32_t signal, LLVMValueRef value, LLVMValueRef mask) {
-    LLVMValueRef bit = LLVMBuildAnd(b, value, c32(1), "");
-    if (mask || changed_) {
-      LLVMValueRef old = loadBit(signal);
-      if (mask) bit = LLVMBuildSelect(b, mask, bit, old, "");
-      if (changed_) changed_ = LLVMBuildOr(b, changed_, LLVMBuildICmp(b, LLVMIntNE, bit, old, ""), "");
-    }
-    storeBit(signal, bit);
-  }
-  // `<=`: the value waits in a shadow slot until commit().
-  void writeLater(uint32_t signal, LLVMValueRef value, LLVMValueRef mask) {
-    LLVMValueRef bit = LLVMBuildAnd(b, value, c32(1), "");
-    uint32_t shadow = L.nbaValue[signal], pending = L.nbaPending[signal];
-    if (!mask) {
-      storeBit(shadow, bit);
-      storeBit(pending, c32(1));
-      return;
-    }
-    storeBit(shadow, LLVMBuildSelect(b, mask, bit, loadBit(shadow), ""));
-    storeBit(pending, LLVMBuildOr(b, loadBit(pending), LLVMBuildZExt(b, mask, laneTy, ""), ""));
-  }
-  std::vector<uint32_t> nbaTargets(const std::vector<uint32_t>& processes) const {
-    std::vector<uint32_t> signals;
-    for (uint32_t p : processes)
-      for (const ir::Inst& in : m.processes[p].body.insts)
-        if (static_cast<DOp>(in.op) == DOp::WriteNonBlocking && std::ranges::find(signals, in.a) == signals.end()) signals.push_back(in.a);
-    return signals;
-  }
-  void commit(const std::vector<uint32_t>& signals) {
-    for (uint32_t s : signals) {
-      LLVMValueRef pending = truth(loadBit(L.nbaPending[s])), old = loadBit(s);
-      LLVMValueRef value = LLVMBuildSelect(b, pending, loadBit(L.nbaValue[s]), old, "");
-      if (changed_) changed_ = LLVMBuildOr(b, changed_, LLVMBuildICmp(b, LLVMIntNE, value, old, ""), "");
-      storeBit(s, value);
-      storeBit(L.nbaPending[s], c32(0));
-    }
-  }
-
-  // One process, branch-free: every block gets the mask of the instances in which it
-  // runs (`active` for the entry block; null = all), a phi becomes a select, and writes
-  // are masked. EXTEND(dmir-op): LLVM IR for a new op.
-  void process(uint32_t p, LLVMValueRef active) {
-    const ir::Body& body = m.processes[p].body;
-    std::vector<LLVMValueRef> val(body.insts.size(), nullptr), mask(body.blocks.size(), nullptr), cond(body.blocks.size(), nullptr);
-    mask[0] = active;
-    auto both = [&](LLVMValueRef a, LLVMValueRef c) { return !a ? c : !c ? a : LLVMBuildAnd(b, a, c, ""); };
-    auto edge = [&](uint32_t from, uint32_t to) -> LLVMValueRef {
-      const ir::Block& fb = body.blocks[from];
-      const ir::Inst& term = body.insts[fb.first + fb.count - 1];
-      if (term.op != ir::kOpCondBr) return mask[from];
-      return both(mask[from], term.b == to ? cond[from] : LLVMBuildNot(b, cond[from], ""));
-    };
-    using Build = LLVMValueRef (*)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef, const char*);
-    for (uint32_t bi = 0; bi < body.blocks.size(); ++bi) {
-      const ir::Block& blk = body.blocks[bi];
-      LLVMValueRef first = nullptr;
-      if (bi != 0) {
-        if (blk.pred[0] == kNone32) {
-          mask[bi] = constMask(false);   // unreachable
-        } else {
-          first = edge(blk.pred[0], bi);
-          LLVMValueRef second = blk.pred[1] == kNone32 ? nullptr : edge(blk.pred[1], bi);
-          mask[bi] = blk.pred[1] == kNone32 ? first : (first && second) ? LLVMBuildOr(b, first, second, "") : nullptr;
-        }
-      }
-      for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
-        const ir::Inst& in = body.insts[i];
-        auto arith = [&](Build build) { val[i] = build(b, val[in.a], val[in.b], ""); };
-        auto compare = [&](LLVMIntPredicate pred) { val[i] = LLVMBuildZExt(b, LLVMBuildICmp(b, pred, val[in.a], val[in.b], ""), laneTy, ""); };
-        // Division in 64 bits (so INT_MIN / -1 cannot trap); a zero divisor gives 0.
-        auto divide = [&](Build build) {
-          LLVMValueRef nonZero = truth(val[in.b]);
-          LLVMValueRef den = LLVMBuildSExt(b, LLVMBuildSelect(b, nonZero, val[in.b], c32(1), ""), wideTy, "");
-          LLVMValueRef q = LLVMBuildTrunc(b, build(b, LLVMBuildSExt(b, val[in.a], wideTy, ""), den, ""), laneTy, "");
-          val[i] = LLVMBuildSelect(b, nonZero, q, c32(0), "");
-        };
-        switch (static_cast<DOp>(in.op)) {
-          case DOp::Phi: val[i] = first ? LLVMBuildSelect(b, first, val[in.a], val[in.b], "") : val[in.a]; break;
-          case DOp::Br:
-          case DOp::Ret: break;
-          case DOp::CondBr: cond[bi] = truth(val[in.a]); break;
-          case DOp::Const: val[i] = c32(in.a); break;
-          case DOp::ReadSig: val[i] = loadBit(in.a); break;
-          case DOp::Neg: val[i] = LLVMBuildSub(b, c32(0), val[in.a], ""); break;
-          case DOp::LogNot: val[i] = LLVMBuildZExt(b, LLVMBuildICmp(b, LLVMIntEQ, val[in.a], c32(0), ""), laneTy, ""); break;
-          case DOp::BitNot: val[i] = LLVMBuildNot(b, val[in.a], ""); break;
-          case DOp::Add: arith(LLVMBuildAdd); break;
-          case DOp::Sub: arith(LLVMBuildSub); break;
-          case DOp::Mul: arith(LLVMBuildMul); break;
-          case DOp::Div: divide(LLVMBuildSDiv); break;
-          case DOp::Mod: divide(LLVMBuildSRem); break;
-          case DOp::CmpLt: compare(LLVMIntSLT); break;
-          case DOp::CmpLe: compare(LLVMIntSLE); break;
-          case DOp::CmpGt: compare(LLVMIntSGT); break;
-          case DOp::CmpGe: compare(LLVMIntSGE); break;
-          case DOp::CmpEq: compare(LLVMIntEQ); break;
-          case DOp::CmpNe: compare(LLVMIntNE); break;
-          case DOp::LogAnd: val[i] = LLVMBuildZExt(b, LLVMBuildAnd(b, truth(val[in.a]), truth(val[in.b]), ""), laneTy, ""); break;
-          case DOp::LogOr: val[i] = LLVMBuildZExt(b, LLVMBuildOr(b, truth(val[in.a]), truth(val[in.b]), ""), laneTy, ""); break;
-          case DOp::BitAnd: arith(LLVMBuildAnd); break;
-          case DOp::BitOr: arith(LLVMBuildOr); break;
-          case DOp::BitXor: arith(LLVMBuildXor); break;
-          case DOp::Select: val[i] = LLVMBuildSelect(b, truth(val[in.a]), val[in.b], val[in.c], ""); break;
-          case DOp::WriteBlocking: write(in.a, val[in.b], mask[bi]); break;
-          case DOp::WriteNonBlocking: writeLater(in.a, val[in.b], mask[bi]); break;
-          case DOp::Count_:
-          case DOp::None_: break;
-        }
-      }
-    }
-  }
-
-  Unit& x;
-  LLVMBuilderRef b;
-  const DmirModule& m;
-  const DigitalLayout& L;
-  bool batch_;
-  unsigned W;
-  LLVMTypeRef byteTy, laneTy, wideTy, maskTy;
-  LLVMValueRef state = nullptr, count = nullptr, stride = nullptr, index = nullptr;
-  LLVMValueRef changed_ = nullptr;   // while settling a combinational loop: did any signal change?
-};
-
 // vams_model_<name>: see runtime/vams_model.h. EXTEND(abi). Either part may be absent.
 struct ParamInfo {
   double lo = 0, hi = 0;
@@ -1249,12 +903,7 @@ struct AnalogPart {
   uint32_t cache = 0;                           // without k: what setup computes, for control-flow kernels
   LLVMValueRef setupEnv = nullptr;              // setup with a vams_env, or null
 };
-struct DigitalPart {
-  const DmirModule* m = nullptr;
-  const DigitalLayout* L = nullptr;
-  LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
-};
-LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
+LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, vams_dev_layout* devOut,
                             LLVMValueRef eventModel = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
@@ -1269,7 +918,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   // order of the plan's body when there is one (the order of C[]).
   const AmirModule* am = a.source;
   const uint32_t numNets = am ? static_cast<uint32_t>(am->nets.size()) : 0, numContribs = a.k ? a.L->numContribs : am ? contributionCount(*am) : 0;
-  LLVMValueRef defaults = null, contribs = null, signalFlags = null;
+  LLVMValueRef defaults = null, contribs = null;
   if (am && !am->paramDefaults.empty()) {
     std::vector<LLVMValueRef> e;
     for (double v : am->paramDefaults) e.push_back(LLVMConstReal(x.f64, v));
@@ -1286,16 +935,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
     }
     contribs = x.privateConstant(LLVMConstArray2(contribTy, e.data(), e.size()), ".contribs");
-  }
-  if (d.m && !d.m->signals.empty()) {
-    std::vector<LLVMValueRef> e;
-    for (size_t i = 0; i < d.m->signals.size(); ++i) {
-      PortDir dir = d.m->dir[i];
-      unsigned flags = (d.m->isReg[i] ? 1u : 0u) | ((dir == PortDir::Input || dir == PortDir::Inout) ? 2u : 0u) |
-                       ((dir == PortDir::Output || dir == PortDir::Inout) ? 4u : 0u);   // VAMS_SIGNAL_*
-      e.push_back(LLVMConstInt(x.i8, flags, 0));
-    }
-    signalFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".signal_flags");
   }
   // Node form: which nets are ports, the Jacobian pattern, parameter types and ranges.
   LLVMValueRef nodeFlags = null, entries = null, paramInfo = null, missing = null, nodeNames = null, flows = null, pointMissing = null, stateInit = null;
@@ -1531,15 +1170,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       fnOrNull(a.setup),
       fnOrNull(a.eval),
       fnOrNull(a.batch),
-      x.ci32(d.m ? d.L->numSignals : 0),
-      x.ci32(d.m ? d.L->stateBytes : 0),
-      x.ci32(x.target.vectorWidth * 2),
-      x.ci32(0),
-      stringTable(d.m ? d.m->signals : kNoNames, ".signals"),
-      signalFlags,
-      fnOrNull(d.init),
-      fnOrNull(d.eval),
-      fnOrNull(d.batch),
       x.ci32(terminals),
       x.ci32(numEntries),
       x.ci32(nodeFormFlags),
@@ -1998,11 +1628,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       code.unimplemented = what + " (module `" + name + "`)";
       return code;
     };
-    // An OSDI library publishes the node form only; a module without one cannot be an
-    // OSDI device (yet), and neither can one with a digital part (that needs bridges
-    // between the two domains).
+    // An OSDI library publishes the node form only; a module without one cannot be an OSDI device (yet).
     const bool osdi = o.emit == EmitKind::Osdi;
-    if (osdi && in.digital) return unsupported("an OSDI device from a module with digital processes");
     AnalogPart analog;
     std::vector<std::string> textDefaults;
     KernelPlan k;
@@ -2153,20 +1780,14 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         }
       }
     }
-    DigitalPart digital;
-    DigitalLayout D;
-    if (in.digital) {
-      D = makeDigitalLayout(*in.digital);
-      if (!D.error.empty()) return unsupported(D.error);
-      DigitalFn init(x, *in.digital, D, false, name + "_dinit"), eval(x, *in.digital, D, false, name + "_deval"), batch(x, *in.digital, D, true, name + "_deval_batch");
-      init.emitInit();
-      eval.emitEval();
-      batch.emitEval();
-      digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
-    }
     vams_dev_layout devLayout{};
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
-    if (osdi && in.analog) {
+    LLVMValueRef part = nullptr;
+    if (in.digital) {   // defined by its own object (addDigitalModels, digital_exe.cpp)
+      part = LLVMAddGlobal(x.mod, x.i8, digitalPartSymbol(name).c_str());
+      LLVMSetVisibility(part, LLVMHiddenVisibility);
+    }
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, &devLayout, part);
+    if (osdi) {
       auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
@@ -2180,7 +1801,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
 // A model with nothing but the event-driven digital part (digital_codegen.cpp).
 LLVMValueRef be::emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital) {
   vams_dev_layout layout{};
-  return emitDescriptor(x, name, strings, AnalogPart{}, DigitalPart{}, &layout, digital);
+  return emitDescriptor(x, name, strings, AnalogPart{}, &layout, digital);
 }
 
 ObjectCode compileRegistry(std::span<const std::string> names, const std::string& top, const CodegenOptions& o, const TargetInfo& t, const TestbenchEmbed* tb,

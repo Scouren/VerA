@@ -611,94 +611,112 @@ TEST(the_node_form_plan_classifies_ddt_and_binding_times) {
   CHECK(!source.ok && source.why.find("potential contribution") != std::string::npos);
 }
 
+// A Verilog-AMS library, as a user builds it (no --testbench-device): the digital behaviour of
+// each module is what `vamsc --run` simulates, x and z included, whether the module has an
+// analog part too or not. (Until ABI 17 it was a two-state model: `q <= ~q` counted from 0.)
 TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
   namespace fs = std::filesystem;
-  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-ms-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-ms-" + std::to_string(getpid()));
   fs::create_directories(dir);
-  std::string src = (dir / "mixed.vams").string(), lib = (dir / "libmixed.so").string();
-  {
-    std::ofstream f(src);
-    f << kPrelude
-      << "module mixed(clk, en, out, flag, gated);\n"
-         "  input clk, en;\n  inout out;\n  output flag, gated;\n"
-         "  electrical out;\n  reg flag;\n  wire gated;\n"
-         "  analog I(out) <+ V(out) / 50.0;\n"
-         "  assign gated = flag & en;\n"
-         "  always @(posedge clk) flag <= ~flag;\n"
-         "endmodule\n"
-         "module counter(clk, q);\n  input clk;\n  output q;\n  reg q;\n  always @(negedge clk) q <= ~q;\nendmodule\n";
-  }
-  std::string out, err;
-  int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-o", lib, src}).value(), out, err);
-  if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
-  CHECK_EQ(rc, 0);
+  const std::string modules =
+      std::string(kPrelude) +
+      "module mixed(clk, en, out, flag, gated);\n"
+      "  input clk, en;\n  inout out;\n  output flag, gated;\n"
+      "  electrical out;\n  reg flag;\n  wire gated;\n"
+      "  analog I(out) <+ V(out) / 50.0;\n"
+      "  assign gated = flag & en;\n"
+      "  always @(posedge clk) flag <= ~flag;\n"
+      "endmodule\n"
+      "module counter(clk, q);\n  input clk;\n  output q;\n  reg q;\n  always @(negedge clk) q <= ~q;\nendmodule\n"
+      "module bus(clk, en, rst, q, b);\n  input clk, en, rst;\n  output [2:0] q;\n  output b;\n  reg [2:0] q;\n  assign b = en ? q[1] : 1'bz;\n"
+      "  always @(posedge clk) q <= rst ? 3'd6 : q + 1;\nendmodule\n"
+      "module order(clk, d, a, c);\n  input clk, d;\n  output a, c;\n  reg a, c;\n  wire g;\n  assign g = clk & d;\n"
+      "  always @(posedge clk) a <= d;\n  always @(posedge g) c <= a;\nendmodule\n";
+  auto compile = [&](std::vector<std::string> args, const std::string& text, const char* file, std::string& out) {
+    const std::string path = (dir / file).string();
+    std::ofstream(path) << text;
+    args.push_back(path);
+    std::string err;
+    const int rc = runCompiler(parseArgs(args).value(), out, err);
+    if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
+    CHECK_EQ(rc, 0);
+  };
+  const std::string lib = (dir / "libmixed.so").string();
+  std::string none;
+  compile({"--emit=shared", "-o", lib}, modules, "modules.vams", none);
   void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
   CHECK(handle != nullptr);
-  if (handle) {
-    const vams_model* m = static_cast<const vams_model*>(dlsym(handle, "vams_model_mixed"));
-    const vams_model* counter = static_cast<const vams_model*>(dlsym(handle, "vams_model_counter"));
-    CHECK(m != nullptr && counter != nullptr);
-    CHECK_EQ(*static_cast<const uint32_t*>(dlsym(handle, "vams_model_count")), 2u);
-
-    // One descriptor, both parts.
-    CHECK_EQ(m->num_contribs, 1u);
-    CHECK_EQ(m->num_signals, 5u);
-    CHECK(m->eval_nodes != nullptr && m->digital_eval != nullptr && m->digital_eval_batch != nullptr);
-    CHECK(m->eval == nullptr && m->eval_batch == nullptr);   // the per-contribution kernels only come with --branch-form
-    CHECK(m->digital_state_bytes > m->num_signals);   // previous clk, the shadow slots of `flag`
-    CHECK_EQ(std::string(m->signal_names[3]), std::string("flag"));
-    CHECK_EQ(unsigned(m->signal_flags[0]), VAMS_SIGNAL_INPUT);
-    CHECK_EQ(unsigned(m->signal_flags[3]), VAMS_SIGNAL_REG | VAMS_SIGNAL_OUTPUT);
-    // A purely digital module has no analog kernels.
-    CHECK(counter->eval_nodes == nullptr && counter->num_contribs == 0 && counter->digital_eval != nullptr);
-
-    // Analog side: I(out) = V(out) / 50, the current out of node `out` into the device.
+  if (!handle) return;
+  CHECK_EQ(*static_cast<const uint32_t*>(dlsym(handle, "vams_model_count")), 4u);
+  CHECK(dlsym(handle, "vams_library_mixed") == nullptr);   // nothing here is shared between the halves
+  auto model = [&](const std::string& name) { return static_cast<const vams_model*>(dlsym(handle, ("vams_model_" + name).c_str())); };
+  const vams_model* m = model("mixed");
+  CHECK(m && m->digital && m->eval_nodes && m->contract && m->num_contribs == 1);   // one descriptor, both parts
+  CHECK(model("counter") && model("counter")->digital && !model("counter")->eval_nodes && !model("counter")->contract);
+  if (m && m->eval_nodes) {   // I(out) = V(out) / 50, the current out of node `out` into the device
     std::vector<double> V(m->num_nets, 0.0), P(m->num_params + 1), cache(m->num_cache + 1), RES(m->num_nets, 9.0), CHG(m->num_nets, 9.0), JR(m->num_jac_entries + 1), JQ(m->num_jac_entries + 1);
     uint32_t outNode = 0;
     for (uint32_t i = 0; i < m->num_nets; ++i)
       if (std::string(m->net_names[i]) == "out") V[outNode = i] = 2.5;
-    m->setup(P.data(), 300.15, cache.data());
+    if (m->setup) m->setup(P.data(), 300.15, cache.data());
     m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
     CHECK(close(RES[outNode], 0.05));
-    CHECK_EQ(m->num_jac_entries, 1u);
-    CHECK(m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));
-
-    // Digital side, one instance: flag toggles on each rising clk, gated = flag & en.
-    enum { Clk = 0, En = 1, Flag = 3, Gated = 4 };
-    std::vector<uint8_t> state(m->digital_state_bytes, 0xAA);
-    m->digital_init(state.data());
-    CHECK(std::ranges::all_of(state, [](uint8_t b) { return b == 0; }));
-    state[En] = 1;
-    uint8_t expected = 0;
-    for (int edge = 0; edge < 6; ++edge) {
-      state[Clk] = edge % 2 == 0;
-      m->digital_eval(state.data());
-      if (state[Clk]) expected ^= 1;
-      CHECK_EQ(unsigned(state[Flag]), unsigned(expected));
-      CHECK_EQ(unsigned(state[Gated]), unsigned(expected));
-      m->digital_eval(state.data());   // no input changed: nothing may happen
-      CHECK_EQ(unsigned(state[Flag]), unsigned(expected));
-    }
-
-    // Digital side, 23 instances as a struct of arrays; instance i sees a clock only if i is odd.
-    size_t n = 23, W = m->digital_vector_width, stride = (n + W - 1) / W * W;
-    std::vector<uint8_t> columns(size_t(m->digital_state_bytes) * stride, 0);
-    for (size_t i = 0; i < n; ++i) columns[En * stride + i] = i % 3 != 0;
-    for (int edge = 0; edge < 5; ++edge) {
-      for (size_t i = 0; i < n; ++i) columns[Clk * stride + i] = (edge % 2 == 0) && (i % 2 == 1);
-      m->digital_eval_batch(n, stride, columns.data());
-    }
-    for (size_t i = 0; i < n; ++i) {   // three rising edges for odd instances, none for even ones
-      unsigned flag = i % 2 == 1 ? 1 : 0;
-      CHECK_EQ(unsigned(columns[Flag * stride + i]), flag);
-      CHECK_EQ(unsigned(columns[Gated * stride + i]), flag & (i % 3 != 0 ? 1u : 0u));
-    }
-    dlclose(handle);
+    CHECK(m->num_jac_entries == 1 && m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));
   }
+  // The same steps through the library and through a bench under --run. A step: inputs, one time unit apart.
+  struct Case {
+    const char* module;
+    std::vector<const char*> inputs, outputs;
+    std::vector<std::string> steps;   // a character per input
+  };
+  const Case cases[] = {{"mixed", {"clk", "en"}, {"flag", "gated"}, {"00", "10", "00", "11", "01", "10", "z1", "11"}},
+                        {"counter", {"clk"}, {"q"}, {"0", "1", "0", "1", "0", "x", "0"}},
+                        {"bus", {"clk", "en", "rst"}, {"q", "b"}, {"000", "110", "001", "111", "010", "110", "010", "100", "0x0", "110", "010"}},
+                        {"order", {"clk", "d"}, {"a", "c"}, {"00", "10", "01", "11", "00", "11", "01", "11", "10", "11"}}};
+  for (const Case& t : cases) {
+    std::string bench = modules + "module bench;\n", list, ports, format, values, viaLibrary, viaRun;
+    const vams_digital* d = model(t.module) ? model(t.module)->digital : nullptr;
+    CHECK(d != nullptr);
+    if (!d) continue;
+    auto port = [&](const std::string& name) {
+      for (uint32_t p = 0; p < d->num_ports; ++p)
+        if (name == d->port_names[p]) return p;
+      ut::fail(__FILE__, __LINE__, name + " is no port of the library's " + t.module);
+      return 0u;
+    };
+    for (const char* i : t.inputs) bench += std::string("  reg ") + i + ";\n", ports += std::string(ports.empty() ? "." : ", .") + i + "(" + i + ")";
+    for (const char* o : t.outputs) {
+      bench += std::format("  wire [{}:0] {};\n", d->port_width[port(o)] - 1, o);
+      ports += std::format(", .{}({})", o, o), format += "%b ", values += std::string(", ") + o;
+    }
+    bench += std::string("  ") + t.module + " u(" + ports + ");\n  initial begin\n";
+    void* inst = d->create(d);
+    uint64_t now = 0;
+    for (const std::string& step : t.steps) {
+      for (size_t i = 0; i < t.inputs.size(); ++i) {
+        const uint64_t a = step[i] == '1' || step[i] == 'x', b = step[i] == 'x' || step[i] == 'z';
+        d->set(inst, port(t.inputs[i]), &a, &b, now);
+        bench += std::format("    {} = 1'b{};\n", t.inputs[i], step[i]);
+      }
+      d->run_until(inst, now++);
+      bench += "    #1 $display(\"" + format + "\"" + values + ");\n";
+      for (const char* o : t.outputs) {
+        uint64_t a = 0, b = 0;
+        d->get(inst, port(o), &a, &b);
+        for (uint32_t bit = d->port_width[port(o)]; bit-- > 0;) viaLibrary += "01zx"[(a >> bit & 1) | (b >> bit & 1) << 1];
+        viaLibrary += ' ';
+      }
+      viaLibrary += '\n';
+    }
+    d->destroy(inst);
+    compile({"--run", "-w"}, bench + "  end\nendmodule\n", "bench.vams", viaRun);
+    CHECK_EQ(viaLibrary, viaRun);
+    CHECK(viaRun.find('x') != std::string::npos);
+  }
+  dlclose(handle);
   fs::remove_all(dir);
 }
 
-// The device contract from a C host (tests/host/contract_host.c, `vamsc-contract-host`).
 // Every tests/host/*.cva (Verilog-A) and *.cv (Verilog; extensions of their own so that
 // vamsc-test leaves them alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
 // ARGS and compares its stdout with <stem>.NAME.expected (`//@ host: ARGS`:

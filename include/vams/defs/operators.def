@@ -1,6 +1,6 @@
 // Operator table: precedence and associativity for the Pratt parser, and the HIR
 // operation each operator means. Adding an operator: one PUNCT in tokens.def, one line
-// here, one HOP in hir_ops.def (which also says how it lowers to AMIR and DMIR).
+// here, one HOP in hir_ops.def (which also says how it lowers to AMIR).
 //
 // BINOP(TokenKind, precedence, rightAssociative, HirOp)   higher precedence binds tighter
 // UNOP(TokenKind, HirOp)                                  prefix operators

@@ -1,7 +1,0 @@
-module mixed  signals(clk:wire, out:wire, flag:reg)
-  process 0: always @(posedge clk)
-    b0:
-      %0 = read flag
-      %1 = bitnot %0
-      write_nb flag, %1
-      ret

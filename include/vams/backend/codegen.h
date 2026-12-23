@@ -36,7 +36,6 @@
 
 #include "vams/base/work_queue.h"
 #include "vams/ir/amir.h"
-#include "vams/ir/dmir.h"
 
 namespace vams {
 namespace be {
@@ -166,10 +165,10 @@ struct KernelPlan {
 void printNodeForm(const KernelPlan& k, const StringInterner& strings, std::string& out);
 KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
 
-// One module to generate code for: its analog part, its digital part, or both.
+// One module to generate code for.
 struct ModelInput {
-  const AmirModule* analog = nullptr;    // null without analog contributions
-  const DmirModule* digital = nullptr;   // null without digital processes
+  const AmirModule* analog = nullptr;
+  bool digital = false;                  // its descriptor has a digital part, which another object defines (addDigitalModels)
   // The module's declarations: which nets are ports, parameter types and ranges. AMIR
   // does not carry them; the descriptors do. May be null (then: no ports, real
   // parameters without ranges).
@@ -194,7 +193,7 @@ struct ModelInput {
     bool operator==(const Nature&) const = default;
   };
   std::vector<Nature> unknownNature, residualNature;
-  Symbol name() const { return analog ? analog->name : digital->name; }
+  Symbol name() const { return analog->name; }
 };
 
 // What the OSDI registry (compileRegistry) needs to know about one module to build its
@@ -288,9 +287,8 @@ struct Compilation;
 // A shared library of a split design gets the same (`mixed`, exported as vams_library_mixed).
 bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed, std::vector<std::string>& objects, std::string& err);
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err);
-// `--emit=shared` of a split design without analog modules: the digital half as one
-// event-driven digital model (vams_digital) named as the design's top module.
-int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string& err);
+// The digital models (vams_digital) of a library from a split design; `names`: its models so far.
+bool addDigitalModels(Compilation& c, const Options& options, std::vector<std::string>& names, std::vector<std::string>& objects, std::string& err);
 bool mixedDigitalOnly(const Compilation& c);    // split, nothing analog
 bool mixedWithDigital(const Compilation& c);    // split, with analog modules (the runner runs the digital half, empty or not)
 

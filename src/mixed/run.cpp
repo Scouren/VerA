@@ -262,6 +262,19 @@ void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::
   links.outputs = std::move(kept);
 }
 
+bool sharesDigital(const Compilation& c, const std::string& name) {
+  for (size_t i = 0; i < c.amir.modules.size(); ++i) {
+    if (c.strings.str(c.hir.modules[i].name) != name) continue;
+    MixedLinks links;
+    std::vector<std::pair<std::string, std::string>> sigs;
+    mixedLinkPlan(c, i, links, sigs);
+    keepDigitalOutputs(*c.mixed, sigs, [](uint32_t) { return true; }, links);
+    return !(links.inputs.empty() && links.flags.empty() && links.outputs.empty() && links.probes.empty() && links.events.empty() && links.latched.empty());
+  }
+  return false;
+}
+bool ownDigitalModel(const Compilation& c, const std::string& name) { return c.mixed && c.mixed->digitalModules.contains(name) && !sharesDigital(c, name); }
+
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench) {
   const MixedDesign& md = *c.mixed;
   auto tb = parseTestbench(testbench.empty() ? std::string(c.sm.text(c.root)) : testbench);   // a VPI application's banner, if it has one

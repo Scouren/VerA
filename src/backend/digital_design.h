@@ -437,6 +437,8 @@ struct Shape {
       case LOp::IdxPart: expr(l.a), u32(l.b); break;
       default: break;
     }
+    if (l.op == LOp::Bit || l.op == LOp::IdxPart)   // where its bits are counted from
+      u64(static_cast<uint64_t>(k.objects[o].range.left)), u64(static_cast<uint64_t>(k.objects[o].range.right));
   }
   void code(const Code& c) {
     u32(0xFFFF0006u), u32(static_cast<uint32_t>(c.ins.size()));

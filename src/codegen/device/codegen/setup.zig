@@ -106,7 +106,7 @@ pub fn planSetup(self: *Gen) Error!void {
     // reads it too).
     // Tables sample on the first ACTUAL evaluation, never at a trial point.
     if (self.lowered.table_samples.items.len != 0) return;
-    if (self.core.lo_vals.len == 0 and self.jobs.display_name.len == 0) return;
+    if (self.core.lo_vals.len == 0 and self.core.noise_vals.len == 0 and self.jobs.display_name.len == 0) return;
     for (0..nv) |i| {
         if (plan_setup.candidate(self.input(), self.sinv.invariant, @fromBackingInt(@intCast(i)))) self.su.idx[i] = 0;
     }
@@ -116,13 +116,19 @@ pub fn planSetup(self: *Gen) Error!void {
     const root = try self.gpa.alloc(bool, nv);
     defer self.gpa.free(root);
     @memset(root, false);
-    if (self.core.lo_vals.len != 0) {
+    // The core, then `noisePsd`'s slice beside it.
+    for ([_][]const Mir.Value{ self.core.lo_vals, self.core.noise_vals }, [_][]const u32{ self.core.lo_idx, self.core.noise_idx }) |vals, idx| {
+        if (vals.len == 0) continue;
+        self.cur.plan.lo_vals = vals;
+        self.cur.plan.lo_idx = idx;
         self.cur.plan.display_unit = false;
         try self.cur.plan.analyze(.undef, true);
         for (self.cur.plan.live.items) |lv| {
             if (self.su.idx[@backingInt(lv)] != none_u32) root[@backingInt(lv)] = true;
         }
     }
+    self.cur.plan.lo_vals = self.core.lo_vals;
+    self.cur.plan.lo_idx = self.core.lo_idx;
     for (self.jobs.list) |job| {
         if (job.kind != .display) continue;
         self.cur.plan.display_unit = true;

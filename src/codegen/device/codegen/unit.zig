@@ -186,7 +186,7 @@ pub fn emitUnits(self: *Gen) Error!void {
 /// float mode as the core, so every field is bit-identical to the core's.
 /// For a value-only caller: its reals are no `lane_masks` data.
 pub fn emitSlice(self: *Gen, name: []const u8, vals: []Mir.Value, idx: []u32, doc: []const u8) Error!void {
-    assert(vals.len <= self.core.lo_vals.len);
+    assert(vals.len <= @max(self.core.lo_vals.len, self.core.noise_vals.len));
     assert(idx.len == self.an.nv);
     const saved = .{ self.core.lo_vals, self.cur.plan.lo_idx, self.cur.plan.lo_vals };
     defer {

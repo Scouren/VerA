@@ -19,7 +19,6 @@ const plan_noise = @import("plan/noise.zig");
 const codegen = @import("../codegen.zig");
 const Gen = codegen.Gen;
 const gen_host = @import("host_expr.zig");
-const gen_dispatch = @import("dispatch.zig");
 const gen_mask = @import("mask.zig");
 const gen_file = @import("file.zig");
 const gen_setup = @import("setup.zig");
@@ -28,7 +27,6 @@ const Mir = @import("ir").Mir;
 const Lowered = @import("ir").Lowered;
 const Error = codegen.Error;
 const none_u32 = codegen.none_u32;
-const coreIdx = gen_dispatch.coreIdx;
 
 /// Emits the §4.6.4 noise tables: `noise_gens[k]` (branch and kind),
 /// `noisePsd(x, m, i)[k]` (the PSD from the model's own expression at any
@@ -166,25 +164,25 @@ pub fn emitNoiseTable(self: *Gen) Error!void {
 /// the other unit declarations.
 pub fn emitNoiseCore(self: *Gen) Error!void {
     assert(self.noise_core.name.len == 0);
-    if (self.noise.fatal != null or self.noise.rows.len == 0) return;
-    const keep = try self.arena.alloc(bool, self.core.lo_vals.len);
-    @memset(keep, false);
-    var any = false;
-    for (self.noise.rows) |nr| for ([_]Mir.Value{ nr.pwr, nr.exp, nr.coeff }) |v| {
-        const k = coreIdx(self, v) orelse continue;
-        keep[k] = true;
-        any = true;
-    };
-    if (!any) return;
+    if (self.noise.fatal != null or self.core.noise_vals.len == 0) return;
     // `ddx` marks `jac.ddx_reads` as its text is emitted, so a mask cleared
     // around the slice says whether the PSD arguments read a lane (#32).
     const ddx_before = self.jac.ddx_reads;
     self.jac.ddx_reads = try gen_mask.zero(self.arena, self.mw);
-    self.noise_core = try gen_unit.sliceCore(self, "noise", keep,
+    var slice = self.core;
+    slice.name = self.core.noise_name;
+    slice.lo_idx = self.core.noise_idx;
+    slice.lo_vals = self.core.noise_vals;
+    // `noisePsd` stores nothing back, so the slice has no latch and no held field to name.
+    slice.prev_lo = try unread(self, self.core.prev_lo.len);
+    slice.acc_lo = try unread(self, self.core.acc_lo.len);
+    slice.held_idx = try unread(self, self.core.held_idx.len);
+    try gen_unit.emitSlice(self, slice.name, slice.lo_vals, slice.lo_idx,
         \\/// §4.6.4 the PSD arguments the core computes, and only what they read:
         \\/// `noisePsd` evaluates them at the operating point `x`.
         \\
     );
+    self.noise_core = slice;
     self.noise_reads_ddx = !std.mem.allEqual(u64, self.jac.ddx_reads, 0);
     gen_mask.orIn(self.jac.ddx_reads, ddx_before);
     assert(self.noise_core.name.len != 0);
@@ -393,6 +391,13 @@ fn contractNoiseKind(k: Lowered.NoiseKind) []const u8 {
         // §4.6.3 has no `NoiseGen.kind` because it has no `noise_gens` row.
         .ac_stim => unreachable,
     };
+}
+
+/// `len` fields the slice has not got.
+fn unread(self: *Gen, len: usize) Error![]u32 {
+    const none = try self.arena.alloc(u32, len);
+    @memset(none, none_u32);
+    return none;
 }
 
 /// Returns one PSD argument as an `f64` expression in `noisePsd`'s body.

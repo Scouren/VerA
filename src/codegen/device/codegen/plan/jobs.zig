@@ -265,13 +265,14 @@ pub fn plan(self: Input, from: From, dyn: anytype) PlanError(@TypeOf(dyn))!Jobs 
         }
     }
     // §4.6.4 the PSD argument of every noise generator, so `noisePsd` reads
-    // the model's own expression out of the core.
+    // the model's own expression out of the core's `__noise` slice; the core
+    // itself does not return them (`Core.noise_vals`).
     //
-    // The power always goes through the core, even when it folds to a model
+    // The power always goes through the slice, even when it folds to a model
     // constant, because generators are conditional: `if (r > 0) I(a,b) <+
     // white_noise(4kT/r)` must read back zero when the statement did not run.
-    // A core live-out is seeded `S.con(0)` and assigned only inside the
-    // branch; rendered outside the core, `4kT/0` would be an infinity that
+    // A live-out is seeded `S.con(0)` and assigned only inside the
+    // branch; rendered outside the slice, `4kT/0` would be an infinity that
     // reaches the host as NaN. The exponent and a constant §4.6.4.6
     // coefficient render inline, since they are read only on a row whose
     // power is nonzero. A bias-dependent coefficient

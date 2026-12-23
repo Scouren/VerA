@@ -31,6 +31,13 @@ pub const Core = struct {
     lo_idx: []u32 = &.{},
     /// The returned values, in job order; `lo_idx` indexes into this.
     lo_vals: []Mir.Value = &.{},
+    /// §4.6.4 the PSD arguments, deduplicated in job order, and the position
+    /// of each value among them or `none_u32`. They are fields of the
+    /// `__noise` slice (`noise_name`) alone: the core runs once per Newton
+    /// iterate, where nothing reads them. One that another job targets too
+    /// is a field of both.
+    noise_vals: []Mir.Value = &.{},
+    noise_idx: []u32 = &.{},
     /// §5.6.1.2 path-integrated reactive latches: the rv-resolved operand of
     /// every `path_prev`/`path_acc`, each family deduplicated (CSE-shared
     /// sites share a latch). `*_lo[k]` is the operand's slot in `lo_vals`.
@@ -52,6 +59,8 @@ pub const Core = struct {
     held_idx: []u32 = &.{},
     /// `<module>__common__core`, or empty for a model with no targets at all.
     name: []const u8 = "",
+    /// `<module>__common__core__noise`, or empty without a PSD argument.
+    noise_name: []const u8 = "",
     /// §4.3 the strictest mode of every job the core serves (`float/mode.zig`).
     mode: proof.FloatMode = .optimized,
     /// §5.10 per Value: a store into a held array that nothing `eval`/`q`
@@ -160,8 +169,10 @@ const Mark = struct {
 };
 
 /// Decides what the one emitted body returns: every unit target,
-/// deduplicated and in job order, plus the path-latch operands; slices are
-/// owned by `in.arena`.
+/// deduplicated and in job order, plus the path-latch operands, and apart
+/// from them what the `__noise` slice returns; slices are owned by
+/// `in.arena`. The mode is the strictest of all, the PSD arguments' too:
+/// a slice's fields are bit-identical to the core's.
 ///
 /// Job order (contributions in source order, then §4.5 operator inputs, then
 /// §9.4 display) makes `f<k>` insert-tolerant the way `ir/names.zig` makes
@@ -173,8 +184,11 @@ pub fn plan(in: Input, jobs: []const Job) Error!Core {
     var self: Core = .{};
     self.lo_idx = try a.alloc(u32, in.an.nv);
     @memset(self.lo_idx, none_u32);
+    self.noise_idx = try a.alloc(u32, in.an.nv);
+    @memset(self.noise_idx, none_u32);
 
     var vals: std.ArrayList(Mir.Value) = .empty;
+    var noise: std.ArrayList(Mir.Value) = .empty;
     for (jobs) |job| {
         // §9.4 the display root stays out: the core runs once per `eval`,
         // and printing once per Newton iteration is what `emitDisplay`
@@ -182,10 +196,12 @@ pub fn plan(in: Input, jobs: []const Job) Error!Core {
         if (job.kind == .display) continue;
         const v = in.an.rv(job.target);
         if (v == .f_zero) continue; // an operator with no input; rendered inline
-        if (self.lo_idx[@backingInt(v)] != none_u32) continue;
-        self.lo_idx[@backingInt(v)] = @intCast(vals.items.len);
-        try vals.append(a, v);
+        const idx, const list = if (job.kind == .noise) .{ self.noise_idx, &noise } else .{ self.lo_idx, &vals };
+        if (idx[@backingInt(v)] != none_u32) continue;
+        idx[@backingInt(v)] = @intCast(list.items.len);
+        try list.append(a, v);
     }
+    self.noise_vals = noise.items;
     // Path-latch operands ride the same live-out queue: `updateState`'s
     // single value-only core sweep is where their staged values come from.
     {
@@ -232,17 +248,19 @@ pub fn plan(in: Input, jobs: []const Job) Error!Core {
         self.held_idx[i] = if (v == .f_zero) none_u32 else self.lo_idx[@backingInt(v)];
         if (self.held_idx[i] != none_u32) assert(self.held_idx[i] < self.lo_vals.len);
     }
-    if (self.lo_vals.len == 0) return self;
-    try heldOnly(in, jobs, &self);
+    if (self.lo_vals.len == 0 and self.noise_vals.len == 0) return self;
+    if (self.lo_vals.len != 0) try heldOnly(in, jobs, &self);
 
-    self.name = try naming.unitNameAlloc(a, in.mir.name, .{
+    const name = try naming.unitNameAlloc(a, in.mir.name, .{
         .role = .common,
         // A single declaration, so the target is a fixed word rather than a
         // key: `ir/names.zig`'s insert-tolerance is about the NAME not moving,
         // and this one cannot.
         .target = "core",
     });
-    assert(self.name.len != 0);
+    assert(name.len != 0);
+    if (self.lo_vals.len != 0) self.name = name;
+    if (self.noise_vals.len != 0) self.noise_name = try a.print("{s}__noise", .{name});
     return self;
 }
 
@@ -413,4 +431,28 @@ test "§5.10 a held-array store only updateState reads is held-only; one eval lo
             try std.testing.expect(c.eval_need[@backingInt(vb)]);
         }
     }
+}
+
+test "a PSD argument is no live-out of the core, unless another job targets it" {
+    // Oracle: by hand, over four jobs.
+    var f: Fixture = .{ .arena = .init(std.testing.allocator) };
+    try f.init(&.{ "a", "b" });
+    defer f.deinit();
+    const va = try f.probe(0);
+    const vb = try f.probe(1);
+    const an = try f.analysis();
+    const c = try plan(.{ .arena = f.alloc(), .mir = &f.mir, .an = &an, .lowered = &f.lowered }, &.{
+        .{ .kind = .resist, .target = vb, .mode = .optimized },
+        .{ .kind = .noise, .target = va, .mode = .strict },
+        .{ .kind = .noise, .target = vb, .mode = .strict },
+        .{ .kind = .noise, .target = va, .mode = .strict },
+    });
+    try std.testing.expectEqualSlices(Mir.Value, &.{vb}, c.lo_vals);
+    try std.testing.expectEqualSlices(Mir.Value, &.{ va, vb }, c.noise_vals);
+    try std.testing.expectEqual(none_u32, c.lo_idx[@backingInt(va)]);
+    try std.testing.expectEqual(@as(u32, 1), c.noise_idx[@backingInt(vb)]);
+    try std.testing.expectEqualStrings("mymod__common__core__noise", c.noise_name);
+    const alone = try plan(.{ .arena = f.alloc(), .mir = &f.mir, .an = &an, .lowered = &f.lowered }, &.{.{ .kind = .noise, .target = va, .mode = .strict }});
+    try std.testing.expectEqual(@as(usize, 0), alone.name.len);
+    try std.testing.expect(alone.noise_name.len != 0);
 }

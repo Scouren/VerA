@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`eval`, `q` and `evalQ` no longer compute the noise densities**
+  (§4.6.4): the arguments of `noisePsd` were live-outs of the core that every
+  Newton iterate runs, and what the optimizer could not drop of them stayed;
+  they are fields of the core's `__noise` slice alone. No value changes.
 - **A device that reads `ddx` keeps `batch_ok`** (§4.5.14): the partial is
   rendered as `zDdx`, a value per operating point (the family's `partial`),
   so it no longer pins a lane; bsim4va and psp103 now declare `batch_ok`,

@@ -216,15 +216,21 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
     names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and not re.search(r"\$", n)][:600]
     if not names:
         raise Problem("nothing to compare")
+    run_flags = [f for f in flags if not f.startswith("--top")]
     with tempfile.TemporaryDirectory() as tmp:
         tb = os.path.join(tmp, "rtlil_tb.v")
-        with open(tb, "w") as f:
-            f.write(testbench(flat, source_top, given, names))
-        run_flags = [f for f in flags if not f.startswith("--top")]
-        p = subprocess.run([vamsc, "--run", "-w", "--top=rtlil_tb", *run_flags, *sources, tb], capture_output=True, text=True, timeout=600)
+        while True:
+            with open(tb, "w") as f:
+                f.write(testbench(flat, source_top, given, names))
+            p = subprocess.run([vamsc, "--run", "-w", "--top=rtlil_tb", *run_flags, *sources, tb], capture_output=True, text=True, timeout=600)
+            # The name of a port may differ from its net's (`.sel(s)`): no signal by that name.
+            missing = {m for m in re.findall(r"cannot resolve the hierarchical name `dut\.([^`]*)`", p.stderr) if m in names}
+            if not missing:
+                break
+            names = [n for n in names if n not in missing]
     rows = [l.split(" ") for l in p.stdout.split("\n") if re.fullmatch(r"[01xz ]+", l) and l.count(" ") == len(names) - 1]
     if p.returncode or len(rows) != len(given):
-        raise Problem(f"the simulation ended with status {p.returncode} after {len(rows)} of {len(given)} steps: {p.stderr[-400:]}")
+        raise Problem(f"the simulation ended with status {p.returncode} after {len(rows)} of {len(given)} steps: {p.stderr[:400]}")
     sims = [("four-state", four)] + ([("unknown = 0", M.Sim(flat, fill=0)), ("unknown = 1", M.Sim(flat, fill=1))] if clean else [])
     warm = 0
     if clean:   # from the first step on which the simulation knows everything
@@ -287,7 +293,7 @@ def suite(root, vamsc):
         refused = re.search(r"^//@ exit: 1", head, re.M)
         count += 1
         try:
-            il = text.split("--- stderr ---")[0] if "--- stderr ---" in text else text
+            il = text.split("--- diagnostics ---")[0]
             if refused:
                 if "module \\" in il:
                     raise Problem("a refused design has RTLIL")
@@ -298,7 +304,7 @@ def suite(root, vamsc):
                 raise Problem("; ".join(bad[:4]))
             how = re.search(r"^// cosim: (.*)$", head, re.M)
             how = how.group(1) if how else "clean"
-            if vamsc and how != "none":
+            if vamsc and not how.startswith("none"):
                 for seed in (1, 2):
                     cosim(vamsc, [source], seed, 300, clean="weak" not in how, exclusive="exclusive" in how, flags=[w for w in how.split() if w[0] == "-"])
         except (Problem, M.Bad) as e:

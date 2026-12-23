@@ -1,0 +1,9 @@
+--- diagnostics ---
+error[VA1600]: the analog block of module `mixed` cannot be written as RTLIL
+  --> tests/rtlil/refuse_analog.vams:13:3
+   |
+13 |   analog I(out) <+ V(out) / 50.0;
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tests/rtlil/refuse_analog.vams`: 1 error
+note: run `vamsc --explain VA1600` for a detailed explanation of the first error

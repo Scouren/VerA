@@ -194,7 +194,9 @@ def main():
                 with open(path) as f:
                     head = f.read()
                 if not re.search(r"^//@ exit: 1", head, re.M) and "no-definition" not in head:
-                    designs.append(([path], None, a.flag))
+                    args = re.search(r"^//@ args: (.*)$", head, re.M)
+                    own = [w for w in (args.group(1).split() if args else []) if not w.startswith("--emit")]
+                    designs.append(([path], None, a.flag + own))
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(a.seed, a.seed + a.fuzz):
@@ -204,6 +206,10 @@ def main():
             designs.append(([path], "dut", a.flag + ["--std=1364-2005"]))
         for sources, top, flags in designs:
             r = judge(a.vamsc, yosys, sources, top, flags, not a.no_equivalence, a.keep)
+            with open(sources[0]) as f:   # where Yosys leaves the standard, a test says so
+                known = re.search(r"^// yosys: (.*)$", f.read(), re.M)
+            if known and r.get("equal", "").startswith("DIFFERENT"):
+                r["equal"] = "undecided: known: " + known.group(1)
             wrong = [k for k, v in r.items() if not v.startswith(("ok", "undecided"))]
             bad += bool(wrong)
             print(f"{os.path.basename(sources[0])}: " + "; ".join(f"{k}: {v}" for k, v in r.items()), flush=True)

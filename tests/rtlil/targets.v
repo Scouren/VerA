@@ -1,5 +1,6 @@
 //@ args: --emit=rtlil
 // cosim: clean
+// yosys: read_verilog loses all of `v[i -: n] <= ...` that begins below the vector (IEEE 1364-2005 5.2.1: the bits inside are written)
 // Assignment targets: concatenations, constant and variable selects, in nets and variables.
 // What falls outside a vector is not written.
 module targets(input clk, input [7:0] a, input [3:0] i, output [3:0] hi, output [2:0] lo, output c,

@@ -1,0 +1,9 @@
+--- diagnostics ---
+error[VA1600]: the analog block of module `res` cannot be written as RTLIL
+ --> tests/rtlil/refuse_veriloga.va:8:3
+  |
+8 |   analog I(p, n) <+ V(p, n) / 1000.0;
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `tests/rtlil/refuse_veriloga.va`: 1 error
+note: run `vamsc --explain VA1600` for a detailed explanation of the first error

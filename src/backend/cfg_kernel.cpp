@@ -2412,6 +2412,14 @@ class CfgFn {
   struct Math {
     LLVMValueRef v = nullptr, dx = nullptr, dy = nullptr;   // dx, dy null: a constant 0 partial
   };
+  // d pow(x, y) / dx where v = pow(x, y): powSlope of sema/builtins.h, without a branch.
+  LLVMValueRef powSlope(LLVMValueRef a, LLVMValueRef y, LLVMValueRef v) {
+    LLVMValueRef quotient = fdiv(fmul(y, v), a);
+    LLVMValueRef below = LLVMBuildAnd(b, less(y, one), LLVMBuildFCmp(b, LLVMRealUNE, y, zero, ""), "");
+    LLVMValueRef atZero = select(LLVMBuildFCmp(b, LLVMRealOEQ, y, one, ""), one, select(below, c(std::numeric_limits<double>::infinity()), zero));
+    LLVMValueRef slope = select(LLVMBuildFCmp(b, LLVMRealUNE, a, zero, ""), quotient, atZero);
+    return select(LLVMBuildFCmp(b, LLVMRealOEQ, y, c(2.0), ""), fmul(y, a), slope);
+  }
   // The derivative is finite wherever the function is (not: ln, sqrt, pow, asin, ... at the end of their domain).
   static bool finiteSlope(Builtin bi) {
     switch (bi) {
@@ -2441,7 +2449,7 @@ class CfgFn {
       case Builtin::Pow:
         r.v = libm("pow", a, y);
         d([&] {
-          r.dx = fmul(y, libm("pow", a, fsub(y, one)));
+          r.dx = powSlope(a, y, r.v);
           r.dy = select(greater(a, zero), fmul(r.v, libm("log", a)), zero);
         });
         break;
@@ -2743,7 +2751,7 @@ class CfgFn {
           case AOp::Mul: lin(i, in.a, y, true, in.b, a, true); break;
           case AOp::Div: lin(i, in.a, fdiv(one, y), true, in.b, fdiv(fneg(v), y), false); break;   // v / y overflows long before v does
           case AOp::Mod: lin(i, in.a, one, true, in.b, fneg(intrinsic("llvm.trunc", fdiv(a, y))), true); break;
-          default: lin(i, in.a, fmul(y, libm("pow", a, fsub(y, one))), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
+          default: lin(i, in.a, powSlope(a, y, v), false, in.b, select(greater(a, zero), fmul(v, libm("log", a)), zero)); break;
         }
         return;
       }

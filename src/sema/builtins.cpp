@@ -90,7 +90,7 @@ void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<d
     case Builtin::Sqrt: dx = 0.5 / v; break;
     case Builtin::Abs: dx = x > 0.0 ? 1.0 : -1.0; break;   // abs(x) = x > 0 ? x : -x: the -x arm at zero
     case Builtin::Pow:
-      dx = y * vams_gm_pow(x, y - 1.0);
+      dx = powSlope(x, y, v);
       dy = x > 0.0 ? v * vams_gm_log(x) : 0.0;
       break;
     case Builtin::Min:

@@ -569,7 +569,7 @@ struct AmirMachine::Impl {
               case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
               case AOp::Div: lin(i, inst.a, 1.0 / y, inst.b, -v / y); break;
               case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
-              default: lin(i, inst.a, y * vams_gm_pow(x, y - 1.0), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
+              default: lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
             }
             break;
           }

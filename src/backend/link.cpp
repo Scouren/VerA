@@ -239,6 +239,35 @@ bool maskedTernlog(std::string_view elf) {
   return false;
 }
 
+// The C++ library of a program: libstdc++.a where the driver has it (half of a short run
+// was the dynamic linker's work for the shared one), of which only the parts in use stay.
+// GCC's Runtime Library Exception 3.1 allows it, with libgcc's unwinder, in any program;
+// libc stays shared. Libraries keep the shared one: their host has its own C++.
+void programCxx(LinkPlan& plan, const CodegenOptions& options) {
+#ifndef VAMS_SANITIZE_LINK
+  ObjectCache* cache = options.services ? options.services->cache : nullptr;
+  const std::string at = findProgram(options.linker);
+  const Hash256 key = Hasher().field("vamsc-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
+  std::vector<std::string> known;
+  std::string archive;
+  if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) {
+    archive = known[0];
+  } else if (TempDir dir; dir.error.empty() && run({options.linker, "-print-file-name=libstdc++.a"}, dir.path, dir.path / "log") == 0) {
+    archive = slurp(dir.path / "log");
+    while (!archive.empty() && std::isspace(static_cast<unsigned char>(archive.back()))) archive.pop_back();
+    if (cache) cache->put(ObjectCache::Kind::Probe, key, archive);
+  }
+  std::error_code ec;
+  if (archive.starts_with('/') && fs::exists(archive, ec)) {   // a driver without it prints the bare name
+    plan.after.insert(plan.after.end(), {archive, "-static-libgcc", "-Wl,--gc-sections"});
+    return;
+  }
+#else
+  (void)options;
+#endif
+  plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
+}
+
 std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std::string> given, const std::string& output, const CodegenOptions& options, const TargetInfo& target) {
   static BackendServices kNone;
   BackendServices& services = options.services ? *options.services : kNone;
@@ -292,7 +321,7 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
     Hasher h;
     h.field("vamsc-link-1").field(toolIdentity(options, lld)).field(lto ? std::format("thinlto O{}", options.optLevel) : "objects");
     for (const auto* list : {&plan.before, &plan.after})
-      for (const std::string& a : *list) h.field(a);
+      for (const std::string& a : *list) h.field(a.starts_with('/') ? be::fileIdentity(a) : a);
     for (size_t i = 0; i < libraries.size(); ++i) h.field(plan.libraries[i]).field(be::hashOf(slurp(libraries[i])).view());
     for (const std::string& o : objects) h.field(be::hashOf(o).view());
     key = h.finish();
@@ -475,7 +504,8 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
   // The run time of compiled digital Verilog: the digital half of a mixed-signal testbench.
   if (kind != EmitKind::Osdi) plan.libraries.push_back("libvamsdig.a");
   plan.libraries.push_back("libvamssim.a");
-  plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
+  if (kind == EmitKind::Executable) programCxx(plan, options);
+  else plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
   if (kind == EmitKind::Executable) plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});   // --device=lib|osdi: dlopen
 #ifdef VAMS_SANITIZE_LINK
   plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
@@ -491,7 +521,8 @@ std::expected<void, std::string> linkDigitalProgram(std::span<const std::string>
                                                     const TargetInfo& target) {
   LinkPlan plan;
   plan.libraries = {"libvamsdig.a", "libvamssim.a"};
-  plan.after = {"-lstdc++", "-lm"};
+  programCxx(plan, options);
+  plan.after.push_back("-lm");
 #ifdef VAMS_SANITIZE_LINK
   plan.after.push_back("-fsanitize=address,undefined");   // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif

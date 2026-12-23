@@ -184,6 +184,7 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 // implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
+  uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
   bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
   bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
@@ -250,6 +251,8 @@ constexpr bool isBranch(LLVMOpcode op) { return op == LLVMBr || static_cast<int>
 struct CfgNodeKernels {
   NodeTable table;
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
+  LLVMValueRef setup = nullptr;      // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
+  LLVMValueRef setupEnv = nullptr;   // the same with a vams_env, if it reads the given flags, the ports or $mfactor
 };
 // The node form for the instance `lane` of a struct of arrays (internal functions), of either
 // family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
@@ -283,7 +286,7 @@ std::vector<std::string> cfgSimparams(const AmirModule& m);                     
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults);
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).

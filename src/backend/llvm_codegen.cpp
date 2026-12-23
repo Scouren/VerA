@@ -1071,7 +1071,8 @@ struct AnalogPart {
   const std::vector<double>* nodeset = nullptr;
   const ModelInput* input = nullptr;            // the published tables (ABI 13)
   LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
-  uint32_t cache = 0;                           // without k: what setup computes, for re-rolled control-flow kernels
+  uint32_t cache = 0;                           // without k: what setup computes, for control-flow kernels
+  LLVMValueRef setupEnv = nullptr;              // setup with a vams_env, or null
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
@@ -1485,6 +1486,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     std::vector<LLVMValueRef> e;
     for (uint32_t w : words) e.push_back(x.ci32(w));
     fields.push_back(x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".dev_layout"));
+    fields.push_back(fnOrNull(a.setupEnv));
   }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
@@ -1627,7 +1629,7 @@ namespace {
 std::optional<ClassKernels> emitClassKernels(Unit& x, const RollClass& cls, const StringInterner& strings, const std::string& name) {
   const AmirModule& sub = cls.sub;
   if (cls.cfg) {
-    auto cfg = emitCfgNodeKernels(x, sub, strings, name, true, {});
+    auto cfg = emitCfgNodeKernels(x, sub, strings, name, true, {}, false);
     if (!cfg) return std::nullopt;
     for (LLVMValueRef fn : {cfg->resist, cfg->nodes, cfg->batch}) LLVMSetLinkage(fn, LLVMInternalLinkage);
     for (LLVMValueRef fn : {cfg->resist, cfg->nodes})   // one instance at a time: not needed where the lanes have a kernel
@@ -1891,7 +1893,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodes = rolled->nodes;
         analog.nodesResist = rolled->resist;
         if (!osdi) analog.nodesBatch = emitRolledBatch(x, target, *rolled, name);
-      } else if (planned) {
+      } else if (planned && (plannedNodes || (!osdi && o.branchForm))) {
         L = makeLayout(k);
         analog.k = &k;
         analog.L = &L;
@@ -1927,13 +1929,18 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           analog.nodesBatch = nodesBatch.fn;
         }
       } else if (cfgGap.empty()) {
-        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults);
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, !analog.k);
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;
         analog.nodes = cfg->nodes;
         analog.nodesResist = cfg->resist;
         analog.nodesBatch = cfg->batch;
+        if (!analog.k) {
+          analog.setup = cfg->setup;
+          analog.setupEnv = cfg->setupEnv;
+          analog.cache = nodeTable.cache;
+        }
       }
       // The point form, for a runner that integrates in time itself (executables).
       if (pointGap.empty() && wantPoint) {

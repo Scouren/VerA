@@ -622,6 +622,9 @@ typedef struct vams_model {
   const char* const* simparams;
   /* ABI 16: where the contract's functions keep what is in a card and an instance (runtime/vams_device.h); a host has no use for it. */
   const struct vams_dev_layout* dev_layout;
+  /* ABI 16: setup for a model whose cache depends on $param_given, $port_connected or $mfactor as well: a host that gives its
+   * kernels an env calls this one, with that env, instead of setup (which stands for no env). Null: setup is all there is. */
+  uint32_t (*setup_env)(const double* P, double temperature, double* cache, const vams_env* env);
 } vams_model;
 
 /* A good stride for the arrays of a batch of n instances: at least n rounded up to whole vectors, as

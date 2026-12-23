@@ -443,7 +443,8 @@ static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, 
   e->ac_dyn = m->num_ac_dyn ? AT(double, inst, l.inst_ac_dyn) : NULL;
   e->ac_dyn_site = m->num_ac_dyn_sites ? AT(double, inst, l.inst_ac_dyn_site) : NULL;
   e->domain_errors = c->host[VAMS_HOST_DOMAIN_ERRORS] != 0.0;
-  if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
+  if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, AT(double, inst, l.inst_cache), e);
+  else if (m->setup) m->setup(row, d->temperature, AT(double, inst, l.inst_cache));
   if (d->ctx) {
     for (int k = 0; k < 4; ++k) {
       static const char* const names[] = {"gmin", "reltol", "abstol", "vntol"};

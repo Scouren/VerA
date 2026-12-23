@@ -111,7 +111,7 @@ static long compared, differing;
 static void same(const char* what, const double* a, const double* b, size_t n, int step) {
   for (size_t k = 0; k < n; ++k) {
     ++compared;
-    if (memcmp(&a[k], &b[k], 8) == 0 || (isnan(a[k]) && isnan(b[k]))) continue;
+    if (memcmp(&a[k], &b[k], 8) == 0 || (isnan(a[k]) && isnan(b[k])) || (a[k] == 0 && b[k] == 0)) continue;   /* (a zero's sign aside) */
     if (++differing <= 20) printf("  step %d: %s[%zu]: %.17g and %.17g\n", step, what, k, a[k], b[k]);
   }
 }

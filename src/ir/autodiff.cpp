@@ -524,6 +524,8 @@ void differentiate(const AmirModule& m, AmirModule& out, FpModel fp) {
 // whole model for every unknown asked for (a third of BSIM-CMG's arithmetic).
 static void keepObservedDdx(AmirModule& m) {
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  auto isDdx = [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx; };
+  if (std::ranges::none_of(m.body.insts, isDdx)) return;
   std::vector<uint8_t> steers(n, 0), read(m.memory.size(), 0);   // values, and variables, something else than an observer uses
   std::vector<std::vector<uint32_t>> stored(m.memory.size());
   std::vector<uint32_t> work;
@@ -551,7 +553,7 @@ static void keepObservedDdx(AmirModule& m) {
     for (uint32_t v : stored[in.a]) mark(v);
   }
   for (uint32_t i = 0; i < n; ++i)
-    if (ir::Inst& in = m.body.insts[i]; !steers[i] && static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx) in.flags |= ir::kDdxKept;
+    if (ir::Inst& in = m.body.insts[i]; !steers[i] && isDdx(in)) in.flags |= ir::kDdxKept;
 }
 
 void expandDdx(AmirModule& m) {

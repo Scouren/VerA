@@ -126,5 +126,5 @@ TEST(rtlil_takes_deep_and_wide_statements) {
   Result r = emit(chain);
   CHECK_EQ(r.status, 0);
   CHECK_EQ(count(r.out, "cell $eq "), size_t(3000));
-  CHECK_EQ(count(r.out, "cell $dff"), size_t(1));                                   // one register of 2048 bits, a shifted mask
+  CHECK_EQ(count(r.out, "cell $dffe "), size_t(2048));                             // an enable per bit
 }

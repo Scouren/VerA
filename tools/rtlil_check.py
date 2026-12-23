@@ -153,7 +153,7 @@ def stimulus(flat, seed, steps, exclusive=False):
                 if not bits:
                     continue
                 if n in level:
-                    now[n] = level[n] if r.random() < 0.08 else 1 - level[n]
+                    now[n] = level[n] if r.random() < (0.08 if steps < 2000 else 0.0005) else 1 - level[n]
                     continue
                 k = r.random()
                 v = r.getrandbits(ins[n]) if k < 0.6 else now[n] if k < 0.8 else 0 if k < 0.87 else (1 << ins[n]) - 1 if k < 0.94 else now[n] + 1
@@ -213,7 +213,7 @@ def cosim(vamsc, sources, seed=1, steps=200, clean=False, flags=(), text=None, v
     if loops:
         raise Problem(f"combinational loop through {loops[0][:4]}")
     given = stimulus(flat, seed, steps, exclusive)
-    names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and not re.search(r"\$", n)][:600]
+    names = [n[1:] for n in flat.names if n[0] == "\\" and NAME.fullmatch(n[1:]) and "genblk" not in n and not re.search(r"\$", n) and n + "$net" not in flat.names][:600]
     if not names:
         raise Problem("nothing to compare")
     run_flags = [f for f in flags if not f.startswith("--top")]

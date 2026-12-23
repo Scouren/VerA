@@ -174,6 +174,7 @@ void ModuleGen::writeChunk(std::string& out, Chunk c) {
     out += '\\';
     if (o.scope != M) out.append(sim.scopes[o.scope].path, sim.scopes[M].path.size() + 1, std::string::npos), out += '.';
     out += sim.symText(o.name);
+    if (!renamed.empty() && renamed.count(w.obj)) out += "$net";
     if (o.count > 1 || !o.dims.empty()) {   // `\a[3][1]`: the element, by its indices
       uint32_t e = w.elem, stride = o.count;
       for (const Dim& d : o.dims) {

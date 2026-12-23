@@ -306,6 +306,18 @@ void ModuleGen::netRun(uint32_t obj, uint32_t lo, uint32_t width, const std::vec
 }
 
 // ---- items ------------------------------------------------------------------------------------
+// A function or task that reads a signal which is not among its arguments: `@*` and a
+// continuous assignment do not wait for it.
+void ModuleGen::hidden(uint32_t node) {
+  std::vector<uint32_t> names;
+  for (uint32_t o : hiddenReads)
+    if (!outsideReads.count(o)) names.push_back(o);
+  std::sort(names.begin(), names.end());
+  std::string text;
+  for (uint32_t o : names) text += (text.empty() ? "`" : ", `") + nameOf(o) + "`";
+  if (!text.empty()) mismatch(node, "a function or task called here reads " + text + " beside its arguments: a simulation does not run this again when it changes, the netlist follows it");
+}
+
 void ModuleGen::item(const Item& it) {
   net.node = it.node;
   mode = Mode::Expression;
@@ -333,7 +345,9 @@ void ModuleGen::item(const Item& it) {
       d.node = it.node;
       if (it.aux2) sim.strengthOf(it.aux2, d.s0, d.s1);
       const uint32_t w = o.width;
+      outsideReads.clear(), hiddenReads.clear();
       d.val = net.slice(ev(sim.bindAssignRhs(it.scope, sim.ast.list(NodeId(it.node)).back(), w, false)), 0, w);
+      hidden(it.node);
       drive(std::move(d));
       break;
     }
@@ -363,7 +377,9 @@ void ModuleGen::continuousAssign(uint32_t scope, uint32_t node, uint32_t strengt
   uint8_t s0 = 6, s1 = 6;
   if (strengthNode) sim.strengthOf(strengthNode, s0, s1);
   net.node = node;
+  outsideReads.clear(), hiddenReads.clear();
   const Sig v = ev(sim.bindAssignRhs(scope, sim.ast.rhs(NodeId(node)), sim.lvals[l].width, false));
+  hidden(node);
   driveTarget(l, net.slice(v, 0, sim.lvals[l].width), node, s0, s1);
 }
 
@@ -609,7 +625,7 @@ void ModuleGen::unknownInstance(uint32_t scope, uint32_t node) {
 
 // ---- ports (12.3.2, 12.3.3) ---------------------------------------------------------------------
 void ModuleGen::ports() {
-  directPort.clear(), extraPorts.clear();
+  directPort.clear(), extraPorts.clear(), renamed.clear();
   uint32_t number = 0;
   const std::vector<elab::PortInfo> infos = sim.modulePorts[M];
   for (size_t i = 0; i < infos.size(); ++i) {
@@ -620,6 +636,7 @@ void ModuleGen::ports() {
       if (decl(p.obj).kind == ObjKind::Real) refuse(p.node, "the port `" + nameOf(p.obj) + "` of type real");
       continue;
     }
+    if (const elab::Entity net = sim.design.member(M, p.name); p.name.v && net.kind == elab::Entity::Object && !directPort.count(net.id)) renamed.insert(net.id);
     ExtraPort e;
     e.name = p.name.v ? std::string(sim.symText(p.name)) : "port$" + std::to_string(i + 1);
     e.number = number;
@@ -736,7 +753,8 @@ void ModuleGen::process(uint32_t scope, uint32_t node) {
   } else if (!restart && !failed) {
     if (events.empty()) {
       if (levels) sensitivity(scope, node, control);
-      else if (outsideReads.empty() && !log.empty()) mismatch(node, "this process reads no signal: a simulation never runs it, the netlist holds what it assigns");
+      else if (outsideReads.empty() && hiddenReads.empty() && !log.empty()) mismatch(node, "this process reads no signal: a simulation never runs it, the netlist holds what it assigns");
+      if (!levels) hidden(node);
       finishLevel(node);
     } else {
       finishClocked(node, body, std::move(events));
@@ -754,6 +772,8 @@ void ModuleGen::sensitivity(uint32_t scope, uint32_t node, uint32_t control) {
   listed.insert(reads.begin(), reads.end());
   std::string missing;
   std::vector<uint32_t> outside(outsideReads.begin(), outsideReads.end());
+  for (uint32_t o : hiddenReads)
+    if (!outsideReads.count(o)) outside.push_back(o);
   std::sort(outside.begin(), outside.end());
   for (uint32_t o : outside)
     if (!listed.count(o) && !cur[o * 2].width && !cur[o * 2 + 1].width) missing += (missing.empty() ? "`" : ", `") + nameOf(o) + "`";
@@ -1022,7 +1042,8 @@ void ModuleGen::finishClocked(uint32_t node, uint32_t body, std::vector<Event> e
     net.addCell(c);
     ob(w.obj).written = true;
   }
-  for (uint32_t o : outsideReads) clockedReads.emplace_back(o, processId);
+  for (const auto* reads : {&outsideReads, &hiddenReads})
+    for (uint32_t o : *reads) clockedReads.emplace_back(o, processId);
 }
 
 // ---- the module -------------------------------------------------------------------------------

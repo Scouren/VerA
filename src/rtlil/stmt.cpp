@@ -404,6 +404,7 @@ void ModuleGen::resetState() {
   mixed.clear();
   pendingWire.clear();
   outsideReads.clear();
+  hiddenReads.clear();
   live = true;
   callDepth = 0;
 }

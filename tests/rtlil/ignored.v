@@ -23,5 +23,9 @@ module ignored(input clk, a, b, output y, z, output reg q, r, s, output reg l);
       f = t;                                     // an old value when c is 0
     end
   endfunction
+  function g(input c);
+    g = c ^ b;                                   // reads b beside its argument
+  endfunction
+  assign w2 = g(a);
   assign w = f(a) ^ (b === 1'bx);
 endmodule

@@ -619,11 +619,8 @@ Sig Net::muxRun(Sig s, Sig a, Sig b) {
   };
   a = through(a, false), b = through(b, true);
   if (same(a, b)) return a;
-  if (a.width == 1 && isConst(a) && isConst(b)) {
-    const char ka = bitAt(a, 0), kb = bitAt(b, 0);
-    if (ka == '0' && kb == '1') return s;
-    if (ka == '1' && kb == '0') return bitNot(s);
-  }
+  if (isFilled(a, '0') && isFilled(b, '1')) return repeat(s, a.width);   // an enable per bit
+  if (isFilled(a, '1') && isFilled(b, '0')) return repeat(bitNot(s), a.width);
   return raw(Op::Mux, 0, a.width, {a, b, s});
 }
 

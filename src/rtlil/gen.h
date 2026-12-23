@@ -244,7 +244,9 @@ class ModuleGen {
   std::unordered_map<uint32_t, uint32_t> memPorts;   // memory -> write ports so far
   std::unordered_map<uint32_t, bool> memVariable;    // memory -> accessed with an index that is not constant
   std::unordered_map<uint32_t, LogicVec> initVal;    // declaration -> value of its initial blocks
-  std::unordered_set<uint32_t> outsideReads;         // what the process read of the values before it
+  std::unordered_set<uint32_t> outsideReads;         // what the process read of the values before it ...
+  std::unordered_set<uint32_t> hiddenReads;          // ... and what of it only inside functions and tasks
+  void hidden(uint32_t node);
   std::vector<std::pair<uint32_t, uint32_t>> clockedReads;   // (declaration, process)
 
   // ---- statements ----
@@ -303,6 +305,7 @@ class ModuleGen {
     PortDir dir = PortDir::None;
   };
   std::vector<ExtraPort> extraPorts;
+  std::unordered_set<uint32_t> renamed;              // nets whose name a port of another net has
   void ports();
   void portFlags();
 

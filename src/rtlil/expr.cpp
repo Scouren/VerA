@@ -104,7 +104,7 @@ Sig ModuleGen::read(uint32_t obj, uint32_t node) {
     }
     return net.filled(totalWidth(obj), 'x');
   }
-  outsideReads.insert(obj);
+  (callDepth ? hiddenReads : outsideReads).insert(obj);
   return base(key);
 }
 
@@ -134,7 +134,7 @@ Sig ModuleGen::readElement(uint32_t obj, uint32_t indices, uint32_t node) {
       toRegisters(obj, node, "is read after a blocking assignment of the same process");
       return net.filled(o.width, 'x');
     }
-  outsideReads.insert(obj);
+  (callDepth ? hiddenReads : outsideReads).insert(obj);
   return net.memrd(obj, addr, o.width);
 }
 

@@ -115,12 +115,17 @@ struct Diagnostic {
 // The warning groups about source that the standard forbids and vamsc accepts: errors with --strict-lrm.
 inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "port-range", "portability", "lrm"};
 
+// The warnings the standards suggest without demanding them ("may issue a warning"): given only when asked
+// for by -W<group>, -Werror=<group> or -Wextra (all of them).
+inline constexpr std::string_view kQuietGroups[] = {"keyword-region", "undef", "predefined-macro", "input-contribution", "primitive-shadow", "truncation"};
+
 // -W / -Werror / --strict-lrm / --error-limit.
 struct DiagOptions {
   bool warningsAsErrors = false;            // -Werror
   bool noWarnings = false;                  // -w
   std::vector<std::string> errorGroups;     // -Werror=<group>
   std::vector<std::string> disabledGroups;  // -Wno-<group>
+  std::vector<std::string> enabledGroups;   // -W<group>, for those of kQuietGroups
   uint32_t errorLimit = 500;                // deliberately high: report as much as possible per run
 };
 
@@ -162,6 +167,7 @@ class DiagSink {
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }
   bool hasErrors() const { return errors_ != 0; }
+  bool asks(DiagId id) const;              // whether a warning of kQuietGroups is wanted: ask before working it out
 
  private:
   friend class Builder;

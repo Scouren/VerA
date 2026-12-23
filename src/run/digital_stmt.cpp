@@ -28,7 +28,9 @@ uint32_t Sim::delayExprs(uint32_t scope, uint32_t delayNode, uint32_t out[3], bo
       break;
     }
     uint32_t e = noString(bindSelf(scope, d, false), "as a number");
-    out[n++] = exprs[e].isReal() ? e : finish(e);
+    out[n] = exprs[e].isReal() ? e : finish(e);
+    if (vpiOn && kind(unwrap(d)) == NodeKind::MinTypMax) mtmDelays[out[n]] = {scope, unwrap(d)};   // VPI hook: vpi_get_delays with mtm_flag
+    ++n;
   }
   // Annex D.3 to D.6: gates, continuous assignments and nets of the module.
   const uint32_t module = moduleOfScope(scope);

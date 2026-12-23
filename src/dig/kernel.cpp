@@ -658,6 +658,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
           if (o.kind != ObjKind::Real)
             for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, o.kind == ObjKind::Event ? Bit::Zero : Bit::X);   // an event counts its triggers from 0
         }
+        if (vpiOn && !th.frames.empty()) f->caller = th.frames.back();
         th.frames.push_back(std::move(f));
       }
       for (uint32_t i = 0; i < nIn; ++i) {
@@ -1056,8 +1057,11 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
     const LogicVec& old = objVal(obj, elem);
     std::vector<uint8_t> packed(o.width);
     bool storing = false;
+    const auto before = netStrength.find(key);
     for (uint32_t i = 0; i < o.width; ++i) {
       sim::SRange r = own[i];
+      if (o.net == NetType::Trireg)
+        r = sim::withCharge(r, before != netStrength.end() && i < before->second.size() ? sim::unpackRange(before->second[i]) : sim::rangeOf(old.bit(i), o.chargeStrength, o.chargeStrength), o.chargeStrength);
       if (o.net == NetType::Trireg && r.lo == 0 && r.hi == 0) {
         r = sim::resolveBit({}, sim::NetKind::Trireg, old.bit(i), o.chargeStrength);
         storing = true;

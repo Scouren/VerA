@@ -477,7 +477,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]);
       if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
     });
-    if (o.emit == EmitKind::Osdi)   // in order: the names are interned
+    if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
       for (AmirModule& m : c.amir.modules) osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); });
   }
   if (wants(Stage::Opt)) {

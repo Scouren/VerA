@@ -353,7 +353,7 @@ def discover(tests_root):
 # --------------------------------------------------------------------------
 
 # Diagnostics that say "the compiler lacks this", never "your source is wrong".
-UNIMPLEMENTED_CODES = {"VA0208", "VA0902", "VA0800"}   # VA0800: the digital simulator lacks this
+UNIMPLEMENTED_CODES = {"VA0902", "VA0800"}   # VA0800: the digital simulator lacks this
 # Internal errors: the compiler found a bug in itself.
 INTERNAL_CODES = {"VA0901", "VA0903"}
 # The driver could not read its input: says nothing about the source.

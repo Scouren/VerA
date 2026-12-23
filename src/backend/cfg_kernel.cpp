@@ -426,6 +426,45 @@ struct CfgDeps {
   std::vector<uint32_t> probeKey;      // per probe: the keyed branch it reads (AmirModule::keyed), or kNone32
   std::vector<uint32_t> keyedFlow;     // per keyed branch: its flow unknown, or kNone32
   std::vector<Set> probeDep;           // per probe: what the contributions to the branch depend on
+  // Per probe: every read of it comes after every contribution to its branch, so what this pass has added up
+  // so far is the flow the interpreter settles on, and no second pass has to confirm it. (Reading back the
+  // device's own currents for its operating-point variables is the usual case; it cost the model twice.)
+  std::vector<uint8_t> late;
+  bool settles() const { return std::ranges::find(late, 0) != late.end(); }
+  void findLateProbes(const AmirModule& m) {
+    late.assign(probes.size(), 1);
+    std::vector<std::vector<uint32_t>> reads(probes.size()), adds(probes.size());
+    bool reversed = false;
+    for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      switch (static_cast<AOp>(in.op)) {
+        case AOp::FlowProbe:
+          if (uint32_t k = probeOf(in.a, in.b, &reversed); k != kNone32) reads[k].push_back(i);
+          break;
+        case AOp::FlowProbeKeyed:
+          if (uint32_t k = probeOfKey(in.a); k != kNone32) reads[k].push_back(i);
+          break;
+        case AOp::ContribFlow:
+          if (uint32_t k = flowOf(in.a, in.b, &reversed) == kNone32 ? probeOf(in.a, in.b, &reversed) : kNone32; k != kNone32) adds[k].push_back(i);
+          break;
+        case AOp::ContribKeyed:
+          if (uint32_t k = keyedFlow[in.a] == kNone32 && in.b != 0 ? probeOfKey(in.a) : kNone32; k != kNone32) adds[k].push_back(i);
+          break;
+        default: break;
+      }
+    }
+    // Blocks are laid out so that only a loop's back edge goes backwards.
+    for (uint32_t k = 0; k < probes.size(); ++k)
+      if (!reads[k].empty() && !adds[k].empty() && adds[k].back() > reads[k].front()) late[k] = 0;
+    for (uint32_t blk = 0; blk < m.body.blocks.size(); ++blk)
+      for (uint32_t p : m.body.blocks[blk].pred) {
+        if (p == kNone32 || p < blk) continue;
+        const uint32_t from = m.body.blocks[blk].first, to = m.body.blocks[p].first + m.body.blocks[p].count;
+        auto inside = [&](const std::vector<uint32_t>& list) { return std::ranges::any_of(list, [&](uint32_t i) { return i >= from && i < to; }); };
+        for (uint32_t k = 0; k < probes.size(); ++k)
+          if (inside(reads[k]) && inside(adds[k])) late[k] = 0;
+      }
+  }
   std::vector<Set> branchDep;          // per flow unknown: what its branch equation's contributions depend on
   std::vector<Set> branchQ;            // ... and their charges (folded ddt values)
   std::vector<uint8_t> branchHasQ;     // a contribution to it carries a charge
@@ -589,6 +628,7 @@ struct CfgDeps {
     dep.assign(insts.size(), {});
     memDep.assign(m.memory.size(), {});
     probeDep.assign(probes.size(), {});
+    findLateProbes(m);
     branchDep.assign(flows, {});
     branchQ.assign(flows, {});
     branchHasQ.assign(flows, 0);
@@ -1612,7 +1652,7 @@ class CfgFn {
     }
     for (Sum& s : sum_) {
       store(zero, s.value);
-      for (LLVMValueRef t : s.tangent) store(zero, t);
+      s.cells([&](LLVMValueRef t, bool vector) { if (t) LLVMBuildStore(b, vector ? zeros() : zero, t); });
     }
     if (needsEnv_) {
       // Every operator site starts from the accepted point; requests are per evaluation.
@@ -1935,7 +1975,9 @@ class CfgFn {
     for (uint32_t k = 0; k < D.probes.size(); ++k) {
       probe_.push_back(sum(D.probeDep[k], false));
       probe_.back().ok = slot();
-      sum_.push_back(sum(D.probeDep[k], false));
+      const bool vectors = W_ && D.late[k];
+      sum_.push_back(sum(vectors ? Set{} : D.probeDep[k], false));
+      if (vectors) groupsOf(D.probeDep[k], sum_.back().groups);
     }
   }
 
@@ -2848,10 +2890,15 @@ class CfgFn {
           val_[i] = zero;
           return;
         }
-        const Sum& pr = probe_[k];
+        const bool late = D.late[k];   // what this pass contributed, which is all there will be
+        const Sum& pr = late ? sum_[k] : probe_[k];
         LLVMValueRef v = load(pr.value);
         val_[i] = reversed ? fmul(c(-1.0), v) : v;   // the interpreter's `sign * value`
-        LLVMValueRef known = LLVMBuildFCmp(b, LLVMRealUNE, load(pr.ok), zero, "");
+        if (late && W_) {
+          vectors(i, [&](uint32_t g) { return pr.groups[g] ? addVector(nullptr, loadVector(pr.groups[g]), reversed) : nullptr; });
+          return;
+        }
+        LLVMValueRef known = late ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildFCmp(b, LLVMRealUNE, load(pr.ok), zero, "");
         const Set& own = D.probeDep[k];
         tangents(i, [&](uint32_t u) {
           size_t at = static_cast<size_t>(std::ranges::lower_bound(own, u) - own.begin());
@@ -4172,6 +4219,11 @@ class CfgFn {
     if (probe != kNone32) {
       Sum& s = sum_[probe];
       add(s.value, v, reversed);
+      if (W_ && D.late[probe]) {
+        for (uint32_t g = 0; g < groups_; ++g)
+          if (LLVMValueRef t = vectorOf(vi, g)) LLVMBuildStore(b, reversed ? fsub(loadVector(s.groups[g]), t) : fadd(loadVector(s.groups[g]), t), s.groups[g]);
+        return;
+      }
       const Set& own = D.probeDep[probe];
       for (uint32_t u : deps(vi)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(vi, u), reversed);
     }
@@ -4339,11 +4391,12 @@ class CfgFn {
     if (M != 0) copy(next, 0, memory, 0, M);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
     if (usesCtx_) whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
-    if (!D.probes.empty()) {
+    if (D.settles()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
       // relative, the derivatives exactly, as the interpreter decides it.
       LLVMValueRef same = LLVMConstInt(x.i1, 1, 0);
       for (uint32_t k = 0; k < D.probes.size(); ++k) {
+        if (D.late[k]) continue;
         LLVMValueRef a = load(probe_[k].value), s = load(sum_[k].value);
         LLVMValueRef diff = intrinsic("llvm.fabs", fsub(a, s));
         LLVMValueRef scale = fmul(c(1e-15), maxOf(intrinsic("llvm.fabs", a), intrinsic("llvm.fabs", s)));

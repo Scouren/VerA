@@ -629,8 +629,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
   // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
   if (tb->diagnostics) err.insert(0, tb->diagnostics);
-  sim::printAll(out, stdout);
-  sim::flushTranscript();
+  sim::flushTranscript();   // the rest of `out`
   sim::printAll(err, stderr);
   return status;
 }

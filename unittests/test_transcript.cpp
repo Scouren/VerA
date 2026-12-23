@@ -47,8 +47,8 @@ pid_t start(std::vector<std::string> args, const fs::path& out, const fs::path& 
   return pid;
 }
 // The two ways to run a design: `vamsc --run`, and the program `vamsc --emit=exe` makes.
-std::vector<std::vector<std::string>> routes(const Scratch& d, const std::string& design) {
-  const fs::path src = d.path / "t.v", program = d.path / "t.exe";
+std::vector<std::vector<std::string>> routes(const Scratch& d, const std::string& design, const char* name = "t.v") {
+  const fs::path src = d.path / name, program = d.path / "t.exe";
   std::ofstream(src) << design;
   const pid_t pid = start({VAMS_VAMSC, "-w", "--no-cache", "--emit=exe", "-o", program.string(), src.string()}, d.path / "cc.out", d.path / "cc.err");
   int status = -1;
@@ -106,5 +106,28 @@ TEST(the_transcript_keeps_the_order_and_every_byte) {
     if (pid > 0) waitpid(pid, &status, 0);
     CHECK_EQ(status, 0);
     CHECK(slurp(both) == want);
+  }
+}
+
+// An analog run: what follows its last accepted point (here the checks of `//! acdyn`) is printed once.
+TEST(the_end_of_an_analog_transcript_is_printed_once) {
+  Scratch d;
+  std::string first;
+  for (const auto& args : routes(d, "//! analysis dc\n//! bias V(p) = 1\n//! acdyn (p,p) f=1 re=0 im=6.283185307179586\nnature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\n"
+                                    "nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n"
+                                    "module t(p); inout p; electrical p; analog begin I(p) <+ V(p) + ddt(V(p)); $strobe(\"at %g\", V(p)); end endmodule\n", "t.va")) {
+    const fs::path out = d.path / "out";
+    const pid_t pid = start(args, out, d.path / "err");
+    int status = -1;
+    if (pid > 0) waitpid(pid, &status, 0);
+    const std::string text = slurp(out);
+    const size_t at = text.find("acdyn");
+    CHECK(text.find("at 1\n") != std::string::npos);
+    CHECK(at != std::string::npos && text.find("got=", at) != std::string::npos);
+    size_t lines = 0;
+    for (size_t k = 0; (k = text.find("acdyn", k)) != std::string::npos; ++k) ++lines;
+    CHECK_EQ(lines, 2u);   // real and imaginary part
+    if (first.empty()) first = text;
+    CHECK(text == first);
   }
 }

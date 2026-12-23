@@ -201,7 +201,7 @@ void vams_dev_ctx_use(vams_env* env);
 /* The environment a kernel that needs one uses when it is called with env == NULL. */
 vams_env* vams_dev_scratch_env(uint32_t num_op_sites);
 
-/* The OSDI signature of a limiting function (ngspice's osdi_pnjlim etc.; UNCONFIRMED, U3):
+/* The OSDI signature of a limiting function (ngspice's osdi_pnjlim etc.):
  * init: return the seed; *check set when the value was changed. */
 typedef double vams_dev_pnjlim_fn(bool init, bool* check, double vnew, double vold, double vt, double vcrit);
 typedef double vams_dev_fetlim_fn(bool init, bool* check, double vnew, double vold, double vto);

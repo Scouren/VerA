@@ -15,19 +15,23 @@
  *                     state is committed when the simulator moves on (below)
  *   load_*            add what eval kept to the simulator's vectors and matrix
  *
- * Committing state. The variables that keep their value live in the simulator's state
- * vectors (prev_state / next_state at state_idx, then one cell per $limit), so the
- * simulator decides what is accepted. What cannot live there (operator histories, the
- * run-time library's files and random sequence) is committed at the accepted points, and
- * OSDI has no "point accepted" call. Two rules:
- *   * an evaluation with CALC_OP (the simulator asks for the operating-point variables,
- *     which it does at an accepted solution; UNCONFIRMED U1) is an accepted point: what it
- *     printed goes to osdi_log at LOG_LVL_DISPLAY and its state is committed. An instance
- *     that has seen one, or whose setup_instance got the simparam `vamsc_calc_op_accepts`
- *     = 1, commits only at such evaluations;
- *   * otherwise as VerA does it: in a transient, the last evaluation at the previous time
- *     when an evaluation at a later time comes (what that point printed goes to osdi_log at
- *     LOG_LVL_DISPLAY); in a static solve, every iterate.
+ * Committing state. What a point leaves behind (the variables that keep their value,
+ * operator histories, the run-time library's files and random sequence) stays in the
+ * instance and is committed when the point is accepted. The variables cannot live in the
+ * simulator's state vectors: ngspice passes one vector as prev_state and next_state, so
+ * every Newton iterate would build on the one before. 0.3 and 0.4 have no "point accepted"
+ * call, so:
+ *   * in a transient, the last evaluation at the previous time is the accepted one when an
+ *     evaluation at a later time comes (a rejected step is evaluated again at an earlier
+ *     time). What that point printed goes to osdi_log at LOG_LVL_DISPLAY;
+ *   * a static solve commits nothing until a transient follows it: every iterate starts from
+ *     the same state, so the solution does not depend on the way to it. Its text appears
+ *     when the simulator evaluates the solution for a small-signal analysis (derivatives and
+ *     no residual: ngspice does so at the end of every .op, .ac and .noise);
+ *   * a 0.5 host calls accept: then exactly the accepted evaluations are committed;
+ *   * a host that sends the simparam `vamsc_calc_op_accepts` = 1 to setup_instance says that
+ *     an evaluation with CALC_OP is an accepted point (vamsc's own testbench runner).
+ *     Without it CALC_OP means nothing here: ngspice sets it in every evaluation.
  * $debug output goes to osdi_log at LOG_LVL_DEBUG at every evaluation (LRM 9.4: every
  * iteration); the run-time warnings of a committed point at LOG_LVL_WARN.
  *
@@ -56,7 +60,7 @@
 VAMS_EXPORT osdi_log_ptr osdi_log = NULL;
 
 /* Defined by the generated registry only when a module uses $limit with a function the
- * simulator may provide (UNCONFIRMED, U3). */
+ * simulator may provide. */
 extern vams_osdi_lim_function* vams_osdi_lim_table VAMS_WEAK_HIDDEN;   /* = OSDI_LIM_TABLE */
 extern const uint32_t vams_osdi_lim_table_len VAMS_WEAK_HIDDEN;
 
@@ -101,7 +105,7 @@ static void log_text(void* handle, uint32_t level, const char* text, uint32_t le
 /* A refusal of the contract: its report through osdi_log at LOG_LVL_FATAL and
  * EVAL_RET_FLAG_FATAL (as VerA); a parameter outside its range is also recorded as an
  * OsdiInitError {INIT_ERR_OUT_OF_BOUNDS, id} (as OpenVAF's libraries do). `errors` is
- * allocated with malloc; that the simulator frees it is UNCONFIRMED (U1/U5). */
+ * allocated with malloc; ngspice reads it and does not free it. */
 static void refused(void* handle, OsdiInitInfo* res, const char* where, const char* report) {
   /* one log line per line of the report; the contract starts each with "`module`: " */
   const char* line = report[0] ? report : "refused\n";
@@ -160,17 +164,17 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
     ext.dev = dev_of(mod, inst);
     return &ext;
   }
-  if (id == n || (id < n && (flags & ACCESS_FLAG_INSTANCE))) { /* the instance's own value; $mfactor exists only there */
+  if (id <= n && (flags & ACCESS_FLAG_INSTANCE || (id == n && !set && inst))) { /* the instance's own value ($mfactor: also what a reader without the flag wants) */
     if (!inst) return NULL;
     if (set) AT(uint8_t, inst, l->inst_given)[id] = 1;
     return AT(vams_slot, inst, l->inst_slots) + id;
   }
-  if (id > 2 * n) { /* an op-var: its value at the last committed point, in the contract instance */
+  if (id > 2 * n) { /* an op-var: what the last evaluation left in the variable */
     uint32_t k = id - 2 * n - 1;
     if (!inst || k >= m->num_opvars || set) return NULL;
-    return AT(double, dev_of(mod, inst), dev_layout(m).inst_opvars) + k;
+    return AT(double, dev_of(mod, inst), dev_layout(m).inst_next) + m->opvars[k].cell;
   }
-  uint32_t i = id < n ? id : id - n - 1; /* an instance parameter asked without the instance flag: the model card's value of it */
+  uint32_t i = id <= n ? id : id - n - 1; /* an instance parameter asked without the instance flag: the model card's value of it */
   if (!model) return NULL;
   if (set) AT(uint8_t, model, l->model_given)[i] = 1;
   return AT(vams_slot, model, l->model_slots) + i;
@@ -293,29 +297,39 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
     else C->instance_set(dev, i, slot_get(m, i, &slots[i]));
     if (!in_range(m, i, slot_get(m, i, &slots[i]))) out_of_range(res, i);
   }
-  C->instance_set(dev, n, given[n] ? slots[n].real : 1.0); /* $mfactor */
+  const double copies = given[n] ? slots[n].real : AT(uint8_t, model, mod->layout.model_given)[n] ? AT(vams_slot, model, mod->layout.model_slots)[n].real : 1.0;
+  C->instance_set(dev, n, copies); /* $mfactor */
   C->instance_set(dev, n + 1, temperature);
   char report[2048];
   if (C->instance_init(dev, card, num_terminals, report, sizeof report) != VAMS_CARD_OK) {
     refused(handle, res, where, report);
     return; /* not set up: eval refuses the instance */
   }
-  for (uint32_t i = 0; i < n; ++i) /* the values the instance uses, for the simulator to show */
-    if (!given[i] && !is_string(m, i)) slot_put(m, i, &slots[i], C->card_get(card, i));
-  if (!given[n]) slots[n].real = 1.0;
+  const double* row = AT(double, dev, dev_layout(m).inst_row);
+  for (uint32_t i = 0; i < n; ++i) /* the values the instance uses, for the simulator to show: a default may follow an instance's parameter */
+    if (!given[i] && !is_string(m, i)) slot_put(m, i, &slots[i], row[i]);
+  if (!given[n]) slots[n].real = copies;
   /* collapsed pairs: two per collapsible branch (vams_model.h), as the contract decided */
   bool* collapsed = AT(bool, inst, l->inst_collapsed);
   if (m->num_collapsible) {
-    uint32_t* target = (uint32_t*)calloc(nodes, sizeof(uint32_t));
-    if (target) {
-      C->collapse(dev, target);
-      for (uint32_t k = 0; k < m->num_collapsible; ++k) {
-        const vams_collapsible* c = &m->collapsible[k];
-        collapsed[2 * k] = target[c->node] == c->into;
-        collapsed[2 * k + 1] = target[c->flow] == VAMS_GROUND;
-      }
-      free(target);
+    /* The simulator merges the pairs in this order, but never two nodes of its own (connected
+     * terminals, ground) with each other. Such a short stays a branch: its current is an
+     * unknown, its equation V(a, b) = 0. So the merging is followed here: group[i] is the
+     * group's lowest node, 0 standing for ground, i + 1 for node i. */
+    uint32_t* group = (uint32_t*)malloc(((size_t)nodes + 1) * sizeof(uint32_t));
+    const uint8_t* shorted = AT(uint8_t, dev, dev_layout(m).inst_collapsed);
+    for (uint32_t i = 0; group && i <= nodes; ++i) group[i] = i;
+    for (uint32_t k = 0; group && k < m->num_collapsible; ++k) {
+      const vams_collapsible* c = &m->collapsible[k];
+      const uint32_t a = group[c->node + 1], b = c->into < nodes ? group[c->into + 1] : 0, into = a < b ? a : b, from = a < b ? b : a;
+      const int merges = shorted[k] && (a == b || from > num_terminals);
+      collapsed[2 * k] = merges != 0;
+      collapsed[2 * k + 1] = merges || (c->flags & VAMS_COLLAPSE_FLOW);
+      if (merges && a != b)
+        for (uint32_t i = 0; i <= nodes; ++i)
+          if (group[i] == from) group[i] = into;
     }
+    free(group);
   } else {
     collapsed[0] = false;
   }
@@ -335,20 +349,30 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   *AT(double, inst, l->inst_t_eval) = 0.0;
   *AT(double, inst, l->inst_bound) = INFINITY;
   *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY;
-  /* A simulator that marks its accepted points with CALC_OP says so from the start with the
-   * simparam `vamsc_calc_op_accepts` = 1 (else the first CALC_OP evaluation switches the rule). */
+  /* a host that marks its accepted points with CALC_OP says so (committing state, at the top) */
   for (uint32_t k = 0; sim_params && sim_params->names && sim_params->names[k] && k < 256; ++k)
     if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS;
 }
 
-void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t tran) {
+/* what an accepted point printed ($strobe, $display), and its run-time warnings */
+static void say(const vams_contract* C, vams_dev_instance* dev, void* handle) {
+  uint32_t len = 0;
+  const char* text = C->display(dev, &len);
+  if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
+  for (uint32_t k = 0; (text = C->eval_text(dev, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) {
+    char* line = (char*)malloc(len + 2);
+    if (!line) break;
+    memcpy(line, text, len);
+    line[len] = '\n', line[len + 1] = 0;
+    log_message(handle, LOG_LVL_WARN, line);
+    free(line);
+  }
+}
+
+void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t aloud) {
   const vams_contract* C = mod->model->contract;
   vams_dev_instance* dev = dev_of(mod, inst);
-  if (tran) {
-    uint32_t len = 0;
-    const char* text = C->display(dev, &len);
-    if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
-  }
+  if (aloud) say(C, dev, handle);
   C->state_ctl(dev, VAMS_STATE_COMMIT);
 }
 
@@ -363,19 +387,11 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
     const char* text = C->eval_text(dev, VAMS_TEXT_DEBUG, 0, &len);
     if (text && len) log_text(handle, LOG_LVL_DEBUG, text, len);
   }
-  if (op && !C->eval_text(dev, VAMS_TEXT_FAILURE, 0, NULL)) {   /* an accepted point ($fatal too): what it printed, its warnings; commit it */
-    uint32_t len = 0;
-    const char* text = C->display(dev, &len);
-    if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
-    for (uint32_t k = 0; (text = C->eval_text(dev, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) {
-      char* line = (char*)malloc(len + 2);
-      if (!line) break;
-      memcpy(line, text, len);
-      line[len] = '\n', line[len + 1] = 0;
-      log_message(handle, LOG_LVL_WARN, line);
-      free(line);
-    }
-    C->state_ctl(dev, VAMS_STATE_COMMIT);
+  const uint32_t f = *AT(uint32_t, inst, mod->layout.inst_flags);
+  if (op) {
+    if (!C->eval_text(dev, VAMS_TEXT_FAILURE, 0, NULL)) vams_osdi_commit(mod, handle, inst, 1);   /* an accepted point */
+  } else if ((f & (CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN)) && !(f & CALC_RESIST_RESIDUAL) && !(f & ANALYSIS_TRAN)) {
+    say(C, dev, handle);   /* the derivatives alone: the solver has the operating point and prepares the small-signal analysis */
   }
   /* the step bound the simulator reads (bound_step_offset): $bound_step, and the next
    * time an operator changes course (OSDI has no breakpoints; VerA does the same) */
@@ -398,8 +414,8 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
     ret |= EVAL_RET_FLAG_FATAL;
   }
   if (s & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)) ret |= EVAL_RET_FLAG_LIM; /* not converged */
-  if (s & VAMS_STATUS_FINISH) ret |= EVAL_RET_FLAG_FINISH; /* value UNCONFIRMED (U1) */
-  if (s & VAMS_STATUS_STOP) ret |= EVAL_RET_FLAG_STOP;     /* value UNCONFIRMED (U1) */
+  if (s & VAMS_STATUS_FINISH) ret |= EVAL_RET_FLAG_FINISH;
+  if (s & VAMS_STATUS_STOP) ret |= EVAL_RET_FLAG_STOP;    
   return ret;
 }
 
@@ -409,9 +425,8 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
 /* Which evaluation runs depends on the CALC_* flags: if nothing reactive is asked for,
  * the resistive one, and the stored charges and dQ/dV keep the values of the last
  * evaluation that computed them. A call with no CALC_* flag at all computes everything
- * (VerA's own hosts call eval with flags = 0 for a DC point). Which of the flag values
- * mean "reactive" rests on names that could not be confirmed (osdi_0_4.h, U2); a library
- * built with --osdi-calc=all does not look at the flags. */
+ * (VerA's own hosts call eval with flags = 0 for a DC point); a library built with
+ * --osdi-calc=all does not look at the flags. */
 uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, void* model, OsdiSimInfo* info) {
   const vams_model* m = mod->model;
   const vams_contract* C = m->contract;
@@ -430,10 +445,10 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   double* t_eval = AT(double, inst, l->inst_t_eval);
   uint32_t* last_flags = AT(uint32_t, inst, l->inst_flags);
   uint32_t f = info->flags;
-  const int op = (f & CALC_OP) != 0;
-  /* An evaluation with CALC_OP at the point of the last evaluation (the same unknowns, time,
-   * flags and state) is that evaluation, accepted: it is not repeated (a repeat would run
-   * the model's effects, a $fopen, a $random, once more). */
+  const int op = (f & CALC_OP) && (*status & VAMS_OSDI_OP_COMMITS); /* an accepted point */
+  /* The accepted evaluation at the point of the last one (the same unknowns, time, flags and
+   * limiting history) is that evaluation: it is not repeated (a repeat would run the model's
+   * effects, a $fopen, a $random, once more). */
   int again = op && (*status & VAMS_OSDI_EVALUATED) && *t_eval == info->abstime && *last_flags == (f & ~(uint32_t)CALC_OP);
   for (uint32_t i = 0; i < nodes; ++i) {
     double v = info->prev_solve[node_mapping[i]];
@@ -447,33 +462,25 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   sim.kind = (f & ANALYSIS_AC) ? VAMS_SIM_AC : (f & ANALYSIS_NOISE) ? VAMS_SIM_NOISE : tran ? VAMS_SIM_TRAN : (f & ANALYSIS_IC) ? VAMS_SIM_IC : VAMS_SIM_DC;
   sim.t = info->abstime;
   /* commit what the simulator has moved past */
-  if (op) *status |= VAMS_OSDI_OP_COMMITS;
-  if ((*status & VAMS_OSDI_EVALUATED) && !(*status & VAMS_OSDI_OP_COMMITS)) {
-    int moved = tran ? info->abstime > *t_eval : 1;
-    if (moved) vams_osdi_commit(mod, handle, inst, tran);
-  } else {
-    sim.analog_initial = 1;
-    sim.initial_step = 1;
-  }
+  const int accepts = (*status & VAMS_OSDI_ACCEPTS) != 0;
+  if ((*status & VAMS_OSDI_EVALUATED) && !(*status & VAMS_OSDI_OP_COMMITS) && (accepts ? (*status & VAMS_OSDI_ACCEPTED) != 0 : tran && info->abstime > *t_eval))
+    vams_osdi_commit(mod, handle, inst, tran || accepts);
+  *status &= ~VAMS_OSDI_ACCEPTED;
   if (tran) sim.dt = info->abstime > dev->t_accepted ? info->abstime - dev->t_accepted : 0.0;
-  if (*status & VAMS_OSDI_OP_COMMITS) sim.initial_step = !dev->has_accepted;   /* every iterate of the first point */
+  sim.initial_step = !dev->has_accepted;   /* every iterate of the first point */
+  sim.analog_initial = sim.initial_step;
+  if (mod->options & VAMS_OSDI_V05) {   /* a 0.5 host says where the analysis begins and ends */
+    if (f & INITIAL_STEP) sim.initial_step = 1;
+    if (f & FINAL_STEP) sim.final_step = 1;
+  }
   sim.iteration = 1;   /* or what the simulator publishes as $simparam("iteration") */
   if (m->flags & (VAMS_FLAG_SIMPARAM | VAMS_FLAG_NEEDS_ENV)) sim.iteration = vams_osdi_publish(mod, inst, &info->paras);
-  /* The simulator's state vectors (state_idx): the variables that keep their value, then
-   * each $limit's value at the previous iterate. */
+  /* The simulator's state vectors (state_idx): each $limit's value at the previous iterate.
+   * The variables that keep their value: inst_prev of the contract's instance, as committed. */
   const uint32_t* state_idx = AT(uint32_t, inst, l->inst_state_idx);
-  const uint32_t cells = m->num_state;
-  double* prev = AT(double, dev, dl->inst_prev);
   double* lim_prev = AT(double, dev, dl->inst_lim_prev);
-  /* Until a point has been committed the state is the instance's initial one (the
-   * declarations' initial values, vams_model.state_init): the simulator's vectors start at 0. */
-  for (uint32_t k = 0; k < cells; ++k) {
-    double v = !dev->has_accepted ? (m->state_init ? m->state_init[k] : 0.0) : info->prev_state ? info->prev_state[state_idx[k]] : 0.0;
-    if (again && memcmp(&v, &prev[k], sizeof v) != 0) again = 0;
-    prev[k] = v;
-  }
   for (uint32_t k = 0; k < limits; ++k) {
-    double v = info->prev_state ? info->prev_state[state_idx[cells + k]] : 0.0;
+    double v = info->prev_state ? info->prev_state[state_idx[k]] : 0.0;
     if (again && memcmp(&v, &lim_prev[k], sizeof v) != 0) again = 0;
     lim_prev[k] = v;
   }
@@ -487,14 +494,14 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   uint32_t s = again ? dev->last_status : C->eval(dev, x, sim, flags, res, q, jr, jq);
   *last_flags = f & ~(uint32_t)CALC_OP;
   if (info->next_state) {
-    const double* next = AT(double, dev, dl->inst_next);
     const double* lim_next = AT(double, dev, dl->inst_lim_next);
-    for (uint32_t k = 0; k < cells; ++k) info->next_state[state_idx[k]] = next[k];
-    for (uint32_t k = 0; k < limits; ++k) info->next_state[state_idx[cells + k]] = lim_next[k];
+    for (uint32_t k = 0; k < limits; ++k) info->next_state[state_idx[k]] = lim_next[k];
   }
   *t_eval = info->abstime;
   *status |= VAMS_OSDI_EVALUATED;
-  return conclude(mod, handle, inst, info->abstime, s, again, op);
+  const uint32_t ret = conclude(mod, handle, inst, info->abstime, s, again, op);
+  if (op) *status &= ~VAMS_OSDI_EVALUATED;   /* committed: the next evaluation is another one */
+  return ret;
 }
 
 uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t status) {
@@ -504,6 +511,24 @@ uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst,
 void vams_osdi_load_noise(const vams_osdi_module* mod, void* inst, void* model, double freq, double* noise_dens) {
   (void)model;
   if (mod->model->num_noise) mod->model->contract->noise_psd(dev_of(mod, inst), freq, noise_dens);
+}
+
+/* density = power / f^exponent; the density at 1 Hz and its slope, whatever kind the source is */
+void vams_osdi_load_noise_params(const vams_osdi_module* mod, void* inst, void* model, double* power, double* exponent) {
+  const vams_model* m = mod->model;
+  (void)model;
+  if (!m->num_noise) return;
+  m->contract->noise_psd(dev_of(mod, inst), 2.0, exponent);
+  m->contract->noise_psd(dev_of(mod, inst), 1.0, power);
+  for (uint32_t k = 0; k < m->num_noise; ++k)
+    exponent[k] = m->noise[k].kind == VAMS_NOISE_FLICKER && power[k] != 0.0 && exponent[k] != 0.0 ? log2(power[k] / exponent[k]) : 0.0;
+}
+/* 0.5: the point of the last eval is accepted. It is committed when the next evaluation
+ * begins: what it printed needs the simulator's handle, which this call does not get. */
+void vams_osdi_accept(const vams_osdi_module* mod, void* inst, void* model, OsdiSimInfo* info) {
+  (void)model, (void)info;
+  uint32_t* status = inst ? AT(uint32_t, inst, mod->layout.inst_status) : NULL;
+  if (status && (*status & VAMS_OSDI_READY)) *status |= VAMS_OSDI_ACCEPTS | (*status & VAMS_OSDI_EVALUATED ? VAMS_OSDI_ACCEPTED : 0u);
 }
 
 static void add_per_node(const vams_osdi_module* mod, void* inst, uint32_t offset, double* dst, double sign) {
@@ -577,6 +602,23 @@ void vams_osdi_load_jacobian_react(const vams_osdi_module* mod, void* inst, void
   (void)model;
   for (uint32_t k = 0; k < m->num_jac_entries; ++k)
     if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[k]) *ptr[k] += alpha * jq[k];
+}
+/* for harmonic balance: into the matrix whose elements lie `offset` doubles further on */
+void vams_osdi_load_jacobian_with_offset_resist(const vams_osdi_module* mod, void* inst, void* model, size_t offset) {
+  const vams_model* m = mod->model;
+  double** ptr = AT(double*, inst, mod->layout.inst_jac_ptr);
+  const double* jr = AT(double, inst, mod->layout.inst_jac);
+  (void)model;
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
+    if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && ptr[k]) ptr[k][offset] += jr[k];
+}
+void vams_osdi_load_jacobian_with_offset_react(const vams_osdi_module* mod, void* inst, void* model, size_t offset) {
+  const vams_model* m = mod->model;
+  double** ptr = AT(double*, inst, mod->layout.inst_react_ptr);
+  const double* jq = AT(double, inst, mod->layout.inst_jac_q);
+  (void)model;
+  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
+    if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[k]) ptr[k][offset] += jq[k];
 }
 /* The companion matrix of a transient step goes into the resistive slots. */
 void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void* model, double alpha) {

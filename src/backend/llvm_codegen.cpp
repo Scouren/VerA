@@ -1255,7 +1255,7 @@ struct DigitalPart {
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
-                            LLVMValueRef eventModel = nullptr, LLVMValueRef* stateInitOut = nullptr) {
+                            LLVMValueRef eventModel = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1352,8 +1352,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
       LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
       std::vector<LLVMValueRef> e;
-      // A parameter the compiled code never reads was used at compile time (an array
-      // bound, another parameter's default) or not at all: a card may not change it.
+      // A parameter whose value shaped the module at compile time (an array bound) and that the
+      // code does not read: a card may not change it.
       std::vector<uint8_t> read(am->params.size(), 0);
       for (const ir::Inst& in : am->body.insts)
         if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
@@ -1362,7 +1362,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
           if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
       for (uint32_t i = 0; i < am->params.size(); ++i) {
         ParamInfo pi = paramInfo_(a.hir, i);
-        if (!read[i]) pi.flags |= VAMS_PARAM_SHAPE;
+        if (!read[i] && (!a.hir || i >= a.hir->params.size() || a.hir->params[i].compileTime)) pi.flags |= VAMS_PARAM_SHAPE;
         std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
       }
@@ -1440,7 +1440,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numLimits = static_cast<uint32_t>(e.size());
       limits = array(e, ".limits");
       e.clear();
-      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(0)}));
+      for (const NodeTable::Collapsible& c : t->collapsible) e.push_back(i32s({x.ci32(c.node), x.ci32(node(c.into)), x.ci32(c.flow), x.ci32(c.direct ? VAMS_COLLAPSE_FLOW : 0)}));
       numCollapsible = static_cast<uint32_t>(e.size());
       collapsible = array(e, ".collapsible");
       e.clear();
@@ -1461,9 +1461,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
       std::vector<LLVMValueRef> e;
-      for (const AmirModule::MemoryVar* v : opvarsOf(*am, *t)) {
-        const AmirModule::MemoryVar& mv = *v;
-        e.push_back(i32s({x.cstring(strings.str(mv.name)), x.cstring(""), x.cstring(""), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
+      for (const Opvars::Var& v : opvarsOf(*am, *t).vars) {
+        const AmirModule::MemoryVar& mv = *v.memory;
+        auto text = [&](Symbol s) { return x.cstring(s.valid() ? strings.str(s) : std::string_view()); };
+        e.push_back(i32s({x.cstring(strings.str(mv.name)), text(v.desc), text(v.units), x.ci32(mv.first), x.ci32(mv.type == Type::Integer ? VAMS_PARAM_INTEGER : 0u)}));
       }
       numOpvars = static_cast<uint32_t>(e.size());
       opvars = array(e, ".opvars");
@@ -1506,7 +1507,6 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
-  if (stateInitOut) *stateInitOut = stateInit;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
   if (!contract) {
     contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
@@ -1673,6 +1673,12 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
 
 }  // namespace
 
+bool hasContributions(const AmirModule& m) {
+  return std::ranges::any_of(m.body.insts, [](const ir::Inst& i) {
+    const AOp op = static_cast<AOp>(i.op);
+    return op == AOp::ContribFlow || op == AOp::ContribPotential || op == AOp::ContribKeyed || op == AOp::ContribIndirect;
+  });
+}
 uint32_t contributionCount(const AmirModule& m) {
   uint32_t n = 0;
   for (const ir::Inst& i : m.body.insts) n += static_cast<AOp>(i.op) == AOp::ContribFlow || static_cast<AOp>(i.op) == AOp::ContribPotential;
@@ -1979,7 +1985,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
   Unit x(o, t);
   if (!models.empty()) x.tag = std::string(strings.str(models[0].name()));
   std::vector<OsdiModel> osdiModels;
-  for (const ModelInput& in : models) {
+  for (const ModelInput& given : models) {
+    ModelInput in = given;
     std::string name(strings.str(in.name()));
     auto failed = [&](const std::string& why) { 
       ObjectCode code;
@@ -2001,6 +2008,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
+    x.terminals = osdi && !x.opt.testbenchDevice && in.analog && in.hir ? portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size())) : kNone32;
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form, on request the
       // branch form) need a module that if-conversion makes straight-line and whose
@@ -2157,10 +2165,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
     vams_dev_layout devLayout{};
-    LLVMValueRef stateInit = nullptr;
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout, nullptr, &stateInit);
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in.hir, descriptor, stateInit);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in, descriptor);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

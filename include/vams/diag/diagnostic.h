@@ -113,7 +113,7 @@ struct Diagnostic {
 };
 
 // The warning groups about source that the standard forbids and vamsc accepts: errors with --strict-lrm.
-inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "port-range", "portability"};
+inline constexpr std::string_view kLrmRuleGroups[] = {"contribution-net", "port-range", "portability", "lrm"};
 
 // The warnings the standards suggest without demanding them ("may issue a warning"): given only when asked
 // for by -W<group>, -Werror=<group> or -Wextra (all of them).

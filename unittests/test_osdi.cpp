@@ -58,6 +58,25 @@ const char* const kOsdiModels[][2] = {
      "    I(n4, n5) <+ V(n4, n5) / r + ddt(1e-12 * V(n4, n5) * V(n4)); I(n5, n6) <+ V(n5, n6) / r; I(n6, n7) <+ V(n6, n7) / r; I(n7, n8) <+ V(n7, n8) / r + ddt(1e-12 * V(n8));\n"
      "    I(n8, n9) <+ V(n8, n9) / r; I(n9, n10) <+ V(n9, n10) / r; I(n10, n11) <+ V(n10, n11) / r; I(n11, n12) <+ V(n11, n12) / r; I(n12, n13) <+ V(n12, n13) / r;\n"
      "    I(n13, n14) <+ V(n13, n14) / r; I(n14, b) <+ V(n14, b) / r; I(a, b) <+ 1e-3 * V(n1) * V(n14) * V(n7); end endmodule\n"},
+    // Shapes of the published compact models.
+    {"ocorrelated",   // one noise call in two branches (PSP's induced gate noise)
+     "module ocorrelated(a, b, c); inout a, b, c; electrical a, b, c; parameter real g = 1e-3; real n; analog begin n = white_noise(4e-21 * g, \"common\");\n"
+     "    I(a, c) <+ g * V(a, c) + n; I(b, c) <+ 2 * g * V(b, c) + 0.5 * n * (1 + V(a, c)); end endmodule\n"},
+    {"ointegral",   // idt with an initial condition (the charge equations of PSP's non-quasi-static form)
+     "module ointegral(a, c); inout a, c; electrical a, c; real y; analog begin y = idt(1e6 * (V(a, c) - 0.2), 0.25); I(a, c) <+ 1e-3 * y + idt(V(a, c)); end endmodule\n"},
+    {"oswing",   // the branch a charge's current goes to depends on the bias (EKV)
+     "module oswing(d, g, s); inout d, g, s; electrical d, g, s; real qd, qs, iq, is; analog begin qd = 1e-12 * V(g) * V(d); qs = 2e-12 * V(g) * V(s); iq = ddt(qd); is = ddt(qs);\n"
+     "    if (V(d, s) > 0) begin I(d) <+ iq; I(s) <+ is; end else begin I(s) <+ iq; I(d) <+ is; end I(d, s) <+ 1e-3 * V(d, s) * V(g); end endmodule\n"},
+    {"ochain",   // shorts in a chain, one of them between two terminals; the card decides under @(initial_step)
+     "module ochain(d, b, s, t); inout d, b, s, t; electrical d, b, s, t, di, si, dm; parameter real rd = 0.0; parameter real rs = 1.0; parameter integer heat = 0; integer hot;\n"
+     "  analog begin @(initial_step) hot = heat; if (rd > 0.0) begin I(d, dm) <+ V(d, dm) / rd; I(dm, di) <+ V(dm, di) / rd; end else begin V(d, dm) <+ 0.0; V(dm, di) <+ 0.0; end\n"
+     "    if (rs > 0.0) I(s, si) <+ V(s, si) / rs + white_noise(1e-20 / rs, \"rs\"); else V(s, si) <+ 0.0;\n"
+     "    if (hot != 0) begin I(t) <+ V(t) - V(di, si) * V(b); end else V(t) <+ 0.0; I(di, si) <+ 1e-3 * V(di, si) * V(b) * (1 + V(t)) + ddt(1e-12 * V(di, si)); end endmodule\n"},
+    {"oloops",   // what a loop assigns, and a function with a loop
+     "module oloops(a, c); inout a, c; electrical a, c; real x, y, t, s, last; integer i, n; parameter integer N = 5;\n"
+     "  analog function real f; input x; output z; real x, z, u; integer k; begin u = 1; for (k = 0; k < 3; k = k + 1) begin u = u * x; if (u > 10) u = 10; end z = u; f = u + k; end endfunction\n"
+     "  analog begin s = 0.1 * last; i = 0; t = V(a, c); while (i < N) begin s = s + t * i; t = t * 0.5; if (i == 2) n = i; y = f(t, x); s = s + x; i = i + 1; end last = s;\n"
+     "    if (t > 0) begin t = 1; for (i = 0; i < 2; i = i + 1) t = t + V(a, c); end else t = t + 1; I(a, c) <+ 1e-3 * (s + t + y + n) + ddt(1e-12 * t); end endmodule\n"},
 };
 
 struct Host {
@@ -79,7 +98,7 @@ std::array<char*, 2> gTexts{const_cast<char*>("module"), nullptr};
 std::array<char*, 1> gTextValues{const_cast<char*>("top.x1")};
 OsdiSimParas paras() { return {gNames.data(), gValues.data(), gTexts.data(), gTextValues.data()}; }
 
-bool setUp(Host& h, double mfactor, double temperature) {
+bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
   const OsdiDescriptor& d = *h.d;
   const size_t n = d.num_nodes;
   OsdiInitInfo info{};
@@ -87,20 +106,23 @@ bool setUp(Host& h, double mfactor, double temperature) {
   logging = &h;
   d.setup_model(nullptr, h.model.data(), &p, &info);
   if (info.flags) return false;
-  *static_cast<double*>(d.access(h.inst.data(), h.model.data(), d.num_instance_params - 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = mfactor;
+  if (mfactor == mfactor) *static_cast<double*>(d.access(h.inst.data(), h.model.data(), d.num_instance_params - 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = mfactor;
   d.setup_instance(nullptr, h.inst.data(), h.model.data(), temperature, d.num_terminals, &p, &info);
   if (info.flags) return false;
   auto* map = reinterpret_cast<uint32_t*>(at(h.inst, d.node_mapping_offset));
   for (uint32_t k = 0; k < n; ++k) map[k] = k + 1;
   const bool* collapsed = reinterpret_cast<const bool*>(at(h.inst, d.collapsed_offset));
-  for (uint32_t k = 0; k < d.num_collapsible; ++k)
-    if (collapsed[k]) map[d.collapsible[k].node_1] = d.collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d.collapsible[k].node_2];
+  for (uint32_t k = 0; k < d.num_collapsible; ++k) {   // as ngspice does it: two groups become one, the lower number stays
+    if (!collapsed[k]) continue;
+    const uint32_t a = map[d.collapsible[k].node_1], b = d.collapsible[k].node_2 == OSDI_NO_OFFSET ? 0 : map[d.collapsible[k].node_2];
+    std::replace(map, map + n, std::max(a, b), std::min(a, b));
+  }
   auto** slot = reinterpret_cast<double**>(at(h.inst, d.jacobian_ptr_resist_offset));
   for (uint32_t k = 0; k < d.num_jacobian_entries; ++k) {   // one slot in seven is not wanted
     const OsdiJacobianEntry& e = d.jacobian_entries[k];
     const size_t where = size_t(map[e.nodes.node_1]) * (n + 1) + map[e.nodes.node_2];
-    slot[k] = k % 7 == 5 ? nullptr : &h.G[where];
-    if (e.react_ptr_off != OSDI_NO_OFFSET) *reinterpret_cast<double**>(at(h.inst, e.react_ptr_off)) = k % 7 == 3 ? nullptr : &h.C[where];
+    slot[k] = k % 7 == 5 && !every ? nullptr : &h.G[where];
+    if (e.react_ptr_off != OSDI_NO_OFFSET) *reinterpret_cast<double**>(at(h.inst, e.react_ptr_off)) = k % 7 == 3 && !every ? nullptr : &h.C[where];
   }
   for (uint32_t k = 0; k < d.num_states; ++k) reinterpret_cast<uint32_t*>(at(h.inst, d.state_idx_off))[k] = 2 * k + 1;
   std::ranges::fill(h.prev, 0.0), std::ranges::fill(h.next, 0.0);
@@ -109,6 +131,24 @@ bool setUp(Host& h, double mfactor, double temperature) {
 
 void release(Host& h) {
   if (h.d && !h.inst.empty()) h.d->access(h.inst.data(), h.model.data(), 0xFFFFFFFFu, 0x80000000u);   // VAMS_OSDI_RELEASE_ID
+}
+
+// The device of `text` through the compiler with these options and up to its descriptor; false: reported.
+bool load(Host& h, const fs::path& dir, const std::string& name, const std::string& text, std::vector<std::string> options = {}) {
+  const std::string source = (dir / (name + ".va")).string(), lib = (dir / std::format("{}{}.osdi", name, options.size())).string();
+  std::ofstream(source) << kPrelude << text;
+  options.insert(options.end(), {"--emit=osdi", "--no-cache", "-w", "-o", lib, source});
+  std::string out, err;
+  if (runCompiler(parseArgs(options).value(), out, err) != 0) return ut::fail(__FILE__, __LINE__, name + ": " + err), false;
+  h.lib = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!h.lib) return ut::fail(__FILE__, __LINE__, dlerror()), false;
+  h.d = static_cast<const OsdiDescriptor*>(dlsym(h.lib, "OSDI_DESCRIPTORS"));
+  *static_cast<osdi_log_ptr*>(dlsym(h.lib, "osdi_log")) = onLog;
+  const size_t n = h.d->num_nodes;
+  h.model.assign(h.d->model_size / 8 + 2, 0.0), h.inst.assign(h.d->instance_size / 8 + 2, 0.0);
+  h.solution.assign(n + 1, 0.0), h.rhs = h.solution, h.G.assign((n + 1) * (n + 1) + h.d->num_jacobian_entries, 0.0), h.C = h.G;
+  h.prev.assign(2 * h.d->num_states + 2, 0.0), h.next = h.prev, h.noise.assign(h.d->num_noise_src + 1, 0.0);
+  return true;
 }
 
 struct Judge {
@@ -155,7 +195,7 @@ void live(std::array<Host, 2>& h, Judge& j, int life) {
       std::ranges::fill(h[w].rhs, 0.0), std::ranges::fill(h[w].G, 0.0), std::ranges::fill(h[w].C, 0.0);
       OsdiSimInfo info{};
       info.paras = paras(), info.abstime = time, info.flags = flags, info.prev_solve = h[w].solution.data();
-      info.prev_state = h[w].prev.data(), info.next_state = h[w].next.data();
+      info.prev_state = life == 3 ? h[w].next.data() : h[w].prev.data(), info.next_state = h[w].next.data();   // life 3: one vector for both, as ngspice 47 has it
       answer[w] = d.eval == nullptr ? 0 : h[w].d->eval(nullptr, h[w].inst.data(), h[w].model.data(), &info);
     }
     j.same("eval", answer[0], answer[1], step);
@@ -189,7 +229,7 @@ void live(std::array<Host, 2>& h, Judge& j, int life) {
     for (uint32_t k = 0; k < d.num_opvars; ++k)
       j.same("an op-var", static_cast<double*>(h[0].d->access(h[0].inst.data(), h[0].model.data(), d.num_params + k, 0)),
              static_cast<double*>(h[1].d->access(h[1].inst.data(), h[1].model.data(), d.num_params + k, 0)), 1, step);
-    if (accept)
+    if (accept && life != 3)
       for (Host& x : h) x.prev = x.next;
   }
 }
@@ -211,32 +251,15 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
   }
   size_t lines = 0;
   for (const auto& [name, text] : models) {
-    const std::string source = (dir / (name + ".va")).string();
-    std::ofstream(source) << kPrelude << text;
     std::array<Host, 2> h;
-    bool ok = true;
-    for (int w = 0; w < 2; ++w) {   // 0: the module's own callbacks, 1: the general ones
-      const std::string lib = (dir / std::format("{}{}.osdi", name, w)).string();
-      if (w) setenv("VAMSC_OSDI_GENERAL", "1", 1);
-      std::string out, err;
-      const int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "--no-cache", "-w", "-o", lib, source}).value(), out, err);
-      unsetenv("VAMSC_OSDI_GENERAL");
-      if (rc != 0) ut::fail(__FILE__, __LINE__, name + ": " + err), ok = false;
-      if (!ok) break;
-      h[w].lib = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
-      if (!h[w].lib) ut::fail(__FILE__, __LINE__, dlerror()), ok = false;
-      if (!ok) break;
-      const auto* d = h[w].d = static_cast<const OsdiDescriptor*>(dlsym(h[w].lib, "OSDI_DESCRIPTORS"));
-      *static_cast<osdi_log_ptr*>(dlsym(h[w].lib, "osdi_log")) = onLog;
-      const size_t n = d->num_nodes;
-      h[w].model.assign(d->model_size / 8 + 2, 0.0), h[w].inst.assign(d->instance_size / 8 + 2, 0.0);
-      h[w].solution.assign(n + 1, 0.0), h[w].rhs = h[w].solution, h[w].G.assign((n + 1) * (n + 1) + d->num_jacobian_entries, 0.0), h[w].C = h[w].G;
-      h[w].prev.assign(2 * d->num_states + 2, 0.0), h[w].next = h[w].prev, h[w].noise.assign(d->num_noise_src + 1, 0.0);
-    }
+    bool ok = load(h[0], dir, name + "_own", text);   // 0: the module's own callbacks, 1: the general ones
+    setenv("VAMSC_OSDI_GENERAL", "1", 1);
+    ok = ok && load(h[1], dir, name + "_general", text);
+    unsetenv("VAMSC_OSDI_GENERAL");
     if (ok) {
       Judge j;
       j.name = name;
-      for (int life = 0; life < 3; ++life) live(h, j, life);
+      for (int life = 0; life < 4; ++life) live(h, j, life);
       if (j.wrong) ut::fail(__FILE__, __LINE__, std::format("{}: {} of {} values differ; {}", name, j.wrong, j.values, j.first));
       lines += h[0].log.size();
     }
@@ -247,5 +270,134 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
     }
   }
   CHECK(lines > 1000);   // the models that print did
+  fs::remove_all(dir);
+}
+
+// What the published compact models and ngspice 47 need of a library, on small models of ours.
+TEST(an_osdi_library_has_what_the_published_models_need) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-models-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::vector<Host> hosts;
+  hosts.reserve(16);
+  auto device = [&](const char* name, const std::string& text, std::vector<std::string> options = {}) -> Host* {
+    Host& h = hosts.emplace_back();
+    return load(h, dir, name, text, std::move(options)) ? &h : nullptr;
+  };
+  auto set = [&](Host& h, std::string_view name, double v) {
+    for (uint32_t i = 0; i < h.d->num_params; ++i) {
+      const OsdiParamOpvar& p = h.d->param_opvar[i];
+      if (name != p.name[0]) continue;
+      void* to = h.d->access(h.inst.data(), h.model.data(), i, ACCESS_FLAG_SET | (i < h.d->num_instance_params ? ACCESS_FLAG_INSTANCE : 0u));
+      if ((p.flags & PARA_TY_MASK) == PARA_TY_INT) *static_cast<int32_t*>(to) = static_cast<int32_t>(v);
+      else *static_cast<double*>(to) = v;
+      return true;
+    }
+    return false;
+  };
+  auto node = [&](const Host& h, std::string_view name) {
+    for (uint32_t k = 0; k < h.d->num_nodes; ++k)
+      if (name == h.d->nodes[k].name) return k;
+    return UINT32_MAX;
+  };
+  auto mapped = [&](Host& h, std::string_view name) { return reinterpret_cast<uint32_t*>(at(h.inst, h.d->node_mapping_offset))[node(h, name)]; };
+  auto evaluate = [&](Host& h, uint32_t flags) {
+    OsdiSimInfo info{};
+    info.paras = paras(), info.flags = flags | CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_NOISE | CALC_OP;
+    info.prev_solve = h.solution.data(), info.prev_state = info.next_state = h.next.data();
+    const uint32_t answer = h.d->eval(nullptr, h.inst.data(), h.model.data(), &info);
+    std::ranges::fill(h.G, 0.0), std::ranges::fill(h.C, 0.0), std::ranges::fill(h.rhs, 0.0);
+    h.d->load_jacobian_resist(h.inst.data(), h.model.data()), h.d->load_jacobian_react(h.inst.data(), h.model.data(), 1.0);
+    h.d->load_residual_resist(h.inst.data(), h.model.data(), h.rhs.data());
+    return answer;
+  };
+  auto element = [&](Host& h, const std::vector<double>& of, std::string_view row, std::string_view col) { return of[size_t(mapped(h, row)) * (h.d->num_nodes + 1) + mapped(h, col)]; };
+
+  // One noise call in two branches is one generator, on a net of its own.
+  if (Host* h = device("correlated", kOsdiModels[8][1]); h && setUp(*h, 1.0, 300.15, true)) {
+    CHECK_EQ(h->d->num_noise_src, 1u);
+    CHECK_EQ(std::string(h->d->noise_sources[0].name), std::string("common"));
+    CHECK_EQ(std::string(h->d->nodes[h->d->noise_sources[0].nodes.node_1].name), std::string("noise(common)"));
+    h->solution[mapped(*h, "a")] = 0.5;
+    evaluate(*h, ANALYSIS_AC);
+    CHECK_EQ(element(*h, h->G, "noise(common)", "noise(common)"), 1.0);
+    CHECK_EQ(element(*h, h->G, "a", "noise(common)"), 1.0);
+    CHECK_EQ(element(*h, h->G, "b", "noise(common)"), 0.75);
+    h->d->load_noise(h->inst.data(), h->model.data(), 1e3, h->noise.data());
+    CHECK_EQ(h->noise[0], 4e-21 * 1e-3);
+  }
+  // idt is an equation: V(y) = ic in a static analysis, ddt(V(y)) = operand in the small signal.
+  if (Host* h = device("integral", "module integral(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 1e-3 * idt(1e6 * V(a, c), 0.25); endmodule\n"); h && setUp(*h, 1.0, 300.15, true)) {
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(h->rhs[mapped(*h, "idt0")], -0.25);
+    CHECK_EQ(element(*h, h->G, "idt0", "a"), 0.0);
+    evaluate(*h, ANALYSIS_AC);
+    CHECK_EQ(element(*h, h->G, "idt0", "a"), -1e6);
+    CHECK_EQ(element(*h, h->G, "idt0", "idt0"), 0.0);
+    CHECK_EQ(element(*h, h->C, "idt0", "idt0"), 1.0);
+  }
+  // Shorts the card decides: a chain is one node; one between a terminal and ground stays an equation,
+  // which is regular when the circuit ties that terminal to ground.
+  if (Host* h = device("chain", kOsdiModels[11][1]); h && setUp(*h, 1.0, 300.15, true)) {
+    CHECK_EQ(mapped(*h, "di"), mapped(*h, "d"));
+    CHECK_EQ(mapped(*h, "dm"), mapped(*h, "d"));
+    CHECK(mapped(*h, "si") != mapped(*h, "s"));
+    CHECK(mapped(*h, "t") != 0u);
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "I(t)", "t"), 1.0);
+    CHECK(element(*h, h->G, "I(t)", "I(t)") != 0.0);
+  }
+  // A module that reads $mfactor keeps its output variables, descriptions and units; a parameter nothing
+  // reads takes any value, one that is an array's bound does not.
+  if (Host* h = device("attributes",
+                       "module attributes(a, c); inout a, c; electrical a, c; (* desc=\"conductance\", units=\"S\" *) parameter real g = 1e-3; parameter real level = 103; parameter integer n = 2;\n"
+                       "  (* desc=\"the current\", units=\"A\" *) real i; real w[0:n]; real m; analog begin w[0] = g; m = $mfactor; i = w[0] * V(a, c); I(a, c) <+ i + 0 * m; end endmodule\n")) {
+    CHECK_EQ(h->d->num_opvars, 1u);
+    CHECK_EQ(std::string(h->d->param_opvar[h->d->num_params].units), std::string("A"));
+    for (uint32_t i = 0; i < h->d->num_params; ++i)
+      if (std::string_view(h->d->param_opvar[i].name[0]) == "g") CHECK_EQ(std::string(h->d->param_opvar[i].description), std::string("conductance"));
+    CHECK(set(*h, "level", 69));
+    CHECK(setUp(*h, 1.0, 300.15, true));
+    CHECK(set(*h, "n", 3));
+    CHECK(!setUp(*h, 1.0, 300.15, true));
+  }
+  // A default that depends on an instance parameter follows the instance's value, and is shown so.
+  if (Host* h = device("dependent", "module dependent(a, c); inout a, c; electrical a, c; (* type=\"instance\" *) parameter real l = 2.0; (* type=\"instance\" *) parameter real k = l;\n"
+                                    "  parameter real m = 3 * l; analog I(a, c) <+ (100 * k + m) * V(a, c); endmodule\n")) {
+    *static_cast<double*>(h->d->access(h->inst.data(), h->model.data(), 0, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = 7.0;
+    CHECK(setUp(*h, 1.0, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 721.0);
+    CHECK_EQ(*static_cast<double*>(h->d->access(h->inst.data(), h->model.data(), 1, ACCESS_FLAG_INSTANCE)), 7.0);
+  }
+  // $mfactor on a model card, where there is no instance yet (ngspice: `.model x m=3`).
+  if (Host* h = device("copies", "module copies(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 0.5 * V(a, c); endmodule\n")) {
+    void* to = h->d->access(nullptr, h->model.data(), h->d->num_instance_params - 1, ACCESS_FLAG_SET);
+    CHECK(to != nullptr);
+    if (to) *static_cast<double*>(to) = 3.0;
+    CHECK(setUp(*h, NAN, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "a", "a"), 1.5);
+  }
+  // A module of indirect assignments only is a device.
+  if (Host* h = device("opamp", "module opamp(out, p, n); inout out, p, n; electrical out, p, n; analog V(out) : V(p, n) == 0; endmodule\n")) {
+    CHECK(setUp(*h, 1.0, 300.15, true));
+    evaluate(*h, ANALYSIS_DC | ANALYSIS_STATIC);
+    CHECK_EQ(element(*h, h->G, "I(out)", "p"), 1.0);
+  }
+  // The versions: each announces its own number; 0.3 has no descriptor size to announce.
+  for (const auto& [option, minor, sized] : {std::tuple{"--osdi-version=0.3", 3u, false}, std::tuple{"--osdi-version=0.4", 4u, true}, std::tuple{"--osdi-version=0.5", 5u, true}}) {
+    Host* h = device(("version" + std::to_string(minor)).c_str(), "module version(a, c); inout a, c; electrical a, c; analog I(a, c) <+ 1e-3 * V(a, c); endmodule\n", {option});
+    if (!h) continue;
+    CHECK_EQ(*static_cast<uint32_t*>(dlsym(h->lib, "OSDI_VERSION_MAJOR")), 0u);
+    CHECK_EQ(*static_cast<uint32_t*>(dlsym(h->lib, "OSDI_VERSION_MINOR")), minor);
+    const auto* size = static_cast<uint32_t*>(dlsym(h->lib, "OSDI_DESCRIPTOR_SIZE"));
+    CHECK_EQ(size != nullptr, sized);
+    if (size) CHECK_EQ(*size, minor == 5 ? 400u : 352u);
+  }
+  logging = nullptr;
+  for (Host& x : hosts) {
+    release(x);
+    if (x.lib) dlclose(x.lib);
+  }
   fs::remove_all(dir);
 }

@@ -17,8 +17,7 @@
 #include "helpers.h"
 
 // ---- the OSDI 0.4 ABI, pinned -----------------------------------------------------------------
-// Sizes and offsets on LP64 as the research report on the reference compiler gives them
-// (its section 1.1: transcribed from VerA's lib/std/osdi/abi.zig and compiled with gcc).
+// Sizes and offsets on LP64, as the official headers of OSDI 0.4 and 0.5 compiled with gcc give them.
 // A change to runtime/osdi_0_4.h that moves a member stops the build here.
 #define OSDI_AT(member, offset) static_assert(offsetof(OsdiDescriptor, member) == offset, "OsdiDescriptor::" #member " moved")
 static_assert(sizeof(void*) == 8 && sizeof(size_t) == 8, "the OSDI layout below is the LP64 one");
@@ -26,8 +25,12 @@ static_assert(sizeof(OsdiSimParas) == 32 && sizeof(OsdiSimInfo) == 72);
 static_assert(sizeof(OsdiInitError) == 8 && sizeof(OsdiInitInfo) == 16);
 static_assert(sizeof(OsdiNodePair) == 8 && sizeof(OsdiJacobianEntry) == 16 && sizeof(OsdiNode) == 48);
 static_assert(sizeof(OsdiParamOpvar) == 40 && sizeof(OsdiNoiseSource) == 16);
-static_assert(sizeof(OsdiNatureRef) == 8 && sizeof(OsdiAbsDelayInfo) == 20);
-static_assert(sizeof(OsdiDescriptor) == 360 && alignof(OsdiDescriptor) == 8);
+static_assert(sizeof(OsdiNatureRef) == 8 && sizeof(OsdiNature_0_4) == 32 && sizeof(OsdiNature_0_5) == 32 && sizeof(OsdiDiscipline) == 40 && sizeof(OsdiAttribute) == 24);
+static_assert(sizeof(OsdiDescriptor) == 352 && alignof(OsdiDescriptor) == 8);
+static_assert(sizeof(OsdiDescriptor_0_5) == 400 && alignof(OsdiDescriptor_0_5) == 8 && offsetof(OsdiDescriptor_0_5, tail) == 344);
+static_assert(offsetof(OsdiTail_0_5, absdelay_count) == 4 && offsetof(OsdiTail_0_5, absdelays) == 8 && offsetof(OsdiTail_0_5, jacobian_values) == 16 && offsetof(OsdiTail_0_5, accept) == 24 &&
+              offsetof(OsdiTail_0_5, transition_count) == 32 && offsetof(OsdiTail_0_5, transitions) == 40 && offsetof(OsdiTail_0_5, discontinuity_offset) == 48);
+static_assert(sizeof(OsdiSimInfo_0_5) == 80 && sizeof(OsdiLimFunction) == 24 && sizeof(OsdiJacobianValue) == 16);
 OSDI_AT(name, 0);
 OSDI_AT(num_nodes, 8);
 OSDI_AT(num_terminals, 12);
@@ -78,8 +81,7 @@ OSDI_AT(unknown_nature, 312);
 OSDI_AT(residual_nature, 320);
 OSDI_AT(noise_source_type, 328);
 OSDI_AT(load_noise_params, 336);
-OSDI_AT(absdelay_count, 344);
-OSDI_AT(absdelay_info, 352);
+OSDI_AT(module_flags, 344);
 #undef OSDI_AT
 static_assert(offsetof(OsdiSimInfo, abstime) == 32 && offsetof(OsdiSimInfo, prev_solve) == 40 && offsetof(OsdiSimInfo, flags) == 64);
 static_assert(offsetof(OsdiNode, resist_residual_off) == 24 && offsetof(OsdiNode, is_flow) == 40);
@@ -440,7 +442,8 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
     CHECK_EQ(u32("OSDI_VERSION_MAJOR"), 0u);
     CHECK_EQ(u32("OSDI_VERSION_MINOR"), 4u);
     CHECK_EQ(u32("OSDI_NUM_DESCRIPTORS"), 2u);   // one per analog module
-    CHECK_EQ(u32("OSDI_DESCRIPTOR_SIZE"), 360u);
+    CHECK_EQ(u32("OSDI_DESCRIPTOR_SIZE"), 352u);
+    CHECK(u32("OSDI_NATURES_LEN") == 2 && u32("OSDI_DISCIPLINES_LEN") == 0);   // Voltage and Current
     const OsdiDescriptor* d = static_cast<const OsdiDescriptor*>(dlsym(handle, "OSDI_DESCRIPTORS"));
     osdi_log_ptr* log = static_cast<osdi_log_ptr*>(dlsym(handle, "osdi_log"));
     CHECK(d != nullptr && log != nullptr && *log == nullptr);
@@ -468,7 +471,10 @@ TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) 
       CHECK(res.param_opvar[0].flags == (PARA_TY_REAL | PARA_KIND_INST) && res.param_opvar[1].flags == (PARA_TY_INT | PARA_KIND_INST) && res.param_opvar[4].flags == PARA_TY_INT);
       CHECK(res.param_opvar[0].num_alias == 0 && res.param_opvar[0].len == 0 && std::string(res.param_opvar[2].description) == "multiplicity");
       CHECK(res.num_collapsible == 0 && res.num_noise_src == 0 && res.num_states == 0 && res.bound_step_offset == OSDI_NO_OFFSET);
-      CHECK(res.num_inputs == 0 && res.inputs == nullptr && res.load_jacobian_with_offset_resist == nullptr && res.unknown_nature == nullptr && res.absdelay_count == 0);
+      CHECK(res.num_inputs == 2 && res.inputs[1].node_1 == 1 && res.inputs[1].node_2 == OSDI_NO_OFFSET && res.load_jacobian_with_offset_resist && res.load_noise_params && res.module_flags == 0);
+      const OsdiNature_0_4* natures = static_cast<const OsdiNature_0_4*>(dlsym(handle, "OSDI_NATURES"));
+      CHECK(natures && res.unknown_nature[0].ref_type == NATREF_NATURE && std::string(natures[res.unknown_nature[0].index].name) == "Voltage" &&
+            std::string(natures[res.residual_nature[1].index].name) == "Current");
 
       // A simulator's first steps, in process: blobs, access, setup.
       std::vector<double> modelBlob(res.model_size / 8 + 2, 0.0), instBlob(res.instance_size / 8 + 2, 0.0);   // 8-byte aligned is enough for doubles and pointers

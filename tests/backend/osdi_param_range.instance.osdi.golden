@@ -1,4 +1,4 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
   log[fatal]: instance of `ranged`: parameter `r` = 0 is outside its range (0:inf)
 setup_instance reported: flags 2 (fatal), 1 error(s)
   parameter 0 `r` (instance) is out of bounds

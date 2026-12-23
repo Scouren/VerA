@@ -981,7 +981,8 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
         case EOp::Mul:
         case EOp::Div:
         case EOp::Pow:
-          if (real) {
+        case EOp::Mod:   // of reals: Verilog-AMS only (LRM 4.2.4: 10 % 3.75 is 2.5)
+          if (real && (op != EOp::Mod || elabOptions.analogMath)) {
             e.a = toRealExpr(a);
             e.b = toRealExpr(b);
             e.flags = EF_Real | EF_Signed;
@@ -994,15 +995,6 @@ uint32_t Elaborator::bindSelf(uint32_t scope, uint32_t node, bool constant) {
             e.width = exprs[a].width;
             e.flags = static_cast<uint8_t>(exprs[a].flags & EF_Signed);
             e.c = exprs[e.b].isSigned() ? 1 : 0;   // the sign of the exponent decides Table 5-6
-            return addExpr(e);
-          }
-          [[fallthrough]];
-        case EOp::Mod:
-          if (op == EOp::Mod && real && elabOptions.analogMath) {   // Verilog-AMS LRM 4.2.4: 10 % 3.75 is 2.5
-            e.a = toRealExpr(a);
-            e.b = toRealExpr(b);
-            e.flags = EF_Real | EF_Signed;
-            e.width = 64;
             return addExpr(e);
           }
           [[fallthrough]];

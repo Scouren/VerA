@@ -199,7 +199,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     if (analog && library && (o.codegen.domainErrors || o.codegen.testbenchDevice)) c.amir.modules[i].domainErrors = true;
     // An executable takes every analog module, with contributions or not: its testbench
     // runs the module as `vamsc --run` does, whatever the module does.
-    if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
+    if (analog && (hasContributions(c.amir.modules[i]) || o.emit == EmitKind::Executable || o.codegen.testbenchDevice)) in.analog = &c.amir.modules[i];
     if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
     in.hir = &c.hir.modules[i];
     if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
@@ -207,6 +207,25 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       for (const DeviceUnknown& u : device.unknowns()) {
         in.abstol.push_back(std::isinf(u.abstol) ? 1e-6 : u.abstol);   // (a net without a potential)
         in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
+      }
+      if (o.emit == EmitKind::Osdi) {
+        const HModule& hm = c.hir.modules[i];
+        const AmirModule& am = c.amir.modules[i];
+        auto natureOf = [&](uint32_t net, bool potential) {
+          ModelInput::Nature out;
+          InternId d = net < hm.nets.size() ? hm.nets[net].discipline : InternId();
+          InternId nat = !d.valid() ? InternId() : potential ? c.pool.discipline(d).potential : c.pool.discipline(d).flow;
+          if (!nat.valid()) return out;
+          const InternPool::NatureKey k = c.pool.nature(nat);
+          auto str = [&](Symbol s) { return s.valid() ? std::string(c.strings.str(s)) : std::string(); };
+          out = {str(k.name), str(k.access), str(k.units), k.abstol.valid() ? c.pool.value(k.abstol).asReal() : 0.0};
+          return out;
+        };
+        for (uint32_t net = 0; net < am.nets.size(); ++net) in.unknownNature.push_back(natureOf(net, true)), in.residualNature.push_back(natureOf(net, false));
+        for (const AmirModule::FlowBranch& f : am.flows) {
+          const uint32_t net = f.pos != kNone32 ? f.pos : f.neg;
+          in.unknownNature.push_back(natureOf(net, false)), in.residualNature.push_back(natureOf(net, true));
+        }
       }
       in.ddtAbstol = device.ddtAbstols();
       std::vector<DeclMeta> rows;
@@ -441,6 +460,9 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   // ---- lower + optimise: one independent task per module -------------------------------
   // Each task reads its HModule and writes its own slot; diagnostics go to a per-task
   // sink and are merged in module order, so the result is identical for any -j.
+  if (c.shapedByParams)
+    for (HModule& m : c.hir.modules)
+      for (HParam& p : m.params) p.compileTime = true;
   size_t n = c.hir.modules.size();
   bool analog = c.language != Language::Verilog, digital = c.language != Language::VerilogA;
   c.amir.modules.resize(analog ? n : 0);
@@ -458,6 +480,8 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
       if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]);
       if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
     });
+    if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
+      for (AmirModule& m : c.amir.modules) osdiNets(m, [&](std::string_view s) { return c.strings.intern(s); });
   }
   if (wants(Stage::Opt)) {
     StageTimer t(c, Stage::Opt);
@@ -483,7 +507,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     bool any = false;
     std::string why;
     for (const AmirModule& m : c.amir.modules) {
-      if (contributionCount(m) == 0) continue;
+      if (!hasContributions(m)) continue;
       auto point = parseEvalPoint(m, c.strings, o.evalPoint);
       if (!point) {   // the point names nets of another module
         why = point.error();

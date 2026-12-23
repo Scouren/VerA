@@ -317,6 +317,10 @@ std::string unescapeString(std::string_view s) {
       case 'a': out += '\a'; break;
       case '\\': out += '\\'; break;
       case '"': out += '"'; break;
+      case '\r':   // before a line end: the same
+        if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+        else out += c;
+        break;
       case '\n': break;   // a backslash-newline continues the literal
       case 'x': {
         unsigned v = 0, n = 0;

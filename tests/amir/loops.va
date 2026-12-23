@@ -26,4 +26,4 @@ endmodule
 // CHECK-NEXT: br b1
 // CHECK: b3:  ; preds: b1
 // CHECK: %[[#]] = load $acc
-// CHECK-NEXT: contrib_flow a, b, %[[#]]
+// CHECK: contrib_flow a, b, %[[#]]

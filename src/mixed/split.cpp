@@ -2731,7 +2731,7 @@ void split(Compilation& c) {
   }
   {
     DiagSink sink(&c.options.diag);
-    parse(md->tokens, c.sm, c.language, sink, md->ast);
+    reparse(md->tokens, c.sm, c.language, sink, md->ast);
     if (sink.hasErrors()) {
       appendRebased(c.diags, sink.all(), c.sm, md->tokens);
       return;
@@ -2774,7 +2774,7 @@ void split(Compilation& c) {
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = std::move(analog);
   c.ast = Ast();
-  parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+  reparse(c.tokens, c.sm, c.language, c.diags, c.ast);
   c.mixed = md;
 }
 

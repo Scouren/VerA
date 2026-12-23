@@ -1,20 +1,18 @@
-OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
 device vdiode
   nodes: 4, of which terminals: 2
     0 a  units V  residual A  terminal
     1 c  units V  residual A  terminal  charge
     2 ai  units V  residual A  internal  charge
     3 I(a,ai)  units A  residual V  internal  flow
-  Jacobian entries: 9 (9 resistive, 4 reactive)
-    (a, I(a,ai))  resist  flags 4
+  Jacobian entries: 7 (7 resistive, 4 reactive)
+    (a, a)  resist  flags 4
+    (a, ai)  resist  flags 4
     (c, c)  resist react  flags 12
     (c, ai)  resist react  flags 12
+    (ai, a)  resist  flags 4
     (ai, c)  resist react  flags 12
     (ai, ai)  resist react  flags 12
-    (ai, I(a,ai))  resist  flags 4
-    (I(a,ai), a)  resist  flags 4
-    (I(a,ai), ai)  resist  flags 4
-    (I(a,ai), I(a,ai))  resist  flags 4
   parameters: 9, of which instance parameters: 5; op-vars: 0
     0 is  real  instance
     1 n  real  instance
@@ -26,5 +24,5 @@ device vdiode
     7 cj  real  model
     8 rs  real  model
   collapsible pairs: 2, noise sources: 2, states: 1, step bound: yes
-  instance: 2320 bytes, model: 288 bytes
-checks: 126 passed, 0 failed
+  instance: 2224 bytes, model: 288 bytes
+checks: 103 passed, 0 failed

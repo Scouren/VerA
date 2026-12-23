@@ -9,7 +9,7 @@ module m(a);
   genvar g;
   wire w;                             //~ ERROR VA0207
   tri t;                              //~ ERROR VA0207
-  event e;                            //~ ERROR VA0207
+  event e;                            // an analog named event (LRM 5.10.4)
   and g1 (w, t, t);                   //~ ERROR VA0207
   assign w = t;                       //~ ERROR VA0207
   specify endspecify                  //~ ERROR VA0207
@@ -24,7 +24,7 @@ module m(a);
     wait (i) i = 1;                   //~ ERROR VA0207
     forever i = 1;                    //~ ERROR VA0207
     fork join                         //~ ERROR VA0207
-    -> e;                             //~ ERROR VA0207
+    -> e;
     i <= 1;                           //~ ERROR VA0207
     i = #1 2;                         //~ ERROR VA0207
     force i = 1;                      //~ ERROR VA0207

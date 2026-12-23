@@ -60,6 +60,7 @@ const char* mathIntrinsic(Builtin b);
 struct Unit {
   std::string tag = "unit";                  // a name of this unit's own: symbols its modules share are `vamsc.<tag>.*`
   std::unordered_set<LLVMValueRef> parts;    // the functions cut out of large ones (llvm_split.cpp)
+  uint32_t terminals = kNone32;   // of the module being emitted, for an OSDI library (cfg_kernel.cpp directBranches); kNone32: not said
   bool largeBody = false;   // a kernel is compiled `optnone` (cfg_kernel.cpp): the unit's machine code at -O0 too
   const CodegenOptions& opt;
   const TargetInfo& target;
@@ -153,6 +154,13 @@ std::string compileModuleObject(LLVMModuleRef mod, const TargetInfo& target, int
 std::string compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error);
 
 size_t instructionCount(LLVMValueRef function);
+// A function with this attribute is never cut into parts (splitLargeFunctions).
+inline constexpr std::string_view kWholeFunction = "vamsc-whole";
+bool wholeFunction(LLVMValueRef function);
+// A long function that runs a few times per analysis: a module of its own, optimised lightly and compiled to
+// machine code without a register allocator that takes seconds for it (llvm_partition.cpp, llvm_compile.cpp).
+inline constexpr std::string_view kColdFunction = "vamsc-cold";
+bool coldFunction(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.
@@ -168,6 +176,7 @@ struct ModuleImage {
   std::string bitcode;
   bool code = false;          // has functions (else: tables only)
   bool callsRuntime = false;  // calls a function of services->ltoSymbols
+  bool cold = false;          // a kColdFunction
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
 
@@ -207,6 +216,7 @@ struct NodeTable {
   };
   struct Collapsible {
     uint32_t node = 0, into = kNone32, flow = 0;
+    bool direct = false;   // the flow needs no unknown (cfg_kernel.cpp directBranches): VAMS_COLLAPSE_FLOW
   };
   std::vector<Limit> limits;
   std::vector<Source> noise, ac;
@@ -218,12 +228,31 @@ struct NodeTable {
   std::vector<Dyn> dyn;
   uint32_t dynSites = 0;
 };
-// The op-vars of the device contract: the variables the compiled model keeps in its node
-// form's state (scalar numbers), in memory order. The descriptor and OSDI use this list.
-inline std::vector<const AmirModule::MemoryVar*> opvarsOf(const AmirModule& m, const NodeTable& t) {
-  std::vector<const AmirModule::MemoryVar*> out;
-  for (const AmirModule::MemoryVar& mv : m.memory)
-    if (mv.count == 1 && mv.type != Type::String && mv.first < t.state) out.push_back(&mv);
+// The op-vars of the device contract: the scalar numbers among the variables the compiled
+// model keeps in its node form's state. First the output variables (LRM 3.2.1: with a desc or
+// units attribute; `outputs` of them), which are what an OSDI library publishes; then the
+// others, in memory order.
+struct Opvars {
+  struct Var {
+    const AmirModule::MemoryVar* memory;
+    Symbol desc, units;
+  };
+  std::vector<Var> vars;
+  uint32_t outputs = 0;
+};
+inline Opvars opvarsOf(const AmirModule& m, const NodeTable& t) {
+  Opvars out;
+  std::vector<uint8_t> listed(m.memory.size(), 0);
+  auto add = [&](uint32_t k, Symbol desc, Symbol units) {
+    const AmirModule::MemoryVar& mv = m.memory[k];
+    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= t.state) return;
+    listed[k] = 1;
+    out.vars.push_back({&mv, desc, units});
+  };
+  for (const AmirModule::OutputVar& v : m.outputs)
+    if (v.memory < m.memory.size()) add(v.memory, v.desc, v.units);
+  out.outputs = static_cast<uint32_t>(out.vars.size());
+  for (uint32_t k = 0; k < m.memory.size(); ++k) add(k, Symbol(), Symbol());
   return out;
 }
 // The planned node form of `k` as a table.
@@ -235,8 +264,8 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
-                                                    LLVMValueRef vamsModel, LLVMValueRef stateInit);
+                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
+                                                    LLVMValueRef vamsModel);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in

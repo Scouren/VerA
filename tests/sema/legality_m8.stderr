@@ -72,11 +72,11 @@ error[VA0622]: argument `the unknown` of `ddx` must be the potential of a single
 26 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
    |                   ^^^^^^
 
-error[VA0318]: a null statement (`;`) is not allowed in a block
+warning[VA0208]: a null statement (`;`) in a block is not in the language reference manual
   --> tests/sema/legality_m8.va:27:5
    |
-27 |     ;                                          //~ ERROR VA0318
-   |     ^ only an `if` arm or a case item may be empty
+27 |     ;                                          //~ WARN VA0208
+   |     ^ only an `if` arm or a case item may be empty (A.6.4)
 
 error[VA0304]: access function `I` takes one branch, or one or two nets
   --> tests/sema/legality_m8.va:28:5

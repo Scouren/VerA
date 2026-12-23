@@ -9,6 +9,7 @@
 // Lowering and every pass touch only the module they are given, so modules are
 // lowered and optimised in parallel.
 #pragma once
+#include <functional>
 #include <span>
 
 #include "vams/ir/ir_core.h"
@@ -79,6 +80,7 @@ struct AmirModule {
     Type type = Type::Real;
     uint32_t first = 0, count = 1;   // its cells in the instance's memory
     std::vector<double> init;        // what the cells hold before the first point (empty: zeros)
+    bool retained = true;            // false: assigned in every evaluation before it is read (an output variable)
   };
   std::vector<MemoryVar> memory;
   uint32_t memoryCells() const { return memory.empty() ? 0 : memory.back().first + memory.back().count; }
@@ -189,6 +191,9 @@ std::expected<void, std::string> verifyAmir(const AmirModule& m);
 // `callop ddx` as the derivative's own instructions, where autodiff has a rule for every
 // operation in between (autodiff.cpp); part of lowering.
 void expandDdx(AmirModule& m);
+// Nets for what OSDI cannot express otherwise (osdi_nets.cpp): a noise call that reaches more than one
+// branch, idt. Before the passes; the number of nets added.
+uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
 uint64_t fingerprint(const AmirModule& m);
 
 // ---- passes (defs/passes.def) --------------------------------------------------------------

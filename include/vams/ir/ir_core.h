@@ -95,7 +95,8 @@ constexpr uint16_t kInitialTask = 4;
 // kMonitorEmit (AMIR `systask` of $monitor / $fmonitor): the check at the end of the body
 // that reports a changed argument list (LRM 9.4.1); the statement itself only arms it.
 constexpr uint16_t kMonitorEmit = 8;
-// kDdxKept (AMIR `callop ddx`): expandDdx found no rule for what the call differentiates.
+// kDdxKept (AMIR `callop ddx`): expandDdx leaves the call: only observers see its value, or it has no rule for
+// what the call differentiates.
 constexpr uint16_t kDdxKept = 16;
 
 // The control-flow core: the first four ops of every dialect, in this order.

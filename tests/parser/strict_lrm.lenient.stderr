@@ -1,0 +1,31 @@
+warning[VA0208]: a sign on an operand with a sign is not in the language reference manual
+ --> tests/parser/strict_lrm.va:6:19
+  |
+6 | `define NOT_GIVEN -1.0e21
+  |                   ^ the operand of a unary operator is a primary: parenthesize it (Verilog-AMS A.8.3)
+note: in expansion of macro `NOT_GIVEN`
+ --> tests/parser/strict_lrm.va:8:23
+  |
+8 |   parameter real t = -`NOT_GIVEN;     //[lenient]~^^ WARN VA0208
+  |                       ^^^^^^^^^^ expanded here
+
+warning[VA0208]: a sign on an operand with a sign is not in the language reference manual
+  --> tests/parser/strict_lrm.va:10:24
+   |
+10 |   parameter real u = - -2.0;          //[lenient]~ WARN VA0208
+   |                        ^ the operand of a unary operator is a primary: parenthesize it (Verilog-AMS A.8.3)
+
+error[VA0202]: expected an expression, found `-`
+  --> tests/parser/strict_lrm.va:12:27
+   |
+12 |   parameter integer k = ~ -2;         //~ ERROR VA0202
+   |                           ^ the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3, Verilog-AMS A.8.3)
+
+warning[VA0005]: a string literal is continued over the end of the line
+  --> tests/parser/strict_lrm.va:14:18
+   |
+14 |     $strobe("one \
+   |                  ^ the string goes on in the next line
+   |
+   = note: a string is contained on a single line (LRM 2.6, IEEE 1364-2005 3.6); the backslash and the line end are left out, as in IEEE 1800
+

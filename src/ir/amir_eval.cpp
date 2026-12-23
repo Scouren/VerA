@@ -371,6 +371,19 @@ struct AmirMachine::Impl {
       }
     };
 
+    // d(a / b) = (da - v * db) * (1 / b), the form of autodiff.cpp and the compiled kernels
+    auto quotient = [&](uint32_t out, uint32_t a, uint32_t b, double v, double y) {
+      if (!tangents) return;
+      clearT(out);
+      const Span s = both(spanOf(a), spanOf(b));
+      double* to = writeT(out, s);
+      const double *ta = T(a), *tb = T(b), r = 1.0 / y;
+      for (size_t u = s.lo; u < s.hi; ++u) {
+        const double t = tb[u] != 0.0 ? ta[u] - v * tb[u] : ta[u];
+        to[u] = t != 0.0 ? r * t : 0.0;
+      }
+    };
+
     uint32_t block = 0, prev = kNone32;
     uint64_t steps = 0;
     std::vector<double> phiValues, phiTangents;
@@ -588,9 +601,9 @@ struct AmirMachine::Impl {
               case AOp::Add: lin(i, inst.a, 1.0, inst.b, 1.0); break;
               case AOp::Sub: lin(i, inst.a, 1.0, inst.b, -1.0); break;
               case AOp::Mul: lin(i, inst.a, y, inst.b, x); break;
-              case AOp::Div: lin(i, inst.a, 1.0 / y, inst.b, -v / y); break;
+              case AOp::Div: quotient(i, inst.a, inst.b, v, y); break;
               case AOp::Mod: lin(i, inst.a, 1.0, inst.b, -std::trunc(x / y)); break;
-              default: lin(i, inst.a, y * vams_gm_pow(x, y - 1.0), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
+              default: lin(i, inst.a, powSlope(x, y, v), inst.b, x > 0.0 ? v * vams_gm_log(x) : 0.0); break;
             }
             break;
           }

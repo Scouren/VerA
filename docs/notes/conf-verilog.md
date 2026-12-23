@@ -6,7 +6,7 @@ The findings are in `docs/conformance/ieee1364-audit.md`. What changed in the co
 |---|---|
 | module paths by bit: `PathRt::dstLo/dstWidth/full/srcTime`, pulses for each bit (`PathBit`), one event for the bits that move together (`Event::DrivePath`) | `Kernel::evalPath`, `sendDelayed`, `pathDelay`, `activePaths` in `src/dig/specify.cpp` |
 | delays into input ports, by source: `ContAssign::loads` (SDF INTERCONNECT, PORT, NETDELAY; `vpiInterModPath`) | `Kernel::evalLoad`, `loadDelay` |
-| a module path onto an inout port: what the module drives goes through a net of its own | `Sim::pathOntoInout`, `src/run/digital_elab.cpp` |
+| a module path onto an inout port: what the module drives goes through a net of its own | `Sim::pathOntoPort`, `src/run/digital_elab.cpp` |
 | SDF: one function an entry kind (`delayEntry`, `device`, `checkEntry`, `pulseEntry`, `labelEntry`), `splitPath` for single bits | `src/dig/sdf.cpp` |
 | strengths through port connections: `passStrength`, `netBitStrength`; nets that may carry another strength than strong stay out of the static schedule (`Planner::findWeak`) | `src/dig/kernel.cpp`, `src/dig/plan.cpp` |
 | sequential primitives step at each input change | `Kernel::udpInputs`, called from `notify` |

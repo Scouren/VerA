@@ -42,18 +42,20 @@ before by some interleaving, statement by statement, with every wire updated at 
 | 9 behaviour, 11 scheduling | intra-assignment controls, order of non-blocking updates, event controls on expressions, `case` in all kinds, loops, `assign`/`force`/`release` with drivers, `disable`, races | `ieee1364_behaviour`; 870 random clocked designs, 890 race designs (73,000 states judged) | a function that disables a block of another process did nothing (9.6.2) |
 | 10 tasks, functions | static and automatic storage, recursion, arguments by copy, constant functions, 10.4.4 | `ieee1364_routines`, `_refused_functions` | accepted: `assign`, `deassign`, `force`, `release` in a function; an argument with the function's own name |
 | 12 hierarchy | overrides and their types, `defparam` order, scopes and upward names, generate naming, port expressions, size mismatches, arrays | `ieee1364_hierarchy`, `_scopes`, `_refused` | `defparam b.X` set an instance `b` of an *enclosing* module, or was refused, when the module's own `b` was not yet elaborated; `module m(a[P:0])` was refused; an array of instances with an output on a select or a concatenation lost its delay annotation; accepted: `input a; reg a;`, a port expression over an undeclared or non-constant name, `m s[0:1](), s[2:3]()` in two statements, a specparam in a generate block |
-| 13 configurations | the suite's 46 fixtures; nothing new | - | none looked for beyond the suite |
-| 14 module paths | delays by transition, latest source, smallest delay, conditions, ifnone, pulses and their styles | `ieee1364_paths`, `_scopes` | a vector output took one delay for all its bits, that of its lowest changed bit; `=>` did not pair bits; selects of terminals were ignored; an ifnone path was switched off by the condition of a path from *another* input; a path onto an inout port had no effect; `showcancelled` with `pulsestyle_onevent` showed x at once and not from the earlier edge (14.6.4.2) |
+| 13 libraries, configurations | library maps (13.2: wildcards, `...`, precedence, `-incdir`, nested maps, `include` of maps), the order of clauses (13.3.1, 13.4), liblist inheritance, `use` with and without `:config`, nested configurations, `-L`, `-y`, `-v`, primitives as cells, instances in generate blocks and arrays | `ieee1364_config`, `_config_refused`, `_libsearch`, `_libfiles` | rules by hierarchical name did not reach instances in generate blocks, loops and arrays; a cell clause with a library (`cell lib.cell use`) held for every library; the list of a cell clause was not inherited below the instance (13.3.1.5); `use cell` without a library searched the list and not the parent's library (13.3.1.6); a cell bound to `lib.config` needed `:config` even where no module has that name; a cell without any module of its own name could not be bound; primitives were not searched as cells; `-incdir` was read and ignored; most rules on illegal clauses were not checked (now VA0818); there was no `-L`, `-y`, `-v` |
+| 14 module paths | delays by transition, latest source, smallest delay, conditions, ifnone, pulses and their styles | `ieee1364_paths`, `_scopes` | a vector output took one delay for all its bits, that of its lowest changed bit; `=>` did not pair bits; selects of terminals were ignored; an ifnone path was switched off by the condition of a path from *another* input; a path onto an inout port had no effect; `showcancelled` with `pulsestyle_onevent` showed x at once and not from the earlier edge (14.6.4.2); second round: the delay acted on the connection only, so the module itself, a dump, a hierarchical name and an unconnected port saw the output undelayed (14.2.1: the destination is the net); a change before any path source had changed took a path delay (14.3.3: no path is active) |
 | 15 timing checks | the ends of every window (Tables 15-1 to 15-12), conditions with x, thresholds, edges with x, vectors, timers | `ieee1364_timing_checks` | an event exactly at the limit of `$timeskew` / `$fullskew` was a violation when the timer ran first |
 | 16 SDF | Tables 16-1 to 16-4 | `ieee1364_sdf` | see below |
 | 17 system tasks | formats, files, `$fscanf`, `$fread`, `$readmem*`, `$monitor`, `$strobe`, queues, PLA, math, plusargs; `$random` and all distributions against a transcription of the 17.9.3 algorithms (254 values) | `ieee1364_formats`, `_files`, `_scopes` | `$fscanf` with `%v` stopped the scan (17.2.4.3); `$finish` and `$stop` never said the time and the place (Table 17-12: with 1, the default, and 2; now on standard error, in Verilog runs); `%t` of an x showed 0; a program compiled with `-w` still printed run-time warnings |
-| 18 VCD | four-state dump by hand | - | none; the extended format was not looked at beyond the suite |
-| 19 directives | macro arguments, nesting, conditional text, `` `line ``, `` `default_nettype ``, `` `unconnected_drive `` (30 cases) | - (by hand) | none |
-| 26, 27 VPI | the object relations of 26.6 against the code; no re-check of each routine | `tests/vpi/net_ports` | missing: `vpiPorts` and `vpiPortInst` of a net, `vpiDefLineNo`; delays put on an inter-module path had no effect |
-| 28 envelopes | the suite's 20 fixtures; nothing new | - | none looked for beyond the suite |
+| 18 VCD | both formats in full: checkpoints, limits, scopes and escaped names, reals and events, hierarchical arguments; `$dumpports` and its companions, state characters by strength and direction (18.4.3), port ranges, named, concatenated and null ports | `ieee1364_vcd`, `_evcd` | four-state: objects listed one by one came before the scopes and under other names, an event in the same step as a checkpoint was lost. Extended: ports that are concatenations or named expressions were left out, bits driven by nothing and weak drivers had the wrong state character (`f` for `F`), a forced port kept its old state |
+| 19 directives | macro arguments, nesting, conditional text, `` `line ``, `` `default_nettype ``, `` `unconnected_drive `` (30 cases); `` `begin_keywords ``: every word of Tables 19-2 to 19-4 in every set, across files | `keywords_across_files`, by hand | `` `line `` did not reach `__LINE__`, `vpiLineNo` and `vpiFile`; `` `pragma reset `` did nothing |
+| 26, 27 VPI | every diagram of 26.6 and every routine of 27 against the code | `tests/vpi/ieee1364_objects`, `_values`, `_callbacks`, `net_ports`, `reset_task` | (a list of what was added, not a count) missing relations (drivers and loads of nets, bits and ports, primitive arrays, simulated nets, IO declarations of modules, tchk terminals, bits of continuous assignments), properties (`vpiDecompile` by the syntax, strengths, `vpiConstantSelect`, `celldefine`), callbacks (`cbNBASynch`, `cbAtEndOfSimTime`, `cbSignal`, `cbUnresolvedSystf`, value changes of expressions and terminals, statements in loops), values (strength vectors, delayed puts on events, `vpiReleaseFlag`'s value, primitives), delays (append, `time_type`, pulse limits, ports), errors of protected objects |
+| 28 envelopes | every pragma expression, encodings, digests, several key blocks, one-line envelopes, licenses | `ieee1364_envelopes`, `_envelopes_refused` | a block keyword on the line of `begin_protected`, or several expressions spread over directives in another way, was refused (28.1); the frame (`begin`, `end`) of uuencode was taken for clear text; one unknown key_block was an error although another key_block had a key; a digest without keys of its own did not take those of the data; no license could be granted (now `--license-library`) |
 | A grammar | 115 legal forms and 334 illegal ones, clause by clause | `ieee1364_refused` and the rows above | in the rows above |
-| B keywords | the suite's 3 fixtures; nothing new | - | none looked for beyond the suite |
-| C optional tasks | which exist | - | none of them does (`$countdrivers`, `$scale`, `$list`, `$showscopes`, `$sreadmemb`, `$reset`, `$save`, ...): refused with VA0800. The annex is informative |
+| B keywords | with 19.11 | `keywords_across_files` | none |
+| C optional tasks (informative) | all twenty | `ieee1364_annex_c`, `_annex_refused`, `_reset`, `_log`, `tests/vpi/reset_task` | none existed. Now: `$countdrivers`, `$getpattern`, `$list`, `$log`, `$nolog`, `$reset`, `$reset_count`, `$reset_value`, `$scale`, `$scope`, `$showscopes`, `$showvars`, `$sreadmemb`, `$sreadmemh`. `$input`, `$key`, `$nokey`, `$save`, `$incsave` are accepted with a warning and do nothing; `$restart` warns, and is an error when it runs |
+| D optional directives (informative) | all six | `ieee1364_annex_d`, `_annex_d_refused` | none existed. All work |
+| together | gate netlist, SDF, wire delays, checks and notifiers; UDPs with delays; buses with drivers of several strengths over the hierarchy; a 4 M word memory; files of eight processes | `ieee1364_netlist`, `_buses`, `_udp_delays`, `_many_files`, `_path_net` | those of clause 14 above; an array of primitives with an input of a wrong width was accepted |
 
 ### SDF before and now
 
@@ -71,15 +73,21 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 
 ## Open
 
-* **13, 28, B** were not audited beyond the suite, 18 (extended VCD), 26 and 27 only in part.
-* The optional tasks of Annex C are refused.
-* A function that disables a block it was itself called from: the caller goes on, with a run-time error.
-* The order in which a module's processes meet a race is one the standard allows, but it is not the order
-  other simulators choose.
+* VPI: `vpiFrame` (26.6.20), delay terminals and devices (26.6.21); `vpi_get_delays` with `mtm_flag` gives the
+  delay in use three times (min and max are in the expressions of `vpiDelay`); the callbacks of save and restart
+  never happen, there being neither.
+* `$save`, `$incsave`, `$restart` and the interactive tasks (`$input`, `$key`, `$nokey`) have no effect: see C.
 * A trireg net driven through a switch with an unknown control shows the driver's range in `%v`, without
   the charge that may remain. Its value (x) is right.
-* SDF: a condition has to be written with the operators and literals of the source (`1'b1`, not `1`).
-* Accepted although doubtful: a specparam in a range (4.10.3 says only what a parameter may not take), a
-  vector connected to a scalar terminal of a primitive (its lowest bit counts), `` `timescale `` in a module,
-  a bit of a `vectored` net (4.3.2: "may not be permitted"), `$finish(7)`, unknown conversions such as `%q`.
-* VPI applications of the suite were not run in this branch (its code is not to be executed here).
+
+Left to the simulator by the standard, and what vamsc does:
+
+* A function that disables a block it was called from (10.3: undefined): the caller goes on, with a run-time error.
+* The order in which a module's processes meet a race is one 11.4.2 allows, not the one other simulators choose.
+* A bit of a `vectored` net can be read (4.3.2: "may not be permitted").
+* `` `timescale `` may stand inside a module; it holds from the next module on (19.8 does not say where it may stand).
+* A vector on an input terminal of a primitive: its lowest bit, with a warning. `$finish(7)` counts as 1, with a warning.
+* An open `` `begin_keywords `` holds to the end of the compilation; 19.11 also says each "must be paired", but
+  gives the open one a meaning across files, and LRM 10.6 does too. No diagnostic.
+* `$countdrivers` counts the drivers at 0, 1 or x; it answers 1 when there are two or more of them.
+* `$reset` with stop_value 0 would enter interactive mode: a batch run ends there and says so.

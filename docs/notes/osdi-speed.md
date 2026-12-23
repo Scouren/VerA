@@ -63,6 +63,18 @@ abi-osdi.md, the math library in mathlib.md.
   arguments go to the library through a function that saves everything. LLVM 18 and 23 put a `vzeroupper` after the
   registers are restored, which clears their upper halves: `-vzeroupper` on these functions (the test `krare` finds it).
 
+- **An instance's own lines** (osdi.cpp `prefetchInstance`). In a circuit an evaluation waits for its instance. Once
+  the instances set up so far take more than 1 MiB (`vams_osdi_hot`), `eval` asks for their head, the state it leaves
+  and the first 512 numbers of the set-up cache. dc / tran at 1,024 instances: PSP103 0.89 / 0.78, HICUM 0.79 / 0.77,
+  BSIM4 0.95 / 0.94; nothing with one instance.
+- **Branch weights** (`defaultCard`): where a branch goes with every parameter at its default. BSIM4 dc 1,196 -> 1,026 ns,
+  BSIM-CMG 1,206 -> 1,166 (tran 1,232 -> 1,142), the CMC diode 1 to 2 %, PSP103, HICUM and MEXTRAM the same.
+
+Against openvaf-r in circuits (`ab_osdi`, dc, p10 ns, blobs one after another): it needs 1,925 ns for PSP103 at 1,024 instances,
+1,513 for BSIM4, 1,063 for HICUM; ours 2,425, 2,970 and 1,870. An instance of ours is 24 to 57 KB, of which an evaluation
+touches some 9 KB; theirs is 4 to 7 KB beside one shared model. What is left to do: op-vars and noise arguments are
+stored at every iterate (PSP103 writes 239 cells), and the card's part of the set-up cache is a copy per instance.
+
 ## Batches (`eval_nodes_batch`)
 
 A lane kernel ran every path of a model, in parts that passed 512-bit values through memory. Now:
@@ -103,6 +115,7 @@ output in the first-level cache, which a batch does not):
 | `VAMSC_DIRECT_FLOWS=0` | every branch keeps its flow unknown |
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
 | `VAMSC_KEPT_MATH=0`, `VAMSC_PACKED_CACHE=0` | the library's math; a double per cached value |
+| `VAMSC_CARD_WEIGHTS=0`, `VAMSC_OSDI_PREFETCH=<KiB>[,<cells>[,<state>]]` (0: none) | the two above |
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 | `VAMSC_TANGENT_STATS=1` or `2` | what tangent_pack.cpp found |

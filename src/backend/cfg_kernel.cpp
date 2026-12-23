@@ -1389,6 +1389,7 @@ struct SetupPlan {
   std::vector<uint8_t> whenTrue;
   std::vector<uint8_t> needed;     // what the set-up kernel computes
   std::vector<uint8_t> read;       // what the kernels read, of the set-up or not
+  std::vector<uint8_t> likely;     // per branch: where the default card goes: 1 the true side, 2 the false one, 0 not known
   // A value that is only tested against 0 is one bit (most of a compact model's: the conditions of its
   // switches): `bits` of them in the first `words` cells, then the numbers, those that every evaluation reads first.
   // An instance's cache is what an evaluation in a large circuit waits for.
@@ -1764,8 +1765,12 @@ class CfgFn {
             phiInputs(k, in.b);
             if (in.c != in.b) phiInputs(k, in.c);
             last_[k] = LLVMGetInsertBlock(b);
-            if (!cond) LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
-            else LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
+            if (!cond) {
+              LLVMBuildBr(b, first[in.b]);   // one edge, so that a phi there has one input from here
+            } else {
+              LLVMValueRef br = LLVMBuildCondBr(b, cond, first[in.b], first[in.c]);
+              if (plan && plan->likely[i]) x.weigh(br, plan->likely[i] == 1);
+            }
             terminated = true;
             break;
           }
@@ -5169,6 +5174,66 @@ LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes,
 
 bool hugeBody(const AmirModule& m) { return flattened(m); }
 
+// Where the branches of a compact model go with every parameter at its default, 27 C: most of them are decided by the
+// card and never change, and what they cost is the layout of the code.
+static void defaultCard(const AmirModule& m, SetupPlan& p) {
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  p.likely.assign(n, 0);
+  std::vector<double> v(n, 0.0);
+  std::vector<uint8_t> known(n, 0);
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    auto has = [&](uint32_t k) { return k < i && known[k]; };
+    auto set = [&](double x) { v[i] = x, known[i] = 1; };
+    switch (op) {
+      case AOp::Const:
+        if (in.type != Type::String) set(m.consts[in.a]);
+        break;
+      case AOp::Param:
+        if (in.type != Type::String && in.a < m.paramDefaults.size()) set(m.paramDefaults[in.a]);
+        break;
+      case AOp::SysQuery:
+        if (static_cast<Builtin>(in.a) == Builtin::Temperature) set(300.15);
+        else if (static_cast<Builtin>(in.a) == Builtin::Vt) set(kBoltzmann * 300.15 / kCharge);
+        break;
+      case AOp::Phi:
+        if (p.is[i] && p.decides[i] == kNone32 && has(in.a != kNone32 ? in.a : in.b)) set(v[in.a != kNone32 ? in.a : in.b]);
+        else if (p.is[i] && p.decides[i] != kNone32 && has(p.decides[i]))
+          if (const uint32_t from = (v[p.decides[i]] != 0.0) == (p.whenTrue[i] != 0) ? in.b : in.a; has(from)) set(v[from]);
+        break;
+      case AOp::Select:
+        if (has(in.a) && has(v[in.a] != 0.0 ? in.b : in.c)) set(v[v[in.a] != 0.0 ? in.b : in.c]);
+        break;
+      case AOp::LogAnd:   // one side may be enough
+        if ((has(in.a) && v[in.a] == 0.0) || (has(in.b) && v[in.b] == 0.0)) set(0.0);
+        else if (has(in.a) && has(in.b)) set(1.0);
+        break;
+      case AOp::LogOr:
+        if ((has(in.a) && v[in.a] != 0.0) || (has(in.b) && v[in.b] != 0.0)) set(1.0);
+        else if (has(in.a) && has(in.b)) set(0.0);
+        break;
+      case AOp::Neg: case AOp::LogNot: case AOp::BitNot: case AOp::IntToReal: case AOp::RealToInt:
+        if (has(in.a)) set(evalArith(op, in.type, v[in.a], 0.0));
+        break;
+      case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
+        if (has(in.a) && has(in.b) && m.body.insts[in.a].type != Type::Long && m.body.insts[in.b].type != Type::Long && m.body.insts[in.a].type != Type::String) set(evalArith(op, in.type, v[in.a], v[in.b]));
+        break;
+      case AOp::Call:
+        if (has(in.b) && (in.c == kNone32 || has(in.c))) set(evalBuiltin(static_cast<Builtin>(in.a), v[in.b], in.c == kNone32 ? 0.0 : v[in.c]));
+        break;
+      case AOp::CallN:
+        if (const Builtin f = static_cast<Builtin>(in.a); f == Builtin::ParamGiven) set(0.0);
+        else if (f == Builtin::PortConnected || f == Builtin::Mfactor) set(1.0);
+        break;
+      case AOp::CondBr:
+        if (has(in.a)) p.likely[i] = v[in.a] != 0.0 ? 1 : 2;
+        break;
+      default: break;   // not known
+    }
+  }
+}
+
 static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
@@ -5351,12 +5416,18 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   out.table = cfgNodeTable(m, deps, strings);
   SetupPlan plan;
   if (const char* off = std::getenv("VAMSC_CFG_CACHE"); off && off[0] == '0') cacheSetup = false;   // measurement switch
+  static const bool weights = [] {   // measurement switch
+    const char* off = std::getenv("VAMSC_CARD_WEIGHTS");
+    return !(off && off[0] == '0');
+  }();
   static const int packs = [] {   // measurement switch: 0: a double per cached value, in the order of the source
     const char* off = std::getenv("VAMSC_PACKED_CACHE");
     return off && off[0] == '0' ? 0 : 1;
   }();
   if (cacheSetup && !flattened(m)) plan = planSetup(m, x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel);
   const SetupPlan* planned = plan.count ? &plan : nullptr;
+  plan.likely.assign(m.body.insts.size(), 0);
+  if (planned && weights && m.body.insts.size() > kLongModel) defaultCard(m, plan);
   out.table.cache = plan.count;
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");

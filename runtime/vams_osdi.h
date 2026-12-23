@@ -155,6 +155,10 @@ typedef struct vams_osdi_noise {
 #define VAMS_OSDI_V05 2u      /* a 0.5 library: INITIAL_STEP and FINAL_STEP are read */
 #define VAMS_OSDI_CALC_ALL 1u /* --osdi-calc=all: eval ignores the CALC_* flags and always computes everything */
 
+/* What the evaluations of the instances set up so far touch, in bytes: beyond the second-level cache, eval asks for its
+ * instance's lines first. */
+extern uint64_t vams_osdi_hot;
+
 /* The callbacks of OsdiDescriptor with the module in front (vams_osdi.c). */
 void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uint32_t id, uint32_t flags);
 void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* model, OsdiSimParas* sim_params, OsdiInitInfo* res);

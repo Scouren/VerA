@@ -138,6 +138,11 @@ struct Unit {
   void exported(LLVMValueRef global) const {
     if (opt.emit == EmitKind::Osdi) LLVMSetVisibility(global, LLVMHiddenVisibility);
   }
+  // Which way a branch is expected to go.
+  void weigh(LLVMValueRef br, bool yes, uint32_t odds = 2000) const {
+    std::array<LLVMMetadataRef, 3> w{LLVMMDStringInContext2(c, "branch_weights", 14), LLVMValueAsMetadata(ci32(yes ? odds : 1)), LLVMValueAsMetadata(ci32(yes ? 1 : odds))};
+    LLVMSetMetadata(br, LLVMGetMDKindIDInContext(c, "prof", 4), LLVMMetadataAsValue(c, LLVMMDNodeInContext2(c, w.data(), w.size())));
+  }
   // The same address, in a register, from where LLVM does not know it.
   LLVMValueRef opaque(LLVMBuilderRef at, LLVMValueRef pointer) const {
     constexpr std::string_view constraints = "=r,0,~{dirflag},~{fpsr},~{flags}";   // x86 names what every asm changes

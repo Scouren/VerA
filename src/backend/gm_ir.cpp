@@ -253,8 +253,7 @@ struct IrOps {
     LLVMBuilderRef b = cur->b;
     LLVMBasicBlockRef yes = block("likely"), no = block("other"), on = block("chosen");
     LLVMValueRef br = LLVMBuildCondBr(b, m.v, yes, no);
-    std::array<LLVMMetadataRef, 3> weights{LLVMMDStringInContext2(cur->x.c, "branch_weights", 14), LLVMValueAsMetadata(cur->x.ci32(2000)), LLVMValueAsMetadata(cur->x.ci32(1))};
-    LLVMSetMetadata(br, LLVMGetMDKindIDInContext(cur->x.c, "prof", 4), LLVMMetadataAsValue(cur->x.c, LLVMMDNodeInContext2(cur->x.c, weights.data(), weights.size())));
+    cur->x.weigh(br, true);
     std::array<LLVMValueRef, 2> v;
     std::array<LLVMBasicBlockRef, 2> from;
     LLVMPositionBuilderAtEnd(b, yes);

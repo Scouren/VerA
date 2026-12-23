@@ -284,6 +284,8 @@ void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* mode
   }
 }
 
+uint64_t vams_osdi_hot;
+
 void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* inst, void* model, double temperature, uint32_t num_terminals,
                               OsdiSimParas* sim_params, OsdiInitInfo* res) {
   const vams_model* m = mod->model;
@@ -311,7 +313,10 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   const uint8_t* given = AT(uint8_t, inst, l->inst_given);
   void* card = card_of(mod, model);
   vams_dev_instance* dev = dev_of(mod, inst);
-  if (dev->m != m) C->instance_create(m, dev); /* a fresh blob (or another model's): no parameters bound yet */
+  if (dev->m != m) { /* a fresh blob (or another model's): no parameters bound yet */
+    C->instance_create(m, dev);
+    __atomic_fetch_add(&vams_osdi_hot, l->inst_dev + dev_layout(m).inst_row, __ATOMIC_RELAXED);
+  }
   for (uint32_t i = 0; i < n; ++i) {
     if (!given[i]) continue;
     if (is_string(m, i)) C->instance_set_text(dev, i, slots[i].str ? slots[i].str : "");

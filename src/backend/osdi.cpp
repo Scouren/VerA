@@ -368,6 +368,42 @@ struct Direct {
     return LLVMBuildCall2(b, ty, callee, args.data(), static_cast<unsigned>(args.size()), "");
   }
 
+  // In a circuit whose instances fill more than the second-level cache, an evaluation waits for its own instance: its
+  // lines are asked for at once, from the head to the end of the fixed part, the state it leaves and the first
+  // numbers of the set-up cache (those that every evaluation reads come first: SetupPlan).
+  void prefetchInstance(const vams_dev_layout& dev) {
+    struct Settings {   // VAMSC_OSDI_PREFETCH=<KiB of instances from which>[,<cells of the set-up cache>[,<1: the state too>]] (measurement switch; 0: none)
+      uint64_t fromKiB = 1024, cells = 512, state = 1;
+      Settings() {
+        const char* v = std::getenv("VAMSC_OSDI_PREFETCH");
+        if (!v) return;
+        char* end = nullptr;
+        fromKiB = std::strtoull(v, &end, 10);
+        if (*end == ',') cells = std::strtoull(end + 1, &end, 10);
+        if (*end == ',') state = std::strtoull(end + 1, &end, 10);
+      }
+    };
+    static const Settings set;
+    if (set.fromKiB == 0 || dev.inst_row < 1024) return;
+    LLVMValueRef hot = LLVMGetNamedGlobal(x.mod, "vams_osdi_hot");
+    if (!hot) x.exported(hot = LLVMAddGlobal(x.mod, x.i64, "vams_osdi_hot"));
+    LLVMBasicBlockRef fetch = block("fetch"), go = block("go");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, load(x.i64, hot), x.ci64(set.fromKiB * 1024), ""), fetch, go);
+    LLVMPositionBuilderAtEnd(b, fetch);
+    LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.prefetch", 13), &x.ptr, 1);
+    auto lines = [&](uint64_t from, uint64_t to, bool write) {
+      for (uint64_t at = from; at < to; at += 64) {
+        std::array<LLVMValueRef, 4> args{bytes(inst, at), x.ci32(write), x.ci32(3), x.ci32(1)};
+        LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, args.data(), 4, "");
+      }
+    };
+    lines(0, l.inst_dev + sizeof(vams_dev_instance), false);
+    if (set.state) lines(l.inst_dev + dev.inst_next, l.inst_dev + dev.inst_lim_prev, true);
+    lines(l.inst_dev + dev.inst_cache, l.inst_dev + std::min<uint64_t>(dev.inst_cache + 8 * set.cells, dev.inst_row), false);
+    LLVMBuildBr(b, go);
+    LLVMPositionBuilderAtEnd(b, go);
+  }
+
   // eval(handle, inst, model, info): vams_osdi_eval with what the module has and has not in it: only the parts of
   // vams_env, the states and the limits it uses. What is rare is called: an evaluation that printed, ended or failed
   // (vams_osdi_finish), the text and the operators of the point before (vams_osdi_commit). An accepted point (CALC_OP of a
@@ -407,6 +443,7 @@ struct Direct {
     const bool v05 = x.opt.osdiVersion >= 5;
     if (history && v05) bad = either(bad, any(flags, INITIAL_STEP | FINAL_STEP));
     unless(bad, "ready");
+    prefetchInstance(dev);
     LLVMValueRef d = bytes(inst, l.inst_dev), env = bytes(d, offsetof(vams_dev_instance, env));
     auto field = [&](size_t offset) { return bytes(d, offset); };
     auto envField = [&](size_t offset) { return bytes(d, offsetof(vams_dev_instance, env) + offset); };

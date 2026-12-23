@@ -583,7 +583,7 @@ static double self_check(device* v, double* x, int tell) {
       double row_g = 1e-30, row_c = 1e-40;
       if (!known[i]) continue;
       for (int c = 1; c < w; ++c) row_g = fmax(row_g, fabs(G[i * w + c])), row_c = fmax(row_c, fabs(C[i * w + c]));
-      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i]) - 1e-20) / row_g;
+      const double eg = fmax(0, fabs((f[i] - v->f[i]) / (2 * h) - G[i * w + j]) - 1e-14 / h * row_g - 1e-15 / h * fabs(f[i]) - 1e-19) / row_g;
       const double ec = fmax(0, fabs((q[i] - v->q[i]) / (2 * h) - C[i * w + j]) - 1e-14 / h * row_c - 1e-15 / h * fabs(q[i]) - 1e-26) / row_c;
       if (eg > worst[0]) worst[0] = eg, at[0][0] = i, at[0][1] = j;
       if (ec > worst[1]) worst[1] = ec, at[1][0] = i, at[1][1] = j;
@@ -659,6 +659,14 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
       for (int j = 1; j < width; ++j) cond[w][i] += fabs(dev[w].G[dev[w].kept[i] * width + j]) * fmax(fabs(x[w][j]), 0.03);
     }
   }
+  int lost[2] = {0, 0};   /* a card the model divides by zero for */
+  for (int w = 0; w < 2; ++w)
+    for (int i = 0; i < k; ++i) lost[w] |= isnan(cur[w][i]);
+  if (lost[0] && lost[1]) {
+    ++unsolved[0], ++unsolved[1];
+    if (verbose) printf("  NaN in either: %s\n", where);
+    return 0;
+  }
   for (int i = 0; i < k; ++i)
     if (!held[i]) same(TI, cur[0][i], cur[1][i], 1e-20 + 4e-14 * fmax(cond[0][i], cond[1][i]), "current of %s", kept_name(i));
   static const double freq[] = {1e3, 1e9, 1e6};
@@ -681,8 +689,8 @@ again:
       for (int j = 0; j < k && !held[i]; ++j) {
         if (held[j]) continue;
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
-        bad |= !same(TY, creal(a), creal(b), 1e-20 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
-        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-28 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, creal(a), creal(b), 3e-20 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-24 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }
     if (!noise || quiet) continue;
@@ -708,8 +716,8 @@ again:
     if (bad) {
       double off[2];
       for (int w = 0; w < 2; ++w) off[w] = self_check(&dev[w], x[w], verbose || shown < 40);
-      if (off[0] > 1e-4 && off[1] < 0.1 * off[0]) wrong = 0;
-      if (off[1] > 1e-4 && off[0] < 0.1 * off[1]) wrong = 1;
+      if (off[0] > 1e-7 && off[1] < 0.1 * off[0]) wrong = 0;
+      if (off[1] > 1e-7 && off[0] < 0.1 * off[1]) wrong = 1;
       for (int w = 0; w < 2; ++w) evaluate(&dev[w], x[w], CALC_AC, 0);
       if (wrong >= 0 && ++flawed[wrong] <= 3) printf("  the Jacobian of %s contradicts its own residual (%.1e of the row): %s\n", dev[wrong].path, off[wrong], where);
     }

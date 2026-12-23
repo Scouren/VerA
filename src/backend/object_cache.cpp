@@ -15,7 +15,7 @@
 #include <ctime>
 #include <format>
 
-#if __has_include(<llvm-c/blake3.h>)
+#if __has_include(<llvm-c/blake3.h>) && !defined(VAMS_LLVM_FORCE_DECLS)
 #include <llvm-c/blake3.h>
 #else
 // llvm-c/blake3.h, as include/vams/backend/llvm_c.h stands in for the other headers. The
@@ -70,7 +70,7 @@ std::string Hash256::hex() const {
   return s;
 }
 
-#if __has_include(<llvm-c/blake3.h>)
+#if __has_include(<llvm-c/blake3.h>) && !defined(VAMS_LLVM_FORCE_DECLS)
 static_assert(sizeof(llvm_blake3_hasher) <= 2048);
 #endif
 Hasher::Hasher() { llvm_blake3_hasher_init(reinterpret_cast<llvm_blake3_hasher*>(state_.data())); }

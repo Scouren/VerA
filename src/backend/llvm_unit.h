@@ -18,6 +18,8 @@
 #include "vams/backend/llvm_c.h"
 #include "vams/sema/builtins.h"
 
+struct vams_dev_layout;   // runtime/vams_device.h
+
 namespace vams::be {
 
 void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
@@ -182,6 +184,7 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 // implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
+  uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
   bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
   bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
@@ -232,22 +235,34 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
-                                                    LLVMValueRef vamsModel);
+                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
+                                                    LLVMValueRef vamsModel, LLVMValueRef stateInit);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
 // none; 19, 21 and 22 were not at hand and count as wrong: the way round is right on any.
 constexpr bool wrongMaskedMerge(unsigned major) { return major < 23; }
 
-// Whether an opcode is a branch: LLVM 23 has a conditional and an unconditional one (71, 70) in
-// place of LLVMBr. How many successors it has tells them apart in every version.
-constexpr bool isBranch(LLVMOpcode op) { return op == LLVMBr || static_cast<int>(op) == 70 || static_cast<int>(op) == 71; }
+// Whether an opcode is a branch. Up to 22 there is one opcode, 2 (LLVMBr in the headers of the time); LLVM 23 has
+// an unconditional and a conditional one, 70 and 71, and the old name is gone from its headers. How many
+// successors a branch has tells the two kinds apart in every version.
+inline bool isBranch(LLVMOpcode op) {
+  static const unsigned major = [] {
+    unsigned v = 0, minor = 0, patch = 0;
+    LLVMGetVersion(&v, &minor, &patch);
+    return v;
+  }();
+  constexpr int kBranch = 2, kUnconditional = 70, kConditional = 71;
+  const int o = static_cast<int>(op);
+  return o == kUnconditional || o == kConditional || (o == kBranch && major < 23);
+}
 
 // ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
 struct CfgNodeKernels {
   NodeTable table;
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
+  LLVMValueRef setup = nullptr;      // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
+  LLVMValueRef setupEnv = nullptr;   // the same with a vams_env, if it reads the given flags, the ports or $mfactor
 };
 // The node form for the instance `lane` of a struct of arrays (internal functions), of either
 // family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
@@ -270,11 +285,18 @@ struct PrefetchLoop {
 };
 void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at);
 std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
+// What the node kernels of a module use of vams_env besides the flags and arrays of numbers.
+struct CfgEnvUse {
+  bool ctx = false;    // the run-time library's context: tasks, $simparam, files, random numbers
+  bool step = false;   // where the evaluation is: the analysis, the first step, whether a point was accepted
+  bool ops = false;    // operators with a history: states to commit, breakpoints
+};
+CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);
 std::vector<std::string> cfgSimparams(const AmirModule& m);                          // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults);
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).

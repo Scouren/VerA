@@ -48,7 +48,7 @@ Kernel::CycleRun::Cell Kernel::cellPlace(uint32_t obj, uint32_t elem) const {
   const uint32_t shift = r.shift;
   r = elementAt(tile, *f, c.tileLanes, row, lane);
   if (f->kind == vd_field::Bits) r.shift += shift, r.mask = 1;
-  if (f->kind == vd_field::Memory) r.unknown = elementAt(tile, f[1], c.tileLanes, row, lane).at;
+  if (f->kind == vd_field::Memory || c.flow) r.unknown = elementAt(tile, f[1], c.tileLanes, row, lane).at;
   return r;
 }
 Kernel::CycleRun::Cell Kernel::elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane) {
@@ -191,6 +191,11 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
     LogicVec& cell = vals[slot];
+    if (!cell.isInline()) {   // whole words
+      std::memcpy(cell.a(), c.at, 8 * size_t(cell.words()));
+      std::memcpy(cell.b(), c.unknown, 8 * size_t(cell.words()));
+      return;
+    }
     cell.a()[0] = load64(c.at) >> c.shift & c.mask;
     cell.b()[0] = c.unknown ? load64(c.unknown) >> c.shift & c.mask : 0;
     return;
@@ -230,6 +235,9 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
   curScope = a.scope;
   curFrames = nullptr;
   const LogicVec v = evalVec(a.expr);   // reads through objVal
+  bool narrow = lvals[a.lval].width <= 64;
+  for (uint32_t d : a.drivers) narrow = narrow && objects[rep(drivers[d].obj)].width <= 64;
+  if (!narrow) return driveWide(a, v, obj, elem, false);
   const uint64_t va = v.a()[0], vb = v.b()[0];
   uint32_t pos = lvals[a.lval].width;
   for (uint32_t d : a.drivers) {
@@ -484,10 +492,13 @@ void Kernel::flushDirect() {
 void Kernel::runDirect() {
   std::vector<uint32_t> woken;
   woken.swap(direct_);
-  for (uint32_t g : woken) {
-    if (g == kNone32) {
+  for (size_t i = 0; i < woken.size(); ++i) {   // the logic may wake more: the clocks it makes
+    const uint32_t g = woken[i];
+    if (g == kNone32 || (plan.groups[g].derived && planRun.sweepQueued)) {
+      woken_ = cycle.hide ? &woken : nullptr;
       planEvent(sweepEvent_);
-      continue;
+      woken_ = nullptr;
+      if (g == kNone32) continue;
     }
     cycleGroup(g, true);
     if (!cycle.hide)
@@ -561,6 +572,7 @@ bool Kernel::quietWait(uint64_t ticks) {
 bool Kernel::quickCycle(uint32_t group) {
   CycleRun& c = cycle;
   if (c.queued || !(c.fresh >> group & 1)) return false;
+  if (program->numMembers != plan.members.size()) return false;   // a kernel's own clock may wake what is not in one
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)

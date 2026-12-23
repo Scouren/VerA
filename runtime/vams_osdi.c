@@ -141,10 +141,7 @@ static void find_lim_fns(void) {
 
 static void* card_of(const vams_osdi_module* mod, void* model) { return AT(char, model, mod->layout.model_card); }
 static vams_dev_instance* dev_of(const vams_osdi_module* mod, void* inst) { return AT(vams_dev_instance, inst, mod->layout.inst_dev); }
-static vams_dev_layout dev_layout(const vams_model* m) {
-  vams_dev_counts c = vams_dev_counts_of(m);
-  return vams_dev_layout_of(&c);
-}
+static vams_dev_layout dev_layout(const vams_model* m) { return *m->dev_layout; }
 
 void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uint32_t id, uint32_t flags) {
   const vams_model* m = mod->model;
@@ -179,11 +176,52 @@ void* vams_osdi_access(const vams_osdi_module* mod, void* inst, void* model, uin
   return AT(vams_slot, model, l->model_slots) + i;
 }
 
-static void publish_simparams(const vams_osdi_module* mod, void* dev, const OsdiSimParas* p) {
+/* A number that tells two sets of simulator parameters apart: where the names are, the numbers (of
+ * "iteration", which changes at every iterate, only that it is there) and the text. The products do
+ * not wait for each other. */
+__extension__ typedef unsigned __int128 vams_u128;
+static uint64_t fold(uint64_t a, uint64_t b) {
+  vams_u128 p = (vams_u128)a * b;
+  return (uint64_t)p ^ (uint64_t)(p >> 64);
+}
+static uint64_t paras_id(const OsdiSimParas* p, uint32_t iteration_at) {
+  uint64_t h = 0x9e3779b97f4a7c15ull ^ iteration_at;
+  uint32_t k = 0;
+  for (; p->names && p->names[k] && k < 256; ++k) {
+    uint64_t v = 0;
+    if (k != iteration_at) memcpy(&v, &p->vals[k], sizeof v);
+    h += fold((uint64_t)(uintptr_t)p->names[k] ^ 0xa0761d6478bd642full, v ^ (0xe7037ed1a0b428dbull + 0x8ebc6af09c88c6e3ull * k));
+  }
+  for (uint32_t j = 0; p->names_str && p->names_str[j] && j < 256; ++j) {
+    const char* const texts[2] = {p->names_str[j], p->vals_str[j] ? p->vals_str[j] : ""};
+    for (int t = 0; t < 2; ++t)
+      for (const char* c = texts[t];; ++c) {
+        h = (h ^ (unsigned char)*c) * 0x100000001b3ull;
+        if (!*c) break;
+      }
+  }
+  h = fold(h ^ k, 0x589965cc75374cc3ull);
+  return h ? h : 1u;
+}
+static uint32_t iteration_index(const OsdiSimParas* p) {
+  for (uint32_t k = 0; p->names && p->names[k] && k < 256; ++k)
+    if (strcmp(p->names[k], "iteration") == 0) return k;
+  return 256;
+}
+uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* p) {
   const vams_contract* C = mod->model->contract;
-  if (!p || !(mod->model->flags & (VAMS_FLAG_SIMPARAM | VAMS_FLAG_NEEDS_ENV))) return;   /* $simparam, and the names the run-time library reads ("module", "path") */
-  for (uint32_t k = 0; p->names && p->names[k] && k < 256; ++k) C->set_simparam(dev, p->names[k], p->vals[k]);
-  for (uint32_t k = 0; p->names_str && p->names_str[k] && k < 256; ++k) C->set_simparam_text(dev, p->names_str[k], p->vals_str[k] ? p->vals_str[k] : "");
+  /* inst_published: the id, its low 9 bits where "iteration" is (which the id then vouches for) */
+  uint64_t* told = AT(uint64_t, inst, mod->layout.inst_published);
+  if (!p) return 1;
+  uint32_t at = (uint32_t)(*told & 511u);
+  if (*told == 0 || (paras_id(p, at) & ~(uint64_t)511u) != (*told & ~(uint64_t)511u)) {
+    at = iteration_index(p);
+    *told = (paras_id(p, at) & ~(uint64_t)511u) | at;
+    void* dev = dev_of(mod, inst);   /* $simparam, and the names the run-time library reads ("module", "path") */
+    for (uint32_t k = 0; p->names && p->names[k] && k < 256; ++k) C->set_simparam(dev, p->names[k], p->vals[k]);
+    for (uint32_t k = 0; p->names_str && p->names_str[k] && k < 256; ++k) C->set_simparam_text(dev, p->names_str[k], p->vals_str[k] ? p->vals_str[k] : "");
+  }
+  return at < 256 && p->vals[at] >= 1.0 ? (uint32_t)p->vals[at] : 1u;
 }
 
 void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* model, OsdiSimParas* sim_params, OsdiInitInfo* res) {
@@ -281,7 +319,11 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   } else {
     collapsed[0] = false;
   }
-  publish_simparams(mod, dev, sim_params);
+  *AT(uint64_t, inst, l->inst_published) = 0;
+  if (m->flags & (VAMS_FLAG_SIMPARAM | VAMS_FLAG_NEEDS_ENV)) (void)vams_osdi_publish(mod, inst, sim_params);
+  dev->env.lim_fns = lim_fns;
+  dev->env.lim_rhs = AT(double, inst, l->inst_lim_res); /* the kernel writes where the simulator reads */
+  dev->env.lim_rhs_q = AT(double, inst, l->inst_lim_q);
   /* A fresh start every time: the simulator may set an instance up again. */
   memset(AT(double, inst, l->inst_x), 0, 8u * nodes);
   memset(AT(double, inst, l->inst_res), 0, 8u * nodes);
@@ -297,6 +339,68 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
    * simparam `vamsc_calc_op_accepts` = 1 (else the first CALC_OP evaluation switches the rule). */
   for (uint32_t k = 0; sim_params && sim_params->names && sim_params->names[k] && k < 256; ++k)
     if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS;
+}
+
+void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t tran) {
+  const vams_contract* C = mod->model->contract;
+  vams_dev_instance* dev = dev_of(mod, inst);
+  if (tran) {
+    uint32_t len = 0;
+    const char* text = C->display(dev, &len);
+    if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
+  }
+  C->state_ctl(dev, VAMS_STATE_COMMIT);
+}
+
+/* What follows an evaluation that ended with status `s`: its messages, the commit of an accepted point
+ * (CALC_OP), the step bound, the answer. */
+static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t s, int again, int op) {
+  const vams_model* m = mod->model;
+  const vams_contract* C = m->contract;
+  vams_dev_instance* dev = dev_of(mod, inst);
+  if (!again) {   /* $debug: every evaluation */
+    uint32_t len = 0;
+    const char* text = C->eval_text(dev, VAMS_TEXT_DEBUG, 0, &len);
+    if (text && len) log_text(handle, LOG_LVL_DEBUG, text, len);
+  }
+  if (op && !C->eval_text(dev, VAMS_TEXT_FAILURE, 0, NULL)) {   /* an accepted point ($fatal too): what it printed, its warnings; commit it */
+    uint32_t len = 0;
+    const char* text = C->display(dev, &len);
+    if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
+    for (uint32_t k = 0; (text = C->eval_text(dev, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) {
+      char* line = (char*)malloc(len + 2);
+      if (!line) break;
+      memcpy(line, text, len);
+      line[len] = '\n', line[len + 1] = 0;
+      log_message(handle, LOG_LVL_WARN, line);
+      free(line);
+    }
+    C->state_ctl(dev, VAMS_STATE_COMMIT);
+  }
+  /* the step bound the simulator reads (bound_step_offset): $bound_step, and the next
+   * time an operator changes course (OSDI has no breakpoints; VerA does the same) */
+  double bound = C->bound_step(dev), next = C->next_breakpoint(dev, abstime);
+  if (isfinite(next) && next - abstime < bound) bound = next - abstime;
+  *AT(double, inst, mod->layout.inst_bound) = bound;
+  uint32_t ret = 0;
+  char text[300];
+  if ((s & VAMS_STATUS_UNSETTLED) && !(*AT(uint32_t, inst, mod->layout.inst_status) & VAMS_OSDI_OP_COMMITS)) {   /* with CALC_OP commits: among the warnings of the accepted point */
+    snprintf(text, sizeof text, "instance of `%s`: a branch flow that is read depends on itself and did not settle\n", m->name);
+    log_message(handle, LOG_LVL_WARN, text);
+  }
+  if (s & VAMS_STATUS_FATAL) {
+    uint32_t len = 0;
+    const char* why = C->eval_text(dev, VAMS_TEXT_FAILURE, 0, &len);
+    if (why && len) snprintf(text, sizeof text, "instance of `%s`: %.*s\n", m->name, (int)len, why);
+    else if (s & VAMS_STATUS_INDEX) snprintf(text, sizeof text, "instance of `%s`: an array index is outside its variable\n", m->name);
+    else snprintf(text, sizeof text, "instance of `%s`: the evaluation failed ($fatal)\n", m->name);
+    log_message(handle, LOG_LVL_FATAL, text);
+    ret |= EVAL_RET_FLAG_FATAL;
+  }
+  if (s & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)) ret |= EVAL_RET_FLAG_LIM; /* not converged */
+  if (s & VAMS_STATUS_FINISH) ret |= EVAL_RET_FLAG_FINISH; /* value UNCONFIRMED (U1) */
+  if (s & VAMS_STATUS_STOP) ret |= EVAL_RET_FLAG_STOP;     /* value UNCONFIRMED (U1) */
+  return ret;
 }
 
 #define VAMS_CALC_RESIST (CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS)
@@ -320,7 +424,7 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
     return EVAL_RET_FLAG_FATAL;
   }
   vams_dev_instance* dev = dev_of(mod, inst);
-  vams_dev_layout dl = dev_layout(m);
+  const vams_dev_layout* const dl = m->dev_layout;
   const uint32_t* node_mapping = AT(uint32_t, inst, l->inst_node_mapping);
   double* x = AT(double, inst, l->inst_x);
   double* t_eval = AT(double, inst, l->inst_t_eval);
@@ -342,42 +446,25 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
   int tran = (f & ANALYSIS_TRAN) && (f & CALC_REACT_RESIDUAL);
   sim.kind = (f & ANALYSIS_AC) ? VAMS_SIM_AC : (f & ANALYSIS_NOISE) ? VAMS_SIM_NOISE : tran ? VAMS_SIM_TRAN : (f & ANALYSIS_IC) ? VAMS_SIM_IC : VAMS_SIM_DC;
   sim.t = info->abstime;
-  sim.iteration = 1;   /* or what the simulator publishes as $simparam("iteration") */
-  for (uint32_t k = 0; info->paras.names && info->paras.names[k] && k < 256; ++k)
-    if (strcmp(info->paras.names[k], "iteration") == 0 && info->paras.vals[k] >= 1.0) sim.iteration = (uint32_t)info->paras.vals[k];
   /* commit what the simulator has moved past */
   if (op) *status |= VAMS_OSDI_OP_COMMITS;
   if ((*status & VAMS_OSDI_EVALUATED) && !(*status & VAMS_OSDI_OP_COMMITS)) {
     int moved = tran ? info->abstime > *t_eval : 1;
-    if (moved) {
-      if (tran) {
-        uint32_t len = 0;
-        const char* text = C->display(dev, &len);
-        if (len && osdi_log) {
-          char* copy = (char*)malloc(len + 1);
-          if (copy) {
-            memcpy(copy, text, len);
-            copy[len] = 0;
-            log_message(handle, LOG_LVL_DISPLAY, copy);
-            free(copy);
-          }
-        }
-      }
-      C->state_ctl(dev, VAMS_STATE_COMMIT);
-    }
+    if (moved) vams_osdi_commit(mod, handle, inst, tran);
   } else {
     sim.analog_initial = 1;
     sim.initial_step = 1;
   }
   if (tran) sim.dt = info->abstime > dev->t_accepted ? info->abstime - dev->t_accepted : 0.0;
   if (*status & VAMS_OSDI_OP_COMMITS) sim.initial_step = !dev->has_accepted;   /* every iterate of the first point */
-  publish_simparams(mod, dev, &info->paras);
+  sim.iteration = 1;   /* or what the simulator publishes as $simparam("iteration") */
+  if (m->flags & (VAMS_FLAG_SIMPARAM | VAMS_FLAG_NEEDS_ENV)) sim.iteration = vams_osdi_publish(mod, inst, &info->paras);
   /* The simulator's state vectors (state_idx): the variables that keep their value, then
    * each $limit's value at the previous iterate. */
   const uint32_t* state_idx = AT(uint32_t, inst, l->inst_state_idx);
   const uint32_t cells = m->num_state;
-  double* prev = AT(double, dev, dl.inst_prev);
-  double* lim_prev = AT(double, dev, dl.inst_lim_prev);
+  double* prev = AT(double, dev, dl->inst_prev);
+  double* lim_prev = AT(double, dev, dl->inst_lim_prev);
   /* Until a point has been committed the state is the instance's initial one (the
    * declarations' initial values, vams_model.state_init): the simulator's vectors start at 0. */
   for (uint32_t k = 0; k < cells; ++k) {
@@ -390,68 +477,28 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
     if (again && memcmp(&v, &lim_prev[k], sizeof v) != 0) again = 0;
     lim_prev[k] = v;
   }
-  dev->env.lim_fns = lim_fns;
   uint32_t calc = f & (VAMS_CALC_RESIST | VAMS_CALC_REACT);
   int reactive = calc == 0 || (calc & VAMS_CALC_REACT) != 0 || (mod->options & VAMS_OSDI_CALC_ALL) != 0;
-  uint32_t flags = (reactive ? 0u : VAMS_EVAL_RESIST_ONLY) | ((f & INIT_LIM) ? VAMS_EVAL_INIT_LIM : 0u) | ((f & ENABLE_LIM) ? VAMS_EVAL_LIMIT : 0u);
+  uint32_t flags = (reactive ? 0u : VAMS_EVAL_RESIST_ONLY) | ((f & INIT_LIM) ? VAMS_EVAL_INIT_LIM : 0u) | ((f & ENABLE_LIM) ? VAMS_EVAL_LIMIT : 0u) | VAMS_DEV_KEEP_LIM_Q;
   double* res = AT(double, inst, l->inst_res);
   double* q = AT(double, inst, l->inst_q);
   double* jr = AT(double, inst, l->inst_jac);
   double* jq = AT(double, inst, l->inst_jac_q);
   uint32_t s = again ? dev->last_status : C->eval(dev, x, sim, flags, res, q, jr, jq);
-  if (!again) C->limit_rhs(dev, AT(double, inst, l->inst_lim_res), reactive ? AT(double, inst, l->inst_lim_q) : NULL);
   *last_flags = f & ~(uint32_t)CALC_OP;
   if (info->next_state) {
-    const double* next = AT(double, dev, dl.inst_next);
-    const double* lim_next = AT(double, dev, dl.inst_lim_next);
+    const double* next = AT(double, dev, dl->inst_next);
+    const double* lim_next = AT(double, dev, dl->inst_lim_next);
     for (uint32_t k = 0; k < cells; ++k) info->next_state[state_idx[k]] = next[k];
     for (uint32_t k = 0; k < limits; ++k) info->next_state[state_idx[cells + k]] = lim_next[k];
   }
   *t_eval = info->abstime;
   *status |= VAMS_OSDI_EVALUATED;
-  if (!again) {   /* $debug: every evaluation */
-    uint32_t len = 0;
-    const char* text = C->eval_text(dev, VAMS_TEXT_DEBUG, 0, &len);
-    if (text && len) log_text(handle, LOG_LVL_DEBUG, text, len);
-  }
-  if (op && !C->eval_text(dev, VAMS_TEXT_FAILURE, 0, NULL)) {   /* an accepted point ($fatal too): what it printed, its warnings; commit it */
-    uint32_t len = 0;
-    const char* text = C->display(dev, &len);
-    if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
-    for (uint32_t k = 0; (text = C->eval_text(dev, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) {
-      char* line = (char*)malloc(len + 2);
-      if (!line) break;
-      memcpy(line, text, len);
-      line[len] = '\n', line[len + 1] = 0;
-      log_message(handle, LOG_LVL_WARN, line);
-      free(line);
-    }
-    C->state_ctl(dev, VAMS_STATE_COMMIT);
-  }
-  /* the step bound the simulator reads (bound_step_offset): $bound_step, and the next
-   * time an operator changes course (OSDI has no breakpoints; VerA does the same) */
-  double bound = C->bound_step(dev), next = C->next_breakpoint(dev, info->abstime);
-  if (isfinite(next) && next - info->abstime < bound) bound = next - info->abstime;
-  *AT(double, inst, l->inst_bound) = bound;
-  uint32_t ret = 0;
-  char text[300];
-  if ((s & VAMS_STATUS_UNSETTLED) && !(*status & VAMS_OSDI_OP_COMMITS)) {   /* with CALC_OP commits: among the warnings of the accepted point */
-    snprintf(text, sizeof text, "instance of `%s`: a branch flow that is read depends on itself and did not settle\n", m->name);
-    log_message(handle, LOG_LVL_WARN, text);
-  }
-  if (s & VAMS_STATUS_FATAL) {
-    uint32_t len = 0;
-    const char* why = C->eval_text(dev, VAMS_TEXT_FAILURE, 0, &len);
-    if (why && len) snprintf(text, sizeof text, "instance of `%s`: %.*s\n", m->name, (int)len, why);
-    else if (s & VAMS_STATUS_INDEX) snprintf(text, sizeof text, "instance of `%s`: an array index is outside its variable\n", m->name);
-    else snprintf(text, sizeof text, "instance of `%s`: the evaluation failed ($fatal)\n", m->name);
-    log_message(handle, LOG_LVL_FATAL, text);
-    ret |= EVAL_RET_FLAG_FATAL;
-  }
-  if (s & (VAMS_STATUS_LIMITED | VAMS_STATUS_VETO)) ret |= EVAL_RET_FLAG_LIM; /* not converged */
-  if (s & VAMS_STATUS_FINISH) ret |= EVAL_RET_FLAG_FINISH; /* value UNCONFIRMED (U1) */
-  if (s & VAMS_STATUS_STOP) ret |= EVAL_RET_FLAG_STOP;     /* value UNCONFIRMED (U1) */
-  return ret;
+  return conclude(mod, handle, inst, info->abstime, s, again, op);
+}
+
+uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t status) {
+  return conclude(mod, handle, inst, abstime, vams_dev_evaluated(dev_of(mod, inst), status, abstime), 0, 0);
 }
 
 void vams_osdi_load_noise(const vams_osdi_module* mod, void* inst, void* model, double freq, double* noise_dens) {

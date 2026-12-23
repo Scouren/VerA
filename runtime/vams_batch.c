@@ -16,16 +16,17 @@ enum { GROUP = 64, STACK = 2048 /* doubles */ };
 #define AGAIN (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_FATAL | VAMS_STATUS_ERROR | VAMS_STATUS_FINISH | VAMS_STATUS_STOP | VAMS_STATUS_DISCONTINUITY | VAMS_STATUS_VETO | VAMS_STATUS_TEXT)
 
 /* Instance i by itself. */
-static uint32_t one(const vams_batch_kernel* k, uint64_t i, uint64_t stride, const double* V, const double* P, double temperature, double abstime, double* RES, double* CHG, double* JR,
+static uint32_t one(const vams_batch_kernel* k, uint64_t i, uint64_t stride, const double* V, const double* P, const double* cache, double temperature, double abstime, double* RES, double* CHG, double* JR,
                     double* JQ, const double* prev, double* next, vams_env* env) {
-  const uint64_t N = k->num_nodes, E = k->num_entries, S = k->num_state, total = 3 * N + k->num_params + 2 * E + 2 * S + 1;
+  const uint64_t N = k->num_nodes, E = k->num_entries, S = k->num_state, total = 3 * N + k->num_params + 2 * E + 2 * S + k->num_cache + 1;
   double small[STACK], *x = total <= STACK ? small : (double*)malloc(total * sizeof(double));
   if (!x) return VAMS_STATUS_FATAL;
-  double *v = x, *p = v + N, *r = p + k->num_params, *q = r + N, *jr = q + N, *jq = jr + E, *s = jq + E, *t = s + S;
+  double *v = x, *p = v + N, *r = p + k->num_params, *q = r + N, *jr = q + N, *jq = jr + E, *s = jq + E, *t = s + S, *known = t + S;
   for (uint64_t c = 0; c < N; ++c) v[c] = V[c * stride + i];
   for (uint64_t c = 0; c < k->num_params; ++c) p[c] = P[c * stride + i];
   for (uint64_t c = 0; c < S; ++c) s[c] = prev[c * stride + i];
-  const uint32_t status = k->one(v, p, NULL, temperature, abstime, r, q, jr, jq, s, t, env);
+  for (uint64_t c = 0; c < k->num_cache; ++c) known[c] = cache[c * stride + i];
+  const uint32_t status = k->one(v, p, known, temperature, abstime, r, q, jr, jq, s, t, env);
   for (uint64_t c = 0; c < N; ++c) RES[c * stride + i] = r[c], CHG[c * stride + i] = q[c];
   for (uint64_t c = 0; c < E; ++c) {
     if (k->parts[c] & VAMS_JAC_RESIST) JR[c * stride + i] = jr[c];
@@ -47,7 +48,7 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
   double* block = (double*)aligned_alloc(64, (rows * GROUP + k->num_simparams + 7) / 8 * 8 * sizeof(double));
   uint32_t all = 0;
   if (!block) { /* no memory for the arrays */
-    for (uint64_t i = 0; i < n; ++i) all |= one(k, i, stride, V, P, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs ? &envs[i] : NULL);
+    for (uint64_t i = 0; i < n; ++i) all |= one(k, i, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs ? &envs[i] : NULL);
     return all;
   }
   double *mfactor = block, *bound = mfactor + GROUP, *status = bound + GROUP, *given = status + GROUP, *ports = given + GROUP * k->num_given, *lim_prev = ports + GROUP * k->num_ports,
@@ -93,7 +94,7 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
         for (uint64_t c = 0; c < L; ++c) lim_prev[c * GROUP + l] = e->lim_prev ? e->lim_prev[c] : 0.0;
       }
     }
-    k->group(count, stride, V + from, P + from, cache, temperature, abstime, RES + from, CHG + from, JR + from, JQ + from, prev + from, next + from, GROUP, n, step->analysis,
+    k->group(count, stride, V + from, P + from, cache ? cache + from : NULL, temperature, abstime, RES + from, CHG + from, JR + from, JQ + from, prev + from, next + from, GROUP, n, step->analysis,
              step->initial_step != 0, step->final_step != 0, initial != 0, (uint32_t)step->iteration, lim_flags, simparam, mfactor, given, ports, lim_prev, lim_next, rhs, rhs_q, noise,
              ac, bound, mode, status);
     for (uint64_t l = 0; l < count; ++l) {
@@ -104,13 +105,17 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
       }
       vams_env* e = &envs[from + l];
       if (alone[l] || (s & AGAIN)) {
-        all |= one(k, from + l, stride, V, P, temperature, abstime, RES, CHG, JR, JQ, prev, next, e);
+        all |= one(k, from + l, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, e);
         continue;
       }
       all |= s & VAMS_STATUS_UNSETTLED;
       if (s & VAMS_STATUS_LIMITED) e->limited = 1;
       if (k->flags & VAMS_GROUP_ENV) e->retry_at = NAN, e->breakpoint = INFINITY;
-      if ((k->flags & VAMS_GROUP_CTX) && e->ctx) vams_ctx_quiet(e->ctx, e->step, bound[l]);
+      if ((k->flags & VAMS_GROUP_CTX) && e->ctx && (e->ctx_used || bound[l] != INFINITY)) {
+        vams_ctx_begin(e->ctx, e->step);
+        vams_ctx_quiet(e->ctx, e->step, bound[l]);
+        e->ctx_used = bound[l] != INFINITY;
+      }
       take(e->lim_next, lim_next + l, L);
       if (L) take(e->lim_rhs, rhs + l, N), take(e->lim_rhs_q, rhs_q + l, N);
       take(e->noise, noise + l, 3ull * k->num_noise);

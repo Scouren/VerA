@@ -118,10 +118,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 15u
+#define VAMS_ABI_VERSION 16u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.15.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.16.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -226,7 +226,16 @@ typedef struct vams_env {
                                           * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
   uint32_t domain_errors;                /* in: 1 for a runner's evaluation (libvamstb): a math function outside its domain or a
                                           * modulus by zero fails it (vams_sys_domain_error; LRM 4.2.4, 4.3.2) */
+  /* ABI 16 */
+  const double* simparam;                /* in: [vams_model.num_simparams] the value of each vams_model.simparams, or the bits
+                                          * VAMS_SIMPARAM_ABSENT for one the simulator does not have; null: ctx is asked by name */
+  uint32_t ctx_used;                     /* in, out: ctx holds what an evaluation did (text, outcome, files). A kernel begins the context
+                                          * (vams_ctx_begin) only when it does something with it, and clears what an earlier evaluation
+                                          * left. 0 after an evaluation: nothing to look at in ctx. A host that gives an env a context
+                                          * other evaluations have used sets it to 1 */
+  uint32_t reserved;
 } vams_env;
+#define VAMS_SIMPARAM_ABSENT 0x7ff8000056414d53ull /* a NaN no arithmetic makes */
 
 #define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */
 #define VAMS_LIM_ENABLE 2u  /* limit against lim_prev */
@@ -608,8 +617,14 @@ typedef struct vams_model {
   uint32_t num_gpu_images, num_simparams;
   const vams_gpu_image* const* gpu_images;
   const char* gpu_missing;
-  /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam ("iteration" is a field there). Null without --gpu. */
+  /* ABI 15: the names $simparam reads, in the order of vams_lane_env.simparam and (ABI 16) vams_env.simparam ("iteration" is a
+   * field of vams_lane_env and vams_step). */
   const char* const* simparams;
+  /* ABI 16: where the contract's functions keep what is in a card and an instance (runtime/vams_device.h); a host has no use for it. */
+  const struct vams_dev_layout* dev_layout;
+  /* ABI 16: setup for a model whose cache depends on $param_given, $port_connected or $mfactor as well: a host that gives its
+   * kernels an env calls this one, with that env, instead of setup (which stands for no env). Null: setup is all there is. */
+  uint32_t (*setup_env)(const double* P, double temperature, double* cache, const vams_env* env);
 } vams_model;
 
 /* A good stride for the arrays of a batch of n instances: at least n rounded up to whole vectors, as

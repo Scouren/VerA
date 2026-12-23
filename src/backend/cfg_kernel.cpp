@@ -4235,7 +4235,7 @@ class CfgFn {
       // An OSDI simulator does not merge two terminals: a short between them (`V(tnode) <+ 0;` of a
       // model without self-heating) stays an equation, which is empty when the circuit ties both to
       // the same node. With 1 pOhm the matrix is regular then, too.
-      if (s.live && x.opt.emit == EmitKind::Osdi) {
+      if (s.live && x.opt.emit == EmitKind::Osdi && !x.opt.testbenchDevice) {
         LLVMValueRef isShort = LLVMBuildAnd(b, LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), ""), LLVMBuildFCmp(b, LLVMRealOEQ, load(s.live), zero, ""), "");
         LLVMValueRef ohms = select(isShort, c(1e-12), zero);
         add(at(RES, row), fmul(ohms, flow), true);

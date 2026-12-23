@@ -2002,7 +2002,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     NodeTable nodeTable;
-    x.terminals = osdi && in.analog && in.hir ? portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size())) : kNone32;
+    x.terminals = osdi && !x.opt.testbenchDevice && in.analog && in.hir ? portCount(in.hir, static_cast<uint32_t>(in.analog->nets.size())) : kNone32;
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form, on request the
       // branch form) need a module that if-conversion makes straight-line and whose

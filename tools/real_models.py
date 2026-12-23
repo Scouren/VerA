@@ -61,7 +61,7 @@ MODELS = [
           cards=[(NG + "examples/osdi/bsimbulk/Modelcards/model.l", "nch"), (NG + "examples/osdi/bsimbulk/Modelcards/model.l", "pch")]),
     Model("bsimcmg", T + "BSIMCMG/bsimcmg.va", "mos", inst="l=30n tfin=15n nfin=10", set="type=1", pset="type=0", vdd=1.0,
           cards=[(NG + "examples/osdi/bsimcmg/Modelcards/modelcard.nmos", ""), (NG + "examples/osdi/bsimcmg/Modelcards/modelcard.pmos", "")]),
-    Model("bsimimg", T + "BSIMIMG/bsimimg.va", "mos", inst="l=50n w=1u", set="type=1", pset="type=0", vdd=1.0),
+    Model("bsimimg", T + "BSIMIMG/bsimimg.va", "mos", inst="l=50n w=1u", set="type=1", pset="type=-1", vdd=1.0),
     Model("bsimsoi", T + "BSIMSOI/bsimsoi.va", "mos", inst="l=0.15u w=1u", set="type=1", pset="type=-1", connect=4),
     Model("ekv", T + "EKV/ekv.va", "mos", set="type=1 l=0.5u w=5u", pset="type=-1", vdd=1.8),
     Model("ekv_longchannel", T + "EKV_LONGCHANNEL/ekv_longchannel.va", "mos", ro=False),
@@ -153,8 +153,9 @@ def run(argv, timeout=900, cwd=None, env=None):
 
 # ---- ngspice ------------------------------------------------------------------------------------------
 # A circuit is a deck with @LIB@, and what it leaves in files `<analysis>.txt` (wrdata), one
-# column per vector. Tight tolerances: what is compared is the solution, not the path to it.
-OPTIONS = ".options reltol=1e-6 abstol=1e-14 vntol=1e-9 chgtol=1e-17 gmin=1e-12\n"
+# column per vector. Tight tolerances: what is compared is the solution, not the path to it; but
+# not below what rounding leaves of a current next to a series resistance of milliohms.
+OPTIONS = ".options reltol=1e-6 abstol=1e-12 vntol=1e-9 chgtol=1e-17 gmin=1e-12\n"
 RING = ".options reltol=1e-4 abstol=1e-13 vntol=1e-7 chgtol=1e-16 gmin=1e-12\n"   # what is compared is the period
 
 
@@ -333,7 +334,7 @@ def main():
                 run([openvaf, "-o", other, reference_source(source, keep)])
         have = os.path.exists(mine) and os.path.exists(other)
         if "devices" in stages and have:
-            argv = [compare, "--points", a.points, "--span", str(m.span), "--temps", "27,-40,125", "--vary", a.vary, "--switches"] + m.extra.split()
+            argv = [compare, "--points", a.points, "--span", str(m.span), "--temps", "27,-40,125", "--vary", a.vary, "--rtol", "1e-8", "--switches"] + m.extra.split()
             if m.inst:
                 argv += ["--inst", m.inst]
             if m.connect:

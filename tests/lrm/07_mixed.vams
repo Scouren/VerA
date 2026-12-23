@@ -132,7 +132,7 @@ module m(p); inout p; electrical p; wreal w; wreal nd; s u(w); analog begin if (
 `timescale 1ns/1ps
 //! solve
 //! time 0,2n
-module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,-3,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
+module m(p); inout p; electrical p; reg [7:0] d; integer i; reg signed [3:0] s; initial begin d=8'hA5; s=-3; i=9; end analog begin `C("ps",d[7:4],10,0) `C("b",d[2],1,0) `C("w",d,165,0) `C("s",s,13,0) `C("i",i+1,10,0) `C("sum",{d[0],d[7]},3,0) `C("r",d/2.0,82.5,0) end endmodule
 
 //= analog_var_event ok
 `timescale 1ns/1ps
@@ -716,10 +716,11 @@ module m(p); inout p; electrical p; parameter string s="abc"; parameter real td=
 module m(p); inout p; electrical p; time t; integer i; initial begin i=-7; #3 t=$time; end analog begin V(p)<+0; `C("i",i,-7,0) if($abstime>4n) `C("t",t,3,0) end endmodule
 
 //= dig_signed ok
+// Table 7-1: the sign bit of the integer is 0, whatever the vector is.
 `timescale 1ns/1ps
 //! solve
 //! time 0,1n
-module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,-5,0) `C("b",b,251,0) `C("w",w,-2,0) `C("ab",a+b,246,0) `C("n",-a,5,0) end endmodule
+module m(p); inout p; electrical p; reg signed [7:0] a; reg [7:0] b; wire signed [3:0] w; assign w=-2; initial begin a=-5; b=-5; end analog begin V(p)<+a; `C("a",a,251,0) `C("b",b,251,0) `C("w",w,14,0) `C("ab",a+b,502,0) `C("n",-a,-251,0) end endmodule
 
 //= gate_delay ok
 `timescale 1ns/1ps
@@ -1264,3 +1265,20 @@ module top; electrical m; mida a(n); midb b(n);
   analog if ($abstime > 1.1u) `C("n",V(b.r.p),3,1e-9)
   initial #1.6 begin `D("ka",a.k[1].n,1) `D("kb",b.k.n,1) end
 endmodule
+
+//= dig_real_mod ok
+// 4.2.4: `%` with a real operand, a - trunc(a / b) * b: exact in binary for these numbers, the sign of a.
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; integer i; reg [7:0] v; wire [31:0] w; parameter real Q = 10 % 3.75; localparam integer K = -7.5 % 2;
+assign w = b == 0 ? 0 : 9.5 % b; real n; analog n = 10 % 3.75;
+initial begin b = 3.75; a = 10; i = -10; v = 11; `D("p", a % b, 2.5) `D("m", -a % b, -2.5) `D("mb", a % -b, 2.5) `D("i", i % 3.75, -2.5) `D("v", v % 2.5, 1.0) `D("rl", 5.5 % 2, 1.5)
+`D("prec", 1 + a % 4.5 * 2, 3.0) `D("q", Q, 2.5) `D("k", K, -2) `D("small", 0.5 % 3.0, 0.5) i = 10 % 3.75; `D("round", i, 3) i = -7; `D("int", i % 4, -3) #1 `D("w", w, 2) end endmodule
+
+//= dig_real_mod_zero fail
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; real a, b, r; initial begin b = 0; a = 1; r = a % b; $display("%g", r); end endmodule
+
+//= dig_real_mod_const reject VA0402
+module m(p); inout p; electrical p; localparam real R = 1.5 % 0; reg d; real r; initial begin d = 0; r = R; end endmodule

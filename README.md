@@ -992,9 +992,6 @@ time per entry ([Machine code](#machine-code-llvm) has the ABI).
     `vams_osdi.c`, its prototype in `vams_osdi.h`, the member in `compileOsdiRegistry`.
   * A table (noise sources, collapsible pairs, op-vars, the limit table): `emitOsdiModel`,
     `OsdiModel` (`backend/codegen.h`) for the count the registry needs.
-  * A value of the OSDI header marked `UNCONFIRMED`: compare it with the real
-    `osdi_0_4.h` before relying on it; `docs/notes/abi-osdi.md` and
-    `docs/notes/backend-p4.md` list the ones a library depends on.
   * Tests: `//@ check: osdi` (see `tests/README.md`), `tests/host/osdi_host.c`, and the
     `osdi:` lines of `--exe-vs-run`.
 * **RTLIL** (`--emit=rtlil`): `src/rtlil/`, from the elaborated design: `design.cpp` (modules and
@@ -1241,13 +1238,14 @@ mixed-signal design, `--freeze-params`. The full table is in `docs/notes/backend
 
 What does not exist, plainly:
 
-* **No simulator has loaded one of these libraries.**
-* **There is no official OSDI header in this tree.** `runtime/osdi_0_4.h` was transcribed
-  from a research report on the reference compiler and marks every value that report
-  could not confirm as `UNCONFIRMED` (34 marks). The host is written against the same
-  file, so a transcription error would be shared. `docs/notes/abi-osdi.md` and
-  `docs/notes/backend-p4.md` list the unconfirmed facts a library depends on (among them
-  the meaning of `CALC_OP` as "accepted point", and the limit table's layout).
+* **Checked in ngspice 47 and against openvaf-r** (`docs/notes/real-models.md`,
+  `tools/real_models.py`): 48 of 49 published compact-model sources compile (BSIM3/4/6, BSIM-BULK,
+  -CMG, -IMG, -SOI, PSP102/103, HICUM/L2, MEXTRAM, HiSIM2/HV/SOTB, ASM-HEMT, MVSG, EKV, diodes). Their currents,
+  charges, admittances and noise were compared at thousands of bias points and in op, dc, ac, noise and
+  transient runs; every difference has its reason there, several are errors of openvaf-r.
+* `runtime/osdi_0_4.h` was compared with the official header. ngspice 47 loads 0.3, 0.4 and
+  0.5 libraries; `--osdi-version` chooses (default 0.4).
+* In an OSDI ac analysis `absdelay`, `laplace_*` and `zi_*` keep their large-signal partials.
 
 ### RTLIL (`--emit=rtlil`)
 
@@ -2062,10 +2060,8 @@ Toolchains: see [Build](#build).
 Stated first, because everything else is read in their light:
 
 * **Few external tools have checked any output.** Verilator 5.054 prints the same checksums
-  as compiled Verilog on the benchmark designs. ngspice 47 runs a diode compiled by vamsc in dc, ac, transient and
-  noise analyses with openvaf-r's results to six digits. No GPU ran a kernel ([Outputs](#outputs-what-each-does-and-does-not-do)).
-* **`runtime/osdi_0_4.h` is a transcription** with 34 `UNCONFIRMED` values, some of which
-  the library depends on (the meaning of `CALC_OP`, the limit table's layout).
+  as compiled Verilog on the benchmark designs. ngspice 47 runs published compact models compiled by vamsc,
+  Yosys 0.72 synthesises the RTLIL. No GPU ran a kernel, no simulator a contract library ([Outputs](#outputs-what-each-does-and-does-not-do)).
 * **OSDI cannot carry everything a testbench asks** (event location, `$final_step`,
   analysis names, domain errors, small-signal sources, digital nets): 47 suite fixtures
   differ through `--device=osdi` for these reasons, and the libraries' `ac_stim` is a
@@ -2128,8 +2124,7 @@ Compiler:
 
 Suggested order of work:
 
-1. Run what could not be run: ngspice with a `.osdi` (after comparing `runtime/osdi_0_4.h`
-   with the real header), Yosys over the RTLIL, a GPU; Clang and the sanitizers on the current tree.
+1. Run what could not be run: a GPU; Clang and the sanitizers on the current tree.
 2. The open lists of the two audits (`docs/conformance/`).
 3. Retire DMIR: only the digital half of simple mixed modules in contract libraries still
    uses it (`docs/notes/rtlil.md`).

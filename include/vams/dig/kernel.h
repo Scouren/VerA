@@ -900,6 +900,7 @@ struct Kernel : elab::ExprEval {
   double readReal(uint32_t obj, uint32_t elem) override { return objReal(rep(obj), elem); }
   Value callFunction(const Expr& e) override { return callFunction(e.a, e.b, e.node); }
   Value callSystem(const Expr& e) override { return evalSysCall(e); }
+  void modulusByZero(const Expr& e) override { runTimeError(e.node, "the second operand of `%` is 0 (Verilog-AMS LRM 4.2.4)"); }
   // The cell of element elem of a declaration (inline: a static vector declaration's slot
   // from staticSlot_, which start() fills once every such declaration has its storage).
   LogicVec& objVal(uint32_t obj, uint32_t elem) {

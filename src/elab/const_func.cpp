@@ -28,6 +28,12 @@ void ConstEval::fail(uint32_t node, const std::string& why) {
   el_.err(DiagId::DigBadCall, node ? node : callNode_).arg(name).arg(why);
 }
 
+void ConstEval::modulusByZero(const Expr& e) {
+  if (failed) return;
+  failed = true;
+  el_.err(DiagId::ConstDivByZero, e.node ? e.node : callNode_).label("the second operand of `%` (Verilog-AMS LRM 4.2.4)");
+}
+
 ConstEval::Slot* ConstEval::slotOf(uint32_t obj, uint32_t node) {
   if (frames_.empty()) {
     fail(node, "a net or a variable has no value at compile time");

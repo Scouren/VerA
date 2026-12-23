@@ -182,6 +182,11 @@ struct Direct {
         for (uint32_t k = first; k < end; ++k) body(x.ci64(k));
     }
   }
+  template <class Body>
+  void forRange(uint32_t n, Body&& body) {   // body(k) for k < n
+    if (n >= kRun) return loop(0, n, 1, body);
+    for (uint32_t k = 0; k < n; ++k) body(x.ci64(k));
+  }
   // array[0 .. n) *= by, in vectors
   void scaleArray(uint32_t array, uint32_t n, LLVMValueRef by) {
     const unsigned widest = std::clamp(x.target.vectorWidth, 1u, 8u);
@@ -419,7 +424,12 @@ struct Direct {
         LLVMBuildBr(b, committed);
         LLVMPositionBuilderAtEnd(b, short_);
       }
-      for (size_t k = 0; k < of.opvarCells.size(); ++k) store(load(x.f64, field(dev.inst_next + 8ull * of.opvarCells[k])), field(dev.inst_opvars + 8ull * k));
+      if (of.opvarCells.size() > kPieces) {
+        LLVMValueRef table = numbers(of.opvarCells);
+        loop(0, of.opvarCells.size(), 1, [&](LLVMValueRef k) { store(load(x.f64, element(x.f64, l.inst_dev + dev.inst_next, entryOf(table, k))), element(x.f64, l.inst_dev + dev.inst_opvars, k)); });
+      } else {
+        for (size_t k = 0; k < of.opvarCells.size(); ++k) store(load(x.f64, field(dev.inst_next + 8ull * of.opvarCells[k])), field(dev.inst_opvars + 8ull * k));
+      }
       store(last, field(offsetof(vams_dev_instance, t_accepted)));
       store(x.ci32(1), acceptedAt);
       store(x.ci32(0), envField(offsetof(vams_env, analog_initial)));
@@ -445,16 +455,16 @@ struct Direct {
         store(iteration, step(offsetof(vams_step, iteration)));
       }
     }
-    forEach(nodes, [](uint32_t) { return true; }, [&](LLVMValueRef i) { store(load(x.f64, target(solve, i)), element(x.f64, l.inst_x, i)); });
-    auto simulators = [&](LLVMValueRef vector, uint32_t k) {   // &vector[state_idx[k]]
-      LLVMValueRef at = LLVMBuildZExt(b, load(x.i32, bytes(inst, l.inst_state_idx + 4ull * k)), x.i64, "");
+    forRange(nodes, [&](LLVMValueRef i) { store(load(x.f64, target(solve, i)), element(x.f64, l.inst_x, i)); });
+    auto simulators = [&](LLVMValueRef vector, uint32_t first, LLVMValueRef k) {   // &vector[state_idx[first + k]]
+      LLVMValueRef at = entryOf(bytes(inst, l.inst_state_idx + 4ull * first), k);
       return LLVMBuildGEP2(b, x.f64, vector, &at, 1, "");
     };
-    for (uint32_t k = 0; k < cells; ++k) {   // until a point was accepted, the declarations' values
-      LLVMValueRef start = of.initial && !LLVMIsNull(of.initial) ? load(x.f64, bytes(of.initial, 8ull * k)) : nought;
-      store(select(hasAccepted, load(x.f64, simulators(prevState, k)), start), field(dev.inst_prev + 8ull * k));
-    }
-    for (uint32_t k = 0; k < limits; ++k) store(load(x.f64, simulators(prevState, cells + k)), field(dev.inst_lim_prev + 8ull * k));
+    if (cells) forRange(cells, [&](LLVMValueRef k) {   // until a point was accepted, the declarations' values
+      LLVMValueRef start = of.initial && !LLVMIsNull(of.initial) ? load(x.f64, LLVMBuildGEP2(b, x.f64, of.initial, &k, 1, "")) : nought;
+      store(select(hasAccepted, load(x.f64, simulators(prevState, 0, k)), start), element(x.f64, l.inst_dev + dev.inst_prev, k));
+    });
+    forRange(limits, [&](LLVMValueRef k) { store(load(x.f64, simulators(prevState, cells, k)), element(x.f64, l.inst_dev + dev.inst_lim_prev, k)); });
 
     LLVMValueRef X = bytes(inst, l.inst_x), P = field(dev.inst_row), cache = field(dev.inst_cache), RES = bytes(inst, l.inst_res), CHG = bytes(inst, l.inst_q), JR = bytes(inst, l.inst_jac),
                  JQ = bytes(inst, l.inst_jac_q), prev = cells ? field(dev.inst_prev) : null, next = cells ? field(dev.inst_next) : null;
@@ -503,8 +513,8 @@ struct Direct {
     scaleArray(l.inst_jac_q, entries, m);
     LLVMBuildBr(b, kept);
     LLVMPositionBuilderAtEnd(b, kept);
-    for (uint32_t k = 0; k < cells; ++k) store(load(x.f64, field(dev.inst_next + 8ull * k)), simulators(nextState, k));
-    for (uint32_t k = 0; k < limits; ++k) store(load(x.f64, field(dev.inst_lim_next + 8ull * k)), simulators(nextState, cells + k));
+    forRange(cells, [&](LLVMValueRef k) { store(load(x.f64, element(x.f64, l.inst_dev + dev.inst_next, k)), simulators(nextState, 0, k)); });
+    forRange(limits, [&](LLVMValueRef k) { store(load(x.f64, element(x.f64, l.inst_dev + dev.inst_lim_next, k)), simulators(nextState, cells, k)); });
     LLVMValueRef done = x.ci32(VAMS_OSDI_EVALUATED);
     if (!history) done = select(any(flags, CALC_OP), x.ci32(VAMS_OSDI_EVALUATED | VAMS_OSDI_OP_COMMITS), done);
     store(LLVMBuildOr(b, state, done, ""), statusAt);

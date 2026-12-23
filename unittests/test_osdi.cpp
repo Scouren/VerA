@@ -34,6 +34,9 @@ const char* const kOsdiModels[][2] = {
     {"ohold",
      "module ohold(a, c); inout a, c; electrical a, c; parameter real g = 1e-3; real last, was; analog begin was = last; last = 0.5 * last + V(a, c);\n"
      "    I(a, c) <+ g * was + ddt(1e-12 * last); end endmodule\n"},
+    {"oarray",   // more cells than are copied one by one
+     "module oarray(a, c); inout a, c; electrical a, c; real h[0:299]; integer at; real s; integer k;\n"
+     "  analog begin h[at] = V(a, c); at = (at + 7) % 300; s = 0.0; for (k = 0; k < 300; k = k + 60) s = s + h[k]; I(a, c) <+ 1e-3 * s + 1e-3 * V(a, c); end endmodule\n"},
     {"oops",
      "module oops(a, c); inout a, c; electrical a, c; integer n; real t;\n"
      "  analog begin @(cross(V(a, c) - 0.1, 1)) begin n = n + 1; $strobe(\"up %d at %g\", n, $abstime); end\n"

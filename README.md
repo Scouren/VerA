@@ -1483,6 +1483,19 @@ runs at 2.7 M against 1.8, one of 250 (15,000 lines) at 0.33 M against 0.31.
 
 Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 
+| Published compact models, against openvaf-r 0.4 | vamsc | openvaf-r |
+|---|---:|---:|
+| `--emit=osdi`, BSIM4, processor seconds | 3.5 | 9.4 |
+| PSP103 | 3.5 | 8.5 |
+| BSIM-CMG | 3.3 | 6.7 |
+| HICUM/L2 | 1.1 | 1.6 |
+| HiSIM2 | 7.9 | 7.6 |
+
+vamsc needs less processor time on 17 of 19 models but uses one core for one model where openvaf-r uses both, so it is
+first by the clock on 13. One evaluation of the finished library (eval, transient) takes 0.8 to 1.0 of
+openvaf-r's time on ten models and 1.0 to 1.4 on the others (HiSIM2 and BSIM3 are the slowest;
+`tools/osdi_compare.c --time`, `docs/notes/osdi-speed.md`).
+
 | Rebuilding 200 models (`--emit=shared`, 2 threads) | |
 |---|---:|
 | from nothing | 5.2 s |
@@ -1862,10 +1875,10 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: 205 unit tests, 418 data-driven
-tests, `vamsc-test --exe-vs-run` (222 sources print the same through `--run`, the
-executable, the contract library and the OSDI library, 0 differ, 6 known differences, all rules of
-OSDI; 46 only compile) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
+**What was run on this tree.** With LLVM 23.1.8, Release: 201 unit tests, 441 data-driven
+tests, `vamsc-test --exe-vs-run` (243 sources print the same through `--run`, the
+executable, the contract library and the OSDI library, 0 differ, 5 known differences, all rules of
+OSDI; 45 only compile) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer
 against the model of the standard, a parser fuzz run and the speed gate. LLVM 20 passed the

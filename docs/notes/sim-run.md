@@ -36,7 +36,7 @@ unknown (1.2e-12 of a small one's own value).
 224 M instructions. Compared with the old search on 800,000 times in random order: the same bits. The analog runner has no such search (its waves are
 indexed by the point).
 
-## Standard output (`vams/sim/fileio.h`: `streamTranscript`, `toTranscript`)
+## Standard output (`vams/sim/transcript.h`: `streamTranscript`, `toTranscript`)
 * Before: all text of a run was one string, printed as a C string at the end. A run that was killed had shown nothing, 46 MB of
   text made a process of 131 MB, and `$display("%c", 0)` ended the output.
 * Now the string that a process prints as its standard output (vamsc's, a program's) is let out through stdio as it comes: 5.6 MB for

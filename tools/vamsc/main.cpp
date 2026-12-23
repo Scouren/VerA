@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "vams/driver/compilation.h"
-#include "vams/sim/fileio.h"
+#include "vams/sim/transcript.h"
 
 int main(int argc, char** argv) {
   std::vector<std::string> args(argv + 1, argv + argc);

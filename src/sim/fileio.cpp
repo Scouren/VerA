@@ -1,5 +1,6 @@
 // File input and output of IEEE 1364-2005 17.2 (sim/fileio.h).
 #include "vams/sim/fileio.h"
+#include "vams/sim/transcript.h"
 
 #include <cerrno>
 #include <cstdlib>
@@ -7,26 +8,6 @@
 #include <utility>
 
 namespace vams::sim {
-
-static std::string* streamed = nullptr;
-void streamTranscript(std::string& standardOutput) { streamed = &standardOutput; }
-void printAll(std::string_view text, std::FILE* f) { std::fwrite(text.data(), 1, text.size(), f); }
-void letOut(std::string& collected) {
-  if (&collected != streamed || collected.empty()) return;
-  printAll(collected, stdout);
-  collected.clear();
-}
-void toTranscript(std::string& to, std::string_view text) {
-  if (&to != streamed) {
-    to += text;
-    return;
-  }
-  letOut(to);   // from before the run
-  printAll(text, stdout);
-}
-void flushTranscript() {
-  if (streamed) letOut(*streamed), std::fflush(stdout);
-}
 
 std::string FileTable::resolve(const std::string& name, bool forRead) const {
   if (name.empty() || name[0] == '/') return name;

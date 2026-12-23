@@ -2,8 +2,8 @@
 // through sim/device.h.
 #include "vams/sim/runner.h"
 #include "vams/sim/small_signal.h"
-#include "vams/sim/fileio.h"
 #include "vams/sim/linear_solve.h"
+#include "vams/sim/transcript.h"
 
 #include <algorithm>
 #include <charconv>

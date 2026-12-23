@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "vams/dig/kernel.h"
+#include "vams/sim/transcript.h"
 
 namespace vams::dig {
 

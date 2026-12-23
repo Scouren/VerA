@@ -23,10 +23,10 @@
 
 #include "vams/sim/context.h"
 #include "vams/sim/device.h"
-#include "vams/sim/fileio.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/testbench.h"
+#include "vams/sim/transcript.h"
 #include "vams_model.h"
 #include "vams_sim.h"
 #include "vams_tb_device.h"

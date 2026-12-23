@@ -1,4 +1,4 @@
-// What a run has shown when it ends early, and in which order (toTranscript, vams/sim/fileio.h):
+// What a run has shown when it ends early, and in which order (toTranscript, vams/sim/transcript.h):
 // through the vamsc binary and through a program it builds, as only a process has a standard output.
 #include <fcntl.h>
 #include <signal.h>

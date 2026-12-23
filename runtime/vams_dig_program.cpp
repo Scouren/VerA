@@ -13,6 +13,7 @@
 
 #include "vams_dig.h"
 #include "vams_model.h"
+#include "vams/sim/transcript.h"
 
 // ---- operator new and delete of the program: free lists by size over one reserved range of
 // addresses. The kernel's tables are many small vectors, made when the program starts and

@@ -8,6 +8,7 @@
 
 #include "vams/dig/half.h"
 #include "vams_dig.h"
+#include "vams/sim/transcript.h"
 
 namespace vams::dig {
 namespace {

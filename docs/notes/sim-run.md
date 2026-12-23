@@ -36,7 +36,48 @@ unknown (1.2e-12 of a small one's own value).
 224 M instructions. Compared with the old search on 800,000 times in random order: the same bits. The analog runner has no such search (its waves are
 indexed by the point).
 
-## Found on the way, not fixed here
-`ground g;` in a module that is not the top one does not ground the net (`src/hier/flatten.cpp`): it becomes a floating
-unknown. `I(a,g) <+ V(a,g)/1k` in a submodule behind 1k from 1 V gives 1.0 V, in the top module 0.5 V. The ladders of
-multicore.md (`lad*.va`) therefore carry no current.
+## Standard output (`vams/sim/fileio.h`: `streamTranscript`, `toTranscript`)
+* Before: all text of a run was one string, printed as a C string at the end. A run that was killed had shown nothing, 46 MB of
+  text made a process of 131 MB, and `$display("%c", 0)` ended the output.
+* Now the string that a process prints as its standard output (vamsc's, a program's) is let out through stdio as it comes: 5.6 MB for
+  that program, 57 MB for `--run` (180 before). `$fflush` flushes it, and so does any text for the standard error, so a merged stream has the order of
+  the calls. Every other string is kept as before: library callers, the watch session, and the analog transcript beside a VPI
+  application, which goes to the standard error at the end (`src/run/run.cpp`), so that one still is held in memory.
+* A run that is killed loses what stdio holds (one buffer) since the last flush, like any C program.
+
+## Operators
+* A delay line's history carries two marks behind its data: which content it is, and which content it begins with
+  (`vams/sim/op_state.h`). Copies between the accepted and the next state move only what is new. The marks are unique numbers,
+  no comparison of contents; `vams_op_state` keeps its size. Every history is allocated by `histReserve`.
+* `laplace_*`, `zi_*` take their temporaries from a buffer of the thread.
+* CPU time: absdelay over 4,000 samples 434 -> 18.5 ms per 120,000 evaluations, over 100 10.2 -> 8.0; laplace_nd 87 -> 45 and zi_nd 67 -> 32 per
+  300,000. Same bits on random walks with rejected steps, steps back and restored states.
+
+## VCD
+Values go out eight bits at a step through one kept line: 4,000 times of 17 variables 17.1 -> 5.7 ms, 224,308 -> 10 allocations,
+the same file. `evcd.cpp` gets its values as strings from its caller; not changed.
+
+## Allocations
+No allocation per time point in a program: 289 for 400 points and 301 for 4,000 (3,587 and 33,302 before), 428 and 465 for
+2,000 and 20,000 points of a mixed design. `vamsc --run` still allocates in the interpreter's device (src/run, src/ir).
+The device no longer clears residual and Jacobian: the kernel does (checked by filling them with NaN before each evaluation).
+
+## Threads (`runtime/vams_pool.h`)
+* One pool with claimed chunks, for `batch_parallel` now. A helper spins for 20 us after a job, then sleeps; it is woken for a job of 80 us, or
+  when 320 us of smaller ones have gone by without it. Under 4 us the caller works alone. A second host thread, or a job in a job, does
+  its chunks alone and does not wait. `vams_pool_cores` follows the affinity mask.
+* The work of a batch is measured per model (ns per instance, the shortest seen, forgotten slowly): the compiler emits no
+  cost yet. It decides who works, not what comes out: bits were equal in every run.
+* Threads stay opt-in. Two threads, load 10 to 12 on two cores, minimum: diode 8192 0.93 to 1.94x (old pool 1.19), PSP103 x 64 0.95 to 1.37x
+  (1.00). In the median two threads were slower than one on this busy machine, 0.53 to 0.93x for these: not measured on idle cores.
+* For the digital side: `vams_pool_run(threads, chunks, work_ns, fn, job)` can take the place of `dig/workers.h`; it is in libvamssim.a.
+
+## C++ library
+Programs link `libstdc++.a` and libgcc's unwinder with `--gc-sections` where the driver has them (`-print-file-name`, asked once, kept in the object
+cache), else `-lstdc++`. A small digital program: 4.01 -> 2.31 M instructions, 1.81 -> 2.57 MB; an analog testbench of 400 points
+13.2 -> 11.5 M, 1.06 -> 1.39 MB. GCC's Runtime Library Exception 3.1 (in /usr/share/doc/libstdc++-13-dev/copyright) permits it for programs made this way;
+libc stays shared. Shared and OSDI libraries keep the shared library (their host has its own), and `--emit=lib` links nothing.
+
+## Found on the way
+`ground g;` in a module that is not the top one did not ground the net (fixed on conf-rest, cd2bbc3). The ladders of
+multicore.md (`lad*.va`) therefore carried no current; those in the table above are written with the top module's ground.

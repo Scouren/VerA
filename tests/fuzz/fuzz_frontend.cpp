@@ -3,14 +3,16 @@
 // The first input byte chooses the language and how far the pipeline runs, so one
 // target covers the lexer, the preprocessor, the parser and the full pipeline:
 //     byte & 3        language: 0 Verilog, 1 Verilog-A, else Verilog-AMS
-//     (byte >> 2) & 3 stop after: 0 lex, 1 preprocess, 2 parse, 3 everything (emit C)
-// The rest is the source text. Building with -DVAMS_FUZZ_STAGE=<0..3> pins the stage
-// instead, which is how the per-stage targets (vamsc-fuzz-lex, -pp, -parse, -full) are made.
+//     (byte >> 2) & 3 stop after: 0 lex, 1 preprocess, 2 parse, 3 everything (object code)
+//     byte & 0x33 == 0x30: Verilog as the driver runs it (runCompiler): --run, then --emit=rtlil
+// The rest is the source text. Building with -DVAMS_FUZZ_STAGE=<0..4> pins the stage
+// instead, which is how the per-stage targets (vamsc-fuzz-lex, -pp, -parse, -full, -run) are made.
 //
 // What must hold for every input, however broken:
 //   * no crash, no hang, no sanitizer report;
 //   * the syntax tree passes verifyAst;
-//   * no IR verifier failure (VA0901) and no internal compiler error;
+//   * no IR verifier failure (VA0901) and no internal compiler error; the bound design, its
+//     static schedule and the netlist hold what --verify-each checks;
 //   * every diagnostic renders in all three formats.
 //
 // Two ways to run it:
@@ -19,6 +21,8 @@
 //                                    ./vamsc-fuzz-parse tests/fuzz/corpus  (one stage)
 //   * everywhere, deterministic:     ./vamsc-fuzz-smoke --root . --iterations 2000
 //     (a built-in mutator over the test sources; part of check.sh)
+#include <unistd.h>
+
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
@@ -31,9 +35,53 @@
 
 using namespace vams;
 
+namespace {
+// A Verilog source the way `vamsc --run` and `vamsc --emit=rtlil` take it: elaborated, bound,
+// planned, simulated for a while, written as a netlist. In a directory of its own: a design may
+// write files (one that names another directory is left out).
+void throughTheDriver(const std::string& text) {
+  if (text.find("\"/") != std::string::npos || text.find("..") != std::string::npos) return;
+  static const struct Scratch {
+    std::filesystem::path home = std::filesystem::current_path(), path = std::filesystem::temp_directory_path() / ("vamsc-fuzz-" + std::to_string(getpid()));
+    Scratch() { std::filesystem::create_directories(path); }
+    ~Scratch() {
+      std::error_code ignored;
+      std::filesystem::remove_all(path, ignored);
+    }
+  } scratch;
+  std::filesystem::current_path(scratch.path);
+  Options o;
+  o.inputs = {"fuzz.v"};
+  o.hasSourceText = true;
+  o.sourceText = text + "\nmodule fuzz_ends_it; initial #300 $finish; endmodule\n";
+  o.languageSet = true;
+  o.language = Language::Verilog;
+  o.includeDirs = {(scratch.home / "stdlib").string()};
+  o.passes.verifyEach = true;
+  o.eventBudget = 200'000;
+  for (bool run : {true, false}) {
+    o.run = run;
+    o.emit = run ? EmitKind::None : EmitKind::Rtlil;
+    std::string out, err;
+    const int status = runCompiler(o, out, err);
+    check(status >= 0 && status != 70 && err.find("internal error") == std::string::npos && err.find("VA0901") == std::string::npos, "fuzz: an internal error behind the driver");
+  }
+  std::filesystem::current_path(scratch.home);
+}
+}  // namespace
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   if (size == 0) return 0;
   uint8_t selector = data[0];
+#ifdef VAMS_FUZZ_STAGE
+  const bool driver = VAMS_FUZZ_STAGE == 4;
+#else
+  const bool driver = (selector & 0x33) == 0x30;
+#endif
+  if (driver) {
+    throughTheDriver(std::string(reinterpret_cast<const char*>(data + 1), size - 1));
+    return 0;
+  }
   Options o;
   o.inputs = {"fuzz.vams"};
   o.hasSourceText = true;
@@ -42,7 +90,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   o.language = (selector & 3) == 0 ? Language::Verilog : (selector & 3) == 1 ? Language::VerilogA : Language::VerilogAMS;
   static constexpr Stage stops[] = {Stage::Lex, Stage::Preprocess, Stage::Parse, Stage::Emit};
 #ifdef VAMS_FUZZ_STAGE
-  o.stopAfter = stops[VAMS_FUZZ_STAGE];
+  o.stopAfter = stops[VAMS_FUZZ_STAGE & 3];
 #else
   o.stopAfter = stops[(selector >> 2) & 3];
 #endif
@@ -165,13 +213,13 @@ int main(int argc, char** argv) {
     LLVMFuzzerTestOneInput(reinterpret_cast<const uint8_t*>(input.data()), input.size());
   };
   for (const std::string& text : corpus)
-    for (uint8_t selector : {0x0C, 0x0D, 0x0E}) run(selector, text);   // every seed, in all three languages
+    for (uint8_t selector : {0x0C, 0x0D, 0x0E, 0x30}) run(selector, text);   // every seed, in all three languages, and through the driver as Verilog
   Rng rng{seed * 0x9E3779B97F4A7C15ull + 1};
   for (size_t i = 0; i < iterations; ++i) {
     const std::string& base = corpus[rng.below(corpus.size())];
     run(static_cast<uint8_t>(rng.next()), mutate(base, corpus, dictionary, rng));
   }
-  std::cout << "fuzz smoke: " << corpus.size() << " seeds x 3 languages + " << iterations << " mutated inputs (seed " << seed << "), no failures\n";
+  std::cout << "fuzz smoke: " << corpus.size() << " seeds x 3 languages and the driver + " << iterations << " mutated inputs (seed " << seed << "), no failures\n";
   return 0;
 }
 #endif

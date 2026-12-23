@@ -107,6 +107,7 @@ struct CodegenOptions {
   // also where a model needs nothing else of the run-time library. --testbench-device implies it.
   bool domainErrors = false;
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
+  int osdiPade = 0;              // --osdi-absdelay=pade[:n]: absdelay in an OSDI library as a rational filter of that order; 0: the operator with its history
   int osdiVersion = 4;           // --osdi-version=0.3|0.4|0.5: the minor version an OSDI library is written in
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
   bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`

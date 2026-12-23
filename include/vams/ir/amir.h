@@ -192,8 +192,11 @@ std::expected<void, std::string> verifyAmir(const AmirModule& m);
 // operation in between (autodiff.cpp); part of lowering.
 void expandDdx(AmirModule& m);
 // Nets for what OSDI cannot express otherwise (osdi_nets.cpp): a noise call that reaches more than one
-// branch, idt. Before the passes; the number of nets added.
-uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
+// branch, idt, the Laplace filters; with a `padeOrder`, absdelay as a filter of that order. Before the
+// passes; the number of nets added.
+uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, uint32_t padeOrder = 0);
+// After it: the operator calls whose small-signal answer OSDI's G + j w C cannot hold, as instructions.
+std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m);
 uint64_t fingerprint(const AmirModule& m);
 
 // ---- passes (defs/passes.def) --------------------------------------------------------------

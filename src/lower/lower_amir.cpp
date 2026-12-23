@@ -1369,7 +1369,7 @@ struct Lowering {
         // `if`: the trip count of a loop may depend on it.
         std::optional<bool> taken;
         double number;
-        if (known(HExprId(a), number)) taken = number != 0.0;
+        if (carried && known(HExprId(a), number)) taken = number != 0.0;   // (carried: the module has a loop)
         uint32_t cond = expr(HExprId(a));
         ifElse(cond, origin, [&] { stmt(HStmtId(bb)); }, [&] { if (c != kNone32) stmt(HStmtId(c)); }, taken);
         break;

@@ -41,10 +41,24 @@ struct Batch {
   std::vector<double> V, P, prev;
   std::vector<double> RES, CHG, JR, JQ, next;
   std::vector<Instance> inst;
+  std::vector<double> cache;   // what the card and the temperature determine (setUp)
 };
 
+// Each instance's cache, with its environment (the given flags, the ports, $mfactor) or without one.
+void setUp(Batch& b, bool envs) {
+  const vams_model* m = b.m;
+  b.cache.assign(m->num_cache * b.stride + 1, 0.0);
+  for (uint64_t i = 0; i < b.n; ++i) {
+    std::vector<double> p(m->num_params + 1), c(m->num_cache + 1);
+    for (size_t k = 0; k < m->num_params; ++k) p[k] = b.P[k * b.stride + i];
+    if (envs && m->setup_env) m->setup_env(p.data(), 310.0, c.data(), &b.inst[i].env);
+    else if (m->setup) m->setup(p.data(), 310.0, c.data());
+    for (size_t k = 0; k < m->num_cache; ++k) b.cache[k * b.stride + i] = c[k];
+  }
+}
+
 Batch make(const vams_model* m, uint64_t n, uint64_t stride, int round) {
-  Batch b{m, n, stride, {}, {}, {}, {}, {}, {}, {}, {}, std::vector<Instance>(n)};
+  Batch b{m, n, stride, {}, {}, {}, {}, {}, {}, {}, {}, std::vector<Instance>(n), {}};
   std::mt19937_64 rng(100 + round);
   std::uniform_real_distribution<double> bias(-1.2, 1.2), spread(0.8, 1.2);
   b.V.resize(m->num_nodes * stride), b.P.resize(m->num_params * stride + 1), b.prev.resize(m->num_state * stride + 1), b.next.resize(m->num_state * stride + 1);
@@ -87,11 +101,12 @@ uint32_t oneByOne(Batch& b, bool envs) {
   const vams_model* m = b.m;
   uint32_t all = 0;
   for (uint64_t i = 0; i < b.n; ++i) {
-    std::vector<double> v(m->num_nodes), p(m->num_params + 1), r(m->num_nodes), q(m->num_nodes), jr(m->num_jac_entries + 1), jq(m->num_jac_entries + 1), s(m->num_state + 1), t(m->num_state + 1);
+    std::vector<double> v(m->num_nodes), p(m->num_params + 1), r(m->num_nodes), q(m->num_nodes), jr(m->num_jac_entries + 1), jq(m->num_jac_entries + 1), s(m->num_state + 1), t(m->num_state + 1), c(m->num_cache + 1);
+    for (size_t k = 0; k < m->num_cache; ++k) c[k] = b.cache[k * b.stride + i];
     for (size_t k = 0; k < v.size(); ++k) v[k] = b.V[k * b.stride + i];
     for (size_t k = 0; k < m->num_params; ++k) p[k] = b.P[k * b.stride + i];
     for (size_t k = 0; k < m->num_state; ++k) s[k] = b.prev[k * b.stride + i];
-    all |= m->eval_nodes(v.data(), p.data(), nullptr, 310.0, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(), t.data(), envs ? &b.inst[i].env : nullptr);
+    all |= m->eval_nodes(v.data(), p.data(), c.data(), 310.0, 1e-9, r.data(), q.data(), jr.data(), jq.data(), s.data(), t.data(), envs ? &b.inst[i].env : nullptr);
     for (size_t k = 0; k < v.size(); ++k) b.RES[k * b.stride + i] = r[k], b.CHG[k * b.stride + i] = q[k];
     for (size_t k = 0; k < m->num_jac_entries; ++k) b.JR[k * b.stride + i] = jr[k], b.JQ[k * b.stride + i] = jq[k];
     for (size_t k = 0; k < m->num_state; ++k) b.next[k * b.stride + i] = t[k];
@@ -136,10 +151,11 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
         const uint64_t n = round == 5 ? 3 : 150;   // two groups and a part of one; less than a vector
         for (bool envs : {true, false}) {
           Batch a = make(m, n, 160, round), b = make(m, n, 160, round);
+          setUp(a, envs), setUp(b, envs);
           std::vector<vams_env> list;
           for (Instance& x : b.inst) list.push_back(x.env);
           const uint32_t want = oneByOne(a, envs);
-          const uint32_t got = m->eval_nodes_batch(n, 160, b.V.data(), b.P.data(), nullptr, 310.0, 1e-9, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), b.prev.data(), b.next.data(), envs ? list.data() : nullptr);
+          const uint32_t got = m->eval_nodes_batch(n, 160, b.V.data(), b.P.data(), b.cache.data(), 310.0, 1e-9, b.RES.data(), b.CHG.data(), b.JR.data(), b.JQ.data(), b.prev.data(), b.next.data(), envs ? list.data() : nullptr);
           statuses += want != got;
           for (uint64_t i = 0; i < n; ++i) {
             auto rows = [&](const std::vector<double>& x, const std::vector<double>& y, size_t count) {

@@ -36,6 +36,8 @@ struct RunObserver {
   virtual void smallSignal(double freq, const std::vector<double>& re, const std::vector<double>& im) {
     (void)freq, (void)re, (void)im;
   }
+  // Before an analysis of a testbench that has `//! frequencies`: the first and the last.
+  virtual void frequencies(double first, double last) { (void)first, (void)last; }
   virtual bool stopRequested() { return false; }   // the run ends after the current point
   virtual void end() {}
 };

@@ -1,0 +1,64 @@
+`include "disciplines.vams"
+`include "constants.vams"
+module compact(d, g, s, b);
+  inout d, g, s, b; electrical d, g, s, b, di, si;
+  parameter integer type = 1 from [-1:1] exclude 0; parameter real w = 1u from (0:inf); parameter real l = 100n from (0:inf); parameter real tnom = 27.0; parameter integer mob = 1;
+  parameter real vth0 = 0.4; parameter real u0 = 0.04; parameter real tox = 2n from (0:inf); parameter real toxe = 2n; parameter real rsh = 5.0; parameter real nfac = 1.3; parameter real js = 1e-6; parameter real cjs = 1e-3;
+  parameter real gam = 0.3; parameter real phi = 0.8; parameter real kf = 1e-25; parameter real af = 1.0;
+  parameter real p0 = 0.1000; parameter real lp0 = 0.0; parameter real wp0 = 0.0; parameter real tp0 = -0.50;
+  parameter real p1 = 0.1130; parameter real lp1 = 1e-09; parameter real wp1 = 1e-09; parameter real tp1 = -0.40;
+  parameter real p2 = 0.1260; parameter real lp2 = 2e-09; parameter real wp2 = 2e-09; parameter real tp2 = -0.30;
+  parameter real p3 = 0.1390; parameter real lp3 = 3.0000000000000004e-09; parameter real wp3 = 3.0000000000000004e-09; parameter real tp3 = -0.20;
+  parameter real p4 = 0.1520; parameter real lp4 = 4e-09; parameter real wp4 = 4e-09; parameter real tp4 = -0.10;
+  parameter real p5 = 0.1650; parameter real lp5 = 0.0; parameter real wp5 = 5e-09; parameter real tp5 = 0.00;
+  parameter real p6 = 0.1780; parameter real lp6 = 1e-09; parameter real wp6 = 6.000000000000001e-09; parameter real tp6 = 0.10;
+  parameter real p7 = 0.1910; parameter real lp7 = 2e-09; parameter real wp7 = 0.0; parameter real tp7 = 0.20;
+  parameter real p8 = 0.2040; parameter real lp8 = 3.0000000000000004e-09; parameter real wp8 = 1e-09; parameter real tp8 = 0.30;
+  parameter real p9 = 0.2170; parameter real lp9 = 4e-09; parameter real wp9 = 2e-09; parameter real tp9 = 0.40;
+  parameter real p10 = 0.2300; parameter real lp10 = 0.0; parameter real wp10 = 3.0000000000000004e-09; parameter real tp10 = 0.50;
+  parameter real p11 = 0.2430; parameter real lp11 = 1e-09; parameter real wp11 = 4e-09; parameter real tp11 = -0.50;
+  parameter real p12 = 0.2560; parameter real lp12 = 2e-09; parameter real wp12 = 5e-09; parameter real tp12 = -0.40;
+  parameter real p13 = 0.2690; parameter real lp13 = 3.0000000000000004e-09; parameter real wp13 = 6.000000000000001e-09; parameter real tp13 = -0.30;
+  parameter real p14 = 0.2820; parameter real lp14 = 4e-09; parameter real wp14 = 0.0; parameter real tp14 = -0.20;
+  parameter real p15 = 0.2950; parameter real lp15 = 0.0; parameter real wp15 = 1e-09; parameter real tp15 = -0.10;
+  (* desc="drain current" *) real ids; (* desc="gm" *) real gmo; real vt, vtn, tr, eg, cox, leff, weff, vgs, vds, vbs, vth, vov, veff, vdse, beta, t0, t1, t2, acc, qacc, qg, qb, qd, isj, vcrit, cj, rd, rs, toxu;
+  real q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15;
+  analog begin
+    vt = $vt; vtn = 8.617333262e-5 * (tnom + 273.15); tr = $temperature / (tnom + 273.15); eg = 1.16 - 7.02e-4 * $temperature * $temperature / ($temperature + 1108.0);
+    if ($param_given(toxe)) toxu = toxe; else toxu = tox;
+    if (l < 1e-9) begin $error("%m: l = %g is too small", l); end if (w < 1e-9) $fatal(1, "w");
+    cox = 3.45e-11 / toxu; leff = l - 2e-9; weff = w - 1e-9;
+    q0 = p0 + lp0 / leff + wp0 / weff + lp0 * wp0 / (leff * weff); q0 = q0 * pow(tr, tp0);
+    q1 = p1 + lp1 / leff + wp1 / weff + lp1 * wp1 / (leff * weff); q1 = q1 * exp(tp1 * (tr - 1.0));
+    q2 = p2 + lp2 / leff + wp2 / weff + lp2 * wp2 / (leff * weff); if (mob == 1) q2 = q2 + tp2 * (tr - 1.0); else q2 = q2 / (1.0 + tp2 * tr);
+    q3 = p3 + lp3 / leff + wp3 / weff + lp3 * wp3 / (leff * weff); q3 = q3 * pow(tr, tp3);
+    q4 = p4 + lp4 / leff + wp4 / weff + lp4 * wp4 / (leff * weff); q4 = q4 * exp(tp4 * (tr - 1.0));
+    q5 = p5 + lp5 / leff + wp5 / weff + lp5 * wp5 / (leff * weff); if (mob == 1) q5 = q5 + tp5 * (tr - 1.0); else q5 = q5 / (1.0 + tp5 * tr);
+    q6 = p6 + lp6 / leff + wp6 / weff + lp6 * wp6 / (leff * weff); q6 = q6 * pow(tr, tp6);
+    q7 = p7 + lp7 / leff + wp7 / weff + lp7 * wp7 / (leff * weff); q7 = q7 * exp(tp7 * (tr - 1.0));
+    q8 = p8 + lp8 / leff + wp8 / weff + lp8 * wp8 / (leff * weff); if (mob == 1) q8 = q8 + tp8 * (tr - 1.0); else q8 = q8 / (1.0 + tp8 * tr);
+    q9 = p9 + lp9 / leff + wp9 / weff + lp9 * wp9 / (leff * weff); q9 = q9 * pow(tr, tp9);
+    q10 = p10 + lp10 / leff + wp10 / weff + lp10 * wp10 / (leff * weff); q10 = q10 * exp(tp10 * (tr - 1.0));
+    q11 = p11 + lp11 / leff + wp11 / weff + lp11 * wp11 / (leff * weff); if (mob == 1) q11 = q11 + tp11 * (tr - 1.0); else q11 = q11 / (1.0 + tp11 * tr);
+    q12 = p12 + lp12 / leff + wp12 / weff + lp12 * wp12 / (leff * weff); q12 = q12 * pow(tr, tp12);
+    q13 = p13 + lp13 / leff + wp13 / weff + lp13 * wp13 / (leff * weff); q13 = q13 * exp(tp13 * (tr - 1.0));
+    q14 = p14 + lp14 / leff + wp14 / weff + lp14 * wp14 / (leff * weff); if (mob == 1) q14 = q14 + tp14 * (tr - 1.0); else q14 = q14 / (1.0 + tp14 * tr);
+    q15 = p15 + lp15 / leff + wp15 / weff + lp15 * wp15 / (leff * weff); q15 = q15 * pow(tr, tp15);
+    isj = js * w * exp(eg / vtn - eg / vt) * pow(tr, 3.0); vcrit = vt * ln(vt / (sqrt(2.0) * isj)); cj = cjs * w * 1e-7; rd = rsh * 1e-7 / w; rs = rd;
+    beta = u0 * pow(tr, -1.5) * cox * weff / leff;
+    vgs = type * $limit(V(g, si), "fetlim", vth0); vds = type * $limit(V(di, si), "limvds"); vbs = type * $limit(V(b, si), "pnjlim", vt, vcrit);
+    t0 = sqrt(phi - 0.5 * (vbs - sqrt(vbs * vbs + 0.01)) + 1e-3); vth = vth0 + gam * (t0 - sqrt(phi)); vov = vgs - vth;
+    veff = 2.0 * nfac * vt * ln(1.0 + exp(vov / (2.0 * nfac * vt))); vdse = veff - 0.5 * (veff - vds - 0.02 + sqrt((veff - vds - 0.02) * (veff - vds - 0.02) + 0.08 * veff));
+    acc = 0.0; qacc = 0.0;
+    t1 = q0 * vdse / (1.0 + q1 * veff) + q2 * vbs; t2 = sqrt(1.0 + t1 * t1 + q3) * (1.0 + q0 * vds); acc = acc + 1e-2 * t2 * t1; qacc = qacc + 1e-18 * t1 / (1.0 + t2);
+    t1 = q4 * vdse / (1.0 + q5 * veff) + q6 * vbs; t2 = sqrt(1.0 + t1 * t1 + q7) * (1.0 + q4 * vds); acc = acc + 1e-2 * t2 * t1; qacc = qacc + 1e-18 * t1 / (1.0 + t2);
+    t1 = q8 * vdse / (1.0 + q9 * veff) + q10 * vbs; t2 = sqrt(1.0 + t1 * t1 + q11) * (1.0 + q8 * vds); acc = acc + 1e-2 * t2 * t1; qacc = qacc + 1e-18 * t1 / (1.0 + t2);
+    t1 = q12 * vdse / (1.0 + q13 * veff) + q14 * vbs; t2 = sqrt(1.0 + t1 * t1 + q15) * (1.0 + q12 * vds); acc = acc + 1e-2 * t2 * t1; qacc = qacc + 1e-18 * t1 / (1.0 + t2);
+    ids = beta * (veff - 0.5 * vdse) * vdse / (1.0 + acc) + $simparam("gmin", 1e-12) * vds;
+    if (vds > 50.0) $strobe("%m: vds = %g", vds);
+    qg = cox * w * l * (vgs - vth - 0.5 * vdse) + qacc; qb = -cox * w * l * gam * t0; qd = -0.5 * (qg + qb); gmo = ids / (veff + 1e-3);
+    I(di, si) <+ type * ids + white_noise(4.0 * 1.38e-23 * $temperature * beta * veff, "id") + flicker_noise(kf * pow(abs(ids), af), 1.0, "fl");
+    I(d, di) <+ V(d, di) / rd + white_noise(4.0 * 1.38e-23 * $temperature / rd, "rd"); I(s, si) <+ V(s, si) / rs + white_noise(4.0 * 1.38e-23 * $temperature / rs, "rs");
+    I(g, si) <+ type * ddt(qg); I(di, si) <+ type * ddt(qd); I(b, si) <+ type * (isj * (limexp(vbs / vt) - 1.0) + ddt(qb + cj * vbs));
+  end
+endmodule

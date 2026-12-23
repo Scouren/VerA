@@ -18,3 +18,8 @@ Results: docs/conformance/vams-audit.md. For README.md:
 * VA0639 (group `contribution-net`): a contribution to a net that has its discipline from resolution only. `--strict-lrm`
   makes the warnings about source that the standard forbids errors: `kLrmRuleGroups` (`contribution-net`, `portability`).
   The connect pass notes the nets it writes a declaration for in `Compilation::resolvedNets`; the flattener looks there.
+* VPI of analog modules: `hier::FlatInstance::nets` gives each instance its own nets; with an application loaded every
+  module variable is kept in memory (`HVar::output`) and, in a mixed design, sent to the digital half. Handles:
+  the comment at the top of `src/vpi/analog_host.cpp`. New constants (ours, the LRM gives no numbers): `vpiSource`,
+  `vpiEquationTarget`, `vpiDomain` with `vpiContinuous` and `vpiDiscrete`.
+* Callbacks with `acb...` reasons are registered from cbEndOfCompile on, not in a startup routine.

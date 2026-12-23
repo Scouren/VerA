@@ -59,7 +59,7 @@ struct CycleTables {
   bool closed = false;              // every clocked process is in a component, and nobody waits for what they compute
   std::vector<CycleComponent> comps;
   std::map<std::pair<uint32_t, uint32_t>, CyclePlace> places;   // (object, element)
-  std::vector<std::array<uint32_t, 4>> uniformList;             // cell, object, width, net (dig::vd_uniform)
+  std::vector<std::array<uint32_t, 5>> uniformList;             // cell, object, width, net, word (dig::vd_uniform)
   std::vector<uint8_t> perLane;     // per object: a kernel reads it lane by lane from outside
 };
 CycleTables emitCycles(Unit& x, const dig::Kernel& k);

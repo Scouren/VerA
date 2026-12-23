@@ -62,6 +62,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_flags;        /* uint32_t: OsdiSimInfo.flags of the last eval, without CALC_OP */
   uint32_t inst_t_eval;       /* double: abstime of the last eval */
   uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
+  uint32_t inst_published;    /* uint64_t: what of OsdiSimInfo.paras the instance has heard of (vams_osdi_publish) */
   uint32_t inst_size;
 } vams_osdi_layout;
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
@@ -81,24 +82,28 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;
   at = 0;
-  VAMS_OSDI_AT(inst_slots, 8u * (num_params + 1u), 8u);
-  VAMS_OSDI_AT(inst_given, num_params + 1u, 1u);
-  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
-  VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_res, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_q, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_lim_res, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_lim_q, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_jac, 8u * num_jac, 8u);
-  VAMS_OSDI_AT(inst_jac_q, 8u * num_jac, 8u);
-  VAMS_OSDI_AT(inst_jac_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
-  VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
-  VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
-  VAMS_OSDI_AT(inst_bound, 8u, 8u);
-  VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
-  VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
+  /* what every iterate touches */
   VAMS_OSDI_AT(inst_status, 4u, 4u);
   VAMS_OSDI_AT(inst_flags, 4u, 4u);
+  VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
+  VAMS_OSDI_AT(inst_bound, 8u, 8u);
+  VAMS_OSDI_AT(inst_published, 8u, 8u);
+  VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
+  VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
+  VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_res, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_res, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_jac, 8u * num_jac, 8u);
+  VAMS_OSDI_AT(inst_jac_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  /* ... and every reactive one */
+  VAMS_OSDI_AT(inst_q, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_q, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_jac_q, 8u * num_jac, 8u);
+  VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  /* the contract's instance begins with what an evaluation touches (vams_dev_layout_of) */
+  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
+  VAMS_OSDI_AT(inst_slots, 8u * (num_params + 1u), 8u);
+  VAMS_OSDI_AT(inst_given, num_params + 1u, 1u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
 #undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;
@@ -155,6 +160,13 @@ void vams_osdi_load_spice_rhs_tran(const vams_osdi_module* mod, void* inst, void
 void vams_osdi_load_jacobian_resist(const vams_osdi_module* mod, void* inst, void* model);
 void vams_osdi_load_jacobian_react(const vams_osdi_module* mod, void* inst, void* model, double alpha);
 void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void* model, double alpha);
+/* The parts of vams_osdi_eval that a module's own eval (src/backend/osdi.cpp, Direct::eval) calls when an evaluation needs them:
+ * publish: the simulator's parameters to the instance if they changed (the same names at the same addresses with the same
+ * numbers have not), returns the Newton iteration; commit: the last evaluation's text and state, when something was printed or
+ * an operator has a history; finish: what follows a kernel that ended with `status` or used the context. */
+uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* paras);
+void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t tran);
+uint32_t vams_osdi_finish(const vams_osdi_module* mod, void* handle, void* inst, double abstime, uint32_t status);
 uint32_t vams_osdi_given_flag_model(const vams_osdi_module* mod, void* model, uint32_t id);
 uint32_t vams_osdi_given_flag_instance(const vams_osdi_module* mod, void* inst, uint32_t id);
 void vams_osdi_write_jacobian_array_resist(const vams_osdi_module* mod, void* inst, void* model, double* dst);

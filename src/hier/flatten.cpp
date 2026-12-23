@@ -45,6 +45,40 @@ class Flattener {
 
   bool run(TokenStream& out, std::vector<TokenPatch>& patches);
 
+  // The nets of module instance `scope` and of its generate blocks, for the VPI.
+  void recordNets(uint32_t scope, FlatInstance& fi) const {
+    const std::string& own = d.scopes[scope].path;
+    std::vector<uint32_t> scopes{scope};
+    for (size_t i = 0; i < scopes.size(); ++i) {
+      const elab::Scope& sc = d.scopes[scopes[i]];
+      for (uint32_t ch : sc.children)
+        if (d.scopes[ch].kind == elab::ScopeKind::GenBlock) scopes.push_back(ch);
+      for (uint32_t obj : objectsOf_.of(scopes[i])) {
+        const elab::Decl& o = d.objects[obj];
+        if (o.kind != elab::ObjKind::Net) continue;
+        FlatInstance::Net n;
+        n.name = (sc.path.size() > own.size() ? sc.path.substr(own.size() + 1) + "." : "") + std::string(c.strings.str(o.name));
+        n.vector = o.hasRange;
+        n.implicit = o.implicit;
+        if (o.hasRange) {
+          n.left = o.range.left, n.right = o.range.right;
+          for (int64_t k = n.left;; k += n.left >= n.right ? -1 : 1) {
+            n.bits.emplace_back(c.strings.str(bitSym(elemTarget(obj, k))));
+            if (k == n.right) break;
+          }
+        } else {
+          n.bits.emplace_back(c.strings.str(bitSym(netTarget(obj))));
+        }
+        if (o.declTok < ts.size()) {
+          const SourceLoc loc = c.sm.spelling(ts.loc(o.declTok));
+          n.file = c.sm.fileOf(loc).v;
+          n.line = c.sm.lineCol(loc).line;
+        }
+        fi.nets.push_back(std::move(n));
+      }
+    }
+  }
+
  private:
   Compilation& c;
   HierElab& el;
@@ -3593,7 +3627,7 @@ void applyTestbenchOverrides(Compilation& c) {
 
 namespace {
 // The module instances, pre-order, for the VPI's object model of an analog run.
-void recordInstances(Compilation& c, const elab::Design& d) {
+void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) {
   std::unordered_map<uint32_t, uint32_t> index;   // scope -> flatInstances index
   for (uint32_t i = 0; i < d.scopes.size(); ++i) {
     const elab::Scope& sc = d.scopes[i];
@@ -3611,6 +3645,7 @@ void recordInstances(Compilation& c, const elab::Design& d) {
     fi.begin = c.sm.offsetOf(b);
     fi.end = c.sm.offsetOf(e);
     fi.line = c.sm.lineCol(c.tokens.loc(sc.instNode ? c.ast.firstToken(NodeId(sc.instNode)) : c.ast.firstToken(NodeId(sc.defNode)))).line;
+    f.recordNets(i, fi);
     index[i] = static_cast<uint32_t>(c.flatInstances.size());
     c.flatInstances.push_back(std::move(fi));
   }
@@ -3670,7 +3705,7 @@ void flatten(Compilation& c) {
     }
     // VPI hook: the instances, for the VPI's object model of an analog run.
     c.flatInstances.clear();
-    if (!c.options.vpi.empty()) recordInstances(c, el.design);
+    if (!c.options.vpi.empty()) recordInstances(c, el.design, f);
   }
   c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   if (!c.options.vpi.empty()) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)

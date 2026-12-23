@@ -91,6 +91,11 @@ void Kernel::markReaders(uint32_t obj, uint32_t elem, uint64_t mask) {
 // An edge list occurred: its group or process runs, unless it already will (it is not waiting).
 void Kernel::fire(uint32_t target) {
   PlanRun& r = planRun;
+  if (woken_ && target < plan.groups.size()) {   // beside the groups that wait there
+    if (!r.queued[target]) woken_->push_back(target);
+    r.queued[target] = 1;
+    return;
+  }
   Event ev;
   if (target >= plan.groups.size()) {
     if (r.queued[target] || !r.serial[target]) return;
@@ -165,6 +170,7 @@ void Kernel::evalUnit(uint32_t unit) {
   const ContAssign& a = assigns[u.id];
   curScope = a.scope;
   curFrames = nullptr;
+  if (lvals[a.lval].width > 64) return driveWide(a, evalNarrow(a.expr), kNone32, 0, true);
   LogicVec v = evalNarrow(a.expr);
   uint64_t va = v.a()[0], vb = v.b()[0];
   uint32_t pos = lvals[a.lval].width;
@@ -174,12 +180,38 @@ void Kernel::evalUnit(uint32_t unit) {
     const uint64_t m = dr.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << dr.width) - 1;
     const uint32_t obj = rep(dr.obj);
     LogicVec& cur = objVal(obj, dr.elem);
+    if (!cur.isInline()) {
+      LogicVec next = cur;
+      lv::assignPart(next, dr.lo, lv::select(lv::resize(v, lvals[a.lval].width, false), pos, dr.width));
+      if (next == cur) continue;
+      cur = std::move(next);
+      changed(obj, dr.elem);
+      continue;
+    }
     uint64_t na = (cur.a()[0] & ~(m << dr.lo)) | ((va >> pos & m) << dr.lo), nb = (cur.b()[0] & ~(m << dr.lo)) | ((vb >> pos & m) << dr.lo);
     uint64_t diff = (na ^ cur.a()[0]) | (nb ^ cur.b()[0]);
     if (!diff) continue;
     cur.a()[0] = na;
     cur.b()[0] = nb;
     changed(obj, dr.elem, diff);
+  }
+}
+
+// What an assignment of more than 64 bits drives (of one cell, or all): `tell` who reads it.
+void Kernel::driveWide(const ContAssign& a, const LogicVec& value, uint32_t obj, uint32_t elem, bool tell) {
+  uint32_t pos = lvals[a.lval].width;
+  const LogicVec v = value.width() == pos ? value : lv::resize(value, pos, false);
+  for (uint32_t d : a.drivers) {
+    const Driver& dr = drivers[d];
+    pos -= dr.width;
+    const uint32_t o = rep(dr.obj);
+    if (obj != kNone32 && (o != obj || dr.elem != elem)) continue;
+    LogicVec& cur = tell ? objVal(o, dr.elem) : vals[staticSlot_[o] + dr.elem];
+    LogicVec next = cur;
+    lv::assignPart(next, dr.lo, lv::select(v, pos, dr.width));
+    if (next == cur) continue;
+    cur = std::move(next);
+    if (tell) changed(o, dr.elem);
   }
 }
 
@@ -223,9 +255,17 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
+      if (cycle.queued && cycle.hide)   // the cycle that waits has older inputs than a clock that hangs on them must have
+        for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+          if (cycle.comps[i].in && (program->components[i].flow & 4) && !loadExternal(i, true, true)) {
+            leaveCycles(i);   // (all of them: a design with such a clock is one component)
+            return runSweep();
+          }
       if (cycle.queued) cycle.netLater = true;
       else if (cycle.active) loadNets();
       runSweep();
+      if (cycle.hide)
+        for (uint32_t woken = ownEdges(2); woken; woken &= woken - 1) fire(static_cast<uint32_t>(std::countr_zero(woken)));
       return;
     case Event::EvalUnit:
       r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));

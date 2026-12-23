@@ -756,7 +756,7 @@ module m(p); inout p; electrical p; real t; integer k; initial begin k=0; repeat
 `timescale 1ns/1ps
 //! solve
 //! time @lin(0,8n,16)
-module dut(clk,vin,q); input clk,vin; output q; ddiscrete clk; electrical vin; ddiscrete [1:0] q; output [1:0] q; endmodule
+module dut(clk,vin,q); input clk,vin; ddiscrete clk; electrical vin; ddiscrete [1:0] q; output [1:0] q; endmodule
 module m(p); inout p; electrical p; analog begin V(p)<+0; `C("one",1,1,0) end endmodule
 
 //= flash ok
@@ -972,3 +972,81 @@ module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial begin r
 module m(p); inout p; electrical p; reg [7:0] r[0:3]; integer i; initial r[1]=8'b1x; analog begin i = 1; V(p)<+ r[i][0]; end endmodule
 //= rej_word_wide reject VA1400
 module m(p); inout p; electrical p; reg [39:0] r[0:3]; initial r[0]=1; analog V(p)<+ r[0]; endmodule
+//= branch_after_digital_decl ok
+// 3.12: declarations of both contexts in any order; `branch (a, gnd) x, y;` declares two branches.
+//! solve
+//! print none
+module m;
+  parameter real g = 2;
+  electrical a, b, gnd; ground gnd;
+  reg q; integer n;
+  branch (a, gnd) x, y;
+  integer k;
+  branch (b, gnd) z[0:1];
+  integer j;
+  initial begin q = 1; n = 3; k = 4; j = 5; end
+  analog begin
+    I(x) <+ V(x) - 1; I(y) <+ V(y) - q;
+    I(z[0]) <+ V(z[0]); I(z[1]) <+ V(z[1]) - n - k - j;
+    `C("a",V(a),1,1e-9) `C("b",V(b),6,1e-9)
+  end
+endmodule
+//= alias_in_mixed_module ok
+// 3.4.7: an override through an alias reaches both contexts.
+//! solve
+//! print none
+module ch(o);
+  output o; electrical o;
+  parameter real g = 2; aliasparam gg = g;
+  real d;
+  initial d = 10 * g;
+  analog V(o) <+ g + d;
+endmodule
+module m;
+  electrical a, b;
+  ch #(.gg(5)) c1(a);
+  ch #(.g(7)) c2(b);
+  analog begin `C("a",V(a),55,1e-9) `C("b",V(b),77,1e-9) end
+endmodule
+//= wreal_vector ok
+// 3.7, A.2.1.3: `wreal [msb:lsb] v;` is a real value per element: assigned, read and connected
+// by element or whole, read by an analog block with any index; undriven elements are 0.0.
+`timescale 1us/1ns
+//! solve
+//! time 0, 1u, 2u
+//! print none
+module src(o); output [1:0] o; wreal [1:0] o; real r; initial begin r=1.5; #0.5 r=2.5; end assign o[0]=r; assign o[1]=2*r; endmodule
+module dac #(parameter integer N=2)(in, out); input [N-1:0] in; output out; wreal [N-1:0] in; electrical out; integer i; real s;
+  analog begin s=0; for (i=0;i<N;i=i+1) s=s+(i+1)*in[i]; V(out) <+ s + 10*in[1]; end endmodule
+module one(in, out); input in; output out; wreal in; electrical out; analog V(out) <+ in; endmodule
+module top;
+  wreal [1:0] w; wire [1:0] x; wreal [0:2] up; electrical a,b,c;
+  src s1(w); src s2(x); dac f1(w, a); dac f2(x, b); one f3(w[1], c);
+  assign up[0]=w[0]+1; assign up[2]=up[0]*2;
+  initial #1.5 begin `D("w0",w[0],2.5) `D("w1",w[1],5.0) `D("up0",up[0],3.5) `D("up1",up[1],0.0) `D("up2",up[2],7.0) end
+  analog if ($abstime > 1.2u) begin `C("a",V(a),62.5,1e-9) `C("b",V(b),62.5,1e-9) `C("c",V(c),5,1e-9) end
+endmodule
+//= wreal_expression_port ok
+// 3.7: a wreal connects to real expressions.
+`timescale 1us/1ns
+//! solve
+//! time 0, 1u, 2u
+//! print none
+module one(in, out); input in; output out; wreal in; electrical out; analog V(out) <+ in; endmodule
+module top; real r; integer k; electrical a,b,c,d;
+  initial begin r=1.25; k=3; #0.5 r=2.5; k=4; end
+  one f1(r, a), f2(r*2.0+0.5, b), f3(1.75, c), f4(k, d);
+  analog if ($abstime > 0.9u) begin `C("a",V(a),2.5,1e-12) `C("b",V(b),5.5,1e-12) `C("c",V(c),1.75,1e-12) `C("d",V(d),4,1e-12) end
+endmodule
+//= rej_wreal_element_drivers reject VA1400
+module m; wreal [1:0] w; real a,b; assign w[0]=a; assign w[0]=b; endmodule
+//= rej_wreal_vector_value reject VA1400
+module m; wreal [1:0] w; real a; initial a = w; endmodule
+//= event_name_bare ok
+// A.6.5: `@e` without parentheses in an analog block.
+`timescale 1us/1ns
+//! solve
+//! time @lin(0,4u,8)
+//! print none
+module m; electrical a; event e; real x; initial #1.5 ->e;
+  analog begin @(initial_step) x=1; @e x=x+1; V(a)<+x; if ($abstime>2.2u) `C("x",x,2,0) end endmodule

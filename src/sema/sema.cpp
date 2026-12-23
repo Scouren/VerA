@@ -2236,15 +2236,12 @@ class Analyzer {
       }
       HExprId e = expr(an, c);
       bad = bad || isError(e);
-      if (!bad && m_.type(e) == Type::String) {
-        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a real or integer value").arg("a string").label("an argument of an analog system task or function is a number");
-        bad = true;
-      }
       if (bad) continue;
+      arg.string = m_.type(e) == Type::String;
       arg.integer = m_.type(e) == Type::Integer;
       switch (m_.op(e)) {
         case HOp::VarRef:
-          arg.type = arg.integer ? vpiIntegerVar : vpiRealVar;
+          arg.type = arg.integer ? vpiIntegerVar : arg.string ? vpiStringVar : vpiRealVar;
           arg.var = str(m_.vars[m_.a(e)].name);
           vars.emplace_back(static_cast<uint32_t>(site.args.size() + 1), m_.a(e));
           break;
@@ -2259,6 +2256,9 @@ class Analyzer {
       if (auto v = quietConst(e); v && v->isNumeric()) {
         arg.constant = true;
         arg.value = v->asReal();
+      } else if (v && v->type == Type::String) {
+        arg.constant = true;
+        arg.constText = str(v->s);
       }
       ids.push_back(e.v);
       site.args.push_back(std::move(arg));
@@ -5546,14 +5546,29 @@ class Analyzer {
   // discipline given here declares them with it, as `discipline a, b;` would.
   void groundDecl(NodeId n) {
     const HGlobals::Decl* d = nullptr;
+    bool named = false;   // a discipline is named
+    std::optional<HDim> range;
     for (uint32_t id : ast_.list(n)) {
       NodeId cn(id);
       if (ast_.kind(cn) == NodeKind::Modifier) {
         d = g_.findDiscipline(sym(ast_.mainToken(cn)));
         if (!d) c_.diags.report(DiagId::SemaUnknownName, span(cn)).arg("discipline").arg(text(ast_.mainToken(cn))).label("no discipline with this name");
+        named = true;
+        continue;
+      }
+      if (ast_.kind(cn) == NodeKind::Range) {
+        HDim dim;
+        if (constDim(cn, dim)) range = dim;
         continue;
       }
       if (!plainName(cn)) continue;
+      if (!named && !scope_.find(sym(ast_.mainToken(cn)))) groundsAhead_.push_back(cn);   // declared further down, or not at all
+      if (range && d && !scope_.find(sym(ast_.mainToken(cn))))   // `ground electrical [1:0] g;` declares the vector too
+        if (uint32_t net = netForDecl(cn, "net"); net != kNone32) {
+          const Symbol nm = sym(ast_.mainToken(cn));
+          busify(net, *range);
+          for (uint32_t bit : buses_.find(nm.v)->second.nets) m_.nets[bit].kind = NetKind::Analog, m_.nets[bit].discipline = d->id;
+        }
       if (auto bus = findBus(sym(ast_.mainToken(cn)).v); bus != buses_.end()) {   // every bit of a vector net
         for (uint32_t bit : bus->second.nets) m_.nets[bit].ground = true;
         continue;
@@ -5964,7 +5979,13 @@ class Analyzer {
     NodeId value;
   };
   ScratchVec<PendingNodeset> pendingNodesets_;
+  ScratchVec<NodeId> groundsAhead_;   // names of `ground` declarations with no declaration before them
   void applyNodesets() {
+    for (NodeId g : groundsAhead_)   // LRM 3.6.4: the net is declared with a continuous discipline
+      if (const Entity* e = scope_.find(sym(ast_.mainToken(g))); e && e->kind == Entity::Net && m_.nets[e->index].kind == NetKind::Unknown && !buses_.count(sym(ast_.mainToken(g)).v)) {
+        c_.diags.report(DiagId::SemaUnknownName, span(g)).arg("net").arg(text(ast_.mainToken(g))).label("a ground declaration names a net that is declared with a continuous discipline (LRM 3.6.4)");
+        m_.nets[e->index].reported = true;
+      }
     for (const PendingNodeset& p : pendingNodesets_) {
       const Entity* e = scope_.find(p.name);
       if (!e || e->kind != Entity::Net) continue;
@@ -6110,7 +6131,7 @@ class Analyzer {
     }
 
     bool hasFunction = false;
-    bool analogOnly = false, digital = false;   // analog blocks and no digital process
+    bool analogOnly = c_.language == Language::VerilogAMS, digital = false;   // no digital process
     for (uint32_t child : mv.children()) {
       NodeKind k = ast_.kind(unwrap(NodeId(child)));
       if (k == NodeKind::AnalogBlock) analogOnly = true;
@@ -6160,6 +6181,13 @@ class Analyzer {
             if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
+            if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {   // IEEE 1364-2005 12.3.3: a port is declared once
+              auto b = buses_.find(sym(tok).v);
+              if (m_.nets[b != buses_.end() && !b->second.nets.empty() ? b->second.nets[0] : e->index].dir != PortDir::None) {
+                c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(tok)).arg("port").arg(text(tok)).label("its direction is declared already");
+                continue;
+              }
+            }
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort && portDisc && !range && !buses_.count(sym(tok).v)) {
               HNet& hn = m_.nets[e->index];
               if (hn.kind != NetKind::Unknown)
@@ -6840,6 +6868,10 @@ void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
         for (const HGlobals::Decl& d : out.natures) cands.push_back(ctx.strings.str(d.name));
         std::string guess = Analyzer::closest(an.text(valueTok), cands);
         if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
+        continue;
+      }
+      if (const uint32_t first = what == TK::KwPotential ? potTok : flowTok) {   // LRM 3.6.2.1: a discipline binds one nature as each
+        ctx.diags.report(DiagId::SemaRedefinition, DiagSpan::token(valueTok)).arg(what == TK::KwPotential ? "potential nature" : "flow nature").arg(an.text(valueTok)).label("the discipline binds another already").secondary(DiagSpan::token(first), "bound here");
         continue;
       }
       (what == TK::KwPotential ? key.potential : key.flow) = nat->id;

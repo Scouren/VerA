@@ -3040,6 +3040,7 @@ struct Sim::VpiHost final : vpi::Host {
           if (ob.kind != ObjKind::Net) break;
           return (ob.hasRange || ob.width > 1) && !declWord(ob, TK::KwVectored);
         case vpiAutomatic: return ob.isAuto;
+        case vpiDomain: return vpiDiscrete;   // Verilog-AMS 11.6.8, 11.6.10
         case vpiConstantSelect: return 1;
         case vpiChargeStrength:
           if (ob.kind != ObjKind::Net || ob.net != NetType::Trireg) break;

@@ -85,6 +85,17 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   `===` were taken by position, not by declared index. Bits and parts of array words; run-time selects of vectors of any
   width; static libraries. A statement with an error that no diagnostic names is refused (it used to vanish).
 * **VPI.** **S** Applications were not loaded for a Verilog-AMS design without analog blocks.
+* **Clause 11, analog objects** (diagrams 11.6.1-11.6.10, 11.6.12, 11.6.20; `tests/vpi/analog_objects`): **S** a variable
+  had no value, a module no variables and parameters; branches only probed or declared, vectors of nets, ports and
+  branches, the nets of a child's own ports, contributions of quantities, param assigns and most properties were missing.
+  **S** A named branch and the unnamed one of the same nets were one object. Not modelled: scopes (named blocks, generate
+  blocks: their nets appear under the module by path; contributions in generate blocks are not listed).
+* **Clause 12, analog routines** (`tests/vpi/analog_routines`): **S** the small-signal flow of a branch whose flow is no
+  unknown read 0; vpi_get_real of the frequencies read 0; string arguments of an application's analog tasks and functions
+  were refused; the ac points of a mixed design were not shown to applications. In a mixed design (`tests/vpi/mixed_objects`)
+  **S** a variable that an analog block assigns read 0.
+* **S** A mixed module with a digital declaration right before `branch (...)` did not parse; `aliasparam` was refused in
+  one.
 * **Libraries** report domain errors and `x % 0` when built with `--domain-errors`.
 * **Keyword sets** VAMS-2.3 and VAMS-2.4 are their own (what changed is in Annex G); 2.4's printing also listed `assert`,
   which this LRM does not mention: it stays an identifier.
@@ -92,7 +103,7 @@ New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03
   with `--strict-lrm`; 35 fixtures of the suite rely on it, and 7.4 and Annex F say what the net is.
 * OSDI cannot carry: the last point, a retry at an event, small-signal sources, frequency
   responses other than a charge's, a digital half.
-* VPI (11, 12) got no new tests here, and the suite's VPI applications were not run.
+* The suite's VPI applications were not run.
 
 Decisions where the LRM leaves room: `limexp` is allowed under run-time conditions; a Z filter with
 a pole at z = 1 starts from 0; a table with a single isoline is held constant; surplus ordered

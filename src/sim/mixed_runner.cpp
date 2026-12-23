@@ -685,6 +685,7 @@ struct Mixed {
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
     // The observer (the VPI) sees the analysis from here to its end, as in the reference runner.
+    if (options.observer && !tb.frequencies.empty()) options.observer->frequencies(tb.frequencies.front(), tb.frequencies.back());
     if (options.observer) options.observer->begin(module, unknowns, analysis, times);
     struct EndObserver {
       RunObserver* o;

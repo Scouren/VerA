@@ -1079,7 +1079,7 @@ struct DigitalPart {
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d, vams_dev_layout* devOut,
-                            LLVMValueRef eventModel = nullptr) {
+                            LLVMValueRef eventModel = nullptr, LLVMValueRef* stateInitOut = nullptr) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -1327,8 +1327,10 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.opvars = numOpvars;
   counts.ac_dyn = numAcDyn;
   counts.ac_dyn_sites = numAcDynSites;
+  counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
+  if (stateInitOut) *stateInitOut = stateInit;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
   if (!contract) {
     contract = LLVMAddGlobal(x.mod, x.i8, "vams_dev_contract");   // runtime/vams_device.c (libvamsdev.a)
@@ -1469,13 +1471,20 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
         }
     }
     std::vector<LLVMValueRef> simparams;   // ABI 15
-    if (!images.empty())
+    if (am && (!images.empty() || a.needsEnv))
       for (const std::string& s : cfgSimparams(*am)) simparams.push_back(x.cstring(s));
     fields.push_back(x.ci32(static_cast<uint32_t>(images.size())));
     fields.push_back(x.ci32(static_cast<uint32_t>(simparams.size())));
     fields.push_back(images.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, images.data(), images.size()), ".gpu_images"));
     fields.push_back(why);
     fields.push_back(simparams.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.ptr, simparams.data(), simparams.size()), ".simparams"));
+  }
+  {   // ABI 16: the layout of cards and instances, all of uint32_t
+    std::array<uint32_t, sizeof(vams_dev_layout) / sizeof(uint32_t)> words;
+    std::memcpy(words.data(), &devLayout, sizeof devLayout);
+    std::vector<LLVMValueRef> e;
+    for (uint32_t w : words) e.push_back(x.ci32(w));
+    fields.push_back(x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), ".dev_layout"));
   }
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
@@ -1966,9 +1975,10 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
     vams_dev_layout devLayout{};
-    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout);
+    LLVMValueRef stateInit = nullptr;
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital, &devLayout, nullptr, &stateInit);
     if (osdi && in.analog) {
-      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout.card_size, devLayout.inst_size, analog.needsEnv, in.hir, descriptor);
+      auto model = emitOsdiModel(x, name, strings, *in.analog, nodeTable, devLayout, analog.needsEnv, in.hir, descriptor, stateInit);
       if (!model) return unsupported(model.error());
       osdiModels.push_back(std::move(*model));
     }

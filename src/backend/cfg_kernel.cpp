@@ -1236,8 +1236,9 @@ class CfgFn {
     strTy = LLVMStructTypeInContext(x.c, str.data(), 2, 0);
     // Domain errors (vams_sys_domain_error, when vams_env.domain_errors asks for them): in the
     // point form, and in the node form of a module that has the run-time library anyway (a
-    // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; OSDI does not).
-    const bool domainForm = !device_ && (point() || (!setup() && cfgNeedsEnv(m, x.opt.skipSysTasks)));
+    // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; an OSDI library has no such host, so
+    // its kernels are without the tests and the branches they are).
+    const bool domainForm = !device_ && (point() || (!setup() && x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks)));
     for (const ir::Inst& in : body.insts) {
       AOp op = static_cast<AOp>(in.op);
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && !std::ranges::contains(opSites_, in.c)) opSites_.push_back(in.c);
@@ -1324,7 +1325,13 @@ class CfgFn {
       }
       store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
       store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
-      if (usesCtx_) runtime("vams_ctx_begin", x.voidTy, {ctx, step});
+      // The context is begun by the first thing that uses it (useCtx): most evaluations have none.
+      // What an earlier one left in it is cleared here.
+      if (usesCtx_)
+        whenCtxUsed([&] {
+          runtime("vams_ctx_begin", x.voidTy, {ctx, step});
+          LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, ctx_used))), 4);
+        });
     }
     if (device_) {   // what the context forgets at vams_ctx_begin; that a $limit moved stays (vams_env.limited)
       store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(VAMS_STATUS_LIMITED), ""), effects_);
@@ -2409,6 +2416,17 @@ class CfgFn {
     std::vector<LLVMValueRef> v(args);
     return LLVMBuildCall2(b, fnTy, f, v.data(), static_cast<unsigned>(v.size()), "");
   }
+  // Before everything that reads or writes the context: vams_ctx_begin, once per pass (vams_env.ctx_used).
+  void useCtx() { runtime("vams_dev_ctx_use", x.voidTy, {env}); }
+  template <class F>
+  void whenCtxUsed(F&& then) {
+    LLVMBasicBlockRef used = block("ctx_used"), go = block("ctx_clean");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntNE, loadField(env, offsetof(vams_env, ctx_used), x.i32), x.ci32(0), ""), used, go);
+    LLVMPositionBuilderAtEnd(b, used);
+    then();
+    LLVMBuildBr(b, go);
+    LLVMPositionBuilderAtEnd(b, go);
+  }
   // Entry k of a table of NUL-terminated texts as a string ("" for a null table or entry).
   LLVMValueRef textOf(LLVMValueRef table, uint32_t k, std::string_view fallback = {}) {
     LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("text"), join = block("texted");
@@ -2711,6 +2729,7 @@ class CfgFn {
     LLVMValueRef partials = buffer(BufPartials, x.f64, std::max(n, 1u), "partials");
     for (uint32_t k = 0; k < n; ++k) storeAt(zero, partials, k);
     LLVMValueRef acc = opState(opAcc, in.c), nxt = opState(opNext, in.c);
+    useCtx();
     val_[i] = runtime("vams_dev_table", x.f64, {functionAddress("vams_op_table_model"), ctx, step, acc, nxt, a.tmpl, x.ci32(a.n), a.nums, a.strs, partials});
     chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
   }
@@ -2718,6 +2737,8 @@ class CfgFn {
   // A function with an effect or a string result, or one that asks the simulator.
   void callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
     Builtin bi = static_cast<Builtin>(in.a);
+    if (bi == Builtin::Simparam && simparam(i, cells)) return;
+    useCtx();
     if (bi == Builtin::ScanItem) {   // item k of the last scan, as the type of the variable it goes to
       LLVMValueRef k = LLVMBuildFPToUI(b, cells.empty() ? zero : value(i, cells[0]), x.i32, "");
       if (in.type == Type::String) val_[i] = runtime("vams_sys_scan_string", strTy, {ctx, k});
@@ -2730,6 +2751,49 @@ class CfgFn {
     val_[i] = runtime(fn.strFn ? "vams_dev_call_str" : "vams_dev_call", fn.strFn ? strTy : x.f64, {functionAddress(fn.symbol), ctx, a.tmpl, x.ci32(a.n), a.nums, a.strs});
   }
 
+  // $simparam of a constant name without a call: the step's iteration, or the caller's table of
+  // numbers (vams_env.simparam). False: vams_sys_simparam has to look the name up.
+  bool simparam(uint32_t i, const std::vector<uint32_t>& cells) {
+    const std::optional<std::string> name = cells.empty() ? std::nullopt : constantText(m, cells[0]);
+    if (!name) return false;
+    if (*name == "iteration") {
+      LLVMValueRef v = LLVMBuildLoad2(b, x.i32, bytes(step, offsetof(vams_step, iteration)), "");
+      LLVMSetAlignment(v, 4);
+      val_[i] = LLVMBuildSIToFP(b, v, x.f64, "");
+      return true;
+    }
+    const std::vector<std::string> names = cfgSimparams(m);
+    const uint64_t k = static_cast<uint64_t>(std::ranges::find(names, *name) - names.begin());
+    const ir::Inst* second = cells.size() > 1 ? &body.insts[cells[1]] : nullptr;
+    if (second && second->type == Type::Long) return false;
+    const bool fallback = second && second->a != kNone32 && second->type != Type::String && !(second->c != kNone32 && (second->c & argclass::kNull));
+    LLVMValueRef other = fallback ? value(i, cells[1]) : zero;
+    LLVMValueRef table = loadField(env, offsetof(vams_env, simparam), x.ptr);
+    LLVMBasicBlockRef read = block("simparam"), ask = block("simparam_ask"), join = block("simparam_known");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), ask, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef v = loadAt(table, k), absent = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, v, x.i64, ""), x.ci64(VAMS_SIMPARAM_ABSENT), "");
+    LLVMValueRef known = v;
+    LLVMBasicBlockRef readEnd = LLVMGetInsertBlock(b);
+    if (cells.size() > 1) {
+      known = select(absent, other, v);
+      LLVMBuildBr(b, join);
+    } else {
+      LLVMBuildCondBr(b, absent, ask, join);
+    }
+    LLVMPositionBuilderAtEnd(b, ask);
+    useCtx();   // a name the simulator does not have, and no default: a failure
+    ArgList a = argCells(i, cells);
+    LLVMValueRef asked = runtime("vams_dev_call", x.f64, {functionAddress(runtimeFn(Builtin::Simparam).symbol), ctx, a.tmpl, x.ci32(a.n), a.nums, a.strs});
+    LLVMBasicBlockRef askEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    val_[i] = LLVMBuildPhi(b, x.f64, "");
+    LLVMAddIncoming(val_[i], &known, &readEnd, 1);
+    LLVMAddIncoming(val_[i], &asked, &askEnd, 1);
+    return true;
+  }
+
   // A system task through the run-time library, as AmirMachine::sysTask calls it: a
   // $monitor's end-of-body check names its site in what's bits 16..31; a task of an analog
   // initial block goes through vams_sys_initial_task.
@@ -2739,6 +2803,7 @@ class CfgFn {
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
     ArgList a = argCells(kNone32, cells);
     uint32_t what = task.what;
+    useCtx();
     if (in.flags & ir::kMonitorEmit) what |= (static_cast<uint32_t>(&in - body.insts.data()) % 65535u + 1u) << 16;
     if (!(in.flags & ir::kMonitorEmit) && (in.flags & ir::kInitialTask)) {
       runtime("vams_dev_task_wrapped", x.voidTy,
@@ -3019,6 +3084,7 @@ class CfgFn {
     LLVMBasicBlockRef check = block("domain"), go = block("domain_ok");
     LLVMBuildCondBr(b, on, check, go);
     LLVMPositionBuilderAtEnd(b, check);
+    useCtx();
     runtime("vams_sys_domain_error", x.i32, {ctx, x.ci32(fn), a, y});
     LLVMBuildBr(b, go);
     LLVMPositionBuilderAtEnd(b, go);
@@ -3476,7 +3542,7 @@ class CfgFn {
       }
     if (M != 0) copy(next, 0, memory, 0, M);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
-    if (usesCtx_) runtime("vams_ctx_end", x.voidTy, {ctx});
+    if (usesCtx_) whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
     if (!D.probes.empty()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
       // relative, the derivatives exactly, as the interpreter decides it.
@@ -4130,6 +4196,28 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 }
 
 bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
+
+CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
+  CfgEnvUse use;
+  for (const ir::Inst& in : m.body.insts) {
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::SysTask && !skipSysTasks) use.ctx = true;
+    if (op != AOp::CallOp && op != AOp::CallN) continue;
+    const Builtin b = static_cast<Builtin>(in.a);
+    if (b == Builtin::Ddx || b == Builtin::Limit) continue;
+    if (op == AOp::CallOp) {
+      if (info(b).cls == BuiltinClass::Impure) use.ctx = true;
+      if (runtimeOp(b).fn || b == Builtin::TableModel) use.ops = true;
+      if (b == Builtin::TableModel) use.ctx = true;
+      use.step = true;
+    } else {
+      if (b == Builtin::Simparam || b == Builtin::SimparamStr) use.ctx = true;
+      if (b == Builtin::Analysis || b == Builtin::AnalogInitial || b == Builtin::AcStim || b == Builtin::KnownBits) use.step = true;
+    }
+  }
+  if (use.ctx || use.ops) use.step = true;
+  return use;
+}
 
 std::vector<std::string> cfgSimparams(const AmirModule& m) {
   std::vector<std::string> names;

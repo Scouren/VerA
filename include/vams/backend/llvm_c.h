@@ -225,6 +225,7 @@ LLVMValueRef LLVMGetCondition(LLVMValueRef Branch);
 LLVMValueRef LLVMGetCalledValue(LLVMValueRef Instr);
 LLVMTypeRef LLVMGetCalledFunctionType(LLVMValueRef C);
 unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
+void LLVMSetTailCall(LLVMValueRef CallInst, LLVMBool IsTailCall);
 LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
 unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);
 LLVMTypeRef LLVMGetElementType(LLVMTypeRef Ty);

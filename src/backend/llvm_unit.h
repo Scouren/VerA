@@ -18,6 +18,8 @@
 #include "vams/backend/llvm_c.h"
 #include "vams/sema/builtins.h"
 
+struct vams_dev_layout;   // runtime/vams_device.h
+
 namespace vams::be {
 
 void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
@@ -232,8 +234,8 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
-                                                    LLVMValueRef vamsModel);
+                                                    const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const HModule* hir,
+                                                    LLVMValueRef vamsModel, LLVMValueRef stateInit);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
@@ -270,6 +272,13 @@ struct PrefetchLoop {
 };
 void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at);
 std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
+// What the node kernels of a module use of vams_env besides the flags and arrays of numbers.
+struct CfgEnvUse {
+  bool ctx = false;    // the run-time library's context: tasks, $simparam, files, random numbers
+  bool step = false;   // where the evaluation is: the analysis, the first step, whether a point was accepted
+  bool ops = false;    // operators with a history: states to commit, breakpoints
+};
+CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);
 std::vector<std::string> cfgSimparams(const AmirModule& m);                          // the names $simparam reads, "iteration" aside
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.

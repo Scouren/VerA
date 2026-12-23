@@ -110,7 +110,11 @@ uint32_t vams_dev_batch(const vams_batch_kernel* k, uint64_t n, uint64_t stride,
       all |= s & VAMS_STATUS_UNSETTLED;
       if (s & VAMS_STATUS_LIMITED) e->limited = 1;
       if (k->flags & VAMS_GROUP_ENV) e->retry_at = NAN, e->breakpoint = INFINITY;
-      if ((k->flags & VAMS_GROUP_CTX) && e->ctx) vams_ctx_quiet(e->ctx, e->step, bound[l]);
+      if ((k->flags & VAMS_GROUP_CTX) && e->ctx && (e->ctx_used || bound[l] != INFINITY)) {
+        vams_ctx_begin(e->ctx, e->step);
+        vams_ctx_quiet(e->ctx, e->step, bound[l]);
+        e->ctx_used = bound[l] != INFINITY;
+      }
       take(e->lim_next, lim_next + l, L);
       if (L) take(e->lim_rhs, rhs + l, N), take(e->lim_rhs_q, rhs_q + l, N);
       take(e->noise, noise + l, 3ull * k->num_noise);

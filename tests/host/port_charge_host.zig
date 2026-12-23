@@ -1,6 +1,6 @@
-//! §9.19, §5.6.1.2 A charge under a factor `$port_connected` chooses: on a
-//! device whose port is connected and on one whose port is not, the charge
-//! is the factor times its operand at every point, and no path latch is kept.
+//! §9.19, §5.6.1.2 A charge under a factor `$port_connected` chooses: with
+//! the port connected and with it open, the charge is the factor times its
+//! operand at every point, and no path latch is kept.
 //! device tests/host/port_charge.va
 
 const std = @import("std");

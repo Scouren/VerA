@@ -8,6 +8,9 @@
 // trace). The tentative solution becomes final (printed, accepted, its A2D values
 // written into the digital half) when the next solve is at a later time, and at the end.
 #include <algorithm>
+#include <string_view>
+#include <set>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
@@ -315,16 +318,18 @@ struct Mixed {
 
   // ---- the coupling ---------------------------------------------------------------------------
   double inputValue(const MixedLinks::Link& l) {
-    if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane);
+    if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane, l.elem);
     if (l.plane == 3) return dig->readElement(l.sig, l.elem);   // an element of an array (src/mixed/run.cpp)
-    return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
+    return l.plane ? dig->readPlane(l.sig, l.plane, l.elem) : dig->read(l.sig);
   }
+  double outputValue(const MixedLinks::Link& l, std::span<const double> mem, bool accepted) { return l.text ? dig->textNumber(cells.text(l, accepted)) : mem[l.cell]; }
   void setInputs() {
     std::span<double> mem = cells.accepted();
     const bool anyFired = std::ranges::contains(fired, uint8_t(1));
     for (size_t k = 0; k < links.inputs.size(); ++k) {
       double v = links.inputs[k].atEvent && anyFired ? atEvent[k] : inputValue(links.inputs[k]);
-      if (links.inputs[k].cell < mem.size()) mem[links.inputs[k].cell] = v;
+      if (links.inputs[k].text) cells.setText(links.inputs[k], dig->textOf(v));
+      else if (links.inputs[k].cell < mem.size()) mem[links.inputs[k].cell] = v;
     }
     for (size_t k = 0; k < links.flags.size(); ++k)
       if (links.flags[k].cell < mem.size()) mem[links.flags[k].cell] = fired[k] ? 1.0 : 0.0;
@@ -495,9 +500,9 @@ struct Mixed {
     if (first) {   // 8.4.1: the analog initial blocks and the DC point come before the digital initial blocks
       std::span<const double> mem = cells.evaluated();
       for (size_t k = 0; k < links.outputs.size(); ++k)
-        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && mem[l.cell] != lastOutput[k]) {
-          lastOutput[k] = mem[l.cell];
-          dig->writeNow(l.sig, mem[l.cell], l.elem);
+        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < mem.size() && outputValue(l, mem, false) != lastOutput[k]) {
+          lastOutput[k] = outputValue(l, mem, false);
+          dig->writeNow(l.sig, lastOutput[k], l.elem);
         }
     }
     return true;
@@ -536,7 +541,7 @@ struct Mixed {
     for (size_t k = 0; k < links.outputs.size(); ++k) {
       const MixedLinks::Link& l = links.outputs[k];
       if (l.cell >= mem.size()) continue;
-      double v = mem[l.cell];
+      double v = outputValue(l, mem, true);
       if (v == lastOutput[k]) continue;
       lastOutput[k] = v;
       dig->write(l.sig, v, at, l.elem);
@@ -610,9 +615,9 @@ struct Mixed {
     }
     if (t == *acc)
       for (size_t k = 0; k < links.outputs.size(); ++k)
-        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && now[l.cell] != lastOutput[k]) {
-          lastOutput[k] = now[l.cell];
-          dig->writeNow(l.sig, now[l.cell], l.elem);
+        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && outputValue(l, now, false) != lastOutput[k]) {
+          lastOutput[k] = outputValue(l, now, false);
+          dig->writeNow(l.sig, lastOutput[k], l.elem);
         }
     return f < 1.0;
   }
@@ -822,6 +827,20 @@ int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const 
              std::string& err) {
   Mixed m(device, cells, links, tb, options, out, err);
   return m.run();
+}
+
+std::string compiledText(std::span<const double> cells, const MixedLinks::Link& l) {
+  if (l.cell >= cells.size() || l.length >= cells.size()) return {};
+  const auto* p = reinterpret_cast<const char*>(static_cast<uintptr_t>(std::bit_cast<uint64_t>(cells[l.cell])));
+  return p ? std::string(p, static_cast<size_t>(cells[l.length])) : std::string();
+}
+void setCompiledText(std::span<double> cells, const MixedLinks::Link& l, std::string_view text) {
+  static std::set<std::string, std::less<>> kept;   // the cells point into it: the texts live as long as the program
+  auto it = kept.find(text);
+  if (it == kept.end()) it = kept.emplace(text).first;
+  if (l.cell >= cells.size() || l.length >= cells.size()) return;
+  cells[l.cell] = std::bit_cast<double>(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(it->data())));
+  cells[l.length] = static_cast<double>(it->size());
 }
 
 }  // namespace vams

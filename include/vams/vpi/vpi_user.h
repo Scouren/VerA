@@ -113,6 +113,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiPortBit                   45
 #define vpiPrimTerm                  46
 #define vpiRealVar                   47
+#define vpiStringVar                616   /* a variable of type string (Verilog-AMS 3.3); the number is IEEE 1800's, the LRM gives none */
 #define vpiReg                       48
 #define vpiRegBit                    49
 #define vpiRelease                   50

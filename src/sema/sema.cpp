@@ -924,13 +924,14 @@ class Analyzer {
   // `return` are keywords of Verilog-A/AMS (spelled without `$`): no declaration takes them.
   bool reservedName(Symbol s, uint32_t tok) {
     if (c_.language == Language::Verilog || c_.ts.kind(tok) != TK::Identifier) return false;
-    if (!c_.values.name(s, c_.strings).reserved) return false;
+    const bool reserved = c_.values.name(s, c_.strings).reserved;
     std::string_view t = c_.strings.str(s);
+    if (!reserved && (c_.ts.marks.empty() || t != "net_resolution")) return false;
     if (std::string_view written = text(tok); !written.empty() && written[0] == '\\') return false;   // an escaped identifier is no keyword
     int keywordSet = 1;   // in a `begin_keywords region of an IEEE 1364 set the Verilog-AMS words are names (LRM 10.6)
     for (const TokenStream::Mark& mk : c_.ts.marks)
       if (mk.kind == TokenStream::Mark::KeywordSet && mk.token <= tok) keywordSet = mk.a;
-    if (!keywordSet) return false;
+    if (!inKeywordSet(t, reserved, keywordSet)) return false;
     c_.diags.report(DiagId::SemaReservedName, DiagSpan::token(tok)).arg(t).label("a reserved word");
     return true;
   }
@@ -2344,21 +2345,50 @@ class Analyzer {
     return fold(add(HOp::Bitcast, Type::Real, toLong(e, 64).v, 0, n));
   }
 
+  HExprId selectWidth(NodeId n) {   // never a silent error: the statement around it would vanish
+    c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("the width of a part-select").label("a select of a discrete value has a constant width (IEEE 1364-2005 5.2.1)");
+    return errorExpr(n);
+  }
   // `$mx$bit(low, count, value, xz, ...)` of a mixed design (src/mixed/split.cpp): `count` bits of
   // a discrete vector from the offset `low`, whose cells hold 31 bits each (a single one 32). A
   // bit outside the vector is x.
   HExprId mixedBits(NodeId n, Ctx& c) {
     ScratchVec<HExprId> a;
+    uint32_t arrays[2] = {kNone32, kNone32};   // `$mx$bit(low, count, d$mxod, d$mxobd)`: the cells of a range that depends on parameters are two arrays
     for (uint32_t id : ast_.list(n)) {
+      if (const Entity* v = a.size() >= 2 && ast_.kind(NodeId(id)) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(NodeId(id)))) : nullptr;
+          v && v->kind == Entity::Var && m_.vars[v->index].isArray && a.size() < 4) {
+        m_.vars[v->index].read = true;
+        arrays[a.size() - 2] = v->index;
+        a.push_back(intImm(0, n));
+        continue;
+      }
       a.push_back(toInt(expr(NodeId(id), c)));
       if (isError(a.back())) return errorExpr(n);
     }
     ConstValue count;
-    if (a.size() < 4 || !constValue(a[1], count)) return errorExpr(n);
+    if (a.size() < 4 || !constValue(a[1], count)) return selectWidth(n);
+    if (count.i < 1 || count.i > 31) {
+      c_.diags.report(DiagId::MixedRule, span(n)).arg("the analog context reads a discrete bit grouping of " + std::to_string(count.i) + " bits: 1 to 31 are legal (LRM 7.3.1, Table 7-1)");
+      return errorExpr(n);
+    }
     auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
     auto imm = [&](int32_t v) { return intImm(v, n); };
     HExprId value, xz;
-    if (a.size() == 4) {
+    if (arrays[0] != kNone32 && arrays[1] != kNone32) {
+      const int32_t bits = 31 * static_cast<int32_t>(m_.vars[arrays[0]].count);
+      for (int32_t k = 0; k < count.i; ++k) {
+        HExprId at = k ? op(HOp::Add, a[0], imm(k)) : a[0];
+        HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, at, imm(0)), op(HOp::CmpLt, at, imm(bits)));
+        HExprId safe = select(in, at, imm(0), Type::Integer, n), offset = op(HOp::Mod, safe, imm(31));
+        const uint32_t cell = op(HOp::Div, op(HOp::Sub, safe, offset), imm(31)).v;
+        HExprId bit = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[0], cell, n), offset, 1), imm(0), Type::Integer, n);
+        HExprId un = select(in, selectBits(n, add(HOp::VarIndex, Type::Integer, arrays[1], cell, n), offset, 1), imm(1), Type::Integer, n);
+        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        xz = k ? op(HOp::BitOr, xz, un) : un;
+      }
+      value = ofWidth(value, static_cast<uint32_t>(count.i));
+    } else if (a.size() == 4) {
       const uint32_t width = static_cast<uint32_t>(count.i);
       HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, a[0], imm(0)), op(HOp::CmpLe, a[0], imm(static_cast<int32_t>(32 - width))));
       value = selectBits(n, a[2], a[0], width);
@@ -2377,6 +2407,70 @@ class Analyzer {
       }
       value = ofWidth(value, static_cast<uint32_t>(count.i));
     }
+    const uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(2);
+    m_.extra.push_back(value.v);
+    m_.extra.push_back(xz.v);
+    return add(HOp::Call, Type::Integer, static_cast<uint32_t>(Builtin::KnownBits), x, n);
+  }
+  // `$mx$word(count, value, xz, ..., index...[, low])`: a word of a discrete array (split.cpp,
+  // rewriteWord), or `count` of its bits from the offset `low`; the cells are arrays with the
+  // dimensions of the discrete one, each pair 31 bits of the word (a single pair 32). An index
+  // outside the array reads x.
+  HExprId mixedWord(NodeId n, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    ScratchVec<uint32_t> cells;
+    size_t at = 1;
+    for (; at < args.size() && ast_.kind(NodeId(args[at])) == NodeKind::Ident; ++at) {
+      const Entity* v = scope_.find(sym(ast_.mainToken(NodeId(args[at]))));
+      if (!v || v->kind != Entity::Var || !m_.vars[v->index].isArray) break;   // an index
+      m_.vars[v->index].read = true;
+      cells.push_back(v->index);
+    }
+    ConstValue count;
+    const HExprId width = toInt(expr(NodeId(args[0]), c));
+    if (cells.size() < 2 || !constValue(width, count)) return selectWidth(n);
+    const HVar& first = m_.vars[cells[0]];
+    const std::vector<HDim> dims = first.dims;
+    const bool descending = first.descending;
+    const int64_t left = first.left;
+    const uint32_t size = first.count;
+    ScratchVec<HExprId> idx;
+    for (size_t k = 0; k < dims.size() && at < args.size(); ++k, ++at) {
+      idx.push_back(toInt(expr(NodeId(args[at]), c)));
+      if (isError(idx.back())) return errorExpr(n);
+    }
+    if (idx.size() != dims.size()) return selectWidth(n);
+    auto op = [&](HOp o, HExprId x, HExprId y) { return add(o, Type::Integer, x.v, y.v, n); };
+    auto imm = [&](int64_t v) { return intImm(static_cast<int32_t>(v), n); };
+    const HExprId index = dims.size() == 1 ? idx[0] : flatIndex(dims, idx, n);
+    const int64_t low1 = dims.size() == 1 && descending ? left - (static_cast<int64_t>(size) - 1) : dims.size() == 1 ? left : 0, high1 = low1 + static_cast<int64_t>(size) - 1;
+    const HExprId inside = op(HOp::LogAnd, op(HOp::CmpGe, index, imm(low1)), op(HOp::CmpLe, index, imm(high1)));
+    const HExprId safe = select(inside, index, imm(low1), Type::Integer, n);
+    auto word = [&](uint32_t var) { return add(HOp::VarIndex, Type::Integer, var, safe.v, n); };
+    HExprId value, xz;
+    if (count.i == 0) {
+      value = word(cells[0]);
+      xz = word(cells[1]);
+    } else {
+      if (at >= args.size()) return selectWidth(n);
+      const HExprId from = toInt(expr(NodeId(args[at]), c));
+      if (isError(from)) return errorExpr(n);
+      const int32_t per = cells.size() == 2 ? 32 : 31;
+      for (int32_t k = 0; k < count.i; ++k) {
+        HExprId bitAt = k ? op(HOp::Add, from, imm(k)) : from, bit = imm(0), un = imm(1);
+        for (size_t j = 0; j + 1 < cells.size(); j += 2) {
+          const int32_t low = static_cast<int32_t>(j / 2) * per;
+          HExprId in = op(HOp::LogAnd, op(HOp::CmpGe, bitAt, imm(low)), op(HOp::CmpLt, bitAt, imm(low + per))), offset = op(HOp::Sub, bitAt, imm(low));
+          bit = select(in, selectBits(n, word(cells[j]), offset, 1), bit, Type::Integer, n);
+          un = select(in, selectBits(n, word(cells[j + 1]), offset, 1), un, Type::Integer, n);
+        }
+        value = k ? op(HOp::BitOr, value, op(HOp::Mul, bit, imm(int32_t(1) << k))) : bit;
+        xz = k ? op(HOp::BitOr, xz, un) : un;
+      }
+      value = ofWidth(value, static_cast<uint32_t>(count.i));
+    }
+    xz = select(inside, xz, imm(1), Type::Integer, n);
     const uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(2);
     m_.extra.push_back(value.v);
@@ -2407,6 +2501,7 @@ class Analyzer {
     if (system && c.mode == Ctx::Analog)   // VPI hook: Verilog-AMS 12.32
       if (auto u = vpi::findAnalogSystf(name)) return userSystf(n, *u, c, false);
     if (system && name == "$mx$bit") return mixedBits(n, c);
+    if (system && name == "$mx$word") return mixedWord(n, c);
     if (system && c.mode != Ctx::Digital && (name == "$realtobits" || name == "$bitstoreal")) return bitsCall(n, name == "$realtobits", c);
     const TokenValues::NameInfo known = escaped(tok) ? TokenValues::NameInfo{} : c_.values.name(sym(tok), c_.strings);
     uint32_t b = known.builtin == TokenValues::NameInfo::kNoBuiltin ? kNone32 : known.builtin;
@@ -6354,6 +6449,14 @@ class Analyzer {
     insertSeedInits();
     checkIndirect();
     if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
+    // An erroneous statement is left out of the program: without a diagnostic it would vanish.
+    if (!c_.diags.hasErrors())
+      for (uint32_t k = 0; k < m_.stmts.size(); ++k)
+        if (m_.stmts.at<HModule::SKind>(k) == HStmtKind::Error && ast_.kind(NodeId(m_.stmts.at<HModule::SNode>(k))) != NodeKind::ContinuousAssign) {   // (one stands for a digital assignment until it is bound)
+          const NodeId bad(m_.stmts.at<HModule::SNode>(k));
+          c_.diags.report(DiagId::Unimplemented, span(bad)).arg("this construct (`" + std::string(info(ast_.kind(bad)).dumpName) + "`)");
+          break;
+        }
     // End-of-module checks. Attribute instances start with a `(*` token: without one in
     // the token stream there is nothing to check, and the walk over the module is skipped.
     if (c_.values.attributes) checkAttributes(node);

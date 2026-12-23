@@ -67,21 +67,29 @@ Silently wrong results are marked **S**.
 * **SPICE.** Independent sources take part in AC; the interface-only primitives (`diode`, `bjt`,
   `mosfet`, `jfet`, `mesfet`) conduct nothing: **S** before, now a warning (VA1304).
 
-## Open
+## Second pass (branch conf-ams2)
 
-Required or useful, not done:
+New programs: `tests/lrm/E_spice.vams` and `E_spice_devices.vams` (Annex E), `03_strings.vams` (3.2, 3.3), additions to
+`06`, `07`, `10`. The device equations are checked against a second statement of them,
+`tests/lrm/inputs/spice_ref.py`: DC currents, charges and terminal admittances, both polarities, two temperatures.
 
-* A string variable assigned in one context and read in the other: refused (VA1402).
-* A run-time select reaches 124 bits of a vector whose range depends on a parameter; beyond them
-  the run ends with an x-value error. A whole vector over 31 bits cannot be compared with `===`
-  in an analog block (LRM 7.3.2 limits groupings to 31 bits).
-* A contribution to an implicit net without a discipline is accepted (LRM 5.6.1 forbids it): the
-  suite's fixture `undeclared_interconnect_port_binding.va` requires it.
-* Library devices without the run-time library do not report a function outside its domain or
-  `x % 0`; a host may turn the report on for the others (`VAMS_HOST_DOMAIN_ERRORS`).
-* `--emit=lib` (static) of a mixed design is refused (VA0902); executables and shared libraries work.
-* The keyword sets `VAMS-2.3` and `VAMS-2.4` are treated as the 2023 set.
-* The SPICE semiconductor primitives have no behaviour (the LRM leaves it to the implementation).
+* **SPICE (Annex E).** `diode`, `bjt` (Gummel-Poon), `mosfet` (Shichman-Hodges with charge-conserving gate charges), `jfet`,
+  `mesfet` (Statz) and `tline` have behaviour. Cards K, T, B, `.PARAM`, `VALUE=`, AC, PWL and SFFM are read; what is not
+  read is reported. **S** A SIN card gave a cosine, PWL and AC of a source card were dropped, a PULSE without a width had
+  none. Without IC a capacitor is open and an inductor a short at the operating point (they were a short and an open).
+* **Solver.** **S** Flow sources that read each other's flow settled on a wrong value. **S** Equations that contradict each
+  other (two different potential sources in parallel, a flow into a net with no path) counted as solved.
+* **Strings.** **S** A `string` in a digital process was one bit. The type now works there, is shared between the contexts
+  in both directions, and arrays of variables take their initialiser in a digital context too.
+* **Mixed signal.** **S** x and z in words of a discrete array read as 0. **S** Bits of a vector inside a larger operand of
+  `===` were taken by position, not by declared index. Bits and parts of array words; run-time selects of vectors of any
+  width; static libraries. A statement with an error that no diagnostic names is refused (it used to vanish).
+* **VPI.** **S** Applications were not loaded for a Verilog-AMS design without analog blocks.
+* **Libraries** report domain errors and `x % 0` when built with `--domain-errors`.
+* **Keyword sets** VAMS-2.3 and VAMS-2.4 are their own (what changed is in Annex G); 2.4's printing also listed `assert`,
+  which this LRM does not mention: it stays an identifier.
+* **5.6.1** A contribution to a net that only discipline resolution gives a discipline is warned about (VA0639), an error
+  with `--strict-lrm`; 35 fixtures of the suite rely on it, and 7.4 and Annex F say what the net is.
 * OSDI cannot carry: the last point, a retry at an event, small-signal sources, frequency
   responses other than a charge's, a digital half.
 * VPI (11, 12) got no new tests here, and the suite's VPI applications were not run.

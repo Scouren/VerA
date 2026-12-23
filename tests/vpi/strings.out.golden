@@ -1,0 +1,5 @@
+change 1: one
+change 2: three
+change 3: put
+strings: 9 checks, 0 failed
+s=put a=,elem

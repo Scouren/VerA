@@ -100,6 +100,7 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
   }
   l.obj = ent.id;
   l.isReal = o.kind == ObjKind::Real;
+  l.isString = o.kind == ObjKind::Var && o.var == VarType::String;
   l.width = o.kind == ObjKind::Event ? 32 : o.width;
   size_t dims = o.dims.size(), nIdx = comps.size() - used;
   if (dims != 0) {
@@ -128,8 +129,8 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     lvals.push_back(l);
     return static_cast<uint32_t>(lvals.size() - 1);
   }
-  if (l.isReal || !hasRange || rest > 1 || (rest == 1 && rangeNode)) {
-    err(DiagId::DigBadSelect, node).arg(nameText).arg(l.isReal ? "a real has no bits to select (IEEE 1364-2005 4.8.1)" : !hasRange ? "it is a scalar, which has no bit-select or part-select (IEEE 1364-2005 5.2.1)" : "too many indices");
+  if (l.isReal || l.isString || !hasRange || rest > 1 || (rest == 1 && rangeNode)) {
+    err(DiagId::DigBadSelect, node).arg(nameText).arg(l.isString ? "a string has no bits to select (Verilog-AMS 3.3)" : l.isReal ? "a real has no bits to select (IEEE 1364-2005 4.8.1)" : !hasRange ? "it is a scalar, which has no bit-select or part-select (IEEE 1364-2005 5.2.1)" : "too many indices");
     return bad();
   }
   if (rest == 1) {

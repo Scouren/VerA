@@ -49,6 +49,7 @@ echo "== compiled programs and libraries against the interpreter (vamsc-test --e
 "$dir/vamsc-test" --exe-vs-run --root .
 # The programs of tests/lrm/ (each checks itself) through the same routes.
 for route in exe lib osdi; do "$dir/vamsc-test" --cases $route --root .; done
+"$dir/vamsc-test" --cases static --filter lrm/03_strings --root .   # archives, of mixed designs too
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
 # Yosys is the real judge of an RTLIL file; without it, a second reader checks the

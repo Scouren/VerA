@@ -36,6 +36,7 @@ inline constexpr ir::Dialect kAmirDialect{"AMIR", kAmirOps, static_cast<uint8_t>
 struct AmirModule {
   Symbol name;
   uint64_t stableId = 0;
+  bool domainErrors = false;                 // compiled code reports operands outside a domain (codegen option --domain-errors)
   ir::Body body;
   std::vector<double> consts;                // K operands index this table
   std::vector<Symbol> nets;                  // N operands (same indices as HModule::nets)

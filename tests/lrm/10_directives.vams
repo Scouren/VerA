@@ -156,3 +156,47 @@ module m(p); inout p; electrical p; branch (p) b; analog begin V(b) <+ 1; `C("a"
 `begin_keywords "1364-2005"
 module m(p); inout p; electrical p; real tan; analog begin tan=1; `C("s",sin(0.5)-sin(0.5)+tan,1,0) end endmodule
 `end_keywords
+
+//= kw23 ok -x verilog-a
+// 10.6 and Tables G.6, G.7: the words 2.4 and 2023 added are identifiers in the 2.3 set.
+//! solve
+//! print none
+`begin_keywords "VAMS-2.3"
+module m(p); inout p; electrical p; real absdelta, noise_table_log, return, break, continue; analog function real ln1p; input x; real x; ln1p = 7*x; endfunction
+analog begin V(p)<+0; absdelta = 1; noise_table_log = 2; return = 3; break = 4; continue = 5; `C("sum",absdelta+noise_table_log+return+break+continue,15,0) `C("own",ln1p(1),7,0) end endmodule
+`end_keywords
+
+//= kw24 ok -x verilog-a
+//! solve
+//! print none
+`begin_keywords "VAMS-2.4"
+module m(p); inout p; electrical p; real return, expm1; analog begin V(p)<+0; return = 3; expm1 = 4; `C("sum",return+expm1,7,0) end endmodule
+`end_keywords
+module n(p); inout p; electrical p; integer i; analog begin i = 0; while (1) begin i = i + 1; if (i == 3) break; end V(p) <+ i; `C("break",i,3,0) end endmodule
+
+//= kw_nested ok -x verilog-a
+//! solve
+//! print none
+`begin_keywords "VAMS-2023"
+`begin_keywords "VAMS-2.3"
+module a(p); inout p; electrical p; real absdelta; analog I(p)<+0; endmodule
+`end_keywords
+module m(p); inout p; electrical p; integer i; real net_resolution; analog begin V(p)<+0; net_resolution = 1; i = 0; while (1) begin i = i + 1; if (i == 3) break; end `C("i",i+net_resolution,4,0) end endmodule
+`end_keywords
+
+//= rej_kw24_absdelta reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.4"
+module m(p); inout p; electrical p; real absdelta; endmodule
+//= rej_kw23_netres reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.3"
+module m(p); inout p; electrical p, net_resolution; endmodule
+//= rej_kw24_sin reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.4"
+module m(sin); inout sin; electrical sin; endmodule
+//= rej_kw2023_return reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2023"
+module m(p); inout p; electrical p; real return; endmodule
+//= std24 ok -x verilog-a --std=VAMS-2.4
+//! solve
+//! print none
+module m(p); inout p; electrical p; real continue; analog begin V(p)<+0; continue = 1; `C("c",continue,1,0) end endmodule

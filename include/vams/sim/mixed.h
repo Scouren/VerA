@@ -31,6 +31,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "vams/sim/device.h"
@@ -55,12 +56,15 @@ class DigitalHalf {
   // Handles are indices the caller gave in MixedLinks.
   virtual double read(uint32_t sig) = 0;                      // the value as a double (Table 7-1)
   // A plane of the four-state value (bits 0..31): 1 = a (1 or x), 2 = b (x or z).
-  virtual double readPlane(uint32_t sig, int plane) { return plane == 1 ? read(sig) : 0.0; }
+  virtual double readPlane(uint32_t sig, int plane, uint32_t elem = 0) { return plane == 1 ? readElement(sig, elem) : 0.0; }
   // The bits [first:last] (declared indices, first the most significant) as an unsigned value.
   // `plane` as in readPlane; 0: the value.
-  virtual double readSelect(uint32_t sig, int64_t first, int64_t last, int plane = 0) { (void)first, (void)last; return plane ? readPlane(sig, plane) : read(sig); }
+  virtual double readSelect(uint32_t sig, int64_t first, int64_t last, int plane = 0, uint32_t elem = 0) { (void)first, (void)last; return plane ? readPlane(sig, plane, elem) : readElement(sig, elem); }
   // Element `elem` (from the left bound) of an array, as read() reads a whole object.
   virtual double readElement(uint32_t sig, uint32_t elem) { return elem == 0 ? read(sig) : 0.0; }
+  // A variable of type string (LRM 3.3) is read and written as a number: textOf its characters.
+  virtual std::string textOf(double v) const { return (void)v, std::string(); }
+  virtual double textNumber(std::string_view text) { return (void)text, 0.0; }
   virtual void write(uint32_t sig, double v, uint64_t at, uint32_t elem = 0) = 0; // assign at time `at` (>= now()), as an event
   virtual void writeNow(uint32_t sig, double v, uint32_t elem = 0) = 0;           // assign at once, waking what waits on it
   virtual void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) = 0;         // a named event at time `at` (>= now())
@@ -80,14 +84,6 @@ class DigitalHalf {
   virtual void closeFile(int64_t fd) { (void)fd; }
 };
 
-// The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
-class AnalogCells {
- public:
-  virtual ~AnalogCells() = default;
-  virtual std::span<double> accepted() = 0;           // what the next evaluation starts from
-  virtual std::span<const double> evaluated() = 0;    // what the last evaluation left
-};
-
 struct MixedLinks {
   struct Link {
     uint32_t cell = 0;   // analog memory cell
@@ -98,11 +94,26 @@ struct MixedLinks {
     int8_t offsets = 0;            // in the plan only: first and last are offsets from the right bound of a range declared downward (1) or upward (-1)
     bool sameTime = false;   // Event: also delivered from a solution again at the same time (absdelta's enable, LRM 5.10.3.4)
     uint32_t elem = 0;       // Event: the element of a named event array, counted from the left bound
+    bool text = false;       // a string variable (LRM 3.3): its cell is the analog half's own form of one, its value the digital half's number
+    uint32_t length = 0;     // ... in compiled code: the cell with the string's length
     bool atEvent = false;    // Input: read by the statement of an explicit D2A event: the value after region 1 of the event's cycle (LRM 8.5.3.6)
   };
   std::vector<Link> inputs, flags, outputs, probes, events;
   std::vector<uint32_t> latched;   // cells the statements of explicit D2A events assign
 };
+
+// The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
+class AnalogCells {
+ public:
+  virtual ~AnalogCells() = default;
+  virtual std::span<double> accepted() = 0;           // what the next evaluation starts from
+  virtual std::span<const double> evaluated() = 0;    // what the last evaluation left
+  virtual std::string text(const MixedLinks::Link& l, bool accepted) = 0;     // the string of a `text` link's cell
+  virtual void setText(const MixedLinks::Link& l, std::string_view text) = 0; // ... for the next evaluation
+};
+// Cells of compiled code: the bits of a pointer, and the length in a cell of its own.
+std::string compiledText(std::span<const double> cells, const MixedLinks::Link& l);
+void setCompiledText(std::span<double> cells, const MixedLinks::Link& l, std::string_view text);
 
 struct MixedOptions : RunOptions {
   // A fresh digital half for each analysis (a sweep point is an analysis of its own).

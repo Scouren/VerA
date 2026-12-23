@@ -4115,6 +4115,9 @@ test "codegen: a ddt under a factor the card fixes keeps no path latch, one that
         .{ .declare = "k = sign > 0.0 ? c : 2.0 * c;", .factor = "1.0 / k", .latched = false },
         .{ .declare = "k = $mfactor;", .factor = "k", .latched = false },
         .{ .declare = "k = sign; if (!$param_given(sign)) k = 1.0;", .factor = "k", .latched = false },
+        .{ .declare = "k = c; if ($port_connected(n)) k = 2.0 * c;", .factor = "k", .latched = false },
+        // A branch of the card's before the factor's own, as BSIM-IMG and BSIM-CMG write it.
+        .{ .declare = "if ($port_connected(n)) $strobe(\"n\"); if (sign > 0.0) k = 1.0; else k = -1.0;", .factor = "k", .latched = false },
         // What moves with the voltage, in value or through a branch.
         .{ .factor = "V(p, n)", .latched = true },
         .{ .declare = "k = c * (1.0 + V(p, n));", .factor = "k", .latched = true },

@@ -57,11 +57,14 @@ const static_calls = std.StaticStringMap(void).initComptime(.{
 });
 
 /// The calls the card and the instance fix: §9.18's system parameters, §9.19
-/// whether a parameter was given, and the array read. `analysis()` differs between the analyses of a run, and a
-/// host may move `$temperature` and `$vt` between them.
+/// whether a parameter was given and whether a port was connected (the
+/// netlist says, and nothing changes it during a run), and the array read.
+/// `analysis()` differs between the analyses of a run, and a host may move
+/// `$temperature` and `$vt` between them.
 const card_calls = std.StaticStringMap(void).initComptime(.{
-    .{"$mfactor"}, .{"$xposition"}, .{"$yposition"}, .{"$angle"},   .{"$hflip"},
-    .{"$vflip"},   .{"$idx"},       .{"$idx$int"},   .{"$idx$str"}, .{"$param_given"},
+    .{"$mfactor"},        .{"$xposition"}, .{"$yposition"}, .{"$angle"},   .{"$hflip"},
+    .{"$vflip"},          .{"$idx"},       .{"$idx$int"},   .{"$idx$str"}, .{"$param_given"},
+    .{"$port_connected"},
 });
 
 /// What a value may depend on: whatever holds still for one simulation, or

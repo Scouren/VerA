@@ -1,287 +1,127 @@
 # Yosys RTLIL output (`--emit=rtlil`)
 
-    vamsc design.v --emit=rtlil              # RTLIL text on standard output
-    vamsc design.v --emit=rtlil -o design.il # ... or in a file
-    yosys -p "read_rtlil design.il; hierarchy -check -auto-top; proc; opt_clean; check -assert; stat"
+    vamsc design.v --emit=rtlil [--top=m] [-o design.il]
+    yosys -p "read_rtlil design.il; hierarchy -check; synth; stat"
 
-For a digital-only design this is the hand-off to synthesis: one RTLIL module per
-source module, in the form Yosys's own Verilog front end produces before its `proc`
-pass (wires, cells, and one `process` per `always`). It does not go through LLVM. The
-emitter is `src/backend/rtlil.cpp`; it reads DMIR for the processes and HIR for what
-DMIR does not carry (instances, and the analog content that makes a module unsuitable).
+The digital output for synthesis: one RTLIL module per module and distinct parameter set, from the
+design as `vamsc --run` elaborates it (`src/elab`, `src/run`: every compile-time check of the simulator
+holds here too). Several source files, `-y`, `-v`, `--libmap`, `--std=1364-2005` work as for `--run`.
+All of it is written, or nothing is and the exit status is 1.
 
-**Not verified here: that Yosys accepts the text.** Yosys is not installed on the
-machine this was written on. Where the format facts come from:
+| where | what |
+|---|---|
+| `src/rtlil/design.cpp` | the modules and their names, `DesignGen::run`, the driver's entry `emitRtlil` |
+| `src/rtlil/module.cpp` | items, ports, gates, instances; nets and their drivers (`resolve`, `netRun`); clocks, enables, asynchronous controls (`finishClocked`) |
+| `src/rtlil/expr.cpp` | bound expressions, indices, assignment targets, memory addresses |
+| `src/rtlil/stmt.cpp` | statements: branches, `case`, loops, `disable`, calls, initial blocks, `$readmem` |
+| `src/rtlil/udp.cpp` | user-defined primitives |
+| `src/rtlil/net.*` | signals as chunks, hash-consed cells, folding, cofactors, values with holes |
+| `src/rtlil/write.cpp` | what is live, and the text |
+| `tools/rtlil_model.py` | a second reader: strict parser, rules of the cells, two- and four-state evaluator |
+| `tools/rtlil_check.py`, `tools/rtlil_gen.py` | co-simulation beside `vamsc --run`; random designs |
+| `tools/rtlil_yosys.py` (`.sh`) | Yosys: synthesis, and a proof against `read_verilog` of the same source |
 
-* seen in VerA's recorded outputs (`tests/rtlil/*.expected.il`, which VerA's own tests
-  run through Yosys): the layout of `autoidx`, `module`, `wire` with its options,
-  `cell` / `parameter` / `connect`, `process` / `assign` / `switch` / `case` / `sync` /
-  `update` / `end`, constants, selects and concatenations, the parameters of the unary,
-  binary and `$mux` cells, a second `sync` edge for an asynchronous reset, `sync always`;
-* from the author's knowledge of Yosys, not checked against anything here: that a case
-  applies assigns before switches, that `proc_arst` wants the reset `if` to be the only
-  switch at the top of the process, that `proc_dlatch` finds latches from feedback, the
-  `top` attribute, `#` comments, `attribute \init` (VerA's emitter writes it, its
-  recorded outputs do not contain one), the exact semantics of each cell, and that a
-  wire must be declared before it is used.
+## Finished cells, not processes
 
-What is checked here is listed under [Tests](#tests-and-what-they-establish).
+RTLIL can hold an `always` as a `process`, which Yosys' pass `proc` turns into cells. The emitter writes the
+cells. A process says what it means only through what `proc` finds in it: which switch is the asynchronous
+reset, which feedback is a latch, in which order the assigns of a case apply. `$dff`, `$adff`, `$dlatch`,
+`$mux` and `$pmux` have a definition each. They can be checked one by one, they need no `disable`, loop or
+blocking assignment in RTLIL, and they are what `read_verilog; proc` ends in.
 
-## What is written for each construct
+A process is executed on signals instead of values. After `if` or `case` a variable is a multiplexer of what
+the ways left in it; bits that no way changed pass by the multiplexer. An exit (`disable`, a loop condition that
+is a signal) records the state and the condition, and the states are joined where the block ends. Loops run while
+their condition is constant (4 million times) or guarded by a signal (4096 times). Functions and tasks run in
+place. At the end `Net::parts` looks for paths that end in the register itself:
+
+* without a clock: such bits are latches, the others wires;
+* with a clock: the condition of the other paths is the enable (`$dffe`), so one register splits where its bits have
+  different enables.
+
+The clock is the edge whose signal neither the first `if`s nor any value depends on (IEEE 1364.1). For every
+other edge the value is computed again with that signal active and not active (`Net::cofactor`): what remains
+is the asynchronous value and the synchronous one, however the `if`s are written.
+
+## What is written
 
 | Verilog | RTLIL |
 |---|---|
-| file | `# Generated by vamsc --emit=rtlil`, `autoidx 1`, then every module in source order |
-| module | `module \name` ... `end`; the one module nobody instantiates gets `attribute \top 1` in front (none when there are several such modules) |
-| port | `wire width 1 input\|output\|inout <n> \name`, n = its position in the module header, from 1 |
-| `wire`, `reg` | `wire width 1 \name` |
-| integer constant | `<w>'<bits>`, most significant digit first |
-| `~ -` | `$not`, `$neg` |
-| `!` | `$logic_not` |
-| `+ - *`, `& \| ^` | `$add $sub $mul`, `$and $or $xor` |
-| `/ %` | `$div`, `$mod` (truncating, as in Verilog), followed by a `$mux` that yields 0 when the divisor is 0, unless the divisor is a non-zero constant |
-| `< <= > >= == !=` | `$lt $le $gt $ge $eq $ne` |
-| `&& \|\|` | `$logic_and`, `$logic_or` |
-| `c ? a : b` | `$mux` (A = `b`, B = `a`, S = `c`); a condition wider than one bit first goes through `$reduce_bool` |
-| `assign w = e;` | the cells of `e`, then `connect \w <signal>` |
-| `always @(posedge c or negedge r ...)` | one `process $proc$<index>`: the body as a case tree, then one `sync posedge\|negedge <signal>` per distinct edge, each with `update \s <temporary>` for every signal `s` the process assigns. An asynchronous reset needs nothing more: it is the second edge, and the `if` on the reset is in the body |
-| `always @*`, `always @(a or b)` | the same, ending in `sync always`. A list of plain signals is treated as `@*`, as synthesis tools do and as the compiled model does |
-| `if (c) ... else ...` | `switch <c>` / `case 1'1` / ... / `case` (only when the `else` arm does something) / `end` |
-| `=`, `<=` | no statement of their own: see [Processes](#processes-are-single-assignment) |
-| incomplete assignment in a combinational process | nothing special: the temporary takes the value from before the `if`, which is the signal itself. That feedback under `sync always` is what Yosys's `proc_dlatch` turns into a latch |
-| `initial` | evaluated by the compiler; each signal it assigns gets `attribute \init 1'<v>` on the line before its wire |
-| module instance | `cell \child \instance` with `connect \port \net` per port, by name |
-| parameter | nothing. Digital code cannot read parameters yet (the lowering reports VA0902), so an override on an instance cannot change a module, and every module is written once |
+| module | `\m`; with parameter values given: `$paramod\m\W=s32'...`, above 60 characters `$paramod$<sha1>\m`, as Yosys names them, with `hdlname`. Instances that differ only below (a `defparam`, a configuration) get `$1`, `$2` |
+| the only top module | `attribute \top 1` |
+| net, variable | `wire` with `width`, `offset`, `upto`, `signed`, direction and port number; `\blk.x` in a named block, `\a[3]` per element of an array kept as registers |
+| attribute | on the module, wire, memory, instance, register it is attached to; `src` on everything |
+| operators | the cell of the same name, sized by 5.4 and 5.5; operands lose bits that only extend them; `===` is `$eqx`; multiplication, division, modulus by a power of two and constant shifts are wires; `**` with an exponent of at most 8 bits is multiplications (Yosys cannot map `$pow`) |
+| variable select | `$shiftx`: x, that is any value, outside the vector |
+| target with a variable index | one comparison per position, or a shifted mask where positions overlap |
+| `case` | `$eq` per item, `$pmux` where the items exclude each other or `parallel_case` says so, else `$mux` in order; a case that covers every value, or `full_case`, leaves no latch |
+| clocked process | `$dff`, `$dffe`; `$adff(e)` for a constant asynchronous value, `$aldff(e)` for a signal, `$dffsr(e)` for two controls with different values; polarities as written |
+| no clock, incomplete | `$dlatch`, warning VA1603 |
+| array | `memory` with `$memrd` (asynchronous, `memory_dff` merges registers), `$memwr` with `PRIORITY` in the order of the statements, `$meminit` from initial blocks and `$readmem`. Registers instead: written without a clock or by an asynchronous reset, read after `=` in one process, only constant indices, attribute `mem2reg` |
+| initial value | attribute `init` on registers and latches; a variable nothing else assigns is a constant |
+| `z` in a driver | `$tribuf`, one per net and module |
+| several drivers | `wand`/`wor`: `$and`/`$or`; `tri0`/`tri1`, pull gates and other strengths: a multiplexer that ends in the weaker driver |
+| gates, `nmos`, `pmos`, `cmos` | logic, tristate buffers |
+| primitive | `$lut`; a latch or a flip-flop with set and reset, told from the table |
+| `(* blackbox *)` | ports and parameters, attribute `blackbox`; instances carry `parameter`s |
+| no definition | a cell of that name, positional connections `$1`, `$2`; warning VA1604 |
 
-Unary and binary cells carry `A_SIGNED`, `A_WIDTH` (`B_SIGNED`, `B_WIDTH`) and
-`Y_WIDTH`; `$mux` carries `WIDTH`. The emitter never relies on a cell extending an
-operand: for arithmetic and bitwise cells A, B and Y have the same width, for
-comparisons A and B have, and extensions are written out as concatenations
-(`{ 1'0 \a }`, or copies of the top bit for a signed value). `A_SIGNED` and `B_SIGNED`
-are always equal; they are 1 only on comparisons and divisions of values that can be
-negative.
+Refused with VA1600, which names the construct: delays, events and waits inside a process, `fork`, `force`,
+procedural `assign`, event triggers, real numbers, system functions that compute, a loop without a known end,
+two clocks or both edges, edges mixed with signals, registers that hold z, several processes for one
+variable, drivers that conflict, hierarchical references into another module, bidirectional switches, `trireg`,
+an analog block. Ignored with VA1601, once per module and kind: delays of assignments and gates, `specify`,
+tasks that print, dump or end a run. Warned of with VA1602, because simulation and netlist can differ: an
+incomplete event list, a process that reads nothing, comparisons with x or z, a function's variable read
+before its call assigns it, `=` in one clocked process read in another, asynchronous loads and set-and-reset
+pairs. As for any warning: `-Wno-synth-ignored`, `-Werror=synth-mismatch`, `synth-latch`, `synth-blackbox`.
 
-Names: source identifiers are `\name`. Generated cells are `$vamsc$c<N>` and the wire
-each drives is `$vamsc$w<N>` (N counts per module). Process temporaries are
-`$<k>\<signal>` (k counts per signal, outer `if` before inner, earlier statement before
-later), the way Yosys names the temporaries of its own front end. All `wire` lines come
-first (signals, cell outputs, temporaries), then cells and `connect`s in source order,
-then instances, then processes; a wire is always declared before it is used, which the
-RTLIL reader requires.
+## What "equal" means
 
-Identical cells (same type, parameters and inputs) are written once per module,
-wherever they are used.
+Where the simulation has 0 or 1 the netlist has the same. Where it has x the netlist may have anything:
+`x` in the text is "any value". So a design whose control flow depends on x (an `if` on a register that was never
+reset) can behave otherwise. `===` and `!==` compare as `==` and `!=`; with an x or z digit on one side they are
+constant (warned of). `casez` and `casex` ignore the digits they ignore in the standard.
 
-## Widths
+## Checked
 
-DMIR computes on 32-bit two's-complement integers, and a write to a signal keeps bit 0.
-Writing every operation 32 bits wide would be correct and unreadable, so each value gets
+Runs of 22 and 23 December 2026; Yosys 0.72 (WebAssembly build). "Simulated": the netlist, evaluated by
+`tools/rtlil_model.py`, beside `vamsc --run` on random inputs, every signal with a name on both sides after every step.
 
-* a **range**: the narrowest signed or unsigned width that holds every value it can
-  take (`rangeOf`; a signal is 1 bit unsigned, `a + b` 2 bits unsigned, `a - b` 2 bits
-  signed, `~a` 2 bits signed because it is -1 or -2, a comparison 1 bit), and
-* a **demand**: how many low bits its users look at. A write demands 1 bit. An
-  operation whose low bits depend only on the low bits of its operands (`+ - * ~ & | ^`,
-  unary `-`, the data inputs of `?:`) passes its own demand on; everything else
-  (comparisons, `! && ||`, `/ %`, conditions) demands the whole range.
-
-A value is emitted with min(range, demand) bits. So `q <= ~q` is one 1-bit `$not`, and
-`assign carry = (a + b + c) > 1` is a 2-bit and a 3-bit `$add` and a 3-bit `$gt`.
-
-## Processes are single-assignment
-
-In RTLIL a `case` holds its `assign`s and its `switch`es as two separate lists and
-applies the assigns first, whatever their order in the text, and the right side of an
-`assign` names a wire, not a value at a moment in time. Copying statements
-in source order is therefore wrong as soon as an assignment follows an `if` that
-assigns the same signal, or a read follows a blocking write. The emitter instead keeps,
-for every signal the process writes, what a read sees *now* and what the signal becomes
-*later* (when the process ends), and:
-
-* `s = e` sets *now* to the signal of `e`: later reads in the process get that signal.
-  No statement is written.
-* `s <= e` sets *later*; reads are unaffected.
-* `if`: each arm is translated starting from the state before the `if`. For every
-  signal an arm changed, a fresh temporary is assigned in that arm (`assign $k\s
-  <value>`); if only one arm changed it, the enclosing case assigns the value from
-  before the `if` as the default; after the `if`, the temporary is the signal's state.
-* at the end, each written signal is updated from its final state (through one more
-  temporary if that state is not already one of its own).
-* a signal written both ways: its *later* starts from a temporary holding its last
-  blocking value, so on a path without `<=` it keeps what `=` gave it.
-
-Every temporary is assigned in exactly one place (one case, or the arms of one switch
-plus a default in the enclosing case), so the text means the same in any order, and
-the printer puts assigns before switches anyway. Example (`tests/rtlil/sync_reset.v`):
-
-    always @(posedge clk) begin          process $proc$1
-      if (rst)                             switch \rst
-        q <= 0;                              case 1'1
-      else if (en)                             assign $0\q 1'0
-        q <= ~q;                             case
-    end                                        assign $1\q \q
-                                               assign $0\q $1\q
-                                               switch \en
-                                                 case 1'1
-                                                   assign $1\q $vamsc$w2
-                                               end
-                                           end
-                                           sync posedge \clk
-                                             update \q $0\q
-                                         end
-
-## What is refused
-
-Either the whole design is written or nothing is (no text on standard output, no file,
-exit status 1). No diagnostic code was added; the two existing ones are used:
-
-| Refused | Code and message |
+| what | result |
 |---|---|
-| a module with an `analog` block | VA0903 `RTLIL cannot express the analog block of module 'm'` |
-| a net with an analog discipline | VA0903 `RTLIL cannot express net 'n' of module 'm': it has an analog discipline` |
-| a named branch | VA0903 `RTLIL cannot express branch 'b' of module 'm'` |
-| a Verilog-A input (no digital part at all) | VA0903 `RTLIL cannot express a Verilog-A input: it has no digital part` |
-| an `initial` that reads a signal it has not itself assigned with `=` before (an input, a register of another block, a value assigned with `<=`) | VA0903 `RTLIL cannot express an 'initial' block whose values are not constants`, at the read |
-| a signal with more than one driver (`assign`, `always`, instance output) | VA0903 `RTLIL cannot express signal 's' of module 'm': it has N drivers`, with both drivers labelled |
-| a module that drives its own input port | VA0903 `RTLIL cannot express a module that drives its own input 's'` |
-| an event list mixing edges and plain signals (`@(posedge clk or en)`) | VA0902 `RTLIL output for an event list that mixes edges with plain signals is not implemented yet` |
-| a phi, a loop, or control flow that is not nested `if`/`else` in DMIR | VA0902; the lowering produces none of these today, the checks are there for when it does |
+| `tests/rtlil/`, 23 designs and 3 refusals | goldens; simulated (but two that are not meant to be: black boxes, ignored constructs) |
+| the same through Yosys | all 22 without unknown modules pass `hierarchy -check; proc; check -assert; synth; check -assert`; 11 proven equal to `read_verilog`; the others use what it does not read, `$pow`, or a construct listed below |
+| random designs, 1,000 (seeds 20000 to 20999) | 999 agree; in one the simulation compares an x (`0 ** -1`) with `!==`: the generator no longer writes that |
+| random designs through Yosys, 100 (seeds 100 to 139, 5000 to 5059) | all synthesise; 96 equal (3 of them in a bounded check of 12 steps), 4 undecided: out of time |
+| RV32I system (`tests/bench/rtl`) | simulated for 12,000 steps running its program; its core, ALU, decoder, register file, UART and timer proven equal; as a whole Yosys synthesises it with 16 words of memory and runs out of memory in the proof |
+| `digital_sources.cpp` (5 kinds), `tools/digital_rtl.py mix` (3 seeds of 24 blocks, about 4,000 cells) | simulated |
+| suite, Verilog fixtures | 591 of those the front end accepts are test benches with delays and are refused; of the modules inside them and the rest 146 simulated without a difference, 10 differ for a known reason: 9 registers that a timing check writes, and a latch made of gates, a loop the evaluator refuses. 218 more are written but end at time 0 or name no signal: checked as text only |
+| 50,000 lines, 28,701 cells, 8.6 MB of text | 0.21 s of processor time for the whole run (-O1 build), of which two thirds of the instructions are the emitter's |
 
-A module mixing analog and digital is refused as a whole, and so is a purely digital
-module in the same file: a design is handed over complete or not at all. Everything the
-front end itself rejects (vectors, `case`, loops, delays, parameters in digital code,
-...) never reaches the emitter.
+Where Yosys' `read_verilog` and the standard differ (the netlist follows the standard; `--run` agrees):
 
-`vamsc --explain VA0903` still describes the LLVM back end only; a paragraph for these
-refusals belongs in `docs/diag/VA0903.md`.
+* `v[i -: n] = x` (and `+:` with a negative index) that begins below the vector: IEEE 1364-2005 5.2.1 writes the bits
+  that are inside, Yosys none (`tests/rtlil/targets.v`);
+* an expression on an input port is not widened to the port: 12.3.9.1 makes the connection an assignment, so
+  `.b(3'd7 << 1)` on a 5-bit port is 14, in Yosys 6.
 
-Written, but worth knowing:
-
-* An `always` that assigns nothing produces no process.
-* `@(posedge clk or negedge clk)` is written as two sync rules. RTLIL can say that;
-  Yosys's `proc` will not make a flip-flop of it.
-* An `inout` port driven inside the module is written as an ordinary driver. There is
-  no tri-state in the front end.
-* A register without an `initial` value has no `init` attribute. The compiled model
-  starts it at 0; hardware does not promise that.
-* Logic made dead by a later assignment (`if (a) q <= b; q <= d;`) is still written;
-  `opt_clean` removes it.
-
-## Meaning: the compiled model's, not yet IEEE 1364's
-
-The emitter translates DMIR, so the RTLIL means what `--emit=exe` means, including where
-the front end is not yet conformant. Three consequences a user of the output must know:
-
-1. **Expressions are evaluated on 32-bit signed integers**, not with Verilog's sizing
-   rules. For one-bit signals this differs from IEEE 1364 where a self-determined
-   operand is wider than one bit in vamsc and one bit in Verilog: `if (~a)` is always
-   taken (`~a` is -1 or -2), `if (a + b)` is taken for a = b = 1 (2, not 0), and
-   `a - b < 0` is true for a = 0, b = 1 (Verilog compares unsigned). `!a`, `a == b`,
-   `a & b`, `q <= ~q` and everything that ends in a one-bit write of a bitwise or
-   arithmetic result agree with Verilog. This is a front-end limit (sema and DMIR have
-   no widths yet); when DMIR carries widths, `rangeOf` is where they enter.
-2. **Division by zero yields 0** (Verilog: x). The `$mux` after each `$div`/`$mod`
-   keeps the netlist equal to the compiled model; it is a legal choice for x.
-3. **A blocking assignment in a clocked process is seen by that process only.** Another
-   clocked process reading the same register on the same edge gets the old value in
-   the netlist (it is a flip-flop output); in the compiled model it depends on the
-   order of the processes. Such code is a race in Verilog as well.
-
-## Where this differs from VerA's emitter
-
-The shape follows VerA (research report, section 6): `autoidx 1`, wires first, cells
-for expressions, `connect` for `assign`, one `process` per `always` with `sync` rules,
-`init` attributes, instance cells, temporaries named `$<n>\<signal>`. Differences:
-
-* VerA uses one temporary per signal per process and writes `assign`s where the
-  statements are. That is ambiguous when an assignment follows an `if` on the same
-  signal and when a blocking value is read before a later write. vamsc uses one
-  temporary per `if` (above), as Yosys's own front end does.
-* vamsc evaluates `initial` blocks (constant conditions, reads of earlier blocking
-  assignments); VerA accepts only plain constant assignments.
-* vamsc adds the `top` attribute and shares identical cells.
-* Names are `$vamsc$...`, counted per module (VerA: `$vera$...`, one counter per file).
-* VerA covers far more of Verilog (vectors, `case`, gates, parameters, ...); vamsc covers
-  what its digital front end accepts today.
-
-## Where to change what
-
-* A new DMIR op: `ruleOf` (its shape and cell type) and `constantValue` in
-  `src/backend/rtlil.cpp`; both switches are exhaustive, so the build stops until the
-  op is there. A tighter range than "any 32 bits" goes in `rangeOf`. The evaluator's
-  cell semantics are in `Sim.cell` in `tools/rtlil_check.py`, the cell's parameters and
-  ports in `check`.
-* Widths on signals (vectors): `Wire::width` and `Module::build` (declaration),
-  `rangeOf` for `ReadSig`, the two `fetch(in.b, 1)` in `instruction` (a write), and the
-  `init` attribute. Sigspecs already handle slices and concatenations.
-* `case`: a `Switch` with several compare values; `region` is where a multi-way branch
-  would be recognised, and `Module::print(const Case&, ...)` prints `case 1'1` today.
-* Another kind of driver or another refusal: `Module::checkContent`,
-  `Module::checkDrivers`.
-* Source locations in the output (`attribute \src "file:line"`): the emitter would need
-  the `SourceManager`; nothing else stands in the way.
-* A new test: a `.v` in `tests/rtlil/` with `//@ args: --emit=rtlil` (and `//@ exit: 1`
-  for a refusal), a `// cosim:` line with a stimulus, `./check.sh --bless`, then check
-  the golden by hand.
-
-## Tests and what they establish
-
-| Check | Where | Establishes |
-|---|---|---|
-| golden outputs | `tests/rtlil/*.v`, `<name>.out.golden` (the runner's name for standard output; 11 accepted designs, 5 refusals with exit status 1) | the exact text for: flip-flop with enable, synchronous reset, asynchronous reset (active low and active high), combinational chain, mux from `if`/`else` and `?:`, implied latch, `initial`, blocking against non-blocking (and both on one signal), statement order, arithmetic widths and signed cells, three levels of hierarchy; the rendered diagnostics of each refusal, and that a refusal writes nothing |
-| unit tests | `unittests/test_rtlil.cpp` (12 tests) | single constructs, cell sharing, the `top` attribute, a 600-deep `else if` chain, all-or-nothing through the command with `-o`, each refusal's code and message |
-| structure | `tools/rtlil_check.py`, run by `check.sh` over every golden | a second reader, written from the format's rules: syntax; names unique; wires declared before use; selects in range; port numbers 1..n; every cell a known type with exactly its parameters and ports, widths matching, `A_SIGNED == B_SIGNED`; instance cells against the child module; equal widths on every `connect`, `assign`, `update`, `case`; assigns before switches; sync rules of a known kind on an existing one-bit signal; one driver per bit; single assignment |
-| co-simulation | the same script, `--suite` | each accepted golden is evaluated by a small RTLIL interpreter and compared, signal by signal and step by step, with the compiled model (`--emit=exe`) on the stimulus in its `// cosim:` line and on 8 random sequences of 48 steps. The hierarchical design is compared, port by port, with the compiled model of the same design written flat (`tests/rtlil/inputs/registered_adder_flat.v`), because the compiled model does not evaluate instances |
-| random designs | the same script, `--fuzz 60` in `check.sh` | 60 generated modules (random expressions over every operator, nested `if`/`else`, blocking, non-blocking and mixed assignment, latches, asynchronous resets, `initial` values): emitted, structurally checked, and co-simulated on 2 random sequences of 64 steps each. A further 3,000 seeds (61 to 3060) were run once with the final emitter while this was written, and all agreed; `tools/rtlil_check.py --fuzz N --seed S --vamsc build/vamsc` repeats or extends that |
-
-Every golden was also read by hand against its source; each test's header comment says
-what the output must contain.
-
-What co-simulation is and is not. It compares two things derived from the same DMIR by
-different code: LLVM IR generation (`DigitalFn`) and the RTLIL emitter, the latter read
-back by an interpreter that implements the cell and process semantics of Yosys as the
-author knows them (the case tree with assigns before switches, first matching case,
-temporaries undefined on paths that do not assign them). It therefore catches errors in the emitter's own
-logic: width reduction, sign handling, the single-assignment construction, blocking
-substitution, edge rules, `init` values, port binding of instances. Goldens corrupted
-by hand (an `assign` pointing at the wrong signal, two instance ports swapped, the
-wrong clock edge, an inverted `case`, a wrong `$mux` select) were each caught. It does
-**not** catch an error both sides
-inherit from the front end, and it does not show that Yosys reads the file or
-synthesises it the same way; the interpreter is this project's reading of the format.
-
-The interpreter is two-state and zero-delay. Values RTLIL leaves undefined are filled
-with 0 in one run and 1 in another and the two traces must agree, which shows that no
-undefined value (an unassigned temporary, a division by zero) reaches a signal.
-Combinational processes are updated in dependency order, as the compiled model orders
-them, so a latch never captures a value its enable selects only while inputs are still
-rippling; real glitches are not modelled. Registers start at their `init` value or 0.
-
-The random designs found two bugs while this was written, both in the interpreter (it
-latched stale temporaries, and it updated latches before their enable had settled) and
-none in the emitter.
-
-Not co-simulated: designs with races (see
-[Meaning](#meaning-the-compiled-models-not-yet-ieee-1364s)); the random designs are
-generated without them. Instances are evaluated by stepping a child interpreter with
-the values on its input ports, which is right for combinational children and for
-children clocked directly from a port, and is not a model of glitches on a derived
-clock.
-
-Suggested row for the suite table in `tests/README.md`:
-
-    | `rtlil/` | the Yosys RTLIL output (`--emit=rtlil`) and its refusals | golden; then `tools/rtlil_check.py` reads every golden back, checks its structure and co-simulates it with the compiled model |
+It does not read `disable`, user-defined primitives, ANSI ports of some net types, `$finish` outside an initial
+block, or port expressions; those are compared with the simulation only.
 
 ## Limits
 
-* Yosys acceptance is unverified (above). The first thing to do on a machine with Yosys
-  is the lint line at the top of this file over `tests/rtlil/*.out.golden`, then
-  VerA's equivalence recipe (`equiv_make`, `equiv_simple`, `equiv_induct`) against
-  Yosys's own `read_verilog` of the same sources. Because of point 1 under
-  [Meaning](#meaning-the-compiled-models-not-yet-ieee-1364s), `tests/rtlil/arith.v` is
-  expected to differ from `read_verilog` there (`inv`, `lt`) until the front end sizes
-  expressions.
-* Coverage is the digital front end's: one-bit two-state signals, `if`/`else`, no
-  vectors, `case`, loops, functions, gates or delays.
-* No `\src` attributes, no module parameters, no tri-state, no memories.
-* One RTLIL module per source module; `--top` does not select a subset.
+* Hierarchical references into other modules, arrays of instances of unknown modules, `(* whitebox *)`.
+* `// synopsys full_case` and the like in comments are not read; the attributes are.
+* A memory written in one process and read by another at the same edge with `=` is a race that is not warned of.
+* A combinational loop in the source is written as it stands; `check` in Yosys finds it.
+
+## The old digital IR (DMIR)
+
+RTLIL no longer uses it, and `--cycle-model`, which existed to check RTLIL, is gone. DMIR itself stays: a
+Verilog-AMS module whose digital processes do not touch its analog block is not split, and in a contract library
+(`--emit=shared`) its digital half is DMIR's two-state model (`digital_init`, `digital_eval`, `digital_eval_batch`,
+`signal_names` of `vams_model.h`; `unittests/test_backend.cpp` pins them). To retire it: give such a module the
+event-driven model (`vams_digital`) that split designs and Verilog have, then remove `src/lower/lower_dmir.cpp`,
+`src/ir/dmir.*`, `DigitalFn` in `src/backend/llvm_codegen.cpp`, `run_digital` in `runtime/vams_main.c`, the query
+`module_dmir`, and those fields (a new ABI).

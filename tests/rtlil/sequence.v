@@ -6,7 +6,7 @@
 //   q   an `if`, then an unconditional assignment:      q = d (the `if` is dead)
 //   r   two `if`s in a row, the second wins:            r = b ? d : (a ? c : r)
 //   s   nested `if`s, no `else` on the outer one:       s = a ? (b ? c : d) : s
-// cosim: a=1 b=1 c=1 : clk=1 : clk=0 b=0 d=1 : clk=1 : clk=0 a=0 c=0 : clk=1 : clk=0 b=1 d=0 : clk=1
+// cosim: clean
 module sequence(clk, a, b, c, d, p, q, r, s);
   input clk, a, b, c, d;
   output p, q, r, s;

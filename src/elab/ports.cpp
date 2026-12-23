@@ -160,6 +160,7 @@ void Elaborator::declareImplicitNets() {
         break;
     }
   }
+  for (auto [scope, node] : alsoImplicit) implicitNetsIn(scope, node);
 }
 
 // Pairs every port of a module instance with its connection: by name or by position.

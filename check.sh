@@ -57,11 +57,15 @@ if command -v python3 > /dev/null 2>&1; then
 fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
-# Yosys is the real judge of an RTLIL file; without it, a second reader checks the
-# structure of every golden output and co-simulates it, and 60 random designs, with
-# the compiled digital model.
+# A second reader checks the structure of every golden output and simulates it, and 60 random
+# designs, beside `vamsc --run`. Where Yosys is installed (YOSYS=... names it) it has the
+# last word: synthesis, and a proof that our netlist is the one its own front end reads.
 if command -v python3 > /dev/null 2>&1; then
   python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
+  python3 -I tools/rtlil_check.py --vamsc "$dir/vamsc" --cosim --steps 1500 tests/bench/rtl/rv32_soc.v
+  if command -v "${YOSYS:-yosys}" > /dev/null 2>&1; then
+    python3 -I tools/rtlil_yosys.py --yosys "${YOSYS:-yosys}" --suite tests/rtlil --vamsc "$dir/vamsc"
+  fi
 else
   echo "skipped: no python3"
 fi

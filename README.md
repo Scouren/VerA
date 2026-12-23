@@ -85,7 +85,7 @@ What a source can be, and what happens to it:
 | Input | `--run` | `--emit=exe` | libraries |
 |---|---|---|---|
 | Verilog-A, one module or a hierarchy (instances, generate, paramsets, `//! spice` netlists) | the hierarchy is flattened into one module per top-level instance, lowered to AMIR, interpreted by `AmirMachine` under vamssim's runner: operating points, sweeps, Newton's method, transient grids with event location, ac analysis | a program over the compiled *point form* (`eval_point`) under the same runner | contract library and OSDI library from the *node form* (`eval_nodes`) |
-| Verilog (IEEE 1364-2005, all of it) | elaborated (`src/elab`), bound into the instruction tables of the digital kernel (`src/run/digital_*`), simulated by `dig::Kernel` (`src/dig`): four-state, event-driven, clause 11 scheduling, specify, SDF, VCD, VPI | a program: the same kernel and tables, the process bodies as machine code | a contract-library model of the design (`vams_digital`: event-driven, plus a two-state SIMD batch); no OSDI; RTLIL for a small two-state subset |
+| Verilog (IEEE 1364-2005, all of it) | elaborated (`src/elab`), bound into the instruction tables of the digital kernel (`src/run/digital_*`), simulated by `dig::Kernel` (`src/dig`): four-state, event-driven, clause 11 scheduling, specify, SDF, VCD, VPI | a program: the same kernel and tables, the process bodies as machine code | a contract-library model of the design (`vams_digital`: event-driven, plus a two-state SIMD batch); no OSDI; RTLIL for the synthesizable part |
 | Verilog-AMS with digital behaviour | split into an analog and a digital program (`src/mixed`), connect modules inserted, both halves run side by side by vamssim's mixed-signal runner | the same runner over the compiled analog device and the compiled digital half | contract library (both halves); no OSDI (an OSDI device is analog only) |
 
 ## One driver, three languages
@@ -156,7 +156,7 @@ LRM in all three languages; the digital-only constructs carry `lang::Digital` in
    │                                    planned kernels (llvm_codegen.cpp): one block, SIMD batch, autodiff
    │                                    CFG kernels (cfg_kernel.cpp): every AMIR op, loops, run-time calls
    │                                    OSDI tables (osdi.cpp); compiled digital bodies (digital_codegen.cpp)
-   │                                    --emit=rtlil: DMIR → Yosys text (rtlil.cpp), no LLVM
+   │                                    --emit=rtlil: src/elab → Yosys text (src/rtlil/), no LLVM
    ▼ link           src/backend/      executable, static or shared library, OSDI library, with the
                                       run-time archives (runtime/, src/sim/, src/dig/)
 ```
@@ -294,6 +294,7 @@ src/mixed/            the mixed-signal split, connect rules and connect-module i
 src/sema/ src/lower/  the analog pipeline: HIR, AMIR (and DMIR)
 src/ir/               AMIR and DMIR, the passes, code-generation preparation (codegen_prep.cpp),
                       the reference interpreter AmirMachine (amir_eval.cpp)
+src/rtlil/            RTLIL for Yosys, from the elaborated design
 src/run/              run.cpp (`--run` of an analog or mixed design), amir_device.cpp, and the digital
                       simulator's front half: digital_*.cpp (binding, specify, libraries, VPI host)
 src/dig/              the digital kernel (library vamsdig): one for --run and compiled programs
@@ -870,13 +871,11 @@ test that drives both kernel forms next to the interpreter (`kernelVsMachine`).
 
 ### A DMIR instruction
 
-DMIR is the two-state digital IR of the analog pipeline's lowering, used today by
-`--cycle-model` and `--emit=rtlil` only (the digital simulator and compiled Verilog do not
-use it). A row in `defs/dmir_ops.def`; LLVM IR in `DigitalFn::process`
-(`src/backend/llvm_codegen.cpp`, `EXTEND(dmir-op)`); its RTLIL in `ruleOf` and
-`constantValue` (`src/backend/rtlil.cpp`), with the cell's semantics for the checker in
-`Sim.cell` and `check` (`tools/rtlil_check.py`). Tests: `tests/dmir/`, a design in
-`tests/rtlil/`.
+DMIR is the old two-state digital IR. One thing still uses it: the digital half of a
+Verilog-AMS module whose digital processes do not touch its analog block, in contract
+libraries (`digital_init`, `digital_eval`, `digital_eval_batch`). A row in
+`defs/dmir_ops.def`; LLVM IR in `DigitalFn::process` (`src/backend/llvm_codegen.cpp`,
+`EXTEND(dmir-op)`). Tests: `tests/dmir/`. `docs/notes/rtlil.md` has the steps that retire it.
 
 ### An optimisation pass
 
@@ -998,12 +997,11 @@ time per entry ([Machine code](#machine-code-llvm) has the ABI).
     `docs/notes/backend-p4.md` list the ones a library depends on.
   * Tests: `//@ check: osdi` (see `tests/README.md`), `tests/host/osdi_host.c`, and the
     `osdi:` lines of `--exe-vs-run`.
-* **RTLIL** (`--emit=rtlil`): `src/backend/rtlil.cpp`, from DMIR (the processes) and HIR
-  (instances, and the analog content that makes a module unsuitable).
-  * Widths on signals (vectors): `Wire::width` and `Module::build`, `rangeOf` for
-    `ReadSig`, the `init` attribute. (The front end of this path has no vectors yet.)
-  * Another kind of driver or another refusal: `Module::checkContent`,
-    `Module::checkDrivers`.
+* **RTLIL** (`--emit=rtlil`): `src/rtlil/`, from the elaborated design: `design.cpp` (modules and
+  parameter sets), `module.cpp` (ports, wires, instances), `expr.cpp` (operators to cells),
+  `stmt.cpp` (processes to multiplexers, flip-flops, latches and memories), `udp.cpp`, `net.cpp`,
+  `write.cpp` (the text). A new cell also needs its meaning in `tools/rtlil_model.py`, which
+  the checker and the co-simulation use. Tests: `tests/rtlil/`, `tools/rtlil_gen.py` (random designs).
   * Tests: a `.v` in `tests/rtlil/` with `//@ args: --emit=rtlil` (and `//@ exit: 1` for
     a refusal) and a `// cosim:` line with a stimulus; then `./check.sh --bless` and
     check the golden by hand. `docs/notes/rtlil.md` says what is written for each construct.
@@ -1096,7 +1094,7 @@ Four outputs come out of the back end, and one transcript out of the reference:
 | Executable | `--emit=exe` | analog: CFG point form + `libvamstb.a` (the runner); Verilog: compiled bodies + the kernel image + `libvamsdig.a`; mixed: both | `vamsc --run`, byte for byte (`--exe-vs-run`, `run.py --compare-via`) | a simulator |
 | Contract library | `--emit=shared`, `--emit=lib` | node form (planned or CFG kernels) + `vams_model` descriptors + `libvamsdev.a` | the interpreter (`check: backend`), a C host (`vamsc-contract-host`), `--run` through `./model --device=lib:` | any program outside this tree |
 | OSDI 0.4 library | `--emit=osdi` | node form + `runtime/vams_osdi.c` over the contract | a C host (`vamsc-osdi-host`, `check: osdi`), `--run` through `./model --device=osdi:` | ngspice or any other simulator; a real `osdi_0_4.h` |
-| RTLIL text | `--emit=rtlil` | DMIR and HIR, no LLVM | the two-state cycle model (`--cycle-model`), through `tools/rtlil_check.py` | Yosys |
+| RTLIL text | `--emit=rtlil` | the elaborated design (`src/elab`), no LLVM | `--run` (co-simulation, `tools/rtlil_check.py`) and Yosys 0.72 (synthesis, equivalence) | Yosys |
 
 **No simulator or synthesis tool has run any of them.** ngspice, Yosys, Verilator, Icarus
 Verilog and OpenVAF are not installed where vamsc is developed (none is on `PATH`). What
@@ -1154,9 +1152,7 @@ What exists.
   `--branch-form`), `--raw`, `--list`.
 * **A Verilog design** builds a program that prints what `vamsc --run` prints: the kernel
   image and machine code for every body ([the digital kernel](#the-digital-kernel-srcdig-shared-by---run-and-compiled-programs)),
-  `+plusargs` as for `--run`. `--cycle-model` builds the old two-state cycle model of DMIR
-  instead (inputs per step on the command line; what `tools/rtlil_check.py` co-simulates
-  RTLIL against).
+  `+plusargs` as for `--run`.
 * **A split Verilog-AMS design** builds a program that runs vamssim's mixed-signal runner
   over the compiled analog device and the compiled digital half.
 
@@ -1257,29 +1253,23 @@ What does not exist, plainly:
 
     vamsc design.v --emit=rtlil              # RTLIL text on standard output
     vamsc design.v --emit=rtlil -o design.il # ... or in a file
+    yosys -p 'read_rtlil design.il; synth; stat'
 
-What exists. For a digital-only design inside the subset the analog pipeline's digital
-lowering (DMIR) accepts, one RTLIL module per source module, in the form Yosys's own
-Verilog front end produces before its `proc` pass: wires, cells for expressions, `connect`
-for `assign`, one `process` per `always` with a case tree and `sync` rules, `init`
-attributes from `initial` blocks, instance cells, a `top` attribute. Either the whole
-design is written or nothing is (`VA0903`, `VA0902` for an event list mixing edges and
-plain signals). Checked by `tools/rtlil_check.py`, a second reader written from the
-format's rules: structure, then co-simulation with the two-state cycle model of the same
-source on the test's stimuli, random sequences and 60 generated designs.
+`src/rtlil/` writes the design as the simulator's own elaborator (`src/elab`) sees it: one
+RTLIL module per module and parameter set (Yosys' `$paramod` names), finished cells
+rather than `process` objects, so every cell has its own definition. It takes the synthesizable part of IEEE 1364-2005: vectors and
+signedness, `case` in its three kinds, loops, functions and tasks, memories with initial
+contents, latches, flip-flops with every reset and enable, tri-state, gates, UDPs,
+generate, parameters, attributes, black boxes. What cannot be synthesised is refused by
+name (`VA1600`) and then nothing is written; what is ignored warns (`-Wno-synth-...`,
+`-Werror=synth-...`).
 
-What does not exist, plainly:
-
-* **Yosys has never read this text.**
-* **The subset is the old two-state one**: one-bit signals, `if`/`else`, ports declared in
-  the module body, positional connections; ANSI ports, vectors, `case`, loops, functions,
-  gates, delays, parameters are `VA0902` here, although the digital simulator and compiled
-  Verilog take all of them. Moving RTLIL onto the elaborated design (`src/elab`) is on the
-  roadmap.
-* **The meaning is the cycle model's**, not IEEE 1364's: expressions on 32-bit signed
-  integers (`if (~a)` is always taken), division by zero yields 0.
-  `docs/notes/rtlil.md` lists the cases.
-* The help text says `<name>.il`; without `-o` the text goes to standard output.
+Checked with **Yosys 0.72** (`tools/rtlil_yosys.py`; `check.sh` runs it when `yosys` is on the
+PATH or in `$YOSYS`): the directed tests and 100 random designs pass `hierarchy -check;
+check -assert; synth`, 96 of the random ones are proven equal to Yosys' own reading of the source
+(4 ran out of time). 1,000 random designs and an RV32I system agree with `--run`. Where Yosys departs from the
+standard, vamsc follows the standard. Limits and the two known departures:
+`docs/notes/rtlil.md`.
 
 ## Machine code (LLVM)
 
@@ -1771,10 +1761,6 @@ best of 3: **15.95 ns per copy-cycle in the batch, 1,202 ns through the event-dr
 model** (64 instances, `set` + `run_until`). The batch was checked against the
 event-driven model on 300 copies x 200 cycles and on 233 random designs (0 differ).
 
-The old two-state cycle model (`--cycle-model`, *first skeleton*, an 8-bit LFSR): 32 to 36
-ns per cycle for one instance, 17, 10 and 6 ns per instance per cycle with 4, 8 and 16
-instances per vector.
-
 ## Compiler features and where they live
 
 | Feature | How to use it | Where |
@@ -1785,11 +1771,11 @@ instances per vector.
 | Hierarchy, paramsets, SPICE | automatic; `--dump=flat`; `//! spice` netlists | `src/hier/` |
 | VPI | `--vpi=app.so` (repeatable), `--vpi-testbench=app.c` | `src/vpi/`, `src/run/digital_vpi.cpp` |
 | Protected envelopes | `--protect-keys=<file>`, `--protect-key=`, `--protect-iv=` | `src/pp/protect.cpp`, `protect_crypto.cpp` |
-| Executables, libraries | `--emit=exe\|lib\|shared\|osdi`, `-O0..3`, `--target-cpu`, `--codegen-units`, `--testbench-device`, `--point-kernel`, `--small-signal`, `--cycle-model` | `src/backend/`, `src/driver/compilation.cpp` |
+| Executables, libraries | `--emit=exe\|lib\|shared\|osdi`, `-O0..3`, `--target-cpu`, `--codegen-units`, `--testbench-device`, `--point-kernel`, `--small-signal` | `src/backend/`, `src/driver/compilation.cpp` |
 | Node form, point form, branch form | node form by default; `eval_point` in executables or with `--point-kernel`; `--branch-form` adds `eval`, `eval_batch` | `planNodeForm`, `cfg_kernel.cpp`, `compileModels` |
 | OSDI 0.4 library | `--emit=osdi`; `--osdi-calc=flags\|all`; `build/vamsc-osdi-host` | `src/backend/osdi.cpp`, `runtime/vams_osdi.c`, `runtime/osdi_0_4.h` |
 | Device contract | `--emit=shared`; `build/vamsc-contract-host` | `runtime/vams_model.h`, `runtime/vams_device.c` |
-| Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) | `src/backend/rtlil.cpp`; `tools/rtlil_check.py` |
+| Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) | `src/rtlil/`; `tools/rtlil_check.py`, `tools/rtlil_yosys.py` |
 | SIMD batch kernels | `<module>_eval_nodes_batch`; `--vector-width=2\|4\|8`, `--no-vector-math` | `KernelFn`, `cfgLanes`, `wfv.cpp` |
 | Vector packing inside one instance | `--pack=profitable\|all\|off`; `--dump=kernel` shows the packs | `planPacks` in `src/ir/codegen_prep.cpp` |
 | Compile-time / setup-time / run-time split | automatic; `--freeze-params`; `--fast-math` adds reciprocals | `bindingTimes`, `freezeParams`, `reciprocalDivisors` |
@@ -2084,9 +2070,6 @@ Stated first, because everything else is read in their light:
   analysis names, domain errors, small-signal sources, digital nets): 47 suite fixtures
   differ through `--device=osdi` for these reasons, and the libraries' `ac_stim` is a
   small-signal source where `--run` evaluates a value.
-* **RTLIL is still made from the old two-state digital lowering (DMIR)**: one-bit
-  signals, `if`/`else`, no vectors, `case`, ANSI ports or named connections, while the
-  digital simulator and compiled Verilog take all of IEEE 1364-2005.
 * **A compiled program cannot load a VPI application.**
 
 Language (each is refused with a diagnostic or listed as a known difference, never
@@ -2148,8 +2131,8 @@ Suggested order of work:
 1. Run what could not be run: ngspice with a `.osdi` (after comparing `runtime/osdi_0_4.h`
    with the real header), Yosys over the RTLIL, a GPU; Clang and the sanitizers on the current tree.
 2. The open lists of the two audits (`docs/conformance/`).
-3. RTLIL from the elaborated design (`src/elab`), so that synthesis covers what simulation
-   covers; then retire DMIR and `--cycle-model`.
+3. Retire DMIR: only the digital half of simple mixed modules in contract libraries still
+   uses it (`docs/notes/rtlil.md`).
 4. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
 5. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
 6. Hierarchies as templates; an on-disk query cache; a language server.

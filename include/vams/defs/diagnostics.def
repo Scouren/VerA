@@ -10,7 +10,7 @@
 // * Code ranges: 00xx lexer, 01xx preprocessor, 02xx parser, 03xx semantic analysis,
 //   04xx constant evaluation, 05xx elaboration, 06xx-07xx analog language and system
 //   tasks, 08xx and 11xx digital elaboration (IEEE 1364-2005 rules; src/run/digital_*),
-//   09xx IR, 10xx driver, 12xx digital run time.
+//   09xx IR, 10xx driver, 12xx digital run time, 16xx RTLIL.
 #ifndef DIAG
 #define DIAG(name, code, severity, stage, group, format)
 #endif
@@ -168,4 +168,10 @@ DIAG(ProtectViewport,           "VA1508", Error,   "pp",    "", "protected envel
 DIAG(ProtectEncryption,         "VA1509", Error,   "pp",    "", "{0}")
 DIAG(ProtectKeys,               "VA1510", Error,   "pp",    "", "protect keys: {0}")
 DIAG(ProtectNoDump,             "VA1511", Error,   "driver","", "{0} is not available: the design contains protected text (IEEE 1364-2005 clause 28)")
+// 16xx netlists for synthesis (src/rtlil/, docs/notes/rtlil.md)
+DIAG(SynthRefused,              "VA1600", Error,   "emit",  "", "{0} cannot be written as RTLIL{1}")
+DIAG(SynthIgnored,              "VA1601", Warning, "emit",  "synth-ignored", "{0} is ignored in the RTLIL of module `{1}` (told once per module)")
+DIAG(SynthMismatch,             "VA1602", Warning, "emit",  "synth-mismatch", "{0}")
+DIAG(SynthLatch,                "VA1603", Warning, "emit",  "synth-latch", "`{0}` is not assigned on every path through this process: it is a latch")
+DIAG(SynthBlackBox,             "VA1604", Warning, "emit",  "synth-blackbox", "no definition of module `{0}`: its instances are written as black boxes")
 #undef DIAG

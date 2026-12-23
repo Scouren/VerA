@@ -1045,6 +1045,10 @@ struct Planner {
         if (p.observed[w.obj] == 1) leads(i);   // (clocks alone: they take their edges from settled logic)
     for (uint32_t i = 0; i < n; ++i)
       if (nodes[i].unit.proc && latches[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
+      for (uint32_t i : todo)
+        std::fprintf(stderr, "vamsc digital: `%s` is evaluated by events: %s\n", nodes[i].out.empty() ? "" : std::string(k.symText(k.objects[nodes[i].out[0].obj].name)).c_str(),
+                     nodes[i].unit.proc && latches[nodes[i].unit.id] ? "it holds a value" : "somebody waits for it");
     while (!todo.empty()) {
       uint32_t i = todo.back();
       todo.pop_back();

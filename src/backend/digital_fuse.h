@@ -204,7 +204,7 @@ struct Fuse {
       for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
         if (s->target < img.plan.groups.size()) e.fires |= 1u << s->target;
     for (const CycleComponent& k : c->comps) {
-      if (k.edges) groupsUsed |= k.groups;
+      if (k.edges) groupsUsed |= ownGroups();
       netClocks = netClocks || k.clockNets;
       for (uint32_t o : k.clockInputs)
         if (auto v = e.vars.find(o); v != e.vars.end() && v->second.input < 32) e.clockInputs |= 1u << v->second.input;
@@ -214,6 +214,10 @@ struct Fuse {
     if (!(e.fires || e.clockInputs)) return no("they drive no clock");
     if (tell) std::fprintf(stderr, "vamsc digital: %zu threads and processes of the bench as one function: %u statements, %u left to the bodies, %u inputs, wakes %x\n", tasks.size(), done, left, e.inputs, e.fires);
     return true;
+  }
+  uint32_t ownGroups() const {    // what the design's own clocks can wake: processes in no kernel, too
+    const size_t n = img.plan.groups.size();
+    return n >= 32 ? ~0u : (1u << n) - 1;
   }
   bool netClocks = false;         // some clocks of the design's own are nets
   std::set<uint32_t> runInputs;   // what the clocked processes read themselves
@@ -420,7 +424,7 @@ struct Fuse {
     to(now);
     inputs(true, false);
     for (const CycleComponent& c : g.cycles->comps)
-      if (c.clockNets) fireGroups(edges(c, 2), c.groups);
+      if (c.clockNets) fireGroups(edges(c, 2), ownGroups());
     br(done);
     to(done);
     for (auto& [o, v] : e.vars)
@@ -503,7 +507,7 @@ struct Fuse {
     if (own)
       when(Not(idle), [&] {
         for (const CycleComponent& c : g.cycles->comps)
-          if (c.edges) fireGroups(edges(c, 1), c.groups);
+          if (c.edges) fireGroups(edges(c, 1), ownGroups());
         if (netClocks) when(eq(get(x.i32, sweepQueued), i32(0)), [&] { set(sweepQueued, i32(1)), push(i32(kSweep)); });
       });
   }

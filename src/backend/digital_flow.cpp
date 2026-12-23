@@ -722,7 +722,11 @@ struct Flow : FlowBody {
           const uint32_t w = mems[mem].w, size = cellBytes(w), align = std::min(8u, size);
           p.log.push_back({mem, more(1, 1), more(8, 8), more(size, align), more(size, align), more(size, align)});   // (one version may write all its bits, the other not)
         }
-        return siteOfLog(p.log[n++]);
+        LLVMBasicBlockRef here = LLVMGetInsertBlock(B());   // its places are asked for at the end, too: made where everything sees them
+        to(first);
+        const Site s = siteOfLog(p.log[n++]);
+        to(here);
+        return s;
       };
       const std::set<uint32_t> waits(p.shadows.begin(), p.shadows.end());
       top = mine;

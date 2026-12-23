@@ -1,0 +1,48 @@
+//@ check: cases
+// The warnings the standards suggest without demanding them: groups that are off by default (kQuietGroups).
+`include "disciplines.vams"
+
+//= lint_keywords reject VA0112 -Werror=keyword-region
+`begin_keywords "1364-1995"
+module m; endmodule
+
+//= lint_keywords_closed compile -Werror=keyword-region
+`begin_keywords "1364-1995"
+module m; endmodule
+`end_keywords
+
+//= lint_off compile -Werror
+// None of them says a word unless asked.
+`undef NEVER
+`undef __VAMS_ENABLE__
+`begin_keywords "1364-1995"
+module resistor(p, n); input p; inout n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_undef reject VA0113 -Werror=undef
+`undef NEVER
+module m; endmodule
+
+//= lint_undef_known compile -Werror=undef
+`define KNOWN 1
+`undef KNOWN
+module m; endmodule
+
+//= lint_predefined reject VA0114 -Werror=predefined-macro
+`undef __VAMS_ENABLE__
+module m; endmodule
+
+//= lint_input reject VA0642 -Werror=input-contribution
+module r(p, n); input p; inout n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_input_branch reject VA0642 -Werror=input-contribution
+module r(p, n); input [1:0] p; inout n; electrical [1:0] p; electrical n; branch (n, p[1]) b; analog I(b) <+ V(b); endmodule
+
+//= lint_input_read compile -Werror=input-contribution
+module r(p, n); input p; output n; electrical p, n; analog V(n) <+ V(p); endmodule
+
+//= lint_shadow reject VA0643 -Werror=primitive-shadow
+module resistor(p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule
+
+//= lint_all reject VA0113 -Wextra -Werror
+`undef NEVER
+module m; endmodule

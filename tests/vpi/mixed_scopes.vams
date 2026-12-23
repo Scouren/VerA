@@ -1,0 +1,35 @@
+//@ check: vpi
+//@ run: mixed_scopes.c
+//@ args: -w
+// The scopes of a design with both contexts: a module or generate block is one object, whichever half its content is in;
+// the named blocks of analog blocks are beside those of digital processes.
+//! analysis tran
+//! solve
+//! time 0, 1u, 2u
+//! print none
+`include "disciplines.vams"
+`timescale 1us/1ns
+module top;
+  genvar i;
+  electrical gnd;
+  ground gnd;
+  generate
+    for (i = 0; i < 2; i = i + 1) begin : ch
+      reg on;
+      electrical a;
+      branch (a, gnd) out;
+      initial begin : drive
+        on = 0;
+        #0.5 on = i;
+      end
+      analog begin : drain
+        real want;
+        want = on ? 3.0 : 1.0;
+        V(out) <+ want;
+      end
+    end
+    if (1) begin : once
+      reg r;
+    end
+  endgenerate
+endmodule

@@ -884,12 +884,15 @@ struct Kernel : elab::ExprEval {
   std::vector<std::pair<uint32_t, uint32_t>> segregated;          // 9.22.6: (connect module input port, signal) its receivers read
   std::vector<uint32_t> segregatedAssigns;                        // the receivers' port connections that segregateReceivers rewired (binding only)
   std::vector<AccessSignal> accessSignals;
-  std::unordered_map<uint32_t, uint32_t> accessOf;                 // object as written -> accessSignals index
+  std::unordered_map<uint32_t, uint32_t> accessNet;                // a connect module's port -> the net outside it
+  std::vector<uint32_t> accessIndex, accessReceivers;              // by net: its accessSignals index, its ordinary receivers
+  std::vector<uint32_t> accessAssignOf, accessGateOf;              // by driver: the assignment, the gate it belongs to
   std::unordered_map<uint32_t, std::vector<uint32_t>> accessVarWatch, accessAssignWatch;   // source variable / assignment -> counters
   bool accessBound = false;
   bool inConnect(uint32_t scope) const { return scope < connectScope.size() && connectScope[scope]; }
   void segregateReceivers();   // the binder, after the port connections
   void bindDriverAccess();    // start()
+  void indexAccess();
   uint32_t accessSignal(uint32_t obj);
   Value driverAccessCall(const Expr& e);
   void bumpDriverUpdates(const std::vector<uint32_t>& counters);

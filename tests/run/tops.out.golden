@@ -1,0 +1,22 @@
+=== tops ===
+--- point 0 ---
+  x[d] = 1.500000e0
+  x[x] = 1.500000e0
+  x[probe.p] = 2.500000e-1
+  x[probe.mid] = 2.000000e0
+  x[I(x)] = 0.000000e0
+note.u
+drain.u: V(a) = 1.5
+drain: V(d) = 1.5, V(x) = 1.5
+probe: V(mid) = 2
+  res[d] = 0.000000e0
+    d res[d]/d x[d] = 5.000000e-1
+    d res[d]/d x[x] = -5.000000e-1
+  res[x] = 0.000000e0
+    d res[x]/d x[I(x)] = 1.000000e0
+  res[probe.p] = 0.000000e0
+  res[probe.mid] = 0.000000e0
+    d res[probe.mid]/d x[probe.p] = -8.000000e-3
+    d res[probe.mid]/d x[probe.mid] = 1.000000e-3
+  res[I(x)] = 0.000000e0
+    d res[I(x)]/d x[x] = 1.000000e0

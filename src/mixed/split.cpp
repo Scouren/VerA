@@ -1461,6 +1461,11 @@ struct Splitter {
       std::map<uint32_t, ScopeEdits> scopes;
       ScopeEdits& e = scopes[0];
       const Item* firstAnalog = nullptr;   // of the module's own scope
+      std::unordered_set<std::string> withDiscipline;   // the nets that a discipline declaration declares
+      for (const Item& v : items)
+        if (kind(v.u) == NodeKind::NetDecl)
+          for (uint32_t g : list(v.u))
+            if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) withDiscipline.insert(text(mainTok(g)));
       for (const Item& it : items) {
         const uint32_t u = it.u, a = it.a, b = it.b;
         ScopeEdits& in = scopes[it.scope];
@@ -1492,11 +1497,6 @@ struct Splitter {
         }
         if (k == NodeKind::WireDecl && ts.kind(mainTok(u)) != TK::KwReg) {
           // `wire y; ddiscrete y;`: for the analog program the discipline declaration is the net
-          std::unordered_set<std::string> withDiscipline;
-          for (const Item& v : items)
-            if (kind(v.u) == NodeKind::NetDecl)
-              for (uint32_t g : list(v.u))
-                if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator) withDiscipline.insert(text(mainTok(g)));
           // The rest becomes `wire names;`: the analog program needs a net for what it
           // connects, not its net type, strength, delay or digital vector.
           uint32_t ownDisc = 0;   // `reg logic r;`: for the analog program the net `logic r;`

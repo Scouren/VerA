@@ -26,6 +26,8 @@ class AmirDevice final : public Device {
   void setSimParams(std::span<const SimParam> table) override;
   void eval(const DevicePoint& point, DeviceResult& result) override;
   void accept() override { machine_.accept(); }
+  bool acceptWaveforms() override { return machine_.acceptWaveforms(); }
+  bool holdsWaveforms() const override { return machine_.holdsWaveforms(); }
   void reset() override { machine_.reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
   bool callsLimit() const override;

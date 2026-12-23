@@ -22,6 +22,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "vams/base/language.h"
@@ -35,6 +36,16 @@ struct TokenValues;
 }  // namespace vams
 
 namespace vams::hier {
+
+// The compilation is of a design to simulate (`--run`, an executable, a library that a testbench drives),
+// not of a library of devices.
+bool runsDesign(const Compilation& c);
+// Module nodes: the top-level modules of the design (LRM 6.2.1), and the one a testbench's lines are of
+// (0: none): `V(p)` is a net of it, `V(t2.p)` one of the top-level module `t2`. It is the last one with
+// analog behaviour that has every net the testbench's `bias`, `sweep` and `wave` name; without such a one
+// the last with analog behaviour, else the last.
+std::unordered_set<uint32_t> designTops(const Compilation& c);
+uint32_t testbenchTop(const Compilation& c);
 
 // A module instance of the flattened hierarchy, kept for the VPI (src/vpi/analog_host.cpp):
 // its hierarchical name, its module, its parent (an index into the same list; kNone for a

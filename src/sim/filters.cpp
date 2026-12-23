@@ -282,6 +282,7 @@ double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* n
   if (f.valid) y = have && step->dt > 0.0 ? f.step(step->dt, c.x, &gain) : f.steady(c.x, &gain);
   if (partials && nargs > 0) partials[0] = gain;
   next->valid = 1;
+  next->flags |= VAMS_OP_DYNAMIC;
   histSet(next, f.save());
   return y;
 }

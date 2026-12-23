@@ -478,7 +478,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the Memory or Rom before it: the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */ };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -497,6 +497,7 @@ struct vd_component {
   uint32_t groups;             // the groups its processes belong to, a bit each
   uint32_t mayStop;            // some operation may give x: `cycles` can end early
   uint32_t numUniforms;
+  uint32_t flow;               // a kernel that never stops: its variables may have x and z bits (an Unknown field after each)
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
@@ -530,7 +531,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 4;
+  constexpr uint64_t kVersion = 5;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),

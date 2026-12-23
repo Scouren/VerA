@@ -48,7 +48,7 @@ Kernel::CycleRun::Cell Kernel::cellPlace(uint32_t obj, uint32_t elem) const {
   const uint32_t shift = r.shift;
   r = elementAt(tile, *f, c.tileLanes, row, lane);
   if (f->kind == vd_field::Bits) r.shift += shift, r.mask = 1;
-  if (f->kind == vd_field::Memory) r.unknown = elementAt(tile, f[1], c.tileLanes, row, lane).at;
+  if (f->kind == vd_field::Memory || c.flow) r.unknown = elementAt(tile, f[1], c.tileLanes, row, lane).at;
   return r;
 }
 Kernel::CycleRun::Cell Kernel::elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane) {

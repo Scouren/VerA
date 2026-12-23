@@ -137,7 +137,7 @@ bool Kernel::enterCycles(uint32_t i) {
   if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued || !loadExternal(i, true, false)) return false;
   const vd_component& c = program->components[i];
   CycleRun::Component& x = cycle.comps[i];
-  x.unknown = false;
+  x.unknown = c.flow;
   for (uint32_t k = 0; k < c.numFields; ++k) {
     const vd_field& f = c.fields[k];
     if (f.kind > vd_field::Const) continue;
@@ -161,7 +161,7 @@ bool Kernel::enterCycles(uint32_t i) {
           const LogicVec& cell = vals[f.slots[l] + r];
           v = f.kind == vd_field::Unknown ? cell.b()[0] : cell.a()[0];
           if (f.kind == vd_field::Unknown && v) x.unknown = true;
-          if (f.kind == vd_field::Reg && cell.b()[0]) return false;
+          if (f.kind == vd_field::Reg && cell.b()[0] && !c.flow) return false;
         }
         writeElem(tile, f, c.tileLanes, r, l % c.tileLanes, v);
       }
@@ -182,7 +182,7 @@ bool Kernel::enterCycles(uint32_t i) {
 void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane) {
   const vd_component& c = program->components[comp];
   const vd_field& f = c.fields[field];
-  const vd_field* unknown = f.kind == vd_field::Memory && cycle.comps[comp].unknown ? &f + 1 : nullptr;
+  const vd_field* unknown = (f.kind == vd_field::Memory && cycle.comps[comp].unknown) || (f.kind == vd_field::Reg && c.flow) ? &f + 1 : nullptr;
   const uint8_t* tile = cycle.state + cycle.comps[comp].at + size_t(lane / c.tileLanes) * c.tileBytes;
   if (f.kind == vd_field::Bits) {
     const uint64_t v = readElem(tile, f, c.tileLanes, 0, lane % c.tileLanes);
@@ -334,8 +334,8 @@ void Kernel::runPendingInCells(uint32_t i) {
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.
 void Kernel::lookForUnknown(uint32_t i) {
   CycleRun::Component& x = cycle.comps[i];
-  if (!x.unknown) return;
   const vd_component& c = program->components[i];
+  if (!x.unknown || c.flow) return;
   for (uint32_t k = 0; k < c.numFields; ++k) {
     const vd_field& f = c.fields[k];
     if (f.kind != vd_field::Unknown) continue;
@@ -541,7 +541,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     if (!once[i]) continue;
     if (!loadExternal(i, false, false) || (once[i] != kNone32 && !cycleAllowed(i, once[i]))) return false;
     lookForUnknown(i);
-    if (c.comps[i].unknown) n = std::min(n, cycle.span *= 2);
+    if (c.comps[i].unknown && !program->components[i].flow) n = std::min(n, cycle.span *= 2);
   }
   // All of them do the same number of cycles: the first to stop says how many.
   std::vector<uint32_t> order;

@@ -598,8 +598,9 @@ typedef struct vams_model {
   /* ABI 11: the noise generators (above). eval_noise is eval_point (dt and flags as there; next
    * is scratch) with noise call number `probe` giving 1 (-1: none) and the others their
    * large-signal value; it adds every contribution to a key into sums[num_noise_keys] (zeroed
-   * by the caller) and writes the calls' arguments to args[2 num_noise_cells]. Null without
-   * noise calls or a point form. */
+   * by the caller) and writes the calls' arguments to args[2 num_noise_cells]. residual and
+   * jacobian are scratch: only the sums and the arguments are an answer. Null without noise
+   * calls or a point form. */
   uint32_t num_noise_gens, num_noise_keys, num_noise_sites, num_noise_cells;
   const vams_noise_gen* noise_gens;
   const vams_noise_site* noise_sites;

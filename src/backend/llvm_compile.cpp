@@ -27,7 +27,8 @@ using namespace be;
 // Instructions in the largest function of the module.
 size_t largestFunction(LLVMModuleRef mod) {
   size_t most = 0;
-  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) most = std::max(most, instructionCount(f));
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+    if (!wholeFunction(f)) most = std::max(most, instructionCount(f));
   return most;
 }
 // A unit with a function this large (a module flattened from a hierarchy of hundreds of

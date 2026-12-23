@@ -128,7 +128,7 @@ struct Flow : FlowBody {
       Clock x1;
       x1.obj = o, x1.net = d.cls[o] == Class::Net;
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (s->target < 32) x1.senses.emplace_back(s->target, s->edge);
+        if (s->target < k.plan.groups.size()) x1.senses.emplace_back(s->target, s->edge);
       if (x1.senses.empty()) continue;
       if (k.objects[o].count != 1) throw Refuse{"a clock that is an array"};
       std::set<uint32_t> seen;
@@ -944,6 +944,7 @@ struct Flow : FlowBody {
     const bool bits = p.cost >= 1u << 20;   // findShared: single bits
     if (bits && !p.wordAt) p.wordAt = more(8, 8);
     LLVMValueRef word = nullptr;
+    evaluateHere();
     for (uint32_t at1 = 0; at1 < p.units.size(); ++at1) {
       const uint32_t u = p.units[at1];
       const ContAssign& a = k.assigns[k.plan.units[u].id];
@@ -1211,6 +1212,7 @@ struct Flow : FlowBody {
       to(look);
       nets.clear(), evaluated.clear(), evaluating.clear();
       body = &mine;
+      if (x1.net) evaluateHere();
       V v = readRef(x1.obj, 0, 0, 1);
       body = nullptr;
       LLVMValueRef now = LLVMBuildZExt(B(), v.a, x.i8, ""), was = load(x.i8, bytePtr(st, x1.last));
@@ -1396,6 +1398,7 @@ struct Flow : FlowBody {
     bail = cell(x.i1, num(1, 0));
     LLVMValueRef bad = nullptr;
     std::vector<V> vs;
+    evaluateHere();
     for (const Field* f : mine) {
       vs.push_back(netBits(c.refs[f->ref].obj, c.refs[f->ref].elem, 0, f->width));
       bad = Or(bad, vs.back().u);
@@ -1411,6 +1414,7 @@ struct Flow : FlowBody {
     LLVMBuildRet(B(), x.ci64(1));
     to(full1);
     nets.clear(), evaluated.clear(), evaluating.clear();
+    evaluateHere();
     for (const Field* f : mine) {
       const Ref& r = c.refs[f->ref];
       V v = netBits(r.obj, r.elem, 0, f->width);

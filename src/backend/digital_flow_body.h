@@ -545,6 +545,11 @@ struct FlowBody {
     }
     for (uint32_t u : inputsFirst) unitsAt[placeOf[u]].push_back(u);
   }
+  // needHere: what several of these read stands before all of them, not where the first one comes to it.
+  void evaluateHere() {
+    if (auto it = unitsAt.find(Place{0, 0}); it != unitsAt.end())
+      for (uint32_t u : it->second) unit(u);
+  }
   void evaluateAt(uint32_t pc) {   // of the running text
     if (auto it = unitsAt.find(Place{running, pc}); it != unitsAt.end())
       for (uint32_t u : it->second) unit(u);

@@ -314,7 +314,7 @@ struct Shape {
   void clocks() {
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (d.cls[o] == Class::Net && s->target < 32) {
+        if (d.cls[o] == Class::Net && s->target < k.plan.groups.size()) {
           netOf(o, 0, 0, k.objects[o].width);
           break;
         }

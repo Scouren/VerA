@@ -1197,6 +1197,7 @@ void insertConnectModules(Compilation& c) {
       rw.insertBefore(first, toks);
     }
   }
+  c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = rw.build("<mixed>");
   c.ast = Ast();
   parse(c.tokens, c.sm, c.language, c.diags, c.ast);

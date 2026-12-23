@@ -124,6 +124,7 @@ struct DiagOptions {
   uint32_t errorLimit = 500;                // deliberately high: report as much as possible per run
 };
 
+struct DiagContext;
 class DiagSink {
  public:
   explicit DiagSink(const DiagOptions* options = nullptr) : options_(options) {}
@@ -155,6 +156,8 @@ class DiagSink {
   const std::vector<Diagnostic>& all() const { return diags_; }
   std::vector<Diagnostic> take();
   void append(const std::vector<Diagnostic>& ds, bool applyOptions = false);   // replays stored diagnostics (cached queries, worker threads)
+  // Turns token spans into source positions (render.cpp): before the token stream they index is replaced.
+  void pinSpans(const DiagContext& ctx);
   uint32_t errorCount() const { return errors_; }
   uint32_t warningCount() const { return warnings_; }
   bool hasErrors() const { return errors_ != 0; }

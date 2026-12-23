@@ -440,12 +440,12 @@ module m; electrical p; c u(x); branch (x,p) b; analog I(b)<+V(p); endmodule
 //= rej_contrib_indirect reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule
 module m; electrical p; c u(x); analog V(x): I(p)==0; endmodule
-//= rej_contrib_port reject VA0639
+//= rej_contrib_port reject VA0313
 module m(x); inout x; analog V(x)<+1; endmodule
 //= rej_contrib_hier reject VA0639 --strict-lrm
 module c(s); inout s; electrical s; analog I(s)<+0; endmodule module d; electrical p; c u(x); endmodule
 module m; electrical q; d k(); analog V(k.x)<+V(q); endmodule
-//= rej_contrib_ansi reject VA0639
+//= rej_contrib_ansi reject VA0313
 module m(inout x); analog V(x)<+1; endmodule
 //= contrib_probe ok
 // ... but it may be probed, and its discipline may be declared by a hierarchical reference (3.10).

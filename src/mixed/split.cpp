@@ -73,20 +73,10 @@ TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* orig
 }
 
 void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const SourceManager& sm, const TokenStream& ts) {
-  DiagContext ctx{sm, &ts};
-  auto fix = [&](DiagSpan& sp) {
-    if (sp.kind != DiagSpan::Tokens && sp.kind != DiagSpan::AfterToken) return;
-    ResolvedSpan r = resolveSpan(sp, ctx);
-    sp = r.valid ? DiagSpan::source(r.range) : DiagSpan{};
-  };
-  std::vector<Diagnostic> out = ds;
-  for (Diagnostic& d : out) {
-    fix(d.primary.span);
-    for (Label& l : d.secondary) fix(l.span);
-    for (SubDiag& sd : d.subs) fix(sd.span);
-    for (FixIt& f : d.fixits) fix(f.span);
-  }
-  to.append(out);
+  DiagSink pinned;
+  pinned.append(ds);
+  pinned.pinSpans(DiagContext{sm, &ts});
+  to.append(pinned.all());
 }
 
 namespace {
@@ -2887,6 +2877,7 @@ void split(Compilation& c) {
   if (c.diags.hasErrors()) return;
   for (const ModuleInfo& m : s.modules)
     if (m.relevantA) md->analogModules = true;
+  c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = std::move(analog);
   c.ast = Ast();
   parse(c.tokens, c.sm, c.language, c.diags, c.ast);

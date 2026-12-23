@@ -16,6 +16,7 @@
 #include "vams/elab/elaborator.h"
 #include "hier_elab.h"
 #include "spice.h"
+#include "vams/diag/render.h"
 #include "vams/sim/testbench.h"
 
 namespace vams::hier {
@@ -760,7 +761,11 @@ class Flattener {
   void contributedNet(uint32_t obj, uint32_t tok, uint32_t branchTok = kNone32) {
     const elab::Decl& o = d.objects[obj];
     if (o.kind != elab::ObjKind::Net) return;
-    if (o.discipline.valid() && (c.resolvedNets.empty() || !c.resolvedNets.contains(Compilation::netKey(d.scopes[d.scopes[o.scope].module].name, o.name)))) return;
+    if (o.discipline.valid()) {
+      if (c.resolvedNets.empty() || !c.resolvedNets.contains(Compilation::netKey(el.tokSym(ast.mainToken(NodeId(d.scopes[d.scopes[o.scope].module].defNode))), o.name))) return;
+    } else if (!classDisc_.count(netTarget(obj).obj)) {
+      return;   // it has none at all: VA0313
+    }
     if (isPrimitive(o.scope) || oocClass(obj) || !defaultDisciplineAt(ts, o.implicit ? tok : o.declTok, !o.implicit && o.typeDecl ? "wire" : "").empty()) return;
     if (!reportedContribution_.insert(obj).second) return;
     const std::string net(c.strings.str(o.name));
@@ -3505,6 +3510,7 @@ void addTestbenchOverrides(Compilation& c, const std::unordered_set<std::string>
     }
     t = it->second.first;
   }
+  c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   c.tokens = std::move(joined);   // the marks (`timescale) index tokens: a value is short, keep them
   c.ast = Ast();
   parse(c.tokens, c.sm, c.language, c.diags, c.ast);
@@ -3666,6 +3672,7 @@ void flatten(Compilation& c) {
     c.flatInstances.clear();
     if (!c.options.vpi.empty()) recordInstances(c, el.design);
   }
+  c.diags.pinSpans(DiagContext{c.sm, &c.tokens});
   if (!c.options.vpi.empty()) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
     c.sourceTokens = std::make_shared<TokenStream>(std::move(c.tokens));
     c.sourceAst = std::make_shared<Ast>(std::move(c.ast));

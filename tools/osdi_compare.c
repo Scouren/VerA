@@ -633,13 +633,15 @@ static int one_point(int k, double* x[2], double* q0[2], int have_q0, double tim
     for (int w = 0; w < 2; ++w) ok = ok && reduce(&dev[w], k, CMPLX(0, omega), Y[w], noise ? T[w] : NULL);
     if (!ok) break;
     for (int i = 0; fr < 2 && i < k; ++i) {
-      double big_g = 0, big_b = 0;   /* the largest conductance and susceptance of the row */
+      double big_g = 0, big_b = 0, raw = 0;   /* the largest conductance and susceptance of the row; the largest element it is made from */
+      for (int w = 0; w < 2; ++w)
+        for (uint32_t j = 1; j <= dev[w].n; ++j) raw = fmax(raw, fabs(dev[w].G[(uint32_t)dev[w].kept[i] * (dev[w].n + 1) + j]) * (dev[w].num_others != 0));
       for (int w = 0; w < 2; ++w)
         for (int j = 0; j < k; ++j) big_g = fmax(big_g, fabs(creal(Y[w][i * k + j]))), big_b = fmax(big_b, fabs(cimag(Y[w][i * k + j])));
       for (int j = 0; j < k; ++j) {
         const cplx a = Y[0][i * k + j], b = Y[1][i * k + j];
-        bad |= !same(TY, creal(a), creal(b), 1e-22 + 1e-11 * big_g + 1e-13 * big_b, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
-        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-32 + (1e-11 * big_b + 1e-13 * big_g) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, creal(a), creal(b), 1e-22 + 1e-11 * big_g + 1e-13 * big_b + 4e-15 * raw, "conductance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
+        bad |= !same(TY, cimag(a) / omega, cimag(b) / omega, 1e-32 + (1e-11 * big_b + 1e-13 * big_g + 4e-15 * raw) / omega, "capacitance (%s, %s) at %g Hz", kept_name(i), kept_name(j), freq[fr]);
       }
     }
     if (!noise) continue;

@@ -482,7 +482,7 @@ static uint32_t bind_instance(void* inst, const void* card, uint32_t connected, 
       for (uint32_t k = 0; k < m->num_collapsible; ++k) {
         uint32_t flow = m->collapsible[k].flow;
         uint32_t f = flow >= m->num_nets ? flow - m->num_nets : 0;
-        collapsed[k] = f < m->num_flows && mode[f] == 2;
+        collapsed[k] = f < m->num_flows && mode[f] == 4;
       }
       free(x);
     }

@@ -29,6 +29,7 @@ struct DigitalRunOptions {
   std::vector<std::string> liblist;     // --liblist: the search order without a configuration (13.7.1)
   std::vector<std::string> inputs;      // the source files, for the library map
   std::vector<std::string> libraryFiles;   // those of them that -y and -v libraries give (elab::Options::libraryFiles)
+  bool verify = false;                  // --verify-each: the bound design and its static schedule (src/dig/verify.cpp)
   bool elaborateOnly = false;           // stop after elaboration (every compile-time check has run)
   bool vamsRules = true;                // the Verilog-AMS rules for the digital subset (no --std=1364-*): port and net sizes match (LRM 6.5.7.1)
   std::vector<std::string> vpi;         // --vpi: VPI applications to load (src/vpi)

@@ -98,6 +98,7 @@ class DigitalAdapter final : public dig::KernelHalf {
     opts_.top = md.top;
     if (vpi) opts_.vpi = c.options.vpi;   // the VPI applications see this half (src/vpi/mixed_host.cpp)
     opts_.plusargs = c.options.plusargs;
+    opts_.verify = c.options.passes.verifyEach;
     {
       std::error_code ec;
       std::filesystem::path p = std::filesystem::absolute(c.options.inputs[0], ec);

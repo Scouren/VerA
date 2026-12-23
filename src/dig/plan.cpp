@@ -1105,6 +1105,9 @@ struct Planner {
 
 }  // namespace
 
-void Kernel::buildPlan() { Planner(*this).build(); }
+void Kernel::buildPlan() {
+  Planner(*this).build();
+  if (verifier) verifier(*this);
+}
 
 }  // namespace vams::dig

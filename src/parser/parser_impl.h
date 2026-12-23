@@ -103,6 +103,7 @@ class Parser {
     errorTok_ = tok;
     return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok));
   }
+  DiagSink::Builder warn(DiagId id, uint32_t tok) { return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok)); }
   // "expected <what>, found <the current token>" (VA0201).
   void expected(const char* what) { error(DiagId::ParseExpectedToken, pos_).arg(what).arg(describe(pos_)); }
   // Consumes `k` or reports. A missing `;` is reported just after the previous token

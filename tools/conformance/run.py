@@ -623,14 +623,14 @@ class Runner:
         if lang == "verilog":
             # A Verilog design is elaborated by `vamsc --run` (src/run/digital_*), not by
             # sema: --stop-after=elab runs every compile-time check and simulates nothing.
-            return ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", d,
+            return ([self.vamsc, "--strict-lrm", "-x", "verilog", "-I", self.include, "-I", d,
                      "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + ats + [path]
                     + [os.path.join(d, f) for f in files])
         if std_options(path):   # an IEEE 1364 standard: the design is Verilog, run as one
-            return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d,
+            return ([self.vamsc, "--strict-lrm", "-x", XLANG[lang], "-I", self.include, "-I", d,
                      "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + std_options(path) + [path]
                     + [os.path.join(d, f) for f in files])
-        return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
+        return ([self.vamsc, "--strict-lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
                 + [os.path.join(d, f) for f in files])
 
@@ -769,7 +769,7 @@ class Runner:
                         os.symlink(src, os.path.join(work, word))
                     except OSError:
                         pass
-        argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
+        argv = ([self.vamsc, "--strict-lrm", "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--color=never", "-j", "1", "--run"] + (at_options(path, d) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
         na = None
@@ -890,14 +890,14 @@ class Runner:
         self.link_inputs(work, [cpath, design])
         ddir = os.path.dirname(design)
         if design.endswith(".v"):
-            argv = ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", ddir, "-I", cdir, "--color=never", "-j", "1",
+            argv = ([self.vamsc, "--strict-lrm", "-x", "verilog", "-I", self.include, "-I", ddir, "-I", cdir, "--color=never", "-j", "1",
                      "--run", "--vpi=" + so] + at_options(design) + at_options(cpath) + [design])
         else:
             # The language of the suite directory the design is in (tests/<language>/...), as
             # for any fixture; a `.va` outside tests/verilog-ams is Verilog-A.
             top = os.path.relpath(design, self.tests_root).split(os.sep, 1)[0]
             lang = "verilog-ams" if top == "verilog-ams" or design.endswith(".vams") else "verilog-a"
-            argv = ([self.vamsc, "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
+            argv = ([self.vamsc, "--strict-lrm", "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
                      "--color=never", "-j", "1", "--run", "--vpi=" + so, "--vpi-testbench=" + cpath]
                     + std_options(design) + std_options(cpath) + [design])
         status, out, err = self.spawn(self.isolate + argv, work)

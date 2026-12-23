@@ -101,6 +101,7 @@ std::string usageText() {
       "  --error-format=<f>     human | json | short\n"
       "  --color=<when>         auto | always | never\n"
       "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
+      "  --strict-lrm           constructs the LRM forbids but every tool accepts are errors (-Werror=lrm)\n"
       "  -Wno-<g>, -w           disable a warning group / all warnings\n"
       "  --error-limit=<n>      stop storing errors after n (default 500)\n"
       "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
@@ -184,6 +185,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--keep-trivia") o.keepTrivia = true;
     else if (a == "-w") o.diag.noWarnings = true;
     else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a == "--strict-lrm") o.diag.errorGroups.emplace_back("lrm");
     else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
       bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
       std::string group = a.substr(isError ? 8 : isNo ? 5 : 2);

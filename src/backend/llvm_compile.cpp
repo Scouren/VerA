@@ -74,7 +74,7 @@ struct ModuleConfig {
       const char* extra = std::getenv("VAMSC_LLVM_ARGS");
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
-    return std::format("vamsc-module-1|{}|{}|{}|{}|{}|cg{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
+    return std::format("vamsc-module-2|{}|{}|{}|{}|{}|cg{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
                        bitcode ? "thinlto" : "object");
   }
 };
@@ -251,6 +251,8 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         object = emitThinBitcode(mod, tm, cfg, error);
       } else {
         if (!cfg.pipeline.empty()) error = runPasses(mod, cfg.pipeline.c_str(), tm);
+        const unsigned noFloat = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);   // it was for the SLP vectoriser (cfg_kernel.cpp finishKernel)
+        for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
         if (error.empty()) object = emitObject(mod, tm, error);
       }
       LLVMDisposeTargetMachine(tm);
@@ -422,7 +424,10 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   }
   for (size_t i = 0; i < modules.size(); ++i) {
     ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false};
-    if (modules[i].code && lto && (services->lto == LtoMode::All || modules[i].callsRuntime)) {
+    if (modules[i].cold && opt > 0) {
+      cfg.level = LLVMCodeGenLevelNone;
+      cfg.pipeline = "default<O1>";
+    } else if (modules[i].code && lto && (services->lto == LtoMode::All || modules[i].callsRuntime)) {
       cfg.bitcode = true;
       cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
     }

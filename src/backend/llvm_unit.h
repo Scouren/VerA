@@ -157,6 +157,10 @@ size_t instructionCount(LLVMValueRef function);
 // A function with this attribute is never cut into parts (splitLargeFunctions).
 inline constexpr std::string_view kWholeFunction = "vamsc-whole";
 bool wholeFunction(LLVMValueRef function);
+// A long function that runs a few times per analysis: a module of its own, optimised lightly and compiled to
+// machine code without a register allocator that takes seconds for it (llvm_partition.cpp, llvm_compile.cpp).
+inline constexpr std::string_view kColdFunction = "vamsc-cold";
+bool coldFunction(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.
@@ -172,6 +176,7 @@ struct ModuleImage {
   std::string bitcode;
   bool code = false;          // has functions (else: tables only)
   bool callsRuntime = false;  // calls a function of services->ltoSymbols
+  bool cold = false;          // a kColdFunction
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
 

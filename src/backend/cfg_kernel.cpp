@@ -223,11 +223,13 @@ constexpr size_t kLargeBody = 16384;
 // instances one after the other through eval_nodes (a batch of whole flattened circuits gains
 // little from lanes, and LLVM's time is per instruction). It has a long body and many unknowns; a
 // compact model as long has few, and all its kernels: that is what batches and a DC iteration are for.
-constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536;
+// By length alone only a body of long runs is one (HiSIMHV: 66,000 instructions in blocks of 7; a
+// flattened circuit: 100 and more).
+constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32;
 bool flattened(const AmirModule& m) {
   static const char* off = std::getenv("VAMSC_FLAT");   // measurement switch: 1: by the body's length alone
   if (off && off[0] == '1') return m.body.insts.size() > kFlatBody;
-  return m.body.insts.size() > kHugeBody || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
+  return (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
 }
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
 // A compact model this long gets no second copy of its computation for the evaluations without charges
@@ -1568,7 +1570,7 @@ class CfgFn {
     if (M != 0) copy(memory, 0, prev, 0, M);
     if (lenCells_ != 0) copy(memLen_, 0, prev, lenBase_, lenCells_);
     for (const MemVar& mv : mem_)
-      if (mv.tangents) LLVMBuildMemSet(b, mv.tangents, LLVMConstInt(x.i8, 0, 0), x.ci64(8ull * mv.count * mv.deps), 8);
+      if (mv.tangents) LLVMBuildMemSet(b, mv.tangents, LLVMConstInt(x.i8, 0, 0), x.ci64(8ull * std::max(W_, 1u) * mv.count * mv.deps), 8);
     for (Sum& s : branch_) {
       store(zero, s.mode);
       if (s.live) store(zero, s.live);
@@ -1602,7 +1604,8 @@ class CfgFn {
     for (uint32_t i = 0; i < valSlot_.size(); ++i) {   // the interpreter's cells start at zero every pass
       if (!valSlot_[i]) continue;
       LLVMSetAlignment(LLVMBuildStore(b, valueType(i) == strTy ? stringConstant("") : zero, valSlot_[i]), 8);
-      for (LLVMValueRef t : tanSlot_[i]) store(zero, t);
+      for (LLVMValueRef t : tanSlot_[i])
+        if (t) LLVMBuildStore(b, W_ ? zeros() : zero, t);
     }
     std::vector<LLVMBasicBlockRef> first(body.blocks.size());
     for (size_t k = 0; k < body.blocks.size(); ++k) first[k] = block("b");
@@ -1827,7 +1830,8 @@ class CfgFn {
   };
   struct MemVar {
     uint32_t first = 0, count = 0, deps = 0;
-    LLVMValueRef tangents = nullptr;   // [count][deps]
+    LLVMValueRef tangents = nullptr;   // [count][deps]; with tangents in vectors: of vectors, one per entry of `groups`
+    std::vector<uint32_t> groups;
   };
   void allocate() {
     valSlot_.assign(body.insts.size(), nullptr);
@@ -1835,8 +1839,8 @@ class CfgFn {
     for (uint32_t i = 0; i < body.insts.size(); ++i) {
       if (!spilled_[i]) continue;
       valSlot_[i] = LLVMBuildAlloca(b, valueType(i), "spill");
-      if (tanNeeded_[i])
-        for (size_t k = 0; k < D.dep[i].size(); ++k) tanSlot_[i].push_back(slot());
+      for (uint32_t g = 0; g < groups_ && W_ && tanNeeded_[i]; ++g) tanSlot_[i].push_back(inGroup(D.dep[i], g) ? LLVMBuildAlloca(b, x.vec(W_), "spill") : nullptr);
+      for (size_t k = 0; k < D.dep[i].size() && !W_ && tanNeeded_[i]; ++k) tanSlot_[i].push_back(slot());
     }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
@@ -1866,7 +1870,12 @@ class CfgFn {
     }
     for (uint32_t v = 0; v < m.memory.size(); ++v) {
       MemVar mv{m.memory[v].first, m.memory[v].count, static_cast<uint32_t>(D.memDep[v].size()), nullptr};
-      if (mv.deps != 0) mv.tangents = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, uint64_t(mv.count) * mv.deps), "dmemory");
+      if (W_) {
+        for (uint32_t g = 0; g < groups_; ++g)
+          if (inGroup(D.memDep[v], g)) mv.groups.push_back(g);
+        mv.deps = static_cast<uint32_t>(mv.groups.size());
+      }
+      if (mv.deps != 0) mv.tangents = LLVMBuildAlloca(b, LLVMArrayType2(W_ ? x.vec(W_) : x.f64, uint64_t(mv.count) * mv.deps), "dmemory");
       mem_.push_back(mv);
     }
     auto sum = [&](const Set& deps, bool withMode) {
@@ -1995,8 +2004,8 @@ class CfgFn {
       fail(std::format("the tangent of %{} is read but was not marked as needed", id));
       return zero;
     }
-    if (spilled_[id]) return load(tanSlot_[id][k]);
     if (W_) return lane(vectorOf(id, place_[u] / W_), u);
+    if (spilled_[id]) return load(tanSlot_[id][k]);
     return k < tan_[id].size() && tan_[id][k] ? tan_[id][k] : zero;
   }
 
@@ -2017,7 +2026,7 @@ class CfgFn {
       fail(std::format("the tangent of %{} is read but was not marked as needed", id));
       return nullptr;
     }
-    if (spilled_[id]) return gathered(D.dep[id], g, [&](size_t k) { return load(tanSlot_[id][k]); });
+    if (spilled_[id]) return loadVector(tanSlot_[id][g]);
     return g < vec_[id].size() ? vec_[id][g] : nullptr;
   }
   bool inGroup(const Set& d, uint32_t g) const {
@@ -2239,10 +2248,10 @@ class CfgFn {
   void spillStore(uint32_t i) {
     if (!spilled_[i] || !val_[i]) return;
     LLVMSetAlignment(LLVMBuildStore(b, val_[i], valSlot_[i]), 8);
-    for (size_t k = 0; k < tanSlot_[i].size(); ++k) {
-      const uint32_t u = D.dep[i][k];
-      if (W_) store(place_[u] / W_ < vec_[i].size() ? lane(vec_[i][place_[u] / W_], u) : zero, tanSlot_[i][k]);
-      else store(k < tan_[i].size() && tan_[i][k] ? tan_[i][k] : zero, tanSlot_[i][k]);
+    for (size_t k = 0; k < tanSlot_[i].size(); ++k) {   // per group, or per unknown
+      if (!tanSlot_[i][k]) continue;
+      const std::vector<LLVMValueRef>& of = W_ ? vec_[i] : tan_[i];
+      LLVMBuildStore(b, k < of.size() && of[k] ? of[k] : W_ ? zeros() : zero, tanSlot_[i][k]);
     }
   }
   // Before the terminator of block `from`: the spilled inputs its successors' phis take from it.
@@ -2692,8 +2701,27 @@ class CfgFn {
   // Pointer to the tangent of cell (variable `var`, element `element`) for its k-th dependence.
   LLVMValueRef memTangent(uint32_t var, const Cell& cell, uint32_t k) {
     const MemVar& mv = mem_[var];
-    if (!cell.dynamic) return at(mv.tangents, k);
-    return atDynamic(mv.tangents, LLVMBuildAdd(b, LLVMBuildMul(b, cell.dynamic, x.ci64(mv.deps), ""), x.ci64(k), ""));
+    LLVMValueRef index = cell.dynamic ? LLVMBuildAdd(b, LLVMBuildMul(b, cell.dynamic, x.ci64(mv.deps), ""), x.ci64(k), "") : x.ci64(k);
+    if (W_) return LLVMBuildGEP2(b, x.vec(W_), mv.tangents, &index, 1, "");
+    return cell.dynamic ? atDynamic(mv.tangents, index) : at(mv.tangents, k);
+  }
+
+  // tan_ (vec_) of a load: what the cell holds; outside the variable 0.
+  void loadTangents(uint32_t i, uint32_t var, const Cell& cell) {
+    const MemVar& mv = mem_[var];
+    if (W_) {
+      vectors(i, [&](uint32_t g) -> LLVMValueRef {
+        auto it = std::ranges::find(mv.groups, g);
+        if (it == mv.groups.end()) return nullptr;
+        LLVMValueRef t = loadVector(memTangent(var, cell, static_cast<uint32_t>(it - mv.groups.begin())));
+        return cell.dynamic ? select(cell.inBounds, t, zeros()) : t;
+      });
+      return;
+    }
+    for (uint32_t k = 0; k < mv.deps && tanNeeded_[i]; ++k) {
+      LLVMValueRef t = load(memTangent(var, cell, k));
+      tan_[i].push_back(cell.dynamic ? select(cell.inBounds, t, zero) : t);
+    }
   }
 
   void inst(uint32_t i, const ir::Inst& in) {
@@ -2801,7 +2829,6 @@ class CfgFn {
       }
       case AOp::Load: {
         Cell cell = memoryCell(i, in);
-        const MemVar& mv = mem_[in.a];
         if (m.memory[in.a].type == Type::String) {
           LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")) : at(memory, cell.fixed);
           LLVMValueRef v = loadString(cellPtr, lengthCell(in.a, cell));
@@ -2810,14 +2837,12 @@ class CfgFn {
         }
         if (!cell.dynamic) {
           val_[i] = loadAt(memory, cell.fixed);
-          for (uint32_t k = 0; k < mv.deps && tanNeeded_[i]; ++k) tan_[i].push_back(load(memTangent(in.a, cell, k)));
-          seal(i);
+          loadTangents(i, in.a, cell);
           return;
         }
         LLVMValueRef v = load(atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")));
         val_[i] = select(cell.inBounds, v, zero);
-        for (uint32_t k = 0; k < mv.deps && tanNeeded_[i]; ++k) tan_[i].push_back(select(cell.inBounds, load(memTangent(in.a, cell, k)), zero));
-        seal(i);
+        loadTangents(i, in.a, cell);
         return;
       }
       case AOp::Store: {
@@ -2834,7 +2859,7 @@ class CfgFn {
         }
         if (!cell.dynamic) {
           storeAt(value(i, in.c), memory, cell.fixed);
-          for (uint32_t k = 0; k < mv.deps; ++k) store(tangent(in.c, own[k]), memTangent(in.a, cell, k));
+            for (uint32_t k = 0; k < mv.deps; ++k) LLVMBuildStore(b, W_ ? orZeros(vectorOf(in.c, mv.groups[k])) : tangent(in.c, own[k]), memTangent(in.a, cell, k));
           return;
         }
         // Outside the variable nothing is stored: the cell gets back what it holds.
@@ -2842,7 +2867,8 @@ class CfgFn {
         store(select(cell.inBounds, value(i, in.c), load(ptr)), ptr);
         for (uint32_t k = 0; k < mv.deps; ++k) {
           LLVMValueRef t = memTangent(in.a, cell, k);
-          store(select(cell.inBounds, tangent(in.c, own[k]), load(t)), t);
+          if (W_) LLVMBuildStore(b, select(cell.inBounds, orZeros(vectorOf(in.c, mv.groups[k])), loadVector(t)), t);
+          else store(select(cell.inBounds, tangent(in.c, own[k]), load(t)), t);
         }
         return;
       }
@@ -4883,11 +4909,10 @@ LLVMValueRef emitGroupBatch(Unit& x, const AmirModule& m, const CfgDeps& D, cons
 // with the square of the hierarchy; the codegen unit's machine code is generated at -O0
 // (the greedy register allocator alone takes seconds on such a function). And its
 // eval_nodes_resist calls eval_nodes.
-void unoptimised(Unit& x, LLVMValueRef fn, bool large = true) {
+void unoptimised(Unit& x, LLVMValueRef fn) {
   // finish() cuts what it can of such a function into parts that LLVM optimises as any
   // function (llvm_split.cpp); what stays (a body of thousands of small blocks) is optnone.
-  x.largeBody = x.largeBody || large;
-  if (!large) x.attr(fn, kWholeFunction, "");
+  x.largeBody = true;
   x.attr(fn, LLVMAttributeFunctionIndex, "optnone");
   x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
 }
@@ -4897,6 +4922,10 @@ void unoptimised(Unit& x, LLVMValueRef fn, bool large = true) {
 void finishKernel(Unit& x, const AmirModule& m, LLVMValueRef fn) {
   if (unwieldy(m)) unoptimised(x, fn);
   else if (!flattened(m)) x.attr(fn, kWholeFunction, "");
+  // No SLP vectoriser (it leaves functions with this attribute alone, in every LLVM): the tangents are vectors
+  // already, what it finds besides made no model faster, and it took up to 40 % of the compile time, more in
+  // a set-up kernel's one long block. The attribute is gone again before code generation (compileFresh).
+  if (m.body.insts.size() > kLongModel) x.attr(fn, LLVMAttributeFunctionIndex, "noimplicitfloat");
 }
 // <m>_eval_nodes_resist of a large module: eval_nodes with buffers for the charges.
 LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name) {
@@ -5352,8 +5381,8 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
   fn.emit();
   if (!fn.error.empty()) return std::unexpected(fn.error);
   // Run a few times per operating point, never in an iteration: compile time matters more.
-  if (m.body.insts.size() > kLongModel) unoptimised(x, fn.fn, false);
-  else finishKernel(x, m, fn.fn);
+  finishKernel(x, m, fn.fn);
+  if (m.body.insts.size() > kLongModel && !unwieldy(m)) x.attr(fn.fn, kColdFunction, "");
   return fn.fn;
 }
 

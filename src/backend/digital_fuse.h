@@ -539,6 +539,7 @@ struct Fuse {
   }
   LLVMBasicBlockRef leaveAt(Task& t, uint32_t pc) {
     if (t.out[pc]) return t.out[pc];
+    g.comesBack[t.code].insert(pc);
     LLVMBasicBlockRef here = LLVMGetInsertBlock(B()), b = t.out[pc] = block("leave");
     to(b);
     set(t.pc, i32(pc)), set(running, i32(static_cast<uint32_t>(&t - tasks.data())));

@@ -58,6 +58,28 @@ struct Design {
     }
     return it->second;
   }
+  bool holds(uint32_t u) const {   // Plan::holds
+    const Plan::Unit& un = p.units[u];
+    return un.proc && un.id < p.holds.size() && p.holds[un.id];
+  }
+  // What a unit of the logic drives, piece by piece.
+  std::vector<Driver> drivenBy(uint32_t u) {
+    const Plan::Unit& un = p.units[u];
+    std::vector<Driver> out1;
+    if (!un.proc) {
+      for (uint32_t x : k.assigns[un.id].drivers) out1.push_back(k.drivers[x]);
+      return out1;
+    }
+    std::set<uint32_t> objs;
+    for (const Instr& in : codeOf(un.id).ins)
+      if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { objs.insert(k.rep(l.obj)); });
+    for (uint32_t o : objs) {
+      Driver r;
+      r.obj = o, r.elem = 0, r.lo = 0, r.width = k.objects[o].width;
+      out1.push_back(r);
+    }
+    return out1;
+  }
   static bool constant(const Kernel& k, uint32_t e, int64_t& v) {
     std::vector<uint32_t> objs;
     k.collectReads(e, objs);

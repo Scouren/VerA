@@ -108,7 +108,12 @@ struct Plan {
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
+  std::vector<uint8_t> holds;        // per process: logic of the clocked processes' variables alone that keeps its value only while a selector has unknown bits (while compiling)
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
+  // A variable that the plan has made (rewrite.h) and nobody waits for: written without a word to anyone.
+  bool quiet(uint32_t o) const {
+    return on && madeObjects && o >= madeObjects && !(o < observed.size() && observed[o]) && objFan.begin(o) == objFan.end(o) && senses.begin(o) == senses.end(o) && !(o < cellBase.size() && cellBase[o] != kNone32);
+  }
 };
 
 struct Kernel;

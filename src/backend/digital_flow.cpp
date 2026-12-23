@@ -189,7 +189,9 @@ struct Flow : FlowBody {
     forgetNeeds();
     for (auto& [pi, g] : c.procs) all += cost(d.codeOf(pi)), needProcess(pi);
     for (uint32_t u : inputsFirst) all += unitCost(u);
-    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4';
+    bool holds = false;
+    for (uint32_t u : inputsFirst) holds = holds || d.holds(u);
+    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4' || holds;
     if (!split) {
       parts.resize(1);
       parts[0].group = static_cast<uint32_t>(std::countr_zero(c.groups));
@@ -273,7 +275,7 @@ struct Flow : FlowBody {
       weight[u] = std::min(n, 1u << 20);
       if (!may && !un.proc && who != kNone32 && n <= 12) may = border(u, parts[who]);   // else a part runs whenever one of the operands changes
       else may = may && n > 10;
-      if (may && steady(u)) chosen.push_back(u), weight[u] = 1;
+      if (d.holds(u) ? hangsOnRegisters(u) : may && steady(u)) chosen.push_back(u), weight[u] = 1;
     }
     // Single bits that hang on registers alone come first, together by the clocks of those: 64 of
     // them are a word, and most of the time it is what it was (logicFunction).
@@ -284,6 +286,7 @@ struct Flow : FlowBody {
     const std::set<uint32_t> kept(chosen.begin(), chosen.end());
     std::map<uint32_t, std::vector<uint32_t>> bits;   // by those groups
     for (uint32_t u : chosen) {
+      if (k.plan.units[u].proc) continue;
       if (k.assigns[k.plan.units[u].id].drivers.size() != 1 || k.drivers[k.assigns[k.plan.units[u].id].drivers[0]].width != 1) continue;
       uint32_t from = 0;
       bool alone = true;
@@ -314,6 +317,28 @@ struct Flow : FlowBody {
     }
     numLogic = static_cast<uint32_t>(logic.size());
     parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+  }
+  // A unit that may keep its value is evaluated for every value of what it reads, if that changes with the cycles alone.
+  bool hangsOnRegisters(uint32_t u) {
+    std::set<uint32_t> seen{u};
+    std::vector<uint32_t> todo{u};
+    auto read = [&](uint32_t o) {
+      if (d.cls[o] == Class::Ext && !d.drivers[o].empty()) throw Refuse{"logic that may keep its value and hangs on an input"};
+      if (d.cls[o] != Class::Net && d.cls[o] != Class::State) throw Refuse{"logic that may keep its value and hangs on an input"};
+      for (uint32_t v : d.drivers[o])
+        if (d.cls[o] == Class::Net && seen.insert(v).second) todo.push_back(v);
+    };
+    while (!todo.empty()) {
+      const Plan::Unit& un = k.plan.units[todo.back()];
+      todo.pop_back();
+      if (un.proc) {
+        for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+          for (uint32_t o : ds) read(k.rep(o));
+      } else {
+        eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { read(k.rep(o)); }, [](const Expr&) {});
+      }
+    }
+    return true;
   }
   // One bit made of several outside the instance that reads it: `.valid(a & b[3])`.
   bool border(uint32_t u, const Part& p) const {
@@ -441,14 +466,24 @@ struct Flow : FlowBody {
     uint32_t wireBytes = 0;
     for (uint32_t p = 0; p < numLogic; ++p)
       for (uint32_t u : parts[p].units)
-        for (uint32_t x1 : k.assigns[k.plan.units[u].id].drivers) {
-          const uint32_t size = cellBytes(k.drivers[x1].width), align = std::min(8u, size);
+        for (const Driver& x1 : d.drivenBy(u)) {
+          const uint32_t size = cellBytes(x1.width), align = std::min(8u, size);
           wireBytes = (wireBytes + align - 1) / align * align;
           wires[u].push_back(static_cast<uint32_t>(end) + wireBytes);
           wireBytes += size;
         }
     wirePlanes = (wireBytes + 63) / 64 * 64;
     room(2 * uint64_t(wirePlanes));
+    for (auto& [u, at1] : wires) {
+      if (!d.holds(u)) continue;
+      kept[u] = at1;
+      const std::vector<Driver> all = d.drivenBy(u);
+      for (size_t i = 0; i < all.size(); ++i) {
+        const uint32_t ref = c.refN.at(Ref{all[i].obj, 0});
+        out.fields.push_back(Field{vd_field::Held, at1[i], cellBytes(all[i].width), all[i].width, 1, ref, 0, {}});
+        out.fields.push_back(Field{vd_field::HeldX, at1[i] + wirePlanes, cellBytes(all[i].width), all[i].width, 1, ref, 0, {}});
+      }
+    }
     for (Clock& x1 : clocks) {
       x1.last = room(1);
       out.fields.push_back(Field{vd_field::Last, x1.last, 1, 2, 1, c.refN.at(Ref{x1.obj, 0}), 0, {}});
@@ -825,8 +860,8 @@ struct Flow : FlowBody {
     for (uint32_t r : mine) plane(curB[r], regs[r].w);
     for (uint32_t r : p.shadows) plane(nextB[r], regs[r].w);
     auto wire = [&](uint32_t u) {
-      const ContAssign& a = k.assigns[k.plan.units[u].id];
-      for (size_t i = 0; i < a.drivers.size(); ++i) plane(bytePtr(st, wires.at(u)[i] + wirePlanes), k.drivers[a.drivers[i]].width);
+      const std::vector<Driver> all = d.drivenBy(u);
+      for (size_t i = 0; i < all.size(); ++i) plane(bytePtr(st, wires.at(u)[i] + wirePlanes), all[i].width);
     };
     for (uint32_t u : p.reads.wires) wire(u);
     for (uint32_t u : p.units) wire(u);
@@ -951,17 +986,17 @@ struct Flow : FlowBody {
     evaluateHere();
     for (uint32_t at1 = 0; at1 < p.units.size(); ++at1) {
       const uint32_t u = p.units[at1];
-      const ContAssign& a = k.assigns[k.plan.units[u].id];
+      const std::vector<Driver> driven = d.drivenBy(u);
       unit(u);
       LLVMValueRef changed = nullptr;
       if (bits) {
-        const V v = netBits(k.rep(k.drivers[a.drivers[0]].obj), k.drivers[a.drivers[0]].elem, k.drivers[a.drivers[0]].lo, 1);
+        const V v = netBits(k.rep(driven[0].obj), driven[0].elem, driven[0].lo, 1);
         if (v.u && !zero(v.u)) throw Refuse{"shared logic with an unknown value"};
         word = Or(word, up(LLVMBuildZExt(B(), v.a, x.i64, ""), at1));
         if (!slow) continue;
       }
-      for (size_t i = 0; i < a.drivers.size(); ++i) {
-        const Driver& r = k.drivers[a.drivers[i]];
+      for (size_t i = 0; i < driven.size(); ++i) {
+        const Driver& r = driven[i];
         for (const Seg& s : nets[Ref{k.rep(r.obj), r.elem}]) {
           if (s.lo != static_cast<uint32_t>(r.lo)) continue;
           if (s.v.u && !zero(s.v.u)) throw Refuse{"shared logic with an unknown value"};

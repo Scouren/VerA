@@ -345,6 +345,7 @@ struct Emitter {
     Scope saved = scope;
     scope = Scope{InNet, nullptr};
     const Plan::Unit& un = k.plan.units[u];
+    if (d.holds(u)) throw Refuse{"logic that may keep its value"};
     if (un.proc) {
       Env env;
       scope.env = &env;

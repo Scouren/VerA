@@ -228,6 +228,9 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
     Thread& th = *planRun.thread;
     const uint32_t code = th.code, pc = th.pc, tid = th.tid;
     const ThreadState state = th.state;
+    if (!cycle.held.empty())
+      for (const Instr& in : codes[processes[u.id].first].ins)
+        if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
     runBody(processes[u.id].first, true);
     th.code = code, th.pc = pc, th.tid = tid, th.state = state;
     return;
@@ -376,6 +379,15 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
             good = good && objects[rep(r)].count == 1;
             if (good) cell(rep(r), 0);
           }
+        if (auto it = cycle.held.find(o); it != cycle.held.end()) {
+          const vd_field* f = program->components[it->second.first].fields + it->second.second;
+          s = Step();
+          s.slot = slot, s.cell = vals[slot].a();
+          s.kind = Step::Load;
+          s.from = cycle.state + cycle.comps[it->second.first].at + f->offset, s.plane = cycle.state + cycle.comps[it->second.first].at + f[1].offset;
+          s.pos = 0, s.mask = lowBits(f->bytes * 8);
+          steps.push_back(s);
+        }
         s = Step();
         s.kind = Step::Run;
         s.id = code;

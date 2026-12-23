@@ -177,6 +177,8 @@ struct FlowBody {
   } reads;
   std::map<uint32_t, std::vector<uint32_t>> wires;   // units whose values are kept in the state, a place per driver (`wireAt` + wirePlanes: of the unknown bits)
   uint32_t wirePlanes = 0;
+  std::map<uint32_t, std::vector<uint32_t>> kept;    // ... of them the units that may keep their value (Plan::holds): always there
+  const std::vector<uint32_t>* keeps = nullptr;      // `run` is for such a unit
   std::vector<V> old;                    // ... its value of this cycle, loaded before it is written
   std::vector<uint8_t> wrote, late;      // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
@@ -320,9 +322,9 @@ struct FlowBody {
     if (evaluated.count(u)) return;
     if (auto it = wires.find(u); it != wires.end()) {   // somebody else has
       reads.wires.insert(u);
-      const ContAssign& a = k.assigns[k.plan.units[u].id];
-      for (size_t i = 0; i < a.drivers.size(); ++i) {
-        const Driver& r = k.drivers[a.drivers[i]];
+      const std::vector<Driver> all = d.drivenBy(u);
+      for (size_t i = 0; i < all.size(); ++i) {
+        const Driver& r = all[i];
         nets[Ref{k.rep(r.obj), r.elem}].push_back(Seg{static_cast<uint32_t>(r.lo), V{loadCell(bytePtr(st, it->second[i]), r.width), slow ? loadCell(bytePtr(st, it->second[i] + wirePlanes), r.width) : nullptr, r.width}});
       }
       evaluated.insert(u);
@@ -337,6 +339,7 @@ struct FlowBody {
       const Code& code = d.codeOf(un.id);
       const uint32_t outside = std::exchange(running, bodyOf.at(u));
       evaluateAt(0);
+      keeps = d.holds(u) ? &kept.at(u) : nullptr;
       run(code, nullptr);
       running = outside;
       for (uint32_t i = 0; i < mine.vars.size(); ++i) nets[mine.vars[i].ref].push_back(Seg{0, readVar(i)});
@@ -1039,6 +1042,7 @@ struct FlowBody {
   void run(const Code& code, LLVMValueRef enable) {
     const size_t n = code.ins.size();
     Body& me = *body;
+    const std::vector<uint32_t>* keep = std::exchange(keeps, nullptr);
     std::set<Ref> own;
     for (const Instr& in : code.ins)
       if (in.op == SOp::Assign)
@@ -1053,6 +1057,10 @@ struct FlowBody {
       if (d.cls[r.obj] == Class::State) {
         const V now = loadReg(regOf[refOf(r.obj, r.elem)]);
         store(now.a, v.a), store(slow ? now.b : num(1, 0), v.b);
+        me.now.push_back(slow ? Some : All);
+      } else if (keep) {   // (in the order of Design::drivenBy)
+        LLVMValueRef p = bytePtr(st, (*keep)[me.vars.size()]);
+        store(loadCell(p, w), v.a), store(slow ? loadCell(bytePtr(st, (*keep)[me.vars.size()] + wirePlanes), w) : num(1, 0), v.b);
         me.now.push_back(slow ? Some : All);
       } else {
         store(onesOf(w), v.a), store(onesOf(slow ? w : 1), v.b);

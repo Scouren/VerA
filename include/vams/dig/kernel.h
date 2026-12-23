@@ -482,7 +482,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */ };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */, Held /* of a `flow`: a net that keeps its value while a selector has unknown bits, as it was last evaluated */, HeldX /* its x and z bits */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -554,7 +554,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 7;
+  constexpr uint64_t kVersion = 8;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -792,12 +792,14 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> store, saved;
     std::vector<uint64_t> uniformStore;           // the unknown bits of all, backwards, then their values
     uint64_t* uniforms = nullptr;                 // (vd_cycle_fn)
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> held;   // object -> component and field (vd_field::Held)
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
   } cycle;
   void startCycles();
   bool enterCycles(uint32_t comp);
   void leaveCycles(uint32_t comp);
   void unhide();
+  void loadHeld(uint32_t obj);                    // such a net into vals: what its logic, evaluated next, may leave
   void touch(uint32_t obj, uint32_t elem);        // brings a cell up to date (while `hide`)
   void touchUnit(uint32_t unit, uint32_t obj, uint32_t elem);   // obj kNone32: all it drives
   template <class Fn>

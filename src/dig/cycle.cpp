@@ -84,7 +84,8 @@ void Kernel::startCycles() {
   for (uint32_t i = 0; i < program->numComponents; ++i) {
     const vd_component& c = program->components[i];
     for (uint32_t k = 0; k < c.numFields; ++k)
-      if (const vd_field& f = c.fields[k]; f.kind == vd_field::Out)
+      if (const vd_field& f = c.fields[k]; f.kind == vd_field::Held) cycle.held[f.objs[0]] = {i, k};
+      else if (f.kind == vd_field::Out)
         for (uint32_t l = 0; l < c.lanes; ++l) {
           cycle.outs.push_back({i, k, l, static_cast<uint32_t>(cycle.viewed.size()) + f.depth * tilesOf(c) + l / c.tileLanes});
           cycle.outOf[f.slots[l]] = static_cast<uint32_t>(cycle.outs.size());
@@ -206,7 +207,12 @@ bool Kernel::enterCycles(uint32_t i) {
     }
   }
   for (uint32_t k = 0; k < c.numFields; ++k)
-    if (const vd_field& f = c.fields[k]; f.kind == vd_field::Last) cycle.state[x.at + f.offset] = planRun.last[f.objs[0]];
+    if (const vd_field& f = c.fields[k]; f.kind == vd_field::Last) {
+      cycle.state[x.at + f.offset] = planRun.last[f.objs[0]];
+    } else if (f.kind == vd_field::Held) {
+      std::memcpy(cycle.state + x.at + f.offset, vals[f.slots[0]].a(), f.bytes);
+      std::memcpy(cycle.state + x.at + c.fields[k + 1].offset, vals[f.slots[0]].b(), f.bytes);
+    }
   x.in = true;
   x.pending = false;
   ++cycle.entered;
@@ -280,6 +286,14 @@ void Kernel::settleCycles() {
     if (cycle.comps[i].in) settleAll(i);
 }
 
+void Kernel::loadHeld(uint32_t obj) {
+  const auto [i, k] = cycle.held.at(obj);
+  const vd_field* f = program->components[i].fields + k;
+  LogicVec& cell = vals[f->slots[0]];
+  std::memcpy(cell.a(), cycle.state + cycle.comps[i].at + f->offset, f->bytes);
+  std::memcpy(cell.b(), cycle.state + cycle.comps[i].at + f[1].offset, f->bytes);
+}
+
 // A component is about to leave: vals and the whole sweep as if none had been in.
 void Kernel::unhide() {
   cycle.fresh = 0;
@@ -292,6 +306,7 @@ void Kernel::unhide() {
   for (CycleRun::Before& b : before) std::swap(vals[b.slot], b.value);
   const bool queued = std::exchange(planRun.sweepQueued, true);
   for (uint32_t i = 0; i < program->numComponents; ++i) settleAll(i);
+  for (auto& [o, at] : cycle.held) loadHeld(o);
   cycle.stale = false;
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32) mark(u);

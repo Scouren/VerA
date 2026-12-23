@@ -166,7 +166,7 @@ struct Rewriter {
       if (x.portDirs[i] != elab::PortDir::Output) all.ins.push_back(assign(x.ports[i], constant(LogicVec(k.objects[x.ports[i]].width, 0)), 0, 0));
     splice(all, c, {});
     all.ins.push_back(stop);
-    if (!expand(all)) return false;
+    if (bool some = false; !inlineCalls(all, some) || !expand(all)) return false;
     std::vector<uint32_t> results;
     if (x.result != kNone32) results.push_back(x.result);
     for (uint32_t i = 0; i < x.ports.size(); ++i)

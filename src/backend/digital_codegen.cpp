@@ -1404,9 +1404,37 @@ struct Gen {
     return !d.isAuto && d.kind == elab::ObjKind::Var && d.width <= 64 && d.width == l.width && img.objRt[o].slot != kNone32 && (!derived || derived->empty() || !(*derived)[o]) &&
            !img.accessVarWatch.contains(o);   // Verilog-AMS 9.22.5: every write to it is a driver update (src/dig/driver_access.cpp)
   }
+  bool quietPart(const dig::LVal& l, int64_t& lo) const {   // bits of such a one, at a place known here
+    if ((l.op != dig::LOp::Bit && l.op != dig::LOp::Part) || l.isReal || l.obj == kNone32 || l.index != kNone32 || !img.plan.quiet(rep(l.obj))) return false;
+    const elab::Decl& d = img.objects[rep(l.obj)];
+    if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || img.objRt[rep(l.obj)].slot == kNone32 || (derived && !derived->empty() && (*derived)[rep(l.obj)])) return false;
+    lo = static_cast<int32_t>(l.a);
+    if (l.op == dig::LOp::Bit) {
+      const Expr& i = img.exprs[l.a];
+      if (i.op != EOp::Const || i.width > 63 || img.consts[i.a].b()[0]) return false;
+      int64_t v = static_cast<int64_t>(img.consts[i.a].a()[0]);
+      if (i.isSigned() && v >> (i.width - 1) & 1) v -= int64_t(1) << i.width;
+      lo = d.range.offset(v);
+    }
+    return lo >= 0 && lo + int64_t(l.width) <= int64_t(d.width);
+  }
+  void storePart(uint32_t o, uint32_t lo, uint32_t w, Val v) {
+    LLVMValueRef cell = cellAt(LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals"), o, sizeof(LogicVec), planeOffset());
+    auto put = [&](LLVMValueRef p, LLVMValueRef bits) {
+      LLVMValueRef was = LLVMBuildLoad2(B(), x.i64, p, "");
+      LLVMBuildStore(B(), Or(And(was, c64(~(maskOf(w) << lo))), LLVMBuildShl(B(), And(bits, c64(maskOf(w))), c64(lo), "")), p);
+    };
+    put(cell, v.a), put(at(cell, 8), v.b);
+  }
   void storeWhole(const dig::LVal& l, Val v, uint32_t vw, uint32_t lval) {
     uint32_t o = rep(l.obj), w = l.width;
     if (vw > w) v = Val{And(v.a, c64(maskOf(w))), And(v.b, c64(maskOf(w)))};
+    if (img.plan.quiet(o)) {
+      LLVMValueRef cell = cellAt(LLVMBuildLoad2(B(), x.ptr, hotField(offsetof(dig::vd_hot, vals)), "vals"), o, sizeof(LogicVec), planeOffset());
+      LLVMBuildStore(B(), v.a, cell);
+      LLVMBuildStore(B(), v.b, at(cell, 8));
+      return;
+    }
     LLVMBasicBlockRef held = block("held"), fast = block("fast"), write = block("write"), done = block("written");
     LLVMValueRef hArgs[] = {h};
     LLVMValueRef any = LLVMBuildCall2(B(), overridesTy, overridesFn, hArgs, 1, "");
@@ -1453,8 +1481,8 @@ struct Gen {
     return LLVMBuildICmp(B(), LLVMIntUGT, s, b, "");
   }
   // After an instruction that went on to `pc` (Sim::step returned true; `checkFinished`:
-  // it returned !finished): stop when the run is over, report a runaway, else go on.
-  void cont(uint32_t pc, LLVMBasicBlockRef target, bool checkFinished) {
+  // it returned !finished; `back`: to an earlier statement): stop when the run is over, report a runaway, else go on.
+  void cont(uint32_t pc, LLVMBasicBlockRef target, bool checkFinished, bool back) {
     if (xp) {   // nothing it does ends the run; a loop that never waits goes back to the body, which counts
       if (pc <= xp->at) {
         LLVMValueRef s = LLVMBuildAdd(B(), get(x.i64, xp->steps), c64(xp->at - pc + 1), "");
@@ -1475,12 +1503,23 @@ struct Gen {
       ret(0);
       LLVMPositionBuilderAtEnd(B(), go);
     }
+    if (!back) {   // (no runaway without a way back)
+      LLVMBuildBr(B(), target);
+      return;
+    }
     LLVMBasicBlockRef spent = block("spent");
     LLVMBuildCondBr(B(), overBudget(), spent, target);
     LLVMPositionBuilderAtEnd(B(), spent);
     storePc(pc);
     ret(2);
   }
+  // Whether evaluating it can end the run: a function it calls, or an error at run time.
+  bool mayFinish(uint32_t id) const {
+    bool some = false;
+    dig::eachRead(img, id, [](uint32_t, uint32_t) {}, [&](const Expr& e) { some = some || e.op == EOp::Call || e.op == EOp::SysCall || e.op == EOp::Mod; });
+    return some;
+  }
+  std::map<uint32_t, std::set<uint32_t>> comesBack;   // per code: where the fused benches leave it (digital_fuse.h)
 
   const std::vector<LLVMBasicBlockRef>* xpBack = nullptr;   // the body's statements, for an express loop to leave to
   bool clocks = false;   // the program has components, whose cycles a clock's thread can run (Kernel::clockWindow)
@@ -1533,20 +1572,26 @@ struct Gen {
     };
     LLVMPositionBuilderAtEnd(B(), dispatch);
     LLVMValueRef pc = LLVMBuildLoad2(B(), x.i32, at(th, offsetof(dig::Thread, pc)), "pc");
-    LLVMValueRef sw = LLVMBuildSwitch(B(), pc, end, static_cast<unsigned>(n));
-    for (size_t i = 0; i < n; ++i) LLVMAddCase(sw, x.ci32(static_cast<uint32_t>(i)), bb[i]);
+    // Where it can come in: at its start, and where something stopped it or did a statement for it. (Every statement as a
+    // place to come in keeps LLVM from taking any two together.) Elsewhere the interpreter goes on until it is at one.
+    LLVMBasicBlockRef between = block("between");
+    LLVMValueRef sw = LLVMBuildSwitch(B(), pc, between, 16);
+    std::vector<uint8_t> comesIn(n + 1, 0);
+    auto comeIn = [&](uint32_t i) {
+      if (i < n && !std::exchange(comesIn[i], 1)) LLVMAddCase(sw, x.ci32(i), bb[i]);
+    };
+    comeIn(0), comeIn(1);
+    if (auto it = comesBack.find(k); it != comesBack.end())
+      for (uint32_t i : it->second) comeIn(i);
+    LLVMPositionBuilderAtEnd(B(), between);
+    LLVMBasicBlockRef past = block("strange");
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntUGE, pc, x.ci32(static_cast<uint32_t>(n)), ""), end, past);
     LLVMPositionBuilderAtEnd(B(), end);   // past the last instruction: the body is done (Sim::step)
     LLVMValueRef dargs[] = {h, th};
     LLVMBuildCall2(B(), doneTy, doneFn, dargs, 2, "");
     ret(0);
 
-    // The kernel's interpreter takes the instruction at pc i (Sim::step).
-    auto stepAt = [&](uint32_t i, bool counted = true) {
-      if (counted) {
-        ++steppedInstrs;
-        ++steppedOps[static_cast<size_t>(code.ins[i].op)];
-      }
-      storePc(i);
+    auto stepNow = [&] {   // ... at the thread's pc, and on from where that leaves it
       LLVMValueRef args[] = {h, th};
       LLVMValueRef r = LLVMBuildCall2(B(), stepTy, stepFn, args, 2, "");
       LLVMBasicBlockRef stopped = block("stopped"), went = block("went"), spent = block("spent"), same = block("same"), other = block("other");
@@ -1562,6 +1607,25 @@ struct Gen {
       LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, codeNow, codeId, ""), dispatch, other);
       LLVMPositionBuilderAtEnd(B(), other);
       ret(1);
+    };
+    LLVMPositionBuilderAtEnd(B(), past);
+    stepNow();
+    // The kernel's interpreter takes the instruction at pc i (Sim::step).
+    auto stepAt = [&](uint32_t i, bool counted = true) {
+      if (counted) {
+        ++steppedInstrs;
+        ++steppedOps[static_cast<size_t>(code.ins[i].op)];
+      }
+      const dig::Instr& in = code.ins[i];
+      comeIn(i + 1);
+      if (in.op == dig::SOp::Jump || in.op == dig::SOp::JumpIfNot || in.op == dig::SOp::RepeatTest) comeIn(in.a);
+      if (in.op == dig::SOp::Fork || in.op == dig::SOp::ScopeEnter) comeIn(in.b);
+      if (in.op == dig::SOp::Case) {
+        comeIn(in.c);
+        for (uint32_t j = 0; j < img.extra[in.b]; j += 2) comeIn(img.extra[in.b + 2 + j]);
+      }
+      storePc(i);
+      stepNow();
     };
     std::vector<uint8_t> head(n, 0);
     for (uint32_t i = 0; i < n; ++i)
@@ -1608,6 +1672,7 @@ struct Gen {
         continue;
       }
       if (clockHead(k, i)) {
+        comeIn(i);
         storePc(i);
         LLVMValueRef args[] = {h, th};
         LLVMValueRef r = LLVMBuildCall2(B(), windowTy, windowFn, args, 2, "");
@@ -1620,6 +1685,7 @@ struct Gen {
       switch (in.op) {
         case dig::SOp::Delay: {
           const Expr& d = img.exprs[in.b];
+          comeIn(i + 1);
           bool real = d.isReal() && realCompiled(in.b), vec = !d.isReal() && narrow(in.b) && compiled(in.b);
           if (!real && !vec) break;
           // A delay in a function body is an error the kernel reports.
@@ -1667,14 +1733,14 @@ struct Gen {
             LLVMValueRef args[] = {h, lvalId(in.a), val.a, val.b, x.ci32(v.width), x.ci32(v.isSigned() ? 1 : 0)};
             LLVMBuildCall2(B(), nbaBitsTy, nbaBitsFn, args, 6, "");
           }
-          cont(i + 1, target(i + 1), false);
+          cont(i + 1, target(i + 1), false, false);
           ++compiledInstrs;
           continue;
         }
         case dig::SOp::Jump:
           if (in.flags & 1) break;
           count();
-          cont(in.a, target(in.a), false);
+          cont(in.a, target(in.a), false, in.a <= i);
           ++compiledInstrs;
           continue;
         case dig::SOp::RepeatBegin: {
@@ -1690,7 +1756,7 @@ struct Gen {
           else if (img.exprs[in.b].width == 64) n = sel(LLVMBuildICmp(B(), LLVMIntSLT, n, c64(0), ""), c64(INT64_MAX), n);   // as evalInt
           LLVMValueRef args[] = {h, th, n, v.b};
           LLVMBuildCall2(B(), ty, f, args, 4, "");
-          cont(i + 1, target(i + 1), false);
+          cont(i + 1, target(i + 1), false, false);
           ++compiledInstrs;
           continue;
         }
@@ -1702,9 +1768,9 @@ struct Gen {
           LLVMBasicBlockRef t = block("turn"), f = block("leave");
           LLVMBuildCondBr(B(), more, t, f);
           LLVMPositionBuilderAtEnd(B(), t);
-          cont(i + 1, target(i + 1), false);
+          cont(i + 1, target(i + 1), false, false);
           LLVMPositionBuilderAtEnd(B(), f);
-          cont(in.a, target(in.a), false);
+          cont(in.a, target(in.a), false, in.a <= i);
           ++compiledInstrs;
           continue;
         }
@@ -1715,9 +1781,9 @@ struct Gen {
           LLVMBasicBlockRef t = block("then"), f = block("else");
           LLVMBuildCondBr(B(), c, t, f);
           LLVMPositionBuilderAtEnd(B(), t);
-          cont(i + 1, target(i + 1), true);
+          cont(i + 1, target(i + 1), mayFinish(in.b), false);
           LLVMPositionBuilderAtEnd(B(), f);
-          cont(in.a, target(in.a), true);
+          cont(in.a, target(in.a), mayFinish(in.b), in.a <= i);
           ++compiledInstrs;
           continue;
         }
@@ -1725,7 +1791,9 @@ struct Gen {
           count();
           setScope(in.scope);
           const dig::LVal& l = img.lvals[in.a];
-          if (directTarget(l) && narrow(in.b)) {
+          if (int64_t lo; quietPart(l, lo) && narrow(in.b)) {
+            storePart(rep(l.obj), static_cast<uint32_t>(lo), l.width, ex(in.b));
+          } else if (directTarget(l) && narrow(in.b)) {
             storeWhole(l, ex(in.b), img.exprs[in.b].width, in.a);
           } else if (!l.isReal && narrow(in.b)) {
             Val v = ex(in.b);
@@ -1735,7 +1803,7 @@ struct Gen {
             LLVMValueRef args[] = {h, lvalId(in.a), exprId(in.b)};
             LLVMBuildCall2(B(), assignExprTy, assignExprFn, args, 3, "");
           }
-          cont(i + 1, target(i + 1), true);
+          cont(i + 1, target(i + 1), mayFinish(in.b) || l.isReal || !narrow(in.b) || (l.op == dig::LOp::Concat) || (l.index != kNone32) || ((l.op == dig::LOp::Bit || l.op == dig::LOp::IdxPart) && mayFinish(l.a)), false);
           ++compiledInstrs;
           continue;
         }
@@ -1755,10 +1823,10 @@ struct Gen {
             LLVMBasicBlockRef hit = block("hit"), next = block("next");
             LLVMBuildCondBr(B(), match, hit, next);
             LLVMPositionBuilderAtEnd(B(), hit);
-            cont(tpc, target(tpc), true);
+            cont(tpc, target(tpc), true, tpc <= i);
             LLVMPositionBuilderAtEnd(B(), next);
           }
-          cont(in.c, target(in.c), true);
+          cont(in.c, target(in.c), true, in.c <= i);
           ++compiledInstrs;
           continue;
         }

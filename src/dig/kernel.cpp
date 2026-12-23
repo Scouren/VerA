@@ -310,6 +310,7 @@ void Kernel::notify(uint32_t obj, uint32_t elem, uint64_t mask) {
   if (plan.on) {
     markReaders(obj, elem, mask);
     sense = plan.senses.begin(obj), senseEnd = plan.senses.end(obj);
+    if (cycle.still) senseEnd = sense;
     if (sense != senseEnd && objects[obj].kind != ObjKind::Real) {
       Bit from = static_cast<Bit>(planRun.last[obj]), to = objVal(obj, 0).bit(0);
       planRun.last[obj] = static_cast<uint8_t>(to);

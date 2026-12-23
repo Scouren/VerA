@@ -1979,7 +1979,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   std::vector<std::unique_ptr<Emitter>> emitters;
   std::vector<std::unique_ptr<FlowKernel>> flows;        // per kind: its kernel, when it is a program of its own
   const char* flowEnv = std::getenv("VAMSC_DIG_FLOW");
-  const bool mayFlow = !(flowEnv && flowEnv[0] == '0'), onlyFlow = flowEnv && flowEnv[0] == '2';   // 2: no lanes (tests)
+  const bool mayFlow = !(flowEnv && flowEnv[0] == '0'), onlyFlow = flowEnv && flowEnv[0] >= '2';   // for tests: 2: no lanes; 3, 4: digital_flow.cpp
   auto forgetFlows = [&] {
     for (auto& f : flows) {
       if (!f) continue;
@@ -2048,6 +2048,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
         ownClocks = ownClocks || (s->target < k.plan.groups.size() && (d.cls[o] == Class::State || d.cls[o] == Class::Net));
+    if (ownClocks && !mayFlow) {
+      none = "clocks that the design makes itself";
+      break;
+    }
     if (ownClocks)
       for (uint32_t i = 1; i < n; ++i) root[find(i)] = find(0);
     std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> parts;
@@ -2072,7 +2076,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         return true;
       } catch (const Refuse& r) {
         if (tell) std::fprintf(stderr, "vamsc digital: no program of its own: %s\n", r.why.c_str());
-        if (last)
+        if (last && r.process != kNone32) drop(r.process, r.why);
+        else if (last)
           for (auto& [process, g] : s->procs) drop(process, r.why);
         kinds.pop_back(), emitters.pop_back();
         return false;
@@ -2278,6 +2283,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.members = u32Table(x, members, "vd_members");
     out.uniformList = uniforms.list;
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size();
+    for (const auto& f : flows) out.closed = out.closed && !(f && f->outside);   // an input that changes can wake a group: `Express` does not look
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {   // the trial runs found nothing wrong: the design runs without kernels
     out = CycleTables();

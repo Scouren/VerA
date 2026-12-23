@@ -451,7 +451,7 @@ struct FlowBody {
   void prepareUnit(uint32_t u) {
     if (evaluated.count(u)) return;
     const Plan::Unit& un = k.plan.units[u];
-    if (siteOf.at(u) == kShared || wires.count(u)) return unit(u);
+    if (wires.count(u) || siteOf.at(u) == kShared) return unit(u);
     if (!un.proc) demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { prepareUnit(v); });
   }
 
@@ -699,8 +699,8 @@ struct FlowBody {
         V cv = ex(e.a);
         LLVMValueRef c1, c0;
         truth(cv, c1, c0);
-        if (full(c1)) return ex(e.b);
-        if (full(c0)) return ex(e.c);
+        if (full(c1) && !cv.u) return ex(e.b);
+        if (full(c0) && !cv.u) return ex(e.c);
         V t = ex(e.b), f = ex(e.c);
         if (!cv.b) {
           V r = select(c1, t, f);

@@ -23,6 +23,7 @@ inline uint64_t ones(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) 
 
 struct Refuse {   // thrown: the design keeps running event by event
   std::string why;
+  uint32_t process = kNone32;   // it is this one that cannot be in a kernel
 };
 
 struct Ref {
@@ -303,7 +304,7 @@ struct Shape {
   void clocks() {
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (d.cls[o] == Class::Net && s->target < 32 && (groups >> s->target & 1)) {
+        if (d.cls[o] == Class::Net && s->target < 32) {
           netOf(o, 0, 0, k.objects[o].width);
           break;
         }
@@ -486,7 +487,7 @@ struct FlowKernel {
   uint32_t bytes = 0;                            // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
   LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
-  bool clockNets = false;                        // some of its own clocks are nets
+  bool clockNets = false, outside = false;       // some of its own clocks are nets; some hang on inputs
   uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards

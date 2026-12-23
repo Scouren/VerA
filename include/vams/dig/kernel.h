@@ -713,6 +713,7 @@ struct Kernel : elab::ExprEval {
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
+    bool still = false;                           // the logic is evaluated for a value it had: no edges
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
     // it was touched in this epoch; a cycle, or new inputs of the logic, start another.

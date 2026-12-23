@@ -46,6 +46,7 @@ struct Flow : FlowBody {
   using FlowBody::FlowBody;
   static constexpr uint32_t kWhole = 1200;   // a component that costs more is cut into parts
   std::string name;
+  const char test = std::getenv("VAMSC_DIG_FLOW") ? std::getenv("VAMSC_DIG_FLOW")[0] : 0;   // 3: the slow version alone; 4: everything in parts
   bool split = false;
   std::vector<Part> parts;            // the logic first, in the order of evaluation
   uint32_t numLogic = 0;
@@ -106,7 +107,7 @@ struct Flow : FlowBody {
       Clock x1;
       x1.obj = o, x1.net = d.cls[o] == Class::Net;
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (s->target < 32 && (c.groups >> s->target & 1)) x1.senses.emplace_back(s->target, s->edge);
+        if (s->target < 32) x1.senses.emplace_back(s->target, s->edge);
       if (x1.senses.empty()) continue;
       if (k.objects[o].count != 1) throw Refuse{"a clock that is an array"};
       std::set<uint32_t> seen;
@@ -167,7 +168,7 @@ struct Flow : FlowBody {
     siteOf.clear(), numSites = 0;
     for (auto& [pi, g] : c.procs) all += cost(d.codeOf(pi)), needBody(d.codeOf(pi));
     for (auto& [u, site] : siteOf) all += unitCost(u);
-    split = std::popcount(c.groups) > 1 || all > kWhole;
+    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4';
     if (!split) {
       parts.resize(1);
       parts[0].group = static_cast<uint32_t>(std::countr_zero(c.groups));
@@ -475,7 +476,14 @@ struct Flow : FlowBody {
         return Site{l.mem, bytePtr(st, l.on), bytePtr(st, l.at), bytePtr(st, l.a), bytePtr(st, l.b), l.bits ? bytePtr(st, l.bits) : nullptr};
       };
     }
-    for (uint32_t pi : p.procs) process(pi, nullptr);
+    for (uint32_t pi : p.procs) {
+      try {
+        process(pi, nullptr);
+      } catch (Refuse& r) {
+        r.process = pi;
+        throw;
+      }
+    }
     siteCells = nullptr;
     LLVMBasicBlockRef after = LLVMGetInsertBlock(B());
     to(first);
@@ -770,7 +778,7 @@ struct Flow : FlowBody {
     LLVMBasicBlockRef quick = block("quick"), stop = block("stop"), by = block("by"), done = block("done");
     LLVMValueRef now = LLVMBuildAdd(B(), load(x.i64, head(kTicks)), x.ci64(1), "");
     store(now, head(kTicks));
-    LLVMBuildCondBr(B(), cmp(LLVMIntEQ, Or(load(x.i64, head(kUnknown)), load(x.i64, head(kLeft))), x.ci64(0)), quick, by);
+    LLVMBuildCondBr(B(), test == '3' ? num(1, 0) : cmp(LLVMIntEQ, Or(load(x.i64, head(kUnknown)), load(x.i64, head(kLeft))), x.ci64(0)), quick, by);
     to(quick);
     // The copy is made here: beside the cycle's code LLVM would take the registers out of the vectors.
     if (!split && fastStops) copy(regsAt, regsAt + 2 * regBytes, regBytes);
@@ -1008,7 +1016,7 @@ struct Flow : FlowBody {
     for (uint32_t p = 0; p < numViews(); ++p) out.views.push_back(viewFunction(p));
     out.bytes = static_cast<uint32_t>((stateEnd + 63) / 64 * 64);
     out.parts = static_cast<uint32_t>(parts.size()), out.logic = numLogic;
-    for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net;
+    for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net, out.outside = out.outside || (x1.net && x1.outside);
     return std::move(out);
   }
   // The slow version of a component in one part says itself what it left unknown.

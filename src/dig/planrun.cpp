@@ -255,6 +255,12 @@ void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
     case Event::Sweep:
+      if (cycle.queued && cycle.hide)   // the cycle that waits has older inputs than a clock that hangs on them must have
+        for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+          if (cycle.comps[i].in && (program->components[i].flow & 4) && !loadExternal(i, true, true)) {
+            leaveCycles(i);   // (all of them: a design with such a clock is one component)
+            return runSweep();
+          }
       if (cycle.queued) cycle.netLater = true;
       else if (cycle.active) loadNets();
       runSweep();

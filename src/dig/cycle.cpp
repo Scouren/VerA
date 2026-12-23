@@ -291,9 +291,10 @@ void Kernel::leaveCycles(uint32_t i) {
   for (uint32_t j = 0; j < cycle.comps.size(); ++j) {
     CycleRun::Component& x = cycle.comps[j];
     if (!x.in || (j != i && !(x.leads && cycle.comps[i].leads))) continue;
-    if (x.pending) runPendingInCells(j);
-    x.in = x.pending = false;
+    x.in = false;   // first: a process that writes a variable of the component with `=` would make it leave again
     --cycle.active;
+    if (x.pending) runPendingInCells(j);
+    x.pending = false;
     x.wait = x.backoff;
     x.backoff = std::min<uint64_t>(x.backoff * 2, 1024);
   }
@@ -325,12 +326,14 @@ void Kernel::runPendingInCells(uint32_t i) {
     for (size_t n = saved.size(); n-- > 0;) vals[saved[n].first] = std::move(saved[n].second);
     saved.clear();
   };
-  auto sweepAll = [&] {
+  auto sweepAll = [&] {   // there and back: nobody's clock moves
+    const bool still = std::exchange(cycle.still, true);
     const bool queued = std::exchange(planRun.sweepQueued, true);
     for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
       if (plan.units[u].id != kNone32) mark(u);
     runSweep();
     planRun.sweepQueued = queued;
+    cycle.still = still;
   };
   if (cycle.netLater) {   // the logic has settled on newer inputs since they ran: back to theirs for a moment
     outside(true);
@@ -483,11 +486,12 @@ void Kernel::cycleEvent() {
   if (!any) return;
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
   const bool watched = !sched.idleNow();
+  const bool whole = program->numMembers == plan.members.size();   // no process of a group runs beside the kernels
   if (c.stale && watched && !c.hide) settleForReaders();
   ++c.single;
   for (uint32_t i = 0; i < c.comps.size(); ++i)
     if (c.comps[i].pending) {
-      runCycles(i, 1, c.comps[i].fired, watched);
+      runCycles(i, 1, c.comps[i].fired, watched || !whole);
       c.comps[i].pending = false;
     }
   c.stale = true;
@@ -495,7 +499,7 @@ void Kernel::cycleEvent() {
   settleLeads();
   if (watched && !c.hide) settleCycles();
   if (std::exchange(c.netLater, false)) loadNets();
-  if (!watched) return;
+  if (!watched && whole) return;
   bool nets = false;
   for (uint32_t i = 0; i < c.comps.size(); ++i) nets = nets || (c.comps[i].in && (program->components[i].flow & 4));
   for (uint32_t woken = ownEdges(1); woken; woken &= woken - 1) fire(static_cast<uint32_t>(std::countr_zero(woken)));
@@ -555,6 +559,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     from = to;
   }
   if (from != start || !some || delayOf(clock->steps[0].delay, clock->scope) == 0) return false;
+  if (clock->counted && th.loops.back() < 2) return false;   // (after the last turn it goes on in this same instant)
   if (!direct_.empty()) {   // the thread is about to wait: what it changed on the way here settles, and the groups it woke run
     segment_ = false;
     runDirect();

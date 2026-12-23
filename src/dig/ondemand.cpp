@@ -572,6 +572,7 @@ bool Kernel::quietWait(uint64_t ticks) {
 bool Kernel::quickCycle(uint32_t group) {
   CycleRun& c = cycle;
   if (c.queued || !(c.fresh >> group & 1)) return false;
+  if (program->numMembers != plan.members.size()) return false;   // a kernel's own clock may wake what is not in one
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)

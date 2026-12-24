@@ -24,6 +24,7 @@ inline uint64_t ones(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) 
 struct Refuse {   // thrown: the design keeps running event by event
   std::string why;
   uint32_t process = kNone32;   // it is this one that cannot be in a kernel
+  bool loop = false;            // the logic goes round: a flow that settles it as the sweep does can have it (Design::settles)
 };
 
 struct Ref {
@@ -62,6 +63,11 @@ struct Design {
     const Plan::Unit& un = p.units[u];
     return un.proc && un.id < p.holds.size() && p.holds[un.id];
   }
+  // Logic whose value hangs on what it was: latches, and loops. Of a component that has any (all there is, then: digital_cycle.cpp)
+  // the shared logic is evaluated whenever something it reads has changed, as in the sweep and in its order.
+  bool settles = false;
+  bool latch(uint32_t u) const { return holds(u) && p.holds[p.units[u].id] == 2; }
+  bool sticks(uint32_t u) const { return latch(u) || (settles && u < p.loops.size() && p.loops[u]); }
   // What wakes a unit of the logic.
   template <class Fn>
   void eachInput(uint32_t u, Fn&& fn) const {
@@ -363,8 +369,12 @@ struct Shape {
       for (const Dim& m : x.dims) u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
     }
   }
-  // The nets that wake its groups.
+  // The nets that wake its groups; and all the logic whose value hangs on what it was, whoever reads it.
   void clocks() {
+    for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size() && d.settles; ++u)
+      if (k.plan.units[u].id != kNone32 && d.sticks(u))
+        for (const Driver& r : d.drivenBy(u))
+          if (d.cls[k.rep(r.obj)] == Class::Net) netOf(k.rep(r.obj), r.elem, r.lo, r.width);
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
         if (d.cls[o] == Class::Net && s->target < k.plan.groups.size()) {
@@ -582,6 +592,7 @@ struct FlowKernel {
   LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;   // for a loop that has it inlined (CycleComponent)
   bool clockNets = false;                        // some of its own clocks are nets
   std::set<uint32_t> clockInputs;                // the inputs that such nets hang on
+  bool asksLate = false;                         // its own clocks wake a process that has a system task: nobody asks before that runs
   uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards

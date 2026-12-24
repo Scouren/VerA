@@ -1349,8 +1349,7 @@ struct Planner {
 
   // The logic that node i reads comes from variables of clocked processes, which nobody else writes: then it is
   // evaluated for every value they take, one after the other, and a kernel can keep its value as it keeps theirs.
-  template <class Nodes, class Writers>
-  bool registersAlone(uint32_t i, const Nodes& nodes, const Writers& writers) {
+  void findClocked() {
     if (clocked.empty()) {
       clocked.assign(k.objects.size(), 0);
       for (uint32_t pi = 0; pi < p.mode.size(); ++pi)
@@ -1358,7 +1357,7 @@ struct Planner {
           for (const Write& w : bodies[pi].writes) clocked[w.to.obj] |= 1;
       for (uint32_t c = 0; c < k.codes.size(); ++c) {
         bool own = false;
-        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || ((p.mode[pi] == Plan::Mode::Group || p.mode[pi] == Plan::Mode::Never) && k.processes[pi].first == c);
+        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || ((p.mode[pi] == Plan::Mode::Group || p.mode[pi] == Plan::Mode::Never || p.mode[pi] == Plan::Mode::Sweep) && k.processes[pi].first == c);
         if (own) continue;
         bool waits = false, thread = false;
         for (const Instr& in : k.codes[c].ins)
@@ -1385,6 +1384,21 @@ struct Planner {
         }
       }
     }
+  }
+  // A latch that the kernels can hold: variables, of its own, that no thread writes once it has waited.
+  template <class Nodes, class Writers>
+  bool ownLatch(uint32_t i, const Nodes& nodes, const Writers& writers) {
+    findClocked();
+    for (const Bits& w : nodes[i].out) {
+      if (k.objects[w.obj].count != 1 || (clocked[w.obj] & 2)) return false;
+      for (auto& [bits, j] : writers[w.obj])
+        if (j != i) return false;
+    }
+    return !nodes[i].out.empty();
+  }
+  template <class Nodes, class Writers>
+  bool registersAlone(uint32_t i, const Nodes& nodes, const Writers& writers) {
+    findClocked();
     for (const Bits& w : nodes[i].out) {
       if (k.objects[w.obj].count != 1 || k.objects[w.obj].width > 64) return false;
       for (auto& [bits, j] : writers[w.obj])
@@ -1404,6 +1418,34 @@ struct Planner {
     return true;
   }
   std::vector<uint8_t> clocked;          // per variable: 1 a clocked process writes it, 2 somebody else
+  // The nodes of a graph from which some way leads back (Tarjan's components, without recursion).
+  static std::vector<uint8_t> inLoops(const std::vector<std::vector<uint32_t>>& next) {
+    const uint32_t n = static_cast<uint32_t>(next.size());
+    std::vector<uint8_t> in(n, 0), on(n, 0);
+    std::vector<uint32_t> seen(n, 0), low(n, 0), stack;
+    std::vector<std::pair<uint32_t, size_t>> path;
+    uint32_t count = 0;
+    for (uint32_t root = 0; root < n; ++root) {
+      if (seen[root]) continue;
+      auto enter = [&](uint32_t v) { seen[v] = low[v] = ++count, on[v] = 1, stack.push_back(v), path.emplace_back(v, 0); };
+      enter(root);
+      while (!path.empty()) {
+        const uint32_t v = path.back().first;
+        if (path.back().second < next[v].size()) {
+          const uint32_t w = next[v][path.back().second++];
+          if (!seen[w]) enter(w);
+          else if (on[w]) low[v] = std::min(low[v], seen[w]);
+          continue;
+        }
+        path.pop_back();
+        if (!path.empty()) low[path.back().first] = std::min(low[path.back().first], low[v]);
+        if (low[v] != seen[v]) continue;
+        const bool more = stack.back() != v;
+        for (uint32_t w = n; w != v;) w = stack.back(), stack.pop_back(), on[w] = 0, in[w] = more;
+      }
+    }
+    return in;
+  }
 
   // The units: those with an event each in the order they were bound, then the others in dependency
   // order (longest path from the inputs; a loop is entered at its first member), equal shapes
@@ -1526,17 +1568,18 @@ struct Planner {
       }
       if (!proc || any || covered == k.objects[o].count) continue;
       for (auto& [bits, i] : writers[o])
-        if (nodes[i].unit.proc) latches[nodes[i].unit.id] = 1;
+        if (nodes[i].unit.proc) latches[nodes[i].unit.id] = 3;
     }
     p.holds.assign(p.mode.size(), 0);
     for (uint32_t i = 0; i < n; ++i)
-      if (nodes[i].unit.proc && latches[nodes[i].unit.id] == 2 && registersAlone(i, nodes, writers)) p.holds[nodes[i].unit.id] = 1;
+      if (uint8_t l = nodes[i].unit.proc ? latches[nodes[i].unit.id] : 0; l == 1 || l == 2)
+        p.holds[nodes[i].unit.id] = l == 2 && registersAlone(i, nodes, writers) ? 1 : ownLatch(i, nodes, writers) ? 2 : 0;
     for (uint32_t i = 0; i < n; ++i)
       if (nodes[i].unit.proc && latches[nodes[i].unit.id] && !p.holds[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
     if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
       for (uint32_t i : todo)
         std::fprintf(stderr, "vamsc digital: `%s` is evaluated by events: %s\n", nodes[i].out.empty() ? "" : std::string(k.symText(k.objects[nodes[i].out[0].obj].name)).c_str(),
-                     nodes[i].unit.proc && latches[nodes[i].unit.id] ? (latches[nodes[i].unit.id] == 2 ? "it holds a value at an unknown selector, and hangs on an input" : "it holds a value") : "somebody waits for it");
+                     nodes[i].unit.proc && latches[nodes[i].unit.id] ? "it holds a value" : "somebody waits for it");
     while (!todo.empty()) {
       uint32_t i = todo.back();
       todo.pop_back();
@@ -1545,6 +1588,9 @@ struct Planner {
       for (const Bits& w : nodes[i].out)   // ... and with it the rest of the variable: a component takes it from there whole
         for (auto& [bits, j] : writers[w.obj]) leads(j);
     }
+    for (uint32_t i = 0; i < n; ++i)
+      if (queued[i] && nodes[i].unit.proc) p.holds[nodes[i].unit.id] = 0;
+    const std::vector<uint8_t> looped = inLoops(next);
     // shapes
     std::unordered_map<std::string, uint32_t> shapes;
     std::vector<uint32_t> shape(n), at(n);
@@ -1597,6 +1643,14 @@ struct Planner {
     if (head) {
       while (p.units.size() % 64) p.units.push_back({});
       p.queuedUnits = static_cast<uint32_t>(p.units.size());
+    }
+    p.loops.assign(p.units.size(), 0);
+    for (uint32_t i = 0; i < n; ++i) {
+      bool own = false;   // an assignment that reads what it drives
+      if (!nodes[i].unit.proc)
+        for (const Bits& w : nodes[i].out)
+          for (const Bits& r : nodes[i].in) own = own || (w.obj == r.obj && (r.elem == kAny || w.elem == r.elem) && overlap(w, r));
+      p.loops[number[i]] = looped[i] || own;
     }
     // fans: who reads
     std::vector<uint32_t> cells(nObj, 0);

@@ -192,6 +192,7 @@ struct FlowBody {
   uint32_t wirePlanes = 0;
   std::map<uint32_t, std::vector<uint32_t>> kept;    // ... of them the units that may keep their value (Plan::holds): always there
   const std::vector<uint32_t>* keeps = nullptr;      // `run` is for such a unit
+  std::set<uint32_t> making;                         // the units whose value the function makes, though they have a place
   std::vector<V> old;                    // ... its value of this cycle, loaded before it is written
   std::vector<uint8_t> wrote, late;      // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
@@ -360,7 +361,7 @@ struct FlowBody {
   }
   void unit(uint32_t u) {
     if (evaluated.count(u)) return;
-    if (auto it = wires.find(u); it != wires.end()) {   // somebody else has
+    if (auto it = wires.find(u); it != wires.end() && (!making.count(u) || evaluating.count(u))) {   // somebody else has (or it reads what it was)
       reads.wires.insert(u);
       const std::vector<Driver> all = given(u);
       for (size_t i = 0; i < all.size(); ++i) {
@@ -372,7 +373,7 @@ struct FlowBody {
       evaluated.insert(u);
       return;
     }
-    if (!evaluating.insert(u).second) throw Refuse{"a loop of combinational logic"};
+    if (!evaluating.insert(u).second) throw Refuse{"a loop of combinational logic", kNone32, true};
     Body mine, *outer = body;
     mine.where = InNet;
     body = &mine;
@@ -505,7 +506,7 @@ struct FlowBody {
   // What of unit u has a place in the state when it is shared: not the loop variables and flags of an `always` block.
   std::vector<Driver> given(uint32_t u) {
     std::vector<Driver> all = d.drivenBy(u);
-    if (filtered && k.plan.units[u].proc && !d.holds(u)) std::erase_if(all, [&](const Driver& r) { return !readOut.contains(Ref{k.rep(r.obj), r.elem}); });
+    if (filtered && k.plan.units[u].proc && !d.holds(u) && !d.sticks(u)) std::erase_if(all, [&](const Driver& r) { return !readOut.contains(Ref{k.rep(r.obj), r.elem}); });
     return all;
   }
   void needUnit(uint32_t u, Reader by) {
@@ -513,7 +514,7 @@ struct FlowBody {
     it->second.push_back(by);
     if (!isNew) return;
     const Plan::Unit& un = k.plan.units[u];
-    if (wires.count(u)) {
+    if (wires.count(u) && !making.count(u)) {
     } else if (!un.proc) {
       demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t o, uint32_t elem) {
         if (collecting) readOut.insert(Ref{o, elem});
@@ -602,9 +603,9 @@ struct FlowBody {
     for (size_t i = inputsFirst.size(); i-- > 0;) {
       const uint32_t u = inputsFirst[i];
       for (const Reader& r : readersOf[u])
-        if (r.unit != kNone32 && !placeOf.count(r.unit)) throw Refuse{"a loop of combinational logic"};
+        if (r.unit != kNone32 && !placeOf.count(r.unit)) throw Refuse{"a loop of combinational logic", kNone32, true};
       for (const Reader& r : readersOf[u])
-        if (r.unit == kNone32 && texts[r.place.text].unit != kNone32 && !placeOf.count(texts[r.place.text].unit)) throw Refuse{"a loop of combinational logic"};
+        if (r.unit == kNone32 && texts[r.place.text].unit != kNone32 && !placeOf.count(texts[r.place.text].unit)) throw Refuse{"a loop of combinational logic", kNone32, true};
       placeOf[u] = whereRead(readersOf[u]);
     }
     for (uint32_t u : inputsFirst) unitsAt[placeOf[u]].push_back(u);

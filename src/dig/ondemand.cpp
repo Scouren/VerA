@@ -11,6 +11,7 @@
 // (`quickCycle`): the queue hears of it when somebody schedules something (`endQuiet`).
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <unordered_set>
 #include <utility>
 
@@ -215,6 +216,9 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (!alone)
     for (const uint32_t *o = cycle.nets.begin(knot), *e = cycle.nets.end(knot); o != e; ++o)
       for (uint32_t i = 0; i < objects[*o].count; ++i) cycle.touched[staticSlot_[*o] + i] = cycle.epoch;
+  if (!alone && !cycle.held.empty())   // latches: what they were, before any of the others looks
+    for (size_t i = cycle.nets.start[knot], e = cycle.nets.start[knot + 1]; i < e; ++i)
+      if (cycle.held.contains(cycle.nets.list[i])) loadHeld(cycle.nets.list[i]);
   if (alone)
     for (const uint32_t *u = cycle.cellUnits.begin(slot), *e = cycle.cellUnits.end(slot); u != e; ++u) touchUnit(*u, obj, elem);
   else
@@ -376,6 +380,23 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     if (!alone)
       for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n)
         for (uint32_t i = 0; i < objects[*n].count; ++i) seen.insert(staticSlot_[*n] + i);
+    auto held = [&](uint32_t net) {
+      auto it = cycle.held.find(net);
+      if (it == cycle.held.end()) return;
+      const auto [comp, field] = it->second[0];
+      const vd_field* f = program->components[comp].fields + field;
+      const uint8_t* at0 = cycle.state + cycle.comps[comp].at;
+      good = good && it->second.size() == 1 && f->width == objects[net].width && objects[net].count == 1;
+      s = Step();
+      s.slot = staticSlot_[net], s.cell = vals[s.slot].a();
+      s.kind = Step::Load;
+      s.from = at0 + f->offset, s.plane = at0 + f[1].offset;
+      s.pos = 0, s.mask = lowBits(f->bytes * 8);
+      good = good && vals[s.slot].isInline();
+      steps.push_back(s);
+    };
+    if (!alone)
+      for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n) held(*n);
     const Rows<uint32_t>& from = alone ? cycle.cellUnits : cycle.units;
     const uint32_t row = alone ? slot : knot;
     auto cell = [&](uint32_t obj2, uint32_t at2) { self(self, obj2, at2); };
@@ -390,15 +411,9 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
             good = good && objects[rep(r)].count == 1;
             if (good) cell(rep(r), 0);
           }
-        if (auto it = cycle.held.find(o); it != cycle.held.end()) {
-          const vd_field* f = program->components[it->second.first].fields + it->second.second;
-          s = Step();
-          s.slot = slot, s.cell = vals[slot].a();
-          s.kind = Step::Load;
-          s.from = cycle.state + cycle.comps[it->second.first].at + f->offset, s.plane = cycle.state + cycle.comps[it->second.first].at + f[1].offset;
-          s.pos = 0, s.mask = lowBits(f->bytes * 8);
-          steps.push_back(s);
-        }
+        std::set<uint32_t> outs;   // (it may keep more than the one that is asked for)
+        eachDriven(from.list[i], [&](uint32_t out1, uint32_t) { outs.insert(out1); });
+        for (uint32_t net : outs) held(net);
         s = Step();
         s.kind = Step::Run;
         s.id = code;

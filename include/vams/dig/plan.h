@@ -108,7 +108,9 @@ struct Plan {
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
-  std::vector<uint8_t> holds;        // per process: logic of the clocked processes' variables alone that keeps its value only while a selector has unknown bits (while compiling)
+  // While compiling. Per process: 1: logic of the clocked processes' variables alone that keeps its value only while a selector has
+  // unknown bits; 2: a latch. Per unit: it is in a loop of the logic (through latches, mostly).
+  std::vector<uint8_t> holds, loops;
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
   // A variable that the plan has made (rewrite.h) and nobody waits for: written without a word to anyone.
   bool quiet(uint32_t o) const {

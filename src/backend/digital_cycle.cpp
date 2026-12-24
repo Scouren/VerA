@@ -1924,7 +1924,7 @@ bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flow
   std::set<uint32_t> kept, seen;
   bool some = false;
   for (const auto& f : flows) {
-    some = some || f;
+    some = some || f || d.settles;
     if (f) kept.insert(f->kept.begin(), f->kept.end());
   }
   std::vector<uint32_t> todo;
@@ -1937,7 +1937,7 @@ bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flow
     const uint32_t o = todo.back();
     todo.pop_back();
     for (uint32_t u : d.drivers[o]) {
-      if (d.holds(u) && !kept.count(u)) return true;
+      if ((d.holds(u) || d.sticks(u)) && !kept.count(u)) return true;
       d.eachInput(u, read);
     }
   }
@@ -2161,6 +2161,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   // other: every round starts over with those of the last one out.
   std::map<uint32_t, std::string> refused;
   std::string none;
+  bool loops = false;                                    // some logic goes round in a circle
   std::unique_ptr<Design> design;
   std::vector<std::vector<Ref>> leads;                   // per process of the design
   std::vector<std::unique_ptr<Shape>> shapes;
@@ -2191,6 +2192,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       break;
     }
     Design& d = *design;
+    d.settles = loops;
+    for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) d.settles = d.settles || (k.plan.units[u].id != kNone32 && d.latch(u));
     const uint32_t n = static_cast<uint32_t>(d.procs.size());
     // Processes that share a variable are one component.
     std::vector<uint32_t> root(n);
@@ -2235,7 +2238,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (!leads[i].empty()) drop(d.procs[i].first, "another process's order of assignments to what leads to a watched variable");
     if (again) continue;
     // A clock that the design makes itself: what it wakes and what makes it run in one program.
-    bool ownClocks = false;
+    bool ownClocks = d.settles;   // (and latches: every change of what they read is looked at, as for such a clock)
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
         ownClocks = ownClocks || (s->target < k.plan.groups.size() && (d.cls[o] == Class::State || d.cls[o] == Class::Net));
@@ -2267,6 +2270,11 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         return true;
       } catch (const Refuse& r) {
         if (tell) std::fprintf(stderr, "vamsc digital: no program of its own: %s\n", r.why.c_str());
+        if (r.loop && !loops && mayFlow) {   // once more, with a component that can have loops
+          loops = again = true;
+          kinds.pop_back(), emitters.pop_back();
+          return true;
+        }
         if (last && r.process != kNone32) drop(r.process, r.why);
         else if (last)
           for (auto& [process, g] : s->procs) drop(process, r.why);
@@ -2498,6 +2506,10 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.numEvaluated = static_cast<uint32_t>(evaluated.size());
     out.evaluated = u32Table(x, std::vector<uint32_t>(evaluated.begin(), evaluated.end()), "vd_evaluated");
     out.uniformList = uniforms.list;
+    if (d.settles)   // whatever its logic reads
+      for (CycleComponent& c : out.comps)
+        for (const auto& u : out.uniformList)
+          if (u[3]) c.clockInputs.insert(u[1]);
     std::stable_sort(says.begin(), says.end(), [](const auto& p, const auto& q) { return std::get<0>(p) < std::get<0>(q); });
     std::vector<LLVMValueRef> tasks;
     for (auto& [m, comp, s] : says) {
@@ -2508,7 +2520,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     }
     out.numSays = static_cast<uint32_t>(tasks.size());
     if (!tasks.empty()) out.says = x.privateConstant(LLVMConstArray2(LLVMTypeOf(tasks[0]), tasks.data(), tasks.size()), "vd_says");
-    const bool chained = std::ranges::any_of(flows, [](const auto& f) { return f && f->check && f->edges; });   // its own clocks may wake a process that prints
+    const bool chained = std::ranges::any_of(flows, [](const auto& f) { return f && f->asksLate; });
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size() && !chained;
     out.nearly = !out.numLeads && !chained;
     if (out.closed && std::ranges::all_of(flows, [](const auto& f) { return f != nullptr; })) idle(d, captured, kinds, out);

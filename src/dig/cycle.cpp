@@ -94,7 +94,7 @@ void Kernel::startCycles() {
   for (uint32_t i = 0; i < program->numComponents; ++i) {
     const vd_component& c = program->components[i];
     for (uint32_t k = 0; k < c.numFields; ++k)
-      if (const vd_field& f = c.fields[k]; f.kind == vd_field::Held) cycle.held[f.objs[0]] = {i, k};
+      if (const vd_field& f = c.fields[k]; f.kind == vd_field::Held) cycle.held[f.objs[0]].push_back({i, k});
       else if (f.kind == vd_field::Out)
         for (uint32_t l = 0; l < c.lanes; ++l) {
           cycle.outs.push_back({i, k, l, static_cast<uint32_t>(cycle.viewed.size()) + f.depth * tilesOf(c) + l / c.tileLanes});
@@ -244,6 +244,21 @@ void Kernel::firstRun(uint32_t unit) {
   c.nets.list.clear(), c.units.list.clear();
 }
 
+// `width` bits from bit `from` of `src` to bit `to` of `dst`.
+static void copyBits(uint8_t* dst, uint32_t to, const uint8_t* src, uint32_t from, uint32_t width) {
+  while (width) {
+    if (to % 8 == 0 && from % 8 == 0 && width >= 8) {
+      const uint32_t bytes = width / 8;
+      std::memcpy(dst + to / 8, src + from / 8, bytes);
+      to += 8 * bytes, from += 8 * bytes, width -= 8 * bytes;
+      continue;
+    }
+    const uint8_t bit = static_cast<uint8_t>(1u << to % 8);
+    dst[to / 8] = static_cast<uint8_t>(src[from / 8] >> from % 8 & 1 ? dst[to / 8] | bit : dst[to / 8] & ~bit);
+    ++to, ++from, --width;
+  }
+}
+
 // Component i's variables from vals into its tiles: only while nothing waits to change them, and
 // only if none has an x or z bit.
 bool Kernel::enterCycles(uint32_t i) {
@@ -293,8 +308,8 @@ bool Kernel::enterCycles(uint32_t i) {
     if (const vd_field& f = c.fields[k]; f.kind == vd_field::Last) {
       cycle.state[x.at + f.offset] = planRun.last[f.objs[0]];
     } else if (f.kind == vd_field::Held) {
-      std::memcpy(cycle.state + x.at + f.offset, vals[f.slots[0]].a(), f.bytes);
-      std::memcpy(cycle.state + x.at + c.fields[k + 1].offset, vals[f.slots[0]].b(), f.bytes);
+      copyBits(cycle.state + x.at + f.offset, 0, reinterpret_cast<const uint8_t*>(vals[f.slots[0]].a()), f.depth, f.width);
+      copyBits(cycle.state + x.at + c.fields[k + 1].offset, 0, reinterpret_cast<const uint8_t*>(vals[f.slots[0]].b()), f.depth, f.width);
     }
   x.in = true;
   x.pending = false;
@@ -370,11 +385,12 @@ void Kernel::settleCycles() {
 }
 
 void Kernel::loadHeld(uint32_t obj) {
-  const auto [i, k] = cycle.held.at(obj);
-  const vd_field* f = program->components[i].fields + k;
-  LogicVec& cell = vals[f->slots[0]];
-  std::memcpy(cell.a(), cycle.state + cycle.comps[i].at + f->offset, f->bytes);
-  std::memcpy(cell.b(), cycle.state + cycle.comps[i].at + f[1].offset, f->bytes);
+  for (const auto& [i, k] : cycle.held.at(obj)) {
+    const vd_field* f = program->components[i].fields + k;
+    LogicVec& cell = vals[f->slots[0]];
+    copyBits(reinterpret_cast<uint8_t*>(cell.a()), f->depth, cycle.state + cycle.comps[i].at + f->offset, 0, f->width);
+    copyBits(reinterpret_cast<uint8_t*>(cell.b()), f->depth, cycle.state + cycle.comps[i].at + f[1].offset, 0, f->width);
+  }
 }
 
 // A component is about to leave: vals and the whole sweep as if none had been in.
@@ -622,7 +638,7 @@ void Kernel::cycleEvent() {
     return;
   }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
-  bool watched = !sched.idleNow();
+  bool watched = !sched.idleNow() || program->numLeads;
   for (uint32_t i = 0; i < c.comps.size(); ++i) watched = watched || c.comps[i].asksLate;   // what its own clocks wake may print
   // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
   for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)

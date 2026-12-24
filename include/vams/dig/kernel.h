@@ -483,7 +483,7 @@ typedef void (*vd_plan_fn)(vd_hot* h);
 // A value of a component's tile: `lanes` elements of `bytes` bytes (0: a bit each) at `offset`,
 // `depth` times over for a memory (all the lanes of word 0, then of word 1, ...).
 struct vd_field {
-  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */, Held /* of a `flow`: a net that keeps its value while a selector has unknown bits, as it was last evaluated */, HeldX /* its x and z bits */ };
+  enum Kind : uint32_t { Reg, Memory, Bits /* `depth` one-bit registers of the lane, as one element: slots and objs [lane * depth + bit] */, Rom /* a memory no component writes */, Unknown /* of the field before it (a Memory or Rom, or a Reg of a `flow`): the x and z bits */, Const, ExtRun, ExtNet, Out /* a net others read, when view `depth` has run */, OutX /* the x and z bits of the Out before it */, Last /* of a `flow`: what a clock of the design's own was when its edges were last looked for */, Held /* of a `flow`: what one driver gives a net that keeps its value (a latch, a loop, a selector with unknown bits), as it was last evaluated: its bits from `depth` on */, HeldX /* its x and z bits */ };
   uint32_t kind, offset, bytes, width, depth;
   const uint32_t* slots;     // per lane: its cell in vals (Const: null)
   const uint32_t* objs;      // per lane: its object
@@ -809,7 +809,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> store, saved;
     std::vector<uint64_t> uniformStore;           // the unknown bits of all, backwards, then their values
     uint64_t* uniforms = nullptr;                 // (vd_cycle_fn)
-    std::map<uint32_t, std::pair<uint32_t, uint32_t>> held;   // object -> component and field (vd_field::Held)
+    std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> held;   // object -> components and fields (vd_field::Held)
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
     std::vector<uint32_t> says;                   // per index in Plan::members: its first in vd_program::says, and one more; empty: none has any
     bool dry = false;                             // Kernel::sayOnly

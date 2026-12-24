@@ -48,6 +48,22 @@ fast version of a flow tells z apart up to the resolution (`exZ`), elsewhere a z
 
 A select of all the bits of a net at a port, `.q(q[W-1:0])`, is the net: the port is collapsed as it is for `.q(q)`.
 
+## Latches, and loops of the logic
+
+Their value hangs on what it was, so they have to be evaluated for every settled state, once inputs or registers have changed, and
+in the order of the sweep: another order can let a glitch through a latch that is closing. The plan sweeps a latch like other logic
+(`Plan::holds` 2; not an array, or a variable that a thread writes later) and says which units are in a loop (`Plan::loops`).
+
+A design with such logic (`Design::settles`) is one component, a flow with parts. Every latch and every unit in a loop has a place in
+the state; at the entry and at the exit it goes from and to `vals` (`vd_field::Held`). `Flow::settleLogic` runs the marked logic up
+through the units, and again while any is marked, as `Kernel::runSweep` does; units stand in one part only if none reads
+another. `edges`, which looks for the edges of the design's own clocks after every change of an input and after every cycle, settles
+the logic first: so the hooks that such clocks have in the runtime, the compiled loops and the windows serve latches as well.
+Nothing is settled between the registers and what else changes in that time step (`vd_component::edges`, 2). A loop that never
+settles ends the run as under `--run` (`vd_stuck`).
+
+`latch:16` 10,583 -> 305 ns.
+
 ## Net arrays and knots
 
 * An array of nets is swept as a whole or not at all: the kernels class variables, not elements.
@@ -63,6 +79,6 @@ that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_
 
 ## What is still on the event queue
 
-* Tri-state nets with strengths, delays, pulls or switches; latches, and what reads them.
+* Tri-state nets with strengths, delays, pulls or switches; latches that are arrays, or that a thread writes.
 * `**`, `<= #1`, logic that prints, a register that leads to a variable somebody waits for when it is assigned several times a cycle.
 * The form (lanes, one piece, parts) is chosen by size: wrong for `rv32:2`, `rv32:4`, `wallace`, `fir:64:4`.

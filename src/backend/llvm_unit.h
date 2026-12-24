@@ -184,14 +184,14 @@ bool coldFunction(LLVMValueRef function);
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.
-size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
+inline constexpr size_t kSplitLimit = 8000;   // instructions of a function that is not cut
+size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td);
 // llvm_partition.cpp: the unit as modules, each as bitcode. Image 0 is what stays in the
 // unit's own module. The count and the contents depend on the unit only (never on -j).
-struct PartitionOptions {
-  size_t target = 5000;   // instructions of a module of code; 0: one module
-  size_t whole = 8000;    // a smaller unit: all its code in one module
-  size_t apart = 1500;    // a smaller unit: one module, tables and code
-};
+// The measurements behind the numbers (LLVM instructions of a unit) are in docs/notes/objcache.md.
+inline constexpr size_t kModuleTarget = 5000;   // a module of code
+inline constexpr size_t kWholeUnit = 8000;      // a smaller unit: all its code in one module
+inline constexpr size_t kDataApart = 1500;      // a smaller unit: one module, tables and code
 // A kernel this long is machine code before the link, in an order of its own (order.cpp), whatever it calls: that the
 // link inlines a few calls of the run-time library into it changed BSIM3 and BSIM4 by less than 1 %.
 inline constexpr size_t kCompactKernel = 4000;
@@ -202,7 +202,7 @@ struct ModuleImage {
   bool cold = false;          // a kColdFunction
   bool compact = false;       // has the kernel of a compact model, longer than kCompactKernel
 };
-std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
+std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td);
 
 // The number of leading nets that are ports: the terminals of the module, in port-list
 // order (sema declares the ports first). 0 without declarations.
@@ -220,8 +220,7 @@ struct NodeTable {
   std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
   uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
-  bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
+  bool oneByOne = false;                      // the batch kernel takes one instance at a time (a CFG kernel, unless wfv.cpp made vectors of it)
   std::vector<std::string> names;             // per node
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
   std::vector<NodeForm::Entry> entries;       // sorted by (row, col)

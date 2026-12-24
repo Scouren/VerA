@@ -675,9 +675,6 @@ Watcher::Build Watcher::build() {
 
 int runWatch(const Options& options, const RenderOptions& render) {
   Watcher watcher(options, render);
-  // VAMSC_WATCH_BUILDS=<n> stops after n builds (used by tests; unset = run until interrupted).
-  const char* limitText = std::getenv("VAMSC_WATCH_BUILDS");
-  unsigned long limit = limitText ? std::strtoul(limitText, nullptr, 10) : 0;
   for (unsigned long build = 1;; ++build) {
     const double start = nowMs();
     Watcher::Build b = watcher.build();
@@ -689,13 +686,11 @@ int runWatch(const Options& options, const RenderOptions& render) {
     std::fputs(status.c_str(), stderr);
     std::fflush(stdout);
     std::fflush(stderr);
-    if (limit && build >= limit) break;
     while (!watcher.refreshFromDisk()) std::this_thread::sleep_for(std::chrono::milliseconds(150));
     // An editor empties a file before it writes it: wait until the text stays the same.
     do std::this_thread::sleep_for(std::chrono::milliseconds(20));
     while (watcher.refreshFromDisk());
   }
-  return 0;
 }
 
 }  // namespace vams

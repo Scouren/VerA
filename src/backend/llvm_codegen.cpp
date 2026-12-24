@@ -921,7 +921,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
       numEntries = static_cast<uint32_t>(t->entries.size());
     }
-    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general && !t->lanes ? 4u : 0u);   // VAMS_NODES_*
+    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->oneByOne ? 4u : 0u);   // VAMS_NODES_*
     const std::vector<AmirModule::FlowBranch>& flowBranches = t ? t->flowBranches : am->flows;
     if (!flowBranches.empty()) {
       std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
@@ -1041,7 +1041,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numAcDyn = static_cast<uint32_t>(e.size());
       numAcDynSites = t->dynSites;
       acDyn = array(e, ".ac_dyn");
-      if ((!t->general || t->lanes) && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
+      if (!t->oneByOne && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
     }
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {

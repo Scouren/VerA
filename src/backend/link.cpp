@@ -374,7 +374,6 @@ std::expected<void, std::string> link(const LinkPlan& plan, std::span<const std:
   bool ok = attempt(!lld.empty(), why), fellBack = false;
   if (ok && lto && target.avx512 && be::wrongMaskedMerge(lldMajor(lld, cache)) && maskedTernlog(slurp(output))) why = "the code of the link has a masked vpternlog", ok = false;
   if (!ok && lto) {
-    if (std::getenv("VAMSC_LINK_DEBUG")) std::fprintf(stderr, "vamsc: the LTO link failed; linking without it\n%s\n", why.c_str());
     if (auto done = withoutLto(); !done) return done;
     if (auto found = findLibraries(); !found) return found;
     fellBack = true;
@@ -436,7 +435,7 @@ std::string findLld() {
 // Which linker, and whether LTO can be used: it needs the run-time libraries as bitcode
 // (built when clang was there, CMakeLists.txt) and an lld that reads that bitcode and ours.
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services) {
-  services.lld = std::getenv("VAMSC_NO_LLD") ? std::string() : findLld();
+  services.lld = findLld();
   services.lto = LtoMode::Off;
   if (options.lto == LtoMode::Off || options.optLevel < 2 || services.lld.empty()) return;
   if (emit != EmitKind::Executable && emit != EmitKind::SharedLib && emit != EmitKind::Osdi) return;

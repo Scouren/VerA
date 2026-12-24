@@ -1004,7 +1004,6 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
 // application may look at it, or $dumpports reports it.
 void Sim::collapseInputPorts() {
   if (inputCandidates.empty() || vpi || !options.vpi.empty()) return;
-  if (const char* e = std::getenv("VAMSC_PORT_COLLAPSE"); e && e[0] == '0') return;
   std::vector<uint8_t> overridden(objects.size(), 0);
   std::vector<uint32_t> stack;
   bool any = false;

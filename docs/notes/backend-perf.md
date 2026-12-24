@@ -336,8 +336,6 @@ same 0 differ, RTLIL, fuzz smoke).
 
 ## Measurement switches (not for normal use)
 
-`VAMSC_SPLIT_LIMIT` (0: no cut), `VAMSC_SPLIT_CHUNK`, `VAMSC_SPLIT_MODULES` (0: the parts
-stay in their unit), `VAMSC_SPLIT_DEBUG`, `VAMSC_TIME_FINISH`, `VAMSC_CFG_LANES_LOOPS=0`,
-`VAMSC_TEST_JOBS`, `VAMS_THREADS`, `VAMSC_PORT_COLLAPSE=0`, `VAMSC_DIG_SHARE=0`,
-`VAMSC_DIG_SOA=0`, `VAMSC_DIG_BATCH=0`, `VAMSC_DIG_STATS` (also prints the batch's verdict), `VAMSC_WFV=0`,
-`VAMSC_BATCH_STATS`.
+`VAMSC_TEST_JOBS`, `VAMS_THREADS`, `VAMSC_DIG_SHARE=0`, `VAMSC_DIG_SOA=0`, `VAMSC_DIG_BATCH=0`,
+`VAMSC_DIG_STATS` (also prints the batch's verdict), `VAMSC_BATCH_STATS`. The others named in these notes
+(`VAMSC_SPLIT_*`, `VAMSC_CFG_LANES_LOOPS`, `VAMSC_PORT_COLLAPSE`, `VAMSC_WFV`) are gone: they belong to the measurements beside them.

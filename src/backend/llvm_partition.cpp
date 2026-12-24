@@ -318,7 +318,7 @@ size_t instructionCount(LLVMValueRef f) {
   return n;
 }
 
-std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o) {
+std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   std::vector<ModuleImage> out;
   std::vector<LLVMValueRef> fns;
   std::unordered_map<LLVMValueRef, size_t> index;
@@ -330,7 +330,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       total += instructionCount(f);
     }
   // One module: nothing to gain from more.
-  if (o.target == 0 || fns.empty() || total < o.apart) {
+  if (fns.empty() || total < kDataApart) {
     out.push_back(imageOf(x.mod, x));
     return out;
   }
@@ -395,11 +395,11 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
   {
     size_t filled = 0;
     bool open = false;
-    const bool one = total < o.whole && x.parts.empty();   // all code in one module
+    const bool one = total < kWholeUnit && x.parts.empty();   // all code in one module
     std::vector<uint32_t> of(fns.size(), 0);
     for (size_t i = 0; i < fns.size(); ++i) {
       if (find(i) != i || stays[i] || helpers.count(fns[i])) continue;
-      if ((!one && weight[i] >= o.target) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
+      if ((!one && weight[i] >= kModuleTarget) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
         of[i] = ++modules;
         open = false;
         continue;
@@ -407,7 +407,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       if (!open) ++modules, filled = 0, open = true;
       of[i] = modules;
       filled += weight[i];
-      if (!one && (filled >= 2 * o.target || boundaryAfter(nameOf(fns[i]), weight[i], o.target))) open = false;
+      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(fns[i]), weight[i], kModuleTarget))) open = false;
     }
     for (size_t i = 0; i < fns.size(); ++i)
       if (!helpers.count(fns[i])) home[i] = of[find(i)];

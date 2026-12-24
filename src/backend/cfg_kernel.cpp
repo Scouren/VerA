@@ -264,8 +264,6 @@ constexpr size_t kLargeBody = 16384;
 // thousands of instances with an `if` each.
 constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32, kFlatBlocks = 16384;
 bool flattened(const AmirModule& m) {
-  static const char* off = std::getenv("VAMSC_FLAT");   // measurement switch: 1: by the body's length alone
-  if (off && off[0] == '1') return m.body.insts.size() > kFlatBody;
   return m.body.blocks.size() > kFlatBlocks || (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
 }
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
@@ -1280,7 +1278,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   t.flows = D.flows;
   t.implicit = D.implicit;
   t.state = m.memoryCells() + stringCellsOf(m);   // the numbers' and strings' cells, then the strings' lengths
-  t.general = true;
+  t.oneByOne = true;
   t.flowBranches = m.flows;
   const uint32_t N = t.size();
   auto netName = [&](uint32_t n) { return n == kNone32 ? std::string() : std::string(strings.str(m.nets[n])); };
@@ -5640,55 +5638,6 @@ std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params,
   return a;
 }
 
-// <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
-// (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
-// the loop vectoriser at the target's width. The vectoriser if-converts the branches and
-// calls the math library at that width; where it cannot (it decides), the loop stays one instance
-// after the other, still without the lane loop's copies.
-LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name, bool group = false) {
-  LLVMBuilderRef b = x.b;
-  std::vector<LLVMTypeRef> params = batchParams(x, group);
-  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
-  else x.exported(fn);
-  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-  for (unsigned i = 0; i < params.size(); ++i)
-    if (params[i] == x.ptr && (group || i != 13)) x.attr(fn, i + 1, "noalias");   // the arrays of a batch do not overlap
-  LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
-  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "instance"),
-                    done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
-  LLVMPositionBuilderAtEnd(b, entry);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, body);
-  LLVMPositionBuilderAtEnd(b, body);
-  LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
-  std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
-  args.insert(args.end(), {i, stride});
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
-  LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(1), ""), nextStatus = LLVMBuildOr(b, status, one, "");
-  LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
-  LLVMAddIncoming(i, &zero64, &entry, 1);
-  LLVMAddIncoming(i, &nextI, &body, 1);
-  LLVMAddIncoming(status, &zero32, &entry, 1);
-  LLVMAddIncoming(status, &nextStatus, &body, 1);
-  LLVMValueRef latch = LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), body, done);
-  // !llvm.loop !{self, !{"llvm.loop.vectorize.enable", true}, !{"llvm.loop.vectorize.width", W}}
-  auto mdString = [&](const char* text) { return LLVMMDStringInContext2(x.c, text, std::strlen(text)); };
-  auto mdInt = [&](LLVMTypeRef ty, uint64_t v) { return LLVMValueAsMetadata(LLVMConstInt(ty, v, 0)); };
-  std::array<LLVMMetadataRef, 2> enable{mdString("llvm.loop.vectorize.enable"), mdInt(x.i1, 1)};
-  std::array<LLVMMetadataRef, 2> width{mdString("llvm.loop.vectorize.width"), mdInt(x.i32, std::max(1u, x.target.vectorWidth))};
-  LLVMMetadataRef tmp = LLVMTemporaryMDNode(x.c, nullptr, 0);   // the node's first operand is the node itself
-  std::array<LLVMMetadataRef, 3> loop{tmp, LLVMMDNodeInContext2(x.c, enable.data(), 2), LLVMMDNodeInContext2(x.c, width.data(), 2)};
-  LLVMMetadataRef self = LLVMMDNodeInContext2(x.c, loop.data(), 3);
-  LLVMMetadataReplaceAllUsesWith(tmp, self);
-  LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(x.c, "llvm.loop", 9), LLVMMetadataAsValue(x.c, self));
-  LLVMPositionBuilderAtEnd(b, done);
-  LLVMValueRef result = LLVMBuildPhi(b, x.i32, "result");
-  LLVMAddIncoming(result, &zero32, &entry, 1);
-  LLVMAddIncoming(result, &nextStatus, &body, 1);
-  LLVMBuildRet(b, result);
-  return fn;
-}
-
 // <m>_eval_nodes_batch through the masked vector kernel (wfv.cpp): a group of W instances
 // per call, the last group with the lanes that are instances.
 LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, bool group = false) {
@@ -5733,27 +5682,11 @@ LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, b
 }  // namespace
 
 // A module whose node form runs one instance per SIMD lane (eval_nodes_batch through the
-// lane kernel and the loop vectoriser): no loop in its control-flow graph (the vectoriser
-// takes only the loop over the instances), no flow probes (their passes are a loop), no
-// run-time library (env), and no outputs besides the contract's arrays (limits, noise,
-// AC stimuli, absdelay terms, branch flows go through env).
+// lane kernel and the masked vectoriser): no run-time library (env), and no outputs besides the
+// contract's arrays (limits, noise, AC stimuli, absdelay terms, branch flows go through env).
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
-  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: the old lane loop
-  // Loops (and the passes of flow probes, a loop too) stay: the instance loop is still the
-  // vectoriser's when LLVM unrolls them (a constant trip count), else it runs one instance
-  // after the other with the struct of arrays read in place (no copies). measurement switch
-  // VAMSC_CFG_LANES_LOOPS=0: the old rule (no loops, no probes).
-  const bool loops = !(std::getenv("VAMSC_CFG_LANES_LOOPS") && std::string_view(std::getenv("VAMSC_CFG_LANES_LOOPS")) == "0");
-  if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || (!loops && !D.probes.empty()) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
-      !t.ac.empty())
-    return false;
-  for (uint32_t k = 0; k < m.body.blocks.size() && !loops; ++k) {
-    const ir::Block& blk = m.body.blocks[k];
-    if (blk.count == 0) continue;
-    const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
-    if (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) return false;
-    if (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k)) return false;
-  }
+  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: one instance after the other
+  if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() || !t.ac.empty()) return false;
   for (const ir::Inst& in : m.body.insts) {   // domain checks call the run-time library
     AOp op = static_cast<AOp>(in.op);
     if (op == AOp::SysTask || op == AOp::CallOp) return false;
@@ -5766,7 +5699,6 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // something no array says (operators with a history, strings, files, random numbers: cfgDeviceGap).
 bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
   if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;
-  if (const char* off = std::getenv("VAMSC_BATCH_GROUPS"); off && off[0] == '0') return false;   // measurement switch: the old lane loop
   if (flattened(m) || D.numDyn || !cfgGiven(m)) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {
@@ -6455,23 +6387,19 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     // The lane kernel is vectorised as a whole (wfv.cpp), the graph under masks: loops, the passes
     // of a flow probe and calls of the run-time library too, at any size, and no scalar copy for
-    // the last instances. What it does not know is left to LLVM's loop vectoriser.
-    LLVMValueRef simt = nullptr;
-    const char* wfvOff = std::getenv("VAMSC_WFV");   // measurement switch: 0: the loop vectoriser
-    if (!(wfvOff && wfvOff[0] == '0')) {
-      std::string why;
-      simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
-      if (simt && !LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
-      if (simt) x.attr(simt, kWholeFunction, "");   // as the scalar kernel (finishKernel): in parts it moves a third more
-      if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
+    // the last instances. What it does not know runs one instance after the other.
+    std::string why;
+    LLVMValueRef simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
+    if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
+    if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
+    if (simt) {
+      x.attr(simt, kWholeFunction, "");   // as the scalar kernel (finishKernel): in parts it moves a third more
+      out.batch = emitSimtLoop(x, simt, name + (group ? "_eval_nodes_group" : "_eval_nodes_batch"), group);
+      if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
+      out.table.oneByOne = false;
     }
-    const std::string loopName = name + (group ? "_eval_nodes_group" : "_eval_nodes_batch");
-    out.batch = simt ? emitSimtLoop(x, simt, loopName, group) : emitVectorLaneLoop(x, lane.fn, loopName, group);
-    if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
-    out.table.lanes = true;
-  } else if (batch) {
-    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), nodes.fn, name + "_eval_nodes_batch", plan.count);
   }
+  if (batch && !out.batch) out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), nodes.fn, name + "_eval_nodes_batch", plan.count);
   return out;
 }
 

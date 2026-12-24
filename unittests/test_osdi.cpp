@@ -21,6 +21,7 @@
 #include "../runtime/osdi_0_4.h"
 #include "helpers.h"
 #include "kernel_models.h"
+#include "vams/run/amir_device.h"
 
 using namespace vams;
 namespace fs = std::filesystem;
@@ -426,6 +427,307 @@ TEST(instances_of_one_model_are_evaluated_on_several_threads) {
     for (auto& hosts : all)
       for (Host& h : hosts) release(h);
     dlclose(all[0][0].lib);
+  }
+  fs::remove_all(dir);
+}
+
+// What instances share and compute late (runtime/vams_device.h, vams_osdi.h) shows nowhere: many instances in one piece
+// of memory, set up on two threads, freed without a word as OSDI has it, others in their place; alike and unlike cards; more
+// parameters than have slots inside; op-vars and noise read at some points, op-vars also through an address kept from
+// before. Against a library that computes everything at every evaluation, with an instance of its own for each.
+TEST(instances_come_and_go_and_share_their_set_up) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-share-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::string many = "module oshare(a, c); inout a, c; electrical a, c, i; parameter real w = 1.0 from (0:inf); parameter real twice = 2 * w; parameter integer n = 1; parameter string kind = \"one\";\n";
+  for (int k = 0; k < 12; ++k) many += std::format("  parameter real p{0} = {0}.5;\n", k);
+  many += "  (* desc=\"conductance\" *) real gm; (* desc=\"highest\" *) real top; (* desc=\"now and then\" *) real held; real peak, t, vth, x; integer k;\n"
+          "  analog begin @(initial_step) vth = 0.1 * w; t = w; if (n > 1) t = t * exp(p1); x = 1e-3 * t * (V(a, i) - vth); for (k = 0; k < n; k = k + 1) x = x + 1e-6 * p2 * V(a, i);\n"
+          "    if (V(a, i) > peak) peak = V(a, i); top = peak; if (V(a, i) > 0.3) held = V(a, i) * twice; gm = ddx(x, V(a)); if (kind == \"two\") x = 2 * x;\n"
+          "    I(a, i) <+ x + 1e-5 * peak + p11 * 1e-9 + ddt(1e-12 * t * V(a, i)) + white_noise(abs(gm) * 1e-20, \"white\"); I(a, i) <+ flicker_noise(1e-22 * abs(x), 1.0 + 0.01 * n, \"pink\");\n"
+          "    I(i, c) <+ 1e-3 * V(i, c); end endmodule\n";
+  Host lazy, eager;
+  bool ok = load(lazy, dir, "oshare", many);
+  setenv("VAMSC_OSDI_EAGER", "1", 1);
+  ok = ok && load(eager, dir, "oshare_eager", many);
+  unsetenv("VAMSC_OSDI_EAGER");
+  if (!ok) return;
+  logging = nullptr;
+  const OsdiDescriptor* d[2] = {lazy.d, eager.d};
+  const uint32_t n = d[0]->num_nodes, entries = d[0]->num_jacobian_entries, opvars = d[0]->num_opvars, sources = d[0]->num_noise_src;
+  CHECK_EQ(opvars, 3u);
+  CHECK_EQ(sources, 2u);
+  CHECK(d[0]->instance_size < d[1]->instance_size + 64);
+  auto param = [&](const char* name) {
+    for (uint32_t i = 0; i < d[0]->num_params; ++i)
+      if (std::string_view(d[0]->param_opvar[i].name[0]) == name) return i;
+    return 0u;
+  };
+  const uint32_t w = param("w"), twice = param("twice"), kind = param("kind"), count = param("n");
+  constexpr size_t kThreads = 2, kEach = 8;
+  std::array<size_t, kThreads> wrong{};
+  std::string first;
+  auto work = [&](size_t thread) {
+    std::mt19937 rng(static_cast<unsigned>(17 + thread));
+    std::uniform_real_distribution<double> bias(-1.0, 1.0);
+    std::array<std::vector<double>, 2> cards;
+    for (int k = 0; k < 2; ++k) {
+      cards[k].assign(d[k]->model_size / 8 + 2, 0.0);
+      OsdiSimParas p = paras();
+      OsdiInitInfo info{};
+      d[k]->setup_model(nullptr, cards[k].data(), &p, &info);
+    }
+    const size_t size = (d[0]->instance_size + 15) / 16 * 16;
+    std::vector<double> memory((size * (kEach + 1)) / 8 + 2, 0.0);   // where the simulator's allocator puts the library's instances
+    char* base = reinterpret_cast<char*>(memory.data());
+    base += (16 - reinterpret_cast<uintptr_t>(base) % 16) % 16;
+    struct Life {
+      char* at[2] = {nullptr, nullptr};
+      std::vector<double> own;                       // the other library's instance
+      std::vector<const double*> kept;               // op-var addresses
+      std::array<std::vector<double>, 2> G, C, x;
+      double time = 0.0;
+    };
+    std::array<Life, kEach> lives;
+    auto differ = [&](const char* what, double a, double b) {
+      if (std::memcmp(&a, &b, 8) == 0) return;
+      if (wrong[thread]++ == 0 && thread == 0) first = std::format("{}: {} and {}", what, a, b);
+    };
+    char two[] = "two";
+    size_t shift = 0;   // all of them move now and then: places overlap those of instances that are gone
+    for (int step = 0; step < 6000; ++step) {
+      if (step % 1500 == 0 && step) {
+        shift = size / 16 / 2 * 16 * (step / 1500 % 2);
+        for (Life& l : lives) l = Life();
+      }
+      const size_t slot = rng() % kEach;
+      Life& l = lives[slot];
+      const bool fresh = !l.at[0] || rng() % 40 == 0;
+      if (fresh) {
+        l = Life();
+        l.at[0] = base + shift + slot * size;
+        std::memset(l.at[0], 0, size);
+        l.own.assign(d[1]->instance_size / 8 + 2, 0.0);
+        l.at[1] = reinterpret_cast<char*>(l.own.data());
+      }
+      if (fresh || rng() % 60 == 0) {   // set up, again too
+        const unsigned variant = rng() % 6;
+        const double temperature = variant == 5 ? 350.0 : 300.15;
+        for (int k = 0; k < 2; ++k) {
+          auto give = [&](uint32_t id) { return d[k]->access(l.at[k], cards[k].data(), id, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE); };
+          if (variant == 1 || variant == 2) *static_cast<double*>(give(w)) = variant;
+          if (variant == 2) *static_cast<int32_t*>(give(count)) = 3;
+          if (variant == 3) *static_cast<char**>(give(kind)) = two;
+          if (variant == 4)
+            for (uint32_t p = kind + 1; p < kind + 13; ++p) *static_cast<double*>(give(p)) = 0.25 * p;
+          OsdiSimParas p = paras();
+          OsdiInitInfo info{};
+          d[k]->setup_instance(nullptr, l.at[k], cards[k].data(), temperature, d[k]->num_terminals, &p, &info);
+          if (info.flags || info.num_errors) ++wrong[thread];
+          auto* map = reinterpret_cast<uint32_t*>(l.at[k] + d[k]->node_mapping_offset);
+          for (uint32_t i = 0; i < n; ++i) map[i] = i + 1;
+          l.G[k].assign(entries, 0.0), l.C[k].assign(entries, 0.0), l.x[k].assign(n + 1, 0.0);
+          for (uint32_t e = 0; e < entries; ++e) {
+            reinterpret_cast<double**>(l.at[k] + d[k]->jacobian_ptr_resist_offset)[e] = &l.G[k][e];
+            if (const uint32_t to = d[k]->jacobian_entries[e].react_ptr_off; to != OSDI_NO_OFFSET) *reinterpret_cast<double**>(l.at[k] + to) = &l.C[k][e];
+          }
+        }
+        l.time = 0.0;
+        differ("a default that follows a parameter", *static_cast<double*>(d[0]->access(l.at[0], cards[0].data(), twice, ACCESS_FLAG_INSTANCE)),
+               *static_cast<double*>(d[1]->access(l.at[1], cards[1].data(), twice, ACCESS_FLAG_INSTANCE)));
+        for (uint32_t p = 0; p < d[0]->num_instance_params; ++p)
+          if (d[0]->given_flag_instance(l.at[0], p) != d[1]->given_flag_instance(l.at[1], p)) ++wrong[thread];
+      }
+      const bool tran = rng() % 4 != 0;
+      if (tran && rng() % 3 == 0) l.time += 1e-9;
+      for (uint32_t i = 1; i <= n; ++i) l.x[0][i] = l.x[1][i] = bias(rng);
+      std::array<std::vector<double>, 2> rhs;
+      for (int k = 0; k < 2; ++k) {
+        OsdiSimInfo info{};
+        info.paras = paras(), info.abstime = tran ? l.time : 0.0, info.prev_solve = l.x[k].data();
+        double state = 0;
+        info.prev_state = info.next_state = &state;
+        info.flags = tran ? ANALYSIS_TRAN | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN : ANALYSIS_DC | CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN;
+        if (d[k]->eval(nullptr, l.at[k], cards[k].data(), &info)) ++wrong[thread];
+        rhs[k].assign(n + 1, 0.0);
+        std::ranges::fill(l.G[k], 0.0), std::ranges::fill(l.C[k], 0.0);
+        if (tran) d[k]->load_jacobian_tran(l.at[k], cards[k].data(), 1e9), d[k]->load_jacobian_react(l.at[k], cards[k].data(), 1.0), d[k]->load_spice_rhs_tran(l.at[k], cards[k].data(), rhs[k].data(), l.x[k].data(), 1e9);
+        else d[k]->load_jacobian_resist(l.at[k], cards[k].data()), d[k]->load_spice_rhs_dc(l.at[k], cards[k].data(), rhs[k].data(), l.x[k].data());
+      }
+      for (uint32_t i = 0; i <= n; ++i) differ("a right-hand side", rhs[0][i], rhs[1][i]);
+      for (uint32_t e = 0; e < entries; ++e) differ("the matrix", l.G[0][e], l.G[1][e]), differ("the reactive matrix", l.C[0][e], l.C[1][e]);
+      auto opvar = [&](int k, uint32_t v) { return static_cast<const double*>(d[k]->access(l.at[k], cards[k].data(), d[k]->num_params + v, 0)); };
+      for (uint32_t v = 0; v < l.kept.size(); ++v) differ("an op-var at its address", *l.kept[v], *opvar(1, v));
+      if (rng() % 12 == 0) {
+        l.kept.clear();
+        for (uint32_t v = 0; v < opvars; ++v) l.kept.push_back(opvar(0, v)), differ("an op-var", *l.kept[v], *opvar(1, v));
+      }
+      if (rng() % 12 == 0) {
+        std::vector<double> a(sources), b(sources);
+        d[0]->load_noise(l.at[0], cards[0].data(), 1e3, a.data()), d[1]->load_noise(l.at[1], cards[1].data(), 1e3, b.data());
+        for (uint32_t s = 0; s < sources; ++s) differ("noise", a[s], b[s]);
+      }
+    }
+  };
+  std::thread other(work, 1);
+  work(0);
+  other.join();
+  if (wrong[0] + wrong[1]) ut::fail(__FILE__, __LINE__, std::format("{} values differ; {}", wrong[0] + wrong[1], first));
+  dlclose(lazy.lib), dlclose(eager.lib);
+  fs::remove_all(dir);
+}
+
+// A block of the set-up cache is shared by the instances whose set-up came out the same. A live device is set up again by
+// a changed instance parameter, by a temperature step and by ngspice's `.alter` (a parameter of the card, then the card and
+// all its instances): it takes another block and starts afresh, and the devices that shared the old one do not notice.
+// Three threads do so at once, each with a card and devices of its own, in blocks they share. Against the interpreter
+// (`--run`'s device), which holds everything itself: the current, the matrix and an op-var.
+TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  // Few numbers from the set-up, one block; and many, where those of the card alone are a block of their own.
+  for (int many : {0, 48}) {
+    std::string terms;
+    for (int k = 1; k <= many; ++k) terms += std::format("    ia = ia + 1e-9 * ((pow($temperature / tnom, 0.0{0}) + 1e10 * {0} * is) * V(a, c) + sqrt(w + {0}) * V(a, c) * V(a, c));\n", k);
+    const std::string name = many ? "oagainmany" : "oagain", text =
+        "module " + name + "(a, c); inout a, c; electrical a, c; (* type=\"instance\" *) parameter real w = 1.0 from (0:inf); (* type=\"instance\" *) parameter real wide = 2 * w;\n"
+        "  parameter real is = 1e-12 from (0:inf); parameter real tnom = 300.15; parameter integer n = 2; parameter string kind = \"plain\";\n"
+        "  (* desc=\"the current\" *) real ia; real peak, first, vte, isat, s; integer k;\n"
+        "  analog begin @(initial_step) first = w * $temperature; vte = $vt; isat = is * w * pow($temperature / tnom, 3.0) * exp(($temperature / tnom - 1.0) * 1.1 / vte);\n"
+        "    s = 0.0; for (k = 0; k < n; k = k + 1) s = s + wide * exp(-k); if (kind == \"steep\") vte = 0.5 * vte;\n"
+        "    if (V(a, c) > peak) peak = V(a, c); ia = isat * (exp(V(a, c) / vte) - 1.0) + 1e-6 * s * V(a, c) + 1e-7 * peak + 1e-9 * first;\n" + terms +
+        "    I(a, c) <+ ia; I(a, c) <+ ddt(1e-12 * wide * V(a, c) * sqrt(1.0 + V(a, c) * V(a, c))); end endmodule\n";
+    Host h;
+    if (!load(h, dir, name, text)) return;
+    auto compiled = compileText(std::string(kPrelude) + text, {"--run"});
+    CHECK(!compiled->diags.hasErrors());
+    const OsdiDescriptor& d = *h.d;
+    logging = nullptr;
+    constexpr size_t kThreads = 3;
+    std::array<long, kThreads> wrong{}, values{};
+    std::array<std::string, kThreads> first;
+    auto live = [&](size_t thread) {
+      constexpr size_t kDevices = 6;   // 0 to 3 alike, 4 and 5 wider
+      struct Device {
+        std::vector<double> inst, G, C;
+        std::vector<ParamSetting> own;
+        std::unique_ptr<AmirDevice> judge;
+      };
+      std::array<Device, kDevices> devices;
+      std::vector<ParamSetting> card;
+      std::vector<double> model(d.model_size / 8 + 2, 0.0);
+      auto fail = [&](std::string what) {
+        if (wrong[thread]++ == 0) first[thread] = std::move(what);
+      };
+      double temperature = 300.15;
+      auto put = [&](Device* to, const char* name, double value, const char* string = nullptr) {   // as a simulator gives a parameter; to the card without a device
+        uint32_t id = 0;
+        while (id < d.num_params && std::string_view(d.param_opvar[id].name[0]) != name) ++id;
+        void* at = d.access(to ? to->inst.data() : nullptr, model.data(), id, ACCESS_FLAG_SET | (to ? ACCESS_FLAG_INSTANCE : 0u));
+        if (!at) return fail(name);
+        if (string) *static_cast<char**>(at) = const_cast<char*>(string);
+        else *static_cast<double*>(at) = value;
+        std::vector<ParamSetting>& all = to ? to->own : card;
+        std::erase_if(all, [&](const ParamSetting& s) { return s.name == name; });
+        all.push_back({name, value, string != nullptr, string ? string : ""});
+      };
+      auto setUpCard = [&] {
+        OsdiSimParas p = paras();
+        OsdiInitInfo info{};
+        d.setup_model(nullptr, model.data(), &p, &info);
+        if (info.flags || info.num_errors) fail("a set-up reports an error");
+      };
+      auto setUpDevice = [&](Device& v) {
+        OsdiSimParas p = paras();
+        OsdiInitInfo info{};
+        d.setup_instance(nullptr, v.inst.data(), model.data(), temperature, d.num_terminals, &p, &info);
+        if (info.flags || info.num_errors) fail("a set-up reports an error");
+        std::vector<ParamSetting> all = card;
+        all.insert(all.end(), v.own.begin(), v.own.end());
+        std::string report;
+        v.judge = std::make_unique<AmirDevice>(*compiled, 0);
+        if (!v.judge->bind(all, report)) fail(report);
+        v.judge->reset();
+      };
+      auto same = [&](const char* when, size_t device, const char* what, double a, double b) {
+        ++values[thread];
+        if (std::memcmp(&a, &b, 8) != 0 && a != b) fail(std::format("{}, device {}: {} is {}, the interpreter's {}", when, device, what, a, b));
+      };
+      double time = 0.0;
+      auto point = [&](const char* when, Device& v, double bias, bool tran, double now, double dt, bool begins) {
+        const size_t k = static_cast<size_t>(&v - devices.data());
+        const std::vector<double> x = {bias, 0.125}, solution = {0.0, bias, 0.125};
+        OsdiSimInfo info{};
+        info.paras = paras(), info.abstime = now, info.prev_solve = const_cast<double*>(solution.data());
+        info.flags = (tran ? ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC) | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN;
+        if (d.eval(nullptr, v.inst.data(), model.data(), &info)) fail("an evaluation reports something");
+        std::vector<double> rhs(3, 0.0);
+        std::ranges::fill(v.G, 0.0), std::ranges::fill(v.C, 0.0);
+        d.load_residual_resist(v.inst.data(), model.data(), rhs.data());
+        d.load_jacobian_resist(v.inst.data(), model.data()), d.load_jacobian_react(v.inst.data(), model.data(), tran ? 1.0 / dt : 0.0);
+        DevicePoint p;
+        p.x = x, p.temperature = temperature, p.abstime = now, p.dt = tran ? dt : 0.0, p.analysis = tran ? AnalysisKind::Tran : AnalysisKind::Static, p.initialStep = begins;
+        DeviceResult r;
+        v.judge->eval(p, r);
+        if (!tran) same(when, k, "the current", rhs[1], r.residual[0]), same(when, k, "the current back", rhs[2], r.residual[1]);
+        for (uint32_t e = 0; e < d.num_jacobian_entries; ++e) {
+          const OsdiNodePair at = d.jacobian_entries[e].nodes;
+          same(when, k, tran ? "the transient matrix" : "the matrix", v.G[e] + v.C[e], r.jacobian[at.node_1 * 2 + at.node_2]);
+        }
+        same(when, k, "the op-var", *static_cast<double*>(d.access(v.inst.data(), model.data(), d.num_params, 0)), rhs[1]);
+        v.judge->accept();
+      };
+      auto analyse = [&](const char* when) {   // an operating point and a transient from there, the devices in turns
+        for (Device& v : devices) point(when, v, 0.55, false, 0.0, 0.0, true);
+        time = 0.0;
+        for (double bias : {0.7, 0.3, 0.6, -0.2, 0.65}) {
+          time += 1e-9;
+          for (Device& v : devices) point(when, v, bias + 0.01 * static_cast<double>(&v - devices.data()), true, time, 1e-9, false);
+        }
+      };
+      setUpCard();
+      for (Device& v : devices) {
+        v.inst.assign(d.instance_size / 8 + 2, 0.0), v.G.assign(d.num_jacobian_entries, 0.0), v.C = v.G;
+        if (&v - devices.data() >= 4) put(&v, "w", 3.0);
+        setUpDevice(v);
+        auto* map = reinterpret_cast<uint32_t*>(at(v.inst, d.node_mapping_offset));
+        for (uint32_t k = 0; k < d.num_nodes; ++k) map[k] = k + 1;
+        for (uint32_t e = 0; e < d.num_jacobian_entries; ++e) {
+          reinterpret_cast<double**>(at(v.inst, d.jacobian_ptr_resist_offset))[e] = &v.G[e];
+          if (const uint32_t to = d.jacobian_entries[e].react_ptr_off; to != OSDI_NO_OFFSET) *reinterpret_cast<double**>(at(v.inst, to)) = &v.C[e];
+        }
+      }
+      auto all = [&] {
+        for (Device& v : devices) setUpDevice(v);
+      };
+      analyse("as first set up");
+      // A parameter of one device while the others go on where they are: their memory and their block stay.
+      put(&devices[1], "w", 3.0);
+      point("given, not set up", devices[1], 0.35, true, time + 1e-9, 1e-9, false);   // as it was
+      setUpDevice(devices[1]);
+      point("one device wider", devices[1], 0.5, false, 0.0, 0.0, true);
+      for (size_t k = 0; k < kDevices; ++k) point("one device wider", devices[k], 0.45, true, k == 1 ? 1e-9 : time + 1e-9, 1e-9, false);
+      put(&devices[4], "wide", 0.5), setUpDevice(devices[4]);   // and one that no longer follows its default
+      setUpDevice(devices[0]);                                  // and one set up again as it was
+      for (size_t k : {4u, 0u}) point("one more", devices[k], 0.5, false, 0.0, 0.0, true);
+      for (size_t k : {2u, 3u, 5u, 1u}) point("one more", devices[k], 0.4, true, k == 1 ? 2e-9 : time + 2e-9, 1e-9, false);
+      // A temperature step, up and back (ngspice's OSDItemp: the card, then its devices).
+      for (double t : {350.0, 233.15, 300.15}) temperature = t, setUpCard(), all(), analyse("a temperature step");
+      // `.alter` of the card: a number, a text, a loop's length through a number again, and the first value once more.
+      put(nullptr, "is", 4e-12), setUpCard(), all(), analyse(".alter of a number");
+      put(nullptr, "kind", 0.0, "steep"), setUpCard(), all(), analyse(".alter of a text");
+      put(nullptr, "tnom", 310.0), temperature = 320.0, setUpCard(), all(), analyse(".alter and a temperature");
+      put(nullptr, "is", 1e-12), put(nullptr, "kind", 0.0, "plain"), put(nullptr, "tnom", 300.15), temperature = 300.15, setUpCard(), all(), analyse("back again");
+      for (Device& v : devices) d.access(v.inst.data(), model.data(), 0xFFFFFFFFu, 0x80000000u);
+    };
+    std::vector<std::thread> others;
+    for (size_t k = 1; k < kThreads; ++k) others.emplace_back(live, k);
+    live(0);
+    for (std::thread& o : others) o.join();
+    for (size_t k = 0; k < kThreads; ++k) {
+      if (wrong[k]) ut::fail(__FILE__, __LINE__, std::format("thread {}: {} of {} values differ; {}", k, wrong[k], values[k], first[k]));
+      CHECK(values[k] > 1000);
+    }
+    dlclose(h.lib);
   }
   fs::remove_all(dir);
 }

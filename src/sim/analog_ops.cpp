@@ -59,6 +59,22 @@ void copyScalars(vams_op_state* to, const vams_op_state* from) {
   to->breakpoint = from->breakpoint;
 }
 
+[[gnu::noinline]] void copyHistory(vams_op_state* to, const vams_op_state* from) {
+  if (!from->hist_len) {
+    to->hist_len = 0;
+    histMark(to, {});
+    return;
+  }
+  const HistMarks m = histMarks(from), was = histMarks(to);
+  uint32_t there = 0;   // how much of it `to` has
+  if (m.content && (was.content == m.content || was.begins == m.content)) there = from->hist_len;
+  else if (was.content && m.begins == was.content) there = to->hist_len;
+  histReserve(to, from->hist_len);
+  std::memcpy(to->hist + there, from->hist + there, (from->hist_len - there) * sizeof(double));
+  to->hist_len = from->hist_len;
+  histMark(to, m);
+}
+
 // A request of this evaluation to the simulator.
 void requestBreakpoint(vams_op_state* next, double t) {
   if (!(next->flags & VAMS_OP_BREAKPOINT) || t < next->breakpoint) next->breakpoint = t;
@@ -111,19 +127,10 @@ extern "C" {
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from) {
   if (to == from) return;
   copyScalars(to, from);
-  if (!from->hist_len) {
-    to->hist_len = 0;
-    histMark(to, {});
-    return;
-  }
-  const HistMarks m = histMarks(from), was = histMarks(to);
-  uint32_t there = 0;   // how much of it `to` has
-  if (m.content && (was.content == m.content || was.begins == m.content)) there = from->hist_len;
-  else if (was.content && m.begins == was.content) there = to->hist_len;
-  histReserve(to, from->hist_len);
-  std::memcpy(to->hist + there, from->hist + there, (from->hist_len - there) * sizeof(double));
-  to->hist_len = from->hist_len;
-  histMark(to, m);
+  // Every evaluation copies every operator's state, and most operators keep no history: short enough to be inlined
+  // into the kernels.
+  if (from->hist_len == 0 && !to->hist) to->hist_len = 0;
+  else copyHistory(to, from);
 }
 
 void vams_op_state_free(vams_op_state* state) {

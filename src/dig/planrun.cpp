@@ -328,7 +328,7 @@ void Kernel::planEvent(const Event& ev) {
       else if (cycle.active) loadNets();
       runSweep();
       if (cycle.hide)
-        for (uint32_t woken = ownEdges(2); woken; woken &= woken - 1) fire(static_cast<uint32_t>(std::countr_zero(woken)));
+        fireWoken(ownEdges(2));
       return;
     case Event::EvalUnit:
       r.dirty[ev.a >> 6] &= ~(uint64_t(1) << (ev.a & 63));

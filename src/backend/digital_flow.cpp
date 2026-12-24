@@ -113,6 +113,10 @@ struct Flow : FlowBody {
   }
 
   // ---- clocks of the design's own ----
+  uint32_t bitOf(uint32_t group) const { return k.plan.bitOf(group); }   // in `fired`
+  bool beyond(uint32_t group) const { return k.plan.wide() && group >= 31; }
+  uint32_t numBeyond() const { return k.plan.wide() ? static_cast<uint32_t>(k.plan.groups.size()) - 31 : 0; }
+  LLVMValueRef wokenPtr(uint32_t group) { return bytePtr(st, out.wokenAt + 8 * uint64_t((group - 31) / 64)); }
   struct Clock {
     uint32_t obj = 0;
     bool net = false, outside = false;                 // outside: hangs on inputs
@@ -123,9 +127,10 @@ struct Flow : FlowBody {
   uint32_t influences = 0;                             // the groups after which a clock can have changed
   void findClocks() {
     std::map<uint32_t, uint32_t> writer;               // object -> the groups that write it
+    std::map<uint32_t, std::set<uint32_t>> writers;
     for (auto& [pi, g] : c.procs)
       for (const Instr& in : d.codeOf(pi).ins)
-        if (in.op == SOp::AssignNB || in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << g; });
+        if (in.op == SOp::AssignNB || in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << bitOf(g), writers[k.rep(l.obj)].insert(g); });
     for (uint32_t o = 0; o < k.objects.size(); ++o) {
       if (d.cls[o] != Class::State && d.cls[o] != Class::Net) continue;
       Clock x1;
@@ -155,13 +160,13 @@ struct Flow : FlowBody {
       clocks.push_back(std::move(x1));
     }
     // A group that can wake itself, at once or through others: that could go on for ever.
-    std::vector<uint32_t> wakes(32, 0);
+    std::map<uint32_t, std::set<uint32_t>> wakes;
     for (const Clock& x1 : clocks) {
-      uint32_t by = 0;
+      std::set<uint32_t> by;
       std::set<uint32_t> seen;
       auto from = [&](uint32_t obj, auto&& self) -> void {
         if (!seen.insert(obj).second) return;
-        if (auto it = writer.find(obj); it != writer.end()) by |= it->second;
+        if (auto it = writers.find(obj); it != writers.end()) by.insert(it->second.begin(), it->second.end());
         if (d.cls[obj] != Class::Net) return;
         for (uint32_t u : d.drivers[obj]) {
           const Plan::Unit& un = k.plan.units[u];
@@ -174,16 +179,18 @@ struct Flow : FlowBody {
         }
       };
       from(x1.obj, from);
-      for (uint32_t g = 0; g < 32; ++g)
-        if (by >> g & 1)
-          for (auto& [to1, edge] : x1.senses) wakes[g] |= 1u << to1;
+      for (uint32_t g : by)
+        for (auto& [to1, edge] : x1.senses) wakes[g].insert(to1);
     }
-    for (uint32_t round = 0; round < 32; ++round)
-      for (uint32_t g = 0; g < 32; ++g)
-        for (uint32_t h = 0; h < 32; ++h)
-          if (wakes[g] >> h & 1) wakes[g] |= wakes[h];
-    for (uint32_t g = 0; g < 32; ++g)
-      if (wakes[g] >> g & 1) throw Refuse{"a clock that wakes the processes that make it"};
+    std::map<uint32_t, uint8_t> state;   // 1: on the way, 2: done
+    auto follow = [&](uint32_t g, auto&& self) -> void {
+      if (state[g] == 1) throw Refuse{"a clock that wakes the processes that make it"};
+      if (std::exchange(state[g], 1) == 2) return void(state[g] = 2);
+      if (auto it = wakes.find(g); it != wakes.end())
+        for (uint32_t h : it->second) self(h, self);
+      state[g] = 2;
+    };
+    for (auto& [g, to1] : wakes) follow(g, follow);
   }
 
   // ---- parts ----
@@ -196,7 +203,7 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst) holds = holds || d.holds(u);
     findViewed();
     holds = holds || !viewed.empty();
-    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4' || holds || d.settles;
+    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4' || holds || d.settles || k.plan.wide();
     if (!split) {
       parts.resize(1);
       parts[0].group = static_cast<uint32_t>(std::countr_zero(c.groups));
@@ -252,6 +259,7 @@ struct Flow : FlowBody {
   }
   // Units that may keep their value and that a view reads: somebody has to evaluate them in every cycle.
   std::vector<uint32_t> viewed;
+  uint32_t movedAt = 0;          // a byte: some of these have changed since the last look at them
   std::set<uint32_t> clocking;   // logic that is a clock: evaluated when what it reads changes, not whenever somebody looks for an edge
   void findViewed() {
     forgetNeeds();
@@ -377,11 +385,11 @@ struct Flow : FlowBody {
     std::map<uint32_t, uint32_t> writer;   // variable -> the groups that write it
     for (auto& [pi, g] : c.procs)
       for (const Instr& in : d.codeOf(pi).ins)
-        if (in.op == SOp::AssignNB || in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << g; });
+        if (in.op == SOp::AssignNB || in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { writer[k.rep(l.obj)] |= 1u << bitOf(g); });
     const std::set<uint32_t> kept(chosen.begin(), chosen.end());
     std::map<uint32_t, std::vector<uint32_t>> bits;   // by those groups
     for (uint32_t u : chosen) {
-      if (k.plan.units[u].proc) continue;
+      if (k.plan.units[u].proc || d.sticks(u) || clocking.count(u)) continue;
       if (k.assigns[k.plan.units[u].id].drivers.size() != 1 || k.drivers[k.assigns[k.plan.units[u].id].drivers[0]].width != 1) continue;
       uint32_t from = 0;
       bool alone = true;
@@ -591,8 +599,10 @@ struct Flow : FlowBody {
         out.fields.push_back(Field{vd_field::HeldX, at1[i] + wirePlanes, cellBytes(all[i].width), all[i].width, lo, ref, 0, {}});
       }
     }
+    const uint32_t lasts = clocks.empty() ? 0 : room(clocks.size() + 1);
+    movedAt = lasts + static_cast<uint32_t>(clocks.size());
     for (Clock& x1 : clocks) {
-      x1.last = room(1);
+      x1.last = lasts + static_cast<uint32_t>(&x1 - clocks.data());
       out.fields.push_back(Field{vd_field::Last, x1.last, 1, 2, 1, c.refN.at(Ref{x1.obj, 0}), 0, {}});
     }
     for (uint32_t r = 0; r < nr; ++r) {
@@ -949,6 +959,7 @@ struct Flow : FlowBody {
   Site siteOfLog(const Part::Log& l) { return Site{l.mem, bytePtr(st, l.on), bytePtr(st, l.at), bytePtr(st, l.a), bytePtr(st, l.b), l.bits ? bytePtr(st, l.bits) : nullptr}; }
   // A bit per part: its new values wait (they may have unknown bits); it has come to its guard; it
   // must run in its slow version.
+  uint32_t maskAt = 0;   // stepFunction
   uint32_t pendAt = 0, murkyAt = 0, openAt = 0, dimAt = 0;
   LLVMValueRef bitWord(uint32_t base, const Part& p) { return bytePtr(st, base + 8 * uint64_t(p.place / 64)); }
   void putBit(uint32_t base, const Part& p, LLVMValueRef on) {
@@ -1137,6 +1148,10 @@ struct Flow : FlowBody {
         if (!isTrial) dim(wireReaders[u], LLVMBuildZExt(B(), nonzero(b), x.i64, ""));
       }
       if (isTrial || !changed) continue;
+      if (clocking.count(u)) {
+        LLVMValueRef q = bytePtr(st, movedAt);
+        store(Or(load(x.i8, q), LLVMBuildZExt(B(), changed, x.i8, "")), q);
+      }
       LLVMValueRef& acc = accs[wireReaders[u]];
       if (!acc) acc = cell(x.i64, x.ci64(0));
       store(Or(load(x.i64, acc), LLVMBuildZExt(B(), changed, x.i64, "")), acc);
@@ -1310,7 +1325,9 @@ struct Flow : FlowBody {
         for (size_t i : p.tasks) v = Or(v, load(x.i8, bytePtr(st, out.says[i].on)));
         return v;
       };
-      when(LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(p.group), ""), x.i1, ""), [&] {
+      LLVMValueRef mine = LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(bitOf(p.group)), ""), x.i1, "");
+      if (beyond(p.group)) mine = And(mine, nonzero(And(load(x.i64, wokenPtr(p.group)), x.ci64(uint64_t(1) << (p.group - 31) % 64))));
+      when(mine, [&] {
         LLVMValueRef dim1 = nullptr, look = num(1, 1);
         if (split) {
           auto bitOf = [&](uint32_t base) { return nonzero(And(load(x.i64, bytePtr(st, base + 8 * uint64_t(p.place / 64))), x.ci64(uint64_t(1) << p.place % 64))); };
@@ -1425,9 +1442,42 @@ struct Flow : FlowBody {
       rowOf[g] = static_cast<uint32_t>(rows.size() / n);
       for (uint64_t b : bits) rows.push_back(x.ci64(b));
     }
-    LLVMValueRef masks = groups.size() > 1 ? x.privateConstant(LLVMConstArray2(x.i64, rows.data(), rows.size()), (name + "_groups").c_str()) : nullptr;
+    LLVMValueRef masks = groups.size() > 1 || k.plan.wide() ? x.privateConstant(LLVMConstArray2(x.i64, rows.data(), rows.size()), (name + "_groups").c_str()) : nullptr;
+    // The groups beyond the bits of `fired`: their rows, put together in the state.
+    std::vector<uint32_t> few;
+    for (uint32_t g : groups)
+      if (!beyond(g)) few.push_back(g);
+    if (few.size() < groups.size()) {
+      if (!maskAt) maskAt = more(8 * n, 64);
+      std::vector<LLVMValueRef> rowsOf;
+      for (uint32_t g = 31; g < k.plan.groups.size(); ++g)
+        for (uint32_t w = 0; w < n; ++w) rowsOf.push_back(rowOf.count(g) ? rows[size_t(rowOf[g]) * n + w] : x.ci64(0));
+      LLVMValueRef table = x.privateConstant(LLVMConstArray2(x.i64, rowsOf.data(), rowsOf.size()), (name + "_others").c_str());
+      for (uint32_t w = 0; w < n; ++w) store(x.ci64(0), bytePtr(st, maskAt + 8 * uint64_t(w)));
+      when(nonzero(And(fired, x.ci32(1u << 31))), [&] {
+        for (uint32_t g = 31; g < k.plan.groups.size(); g += 64) {
+          LLVMValueRef left = cell(x.i64, nullptr);
+          store(load(x.i64, wokenPtr(g)), left);
+          store(x.ci64(0), wokenPtr(g));
+          LLVMBasicBlockRef look = block("other"), go = block(), over = block();
+          LLVMBuildBr(B(), look);
+          to(look);
+          LLVMValueRef m = load(x.i64, left);
+          LLVMBuildCondBr(B(), nonzero(m), go, over);
+          to(go);
+          store(less(m), left);
+          LLVMValueRef row = LLVMBuildMul(B(), LLVMBuildAdd(B(), lowest(m), x.ci64(g - 31), ""), x.ci64(n), "");
+          for (uint32_t w = 0; w < n; ++w) {
+            LLVMValueRef j = LLVMBuildAdd(B(), row, x.ci64(w), ""), q = bytePtr(st, maskAt + 8 * uint64_t(w));
+            store(Or(load(x.i64, q), load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, table, &j, 1, ""))), q);
+          }
+          LLVMBuildBr(B(), look);
+          to(over);
+        }
+      });
+    }
     std::vector<LLVMValueRef> on;
-    for (uint32_t g : groups) on.push_back(LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(g), ""), x.i1, ""));
+    for (uint32_t g : few) on.push_back(LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(g), ""), x.i1, ""));
     auto each = [&](uint32_t base, bool grouped, auto&& body1) {   // body1(place) for every bit of the words at `base`, which are cleared
       LLVMValueRef wp = cell(x.i64, nullptr), mp = cell(x.i64, nullptr);
       store(x.ci64(0), wp);
@@ -1437,8 +1487,9 @@ struct Flow : FlowBody {
       LLVMValueRef w = load(x.i64, wp), at1 = LLVMBuildInBoundsGEP2(B(), x.i64, bytePtr(st, base + 8 * uint64_t(from)), &w, 1, ""), all = load(x.i64, at1), m = all;
       if (grouped && masks) {
         LLVMValueRef mask = nullptr;
-        for (size_t i = 0; i < groups.size(); ++i) {
-          LLVMValueRef j = LLVMBuildAdd(B(), w, x.ci64(uint64_t(rowOf[groups[i]]) * n), "");
+        if (few.size() < groups.size()) mask = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, bytePtr(st, maskAt), &w, 1, ""));
+        for (size_t i = 0; i < few.size(); ++i) {
+          LLVMValueRef j = LLVMBuildAdd(B(), w, x.ci64(uint64_t(rowOf[few[i]]) * n), "");
           mask = Or(mask, sel(on[i], load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, masks, &j, 1, "")), x.ci64(0)));
         }
         m = And(all, mask);
@@ -1589,7 +1640,20 @@ struct Flow : FlowBody {
     LLVMValueRef which = LLVMGetParam(fn, 3), mask = cell(x.i32, x.ci32(0));
     Body mine;
     mine.where = InNet;
-    for (const Clock& x1 : clocks) {
+    // Those that shared logic makes (Flow::clocking) come last, and are looked at only if one of them has changed.
+    std::vector<Clock> turn(clocks);
+    const auto quiet = std::stable_partition(turn.begin(), turn.end(), [&](const Clock& x1) { return !d.settles || !x1.net || !std::ranges::all_of(d.drivers[x1.obj], [&](uint32_t u) { return clocking.count(u); }); });
+    LLVMBasicBlockRef end1 = nullptr;
+    for (auto at1 = turn.begin(); at1 != turn.end(); ++at1) {
+      const Clock& x1 = *at1;
+      if (at1 == quiet) {
+        LLVMBasicBlockRef go1 = block();
+        end1 = block("still");
+        LLVMValueRef q = bytePtr(st, movedAt);
+        LLVMBuildCondBr(B(), And(nonzero(And(which, x.ci64(2))), cmp(LLVMIntNE, load(x.i8, q), LLVMConstNull(x.i8))), go1, end1);
+        to(go1);
+        store(LLVMConstNull(x.i8), q);
+      }
       LLVMBasicBlockRef look = block(), moved = block(), done = block();
       LLVMBuildCondBr(B(), nonzero(And(which, x.ci64(x1.net ? 2 : 1))), look, done);
       to(look);
@@ -1607,11 +1671,16 @@ struct Flow : FlowBody {
       LLVMValueRef both = And(cmp(LLVMIntUGE, now, LLVMConstInt(x.i8, 2, 0)), cmp(LLVMIntUGE, was, LLVMConstInt(x.i8, 2, 0)));   // Table 9-2: x to z is no edge
       LLVMValueRef rises = And(Or(is(was, 0), is(now, 1)), Not(both, 1)), falls = And(Or(is(was, 1), is(now, 0)), Not(both, 1));
       LLVMValueRef m = load(x.i32, mask);
-      for (auto& [g, edge] : x1.senses) m = Or(m, sel(edge == 1 ? rises : edge == 2 ? falls : num(1, 1), x.ci32(1u << g), x.ci32(0)));
+      for (auto& [g, edge] : x1.senses) {
+        LLVMValueRef is1 = edge == 1 ? rises : edge == 2 ? falls : num(1, 1);
+        m = Or(m, sel(is1, x.ci32(1u << bitOf(g)), x.ci32(0)));
+        if (beyond(g)) store(Or(load(x.i64, wokenPtr(g)), sel(is1, x.ci64(uint64_t(1) << (g - 31) % 64), x.ci64(0))), wokenPtr(g));
+      }
       store(m, mask);
       LLVMBuildBr(B(), done);
       to(done);
     }
+    if (end1) LLVMBuildBr(B(), end1), to(end1);
     LLVMBuildRet(B(), LLVMBuildZExt(B(), load(x.i32, mask), x.i64, ""));
     if (!d.settles) std::swap(none, wires);
     LLVMValueRef f = end();
@@ -1849,6 +1918,7 @@ struct Flow : FlowBody {
       return f;
     };
     if (const char* e = std::getenv("VAMSC_DIG_STATS"); e && e[0] == '4') tellLayout();
+    if (k.plan.wide()) out.wokenAt = more(8 * ((numBeyond() + 63) / 64), 8);
     if (split) pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64), murkyAt = more(8 * actWords(), 64);
     for (bool isTrial : {true, false}) {
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);

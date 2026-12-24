@@ -516,6 +516,7 @@ struct vd_component {
   enum : uint32_t { kUnknownInputs = 48 };   // of a flow's state: 8 bytes, not 0 while something it reads from outside has unknown bits
   uint32_t flow;               // not 0: a kernel that never stops: its variables may have x and z bits (an Unknown field after each).
                                // + 2: some of its clocks are its own variables, + 4: or nets
+  uint32_t wokenAt, pad;       // Plan::wide: where the state has a bit for each group from the 32nd on that is to run (0: nowhere)
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
   vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop); 0: it is not to be done, 1: it can be; 2 (a `flow`): when
@@ -567,7 +568,7 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 9;
+  constexpr uint64_t kVersion = 10;
   uint64_t h = kVersion;
   for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
@@ -728,6 +729,7 @@ struct Kernel : elab::ExprEval {
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
+      uint64_t tried = 0;                         // the time at which it was last asked to enter, + 1
       bool asksLate = false;                      // clocks of the design's own wake one of its processes that has a system task
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
     };
@@ -879,6 +881,9 @@ struct Kernel : elab::ExprEval {
   void settleAll(uint32_t comp);
   bool loadExternal(uint32_t comp, bool net, bool compare);
   void loadNets();
+  uint32_t groupBit(uint32_t comp, uint32_t group);   // for the masks of a kernel (Plan::bitOf); beyond them: notes it in the state
+  bool dropBit(uint32_t comp, uint32_t group);        // ... no longer; false: nor any other
+  void fireWoken(uint32_t mask);                      // the groups that ownEdges names
   void settleCycles();
   void settleForReaders();
   void settleLeads();

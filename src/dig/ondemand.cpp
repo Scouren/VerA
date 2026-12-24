@@ -242,6 +242,11 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
     Thread& th = *planRun.thread;
     const uint32_t code = th.code, pc = th.pc, tid = th.tid;
     const ThreadState state = th.state;
+    // All that the block writes is made by this run of it: a read of its own variables on the way must not run it once more, in the middle.
+    eachDriven(unit, [&](uint32_t o, uint32_t e) {
+      if (staticSlot_[o] == kNone32 || (e == kNone32 && objects[o].count > 1 && cycle.driven.end(o) - cycle.driven.begin(o) > 1)) return;
+      for (uint32_t i = e == kNone32 ? 0 : e, n = e == kNone32 ? objects[o].count : e + 1; i < n; ++i) cycle.touched[staticSlot_[o] + i] = cycle.epoch;
+    });
     if (!cycle.held.empty())
       for (const Instr& in : codes[processes[u.id].first].ins)
         if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
@@ -609,7 +614,7 @@ bool Kernel::quietWait(uint64_t ticks) {
 // The one group that was woken, whose components read outside what they read the last time.
 bool Kernel::quickCycle(uint32_t group) {
   CycleRun& c = cycle;
-  if (c.queued || !(c.fresh >> group & 1)) return false;
+  if (c.queued || (plan.wide() && group >= 31) || !(c.fresh >> group & 1)) return false;
   if (program->numMembers != plan.members.size()) return false;   // a kernel's own clock may wake what is not in one
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
@@ -643,7 +648,7 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   bool sweep = false;
   for (uint32_t g : direct_) {
     if (g == kNone32) sweep = true, l.netFirst = l.pending == 0;
-    else if (g < 32) l.pending |= 1u << g;
+    else if (g < (plan.wide() ? 31u : 32u)) l.pending |= 1u << g;
     else good = false;
   }
   good = good && sweep == planRun.sweepQueued;
@@ -719,8 +724,16 @@ void Kernel::loopLeave() {
   }
   if (sweep) planRun.sweepQueued = true;
   if (sweep && l.netFirst) direct_.push_back(kNone32);
-  for (uint32_t g = 0; g < plan.groups.size(); ++g)
-    if (l.pending >> g & 1) planRun.queued[g] = 1, direct_.push_back(g);
+  const uint32_t pending = plan.wide() ? l.pending & ~(1u << 31) : l.pending;
+  for (uint32_t g = 0; g < plan.groups.size() && g < 32; ++g)
+    if (pending >> g & 1) planRun.queued[g] = 1, direct_.push_back(g);
+  if (pending != l.pending) {
+    std::vector<uint32_t> woken;
+    std::vector<uint32_t>* was = std::exchange(woken_, &woken);
+    fireWoken(1u << 31);
+    woken_ = was;
+    direct_.insert(direct_.end(), woken.begin(), woken.end());
+  }
   if (sweep && !l.netFirst) direct_.push_back(kNone32);
 }
 

@@ -257,7 +257,6 @@ struct Design {
         for (uint32_t e = 0; e < k.objects[o].count; ++e)
           for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
     }
-    if (p.groups.size() > 32) throw Refuse{"more than 32 edge lists"};
     for (const Code& c : k.codes)
       for (const Instr& in : c.ins)
         if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit))
@@ -347,7 +346,7 @@ struct Shape {
   Shape(Design& design, std::vector<std::pair<uint32_t, uint32_t>> ps) : d(design), k(design.k), procs(std::move(ps)) {
     for (auto& [pi, g] : procs) {
       u32(g);
-      groups |= 1u << g;
+      groups |= 1u << k.plan.bitOf(g);
       code(d.codeOf(pi));
     }
   }
@@ -592,6 +591,7 @@ struct FlowKernel {
   LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;   // for a loop that has it inlined (CycleComponent)
   bool clockNets = false;                        // some of its own clocks are nets
   std::set<uint32_t> clockInputs;                // the inputs that such nets hang on
+  uint32_t wokenAt = 0;                          // vd_component's
   bool asksLate = false;                         // its own clocks wake a process that has a system task: nobody asks before that runs
   uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs

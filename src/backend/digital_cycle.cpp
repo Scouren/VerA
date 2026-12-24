@@ -2242,6 +2242,11 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
         ownClocks = ownClocks || (s->target < k.plan.groups.size() && (d.cls[o] == Class::State || d.cls[o] == Class::Net));
+    for (uint32_t o = 0; o < k.objects.size() && k.plan.wide(); ++o)
+      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+        if (s->target >= 31 && s->target < k.plan.groups.size() && d.cls[o] != Class::State && d.cls[o] != Class::Net) none = "more than 32 edge lists, not all of clocks that the kernels make";
+    if (k.plan.wide() && !ownClocks) none = "more than 32 edge lists";
+    if (!none.empty()) break;
     if (ownClocks && !mayFlow) {
       none = "clocks that the design makes itself";
       break;
@@ -2411,12 +2416,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         for (const Ref& r : s->refs)
           if (d.cls[r.obj] == Class::State) captured.emplace(r.obj, d.rom[r.obj] ? kNone32 - 1 : number);   // a memory all may read: of every component
       }
-      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(check != null), x.ci32(static_cast<uint32_t>(e.reads.size())), x.ci32(!flows[i] ? 0 : 1 + (flows[i]->edges ? 2 : 0) + (flows[i]->clockNets ? 4 : 0)),
+      LLVMValueRef v[] = {x.ci32(e.n), x.ci32(e.W), x.ci32(e.tileBytes), x.ci32(static_cast<uint32_t>(fs.size())), x.ci32(kinds[i][0]->groups), x.ci32(check != null), x.ci32(static_cast<uint32_t>(e.reads.size())), x.ci32(!flows[i] ? 0 : 1 + (flows[i]->edges ? 2 : 0) + (flows[i]->clockNets ? 4 : 0)), x.ci32(flows[i] ? flows[i]->wokenAt : 0), x.ci32(0),
                           u32Table(x, std::vector<uint32_t>(e.reads.begin(), e.reads.end()), ".uniforms"),
                           x.privateConstant(LLVMConstArray2(LLVMTypeOf(fs[0]), fs.data(), fs.size()), ".fields"), run, check, runU, checkU, x.ci64(views.size()),
                           views.empty() ? null : x.privateConstant(LLVMConstArray2(LLVMTypeOf(views[0]), views.data(), views.size()), ".views"),
                           flows[i] ? flows[i]->single : null, flows[i] && flows[i]->edges ? flows[i]->edges : null, flows[i] ? flows[i]->window : null};
-      comps.push_back(LLVMConstStructInContext(x.c, v, 19, 0));
+      comps.push_back(LLVMConstStructInContext(x.c, v, 21, 0));
       const uint32_t tiles = (e.n + e.W - 1) / e.W;
       out.comps.push_back(CycleComponent{run, check != null ? check : nullptr, byView, nullptr, nullptr, nullptr, nullptr, false, {}, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
       if (const FlowKernel* f = flows[i].get()) out.comps.back().step = f->step, out.comps.back().tick = f->tick, out.comps.back().clockNets = f->clockNets, out.comps.back().wake = f->wake, out.comps.back().edges = f->edges, out.comps.back().clockInputs = f->clockInputs;

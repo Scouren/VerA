@@ -311,6 +311,7 @@ bool Kernel::enterCycles(uint32_t i) {
       copyBits(cycle.state + x.at + f.offset, 0, reinterpret_cast<const uint8_t*>(vals[f.slots[0]].a()), f.depth, f.width);
       copyBits(cycle.state + x.at + c.fields[k + 1].offset, 0, reinterpret_cast<const uint8_t*>(vals[f.slots[0]].b()), f.depth, f.width);
     }
+  if (c.wokenAt) std::memset(cycle.state + x.at + c.wokenAt, 0, 8 * ((plan.groups.size() - 31 + 63) / 64));
   x.in = true;
   x.pending = false;
   ++cycle.entered;
@@ -488,8 +489,14 @@ void Kernel::runPendingInCells(uint32_t i) {
   x.pending = false;
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
   const uint32_t savedThread = curThread, savedScope = curScope;
+  auto isWoken = [&](uint32_t g) {
+    if (!plan.wide() || g < 31) return true;
+    uint64_t w;
+    std::memcpy(&w, cycle.state + x.at + c.wokenAt + 8 * size_t((g - 31) / 64), 8);
+    return (w >> (g - 31) % 64 & 1) != 0;
+  };
   for (uint32_t g = 0; g < plan.groups.size(); ++g)
-    if (x.fired >> g & 1)
+    if (x.fired >> plan.bitOf(g) & 1 && isWoken(g))
       for (const Plan::Batch& b : plan.groups[g].batches)
         for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
           if (cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
@@ -518,6 +525,45 @@ void Kernel::lookForUnknown(uint32_t i) {
   x.unknown = false;
 }
 
+uint32_t Kernel::groupBit(uint32_t i, uint32_t group) {
+  if (!plan.wide() || group < 31) return 1u << group;
+  uint64_t w;
+  uint8_t* p = cycle.state + cycle.comps[i].at + program->components[i].wokenAt + 8 * size_t((group - 31) / 64);
+  std::memcpy(&w, p, 8);
+  w |= uint64_t(1) << (group - 31) % 64;
+  std::memcpy(p, &w, 8);
+  return 1u << 31;
+}
+bool Kernel::dropBit(uint32_t i, uint32_t group) {
+  if (!plan.wide() || group < 31) return false;
+  uint8_t* p = cycle.state + cycle.comps[i].at + program->components[i].wokenAt;
+  bool some = false;
+  for (uint32_t n = 31; n < plan.groups.size(); n += 64, p += 8) {
+    uint64_t w;
+    std::memcpy(&w, p, 8);
+    if (group >= n && group < n + 64) w &= ~(uint64_t(1) << (group - n));
+    std::memcpy(p, &w, 8);
+    some = some || w;
+  }
+  return some;
+}
+void Kernel::fireWoken(uint32_t mask) {
+  for (uint32_t m = plan.wide() ? mask & ~(1u << 31) : mask; m; m &= m - 1) fire(static_cast<uint32_t>(std::countr_zero(m)));
+  if (!plan.wide() || !(mask >> 31)) return;
+  std::vector<uint32_t> woken;
+  for (uint32_t i = 0; i < cycle.comps.size(); ++i) {
+    if (!program->components[i].wokenAt) continue;
+    uint8_t* p = cycle.state + cycle.comps[i].at + program->components[i].wokenAt;
+    for (uint32_t n = 31; n < plan.groups.size(); n += 64, p += 8) {
+      uint64_t w;
+      std::memcpy(&w, p, 8);
+      std::memset(p, 0, 8);
+      for (; w; w &= w - 1) woken.push_back(n + static_cast<uint32_t>(std::countr_zero(w)));
+    }
+  }
+  for (uint32_t g : woken) fire(g);
+}
+
 // A group ran. The components that take their processes in it compute their cycle in the Nba
 // region; the processes of the others (Component::in false) run on vals now.
 void Kernel::cycleGroup(uint32_t group, bool direct) {
@@ -525,8 +571,9 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
   bool any = false;
   for (uint32_t i = 0; i < cycle.comps.size(); ++i) {
     CycleRun::Component& x = cycle.comps[i];
-    if (!(program->components[i].groups >> group & 1)) continue;
+    if (!(program->components[i].groups >> plan.bitOf(group) & 1)) continue;
     if (!x.in) {
+      if (std::exchange(x.tried, now + 1) == now + 1) continue;   // once a time step, before one of its groups has run on vals
       if (x.wait) {
         --x.wait;
         continue;
@@ -537,11 +584,12 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
         continue;
       }
     }
-    const uint32_t fired = (x.pending ? x.fired : 0) | 1u << group;
+    const uint32_t bit = groupBit(i, group), fired = (x.pending ? x.fired : 0) | bit;
     // The logic has settled anew while the cycle of a group that ran before waits: this one goes by it.
     const bool loaded = (!cycle.netLater || loadExternal(i, true, x.pending)) && loadExternal(i, false, x.pending);
-    if (!loaded || !cycleAllowed(i, asks(i) ? 1u << group : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
+    if (!loaded || !cycleAllowed(i, asks(i) ? bit : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
       cycle.stopped += loaded;
+      dropBit(i, group);
       leaveCycles(i);
       continue;
     }
@@ -559,11 +607,11 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
       if (cycle.comps[i].leads) cycle.comps[i].in ? void(in = i) : void(out = true);
     if (out && in != kNone32) {
       for (uint32_t i = 0; i < cycle.comps.size(); ++i)
-        if (cycle.comps[i].leads && cycle.comps[i].in) cycle.comps[i].fired &= ~(1u << group);   // this group runs on vals: it is about to
+        if (cycle.comps[i].leads && cycle.comps[i].in && !dropBit(i, group)) cycle.comps[i].fired &= ~(1u << plan.bitOf(group));   // this group runs on vals: it is about to
       leaveCycles(in);
     }
   }
-  if (cycle.hide) cycle.fresh |= 1u << group;
+  if (cycle.hide) cycle.fresh |= 1u << plan.bitOf(group);
   if (any && !cycle.queued && !direct) cycle.due = true;   // (Kernel::runMembers: the processes whose writes wake somebody come before)
   if (any) cycle.queued = true;
 }
@@ -659,7 +707,7 @@ void Kernel::cycleEvent() {
   if (!watched && whole) return;
   bool nets = false;
   for (uint32_t i = 0; i < c.comps.size(); ++i) nets = nets || (c.comps[i].in && (program->components[i].flow & 4));
-  for (uint32_t woken = ownEdges(1); woken; woken &= woken - 1) fire(static_cast<uint32_t>(std::countr_zero(woken)));
+  fireWoken(ownEdges(1));
   if (nets) requestSweep();
 }
 
@@ -708,7 +756,7 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     uint32_t mask = 0;
     if (from != to)
       for (const Plan::Sense* x = plan.senses.begin(clock->obj); x != plan.senses.end(clock->obj); ++x)
-        if (x->edge == (to == Bit::One ? 1 : 2)) mask |= 1u << x->target;
+        if (x->edge == (to == Bit::One ? 1 : 2)) mask |= 1u << x->target;   // (below the bit that stands for the others: Planner::clocks)
     fired.push_back(mask);
     values.push_back(to == Bit::One);
     some = some || mask;

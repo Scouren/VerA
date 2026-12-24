@@ -1293,7 +1293,7 @@ struct Planner {
       }
       if (!fits) continue;
       for (const Plan::Sense* s = p.senses.begin(x.obj); s != p.senses.end(x.obj); ++s)
-        fits = fits && s->target < p.groups.size() && s->target < 32 && s->edge != 0 && !p.groups[s->target].batches[0].alone;
+        fits = fits && s->target < p.groups.size() && s->target < (p.wide() ? 31u : 32u) && s->edge != 0 && !p.groups[s->target].batches[0].alone;
       if (fits && (p.senses.begin(x.obj) != p.senses.end(x.obj) || p.objFan.begin(x.obj) != p.objFan.end(x.obj))) p.clocks.push_back(std::move(x));
     }
   }
@@ -1717,7 +1717,12 @@ struct Planner {
     for (uint32_t i = 0; i < k.assigns.size(); ++i)
       for (const Bits& w : assignWrites[i]) byPlan[w.obj] = 1;
     std::vector<std::pair<uint32_t, Plan::Sense>> all;
-    for (uint32_t g = 0; g < members.size(); ++g) {
+    std::vector<uint32_t> turn(members.size());
+    for (uint32_t g = 0; g < turn.size(); ++g) turn[g] = g;
+    if (turn.size() > 32)   // those that only clocks of the design's own wake come last (Plan::bitOf)
+      std::stable_partition(turn.begin(), turn.end(), [&](uint32_t g) { return std::ranges::any_of(*lists[g], [&](const auto& s) { return !byPlan[s.first]; }); });
+    for (uint32_t at = 0; at < turn.size(); ++at) {
+      const uint32_t g = turn[at];
       Plan::Group gr;
       std::vector<std::vector<uint32_t>> batches;
       for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
@@ -1732,7 +1737,7 @@ struct Planner {
       }
       p.groups.push_back(std::move(gr));
       for (auto& [o, e] : *lists[g]) {
-        all.push_back({o, {g, e}});
+        all.push_back({o, {at, e}});
         p.groups.back().derived = p.groups.back().derived || byPlan[o];
       }
     }

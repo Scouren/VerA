@@ -62,7 +62,11 @@ the logic first: so the hooks that such clocks have in the runtime, the compiled
 Nothing is settled between the registers and what else changes in that time step (`vd_component::edges`, 2). A loop that never
 settles ends the run as under `--run` (`vd_stuck`).
 
-`latch:16` 10,583 -> 305 ns.
+A design that gates its clocks has more groups than a mask has bits. With more than 32 (`Plan::wide`) those that only clocks of the
+design's own wake are numbered last; from the 32nd on they share the last bit, and the state says which are meant
+(`vd_component::wokenAt`, `Kernel::groupBit`).
+
+`latch:16` 10,583 -> 300 ns, `latch:64` 34,900 -> 1,511 ns.
 
 ## Net arrays and knots
 

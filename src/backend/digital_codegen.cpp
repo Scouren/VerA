@@ -557,7 +557,7 @@ struct Gen {
     const elab::Decl& d = img.objects[o];
     if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
     for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
-      if (s->target >= img.plan.groups.size() ? !fusing : s->target >= 32) return false;
+      if (s->target >= img.plan.groups.size() ? !fusing : s->target >= (img.plan.wide() ? 31u : 32u)) return false;
     for (const dig::Plan::Fan* f = img.plan.objFan.begin(o); f != img.plan.objFan.end(o); ++f)
       if (f->unit < img.plan.queuedUnits) return false;
     return img.plan.cellBase[o] == kNone32;

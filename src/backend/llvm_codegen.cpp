@@ -935,8 +935,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
       LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
       std::vector<LLVMValueRef> e;
-      // A parameter whose value shaped the module at compile time (an array bound) and that the
-      // code does not read: a card may not change it.
+      // A parameter the structure depends on (a generate condition, an array bound), and one whose
+      // value was used at compile time and that the code does not read: a card may not change it.
       std::vector<uint8_t> read(am->params.size(), 0);
       for (const ir::Inst& in : am->body.insts)
         if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
@@ -945,7 +945,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
           if (static_cast<AOp>(in.op) == AOp::Param && in.a < read.size()) read[in.a] = 1;
       for (uint32_t i = 0; i < am->params.size(); ++i) {
         ParamInfo pi = paramInfo_(a.hir, i);
-        if (!read[i] && (!a.hir || i >= a.hir->params.size() || a.hir->params[i].compileTime)) pi.flags |= VAMS_PARAM_SHAPE;
+        const HParam* declared = a.hir && i < a.hir->params.size() ? &a.hir->params[i] : nullptr;
+        if ((declared && declared->shape) || (!read[i] && (!declared || declared->compileTime))) pi.flags |= VAMS_PARAM_SHAPE;
         std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
       }

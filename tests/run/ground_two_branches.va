@@ -1,0 +1,27 @@
+//@ args: --run
+// Two branches between a net and a declared ground net are branches of their own, a named one beside the
+// unnamed one too (LRM 3.12, 3.6.4): the source holds, and each flow is its own.
+//! solve
+//! print none
+`include "disciplines.vams"
+module two(a, b);
+  inout a, b; electrical a, b;
+  branch (a, b) r, l;
+  analog begin I(r) <+ V(r); V(l) <+ 1.0 * I(l); end
+endmodule
+module ground_two_branches();
+  electrical x, y, z, g; ground g;
+  branch (y, g) s;
+  branch (g, z) back;
+  two u(x, g);
+  analog begin
+    I(x) <+ -1.0;
+    V(s) <+ 2.0;
+    I(y) <+ V(y) * 3.0;
+    V(back) <+ -4.0;
+    I(z) <+ V(z);
+    $strobe("in parallel %g", V(x));              // 0.5
+    $strobe("source %g, its flow %g", V(y), I(s));  // 2, -6
+    $strobe("reversed %g", V(z));                 // 4
+  end
+endmodule

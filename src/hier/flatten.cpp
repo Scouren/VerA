@@ -3967,7 +3967,100 @@ void recordInstances(Compilation& c, const elab::Design& d, const Flattener& f) 
 }
 }  // namespace
 
+// The names of the parameters the structure of a design depends on: those in a generate construct, the
+// range of an array, a bus or an instance array and the head of a genvar loop, and those the values of
+// these are computed from: through defaults, overrides, defparam, paramsets and aliases. By name, over the
+// whole source: a card that changes one is refused, so a name in two modules may refuse too much, never
+// compute with the structure of another value.
+void collectShapeNames(Compilation& c) {
+  const Ast& ast = c.ast;
+  const auto kinds = ast.nodes.column<Ast::Kind>();
+  auto nameAt = [&](uint32_t tok) { return std::string(identName(tokenText(c.tokens, c.sm, tok))); };
+  std::vector<std::string> work;
+  auto shaped = [&](std::string name) {
+    if (c.shapeNames.insert(name).second) work.push_back(std::move(name));
+  };
+  auto shapedBy = [&](NodeId n) {
+    if (!n.valid()) return;
+    for (uint32_t t = ast.firstToken(n), last = ast.lastToken(n); t <= last; ++t)
+      if (c.tokens.kind(t) == TK::Identifier) shaped(nameAt(t));
+  };
+  std::unordered_set<std::string> genvars;
+  std::unordered_map<std::string, std::vector<std::string>> ordered;   // module -> its parameters in order
+  for (uint32_t i = 1; i < kinds.size(); ++i) {
+    const NodeId n(i);
+    if (kinds[i] == NodeKind::GenvarDecl) ast.forEachChild(n, [&](NodeId g) { genvars.insert(nameAt(ast.mainToken(g))); });
+    if (kinds[i] != NodeKind::Module) continue;
+    std::vector<std::string>& names = ordered[nameAt(ast.mainToken(n))];
+    auto group = [&](NodeId g) {
+      if (ast.kind(g) != NodeKind::ParamGroup || c.tokens.kind(ast.mainToken(g)) != TK::KwParameter) return;
+      ast.forEachChild(g, [&](NodeId p) {
+        if (ast.kind(p) == NodeKind::ParamDecl) names.push_back(nameAt(ast.mainToken(p)));
+      });
+    };
+    ast.forEachChild(n, [&](NodeId item) {
+      if (ast.kind(item) == NodeKind::ParamPortList) ast.forEachChild(item, group);
+      else group(item);
+    });
+  }
+  // What the structure reads, and `values`: a name -> the expressions it takes its value from.
+  std::unordered_multimap<std::string, NodeId> values;
+  for (uint32_t i = 1; i < kinds.size(); ++i) {
+    const NodeId n(i);
+    switch (kinds[i]) {
+      case NodeKind::Range: shapedBy(n); break;
+      case NodeKind::GenIf: shapedBy(NodeId(ast.lhs(n))); break;
+      case NodeKind::GenCase: {
+        bool selector = true;
+        ast.forEachChild(n, [&](NodeId k) {
+          if (std::exchange(selector, false)) return shapedBy(k);
+          if (ast.kind(k) != NodeKind::CaseItem) return;
+          const NodeId body = ast.list(k).empty() ? NodeId() : NodeId(ast.list(k).back());
+          ast.forEachChild(k, [&](NodeId label) {
+            if (label.v != body.v) shapedBy(label);
+          });
+        });
+        break;
+      }
+      case NodeKind::GenFor:
+      case NodeKind::For: {
+        const auto parts = ast.list(n);
+        if (parts.size() < 3) break;
+        const uint32_t target = ast.firstToken(NodeId(parts[0]));
+        if (kinds[i] == NodeKind::For && (c.tokens.kind(target) != TK::Identifier || !genvars.contains(nameAt(target)))) break;
+        for (size_t k = 0; k < 3; ++k) shapedBy(NodeId(parts[k]));
+        break;
+      }
+      case NodeKind::ParamDecl:
+      case NodeKind::ParamAssign:
+      case NodeKind::AliasParam:
+        if (ast.lhs(n)) values.emplace(nameAt(ast.mainToken(n)), NodeId(ast.lhs(n)));
+        break;
+      case NodeKind::DefparamAssign: values.emplace(nameAt(ast.lastToken(NodeId(ast.lhs(n)))), NodeId(ast.rhs(n))); break;
+      case NodeKind::Instance: {
+        const NodeId given(ast.lhs(n));
+        if (!given.valid() || ast.kind(given) != NodeKind::ParamAssigns) break;
+        auto it = ordered.find(nameAt(ast.mainToken(n)));
+        size_t k = 0;
+        ast.forEachChild(given, [&](NodeId v) {
+          if (ast.kind(v) == NodeKind::ParamAssign) return;   // by name: above
+          if (it != ordered.end() && k < it->second.size()) values.emplace(it->second[k], v);
+          ++k;
+        });
+        break;
+      }
+      default: break;
+    }
+  }
+  while (!work.empty()) {
+    const std::string name = std::move(work.back());
+    work.pop_back();
+    for (auto [it, end] = values.equal_range(name); it != end; ++it) shapedBy(it->second);
+  }
+}
+
 void flatten(Compilation& c) {
+  collectShapeNames(c);
   for (NodeKind k : {NodeKind::Instance, NodeKind::GenFor, NodeKind::GenIf, NodeKind::GenCase, NodeKind::Defparam, NodeKind::Paramset}) c.shapedByParams |= c.ast.mayHave(k) && std::ranges::contains(c.ast.nodes.column<Ast::Kind>(), k);
   for (uint32_t i = 1; i < c.ast.size() && !c.shapedByParams; ++i)   // a bus with bounds that are computed (sema sees those of a variable)
     if (NodeKind k = c.ast.kind(NodeId(i)); k == NodeKind::NetDecl || k == NodeKind::PortDecl || k == NodeKind::BranchDecl || k == NodeKind::BranchArray)

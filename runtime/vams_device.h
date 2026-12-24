@@ -37,6 +37,7 @@ typedef struct vams_dev_counts {
 #define VAMS_DEV_SHARE 1u
 #define VAMS_DEV_SHARE_ROW 2u  /* the kernels read parameters from the row */
 #define VAMS_DEV_NO_CTX 4u     /* no kernel does anything with the run-time library's context */
+#define VAMS_DEV_DENSE_REACT 16u /* JQ has the entries with a reactive part only, in their order */
 #define VAMS_DEV_OBSERVED 8u   /* the noise arguments belong to an observer (vams_osdi_module.observe) */
 
 /* Byte offsets inside a card and an instance. */
@@ -76,22 +77,26 @@ typedef struct vams_dev_layout {
  * together, here and in the arrays (vams_dev_layout_of); what only set-up or a message needs is at the
  * end of the instance. */
 typedef struct vams_dev_instance {
-  const vams_model* m;
-  uint32_t ready;                /* instance_init succeeded */
-  uint32_t last_status;          /* of the last eval */
-  uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
-  uint32_t has_accepted, restart;          /* restart: VAMS_STATE_COMMIT_WAVEFORMS since the last commit */
+  /* every evaluation */
   double temperature, mfactor;
-  double t_accepted, t_eval, retry_at, breakpoint, bound_step;
+  double t_accepted, t_eval, bound_step;
+  const double *row, *cache;     /* what the kernels read: in the instance or in the shared block; row: null where no kernel reads it */
+  uint32_t has_accepted;
+  uint32_t last_status;          /* of the last eval */
   uint32_t failed;               /* vams_dev_texts.failure says why the last eval could not be completed */
-  uint32_t where_new;            /* the context has not heard of report_at and analysis_name yet */
-  vams_env env;
+  uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
   vams_step step;
+  vams_env env;
+  /* few */
+  const vams_model* m;
+  double retry_at, breakpoint;
+  uint32_t ready;                /* instance_init succeeded */
+  uint32_t restart;              /* VAMS_STATE_COMMIT_WAVEFORMS since the last commit */
+  uint32_t where_new;            /* the context has not heard of report_at and analysis_name yet */
   uint32_t reject;               /* the last update_state asked to reject the step */
   uint32_t connected;
   const void* card;
   vams_ctx* ctx;                 /* null unless the model needs the run-time library */
-  const double *row, *cache;     /* what the kernels read: in the instance or in the shared block; row: null where no kernel reads it */
   struct vams_dev_texts* texts;  /* in the instance, or null until there is something to say */
   struct vams_dev_owned* owned;  /* VAMS_DEV_SHARE: what the instance has outside itself */
 } vams_dev_instance;
@@ -112,8 +117,9 @@ typedef struct vams_dev_owned {
   void* parts;                 /* further memory (vams_dev_own_part), freed with the rest */
   double* row;                 /* vams_dev_keep_row's */
 } vams_dev_owned;
-/* Makes [at, at + size) an instance's place. `known`: the record the instance has already (it is returned), or null: any
- * other record of the place is an instance's that has gone. Null: no memory. */
+/* Makes [at, at + size) an instance's place and returns its record. `known` is what the instance took for its record so
+ * far: it is that only if it is still the record of this place (not where the simulator copied an instance's bytes). Any
+ * other record that overlaps is an instance's that has gone. Null: no memory. */
 vams_dev_owned* vams_dev_own(void* at, uint32_t size, vams_dev_owned* known);
 void* vams_dev_own_part(vams_dev_owned* o, size_t bytes); /* zeroed; null: no memory */
 void vams_dev_disown(vams_dev_owned* o);                  /* the instance has ended */

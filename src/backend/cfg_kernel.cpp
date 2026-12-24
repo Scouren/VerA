@@ -1195,6 +1195,28 @@ std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {
   return out;
 }
 
+// Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
+// from one evaluation to the next.
+std::vector<uint8_t> storedFirst(const AmirModule& m) {
+  std::vector<std::vector<uint32_t>> stores(m.memory.size());
+  std::vector<uint8_t> is(m.memory.size(), 0);
+  auto each = [&](auto&& f) {
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) f(m.body.insts[i], i, k);
+  };
+  each([&](const ir::Inst& in, uint32_t, uint32_t k) {
+    if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32 && m.memory[in.a].count == 1 && !std::ranges::contains(stores[in.a], k)) stores[in.a].push_back(k), is[in.a] = 1;
+  });
+  const DomTree dom(m.body, false);
+  std::vector<uint32_t> block(m.memory.size(), kNone32);   // the block at hand has stored it already
+  each([&](const ir::Inst& in, uint32_t, uint32_t k) {
+    if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32) block[in.a] = k;
+    if (static_cast<AOp>(in.op) != AOp::Load || !is[in.a] || block[in.a] == k) return;
+    is[in.a] = std::ranges::any_of(stores[in.a], [&](uint32_t b) { return b != k && dom.dominates(b, k); });
+  });
+  return is;
+}
+
 // The branches of an OSDI device that need no unknown for their flow: the card alone makes each a short of
 // constant 0 V, whose nodes the simulator makes one, or a source of flow, which goes into the equations of its
 // nodes; nothing reads the flow. Only where the nodes the shorts can join have one node at most that the
@@ -1822,7 +1844,7 @@ class CfgFn {
         runtime("vams_op_state_copy", x.voidTy, {opState(opNext, site), opState(opAcc, site)});
         LLVMSetAlignment(LLVMBuildStore(b, LLVMConstInt(x.i8, 0, 0), bytes(opState(opNext, site), offsetof(vams_op_state, flags))), 1);
       }
-      if (part != Part::Observer) {
+      if (part != Part::Observer && (x.opt.emit != EmitKind::Osdi || !opSites_.empty())) {   // (an OSDI instance has them from its set-up)
         store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
         store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
       }
@@ -2176,7 +2198,7 @@ class CfgFn {
     }
     for (uint32_t k = 0; k < T_->entries.size(); ++k) {
       if (T_->entries[k].resist) storeAt(zero, JR, k);
-      if (reactive() && T_->entries[k].react) storeAt(zero, JQ, k);
+      if (reactive() && T_->entries[k].react) storeAt(zero, JQ, T_->reactAt(k));
     }
   }
   LLVMValueRef jacobian(uint32_t row, uint32_t col) {
@@ -2419,7 +2441,7 @@ class CfgFn {
   void writeRows() {
     if (!W_) return;
     rowsWritten_ = true;
-    auto write = [&](std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted) {
+    auto write = [&](std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted, auto&& place) {
       for (uint32_t e = 0; e < T_->entries.size();) {
         const NodeForm::Entry& first = T_->entries[e];
         if (!wanted(first)) {
@@ -2428,7 +2450,7 @@ class CfgFn {
         }
         const bool known = first.col < place_.size() && usesPlace(first.col);
         if (!known) {   // no value's tangent has this unknown
-          storeAt(zero, to, e++);
+          storeAt(zero, to, place(e++));
           continue;
         }
         const uint32_t g = place_[first.col] / W_;
@@ -2441,17 +2463,17 @@ class CfgFn {
         while (n & (n - 1)) n &= n - 1;   // 1, 2, 4 or 8 at a time
         LLVMValueRef v = loadVector(rows[size_t(first.row) * groups_ + g]);
         if (n == 1) {
-          storeAt(LLVMBuildExtractElement(b, v, x.ci32(place_[first.col] % W_), ""), to, e);
+          storeAt(LLVMBuildExtractElement(b, v, x.ci32(place_[first.col] % W_), ""), to, place(e));
         } else {
           std::vector<LLVMValueRef> lanes;
           for (uint32_t k = 0; k < n; ++k) lanes.push_back(x.ci32(place_[T_->entries[e + k].col] % W_));
-          LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildShuffleVector(b, v, LLVMGetPoison(x.vec(W_)), LLVMConstVector(lanes.data(), n), ""), at(to, e)), 8);
+          LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildShuffleVector(b, v, LLVMGetPoison(x.vec(W_)), LLVMConstVector(lanes.data(), n), ""), at(to, place(e))), 8);
         }
         e += n;
       }
     };
-    write(rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; });
-    if (reactive()) write(rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; });
+    write(rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; }, [](uint32_t e) { return e; });
+    if (reactive()) write(rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
   }
   bool usesPlace(uint32_t u) const { return u < used_.size() && used_[u]; }
   LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
@@ -4007,7 +4029,7 @@ class CfgFn {
           if (W_) continue;
           uint32_t e = entryOf(row, u);
           if (e == kNone32) fail("no reactive entry for a ddt");
-          else storeAt(fadd(zero, tangent(in.a, u)), JQ, e);   // (a zero is +0, as in a sum)
+          else storeAt(fadd(zero, tangent(in.a, u)), JQ, T_->reactAt(e));   // (a zero is +0, as in a sum)
         }
         for (uint32_t g = 0; g < groups_ && W_; ++g) LLVMBuildStore(b, fadd(zeros(), orZeros(vectorOf(in.a, g))), rowQ_[size_t(row) * groups_ + g]);
       }
@@ -4221,7 +4243,7 @@ class CfgFn {
           }
           uint32_t e = entryOf(node, qd[k]);
           if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, qd[k]));
-          else add(at(JQ, e), q.t[k], side == 1);
+          else add(at(JQ, T_->reactAt(e)), q.t[k], side == 1);
         }
       }
     }
@@ -4464,7 +4486,7 @@ class CfgFn {
         if (W_) continue;
         const uint32_t e = entryOf(node, all[u]);
         if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, all[u]));
-        else add(at(JQ, e), load(s.qTangent[u]), side == 1);
+        else add(at(JQ, T_->reactAt(e)), load(s.qTangent[u]), side == 1);
       }
     }
     for (size_t u = 0; u < own.size(); ++u)
@@ -4548,7 +4570,7 @@ class CfgFn {
         }
         const uint32_t e = entryOf(row, all[u]);
         if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", row, all[u]));
-        else add(at(JQ, e), t, true);
+        else add(at(JQ, T_->reactAt(e)), t, true);
       }
     }
     writeRows();
@@ -4575,7 +4597,7 @@ class CfgFn {
           continue;
         }
         if (en.resist) storeAt(fneg(loadAt(JR, e)), JR, own);
-        if (reactive() && en.react) storeAt(fneg(loadAt(JQ, e)), JQ, own);
+        if (reactive() && en.react) storeAt(fneg(loadAt(JQ, T_->reactAt(e))), JQ, T_->reactAt(own));
       }
       add(jacobian(row, row), one, false);
       if (reactive()) storeAt(fneg(loadAt(CHG, f.pos)), CHG, row);
@@ -5556,10 +5578,8 @@ static std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* pla
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults, bool cacheSetup) {
   const bool osdi = x.opt.emit == EmitKind::Osdi;
-  static const bool eager = [] {   // measurement switch: 1: at every evaluation
-    const char* v = std::getenv("VAMSC_OSDI_EAGER");
-    return v && v[0] == '1';
-  }();
+  const char* everyTime = std::getenv("VAMSC_OSDI_EAGER");   // measurement switch: 1: op-vars, noise and all state at every evaluation
+  const bool eager = everyTime && everyTime[0] == '1';
   std::unique_ptr<AmirModule> active;
   if (osdi && !batch && !eager && !flattened(given)) active = withoutIdleState(given);
   const AmirModule& m = active ? *active : given;
@@ -5568,6 +5588,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   if (x.terminals != kNone32 && !(flowsOff && flowsOff[0] == '0')) deps.direct = directBranches(m, deps, x.terminals);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
+  if (osdi && !flattened(m) && out.table.entries.size() <= 128)
+    for (uint32_t place = 0; const NodeForm::Entry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
   SetupPlan plan;
   if (const char* off = std::getenv("VAMSC_CFG_CACHE"); off && off[0] == '0') cacheSetup = false;   // measurement switch
   static const bool weights = [] {   // measurement switch
@@ -5597,7 +5619,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     for (uint32_t i = 0; i < noisy.size(); ++i)
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
         noisy[i] = std::ranges::any_of(deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
-    if (auto s = splitObservers(m, setupTime, noisy)) split = std::make_unique<ObserverSplit>(std::move(*s));
+    if (auto s = splitObservers(m, setupTime, noisy, storedFirst(m))) split = std::make_unique<ObserverSplit>(std::move(*s));
     if (split && plan.count != 0) plan.number(&split->reads);
     if (!split && !plan.settled.empty()) plan = planFor({});
   }

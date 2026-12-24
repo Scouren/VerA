@@ -153,6 +153,21 @@ static vams_dev_owned* owned_of(const vams_osdi_module* mod, void* inst) {
   if (!dev->owned) dev->owned = vams_dev_own(inst, mod->layout.inst_size, NULL);
   return dev->owned;
 }
+/* The same before a set-up, for an instance whose bytes the simulator may have copied from another's: that one's memory
+ * is not its own. (Of the parameters it was given, a copy has the first VAMS_OSDI_SLOTS.) */
+static vams_dev_owned* owned_anew(const vams_osdi_module* mod, void* inst) {
+  vams_dev_instance* dev = dev_of(mod, inst);
+  vams_dev_owned* owned = vams_dev_own(inst, mod->layout.inst_size, dev->owned);
+  if (owned != dev->owned) {
+    if (dev->owned) {
+      AT(vams_osdi_slots, inst, mod->layout.inst_slots)->next = NULL;
+      *AT(double*, inst, mod->layout.inst_observed) = NULL;
+      dev->m = NULL;
+    }
+    dev->owned = owned;
+  }
+  return owned;
+}
 
 /* The slot of parameter `id` of an instance; null: it has none, and `make` is 0 or there is no memory. */
 static vams_slot* slot_of(const vams_osdi_module* mod, void* inst, uint32_t id, int make, uint8_t** given) {
@@ -434,15 +449,15 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   }
   void* card = card_of(mod, model);
   vams_dev_instance* dev = dev_of(mod, inst);
+  vams_dev_owned* owned = owned_anew(mod, inst);
+  if (!owned) {
+    refused(handle, res, where, "out of memory\n");
+    return;
+  }
   if (dev->m != m) { /* a fresh blob: nothing but what access() put there */
-    vams_dev_owned* owned = owned_of(mod, inst);
     C->instance_create(m, dev);
     dev->owned = owned;
     __atomic_fetch_add(&vams_osdi_hot, l->inst_size, __ATOMIC_RELAXED);
-  }
-  if (!owned_of(mod, inst)) {
-    refused(handle, res, where, "out of memory\n");
-    return;
   }
   uint32_t num_over = 0;
   int shows = 0;
@@ -484,8 +499,10 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   } else {
     collapsed[0] = false;
   }
-  AT(vams_osdi_paras, inst, l->inst_published)->id = 0;
-  if (dev->ctx) (void)vams_osdi_publish(mod, inst, sim_params);
+  if (dev->ctx) {
+    AT(vams_osdi_paras, inst, l->inst_published)->id = 0;
+    (void)vams_osdi_publish(mod, inst, sim_params);
+  }
   dev->env.lim_fns = lim_fns;
   if (m->num_limits) {
     dev->env.lim_rhs = AT(double, inst, l->inst_lim_res); /* the kernel writes where the simulator reads */
@@ -498,7 +515,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   memset(AT(double, inst, l->inst_res), 0, 8u * nodes);
   memset(AT(double, inst, l->inst_q), 0, 8u * nodes);
   memset(AT(double, inst, l->inst_jac), 0, 8u * jac);
-  memset(AT(double, inst, l->inst_jac_q), 0, 8u * jac);
+  memset(AT(double, inst, l->inst_jac_q), 0, l->inst_react_ptr - l->inst_jac_q);
   *AT(double, inst, l->inst_t_eval) = 0.0;
   *AT(double, inst, l->inst_bound) = INFINITY;
   *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY | watched;
@@ -713,6 +730,12 @@ void vams_osdi_load_limit_rhs_react(const vams_osdi_module* mod, void* inst, voi
   if (mod->model->num_limits) add_per_node(mod, inst, mod->layout.inst_lim_q, dst, -1.0);
 }
 
+/* Where entry k has its reactive value and pointer; `next` counts the entries before it that have the part. */
+static uint32_t react_at(const vams_osdi_module* mod, uint32_t k, uint32_t* next) {
+  if (!(mod->model->dev_layout->share & VAMS_DEV_DENSE_REACT)) return k;
+  return (mod->model->jac_entries[k].flags & VAMS_JAC_REACT) ? (*next)++ : 0;
+}
+
 /* The SPICE right-hand side J x - I(x) + lim_rhs per node, at the point eval used (kept
  * in the instance; prev_solve is not read). With `alpha`, plus alpha * (Jq x + lim_rhs_q):
  * the simulator subtracts its own integrated dQ/dt. */
@@ -726,10 +749,11 @@ static void spice_rhs(const vams_osdi_module* mod, void* inst, double* dst, doub
   const double* jq = AT(double, inst, l->inst_jac_q);
   const double* lr = AT(double, inst, l->inst_lim_res);
   const double* lq = AT(double, inst, l->inst_lim_q);
-  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+  for (uint32_t k = 0, r = 0; k < m->num_jac_entries; ++k) {
     const vams_jacobian_entry* e = &m->jac_entries[k];
     double g = (e->flags & VAMS_JAC_RESIST) ? jr[k] : 0.0;
-    if (alpha != 0.0 && (e->flags & VAMS_JAC_REACT)) g += alpha * jq[k];
+    const uint32_t q = react_at(mod, k, &r);
+    if (alpha != 0.0 && (e->flags & VAMS_JAC_REACT)) g += alpha * jq[q];
     dst[node_mapping[e->row]] += g * x[e->col];
   }
   for (uint32_t i = 0; i < m->num_nodes; ++i) {
@@ -760,8 +784,10 @@ void vams_osdi_load_jacobian_react(const vams_osdi_module* mod, void* inst, void
   double** ptr = AT(double*, inst, mod->layout.inst_react_ptr);
   const double* jq = AT(double, inst, mod->layout.inst_jac_q);
   (void)model;
-  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
-    if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[k]) *ptr[k] += alpha * jq[k];
+  for (uint32_t k = 0, r = 0; k < m->num_jac_entries; ++k) {
+    const uint32_t q = react_at(mod, k, &r);
+    if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[q]) *ptr[q] += alpha * jq[q];
+  }
 }
 /* for harmonic balance: into the matrix whose elements lie `offset` doubles further on */
 void vams_osdi_load_jacobian_with_offset_resist(const vams_osdi_module* mod, void* inst, void* model, size_t offset) {
@@ -777,8 +803,10 @@ void vams_osdi_load_jacobian_with_offset_react(const vams_osdi_module* mod, void
   double** ptr = AT(double*, inst, mod->layout.inst_react_ptr);
   const double* jq = AT(double, inst, mod->layout.inst_jac_q);
   (void)model;
-  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
-    if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[k]) ptr[k][offset] += jq[k];
+  for (uint32_t k = 0, r = 0; k < m->num_jac_entries; ++k) {
+    const uint32_t q = react_at(mod, k, &r);
+    if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && ptr[q]) ptr[q][offset] += jq[q];
+  }
 }
 /* The companion matrix of a transient step goes into the resistive slots. */
 void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void* model, double alpha) {
@@ -787,10 +815,11 @@ void vams_osdi_load_jacobian_tran(const vams_osdi_module* mod, void* inst, void*
   const double* jr = AT(double, inst, mod->layout.inst_jac);
   const double* jq = AT(double, inst, mod->layout.inst_jac_q);
   (void)model;
-  for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+  for (uint32_t k = 0, r = 0; k < m->num_jac_entries; ++k) {
     uint32_t flags = m->jac_entries[k].flags;
     double g = (flags & VAMS_JAC_RESIST) ? jr[k] : 0.0;
-    if (flags & VAMS_JAC_REACT) g += alpha * jq[k];
+    const uint32_t q = react_at(mod, k, &r);
+    if (flags & VAMS_JAC_REACT) g += alpha * jq[q];
     if (ptr[k]) *ptr[k] += g;
   }
 }
@@ -817,6 +846,8 @@ void vams_osdi_write_jacobian_array_react(const vams_osdi_module* mod, void* ins
   const vams_model* m = mod->model;
   const double* jq = AT(double, inst, mod->layout.inst_jac_q);
   (void)model;
-  for (uint32_t k = 0; k < m->num_jac_entries; ++k)
-    if (m->jac_entries[k].flags & VAMS_JAC_REACT) *dst++ = jq[k];
+  for (uint32_t k = 0, r = 0; k < m->num_jac_entries; ++k) {
+    const uint32_t q = react_at(mod, k, &r);
+    if (m->jac_entries[k].flags & VAMS_JAC_REACT) *dst++ = jq[q];
+  }
 }

@@ -24,8 +24,10 @@ struct ObserverSplit {
 };
 // `setup`: per instruction, whether it is computed once per card (its operands are not read by a kernel).
 // `noisy`: per contribution, whether a noise call reaches it.
+// `storedFirst`: per memory variable, whether every evaluation stores it before it loads it.
 // Nothing: the observer would need what an evaluation can do once only (an operator with a history, a
 // function with an effect), or the module keeps strings.
-std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy);
+std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy,
+                                            const std::vector<uint8_t>& storedFirst);
 
 }  // namespace vams

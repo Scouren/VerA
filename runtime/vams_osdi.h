@@ -27,6 +27,7 @@
 #define VAMS_OSDI_H
 #include "osdi_0_4.h"
 #include "vams_model.h"
+#include "vams_device.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -100,7 +101,7 @@ typedef struct vams_osdi_paras {
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
-                                                   uint32_t card_size, uint32_t instance_size) {
+                                                   uint32_t card_size, uint32_t instance_size, uint32_t num_react, uint32_t share) {
   vams_osdi_layout l;
   uint32_t at = 0;
 #define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
@@ -116,6 +117,8 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
   VAMS_OSDI_AT(inst_bound, 8u, 8u);
   VAMS_OSDI_AT(inst_observed, sizeof(double*), 8u);
+  if (!(share & VAMS_DEV_NO_CTX)) VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
+  VAMS_OSDI_AT(inst_dev, instance_size, 8u);
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
   VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
@@ -123,14 +126,13 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_lim_res, num_states ? 8u * num_nodes : 0u, 8u); /* only a model with $limit has them */
   VAMS_OSDI_AT(inst_jac, 8u * num_jac, 8u);
   VAMS_OSDI_AT(inst_jac_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
-  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
   /* ... and every reactive one */
   VAMS_OSDI_AT(inst_q, 8u * num_nodes, 8u);
   VAMS_OSDI_AT(inst_lim_q, num_states ? 8u * num_nodes : 0u, 8u);
-  VAMS_OSDI_AT(inst_jac_q, 8u * num_jac, 8u);
-  VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  VAMS_OSDI_AT(inst_jac_q, 8u * num_react, 8u);
+  VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_react, 8u); /* (num_react: with VAMS_DEV_DENSE_REACT the entries with the part, else all) */
   /* and what few do */
-  VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
+  if (share & VAMS_DEV_NO_CTX) VAMS_OSDI_AT(inst_published, 0u, 8u); /* nobody tells it anything */
   VAMS_OSDI_AT(inst_slots, sizeof(vams_osdi_slots), 8u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
 #undef VAMS_OSDI_AT

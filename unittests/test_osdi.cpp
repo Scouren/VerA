@@ -430,6 +430,151 @@ TEST(instances_of_one_model_are_evaluated_on_several_threads) {
   fs::remove_all(dir);
 }
 
+// What instances share and compute late (runtime/vams_device.h, vams_osdi.h) shows nowhere: many instances in one piece
+// of memory, set up on two threads, freed without a word as OSDI has it, others in their place; alike and unlike cards; more
+// parameters than have slots inside; op-vars and noise read at some points, op-vars also through an address kept from
+// before. Against a library that computes everything at every evaluation, with an instance of its own for each.
+TEST(instances_come_and_go_and_share_their_set_up) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-share-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::string many = "module oshare(a, c); inout a, c; electrical a, c, i; parameter real w = 1.0 from (0:inf); parameter real twice = 2 * w; parameter integer n = 1; parameter string kind = \"one\";\n";
+  for (int k = 0; k < 12; ++k) many += std::format("  parameter real p{0} = {0}.5;\n", k);
+  many += "  (* desc=\"conductance\" *) real gm; (* desc=\"highest\" *) real top; (* desc=\"now and then\" *) real held; real peak, t, vth, x; integer k;\n"
+          "  analog begin @(initial_step) vth = 0.1 * w; t = w; if (n > 1) t = t * exp(p1); x = 1e-3 * t * (V(a, i) - vth); for (k = 0; k < n; k = k + 1) x = x + 1e-6 * p2 * V(a, i);\n"
+          "    if (V(a, i) > peak) peak = V(a, i); top = peak; if (V(a, i) > 0.3) held = V(a, i) * twice; gm = ddx(x, V(a)); if (kind == \"two\") x = 2 * x;\n"
+          "    I(a, i) <+ x + 1e-5 * peak + p11 * 1e-9 + ddt(1e-12 * t * V(a, i)) + white_noise(abs(gm) * 1e-20, \"white\"); I(a, i) <+ flicker_noise(1e-22 * abs(x), 1.0 + 0.01 * n, \"pink\");\n"
+          "    I(i, c) <+ 1e-3 * V(i, c); end endmodule\n";
+  Host lazy, eager;
+  bool ok = load(lazy, dir, "oshare", many);
+  setenv("VAMSC_OSDI_EAGER", "1", 1);
+  ok = ok && load(eager, dir, "oshare_eager", many);
+  unsetenv("VAMSC_OSDI_EAGER");
+  if (!ok) return;
+  logging = nullptr;
+  const OsdiDescriptor* d[2] = {lazy.d, eager.d};
+  const uint32_t n = d[0]->num_nodes, entries = d[0]->num_jacobian_entries, opvars = d[0]->num_opvars, sources = d[0]->num_noise_src;
+  CHECK_EQ(opvars, 3u);
+  CHECK_EQ(sources, 2u);
+  CHECK(d[0]->instance_size < d[1]->instance_size + 64);
+  auto param = [&](const char* name) {
+    for (uint32_t i = 0; i < d[0]->num_params; ++i)
+      if (std::string_view(d[0]->param_opvar[i].name[0]) == name) return i;
+    return 0u;
+  };
+  const uint32_t w = param("w"), twice = param("twice"), kind = param("kind"), count = param("n");
+  constexpr size_t kThreads = 2, kEach = 8;
+  std::array<size_t, kThreads> wrong{};
+  std::string first;
+  auto work = [&](size_t thread) {
+    std::mt19937 rng(static_cast<unsigned>(17 + thread));
+    std::uniform_real_distribution<double> bias(-1.0, 1.0);
+    std::array<std::vector<double>, 2> cards;
+    for (int k = 0; k < 2; ++k) {
+      cards[k].assign(d[k]->model_size / 8 + 2, 0.0);
+      OsdiSimParas p = paras();
+      OsdiInitInfo info{};
+      d[k]->setup_model(nullptr, cards[k].data(), &p, &info);
+    }
+    const size_t size = (d[0]->instance_size + 15) / 16 * 16;
+    std::vector<double> memory((size * (kEach + 1)) / 8 + 2, 0.0);   // where the simulator's allocator puts the library's instances
+    char* base = reinterpret_cast<char*>(memory.data());
+    base += (16 - reinterpret_cast<uintptr_t>(base) % 16) % 16;
+    struct Life {
+      char* at[2] = {nullptr, nullptr};
+      std::vector<double> own;                       // the other library's instance
+      std::vector<const double*> kept;               // op-var addresses
+      std::array<std::vector<double>, 2> G, C, x;
+      double time = 0.0;
+    };
+    std::array<Life, kEach> lives;
+    auto differ = [&](const char* what, double a, double b) {
+      if (std::memcmp(&a, &b, 8) == 0) return;
+      if (wrong[thread]++ == 0 && thread == 0) first = std::format("{}: {} and {}", what, a, b);
+    };
+    char two[] = "two";
+    size_t shift = 0;   // all of them move now and then: places overlap those of instances that are gone
+    for (int step = 0; step < 6000; ++step) {
+      if (step % 1500 == 0 && step) {
+        shift = size / 16 / 2 * 16 * (step / 1500 % 2);
+        for (Life& l : lives) l = Life();
+      }
+      const size_t slot = rng() % kEach;
+      Life& l = lives[slot];
+      const bool fresh = !l.at[0] || rng() % 40 == 0;
+      if (fresh) {
+        l = Life();
+        l.at[0] = base + shift + slot * size;
+        std::memset(l.at[0], 0, size);
+        l.own.assign(d[1]->instance_size / 8 + 2, 0.0);
+        l.at[1] = reinterpret_cast<char*>(l.own.data());
+      }
+      if (fresh || rng() % 60 == 0) {   // set up, again too
+        const unsigned variant = rng() % 6;
+        const double temperature = variant == 5 ? 350.0 : 300.15;
+        for (int k = 0; k < 2; ++k) {
+          auto give = [&](uint32_t id) { return d[k]->access(l.at[k], cards[k].data(), id, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE); };
+          if (variant == 1 || variant == 2) *static_cast<double*>(give(w)) = variant;
+          if (variant == 2) *static_cast<int32_t*>(give(count)) = 3;
+          if (variant == 3) *static_cast<char**>(give(kind)) = two;
+          if (variant == 4)
+            for (uint32_t p = kind + 1; p < kind + 13; ++p) *static_cast<double*>(give(p)) = 0.25 * p;
+          OsdiSimParas p = paras();
+          OsdiInitInfo info{};
+          d[k]->setup_instance(nullptr, l.at[k], cards[k].data(), temperature, d[k]->num_terminals, &p, &info);
+          if (info.flags || info.num_errors) ++wrong[thread];
+          auto* map = reinterpret_cast<uint32_t*>(l.at[k] + d[k]->node_mapping_offset);
+          for (uint32_t i = 0; i < n; ++i) map[i] = i + 1;
+          l.G[k].assign(entries, 0.0), l.C[k].assign(entries, 0.0), l.x[k].assign(n + 1, 0.0);
+          for (uint32_t e = 0; e < entries; ++e) {
+            reinterpret_cast<double**>(l.at[k] + d[k]->jacobian_ptr_resist_offset)[e] = &l.G[k][e];
+            if (const uint32_t to = d[k]->jacobian_entries[e].react_ptr_off; to != OSDI_NO_OFFSET) *reinterpret_cast<double**>(l.at[k] + to) = &l.C[k][e];
+          }
+        }
+        l.time = 0.0;
+        differ("a default that follows a parameter", *static_cast<double*>(d[0]->access(l.at[0], cards[0].data(), twice, ACCESS_FLAG_INSTANCE)),
+               *static_cast<double*>(d[1]->access(l.at[1], cards[1].data(), twice, ACCESS_FLAG_INSTANCE)));
+        for (uint32_t p = 0; p < d[0]->num_instance_params; ++p)
+          if (d[0]->given_flag_instance(l.at[0], p) != d[1]->given_flag_instance(l.at[1], p)) ++wrong[thread];
+      }
+      const bool tran = rng() % 4 != 0;
+      if (tran && rng() % 3 == 0) l.time += 1e-9;
+      for (uint32_t i = 1; i <= n; ++i) l.x[0][i] = l.x[1][i] = bias(rng);
+      std::array<std::vector<double>, 2> rhs;
+      for (int k = 0; k < 2; ++k) {
+        OsdiSimInfo info{};
+        info.paras = paras(), info.abstime = tran ? l.time : 0.0, info.prev_solve = l.x[k].data();
+        double state = 0;
+        info.prev_state = info.next_state = &state;
+        info.flags = tran ? ANALYSIS_TRAN | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN : ANALYSIS_DC | CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN;
+        if (d[k]->eval(nullptr, l.at[k], cards[k].data(), &info)) ++wrong[thread];
+        rhs[k].assign(n + 1, 0.0);
+        std::ranges::fill(l.G[k], 0.0), std::ranges::fill(l.C[k], 0.0);
+        if (tran) d[k]->load_jacobian_tran(l.at[k], cards[k].data(), 1e9), d[k]->load_jacobian_react(l.at[k], cards[k].data(), 1.0), d[k]->load_spice_rhs_tran(l.at[k], cards[k].data(), rhs[k].data(), l.x[k].data(), 1e9);
+        else d[k]->load_jacobian_resist(l.at[k], cards[k].data()), d[k]->load_spice_rhs_dc(l.at[k], cards[k].data(), rhs[k].data(), l.x[k].data());
+      }
+      for (uint32_t i = 0; i <= n; ++i) differ("a right-hand side", rhs[0][i], rhs[1][i]);
+      for (uint32_t e = 0; e < entries; ++e) differ("the matrix", l.G[0][e], l.G[1][e]), differ("the reactive matrix", l.C[0][e], l.C[1][e]);
+      auto opvar = [&](int k, uint32_t v) { return static_cast<const double*>(d[k]->access(l.at[k], cards[k].data(), d[k]->num_params + v, 0)); };
+      for (uint32_t v = 0; v < l.kept.size(); ++v) differ("an op-var at its address", *l.kept[v], *opvar(1, v));
+      if (rng() % 12 == 0) {
+        l.kept.clear();
+        for (uint32_t v = 0; v < opvars; ++v) l.kept.push_back(opvar(0, v)), differ("an op-var", *l.kept[v], *opvar(1, v));
+      }
+      if (rng() % 12 == 0) {
+        std::vector<double> a(sources), b(sources);
+        d[0]->load_noise(l.at[0], cards[0].data(), 1e3, a.data()), d[1]->load_noise(l.at[1], cards[1].data(), 1e3, b.data());
+        for (uint32_t s = 0; s < sources; ++s) differ("noise", a[s], b[s]);
+      }
+    }
+  };
+  std::thread other(work, 1);
+  work(0);
+  other.join();
+  if (wrong[0] + wrong[1]) ut::fail(__FILE__, __LINE__, std::format("{} values differ; {}", wrong[0] + wrong[1], first));
+  dlclose(lazy.lib), dlclose(eager.lib);
+  fs::remove_all(dir);
+}
+
 TEST(an_osdi_library_has_what_the_published_models_need) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-models-" + std::to_string(getpid()));
   fs::create_directories(dir);

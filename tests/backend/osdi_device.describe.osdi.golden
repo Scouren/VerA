@@ -24,5 +24,5 @@ device vdiode
     7 cj  real  model
     8 rs  real  model
   collapsible pairs: 2, noise sources: 2, states: 1, step bound: yes
-  instance: 2256 bytes, model: 288 bytes
+  instance: 1024 bytes, model: 288 bytes
 checks: 103 passed, 0 failed

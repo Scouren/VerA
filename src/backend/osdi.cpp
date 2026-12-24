@@ -249,7 +249,7 @@ struct Direct {
       for (; e < t.entries.size() && t.entries[e].row == row; ++e) {
         LLVMValueRef g = t.entries[e].resist ? number(l.inst_jac, e) : nullptr;
         if (tran && t.entries[e].react) {
-          LLVMValueRef c = mul(alpha, number(l.inst_jac_q, e));
+          LLVMValueRef c = mul(alpha, number(l.inst_jac_q, t.reactAt(e)));
           g = g ? add(g, c) : c;
         }
         if (!g) continue;
@@ -310,10 +310,10 @@ struct Direct {
     LLVMValueRef nowhere = LLVMBuildAlloca(b, x.f64, "nowhere");
     store(LLVMConstReal(x.f64, 0.0), nowhere);
     const uint32_t entries = static_cast<uint32_t>(t.entries.size());
-    auto part = [&](LLVMValueRef k, bool r, bool q) {
+    auto part = [&](LLVMValueRef k, LLVMValueRef kq, bool r, bool q) {
       LLVMValueRef g = r ? load(x.f64, element(x.f64, l.inst_jac, k)) : nullptr;
       if (q) {
-        LLVMValueRef c = mul(LLVMGetParam(fn, 2), load(x.f64, element(x.f64, l.inst_jac_q, k)));
+        LLVMValueRef c = mul(LLVMGetParam(fn, 2), load(x.f64, element(x.f64, l.inst_jac_q, kq)));
         g = g ? add(g, c) : c;
       }
       LLVMValueRef p = load(x.ptr, element(x.ptr, pointers, k));
@@ -321,16 +321,23 @@ struct Direct {
       store(add(load(x.f64, p), g), p);
     };
     if (resist && react) {   // every entry has a part; the part it has not is a 0 no kernel writes
-      if (entries > kPieces) loop(0, entries, 1, [&](LLVMValueRef k) { part(k, true, true); });
+      if (entries > kPieces && t.reactPlace.empty()) loop(0, entries, 1, [&](LLVMValueRef k) { part(k, k, true, true); });
       else
-        for (uint32_t k = 0; k < entries; ++k) part(x.ci64(k), t.entries[k].resist, t.entries[k].react);
+        for (uint32_t k = 0; k < entries; ++k) part(x.ci64(k), x.ci64(t.reactAt(k)), t.entries[k].resist, t.entries[k].react);
+    } else if (react && !t.reactPlace.empty()) {
+      forRange(t.reactRoom(), [&](LLVMValueRef k) { part(k, k, false, true); });
     } else {
-      forEach(entries, [&](uint32_t k) { return react ? t.entries[k].react : t.entries[k].resist; }, [&](LLVMValueRef k) { part(k, resist, react); });
+      forEach(entries, [&](uint32_t k) { return react ? t.entries[k].react : t.entries[k].resist; }, [&](LLVMValueRef k) { part(k, k, resist, react); });
     }
     LLVMBuildRetVoid(b);
   }
   void array(const char* callback, uint32_t from, bool react) {   // the entries that have the part, one after the other
     begin(callback, "ppp", 'v');
+    if (react && !t.reactPlace.empty()) {
+      if (t.reactRoom()) LLVMBuildMemCpy(b, LLVMGetParam(fn, 2), 8, bytes(inst, from), 8, x.ci64(8ull * t.reactRoom()));
+      LLVMBuildRetVoid(b);
+      return;
+    }
     // where the caller's array is, nothing of the instance is
     uint32_t n = 0, first = 0, runs = 0;
     std::vector<uint32_t> to(t.entries.size()), list;
@@ -398,8 +405,9 @@ struct Direct {
       }
     };
     LLVMValueRef cache = load(x.ptr, bytes(inst, l.inst_dev + offsetof(vams_dev_instance, cache)));
-    lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, env), false);
-    if (set.state) lines(inst, l.inst_dev + dev.inst_next, l.inst_dev + dev.inst_lim_prev, true);
+    lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, m), false);
+    if (set.state) lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
+    lines(inst, l.inst_node_mapping, l.inst_q, false);
     lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache, set.cells), false);
     LLVMBuildBr(b, go);
     LLVMPositionBuilderAtEnd(b, go);
@@ -515,7 +523,6 @@ struct Direct {
         store(limiting, envField(offsetof(vams_env, lim_flags)));
         store(x.ci32(0), envField(offsetof(vams_env, limited)));
       }
-      store(null, envField(offsetof(vams_env, index_name)));
     }
     LLVMBasicBlockRef full = block("full"), resistive = block("resistive"), judged = block("evaluated");
     LLVMBuildCondBr(b, reactive, full, resistive);
@@ -549,7 +556,7 @@ struct Direct {
     LLVMPositionBuilderAtEnd(b, scaleCharges);
     scaleArray(l.inst_q, nodes, m);
     if (limits) scaleArray(l.inst_lim_q, nodes, m);
-    scaleArray(l.inst_jac_q, entries, m);
+    scaleArray(l.inst_jac_q, t.reactRoom(), m);
     LLVMBuildBr(b, kept);
     LLVMPositionBuilderAtEnd(b, kept);
     forRange(limits, [&](LLVMValueRef k) { store(load(x.f64, element(x.f64, l.inst_dev + dev.inst_lim_next, k)), simulators(nextState, k)); });
@@ -622,7 +629,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size, t.reactRoom(), devLayout.share);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
   auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
@@ -653,7 +660,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     for (uint32_t i = 0; i < entries; ++i) {
       const NodeForm::Entry& en = t.entries[i];
       uint32_t flags = (en.resist ? JACOBIAN_ENTRY_RESIST : 0u) | (en.react ? JACOBIAN_ENTRY_REACT : 0u);
-      std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * i : OSDI_NO_OFFSET), x.ci32(flags)};
+      std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * t.reactAt(i) : OSDI_NO_OFFSET), x.ci32(flags)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
     }
     table(x, LLVMConstArray2(entryTy, e.data(), e.size()), name + "_osdi_entries");
@@ -737,7 +744,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     words(kinds, "_osdi_noise_type");
     for (uint32_t k = 0; x.opt.osdiVersion >= 5 && k < entries; ++k)
       for (uint32_t w : {t.entries[k].resist ? PARA_KIND_INST | PARA_TY_REAL : 0u, t.entries[k].react ? PARA_KIND_INST | PARA_TY_REAL : 0u, t.entries[k].resist ? l.inst_jac + 8 * k : OSDI_NO_OFFSET,
-                         t.entries[k].react ? l.inst_jac_q + 8 * k : OSDI_NO_OFFSET})
+                         t.entries[k].react ? l.inst_jac_q + 8 * t.reactAt(k) : OSDI_NO_OFFSET})
         values.push_back(w);
     words(values, "_osdi_jacobian_values");
   }

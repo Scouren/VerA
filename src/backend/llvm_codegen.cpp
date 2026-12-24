@@ -1499,14 +1499,16 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.ac = numAc;
   counts.flows = numFlows;
   counts.collapsible = numCollapsible;
-  counts.op_sites = am && a.needsEnv ? am->numStates : 0;
+  // (a `ddt` has a state slot, but nothing of its history is kept in this form)
+  const uint32_t opSites = am && a.needsEnv && (x.opt.emit != EmitKind::Osdi || cfgEnvUse(*am, x.opt.skipSysTasks).ops) ? am->numStates : 0;
+  counts.op_sites = opSites;
   counts.terminals = terminals;
   counts.ac_dyn = numAcDyn;
   counts.ac_dyn_sites = numAcDynSites;
   counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
   if (x.opt.emit == EmitKind::Osdi && am)   // thousands of instances in memory of a simulator that never frees one (vams_device.h)
     counts.share = VAMS_DEV_SHARE | (!a.nodeTable || a.nodeTable->readsRow ? VAMS_DEV_SHARE_ROW : 0u) | (cfgEnvUse(*am, x.opt.skipSysTasks).ctx ? 0u : VAMS_DEV_NO_CTX) |
-                   (a.nodeTable && a.nodeTable->observed ? VAMS_DEV_OBSERVED : 0u);
+                   (a.nodeTable && a.nodeTable->observed ? VAMS_DEV_OBSERVED : 0u) | (a.nodeTable && !a.nodeTable->reactPlace.empty() ? VAMS_DEV_DENSE_REACT : 0u);
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
@@ -1560,7 +1562,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       nodeNames,
       flows,
       x.ci32(a.point ? a.pointState : 0),
-      x.ci32(am && a.needsEnv ? am->numStates : 0),
+      x.ci32(opSites),
       pointMissing,
       fnOrNull(a.point),
       stateInit,

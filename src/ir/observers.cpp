@@ -47,7 +47,7 @@ bool feeds(const ir::Inst& c, const ir::Inst& p) {
 
 }  // namespace
 
-std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy) {
+std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy, const std::vector<uint8_t>& storedFirst) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size()), vars = static_cast<uint32_t>(m.memory.size());
   if (n == 0 || static_cast<AOp>(insts[0].op) != AOp::Const || insts[0].type == Type::String || m.consts[insts[0].a] != 0.0) return std::nullopt;
@@ -108,8 +108,8 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
   }
   if (effects) return std::nullopt;
 
-  // The order of the memory: what is carried; arrays that every evaluation fills before it reads them; the rest.
-  auto within = [&](uint32_t v) { return m.memory[v].count != 1 && !m.memory[v].retained; };
+  // The order of the memory: what is carried; what every evaluation stores before it reads it; the rest.
+  auto within = [&](uint32_t v) { return (storedFirst[v] && !output[v]) || (m.memory[v].count != 1 && !m.memory[v].retained); };
   std::vector<uint32_t> place(vars, 0);
   for (int group = 0; group < 3; ++group)
     for (uint32_t v = 0; v < vars; ++v)

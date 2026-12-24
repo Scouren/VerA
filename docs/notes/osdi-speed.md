@@ -65,16 +65,41 @@ abi-osdi.md, the math library in mathlib.md.
   registers are restored, which clears their upper halves: `-vzeroupper` on these functions (the test `krare` finds it).
 
 - **An instance's own lines** (osdi.cpp `prefetchInstance`). In a circuit an evaluation waits for its instance. Once
-  the instances set up so far take more than 1 MiB (`vams_osdi_hot`), `eval` asks for their head, the state it leaves
-  and the first 512 numbers of the set-up cache. dc / tran at 1,024 instances: PSP103 0.89 / 0.78, HICUM 0.79 / 0.77,
-  BSIM4 0.95 / 0.94; nothing with one instance.
+  the instances set up so far take more than 1 MiB (`vams_osdi_hot`), `eval` asks for their head, the carried state, the arrays
+  of the resistive part and those numbers of the set-up cache that every evaluation can read (512 at most).
 - **Branch weights** (`defaultCard`): where a branch goes with every parameter at its default. BSIM4 dc 1,196 -> 1,026 ns,
   BSIM-CMG 1,206 -> 1,166 (tran 1,232 -> 1,142), the CMC diode 1 to 2 %, PSP103, HICUM and MEXTRAM the same.
 
-Against openvaf-r in circuits (`ab_osdi`, dc, p10 ns, blobs one after another): it needs 1,925 ns for PSP103 at 1,024 instances,
-1,513 for BSIM4, 1,063 for HICUM; ours 2,425, 2,970 and 1,870. An instance of ours is 24 to 57 KB, of which an evaluation
-touches some 9 KB; theirs is 4 to 7 KB beside one shared model. What is left to do: op-vars and noise arguments are
-stored at every iterate (PSP103 writes 239 cells), and the card's part of the set-up cache is a copy per instance.
+## Bytes per instance
+
+A large circuit is bound by the memory an evaluation touches. What an OSDI instance holds, and why:
+
+* **Op-vars and noise arguments when asked for** (src/ir/observers.cpp `splitObservers`). Three modules of one: `lean`, what an iterate
+  computes; `observer`, the op-vars and noise arguments (`<m>_observe`, compiled without optimisation); `whole` for the tables. The first
+  `access` to an op-var, or `load_noise`, runs the observer at the point of the last evaluation: its unknowns, time, analysis and the state it
+  started from are still in the instance. The simulator may keep an op-var's address, so from then on every evaluation of that instance is
+  observed. A host whose accepted points commit within `eval` (CALC_OP, vamsc's own runner) is observed from the start. Not split: a
+  module whose observers need an operator with a history or a function with an effect, or that keeps strings.
+* **State: only what is carried.** Not carried: a variable that the card decides to assign or not (`withoutIdleState`: the old value is
+  its initial one for good); what `@(initial_step)` sets from the card (`settledPhis`: a number of the set-up cache; BSIM4 had 280); what
+  every evaluation stores before it loads it (`storedFirst`). Cells: PSP103 239 -> 9, BSIM4 322 -> 32, HICUM 87 -> 0, BSIM-CMG 114 -> 0.
+* **Shared blocks** (vams_device.c, `VAMS_DEV_SHARE`): the set-up cache, given flags, ports, and the parameter row where a kernel reads
+  it, are computed into a block, and equal blocks (compared whole, not by hash) are one, counted, under a spin lock held for a few loads.
+  OSDI has no call that ends an instance. So the library keeps a record per instance address: a new instance whose place overlaps
+  an old one's ends that one. What is held is bounded by what the simulator's memory had room for.
+* **Parameters**: every parameter can be given per instance, and was held five times. Now a slot for those `access` was asked for, 8 inside.
+* No operator slots for `ddt`; no run-time context where no kernel uses one (2 KB); no limiting arrays without `$limit`; the
+  reactive values and pointers without holes; what every evaluation touches of the fixed part first.
+
+Bytes held, heap included, openvaf-r / before / after with like instances / with a card of its own each:
+PSP103 7,192 / 59,464 / 2,834 / 8,462; BSIM4 4,376 / 56,520 / 5,631 / 12,356; HICUM 3,592 / 25,968 / 6,259 / 10,472; BSIM-CMG 5,392 /
+73,182 / 5,289 / 13,507; BSIM-BULK 5,384 / 67,806 / 5,781 / 11,921; HiSIM2 4,392 / 52,326 / 4,933 / -. Where it says 2 KB more than the
+instance, that is the context of a model that prints or asks `$simparam`; it is not touched by an evaluation that does not print.
+
+Lines of 64 B an evaluation touches in the instance, dc, openvaf-r / before / after (+ lines of the block, which like instances
+share): PSP103 79 / 129 / 27 + 46, BSIM4 63 / 172 / 41 + 67, HICUM 45 / 92 / 44 + 18.
+
+`tools/osdi_compare.c --time --instances N,.. [--unlike w,l | card]` times circuits of both compilers in turns.
 
 ## Batches (`eval_nodes_batch`)
 
@@ -102,6 +127,8 @@ output in the first-level cache, which a batch does not):
 
 ## Tried, and not kept
 
+* State whose old value reaches only uses behind the opposite branch (path conditions by SSA number): none in PSP103, BSIM4, BSIM-BULK, HiSIM2;
+  the models guard assignment and use by different expressions.
 * Packing equal math calls of one block into one vector call: 80 to 97 % of the calls of twelve models have no partner.
 
 * Eight tangent lanes (above).
@@ -117,6 +144,8 @@ output in the first-level cache, which a batch does not):
 | `VAMSC_OSDI_GENERAL=1` | OSDI callbacks from vams_osdi.c instead of the emitted ones |
 | `VAMSC_KEPT_MATH=0`, `VAMSC_PACKED_CACHE=0` | the library's math; a double per cached value |
 | `VAMSC_CARD_WEIGHTS=0`, `VAMSC_OSDI_PREFETCH=<KiB>[,<cells>[,<state>]]` (0: none) | the two above |
+| `VAMSC_OSDI_EAGER=1` | op-vars, noise arguments and all state at every evaluation |
+| `VAMSC_OBSERVER_STATS=1` | the variables an instance still carries |
 | `VAMSC_CFG_LANES=0` | batches one instance after the other |
 | `VAMSC_TIME_MODULES=1` | seconds, passes and functions of each LLVM module of a library |
 | `VAMSC_TANGENT_STATS=1` or `2` | what tangent_pack.cpp found |

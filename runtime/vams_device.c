@@ -410,7 +410,7 @@ static void record_free(vams_dev_owned* o) {
 }
 vams_dev_owned* vams_dev_own(void* place, uint32_t size, vams_dev_owned* known) {
   char* at = (char*)place;
-  if (known) return known;
+  int found = 0;
   vams_dev_owned *stale = NULL, *mine = (vams_dev_owned*)calloc(1, sizeof *mine);
   if (!mine) return NULL;
   pooled_lock();
@@ -440,9 +440,19 @@ vams_dev_owned* vams_dev_own(void* place, uint32_t size, vams_dev_owned* known) 
     for (vams_dev_owned *o = pooled.places[place_slot(g)], *next; o; o = next) {
       next = o->next;
       if ((uintptr_t)o->at >> PLACE_SHIFT != g || o->at + o->size <= at || at + size <= o->at) continue;
+      if (o == known && o->at == at) {
+        found = 1;
+        continue;
+      }
       record_unlink(o);
       o->next = stale, stale = o;
     }
+  if (found) {
+    pooled_unlock();
+    free(mine);
+    for (vams_dev_owned* next; stale; stale = next) next = stale->next, record_free(stale);
+    return known;
+  }
   mine->at = at, mine->size = size;
   vams_dev_owned** to = &pooled.places[place_slot((uintptr_t)at >> PLACE_SHIFT)];
   mine->next = *to, *to = mine;
@@ -645,6 +655,8 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     d->texts = AT(vams_dev_texts, inst, l.inst_texts);
   }
   e->domain_errors = c->host[VAMS_HOST_DOMAIN_ERRORS] != 0.0;
+  e->retry_at = NAN;
+  e->breakpoint = INFINITY;
   if (d->ctx) vams_ctx_new_card(d->ctx);
   if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, cache, e);
   else if (m->setup) m->setup(row, d->temperature, cache);
@@ -930,10 +942,10 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
       if (m->num_limits && !keep_q) e->lim_rhs_q[i] *= mf;
       if (react) CHG[i] *= mf;
     }
-    for (uint32_t k = 0; k < m->num_jac_entries; ++k) {
+    for (uint32_t k = 0, q = 0; k < m->num_jac_entries; ++k) {
       const vams_jacobian_entry* en = &m->jac_entries[k];
       if (en->flags & VAMS_JAC_RESIST) JR[k] *= mf;
-      if (react && (en->flags & VAMS_JAC_REACT)) JQ[k] *= mf;
+      if (react && (en->flags & VAMS_JAC_REACT)) JQ[(l.share & VAMS_DEV_DENSE_REACT) ? q++ : k] *= mf;
     }
   }
   return vams_dev_evaluated(d, status, sim.t);

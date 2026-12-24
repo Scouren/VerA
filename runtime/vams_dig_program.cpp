@@ -176,6 +176,15 @@ int runProgram(const vd_program* program, int argc, char** argv) {
   sim::streamTranscript(k->out);
   if (k->info.mixed) k->reportElaboration();
   k->restartable = !k->info.mixed;
+  auto show = [&k] {
+    sim::printAll(k->out, stdout);
+    std::fflush(stdout);
+    std::string err = renderAll(*k) + k->endText;
+    sim::printAll(err, stderr);
+    std::fflush(stderr);
+    k->fio.closeAll();
+  };
+  k->onStuck = show;
   int status = k->run();
   while (k->reset.requested) {   // $reset (IEEE 1364-2005 Annex C.7): the design again from time 0
     ProgramKernel* next = makeKernel(program);
@@ -185,17 +194,13 @@ int runProgram(const vd_program* program, int argc, char** argv) {
     next->continueFrom(*k);
     sim::streamTranscript(next->out);
     next->restartable = true;
+    next->onStuck = show;
     k->fio.closeAll();
     delete k;
     k = next;
     status = k->run();
   }
-  sim::printAll(k->out, stdout);
-  std::fflush(stdout);
-  std::string err = renderAll(*k) + k->endText;
-  sim::printAll(err, stderr);
-  std::fflush(stderr);
-  k->fio.closeAll();
+  show();
 #if defined(__SANITIZE_ADDRESS__)
   delete k;
 #endif   // else its tables go with the program

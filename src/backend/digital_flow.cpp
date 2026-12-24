@@ -61,6 +61,9 @@ struct Part {
   bool guarded = false;
   std::set<uint32_t> insideRegs, insideWires;   // read there alone
   LLVMValueRef fast = nullptr, slow = nullptr, commit[2] = {nullptr, nullptr};
+  std::vector<uint32_t> says;         // its processes with system tasks ...
+  std::vector<size_t> tasks;          // ... these, in `out.says`
+  LLVMValueRef ask[2] = {nullptr, nullptr};   // ... and whether this cycle comes to one: per version
 };
 
 struct Flow : FlowBody {
@@ -257,39 +260,80 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst)
       if (d.holds(u)) viewed.push_back(u);
   }
-  // Logic that several parts read: evaluated once, if it is worth a place in the state.
+  // Logic that several parts read: evaluated once, if doing it for each of them costs more than once and a place in the state
+  // (its value compared with what it was, stored, and those who read it marked).
   void findShared() {
-    std::map<uint32_t, uint32_t> user;   // unit -> the part that reads it, or kNone32: several
+    std::map<uint32_t, std::vector<uint32_t>> user;            // unit -> the parts that need it
+    std::vector<std::vector<uint32_t>> direct(parts.size());   // part -> the units that its processes read themselves
+    collecting = true;
     for (uint32_t i = 0; i < parts.size(); ++i) {
       forgetNeeds();
-      for (uint32_t pi : parts[i].procs) needProcess(pi);
+      for (uint32_t pi : parts[i].procs) {
+        needProcess(pi);
+        for (const Instr& in : d.codeOf(pi).ins)   // what it prints is read too (findTasks)
+          for (uint32_t n = 0; in.op == SOp::SysTask && n < k.extra[in.b]; ++n)
+            if (const uint32_t e = k.extra[in.b + 1 + n]; !(k.exprs[e].flags & elab::EF_StrId) && known(e))
+              demand(e, [&](uint32_t u, uint32_t o, uint32_t elem) { readOut.insert(Ref{o, elem}), needHere(u); });
+      }
       for (uint32_t u : inputsFirst) {
-        auto [it, isNew] = user.try_emplace(u, i);
-        if (!isNew && it->second != i) it->second = kNone32;
+        user[u].push_back(i);
+        if (std::ranges::any_of(readersOf[u], [&](const Reader& r) { return r.unit == kNone32 && texts[r.place.text].unit == kNone32; })) direct[i].push_back(u);
       }
     }
-    for (uint32_t u : viewed) user.try_emplace(u, kNone32);
-    std::map<uint32_t, uint32_t> weight;   // of what is evaluated in place
-    std::vector<uint32_t> chosen;
+    collecting = false, filtered = true;
+    for (uint32_t u : viewed) user.try_emplace(u);
+    std::map<uint32_t, uint32_t> weight;                       // of what is evaluated in place
+    std::map<uint32_t, std::set<uint32_t>> below;              // the units that a unit reads
+    std::set<uint32_t> kept1;
     for (auto& [u, who] : user) {   // in the order of evaluation
       uint32_t n = unitCost(u);
-      std::set<uint32_t> below;
-      auto add = [&](uint32_t v, uint32_t, uint32_t) { below.insert(v); };
+      std::set<uint32_t>& under = below[u];
+      auto add = [&](uint32_t v, uint32_t, uint32_t) {
+        if (v != u) under.insert(v);
+      };
       const Plan::Unit& un = k.plan.units[u];
-      bool may = who == kNone32 && !un.proc;
       if (un.proc) {
         const Code& code = d.codeOf(un.id);
         for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc) demandInstr(code, code.ins[pc], add);
       } else {
         demand(k.assigns[un.id].expr, add);
       }
-      for (uint32_t v : below)
-        if (v != u) n += weight.count(v) ? weight[v] : 0;
-      weight[u] = std::min(n, 1u << 20);
-      if (!may && !un.proc && who != kNone32 && n <= 12) may = border(u, parts[who]);   // else a part runs whenever one of the operands changes
-      else may = may && n > 10;
-      if (d.holds(u) ? hangsOnRegisters(u) : may && steady(u)) chosen.push_back(u), weight[u] = 1;
+      for (uint32_t v : under) n += weight.count(v) ? weight[v] : 0;
+      weight[u] = n = std::min(n, 1u << 20);
+      bool may = false;
+      if (d.holds(u)) may = hangsOnRegisters(u);
+      else if (who.size() > 1) may = uint64_t(n) * (who.size() - 1) > 8 + 4 * std::min<size_t>(given(u).size(), 64) + who.size();
+      else if (!un.proc && who.size() == 1 && n <= 12) may = steady(u) && border(u, parts[who[0]]);   // else a part runs whenever one of the operands changes
+      if (may) kept1.insert(u), weight[u] = 1;
     }
+    // What only one of those chosen reads is evaluated there.
+    std::map<uint32_t, std::set<uint32_t>> evaluators;         // chosen unit -> who evaluates what reads it: units, and (from 1 << 31 on) parts
+    auto spread = [&](std::vector<uint32_t> todo, uint32_t who) {
+      std::set<uint32_t> seen(todo.begin(), todo.end());
+      while (!todo.empty()) {
+        const uint32_t u = todo.back();
+        todo.pop_back();
+        if (kept1.count(u)) {
+          evaluators[u].insert(who);
+          continue;
+        }
+        for (uint32_t v : below[u])
+          if (seen.insert(v).second) todo.push_back(v);
+      }
+    };
+    for (uint32_t i = 0; i < parts.size(); ++i) spread(direct[i], 1u << 31 | i);
+    for (auto it = kept1.rbegin(); it != kept1.rend();) {
+      const uint32_t u = *it;
+      if (!d.holds(u) && user[u].size() > 1 && evaluators[u].size() == 1 && *evaluators[u].begin() < 1u << 31) {
+        const uint32_t reader = *evaluators[u].begin();
+        it = std::make_reverse_iterator(kept1.erase(std::next(it).base()));
+        spread(std::vector<uint32_t>(below[u].begin(), below[u].end()), reader);
+        continue;
+      }
+      spread(std::vector<uint32_t>(below[u].begin(), below[u].end()), u);
+      ++it;
+    }
+    const std::vector<uint32_t> chosen(kept1.begin(), kept1.end());
     // Single bits that hang on registers alone come first, together by the clocks of those: 64 of
     // them are a word, and most of the time it is what it was (logicFunction).
     std::map<uint32_t, uint32_t> writer;   // variable -> the groups that write it
@@ -429,10 +473,8 @@ struct Flow : FlowBody {
           if (in.op == SOp::AssignNB || in.op == SOp::Assign)
             d.leaves(in.a, [&](const LVal& l) {
               const uint32_t o = k.rep(l.obj);
-              uint32_t elem = 0;
               if (d.memory[o] || d.cls[o] != Class::State) return;
-              if (l.index != kNone32) d.element(o, l.index, elem);
-              partOf[refOf(o, elem)] = i, written[refOf(o, elem)] = 1;
+              d.eachElement(l, [&](uint32_t elem) { partOf[refOf(o, elem)] = i, written[refOf(o, elem)] = 1; });
             });
     uint32_t at = 64;
     actAt = at, at += (8 * actWords() + 63) / 64 * 64;
@@ -474,7 +516,7 @@ struct Flow : FlowBody {
     uint32_t wireBytes = 0;
     for (uint32_t p = 0; p < numLogic; ++p)
       for (uint32_t u : parts[p].units)
-        for (const Driver& x1 : d.drivenBy(u)) {
+        for (const Driver& x1 : given(u)) {
           const uint32_t size = cellBytes(x1.width), align = std::min(8u, size);
           wireBytes = (wireBytes + align - 1) / align * align;
           wires[u].push_back(static_cast<uint32_t>(end) + wireBytes);
@@ -485,7 +527,7 @@ struct Flow : FlowBody {
     for (auto& [u, at1] : wires) {
       if (!d.holds(u)) continue;
       kept[u] = at1, out.kept.insert(u);
-      const std::vector<Driver> all = d.drivenBy(u);
+      const std::vector<Driver> all = given(u);
       for (size_t i = 0; i < all.size(); ++i) {
         const uint32_t ref = c.refN.at(Ref{all[i].obj, 0});
         out.fields.push_back(Field{vd_field::Held, at1[i], cellBytes(all[i].width), all[i].width, 1, ref, 0, {}});
@@ -732,6 +774,7 @@ struct Flow : FlowBody {
   // What part p computes; false: it met something unknown, and nothing has changed.
   LLVMValueRef partFunction(Part& p, uint32_t number, bool isSlow, bool isTrial) {
     slow = isSlow, trial = isTrial;
+    mineRegs = std::set<uint32_t>(p.regs.begin(), p.regs.end());
     forgetNeeds();
     for (uint32_t pi : p.procs) needProcess(pi);
     settleNeeds();
@@ -868,7 +911,7 @@ struct Flow : FlowBody {
     for (uint32_t r : mine) plane(curB[r], regs[r].w);
     for (uint32_t r : p.shadows) plane(nextB[r], regs[r].w);
     auto wire = [&](uint32_t u) {
-      const std::vector<Driver> all = d.drivenBy(u);
+      const std::vector<Driver> all = given(u);
       for (size_t i = 0; i < all.size(); ++i) plane(bytePtr(st, wires.at(u)[i] + wirePlanes), all[i].width);
     };
     for (uint32_t u : p.reads.wires) wire(u);
@@ -966,6 +1009,7 @@ struct Flow : FlowBody {
     return f;
   }
   LLVMValueRef finish(Part& p) {
+    mineRegs.clear();
     p.reads.regs.insert(reads.regs.begin(), reads.regs.end());
     p.reads.mems.insert(reads.mems.begin(), reads.mems.end());
     p.reads.inputs.insert(reads.inputs.begin(), reads.inputs.end());
@@ -992,32 +1036,44 @@ struct Flow : FlowBody {
     if (bits && !p.wordAt) p.wordAt = more(8, 8);
     LLVMValueRef word = nullptr;
     evaluateHere();
+    // All of it first: the fast version gives up, before it has stored anything, when a value has an unknown bit. (The slow one marks who
+    // reads that value to run their slow versions, too.)
+    std::map<std::pair<uint32_t, uint32_t>, V> values;   // (unit, driver)
+    for (uint32_t u : p.units) {
+      unit(u);
+      const std::vector<Driver> driven = given(u);
+      for (uint32_t i = 0; i < driven.size(); ++i)
+        for (const Seg& s : nets[Ref{k.rep(driven[i].obj), driven[i].elem}])
+          if (s.lo == static_cast<uint32_t>(driven[i].lo) && s.v.w == driven[i].width) values[{u, i}] = slow ? s.v : decided(s.v);
+    }
+    if (!slow && stops) {
+      LLVMBasicBlockRef stop = block("stop"), go = block("go");
+      LLVMBuildCondBr(B(), load(x.i1, bail), stop, go);
+      to(stop);
+      LLVMBuildRet(B(), num(1, 0));
+      to(go);
+    }
     for (uint32_t at1 = 0; at1 < p.units.size(); ++at1) {
       const uint32_t u = p.units[at1];
-      const std::vector<Driver> driven = d.drivenBy(u);
-      unit(u);
+      const std::vector<Driver> driven = given(u);
       LLVMValueRef changed = nullptr;
       if (bits) {
-        const V v = netBits(k.rep(driven[0].obj), driven[0].elem, driven[0].lo, 1);
-        if (v.u && !zero(v.u)) throw Refuse{"shared logic with an unknown value"};
+        const V v = values.at({u, 0});
         word = Or(word, up(LLVMBuildZExt(B(), v.a, x.i64, ""), at1));
         if (!slow) continue;
       }
       for (size_t i = 0; i < driven.size(); ++i) {
         const Driver& r = driven[i];
-        for (const Seg& s : nets[Ref{k.rep(r.obj), r.elem}]) {
-          if (s.lo != static_cast<uint32_t>(r.lo)) continue;
-          if (s.v.u && !zero(s.v.u)) throw Refuse{"shared logic with an unknown value"};
-          LLVMValueRef q = bytePtr(st, all.at(u)[i]);
-          changed = Or(changed, cmp(LLVMIntNE, loadCell(q, r.width), s.v.a));
-          storeCell(s.v.a, q, r.width);
-          if (!slow) continue;
-          q = bytePtr(st, all.at(u)[i] + wirePlanes);
-          LLVMValueRef b = s.v.b ? s.v.b : num(r.width, 0);
-          changed = Or(changed, cmp(LLVMIntNE, loadCell(q, r.width), b));
-          storeCell(b, q, r.width);
-          if (!isTrial) dim(wireReaders[u], LLVMBuildZExt(B(), nonzero(b), x.i64, ""));
-        }
+        const V& v = values.at({u, static_cast<uint32_t>(i)});
+        LLVMValueRef q = bytePtr(st, all.at(u)[i]);
+        changed = Or(changed, cmp(LLVMIntNE, loadCell(q, r.width), v.a));
+        storeCell(v.a, q, r.width);
+        if (!slow) continue;
+        q = bytePtr(st, all.at(u)[i] + wirePlanes);
+        LLVMValueRef b = v.b ? v.b : num(r.width, 0);
+        changed = Or(changed, cmp(LLVMIntNE, loadCell(q, r.width), b));
+        storeCell(b, q, r.width);
+        if (!isTrial) dim(wireReaders[u], LLVMBuildZExt(B(), nonzero(b), x.i64, ""));
       }
       if (isTrial || !changed) continue;
       LLVMValueRef& acc = accs[wireReaders[u]];
@@ -1059,6 +1115,168 @@ struct Flow : FlowBody {
     whole(f, std::move(args), &r);
     return r;
   }
+  // The system tasks of a process of part p.
+  std::map<size_t, uint32_t> flatPc;   // per task: its statement in the code with the loops written out
+  void findTasks(Part& p, uint32_t pi) {
+    const Code &flat = d.codeOf(pi), &code = k.codes[k.processes[pi].first];
+    std::vector<FlowKernel::Say> all;
+    std::vector<uint32_t> pcs;
+    bool each = true;
+    for (uint32_t pc = 1; pc + 1 < flat.ins.size() && each; ++pc) {
+      const Instr& in = flat.ins[pc];
+      if (in.op != SOp::SysTask) continue;
+      FlowKernel::Say s{pi, 0, 0, {}};
+      while (s.pc < code.ins.size() && !(code.ins[s.pc].op == SOp::SysTask && code.ins[s.pc].b == in.b && code.ins[s.pc].node == in.node)) ++s.pc;
+      const auto id = static_cast<Sys>(in.a);
+      const bool later = (id >= Sys::Strobe && id <= Sys::Strobeh) || (id >= Sys::Fstrobe && id <= Sys::Fstrobeh);   // it reads them at the end of the step
+      const bool writes = (id >= Sys::Display && id <= Sys::Writeh) || (id >= Sys::Fdisplay && id <= Sys::Fwriteh);
+      each = s.pc < code.ins.size() && std::none_of(flat.ins.begin() + 1, flat.ins.end() - 1, [&](const Instr& j) { return j.op == SOp::Jump && j.a < static_cast<uint32_t>(&j - flat.ins.data()); });
+      for (uint32_t i = 0; i < k.extra[in.b] && each && !later; ++i) {
+        const uint32_t e = k.extra[in.b + 1 + i];
+        std::vector<uint32_t> objs;
+        k.collectReads(e, objs);
+        if (objs.empty()) continue;
+        each = writes && !(k.exprs[e].flags & elab::EF_StrId) && known(e);
+        s.args.push_back({e, 0, 0, k.exprs[e].width});
+      }
+      all.push_back(std::move(s)), pcs.push_back(pc);
+    }
+    if (all.empty()) return;
+    if (!each && std::getenv("VAMSC_DIG_STATS")) std::fprintf(stderr, "vamsc digital: process %u: the interpreter finds the values of its system tasks\n", pi);
+    p.says.push_back(pi);
+    if (!each || all.size() > 256) all.assign(1, FlowKernel::Say{pi, 0, kNone32, {}}), pcs.assign(1, 0);
+    for (size_t i = 0; i < all.size(); ++i) {
+      all[i].on = more(1, 1);
+      for (auto& a : all[i].args) {
+        const uint32_t size = cellBytes(a[3]);
+        a[1] = more(size, std::min(8u, size)), a[2] = more(size, std::min(8u, size));
+      }
+      p.tasks.push_back(out.says.size()), flatPc[out.says.size()] = pcs[i];
+      out.says.push_back(std::move(all[i]));
+    }
+  }
+  // Whether this component can evaluate an expression that is not among those of its processes.
+  bool known(uint32_t id) const {
+    auto can = [&](uint32_t e1, auto&& self) -> bool {
+      const Expr& e = k.exprs[e1];
+      if (e.isReal() || e.width < 1 || e.width > 4096) return false;
+      auto index = [&](uint32_t i) { return k.exprs[i].width <= 64 && self(i, self); };
+      auto list = [&](uint32_t at, bool ix) {
+        for (uint32_t i = 0; i < k.extra[at]; ++i)
+          if (!(ix ? index(k.extra[at + 1 + i]) : self(k.extra[at + 1 + i], self))) return false;
+        return true;
+      };
+      switch (e.op) {
+        case EOp::Const: return true;
+        case EOp::Read: return k.objects[k.rep(e.a)].width == e.width && k.objects[k.rep(e.a)].kind != elab::ObjKind::Real && !k.objects[k.rep(e.a)].isAuto;
+        case EOp::ReadElem: {
+          const uint32_t o = k.rep(e.a);
+          uint32_t elem;
+          if (d.cls[o] == Class::Ext && !d.memory[o] && !d.element(o, e.b, elem)) return false;
+          return k.objects[o].width == e.width && k.objects[o].kind != elab::ObjKind::Real && !k.objects[o].isAuto && list(e.b, true);
+        }
+        case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
+        case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: return self(e.a, self);
+        case EOp::BitSel: return self(e.a, self) && index(e.b);
+        case EOp::IdxPartSel: return e.width <= k.exprs[e.a].width && self(e.a, self) && index(e.b);
+        case EOp::Concat: return list(e.a, false);
+        case EOp::Repl: return self(e.b, self);
+        case EOp::SysCall: return !(e.a & kUserSys) && (static_cast<Sys>(e.a) == Sys::Signed || static_cast<Sys>(e.a) == Sys::Unsigned) && k.extra[e.b] == 1 && self(k.extra[e.b + 1], self);
+        case EOp::Cond: return self(e.a, self) && self(e.b, self) && self(e.c, self);
+        case EOp::Lt: case EOp::Le: case EOp::Gt: case EOp::Ge: case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe:
+          return e.c != 2 && k.exprs[e.a].width == k.exprs[e.b].width && self(e.a, self) && self(e.b, self);
+        case EOp::Div: case EOp::Mod: return e.width <= 128 && self(e.a, self) && self(e.b, self);
+        case EOp::Add: case EOp::Sub: case EOp::Mul: case EOp::BitAnd: case EOp::BitOr: case EOp::BitXor: case EOp::BitXnor: case EOp::LogAnd: case EOp::LogOr:
+        case EOp::Shl: case EOp::Shr: case EOp::AShl: case EOp::AShr: return self(e.a, self) && self(e.b, self);
+        default: return false;
+      }
+    };
+    if (!can(id, can)) return false;
+    Shape cone(d, {});
+    try {
+      cone.expr(id);
+    } catch (const Refuse&) {
+      return false;
+    }
+    for (const Ref& r : cone.refs)
+      if (d.cls[r.obj] == Class::Net ? false : d.cls[r.obj] != Class::Ext && !c.refN.count(r)) return false;
+    for (auto& [u, n] : cone.unitN)
+      if (d.holds(u) || (k.plan.units[u].proc && !c.unitN.count(u))) return false;
+    return true;
+  }
+  // Whether the processes of part p that have system tasks come to one in this cycle, a byte each (`out.says`). False: the
+  // fast version met something unknown on the way.
+  LLVMValueRef askFunction(Part& p, uint32_t number, bool isSlow) {
+    slow = isSlow, trial = true;
+    std::map<uint32_t, std::map<uint32_t, FlowKernel::Say*>> of;
+    for (size_t i : p.tasks) of[out.says[i].process][flatPc.at(i)] = &out.says[i];
+    forgetNeeds();
+    for (uint32_t pi : p.says) asked = &of.at(pi), needProcess(pi);
+    asked = nullptr;
+    settleNeeds();
+    begin(std::format("{}_{}_ask{}", name, number, isSlow ? "_slow" : ""), x.i1, {});
+    slow = true;
+    places();   // of the unknown bits, too
+    slow = isSlow;
+    bail = cell(x.i1, num(1, 0));
+    checked = split && !slow;   // the arguments may be of registers that the part itself does not read: it is not told when these have unknown bits
+    for (size_t i : p.tasks) storeCell(num(1, 0), bytePtr(st, out.says[i].on), 1);
+    for (uint32_t pi : p.says) {
+      asked = &of.at(pi);
+      process(pi, nullptr);
+      asked = nullptr;
+    }
+    checked = false;
+    LLVMBuildRet(B(), slow || !stops ? num(1, 1) : Not(load(x.i1, bail), 1));
+    LLVMValueRef f = end();
+    x.attr(f, LLVMAttributeFunctionIndex, "noinline");
+    if (slow) x.attr(f, LLVMAttributeFunctionIndex, "optsize");
+    out.made.push_back(f);
+    return f;
+  }
+  // vd_component::check: 2 when the next cycle of the groups `fired` comes to a system task, else 1. Nothing of the state changes
+  // but what is made from the inputs and the registers anyway. A part that is not marked comes to what it came to the last time.
+  LLVMValueRef checkFunction(LLVMValueRef wake, LLVMValueRef logic) {
+    begin(name + "_check", x.i64, {x.i64, x.i64, x.i32});
+    LLVMValueRef fired = LLVMGetParam(fn, 4), some = cell(x.i8, LLVMConstNull(x.i8));
+    if (wake) call(wake);
+    if (logic) call(logic, {fired});
+    for (const Part& p : parts) {
+      if (p.says.empty()) continue;
+      auto any1 = [&] {
+        LLVMValueRef v = nullptr;
+        for (size_t i : p.tasks) v = Or(v, load(x.i8, bytePtr(st, out.says[i].on)));
+        return v;
+      };
+      when(LLVMBuildTrunc(B(), LLVMBuildLShr(B(), fired, x.ci32(p.group), ""), x.i1, ""), [&] {
+        LLVMValueRef dim1 = nullptr, look = num(1, 1);
+        if (split) {
+          auto bitOf = [&](uint32_t base) { return nonzero(And(load(x.i64, bytePtr(st, base + 8 * uint64_t(p.place / 64))), x.ci64(uint64_t(1) << p.place % 64))); };
+          look = Or(bitOf(actAt), nonzero(any1()));
+          dim1 = bitOf(dimAt);
+        } else {
+          dim1 = nonzero(Or(Or(load(x.i64, bytePtr(st, kUnknown)), load(x.i64, bytePtr(st, kLeft))), load(x.i64, bytePtr(st, kInputs))));
+        }
+        if (test == '3') dim1 = num(1, 1);
+        when(look, [&] {
+          LLVMBasicBlockRef quick = block("quick"), full1 = block("full"), done = block("done");
+          LLVMBuildCondBr(B(), dim1, full1, quick);
+          to(quick);
+          LLVMBuildCondBr(B(), call(p.ask[0]), done, full1);
+          to(full1);
+          call(p.ask[1]);
+          LLVMBuildBr(B(), done);
+          to(done);
+          store(Or(load(x.i8, some), any1()), some);
+        });
+      });
+    }
+    LLVMBuildRet(B(), sel(nonzero(load(x.i8, some)), x.ci64(2), x.ci64(1)));
+    LLVMValueRef f = end();
+    out.made.push_back(f);
+    return f;
+  }
+
   // Every part has to run, and nothing waits.
   LLVMValueRef undoFunction() {
     begin(name + "_undo", x.voidTy, {});
@@ -1081,15 +1299,15 @@ struct Flow : FlowBody {
       if (LLVMValueRef f = of(p)) fs[p.place] = f;
     return x.privateConstant(LLVMConstArray2(x.ptr, fs.data(), fs.size()), (name + suffix).c_str());
   }
-  // One cycle of the groups `fired`.
-  LLVMValueRef stepFunction() {
+  // One cycle of the groups `fired`. `logicOnly`: only the shared logic that is marked.
+  LLVMValueRef stepFunction(bool logicOnly) {
     LLVMValueRef fast = tableOf("_fast", [](const Part& p) { return p.fast; }), other = tableOf("_slow", [](const Part& p) { return p.slow; });
     LLVMValueRef commits = tableOf("_commit", [](const Part& p) { return p.commit[0]; }), commitsSlow = tableOf("_commit_slow", [](const Part& p) { return p.commit[1]; });
     const bool some = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.commit[0]; });
     std::vector<uint32_t> groups;
     for (const Part& p : parts)
       if (p.group != kNone32 && std::find(groups.begin(), groups.end(), p.group) == groups.end()) groups.push_back(p.group);
-    begin(name + "_step", x.voidTy, {x.i32});
+    begin(name + (logicOnly ? "_logic" : "_step"), x.voidTy, {x.i32});
     LLVMValueRef fired = LLVMGetParam(fn, 2);
     LLVMTypeRef partTy = LLVMFunctionType(x.i1, std::array<LLVMTypeRef, 2>{x.ptr, x.ptr}.data(), 2, 0), commitTy = LLVMFunctionType(x.voidTy, std::array<LLVMTypeRef, 2>{x.ptr, x.ptr}.data(), 2, 0);
     auto entry = [&](LLVMValueRef t, LLVMValueRef i) { return load(x.ptr, LLVMBuildInBoundsGEP2(B(), x.ptr, t, &i, 1, "")); };
@@ -1126,6 +1344,12 @@ struct Flow : FlowBody {
       run1(LLVMBuildAdd(B(), lowest(m), x.ci64(64 * uint64_t(w)), ""));
       LLVMBuildBr(B(), look);
       to(done);
+    }
+    if (logicOnly) {
+      LLVMBuildRetVoid(B());
+      LLVMValueRef f = end();
+      out.made.push_back(f);
+      return f;
     }
     // The processes' parts, a word of marks after the other: those of the groups that fired.
     const uint32_t from = firstPlace() / 64, n = actWords() - from;
@@ -1347,7 +1571,8 @@ struct Flow : FlowBody {
   }
   // `cycles` cycles of the groups `fired`. `alone`: nothing else is to happen meanwhile, so the
   // groups that the design's own clocks wake run too.
-  LLVMValueRef runFunction(const std::string& suffix, bool alone, LLVMValueRef wake, LLVMValueRef tick, LLVMValueRef edges) {
+  // Stops before a cycle that comes to a system task (`check`), but for the first.
+  LLVMValueRef runFunction(const std::string& suffix, bool alone, LLVMValueRef wake, LLVMValueRef tick, LLVMValueRef edges, LLVMValueRef check1) {
     begin(name + suffix, x.i64, {x.i64, x.i64, x.i32});
     LLVMValueRef cycles = LLVMGetParam(fn, 3), fired = LLVMGetParam(fn, 4), n = cell(x.i64, x.ci64(0));
     if (wake) call(wake);
@@ -1358,9 +1583,16 @@ struct Flow : FlowBody {
     if (alone) chain(edges, tick, fired);
     LLVMValueRef n1 = LLVMBuildAdd(B(), load(x.i64, n), x.ci64(1), "");
     store(n1, n);
-    LLVMBuildCondBr(B(), cmp(LLVMIntULT, n1, cycles), loop, done);
+    if (check1) {
+      LLVMBasicBlockRef more1 = block("more");
+      LLVMBuildCondBr(B(), cmp(LLVMIntULT, n1, cycles), more1, done);
+      to(more1);
+      LLVMBuildCondBr(B(), cmp(LLVMIntEQ, call(check1, {x.ci64(1), x.ci64(1), fired}), x.ci64(1)), loop, done);
+    } else {
+      LLVMBuildCondBr(B(), cmp(LLVMIntULT, n1, cycles), loop, done);
+    }
     to(done);
-    LLVMBuildRet(B(), cycles);
+    LLVMBuildRet(B(), check1 ? load(x.i64, n) : cycles);
     LLVMValueRef f = end();
     out.made.push_back(f);
     return f;
@@ -1477,6 +1709,20 @@ struct Flow : FlowBody {
     return f;
   }
 
+  void tellLayout() {   // VAMSC_DIG_STATS=4: where everything lies in the state
+    auto nameOf = [&](uint32_t o) { return std::string(k.scopes[k.objects[o].scope].path) + "." + std::string(k.symText(k.objects[o].name)); };
+    for (const Reg& r : regs) std::fprintf(stderr, "vamsc digital: %s[%u] %u bits at %u, unknown at %u\n", nameOf(c.refs[r.ref].obj).c_str(), c.refs[r.ref].elem, r.w, r.at, r.plane);
+    for (auto& [u, at] : wires)
+      for (size_t i = 0; i < at.size(); ++i)
+        if (const Driver r = given(u)[i]; true) std::fprintf(stderr, "vamsc digital: logic %u: %s[%u] %u bits at %u, unknown at %u\n", u, nameOf(k.rep(r.obj)).c_str(), r.elem, r.width, at[i], at[i] + wirePlanes);
+    for (size_t i = 0; i < parts.size(); ++i) {
+      std::fprintf(stderr, "vamsc digital: part %zu, cost %u:", i, parts[i].cost);
+      for (uint32_t pi : parts[i].procs) std::fprintf(stderr, " process %u of %s", pi, std::string(k.scopes[k.processes[pi].second].path).c_str());
+      for (uint32_t u : parts[i].units) std::fprintf(stderr, " %u", u);
+      std::fputc('\n', stderr);
+    }
+  }
+
   FlowKernel make(const std::string& prefix) {
     name = prefix;
     findClocks();
@@ -1489,6 +1735,7 @@ struct Flow : FlowBody {
       if (isTrial) LLVMDeleteFunction(f), out.made.pop_back();
       return f;
     };
+    if (const char* e = std::getenv("VAMSC_DIG_STATS"); e && e[0] == '4') tellLayout();
     if (split) pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64), murkyAt = more(8 * actWords(), 64);
     for (bool isTrial : {true, false}) {
       for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);
@@ -1502,13 +1749,20 @@ struct Flow : FlowBody {
         for (int v = 0; v < 2; ++v)
           if (!parts[i].shadows.empty() || !parts[i].log.empty()) parts[i].commit[v] = commitFunction(parts[i], i, v);
       undo = undoFunction();
-      step = stepFunction();
+      step = stepFunction(false);
     } else {
       other = wrapSlow(other);
     }
     LLVMValueRef tick = split ? step : tickFunction(fast, other), edges = clocks.empty() ? nullptr : edgesFunction(), wake = wakeFunction(undo);
-    out.run = runFunction("", true, wake, tick, edges);
-    out.single = clocks.empty() ? out.run : runFunction("_single", false, wake, tick, edges);
+    for (uint32_t i = numLogic; i < parts.size(); ++i) {
+      Part& p = parts[i];
+      for (uint32_t pi : p.procs) findTasks(p, pi);
+      if (p.says.empty()) continue;
+      for (int v = 0; v < 2; ++v) p.ask[v] = askFunction(p, i, v);
+    }
+    if (!out.says.empty()) out.check = checkFunction(wake, split && numLogic ? stepFunction(true) : nullptr);
+    out.run = runFunction("", true, wake, tick, edges, out.check);
+    out.single = clocks.empty() ? out.run : runFunction("_single", false, wake, tick, edges, out.check);
     out.window = windowFunction(wake, tick, edges);
     out.edges = edges;
     for (uint32_t p = 0; p < numViews(); ++p) out.views.push_back(viewFunction(p));

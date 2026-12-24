@@ -27,6 +27,7 @@ struct Rewriter {
     int state = 0;                     // 0 not looked at, 1 being looked at, 2 good, 3 not
     std::vector<uint32_t> locals;      // everything it declares
     bool outside = false;              // it reads or writes other variables
+    bool writesFirst = false;          // (automatic) every path writes its variables before it reads them: they need no x to begin with
   };
   std::map<uint32_t, Routine> routines;
   std::vector<std::vector<uint32_t>> usersOf;   // per object of a routine: the codes that name it (kNone32: something else)
@@ -144,6 +145,9 @@ struct Rewriter {
         case SOp::CallTask:
           if (!accept(in.a, in.node)) return false;
           break;
+        case SOp::SysTask:
+          if (!prints(in) || x.kind == elab::RoutineKind::Function) return false;
+          break;
         default: return false;
       }
     bool good = true;
@@ -156,7 +160,6 @@ struct Rewriter {
       if (!own && it != localOf.end()) return false;
       r.outside = r.outside || !own;
     }
-    if (x.automatic) return true;
     // Its own text as an `always` body: the arguments, then the statements.
     Code all;
     all.ins.emplace_back();
@@ -166,7 +169,11 @@ struct Rewriter {
       if (x.portDirs[i] != elab::PortDir::Output) all.ins.push_back(assign(x.ports[i], constant(LogicVec(k.objects[x.ports[i]].width, 0)), 0, 0));
     splice(all, c, {});
     all.ins.push_back(stop);
-    if (bool some = false; !inlineCalls(all, some) || !expand(all)) return false;
+    if (bool some = false; !inlineCalls(all, some) || !expand(all)) return x.automatic;
+    if (x.automatic) {
+      r.writesFirst = closed(all, kNone32);
+      return true;
+    }
     std::vector<uint32_t> results;
     if (x.result != kNone32) results.push_back(x.result);
     for (uint32_t i = 0; i < x.ports.size(); ++i)
@@ -323,6 +330,7 @@ struct Rewriter {
         case SOp::Jump: case SOp::RepeatTest: n.a = base + in.a; break;
         case SOp::JumpIfNot: n.a = base + in.a, n.b = expr(in.b); break;
         case SOp::RepeatBegin: n.b = expr(in.b); break;
+        case SOp::SysTask: n.b = copyList(in.b, expr); break;
         case SOp::Assign: case SOp::AssignNB: n.b = expr(in.b), n.a = copyLval(in.a, obj, expr); break;
         case SOp::Case: {
           n.a = expr(in.a), n.c = base + in.c;
@@ -353,7 +361,7 @@ struct Rewriter {
   void enter(Code& out, uint32_t rid, const std::vector<uint32_t>& args, Map& map, uint32_t scope, uint32_t node) {
     const elab::Routine x = k.routines[rid];
     for (uint32_t o : routines[rid].locals) map[o] = object(o, 0);
-    if (x.automatic)
+    if (x.automatic && !routines[rid].writesFirst)
       for (uint32_t o : routines[rid].locals)
         if (k.objects[o].count == 1) out.ins.push_back(assign(map[o], constant(LogicVec::filled(k.objects[o].width, Bit::X)), scope, node));
     for (uint32_t i = 0; i < x.ports.size(); ++i)
@@ -411,6 +419,7 @@ struct Rewriter {
             k.extra.insert(k.extra.end(), t.begin(), t.end());
             break;
           }
+          case SOp::SysTask: in.b = copyList(in.b, [&](uint32_t e) { return written(e, out, in.scope); }); break;
           case SOp::CallTask: {
             const elab::Routine x = k.routines[in.a];
             if (!accept(in.a, in.node)) return false;

@@ -19,6 +19,7 @@
 // Designs with force/assign, SDF annotation, $dumpports, driver access functions or a VPI
 // application (they look at drivers and threads) have no plan.
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -40,14 +41,10 @@ struct Bits {   // bits of one element (or of any: kAny) of an object
 };
 uint64_t maskOf(uint32_t w) { return w >= 64 ? ~uint64_t(0) : (uint64_t(1) << w) - 1; }
 uint64_t grain(uint32_t width) { return (uint64_t(width) + 63) / 64; }
-// The mask bits of [lo, lo + w) of a vector: all that it touches, or those it covers.
+// The mask bits that [lo, lo + w) of a vector touches.
 uint64_t touches(uint32_t width, uint64_t lo, uint32_t w) {
   const uint64_t g = grain(width), from = lo / g, to = (lo + w - 1) / g;
   return maskOf(static_cast<uint32_t>(to - from + 1)) << from;
-}
-uint64_t covers(uint32_t width, uint64_t lo, uint32_t w) {
-  const uint64_t g = grain(width), from = (lo + g - 1) / g, to = lo + w == width ? (uint64_t(width) + g - 1) / g : (lo + w) / g;
-  return to > from ? maskOf(static_cast<uint32_t>(to - from)) << from : 0;
 }
 uint64_t whole(uint32_t width) { return touches(width, 0, width); }
 bool overlap(const Bits& x, const Bits& y) { return x.obj == y.obj && (x.elem == y.elem || x.elem == kAny || y.elem == kAny) && (x.mask & y.mask); }
@@ -57,11 +54,12 @@ struct Write {
   uint32_t pc;
   bool nba;
   bool exactBits;     // a constant place: these bits are written, not some of them
-  uint64_t sure = 0;  // ... those of them that are wholly written
+  uint32_t lo = 0, w = 0;   // ... [lo, lo + w)
 };
 struct Body {
   std::vector<Write> writes;
   std::vector<std::pair<uint32_t, Bits>> reads;   // (pc, what)
+  bool says = false;                              // it has a system task (`prints`)
 };
 
 struct Planner {
@@ -229,7 +227,6 @@ struct Planner {
       for (const Bits& x : r) b.reads.emplace_back(pc, x);
     };
     if (l.index != kNone32) {
-      if (!nba) return false;   // a blocking write of a memory word: in order with every reader
       if (k.extra[l.index] != d.dims.size()) return false;
       for (uint32_t i = 0; i < k.extra[l.index]; ++i)
         if (!index(k.extra[l.index + 1 + i])) return false;
@@ -247,12 +244,12 @@ struct Planner {
       case LOp::Whole:
       case LOp::Elem:
         if (l.width != d.width) return false;
-        w.to.mask = w.sure = whole(d.width);
+        w.to.mask = whole(d.width), w.w = d.width;
         break;
       case LOp::Part: {
         int64_t lo = static_cast<int32_t>(l.a);
         if (lo < 0 || lo + l.width > d.width) return false;
-        w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.sure = covers(d.width, static_cast<uint64_t>(lo), l.width);
+        w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.lo = static_cast<uint32_t>(lo), w.w = l.width;
         break;
       }
       case LOp::Bit:
@@ -264,7 +261,7 @@ struct Planner {
         if (constant) {
           int64_t lo = !good ? -1 : l.op == LOp::Bit ? d.range.offset(v) : d.range.indexedLow(v, l.width, l.b != 0);
           if (lo < 0 || lo + l.width > d.width) return false;
-          w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.sure = covers(d.width, static_cast<uint64_t>(lo), l.width);
+          w.to.mask = touches(d.width, static_cast<uint64_t>(lo), l.width), w.lo = static_cast<uint32_t>(lo), w.w = l.width;
         } else {
           w.to.mask = whole(d.width);
           w.exactBits = false;
@@ -301,7 +298,7 @@ struct Planner {
           if (!forward(in.a) || !read(in.b, pc)) return false;
           break;
         case SOp::Jump:
-          if ((in.flags & 1) || !forward(in.a)) return false;
+          if ((in.flags & 1) || (!forward(in.a) && !backJump(c, pc))) return false;
           break;
         case SOp::Case: {
           if (!read(in.a, pc) || !forward(in.c)) return false;
@@ -310,11 +307,36 @@ struct Planner {
             if (!read(items[1 + i], pc) || k.exprs[items[1 + i]].width != k.exprs[in.a].width || !forward(items[2 + i])) return false;
           break;
         }
+        case SOp::SysTask:
+          if (!prints(in) || !readsOf(in, pc, b)) return false;
+          b.says = true;
+          break;
         case SOp::ScopeEnter:
         case SOp::ScopeLeave: break;
         default: return false;
       }
     }
+    return true;
+  }
+  // The arguments of a system task: anything that changes nothing in the design (Kernel::sayOnly evaluates them).
+  bool readsOf(const Instr& in, uint32_t pc, Body& b) {
+    auto good = [&](uint32_t id, auto&& self) -> bool {
+      const Expr& e = k.exprs[id];
+      if (e.op == EOp::Call) return false;
+      if (e.op == EOp::SysCall) {
+        const Sys s = static_cast<Sys>(e.a);
+        const bool pure = s == Sys::Signed || s == Sys::Unsigned || s == Sys::Time || s == Sys::Stime || s == Sys::Realtime || s == Sys::Rtoi || s == Sys::Itor || s == Sys::Realtobits || s == Sys::Bitstoreal || s == Sys::Clog2;
+        if ((e.a & kUserSys) || (!pure && !(s == Sys::Random && !k.extra[e.b]))) return false;
+      }
+      bool all = true;
+      Rewriter(k).children(e, [&](uint32_t c) { all = all && self(c, self); });
+      return all;
+    };
+    for (uint32_t i = 0; i < k.extra[in.b]; ++i)
+      if (!good(k.extra[in.b + 1 + i], good)) return false;
+    std::vector<uint32_t> objs;
+    for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+    for (uint32_t o : objs) b.reads.emplace_back(pc, Bits{k.rep(o), kAny, ~uint64_t(0)});
     return true;
   }
   template <class Fn>
@@ -339,8 +361,13 @@ struct Planner {
       if (p.observed[w.to.obj] && std::find(rank.begin(), rank.end(), w.to.obj) == rank.end()) rank.push_back(w.to.obj);
     if (rank.empty()) return true;
     std::vector<uint32_t> done(c.ins.size(), 0);   // the highest rank (+ 1) written on a path to here
+    size_t next = 0;
     for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
-      for (const Write& w : b.writes) {
+      if (backJump(c, pc))   // a turn of a loop, and another
+        for (const Write& w : b.writes)
+          if (w.pc >= c.ins[pc].a && w.pc < pc && p.observed[w.to.obj]) return false;
+      for (; next < b.writes.size() && b.writes[next].pc <= pc; ++next) {
+        const Write& w = b.writes[next];
         if (w.pc != pc || !p.observed[w.to.obj]) continue;
         uint32_t r = static_cast<uint32_t>(std::find(rank.begin(), rank.end(), w.to.obj) - rank.begin()) + 1;
         if (r <= done[pc]) return false;
@@ -350,30 +377,79 @@ struct Planner {
     }
     return true;
   }
-  // Nothing the body writes (or only `obj`) is read before every path to the read has written it.
+  // Nothing the body writes (or only `obj`) is read before every path to the read has written it, bit by bit and element by element.
   // `latch`: a path to the end leaves some of it unwritten. `known`: of the paths that selectors without unknown bits take.
   bool writesFirst(const Code& c, const Body& b, uint32_t obj = kNone32, bool* latch = nullptr, bool known1 = false) {
-    std::vector<uint32_t> own;
-    for (const Write& w : b.writes)
-      if (std::find(own.begin(), own.end(), w.to.obj) == own.end()) own.push_back(w.to.obj);
-    const size_t n = own.size();
-    std::vector<uint64_t> def(c.ins.size() * n, ~uint64_t(0));
-    std::fill_n(def.begin() + static_cast<ptrdiff_t>(n), n, 0);   // pc 1
-    std::vector<uint8_t> reached(c.ins.size(), 0);
-    reached[1] = 1;
-    for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
-      if (!reached[pc]) continue;
-      for (auto& [at, r] : b.reads) {
-        if (at != pc || (obj != kNone32 && r.obj != obj)) continue;
-        auto it = std::find(own.begin(), own.end(), r.obj);
-        if (it != own.end() && (r.mask & ~def[pc * n + static_cast<size_t>(it - own.begin())])) return false;
+    constexpr uint32_t kMostWords = 1u << 14;
+    struct Own {
+      uint32_t at = 0, words = 1, count = 1, width = 1;   // its first word, words of an element
+      std::vector<uint8_t> written;                       // per element: the body writes it
+    };
+    std::map<uint32_t, Own> own;
+    uint32_t words = 0;
+    for (const Write& w : b.writes) {
+      if (obj != kNone32 && w.to.obj != obj) continue;
+      auto [it, isNew] = own.try_emplace(w.to.obj);
+      Own& o = it->second;
+      if (isNew) {
+        const Object& d = k.objects[w.to.obj];
+        o.at = words, o.words = (d.width + 63) / 64, o.count = d.count, o.width = d.width;
+        o.written.assign(o.count, 0);
+        if (uint64_t(words) + uint64_t(o.words) * o.count > kMostWords) return false;
+        words += o.words * o.count;
       }
-      std::vector<uint64_t> after(def.begin() + static_cast<ptrdiff_t>(pc * n), def.begin() + static_cast<ptrdiff_t>((pc + 1) * n));
-      for (const Write& w : b.writes)
-        if (w.pc == pc && w.exactBits) after[static_cast<size_t>(std::find(own.begin(), own.end(), w.to.obj) - own.begin())] |= w.sure;
-      auto on = [&](uint32_t to) {
-        reached[to] = 1;
-        for (size_t i = 0; i < n; ++i) def[to * n + i] &= after[i];
+      if (w.to.elem == kAny) std::fill(o.written.begin(), o.written.end(), 1);
+      else o.written[w.to.elem] = 1;
+    }
+    if (own.empty()) return true;
+    using Def = std::vector<uint64_t>;                    // the bits that every path to a statement has written
+    std::map<uint32_t, Def> at;                           // of the statements that some jump goes to and that are still to come
+    at[1] = Def(words, 0);
+    auto bitsOf = [](uint32_t lo, uint32_t w, uint32_t word) {   // [lo, lo + w) within that word
+      const uint64_t from = std::max<uint64_t>(lo, uint64_t(word) * 64), to = std::min<uint64_t>(uint64_t(lo) + w, uint64_t(word) * 64 + 64);
+      return to > from ? maskOf(static_cast<uint32_t>(to - from)) << from % 64 : 0;
+    };
+    const uint32_t last = static_cast<uint32_t>(c.ins.size() - 1);
+    size_t r = 0, w = 0;                                  // both lists are in the order of the statements
+    for (uint32_t pc = 1; pc < last; ++pc) {
+      const size_t r0 = r, w0 = w;
+      while (r < b.reads.size() && b.reads[r].first == pc) ++r;
+      while (w < b.writes.size() && b.writes[w].pc == pc) ++w;
+      auto here = at.find(pc);
+      if (here == at.end()) continue;                     // never reached
+      Def def = std::move(here->second);
+      at.erase(here);
+      for (size_t i = r0; i < r; ++i) {
+        const Bits& x = b.reads[i].second;
+        auto it = own.find(x.obj);
+        if (it == own.end()) continue;
+        const Own& o = it->second;
+        const uint64_t g = grain(o.width);
+        for (uint32_t e = x.elem == kAny ? 0 : x.elem; e < (x.elem == kAny ? o.count : x.elem + 1); ++e) {
+          if (!o.written[e]) {                            // it only reads that one
+            if (obj != kNone32) return false;
+            continue;
+          }
+          for (uint32_t n = 0; n < o.words; ++n) {
+            uint64_t need = g == 1 ? x.mask & maskOf(o.width) : 0;
+            if (g > 1)
+              for (uint64_t m = x.mask; m; m &= m - 1) {
+                const uint64_t from = static_cast<uint64_t>(std::countr_zero(m)) * g;
+                if (from < o.width) need |= bitsOf(static_cast<uint32_t>(from), static_cast<uint32_t>(std::min<uint64_t>(g, o.width - from)), n);
+              }
+            if (need & ~def[o.at + e * o.words + n]) return false;
+          }
+        }
+      }
+      for (size_t i = w0; i < w; ++i) {
+        const Write& x = b.writes[i];
+        if (auto it = own.find(x.to.obj); it != own.end() && x.exactBits)
+          for (uint32_t n = 0; n < it->second.words; ++n) def[it->second.at + x.to.elem * it->second.words + n] |= bitsOf(x.lo, x.w, n);
+      }
+      size_t left = 0;
+      std::vector<uint32_t> to;
+      auto on = [&](uint32_t t) {
+        if (t > pc) to.push_back(t);                      // (back to the test of a loop: more is written there than the first time)
       };
       if (known1 && c.ins[pc].op == SOp::Case && namesAll(c, c.ins[pc])) {
         const std::vector<uint32_t>& t = c.caseTables[c.ins[pc].b];
@@ -381,10 +457,22 @@ struct Planner {
       } else {
         successors(c, pc, on);
       }
+      std::sort(to.begin(), to.end());
+      to.erase(std::unique(to.begin(), to.end()), to.end());
+      for (uint32_t t : to) {
+        ++left;
+        if (auto [it, isNew] = at.try_emplace(t); !isNew) {
+          for (size_t i = 0; i < words; ++i) it->second[i] &= def[i];
+        } else {
+          it->second = left == to.size() ? std::move(def) : def;
+        }
+      }
     }
     if (latch)
-      for (size_t i = 0; i < n; ++i)
-        if (obj == kNone32 || own[i] == obj) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
+      if (auto it = at.find(last); it != at.end())
+        for (auto& [id, o] : own)
+          for (uint32_t e = 0; e < o.count; ++e)
+            for (uint32_t n = 0; n < o.words && o.written[e]; ++n) *latch = *latch || (bitsOf(0, o.width, n) & ~it->second[o.at + e * o.words + n]);
     return true;
   }
   // The items of a `case` are constants, and every value of the selector is among them.
@@ -667,7 +755,7 @@ struct Planner {
     k.watchers.resize(nObj);
     lowerGates();
     known.assign(k.exprs.size(), -1);
-    // Assignments: every driver of an element they drive is one of them, no bit twice.
+    // Assignments: every driver of a net they drive is one of them (the kernels take an array as a whole), no bit twice.
     p.swept.assign(k.assigns.size(), 0);
     assignReads.resize(k.assigns.size()), assignWrites.resize(k.assigns.size());
     std::vector<uint32_t> ownerOf(k.drivers.size(), kNone32);
@@ -696,8 +784,9 @@ struct Planner {
             b += n, left -= n;
           }
         }
+        if (std::ranges::all_of(elems, [](const auto& e) { return e.second.second; })) continue;
         for (uint32_t d : ds)
-          if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]] && !elems[k.drivers[d].elem].second) p.swept[ownerOf[d]] = 0, again = true;
+          if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]]) p.swept[ownerOf[d]] = 0, again = true;
       }
     }
     for (uint32_t i = 0; i < k.assigns.size(); ++i) {
@@ -755,6 +844,7 @@ struct Planner {
         if (!fits) why[i] = "it reads what it writes later";
         for (const Write& w : bodies[i].writes)
           if (w.nba) fits = false, why[i] = "logic that writes with <=";
+        if (bodies[i].says) fits = false, why[i] = "logic that prints";   // as often as it is evaluated
         for (auto& [pc, r] : bodies[i].reads) {   // the list names everything it reads
           bool named = false;
           for (auto& [o, e] : sense[i]) named = named || o == r.obj;
@@ -764,6 +854,7 @@ struct Planner {
         if (fits) p.mode[i] = Plan::Mode::Sweep;
       }
     }
+    if (k.closed) never(sense);
     // What the remaining threads, tasks and functions wait for, write and read.
     std::vector<uint8_t> threadWrites(nObj, 0);
     std::vector<uint32_t> written;
@@ -801,6 +892,13 @@ struct Planner {
     for (uint32_t c = 0; c < k.codes.size(); ++c) markReads(k.codes[c], threadReads, isProcCode[c]);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) markReads(k.codes[k.processes[i].first], threadReads, false);
+      else if (bodies[i].says)   // $strobe reads them at the end of the time step
+        for (const Instr& in : k.codes[k.processes[i].first].ins)
+          if (in.op == SOp::SysTask && ((in.a >= static_cast<uint32_t>(Sys::Strobe) && in.a <= static_cast<uint32_t>(Sys::Strobeh)) || (in.a >= static_cast<uint32_t>(Sys::Fstrobe) && in.a <= static_cast<uint32_t>(Sys::Fstrobeh)))) {
+            std::vector<uint32_t> objs;
+            for (uint32_t j = 0; j < k.extra[in.b]; ++j) k.collectReads(k.extra[in.b + 1 + j], objs);
+            for (uint32_t o : objs) threadReads[k.rep(o)] = 1;
+          }
 
     for (bool again = true; again;) {
       again = false;
@@ -871,6 +969,7 @@ struct Planner {
             if (p.mode[who] == Plan::Mode::Exact) return false;
           return true;
         };
+        for (const Write& w : b.writes) if (p.observed[w.to.obj] == 1 && b.says) ok = false;   // it would come before the others that print
         for (const Write& w : b.writes) {
           bool shared = false, alone = true;
           for (auto& [who, bits] : writers[w.to.obj]) shared = shared || (who != i && overlap(bits, w.to));
@@ -896,6 +995,79 @@ struct Planner {
     groups(sense);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) clocks(k.processes[i].first);
+  }
+
+  // An `always` whose event control names only what nothing writes after time 0 has settled: the inputs of a module that
+  // nobody connects, or that are tied to constants. Processes start after that, so it never runs.
+  void never(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+    std::vector<uint8_t> moves(k.objects.size(), 0);
+    auto move = [&](uint32_t o) { return o != kNone32 && !std::exchange(moves[k.rep(o)], 1); };
+    auto target = [&](uint32_t lval, auto&& self) -> bool {
+      const LVal& l = k.lvals[lval];
+      if (l.op != LOp::Concat) return move(l.obj);
+      bool some = false;
+      for (uint32_t i = 0; i < k.extra[l.a]; ++i) some = self(k.extra[l.a + 1 + i], self) || some;
+      return some;
+    };
+    std::vector<uint32_t> objs;
+    auto given = [&](uint32_t list) {   // to a system task or function: it may write them
+      objs.clear();
+      for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
+      bool some = false;
+      for (uint32_t o : objs) some = move(o) || some;
+      return some;
+    };
+    auto writes = [&](const Code& c) {
+      bool some = false;
+      for (const Instr& in : c.ins) {
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) some = target(in.a, target) || some;
+        if (in.op == SOp::CallTask)
+          for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i) some = target(k.extra[at + 2 + 2 * i], target) || some;
+        if (in.op == SOp::SysTask) some = given(in.b) || some;
+      }
+      return some;
+    };
+    for (const Expr& e : k.exprs)
+      if (e.op == EOp::SysCall && static_cast<Sys>(e.a) != Sys::Signed && static_cast<Sys>(e.a) != Sys::Unsigned) given(e.b);
+    std::set<uint32_t> routines;
+    for (const elab::Routine& r : k.routines) routines.insert(r.scope);
+    for (uint32_t o = 0; o < moves.size() && !routines.empty(); ++o)   // what a routine declares: its calls write the arguments
+      for (uint32_t s = k.objects[o].scope; s != kNone32 && !moves[k.rep(o)]; s = k.scopes[s].parent)
+        if (routines.contains(s)) move(o);
+    std::vector<uint8_t> quiet(p.mode.size(), 0), isProcCode(k.codes.size(), 0);
+    for (uint32_t i = 0; i < p.mode.size(); ++i) {
+      isProcCode[k.processes[i].first] = 1;
+      quiet[i] = p.mode[i] != Plan::Mode::Thread && !sense[i].empty();
+      if (!quiet[i]) writes(k.codes[k.processes[i].first]);
+    }
+    for (uint32_t c = 0; c < k.codes.size(); ++c)
+      if (!isProcCode[c]) writes(k.codes[c]);
+    std::vector<uint8_t> mine(k.drivers.size(), 0), settled(k.assigns.size(), 0);
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      if (settled[i] = p.swept[i]; settled[i])
+        for (uint32_t d : k.assigns[i].drivers) mine[d] = 1;
+    for (uint32_t d = 0; d < k.drivers.size(); ++d)
+      if (!mine[d]) move(k.drivers[d].obj);
+    for (uint32_t o = 0; o < moves.size() && o < k.objSwitches.size(); ++o)
+      if (!k.objSwitches[o].empty()) move(o);
+    for (bool again = true; again;) {
+      again = false;
+      for (uint32_t i = 0; i < k.assigns.size(); ++i) {
+        if (!settled[i]) continue;
+        objs.clear();
+        k.collectReads(k.assigns[i].expr, objs);
+        if (std::none_of(objs.begin(), objs.end(), [&](uint32_t o) { return moves[k.rep(o)] != 0; })) continue;
+        settled[i] = 0, again = true;
+        for (uint32_t d : k.assigns[i].drivers) move(k.drivers[d].obj);
+      }
+      for (uint32_t i = 0; i < p.mode.size(); ++i) {
+        if (!quiet[i] || std::none_of(sense[i].begin(), sense[i].end(), [&](const auto& s) { return moves[s.first] != 0; })) continue;
+        quiet[i] = 0, again = true;
+        writes(k.codes[k.processes[i].first]);
+      }
+    }
+    for (uint32_t i = 0; i < p.mode.size() && i < p.made; ++i)
+      if (quiet[i]) p.mode[i] = Plan::Mode::Never, bodies[i] = Body();
   }
 
   // The loops of a thread that only drive a clock (Plan::Clock).
@@ -981,7 +1153,7 @@ struct Planner {
       scan(one);
     }
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      if (p.mode[i] == Plan::Mode::Sweep) continue;
+      if (p.mode[i] == Plan::Mode::Sweep || p.mode[i] == Plan::Mode::Never) continue;
       for (auto& [o, e] : sense[i])
         if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Group && !p.observed[o])) p.observed[o] = p.mode[i] == Plan::Mode::Exact ? 1 : 2;
       if (p.mode[i] == Plan::Mode::Group) continue;
@@ -1003,7 +1175,7 @@ struct Planner {
           for (const Write& w : bodies[pi].writes) clocked[w.to.obj] |= 1;
       for (uint32_t c = 0; c < k.codes.size(); ++c) {
         bool own = false;
-        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || (p.mode[pi] == Plan::Mode::Group && k.processes[pi].first == c);
+        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || ((p.mode[pi] == Plan::Mode::Group || p.mode[pi] == Plan::Mode::Never) && k.processes[pi].first == c);
         if (own) continue;
         bool waits = false, thread = false;
         for (const Instr& in : k.codes[c].ins)
@@ -1068,7 +1240,30 @@ struct Planner {
       for (auto& [o, e] : sense[i]) {
         bool own = false;
         for (const Bits& w : n.out) own = own || w.obj == o;
-        if (!own) n.in.push_back(Bits{o, kAny, ~uint64_t(0)});
+        if (own) continue;
+        if (i < p.made) {   // (its first run comes with any change of the array)
+          n.in.push_back(Bits{o, kAny, ~uint64_t(0)});
+          continue;
+        }
+        // Of an array the elements it reads, if the text tells: what is made of one may make another.
+        std::set<uint32_t> elems;
+        for (auto& [pc, r] : bodies[i].reads)
+          if (r.obj == o) elems.insert(k.objects[o].count == 1 ? kAny : r.elem);
+        for (const Instr& in : k.codes[k.processes[i].first].ins) {   // (not by the turns of a loop)
+          auto known1 = [&](uint32_t obj, uint32_t at) {
+            if (obj == o && at == kNone32) elems.insert(kAny);
+          };
+          if (in.op == SOp::Assign || in.op == SOp::JumpIfNot) eachRead(k, in.b, known1, [](const Expr&) {});
+          if (in.op == SOp::Case) eachRead(k, in.a, known1, [](const Expr&) {});
+        }
+        if (elems.empty() || elems.contains(kAny)) elems = {kAny};
+        for (uint32_t at : elems) n.in.push_back(Bits{o, at, ~uint64_t(0)});
+      }
+      for (auto& [pc, r] : bodies[i].reads) {   // elements that others write, of an array that it writes, too
+        if (r.elem == kAny || k.objects[r.obj].count == 1) continue;
+        bool array = false, own = false;
+        for (const Bits& w : n.out) array = array || w.obj == r.obj, own = own || (w.obj == r.obj && (w.elem == r.elem || w.elem == kAny));
+        if (array && !own) n.in.push_back(Bits{r.obj, r.elem, ~uint64_t(0)});
       }
       nodes.push_back(std::move(n));
     }
@@ -1097,6 +1292,9 @@ struct Planner {
         auto it = std::lower_bound(w.begin(), w.end(), r.elem == kAny ? 0 : r.elem, [](const auto& x, uint32_t e) { return x.first.elem < e; });
         for (; it != w.end() && (r.elem == kAny || it->first.elem == r.elem); ++it)
           if (overlap(it->first, r) && it->second != i) edge(it->second, i);
+        if (r.elem != kAny)   // ... and who writes at a variable index: they come last
+          for (size_t j = w.size(); j-- > 0 && w[j].first.elem == kAny;)
+            if (w[j].second != i) edge(w[j].second, i);
       }
     const uint32_t total = static_cast<uint32_t>(next.size());
     std::vector<uint32_t> level(total, 0), ready;
@@ -1134,6 +1332,19 @@ struct Planner {
     for (uint32_t i = 0; i < n; ++i)
       for (const Bits& w : nodes[i].out)
         if (p.observed[w.obj] == 1) leads(i);   // (clocks alone: they take their edges from settled logic)
+    // An array of which some element is no function of the logic, but keeps its value: evaluated by events, all of it.
+    for (uint32_t o = 0; o < nObj; ++o) {
+      if (k.objects[o].count == 1 || writers[o].empty()) continue;
+      uint32_t covered = 0, was = kNone32;
+      bool any = false, proc = false;
+      for (auto& [bits, i] : writers[o]) {
+        any = any || bits.elem == kAny, proc = proc || nodes[i].unit.proc;
+        if (bits.elem != kAny && bits.elem != was) ++covered, was = bits.elem;
+      }
+      if (!proc || any || covered == k.objects[o].count) continue;
+      for (auto& [bits, i] : writers[o])
+        if (nodes[i].unit.proc) latches[nodes[i].unit.id] = 1;
+    }
     p.holds.assign(p.mode.size(), 0);
     for (uint32_t i = 0; i < n; ++i)
       if (nodes[i].unit.proc && latches[nodes[i].unit.id] == 2 && registersAlone(i, nodes, writers)) p.holds[nodes[i].unit.id] = 1;
@@ -1239,6 +1450,7 @@ struct Planner {
     std::vector<std::unordered_map<std::string, uint32_t>> shapes;
     std::vector<const std::vector<std::pair<uint32_t, uint8_t>>*> lists;
     std::map<std::vector<std::pair<uint32_t, uint8_t>>, std::vector<uint32_t>> alone;
+    std::vector<std::vector<uint32_t>> say;                    // group -> the processes that print: after the others, as they stand in the text
     for (uint32_t i = 0; i < p.mode.size(); ++i) {
       if (p.mode[i] == Plan::Mode::Exact) p.placeOf[i] = static_cast<uint32_t>(p.exact.size()), p.exact.push_back(i);
       if (p.mode[i] != Plan::Mode::Group) continue;
@@ -1248,6 +1460,11 @@ struct Planner {
       for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj] == 1;
       if (observed) {
         alone[it->first].push_back(i);
+        continue;
+      }
+      if (bodies[i].says) {
+        say.resize(members.size());
+        say[it->second].push_back(i);
         continue;
       }
       Canon c(k, false);
@@ -1268,6 +1485,8 @@ struct Planner {
       std::vector<std::vector<uint32_t>> batches;
       for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
       batches.insert(batches.end(), members[g].begin(), members[g].end());
+      if (g < say.size())
+        for (uint32_t m : say[g]) batches.push_back({m});
       size_t lone = alone[*lists[g]].size();
       for (const std::vector<uint32_t>& ms : batches) {
         gr.batches.push_back(Plan::Batch{static_cast<uint32_t>(p.members.size()), static_cast<uint32_t>(ms.size()), false, lone != 0});
@@ -1290,6 +1509,12 @@ struct Planner {
 };
 
 }  // namespace
+
+bool prints(const Instr& in) {
+  if (in.op != SOp::SysTask || (in.a & kUserSys)) return false;
+  const Sys s = static_cast<Sys>(in.a);
+  return (s >= Sys::Display && s <= Sys::Strobeh) || (s >= Sys::Fclose && s <= Sys::Fstrobeh) || s == Sys::Finish || s == Sys::Stop || s == Sys::Printtimescale || s == Sys::Timeformat;
+}
 
 void Kernel::buildPlan() {
   Planner(*this).build();

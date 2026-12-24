@@ -42,7 +42,9 @@ Kernel::CycleRun::Cell Kernel::cellPlace(uint32_t obj, uint32_t elem) const {
     row = 0;
   } else if (f->depth == 1 && objects[obj].count > 1) {   // an array is one field of `depth` words, or a field per element, which lie together
     const uint32_t slot = staticSlot_[obj] + elem;
-    while (f->kind != vd_field::Reg || f->slots[p.lane] != slot) ++f;
+    const vd_field* end = c.fields + c.numFields;
+    while (f != end && (f->kind != vd_field::Reg || f->slots[p.lane] != slot)) ++f;
+    if (f == end) return r;   // no process writes it, or reads it: it has no place, and vals is right
     row = 0;
   }
   const uint32_t shift = r.shift;
@@ -191,6 +193,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (cycle.derived[obj] == 1 || out) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
+    if (!c.at) return;
     LogicVec& cell = vals[slot];
     if (!cell.isInline()) {   // whole words
       std::memcpy(cell.a(), c.at, 8 * size_t(cell.words()));
@@ -208,18 +211,25 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   const uint32_t savedScope = curScope;
   if (cycle.knot[obj] == kNone32) tieKnots(obj);
   const uint32_t knot = cycle.knot[obj];
-  const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[obj].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
+  const bool alone = aloneIn(knot, obj);
   if (!alone)
     for (const uint32_t *o = cycle.nets.begin(knot), *e = cycle.nets.end(knot); o != e; ++o)
       for (uint32_t i = 0; i < objects[*o].count; ++i) cycle.touched[staticSlot_[*o] + i] = cycle.epoch;
   if (alone)
     for (const uint32_t *u = cycle.cellUnits.begin(slot), *e = cycle.cellUnits.end(slot); u != e; ++u) touchUnit(*u, obj, elem);
   else
-    for (const uint32_t *u = cycle.units.begin(knot), *e = cycle.units.end(knot); u != e; ++u) touchUnit(*u, kNone32, 0);
+    for (size_t i = cycle.units.start[knot], e = cycle.units.start[knot + 1]; i < e; ++i) touchUnit(cycle.units.list[i], kNone32, 0);   // (which may tie more knots: the list moves)
   curFrames = savedFrames, curScope = savedScope;
   if (!outer) return;
   for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
   cycle.touching = false;
+}
+
+// Whether a cell of net `obj` can be evaluated by itself: no other net hangs together with it, and of an array the units that drive
+// it are assignments (an `always` block writes all its elements at once).
+bool Kernel::aloneIn(uint32_t knot, uint32_t obj) const {
+  const uint32_t *u = cycle.units.begin(knot), *e = cycle.units.end(knot);
+  return cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[obj].count == 1 || (e - u > 1 && std::none_of(u, e, [&](uint32_t i) { return plan.units[i].proc; })));
 }
 
 void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
@@ -351,6 +361,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
         steps.push_back(s);
       }
       const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(o, at);
+      if (!c.at) return;
       s.kind = Step::Load;
       s.from = c.at;
       s.plane = c.unknown;
@@ -361,15 +372,15 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     }
     if (cycle.knot[o] == kNone32) tieKnots(o);
     const uint32_t knot = cycle.knot[o];
-    const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[o].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
+    const bool alone = aloneIn(knot, o);
     if (!alone)
       for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n)
         for (uint32_t i = 0; i < objects[*n].count; ++i) seen.insert(staticSlot_[*n] + i);
     const Rows<uint32_t>& from = alone ? cycle.cellUnits : cycle.units;
     const uint32_t row = alone ? slot : knot;
     auto cell = [&](uint32_t obj2, uint32_t at2) { self(self, obj2, at2); };
-    for (const uint32_t *u = from.begin(row), *e = from.end(row); u != e && good; ++u) {
-      const Plan::Unit& un = plan.units[*u];
+    for (size_t i = from.start[row], e = from.start[row + 1]; i < e && good; ++i) {   // (what it reads may tie more knots: the list moves)
+      const Plan::Unit& un = plan.units[from.list[i]];
       if (un.proc) {
         const uint32_t code = processes[un.id].first;
         good = program && code < program->numCodes && program->codes[code];
@@ -482,6 +493,7 @@ void Kernel::runRecipe(uint32_t number) {
 
 // The running thread is about to write something the logic reads.
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
+  if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || (plan.objFan.begin(obj) == plan.objFan.end(obj) && plan.cellBase[obj] == kNone32)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
   for (const CycleRun::Before& b : cycle.before)
@@ -514,14 +526,11 @@ void Kernel::runDirect() {
       if (g == kNone32) continue;
     }
     cycleGroup(g, true);
-    if (!cycle.hide)
-      for (const Plan::Batch& b : plan.groups[g].batches)
-        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-          if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+    if (!cycle.hide || !cycle.says.empty()) runMembers(g);
     planRun.queued[g] = 0;
     planRun.serial[g] = ++waiterSerial;
   }
-  if (cycle.queued) cycleEvent();
+  if (cycle.queued && !finished) cycleEvent();
 }
 
 // ---- the quiet stretch ----
@@ -590,7 +599,7 @@ bool Kernel::quickCycle(uint32_t group) {
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)
-    if ((program->components[i].groups & fired) && !cycleAllowed(i, fired)) return false;
+    if ((program->components[i].groups & fired) && (cycleAllowed(i, fired) != 1 || c.comps[i].asksLate)) return false;
   for (uint32_t i = 0; i < n; ++i) {
     if (!(program->components[i].groups & fired)) continue;
     runCycles(i, 1, fired);
@@ -613,6 +622,8 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   CycleRun& c = cycle;
   vd_loop& l = loop_;
   bool good = !finished && !c.queued && objOverrides.empty() && !c.blind;
+  if (planRun.unran)   // a write there does not say so (Kernel::mark)
+    for (uint32_t i = 0; i < count; ++i) good = good && !c.wakesBy[objs[i]];
   l.pending = l.unsettled = l.netFirst = 0;
   bool sweep = false;
   for (uint32_t g : direct_) {

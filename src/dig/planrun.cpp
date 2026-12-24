@@ -3,6 +3,7 @@
 // same effect, once every process has started (time 0 starts them one at a time, in source order).
 #include <algorithm>
 #include <bit>
+#include <cstring>
 
 #include "vams/dig/kernel.h"
 
@@ -61,7 +62,11 @@ void Kernel::requestSweep() {
 void Kernel::mark(uint32_t unit) {
   uint64_t bit = uint64_t(1) << (unit & 63);
   if (!(planRun.armed[unit >> 6] & bit)) return;
-  if (cycle.hide && unit >= plan.queuedUnits) return requestSweep();   // evaluated when somebody looks (Kernel::touch)
+  if (cycle.hide && unit >= plan.queuedUnits) {
+    if (!planRun.unran || !cycle.wakes[unit]) return requestSweep();   // evaluated when somebody looks (Kernel::touch)
+    for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+      if (cycle.comps[i].in) leaveCycles(i);   // an `always` block that has never run is about to: in the sweep
+  }
   if (unit >= plan.queuedUnits) {
     planRun.dirty[unit >> 6] |= bit;
     hot.sweepDirty = 1;
@@ -163,7 +168,7 @@ void Kernel::runBody(uint32_t code, bool interpret, uint32_t pc) {
 void Kernel::evalUnit(uint32_t unit) {
   const Plan::Unit& u = plan.units[unit];
   if (u.proc) {
-    if (!planRun.ran[unit]) planRun.ran[unit] = 1, --planRun.unran;
+    if (!planRun.ran[unit]) firstRun(unit);
     runBody(processes[u.id].first);
     return;
   }
@@ -251,6 +256,64 @@ void Kernel::runSweep() {
   r.inSweep = false;
 }
 
+// The processes of a group that has been woken, but for those that a component runs; of these only what they print.
+void Kernel::runMembers(uint32_t group) {
+  // The components' writes wake somebody only through logic: their place is after those of the processes that wake somebody at once.
+  if (!program || !program->numLeads) queueCycle();
+  for (const Plan::Batch& b : plan.groups[group].batches) {
+    if (!b.alone) queueCycle();
+    for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
+      if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+      else if (!cycle.says.empty() && cycle.says[m] != cycle.says[m + 1]) say(m);
+  }
+  queueCycle();
+}
+
+// The system tasks that the next cycle of a component comes to in this process.
+void Kernel::say(uint32_t member) {
+  for (uint32_t i = cycle.says[member]; i < cycle.says[member + 1] && !finished; ++i) {
+    const vd_say& s = program->says[i];
+    const uint8_t* tile = cycle.state + cycle.comps[s.comp].at;
+    if (!tile[s.on]) continue;
+    if (s.pc == kNone32) return sayOnly(member);
+    given_.clear();
+    for (uint32_t j = 0; j < s.numArgs; ++j) {
+      const uint32_t* a = s.args + 4 * size_t(j);
+      const size_t bytes = a[3] <= 8 ? 1 : a[3] <= 16 ? 2 : a[3] <= 32 ? 4 : 8 * ((size_t(a[3]) + 63) / 64);
+      LogicVec v(a[3]);
+      std::memcpy(v.a(), tile + a[1], bytes);
+      std::memcpy(v.b(), tile + a[2], bytes);
+      given_.emplace_back(a[0], std::move(v));
+    }
+    execSysTask(codes[processes[plan.members[member]].first].ins[s.pc], nullptr);
+    given_.clear();
+  }
+}
+
+// A process that a component runs comes to system tasks in this cycle, which is still to be done: they are, with the values that
+// its statements before them give its variables. What it writes with `<=` is the component's, and the variables get back what they had.
+void Kernel::sayOnly(uint32_t member) {
+  CycleRun& c = cycle;
+  if (!c.hide) settleForReaders();
+  Thread& th = *planRun.thread;
+  const uint32_t savedThread = curThread, savedScope = curScope;
+  th.code = processes[plan.members[member]].first;
+  th.pc = 1;
+  th.tid = kNone32;
+  th.state = ThreadState::Ready;
+  curFrames = &th.frames;
+  c.dry = true;
+  while (th.pc != 0 && !finished) {
+    if (codes[th.code].ins[th.pc].op == SOp::AssignNB) ++th.pc;
+    else if (!step(th, kNone32)) break;
+  }
+  c.dry = false;
+  for (size_t i = c.dryWrites.size(); i-- > 0;) vals[c.dryWrites[i].slot] = std::move(c.dryWrites[i].value);
+  c.dryWrites.clear();
+  th.scopes.clear();
+  curFrames = nullptr, curThread = savedThread, curScope = savedScope;
+}
+
 void Kernel::planEvent(const Event& ev) {
   PlanRun& r = planRun;
   switch (ev.kind) {
@@ -272,17 +335,14 @@ void Kernel::planEvent(const Event& ev) {
       evalUnit(ev.a);
       return;
     case Event::RunGroup: {
-      const Plan::Group& g = plan.groups[ev.a];
       cycleGroup(ev.a);   // the components take most of the processes
-      for (const Plan::Batch& b : g.batches)
-        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-          if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+      runMembers(ev.a);
       r.queued[ev.a] = 0;
       r.serial[ev.a] = ++waiterSerial;
       return;
     }
     case Event::Cycle:
-      cycleEvent();
+      if (!finished) cycleEvent();
       return;
     case Event::RunMember:
       runBody(processes[plan.members[ev.a]].first);

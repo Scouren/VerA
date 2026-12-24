@@ -104,7 +104,7 @@ struct Plan {
   std::vector<Clock> clocks;
 
   std::vector<uint32_t> placeOf;     // per process: its index in `members`, `units` or `exact` ...
-  enum class Mode : uint8_t { Thread, Group, Sweep, Exact };
+  enum class Mode : uint8_t { Thread, Group, Sweep, Exact, Never /* nothing it waits for ever changes: it does not run, and what it would write stays as it is */ };
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
@@ -118,12 +118,17 @@ struct Plan {
 
 struct Kernel;
 struct Code;
-// The body with its loops of constant length written out: forward jumps only. False: it has
-// a loop whose length the text does not give (or too long a one). A body without loops is
-// copied. (unroll.cpp)
+struct Instr;
+// A system task that only prints, or ends the run ($display, $strobe, $fwrite, $finish, ...): it may stand in a clocked process
+// of a group. A kernel (src/backend) tells when a process comes to one; Kernel::sayOnly then runs the statements on the way there.
+bool prints(const Instr& in);
+// The body with its loops of constant length written out: its jumps go forward, but for the end of a loop whose length the text
+// does not give, or which would be too long (`backJump`): that one goes to the loop's test. False: a loop of another form
+// (`repeat` with a count that varies). A body without loops is copied. (unroll.cpp)
 // `edit`: with the values of the loop variables in place of them (src/dig/rewrite.h).
 struct Rewriter;
 bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit = nullptr);
+bool backJump(const Code& flat, uint32_t pc);
 
 // The selector of a `case` before it was widened to its items (`case (a) 0: ...`).
 uint32_t selector(const Kernel& k, uint32_t expr);

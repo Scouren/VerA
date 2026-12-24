@@ -178,10 +178,15 @@ class Design:
             some = [f"{w}'d{v}" if r.random() < 0.97 else f"{w}'d{r.randrange(1 << w)}" for v in range(1 << w)] if r.random() < 0.5 else [str(v) for v in range(1 << w)]
             r.shuffle(some)
             of = " + ".join(x for x, _ in (r.sample(regs, min(2, len(regs))) if r.random() < 0.7 else [r.choice(sc)]))
-            arms = " ".join(f"{v}: tb{i} = {ow}'h{r.getrandbits(ow):x};" for v in some)
-            rest = f" default: tb{i} = {ow}'h{r.getrandbits(ow):x};" if r.random() < 0.3 else ""
-            t.append(f"  reg [{ow - 1}:0] tb{i}; wire [{w - 1}:0] ts{i}; assign ts{i} = {of}; always @* case (ts{i}) {arms}{rest} endcase")
-            sc = sc + [(f"tb{i}", ow)]
+            # Some have a second output, set in every arm or in some of them (then set before, too).
+            two = r.choice([0, 0, 1, 2])
+            u = lambda: f"tc{i} = {ow}'h{r.getrandbits(ow):x};"
+            one = lambda: f"tb{i} = {ow}'h{r.getrandbits(ow):x};"
+            arm = lambda: one() if not two or (two == 2 and r.random() < 0.6) else f"begin {one()} {u()} end" if r.random() < 0.5 else f"begin {u()} {one()} end"
+            arms = " ".join(f"{v}: {arm()}" for v in some)
+            rest = f" default: {arm()}" if r.random() < 0.3 else ""
+            t.append(f"  reg [{ow - 1}:0] tb{i}{f', tc{i}' if two else ''}; wire [{w - 1}:0] ts{i}; assign ts{i} = {of}; always @* {f'begin {u()} ' if two == 2 else ''}case (ts{i}) {arms}{rest} endcase{' end' if two == 2 else ''}")
+            sc = sc + [(f"tb{i}", ow)] + ([(f"tc{i}", ow)] if two else [])
         for n, w in combs:
             t.append(f"  integer k{n}, m{n};")   # (its own: `@*` waits for them)
             t.append(f"  always @* begin {n} = {self.expr(sc, w, 2)}; {self.body(sc + [(n, w)], [(n, w)], 2, [f'k{n}', f'm{n}']) if r.random() < 0.6 else ''} end")

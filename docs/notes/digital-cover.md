@@ -1,0 +1,57 @@
+# Verilog nobody tuned for, in the kernels
+
+The component kernels (`digital-dod.md`) were made with a few designs in mind. This is what kept others on the event queue,
+and what was done about each cause. The designs are `tools/digital_untuned.py`; `tools/digital_race.py --set untuned|tests`
+runs them, and 40 of Verilator's own tests read in place, against Verilator built with g++ and with clang (the better one
+counts), and says for each the ratio, how often a kernel was entered, and whether the outputs agree. Never entered, or
+different, is a failure.
+
+## A process that has not run yet
+
+`Plan::Mode::Never`: when the design is closed (`Kernel::closed`: no VPI, no libraries), a process whose events cannot come
+(a module nobody connects, a clock tied to a constant) is out of the schedule. Others that have not run may run later: the kernels
+are entered beside them, and left before their first run (`Kernel::mayEnter`, `CycleRun::wakes`).
+
+## System tasks
+
+A clocked process with a system task stays in the groups, as a batch of its own after the others in source order. The kernel
+runs its registers; a check before the cycle says whether the cycle comes to a system task (`check` returns 2). Then
+
+* a flow says itself which ones it comes to, with the values of the arguments (`vd_say`), and `Kernel::say` prints them in
+  the order in which `--run` does;
+* lanes leave the kernels for that cycle.
+
+`$finish`, `$stop` and file output take the same way. Logic that prints runs by events, as often as it is evaluated.
+
+## `=` in clocked processes, loops, case tables
+
+* Elements and bits written with `=` count one by one (`writesFirst`): an array that a process writes before it reads is its own
+  variable (`Class::Local`, up to 64 words), a larger one a memory whose reads see the writes before them.
+* A loop is written out if the body then has at most 4,096 statements; longer ones, and those of open length, are kept as loops in a flow (`backJump`). A
+  body without loops has no limit: a ROM of 4,096 words is a table.
+* A `case` over constants with constant results is a load from a table, sparse ones and `casez` too (`FlowBody::tableOf`).
+
+## Logic that several parts read
+
+`Flow::findShared`: a unit of logic is evaluated once and kept in the state when that costs less than evaluating it in each
+part that reads it: `cost * (readers - 1) > 8 + 4 * values + readers`. Blocks of `always`, reads at a variable index and
+FIFO outputs count too. The unknown bit lies beside the value, so the fast version goes on until somebody reads it.
+
+## Net arrays and knots
+
+* An array of nets is swept as a whole or not at all: the kernels class variables, not elements.
+* What the plan makes of an assignment with a function depends on the elements of an array that it reads, if all indices are
+  constants; before, a value for one element of an array made of another was a loop through the array. An `always` block of the
+  source depends on all of the array: its first run comes with any change.
+* `Kernel::touch` evaluates nets that hang together in the order of the sweep; reading one may add to the lists it walks.
+
+## Tests
+
+`tools/digital_fuzz.py --kind habits` (system tasks, unused modules, `=` to arrays, open loops) and `--kind buses` (nets
+that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_in_kernel,own_arrays,case_tables,net_arrays}.v`.
+
+## What is still on the event queue
+
+* Tri-state nets and latches, and what reads them.
+* `**`, `<= #1`, logic that prints, a register that leads to a variable somebody waits for when it is assigned several times a cycle.
+* The form (lanes, one piece, parts) is chosen by size: wrong for `rv32:2`, `rv32:4`, `wallace`, `fir:64:4`.

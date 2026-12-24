@@ -447,7 +447,7 @@ struct Fuse {
     });
     LLVMValueRef p = Or(get(x.i32, e.pending), i32(1u << k));
     for (const CycleComponent& c : g.cycles->comps)
-      if (c.check && (c.groups >> k & 1)) unless(nz(comp(c, c.check, {c64(c.tiles), c64(1), And(p, i32(c.groups))})), item);
+      if (c.check && (c.groups >> k & 1)) unless(eq(comp(c, c.check, {c64(c.tiles), c64(1), c.step ? i32(1u << k) : And(p, i32(c.groups))}), c64(1)), item);
     set(e.pending, p);
     when(eq(get(x.i32, cycleQueued), i32(0)), [&] { set(cycleQueued, i32(1)), pushNba(kCycle, Val{}); });
     for (Task& t : tasks)   // those that no component has, one after the other
@@ -605,6 +605,9 @@ struct Fuse {
     LLVMValueRef h = get(x.i32, head);
     LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntULT, h, get(x.i32, tail), ""), take, dry);
     to(take);
+    LLVMBasicBlockRef many = block("many");   // processes that wake one another without a delay: the kernel counts on, and says so
+    set(e.steps, add(get(x.i64, e.steps), c64(1)));
+    unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i64, e.steps), c64(kMostSteps), ""), many);
     LLVMValueRef p = entryAt(act, h);
     set(head, add(h, i32(1)));
     LLVMValueRef sw = LLVMBuildSwitch(B(), get(x.i32, p), unknown, 16);
@@ -647,6 +650,9 @@ struct Fuse {
     to(later);
     advance();
 
+    to(many);
+    set(running, i32(kNone32));
+    br(save);
     to(item);   // the entry that was taken is still to do
     set(head, LLVMBuildSub(B(), get(x.i32, head), i32(1), "")), set(running, i32(kNone32));
     br(save);
@@ -672,6 +678,7 @@ struct Fuse {
     g.xp = nullptr, g.xpBack = nullptr, g.fusing = false;
     return table(fn);
   }
+  static constexpr uint64_t kMostSteps = 100000;   // of one time step
   // Nothing is left at this time: on to the next at which a task goes on.
   void advance() {
     std::vector<uint32_t> ds;
@@ -743,7 +750,7 @@ struct Fuse {
       if (pc <= from && b != end) {
         LLVMValueRef s = add(get(x.i64, e.steps), c64(1));
         set(e.steps, s);
-        unless(LLVMBuildICmp(B(), LLVMIntULT, s, c64(100000), ""), leaveAt(t, pc));
+        unless(LLVMBuildICmp(B(), LLVMIntULT, s, c64(kMostSteps), ""), leaveAt(t, pc));
       }
       br(b);
     };

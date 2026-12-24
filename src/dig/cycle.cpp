@@ -45,8 +45,13 @@ uint32_t tilesOf(const vd_component& c) { return (c.lanes + c.tileLanes - 1) / c
 
 }  // namespace
 
+namespace {
+Kernel* running = nullptr;   // whose kernels run (a program has one)
+}
+
 void Kernel::startCycles() {
   cycle = CycleRun();
+  running = this;
   if (!plan.on || !program || !program->numComponents) return;
   const char* e = std::getenv("VAMSC_DIG_CYCLES");
   if (e && e[0] == '0') return;
@@ -68,6 +73,11 @@ void Kernel::startCycles() {
   for (uint32_t i = 0; i < program->numCaptured; ++i) cycle.captured[program->captured[2 * size_t(i)]] = program->captured[2 * size_t(i) + 1] + 1;
   cycle.member.assign(plan.members.size(), 0);
   for (uint32_t i = 0; i < program->numMembers; ++i) cycle.member[program->members[2 * size_t(i)]] = program->members[2 * size_t(i) + 1] + 1;
+  if (program->numSays) {
+    cycle.says.assign(plan.members.size() + 1, 0);
+    for (uint32_t i = 0; i < program->numSays; ++i) ++cycle.says[program->says[i].member + 1];
+    for (size_t m = 1; m < cycle.says.size(); ++m) cycle.says[m] += cycle.says[m - 1];
+  }
   cycle.touched.assign(vals.size(), 0);
   cycle.derived.assign(objects.size(), 0);
   cycle.place.assign(objects.size(), {});
@@ -94,6 +104,16 @@ void Kernel::startCycles() {
   }
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32) eachDriven(u, [&](uint32_t o, uint32_t) { cycle.derived[o] = 2; });
+  if (program->numSays) {
+    std::vector<uint8_t> own(plan.groups.size(), 0);
+    for (uint32_t o = 0; o < objects.size(); ++o)
+      for (const Plan::Sense *s = plan.senses.begin(o), *e = plan.senses.end(o); s != e; ++s)
+        if (s->target < own.size() && cycle.derived[o]) own[s->target] = 1;
+    for (uint32_t g = 0; g < plan.groups.size(); ++g)
+      for (const Plan::Batch& b : plan.groups[g].batches)
+        for (uint32_t m = b.first; own[g] && m < b.first + b.count; ++m)
+          if (cycle.member[m] && cycle.says[m + 1] != cycle.says[m]) cycle.comps[cycle.member[m] - 1].asksLate = true;
+  }
   cycle.recipeOf.assign(vals.size(), 0);
   cycle.knot.assign(objects.size(), kNone32);
   cycle.apart.assign(plan.groups.size(), 0);
@@ -160,11 +180,74 @@ bool Kernel::loadExternal(uint32_t i, bool net, bool compare) {
   return true;
 }
 
+// Whether the `always` blocks that have not run yet can be left as they are while components are in: none of these evaluates
+// one, or writes what one hangs on. Then a write from outside is all that can run them, and it is seen (`mark`).
+bool Kernel::mayEnter() {
+  PlanRun& r = planRun;
+  CycleRun& c = cycle;
+  if (!r.unran) return true;
+  if (c.unranSeen == r.unran) return c.unranApart;
+  c.unranSeen = r.unran;
+  c.unranApart = false;
+  if (c.evaluated.empty()) {
+    c.evaluated.assign(plan.units.size(), 0);
+    for (uint32_t i = 0; i < program->numEvaluated; ++i) c.evaluated[program->evaluated[i]] = 1;
+  }
+  if (c.driven.start.empty()) findDrivers();
+  c.wakes.assign(plan.units.size(), 0), c.wakesBy.assign(objects.size(), 0);
+  std::vector<uint32_t> todo, objs;
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (!r.ran[u]) {
+      if (c.evaluated[u]) return false;
+      c.wakes[u] = 1;
+      todo.push_back(u);
+    }
+  const std::vector<uint32_t> first = todo;
+  while (!todo.empty()) {
+    const Plan::Unit& un = plan.units[todo.back()];
+    todo.pop_back();
+    objs.clear();
+    if (un.proc) {
+      for (const std::vector<uint32_t>& ds : eventControls[codes[processes[un.id].first].ins[0].a].deps) objs.insert(objs.end(), ds.begin(), ds.end());
+    } else {
+      collectReads(assigns[un.id].expr, objs);
+    }
+    for (uint32_t o : objs) {
+      o = rep(o);
+      if (std::exchange(c.wakesBy[o], 1)) continue;
+      if (c.captured[o]) return false;
+      for (const uint32_t *u = c.driven.begin(o), *e = c.driven.end(o); u != e; ++u)
+        if (!std::exchange(c.wakes[*u], 1)) todo.push_back(*u);
+    }
+  }
+  for (uint32_t u : first) eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 0; });   // vals has it (Kernel::touch)
+  return c.unranApart = true;
+}
+
+// An `always` block of the sweep runs for the first time: from now on its variables are functions of what it reads.
+void Kernel::firstRun(uint32_t unit) {
+  planRun.ran[unit] = 1;
+  --planRun.unran;
+  CycleRun& c = cycle;
+  if (!c.unranSeen) return;
+  c.unranSeen = 0;
+  if (!c.unranApart) return;
+  for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+    if (plan.units[u].id != kNone32 && plan.units[u].proc) eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 2; });
+  // What was found of the logic without them.
+  c.recipes.clear();
+  std::fill(c.recipeOf.begin(), c.recipeOf.end(), 0);
+  std::fill(c.knot.begin(), c.knot.end(), kNone32);
+  std::fill(c.seen.begin(), c.seen.end(), 0), std::fill(c.low.begin(), c.low.end(), 0);
+  c.seenCount = 0;
+  c.nets.start.assign(1, 0), c.units.start.assign(1, 0);
+  c.nets.list.clear(), c.units.list.clear();
+}
+
 // Component i's variables from vals into its tiles: only while nothing waits to change them, and
-// only if none has an x or z bit. (An `always @*` that has never run, because nothing it reads
-// has changed since it began to wait, does not show the value its text would give.)
+// only if none has an x or z bit.
 bool Kernel::enterCycles(uint32_t i) {
-  if (planRun.unarmed || planRun.unran || hot.sweepDirty || planRun.sweepQueued) return false;
+  if (planRun.unarmed || hot.sweepDirty || planRun.sweepQueued || !mayEnter()) return false;
   // A write of one of their variables that is still to come would make it leave at once, and what its
   // groups write too late: after that write, not beside it.
   if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return false;
@@ -309,7 +392,7 @@ void Kernel::unhide() {
   for (auto& [o, at] : cycle.held) loadHeld(o);
   cycle.stale = false;
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32) mark(u);
+    if (plan.units[u].id != kNone32 && planRun.ran[u]) mark(u);
   if (hot.sweepDirty) runSweep();
   planRun.sweepQueued = queued;
   for (CycleRun::Before& b : before) {   // ... and what was written since is still to come
@@ -375,7 +458,7 @@ void Kernel::runPendingInCells(uint32_t i) {
     const bool still = std::exchange(cycle.still, true);
     const bool queued = std::exchange(planRun.sweepQueued, true);
     for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-      if (plan.units[u].id != kNone32) mark(u);
+      if (plan.units[u].id != kNone32 && planRun.ran[u]) mark(u);
     runSweep();
     planRun.sweepQueued = queued;
     cycle.still = still;
@@ -441,7 +524,7 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
     const uint32_t fired = (x.pending ? x.fired : 0) | 1u << group;
     // The logic has settled anew while the cycle of a group that ran before waits: this one goes by it.
     const bool loaded = (!cycle.netLater || loadExternal(i, true, x.pending)) && loadExternal(i, false, x.pending);
-    if (!loaded || !cycleAllowed(i, fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
+    if (!loaded || !cycleAllowed(i, asks(i) ? 1u << group : fired)) {   // an x, or other values than the groups that already ran have seen: vals is right for those that still run
       cycle.stopped += loaded;
       leaveCycles(i);
       continue;
@@ -465,20 +548,23 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
     }
   }
   if (cycle.hide) cycle.fresh |= 1u << group;
-  if (!any || cycle.queued) return;
-  cycle.queued = true;
-  if (direct) return;
+  if (any && !cycle.queued && !direct) cycle.due = true;   // (Kernel::runMembers: the processes whose writes wake somebody come before)
+  if (any) cycle.queued = true;
+}
+
+void Kernel::queueCycle() {
+  if (!std::exchange(cycle.due, false)) return;
   Event ev;
   ev.kind = Event::Cycle;
   schedule(now, std::move(ev), 2);
 }
 
-// Whether the next cycle of component i in the `fired` groups writes no x or z bit.
-bool Kernel::cycleAllowed(uint32_t i, uint32_t fired) {
+// Whether the next cycle of component i in the `fired` groups writes no x or z bit (0: it does), and comes to no system task (2: it does).
+uint64_t Kernel::cycleAllowed(uint32_t i, uint32_t fired) {
   const vd_component& c = program->components[i];
   if (!c.mayStop) return true;
   const vd_cycle_fn check = cycle.comps[i].unknown && c.checkUnknown ? c.checkUnknown : c.check;
-  return check(cycle.state + cycle.comps[i].at, cycle.uniforms, tilesOf(c), 1, fired) != 0;
+  return check(cycle.state + cycle.comps[i].at, cycle.uniforms, tilesOf(c), 1, fired);
 }
 
 // `cycles` cycles of all the tiles of a component. The tiles know nothing of one another, so a
@@ -537,6 +623,7 @@ void Kernel::cycleEvent() {
   }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
   bool watched = !sched.idleNow();
+  for (uint32_t i = 0; i < c.comps.size(); ++i) watched = watched || c.comps[i].asksLate;   // what its own clocks wake may print
   // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
   for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)
     if (c.comps[i].pending && (program->components[i].flow & 6)) watched = c.netLater || hot.sweepDirty || !loadExternal(i, false, true);
@@ -644,8 +731,46 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
     lookForUnknown(i);
     if (c.comps[i].unknown && !program->components[i].flow) n = std::min(n, cycle.span *= 2);
   }
-  for (uint32_t i = 0; i < c.comps.size(); ++i)
+  bool say = false;   // some look for system tasks before every cycle
+  for (uint32_t i = 0; i < c.comps.size(); ++i) {
     if (program->components[i].flow && !loadExternal(i, false, false)) return false;
+    say = say || asks(i);
+  }
+  if (say) {   // a cycle that comes to one is left to the events: found before any component has done it
+    std::vector<uint32_t> mine(c.comps.size(), 0);
+    for (uint32_t i = 0; i < c.comps.size(); ++i) {
+      const vd_component& f = program->components[i];
+      for (uint32_t m : fired)
+        if (m & f.groups) {
+          if (mine[i]) return false;
+          mine[i] = m & f.groups;
+        }
+      if (f.flow & 6) return false;
+      for (uint32_t j = 0; j < f.numUniforms; ++j)
+        if (program->uniforms[f.uniforms[j]].obj == clock->obj) return false;
+    }
+    uint64_t k = 0;
+    if (c.comps.size() == 1) {
+      if (cycleAllowed(0, mine[0]) != 1) return false;
+      k = runCycles(0, n, mine[0]);
+    } else {
+      auto allowed = [&] {
+        for (uint32_t i = 0; i < c.comps.size(); ++i)
+          if (mine[i] && cycleAllowed(i, mine[i]) != 1) return false;
+        return true;
+      };
+      for (; k < n && allowed(); ++k)
+        for (uint32_t i = 0; i < c.comps.size(); ++i)
+          if (mine[i]) runCycles(i, 1, mine[i]);
+    }
+    if (!k) return false;
+    cycle.windowed += k;
+    cycle.stale = true;
+    ++cycle.epoch;
+    if (clock->counted) th.loops.back() -= static_cast<int64_t>(k);
+    delayThread(th, th.tid, k * period, clock->head);
+    return true;
+  }
   // All of them do the same number of cycles: the first to stop says how many.
   std::vector<uint32_t> order;
   for (uint32_t i = 0; i < c.comps.size(); ++i)
@@ -701,3 +826,16 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
 }
 
 }  // namespace vams::dig
+
+// A `while` in a kernel (digital_flow_body.h) that has made more turns than a time step may have statements: the run ends as it does
+// under `--run`, from where it is.
+extern "C" void vd_stuck(uint32_t node) {
+  using namespace vams::dig;
+  Kernel& k = *running;
+  k.reportNoProgress(node);
+  k.exitCode = 3;
+  k.finished = true;
+  k.flushFiles();
+  if (k.onStuck) k.onStuck();
+  std::_Exit(3);
+}

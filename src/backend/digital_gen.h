@@ -47,7 +47,7 @@ struct CyclePlace {
   uint64_t offset = 0, plane = 0;   // plane: of its x and z bits (0: it has none)
 };
 struct CycleComponent {
-  LLVMValueRef run = nullptr, check = nullptr;   // check: null when it cannot stop
+  LLVMValueRef run = nullptr, check = nullptr;   // check: null when it cannot stop; else the cycle can be done when it gives 1
   std::vector<LLVMValueRef> views;
   // A `flow` (null else): `step(tile, uniforms, fired)` is `run` for one cycle; `wake(tile, uniforms)`
   // (or null) comes before it when an input may have changed; `edges` as in vd_component.
@@ -59,8 +59,8 @@ struct CycleComponent {
   uint64_t at = 0;                  // its first tile
 };
 struct CycleTables {
-  LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr, leads = nullptr, members = nullptr;
-  uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0, numLeads = 0, numMembers = 0;
+  LLVMValueRef components = nullptr, uniforms = nullptr, captured = nullptr, leads = nullptr, members = nullptr, evaluated = nullptr, says = nullptr;
+  uint32_t numComponents = 0, numUniforms = 0, numCaptured = 0, numLeads = 0, numMembers = 0, numEvaluated = 0, numSays = 0;
   std::vector<uint8_t> derived;   // per object: 1 the components or the sweep compute it; + 2 the sweep reads it
   std::string note;
   // For the loops of a bench that run with the kernels inlined (digital_codegen.cpp, Express).

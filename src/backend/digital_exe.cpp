@@ -237,6 +237,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
     return 1;
   }
   dig::ProgramInfo info = programInfo(sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, c.diags);
+  sim.closed = true;
   TargetInfo target;
   if (!targetOf(options.codegen, target, err)) return 2;
   CodegenOptions codegen = options.codegen;

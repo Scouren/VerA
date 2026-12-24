@@ -518,7 +518,8 @@ struct vd_component {
                                // + 2: some of its clocks are its own variables, + 4: or nets
   const uint32_t* uniforms;    // which it reads
   const vd_field* fields;
-  vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop)
+  vd_cycle_fn run, check;      // check: one cycle, nothing stored (null when it cannot stop); 0: it is not to be done, 1: it can be; 2 (a `flow`): when
+                               // the system tasks that it comes to have been done (vd_program::says). `run` stops before such a cycle, but does the first
   vd_cycle_fn runUnknown, checkUnknown;   // while a memory has unknown words (null without memories)
   uint64_t numViews;
   const vd_cycle_fn (*views)[2];   // compute Out fields of `count` tiles; [1]: while a memory has unknown words
@@ -526,6 +527,14 @@ struct vd_component {
   // `edges` says which they are (`cycles`: 1 by variables, 2 by nets, 3 both): once each time.
   vd_cycle_fn single, edges;
   vd_window_fn window;
+};
+// A system task of a process that a `flow` runs: `check` sets a byte of its state when the next cycle comes to it, and leaves the
+// values of its arguments there.
+struct vd_say {
+  uint32_t member, comp;       // index in Plan::members
+  uint32_t on, pc;             // the byte; the statement (all ones: the process has some, and Kernel::sayOnly finds which)
+  uint32_t numArgs, pad;
+  const uint32_t* args;        // (expression, offset of its value, of its unknown bits, width)
 };
 struct vd_fusion;   // vams/dig/fuse.h
 struct vd_program {
@@ -547,6 +556,9 @@ struct vd_program {
   const uint32_t* captured;    // (object, component): whose values the components hold
   const uint32_t* leads;       // (component, field, lane) of the registers whose every change is an event, in the order the processes write them
   const uint32_t* members;     // (index in Plan::members, component): the processes the components run
+  uint32_t numEvaluated, numSays;
+  const uint32_t* evaluated;   // the `always` blocks among Plan::units that a kernel evaluates
+  const vd_say* says;          // the system tasks of the processes that components run, by member and as a member comes to them
   const vd_plan_fn* sweeps;    // together: every marked unit from Plan::queuedUnits on, in order (null: the kernel walks the tables)
   const vd_fusion* fusion;     // null: none
 };
@@ -555,9 +567,9 @@ struct vd_program {
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
-  constexpr uint64_t kVersion = 8;
+  constexpr uint64_t kVersion = 9;
   uint64_t h = kVersion;
-  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
+  for (uint64_t v : {uint64_t(sizeof(vd_program)), uint64_t(sizeof(vd_component)), uint64_t(sizeof(vd_say)), uint64_t(sizeof(vd_field)), uint64_t(sizeof(vd_uniform)), uint64_t(sizeof(vd_hot)), uint64_t(sizeof(vd_loop)),
                      uint64_t(sizeof(LogicVec)), uint64_t(offsetof(vd_program, components)), uint64_t(offsetof(vd_component, fields)), uint64_t(offsetof(vd_component, run)),
                      uint64_t(vd_field::ExtNet), uint64_t(offsetof(vd_field, slots)), uint64_t(offsetof(vd_hot, vals)), uint64_t(offsetof(vd_hot, reals)),
                      uint64_t(offsetof(vd_hot, curScope)), uint64_t(offsetof(vd_hot, finished)), uint64_t(offsetof(vd_hot, xid))})
@@ -690,6 +702,7 @@ struct Kernel : elab::ExprEval {
   // ---- the static schedule (dig/plan.h; planrun.cpp runs it) ----
   Plan plan;
   void buildPlan();             // plan.cpp: before start(); a program finds it in its image
+  bool closed = false;          // the design is all there is: no host writes its ports or variables
   void (*verifier)(const Kernel&) = nullptr;   // --verify-each: looks at the design and the plan (verify.cpp)
   struct PlanRun {
     std::vector<uint64_t> dirty, armed;           // per unit of the sweep, a bit
@@ -715,6 +728,7 @@ struct Kernel : elab::ExprEval {
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
+      bool asksLate = false;                      // clocks of the design's own wake one of its processes that has a system task
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
     };
     std::vector<Component> comps;
@@ -727,6 +741,7 @@ struct Kernel : elab::ExprEval {
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
+    bool due = false;                             // ... or is about to be (Kernel::runMembers)
     bool still = false;                           // the logic is evaluated for a value it had: no edges
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
@@ -796,9 +811,25 @@ struct Kernel : elab::ExprEval {
     uint64_t* uniforms = nullptr;                 // (vd_cycle_fn)
     std::map<uint32_t, std::pair<uint32_t, uint32_t>> held;   // object -> component and field (vd_field::Held)
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
+    std::vector<uint32_t> says;                   // per index in Plan::members: its first in vd_program::says, and one more; empty: none has any
+    bool dry = false;                             // Kernel::sayOnly
+    struct Written {
+      uint32_t slot;
+      LogicVec value;
+    };
+    std::vector<Written> dryWrites;               // what it has written, and what was there
+    // The `always` blocks of the sweep that have not run yet (PlanRun::unran) do not have the value of their text: they are left
+    // alone while the components are in, and the first change that would run one makes all leave (Kernel::mayEnter).
+    uint32_t unranSeen = 0;                       // PlanRun::unran, when the rest was found
+    bool unranApart = false;                      // no component evaluates them, and none writes what they hang on
+    std::vector<uint8_t> evaluated, wakes;        // per unit: a component evaluates it; a change of what it reads can run one of them
+    std::vector<uint8_t> wakesBy;                 // per object: ... a change of it
   } cycle;
   void startCycles();
   bool enterCycles(uint32_t comp);
+  bool mayEnter();
+  void firstRun(uint32_t unit);
+  std::function<void()> onStuck;                  // a program: prints what it has, and exits (vd_stuck)
   void leaveCycles(uint32_t comp);
   void unhide();
   void loadHeld(uint32_t obj);                    // such a net into vals: what its logic, evaluated next, may leave
@@ -808,6 +839,7 @@ struct Kernel : elab::ExprEval {
   void eachDriven(uint32_t unit, Fn&& fn) const;
   void findDrivers();
   void tieKnots(uint32_t net);
+  bool aloneIn(uint32_t knot, uint32_t obj) const;
   void keepForLogic(uint32_t obj, uint32_t elem);
   CycleRun::Cell cellPlace(uint32_t obj, uint32_t elem) const;
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
@@ -853,7 +885,18 @@ struct Kernel : elab::ExprEval {
   void settleLane(uint32_t comp, uint32_t field, uint32_t lane);
   void runPendingInCells(uint32_t comp);
   void capturedWrite(uint32_t obj, uint32_t elem);
-  bool cycleAllowed(uint32_t comp, uint32_t fired);
+  uint64_t cycleAllowed(uint32_t comp, uint32_t fired);
+  bool asks(uint32_t comp) const { return program->components[comp].flow && program->components[comp].mayStop; }   // its `check` finds system tasks
+  void sayOnly(uint32_t member);
+  void say(uint32_t member);
+  std::vector<std::pair<uint32_t, LogicVec>> given_;   // the values of the arguments of the system task that `say` does
+  const LogicVec* given(uint32_t expr) const {
+    for (const auto& [e, v] : given_)
+      if (e == expr) return &v;
+    return nullptr;
+  }
+  void runMembers(uint32_t group);
+  void queueCycle();
   void lookForUnknown(uint32_t comp);
   void cycleGroup(uint32_t group, bool direct = false);                // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {         // ... this one

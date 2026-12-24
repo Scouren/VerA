@@ -1463,11 +1463,12 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-**These designs are ours, and the compiler was tuned on them. On designs it was not tuned for, Verilator wins more
-often than it loses** (December 24, 32 design and size pairs, output read every cycle: Verilator faster on 19, on 11 of them by more
-than 10 times). A process leaves the compiled kernels, or keeps a whole design out of them, for a system task, a `=` to an array element,
-a tri-state driver, a latch, a block that never triggers, or a value change dump; it then runs from the event queue.
-Verilator is also up to twice as fast when its C++ is built with clang; the table used g++.
+**These designs are ours, and the compiler was tuned on them. On designs it was not tuned for, Verilator still wins about as
+often as it loses:** 80 designs and sizes (`tools/`, and Verilator's own small tests read in place), output read every cycle, one thread,
+the faster of Verilator's g++ and clang++ builds: Verilator faster on 36, on 14 of them by more than 10 times; geometric mean of
+the ratios 0.77 (December 24; the day before 59, 42 and 0.13). What is slowest: tri-state buses and latches, which still run
+from the event queue (up to 500 times slower), value change dumps, wide multiplier arrays, an out-of-order core
+(`docs/notes/digital-cover.md`).
 
 About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every
@@ -1493,17 +1494,23 @@ Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 vamsc needs less processor time on 17 of 19 models but uses one core for one model where openvaf-r uses both, so it is
 first by the clock on 13 (measured before December 23).
 
-One evaluation of the finished library, time against openvaf-r (below 1 vamsc is faster; dc; a loaded machine, so
-ratios within 0.1 of 1 are not safe):
+One evaluation of the finished library, time against openvaf-r 0.4 (below 1 vamsc is faster; dc / transient; an otherwise idle
+machine, medians of three processes in each order of the two libraries, December 24):
 
-| 1,024 instances in turn | PSP103 | BSIM-CMG | HICUM/L2 | BSIM-BULK | BSIM4 | HiSIM2 | BSIM3 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| all with one card and one geometry | 0.61 | 0.79 | 0.90 | 0.94 | 0.93 | 0.44 | 0.95 |
-| each its own width and length | | | | 1.03 | 1.00 | 0.48 | 1.06 |
+| | one instance | 1,024, one card and geometry | 1,024, each its own width and length | 1,024, each its own card |
+|---|---:|---:|---:|---:|
+| HiSIM2 | 0.39 / 0.39 | 0.40 / 0.40 | 0.41 / 0.41 | |
+| BSIM-CMG | 0.61 / 0.58 | 0.62 / 0.63 | | 0.69 / 0.68 |
+| PSP103 | 0.74 / 0.71 | 0.67 / 0.66 | 0.69 / 0.70 | 0.80 / 0.81 |
+| BSIM-BULK | 0.70 / 0.66 | 0.72 / 0.70 | 0.77 / 0.76 | 0.77 / 0.77 |
+| HICUM/L2 | 0.65 / 0.63 | 0.73 / 0.78 | | 0.78 / 0.84 |
+| BSIM4 | 0.73 / 0.68 | 0.81 / 0.77 | 0.82 / 0.79 | 0.91 / 0.90 |
+| BSIM3 | 0.78 / 0.76 | 0.86 / 0.84 | 0.98 / 0.92 | |
+| CMC diode | 0.83 / 0.81 | 0.98 / 0.96 | | **1.05 / 1.03** |
+| `diode` | 0.45 / 0.89 | 0.72 / 0.96 | | **1.12 / 1.49** |
 
-The small `diode` model still loses (1.4 to 1.7 in a transient).
-HiSIM2 gained most from leaving loops once they have converged, BSIM3 from making the lines (`$strobe`) its card decides once per
-accepted point. openvaf-r's simplifier changes HiSIM2's equations; compare with a source rewritten to avoid that.
+The two diodes still lose when every instance has a card of its own: vamsc touches more cache lines per instance. openvaf-r's
+simplifier changes HiSIM2's equations; it was built from a source rewritten to avoid that.
 `docs/notes/osdi-speed.md`, `tools/osdi_compare.c --time`.
 
 | Rebuilding 200 models (`--emit=shared`, 2 threads) | |

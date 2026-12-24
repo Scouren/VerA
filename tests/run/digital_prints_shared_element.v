@@ -1,8 +1,10 @@
-// A process prints an element, at a variable index, of an array that shared logic makes and nobody else reads (habits 5119, 5274).
+// A process prints an element, at a variable index, of an array that shared logic makes and nobody else reads (habits 5119, 5274),
+// and one of an array of which the processes use some elements alone (7276).
 module cell_t(input clk, input rst, input [15:0] s, output reg [31:0] q);
   reg [7:0] a [0:2];
   reg [7:0] r;
   reg [15:0] t;
+  reg [7:0] some [0:4];
   integer i;
   always @* begin
     for (i = 0; i < 3; i = i + 1) a[i] = (s >> i) + r * (i + 1);
@@ -11,6 +13,8 @@ module cell_t(input clk, input rst, input [15:0] s, output reg [31:0] q);
   always @(posedge clk or posedge rst) if (rst) r <= 1; else r <= r * 5 + a[1];
   always @(posedge clk) if (rst) t <= 0; else begin
     t <= t + a[1];
+    some[2] <= t; some[4] <= some[2] + 1;
+    if (s[3:0] == 9) $display("%0t %m some %h", $time, some[s[6:4]]);
     if (s[3:0] == 7) $display("%0t %m %h %h", $time, a[s[5:4] % 3], t);
   end
   always @(posedge clk) if (rst) q <= 0; else q <= {q[30:0], q[31]} ^ a[2] ^ t;

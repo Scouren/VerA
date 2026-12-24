@@ -42,7 +42,9 @@ Kernel::CycleRun::Cell Kernel::cellPlace(uint32_t obj, uint32_t elem) const {
     row = 0;
   } else if (f->depth == 1 && objects[obj].count > 1) {   // an array is one field of `depth` words, or a field per element, which lie together
     const uint32_t slot = staticSlot_[obj] + elem;
-    while (f->kind != vd_field::Reg || f->slots[p.lane] != slot) ++f;
+    const vd_field* end = c.fields + c.numFields;
+    while (f != end && (f->kind != vd_field::Reg || f->slots[p.lane] != slot)) ++f;
+    if (f == end) return r;   // no process writes it, or reads it: it has no place, and vals is right
     row = 0;
   }
   const uint32_t shift = r.shift;
@@ -191,6 +193,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (cycle.derived[obj] == 1 || out) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
+    if (!c.at) return;
     LogicVec& cell = vals[slot];
     if (!cell.isInline()) {   // whole words
       std::memcpy(cell.a(), c.at, 8 * size_t(cell.words()));
@@ -358,6 +361,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
         steps.push_back(s);
       }
       const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(o, at);
+      if (!c.at) return;
       s.kind = Step::Load;
       s.from = c.at;
       s.plane = c.unknown;

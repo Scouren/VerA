@@ -43,8 +43,7 @@ typedef struct vams_osdi_layout {
   uint32_t model_card;  /* the contract's card (vams_model.card_size bytes) */
   uint32_t model_size;
   /* instance blob */
-  uint32_t inst_slots;        /* [n + 1] 8-byte slots: the parameters, then $mfactor */
-  uint32_t inst_given;        /* uint8_t[n + 1] */
+  uint32_t inst_slots;        /* vams_osdi_slots: the parameters the simulator gave the instance or asked it for */
   uint32_t inst_dev;          /* the contract's instance (vams_model.instance_size bytes) */
   uint32_t inst_x;            /* double[num_nodes]: the point of the last eval */
   uint32_t inst_res;          /* double[num_nodes]: resistive residual (OsdiNode.resist_residual_off) */
@@ -63,7 +62,7 @@ typedef struct vams_osdi_layout {
   uint32_t inst_t_eval;       /* double: abstime of the last eval */
   uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
   uint32_t inst_published;    /* vams_osdi_paras: what of OsdiSimInfo.paras the instance has heard of (vams_osdi_publish) */
-  uint32_t inst_observed;     /* double[num_observed]: the variables as the observer left them (vams_osdi_module.observe) */
+  uint32_t inst_observed;     /* double*: [num_observed] the variables as the observer left them, then the noise arguments; null until something asks */
   uint32_t inst_size;
 } vams_osdi_layout;
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
@@ -74,6 +73,16 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_ACCEPTED 16u  /* ... and it accepted the last evaluation: committed when the next one begins */
 #define VAMS_OSDI_OBSERVED 32u  /* the op-vars and noise arguments are those of the last evaluation */
 #define VAMS_OSDI_WATCHED 64u   /* the simulator has an op-var's address, or commits within eval: every evaluation is observed */
+
+/* Every parameter can be given per instance, and few are: slots for those that access() was asked for, the first ones in
+ * the instance, further ones in memory it owns (vams_device.h). A slot's address stays. */
+#define VAMS_OSDI_SLOTS 8u
+typedef struct vams_osdi_slots {
+  struct vams_osdi_slots* next;
+  uint32_t id[VAMS_OSDI_SLOTS];   /* parameter id + 1 (num_params: $mfactor); 0: free, and so are all after it */
+  uint8_t given[VAMS_OSDI_SLOTS]; /* set by the simulator; else the value the instance uses, to show */
+  double value[VAMS_OSDI_SLOTS];  /* a double, an int32_t or a char*, by the parameter's type */
+} vams_osdi_slots;
 
 /* The simulator parameters an instance was told of last. A model that reads a few by constant names, all
  * of them known to the simulator, is told again when one of these, a text or the list itself changes; any
@@ -91,7 +100,7 @@ typedef struct vams_osdi_paras {
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
 static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
-                                                   uint32_t card_size, uint32_t instance_size, uint32_t num_observed) {
+                                                   uint32_t card_size, uint32_t instance_size) {
   vams_osdi_layout l;
   uint32_t at = 0;
 #define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
@@ -101,30 +110,29 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;
   at = 0;
-  /* what every iterate touches */
+  /* what every iterate touches; the contract's instance begins with that too (vams_dev_layout_of) */
   VAMS_OSDI_AT(inst_status, 4u, 4u);
   VAMS_OSDI_AT(inst_flags, 4u, 4u);
   VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
   VAMS_OSDI_AT(inst_bound, 8u, 8u);
-  VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
+  VAMS_OSDI_AT(inst_observed, sizeof(double*), 8u);
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
   VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
   VAMS_OSDI_AT(inst_res, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_lim_res, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_res, num_states ? 8u * num_nodes : 0u, 8u); /* only a model with $limit has them */
   VAMS_OSDI_AT(inst_jac, 8u * num_jac, 8u);
   VAMS_OSDI_AT(inst_jac_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
   /* ... and every reactive one */
   VAMS_OSDI_AT(inst_q, 8u * num_nodes, 8u);
-  VAMS_OSDI_AT(inst_lim_q, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_q, num_states ? 8u * num_nodes : 0u, 8u);
   VAMS_OSDI_AT(inst_jac_q, 8u * num_jac, 8u);
   VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
-  /* the contract's instance begins with what an evaluation touches (vams_dev_layout_of) */
-  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
-  VAMS_OSDI_AT(inst_slots, 8u * (num_params + 1u), 8u);
-  VAMS_OSDI_AT(inst_given, num_params + 1u, 1u);
+  /* and what few do */
+  VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
+  VAMS_OSDI_AT(inst_slots, sizeof(vams_osdi_slots), 8u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
-  VAMS_OSDI_AT(inst_observed, 8u * num_observed, 8u);
 #undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;
   return l;

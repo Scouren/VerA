@@ -28,7 +28,16 @@ extern "C" {
 /* The counts a layout depends on (all from the descriptor). */
 typedef struct vams_dev_counts {
   uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, ac_dyn, ac_dyn_sites, simparams;
+  uint32_t share; /* VAMS_DEV_SHARE | VAMS_DEV_SHARE_*: instances as an OSDI library has them */
 } vams_dev_counts;
+/* What the set-up of an instance leaves and no evaluation changes (the set-up cache, the given flags, the connected
+ * ports, the parameter row where the kernels read it) is a block of its own, one for all the instances it is the same
+ * for (vams_dev_shared). A simulator has thousands of instances and few different ones, and an evaluation in a large
+ * circuit waits for memory. An instance of the contract's own hosts, who free it, may keep all of it inside. */
+#define VAMS_DEV_SHARE 1u
+#define VAMS_DEV_SHARE_ROW 2u  /* the kernels read parameters from the row */
+#define VAMS_DEV_NO_CTX 4u     /* no kernel does anything with the run-time library's context */
+#define VAMS_DEV_OBSERVED 8u   /* the noise arguments belong to an observer (vams_osdi_module.observe) */
 
 /* Byte offsets inside a card and an instance. */
 typedef struct vams_dev_layout {
@@ -59,6 +68,8 @@ typedef struct vams_dev_layout {
   uint32_t inst_simparam;                 /* double[simparams]: vams_env.simparam */
   uint32_t inst_texts;                    /* vams_dev_texts */
   uint32_t inst_size;
+  uint32_t share;                         /* as in the counts; then inst_row, inst_text, inst_given, inst_ports and inst_cache are offsets in the block */
+  uint32_t shared_size;
 } vams_dev_layout;
 
 /* The fixed part of an instance; the arrays follow it. What an evaluation reads and writes stands
@@ -80,11 +91,44 @@ typedef struct vams_dev_instance {
   uint32_t connected;
   const void* card;
   vams_ctx* ctx;                 /* null unless the model needs the run-time library */
+  const double *row, *cache;     /* what the kernels read: in the instance or in the shared block; row: null where no kernel reads it */
+  struct vams_dev_texts* texts;  /* in the instance, or null until there is something to say */
+  struct vams_dev_owned* owned;  /* VAMS_DEV_SHARE: what the instance has outside itself */
 } vams_dev_instance;
 typedef struct vams_dev_texts {
   char failure[320];                       /* VAMS_TEXT_FAILURE of the last eval (ABI 8) */
   char report_at[160], analysis_name[96];  /* set_where (ABI 8) */
 } vams_dev_texts;
+
+/* VAMS_DEV_SHARE: the memory outside an instance, by the instance's address. OSDI has no call that ends an instance: the
+ * simulator frees its memory, and a later instance may lie there. What the old one had is freed then (its place overlaps),
+ * or when the library is unloaded; so what is held never exceeds what the simulator's memory had room for. */
+typedef struct vams_dev_owned {
+  struct vams_dev_owned* next;
+  char* at;
+  uint32_t size;
+  struct vams_dev_shared* shared;
+  vams_ctx* ctx;
+  void* parts;                 /* further memory (vams_dev_own_part), freed with the rest */
+  double* row;                 /* vams_dev_keep_row's */
+} vams_dev_owned;
+/* Makes [at, at + size) an instance's place. `known`: the record the instance has already (it is returned), or null: any
+ * other record of the place is an instance's that has gone. Null: no memory. */
+vams_dev_owned* vams_dev_own(void* at, uint32_t size, vams_dev_owned* known);
+void* vams_dev_own_part(vams_dev_owned* o, size_t bytes); /* zeroed; null: no memory */
+void vams_dev_disown(vams_dev_owned* o);                  /* the instance has ended */
+/* instance_init for VAMS_DEV_SHARE, with the overrides as a list. */
+typedef struct vams_dev_override {
+  uint32_t param;
+  double value;
+  const char* text; /* of a string parameter */
+} vams_dev_override;
+uint32_t vams_dev_bind(vams_dev_instance* d, const void* card, uint32_t connected, const vams_dev_override* over, uint32_t num_over, double mfactor, double temperature,
+                       char* report, uint32_t size);
+/* The values of the parameters as the instance uses them, wherever they are: into row[params] (and text[params], if not null). */
+/* ... and from now on in the instance (until it is bound again), for a kernel that reads them: 0, or -1: no memory. */
+int vams_dev_keep_row(vams_dev_instance* d, const vams_dev_override* over, uint32_t num_over);
+void vams_dev_row(const vams_dev_instance* d, const vams_dev_override* over, uint32_t num_over, double* row, const char** text);
 
 typedef struct vams_dev_card {
   const vams_model* m;
@@ -109,6 +153,7 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   c.ac_dyn = m->num_ac_dyn;
   c.ac_dyn_sites = m->num_ac_dyn_sites;
   c.simparams = (m->flags & VAMS_FLAG_NEEDS_ENV) ? m->num_simparams : 0;
+  c.share = 0;
   return c;
 }
 
@@ -124,6 +169,17 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(card_out, 8u * c->params);
   VAMS_DEV_ARRAY(card_out_text, sizeof(char*) * c->params);
   l.card_size = (at + 15u) & ~15u;
+  l.share = c->share;
+  const uint32_t own = (c->share & VAMS_DEV_SHARE) ? 0u : 1u; /* arrays a shared instance has elsewhere, or for the time of its set-up */
+  at = 0;
+  if (!own) {
+    VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+    VAMS_DEV_ARRAY(inst_row, (c->share & VAMS_DEV_SHARE_ROW) ? 8u * c->params : 0u);
+    VAMS_DEV_ARRAY(inst_text, (c->share & VAMS_DEV_SHARE_ROW) ? sizeof(char*) * c->params : 0u);
+    VAMS_DEV_ARRAY(inst_given, c->params);
+    VAMS_DEV_ARRAY(inst_ports, c->terminals);
+  }
+  l.shared_size = at;
   at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
   /* what an evaluation touches */
   VAMS_DEV_ARRAY(inst_prev, 8u * c->state);
@@ -131,30 +187,32 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(inst_lim_prev, 8u * c->limits);
   VAMS_DEV_ARRAY(inst_lim_next, 8u * c->limits);
   VAMS_DEV_ARRAY(inst_simparam, 8u * c->simparams);
-  VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
-  VAMS_DEV_ARRAY(inst_row, 8u * c->params);
-  VAMS_DEV_ARRAY(inst_given, c->params);
-  VAMS_DEV_ARRAY(inst_ports, c->terminals);
-  VAMS_DEV_ARRAY(inst_flow_mode, c->flows);
-  VAMS_DEV_ARRAY(inst_noise, 24u * c->noise);
+  if (own) {
+    VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+    VAMS_DEV_ARRAY(inst_row, 8u * c->params);
+    VAMS_DEV_ARRAY(inst_given, c->params);
+    VAMS_DEV_ARRAY(inst_ports, c->terminals);
+  }
+  VAMS_DEV_ARRAY(inst_flow_mode, own * c->flows);
+  VAMS_DEV_ARRAY(inst_noise, (c->share & VAMS_DEV_OBSERVED) ? 0u : 24u * c->noise);
   VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
   VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
   VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
-  VAMS_DEV_ARRAY(inst_lim_rhs, 8u * c->nodes);
-  VAMS_DEV_ARRAY(inst_lim_rhs_q, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_lim_rhs, own * 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_lim_rhs_q, own * 8u * c->nodes);
   VAMS_DEV_ARRAY(inst_ac_dyn, 8u * c->ac_dyn);
   VAMS_DEV_ARRAY(inst_ac_dyn_site, 16u * c->ac_dyn_sites);
   /* what set-up, a commit or a message touches */
-  VAMS_DEV_ARRAY(inst_res, 8u * c->nodes);
-  VAMS_DEV_ARRAY(inst_chg, 8u * c->nodes);
-  VAMS_DEV_ARRAY(inst_jr, 8u * c->entries);
-  VAMS_DEV_ARRAY(inst_jq, 8u * c->entries);
+  VAMS_DEV_ARRAY(inst_res, own * 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_chg, own * 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_jr, own * 8u * c->entries);
+  VAMS_DEV_ARRAY(inst_jq, own * 8u * c->entries);
   VAMS_DEV_ARRAY(inst_collapsed, c->collapsible);
-  VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 2u));
-  VAMS_DEV_ARRAY(inst_over_text, sizeof(char*) * c->params);
-  VAMS_DEV_ARRAY(inst_over_given, c->params + 2u);
-  VAMS_DEV_ARRAY(inst_texts, sizeof(vams_dev_texts));
+  if (own) VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over, own * 8u * (c->params + 2u));
+  VAMS_DEV_ARRAY(inst_over_text, own * sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over_given, own * (c->params + 2u));
+  VAMS_DEV_ARRAY(inst_texts, own * sizeof(vams_dev_texts));
 #undef VAMS_DEV_ARRAY
   l.inst_size = (at + 15u) & ~15u;
   return l;

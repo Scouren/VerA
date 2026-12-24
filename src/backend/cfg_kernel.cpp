@@ -5605,6 +5605,9 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   plan.likely.assign(m.body.insts.size(), 0);
   if (planned && weights && m.body.insts.size() > kLongModel) defaultCard(m, plan);
   out.table.cache = plan.count;
+  out.table.readsRow = !cardReads(m, planned).empty();
+  for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
+    if (plan.cached(i) && split->reads[i]) out.table.early = std::max(out.table.early, (plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i]) + 1);
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
     compute.plan = planned;

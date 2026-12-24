@@ -188,9 +188,10 @@ static int check(host* h, double span) {
       for (size_t k = 0; k < n; ++k) {
         const OsdiNode *a = &d[0]->nodes[k], *b = &d[1]->nodes[k];
         same("resist_residual", (double*)(h[0].inst[0] + a->resist_residual_off), (double*)(h[1].inst[0] + b->resist_residual_off), 1, step);
-        same("resist_limit_rhs", (double*)(h[0].inst[0] + a->resist_limit_rhs_off), (double*)(h[1].inst[0] + b->resist_limit_rhs_off), 1, step);
+        if (a->resist_limit_rhs_off != OSDI_NO_OFFSET && b->resist_limit_rhs_off != OSDI_NO_OFFSET)
+          same("resist_limit_rhs", (double*)(h[0].inst[0] + a->resist_limit_rhs_off), (double*)(h[1].inst[0] + b->resist_limit_rhs_off), 1, step);
         if (a->react_residual_off != OSDI_NO_OFFSET) same("react_residual", (double*)(h[0].inst[0] + a->react_residual_off), (double*)(h[1].inst[0] + b->react_residual_off), 1, step);
-        if (a->react_limit_rhs_off != OSDI_NO_OFFSET) same("react_limit_rhs", (double*)(h[0].inst[0] + a->react_limit_rhs_off), (double*)(h[1].inst[0] + b->react_limit_rhs_off), 1, step);
+        if (a->react_limit_rhs_off != OSDI_NO_OFFSET && b->react_limit_rhs_off != OSDI_NO_OFFSET) same("react_limit_rhs", (double*)(h[0].inst[0] + a->react_limit_rhs_off), (double*)(h[1].inst[0] + b->react_limit_rhs_off), 1, step);
       }
 #define CHECK summed
 #define BOTH(callback, ...)                                                                          \

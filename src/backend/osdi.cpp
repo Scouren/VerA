@@ -384,22 +384,23 @@ struct Direct {
       }
     };
     static const Settings set;
-    if (set.fromKiB == 0 || dev.inst_row < 1024) return;
+    if (set.fromKiB == 0 || l.inst_size + dev.shared_size < 1024) return;
     LLVMValueRef hot = LLVMGetNamedGlobal(x.mod, "vams_osdi_hot");
     if (!hot) x.exported(hot = LLVMAddGlobal(x.mod, x.i64, "vams_osdi_hot"));
     LLVMBasicBlockRef fetch = block("fetch"), go = block("go");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, load(x.i64, hot), x.ci64(set.fromKiB * 1024), ""), fetch, go);
     LLVMPositionBuilderAtEnd(b, fetch);
     LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.prefetch", 13), &x.ptr, 1);
-    auto lines = [&](uint64_t from, uint64_t to, bool write) {
+    auto lines = [&](LLVMValueRef of, uint64_t from, uint64_t to, bool write) {
       for (uint64_t at = from; at < to; at += 64) {
-        std::array<LLVMValueRef, 4> args{bytes(inst, at), x.ci32(write), x.ci32(3), x.ci32(1)};
+        std::array<LLVMValueRef, 4> args{bytes(of, at), x.ci32(write), x.ci32(3), x.ci32(1)};
         LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, args.data(), 4, "");
       }
     };
-    lines(0, l.inst_dev + sizeof(vams_dev_instance), false);
-    if (set.state) lines(l.inst_dev + dev.inst_next, l.inst_dev + dev.inst_lim_prev, true);
-    lines(l.inst_dev + dev.inst_cache, l.inst_dev + std::min<uint64_t>(dev.inst_cache + 8 * set.cells, dev.inst_row), false);
+    LLVMValueRef cache = load(x.ptr, bytes(inst, l.inst_dev + offsetof(vams_dev_instance, cache)));
+    lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, env), false);
+    if (set.state) lines(inst, l.inst_dev + dev.inst_next, l.inst_dev + dev.inst_lim_prev, true);
+    lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache, set.cells), false);
     LLVMBuildBr(b, go);
     LLVMPositionBuilderAtEnd(b, go);
   }
@@ -504,7 +505,7 @@ struct Direct {
     };
     forRange(limits, [&](LLVMValueRef k) { store(load(x.f64, simulators(prevState, k)), element(x.f64, l.inst_dev + dev.inst_lim_prev, k)); });
 
-    LLVMValueRef X = bytes(inst, l.inst_x), P = field(dev.inst_row), cache = field(dev.inst_cache), RES = bytes(inst, l.inst_res), CHG = bytes(inst, l.inst_q), JR = bytes(inst, l.inst_jac),
+    LLVMValueRef X = bytes(inst, l.inst_x), P = load(x.ptr, field(offsetof(vams_dev_instance, row))), cache = load(x.ptr, field(offsetof(vams_dev_instance, cache))), RES = bytes(inst, l.inst_res), CHG = bytes(inst, l.inst_q), JR = bytes(inst, l.inst_jac),
                  JQ = bytes(inst, l.inst_jac_q), prev = cells ? field(dev.inst_prev) : null, next = cells ? field(dev.inst_next) : null;
     constexpr uint32_t kResist = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_RESIST_LIM_RHS, kReact = CALC_REACT_RESIDUAL | CALC_REACT_JACOBIAN | CALC_REACT_LIM_RHS;
     LLVMValueRef reactive = x.opt.osdiCalcAll ? LLVMConstInt(x.i1, 1, 0) : either(LLVMBuildNot(b, any(flags, kResist | kReact), ""), any(flags, kReact));
@@ -621,7 +622,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size, t.observed);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, limits, collapsible, devLayout.card_size, devLayout.inst_size);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
   auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
@@ -639,7 +640,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       auto unitsOf = [&](const std::vector<ModelInput::Nature>& of, LLVMValueRef otherwise) { return i < of.size() && !of[i].units.empty() ? x.cstring(of[i].units) : otherwise; };
       LLVMValueRef units = implicit ? empty : unitsOf(in.unknownNature, flow ? ampere : volt), residual = implicit ? empty : unitsOf(in.residualNature, flow ? volt : ampere);
       std::array<LLVMValueRef, 8> v{x.cstring(t.names[i]), units, residual, x.ci32(l.inst_res + 8 * i), x.ci32(charge ? l.inst_q + 8 * i : OSDI_NO_OFFSET),
-                                    x.ci32(l.inst_lim_res + 8 * i), x.ci32(charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, flow ? 1 : 0, 0)};
+                                    x.ci32(limits ? l.inst_lim_res + 8 * i : OSDI_NO_OFFSET), x.ci32(limits && charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, flow ? 1 : 0, 0)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 8, 0));
     }
     table(x, LLVMConstArray2(nodeTy, e.data(), e.size()), name + "_osdi_nodes");

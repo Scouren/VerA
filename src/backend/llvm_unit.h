@@ -251,6 +251,7 @@ struct NodeTable {
   uint32_t reactRoom() const { return static_cast<uint32_t>(reactPlace.empty() ? entries.size() : reactEntries); }
   bool readsRow = true;    // the kernels read parameters from the row P (false: all they need of the card is in the cache)
   uint32_t early = 0;      // cache cells that every evaluation may read: the first ones (0: all)
+  uint32_t cardCache = 0, earlyCard = 0;   // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
   uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };
 // The op-vars of the device contract: the scalar numbers among the variables the compiled
@@ -354,7 +355,10 @@ std::vector<std::string> cfgSimparams(const AmirModule& m);                     
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults, bool cacheSetup);
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams = {});
+// Per parameter: a simulator's instances have values of their own of it (type = "instance"; without any such
+// attribute, what a transistor's instance line usually gives). A guess that decides a layout only.
+std::vector<uint8_t> instanceParams(const AmirModule& m, const HModule* hir, const StringInterner& strings);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).

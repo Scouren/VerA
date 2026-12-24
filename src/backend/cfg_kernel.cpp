@@ -271,6 +271,7 @@ bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && 
 // A compact model this long gets no second copy of its computation for the evaluations without charges
 // at the default level: 2 % less work for one iterate of a DC solution costs a quarter of the compile time.
 constexpr size_t kLongModel = 2048;
+constexpr uint32_t kSplitCache = 64;   // cells from which on an OSDI instance's set-up cache is two blocks (SetupPlan::card)
 constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 using Set = std::vector<uint32_t>;   // sorted unknown indices
@@ -1520,17 +1521,34 @@ struct SetupPlan {
   bool env = false;                // reads the given flags, the connected ports or $mfactor
   std::vector<uint32_t> depth;     // per value of the cache: how many decisions stand before its first use
   std::vector<uint8_t> settled;    // the phis of settledPhis: the value the first input has (an OSDI instance that is set up again starts afresh)
-  // The numbers of the slots; `first`: per instruction, whether its cell belongs to the ones that come first (null: all do).
-  void number(const std::vector<uint8_t>* first) {
-    std::vector<uint32_t> cells, flags;
+  // An OSDI instance has its cache in two blocks (runtime/vams_device.h), each shared by the instances it is equal for:
+  // what follows from the model's card and the temperature alone, the first `card` cells, and what the parameters an
+  // instance has of its own (its geometry) decide. A kernel finds the first block through a pointer that stands before the
+  // cells of the second one. 0: one array.
+  uint32_t card = 0;
+  std::vector<uint32_t> wordCells; // the cells that hold bits
+  // The numbers of the slots. `first`: per instruction, whether its cell belongs to the ones that come first (null: all
+  // do); `own`: whether it depends on a parameter of the instance (null: one array).
+  void number(const std::vector<uint8_t>* first, const std::vector<uint8_t>* own = nullptr) {
+    std::array<std::vector<uint32_t>, 2> cells, flags;
     for (uint32_t i = 0; i < slot.size(); ++i)
-      if (slot[i] != kNone32) (bit[i] ? flags : cells).push_back(i);
+      if (slot[i] != kNone32) (bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
     auto later = [&](uint32_t i) { return first && !(*first)[i]; };
-    std::ranges::stable_sort(flags, {}, later);
-    std::ranges::stable_sort(cells, {}, [&](uint32_t i) { return std::pair(later(i), depth[i]); });
-    bits = static_cast<uint32_t>(flags.size()), words = (bits + 63) / 64, count = words + static_cast<uint32_t>(cells.size());
-    for (uint32_t k = 0; k < flags.size(); ++k) slot[flags[k]] = k;
-    for (uint32_t k = 0; k < cells.size(); ++k) slot[cells[k]] = words + k;
+    bits = count = 0;
+    wordCells.clear();
+    for (int part = 0; part < 2; ++part) {
+      std::ranges::stable_sort(flags[part], {}, later);
+      std::ranges::stable_sort(cells[part], {}, [&](uint32_t i) { return std::pair(later(i), depth[i]); });
+      for (uint32_t k = 0; k < flags[part].size(); ++k) {
+        if (k % 64 == 0) wordCells.push_back(count++);
+        slot[flags[part][k]] = 64 * wordCells.back() + k % 64;
+      }
+      for (uint32_t i : cells[part]) slot[i] = count++;
+      bits += static_cast<uint32_t>(flags[part].size());
+      if (part == 0) card = own ? count : 0;
+    }
+    words = static_cast<uint32_t>(wordCells.size());
+    if (card == count) card = 0;
   }
   bool cached(uint32_t i) const { return i < slot.size() && slot[i] != kNone32; }
   bool isBit(uint32_t i) const { return cached(i) && bit[i]; }
@@ -1739,7 +1757,8 @@ class CfgFn {
         inst(i, in);
       }
       if (plan->isBit(i)) {
-        LLVMValueRef k = x.ci64(plan->slot[i]);
+        const uint32_t word = static_cast<uint32_t>(std::ranges::lower_bound(plan->wordCells, plan->slot[i] / 64) - plan->wordCells.begin());
+        LLVMValueRef k = x.ci64(64ull * word + plan->slot[i] % 64);
         LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildZExt(b, truth(i, i), x.i8, ""), LLVMBuildGEP2(b, x.i8, bytes, &k, 1, "")), 1);
       } else if (plan->cached(i)) {
         storeAt(value(i, i), cache, plan->slot[i]);
@@ -1749,21 +1768,29 @@ class CfgFn {
       LLVMValueRef k = x.ci64(w), v = LLVMBuildLoad2(b, byteWord, LLVMBuildGEP2(b, byteWord, bytes, &k, 1, ""), "");
       LLVMSetAlignment(v, 1);
       LLVMValueRef set = LLVMBuildICmp(b, LLVMIntNE, v, LLVMConstNull(byteWord), "");
-      storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, w);
+      storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, plan->wordCells[w]);
     }
     LLVMBuildRet(b, x.ci32(0));
   }
   // A value of the set-up, where the body has it.
   bool readCached(uint32_t i) {
     if (!plan || !plan->cached(i)) return false;
-    if (live_[i] && !plan->bit[i]) val_[i] = loadAt(cache, plan->slot[i]);
+    if (live_[i] && !plan->bit[i]) {
+      const auto [base, cell] = cellOf(plan->slot[i]);
+      val_[i] = loadAt(base, cell);
+    }
     return true;
+  }
+  std::pair<LLVMValueRef, uint32_t> cellOf(uint32_t cell) const {
+    if (!plan->card) return {cache, cell};
+    return cell < plan->card ? std::pair(cardCache_, cell) : std::pair(cache, cell - plan->card + 1);
   }
   // Bit k of the cache, tested where it is asked for.
   LLVMValueRef cachedBit(uint32_t k) {
     if (soa(cache))
       return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, LLVMBuildBitCast(b, loadAt(cache, k / 64), x.i64, ""), x.ci64(uint64_t(1) << (k % 64)), ""), x.ci64(0), "");
-    LLVMValueRef at = x.ci64(k / 8), byte = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, cache, &at, 1, ""), "");
+    const auto [base, cell] = cellOf(k / 64);
+    LLVMValueRef at = x.ci64(8ull * cell + k % 64 / 8), byte = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, base, &at, 1, ""), "");
     LLVMSetAlignment(byte, 1);
     return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, byte, LLVMConstInt(x.i8, uint64_t(1) << (k % 8), 0), ""), LLVMConstInt(x.i8, 0, 0), "");
   }
@@ -1803,6 +1830,7 @@ class CfgFn {
       given = loadField(env, offsetof(vams_env, param_given), x.ptr);
       ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
     }
+    if (plan && plan->card) cardCache_ = loadField(cache, 0, x.ptr);
     if (device_) enterDevice();
     // What every evaluation starts from, once.
     store(LLVMConstInt(x.i32, 0, 0), status);
@@ -4880,6 +4908,7 @@ class CfgFn {
   LLVMValueRef cache = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
+  LLVMValueRef cardCache_ = nullptr;   // the block of SetupPlan::card
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
   LLVMValueRef noiseProbe_ = nullptr, noiseSums_ = nullptr, noiseArgs_ = nullptr;
   LLVMBasicBlockRef entry_ = nullptr;
@@ -5396,6 +5425,31 @@ static void defaultCard(const AmirModule& m, SetupPlan& p) {
   }
 }
 
+// Per instruction of the set-up: it depends on one of these parameters, or on what else is an instance's own.
+static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, const std::vector<uint8_t>& params) {
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  std::vector<uint8_t> is(n, 0);
+  for (uint32_t i = 0; i < n; ++i) {   // operands come first
+    if (!p.is[i]) continue;
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    const ir::OpInfo& oi = kAmirOps[in.op];
+    auto from = [&](ir::Operand k, uint32_t v) {
+      if ((k == ir::Operand::V || k == ir::Operand::O) && v < n) is[i] |= is[v];
+    };
+    from(oi.a, in.a), from(oi.b, in.b), from(oi.c, in.c);
+    if (p.decides[i] != kNone32) is[i] |= is[p.decides[i]];
+    if (op == AOp::Param) is[i] = params[in.a];
+    if (op != AOp::CallN) continue;
+    for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) is[i] |= is[c];
+    const Builtin f = static_cast<Builtin>(in.a);
+    if (f == Builtin::PortConnected || f == Builtin::Mfactor) is[i] = 1;
+    if (f == Builtin::ParamGiven)
+      if (const uint32_t k = constantIndex(m, in); k >= params.size() || params[k]) is[i] = 1;
+  }
+  return is;
+}
+
 static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
@@ -5576,7 +5630,7 @@ static std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* pla
 }
 
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults, bool cacheSetup) {
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams) {
   const bool osdi = x.opt.emit == EmitKind::Osdi;
   const char* everyTime = std::getenv("VAMSC_OSDI_EAGER");   // measurement switch: 1: op-vars, noise and all state at every evaluation
   const bool eager = everyTime && everyTime[0] == '1';
@@ -5620,16 +5674,31 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
         noisy[i] = std::ranges::any_of(deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
     if (auto s = splitObservers(m, setupTime, noisy, storedFirst(m))) split = std::make_unique<ObserverSplit>(std::move(*s));
-    if (split && plan.count != 0) plan.number(&split->reads);
     if (!split && !plan.settled.empty()) plan = planFor({});
+  }
+  if (osdi && !batch && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
+    const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
+    uint32_t cells[2] = {0, 0};
+    for (uint32_t i = 0; i < own.size(); ++i)
+      if (plan.cached(i) && !plan.bit[i]) ++cells[own[i]];
+    const bool apart = cells[0] >= kSplitCache / 2 && cells[1] != 0;
+    plan.number(split ? &split->reads : nullptr, apart ? &own : nullptr);
+    if (std::getenv("VAMSC_OBSERVER_STATS")) std::fprintf(stderr, "vamsc set-up %s: %u numbers of the card, %u of the instance's own parameters\n", name.c_str(), cells[0], cells[1]);
+  } else if (split && plan.count != 0) {
+    plan.number(&split->reads);
   }
   const SetupPlan* planned = plan.count ? &plan : nullptr;
   plan.likely.assign(m.body.insts.size(), 0);
   if (planned && weights && m.body.insts.size() > kLongModel) defaultCard(m, plan);
   out.table.cache = plan.count;
   out.table.readsRow = !cardReads(m, planned).empty();
+  out.table.cardCache = plan.card;
   for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
-    if (plan.cached(i) && split->reads[i]) out.table.early = std::max(out.table.early, (plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i]) + 1);
+    if (plan.cached(i) && split->reads[i]) {
+      const uint32_t cell = plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i];
+      if (cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
+      else out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));
+    }
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
     compute.plan = planned;

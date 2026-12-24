@@ -1509,6 +1509,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   if (x.opt.emit == EmitKind::Osdi && am)   // thousands of instances in memory of a simulator that never frees one (vams_device.h)
     counts.share = VAMS_DEV_SHARE | (!a.nodeTable || a.nodeTable->readsRow ? VAMS_DEV_SHARE_ROW : 0u) | (cfgEnvUse(*am, x.opt.skipSysTasks).ctx ? 0u : VAMS_DEV_NO_CTX) |
                    (a.nodeTable && a.nodeTable->observed ? VAMS_DEV_OBSERVED : 0u) | (a.nodeTable && !a.nodeTable->reactPlace.empty() ? VAMS_DEV_DENSE_REACT : 0u);
+  counts.card_cache = a.nodeTable ? a.nodeTable->cardCache : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);
   if (devOut) *devOut = devLayout;
   LLVMValueRef contract = LLVMGetNamedGlobal(x.mod, "vams_dev_contract");
@@ -1983,6 +1984,19 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
   return {};
 }
 
+std::vector<uint8_t> be::instanceParams(const AmirModule& m, const HModule* hir, const StringInterner& strings) {
+  std::vector<uint8_t> is(m.params.size(), 0);
+  for (size_t i = 0; hir && i < is.size() && i < hir->params.size(); ++i) is[i] = hir->params[i].instance;
+  if (std::ranges::contains(is, 1)) return is;
+  static constexpr std::string_view kUsual[] = {"w", "l", "nf", "ng", "ad", "as", "pd", "ps", "nrd", "nrs", "sa", "sb", "sd", "sc", "area", "pj", "mult", "dtemp"};
+  for (size_t i = 0; i < is.size(); ++i) {
+    std::string name(strings.str(m.params[i]));
+    for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    is[i] = std::ranges::contains(kUsual, name);
+  }
+  return is;
+}
+
 ObjectCode compileModels(std::span<const ModelInput> models, const StringInterner& strings, const CodegenOptions& o, const TargetInfo& t,
                          IrDump dump, bool wantObject) {
   initLlvm();
@@ -2118,7 +2132,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           analog.nodesBatch = nodesBatch.fn;
         }
       } else if (cfgGap.empty()) {
-        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, !analog.k);
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, !analog.k, instanceParams(*in.analog, in.hir, strings));
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;

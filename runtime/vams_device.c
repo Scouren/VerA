@@ -347,6 +347,7 @@ __attribute__((destructor)) static void free_untracked_contexts(void) {
  * instances' records by the 512 bytes their place begins in. */
 typedef struct vams_dev_shared {
   struct vams_dev_shared* next;
+  struct vams_dev_shared* card; /* the block this one points to, and holds */
   const vams_model* m;
   uint64_t hash;
   uint32_t refs, size;
@@ -386,12 +387,14 @@ static uint64_t contents_hash(const void* bytes, uint32_t size) { /* size: a mul
 }
 /* with the lock held */
 static void block_drop(vams_dev_shared* b) {
-  if (!b || --b->refs) return;
-  vams_dev_shared** at = &pooled.blocks[b->hash & (pooled.block_slots - 1)];
-  while (*at != b) at = &(*at)->next;
-  *at = b->next;
-  --pooled.num_blocks;
-  free(b);
+  while (b && --b->refs == 0) {
+    vams_dev_shared **at = &pooled.blocks[b->hash & (pooled.block_slots - 1)], *card = b->card;
+    while (*at != b) at = &(*at)->next;
+    *at = b->next;
+    --pooled.num_blocks;
+    free(b);
+    b = card;
+  }
 }
 /* Out of the table, with the lock held; its memory is freed by `record_free`, without. */
 static void record_unlink(vams_dev_owned* o) {
@@ -475,8 +478,8 @@ void vams_dev_disown(vams_dev_owned* o) {
   pooled_unlock();
   record_free(o);
 }
-/* The block with these contents, for the instance of `o`; `b` is its, or freed. */
-static vams_dev_shared* block_take(vams_dev_owned* o, vams_dev_shared* b) {
+/* The block with these contents, held once more: `b` itself, or an equal one and `b` is freed, with its hold on its card. */
+static vams_dev_shared* block_take(vams_dev_shared* b) {
   b->hash = contents_hash((char*)b + SHARED_HEAD, b->size) ^ (uint64_t)(uintptr_t)b->m;
   pooled_lock();
   if (pooled.num_blocks >= pooled.block_slots) {
@@ -507,8 +510,7 @@ static vams_dev_shared* block_take(vams_dev_owned* o, vams_dev_shared* b) {
     ++pooled.num_blocks;
   }
   ++q->refs;
-  block_drop(o->shared);
-  o->shared = q;
+  if (b) block_drop(b->card);
   pooled_unlock();
   free(b);
   return q;
@@ -593,7 +595,7 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     return VAMS_CARD_PORTS;
   }
   /* What evaluations only read is computed in the instance, or in a block that becomes the instance's or goes. */
-  vams_dev_shared* block = NULL;
+  vams_dev_shared *block = NULL, *of_card = NULL;
   char* into = (char*)inst;
   double* row = NULL;
   const char** row_text = NULL;
@@ -601,8 +603,9 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   if (shared) {
     block = (vams_dev_shared*)calloc(1, SHARED_HEAD + (size_t)l.shared_size);
     if (!(l.share & VAMS_DEV_SHARE_ROW)) scratch = malloc((8u + sizeof(char*)) * ((size_t)m->num_params + 1));
-    if (!d->owned || !block || (!scratch && !(l.share & VAMS_DEV_SHARE_ROW))) {
-      free(block), free(scratch);
+    if (l.shared_card) of_card = (vams_dev_shared*)calloc(1, SHARED_HEAD + 8u * (size_t)m->num_cache); /* the whole cache first */
+    if (!d->owned || !block || (!scratch && !(l.share & VAMS_DEV_SHARE_ROW)) || (!of_card && l.shared_card)) {
+      free(block), free(scratch), free(of_card);
       say(report, size, "out of memory\n");
       return VAMS_CARD_TYPE;
     }
@@ -612,10 +615,10 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   if (scratch) row = (double*)scratch, row_text = (const char**)(row + m->num_params);
   else row = AT(double, into, l.inst_row), row_text = AT(const char*, into, l.inst_text);
   uint8_t *given = AT(uint8_t, into, l.inst_given), *ports = AT(uint8_t, into, l.inst_ports);
-  double* cache = AT(double, into, l.inst_cache);
+  double* cache = of_card ? AT(double, of_card, SHARED_HEAD) : AT(double, into, l.inst_cache);
   const uint32_t result = row_values(m, card, over, num_over, given, row, row_text, report, size);
   if (result) {
-    free(block), free(scratch);
+    free(block), free(scratch), free(of_card);
     return result;
   }
   d->mfactor = mfactor;
@@ -661,12 +664,27 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, cache, e);
   else if (m->setup) m->setup(row, d->temperature, cache);
   if (shared) {
-    block = block_take(d->owned, block);
+    if (of_card) {
+      double* own = AT(double, into, l.inst_cache);
+      memcpy(own + 1, cache + l.shared_card, 8u * (size_t)(m->num_cache - l.shared_card));
+      vams_dev_shared* cut = (vams_dev_shared*)realloc(of_card, SHARED_HEAD + 8u * (size_t)l.shared_card);
+      if (cut) of_card = cut;
+      of_card->m = m, of_card->size = 8u * l.shared_card;
+      block->card = of_card = block_take(of_card);
+      const void* at = of_card ? (char*)of_card + SHARED_HEAD : NULL;
+      memcpy(own, &at, sizeof at);
+      if (!of_card) free(block), block = NULL;
+    }
+    if (block) block = block_take(block);
     if (!block) {
       free(scratch);
       say(report, size, "out of memory\n");
       return VAMS_CARD_TYPE;
     }
+    pooled_lock();
+    block_drop(d->owned->shared);
+    d->owned->shared = block;
+    pooled_unlock();
     into = (char*)block + SHARED_HEAD;
     row = (l.share & VAMS_DEV_SHARE_ROW) ? AT(double, into, l.inst_row) : NULL;
     cache = AT(double, into, l.inst_cache);

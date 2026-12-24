@@ -29,11 +29,14 @@ extern "C" {
 typedef struct vams_dev_counts {
   uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, ac_dyn, ac_dyn_sites, simparams;
   uint32_t share; /* VAMS_DEV_SHARE | VAMS_DEV_SHARE_*: instances as an OSDI library has them */
+  uint32_t card_cache; /* with VAMS_DEV_SHARE: the first cells of the cache, which no instance parameter changes */
 } vams_dev_counts;
 /* What the set-up of an instance leaves and no evaluation changes (the set-up cache, the given flags, the connected
  * ports, the parameter row where the kernels read it) is a block of its own, one for all the instances it is the same
  * for (vams_dev_shared). A simulator has thousands of instances and few different ones, and an evaluation in a large
- * circuit waits for memory. An instance of the contract's own hosts, who free it, may keep all of it inside. */
+ * circuit waits for memory. An instance of the contract's own hosts, who free it, may keep all of it inside.
+ * Instances of one model that differ in their geometry still share what follows from its card alone (card_cache): a
+ * block of its own then, whose address stands in the cell before the others'. */
 #define VAMS_DEV_SHARE 1u
 #define VAMS_DEV_SHARE_ROW 2u  /* the kernels read parameters from the row */
 #define VAMS_DEV_NO_CTX 4u     /* no kernel does anything with the run-time library's context */
@@ -71,6 +74,7 @@ typedef struct vams_dev_layout {
   uint32_t inst_size;
   uint32_t share;                         /* as in the counts; then inst_row, inst_text, inst_given, inst_ports and inst_cache are offsets in the block */
   uint32_t shared_size;
+  uint32_t shared_card;                   /* cells of the card's own block, 0: there is none. Else the pointer to it stands at inst_cache */
 } vams_dev_layout;
 
 /* The fixed part of an instance; the arrays follow it. What an evaluation reads and writes stands
@@ -159,7 +163,7 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   c.ac_dyn = m->num_ac_dyn;
   c.ac_dyn_sites = m->num_ac_dyn_sites;
   c.simparams = (m->flags & VAMS_FLAG_NEEDS_ENV) ? m->num_simparams : 0;
-  c.share = 0;
+  c.share = c.card_cache = 0;
   return c;
 }
 
@@ -179,13 +183,14 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   const uint32_t own = (c->share & VAMS_DEV_SHARE) ? 0u : 1u; /* arrays a shared instance has elsewhere, or for the time of its set-up */
   at = 0;
   if (!own) {
-    VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+    VAMS_DEV_ARRAY(inst_cache, 8u * (c->card_cache ? c->cache - c->card_cache + 1u : c->cache));
     VAMS_DEV_ARRAY(inst_row, (c->share & VAMS_DEV_SHARE_ROW) ? 8u * c->params : 0u);
     VAMS_DEV_ARRAY(inst_text, (c->share & VAMS_DEV_SHARE_ROW) ? sizeof(char*) * c->params : 0u);
     VAMS_DEV_ARRAY(inst_given, c->params);
     VAMS_DEV_ARRAY(inst_ports, c->terminals);
   }
   l.shared_size = at;
+  l.shared_card = own ? 0u : c->card_cache;
   at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
   /* what an evaluation touches */
   VAMS_DEV_ARRAY(inst_prev, 8u * c->state);

@@ -408,7 +408,8 @@ struct Direct {
     lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, m), false);
     if (set.state) lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
     lines(inst, l.inst_node_mapping, l.inst_q, false);
-    lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache, set.cells), false);
+    lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache - t.cardCache, set.cells), false);
+    if (t.earlyCard) lines(load(x.ptr, cache), 0, 8 * std::min<uint64_t>(t.earlyCard, set.cells), false);
     LLVMBuildBr(b, go);
     LLVMPositionBuilderAtEnd(b, go);
   }

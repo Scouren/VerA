@@ -2,7 +2,7 @@
 // runs and that needs no run-time library, with the interpreter's meaning
 // (AmirMachine::Impl::run, src/ir/amir_eval.cpp).
 //
-// The planned kernels (llvm_codegen.cpp: setup, the node form, the branch form) need a
+// The planned kernels (llvm_codegen.cpp: setup, the node form) need a
 // module that if-conversion makes straight-line and whose derivatives the autodiff pass
 // wrote out. This file compiles the module as lowered instead: branch flows as unknowns
 // (potential contributions, current probes), variables that keep their value from one
@@ -3269,7 +3269,6 @@ class CfgFn {
                                      LLVMBuildSelect(fb, LLVMBuildICmp(fb, LLVMIntEQ, X, x.ci64(~uint64_t(0)), ""), minus, zero64, ""), ""));
     LLVMPositionBuilderAtEnd(fb, loop);
     LLVMValueRef result = LLVMBuildPhi(fb, x.i64, "result"), base = LLVMBuildPhi(fb, x.i64, "base"), e = LLVMBuildPhi(fb, x.i64, "e");
-    LLVMValueRef more = LLVMBuildICmp(fb, LLVMIntNE, e, zero64, "");
     LLVMValueRef bit = LLVMBuildICmp(fb, LLVMIntNE, LLVMBuildAnd(fb, e, one64, ""), zero64, "");
     LLVMValueRef nextResult = LLVMBuildSelect(fb, bit, LLVMBuildMul(fb, result, base, ""), result, "");
     LLVMValueRef nextBase = LLVMBuildMul(fb, base, base, ""), nextE = LLVMBuildLShr(fb, e, one64, "");
@@ -3284,7 +3283,6 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(fb, done);
     LLVMValueRef out = LLVMBuildPhi(fb, x.i64, "pow");
     LLVMAddIncoming(out, &nextResult, &loop, 1);
-    (void)more;
     LLVMBuildRet(fb, out);
     LLVMDisposeBuilder(fb);
     return f;

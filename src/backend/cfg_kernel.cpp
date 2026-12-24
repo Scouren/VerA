@@ -297,6 +297,9 @@ bool isZeroConstant(const AmirModule& m, uint32_t value) {
   return static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String && m.consts[v.a] == 0.0;
 }
 
+// A number variable that is no array.
+bool plainLoad(const AmirModule& m, const ir::Inst& in) { return in.b == kNone32 && m.memory[in.a].count == 1 && m.memory[in.a].type != Type::String; }
+
 struct CardOnly {
   const AmirModule& m;
   std::vector<int8_t> memo;   // -1 unknown, 0 no, 1 yes
@@ -304,6 +307,7 @@ struct CardOnly {
   bool atInitialStep;                    // of an evaluation in which initial_step is true
   std::shared_ptr<CardOnly> initial;     // that view, for settled()
   std::vector<uint32_t> storedOnce;      // per memory variable: the value of its only store, or kNone32
+  bool freshState = false;               // at the initial step the variables hold their initial values (an OSDI instance)
   explicit CardOnly(const AmirModule& module, bool initialStep = false) : m(module), memo(module.body.insts.size(), -1), atInitialStep(initialStep) {}
   bool phi(uint32_t i, const ir::Inst& in);
   bool runs(uint32_t block);             // the card alone decides whether this block runs
@@ -353,6 +357,7 @@ struct CardOnly {
       case AOp::Call: ok = (*this)(in.b) && (in.c == kNone32 || (*this)(in.c)); break;
       case AOp::Arg: ok = in.a == kNone32 || (*this)(in.a); break;
       case AOp::CallOp: ok = atInitialStep && isInitialStep(i); break;
+      case AOp::Load: ok = atInitialStep && freshState && plainLoad(m, in); break;
       case AOp::CallN: {
         Builtin b = static_cast<Builtin>(in.a);
         if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt && b != Builtin::Temperature) break;
@@ -1095,7 +1100,7 @@ bool CardOnly::settled(uint32_t i, const ir::Inst& in) {
     }
   }
   if (!event) return false;
-  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on;
+  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on, initial->freshState = freshState;
   return (*initial)(in.a);
 }
 
@@ -1118,9 +1123,11 @@ bool CardOnly::chooses(uint32_t i) {
 }
 
 // The phis of variables that an `@(initial_step)` sets from the card for good (CardOnly::settled).
-std::vector<uint8_t> settledPhis(const AmirModule& m) {
+// `freshState`: whenever that event is true, no point has been accepted since the state was set to its initial values.
+std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState) {
   std::vector<uint8_t> is(m.body.insts.size(), 0);
   CardOnly cardOnly(m);
+  cardOnly.freshState = freshState;
   for (uint32_t i = 0; i < is.size(); ++i)
     if (const ir::Inst& in = m.body.insts[i]; in.op == ir::kOpPhi) is[i] = cardOnly.settled(i, in);
   return is;
@@ -1521,6 +1528,7 @@ struct SetupPlan {
   bool env = false;                // reads the given flags, the connected ports or $mfactor
   std::vector<uint32_t> depth;     // per value of the cache: how many decisions stand before its first use
   std::vector<uint8_t> usual;      // per value: a kernel reads it on the way the default card takes (usualCells; empty: not known)
+  std::vector<uint8_t> atStart;    // the set-up computes it, as it is at the initial step, for a settled phi; no kernel reads it from there
   std::vector<uint8_t> settled;    // the phis of settledPhis: the value the first input has (an OSDI instance that is set up again starts afresh)
   // An OSDI instance has its cache in two blocks (runtime/vams_device.h), each shared by the instances it is equal for:
   // what follows from the model's card and the temperature alone, the first `card` cells, and what the parameters an
@@ -1754,6 +1762,11 @@ class CfgFn {
         const uint32_t cond = plan->decides[i];
         if (cond == kNone32) val_[i] = value(i, in.a != kNone32 ? in.a : in.b);
         else val_[i] = select(truth(i, cond), value(i, plan->whenTrue[i] ? in.b : in.a), value(i, plan->whenTrue[i] ? in.a : in.b));
+      } else if (plan->atStart[i] && static_cast<AOp>(in.op) == AOp::Load) {
+        const std::vector<double>& init = m.memory[in.a].init;
+        val_[i] = c(init.empty() ? 0.0 : init[0]);
+      } else if (plan->atStart[i] && static_cast<AOp>(in.op) == AOp::CallOp) {
+        val_[i] = one;   // initial_step
       } else {
         inst(i, in);
       }
@@ -5468,7 +5481,8 @@ static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, c
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
   std::vector<uint8_t> is(n, 0);
   for (uint32_t i = 0; i < n; ++i) {   // operands come first
-    if (!p.is[i]) continue;
+    if (!p.is[i] && !p.atStart[i]) continue;
+    if (static_cast<AOp>(m.body.insts[i].op) == AOp::Load) continue;
     const ir::Inst& in = m.body.insts[i];
     const AOp op = static_cast<AOp>(in.op);
     const ir::OpInfo& oi = kAmirOps[in.op];
@@ -5493,6 +5507,7 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
   SetupPlan p;
   p.settled = settled;
+  p.atStart.assign(n, 0);
   p.is.assign(n, 0), p.slot.assign(n, kNone32), p.bit.assign(n, packed), p.decides.assign(n, kNone32), p.whenTrue.assign(n, 0), p.needed.assign(n, 0);
   std::vector<uint32_t> blockOf(n, 0);
   for (uint32_t k = 0; k < nb; ++k)
@@ -5533,50 +5548,57 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     const ir::Inst& in = body.insts[i];
     const uint32_t B = blockOf[i];
     if (loose[i] || in.type == Type::String || !dom.reached(B)) continue;
-    auto known = [&](uint32_t v) { return v < i && p.is[v]; };
-    bool ok = false;
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::Phi: {
-        const ir::Block& blk = body.blocks[B];
-        const uint32_t p0 = blk.pred[0], p1 = blk.pred[1];
-        if (!settled.empty() && settled[i] && known(in.a)) {
+    // Set-up time, or (atStart) at the initial step, where the event is true and a variable has its initial value.
+    auto computable = [&](bool start) {
+      auto known = [&](uint32_t v) { return v < i && (p.is[v] || (start && p.atStart[v])); };
+      bool ok = false;
+      switch (static_cast<AOp>(in.op)) {
+        case AOp::Phi: {
+          const ir::Block& blk = body.blocks[B];
+          const uint32_t p0 = blk.pred[0], p1 = blk.pred[1];
+          if (!settled.empty() && settled[i] && in.a < i && (p.is[in.a] || p.atStart[in.a])) {
+            ok = true;
+            break;
+          }
+          if (p0 == kNone32 || p1 == kNone32 || p0 == p1) {
+            ok = (p0 != kNone32 && known(in.a) && p0 < B && p0 != p1) || (p0 == kNone32 && p1 != kNone32 && known(in.b) && p1 < B);
+            if (ok && p0 == kNone32) ok = in.a == kNone32;
+            break;
+          }
+          const uint32_t d = dom.idom[B];
+          if (p0 >= B || p1 >= B || !known(in.a) || !known(in.b) || d >= nb || d == B || body.blocks[d].count == 0) break;
+          const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
+          if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !known(branch.a)) break;
+          const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
+          if (s0 < 0 || s1 < 0 || s0 == s1) break;
+          p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;   // whenTrue: true chooses input b
           ok = true;
           break;
         }
-        if (p0 == kNone32 || p1 == kNone32 || p0 == p1) {
-          ok = (p0 != kNone32 && known(in.a) && p0 < B && p0 != p1) || (p0 == kNone32 && p1 != kNone32 && known(in.b) && p1 < B);
-          if (ok && p0 == kNone32) ok = in.a == kNone32;
+        case AOp::Const:
+        case AOp::Param: ok = true; break;
+        case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
+        case AOp::Neg: case AOp::IntToReal: case AOp::RealToInt: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul:
+        case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
+        case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt:
+        case AOp::Bitcast: case AOp::Select: case AOp::Call: case AOp::Arg:
+          ok = true;
+          operands(in, [&](uint32_t v) { ok = ok && known(v); });
+          break;
+        case AOp::CallN: {
+          const Builtin f = static_cast<Builtin>(in.a);
+          ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor || f == Builtin::Vt || f == Builtin::Temperature;
+          for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c);
           break;
         }
-        const uint32_t d = dom.idom[B];
-        if (p0 >= B || p1 >= B || !known(in.a) || !known(in.b) || d >= nb || d == B || body.blocks[d].count == 0) break;
-        const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
-        if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !known(branch.a)) break;
-        const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
-        if (s0 < 0 || s1 < 0 || s0 == s1) break;
-        p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;   // whenTrue: true chooses input b
-        ok = true;
-        break;
+        case AOp::CallOp: ok = start && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32; break;
+        case AOp::Load: ok = start && plainLoad(m, in); break;
+        default: break;
       }
-      case AOp::Const:
-      case AOp::Param: ok = true; break;
-      case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
-      case AOp::Neg: case AOp::IntToReal: case AOp::RealToInt: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul:
-      case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
-      case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt:
-      case AOp::Bitcast: case AOp::Select: case AOp::Call: case AOp::Arg:
-        ok = true;
-        operands(in, [&](uint32_t v) { ok = ok && known(v); });
-        break;
-      case AOp::CallN: {
-        const Builtin f = static_cast<Builtin>(in.a);
-        ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor || f == Builtin::Vt || f == Builtin::Temperature;
-        for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c);
-        break;
-      }
-      default: break;
-    }
-    p.is[i] = ok;
+      return ok;
+    };
+    p.is[i] = computable(false);
+    p.atStart[i] = !p.is[i] && !settled.empty() && computable(true);
   }
   // What the kernels read of it: everything an instruction that is not set-up time reads, from the effects back.
   auto leaf = [&](uint32_t v) {
@@ -5699,7 +5721,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   const bool lazy = osdi && !batch && !eager && !flattened(m) && !deps.settles();
   if (cacheSetup && !flattened(m)) {
     std::vector<uint8_t> settled;
-    if (lazy) settled = settledPhis(m);
+    if (lazy) settled = settledPhis(m, x.opt.osdiVersion < 5);   // (a 0.5 host can raise the event later again)
     if (std::ranges::find(settled, 1) == settled.end()) settled.clear();
     plan = planFor(settled);
     if (plan.count == 0 && !settled.empty()) plan = planFor({});

@@ -103,7 +103,6 @@ struct Sim : elab::Elaborator, Kernel {
   void bindPortConnections(uint32_t parentScope, uint32_t childScope, uint32_t bodyNode);
   void bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t bodyNode, uint32_t udpIndex);
   uint32_t makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1);
-  void collectStmtReads(uint32_t scope, uint32_t node, std::vector<uint32_t>& objs);
   uint32_t currentRoutine = kNone32;                    // the routine whose body is being compiled
   bool inFunction = false;                              // ... and it is a function: no timing controls (10.4.4)
   uint32_t emit(Code& code, SOp op, uint32_t scope, uint32_t node, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0, uint8_t flags = 0) {

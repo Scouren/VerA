@@ -861,8 +861,6 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
   emit(code, SOp::CallTask, scope, node, ent.id, at);
 }
 
-void Sim::collectStmtReads(uint32_t, uint32_t, std::vector<uint32_t>&) {}
-
 // ---- continuous assignments (6.1) ------------------------------------------------------------------------
 // One driver per leaf of a net lvalue, most significant part first. Indices are constant.
 uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1) {

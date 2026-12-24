@@ -58,7 +58,6 @@ struct Callback {
   Obj* handle = nullptr;
   uint32_t id = 0;
   uint64_t when = 0;          // a time callback: the absolute time it is due (host units)
-  uint64_t hostA = 0, hostB = 0;   // whatever the host keeps for it
 };
 
 // A system task or function registered with vpi_register_systf / vpi_register_analog_systf.
@@ -158,7 +157,6 @@ class Vpi {
   // fires no cbEndOfCompile/cbStartOfSimulation and re-arms the callbacks on objects
   // (restarting).
   bool resetRequested = false, restarting = false;
-  int32_t finishCode = 0;
 
   // ---- for hosts ----
   Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);

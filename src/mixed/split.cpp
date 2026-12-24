@@ -765,15 +765,6 @@ struct Splitter {
     d.array = true;
     d.vector = false;
   }
-  // The tokens of the dimension an analog cell array of `d` has: of an array `x[1:0]`, of a vector of wreal.
-  uint32_t dimensionOf(const DeclInfo& d) const {
-    if (const uint32_t r = d.wrealRange) {
-      uint32_t t = ast.firstToken(NodeId(r));
-      while (t > 0 && ts.kind(t) != TK::LBracket) --t;
-      return t;
-    }
-    return d.array && d.tok ? d.tok + 1 : 0;
-  }
   // The first token of a module item: a task, function, branch or alias declaration starts at
   // its keyword (`task`, `analog function`, `branch`, ...), which its node's tokens may not include.
   uint32_t itemFirst(uint32_t raw) const {
@@ -1427,13 +1418,6 @@ struct Splitter {
     e.preA.push_back(rw.punct(TK::Assign));
     e.preA.push_back(rw.ident(name));
     e.preA.push_back(rw.punct(TK::Semi));
-  }
-  // The constant range `[left:right]` of a vector's declaration.
-  bool declRange(const DeclInfo& d, int64_t& left, int64_t& right) const {
-    if (!d.node) return false;
-    for (uint32_t ch : list(unwrap(d.node)))
-      if (kind(ch) == NodeKind::Range) return boundValue(nullptr, lhs(ch), left) && boundValue(nullptr, rhs(ch), right);
-    return false;
   }
   uint32_t rangeOf(const DeclInfo& d) const {   // the Range of a vector's declaration, 0: none
     if (!d.node || !d.vector) return 0;

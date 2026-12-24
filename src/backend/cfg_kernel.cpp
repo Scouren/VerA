@@ -6475,7 +6475,6 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   return out;
 }
 
-bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
 
 // $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
 static bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {

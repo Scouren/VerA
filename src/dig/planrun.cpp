@@ -263,7 +263,7 @@ void Kernel::runMembers(uint32_t group) {
   for (const Plan::Batch& b : plan.groups[group].batches) {
     if (!b.alone) queueCycle();
     for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-      if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+      if (!cycleTook(m)) cycle.group = group, cycle.turn = m, runBody(processes[plan.members[m]].first), cycle.group = kNone32;
       else if (!cycle.says.empty() && cycle.says[m] != cycle.says[m + 1]) say(m);
   }
   queueCycle();

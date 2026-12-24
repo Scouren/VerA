@@ -446,7 +446,8 @@ void Kernel::leaveCycles(uint32_t i) {
 }
 
 // The groups that ran, but whose cycle is still to come, on vals after all: with what component i
-// read from outside when they ran.
+// read from outside when they ran. What they print has been printed (Kernel::say). Of a group whose
+// turn it is just now only the processes that came before: the others run after this.
 void Kernel::runPendingInCells(uint32_t i) {
   std::vector<std::pair<uint32_t, LogicVec>> saved;
   auto put = [&](uint32_t slot, uint64_t a, uint64_t b, uint32_t word = 0) {
@@ -495,11 +496,18 @@ void Kernel::runPendingInCells(uint32_t i) {
     std::memcpy(&w, cycle.state + x.at + c.wokenAt + 8 * size_t((g - 31) / 64), 8);
     return (w >> (g - 31) % 64 & 1) != 0;
   };
-  for (uint32_t g = 0; g < plan.groups.size(); ++g)
-    if (x.fired >> plan.bitOf(g) & 1 && isWoken(g))
-      for (const Plan::Batch& b : plan.groups[g].batches)
-        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-          if (cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
+  const uint32_t group = std::exchange(cycle.group, kNone32);
+  cycle.told = true;
+  for (uint32_t g = 0; g < plan.groups.size(); ++g) {
+    if (!(x.fired >> plan.bitOf(g) & 1) || !isWoken(g)) continue;
+    bool before = true;
+    for (const Plan::Batch& b : plan.groups[g].batches)
+      for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m) {
+        before = before && !(g == group && m == cycle.turn);
+        if (before && cycle.member[m] == i + 1) runBody(processes[plan.members[m]].first);
+      }
+  }
+  cycle.told = false, cycle.group = group;
   curFrames = savedFrames, curThread = savedThread, curScope = savedScope;
   restore();
   if (!cycle.netLater) return;

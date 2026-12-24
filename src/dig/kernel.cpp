@@ -698,7 +698,7 @@ bool Kernel::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::SysTask:
-      execSysTask(in, &th);
+      if (!cycle.told) execSysTask(in, &th);
       ++th.pc;
       return !finished;
     case SOp::Fork: {

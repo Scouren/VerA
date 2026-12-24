@@ -2102,7 +2102,13 @@ void deleteFunction(LLVMValueRef f) {
   LLVMDeleteFunction(f);
 }
 
-std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms) { return Flow(x, d, c, uniforms).costs(); }
+std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms) {
+  try {
+    return Flow(x, d, c, uniforms).costs();
+  } catch (const Refuse&) {   // it cannot be one
+    return {HUGE_VAL, 0};
+  }
+}
 
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name) {
   Flow f(x, d, c, uniforms);

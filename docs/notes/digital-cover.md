@@ -23,6 +23,11 @@ runs its registers; a check before the cycle says whether the cycle comes to a s
 
 `$finish`, `$stop` and file output take the same way. Logic that prints runs by events, as often as it is evaluated.
 
+What a process of a kernel prints comes at its turn in the group (`Kernel::say`), its cycle later. If something outside writes one of the
+kernel's variables with `=` in between, the kernel gives the cycle back and `Kernel::runPendingInCells` runs the bodies
+on `vals`: without their system tasks, which have been carried out, and of the group whose turn it is only the processes that came before.
+(Both were wrong until benches 11062: lines printed twice.)
+
 ## `=` in clocked processes, loops, case tables
 
 * Elements and bits written with `=` count one by one (`writesFirst`): an array that a process writes before it reads is its own
@@ -109,6 +114,12 @@ ns per cycle, before -> after: `fir:64:4` 954 -> 157, `wallace:16` 982 -> 181, `
 `tools/digital_fuzz.py --kind habits` (system tasks, unused modules, `=` to arrays, open loops) and `--kind buses` (nets
 that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_in_kernel,own_arrays,case_tables,net_arrays}.v`;
 `unittests/test_digital_trial.cpp`.
+
+## The batch of a library
+
+`BatchGen` (`batch_init`, `batch_eval` of `vams_digital`) stays: component kernels are the lanes of one design, four-state, in a state
+of their own; a library's host has n copies of the whole design in an array that it lays out and strides itself, and a component
+kernel never sees more than one of them. `tests/host/digital_batch.cv`, 1,024 copies: 38 ns a copy and cycle, 1,341 ns through `run_until`.
 
 ## What is still on the event queue
 

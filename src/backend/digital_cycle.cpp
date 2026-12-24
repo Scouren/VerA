@@ -2263,7 +2263,12 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     std::vector<std::vector<Shape*>> alike;
     for (auto& [first, procs] : parts) {
       shapes.push_back(std::make_unique<Shape>(d, procs));
-      if (ownClocks) shapes.back()->clocks();
+      try {
+        if (ownClocks) shapes.back()->clocks();
+      } catch (const Refuse& r) {   // (then there is one component)
+        none = r.why;
+        break;
+      }
       auto [it, isNew] = byKey.try_emplace(shapes.back()->key, static_cast<uint32_t>(alike.size()));
       if (onlyFlow) it->second = static_cast<uint32_t>(alike.size());
       if (isNew || onlyFlow) alike.emplace_back();
@@ -2313,11 +2318,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
         if (k.seen && mayFlow && !ownClocks) {
           const double together = emitters.back()->price();
           double apart = 0;
-          try {
-            for (Shape* s : lanes) apart += kFlowCall + flowCosts(x, d, *s, uniforms).first;
-          } catch (const Refuse&) {
-            apart = HUGE_VAL;
-          }
+          for (Shape* s : lanes) apart += kFlowCall + flowCosts(x, d, *s, uniforms).first;
           if (tell) std::fprintf(stderr, "vamsc digital: %zu lanes cost about %.0f, %.0f as programs\n", lanes.size(), together, apart);
           if (apart < together) {
             kinds.pop_back(), emitters.pop_back(), flows.pop_back();

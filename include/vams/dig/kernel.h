@@ -812,6 +812,8 @@ struct Kernel : elab::ExprEval {
     std::vector<uint32_t> captured, member;       // per object, per index in Plan::members: its component + 1, or 0
     std::vector<uint32_t> says;                   // per index in Plan::members: its first in vd_program::says, and one more; empty: none has any
     bool dry = false;                             // Kernel::sayOnly
+    uint32_t group = kNone32, turn = kNone32;     // while Kernel::runMembers runs a process on vals: its group, its index in Plan::members
+    bool told = false;                            // what the processes print has been printed (Kernel::runPendingInCells)
     struct Written {
       uint32_t slot;
       LogicVec value;

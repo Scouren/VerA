@@ -320,7 +320,7 @@ struct Elaborator {
   std::vector<std::pair<uint32_t, uint32_t>>* paramConstsOut = nullptr;
   bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr, uint32_t ctxWidth = 0);
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
-  bool isConstExpr(uint32_t expr) const;
+  bool isConstExpr(uint32_t expr, bool (*pure)(uint32_t function) = nullptr) const;   // `pure`: the system functions that count
   uint32_t literal(uint32_t node);
   uint32_t bindCall(uint32_t scope, uint32_t node, bool constant);
   uint32_t bindSysCall(uint32_t scope, uint32_t node, bool constant, std::string_view as = {});

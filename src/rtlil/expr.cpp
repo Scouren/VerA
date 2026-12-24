@@ -33,43 +33,7 @@ bool pureFunction(uint32_t id) {
 }
 }  // namespace
 
-bool ModuleGen::constantOnly(uint32_t id) const {
-  const Expr& e = sim.exprs[id];
-  auto all = [&](uint32_t at) {
-    for (uint32_t i = 0; i < sim.extra[at]; ++i)
-      if (!constantOnly(sim.extra[at + 1 + i])) return false;
-    return true;
-  };
-  switch (e.op) {
-    case EOp::Const:
-    case EOp::RealConst: return true;
-    case EOp::Read:
-    case EOp::ReadElem:
-    case EOp::Scope:
-    case EOp::Empty:
-    case EOp::Call: return false;
-    case EOp::SysCall: return pureFunction(e.a) && all(e.b);
-    case EOp::Concat: return all(e.a);
-    case EOp::Repl: return constantOnly(e.b);
-    case EOp::BitSel:
-    case EOp::IdxPartSel: return constantOnly(e.a) && constantOnly(e.b);
-    case EOp::PartSel:
-    case EOp::Neg:
-    case EOp::BitNot:
-    case EOp::LogNot:
-    case EOp::RedAnd:
-    case EOp::RedNand:
-    case EOp::RedOr:
-    case EOp::RedNor:
-    case EOp::RedXor:
-    case EOp::RedXnor:
-    case EOp::Resize:
-    case EOp::ToReal:
-    case EOp::ToVec: return constantOnly(e.a);
-    case EOp::Cond: return constantOnly(e.a) && constantOnly(e.b) && constantOnly(e.c);
-    default: return constantOnly(e.a) && constantOnly(e.b);
-  }
-}
+bool ModuleGen::constantOnly(uint32_t id) const { return sim.isConstExpr(id, pureFunction); }
 
 // ---- reads ------------------------------------------------------------------------------------
 bool ModuleGen::usable(uint32_t obj, uint32_t node) {

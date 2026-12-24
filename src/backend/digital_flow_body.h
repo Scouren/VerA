@@ -1556,7 +1556,7 @@ struct FlowBody {
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-    if (!slow) x.attr(fn, kCycleFunction, "");   // (the other runs while something is unknown)
+    x.attr(fn, slow ? kSlowCycleFunction : kCycleFunction, "");
     x.attr(fn, 1, "noalias"), x.attr(fn, 2, "noalias");
     st = LLVMGetParam(fn, 0), uni = LLVMGetParam(fn, 1);
     allocas = block("entry");

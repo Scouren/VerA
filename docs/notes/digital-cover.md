@@ -96,7 +96,8 @@ the regular one that a `$readmem` names with a constant, `$finish` ends it, and 
 The second cause weighed more: a kernel of more than 8,000 instructions was cut into functions of 128 (`llvm_split.cpp`, made for the
 straight code of analog models), and every value that crossed a cut went through memory: 7,862 instructions a cycle for
 `ooo:16`, 2,875 as lanes. A kernel is many short blocks, and LLVM's time hardly grows with it: the fast versions are cut from
-150,000 on. The slow ones, cut as before, take most of the compile time: `wallace:40` 51 s whole, 10 s cut.
+150,000 on. The slow ones take most of the compile time (`wallace:40` 51 s whole, 10 s cut): they are cut from 40,000 on, into 2,000 each. A
+design with a register that never gets a value stays in the slow one for good (`xr:128`).
 
 ns per cycle, before -> after: `fir:64:4` 954 -> 157, `wallace:16` 982 -> 181, `ooo:16` 602 -> 129, `ooo:64` 2,581 -> 247,
 `xr:16` 179 -> 81, `xr:128` 2,024 -> 959, `busy:512` 1,152 -> 437, `rv32:2` 329 -> 115, `rv32:4` 420 -> 202.

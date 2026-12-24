@@ -9,24 +9,26 @@
 #include <array>
 
 #include "amir_rebuild.h"
+#include "vams/base/arena.h"
 
 namespace vams {
 namespace {
 
-// Whether some branch has a constant condition, looking no further than arithmetic on constants.
+// Whether value `v` is arithmetic on constants, looking a few operations deep.
+bool fixed(const AmirModule& m, uint32_t v, int depth) {
+  const ir::Inst& in = m.body.insts[v];
+  const AOp op = static_cast<AOp>(in.op);
+  if (op == AOp::Const) return in.type != Type::String;
+  const uint32_t traits = kAmirTraits[in.op];
+  if (depth == 0 || !(traits & ir::kNumbered) || (traits & ir::kLeaf) || op == AOp::Ddt) return false;
+  auto operand = [&](uint32_t slot, uint32_t o) { return !(traits & slot) || o == kNone32 || fixed(m, o, depth - 1); };
+  return operand(ir::kRefA, in.a) && operand(ir::kRefB, in.b) && operand(ir::kRefC, in.c);
+}
+// Whether some branch has a constant condition.
 bool constantBranch(const AmirModule& m) {
-  const std::vector<ir::Inst>& insts = m.body.insts;
-  std::vector<uint8_t> known(insts.size(), 0);
-  for (uint32_t i = 0; i < insts.size(); ++i) {
-    const ir::Inst& in = insts[i];
-    const AOp op = static_cast<AOp>(in.op);
-    const uint32_t traits = kAmirTraits[in.op];
-    auto fixed = [&](uint32_t v) { return v < i && known[v]; };
-    if (op == AOp::Const) known[i] = in.type != Type::String;
-    else if (op == AOp::CondBr && (fixed(in.a) || in.b == in.c)) return true;
-    else if ((traits & ir::kNumbered) && !(traits & ir::kLeaf) && op != AOp::Ddt)
-      known[i] = (!(traits & ir::kRefA) || fixed(in.a)) && (!(traits & ir::kRefB) || fixed(in.b)) && (!(traits & ir::kRefC) || in.c == kNone32 || fixed(in.c));
-  }
+  for (const ir::Block& b : m.body.blocks)
+    if (b.count != 0)
+      if (const ir::Inst& last = m.body.insts[b.first + b.count - 1]; static_cast<AOp>(last.op) == AOp::CondBr && (last.b == last.c || fixed(m, last.a, 4))) return true;
   return false;
 }
 
@@ -41,11 +43,13 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
     for (uint32_t i = b.first; i < b.first + b.count; ++i)
       if (const ir::Inst& in = insts[i]; (in.op == ir::kOpPhi && (in.a >= i || in.b >= i)) || static_cast<AOp>(in.op) == AOp::JacResist || static_cast<AOp>(in.op) == AOp::JacReact)
         return;   // a value that goes round a loop (lowering makes none); after autodiff
-  AmirModule out;
-  out.body.insts.reserve(n), out.body.origin.reserve(n), out.body.blocks.reserve(count), out.consts.reserve(m.consts.size() + 8);
+  static thread_local AmirModule out;   // its tables are reused from module to module: `m` gets a copy
+  out.body.insts.clear(), out.body.origin.clear(), out.body.blocks.clear(), out.consts.clear();
   AmirBuilder nb(out, true, ctx.fp, n);
-  std::vector<uint32_t> remap(size_t(n) + 1, kNone32), start(count, kNone32), end(count, kNone32);
-  std::vector<std::array<uint32_t, 2>> to(count, {kNone32, kNone32});   // the blocks an executed block can go to
+  static thread_local Arena arena;
+  arena.reset();
+  ArenaVec<uint32_t> remap(arena, size_t(n) + 1, kNone32), start(arena, count, kNone32), end(arena, count, kNone32);
+  ArenaVec<std::array<uint32_t, 2>> to(arena, count, std::array<uint32_t, 2>{kNone32, kNone32});   // the blocks an executed block can go to
   auto leads = [&](uint32_t from, uint32_t b) { return from != kNone32 && (to[from][0] == b || to[from][1] == b); };
   auto operand = [&](uint32_t v) {
     if (v >= n) return v;
@@ -110,7 +114,7 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
   }
   go();
   if (end[count - 1] == kNone32) return;   // a loop that never ends stands before the end
-  std::vector<uint32_t> was(out.body.blocks.size(), kNone32);   // the block of `m` a new one begins with
+  ArenaVec<uint32_t> was(arena, out.body.blocks.size(), kNone32);   // the block of `m` a new one begins with
   for (uint32_t k = count; k-- > 0;)
     if (start[k] != kNone32) was[start[k]] = k;
   for (uint32_t j = 0; j < out.body.blocks.size(); ++j) {
@@ -123,8 +127,10 @@ void runFoldBranches(AmirModule& m, PassContext& ctx) {
     if (last.op == ir::kOpBr) last.a = start[last.a];
     else if (last.op == ir::kOpCondBr) last.b = start[last.b], last.c = start[last.c];
   }
-  m.body = std::move(out.body);
-  m.consts = std::move(out.consts);
+  m.body.insts.assign(out.body.insts.begin(), out.body.insts.end());
+  m.body.origin.assign(out.body.origin.begin(), out.body.origin.end());
+  m.body.blocks.assign(out.body.blocks.begin(), out.body.blocks.end());
+  m.consts.assign(out.consts.begin(), out.consts.end());
 }
 
 }  // namespace vams

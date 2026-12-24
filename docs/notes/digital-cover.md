@@ -115,6 +115,10 @@ ns per cycle, before -> after: `fir:64:4` 954 -> 157, `wallace:16` 982 -> 181, `
 that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_in_kernel,own_arrays,case_tables,net_arrays}.v`;
 `unittests/test_digital_trial.cpp`.
 
+Logic that a process reads for a print is evaluated on the state before that process's own writes and stays; the writes are undone
+(`Kernel::touch` under `CycleRun::dry`; before, both were undone and a later reader got the old value: habits 12108). A view of a
+design with latches takes from the state only what hangs on its past: of other logic the parts have kept only what they read (habits 12043).
+
 ## The batch of a library
 
 `BatchGen` (`batch_init`, `batch_eval` of `vams_digital`) stays: component kernels are the lanes of one design, four-state, in a state

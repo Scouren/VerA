@@ -178,8 +178,16 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   const uint32_t slot = staticSlot_[obj] + elem;
   uint32_t& at = cycle.touched[slot];
   if (at == cycle.epoch) return;
+  if (cycle.dry) {   // Kernel::sayOnly: the logic goes by what was there before the process's writes, and its own stay: it is of this epoch
+    cycle.dry = false;
+    for (size_t i = cycle.dryWrites.size(); i-- > 0;) std::swap(vals[cycle.dryWrites[i].slot], cycle.dryWrites[i].value);
+    touch(obj, elem);
+    for (CycleRun::Written& w : cycle.dryWrites) std::swap(vals[w.slot], w.value);
+    cycle.dry = true;
+    return;
+  }
   at = cycle.epoch;
-  if (cycle.before.empty() && cycle.dryWrites.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
+  if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
     uint32_t& r = cycle.recipeOf[slot];
     if (r == 2) {   // the third time
       const uint32_t made = makeRecipe(obj, elem);   // may write recipes of other cells
@@ -206,9 +214,6 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     return;
   }
   const bool outer = !std::exchange(cycle.touching, true);
-  const bool dry = outer && std::exchange(cycle.dry, false);   // the process's own writes are undone, the logic's stay: it is of this epoch
-  if (dry)
-    for (size_t i = cycle.dryWrites.size(); i-- > 0;) std::swap(vals[cycle.dryWrites[i].slot], cycle.dryWrites[i].value);
   if (outer)
     for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
   std::vector<std::shared_ptr<Frame>>* savedFrames = curFrames;
@@ -229,9 +234,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   curFrames = savedFrames, curScope = savedScope;
   if (!outer) return;
   for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
-  if (dry)
-    for (CycleRun::Written& w : cycle.dryWrites) std::swap(vals[w.slot], w.value);
-  cycle.touching = false, cycle.dry = dry;
+  cycle.touching = false;
 }
 
 // Whether a cell of net `obj` can be evaluated by itself: no other net hangs together with it, and of an array the units that drive

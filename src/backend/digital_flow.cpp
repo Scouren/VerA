@@ -1961,8 +1961,10 @@ struct Flow : FlowBody {
   LLVMValueRef viewFunction(uint32_t part) {
     slow = true, trial = true, inView = true;
     forgetNeeds();
-    std::map<uint32_t, std::vector<uint32_t>> none;
-    if (!d.settles) std::swap(none, wires);
+    std::map<uint32_t, std::vector<uint32_t>> kept1;   // what hangs on its past; of other logic the parts have kept what they read, not all it drives
+    for (auto& [u, at1] : wires)
+      if (d.sticks(u) || (d.settles && d.holds(u))) kept1.emplace(u, at1);
+    std::swap(kept1, wires);
     std::vector<const Field*> mine;
     for (const Field& f : out.fields)
       if (f.kind == vd_field::Out && f.row == part) mine.push_back(&f);
@@ -2006,7 +2008,7 @@ struct Flow : FlowBody {
       storeCell(v.b ? v.b : num(f->width, 0), bytePtr(st, f[1].offset), f->width);
     }
     LLVMBuildRet(B(), x.ci64(1));
-    if (!d.settles) std::swap(none, wires);
+    std::swap(kept1, wires);
     inView = false;
     LLVMValueRef f = end();
     x.attr(f, LLVMAttributeFunctionIndex, "optsize");

@@ -16,17 +16,6 @@
  *                 runner that integrates in time itself (below; executables, or with
  *                 --point-kernel)
  *
- * Branch form (eval, eval_batch): null unless the library was built with --branch-form
- * (and only for a module the plan compiles). One value per contribution, dense tables:
- *   V[num_nets]     in   potential of each net
- *   P[num_params]   in   parameter values
- *   cache[num_cache] in  filled by setup()
- *   DDT[num_states] in   time derivative of each state (supplied by the simulator)
- *   Q[num_states]   out  the quantity under each ddt()
- *   C[num_contribs] out  value of each contribution
- *   JR[num_contribs * num_nets]  out  d C[i] / d V[n], resistive part, at [i * num_nets + n]
- *   JQ[num_contribs * num_nets]  out  ... reactive part (through ddt)
- *
  * Node form (eval_nodes): the same model as a circuit simulator stamps it.
  *   nodes   the unknowns: the nets first (the first num_terminals of them are the
  *           module's ports, in port-list order), then num_flows branch flows
@@ -60,9 +49,11 @@
  * parameters, and temperature if VAMS_TIME_TEMP), so a simulator can keep its stamp.
  * eval_nodes_resist() computes RES and JR only, and none of the work that only CHG and
  * JQ need: what a DC iteration asks for.
- * eval_nodes_batch() is eval_nodes for n instances at once, with the struct-of-arrays
- * layout and the stride rule of eval_batch (below; vams_batch_stride gives a good one): element k of instance i of every
- * array, RES, CHG, JR, JQ, prev and next included, is X[k * stride + i]. It returns the
+ * eval_nodes_batch() is eval_nodes for n instances at once. Every array, RES, CHG, JR, JQ,
+ * prev and next included, is a struct of arrays: element k of instance i is X[k * stride + i].
+ * Instances are processed in groups of vector_width, so stride must be at least n rounded up to
+ * a multiple of it (vams_batch_stride gives a good one), and the padding lanes must hold finite
+ * values (their results are meaningless). Inputs and outputs must not overlap. It returns the
  * OR of the instances' statuses. With VAMS_NODES_ONE_BY_ONE it evaluates one instance
  * after the other (the module has operators with a history, strings, files or random
  * numbers, or is a flattened circuit), otherwise one per SIMD lane; env is then an array
@@ -81,18 +72,14 @@
  *   jacobian[]    out  dense, row-major: d residual[row] / d x[col], for this dt
  *   returns       0, or VAMS_STATUS_* bits
  *
- * eval_batch() evaluates n instances at once with SIMD, one instance per vector lane.
- * Every array is a struct of arrays: element k of instance i is X[k * stride + i].
- * Instances are processed in groups of vector_width, so stride must be at least n
- * rounded up to a multiple of vector_width, and the padding lanes must hold finite
- * values (their results are meaningless and ignored). Inputs and outputs must not overlap.
- *
  * Digital part: `digital` (vams_digital, below), the event-driven four-state model of what `vamsc --run`
  * simulates. A Verilog library has one model per top-level module and no analog part. In a
  * Verilog-AMS library a module whose digital behaviour shares nothing with its analog part has both
  * parts in one descriptor; one whose parts share signals (a module of that kind per library) has its
  * digital half in vams_library_mixed (below). ABI 17 took out the two-state cycle model of such modules
  * (num_signals, digital_init, digital_eval, digital_eval_batch): it showed 0 where the design has x.
+ * ABI 18 took out the branch form (eval, eval_batch, num_states: a value per contribution, dense
+ * tables), which only tests called.
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -102,10 +89,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 17u
+#define VAMS_ABI_VERSION 18u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.17.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.18.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -507,18 +494,14 @@ typedef struct vams_gpu_image {
 
 typedef struct vams_model {
   uint32_t abi_version;
-  uint32_t vector_width; /* instances per SIMD group in eval_batch */
+  uint32_t vector_width; /* instances per SIMD group in eval_nodes_batch */
   const char* name;
-  uint32_t num_nets, num_params, num_states, num_contribs, num_cache, flags;
+  uint32_t num_nets, num_params, num_contribs, num_cache, flags, reserved0;
   const char* const* net_names;
   const char* const* param_names;
   const double* param_defaults;
   const vams_contribution* contribs;
   void (*setup)(const double* P, double temperature, double* cache);
-  void (*eval)(const double* V, const double* P, const double* cache, const double* DDT, double temperature, double abstime,
-               double* Q, double* C, double* JR, double* JQ);
-  void (*eval_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const double* DDT,
-                     double temperature, double abstime, double* Q, double* C, double* JR, double* JQ);
   /* node form (see above) */
   uint32_t num_terminals, num_jac_entries, node_form_flags, node_reserved;
   const uint8_t* node_flags;              /* [num_nodes] VAMS_NODE_* */

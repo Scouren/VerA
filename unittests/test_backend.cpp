@@ -294,8 +294,7 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
     std::ofstream f(src);
     f << model();
   }
-  // --branch-form: this test also calls the per-contribution kernels, which a library does not have by default.
-  for (std::vector<std::string> args : {std::vector<std::string>{"--emit=shared", "--branch-form", "-o", lib, src}, std::vector<std::string>{"--emit=lib", "-o", archive, src}}) {
+  for (std::vector<std::string> args : {std::vector<std::string>{"--emit=shared", "-o", lib, src}, std::vector<std::string>{"--emit=lib", "-o", archive, src}}) {
     std::string out, err;
     int rc = runCompiler(parseArgs(args).value(), out, err);
     if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
@@ -324,38 +323,11 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
     EvalInput in;
     in.netPotentials = {0.7, 0.1, 0.2};
     in.params = am.paramDefaults;
-    in.ddt.assign(am.numStates, 0.25);
-    std::vector<double> want = reference(am, in);
-
-    // Scalar kernel.
-    size_t jac = size_t(m->num_contribs) * m->num_nets;
-    std::vector<double> cache(m->num_cache + 1), ddt(m->num_states, 0.25), q(m->num_states), C(m->num_contribs), JR(jac), JQ(jac);
+    std::vector<double> cache(m->num_cache + 1);
     m->setup(in.params.data(), in.temperature, cache.data());
-    m->eval(in.netPotentials.data(), in.params.data(), cache.data(), ddt.data(), in.temperature, in.abstime, q.data(), C.data(), JR.data(), JQ.data());
-    for (size_t i = 0; i < want.size(); ++i) CHECK(close(i < C.size() ? C[i] : i < C.size() + jac ? JR[i - C.size()] : JQ[i - C.size() - jac], want[i]));
-
-    // Batch kernel: 11 instances, struct of arrays, a stride rounded up to whole vectors.
-    size_t n = 11, W = m->vector_width, stride = (n + W - 1) / W * W;
-    std::vector<double> bV(m->num_nets * stride), bP(m->num_params * stride), bCache((m->num_cache + 1) * stride), bDdt(m->num_states * stride, 0.25),
-        bQ(m->num_states * stride), bC(m->num_contribs * stride), bJR(jac * stride), bJQ(jac * stride);
-    for (size_t i = 0; i < stride; ++i) {
-      for (size_t k = 0; k < m->num_nets; ++k) bV[k * stride + i] = in.netPotentials[k] + 0.01 * double(i);
-      for (size_t k = 0; k < m->num_params; ++k) bP[k * stride + i] = in.params[k];
-      for (size_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
-    }
-    m->eval_batch(n, stride, bV.data(), bP.data(), bCache.data(), bDdt.data(), in.temperature, in.abstime, bQ.data(), bC.data(), bJR.data(), bJQ.data());
-    for (size_t i = 0; i < n; ++i) {
-      EvalInput lane = in;
-      for (size_t k = 0; k < m->num_nets; ++k) lane.netPotentials[k] += 0.01 * double(i);
-      std::vector<double> ref = reference(am, lane);
-      for (size_t k = 0; k < ref.size(); ++k) {
-        double got = k < C.size() ? bC[k * stride + i] : k < C.size() + jac ? bJR[(k - C.size()) * stride + i] : bJQ[(k - C.size() - jac) * stride + i];
-        CHECK(close(got, ref[k]));
-      }
-    }
 
     // Node form: the sparse entries scattered into dense matrices must be the
-    // per-contribution tables folded into rows (+ at the positive net, - at the negative
+    // interpreter's contributions folded into rows (+ at the positive net, - at the negative
     // one), and nothing outside the exported pattern may be non-zero there.
     CHECK_EQ(m->num_terminals, 3u);
     CHECK(m->eval_nodes != nullptr && m->eval_nodes_resist != nullptr && m->eval_nodes_batch != nullptr && m->node_form_missing == nullptr);
@@ -367,21 +339,20 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
     CHECK((m->node_flags[0] & VAMS_NODE_REACT) && (m->node_flags[1] & VAMS_NODE_REACT) && !(m->node_flags[2] & VAMS_NODE_REACT));   // the charge flows a -> b
     {
       size_t nets = m->num_nets, entries = m->num_jac_entries;
-      std::vector<double> zeroDdt(m->num_states, 0.0), q0(m->num_states), C0(m->num_contribs), JR0(jac), JQ0(jac);
-      m->eval(in.netPotentials.data(), in.params.data(), cache.data(), zeroDdt.data(), in.temperature, in.abstime, q0.data(), C0.data(), JR0.data(), JQ0.data());
+      EvalOutput ref;   // (every ddt() 0: the resistive part)
+      evaluate(am, in, ref);
       std::vector<double> wantI(nets, 0.0), wantQ(nets, 0.0), wantG(nets * nets, 0.0), wantC(nets * nets, 0.0);
-      for (uint32_t c = 0; c < m->num_contribs; ++c)
-        for (int side = 0; side < 2; ++side) {
-          int32_t node = side == 0 ? m->contribs[c].pos : m->contribs[c].neg;
-          if (node < 0) continue;
-          double sign = side == 0 ? 1.0 : -1.0;
-          wantI[node] += sign * C0[c];
-          if (c == 1) wantQ[node] += sign * q0[0];   // contribution 1 is `I(a, b) <+ ddt(q)`: its charge is the ddt's operand
-          for (size_t n = 0; n < nets; ++n) {
-            wantG[node * nets + n] += sign * JR0[c * nets + n];
-            wantC[node * nets + n] += sign * JQ0[c * nets + n];
-          }
-        }
+      double charge = 0.0;
+      auto stamp = [&](std::vector<double>& rows, uint32_t inst, size_t width, size_t column, double value) {
+        const ir::Inst& c = am.body.insts[inst];
+        if (c.a != kNone32) rows[c.a * width + column] += value;
+        if (c.b != kNone32) rows[c.b * width + column] -= value;
+      };
+      for (const auto& k : ref.contributions) stamp(wantI, k.inst, 1, 0, k.value);
+      for (const auto& j : ref.jacobian) stamp(j.reactive ? wantC : wantG, j.contribInst, nets, j.net, j.value);
+      for (const auto& k : ref.contributions)   // `I(a, b) <+ ddt(q)`: its charge is the ddt's operand
+        if (const ir::Inst& v = am.body.insts[am.body.insts[k.inst].c]; static_cast<AOp>(v.op) == AOp::Ddt) stamp(wantQ, k.inst, 1, 0, charge = ref.values[v.a]);
+      CHECK(charge != 0.0);
       std::vector<double> RES(nets, 9.0), CHG(nets, 9.0), JR(entries, 0.0), JQ(entries, 0.0), RES2(nets, 9.0), JR2(entries, 0.0);
       m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data(), nullptr, nullptr, nullptr);
       m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data(), nullptr, nullptr, nullptr);
@@ -401,7 +372,7 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
       for (size_t i = 0; i < nets; ++i) {
         CHECK(close(RES[i], wantI[i], 1e-12));
         CHECK(close(RES2[i], RES[i], 1e-12));
-        CHECK(std::fabs(CHG[i] - wantQ[i]) <= 1e-9 * std::fabs(q0[0]));
+        CHECK(std::fabs(CHG[i] - wantQ[i]) <= 1e-9 * std::fabs(charge));
       }
       for (size_t i = 0; i < nets * nets; ++i) {
         CHECK(close(gotG[i], wantG[i], 1e-12));
@@ -558,8 +529,6 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
   CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
   CHECK(!parseArgs(std::vector<std::string>{"--pack=some", "x.va"}).has_value());
-  auto branch = parseArgs(std::vector<std::string>{"--emit=lib", "--branch-form", "x.va"});
-  CHECK(branch.has_value() && branch->codegen.branchForm && !ok->codegen.branchForm);
   auto osdi = parseArgs(std::vector<std::string>{"--emit=osdi", "--osdi-calc=all", "x.va"});
   CHECK(osdi.has_value() && osdi->emit == EmitKind::Osdi && osdi->codegen.osdiCalcAll);
   CHECK(!parseArgs(std::vector<std::string>{"--osdi-calc=some", "x.va"}).has_value());

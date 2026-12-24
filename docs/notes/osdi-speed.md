@@ -228,6 +228,10 @@ output in the first-level cache, which a batch does not):
   tangent vector to 505, CMG from 1,661 to 145, but the time only to 0.95 to 0.96: that vector was not what the time went to (the values of the
   heat node were, above). And it is not exact: the sum cancels. HiSIM2's op-vars were off by up to 1.3 of their value, an admittance of PSP103
   by 0.02.
+* Fewer numbers in the set-up cache: what one product or sum of a kept number with a constant gives again is computed by the kernel instead (81 of
+  BSIM4's 708 numbers, 57 of BSIM3's 441, 39 of PSP103's 571; bit for bit the same). At 1,024 unlike instances (w,l; dc / tran): BSIM4 1.06 / 1.03 of the time,
+  BSIM3 0.99 / 0.99, PSP103 0.99 / 1.03; with sums and products of two kept numbers too (124, 66, 57): 1.08 / 1.05, 1.01 / 0.98, 1.01 / 1.02. The threshold
+  for going on (min-cut, merging equal numbers, of which BSIM4 has 29) was 3 %. The numbers of the usual way come first already.
 * Eight tangent lanes (above).
 * The SLP vectoriser on compact kernels: no model faster, up to 40 % of the compile time.
 
@@ -249,6 +253,8 @@ output in the first-level cache, which a batch does not):
 
 * tools/gm/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).
   tools/osdi_compare.c: libraries of two compilers (values with tolerances).
+* `--time` at 1,024 instances: the circuit that is allocated first is slower, by up to 15 % for one and the same library. Run both orders and take
+  the geometric mean.
 * Compare CPU seconds for compile time and medians of several processes for evaluation time: on a loaded
   machine single runs were off by 20 %.
 * The speed gate counts instructions per OSDI iterate by single-stepping a child

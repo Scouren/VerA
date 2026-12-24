@@ -973,6 +973,7 @@ struct Emitter {
     const uint32_t o = k.rep(l.obj);
     LLVMValueRef valid;
     if (d.memory[o]) {
+      if (!nba) throw Refuse{"a large array written with ="};
       const uint32_t r = refOf(o, kNone32), count = k.objects[o].count, w = k.objects[o].width;
       LLVMValueRef good, at = word(o, l.index, good);
       mask = And(mask, good);
@@ -989,7 +990,7 @@ struct Emitter {
       return;
     }
     uint32_t elem = 0;
-    if (l.index != kNone32) d.element(o, l.index, elem);
+    if (l.index != kNone32 && !d.element(o, l.index, elem)) throw Refuse{"an array written with = at a variable index"};
     const Ref ref{o, elem};
     if (nba) {
       const uint32_t r = refOf(o, elem);
@@ -1025,7 +1026,10 @@ struct Emitter {
         case SOp::Assign: write(in.a, ex(in.b, std::min(k.exprs[in.b].width, k.lvals[in.a].width)), mk, env, nullptr), go(pc + 1, mk); break;
         case SOp::AssignNB: write(in.a, ex(in.b, std::min(k.exprs[in.b].width, k.lvals[in.a].width)), mk, env, nba), go(pc + 1, mk); break;
         case SOp::SysTask: forced = Or(forced, mk), go(pc + 1, mk); break;   // the event queue does such a cycle
-        case SOp::Jump: go(in.a, mk); break;
+        case SOp::Jump:
+          if (in.a <= pc) throw Refuse{"a loop whose length the text does not give"};
+          go(in.a, mk);
+          break;
         case SOp::JumpIfNot: {
           if (nba) countCondition(in.b);
           LLVMValueRef one, z;

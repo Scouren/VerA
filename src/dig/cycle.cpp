@@ -45,8 +45,13 @@ uint32_t tilesOf(const vd_component& c) { return (c.lanes + c.tileLanes - 1) / c
 
 }  // namespace
 
+namespace {
+Kernel* running = nullptr;   // whose kernels run (a program has one)
+}
+
 void Kernel::startCycles() {
   cycle = CycleRun();
+  running = this;
   if (!plan.on || !program || !program->numComponents) return;
   const char* e = std::getenv("VAMSC_DIG_CYCLES");
   if (e && e[0] == '0') return;
@@ -808,3 +813,16 @@ bool Kernel::clockWindow(Thread& th, uint32_t code) {
 }
 
 }  // namespace vams::dig
+
+// A `while` in a kernel (digital_flow_body.h) that has made more turns than a time step may have statements: the run ends as it does
+// under `--run`, from where it is.
+extern "C" void vd_stuck(uint32_t node) {
+  using namespace vams::dig;
+  Kernel& k = *running;
+  k.reportNoProgress(node);
+  k.exitCode = 3;
+  k.finished = true;
+  k.flushFiles();
+  if (k.onStuck) k.onStuck();
+  std::_Exit(3);
+}

@@ -432,10 +432,8 @@ struct Flow : FlowBody {
           if (in.op == SOp::AssignNB || in.op == SOp::Assign)
             d.leaves(in.a, [&](const LVal& l) {
               const uint32_t o = k.rep(l.obj);
-              uint32_t elem = 0;
               if (d.memory[o] || d.cls[o] != Class::State) return;
-              if (l.index != kNone32) d.element(o, l.index, elem);
-              partOf[refOf(o, elem)] = i, written[refOf(o, elem)] = 1;
+              d.eachElement(l, [&](uint32_t elem) { partOf[refOf(o, elem)] = i, written[refOf(o, elem)] = 1; });
             });
     uint32_t at = 64;
     actAt = at, at += (8 * actWords() + 63) / 64 * 64;

@@ -29,6 +29,7 @@ std::string verifyComponents(const Design& d, const std::vector<const std::vecto
   for (uint32_t u = p.queuedUnits; u < p.units.size(); ++u) {
     if (p.units[u].id == kNone32) continue;
     auto made = [&](uint32_t o) {
+      if (d.cls[o] == Class::Local) return;   // a loop variable, that clocked processes use too: each writes it before it reads it
       if (d.cls[o] != Class::Net) wrong(o, "the sweep makes it, and it counts as outside input");
       else if (std::find(d.drivers[o].begin(), d.drivers[o].end(), u) == d.drivers[o].end()) wrong(o, "a unit that drives it is not among its drivers");
     };

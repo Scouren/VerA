@@ -184,6 +184,7 @@ struct FlowBody {
   bool slow = false, trial = false;
   bool inView = false;                   // a view is being made
   bool checked = false;                  // fast, but the registers may have unknown bits: they are looked at
+  bool inLoop = false;                   // the statement stands in a loop that stays one
   std::map<uint32_t, FlowKernel::Say*>* asked = nullptr;   // the function only looks which of its system tasks (by statement; 0: any) the process comes to: it writes nothing else
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
@@ -193,6 +194,7 @@ struct FlowBody {
   };
   std::function<Site(uint32_t mem, bool bits)> siteCells;   // where the next one is kept; null, or an empty one: here
   std::vector<Site> sites;
+  std::set<uint32_t> direct;               // memories that a process writes with `=`: nobody else has to do with them
 
   LLVMBasicBlockRef block(const char* n = "") { return LLVMAppendBasicBlockInContext(x.c, fn, n); }
   bool open() const { return LLVMGetInsertBlock(B()) && !LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(B())); }
@@ -241,6 +243,7 @@ struct FlowBody {
   struct Body {
     Context where = InProcess;
     std::vector<Var> vars;
+    std::map<Ref, uint32_t> at;   // their places there
     std::vector<uint8_t> now;   // per var, at this point (Known)
   };
   Body* body = nullptr;
@@ -253,9 +256,9 @@ struct FlowBody {
 
   uint32_t refOf(uint32_t o, uint32_t elem) const { return c.refN.at(Ref{o, elem}); }
   int varOf(Ref r) const {
-    for (size_t i = 0; body && i < body->vars.size(); ++i)
-      if (body->vars[i].ref == r) return static_cast<int>(i);
-    return -1;
+    if (!body) return -1;
+    auto it = body->at.find(r);
+    return it == body->at.end() ? -1 : static_cast<int>(it->second);
   }
   V readVar(uint32_t i) {
     const Var& v = body->vars[i];
@@ -475,10 +478,10 @@ struct FlowBody {
   uint32_t needText(const Code& code, uint32_t unit1) {
     const uint32_t number = static_cast<uint32_t>(texts.size());
     texts.push_back(Text{&code, unit1, {}});
-    const std::set<uint32_t> own = assigned(code);
+    const std::set<Ref> own = assigned(code);
     for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
-      demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t) {
-        if (!own.count(o)) needUnit(u, Reader{{number, pc}, kNone32});
+      demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t elem) {
+        if (!own.contains(Ref{o, elem})) needUnit(u, Reader{{number, pc}, kNone32});
       });
     return number;
   }
@@ -564,10 +567,17 @@ struct FlowBody {
     if (auto it = unitsAt.find(Place{running, pc}); it != unitsAt.end())
       for (uint32_t u : it->second) unit(u);
   }
-  std::set<uint32_t> assigned(const Code& code) const {   // with =
-    std::set<uint32_t> own;
+  std::set<Ref> assignedBy(const Instr& in) const {
+    std::set<Ref> own;
+    d.leaves(in.a, [&](const LVal& l) {
+      if (const uint32_t o = k.rep(l.obj); !d.memory[o]) d.eachElement(l, [&](uint32_t e) { own.insert(Ref{o, e}); });
+    });
+    return own;
+  }
+  std::set<Ref> assigned(const Code& code) const {   // with =
+    std::set<Ref> own;
     for (const Instr& in : code.ins)
-      if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { own.insert(k.rep(l.obj)); });
+      if (in.op == SOp::Assign) own.merge(assignedBy(in));
     return own;
   }
   // ---- expressions ----
@@ -624,6 +634,13 @@ struct FlowBody {
     LLVMValueRef unk = loadCell(wordPtr(m, at, true), m.w);
     if (slow) v.b = unk;
     else v.u = nonzero(unk);
+    if (direct.count(mi))   // what this process has written there with `=`, the last one last (it is stored at the end of the cycle)
+      for (const Site& s : sites) {
+        if (s.mem != mi) continue;
+        const V w{loadCell(s.a, m.w), slow ? loadCell(s.b, m.w) : nullptr, m.w};
+        const V all = s.bits ? merged(v, w.a, w.b, loadCell(s.bits, m.w), m.w, nullptr) : w;
+        v = select(And(loadCell(s.on, 1), cmp(LLVMIntEQ, load(x.i64, s.at), at)), all, v);
+      }
     return full(good) ? v : select(good, v, unknown(m.w));
   }
   V oneOf(uint32_t o, uint32_t list) {   // Design::varies
@@ -972,6 +989,8 @@ struct FlowBody {
     if (d.memory[o]) {
       const uint32_t mi = memOf[refOf(o, kNone32)];
       const Mem& m = mems[mi];
+      if (inLoop) throw Refuse{"a memory written in a loop whose length the text does not give"};
+      if (!nba) direct.insert(mi);
       LLVMValueRef good, at = word(o, l.index, good);
       V value = merge(l, o, [&] { return lit(0, m.w); }, v, valid, bits);
       LLVMValueRef on = And(good, valid);
@@ -991,7 +1010,18 @@ struct FlowBody {
       return;
     }
     uint32_t elem = 0;
-    if (l.index != kNone32) d.element(o, l.index, elem);
+    if (l.index != kNone32 && !d.element(o, l.index, elem)) {   // (varies) every element: what it was, or this
+      if (nba) throw Refuse{"an array written with <= and = at a variable index"};
+      LLVMValueRef there, at = word(o, l.index, there);
+      for (uint32_t n = 0; n < k.objects[o].count; ++n) {
+        const uint32_t i = static_cast<uint32_t>(varOf(Ref{o, n}));
+        const V was = readVar(i);
+        V now = merge(l, o, [&] { return was; }, v, valid, bits);
+        giveVar(i, select(And(And(there, valid), cmp(LLVMIntEQ, at, x.ci64(n))), now, was));
+      }
+      return;
+    }
+    if (elem >= k.objects[o].count) return;   // no such element
     if (nba) {
       const uint32_t r = regOf[refOf(o, elem)], w = regs[r].w;
       V now = merge(l, o, [&] {
@@ -1010,13 +1040,16 @@ struct FlowBody {
       return;
     }
     const int i = varOf(Ref{o, elem});
-    const Var& var = body->vars[static_cast<size_t>(i)];
     V now = merge(l, o, [&] { return readVar(static_cast<uint32_t>(i)); }, v, valid, bits);
     if (!full(valid)) now = select(valid, now, readVar(static_cast<uint32_t>(i)));
+    giveVar(static_cast<uint32_t>(i), now);
+  }
+  void giveVar(uint32_t i, V now) {
+    const Var& var = body->vars[i];
     LLVMValueRef b = slow ? now.b : now.u;
     store(now.a, var.a);
     store(b ? b : num(slow ? var.w : 1, 0), var.b);
-    body->now[static_cast<size_t>(i)] = b ? Some : All;
+    body->now[i] = b ? Some : All;
   }
   std::function<void(Place)> onPlace;             // told of each statement before it is made
   std::function<void(uint32_t r, V v)> onWrite;   // told before
@@ -1053,14 +1086,7 @@ struct FlowBody {
     const size_t n = code.ins.size();
     Body& me = *body;
     const std::vector<uint32_t>* keep = std::exchange(keeps, nullptr);
-    std::set<Ref> own;
-    for (const Instr& in : code.ins)
-      if (in.op == SOp::Assign)
-        d.leaves(in.a, [&](const LVal& l) {
-          uint32_t elem = 0;
-          if (l.index != kNone32) d.element(k.rep(l.obj), l.index, elem);
-          own.insert(Ref{k.rep(l.obj), elem});
-        });
+    const std::set<Ref> own = assigned(code);
     for (const Ref& r : own) {
       const uint32_t w = k.objects[r.obj].width;
       Var v{r, cell(ty(w), nullptr), cell(slow ? ty(w) : x.i1, nullptr), w};
@@ -1076,14 +1102,17 @@ struct FlowBody {
         store(onesOf(w), v.a), store(onesOf(slow ? w : 1), v.b);
         me.now.push_back(None);
       }
+      me.at[r] = static_cast<uint32_t>(me.vars.size());
       me.vars.push_back(v);
     }
     std::vector<LLVMBasicBlockRef> blocks(n, nullptr);
     std::vector<std::vector<uint8_t>> at(n);
+    std::vector<uint8_t> came(n, 0);
     LLVMBasicBlockRef last = block();
     auto arrive = [&](uint32_t pc) {   // from here to pc: what is known there
       if (pc >= n - 1) pc = static_cast<uint32_t>(n - 1);
       if (!blocks[pc]) blocks[pc] = pc == n - 1 ? last : block();
+      came[pc] = 1;
       if (at[pc].empty()) at[pc] = me.now;
       else
         for (size_t i = 0; i < me.now.size(); ++i)
@@ -1095,15 +1124,36 @@ struct FlowBody {
       LLVMBuildCondBr(B(), enable, in, arrive(static_cast<uint32_t>(n - 1)));
       to(in);
     }
+    std::map<uint32_t, uint32_t> loopEnds;   // the test of a loop that stays one -> the jump back to it (dig::backJump)
+    for (uint32_t pc = 1; pc + 1 < n; ++pc)
+      if (backJump(code, pc)) loopEnds[code.ins[pc].a] = pc;
+    uint32_t loopsEnd = 0;
     bool open1 = true;
     for (uint32_t pc = 1; pc + 1 < n; ++pc) {
+      const auto loop = loopEnds.find(pc);
+      if (loop != loopEnds.end() && !blocks[pc]) blocks[pc] = block("loop");
       if (blocks[pc]) {
         if (open1) LLVMBuildBr(B(), arrive(pc));
         to(blocks[pc]);
+        if (!came[pc]) {   // nobody comes here
+          LLVMBuildUnreachable(B());
+          open1 = false;
+          continue;
+        }
         me.now = at[pc];
         open1 = true;
       }
       if (!open1) continue;
+      if (loop != loopEnds.end()) {   // the second time there is what the first has left
+        loopsEnd = std::max(loopsEnd, loop->second);
+        for (uint32_t i = pc; i < loop->second; ++i) {
+          if (code.ins[i].op == SOp::Assign)
+            for (const Ref& w : assignedBy(code.ins[i]))
+              if (const int v = varOf(w); v >= 0) me.now[static_cast<size_t>(v)] = Some;
+          if (code.ins[i].op == SOp::AssignNB && !asked) eachReg(code.ins[i].a, [&](uint32_t r) { wrote[r] = 1; });
+        }
+      }
+      inLoop = pc < loopsEnd;
       if (onPlace) onPlace(Place{running, pc});
       evaluateAt(pc);
       const Instr& in = code.ins[pc];
@@ -1125,12 +1175,25 @@ struct FlowBody {
           }
           break;
         case SOp::Jump:
-          LLVMBuildBr(B(), arrive(in.a));
+          if (in.a < pc) {
+            LLVMValueRef turns = cell(x.i64, x.ci64(0)), n1 = LLVMBuildAdd(B(), load(x.i64, turns), x.ci64(1), "");
+            store(n1, turns);
+            LLVMBasicBlockRef stuck = block("stuck");
+            LLVMBuildCondBr(B(), cmp(LLVMIntULT, n1, x.ci64(uint64_t(1) << 26)), blocks[in.a], stuck);
+            to(stuck);
+            LLVMTypeRef params[] = {x.i32}, type = LLVMFunctionType(x.voidTy, params, 1, 0);
+            LLVMValueRef f = LLVMGetNamedFunction(x.mod, "vd_stuck"), args[] = {x.ci32(in.node)};
+            LLVMBuildCall2(B(), type, f ? f : LLVMAddFunction(x.mod, "vd_stuck", type), args, 1, "");
+            LLVMBuildUnreachable(B());
+          } else {
+            LLVMBuildBr(B(), arrive(in.a));
+          }
           open1 = false;
           break;
         case SOp::JumpIfNot: {
           LLVMValueRef one, z;
           truth(decided(ex(in.b)), one, z);
+          if (loop != loopEnds.end() && !slow && bail) one = And(one, Not(load(x.i1, bail), 1));   // given up: not on and on with some value
           LLVMBasicBlockRef then = block();
           LLVMBuildCondBr(B(), one, then, arrive(in.a));
           to(then);
@@ -1143,16 +1206,60 @@ struct FlowBody {
         default: break;
       }
     }
+    inLoop = false;
     if (open1) LLVMBuildBr(B(), arrive(static_cast<uint32_t>(n - 1)));
     to(last);
     if (!at[n - 1].empty()) me.now = at[n - 1];
   }
-  // A `case` that is a table: a constant for every value of the selector, all into one variable.
+  // A `case` with constant items as a table over the values of its selector (or the first of them, as far as there are items):
+  // what the arm assigns, when every arm assigns a constant to one variable; else which arm it is.
   std::map<std::string, LLVMValueRef> tables;
+  LLVMValueRef tableOf(const std::vector<uint64_t>& rows, uint32_t bytes) {
+    LLVMValueRef& all = tables[std::string(reinterpret_cast<const char*>(rows.data()), rows.size() * 8) + static_cast<char>(bytes)];
+    if (!all) {
+      std::vector<LLVMValueRef> es;
+      for (uint64_t v : rows) es.push_back(LLVMConstInt(intTy(8 * bytes), v, 0));
+      all = x.privateConstant(LLVMConstArray2(intTy(8 * bytes), es.data(), es.size()), "vd_case");
+    }
+    return all;
+  }
   template <class Arrive>
   bool lookUp(const Code& code, const Instr& in, Arrive&& arrive) {
     const std::vector<uint32_t>& t = code.caseTables[in.b];
-    const uint32_t sel = dig::selector(k, in.a);
+    const uint32_t n = t[0] / 2, sel1 = dig::selector(k, in.a), w = k.exprs[sel1].width;
+    if (n < 8 || w > 64) return false;
+    uint64_t span = 0;
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      const Expr& e = k.exprs[t[1 + i]];
+      if (e.op != EOp::Const) return false;
+      if (w <= 12) continue;
+      const LogicVec& v = k.consts[e.a];
+      if (v.hasUnknown() || e.width > 64) return false;
+      if (w >= 64 || v.a()[0] < uint64_t(1) << w) span = std::max(span, v.a()[0] + 1);
+    }
+    if (w <= 12) span = uint64_t(1) << w;
+    else if (!span || span > 65536 || span > std::max<uint64_t>(4096, 16 * uint64_t(n))) return false;
+    std::vector<uint32_t> arm(span, in.c);   // per value: the statement it goes to
+    std::vector<uint8_t> found(span, 0);
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      const LogicVec& v = k.consts[k.exprs[t[1 + i]].a];
+      uint64_t care = ~uint64_t(0);
+      bool never = false;   // it has bits that no known value matches
+      for (uint32_t j = 0; j < v.words(); ++j) {
+        const uint64_t dont = in.flags == 0 ? 0 : in.flags == 1 ? v.b()[j] & ~v.a()[j] : v.b()[j];   // casez: z, casex: x and z (lv::caseMatch)
+        never = never || (v.b()[j] & ~dont) || (j && (v.a()[j] & ~dont));
+        if (!j) care = ~dont;
+      }
+      const uint64_t a = v.a()[0] & care & ones(std::min(v.width(), 64u));
+      if (never) continue;
+      if ((care & ones(std::min(v.width(), 64u))) == ones(std::min(v.width(), 64u))) {
+        if (a < span && !std::exchange(found[a], 1)) arm[a] = t[2 + i];
+        continue;
+      }
+      for (uint64_t at = 0; at < span; ++at)
+        if ((at & care) == a && !std::exchange(found[at], 1)) arm[at] = t[2 + i];
+    }
+    // What the arms do.
     uint32_t end = kNone32, lval = kNone32;
     auto constant = [&](uint32_t pc, uint64_t& v) {   // what the arm at pc assigns
       if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !Design::value(k, code.ins[pc].b, v)) return false;
@@ -1164,48 +1271,89 @@ struct FlowBody {
       const uint32_t to1 = code.ins[pc + 1].op == SOp::Jump ? code.ins[pc + 1].a : pc + 1;
       return std::exchange(end, to1) == kNone32 || end == to1;
     };
-    std::vector<uint64_t> rows(size_t(1) << k.exprs[sel].width, 0);
-    std::vector<uint8_t> named(rows.size(), 0);
-    size_t n = 0;
-    for (uint32_t i = 0; i < t[0]; i += 2) {
-      uint64_t at, v;
-      const uint32_t was = end;
-      if (!Design::value(k, t[1 + i], at)) return false;
-      if (at >= rows.size()) continue;
-      if (!constant(t[2 + i], v) || (was != kNone32 && was != end)) return false;
-      if (!std::exchange(named[at], 1)) rows[at] = v, ++n;
+    std::map<uint32_t, uint64_t> value;      // per arm
+    bool constants = true, holes = w > 12;   // holes: some values go to the statement after the items
+    for (uint64_t at = 0; at < span; ++at) {
+      holes = holes || !found[at];
+      if (!found[at] || value.count(arm[at])) continue;
+      constants = constants && constant(arm[at], value[arm[at]]);
     }
-    if (varOf(Ref{k.rep(k.lvals[lval].obj), 0}) < 0) return false;
+    constants = constants && !value.empty() && varOf(Ref{k.rep(k.lvals[lval].obj), 0}) >= 0;
     uint64_t other = 0;
-    const bool rest = in.c != end;
-    if (rest) {
-      const uint32_t was = end;
-      if (!constant(in.c, other) || was != end) return false;
-      for (size_t i = 0; i < rows.size(); ++i)
-        if (!named[i]) rows[i] = other;
-    } else if (n != rows.size()) {
-      return false;
+    const uint32_t was = end;
+    const bool keeps = constants && in.c == end;                                             // ... with no default: the variable stays as it is
+    const bool otherToo = constants && !keeps && constant(in.c, other) && was == end;        // ... which is a constant, too
+    end = was;
+    if (!constants && w > 12) return false;
+    const V s = decided(ex(sel1));
+    if (s.b && !zero(s.b)) {   // with unknown bits: one item after the other, or none
+      LLVMBasicBlockRef known = block("known"), dark = block("dark");
+      LLVMBuildCondBr(B(), nonzero(s.b), dark, known);
+      to(dark);
+      if (in.flags == 0 && plainItems(t)) LLVMBuildBr(B(), arrive(in.c));
+      else oneByOne(t, in, V{fit(s.a, w, k.exprs[in.a].width), fit(s.b, w, k.exprs[in.a].width), k.exprs[in.a].width}, arrive);
+      to(known);
     }
-    const uint32_t w = k.lvals[lval].width, bytes = cellBytes(w);
-    LLVMValueRef& all = tables[std::string(reinterpret_cast<const char*>(rows.data()), rows.size() * 8) + static_cast<char>(bytes)];
-    LLVMTypeRef ty1 = intTy(8 * bytes);
-    if (!all) {
-      std::vector<LLVMValueRef> es;
-      for (uint64_t v : rows) es.push_back(LLVMConstInt(ty1, v, 0));
-      all = x.privateConstant(LLVMConstArray2(ty1, es.data(), es.size()), "vd_case");
+    LLVMValueRef at = LLVMTypeOf(s.a) == x.i64 ? s.a : LLVMBuildZExt(B(), s.a, x.i64, ""), inside = nullptr;
+    if (w > 12) {
+      inside = cmp(LLVMIntULT, at, x.ci64(span));
+      at = LLVMBuildSelect(B(), inside, at, x.ci64(0), "");
     }
-    const V s = decided(ex(sel));
-    LLVMValueRef at = LLVMBuildZExt(B(), s.a, x.i64, "");
-    V v{loadCell(LLVMBuildInBoundsGEP2(B(), ty1, all, &at, 1, ""), w), nullptr, w};
-    if (s.b) v = select(nonzero(s.b), rest ? lit(other, w) : readVar(static_cast<uint32_t>(varOf(Ref{k.rep(k.lvals[lval].obj), 0}))), v);
-    write(lval, v, false);
-    LLVMBuildBr(B(), arrive(end));
+    auto row = [&](const std::vector<uint64_t>& rows, uint32_t width) {
+      const uint32_t bytes = cellBytes(width);
+      return loadCell(LLVMBuildInBoundsGEP2(B(), intTy(8 * bytes), tableOf(rows, bytes), &at, 1, ""), width);
+    };
+    if (constants) {
+      const uint32_t wide = k.lvals[lval].width;
+      std::vector<uint64_t> rows(span), hits(found.begin(), found.end());
+      for (uint64_t i = 0; i < span; ++i) rows[i] = found[i] ? value.at(arm[i]) : other;
+      LLVMValueRef hit = nullptr;            // the value is of an item
+      if (holes && !otherToo) {
+        if (std::find(hits.begin(), hits.end(), 0) != hits.end()) hit = row(hits, 1);
+        if (inside) hit = hit ? And(hit, inside) : inside;
+      }
+      if (holes && !otherToo && !keeps) {
+        LLVMBasicBlockRef yes = block(), no = arrive(in.c);
+        LLVMBuildCondBr(B(), hit, yes, no);
+        to(yes);
+        hit = nullptr;
+      }
+      V v{row(rows, wide), nullptr, wide};
+      if (otherToo && inside) v = select(inside, v, lit(other, wide));
+      if (hit) v = select(hit, v, readVar(static_cast<uint32_t>(varOf(Ref{k.rep(k.lvals[lval].obj), 0}))));
+      write(lval, v, false);
+      LLVMBuildBr(B(), arrive(end));
+      return true;
+    }
+    std::map<uint32_t, uint32_t> number;
+    std::vector<uint64_t> rows(span);
+    for (uint64_t i = 0; i < span; ++i) rows[i] = number.try_emplace(arm[i], static_cast<uint32_t>(number.size())).first->second;
+    LLVMValueRef which = row(rows, 16), sw = LLVMBuildSwitch(B(), which, arrive(arm[0]), static_cast<unsigned>(number.size()));
+    for (auto& [pc, i] : number)
+      if (i) LLVMAddCase(sw, num(16, i), arrive(pc));
     return true;
+  }
+  bool plainItems(const std::vector<uint32_t>& t) const {
+    for (uint32_t i = 0; i < t[0]; i += 2)
+      if (k.consts[k.exprs[t[1 + i]].a].hasUnknown()) return false;
+    return true;
+  }
+  template <class Arrive>
+  void oneByOne(const std::vector<uint32_t>& t, const Instr& in, V s, Arrive&& arrive) {
+    std::vector<V> fixed = fixedItems(t);
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      V v = fixed[i / 2].a ? fixed[i / 2] : decided(ex(t[1 + i]));
+      LLVMValueRef hit = matches(in.flags, s, v);
+      LLVMBasicBlockRef no = block();
+      LLVMBuildCondBr(B(), hit, arrive(t[2 + i]), no);
+      to(no);
+    }
+    LLVMBuildBr(B(), arrive(in.c));
   }
   template <class Arrive>
   void choose(const Code& code, const Instr& in, Arrive&& arrive) {
     const std::vector<uint32_t>& t = code.caseTables[in.b];
-    if (const uint32_t w = k.exprs[dig::selector(k, in.a)].width; !in.flags && w >= 3 && w <= 12 && t[0] >= 16 && lookUp(code, in, arrive)) return;
+    if (lookUp(code, in, arrive)) return;
     V s = decided(ex(in.a));
     bool plain = !s.b && s.w <= 64 && s.w > 1;
     std::vector<std::pair<uint64_t, uint32_t>> items;
@@ -1224,15 +1372,7 @@ struct FlowBody {
       for (auto& [v, pc] : items) LLVMAddCase(sw, num(s.w, v), arrive(pc));
       return;
     }
-    std::vector<V> fixed = fixedItems(t);
-    for (uint32_t i = 0; i < t[0]; i += 2) {
-      V v = fixed[i / 2].a ? fixed[i / 2] : decided(ex(t[1 + i]));
-      LLVMValueRef hit = matches(in.flags, s, v);
-      LLVMBasicBlockRef no = block();
-      LLVMBuildCondBr(B(), hit, arrive(t[2 + i]), no);
-      to(no);
-    }
-    LLVMBuildBr(B(), arrive(in.c));
+    oneByOne(t, in, s, arrive);
   }
 
 
@@ -1261,10 +1401,8 @@ struct FlowBody {
   void eachReg(uint32_t lval, Fn&& fn) const {   // the registers an lvalue names
     d.leaves(lval, [&](const LVal& l) {
       const uint32_t o = k.rep(l.obj);
-      uint32_t elem = 0;
       if (d.memory[o] || d.cls[o] != Class::State) return;
-      if (l.index != kNone32) d.element(o, l.index, elem);
-      fn(regOf[refOf(o, elem)]);
+      d.eachElement(l, [&](uint32_t elem) { fn(regOf[refOf(o, elem)]); });
     });
   }
 
@@ -1281,7 +1419,7 @@ struct FlowBody {
     to(first);
     for (auto* v : {&cur, &curB, &next, &nextB}) v->assign(regs.size(), nullptr);
     old.assign(regs.size(), V{}), wrote.assign(regs.size(), 0);
-    nets.clear(), evaluated.clear(), evaluating.clear(), sites.clear();
+    nets.clear(), evaluated.clear(), evaluating.clear(), sites.clear(), direct.clear();
     reads = Reads();
     stops = false;
     bail = nullptr;

@@ -1,7 +1,8 @@
 // Loops of constant length written out (dig/plan.h, unrollLoops): `for (i = 0; i < 8; i = i + 1)
 // r[i] <= 0;` is eight assignments. The loop variable's value is followed through the text: a
 // variable is known after an assignment of a constant expression, and forgotten where paths
-// meet if one of them wrote it.
+// meet if one of them wrote it. A loop whose length the text does not give (`while (b != 0)`) stays one: its test, its body once,
+// and a jump back to the test (`backJump`).
 #include <algorithm>
 #include <map>
 
@@ -11,7 +12,7 @@
 namespace vams::dig {
 namespace {
 
-constexpr size_t kMaxInstrs = 4096;
+constexpr size_t kMaxInstrs = 4096;   // that loops may make of a body; a long body without loops is taken as it is
 
 struct Known final : elab::ExprEval {   // evaluates over the known variables
   const Kernel& k;
@@ -57,6 +58,8 @@ struct Unroller {
   std::vector<uint32_t> back;                  // per pc: the jump that comes back to it, or 0
   std::vector<std::vector<uint32_t>> writes;   // per pc: the variables it writes
   Rewriter* edit = nullptr;                    // the values known take the place of the variables
+  uint32_t depth = 0;                          // loops written out around this place ...
+  size_t made = 0;                             // ... and the instructions copied there
 
   // The statement as it is where `env` stands.
   Instr now(Instr in) {
@@ -89,6 +92,28 @@ struct Unroller {
     for (uint32_t pc = from; pc < to; ++pc)
       for (uint32_t o : writes[pc]) env.vars.erase(o);
   }
+  // The turns of the loop [pc, end], one after the other. False: their number is not known, or too large.
+  bool turns(uint32_t pc, uint32_t end) {
+    const Instr in = c.ins[pc];
+    int64_t left = -1;
+    if (in.op == SOp::RepeatTest) {
+      if (c.ins[pc - 1].op != SOp::RepeatBegin || !env.can(c.ins[pc - 1].b)) return false;
+      if (!env.evalInt(c.ins[pc - 1].b, left) || left < 0) left = 0;
+      if (in.a != end + 1) return false;
+    } else if (in.op != SOp::JumpIfNot || in.a != end + 1) {
+      return false;
+    }
+    for (size_t n = 0;; ++n) {
+      if (n > kMaxInstrs) return false;
+      if (left >= 0) {
+        if (left-- == 0) return true;
+      } else {
+        if (!env.can(in.b)) return false;
+        if (env.evalCond(in.b) != Bit::One) return true;
+      }
+      if (!range(pc + 1, end) || made > kMaxInstrs) return false;
+    }
+  }
   // Copies [from, to); a jump to `to` goes to what follows the copy.
   bool range(uint32_t from, uint32_t to) {
     std::vector<uint32_t> at(to - from + 1, kNone32);
@@ -96,34 +121,35 @@ struct Unroller {
     const size_t begin = out.ins.size();
     std::vector<std::pair<size_t, uint32_t>> cases;       // copies of a Case: its table is relocated below
     for (uint32_t pc = from; pc < to;) {
-      if (out.ins.size() > kMaxInstrs) return false;
+      if (made > kMaxInstrs) return false;
       for (auto& [s, t] : forward)
         if (t == pc) forget(s, pc);
       at[pc - from] = static_cast<uint32_t>(out.ins.size());
       const Instr in = c.ins[pc];
       if (back[pc]) {   // a loop: [pc] is its test, [back] its jump back
         const uint32_t end = back[pc];
-        int64_t left = -1;
-        if (in.op == SOp::RepeatTest) {
-          if (pc == from || c.ins[pc - 1].op != SOp::RepeatBegin || !env.can(c.ins[pc - 1].b)) return false;
-          if (!env.evalInt(c.ins[pc - 1].b, left) || left < 0) left = 0;
-          if (in.a != end + 1) return false;
-        } else if (in.op != SOp::JumpIfNot || in.a != end + 1) {
-          return false;
-        }
-        for (size_t turns = 0;; ++turns) {
-          if (turns > kMaxInstrs) return false;
-          if (left >= 0) {
-            if (left-- == 0) break;
-          } else {
-            if (!env.can(in.b)) return false;
-            if (env.evalCond(in.b) != Bit::One) break;
-          }
-          if (!range(pc + 1, end) || out.ins.size() > kMaxInstrs) return false;
+        const size_t insWere = out.ins.size(), tablesWere = out.caseTables.size(), madeWas = made;
+        const std::map<uint32_t, LogicVec> varsWere = env.vars;
+        ++depth;
+        const bool all = turns(pc, end);
+        --depth;
+        if (!all) {
+          if (in.op != SOp::JumpIfNot || in.a != end + 1 || madeWas > kMaxInstrs) return false;
+          out.ins.resize(insWere), out.caseTables.resize(tablesWere), made = madeWas, env.vars = varsWere;
+          forget(pc, end);   // what it writes is not known at its head
+          const Instr head = now(in);
+          out.ins.push_back(head);
+          if (!range(pc + 1, end)) return false;
+          Instr again = c.ins[end];
+          again.a = static_cast<uint32_t>(insWere);
+          out.ins.push_back(again);
+          out.ins[insWere].a = static_cast<uint32_t>(out.ins.size());
+          forget(pc, end);
         }
         pc = end + 1;
         continue;
       }
+      if (depth) ++made;
       switch (in.op) {
         case SOp::RepeatBegin: break;   // its count is read at the test
         case SOp::RepeatTest: return false;
@@ -207,6 +233,11 @@ bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit) {
   if (!u.range(1, last)) return false;
   out.ins.push_back(c.ins[last]);
   return true;
+}
+
+bool backJump(const Code& flat, uint32_t pc) {
+  const Instr& in = flat.ins[pc];
+  return in.op == SOp::Jump && !(in.flags & 1) && in.a && in.a < pc && flat.ins[in.a].op == SOp::JumpIfNot && flat.ins[in.a].a == pc + 1;
 }
 
 uint32_t selector(const Kernel& k, uint32_t expr) {

@@ -70,6 +70,25 @@ struct Design {
     for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
       for (uint32_t o : ds) fn(k.rep(o));
   }
+  // The elements an lvalue may write (not a concatenation).
+  template <class Fn>
+  void eachElement(const LVal& l, Fn&& fn) const {
+    const uint32_t o = k.rep(l.obj);
+    uint32_t elem = 0;
+    if (l.index == kNone32) return fn(0u);
+    if (!element(o, l.index, elem))
+      for (uint32_t i = 0; i < k.objects[o].count; ++i) fn(i);
+    else if (elem < k.objects[o].count) fn(elem);
+  }
+  // The variables, element by element, that an `always` block of the logic writes.
+  std::map<uint32_t, std::set<Ref>> written;
+  const std::set<Ref>& writtenBy(uint32_t proc) {
+    auto [it, isNew] = written.try_emplace(proc);
+    if (isNew)
+      for (const Instr& in : codeOf(proc).ins)
+        if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { eachElement(l, [&](uint32_t e) { it->second.insert(Ref{k.rep(l.obj), e}); }); });
+    return it->second;
+  }
   // What a unit of the logic drives, piece by piece.
   std::vector<Driver> drivenBy(uint32_t u) {
     const Plan::Unit& un = p.units[u];
@@ -78,12 +97,9 @@ struct Design {
       for (uint32_t x : k.assigns[un.id].drivers) out1.push_back(k.drivers[x]);
       return out1;
     }
-    std::set<uint32_t> objs;
-    for (const Instr& in : codeOf(un.id).ins)
-      if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { objs.insert(k.rep(l.obj)); });
-    for (uint32_t o : objs) {
+    for (const Ref& w : writtenBy(un.id)) {
       Driver r;
-      r.obj = o, r.elem = 0, r.lo = 0, r.width = k.objects[o].width;
+      r.obj = w.obj, r.elem = w.elem, r.lo = 0, r.width = k.objects[w.obj].width;
       out1.push_back(r);
     }
     return out1;
@@ -122,11 +138,12 @@ struct Design {
     if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;   // none
     return true;
   }
-  // A net array read with an index that varies: the kernels compute every element and choose.
-  static constexpr uint32_t kMostNets = 256;
+  // An array of nets, or of variables that a process writes with `=`, read (or written) with an index that varies: the kernels have
+  // every element, and choose.
+  static constexpr uint32_t kMostNets = 256, kMostOwn = 64;
   bool varies(uint32_t o, uint32_t list) const {
     uint32_t elem;
-    if (cls[o] != Class::Net || element(o, list, elem)) return false;
+    if (memory[o] || cls[o] == Class::Ext || element(o, list, elem)) return false;
     if (k.objects[o].count > kMostNets) throw Refuse{"a long net array read with a variable index"};
     return true;
   }
@@ -184,6 +201,8 @@ struct Design {
     const Code& c = codeOf(proc);
     std::vector<Ref> rank;
     std::vector<uint32_t> done(c.ins.size(), 0);
+    bool loops = false;
+    for (uint32_t pc = 1; pc + 1 < c.ins.size(); ++pc) loops = loops || backJump(c, pc);
     auto refs = [&](const Instr& in, auto&& fn) {
       if (in.op != SOp::AssignNB && in.op != SOp::Assign) return;
       std::vector<LVal> ls;
@@ -191,6 +210,7 @@ struct Design {
       for (size_t i = ls.size(); i-- > 0;) {   // the rightmost first (Kernel::scheduleNba)
         const uint32_t o = k.rep(ls[i].obj);
         if (!leads[o]) continue;
+        if (loops) throw Refuse{"a loop, and what leads to a watched variable"};
         uint32_t elem = 0;
         if (ls[i].index != kNone32 && (memory[o] || !element(o, ls[i].index, elem))) throw Refuse{"a memory that leads to a watched variable"};
         if (in.op == SOp::Assign) throw Refuse{"a blocking assignment that leads to a watched variable"};
@@ -287,7 +307,9 @@ struct Design {
     }
     // A blocking-assigned variable: a local one when several blocks use it (each writes it first) or nobody reads it later.
     for (uint32_t o = 0; o < n; ++o)
-      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects ? Class::Local : Class::State;
+      if (writers[o] && memory[o] && k.objects[o].count <= kMostOwn) memory[o] = 0;   // (varies)
+    for (uint32_t o = 0; o < n; ++o)
+      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects || cls[o] == Class::Net ? Class::Local : Class::State;   // (or the logic uses it too)
     for (uint32_t u = p.queuedUnits; u < p.units.size(); ++u) {
       if (p.units[u].id == kNone32) continue;
       if (p.units[u].proc) scanCode(codeOf(p.units[u].id));
@@ -332,6 +354,7 @@ struct Shape {
     u32(it->second);
     if (!isNew) return;
     if (d.rom[o] && d.noisy[o]) throw Refuse{"a memory another kind of process writes"};
+    if (d.memory[o] && d.cls[o] == Class::Local) throw Refuse{"a large array that several processes use"};
     const Object& x = k.objects[o];
     u32(static_cast<uint32_t>(d.cls[o]) | uint32_t(d.memory[o]) << 8 | uint32_t(d.rom[o]) << 9);
     u32(x.width);
@@ -375,7 +398,7 @@ struct Shape {
   }
   bool drives(uint32_t u, uint32_t o, uint32_t elem, int64_t lo, uint32_t w) const {
     const Plan::Unit& unit = k.plan.units[u];
-    if (unit.proc) return true;
+    if (unit.proc) return k.objects[o].count == 1 || d.writtenBy(unit.id).contains(Ref{o, elem});
     for (uint32_t x : k.assigns[unit.id].drivers) {
       const Driver& r = k.drivers[x];
       if (k.rep(r.obj) == o && r.elem == elem && r.lo < lo + int64_t(w) && lo < int64_t(r.lo) + int64_t(r.width)) return true;
@@ -469,8 +492,14 @@ struct Shape {
       return;
     }
     uint32_t o = k.rep(l.obj), elem = 0;
-    if (d.memory[o]) ref(o, kNone32), list(l.index);
-    else {
+    if (d.memory[o]) {
+      ref(o, kNone32), list(l.index);
+    } else if (l.index != kNone32 && d.varies(o, l.index)) {
+      u32(0xFFFF0014u), u32(k.objects[o].count);
+      for (const Dim& m : k.objects[o].dims) u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
+      for (uint32_t i = 0; i < k.objects[o].count; ++i) ref(o, i);
+      list(l.index);
+    } else {
       if (l.index != kNone32) d.element(o, l.index, elem);
       ref(o, elem);
     }

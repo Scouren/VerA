@@ -208,7 +208,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   const uint32_t savedScope = curScope;
   if (cycle.knot[obj] == kNone32) tieKnots(obj);
   const uint32_t knot = cycle.knot[obj];
-  const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[obj].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
+  const bool alone = aloneIn(knot, obj);
   if (!alone)
     for (const uint32_t *o = cycle.nets.begin(knot), *e = cycle.nets.end(knot); o != e; ++o)
       for (uint32_t i = 0; i < objects[*o].count; ++i) cycle.touched[staticSlot_[*o] + i] = cycle.epoch;
@@ -220,6 +220,13 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (!outer) return;
   for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
   cycle.touching = false;
+}
+
+// Whether a cell of net `obj` can be evaluated by itself: no other net hangs together with it, and of an array the units that drive
+// it are assignments (an `always` block writes all its elements at once).
+bool Kernel::aloneIn(uint32_t knot, uint32_t obj) const {
+  const uint32_t *u = cycle.units.begin(knot), *e = cycle.units.end(knot);
+  return cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[obj].count == 1 || (e - u > 1 && std::none_of(u, e, [&](uint32_t i) { return plan.units[i].proc; })));
 }
 
 void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
@@ -361,7 +368,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     }
     if (cycle.knot[o] == kNone32) tieKnots(o);
     const uint32_t knot = cycle.knot[o];
-    const bool alone = cycle.nets.end(knot) - cycle.nets.begin(knot) == 1 && (objects[o].count == 1 || cycle.units.end(knot) - cycle.units.begin(knot) > 1);
+    const bool alone = aloneIn(knot, o);
     if (!alone)
       for (const uint32_t *n = cycle.nets.begin(knot), *e = cycle.nets.end(knot); n != e; ++n)
         for (uint32_t i = 0; i < objects[*n].count; ++i) seen.insert(staticSlot_[*n] + i);

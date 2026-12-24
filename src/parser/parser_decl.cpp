@@ -380,6 +380,45 @@ uint32_t Parser::parseBlockItemDecl() {
   }
 }
 
+// name [(ports)] ; declarations: what a task and a function have in common. False: no name, skipped to `end`.
+bool Parser::parseRoutineHead(TK end, const char* directions, size_t m, uint32_t& name) {
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    scratch_.resize(m);
+    while (!at(TK::Eof) && !at(end) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
+    eat(end);
+    return false;
+  }
+  name = advance();
+  if (at(TK::LParen)) {
+    uint32_t open = advance();
+    if (!at(TK::RParen)) {
+      do {
+        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
+          expected(directions);
+          break;
+        }
+        push(sideAttributes(attrs, parsePortDecl(true)));
+      } while (eat(TK::Comma));
+    }
+    expect(TK::RParen, open);
+  }
+  expectSemi();
+  for (;;) {
+    TK k = peekPastAttributes();
+    if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
+      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+      push(withAttributes(attrs, parsePortDecl(false)));
+    } else if (startsBlockItemDecl(k)) {
+      push(parseBlockItemDecl());
+    } else {
+      break;
+    }
+  }
+  return true;
+}
+
 // function [automatic] [[signed] [range] | type] name [(ports)] ; declarations statement endfunction
 // `analogTok` is the `analog` keyword of an analog function (LRM 4.7.1), recorded as a qualifier.
 uint32_t Parser::parseFunction(uint32_t analogTok) {
@@ -391,40 +430,8 @@ uint32_t Parser::parseFunction(uint32_t analogTok) {
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());
   else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime) || (analogTok != kNone32 && at(TK::KwString))) push(modifier());
-  if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
-    scratch_.resize(m);
-    while (!at(TK::Eof) && !at(TK::KwEndfunction) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
-    eat(TK::KwEndfunction);
-    return addNode(NodeKind::Error, kw);
-  }
-  uint32_t name = advance();
-  if (at(TK::LParen)) {
-    uint32_t open = advance();
-    if (!at(TK::RParen)) {
-      do {
-        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
-          expected("`input`");
-          break;
-        }
-        push(sideAttributes(attrs, parsePortDecl(true)));
-      } while (eat(TK::Comma));
-    }
-    expect(TK::RParen, open);
-  }
-  expectSemi();
-  for (;;) {
-    TK k = peekPastAttributes();
-    if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
-      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-      push(withAttributes(attrs, parsePortDecl(false)));
-    } else if (startsBlockItemDecl(k)) {
-      push(parseBlockItemDecl());
-    } else {
-      break;
-    }
-  }
+  uint32_t name = 0;
+  if (!parseRoutineHead(TK::KwEndfunction, "`input`", m, name)) return addNode(NodeKind::Error, kw);
   push(parseStatement());
   expect(TK::KwEndfunction, kw);
   return addList(NodeKind::FunctionDecl, name, m);
@@ -435,40 +442,8 @@ uint32_t Parser::parseTask() {
   uint32_t kw = advance();
   size_t m = mark();
   if (at(TK::KwAutomatic)) push(modifier());
-  if (!at(TK::Identifier)) {
-    expect(TK::Identifier);
-    scratch_.resize(m);
-    while (!at(TK::Eof) && !at(TK::KwEndtask) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
-    eat(TK::KwEndtask);
-    return addNode(NodeKind::Error, kw);
-  }
-  uint32_t name = advance();
-  if (at(TK::LParen)) {
-    uint32_t open = advance();
-    if (!at(TK::RParen)) {
-      do {
-        uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
-          expected("`input`, `output` or `inout`");
-          break;
-        }
-        push(sideAttributes(attrs, parsePortDecl(true)));
-      } while (eat(TK::Comma));
-    }
-    expect(TK::RParen, open);
-  }
-  expectSemi();
-  for (;;) {
-    TK k = peekPastAttributes();
-    if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
-      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
-      push(withAttributes(attrs, parsePortDecl(false)));
-    } else if (startsBlockItemDecl(k)) {
-      push(parseBlockItemDecl());
-    } else {
-      break;
-    }
-  }
+  uint32_t name = 0;
+  if (!parseRoutineHead(TK::KwEndtask, "`input`, `output` or `inout`", m, name)) return addNode(NodeKind::Error, kw);
   if (at(TK::KwEndtask)) push(emptyBlock(pos_));   // a task may have no statement at all... see statement_or_null
   else push(parseStatement());
   expect(TK::KwEndtask, kw);

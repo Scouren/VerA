@@ -16,6 +16,7 @@
 
 #include "vams/backend/codegen.h"
 #include "vams/backend/llvm_c.h"
+#include "vams/ir/noise.h"
 #include "vams/sema/builtins.h"
 
 struct vams_dev_layout;   // runtime/vams_device.h
@@ -387,23 +388,10 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 // defaults evaluated), refused[i] = 1 for a value outside its range.
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
-// The noise generators of a module (Device::noise, the interpreter's AmirDevice::noise):
-// their structure, fixed at compile time; eval_noise computes their values at a point.
-struct NoisePlan {
-  struct Key {
-    bool flow = false;
-    uint32_t pos = 0, neg = 0;
-    bool operator==(const Key&) const = default;
-  };
-  std::vector<Key> keys;              // the branches generators are on (sums[k] of eval_noise)
-  std::vector<uint32_t> keyOf;        // per instruction: the key a contribution adds to, or kNone32
-  std::vector<uint32_t> sources;      // the noise calls, by first appearance (the probe numbers)
+// The noise generators of a module (keys: sums[k] of eval_noise, sources: its probe numbers)
+// and the arguments of the noise calls; eval_noise computes their values at a point.
+struct NoisePlan : NoiseStructure {
   std::vector<uint32_t> sourceOf;     // per instruction: its source number, or kNone32
-  struct Gen {
-    uint32_t key = 0, source = 0;
-    std::string row, col;             // VerA's names (Z-escaped)
-  };
-  std::vector<Gen> gens;              // in the interpreter's order
   struct Site {
     uint32_t kind = 0;                // VAMS_NOISE_SITE_*
     uint32_t firstCell = 0;           // args[2 * cell]: its value (a string: pointer bits, then length)

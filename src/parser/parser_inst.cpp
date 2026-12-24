@@ -312,15 +312,7 @@ uint32_t Parser::parseGenFor() {
   uint32_t kw = advance();
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
   size_t m = mark();
-  uint32_t open = pos_;
-  expect(TK::LParen);
-  push(parseVariableAssignment());
-  bool ok = expect(TK::Semi);
-  push(ok ? parseExpr() : addNode(NodeKind::Error, pos_));
-  ok = ok && expect(TK::Semi);
-  push(ok ? parseVariableAssignment() : addNode(NodeKind::Error, pos_));
-  if (ok) expect(TK::RParen, open);
-  else skipForHeader();
+  parseForHeader();
   push(parseGenerateBlock());
   leave();
   return addList(NodeKind::GenFor, kw, m);
@@ -329,30 +321,9 @@ uint32_t Parser::parseGenFor() {
 uint32_t Parser::parseGenCase() {
   uint32_t kw = advance();
   if (!enter(kw)) return addNode(NodeKind::Error, kw);
-  size_t m = mark();
-  uint32_t open = pos_;
-  expect(TK::LParen);
-  push(parseExpr());
-  expect(TK::RParen, open);
-  while (!at(TK::KwEndcase) && !at(TK::Eof) && !kBlockClosers.has(peek())) {
-    uint32_t t = pos_;
-    if (eat(TK::KwDefault)) {
-      eat(TK::Colon);
-      push(addNode(NodeKind::CaseDefault, t, parseGenerateBlock()));
-      continue;
-    }
-    size_t im = mark();
-    do push(parseExpr());
-    while (eat(TK::Comma));
-    expect(TK::Colon);
-    push(parseGenerateBlock());
-    push(addList(NodeKind::CaseItem, t, im));
-  }
-  if (mark() == m + 1 && at(TK::KwEndcase))   // A.4.2: case_generate_item { case_generate_item }
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case generate construct needs at least one item (A.4.2)");
-  expect(TK::KwEndcase, kw);
+  uint32_t node = parseCaseItems(NodeKind::GenCase, kw, &Parser::parseGenerateBlock, "a case generate construct needs at least one item (A.4.2)");
   leave();
-  return addList(NodeKind::GenCase, kw, m);
+  return node;
 }
 
 // ---- user-defined primitives (A.5) -----------------------------------------------------------------

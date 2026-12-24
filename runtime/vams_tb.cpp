@@ -324,7 +324,7 @@ class CompiledDevice final : public Device {
     }
   }
 
-  void eval(const DevicePoint& p, DeviceResult& r) override {
+  void setStep(const DevicePoint& p) {
     step_.abstime = p.abstime;
     step_.dt = p.dt;
     step_.t_accepted = tAccepted_;
@@ -335,6 +335,10 @@ class CompiledDevice final : public Device {
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
     step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
+  }
+
+  void eval(const DevicePoint& p, DeviceResult& r) override {
+    setStep(p);
     vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
     vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
@@ -376,16 +380,7 @@ class CompiledDevice final : public Device {
   }
 
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
-    step_.abstime = p.abstime;
-    step_.dt = p.dt;
-    step_.t_accepted = tAccepted_;
-    step_.temperature = p.temperature;
-    step_.has_accepted = hasAccepted_;
-    step_.initial_step = p.initialStep;
-    step_.final_step = p.finalStep;
-    step_.analysis = static_cast<uint8_t>(p.analysis);
-    step_.iteration = p.iteration;
-    step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
+    setStep(p);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     std::vector<double> res(U_ + 1, 0.0), jac(size_t(U_) * U_ + 1, 0.0), scratch(next_.size() + 1, 0.0);

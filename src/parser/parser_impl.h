@@ -167,6 +167,7 @@ class Parser {
   uint32_t parseParamGroup(bool inPortList);        // parameter | localparam | specparam
   uint32_t parseParamAssignment(bool specparam);
   uint32_t parseFunction(uint32_t analogTok = kNone32);
+  bool parseRoutineHead(TK end, const char* directions, size_t m, uint32_t& name);
   uint32_t parseTask();
   static bool startsBlockItemDecl(TK k);            // a declaration that may open a block, a function or a task
   bool atBlockItemDecl() const { return startsBlockItemDecl(peekPastAttributes()); }
@@ -200,7 +201,9 @@ class Parser {
   uint32_t parseStatementNoAttrs();
   uint32_t parseLoopBody();
   uint32_t parseBlock(bool parallel);
+  uint32_t parseCaseItems(NodeKind kind, uint32_t kw, uint32_t (Parser::*body)(), const char* none);
   uint32_t parseCase();
+  bool parseForHeader();
   uint32_t parseFor();
   uint32_t parseEventControl();                     // at `@`
   uint32_t parseAssignOrCall();                     // a statement that starts with a name or `{`

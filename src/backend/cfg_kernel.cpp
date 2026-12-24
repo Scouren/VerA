@@ -6576,109 +6576,19 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   return point.fn;
 }
 
-// The structure of the noise generators, exactly as AmirDevice::noise (src/run/amir_device.cpp)
-// finds it: each contribution, in body order, names the noise calls its value depends on,
-// left to right (through arguments, selects, phis and memory variables); a (branch, call)
-// pair is a generator, a call is a source numbered by its first appearance.
 NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings) {
   NoisePlan plan;
-  const auto& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  plan.keyOf.assign(n, kNone32);
-  plan.sourceOf.assign(n, kNone32);
-  auto isNoise = [&](uint32_t i) {
-    if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
-    Builtin b = static_cast<Builtin>(insts[i].a);
-    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable || b == Builtin::NoiseTableLog;
-  };
-  auto keyOf = [&](const ir::Inst& in) -> std::optional<NoisePlan::Key> {
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::ContribFlow: return NoisePlan::Key{true, in.a, in.b};
-      case AOp::ContribPotential: return NoisePlan::Key{false, in.a, in.b};
-      case AOp::ContribKeyed: return NoisePlan::Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
-      default: return std::nullopt;
-    }
-  };
-  struct Pair {
-    NoisePlan::Key key;
-    uint32_t site;
-  };
-  std::vector<Pair> pairs;
-  std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
-  for (uint32_t i = 0; i < n; ++i)
-    if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
-  std::vector<uint8_t> seen(n, 0);
-  for (uint32_t i = 0; i < n; ++i) {
-    std::optional<NoisePlan::Key> key = keyOf(insts[i]);
-    if (!key) continue;
-    std::fill(seen.begin(), seen.end(), 0);
-    std::function<void(uint32_t)> walk = [&](uint32_t v) {
-      if (v == kNone32 || v >= n || seen[v]) return;
-      seen[v] = 1;
-      if (isNoise(v)) {
-        if (!std::ranges::contains(plan.sources, v)) plan.sources.push_back(v);
-        if (!std::ranges::any_of(pairs, [&](const Pair& p) { return p.key == *key && p.site == v; })) pairs.push_back(Pair{*key, v});
-        return;
-      }
-      const ir::Inst& in = insts[v];
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      if (static_cast<AOp>(in.op) == AOp::Load) {
-        for (uint32_t st : storesOf[in.a]) walk(insts[st].c);
-        return;
-      }
-      if (static_cast<AOp>(in.op) == AOp::Arg) {
-        walk(in.a);
-        walk(in.b);
-        return;
-      }
-      if (oi.a == ir::Operand::V) walk(in.a);
-      if (oi.b == ir::Operand::V || oi.b == ir::Operand::O) walk(in.b);
-      if (oi.c == ir::Operand::V) walk(in.c);
-    };
-    walk(insts[i].c);
-  }
-  if (plan.sources.empty()) return plan;
-  auto escape = [](std::string_view t) {
-    std::string r;
-    for (unsigned char ch : t) {
-      if (std::isalnum(ch) || ch == '_') {
-        r += static_cast<char>(ch);
-      } else {
-        char buf[4];
-        std::snprintf(buf, sizeof buf, "Z%02x", ch);
-        r += buf;
-      }
-    }
-    return r;
-  };
-  auto netName = [&](uint32_t net) { return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net])); };
-  for (const Pair& pr : pairs) {
-    auto it = std::ranges::find(plan.keys, pr.key);
-    uint32_t k = static_cast<uint32_t>(it - plan.keys.begin());
-    if (it == plan.keys.end()) plan.keys.push_back(pr.key);
-    NoisePlan::Gen g;
-    g.key = k;
-    g.source = static_cast<uint32_t>(std::ranges::find(plan.sources, pr.site) - plan.sources.begin());
-    if (pr.key.flow) {
-      g.row = escape(netName(pr.key.pos));
-      g.col = escape(netName(pr.key.neg));
-    } else {
-      g.row = g.col = escape("flow(" + netName(pr.key.pos) + (pr.key.neg == kNone32 ? std::string() : "," + netName(pr.key.neg)) + ")");
-    }
-    plan.gens.push_back(std::move(g));
-  }
-  for (uint32_t i = 0; i < n; ++i)
-    if (std::optional<NoisePlan::Key> key = keyOf(insts[i]))
-      if (auto it = std::ranges::find(plan.keys, *key); it != plan.keys.end()) plan.keyOf[i] = static_cast<uint32_t>(it - plan.keys.begin());
+  static_cast<NoiseStructure&>(plan) = noiseStructure(m, strings);
+  plan.sourceOf.assign(m.body.insts.size(), kNone32);
   for (uint32_t k = 0; k < plan.sources.size(); ++k) {
-    const ir::Inst& call = insts[plan.sources[k]];
+    const ir::Inst& call = m.body.insts[plan.sources[k]];
     plan.sourceOf[plan.sources[k]] = k;
     Builtin b = static_cast<Builtin>(call.a);
     NoisePlan::Site site;
     site.kind = b == Builtin::WhiteNoise ? VAMS_NOISE_SITE_WHITE : b == Builtin::FlickerNoise ? VAMS_NOISE_SITE_FLICKER : b == Builtin::NoiseTable ? VAMS_NOISE_SITE_TABLE
                                                                                                                                                   : VAMS_NOISE_SITE_TABLE_LOG;
     site.firstCell = plan.cells;
-    for (uint32_t cell : argCellsOf(m, call)) site.isString.push_back(insts[cell].type == Type::String ? 1 : 0);
+    for (uint32_t cell : argCellsOf(m, call)) site.isString.push_back(m.body.insts[cell].type == Type::String ? 1 : 0);
     plan.cells += static_cast<uint32_t>(site.isString.size());
     plan.sites.push_back(std::move(site));
   }

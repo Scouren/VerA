@@ -23,6 +23,8 @@ struct Build {   // the function being written
   LLVMBuilderRef b;
   unsigned W;
   LLVMTypeRef f, i, m;
+  bool branches = false;   // one lane on a CPU, with the library's own branches (keptMath)
+  LLVMValueRef tables = nullptr;   // then: where kKept are
 };
 thread_local Build* cur = nullptr;
 
@@ -114,11 +116,16 @@ struct IrOps {
     std::array<LLVMValueRef, 3> args{a.v, b.v, c.v};
     return F::of(intrinsic("llvm.fma", over, args));
   }
+  static M normalPositive(F x) {
+    // (LLVM makes a test of the number's class of the two comparisons: a dozen instructions)
+    if (cur->branches) return M::of(LLVMBuildICmp(cur->b, LLVMIntULT, ((bits(x) >> 52) - I(1)).v, I(0x7fe).v, ""));
+    return (x >= F(0x1p-1022)) & (x < F(std::numeric_limits<double>::infinity()));
+  }
   static M unordered(F a, F c) { return M::of(LLVMBuildFCmp(cur->b, LLVMRealUNO, a.v, c.v, "")); }
   // t >> 52, signed, as a number. One lane: not cvtsi2sd, which waits for its result register.
   static F exponent(I t) {
     LLVMBuilderRef b = cur->b;
-    if (cur->x.target.avx512 && cur->W > 1) return F::of(LLVMBuildSIToFP(b, LLVMBuildAShr(b, t.v, I(52).v, ""), cur->f, ""));
+    if (cur->branches || (cur->x.target.avx512 && cur->W > 1)) return F::of(LLVMBuildSIToFP(b, LLVMBuildAShr(b, t.v, I(52).v, ""), cur->f, ""));
     return dbl(((t + I(0x4000000000000000ull)) >> 52) | I(0x4330000000000000ull)) - (0x1p52 + 1024.0);
   }
 
@@ -164,7 +171,26 @@ struct IrOps {
     for (unsigned l = 0; l < to; ++l) mask[l] = l < from ? cur->x.ci32(l) : LLVMGetPoison(cur->x.i32);
     return LLVMBuildShuffleVector(cur->b, v, LLVMGetPoison(LLVMTypeOf(v)), LLVMConstVector(mask.data(), to), "");
   }
+  // The tables of exp, log and pow behind one address, in a register: five addresses would take five.
+  static constexpr const double* kKept[] = {gm::tab::kExpT, gm::tab::kExpTail, gm::tab::kLogC, gm::tab::kLogHi, gm::tab::kLogLo};
+  static LLVMValueRef keptTables() {
+    Unit& x = cur->x;
+    if (LLVMValueRef g = LLVMGetNamedGlobal(x.mod, "vamsc_gm_tab_kept")) return g;
+    std::vector<LLVMValueRef> e;
+    for (const double* t : kKept)
+      for (unsigned k = 0; k < 16; ++k) e.push_back(LLVMConstReal(x.f64, t[k]));
+    LLVMValueRef g = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), "vamsc_gm_tab_kept");
+    LLVMSetAlignment(g, 64);
+    return g;
+  }
   static F table16(const double (&t)[16], I index) {
+    if (cur->branches)
+      for (size_t k = 0; k < std::size(kKept); ++k) {
+        if (kKept[k] != t) continue;
+        LLVMValueRef in = (index & I(15)).v, off = cur->x.ci64(16 * k);
+        LLVMValueRef row = LLVMBuildGEP2(cur->b, cur->x.f64, cur->tables, &in, 1, "");
+        return F::of(LLVMBuildLoad2(cur->b, cur->x.f64, LLVMBuildGEP2(cur->b, cur->x.f64, row, &off, 1, ""), ""));
+      }
     std::array<LLVMValueRef, 16> e;
     for (unsigned k = 0; k < 16; ++k) e[k] = LLVMConstReal(cur->x.f64, t[k]);
     // Two registers of constants. Not for two lanes: a 512-bit operation takes a port from the
@@ -214,21 +240,35 @@ struct IrOps {
     return LLVMAppendBasicBlockInContext(cur->x.c, fn, name);
   }
   static K::Reduced reduceRare(M large, const K::Reduced& fast, F arg);
-  // Every lane runs the special cases too: no branch, on a GPU's threads neither.
-  static bool branches() { return false; }
+  // Every lane runs the special cases too: no branch, on a GPU's threads neither. A scalar function for a
+  // CPU branches where the library does.
+  static bool branches() { return cur->branches; }
   // Several lanes: the ordinary arguments in line, and where any lane is `rare`, a call of the whole
   // function (every special case) for those.
   static bool several() { return cur->W > 1; }
   template <class... A>
   static F rareLanes(M rare, F fast, const char* name, F (*full)(A...), A... args);
   template <class A, class B>
-  static F choose(M, A&&, B&&) {
-    ice("gm_ir: a branch");
+  static F choose(M m, A&& likely, B&& other) {
+    LLVMBuilderRef b = cur->b;
+    LLVMBasicBlockRef yes = block("likely"), no = block("other"), on = block("chosen");
+    LLVMValueRef br = LLVMBuildCondBr(b, m.v, yes, no);
+    cur->x.weigh(br, true);
+    std::array<LLVMValueRef, 2> v;
+    std::array<LLVMBasicBlockRef, 2> from;
+    LLVMPositionBuilderAtEnd(b, yes);
+    v[0] = likely().v, from[0] = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, on);
+    LLVMPositionBuilderAtEnd(b, no);
+    v[1] = other().v, from[1] = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, on);
+    LLVMPositionBuilderAtEnd(b, on);
+    LLVMValueRef r = LLVMBuildPhi(b, cur->f, "");
+    LLVMAddIncoming(r, v.data(), from.data(), 2);
+    return F::of(r);
   }
   template <class... A>
-  static F outOfLine(const char*, F (*)(A...), A...) {
-    ice("gm_ir: a branch");
-  }
+  static F outOfLine(const char* name, F (*)(A...), A... args);   // the library's function
   static K::Rem remLoop(const K::Rem& start) {
     LLVMBuilderRef b = cur->b;
     LLVMBasicBlockRef from = LLVMGetInsertBlock(b), loop = block("more"), done = block("done");
@@ -298,6 +338,37 @@ IrF IrOps::rareLanes(M rare, F fast, const char* name, F (*full)(A...), A... arg
   LLVMAddIncoming(r, &fast.v, &from, 1);
   LLVMAddIncoming(r, &merged, &some, 1);
   return F::of(r);
+}
+
+// A function that keeps the vector registers (llvm::CallingConv::PreserveAll). LLVM (18 and 23) restores them
+// and then clears their upper halves with the vzeroupper it puts before every return: not in these.
+constexpr unsigned kPreserveAll = 15;
+void keepRegisters(Unit& x, LLVMValueRef fn) {
+  x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+  LLVMSetFunctionCallConv(fn, kPreserveAll);
+  x.attr(fn, "target-features", x.target.features + (x.target.features.empty() ? "-vzeroupper" : ",-vzeroupper"));
+}
+
+template <class... A>
+IrF IrOps::outOfLine(const char* name, F (*)(A...), A... args) {
+  Unit& x = cur->x;
+  std::string_view base(name);
+  base.remove_suffix(std::string_view("_full").size());
+  std::array<LLVMTypeRef, sizeof...(A)> types;
+  types.fill(cur->f);
+  LLVMTypeRef ty = LLVMFunctionType(cur->f, types.data(), sizeof...(A), 0);
+  // It keeps the registers that its caller promised to keep, and only it pays for that.
+  LLVMValueRef rare = define(x, std::format("vamsc_gm_{}_rare", base), ty, 1, [&](LLVMValueRef fn) {
+    x.attr(fn, LLVMAttributeFunctionIndex, "cold");
+    keepRegisters(x, fn);
+    LLVMValueRef library = mathFunction(x, base, 1);
+    std::array<LLVMValueRef, 2> p{LLVMGetParam(fn, 0), sizeof...(A) == 2 ? LLVMGetParam(fn, 1) : nullptr};
+    return LLVMBuildCall2(cur->b, ty, library, p.data(), sizeof...(A), "");
+  });
+  std::array<LLVMValueRef, sizeof...(A)> v{args.v...};
+  LLVMValueRef call = LLVMBuildCall2(cur->b, ty, rare, v.data(), sizeof...(A), "");
+  LLVMSetInstructionCallConv(call, kPreserveAll);
+  return F::of(call);
 }
 
 // The reduction of large arguments is a function of its own, called when a lane needs it.
@@ -403,6 +474,31 @@ LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes) {
     });
   }
   ice("gm_ir: no such math function");
+}
+
+// exp, log and pow of one lane, called often by functions with many live values: the library's body in the
+// module, in a calling convention that keeps the vector registers. A library call has to be taken as one
+// that changes all of them, so everything alive across it would go through memory. Null: another function, or a target
+// without AVX-512: there the callee has no register that is free, and saving four costs what it saves (PSP103 for
+// x86-64-v3 ran 7 % more instructions).
+LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c) {
+  if (!x.target.fma || !x.target.avx512 || x.target.gpu || !x.target.triple.starts_with("x86_64") || !(name == "exp" || name == "log" || name == "pow")) return nullptr;
+  for (const Entry& e : kEntries) {
+    if (e.name != name) continue;
+    std::array<LLVMTypeRef, 2> params{x.f64, x.f64};
+    LLVMValueRef fn = define(x, std::format("vamsc_gm_kept_{}", name), LLVMFunctionType(x.f64, params.data(), e.args, 0), 1, [&](LLVMValueRef f) {
+      keepRegisters(x, f);
+      cur->branches = true;
+      cur->tables = x.opaque(cur->b, IrOps::keptTables());
+      IrF p = IrF::of(LLVMGetParam(f, 0));
+      return (e.args == 1 ? e.one(p) : e.two(p, IrF::of(LLVMGetParam(f, 1)))).v;
+    });
+    std::array<LLVMValueRef, 2> args{a, c};
+    LLVMValueRef call = LLVMBuildCall2(x.b, LLVMGlobalGetValueType(fn), fn, args.data(), e.args, "");
+    LLVMSetInstructionCallConv(call, kPreserveAll);
+    return call;
+  }
+  return nullptr;
 }
 
 // A function with many math calls keeps them as calls: inlined, they gained nothing there

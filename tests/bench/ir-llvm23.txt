@@ -176,10 +176,10 @@ mosp60/optimised/mosx_setup 199
 mosp60/optimised/vamsc_gm_exp_v2 53
 mosp60/optimised/vamsc_gm_pow_full_v4 154
 ops/emitted/opsx_eval_nodes 713
-ops/emitted/opsx_eval_nodes_batch 137
+ops/emitted/opsx_eval_nodes_batch 458
 ops/emitted/opsx_eval_nodes_resist 712
 ops/emitted/opsx_param_setup 39
 ops/optimised/opsx_eval_nodes 440
-ops/optimised/opsx_eval_nodes_batch 102
+ops/optimised/opsx_eval_nodes_batch 370
 ops/optimised/opsx_eval_nodes_resist 439
 ops/optimised/opsx_param_setup 11

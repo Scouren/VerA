@@ -161,7 +161,7 @@ struct Kernels {
     y = O::sel(x < F(kInf), y, x);
     return O::sel(x > F(0.0), y, O::sel(x == F(0.0), F(-kInf), nan()));
   }
-  static M ordinaryLog(F x) { return (x >= F(0x1p-1022)) & (x < F(kInf)); }
+  static M ordinaryLog(F x) { return O::normalPositive(x); }
   static F log(F x) {
     return O::branches() ? O::choose(ordinaryLog(x), [&] { return logCore(x, false); }, [&] { return O::outOfLine("log_full", &logFull, x); }) : logFull(x);
   }

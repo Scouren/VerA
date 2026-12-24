@@ -8,6 +8,7 @@
 #include "../vpi/analog_host.h"
 #include "../vpi/analog_systf.h"
 #include "vams/driver/compilation.h"
+#include "vams/sim/transcript.h"
 
 namespace vams {
 
@@ -145,6 +146,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   // With an application the standard output is the application's: the transcript goes to
   // the standard error (as the suite's VPI harness expects of an analog run).
   std::string transcript;
+  const sim::SideTranscript goesOut(transcript, out, err);
   if (!external.empty()) {
     std::vector<vpi::ExternalLibrary> libs(1);
     libs[0] = {vpiHost.get(), device.unknowns(), std::string(device.moduleName()), 0, static_cast<uint32_t>(vpi::analogSiteCount())};

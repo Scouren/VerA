@@ -2,6 +2,16 @@
 
 The files here serve `vamsc --run` and generated programs alike (`libvamssim.a`), so both change together.
 
+## One core for both runners (`vams/sim/runner_core.h`)
+* `RunnerCore` has what the analog runner (`runner.cpp`) and the mixed one (`mixed_runner.cpp`) did twice: the unknowns a testbench
+  names, the card, an evaluation, Newton's method, the printed point, the observer. A plain base without virtual functions.
+* `$fatal` at an iterate ends the run in both, a solution or not (LRM 9.7.3; tests/mixed/fatal_iterate.vams).
+* Kept apart, as each had it: `$simparam("iteration")` starts again at each solution of a mixed run, a mixed run refuses port flows.
+* One change of output, a bug: `//! param` by an alias (`aliasparam`) had no effect in a mixed design, and the parameter given by both names
+  was no error (tests/mixed/alias_param.vams).
+* The free unknowns are found once per run, not at each solve. Instructions (old runner on the same main -> now): 4,000 analog points 140.74 -> 138.79 M,
+  ladder of 50 13.95 -> 13.84 M, 20,000 mixed points 169.75 -> 167.73 M.
+
 ## The linear solve (`vams/sim/linear_solve.h`, `src/sim/linear_solve.cpp`)
 * `LinearSolver` is a sparse LU. Once per pattern: an order by Markowitz counts, with pivots of at least a tenth of their
   column. Then flat arrays, refactored at each iterate: no search, no allocation, no test in the loops.
@@ -41,8 +51,9 @@ indexed by the point).
   text made a process of 131 MB, and `$display("%c", 0)` ended the output.
 * Now the string that a process prints as its standard output (vamsc's, a program's) is let out through stdio as it comes: 5.6 MB for
   that program, 57 MB for `--run` (180 before). `$fflush` flushes it, and so does any text for the standard error, so a merged stream has the order of
-  the calls. Every other string is kept as before: library callers, the watch session, and the analog transcript beside a VPI
-  application, which goes to the standard error at the end (`src/run/run.cpp`), so that one still is held in memory.
+  the calls. Every other string is kept as before (library callers, the watch session).
+* Beside a VPI application the analog transcript goes to the standard error (`src/run/run.cpp`), now also as the run goes on
+  (`SideTranscript`): at each point the application's lines, then the point's.
 * A run that is killed loses what stdio holds (one buffer) since the last flush, like any C program.
 
 ## Operators
@@ -59,7 +70,8 @@ the same file. `evcd.cpp` gets its values as strings from its caller; not change
 
 ## Allocations
 No allocation per time point in a program: 289 for 400 points and 301 for 4,000 (3,587 and 33,302 before), 428 and 465 for
-2,000 and 20,000 points of a mixed design. `vamsc --run` still allocates in the interpreter's device (src/run, src/ir).
+2,000 and 20,000 points of a mixed design. The interpreter's device
+  keeps its temporaries too (`AmirMachine::branch_`, `callArgs_`, ...): `vamsc --run` 7,904 and 53,837 -> 2,776 and 2,800 for 400 and 4,000 points.
 The device no longer clears residual and Jacobian: the kernel does (checked by filling them with NaN before each evaluation).
 
 ## Threads (`runtime/vams_pool.h`)

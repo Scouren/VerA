@@ -1463,15 +1463,22 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-Read these with care: the designs are ours, all but the first are many copies of one block, which suits SIMD
+**These designs are ours, and the compiler was tuned on them. On designs it was not tuned for, Verilator wins more
+often than it loses** (December 24, 32 design and size pairs, output read every cycle: Verilator faster on 19, on 11 of them by more
+than 10 times). A process leaves the compiled kernels, or keeps a whole design out of them, for a system task, a `=` to an array element,
+a tri-state driver, a latch, a block that never triggers, or a value change dump; it then runs from the event queue.
+Verilator is also up to twice as fast when its C++ is built with clang; the table used g++.
+
+About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every
 cycle vamsc is 7.6 (CPU), 4.5 (LFSRs) and 16 times (gates) faster. Verilator ran with a C++ driver,
 `-O3 -march=native` (`-O1` for the gates, whose C++ did not compile in 50 minutes at `-O3`).
 
 **Designs without equal parts** are compiled as a program of their own (`src/backend/digital_flow.cpp`): a hand-written
-RV32I system runs at 27 M cycles/s against Verilator's 8.0 when read at the end, but at 3.9 M against 7.8
-when an output is read every cycle, where **Verilator is still faster**. A generated design of 60 different blocks
-runs at 2.7 M against 1.8, one of 250 (15,000 lines) at 0.33 M against 0.31.
+RV32I system runs at 24.5 M cycles/s against Verilator's 6.9 when read at the end and at 24.4 M against 8.1
+when an output is read every cycle; an AES and SHA design at 17.5 M against 3.7 and 11.9 M against 3.0. A generated design of
+60 different blocks runs at 10.4 M against 1.7 (read every cycle 6.4 M against 2.0), one of 250 (15,000 lines) at 0.75 M against 0.32.
+(December 24, one thread, a machine with load 4 to 7, Verilator built with g++; again designs the compiler was tuned on.)
 
 Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 
@@ -1484,9 +1491,19 @@ Building the program took vamsc 0.3 to 5.5 s, Verilator with g++ 26 to 117 s.
 | HiSIM2 | 7.9 | 7.6 |
 
 vamsc needs less processor time on 17 of 19 models but uses one core for one model where openvaf-r uses both, so it is
-first by the clock on 13. One evaluation of the finished library (eval, transient) takes 0.8 to 1.0 of
-openvaf-r's time on ten models and 1.0 to 1.4 on the others (HiSIM2 and BSIM3 are the slowest;
-`tools/osdi_compare.c --time`, `docs/notes/osdi-speed.md`).
+first by the clock on 13 (measured before December 23).
+
+One evaluation of the finished library, time against openvaf-r (below 1 vamsc is faster; dc; a loaded machine, so
+ratios within 0.1 of 1 are not safe):
+
+| 1,024 instances in turn | PSP103 | BSIM-CMG | HICUM/L2 | BSIM-BULK | BSIM4 | HiSIM2 | BSIM3 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| all with one card and one geometry | 0.61 | 0.79 | 0.90 | 0.96 | 1.02 | 1.06 | **2.4** |
+| each its own width and length | | | | 1.10 | 1.07 to 1.25 | 1.17 | **2.8** |
+
+BSIM3 loses to warnings (`$strobe`) that its default card trips at every iterate, HiSIM2 to loops that go on after they converged,
+the others to memory traffic. openvaf-r's simplifier changes HiSIM2's equations; compare with a source rewritten to avoid that.
+`docs/notes/osdi-speed.md`, `tools/osdi_compare.c --time`.
 
 | Rebuilding 200 models (`--emit=shared`, 2 threads) | |
 |---|---:|
@@ -1867,10 +1884,9 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: 201 unit tests, 441 data-driven
-tests, `vamsc-test --exe-vs-run` (243 sources print the same through `--run`, the
-executable, the contract library and the OSDI library, 0 differ, 5 known differences, all rules of
-OSDI; 45 only compile) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (223 unit tests, 471 data-driven
+tests, `--exe-vs-run`: 374 programs and libraries print what `--run` prints, 0 differ, 6 known differences, 46 only compile; the RTLIL
+checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer
 against the model of the standard, a parser fuzz run and the speed gate. LLVM 20 passed the

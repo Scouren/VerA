@@ -58,6 +58,8 @@
 #include <cmath>
 #include <map>
 #include <memory>
+
+#include "vams/ir/observers.h"
 #include <numeric>
 #include <numbers>
 #include <optional>
@@ -269,6 +271,7 @@ bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && 
 // A compact model this long gets no second copy of its computation for the evaluations without charges
 // at the default level: 2 % less work for one iterate of a DC solution costs a quarter of the compile time.
 constexpr size_t kLongModel = 2048;
+constexpr uint32_t kSplitCache = 64;   // cells from which on an OSDI instance's set-up cache is two blocks (SetupPlan::card)
 constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 using Set = std::vector<uint32_t>;   // sorted unknown indices
@@ -294,6 +297,9 @@ bool isZeroConstant(const AmirModule& m, uint32_t value) {
   return static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String && m.consts[v.a] == 0.0;
 }
 
+// A number variable that is no array.
+bool plainLoad(const AmirModule& m, const ir::Inst& in) { return in.b == kNone32 && m.memory[in.a].count == 1 && m.memory[in.a].type != Type::String; }
+
 struct CardOnly {
   const AmirModule& m;
   std::vector<int8_t> memo;   // -1 unknown, 0 no, 1 yes
@@ -301,9 +307,11 @@ struct CardOnly {
   bool atInitialStep;                    // of an evaluation in which initial_step is true
   std::shared_ptr<CardOnly> initial;     // that view, for settled()
   std::vector<uint32_t> storedOnce;      // per memory variable: the value of its only store, or kNone32
+  bool freshState = false;               // at the initial step the variables hold their initial values (an OSDI instance)
   explicit CardOnly(const AmirModule& module, bool initialStep = false) : m(module), memo(module.body.insts.size(), -1), atInitialStep(initialStep) {}
   bool phi(uint32_t i, const ir::Inst& in);
   bool runs(uint32_t block);             // the card alone decides whether this block runs
+  bool chooses(uint32_t i);              // the card alone decides between the inputs of this phi
   // A variable the card determines at the initial step and nothing assigns later (`@(initial_step)
   // mode = ...;`, how BSIM4 sets itself up): the phi behind the event block, whose value is
   // also what the evaluation leaves in the variable.
@@ -349,6 +357,7 @@ struct CardOnly {
       case AOp::Call: ok = (*this)(in.b) && (in.c == kNone32 || (*this)(in.c)); break;
       case AOp::Arg: ok = in.a == kNone32 || (*this)(in.a); break;
       case AOp::CallOp: ok = atInitialStep && isInitialStep(i); break;
+      case AOp::Load: ok = atInitialStep && freshState && plainLoad(m, in); break;
       case AOp::CallN: {
         Builtin b = static_cast<Builtin>(in.a);
         if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt && b != Builtin::Temperature) break;
@@ -590,6 +599,21 @@ struct CfgDeps {
   std::vector<uint8_t> carries_;       // per memory variable: a value written in this evaluation is read back
   const AuxCol& auxCol(uint32_t u) const { return aux[u - unknowns]; }
 
+  // A part of `whole`'s module (splitObservers): the same unknowns, charges and columns, what depends on them
+  // anew. `values`: only the columns of small-signal sources count.
+  bool sourcesOnly = false;
+  CfgDeps(const CfgDeps& whole, const ObserverSplit& split, const AmirModule& part, bool values) : CfgDeps(whole) {
+    sourcesOnly = values;
+    dep.assign(dep.size(), {});
+    qdep.assign(qdep.size(), {});
+    memDep.assign(part.memory.size(), {});
+    std::vector<uint8_t> carries;
+    for (uint32_t v = 0; v < part.memory.size(); ++v) carries.push_back(whole.carries_[split.order[v]]);
+    carries_ = std::move(carries);
+    for (std::vector<Set>* sets : {&probeDep, &branchDep, &branchQ, &chargeDep}) sets->assign(sets->size(), {});
+    propagate(part);
+  }
+
   // `values`: no value depends on an unknown (eval_noise, which has no Jacobian).
   CfgDeps(const AmirModule& m, bool nodeForm, bool smallSignal = false, bool values = false) : nodes(nodeForm), ss(smallSignal) {
     const auto& insts = m.body.insts;
@@ -646,13 +670,14 @@ struct CfgDeps {
       if (op == AOp::Store) written[insts[i].a] = 1;
       if (op == AOp::Load && (written[insts[i].a] || !once || i >= m.body.blocks[0].count)) carries_[insts[i].a] = 1;
     }
-    // A fixpoint: loops (phis whose input comes later), and memory variables and probes,
-    // which carry what is stored or contributed anywhere in the body to every read.
+    propagate(m);
+  }
+  // A fixpoint: loops (phis whose input comes later), and memory variables and probes,
+  // which carry what is stored or contributed anywhere in the body to every read.
+  void propagate(const AmirModule& m) {
     for (bool changed = true; changed;) {
       changed = false;
-      for (uint32_t i = 0; i < insts.size(); ++i) {
-        changed |= rule(m, i);
-      }
+      for (uint32_t i = 0; i < m.body.insts.size(); ++i) changed |= rule(m, i);
     }
   }
 
@@ -719,9 +744,10 @@ struct CfgDeps {
           if (n != kNone32 && n < nets) s.push_back(n);
         std::ranges::sort(s);
         s.erase(std::unique(s.begin(), s.end()), s.end());
-        return unite(d, s);
+        return !sourcesOnly && unite(d, s);
       }
       case AOp::Ddt:
+        if (sourcesOnly) return false;
         if (nodes && in.b < folded.size() && folded[in.b]) return unite(qdep[i], dep[in.a]);   // reads as 0; its quantity is a charge
         if (nodes) {
           bool changed = false;
@@ -785,7 +811,7 @@ struct CfgDeps {
         return changed;
       }
       case AOp::Arg: return in.a == kNone32 ? false : from(in.a);
-      case AOp::FlowUnknown: return unite(d, Set{nets + in.a});
+      case AOp::FlowUnknown: return !sourcesOnly && unite(d, Set{nets + in.a});
       case AOp::FlowProbe: {
         bool reversed = false;
         uint32_t k = probeOf(in.a, in.b, &reversed);
@@ -848,6 +874,7 @@ struct CfgDeps {
       case AOp::AShr:
       case AOp::Cvt:
       case AOp::Bitcast:
+      case AOp::Same:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1074,13 +1101,12 @@ bool CardOnly::settled(uint32_t i, const ir::Inst& in) {
     }
   }
   if (!event) return false;
-  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on;
+  if (!initial) initial = std::make_shared<CardOnly>(m, true), initial->on = on, initial->freshState = freshState;
   return (*initial)(in.a);
 }
 
-bool CardOnly::phi(uint32_t i, const ir::Inst& in) {
-  if (settled(i, in)) return true;
-  if (!(*this)(in.a) || !(*this)(in.b)) return false;
+bool CardOnly::phi(uint32_t i, const ir::Inst& in) { return settled(i, in) || ((*this)(in.a) && (*this)(in.b) && chooses(i)); }
+bool CardOnly::chooses(uint32_t i) {
   if (!on) on = std::make_shared<ControlDeps>(m.body);
   auto blk = std::ranges::upper_bound(m.body.blocks, i, {}, &ir::Block::first) - 1;
   const std::vector<uint32_t> own = on->of(static_cast<uint32_t>(blk - m.body.blocks.begin()));
@@ -1095,6 +1121,109 @@ bool CardOnly::phi(uint32_t i, const ir::Inst& in) {
     }
   }
   return true;
+}
+
+// The phis of variables that an `@(initial_step)` sets from the card for good (CardOnly::settled).
+// `freshState`: whenever that event is true, no point has been accepted since the state was set to its initial values.
+std::vector<uint8_t> settledPhis(const AmirModule& m, bool freshState) {
+  std::vector<uint8_t> is(m.body.insts.size(), 0);
+  CardOnly cardOnly(m);
+  cardOnly.freshState = freshState;
+  for (uint32_t i = 0; i < is.size(); ++i)
+    if (const ir::Inst& in = m.body.insts[i]; in.op == ir::kOpPhi) is[i] = cardOnly.settled(i, in);
+  return is;
+}
+
+// The module without the variables that only seem to keep a value: `if (flsh == 0) t = f(card); else t = g(V);`, or no
+// else at all. The card decides whether an evaluation assigns the variable. If it does, nothing reads what the last one
+// left; if not, that is the initial value for good. So the load is that constant. For an instance whose state starts
+// afresh with every card (OSDI). Null: there is none.
+std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {
+  const auto& insts = m.body.insts;
+  const uint32_t n = static_cast<uint32_t>(insts.size());
+  struct Var {
+    uint32_t loads = 0, stores = 0, store = kNone32;
+  };
+  std::vector<Var> vars(m.memory.size());
+  bool any = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    const AOp op = static_cast<AOp>(insts[i].op);
+    if (op == AOp::Load) ++vars[insts[i].a].loads, any = true;
+    if (op == AOp::Store) ++vars[insts[i].a].stores, vars[insts[i].a].store = i;
+  }
+  if (!any) return nullptr;
+  auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+  std::vector<uint32_t> first(n + 1, 0), users;   // the users of value v: users[first[v] .. first[v + 1])
+  auto operands = [&](const ir::Inst& in, auto&& each) {
+    const ir::OpInfo& oi = kAmirOps[in.op];
+    if (isValue(oi.a) && in.a < n) each(in.a);
+    if (isValue(oi.b) && in.b < n) each(in.b);
+    if (isValue(oi.c) && in.c < n) each(in.c);
+  };
+  for (const ir::Inst& in : insts) operands(in, [&](uint32_t v) { ++first[v + 1]; });
+  std::partial_sum(first.begin(), first.end(), first.begin());
+  users.resize(first[n]);
+  std::vector<uint32_t> at(first.begin(), first.end() - 1);
+  for (uint32_t i = 0; i < n; ++i) operands(insts[i], [&](uint32_t v) { users[at[v]++] = i; });
+  CardOnly cardOnly(m);
+  std::vector<uint32_t> seen(n, kNone32), idle;
+  const uint32_t last = m.body.blocks.back().first;
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = insts[i];
+    if (static_cast<AOp>(in.op) != AOp::Load || in.b != kNone32) continue;
+    const AmirModule::MemoryVar& mv = m.memory[in.a];
+    const Var& var = vars[in.a];
+    if (mv.count != 1 || mv.type == Type::String || var.loads != 1 || var.stores > 1 || (var.stores == 1 && (var.store < last || insts[var.store].b != kNone32))) continue;
+    const uint32_t left = var.stores ? insts[var.store].c : i;   // what an evaluation leaves in it
+    // Everything between the load and `left` chooses by the card, and nothing else looks at it.
+    std::vector<uint32_t> work{i};
+    seen[i] = i;
+    bool ok = true;
+    while (!work.empty() && ok) {
+      const uint32_t v = work.back();
+      work.pop_back();
+      if (v == left) continue;
+      for (uint32_t k = first[v]; k < first[v + 1] && ok; ++k) {
+        const uint32_t u = users[k];
+        const ir::Inst& user = insts[u];
+        ok = (user.op == ir::kOpPhi && user.a < u && user.b < u && cardOnly.chooses(u)) ||
+             (static_cast<AOp>(user.op) == AOp::Select && user.a != v && cardOnly(user.a));
+        if (ok && seen[u] != i) seen[u] = i, work.push_back(u);
+      }
+    }
+    if (ok) idle.push_back(i);
+  }
+  if (idle.empty()) return nullptr;
+  auto out = std::make_unique<AmirModule>(m);
+  for (uint32_t i : idle) {
+    ir::Inst& in = out->body.insts[i];
+    const std::vector<double>& init = m.memory[in.a].init;
+    in = ir::Inst{static_cast<uint8_t>(AOp::Const), in.type, 0, static_cast<uint32_t>(out->consts.size()), kNone32, kNone32};
+    out->consts.push_back(init.empty() ? 0.0 : init[0]);
+  }
+  return out;
+}
+
+// Per memory variable: every evaluation stores it whole before it loads it (what a loop computes in): it carries nothing
+// from one evaluation to the next.
+std::vector<uint8_t> storedFirst(const AmirModule& m) {
+  std::vector<std::vector<uint32_t>> stores(m.memory.size());
+  std::vector<uint8_t> is(m.memory.size(), 0);
+  auto each = [&](auto&& f) {
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) f(m.body.insts[i], i, k);
+  };
+  each([&](const ir::Inst& in, uint32_t, uint32_t k) {
+    if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32 && m.memory[in.a].count == 1 && !std::ranges::contains(stores[in.a], k)) stores[in.a].push_back(k), is[in.a] = 1;
+  });
+  const DomTree dom(m.body, false);
+  std::vector<uint32_t> block(m.memory.size(), kNone32);   // the block at hand has stored it already
+  each([&](const ir::Inst& in, uint32_t, uint32_t k) {
+    if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32) block[in.a] = k;
+    if (static_cast<AOp>(in.op) != AOp::Load || !is[in.a] || block[in.a] == k) return;
+    is[in.a] = std::ranges::any_of(stores[in.a], [&](uint32_t b) { return b != k && dom.dominates(b, k); });
+  });
+  return is;
 }
 
 // The branches of an OSDI device that need no unknown for their flow: the card alone makes each a short of
@@ -1398,6 +1527,39 @@ struct SetupPlan {
   uint32_t bits = 0, words = 0;
   uint32_t count = 0;              // cache cells
   bool env = false;                // reads the given flags, the connected ports or $mfactor
+  std::vector<uint32_t> depth;     // per value of the cache: how many decisions stand before its first use
+  std::vector<uint8_t> usual;      // per value: a kernel reads it on the way the default card takes (usualCells; empty: not known)
+  std::vector<uint8_t> atStart;    // the set-up computes it, as it is at the initial step, for a settled phi; no kernel reads it from there
+  std::vector<uint8_t> settled;    // the phis of settledPhis: the value the first input has (an OSDI instance that is set up again starts afresh)
+  // An OSDI instance has its cache in two blocks (runtime/vams_device.h), each shared by the instances it is equal for:
+  // what follows from the model's card and the temperature alone, the first `card` cells, and what the parameters an
+  // instance has of its own (its geometry) decide. A kernel finds the first block through a pointer that stands before the
+  // cells of the second one. 0: one array.
+  uint32_t card = 0;
+  std::vector<uint32_t> wordCells; // the cells that hold bits
+  // The numbers of the slots. `first`: per instruction, whether its cell belongs to the ones that come first (null: all
+  // do); `own`: whether it depends on a parameter of the instance (null: one array).
+  void number(const std::vector<uint8_t>* first, const std::vector<uint8_t>* own = nullptr) {
+    std::array<std::vector<uint32_t>, 2> cells, flags;
+    for (uint32_t i = 0; i < slot.size(); ++i)
+      if (slot[i] != kNone32) (bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
+    auto later = [&](uint32_t i) { return (first && !(*first)[i] ? 2 : 0) + (!usual.empty() && !usual[i]); };
+    bits = count = 0;
+    wordCells.clear();
+    for (int part = 0; part < 2; ++part) {
+      std::ranges::stable_sort(flags[part], {}, later);
+      std::ranges::stable_sort(cells[part], {}, [&](uint32_t i) { return std::pair(later(i), depth[i]); });
+      for (uint32_t k = 0; k < flags[part].size(); ++k) {
+        if (k % 64 == 0) wordCells.push_back(count++);
+        slot[flags[part][k]] = 64 * wordCells.back() + k % 64;
+      }
+      for (uint32_t i : cells[part]) slot[i] = count++;
+      bits += static_cast<uint32_t>(flags[part].size());
+      if (part == 0) card = own ? count : 0;
+    }
+    words = static_cast<uint32_t>(wordCells.size());
+    if (card == count) card = 0;
+  }
   bool cached(uint32_t i) const { return i < slot.size() && slot[i] != kNone32; }
   bool isBit(uint32_t i) const { return cached(i) && bit[i]; }
 };
@@ -1542,7 +1704,8 @@ class CfgFn {
       // ($limit has its state from the caller: vams_env.lim_prev, lim_next)
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && (point() || static_cast<Builtin>(in.a) != Builtin::Limit) && !std::ranges::contains(opSites_, in.c))
         opSites_.push_back(in.c);
-      usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
+      tells_ = tells_ || (in.flags & ir::kToldLater) != 0;
+      usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks && !(in.flags & ir::kToldLater)) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
       if (domainForm && !noise_ && domainChecked(in)) domainChecks_ = usesCtx_ = true;
     }
@@ -1560,6 +1723,12 @@ class CfgFn {
   std::vector<LLVMValueRef> rowJ_, rowQ_;             // per row and group: allocas
   bool rowsWritten_ = false;
   const SetupPlan* plan = nullptr;   // the node kernels read `cache` for what it caches; null: they compute everything
+  // A part of a module (splitObservers): `prev` has the first `carried` cells of the memory only. Lean: so has
+  // `next`, and there is no noise. Observer: `next` has them all; what an evaluation did in the context stays.
+  enum class Part : uint8_t { Whole, Lean, Observer };
+  Part part = Part::Whole;
+  uint32_t carried = kNone32;
+  uint32_t carriedCells() const { return std::min(M, carried); }
   // <m>_setup_env(P, temperature, cache, env): the plan's values, straight through.
   void emitCache() {
     const uint32_t n = static_cast<uint32_t>(body.insts.size());
@@ -1595,11 +1764,17 @@ class CfgFn {
         const uint32_t cond = plan->decides[i];
         if (cond == kNone32) val_[i] = value(i, in.a != kNone32 ? in.a : in.b);
         else val_[i] = select(truth(i, cond), value(i, plan->whenTrue[i] ? in.b : in.a), value(i, plan->whenTrue[i] ? in.a : in.b));
+      } else if (plan->atStart[i] && static_cast<AOp>(in.op) == AOp::Load) {
+        const std::vector<double>& init = m.memory[in.a].init;
+        val_[i] = c(init.empty() ? 0.0 : init[0]);
+      } else if (plan->atStart[i] && static_cast<AOp>(in.op) == AOp::CallOp) {
+        val_[i] = one;   // initial_step
       } else {
         inst(i, in);
       }
       if (plan->isBit(i)) {
-        LLVMValueRef k = x.ci64(plan->slot[i]);
+        const uint32_t word = static_cast<uint32_t>(std::ranges::lower_bound(plan->wordCells, plan->slot[i] / 64) - plan->wordCells.begin());
+        LLVMValueRef k = x.ci64(64ull * word + plan->slot[i] % 64);
         LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildZExt(b, truth(i, i), x.i8, ""), LLVMBuildGEP2(b, x.i8, bytes, &k, 1, "")), 1);
       } else if (plan->cached(i)) {
         storeAt(value(i, i), cache, plan->slot[i]);
@@ -1609,21 +1784,29 @@ class CfgFn {
       LLVMValueRef k = x.ci64(w), v = LLVMBuildLoad2(b, byteWord, LLVMBuildGEP2(b, byteWord, bytes, &k, 1, ""), "");
       LLVMSetAlignment(v, 1);
       LLVMValueRef set = LLVMBuildICmp(b, LLVMIntNE, v, LLVMConstNull(byteWord), "");
-      storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, w);
+      storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, plan->wordCells[w]);
     }
     LLVMBuildRet(b, x.ci32(0));
   }
   // A value of the set-up, where the body has it.
   bool readCached(uint32_t i) {
     if (!plan || !plan->cached(i)) return false;
-    if (live_[i] && !plan->bit[i]) val_[i] = loadAt(cache, plan->slot[i]);
+    if (live_[i] && !plan->bit[i]) {
+      const auto [base, cell] = cellOf(plan->slot[i]);
+      val_[i] = loadAt(base, cell);
+    }
     return true;
+  }
+  std::pair<LLVMValueRef, uint32_t> cellOf(uint32_t cell) const {
+    if (!plan->card) return {cache, cell};
+    return cell < plan->card ? std::pair(cardCache_, cell) : std::pair(cache, cell - plan->card + 1);
   }
   // Bit k of the cache, tested where it is asked for.
   LLVMValueRef cachedBit(uint32_t k) {
     if (soa(cache))
       return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, LLVMBuildBitCast(b, loadAt(cache, k / 64), x.i64, ""), x.ci64(uint64_t(1) << (k % 64)), ""), x.ci64(0), "");
-    LLVMValueRef at = x.ci64(k / 8), byte = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, cache, &at, 1, ""), "");
+    const auto [base, cell] = cellOf(k / 64);
+    LLVMValueRef at = x.ci64(8ull * cell + k % 64 / 8), byte = LLVMBuildLoad2(b, x.i8, LLVMBuildGEP2(b, x.i8, base, &at, 1, ""), "");
     LLVMSetAlignment(byte, 1);
     return LLVMBuildICmp(b, LLVMIntNE, LLVMBuildAnd(b, byte, LLVMConstInt(x.i8, uint64_t(1) << (k % 8), 0), ""), LLVMConstInt(x.i8, 0, 0), "");
   }
@@ -1663,6 +1846,7 @@ class CfgFn {
       given = loadField(env, offsetof(vams_env, param_given), x.ptr);
       ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
     }
+    if (plan && plan->card) cardCache_ = loadField(cache, 0, x.ptr);
     if (device_) enterDevice();
     // What every evaluation starts from, once.
     store(LLVMConstInt(x.i32, 0, 0), status);
@@ -1683,7 +1867,8 @@ class CfgFn {
     // accepted point left them, their derivatives zero.
     LLVMPositionBuilderAtEnd(b, pass);
     clearOutputs();
-    if (M != 0) copy(memory, 0, prev, 0, M);
+    if (carriedCells() != 0) copy(memory, 0, prev, 0, carriedCells());
+    if (carriedCells() != M) clear(memory, carriedCells(), M - carriedCells());
     if (lenCells_ != 0) copy(memLen_, 0, prev, lenBase_, lenCells_);
     for (const MemVar& mv : mem_)
       if (mv.tangents) LLVMBuildMemSet(b, mv.tangents, LLVMConstInt(x.i8, 0, 0), x.ci64(8ull * std::max(W_, 1u) * mv.count * mv.deps), 8);
@@ -1703,15 +1888,18 @@ class CfgFn {
         runtime("vams_op_state_copy", x.voidTy, {opState(opNext, site), opState(opAcc, site)});
         LLVMSetAlignment(LLVMBuildStore(b, LLVMConstInt(x.i8, 0, 0), bytes(opState(opNext, site), offsetof(vams_op_state, flags))), 1);
       }
-      store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
-      store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
+      if (part != Part::Observer && (x.opt.emit != EmitKind::Osdi || !opSites_.empty())) {   // (an OSDI instance has them from its set-up)
+        store(c(std::nan("")), bytes(env, offsetof(vams_env, retry_at)));
+        store(c(INFINITY), bytes(env, offsetof(vams_env, breakpoint)));
+      }
       // The context is begun by the first thing that uses it (useCtx): most evaluations have none.
       // What an earlier one left in it is cleared here.
-      if (usesCtx_)
+      if ((usesCtx_ || tells_) && part != Part::Observer)
         whenCtxUsed([&] {
           runtime("vams_ctx_begin", x.voidTy, {ctx, step});
           LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, ctx_used))), 4);
         });
+      if (tells_) LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, untold))), 4);
     }
     if (device_) {   // what the context forgets at vams_ctx_begin; that a $limit moved stays (vams_env.limited)
       store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(VAMS_STATUS_LIMITED), ""), effects_);
@@ -1972,7 +2160,7 @@ class CfgFn {
         if (reactive()) limQ_ = array(U, "lim_rhs_q");
         for (uint32_t k = 0; k < D.numLimits; ++k) delta_.push_back(slot());
       }
-      noiseBuf_ = array(3 * T_->noise.size(), "noise");
+      if (part != Part::Lean) noiseBuf_ = array(3 * T_->noise.size(), "noise");
       if (D.numDyn) {
         dynCoef_ = array(uint64_t(U) * D.numDyn, "dyn_coef");
         dynSite_ = array(2 * D.numDyn, "dyn_site");
@@ -2055,7 +2243,7 @@ class CfgFn {
     }
     for (uint32_t k = 0; k < T_->entries.size(); ++k) {
       if (T_->entries[k].resist) storeAt(zero, JR, k);
-      if (reactive() && T_->entries[k].react) storeAt(zero, JQ, k);
+      if (reactive() && T_->entries[k].react) storeAt(zero, JQ, T_->reactAt(k));
     }
   }
   LLVMValueRef jacobian(uint32_t row, uint32_t col) {
@@ -2298,7 +2486,7 @@ class CfgFn {
   void writeRows() {
     if (!W_) return;
     rowsWritten_ = true;
-    auto write = [&](std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted) {
+    auto write = [&](std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted, auto&& place) {
       for (uint32_t e = 0; e < T_->entries.size();) {
         const NodeForm::Entry& first = T_->entries[e];
         if (!wanted(first)) {
@@ -2307,7 +2495,7 @@ class CfgFn {
         }
         const bool known = first.col < place_.size() && usesPlace(first.col);
         if (!known) {   // no value's tangent has this unknown
-          storeAt(zero, to, e++);
+          storeAt(zero, to, place(e++));
           continue;
         }
         const uint32_t g = place_[first.col] / W_;
@@ -2320,17 +2508,17 @@ class CfgFn {
         while (n & (n - 1)) n &= n - 1;   // 1, 2, 4 or 8 at a time
         LLVMValueRef v = loadVector(rows[size_t(first.row) * groups_ + g]);
         if (n == 1) {
-          storeAt(LLVMBuildExtractElement(b, v, x.ci32(place_[first.col] % W_), ""), to, e);
+          storeAt(LLVMBuildExtractElement(b, v, x.ci32(place_[first.col] % W_), ""), to, place(e));
         } else {
           std::vector<LLVMValueRef> lanes;
           for (uint32_t k = 0; k < n; ++k) lanes.push_back(x.ci32(place_[T_->entries[e + k].col] % W_));
-          LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildShuffleVector(b, v, LLVMGetPoison(x.vec(W_)), LLVMConstVector(lanes.data(), n), ""), at(to, e)), 8);
+          LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildShuffleVector(b, v, LLVMGetPoison(x.vec(W_)), LLVMConstVector(lanes.data(), n), ""), at(to, place(e))), 8);
         }
         e += n;
       }
     };
-    write(rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; });
-    if (reactive()) write(rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; });
+    write(rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; }, [](uint32_t e) { return e; });
+    if (reactive()) write(rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
   }
   bool usesPlace(uint32_t u) const { return u < used_.size() && used_[u]; }
   LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
@@ -3124,6 +3312,7 @@ class CfgFn {
         return;
       }
       case AOp::Bitcast: val_[i] = value(i, in.a); return;   // Real <-> Long: the same 64 bits
+      case AOp::Same: return same(i, in);
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -3547,6 +3736,10 @@ class CfgFn {
   // $monitor's end-of-body check names its site in what's bits 16..31; a task of an analog
   // initial block goes through vams_sys_initial_task.
   void sysTask(const ir::Inst& in) {
+    if (in.flags & ir::kToldLater) {   // the observer of the accepted point says it (vams_osdi.c, say)
+      LLVMSetAlignment(LLVMBuildStore(b, x.ci32(1), bytes(env, offsetof(vams_env, untold))), 4);
+      return;
+    }
     std::vector<uint32_t> cells = cellsOf(in);
     if (device_) return deviceTask(static_cast<SysTask>(in.a), cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
@@ -3848,6 +4041,26 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(b, go);
   }
 
+  // 1 where the operands are the same bits, derivatives included.
+  void same(uint32_t i, const ir::Inst& in) {
+    LLVMValueRef all = LLVMBuildICmp(b, LLVMIntEQ, longOf(value(i, in.a)), longOf(value(i, in.b)), "");
+    auto also = [&](LLVMValueRef equal) { all = LLVMBuildAnd(b, all, equal, ""); };
+    const Set &da = D.dep[in.a], &db = D.dep[in.b];
+    if (W_) {
+      LLVMTypeRef longs = LLVMVectorType(x.i64, W_), mask = LLVMIntTypeInContext(x.c, W_);
+      for (uint32_t g = 0; g < groups_; ++g) {
+        LLVMValueRef s = vectorOf(in.a, g), t = vectorOf(in.b, g);
+        if (!s && !t) continue;
+        LLVMValueRef changed = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildBitCast(b, orZeros(s), longs, ""), LLVMBuildBitCast(b, orZeros(t), longs, ""), "");
+        also(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, changed, mask, ""), LLVMConstNull(mask), ""));
+      }
+    } else {
+      Set columns = da;
+      unite(columns, db);
+      for (uint32_t u : columns) also(LLVMBuildICmp(b, LLVMIntEQ, longOf(tangent(in.a, u)), longOf(tangent(in.b, u)), ""));
+    }
+    val_[i] = flagNumber(i, all);
+  }
   void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
     if (body.insts[in.a].type == Type::String) {   // by their characters (std::string_view::compare)
       LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
@@ -3886,7 +4099,7 @@ class CfgFn {
           if (W_) continue;
           uint32_t e = entryOf(row, u);
           if (e == kNone32) fail("no reactive entry for a ddt");
-          else storeAt(fadd(zero, tangent(in.a, u)), JQ, e);   // (a zero is +0, as in a sum)
+          else storeAt(fadd(zero, tangent(in.a, u)), JQ, T_->reactAt(e));   // (a zero is +0, as in a sum)
         }
         for (uint32_t g = 0; g < groups_ && W_; ++g) LLVMBuildStore(b, fadd(zeros(), orZeros(vectorOf(in.a, g))), rowQ_[size_t(row) * groups_ + g]);
       }
@@ -4100,7 +4313,7 @@ class CfgFn {
           }
           uint32_t e = entryOf(node, qd[k]);
           if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, qd[k]));
-          else add(at(JQ, e), q.t[k], side == 1);
+          else add(at(JQ, T_->reactAt(e)), q.t[k], side == 1);
         }
       }
     }
@@ -4343,7 +4556,7 @@ class CfgFn {
         if (W_) continue;
         const uint32_t e = entryOf(node, all[u]);
         if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, all[u]));
-        else add(at(JQ, e), load(s.qTangent[u]), side == 1);
+        else add(at(JQ, T_->reactAt(e)), load(s.qTangent[u]), side == 1);
       }
     }
     for (size_t u = 0; u < own.size(); ++u)
@@ -4427,7 +4640,7 @@ class CfgFn {
         }
         const uint32_t e = entryOf(row, all[u]);
         if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", row, all[u]));
-        else add(at(JQ, e), t, true);
+        else add(at(JQ, T_->reactAt(e)), t, true);
       }
     }
     writeRows();
@@ -4454,7 +4667,7 @@ class CfgFn {
           continue;
         }
         if (en.resist) storeAt(fneg(loadAt(JR, e)), JR, own);
-        if (reactive() && en.react) storeAt(fneg(loadAt(JQ, e)), JQ, own);
+        if (reactive() && en.react) storeAt(fneg(loadAt(JQ, T_->reactAt(e))), JQ, T_->reactAt(own));
       }
       add(jacobian(row, row), one, false);
       if (reactive()) storeAt(fneg(loadAt(CHG, f.pos)), CHG, row);
@@ -4467,9 +4680,10 @@ class CfgFn {
         storeAt(fneg(loadAt(X, row)), RES, row);
         addJacobian(row, row, c(-1.0), false);
       }
-    if (M != 0) copy(next, 0, memory, 0, M);
+    if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0) copy(next, 0, memory, 0, cells);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
-    if (usesCtx_) whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
+    if (usesCtx_ && (part != Part::Observer || std::ranges::any_of(body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::SysTask; })))
+      whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
     if (D.settles()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
       // relative, the derivatives exactly, as the interpreter decides it.
@@ -4543,6 +4757,7 @@ class CfgFn {
         return;
       }
     }
+    if (part == Part::Observer) std::erase_if(outs, [](const Out& o) { return o.field != offsetof(vams_env, noise); });   // the rest is the evaluation's
     if (outs.empty()) return;
     LLVMBasicBlockRef has = block("env"), done = block("out");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), done, has);
@@ -4723,6 +4938,7 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tanSlot_;
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
+  bool tells_ = false;   // display tasks that only leave a note (ir::kToldLater)
   bool lanes_ = false, device_ = false, dense_ = false, usesBound_ = false;
   LLVMValueRef envStride_ = nullptr;                          // of the arrays that stand for vams_env
   std::unordered_map<size_t, LLVMValueRef> groupField_;       // dense: the parameter for a field of vams_lane_env
@@ -4736,6 +4952,7 @@ class CfgFn {
   LLVMValueRef cache = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
+  LLVMValueRef cardCache_ = nullptr;   // the block of SetupPlan::card
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
   LLVMValueRef noiseProbe_ = nullptr, noiseSums_ = nullptr, noiseArgs_ = nullptr;
   LLVMBasicBlockRef entry_ = nullptr;
@@ -5172,6 +5389,24 @@ LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes,
   return fn;
 }
 
+// <m>_observe(X, P, cache, temperature, abstime, prev, next, env): the observer (splitObservers), with buffers for the
+// equations it leaves empty.
+LLVMValueRef observeThrough(Unit& x, const NodeTable& t, LLVMValueRef kernel, const std::string& name) {
+  LLVMBuilderRef b = x.b;
+  std::array<LLVMTypeRef, 8> params{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr};
+  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), 8, 0));
+  x.exported(fn);
+  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+  LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
+  LLVMValueRef res = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(t.size(), 1)), "res");
+  LLVMValueRef jac = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max<uint64_t>(t.entries.size(), 1)), "jac");
+  std::array<LLVMValueRef, 10> args{LLVMGetParam(fn, 0), LLVMGetParam(fn, 1), LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMGetParam(fn, 4), res, jac,
+                                    LLVMGetParam(fn, 5), LLVMGetParam(fn, 6), LLVMGetParam(fn, 7)};
+  LLVMBuildCall2(b, LLVMGlobalGetValueType(kernel), kernel, args.data(), 10, "");
+  LLVMBuildRetVoid(b);
+  return fn;
+}
+
 bool hugeBody(const AmirModule& m) { return flattened(m); }
 
 // Where the branches of a compact model go with every parameter at its default, 27 C: most of them are decided by the
@@ -5234,10 +5469,75 @@ static void defaultCard(const AmirModule& m, SetupPlan& p) {
   }
 }
 
-static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells) {
+// Which values of the set-up the kernels read where the default card leads (defaultCard's branches; where the bias
+// decides, both ways): they stand together in the cache, so that an evaluation touches fewer of its lines.
+static void usualCells(const AmirModule& m, SetupPlan& p) {
+  const ir::Body& body = m.body;
+  std::vector<uint8_t> reached(body.blocks.size(), 0);
+  std::vector<uint32_t> work{0};
+  std::vector<std::vector<uint32_t>> next(body.blocks.size());
+  for (uint32_t k = 0; k < body.blocks.size(); ++k)
+    for (uint32_t from : body.blocks[k].pred)
+      if (from != kNone32) next[from].push_back(k);
+  reached[0] = 1;
+  while (!work.empty()) {
+    const uint32_t k = work.back();
+    work.pop_back();
+    const uint32_t last = body.blocks[k].first + body.blocks[k].count - 1;
+    const ir::Inst& in = body.insts[last];
+    const uint8_t way = static_cast<AOp>(in.op) == AOp::CondBr ? p.likely[last] : 0;
+    for (uint32_t to : next[k])
+      if (!reached[to] && (way == 0 || to == (way == 1 ? in.b : in.c))) reached[to] = 1, work.push_back(to);
+  }
+  p.usual.assign(body.insts.size(), 0);
+  for (uint32_t k = 0; k < body.blocks.size(); ++k) {
+    if (!reached[k]) continue;
+    for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
+      if (p.is[i]) continue;
+      const ir::Inst& in = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      auto read = [&](ir::Operand kind, uint32_t v) {
+        if ((kind == ir::Operand::V || kind == ir::Operand::O) && v < p.usual.size()) p.usual[v] = 1;
+      };
+      read(oi.a, in.a), read(oi.b, in.b), read(oi.c, in.c);
+      if (static_cast<AOp>(in.op) == AOp::CallN || static_cast<AOp>(in.op) == AOp::CallOp)
+        for (uint32_t c = in.b; c != kNone32 && c < body.insts.size(); c = body.insts[c].b) read(ir::Operand::V, body.insts[c].a);
+    }
+  }
+}
+
+// Per instruction of the set-up: it depends on one of these parameters, or on what else is an instance's own.
+static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, const std::vector<uint8_t>& params) {
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  std::vector<uint8_t> is(n, 0);
+  for (uint32_t i = 0; i < n; ++i) {   // operands come first
+    if (!p.is[i] && !p.atStart[i]) continue;
+    if (static_cast<AOp>(m.body.insts[i].op) == AOp::Load) continue;
+    const ir::Inst& in = m.body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    const ir::OpInfo& oi = kAmirOps[in.op];
+    auto from = [&](ir::Operand k, uint32_t v) {
+      if ((k == ir::Operand::V || k == ir::Operand::O) && v < n) is[i] |= is[v];
+    };
+    from(oi.a, in.a), from(oi.b, in.b), from(oi.c, in.c);
+    if (p.decides[i] != kNone32) is[i] |= is[p.decides[i]];
+    if (op == AOp::Param) is[i] = params[in.a];
+    if (op != AOp::CallN) continue;
+    for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) is[i] |= is[c];
+    const Builtin f = static_cast<Builtin>(in.a);
+    if (f == Builtin::PortConnected || f == Builtin::Mfactor) is[i] = 1;
+    if (f == Builtin::ParamGiven)
+      if (const uint32_t k = constantIndex(m, in); k >= params.size() || params[k]) is[i] = 1;
+  }
+  return is;
+}
+
+static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
   SetupPlan p;
+  p.settled = settled;
+  p.atStart.assign(n, 0);
   p.is.assign(n, 0), p.slot.assign(n, kNone32), p.bit.assign(n, packed), p.decides.assign(n, kNone32), p.whenTrue.assign(n, 0), p.needed.assign(n, 0);
   std::vector<uint32_t> blockOf(n, 0);
   for (uint32_t k = 0; k < nb; ++k)
@@ -5278,46 +5578,57 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     const ir::Inst& in = body.insts[i];
     const uint32_t B = blockOf[i];
     if (loose[i] || in.type == Type::String || !dom.reached(B)) continue;
-    auto known = [&](uint32_t v) { return v < i && p.is[v]; };
-    bool ok = false;
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::Phi: {
-        const ir::Block& blk = body.blocks[B];
-        const uint32_t p0 = blk.pred[0], p1 = blk.pred[1];
-        if (p0 == kNone32 || p1 == kNone32 || p0 == p1) {
-          ok = (p0 != kNone32 && known(in.a) && p0 < B && p0 != p1) || (p0 == kNone32 && p1 != kNone32 && known(in.b) && p1 < B);
-          if (ok && p0 == kNone32) ok = in.a == kNone32;
+    // Set-up time, or (atStart) at the initial step, where the event is true and a variable has its initial value.
+    auto computable = [&](bool start) {
+      auto known = [&](uint32_t v) { return v < i && (p.is[v] || (start && p.atStart[v])); };
+      bool ok = false;
+      switch (static_cast<AOp>(in.op)) {
+        case AOp::Phi: {
+          const ir::Block& blk = body.blocks[B];
+          const uint32_t p0 = blk.pred[0], p1 = blk.pred[1];
+          if (!settled.empty() && settled[i] && in.a < i && (p.is[in.a] || p.atStart[in.a])) {
+            ok = true;
+            break;
+          }
+          if (p0 == kNone32 || p1 == kNone32 || p0 == p1) {
+            ok = (p0 != kNone32 && known(in.a) && p0 < B && p0 != p1) || (p0 == kNone32 && p1 != kNone32 && known(in.b) && p1 < B);
+            if (ok && p0 == kNone32) ok = in.a == kNone32;
+            break;
+          }
+          const uint32_t d = dom.idom[B];
+          if (p0 >= B || p1 >= B || !known(in.a) || !known(in.b) || d >= nb || d == B || body.blocks[d].count == 0) break;
+          const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
+          if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !known(branch.a)) break;
+          const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
+          if (s0 < 0 || s1 < 0 || s0 == s1) break;
+          p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;   // whenTrue: true chooses input b
+          ok = true;
           break;
         }
-        const uint32_t d = dom.idom[B];
-        if (p0 >= B || p1 >= B || !known(in.a) || !known(in.b) || d >= nb || d == B || body.blocks[d].count == 0) break;
-        const ir::Inst& branch = body.insts[body.blocks[d].first + body.blocks[d].count - 1];
-        if (static_cast<AOp>(branch.op) != AOp::CondBr || branch.b == branch.c || !known(branch.a)) break;
-        const int s0 = side(branch, d, B, p0), s1 = side(branch, d, B, p1);
-        if (s0 < 0 || s1 < 0 || s0 == s1) break;
-        p.decides[i] = branch.a, p.whenTrue[i] = s0 == 0;   // whenTrue: true chooses input b
-        ok = true;
-        break;
+        case AOp::Const:
+        case AOp::Param: ok = true; break;
+        case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
+        case AOp::Neg: case AOp::IntToReal: case AOp::RealToInt: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul:
+        case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
+        case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt:
+        case AOp::Bitcast: case AOp::Select: case AOp::Call: case AOp::Arg:
+          ok = true;
+          operands(in, [&](uint32_t v) { ok = ok && known(v); });
+          break;
+        case AOp::CallN: {
+          const Builtin f = static_cast<Builtin>(in.a);
+          ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor || f == Builtin::Vt || f == Builtin::Temperature;
+          for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c);
+          break;
+        }
+        case AOp::CallOp: ok = start && static_cast<Builtin>(in.a) == Builtin::InitialStep && in.b == kNone32; break;
+        case AOp::Load: ok = start && plainLoad(m, in); break;
+        default: break;
       }
-      case AOp::Const:
-      case AOp::Param: ok = true; break;
-      case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
-      case AOp::Neg: case AOp::IntToReal: case AOp::RealToInt: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul:
-      case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
-      case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt:
-      case AOp::Bitcast: case AOp::Select: case AOp::Call: case AOp::Arg:
-        ok = true;
-        operands(in, [&](uint32_t v) { ok = ok && known(v); });
-        break;
-      case AOp::CallN: {
-        const Builtin f = static_cast<Builtin>(in.a);
-        ok = isPureMath(f) || f == Builtin::ParamGiven || f == Builtin::PortConnected || f == Builtin::Mfactor || f == Builtin::Vt || f == Builtin::Temperature;
-        for (uint32_t c = in.b; c != kNone32 && ok; c = body.insts[c].b) ok = known(c);
-        break;
-      }
-      default: break;
-    }
-    p.is[i] = ok;
+      return ok;
+    };
+    p.is[i] = computable(false);
+    p.atStart[i] = !p.is[i] && !settled.empty() && computable(true);
   }
   // What the kernels read of it: everything an instruction that is not set-up time reads, from the effects back.
   auto leaf = [&](uint32_t v) {
@@ -5366,27 +5677,26 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
   p.read = seen;
   constexpr long kFewBits = 16;   // they are two lines at most as numbers, and nothing to pack
   if (std::ranges::count_if(std::views::iota(0u, n), [&](uint32_t i) { return p.slot[i] != kNone32 && p.bit[i]; }) <= kFewBits) p.bit.assign(n, 0);
-  std::vector<uint32_t> cells;
   for (uint32_t i = 0; i < n; ++i) {
     if (p.slot[i] == kNone32) p.bit[i] = 0;
-    else if (p.bit[i]) p.slot[i] = p.bits++, work.push_back(i);
-    else cells.push_back(i), work.push_back(i);
+    else work.push_back(i);
   }
-  if (p.bits + cells.size() != 0 && std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
+  if (!work.empty() && std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
     for (uint32_t i : work) p.slot[i] = kNone32, p.bit[i] = 0;   // nothing but the card: no set-up for that
-    p.bits = 0;
     return p;
   }
-  p.words = (p.bits + 63) / 64;
-  std::ranges::stable_sort(cells, {}, [&](uint32_t i) { return blockDepth[i]; });
-  for (uint32_t k = 0; k < cells.size(); ++k) p.slot[cells[k]] = p.words + k;
-  p.count = p.words + static_cast<uint32_t>(cells.size());
+  p.depth = std::move(blockDepth);
+  p.number(nullptr);
   while (!work.empty()) {   // what the set-up computes for them
     const uint32_t i = work.back();
     work.pop_back();
     if (p.needed[i]) continue;
     p.needed[i] = 1;
     const ir::Inst& in = body.insts[i];
+    if (!settled.empty() && settled[i] && in.op == ir::kOpPhi) {
+      work.push_back(in.a);
+      continue;
+    }
     operands(in, [&](uint32_t v) { work.push_back(v); });
     if (p.decides[i] != kNone32) work.push_back(p.decides[i]);
     if (static_cast<AOp>(in.op) == AOp::CallN) {
@@ -5409,13 +5719,21 @@ static std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* pla
   return card;
 }
 
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults, bool cacheSetup) {
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& given, const StringInterner& strings, const std::string& name, bool batch,
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams) {
+  const bool osdi = x.opt.emit == EmitKind::Osdi;
+  const char* everyTime = std::getenv("VAMSC_OSDI_EAGER");   // measurement switch: 1: op-vars, noise and all state at every evaluation
+  const bool eager = everyTime && everyTime[0] == '1';
+  std::unique_ptr<AmirModule> active;
+  if (osdi && !batch && !eager && !flattened(given)) active = withoutIdleState(given);
+  const AmirModule& m = active ? *active : given;
   CfgDeps deps(m, true);
   const char* flowsOff = std::getenv("VAMSC_DIRECT_FLOWS");   // measurement switch: 0: every branch keeps its flow unknown
   if (x.terminals != kNone32 && !(flowsOff && flowsOff[0] == '0')) deps.direct = directBranches(m, deps, x.terminals);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
+  if (osdi && !flattened(m) && out.table.entries.size() <= 128)
+    for (uint32_t place = 0; const NodeForm::Entry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
   SetupPlan plan;
   if (const char* off = std::getenv("VAMSC_CFG_CACHE"); off && off[0] == '0') cacheSetup = false;   // measurement switch
   static const bool weights = [] {   // measurement switch
@@ -5426,11 +5744,58 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     const char* off = std::getenv("VAMSC_PACKED_CACHE");
     return off && off[0] == '0' ? 0 : 1;
   }();
-  if (cacheSetup && !flattened(m)) plan = planSetup(m, x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel);
-  const SetupPlan* planned = plan.count ? &plan : nullptr;
+  auto planFor = [&](const std::vector<uint8_t>& settled) {
+    return planSetup(m, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel, settled);
+  };
+  // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
+  const bool lazy = osdi && !batch && !eager && !flattened(m) && !deps.settles();
+  if (cacheSetup && !flattened(m)) {
+    std::vector<uint8_t> settled;
+    if (lazy) settled = settledPhis(m, x.opt.osdiVersion < 5);   // (a 0.5 host can raise the event later again)
+    if (std::ranges::find(settled, 1) == settled.end()) settled.clear();
+    plan = planFor(settled);
+    if (plan.count == 0 && !settled.empty()) plan = planFor({});
+  }
+  std::unique_ptr<ObserverSplit> split;
+  if (lazy) {
+    std::vector<uint8_t> noisy(m.body.insts.size(), 0), setupTime = plan.is;
+    if (plan.count == 0) setupTime.assign(noisy.size(), 0);
+    for (uint32_t i = 0; i < noisy.size(); ++i)
+      if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
+        noisy[i] = std::ranges::any_of(deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
+    const char* tellsOff = std::getenv("VAMSC_TOLD_LATER");   // measurement switch: 0: every iterate makes its text
+    const std::vector<uint8_t> none(m.body.insts.size(), 0), first = storedFirst(m), later = x.opt.skipSysTasks || (tellsOff && tellsOff[0] == '0') ? none : tasksToldLater(m);
+    auto s = splitObservers(m, setupTime, noisy, first, later);
+    if (!s && std::ranges::contains(later, 1)) s = splitObservers(m, setupTime, noisy, first, none);   // a text needs what an evaluation does once only
+    if (s) split = std::make_unique<ObserverSplit>(std::move(*s));
+    if (!split && !plan.settled.empty()) plan = planFor({});
+  }
   plan.likely.assign(m.body.insts.size(), 0);
-  if (planned && weights && m.body.insts.size() > kLongModel) defaultCard(m, plan);
+  if (plan.count != 0 && weights && m.body.insts.size() > kLongModel) {
+    defaultCard(m, plan);
+    if (osdi && !batch) usualCells(m, plan);
+  }
+  if (osdi && !batch && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
+    const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
+    uint32_t cells[2] = {0, 0};
+    for (uint32_t i = 0; i < own.size(); ++i)
+      if (plan.cached(i) && !plan.bit[i]) ++cells[own[i]];
+    const bool apart = cells[0] >= kSplitCache / 2 && cells[1] != 0;
+    plan.number(split ? &split->reads : nullptr, apart ? &own : nullptr);
+    if (std::getenv("VAMSC_OBSERVER_STATS")) std::fprintf(stderr, "vamsc set-up %s: %u numbers of the card, %u of the instance's own parameters\n", name.c_str(), cells[0], cells[1]);
+  } else if (split && plan.count != 0) {
+    plan.number(&split->reads);
+  }
+  const SetupPlan* planned = plan.count ? &plan : nullptr;
   out.table.cache = plan.count;
+  out.table.readsRow = !cardReads(m, planned).empty();
+  out.table.cardCache = plan.card;
+  for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
+    if (plan.cached(i) && split->reads[i] && (plan.usual.empty() || plan.usual[i])) {
+      const uint32_t cell = plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i];
+      if (cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
+      else out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));
+    }
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
     compute.plan = planned;
@@ -5449,7 +5814,17 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     LLVMBuildRetVoid(x.b);
     if (plan.env) out.setupEnv = compute.fn;
   }
-  CfgFn nodes(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes");
+  const AmirModule& body = split ? split->lean : m;
+  out.table.tells = split && split->tells;
+  out.table.quiet = out.table.tells && !cfgEnvUse(body, x.opt.skipSysTasks).ctx;
+  std::unique_ptr<CfgDeps> leanDeps;
+  if (split) leanDeps = std::make_unique<CfgDeps>(deps, *split, body, false);
+  const CfgDeps& bodyDeps = split ? *leanDeps : deps;
+  auto lean = [&](CfgFn& fn) {
+    if (split) fn.part = CfgFn::Part::Lean, fn.carried = split->carried;
+  };
+  CfgFn nodes(x, body, bodyDeps, &out.table, Variant::Nodes, name + "_eval_nodes");
+  lean(nodes);
   nodes.plan = planned;
   nodes.textDefaults = textDefaults;
   nodes.strings_ = &strings;
@@ -5460,7 +5835,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     finishKernel(x, m, nodes.fn);
     out.resist = resistThroughNodes(x, out.table, nodes.fn, name + "_eval_nodes_resist");
   } else {
-    CfgFn resist(x, m, deps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
+    CfgFn resist(x, body, bodyDeps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
+    lean(resist);
     resist.plan = planned;
     resist.textDefaults = textDefaults;
     resist.strings_ = &strings;
@@ -5469,6 +5845,29 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     out.resist = resist.fn;
     finishKernel(x, m, nodes.fn);
     finishKernel(x, m, resist.fn);
+  }
+  if (split) {
+    const CfgDeps seen(deps, *split, split->observer, !split->derivatives);
+    CfgFn observer(x, split->observer, seen, &out.table, Variant::NodesResist, name + "_observer");
+    observer.part = CfgFn::Part::Observer, observer.carried = split->carried;
+    observer.plan = planned;
+    observer.textDefaults = textDefaults;
+    observer.strings_ = &strings;
+    observer.emit();
+    if (!observer.error.empty()) return std::unexpected(observer.error);
+    finishKernel(x, m, observer.fn);
+    if (m.body.insts.size() > kLongModel) x.attr(observer.fn, kColdFunction, "");   // for the few points something looks at
+    out.observe = observeThrough(x, out.table, observer.fn, name + "_observe");
+    out.table.state = split->carried, out.table.observed = split->whole.memoryCells();
+    out.whole = std::make_unique<AmirModule>(std::move(split->whole));
+    if (std::getenv("VAMSC_OBSERVER_STATS")) {   // measurement: what an instance still carries from one evaluation to the next
+      std::fprintf(stderr, "vamsc observers %s: %u of %u cells carried:", name.c_str(), split->carried, out.table.observed);
+      for (const AmirModule::MemoryVar& v : out.whole->memory)
+        if (v.first < split->carried) std::fprintf(stderr, " %s", std::string(strings.str(v.name)).c_str());
+      std::fprintf(stderr, "\n");
+    }
+  } else if (active) {
+    out.whole = std::move(active);
   }
   if (batch && std::getenv("VAMSC_BATCH_STATS")) {   // measurement: which batch each module gets
     bool lanes = cfgLanes(m, deps, out.table, x.opt.skipSysTasks), loops = false;
@@ -5517,7 +5916,7 @@ CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   CfgEnvUse use;
   for (const ir::Inst& in : m.body.insts) {
     const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::SysTask && !skipSysTasks) use.ctx = true;
+    if (op == AOp::SysTask && !skipSysTasks && !(in.flags & ir::kToldLater)) use.ctx = true;
     if (op != AOp::CallOp && op != AOp::CallN) continue;
     const Builtin b = static_cast<Builtin>(in.a);
     if (b == Builtin::Ddx || b == Builtin::Limit) continue;
@@ -5715,9 +6114,10 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings) {
 }
 
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan) {
+                                                            const StringInterner& strings, const NoisePlan& plan, uint32_t carried) {
   CfgDeps deps(m, false, false, true);
   CfgFn fn(x, m, deps, nullptr, Variant::Point, name + "_eval_noise", false, &plan);
+  fn.carried = carried;
   fn.textDefaults = textDefaults;
   fn.strings_ = &strings;
   fn.emit();

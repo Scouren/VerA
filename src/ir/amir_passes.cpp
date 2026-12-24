@@ -53,6 +53,7 @@ void runAutoDiff(AmirModule& m, PassContext& ctx) {
 }
 
 void runDefaultPasses(AmirModule& m, PassContext& ctx) {
+  runFoldBranches(m, ctx);
   static thread_local AmirModule work;   // its body and constant table: reused from module to module
   differentiate(m, work, ctx.fp);
   pinFailing(work.body);

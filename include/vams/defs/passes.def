@@ -6,6 +6,7 @@
 #ifndef PASS
 #define PASS(name, cli, enabled)
 #endif
+PASS(FoldBranches, "fold-branches", true)   // a branch on a constant, and what only its other side reaches
 PASS(Simplify, "simplify", true)   // constant folding, algebraic identities, CSE
 PASS(AutoDiff, "autodiff", true)   // adds Jacobian entries for every contribution
 PASS(IfConvert, "if-convert", false) // one block: phis become selects (always run before code generation)

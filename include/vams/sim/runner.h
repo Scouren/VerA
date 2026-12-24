@@ -49,6 +49,7 @@ int runUnsupported(std::string& err, const std::string& what);
 
 // The shortest decimal form that reads back as `v` (what a report names a time or a swept value with).
 std::string formatShortest(double v);
+std::string sci(double v);   // six decimals and a bare exponent: 1.000000e0, -1.000000e-3
 // "t = 1e-09", what a report names in a transient (DevicePoint::reportAt), without the heap.
 struct TimeText {
   char text[36];

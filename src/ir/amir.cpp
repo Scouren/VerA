@@ -178,6 +178,7 @@ uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
     case AOp::CmpNe:
     case AOp::LogAnd:
     case AOp::LogOr:
+    case AOp::Same:
     case AOp::LogNot: return kFinite | kSignClear | kNotNegZero | kBoolean;   // +0.0 or 1.0
     case AOp::BitAnd:
     case AOp::BitOr:
@@ -249,6 +250,7 @@ uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, ui
   // Conversions and 64-bit integers (bits in the double slot): constants fold, nothing else.
   if (op == AOp::Cvt) return ca ? constant(evalConvert(m_.body.insts[a].type, type, x), type) : kNone32;
   if (op == AOp::Bitcast) return ca ? constant(x, type) : kNone32;
+  if (op == AOp::Same) return ca && cb ? constant(std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(y) ? 1.0 : 0.0, type) : kNone32;
   if (type == Type::Long && op != AOp::Phi && op != AOp::Select) {
     bool unaryOp = oi.a == Operand::V && oi.b == Operand::X;
     if (unaryOp && ca) return constant(evalArith(op, type, x, 0), type);

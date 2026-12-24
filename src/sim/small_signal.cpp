@@ -13,19 +13,6 @@ namespace vams {
 
 namespace {
 
-std::string sci(double v) {
-  if (std::isnan(v)) return "nan";
-  if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
-  char buf[64];
-  std::snprintf(buf, sizeof buf, "%.6e", v);
-  std::string s(buf);
-  size_t e = s.find('e');
-  if (e == std::string::npos) return s;
-  std::string mantissa = s.substr(0, e);
-  int exponent = std::atoi(s.c_str() + e + 1);
-  return mantissa + "e" + std::to_string(exponent);
-}
-
 std::vector<std::string_view> splitList(std::string_view t) {
   std::vector<std::string_view> parts;
   while (!t.empty()) {

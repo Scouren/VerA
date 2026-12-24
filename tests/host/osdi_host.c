@@ -150,7 +150,7 @@ static void check_descriptor(const OsdiDescriptor* d) {
     check(n->name && n->units && n->residual_units, "a node has a name and units");
     check((uint64_t)n->resist_residual_off + 8 <= size, "a resistive residual lies inside the instance");
     check(n->react_residual_off == OSDI_NO_OFFSET || (uint64_t)n->react_residual_off + 8 <= size, "a reactive residual lies inside the instance");
-    check((uint64_t)n->resist_limit_rhs_off + 8 <= size, "a resistive limit rhs lies inside the instance");
+    check(n->resist_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->resist_limit_rhs_off + 8 <= size, "a resistive limit rhs lies inside the instance");
     check(n->react_limit_rhs_off == OSDI_NO_OFFSET || (uint64_t)n->react_limit_rhs_off + 8 <= size, "a reactive limit rhs lies inside the instance");
   }
   for (uint32_t k = 0; k < d->num_jacobian_entries; ++k) {

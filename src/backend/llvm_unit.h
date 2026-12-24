@@ -246,6 +246,17 @@ struct NodeTable {
   };
   std::vector<Dyn> dyn;
   uint32_t dynSites = 0;
+  // OSDI, a compact model: the reactive values and the simulator's pointers for them stand without holes, one per
+  // entry that has the part. Per entry: its place among those; empty: its own number.
+  std::vector<uint32_t> reactPlace;
+  uint32_t reactAt(uint32_t e) const { return reactPlace.empty() ? e : reactPlace[e]; }
+  uint32_t reactRoom() const { return static_cast<uint32_t>(reactPlace.empty() ? entries.size() : reactEntries); }
+  bool readsRow = true;    // the kernels read parameters from the row P (false: all they need of the card is in the cache)
+  uint32_t early = 0;      // cache cells that an evaluation reads as a rule: the first ones (0: all)
+  uint32_t cardCache = 0, earlyCard = 0;   // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
+  bool tells = false;      // the observer makes the text of display tasks: an iterate leaves a note (vams_env.untold)
+  bool quiet = false;      // ... and nothing else in an iterate uses the run-time context
+  uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };
 // The op-vars of the device contract: the scalar numbers among the variables the compiled
 // model keeps in its node form's state. First the output variables (LRM 3.2.1: with a desc or
@@ -264,7 +275,7 @@ inline Opvars opvarsOf(const AmirModule& m, const NodeTable& t) {
   std::vector<uint8_t> listed(m.memory.size(), 0);
   auto add = [&](uint32_t k, Symbol desc, Symbol units) {
     const AmirModule::MemoryVar& mv = m.memory[k];
-    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= t.state) return;
+    if (listed[k] || mv.count != 1 || mv.type == Type::String || mv.first >= std::max(t.state, t.observed)) return;
     listed[k] = 1;
     out.vars.push_back({&mv, desc, units});
   };
@@ -284,7 +295,7 @@ std::string describeNodeTable(const NodeTable& t);
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
                                                     const NodeTable& nodes, const vams_dev_layout& devLayout, bool needsEnv, const ModelInput& in,
-                                                    LLVMValueRef vamsModel);
+                                                    LLVMValueRef vamsModel, LLVMValueRef observe);
 
 // Whether this major version of LLVM (or lld) miscompiles a masked merge of bits for AVX-512
 // (llvm_compile.cpp avoidMaskedMerge). 18 and 20 do, in the same 1,038 of 12,000 random cases, 23 in
@@ -311,6 +322,10 @@ struct CfgNodeKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
   LLVMValueRef setup = nullptr;      // (P, temperature, cache): what the card determines (table.cache numbers); null: nothing
   LLVMValueRef setupEnv = nullptr;   // the same with a vams_env, if it reads the given flags, the ports or $mfactor
+  // OSDI: the op-vars and noise arguments on their own (splitObservers), and the module in the order its memory has
+  // then; null: every evaluation computes them.
+  LLVMValueRef observe = nullptr;
+  std::unique_ptr<AmirModule> whole;
 };
 // The node form for the instance `lane` of a struct of arrays (internal functions), of either
 // family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
@@ -344,7 +359,10 @@ std::vector<std::string> cfgSimparams(const AmirModule& m);                     
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
 // textDefaults: per parameter, a string parameter's default text.
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
-                                                              const std::vector<std::string>& textDefaults, bool cacheSetup);
+                                                              const std::vector<std::string>& textDefaults, bool cacheSetup, const std::vector<uint8_t>& ownParams = {});
+// Per parameter: a simulator's instances have values of their own of it (type = "instance"; without any such
+// attribute, what a transistor's instance line usually gives). A guess that decides a layout only.
+std::vector<uint8_t> instanceParams(const AmirModule& m, const HModule* hir, const StringInterner& strings);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
 // <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
 // mode (vams_model.h eval_small_signal).
@@ -389,7 +407,7 @@ NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings);
 // others as in a large-signal evaluation), sums[k] what the contributions to key k add up
 // to, args[] the noise calls' arguments; the state is read, next is scratch.
 std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
-                                                            const StringInterner& strings, const NoisePlan& plan);
+                                                            const StringInterner& strings, const NoisePlan& plan, uint32_t carried = kNone32);
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
 // instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).

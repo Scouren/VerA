@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`--kernel`: a value read under more than four conditions keeps the ones
+  they share** (§5.8): the guard of a dead arm's root or logarithm was lost
+  there, and its NaN came out in the partials (psp103, some 5% of points
+  below flat band). No other kernel changes.
 - **`eval`, `q` and `evalQ` no longer compute the noise densities**
   (§4.6.4): the arguments of `noisePsd` were live-outs of the core that every
   Newton iterate runs, and what the optimizer could not drop of them stayed;

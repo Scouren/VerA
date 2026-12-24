@@ -28,9 +28,10 @@ const Sign = enum { unknown, not_negative, positive };
 
 /// The region every output is in, which has no condition.
 const everywhere: u32 = 0;
-/// The most regions a value is followed in. Needed in more, the innermost
-/// condition of the deepest is forgotten: that counts the value as needed
-/// more widely than it is, by as little as possible.
+/// The most regions a value is followed in. Needed in more, only what they
+/// all share is kept, and where they share nothing the innermost condition
+/// of the deepest is forgotten: either counts the value as needed more
+/// widely than it is, never less.
 const followed_max = 4;
 
 /// The regions met so far, and per value those that need it.
@@ -56,6 +57,19 @@ const Needs = struct {
         return found.value_ptr.*;
     }
 
+    /// The region of the conditions `a` and `b` share, wherever each stands.
+    fn common(needs: *Needs, a: u32, b: u32) Allocator.Error!u32 {
+        if (a == everywhere) return everywhere;
+        const last = needs.regions.items[a];
+        const outer = try needs.common(last.parent, b);
+        var at = b;
+        while (at != everywhere) : (at = needs.regions.items[at].parent) {
+            const known = needs.regions.items[at];
+            if (known.condition == last.condition and known.holds == last.holds) return (try needs.within(outer, last.condition, last.holds)).?;
+        }
+        return outer;
+    }
+
     /// Adds `region` to those that need `node`; both arms of one condition are its parent.
     fn add(needs: *Needs, node: Node, region: u32) Allocator.Error!void {
         const list = &needs.of[node.index()];
@@ -75,6 +89,12 @@ const Needs = struct {
                 if (needs.covers(new, known)) _ = list.swapRemove(at) else at += 1;
             }
             if (list.items.len < followed_max) return list.append(needs.arena, new);
+            var shared = new;
+            for (list.items) |known| shared = try needs.common(shared, known);
+            if (shared != everywhere) {
+                list.clearRetainingCapacity();
+                return list.append(needs.arena, shared);
+            }
             for (list.items) |*known| if (needs.regions.items[known.*].depth > needs.regions.items[new].depth) {
                 std.mem.swap(u32, known, &new);
             };
@@ -294,4 +314,34 @@ test "a select within its own condition is the arm it takes, and the other arm i
     try std.testing.expectEqual(@as(f64, 3), partials.valueAt(g, &.{ 0, 3 }, settled[0]));
     const marks = try partials.reached(g, g.arena, settled);
     for (marks, 0..) |marked, position| if (marked) try std.testing.expect(g.rows.get(position).op != .exp);
+}
+
+test "a root read in more regions than are followed is guarded by what they share" {
+    // Oracle: s = sqrt(x - 1) is read under x > 1 in five arms, each inside
+    // another y > k, so f = (1 + 2 + 3 + 4 + 5) s at y = 10 and x = 5, with
+    // the partials 15 / (2 s) = 3.75 and 0; at x = 0 it is 0 and flat, though
+    // the root and its own partial are NaN there.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const y = try g.leaf(.branch, 1);
+    const zero = try g.constant(0);
+    const one = try g.constant(1);
+    const above = try g.less(one, x);
+    const s = try g.function(.sqrt, try g.sub(x, one));
+    var f = zero;
+    for (1..followed_max + 2) |k| {
+        const times: f64 = @floatFromInt(k);
+        const kept = try g.pick(above, try g.mul(s, try g.constant(times)), zero);
+        f = try g.add(f, try g.pick(try g.less(try g.constant(times), y), kept, zero));
+    }
+    const settled = try settle(g, &.{f});
+    const by_leaf = try partials.eliminate(g, settled, &.{ x, y });
+    for ([_][5]f64{ .{ 5, 10, 30, 3.75, 0 }, .{ 0, 10, 0, 0, 0 } }) |case| {
+        for ([_]Node{ settled[0], by_leaf[0], by_leaf[1] }, case[2..]) |node, want| {
+            try std.testing.expectApproxEqAbs(want, partials.valueAt(g, case[0..2], node), 1e-14);
+        }
+    }
 }

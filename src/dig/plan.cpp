@@ -24,6 +24,7 @@
 #include <map>
 
 #include "vams/dig/canon.h"
+#include "vams/dig/rewrite.h"
 #include "vams/dig/kernel.h"
 
 namespace vams::dig {
@@ -350,8 +351,8 @@ struct Planner {
     return true;
   }
   // Nothing the body writes (or only `obj`) is read before every path to the read has written it.
-  // `latch`: a path to the end leaves some of it unwritten.
-  bool writesFirst(const Code& c, const Body& b, uint32_t obj = kNone32, bool* latch = nullptr) {
+  // `latch`: a path to the end leaves some of it unwritten. `known`: of the paths that selectors without unknown bits take.
+  bool writesFirst(const Code& c, const Body& b, uint32_t obj = kNone32, bool* latch = nullptr, bool known1 = false) {
     std::vector<uint32_t> own;
     for (const Write& w : b.writes)
       if (std::find(own.begin(), own.end(), w.to.obj) == own.end()) own.push_back(w.to.obj);
@@ -370,14 +371,35 @@ struct Planner {
       std::vector<uint64_t> after(def.begin() + static_cast<ptrdiff_t>(pc * n), def.begin() + static_cast<ptrdiff_t>((pc + 1) * n));
       for (const Write& w : b.writes)
         if (w.pc == pc && w.exactBits) after[static_cast<size_t>(std::find(own.begin(), own.end(), w.to.obj) - own.begin())] |= w.sure;
-      successors(c, pc, [&](uint32_t to) {
+      auto on = [&](uint32_t to) {
         reached[to] = 1;
         for (size_t i = 0; i < n; ++i) def[to * n + i] &= after[i];
-      });
+      };
+      if (known1 && c.ins[pc].op == SOp::Case && namesAll(c, c.ins[pc])) {
+        const std::vector<uint32_t>& t = c.caseTables[c.ins[pc].b];
+        for (uint32_t i = 0; i < t[0]; i += 2) on(t[2 + i]);
+      } else {
+        successors(c, pc, on);
+      }
     }
     if (latch)
-      for (size_t i = 0; i < n; ++i) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
+      for (size_t i = 0; i < n; ++i)
+        if (obj == kNone32 || own[i] == obj) *latch = *latch || (whole(k.objects[own[i]].width) & ~def[(c.ins.size() - 1) * n + i]);
     return true;
+  }
+  // The items of a `case` are constants, and every value of the selector is among them.
+  bool namesAll(const Code& c, const Instr& in) const {
+    const std::vector<uint32_t>& t = c.caseTables[in.b];
+    const uint32_t w = k.exprs[selector(k, in.a)].width;
+    if (in.flags || w > 12 || t[0] / 2 < (1u << w)) return false;
+    std::vector<uint8_t> named(size_t(1) << w, 0);
+    size_t n = 0;
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      const Expr& e = k.exprs[t[1 + i]];
+      if (e.op != EOp::Const || e.width > 64 || k.consts[e.a].b()[0] || k.consts[e.a].a()[0] >> w) continue;
+      n += !std::exchange(named[k.consts[e.a].a()[0]], 1);
+    }
+    return n == named.size();
   }
   // A body that runs to its end whatever happens: no timing control, no task call.
   bool runsThrough(const Code& c) {
@@ -468,6 +490,7 @@ struct Planner {
   // ---- the plan ----
   std::vector<Body> bodies;              // per process that has one
   std::vector<Code> flat;                // ... its code with the loops written out
+  std::vector<const char*> why;          // per process: it runs by events (VAMSC_DIG_STATS=3)
   std::vector<uint8_t> latches;          // a process of the sweep that may keep an old value
   std::vector<std::vector<Bits>> assignReads, assignWrites;
 
@@ -551,9 +574,95 @@ struct Planner {
     for (uint32_t o : objs) read[k.rep(o)] = 1;
   }
 
+  // Calls and loops written out (rewrite.h).
+  void rewrite() {
+    p.made = static_cast<uint32_t>(k.processes.size()), p.madeObjects = static_cast<uint32_t>(k.objects.size());
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins)
+        if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit)) return;   // a dump shows the variables of functions
+    Rewriter w(k);
+    w.closed = [&](const Code& c, uint32_t result) {
+      Code f;
+      Body b;
+      bool latch = false;
+      known.resize(k.exprs.size(), -1);
+      if (!unrollLoops(k, c, f) || !body(f, b)) return false;
+      if (result == kNone32) return writesFirst(f, b);
+      return std::any_of(b.writes.begin(), b.writes.end(), [&](const Write& x) { return x.to.obj == result; }) && writesFirst(f, b, result, &latch) && !latch;
+    };
+    const bool routines = w.look();
+    for (uint32_t i = 0; i < p.made; ++i) {
+      if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
+      const uint32_t at = k.processes[i].first;
+      Code c = k.codes[at];
+      if (c.ins.size() < 2 || c.ins[0].op != SOp::WaitEvent || c.ins.back().op != SOp::Jump || c.ins.back().a != 0) continue;
+      bool some = false;
+      if (routines && !w.inlineCalls(c, some)) c = k.codes[at], some = false;
+      bool jumps = false;
+      for (uint32_t pc = 1; pc < c.ins.size(); ++pc) jumps = jumps || c.ins[pc].op == SOp::WaitEvent || c.ins[pc].op == SOp::Delay || c.ins[pc].op == SOp::WaitCond;
+      if (jumps || !runsThrough(c)) continue;   // a thread, whatever is written out (and a `disable` or `fork` keeps its targets)
+      if (Rewriter::loops(c))
+        if (Code e = c; w.expand(e)) c = std::move(e), some = true;
+      if (some) k.codes[at] = std::move(c);
+    }
+    const size_t assigns = routines ? k.assigns.size() : 0;
+    for (uint32_t i = 0; i < assigns; ++i) {
+      const uint32_t old = k.assigns[i].expr, scope = k.assigns[i].scope, node = k.assigns[i].node, width = k.exprs[old].width;
+      if (k.assigns[i].collapsed || k.exprs[old].isReal() || width > kWidest || !w.hasCall(old) || !w.callsGood(old) || w.looksOutside(old)) continue;
+      std::vector<uint32_t> objs;
+      k.collectReads(old, objs);
+      for (uint32_t& o : objs) o = k.rep(o);
+      std::sort(objs.begin(), objs.end());
+      objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+      if (objs.empty()) continue;
+      const uint32_t made = w.object(k.rep(k.drivers[k.assigns[i].drivers.empty() ? 0 : k.assigns[i].drivers[0]].obj), width);
+      k.assigns[i].expr = w.read(made, k.exprs[old].flags, node);
+      known.resize(k.exprs.size(), -1);
+      if (!assignOk(i)) {
+        k.assigns[i].expr = old;
+        continue;
+      }
+      Code c;
+      EventControl ec;
+      for (uint32_t o : objs) ec.items.push_back(EventItem{w.read(o, 0, node), 4}), ec.deps.push_back({o});
+      Instr wait, back;
+      wait.op = SOp::WaitEvent, wait.a = static_cast<uint32_t>(k.eventControls.size()), wait.scope = scope, wait.node = node;
+      back.op = SOp::Jump, back.scope = scope, back.node = node;
+      c.ins.push_back(wait);
+      const uint32_t value = w.written(old, c, scope);
+      c.ins.push_back(w.assign(made, value, scope, node));
+      c.ins.push_back(back);
+      bool some = false;
+      Body b;
+      Code f;
+      const bool good = w.inlineCalls(c, some) && (!Rewriter::loops(c) || w.expand(c));
+      known.resize(k.exprs.size(), -1);
+      if (!good || !unrollLoops(k, c, f) || !body(f, b) || !writesFirst(f, b)) {
+        k.assigns[i].expr = old;
+        continue;
+      }
+      k.eventControls.push_back(std::move(ec));
+      k.codes.push_back(std::move(c));
+      k.processes.emplace_back(static_cast<uint32_t>(k.codes.size() - 1), scope);
+      k.processIsAlways.resize(k.processes.size(), 0);
+      k.processIsAlways.back() = 1;
+      k.watchers.resize(k.objects.size());
+      k.watch(made, Watch{Watch::Assign, i});
+    }
+    if (routines) w.dropUnused();
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')   // what became of the processes
+      for (uint32_t i = 0; i < k.processes.size(); ++i) {
+        std::fprintf(stderr, "vamsc digital: process %u%s:", i, i >= p.made ? " (made)" : "");
+        for (const Instr& in : k.codes[k.processes[i].first].ins) std::fprintf(stderr, " %d(%u,%u)", static_cast<int>(in.op), in.a, in.b);
+        std::fputc('\n', stderr);
+      }
+  }
+
   void build() {
     p = Plan();
     if (!possible()) return;
+    k.watchers.resize(k.objects.size());
+    rewrite();
     const uint32_t nObj = static_cast<uint32_t>(k.objects.size()), nProc = static_cast<uint32_t>(k.processes.size());
     k.watchers.resize(nObj);
     lowerGates();
@@ -603,7 +712,7 @@ struct Planner {
 
     // Processes: what their form allows; then what the rest of the design leaves of it.
     p.mode.assign(nProc, Plan::Mode::Thread);
-    bodies.resize(nProc), flat.resize(nProc), latches.assign(nProc, 0);
+    bodies.resize(nProc), flat.resize(nProc), latches.assign(nProc, 0), why.assign(nProc, "");
     std::vector<std::vector<std::pair<uint32_t, uint8_t>>> sense(nProc);   // (object, edge)
     for (uint32_t i = 0; i < nProc; ++i) {
       if (!(i < k.processIsAlways.size() && k.processIsAlways[i])) continue;
@@ -627,7 +736,9 @@ struct Planner {
       }
       if (!whole || !runsThrough(c)) continue;
       p.mode[i] = Plan::Mode::Exact;
+      why[i] = "neither clocked nor logic";
       if (!unrollLoops(k, c, flat[i]) || !body(flat[i], bodies[i])) {
+        why[i] = "a statement or a loop";
         bodies[i] = Body();
         continue;
       }
@@ -636,12 +747,19 @@ struct Planner {
       } else if (levels) {
         bool latch = false, fits = writesFirst(flat[i], bodies[i], kNone32, &latch);
         latches[i] = latch;
-        for (const Write& w : bodies[i].writes) fits = fits && !w.nba;
+        if (latch) {
+          bool really = false;
+          writesFirst(flat[i], bodies[i], kNone32, &really, true);
+          latches[i] = really ? 1 : 2;
+        }
+        if (!fits) why[i] = "it reads what it writes later";
+        for (const Write& w : bodies[i].writes)
+          if (w.nba) fits = false, why[i] = "logic that writes with <=";
         for (auto& [pc, r] : bodies[i].reads) {   // the list names everything it reads
           bool named = false;
           for (auto& [o, e] : sense[i]) named = named || o == r.obj;
           for (const Write& w : bodies[i].writes) named = named || w.to.obj == r.obj;
-          fits = fits && named;
+          if (!named) fits = false, why[i] = "it reads what it does not wait for";
         }
         if (fits) p.mode[i] = Plan::Mode::Sweep;
       }
@@ -767,9 +885,12 @@ struct Planner {
             for (const Write& v : b.writes) ok = ok && !(v.nba && v.to.obj == w.to.obj);   // = and <= of one variable
           }
         }
-        if (!ok) p.mode[i] = Plan::Mode::Exact, again = true;
+        if (!ok) p.mode[i] = Plan::Mode::Exact, again = true, why[i] = "others write or read what it writes with =";
       }
     }
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
+      for (uint32_t i = 0; i < nProc; ++i)
+        if (p.mode[i] == Plan::Mode::Exact) std::fprintf(stderr, "vamsc digital: process %u%s runs by events: %s\n", i, i >= p.made ? " (made)" : "", why[i]);
     p.on = true;
     order(sense);
     groups(sense);
@@ -827,7 +948,7 @@ struct Planner {
     p.observed.assign(nObj, 0);
     for (uint32_t o = 0; o < nObj && o < k.watchers.size(); ++o)
       for (const Watch& w : k.watchers[o])
-        if (w.kind != Watch::Assign || !p.swept[w.id]) p.observed[k.rep(o)] = 1;
+        if (w.kind != Watch::Assign || !p.swept[w.id]) { p.observed[k.rep(o)] = 1; }
     std::vector<uint32_t> objs;
     auto scan = [&](const Code& c) {
       for (const Instr& in : c.ins) {
@@ -870,6 +991,64 @@ struct Planner {
       scan(one);
     }
   }
+
+  // The logic that node i reads comes from variables of clocked processes, which nobody else writes: then it is
+  // evaluated for every value they take, one after the other, and a kernel can keep its value as it keeps theirs.
+  template <class Nodes, class Writers>
+  bool registersAlone(uint32_t i, const Nodes& nodes, const Writers& writers) {
+    if (clocked.empty()) {
+      clocked.assign(k.objects.size(), 0);
+      for (uint32_t pi = 0; pi < p.mode.size(); ++pi)
+        if (p.mode[pi] == Plan::Mode::Group)
+          for (const Write& w : bodies[pi].writes) clocked[w.to.obj] |= 1;
+      for (uint32_t c = 0; c < k.codes.size(); ++c) {
+        bool own = false;
+        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || (p.mode[pi] == Plan::Mode::Group && k.processes[pi].first == c);
+        if (own) continue;
+        bool waits = false, thread = false;
+        for (const Instr& in : k.codes[c].ins)
+          waits = waits || in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask || in.op == SOp::Fork || (in.op == SOp::AssignNB && in.c != kNone32);
+        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) thread = thread || k.processes[pi].first == c;
+        if (thread && !waits) continue;   // an `initial` that has written before the first clock
+        for (const Instr& in : k.codes[c].ins) {
+          std::vector<uint32_t> ls;
+          if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp) ls.push_back(in.a);
+          if (in.op == SOp::CallTask)
+            for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], j = 0; j < k.extra[at]; ++j) ls.push_back(k.extra[at + 2 + 2 * j]);
+          auto mark1 = [&](uint32_t l, auto&& self) -> void {
+            const LVal& v = k.lvals[l];
+            if (v.op == LOp::Concat)
+              for (uint32_t j = 0; j < k.extra[v.a]; ++j) self(k.extra[v.a + 1 + j], self);
+            else if (v.obj != kNone32) clocked[k.rep(v.obj)] |= 2;
+          };
+          for (uint32_t l : ls) mark1(l, mark1);
+          if (in.op == SOp::SysTask && ((in.a & kUserSys) || in.a > static_cast<uint32_t>(Sys::Strobeh))) {
+            std::vector<uint32_t> objs;
+            for (uint32_t j = 0; j < k.extra[in.b]; ++j) k.collectReads(k.extra[in.b + 1 + j], objs);
+            for (uint32_t o : objs) clocked[k.rep(o)] |= 2;
+          }
+        }
+      }
+    }
+    for (const Bits& w : nodes[i].out) {
+      if (k.objects[w.obj].count != 1 || k.objects[w.obj].width > 64) return false;
+      for (auto& [bits, j] : writers[w.obj])
+        if (j != i) return false;
+    }
+    std::set<uint32_t> seen{i};
+    std::vector<uint32_t> todo{i};
+    while (!todo.empty()) {
+      const uint32_t at = todo.back();
+      todo.pop_back();
+      for (const Bits& r : nodes[at].in) {
+        if (writers[r.obj].empty() && clocked[r.obj] != 1) return false;
+        for (auto& [bits, j] : writers[r.obj])
+          if (seen.insert(j).second) todo.push_back(j);
+      }
+    }
+    return true;
+  }
+  std::vector<uint8_t> clocked;          // per variable: 1 a clocked process writes it, 2 somebody else
 
   // The units: those with an event each in the order they were bound, then the others in dependency
   // order (longest path from the inputs; a loop is entered at its first member), equal shapes
@@ -955,8 +1134,15 @@ struct Planner {
     for (uint32_t i = 0; i < n; ++i)
       for (const Bits& w : nodes[i].out)
         if (p.observed[w.obj] == 1) leads(i);   // (clocks alone: they take their edges from settled logic)
+    p.holds.assign(p.mode.size(), 0);
     for (uint32_t i = 0; i < n; ++i)
-      if (nodes[i].unit.proc && latches[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
+      if (nodes[i].unit.proc && latches[nodes[i].unit.id] == 2 && registersAlone(i, nodes, writers)) p.holds[nodes[i].unit.id] = 1;
+    for (uint32_t i = 0; i < n; ++i)
+      if (nodes[i].unit.proc && latches[nodes[i].unit.id] && !p.holds[nodes[i].unit.id]) leads(i);   // it holds a value: not a function of the state (digital_cycle.cpp)
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')
+      for (uint32_t i : todo)
+        std::fprintf(stderr, "vamsc digital: `%s` is evaluated by events: %s\n", nodes[i].out.empty() ? "" : std::string(k.symText(k.objects[nodes[i].out[0].obj].name)).c_str(),
+                     nodes[i].unit.proc && latches[nodes[i].unit.id] ? (latches[nodes[i].unit.id] == 2 ? "it holds a value at an unknown selector, and hangs on an input" : "it holds a value") : "somebody waits for it");
     while (!todo.empty()) {
       uint32_t i = todo.back();
       todo.pop_back();
@@ -1107,6 +1293,11 @@ struct Planner {
 
 void Kernel::buildPlan() {
   Planner(*this).build();
+  for (uint32_t i = plan.made; i < plan.mode.size(); ++i)
+    if (plan.mode[i] != Plan::Mode::Sweep) {
+      std::fprintf(stderr, "vamsc: internal error: digital plan: an assignment's function is not evaluated with the logic\n");
+      std::abort();
+    }
   if (verifier) verifier(*this);
 }
 

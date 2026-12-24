@@ -5,6 +5,7 @@
 #include <array>
 #include <expected>
 #include <span>
+#include <set>
 #include <string>
 
 #include "vams/backend/codegen.h"
@@ -48,6 +49,12 @@ struct CyclePlace {
 struct CycleComponent {
   LLVMValueRef run = nullptr, check = nullptr;   // check: null when it cannot stop
   std::vector<LLVMValueRef> views;
+  // A `flow` (null else): `step(tile, uniforms, fired)` is `run` for one cycle; `wake(tile, uniforms)`
+  // (or null) comes before it when an input may have changed; `edges` as in vd_component.
+  // `tick`: `step` without the groups that its own clocks wake.
+  LLVMValueRef step = nullptr, tick = nullptr, wake = nullptr, edges = nullptr;
+  bool clockNets = false;           // some of its own clocks are nets
+  std::set<uint32_t> clockInputs;   // the variables that its own clocks hang on
   uint32_t groups = 0, tiles = 0, tileBytes = 0;
   uint64_t at = 0;                  // its first tile
 };
@@ -58,10 +65,13 @@ struct CycleTables {
   std::string note;
   // For the loops of a bench that run with the kernels inlined (digital_codegen.cpp, Express).
   bool closed = false;              // every clocked process is in a component, and nobody waits for what they compute
+  bool nearly = false;              // ... but for these (index in Plan::members, group): digital_fuse.h
+  std::vector<std::pair<uint32_t, uint32_t>> others;
   std::vector<CycleComponent> comps;
   std::map<std::pair<uint32_t, uint32_t>, CyclePlace> places;   // (object, element)
   std::vector<std::array<uint32_t, 5>> uniformList;             // cell, object, width, net, word (dig::vd_uniform)
   std::vector<uint8_t> perLane;     // per object: a kernel reads it lane by lane from outside
+  std::vector<uint8_t> idleCode, idleAssign;                    // per code and assignment: only a kernel runs it, but for some first moments (digital_cycle.cpp, idle)
 };
 CycleTables emitCycles(Unit& x, const dig::Kernel& k);
 // Links it with libvamsdig.a and libvamssim.a.

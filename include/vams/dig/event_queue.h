@@ -79,6 +79,19 @@ class EventQueue {
     return true;
   }
 
+  // While a slot runs: every event there is goes; the running slot stays.
+  void clear() {
+    const Entry mine = heap_.front();
+    for (const Entry& e : heap_) {
+      slots_[e.second].clear();
+      if (e.second == mine.second) continue;
+      erase(e.first);
+      free_.push_back(e.second);
+    }
+    heap_.assign(1, mine);
+    lastTime_ = mine.first, lastSlot_ = mine.second;
+  }
+
   // The running slot, in which nothing is left, becomes the slot of time `t`: later than now,
   // before every other slot.
   void advance(uint64_t t) {

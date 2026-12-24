@@ -58,6 +58,36 @@ struct Design {
     }
     return it->second;
   }
+  bool holds(uint32_t u) const {   // Plan::holds
+    const Plan::Unit& un = p.units[u];
+    return un.proc && un.id < p.holds.size() && p.holds[un.id];
+  }
+  // What wakes a unit of the logic.
+  template <class Fn>
+  void eachInput(uint32_t u, Fn&& fn) const {
+    const Plan::Unit& un = p.units[u];
+    if (!un.proc) return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
+    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+      for (uint32_t o : ds) fn(k.rep(o));
+  }
+  // What a unit of the logic drives, piece by piece.
+  std::vector<Driver> drivenBy(uint32_t u) {
+    const Plan::Unit& un = p.units[u];
+    std::vector<Driver> out1;
+    if (!un.proc) {
+      for (uint32_t x : k.assigns[un.id].drivers) out1.push_back(k.drivers[x]);
+      return out1;
+    }
+    std::set<uint32_t> objs;
+    for (const Instr& in : codeOf(un.id).ins)
+      if (in.op == SOp::Assign) leaves(in.a, [&](const LVal& l) { objs.insert(k.rep(l.obj)); });
+    for (uint32_t o : objs) {
+      Driver r;
+      r.obj = o, r.elem = 0, r.lo = 0, r.width = k.objects[o].width;
+      out1.push_back(r);
+    }
+    return out1;
+  }
   static bool constant(const Kernel& k, uint32_t e, int64_t& v) {
     std::vector<uint32_t> objs;
     k.collectReads(e, objs);
@@ -90,6 +120,14 @@ struct Design {
     for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
     if (!objs.empty()) return false;
     if (!const_cast<Kernel&>(k).elemIndex(k.objects[o], list, elem)) elem = kNone32 - 1;   // none
+    return true;
+  }
+  // A net array read with an index that varies: the kernels compute every element and choose.
+  static constexpr uint32_t kMostNets = 256;
+  bool varies(uint32_t o, uint32_t list) const {
+    uint32_t elem;
+    if (cls[o] != Class::Net || element(o, list, elem)) return false;
+    if (k.objects[o].count > kMostNets) throw Refuse{"a long net array read with a variable index"};
     return true;
   }
   void scanExpr(uint32_t id) {   // which arrays are indexed by a variable
@@ -249,7 +287,7 @@ struct Design {
     }
     // A blocking-assigned variable: a local one when several blocks use it (each writes it first) or nobody reads it later.
     for (uint32_t o = 0; o < n; ++o)
-      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] ? Class::Local : Class::State;
+      if (writers[o]) cls[o] = writers[o] > 1 || noisy[o] || o >= p.madeObjects ? Class::Local : Class::State;
     for (uint32_t u = p.queuedUnits; u < p.units.size(); ++u) {
       if (p.units[u].id == kNone32) continue;
       if (p.units[u].proc) scanCode(codeOf(p.units[u].id));
@@ -257,6 +295,7 @@ struct Design {
     }
     for (uint32_t o = 0; o < n; ++o) {
       if (!memory[o]) continue;
+      if (cls[o] == Class::Net) memory[o] = 0;   // (varies)
       if (cls[o] == Class::Ext) rom[o] = 1, cls[o] = Class::State;
     }
   }
@@ -274,6 +313,7 @@ struct Shape {
   std::vector<uint64_t> consts;
   std::map<uint32_t, uint32_t> constN, exprN, unitN;
   uint32_t groups = 0;
+  uint32_t ownRefs = kNone32;   // refs from here on: views alone read them
   std::vector<uint32_t> outs;   // refs: nets that somebody outside reads, computed on demand (Emitter::view)
 
   Shape(Design& design, std::vector<std::pair<uint32_t, uint32_t>> ps) : d(design), k(design.k), procs(std::move(ps)) {
@@ -304,14 +344,13 @@ struct Shape {
   void clocks() {
     for (uint32_t o = 0; o < k.objects.size(); ++o)
       for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
-        if (d.cls[o] == Class::Net && s->target < 32) {
+        if (d.cls[o] == Class::Net && s->target < k.plan.groups.size()) {
           netOf(o, 0, 0, k.objects[o].width);
           break;
         }
   }
   // Bits [lo, lo + w) of a net: the units that drive them.
   void net(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
-    if (d.memory[o]) throw Refuse{"a net array read with a variable index"};
     netOf(o, elem, lo, w);
   }
   void netOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
@@ -386,9 +425,12 @@ struct Shape {
       case EOp::Read: return read(k.rep(e.a), 0, 0, e.width);
       case EOp::ReadElem: {
         o = k.rep(e.a);
-        if (d.memory[o]) {
-          if (d.cls[o] == Class::Net) throw Refuse{"a net array read with a variable index"};
-          return ref(o, kNone32), list(e.b);
+        if (d.memory[o]) return ref(o, kNone32), list(e.b);
+        if (d.varies(o, e.b)) {
+          u32(0xFFFF0013u), u32(k.objects[o].count);
+          for (const Dim& m : k.objects[o].dims) u64(static_cast<uint64_t>(m.left)), u64(static_cast<uint64_t>(m.right));
+          for (uint32_t i = 0; i < k.objects[o].count; ++i) read(o, i, 0, e.width);
+          return list(e.b);
         }
         d.element(o, e.b, elem);
         if (elem >= k.objects[o].count) return u32(0xFFFF0011u);
@@ -478,6 +520,7 @@ struct Uniforms {   // of all components
     return it->second;
   }
   std::map<std::array<uint32_t, 5>, uint32_t> index;
+  std::set<uint32_t> hard;   // the cycles read them, not views alone (vd_uniform::net 2)
 };
 
 struct Field {   // a vd_field, by what the first lane's Shape calls it
@@ -491,14 +534,18 @@ struct Field {   // a vd_field, by what the first lane's Shape calls it
 struct FlowKernel {
   std::vector<Field> fields;
   std::set<uint32_t> reads;                      // the uniforms it uses
+  std::set<uint32_t> kept;                       // the units that may keep their value (Plan::holds) and that it evaluates
   uint32_t bytes = 0;                            // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
   LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
-  bool clockNets = false, outside = false;       // some of its own clocks are nets; some hang on inputs
+  LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;   // for a loop that has it inlined (CycleComponent)
+  bool clockNets = false;                        // some of its own clocks are nets
+  std::set<uint32_t> clockInputs;                // the inputs that such nets hang on
   uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards
 };
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);   // throws Refuse
+void deleteFunction(LLVMValueRef f);   // one that is not to be used after all
 
 }  // namespace vams::be::cyc

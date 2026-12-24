@@ -3,8 +3,7 @@
 //
 // A value is an integer of its own size (a bit, 32, 64 bits, whole words above), with every
 // bit above its width clear. `if` and `case` stay branches: LLVM turns the short ones into
-// selects. Logic that a single statement reads is evaluated there, under its conditions; what
-// several read, once, before the first of them.
+// selects. Logic is evaluated once, under all the conditions that everybody who reads it is under.
 //
 // Exact as the kernels of digital_cycle.cpp are: a value has a second plane `b` of its unknown
 // bits, null where the text shows that no bit can be unknown. There are two versions. The other
@@ -178,16 +177,20 @@ struct FlowBody {
   } reads;
   std::map<uint32_t, std::vector<uint32_t>> wires;   // units whose values are kept in the state, a place per driver (`wireAt` + wirePlanes: of the unknown bits)
   uint32_t wirePlanes = 0;
+  std::map<uint32_t, std::vector<uint32_t>> kept;    // ... of them the units that may keep their value (Plan::holds): always there
+  const std::vector<uint32_t>* keeps = nullptr;      // `run` is for such a unit
   std::vector<V> old;                    // ... its value of this cycle, loaded before it is written
   std::vector<uint8_t> wrote, late;      // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
+  bool inView = false;                   // a view is being made
+  bool checked = false;                  // fast, but the registers may have unknown bits: they are looked at
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
   struct Site {   // a write of a memory word, done at the end of the cycle: cells of this function, or of the state
-    uint32_t mem;
-    LLVMValueRef on, at, a, b, bits;   // bits null: all
+    uint32_t mem = 0;
+    LLVMValueRef on = nullptr, at = nullptr, a = nullptr, b = nullptr, bits = nullptr;   // bits null: all
   };
-  std::function<Site(uint32_t mem, bool bits)> siteCells;   // where the next one is kept; null: here
+  std::function<Site(uint32_t mem, bool bits)> siteCells;   // where the next one is kept; null, or an empty one: here
   std::vector<Site> sites;
 
   LLVMBasicBlockRef block(const char* n = "") { return LLVMAppendBasicBlockInContext(x.c, fn, n); }
@@ -240,15 +243,12 @@ struct FlowBody {
     std::vector<uint8_t> now;   // per var, at this point (Known)
   };
   Body* body = nullptr;
-  uint32_t numSites = 0;
   struct Seg {
     uint32_t lo;
     V v;
   };
   std::map<Ref, std::vector<Seg>> nets;
   std::set<uint32_t> evaluated, evaluating;
-  static constexpr uint32_t kShared = kNone32;
-  std::map<uint32_t, uint32_t> siteOf;   // per unit: the one statement that needs it, or kShared
 
   uint32_t refOf(uint32_t o, uint32_t elem) const { return c.refN.at(Ref{o, elem}); }
   int varOf(Ref r) const {
@@ -276,20 +276,26 @@ struct FlowBody {
   }
   V loadReg(uint32_t r) {
     reads.regs.insert(r);
+    if (checked) return V{loadCell(cur[r], regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB[r], regs[r].w))};
     return V{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
   }
   V external(uint32_t o, uint32_t elem) {
     const uint32_t w = k.objects[o].width;
     const uint32_t u = uniforms.of(k.objRt[o].slot + elem, o, w, body ? body->where : InNet);
-    for (uint32_t n = 0; n < wordsOf(w); ++n) out.reads.insert(u + n), reads.inputs.insert(u + n);
-    LLVMValueRef i = x.ci64(u), p = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
-    if (w > 64) {
-      LLVMValueRef v = load(ty(w), p);
-      LLVMSetAlignment(v, 8);
-      return V{v, nullptr, w};
+    for (uint32_t n = 0; n < wordsOf(w); ++n) {
+      out.reads.insert(u + n), reads.inputs.insert(u + n);
+      if (!inView) uniforms.hard.insert(u + n);
     }
-    LLVMValueRef v = load(x.i64, p);
-    return V{w > 32 ? v : LLVMBuildTrunc(B(), v, ty(w), ""), nullptr, w};
+    LLVMValueRef i = x.ci64(u), p = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
+    LLVMValueRef v = load(w > 64 ? ty(w) : x.i64, p), b = nullptr;
+    if (w > 64) LLVMSetAlignment(v, 8);
+    for (uint32_t n = 0; n < wordsOf(w) && (slow || checked); ++n) {   // the unknown bits lie the other way round
+      LLVMValueRef j = x.ci64(~uint64_t(u + n)), one = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, uni, &j, 1, ""));
+      if (w <= 64) b = one;
+      else one = fit(one, 64, w), b = n ? Or(b, up(one, 64 * n)) : one;
+    }
+    if (w <= 32) v = LLVMBuildTrunc(B(), v, ty(w), ""), b = b ? LLVMBuildTrunc(B(), b, ty(w), "") : b;
+    return checked ? V{v, nullptr, w, nonzero(b)} : V{v, b, w};
   }
   V netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
@@ -316,9 +322,9 @@ struct FlowBody {
     if (evaluated.count(u)) return;
     if (auto it = wires.find(u); it != wires.end()) {   // somebody else has
       reads.wires.insert(u);
-      const ContAssign& a = k.assigns[k.plan.units[u].id];
-      for (size_t i = 0; i < a.drivers.size(); ++i) {
-        const Driver& r = k.drivers[a.drivers[i]];
+      const std::vector<Driver> all = d.drivenBy(u);
+      for (size_t i = 0; i < all.size(); ++i) {
+        const Driver& r = all[i];
         nets[Ref{k.rep(r.obj), r.elem}].push_back(Seg{static_cast<uint32_t>(r.lo), V{loadCell(bytePtr(st, it->second[i]), r.width), slow ? loadCell(bytePtr(st, it->second[i] + wirePlanes), r.width) : nullptr, r.width}});
       }
       evaluated.insert(u);
@@ -331,8 +337,11 @@ struct FlowBody {
     const Plan::Unit& un = k.plan.units[u];
     if (un.proc) {
       const Code& code = d.codeOf(un.id);
-      prepare(code);
+      const uint32_t outside = std::exchange(running, bodyOf.at(u));
+      evaluateAt(0);
+      keeps = d.holds(u) ? &kept.at(u) : nullptr;
       run(code, nullptr);
+      running = outside;
       for (uint32_t i = 0; i < mine.vars.size(); ++i) nets[mine.vars[i].ref].push_back(Seg{0, readVar(i)});
     } else {
       const ContAssign& a = k.assigns[un.id];
@@ -369,6 +378,10 @@ struct FlowBody {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return list(e.b);
+        if (d.varies(o, e.b)) {
+          for (uint32_t i = 0; i < k.objects[o].count; ++i) net(o, i, 0, e.width);
+          return list(e.b);
+        }
         d.element(o, e.b, elem);
         if (elem < k.objects[o].count) net(o, elem, 0, e.width);
         return;
@@ -412,27 +425,137 @@ struct FlowBody {
       default: break;
     }
   }
-  void need(uint32_t u, uint32_t site) {
-    if (wires.count(u)) return;
-    auto [it, isNew] = siteOf.try_emplace(u, site);
-    if (!isNew && (it->second == site || it->second == kShared)) return;
-    if (!isNew) it->second = kShared;
-    const Plan::Unit& un = k.plan.units[u];
-    if (!un.proc) {
-      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { need(v, it->second); });
-      return;
-    }
-    it->second = kShared;   // a body: before the statement
-    if (isNew) needBody(d.codeOf(un.id));
+  // Where in the bodies of the function being made each unit is evaluated: before a statement that
+  // every way to those who read it passes.
+  struct Place {
+    uint32_t text = 0, pc = 0;   // of `texts`; pc 0: before all of it
+    auto operator<=>(const Place&) const = default;
+  };
+  struct Text {
+    const Code* code = nullptr;   // null: the function itself
+    uint32_t unit = kNone32;      // it is this unit's body
+    std::vector<uint32_t> above;  // per statement: the nearest one that every way to it passes
+  };
+  struct Reader {
+    Place place;
+    uint32_t unit = kNone32;      // its expression; else a statement at `place`
+  };
+  std::vector<Text> texts;
+  std::map<uint32_t, uint32_t> bodyOf;               // unit -> its text
+  std::map<uint32_t, uint32_t> processText;          // process -> its text
+  std::map<uint32_t, std::vector<Reader>> readersOf; // unit -> who reads it
+  std::map<uint32_t, Place> placeOf;
+  std::map<Place, std::vector<uint32_t>> unitsAt;
+  std::vector<uint32_t> inputsFirst;                 // the units, each after what it reads
+  uint32_t running = 0;                              // the text whose statements are being made
+  void forgetNeeds() {
+    texts.assign(1, Text{}), bodyOf.clear(), processText.clear(), readersOf.clear(), placeOf.clear(), unitsAt.clear(), inputsFirst.clear();
+    running = 0;
   }
-  void needBody(const Code& code) {
-    const uint32_t base = numSites;   // of its statements' numbers
-    numSites += static_cast<uint32_t>(code.ins.size());
-    std::set<uint32_t> own = assigned(code);
+  void needUnit(uint32_t u, Reader by) {
+    auto [it, isNew] = readersOf.try_emplace(u);
+    it->second.push_back(by);
+    if (!isNew) return;
+    const Plan::Unit& un = k.plan.units[u];
+    if (wires.count(u)) {
+    } else if (!un.proc) {
+      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { needUnit(v, Reader{{}, u}); });
+    } else {
+      bodyOf[u] = needText(d.codeOf(un.id), u);
+    }
+    inputsFirst.push_back(u);
+  }
+  uint32_t needText(const Code& code, uint32_t unit1) {
+    const uint32_t number = static_cast<uint32_t>(texts.size());
+    texts.push_back(Text{&code, unit1, {}});
+    const std::set<uint32_t> own = assigned(code);
     for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
       demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t) {
-        if (!own.count(o)) need(u, base + pc);
+        if (!own.count(o)) needUnit(u, Reader{{number, pc}, kNone32});
       });
+    return number;
+  }
+  void needProcess(uint32_t pi) { processText[pi] = needText(d.codeOf(pi), kNone32); }
+  void needHere(uint32_t u) { needUnit(u, Reader{{0, 0}, kNone32}); }
+  // The nearest statement that every way to pc `a` and to pc `b` passes.
+  uint32_t meet(Text& t, uint32_t a, uint32_t b) {
+    if (t.above.empty()) {
+      const size_t n = t.code->ins.size();
+      t.above.assign(n, kNone32);
+      t.above[1] = 0;
+      auto from = [&](uint32_t pc, uint32_t to) {
+        if (to >= n) return;
+        if (t.above[to] == kNone32) {
+          t.above[to] = pc;
+          return;
+        }
+        uint32_t x1 = t.above[to], y1 = pc;   // (jumps go forward: what is above has a smaller number)
+        while (x1 != y1) x1 > y1 ? x1 = t.above[x1] : y1 = t.above[y1];
+        t.above[to] = x1;
+      };
+      for (uint32_t pc = 1; pc + 1 < n; ++pc) {
+        if (t.above[pc] == kNone32) continue;
+        const Instr& in = t.code->ins[pc];
+        if (in.op == SOp::Jump) {
+          from(pc, in.a);
+        } else if (in.op == SOp::Case) {
+          const std::vector<uint32_t>& items = t.code->caseTables[in.b];
+          for (uint32_t i = 0; i < items[0]; i += 2) from(pc, items[2 + i]);
+          from(pc, in.c);
+        } else {
+          from(pc, pc + 1);
+          if (in.op == SOp::JumpIfNot) from(pc, in.a);
+        }
+      }
+    }
+    if (t.above[a] == kNone32) return b;   // never reached
+    if (t.above[b] == kNone32) return a;
+    while (a != b) a > b ? a = t.above[a] : b = t.above[b];
+    return a;
+  }
+  Place meet(Place p, Place q) {
+    while (p.text != q.text) {   // out of the body that is made later, to where its unit stands
+      Place& in = p.text > q.text ? p : q;
+      const uint32_t u = texts[in.text].unit;
+      if (u == kNone32) {   // two processes: before the first
+        return Place{std::min(p.text, q.text) ? std::min(outermost(p).text, outermost(q).text) : 0, 0};
+      }
+      in = placeOf.at(u);
+    }
+    return p.pc == q.pc || !p.pc || !q.pc ? Place{p.text, std::min(p.pc, q.pc)} : Place{p.text, meet(texts[p.text], p.pc, q.pc)};
+  }
+  Place outermost(Place p) const {
+    while (texts[p.text].unit != kNone32) p = placeOf.at(texts[p.text].unit);
+    return p;
+  }
+  Place whereRead(const std::vector<Reader>& rs) {
+    Place at1;
+    bool some = false;
+    for (const Reader& r : rs) {
+      const Place p = r.unit == kNone32 ? r.place : placeOf.at(r.unit);
+      at1 = some ? meet(at1, p) : p, some = true;
+    }
+    return at1;
+  }
+  void settleNeeds() {
+    for (size_t i = inputsFirst.size(); i-- > 0;) {
+      const uint32_t u = inputsFirst[i];
+      for (const Reader& r : readersOf[u])
+        if (r.unit != kNone32 && !placeOf.count(r.unit)) throw Refuse{"a loop of combinational logic"};
+      for (const Reader& r : readersOf[u])
+        if (r.unit == kNone32 && texts[r.place.text].unit != kNone32 && !placeOf.count(texts[r.place.text].unit)) throw Refuse{"a loop of combinational logic"};
+      placeOf[u] = whereRead(readersOf[u]);
+    }
+    for (uint32_t u : inputsFirst) unitsAt[placeOf[u]].push_back(u);
+  }
+  // needHere: what several of these read stands before all of them, not where the first one comes to it.
+  void evaluateHere() {
+    if (auto it = unitsAt.find(Place{0, 0}); it != unitsAt.end())
+      for (uint32_t u : it->second) unit(u);
+  }
+  void evaluateAt(uint32_t pc) {   // of the running text
+    if (auto it = unitsAt.find(Place{running, pc}); it != unitsAt.end())
+      for (uint32_t u : it->second) unit(u);
   }
   std::set<uint32_t> assigned(const Code& code) const {   // with =
     std::set<uint32_t> own;
@@ -440,21 +563,6 @@ struct FlowBody {
       if (in.op == SOp::Assign) d.leaves(in.a, [&](const LVal& l) { own.insert(k.rep(l.obj)); });
     return own;
   }
-  // The logic several statements of a body, or others, read: before it.
-  void prepare(const Code& code) {
-    const std::set<uint32_t> own = assigned(code);
-    for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
-      demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t) {
-        if (!own.count(o)) prepareUnit(u);
-      });
-  }
-  void prepareUnit(uint32_t u) {
-    if (evaluated.count(u)) return;
-    const Plan::Unit& un = k.plan.units[u];
-    if (wires.count(u) || siteOf.at(u) == kShared) return unit(u);
-    if (!un.proc) demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { prepareUnit(v); });
-  }
-
   // ---- expressions ----
   // Index expression e as a distance from the end the count starts at, 64 bits: a word (`words`)
   // from the left bound, a bit from the right one. `good`: every bit known and the element there
@@ -511,6 +619,28 @@ struct FlowBody {
     else v.u = nonzero(unk);
     return full(good) ? v : select(good, v, unknown(m.w));
   }
+  V oneOf(uint32_t o, uint32_t list) {   // Design::varies
+    const uint32_t n = k.objects[o].count, w = k.objects[o].width;
+    LLVMValueRef good, at = word(o, list, good);
+    std::vector<V> all;
+    for (uint32_t i = 0; i < n; ++i) all.push_back(readRef(o, i, 0, w));
+    V r = all[0];
+    if (n <= 8) {
+      for (uint32_t i = 1; i < n; ++i) r = select(cmp(LLVMIntEQ, at, x.ci64(i)), all[i], r);
+    } else {   // through memory
+      auto pick = [&](auto&& plane, LLVMTypeRef t, LLVMValueRef none) -> LLVMValueRef {
+        if (std::none_of(all.begin(), all.end(), [&](const V& v) { return plane(v) != nullptr; })) return nullptr;
+        LLVMValueRef p = cell(LLVMArrayType2(t, n), nullptr);
+        auto place = [&](LLVMValueRef i) { return LLVMBuildInBoundsGEP2(B(), t, p, &i, 1, ""); };
+        for (uint32_t i = 0; i < n; ++i) store(plane(all[i]) ? plane(all[i]) : none, place(x.ci64(i)));
+        return load(t, place(at));
+      };
+      r.a = pick([](const V& v) { return v.a; }, ty(w), nullptr);
+      r.b = pick([](const V& v) { return v.b; }, ty(w), num(w, 0));
+      r.u = pick([](const V& v) { return v.u; }, x.i1, num(1, 0));
+    }
+    return full(good) ? r : select(good, r, unknown(w));
+  }
   LLVMValueRef shift(LLVMValueRef v, LLVMValueRef by, uint32_t wBy, uint32_t t, bool left, bool arithmetic) {   // v: t bits; more than it has: 0, or the sign
     LLVMTypeRef vt = LLVMTypeOf(v);
     if (LLVMTypeOf(by) == x.i1) by = LLVMBuildZExt(B(), by, x.i32, "");
@@ -548,6 +678,7 @@ struct FlowBody {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return readWord(o, e.b);
+        if (d.varies(o, e.b)) return oneOf(o, e.b);
         d.element(o, e.b, elem);
         return elem >= k.objects[o].count ? unknown(w) : readRef(o, elem, 0, w);
       case EOp::PartSel: {
@@ -837,12 +968,13 @@ struct FlowBody {
       Site s;
       if (siteCells) {
         s = siteCells(mi, bits);
-      } else {
+      }
+      if (!s.on) {
         LLVMTypeRef t = intTy(8 * cellBytes(m.w));
         s = Site{mi, cell(x.i8, LLVMConstNull(x.i8)), cell(x.i64, LLVMGetPoison(x.i64)), cell(t, LLVMGetPoison(t)), slow ? cell(t, LLVMGetPoison(t)) : nullptr, bits ? cell(t, LLVMGetPoison(t)) : nullptr};
       }
       storeCell(on, s.on, 1), store(at, s.at), storeCell(value.a, s.a, m.w);
-      if (bits) storeCell(bits, s.bits, m.w);
+      if (s.bits) storeCell(bits ? bits : onesOf(m.w), s.bits, m.w);
       if (slow) storeCell(value.b ? value.b : num(m.w, 0), s.b, m.w);
       else if (value.u) giveUp(And(on, value.u));
       sites.push_back(s);
@@ -876,7 +1008,10 @@ struct FlowBody {
     store(b ? b : num(slow ? var.w : 1, 0), var.b);
     body->now[static_cast<size_t>(i)] = b ? Some : All;
   }
+  std::function<void(Place)> onPlace;             // told of each statement before it is made
+  std::function<void(uint32_t r, V v)> onWrite;   // told before
   void writeReg(uint32_t r, V v) {
+    if (onWrite) onWrite(r, v);
     wrote[r] = 1;
     storeCell(v.a, next[r], v.w);
     if (slow) {
@@ -907,6 +1042,7 @@ struct FlowBody {
   void run(const Code& code, LLVMValueRef enable) {
     const size_t n = code.ins.size();
     Body& me = *body;
+    const std::vector<uint32_t>* keep = std::exchange(keeps, nullptr);
     std::set<Ref> own;
     for (const Instr& in : code.ins)
       if (in.op == SOp::Assign)
@@ -921,6 +1057,10 @@ struct FlowBody {
       if (d.cls[r.obj] == Class::State) {
         const V now = loadReg(regOf[refOf(r.obj, r.elem)]);
         store(now.a, v.a), store(slow ? now.b : num(1, 0), v.b);
+        me.now.push_back(slow ? Some : All);
+      } else if (keep) {   // (in the order of Design::drivenBy)
+        LLVMValueRef p = bytePtr(st, (*keep)[me.vars.size()]);
+        store(loadCell(p, w), v.a), store(slow ? loadCell(bytePtr(st, (*keep)[me.vars.size()] + wirePlanes), w) : num(1, 0), v.b);
         me.now.push_back(slow ? Some : All);
       } else {
         store(onesOf(w), v.a), store(onesOf(slow ? w : 1), v.b);
@@ -945,22 +1085,24 @@ struct FlowBody {
       LLVMBuildCondBr(B(), enable, in, arrive(static_cast<uint32_t>(n - 1)));
       to(in);
     }
-    bool running = true;
+    bool open1 = true;
     for (uint32_t pc = 1; pc + 1 < n; ++pc) {
       if (blocks[pc]) {
-        if (running) LLVMBuildBr(B(), arrive(pc));
+        if (open1) LLVMBuildBr(B(), arrive(pc));
         to(blocks[pc]);
         me.now = at[pc];
-        running = true;
+        open1 = true;
       }
-      if (!running) continue;
+      if (!open1) continue;
+      if (onPlace) onPlace(Place{running, pc});
+      evaluateAt(pc);
       const Instr& in = code.ins[pc];
       switch (in.op) {
         case SOp::Assign: write(in.a, ex(in.b), false); break;
         case SOp::AssignNB: write(in.a, ex(in.b), true); break;
         case SOp::Jump:
           LLVMBuildBr(B(), arrive(in.a));
-          running = false;
+          open1 = false;
           break;
         case SOp::JumpIfNot: {
           LLVMValueRef one, z;
@@ -972,19 +1114,75 @@ struct FlowBody {
         }
         case SOp::Case:
           choose(code, in, arrive);
-          running = false;
+          open1 = false;
           break;
         default: break;
       }
     }
-    if (running) LLVMBuildBr(B(), arrive(static_cast<uint32_t>(n - 1)));
+    if (open1) LLVMBuildBr(B(), arrive(static_cast<uint32_t>(n - 1)));
     to(last);
     if (!at[n - 1].empty()) me.now = at[n - 1];
   }
+  // A `case` that is a table: a constant for every value of the selector, all into one variable.
+  std::map<std::string, LLVMValueRef> tables;
+  template <class Arrive>
+  bool lookUp(const Code& code, const Instr& in, Arrive&& arrive) {
+    const std::vector<uint32_t>& t = code.caseTables[in.b];
+    const uint32_t sel = dig::selector(k, in.a);
+    uint32_t end = kNone32, lval = kNone32;
+    auto constant = [&](uint32_t pc, uint64_t& v) {   // what the arm at pc assigns
+      if (pc + 1 >= code.ins.size() || code.ins[pc].op != SOp::Assign || !Design::value(k, code.ins[pc].b, v)) return false;
+      const LVal& l = k.lvals[code.ins[pc].a];
+      if (l.op != LOp::Whole || l.index != kNone32 || l.width > 64 || l.width != k.objects[k.rep(l.obj)].width) return false;
+      if (lval == kNone32) lval = code.ins[pc].a;
+      if (k.rep(k.lvals[lval].obj) != k.rep(l.obj)) return false;
+      v &= ones(l.width);
+      const uint32_t to1 = code.ins[pc + 1].op == SOp::Jump ? code.ins[pc + 1].a : pc + 1;
+      return std::exchange(end, to1) == kNone32 || end == to1;
+    };
+    std::vector<uint64_t> rows(size_t(1) << k.exprs[sel].width, 0);
+    std::vector<uint8_t> named(rows.size(), 0);
+    size_t n = 0;
+    for (uint32_t i = 0; i < t[0]; i += 2) {
+      uint64_t at, v;
+      const uint32_t was = end;
+      if (!Design::value(k, t[1 + i], at)) return false;
+      if (at >= rows.size()) continue;
+      if (!constant(t[2 + i], v) || (was != kNone32 && was != end)) return false;
+      if (!std::exchange(named[at], 1)) rows[at] = v, ++n;
+    }
+    if (varOf(Ref{k.rep(k.lvals[lval].obj), 0}) < 0) return false;
+    uint64_t other = 0;
+    const bool rest = in.c != end;
+    if (rest) {
+      const uint32_t was = end;
+      if (!constant(in.c, other) || was != end) return false;
+      for (size_t i = 0; i < rows.size(); ++i)
+        if (!named[i]) rows[i] = other;
+    } else if (n != rows.size()) {
+      return false;
+    }
+    const uint32_t w = k.lvals[lval].width, bytes = cellBytes(w);
+    LLVMValueRef& all = tables[std::string(reinterpret_cast<const char*>(rows.data()), rows.size() * 8) + static_cast<char>(bytes)];
+    LLVMTypeRef ty1 = intTy(8 * bytes);
+    if (!all) {
+      std::vector<LLVMValueRef> es;
+      for (uint64_t v : rows) es.push_back(LLVMConstInt(ty1, v, 0));
+      all = x.privateConstant(LLVMConstArray2(ty1, es.data(), es.size()), "vd_case");
+    }
+    const V s = decided(ex(sel));
+    LLVMValueRef at = LLVMBuildZExt(B(), s.a, x.i64, "");
+    V v{loadCell(LLVMBuildInBoundsGEP2(B(), ty1, all, &at, 1, ""), w), nullptr, w};
+    if (s.b) v = select(nonzero(s.b), rest ? lit(other, w) : readVar(static_cast<uint32_t>(varOf(Ref{k.rep(k.lvals[lval].obj), 0}))), v);
+    write(lval, v, false);
+    LLVMBuildBr(B(), arrive(end));
+    return true;
+  }
   template <class Arrive>
   void choose(const Code& code, const Instr& in, Arrive&& arrive) {
-    V s = decided(ex(in.a));
     const std::vector<uint32_t>& t = code.caseTables[in.b];
+    if (const uint32_t w = k.exprs[dig::selector(k, in.a)].width; !in.flags && w >= 3 && w <= 12 && t[0] >= 16 && lookUp(code, in, arrive)) return;
+    V s = decided(ex(in.a));
     bool plain = !s.b && s.w <= 64 && s.w > 1;
     std::vector<std::pair<uint64_t, uint32_t>> items;
     std::set<uint64_t> seen;
@@ -1025,8 +1223,10 @@ struct FlowBody {
           eachReg(in.a, [&](uint32_t r) {
             if (late[r] && !old[r].a) old[r] = loadReg(r);
           });
-    prepare(code);
+    running = processText.at(pi);
+    evaluateAt(0);
     run(code, enable);
+    running = 0;
     for (uint32_t i = 0; i < mine.vars.size(); ++i) {
       const Ref& r = mine.vars[i].ref;
       if (d.cls[r.obj] == Class::State) writeReg(regOf[refOf(r.obj, r.elem)], readVar(i));

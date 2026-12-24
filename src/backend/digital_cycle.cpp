@@ -345,6 +345,7 @@ struct Emitter {
     Scope saved = scope;
     scope = Scope{InNet, nullptr};
     const Plan::Unit& un = k.plan.units[u];
+    if (d.holds(u)) throw Refuse{"logic that may keep its value"};
     if (un.proc) {
       Env env;
       scope.env = &env;
@@ -470,7 +471,8 @@ struct Emitter {
     return LLVMBuildGEP2(B(), x.i8, p, &i, 1, "");
   }
   LLVMValueRef gather(const Field& f, LLVMValueRef at) {
-    LLVMValueRef p = wordPtr(f, at);
+    LLVMValueRef p = rowPtr(f, at);
+    if (!p) p = wordPtr(f, at);
     if (f.bytes * 8 != T) {   // a view's elements are wider
       LLVMTypeRef have = LLVMIntTypeInContext(x.c, f.bytes * 8), all1 = W > 1 ? LLVMVectorType(have, W) : have;
       std::swap(elemTy, have), std::swap(laneTy, all1);
@@ -481,11 +483,31 @@ struct Emitter {
     }
     return gather(f, p, true);
   }
+  // The same word in every lane, known here (a loop that has been written out): they lie side by side.
+  LLVMValueRef rowPtr(const Field& f, LLVMValueRef at) {
+    if (W == 1 || !LLVMIsConstant(at)) return nullptr;
+    LLVMValueRef first = LLVMGetAggregateElement(at, 0);
+    if (!first || !LLVMIsAConstantInt(first)) return nullptr;
+    for (unsigned l = 1; l < W; ++l)
+      if (LLVMGetAggregateElement(at, l) != first) return nullptr;
+    return bytePtr(tile, f.offset + uint64_t(LLVMConstIntGetZExtValue(first)) * W * f.bytes);
+  }
   LLVMValueRef gather(const Field&, LLVMValueRef p, bool) {
     if (W == 1) return LLVMBuildLoad2(B(), elemTy, p, "");
+    if (LLVMGetTypeKind(LLVMTypeOf(p)) == LLVMPointerTypeKind) {
+      LLVMValueRef v = LLVMBuildLoad2(B(), laneTy, p, "");
+      LLVMSetAlignment(v, T / 8);
+      return v;
+    }
     return maskedGather(x, B(), laneTy, p, T / 8, LLVMConstAllOnes(boolTy), LLVMConstNull(laneTy));
   }
   void scatter(const Field& f, LLVMValueRef at, LLVMValueRef v, LLVMValueRef mask) {
+    if (LLVMValueRef row = rowPtr(f, at)) {
+      const bool every = full(mask);
+      LLVMValueRef was = every ? nullptr : gather(f, row, true);
+      LLVMSetAlignment(LLVMBuildStore(B(), every ? v : LLVMBuildSelect(B(), toBool(mask), v, was, ""), row), T / 8);
+      return;
+    }
     LLVMValueRef p = wordPtr(f, at);
     if (W == 1) {
       LLVMValueRef fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(B()));
@@ -545,6 +567,16 @@ struct Emitter {
       case EOp::ReadElem:
         o = k.rep(e.a);
         if (d.memory[o]) return resized(readWord(o, e.b), need);
+        if (d.varies(o, e.b)) {
+          LLVMValueRef good, at = word(o, e.b, good);
+          V v = readRef(o, 0, 0, need);
+          for (uint32_t i = 1; i < k.objects[o].count; ++i) {
+            const V one = readRef(o, i, 0, need);
+            note(static_cast<uint32_t>(std::bit_width(i)) + 1);
+            v = select(cmp(LLVMIntEQ, at, lane(i)), one, v);
+          }
+          return full(good) ? v : select(good, v, unknown(need));
+        }
         d.element(o, e.b, elem);
         if (elem >= k.objects[o].count) return unknown(need);
         return readRef(o, elem, 0, need);
@@ -909,7 +941,10 @@ struct Emitter {
       if (l.b) base.left += int64_t(w) - 1, base.right += int64_t(w) - 1;
     }
     LLVMValueRef off = offset(l.a, base, w, x1.range.left >= x1.range.right, valid, false);
-    if (w > 1 && !full(valid) && nba) nba->partial = Or(nba->partial, And(mask, Not(valid)));   // x, outside, or partly outside: the four-state code decides
+    if (w > 1 && !full(valid)) {   // x, outside, or partly outside: the four-state code decides
+      LLVMValueRef& where = nba ? nba->partial : forced;
+      where = Or(where, And(mask, Not(valid)));
+    }
     if (!full(valid)) off = selPlane(valid, off, lane(0), T);
     if (full1 == 1) return select(And(mask, valid), v, old);
     note(full1);
@@ -1623,12 +1658,13 @@ struct Emitter {
     ext[0].assign(nr, V{}), ext[1].assign(nr, V{});
     for (uint32_t r = 0; r < nr; ++r) {
       const Ref& ref = c.refs[r];
-      if (d.cls[ref.obj] != Class::Ext || !uniform(r)) continue;
+      if (d.cls[ref.obj] != Class::Ext || !uniform(r) || (from == 0 && r >= c.ownRefs)) continue;
       const uint32_t w = k.objects[ref.obj].width;
       note(w);
       for (int net = from; net < 2; ++net) {
         const uint32_t u = uniforms.of(k.objRt[ref.obj].slot + ref.elem, ref.obj, w, net);
         reads.insert(u);
+        if (from == 0) uniforms.hard.insert(u);
         LLVMValueRef i = x.ci64(u), v = LLVMBuildLoad2(B(), x.i64, LLVMBuildGEP2(B(), x.i64, uni, &i, 1, ""), "");
         if (w == 1) {
           LLVMValueRef bit = LLVMBuildTrunc(B(), v, x.i1, "");
@@ -1876,6 +1912,33 @@ struct Emitter {
 // The nets that somebody other than the kernels reads (Kernel::touch), as far as one lane has all
 // they come from: Shape::outs. Of the others, what their logic reads. The lanes of a kind get
 // the same ones, or none.
+// Logic that may keep its value is no function of the state: with registers that may be unknown (a flow's)
+// one of the flows has to evaluate it in every cycle, if a thread can come to read it.
+bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flows) {
+  const Kernel& k = d.k;
+  std::set<uint32_t> kept, seen;
+  bool some = false;
+  for (const auto& f : flows) {
+    some = some || f;
+    if (f) kept.insert(f->kept.begin(), f->kept.end());
+  }
+  std::vector<uint32_t> todo;
+  auto read = [&](uint32_t o) {
+    if (seen.insert(k.rep(o)).second) todo.push_back(k.rep(o));
+  };
+  for (uint32_t o = 0; some && o < k.objects.size(); ++o)
+    if (k.plan.threadReads[o]) read(o);
+  while (!todo.empty()) {
+    const uint32_t o = todo.back();
+    todo.pop_back();
+    for (uint32_t u : d.drivers[o]) {
+      if (d.holds(u) && !kept.count(u)) return true;
+      d.eachInput(u, read);
+    }
+  }
+  return false;
+}
+
 void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   const Kernel& k = d.k;
   std::map<uint32_t, Shape*> holder;   // variable -> its lane
@@ -1919,7 +1982,12 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
     for (const Ref& x : cone.refs) {
       if (!good) break;
       if (d.cls[x.obj] == Class::Net) continue;
-      auto it = lane->refN.find(x);   // nothing the cycle does not load
+      if (d.cls[x.obj] == Class::Ext) {   // an input: the same one for every lane
+        good = k.objects[x.obj].width <= 64 && k.objects[x.obj].kind != elab::ObjKind::Real && !k.objects[x.obj].isAuto && k.objRt[x.obj].slot != kNone32 && x.elem != kNone32;
+        cone.u32(0xFFFF0020u), cone.u32(x.obj), cone.u32(x.elem);
+        continue;
+      }
+      auto it = lane->refN.find(x);   // no variable the cycle does not load
       good = it != lane->refN.end();
       if (good) cone.u32(it->second);
     }
@@ -1958,6 +2026,7 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
     const size_t refs = lanes[0]->refs.size(), consts = lanes[0]->consts.size();
     for (size_t l = 0; l < lanes.size(); ++l) {
       Shape& s = *lanes[l];
+      s.ownRefs = static_cast<uint32_t>(s.refs.size());
       for (const Ref& r : cells[l]) {
         s.netOf(r.obj, r.elem, 0, k.objects[r.obj].width);
         s.outs.push_back(s.refN.at(r));
@@ -1976,6 +2045,102 @@ LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name)
   std::vector<LLVMValueRef> e;
   for (uint32_t i : v) e.push_back(x.ci32(i));
   return x.privateConstant(LLVMConstArray2(x.i32, e.data(), e.size()), name);
+}
+
+// What the kernels run of a design they never let go of: each a `flow` (which takes x and z), nobody else writes what they
+// hold, and no two clocks wake them. Outside them it runs until the design has settled for the first time: the
+// interpreter does, and it gets no machine code. All other code keeps its own, and so does the logic of nets no view gives.
+void idle(const Design& d, const std::map<uint32_t, uint32_t>& captured, const std::deque<std::vector<Shape*>>& kinds, CycleTables& out) {
+  const Kernel& k = d.k;
+  std::vector<uint8_t> mine(k.codes.size(), 0), swept(k.assigns.size(), 0);
+  for (const auto& [pi, g] : d.procs) mine[k.processes[pi].first] = 1;
+  for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size(); ++u) {
+    const Plan::Unit& un = k.plan.units[u];
+    if (un.id != kNone32) (un.proc ? mine[k.processes[un.id].first] : swept[un.id]) = 1;
+  }
+  // Who else writes. (An `initial` that never waits has done so before the first clock.)
+  bool alone = !k.vpiOn;
+  auto written = [&](uint32_t lval) {
+    d.leaves(lval, [&](const LVal& l) { alone = alone && (l.obj == kNone32 || !captured.count(k.rep(l.obj))); });
+  };
+  for (uint32_t c = 0; c < k.codes.size() && alone; ++c) {
+    if (mine[c]) continue;
+    const std::vector<Instr>& ins = k.codes[c].ins;
+    if (std::ranges::any_of(ins, [](const Instr& in) { return in.op == SOp::Force || in.op == SOp::ProcAssign || in.op == SOp::Deassign || in.op == SOp::Release; })) alone = false;
+    const bool waits = std::ranges::any_of(ins, [](const Instr& in) {
+      return in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask || in.op == SOp::Fork || (in.op == SOp::AssignNB && in.c != kNone32);
+    });
+    const bool thread = std::ranges::any_of(k.processes, [&](const auto& p) { return p.first == c; });
+    if (thread && !waits) continue;
+    for (const Instr& in : ins) {
+      if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) written(in.a);
+      if (in.op == SOp::CallTask)
+        for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i) written(k.extra[at + 2 + 2 * i]);
+      if (in.op == SOp::SysTask) {
+        std::vector<uint32_t> objs;
+        for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+        const bool prints = !(in.a & kUserSys) && in.a <= static_cast<uint32_t>(Sys::Strobeh);
+        for (uint32_t o : objs) alone = alone && (prints || !captured.count(k.rep(o)));
+      }
+    }
+  }
+  // Two clocks at one time, and a write between: the second group would find other inputs than the first.
+  std::set<uint32_t> clocks, groups;
+  for (uint32_t o = 0; o < k.objects.size(); ++o)
+    for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+      if (s->target < k.plan.groups.size() && d.cls[o] == Class::Ext) clocks.insert(o), groups.insert(s->target);
+  alone = alone && (clocks.size() < 2 || groups.size() < 2);
+  for (const CycleComponent& c : out.comps) alone = alone && c.clockInputs.empty();
+  // Logic that no change ever runs (nothing it reads is ever written) keeps the design out.
+  for (uint32_t u = k.plan.queuedUnits; u < k.plan.units.size() && alone; ++u) {
+    const Plan::Unit& un = k.plan.units[u];
+    if (un.id == kNone32 || !un.proc) continue;
+    std::set<uint32_t> seen;
+    bool moves = false;
+    auto from = [&](uint32_t o, auto&& self) -> void {
+      if (moves || !seen.insert(o).second) return;
+      if (captured.count(o)) {
+        moves = !d.rom[o];
+        return;
+      }
+      for (uint32_t v : d.drivers[o]) {
+        const Plan::Unit& un1 = k.plan.units[v];
+        if (un1.proc) {
+          for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un1.id].first].ins[0].a].deps)
+            for (uint32_t r : ds) self(k.rep(r), self);
+        } else {
+          eachRead(k, k.assigns[un1.id].expr, [&](uint32_t r, uint32_t) { self(k.rep(r), self); }, [](const Expr&) {});
+        }
+      }
+    };
+    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+      for (uint32_t r : ds) from(k.rep(r), from);
+    alone = moves;
+  }
+  if (!alone) return;
+  // The nets that threads read and no view gives: somebody works them out from the registers (src/dig/ondemand.cpp).
+  std::set<uint32_t> viewed, seen;
+  for (const std::vector<Shape*>& lanes : kinds)
+    for (const Shape* s : lanes)
+      for (uint32_t r : s->outs) viewed.insert(s->refs[r].obj);
+  auto keep = [&](uint32_t o, auto&& self) -> void {
+    if (captured.count(o) || !seen.insert(o).second) return;
+    for (uint32_t v : d.drivers[o]) {
+      const Plan::Unit& un = k.plan.units[v];
+      if (un.proc) {
+        mine[k.processes[un.id].first] = 0;
+        for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+          for (uint32_t r : ds) self(k.rep(r), self);
+      } else {
+        swept[un.id] = 0;
+        eachRead(k, k.assigns[un.id].expr, [&](uint32_t r, uint32_t) { self(k.rep(r), self); }, [](const Expr&) {});
+      }
+    }
+  };
+  for (uint32_t o = 0; o < k.objects.size(); ++o)
+    if (k.plan.threadReads[o] && d.cls[o] == Class::Net && !viewed.count(o)) keep(o, keep);
+  out.idleCode = std::move(mine), out.idleAssign = std::move(swept);
+  out.note += " idle";
 }
 
 }  // namespace
@@ -2001,7 +2166,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   auto forgetFlows = [&] {
     for (auto& f : flows) {
       if (!f) continue;
-      for (size_t i = f->made.size(); i-- > 0;) LLVMDeleteFunction(f->made[i]);
+      for (size_t i = f->made.size(); i-- > 0;) deleteFunction(f->made[i]);
     }
     flows.clear();
   };
@@ -2125,6 +2290,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
     }
   }
+  if (none.empty() && keptNowhere(*design, flows)) none = "a value that logic keeps, and only others read";
   if (x.opt.verify && none.empty()) {
     std::vector<const std::vector<Shape*>*> all;
     for (const std::vector<Shape*>& lanes : kinds) all.push_back(&lanes);
@@ -2232,7 +2398,8 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
                           flows[i] ? flows[i]->single : null, flows[i] && flows[i]->edges ? flows[i]->edges : null, flows[i] ? flows[i]->window : null};
       comps.push_back(LLVMConstStructInContext(x.c, v, 19, 0));
       const uint32_t tiles = (e.n + e.W - 1) / e.W;
-      out.comps.push_back(CycleComponent{run, e.mayStop ? check : nullptr, byView, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
+      out.comps.push_back(CycleComponent{run, e.mayStop ? check : nullptr, byView, nullptr, nullptr, nullptr, nullptr, false, {}, kinds[i][0]->groups, tiles, e.tileBytes, bytes});
+      if (const FlowKernel* f = flows[i].get()) out.comps.back().step = f->step, out.comps.back().tick = f->tick, out.comps.back().clockNets = f->clockNets, out.comps.back().wake = f->wake, out.comps.back().edges = f->edges, out.comps.back().clockInputs = f->clockInputs;
       for (size_t fi = 0; fi < e.fields.size(); ++fi) {
         const auto& f = e.fields[fi];
         if (f.kind == vd_field::ExtRun || f.kind == vd_field::ExtNet)
@@ -2294,8 +2461,9 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (fan) out.derived[o] |= 2;
     }
     std::vector<LLVMValueRef> us;
-    for (auto& u : uniforms.list) {
-      LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3]), x.ci32(u[4])};
+    for (uint32_t i = 0; i < uniforms.list.size(); ++i) {
+      const auto& u = uniforms.list[i];
+      LLVMValueRef v[] = {x.ci32(u[0]), x.ci32(u[1]), x.ci32(u[2]), x.ci32(u[3] && !uniforms.hard.count(i) ? 2 : u[3]), x.ci32(u[4])};
       us.push_back(LLVMConstStructInContext(x.c, v, 5, 0));
     }
     std::vector<uint32_t> cap;
@@ -2312,7 +2480,14 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
     out.members = u32Table(x, members, "vd_members");
     out.uniformList = uniforms.list;
     out.closed = !out.numLeads && members.size() / 2 == k.plan.members.size();
-    for (const auto& f : flows) out.closed = out.closed && !(f && f->outside);   // an input that changes can wake a group: `Express` does not look
+    out.nearly = !out.numLeads;
+    if (out.closed && std::ranges::all_of(flows, [](const auto& f) { return f != nullptr; })) idle(d, captured, kinds, out);
+    std::set<uint32_t> took;
+    for (size_t i = 0; i < members.size(); i += 2) took.insert(members[i]);
+    for (uint32_t g = 0; g < k.plan.groups.size(); ++g)
+      for (const Plan::Batch& b : k.plan.groups[g].batches)
+        for (uint32_t m = b.first; m < b.first + b.count; ++m)
+          if (!took.count(m)) out.others.emplace_back(m, g);
     if (out.numLeads) out.note += std::format(" {} registers lead to watched variables", out.numLeads);
   } catch (const Refuse& r) {   // the trial runs found nothing wrong: the design runs without kernels
     out = CycleTables();

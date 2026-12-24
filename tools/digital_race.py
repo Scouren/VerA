@@ -4,7 +4,7 @@
     tools/digital_race.py --vamsc build/vamsc --verilator PATH [--bench build/vamsc-bench] [--threads N]
                           [--dir DIR] [--target SECONDS] DESIGN...
 
-DESIGN: what tools/digital_rtl.py takes (rv32:1000, mix:1:250:1000, obs-rv32:1000, ...) or, with
+DESIGN: what tools/digital_rtl.py takes (rv32:1000, mix:1:250:1000, obs-rv32:1000, drv-, rnd-, dsp-, gate-, tb-rv32:1000, ...) or, with
 --bench, what `vamsc-bench --source` takes (dig-cpu:128:1000, dig-obs-cpu:1:1000). The last number is
 where checksums are compared first; the runs that are timed are as long as --target asks for,
 and compared too. The speed is the difference of a long and a short run (user + system seconds, the
@@ -30,25 +30,49 @@ DRIVER = """#include "Vbench.h"
 #include "verilated.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+// $random(seed), as IEEE 1364-2005 17.9.3 gives it
+__attribute__((optimize("fp-contract=off"))) static int32_t vrandom(int32_t& seed) {
+  if (seed == 0) seed = 259341593;
+  const uint32_t s = 69069u * static_cast<uint32_t>(seed) + 1u, bits = (s >> 9) | 0x3f800000u;
+  seed = static_cast<int32_t>(s);
+  float f;
+  std::memcpy(&f, &bits, 4);
+  double c = f;
+  c += c * 0.00000011920928955078125;
+  c = 4294967295.0 * (c - 1.0) - 2147483648.0;
+  c = (c + 2147483648.0) / 4294967295.0 * 4294967296.0 - 2147483648.0;
+  return static_cast<int32_t>(static_cast<int64_t>(c >= 0 ? c : c - 1));
+}
 int main(int, char** argv) {
   const long cycles = std::atol(argv[1]);
   VerilatedContext ctx;
   ctx.threads(%(threads)d);
   Vbench d{&ctx};
-  auto cycle = [&] { d.clk = 1; d.eval(); d.clk = 0; d.eval(); };
+  uint32_t sum = 0, en = 1;
+  int32_t seed = 1;
+  auto cycle = [&] { d.clk = en; d.eval(); d.clk = 0; d.eval(); };
+  auto next = [&] { d.sel = (((d.sel << 1) | (d.sel >> 31)) + 0x9e3779b9u) & ~2u; };
+  auto look = [&] { sum = ((sum << 1) | (sum >> 31)) ^ d.q; };
+  (void)seed; (void)next; (void)look;
   d.clk = 0; d.rst = 1; d.sel = 0; d.eval();
   for (int i = 0; i < 4; ++i) cycle();
   d.rst = 0;
-  uint32_t sum = 0;
-  for (long i = 0; i < cycles; ++i) {
-    cycle();
-    if (%(obs)d) sum = ((sum << 1) | (sum >> 31)) ^ d.q;
-  }
-  for (uint32_t k = 0; k < %(words)d; ++k) { d.sel = k; d.eval(); sum = ((sum << 1) | (sum >> 31)) ^ d.q; }
+  for (long i = 0; i < cycles; ++i) { %(loop)s }
+  for (uint32_t k = 0; k < %(words)d; ++k) { d.sel = k; d.eval(); look(); }
   std::printf("%%08x\\n", sum);
   d.final();
 }
 """
+LOOPS = {
+    "": "cycle();",
+    "obs": "cycle(); look();",
+    "drv": "next(); cycle(); look();",
+    "rnd": "d.sel = vrandom(seed) & ~2u; cycle(); look();",
+    "dsp": 'cycle(); look(); if (i % 1000 == 999) std::printf("sum %08x\\n", sum);',
+    "gate": "next(); en = (d.sel >> 3 | d.sel >> 7) & 1; cycle(); look();",
+    "tb": "d.clk = 1; d.eval(); next(); d.clk = 0; d.eval(); look();",
+}
 
 
 def run(cmd, env=None):
@@ -61,11 +85,13 @@ def run(cmd, env=None):
 
 
 def checksum(out):
-    for line in out.splitlines():
-        s = line.strip().lower()
-        if len(s) == 8 and all(c in "0123456789abcdef" for c in s):
-            return s
-    return None
+    """The last line of eight hexadecimal digits, and all the text before it, in short."""
+    lines = [x.strip().lower() for x in out.splitlines()]
+    at = [i for i, s in enumerate(lines) if len(s) == 8 and all(c in "0123456789abcdef" for c in s)]
+    if not at:
+        return None
+    before = "\n".join(lines[: at[-1]])
+    return lines[at[-1]] + ("+" + hashlib.sha1(before.encode()).hexdigest()[:8] if before else "")
 
 
 class Tool:
@@ -86,10 +112,11 @@ class Tool:
         text, words = self.text(cycles)
         env = dict(os.environ)
         if self.name == "verilator":
-            text = text[: text.index("module top;")]
+            text = text[: text.index("module top;")]   # the bench is DRIVER
             env.pop("LD_LIBRARY_PATH", None)
             env["VERILATOR_ROOT"] = os.path.dirname(os.path.dirname(os.path.abspath(self.a.verilator)))
-            main = DRIVER % {"threads": self.a.threads, "obs": "obs-" in self.design, "words": words}
+            style = "obs" if self.design.startswith("dig-obs-") else rtl.split_style(self.design)[0]
+            main = DRIVER % {"threads": self.a.threads, "loop": LOOPS[style], "words": 0 if style == "tb" else words}
             tag = hashlib.sha1((text + main).encode()).hexdigest()[:12]
         else:
             tag = "ours"

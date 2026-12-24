@@ -7,8 +7,15 @@
                                                 machines, memories, wide buses, several clocks
 
 Each has `module bench(clk, rst, sel, q)` and a bench `module top` that prints a checksum after CYCLES
-cycles, as the designs of `vamsc-bench --source` (which tools/digital_race.py compares with Verilator) do; obs-rv32 and obs-mix
-read the output every cycle.
+cycles, as the designs of `vamsc-bench --source` (which tools/digital_race.py compares with Verilator) do. A
+prefix says how the bench uses the design:
+
+    obs-   reads the output every cycle
+    drv-   ... and writes an input every cycle
+    rnd-   ... with $random(seed)
+    dsp-   ... reads it, and prints the sum every 1000 cycles
+    gate-  ... writes an input, and gates the clock with a bit of it
+    tb-    ... with processes of its own for the clock, the input, and the sum
 """
 import os
 import random
@@ -23,14 +30,15 @@ module top;
   reg [31:0] sel;
   wire [31:0] q;
   reg [31:0] sum;
-  integer k;
-  bench dut(.clk(clk), .rst(rst), .sel(sel), .q(q));
+  integer k, seed;
+  %(wires)s
+  bench dut(.clk(%(clock)s), .rst(rst), .sel(sel), .q(q));
   initial begin
-    clk = 0; rst = 1; sel = 0; sum = 0;
+    clk = 0; rst = 1; sel = 0; sum = 0; seed = 1; %(first)s
     repeat (4) begin #5 clk = 1; #5 clk = 0; end
     rst = 0;
-    repeat (%d) begin #5 clk = 1; #5 clk = 0;%s end
-    for (k = 0; k < %d; k = k + 1) begin
+    %(loop)s
+    for (k = 0; k < %(words)d; k = k + 1) begin
       sel = k; #1;
       sum = {sum[30:0], sum[31]} ^ q;
     end
@@ -39,6 +47,53 @@ module top;
   end
 endmodule
 """
+TB = """
+module top;
+  reg clk, rst;
+  reg [31:0] sel;
+  wire [31:0] q;
+  reg [31:0] sum;
+  bench dut(.clk(clk), .rst(rst), .sel(sel), .q(q));
+  always #5 clk = ~clk;
+  always @(posedge clk) if (!rst) sel <= ({sel[30:0], sel[31]} + 32'h9e3779b9) & ~32'd2;
+  always @(negedge clk) if (!rst) sum = {sum[30:0], sum[31]} ^ q;
+  initial begin
+    clk = 0; rst = 1; sel = 0; sum = 0;
+    repeat (4) @(negedge clk);
+    #1 rst = 0;
+    repeat (%(cycles)d) @(negedge clk);
+    #1 $display("%%h", sum);
+    $finish;
+  end
+endmodule
+"""
+SUM = "sum = {sum[30:0], sum[31]} ^ q;"
+NEXT = "sel = ({sel[30:0], sel[31]} + 32'h9e3779b9) & ~32'd2;"   # (word 6 of rv32 may be x)
+CLOCK = "#5 clk = 1; #5 clk = 0;"
+STYLES = {   # the loop of the bench
+    "": "repeat (%d) begin " + CLOCK + " end",
+    "obs": "repeat (%d) begin " + CLOCK + " " + SUM + " end",
+    "drv": "repeat (%d) begin " + NEXT + " " + CLOCK + " " + SUM + " end",
+    "rnd": "repeat (%d) begin sel = $random(seed) & ~32'd2; " + CLOCK + " " + SUM + " end",
+    "dsp": "for (k = 0; k < %d; k = k + 1) begin " + CLOCK + " " + SUM + ' if (k %% 1000 == 999) $display("sum %%h", sum); end',
+    "gate": "repeat (%d) begin " + NEXT + " en = sel[3] | sel[7]; " + CLOCK + " " + SUM + " end",
+}
+STYLES["tb"] = None
+
+
+def bench(style, cycles, words):
+    """The text of module top."""
+    if style == "tb":
+        return TB % {"cycles": cycles}
+    gate = style == "gate"
+    return TOP % {"wires": "reg en; wire gclk = clk & en;" if gate else "", "clock": "gclk" if gate else "clk", "first": "en = 1;" if gate else "",
+                  "loop": STYLES[style] % cycles, "words": words}
+
+
+def split_style(kind):
+    style, dash, rest = kind.partition("-")
+    return (style, rest) if dash and style in STYLES else ("", kind)
+
 
 # ---- the assembler ------------------------------------------------------------------------------------
 REGS = {f"x{i}": i for i in range(32)}
@@ -375,13 +430,12 @@ def source(spec):
     """The text of a design, and how many words its checksum reads."""
     part = spec.split(":")
     kind, cycles, words = part[0], int(part[-1]), []
-    each = " sum = {sum[30:0], sum[31]} ^ q;" if kind.startswith("obs-") else ""
+    style, kind = split_style(kind)
 
     def top(n):
         words.append(n)
-        return TOP % (cycles, each, n)
+        return bench(style, cycles, n)
 
-    kind = kind.removeprefix("obs-")
     if kind == "rv32" and len(part) in (2, 3):
         return rv32(int(part[1]) if len(part) == 3 else 1, top), words[0]
     if kind == "crypto" and len(part) in (2, 3):

@@ -87,7 +87,7 @@ struct Canon {
     u32(static_cast<uint32_t>(d.dims.size()));
     for (const elab::Dim& x : d.dims) u64(static_cast<uint64_t>(x.left)), u64(static_cast<uint64_t>(x.right));
     u64(static_cast<uint64_t>(d.range.left)), u64(static_cast<uint64_t>(d.range.right));
-    u32(img.accessVarWatch.count(o) ? 1 : 0);
+    u32((img.accessVarWatch.count(o) ? 1 : 0) | (img.plan.quiet(o) ? 2 : 0));
     u32(slots && o < img.objRt.size() && img.objRt[o].slot != kNone32 ? 1 : 0);
     if (marks && o < marks->size()) u32((*marks)[o]);
   }

@@ -145,6 +145,7 @@ dig::ProgramInfo programInfo(Sim& sim, Compilation& c, const Options& options, c
 std::string imageOf(Sim& sim, const dig::ProgramInfo& info) {
   sim.allocateStorage();
   sim.buildPlan();
+  sim.allocateStorage();   // (of what the plan has made)
   return dig::writeImage(sim, info);
 }
 

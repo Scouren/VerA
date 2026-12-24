@@ -1,0 +1,874 @@
+// The threads of a bench with the kernels in them, as one function (vd_fusion): for benches with
+// several processes, where digital_codegen.cpp's Express has one loop of one thread.
+//
+// What waits between two statements is what the event queue holds in Kernel::run, in the same order:
+// a ring for the active region, one for the non-blocking region, a time per thread that waits for
+// one, and per thread that waits for an event the statement it waits at. Who waits for a change is
+// known here, so a write puts them in the ring directly, in the order in which they began to wait
+// (Kernel::notify). The variables the threads write are values of this function.
+//
+// Whatever it cannot do (a system task, an x on a clock or an input, an event of somebody else) it
+// leaves to the kernel: what waits goes back to the queue (Kernel::fuse, src/dig/fuse.cpp), and the
+// thread goes on in its ordinary body.
+//
+// (Included by digital_codegen.cpp, after Gen.)
+#pragma once
+
+struct Fuse {
+  Gen& g;
+  Unit& x;
+  const dig::Kernel& img;
+  Gen::Express e;
+  using SOp = dig::SOp;
+  static constexpr uint32_t kMember = dig::vd_fuse::kMember, kTasks = 16, kLoops = 8, kRing = dig::vd_fuse::kRing;
+  enum Code : uint32_t { kSweep = 32, kCycle = 33, kNba = 64, kGroup = 128 };   // of a ring's entries; below 32: a task
+
+  struct Task {
+    uint32_t process = 0, code = 0;
+    // A process without a thread: of Plan::exact, its Sense target; of a group, but in no component:
+    // kMember + the group, whose turn runs it.
+    uint32_t target = kNone32;
+    LLVMBasicBlockRef after = nullptr;          // (a member) when it is done
+    std::vector<int> depth;                     // per statement: the `repeat` loops around it; -1: not reached
+    int most = 0;
+    std::vector<uint32_t> points;               // the statements it can go on at
+    std::vector<LLVMBasicBlockRef> bb, out;
+    LLVMBasicBlockRef start = nullptr;
+    LLVMValueRef pc = nullptr, waits = nullptr, time = nullptr, seq = nullptr, serial = nullptr, queued = nullptr;   // allocas
+    std::vector<LLVMValueRef> loops;
+    bool delays = false;
+  };
+  std::vector<Task> tasks;
+  LLVMValueRef f = nullptr;                     // vd_fuse
+  LLVMValueRef act = nullptr, nba = nullptr, head = nullptr, tail = nullptr, nbaTail = nullptr;                       // allocas
+  LLVMValueRef sweepQueued = nullptr, cycleQueued = nullptr, netLater = nullptr, runDirty = nullptr, groupQueued = nullptr;
+  LLVMValueRef serial = nullptr, seq = nullptr, running = nullptr;
+  std::map<uint32_t, LLVMValueRef> groupSerial; // of the groups the variables wake
+  LLVMBasicBlockRef next = nullptr, save = nullptr, item = nullptr;   // item: leaves with the entry that was taken still to do
+  uint32_t groupsUsed = 0;                      // groups that can be in the ring
+
+  Fuse(Gen& gen) : g(gen), x(gen.x), img(gen.img) {}
+
+  LLVMBuilderRef B() const { return x.b; }
+  LLVMValueRef get(LLVMTypeRef t, LLVMValueRef p) { return g.get(t, p); }
+  void set(LLVMValueRef p, LLVMValueRef v) { g.set(p, v); }
+  LLVMValueRef i32(uint32_t v) { return x.ci32(v); }
+  LLVMValueRef c64(uint64_t v) { return x.ci64(v); }
+  LLVMValueRef nz(LLVMValueRef v) { return LLVMBuildICmp(B(), LLVMIntNE, v, LLVMConstNull(LLVMTypeOf(v)), ""); }
+  LLVMValueRef And(LLVMValueRef p, LLVMValueRef q) { return LLVMBuildAnd(B(), p, q, ""); }
+  LLVMValueRef Or(LLVMValueRef p, LLVMValueRef q) { return LLVMBuildOr(B(), p, q, ""); }
+  LLVMValueRef Not(LLVMValueRef p) { return LLVMBuildNot(B(), p, ""); }
+  LLVMValueRef sel(LLVMValueRef c, LLVMValueRef t, LLVMValueRef o) { return LLVMBuildSelect(B(), c, t, o, ""); }
+  LLVMValueRef add(LLVMValueRef p, LLVMValueRef q) { return LLVMBuildAdd(B(), p, q, ""); }
+  LLVMValueRef eq(LLVMValueRef p, LLVMValueRef q) { return LLVMBuildICmp(B(), LLVMIntEQ, p, q, ""); }
+  LLVMBasicBlockRef block(const char* n) { return g.block(n); }
+  void to(LLVMBasicBlockRef b) { LLVMPositionBuilderAtEnd(B(), b); }
+  void br(LLVMBasicBlockRef b) { LLVMBuildBr(B(), b); }
+  template <class Fn>
+  void when(LLVMValueRef c, Fn&& then) {
+    LLVMBasicBlockRef yes = block("when"), after = block("after");
+    LLVMBuildCondBr(B(), c, yes, after);
+    to(yes);
+    then();
+    br(after);
+    to(after);
+  }
+  void unless(LLVMValueRef good, LLVMBasicBlockRef leave) {   // goes on where `good`
+    LLVMBasicBlockRef go = block("go");
+    LLVMBuildCondBr(B(), good, go, leave);
+    to(go);
+  }
+
+  // ---- what there is ----
+  bool isTaskVar(uint32_t o) const { return g.canWrite(o); }
+  bool controlled(uint32_t control) const {   // an event control on variables that only the tasks write
+    const dig::EventControl& ec = img.eventControls[control];
+    if (ec.items.empty() || ec.items.size() > 8) return false;
+    for (const dig::EventItem& i : ec.items) {
+      const Expr& r = img.exprs[i.expr];
+      if (i.edge > 2 || r.op != EOp::Read || r.isReal() || !isTaskVar(g.rep(r.a)) || r.width != img.objects[g.rep(r.a)].width) return false;
+    }
+    return true;
+  }
+  bool can(const Task& t, uint32_t pc) {
+    const dig::Instr& in = img.codes[t.code].ins[pc];
+    switch (in.op) {
+      case SOp::WaitEvent: return t.target == kNone32 && controlled(in.a);
+      case SOp::AssignNB: return in.c == kNone32 && g.canWrite(img.lvals[in.a]) && !img.exprs[in.b].isReal() && g.canExpress(in.b) && nbaIndex(g.rep(img.lvals[in.a].obj)) < 64;
+      case SOp::RepeatTest: return true;
+      case SOp::Delay: return t.target == kNone32 && g.canDo(t.code, pc);
+      default: return g.canDo(t.code, pc);
+    }
+  }
+  std::vector<uint32_t> nbaVars;
+  uint32_t nbaIndex(uint32_t o) {
+    for (uint32_t i = 0; i < nbaVars.size(); ++i)
+      if (nbaVars[i] == o) return i;
+    nbaVars.push_back(o);
+    return static_cast<uint32_t>(nbaVars.size() - 1);
+  }
+  // The depth of the loops at each statement; false: two ways reach one with different depths.
+  bool walk(Task& t) {
+    const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
+    t.depth.assign(ins.size(), -1);
+    std::vector<std::pair<uint32_t, int>> todo{{t.target == kNone32 ? 0u : 1u, 0}};
+    while (!todo.empty()) {
+      auto [pc, d] = todo.back();
+      todo.pop_back();
+      if (pc >= ins.size()) continue;
+      if (t.depth[pc] >= 0) {
+        if (t.depth[pc] != d) return false;
+        continue;
+      }
+      if (d > static_cast<int>(kLoops)) return false;
+      t.depth[pc] = d, t.most = std::max(t.most, d);
+      const dig::Instr& in = ins[pc];
+      switch (in.op) {
+        case SOp::Jump:
+          if (t.target == kNone32 || in.a) todo.push_back({in.a, d});   // (0: such a process is over)
+          break;
+        case SOp::JumpIfNot: todo.push_back({in.a, d}), todo.push_back({pc + 1, d}); break;
+        case SOp::Case:
+          todo.push_back({in.c, d});
+          for (uint32_t i = 0; i < img.extra[in.b]; i += 2) todo.push_back({img.extra[in.b + 2 + i], d});
+          break;
+        case SOp::RepeatBegin: todo.push_back({pc + 1, d + 1}); break;
+        case SOp::RepeatTest:
+          if (d == 0) return false;
+          todo.push_back({pc + 1, d}), todo.push_back({in.a, d - 1});
+          break;
+        case SOp::EndThread: case SOp::Return: break;
+        case SOp::Fork: return false;
+        default: todo.push_back({pc + 1, d});
+      }
+    }
+    return true;
+  }
+  bool plan() {
+    const CycleTables* c = g.cycles;
+    if (!c || !c->nearly) return false;
+    const bool tell = std::getenv("VAMSC_DIG_STATS");
+    auto no = [&](const char* why) {
+      if (tell) std::fprintf(stderr, "vamsc digital: the bench's threads are not one function: %s\n", why);
+      return false;
+    };
+    uint32_t waits = 0, exact = 0;
+    for (uint32_t i = 0; i < img.processes.size(); ++i) {
+      const dig::Plan::Mode m = img.plan.mode[i];
+      if (m != dig::Plan::Mode::Thread && m != dig::Plan::Mode::Exact) continue;
+      Task t;
+      t.process = i, t.code = img.processes[i].first;
+      if (m == dig::Plan::Mode::Exact) t.target = static_cast<uint32_t>(img.plan.groups.size()) + img.plan.placeOf[i], ++exact;
+      bool waiting = m == dig::Plan::Mode::Exact;
+      for (const dig::Instr& in : img.codes[t.code].ins) waiting = waiting || in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::CallTask;
+      if (!waiting) continue;   // over at time 0
+      waits += t.target == kNone32;
+      if (!walk(t) || (t.target != kNone32 && t.most)) return no("a loop counter or a fork");
+      tasks.push_back(std::move(t));
+    }
+    for (auto [m, group] : c->others) {
+      if (tasks.size() > kTasks) break;
+      Task t;
+      t.process = img.plan.members[m], t.code = img.processes[t.process].first, t.target = kMember + group;
+      if (!walk(t) || t.most) return no("a loop counter");
+      tasks.push_back(std::move(t));
+    }
+    if (tasks.size() < 2) return false;   // (Express)
+    if (tasks.size() > kTasks) return no("too many");
+    g.fusing = true;
+    std::set<uint32_t> written;
+    uint32_t done = 0, left = 0;
+    for (Task& t : tasks)
+      for (uint32_t pc = 0; pc < t.depth.size(); ++pc) {
+        const dig::Instr& in = img.codes[t.code].ins[pc];
+        if (t.depth[pc] < 0 || (t.target != kNone32 && in.op == SOp::Jump && in.a == 0)) continue;
+        if (!can(t, pc)) {
+          ++left;
+          if (tell) std::fprintf(stderr, "vamsc digital: process %u, statement %u (op %d) is left to the body\n", t.process, pc, static_cast<int>(in.op));
+          continue;
+        }
+        ++done;
+        if (in.op == SOp::Delay || in.op == SOp::WaitEvent) t.points.push_back(pc + 1);
+        t.delays = t.delays || in.op == SOp::Delay;
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB) written.insert(g.rep(img.lvals[in.a].obj)), g.eachSeed(in.b, [&](uint32_t o) { written.insert(o); });
+      }
+    std::set<uint32_t> read, runs;
+    for (const auto& u : c->uniformList) read.insert(u[1]), (u[3] ? void() : void(runs.insert(u[1])));
+    auto fan = [&](uint32_t o) { return img.plan.objFan.begin(o) != img.plan.objFan.end(o); };
+    for (uint32_t o : written)
+      if (fan(o) || read.count(o)) e.vars[o].input = e.inputs++, e.objs.push_back(o);
+    for (uint32_t o : written)
+      if (!e.vars.count(o)) e.vars[o], e.objs.push_back(o);
+    runInputs = std::move(runs);
+    for (uint32_t o : written)
+      for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
+        if (s->target < img.plan.groups.size()) e.fires |= 1u << s->target;
+    for (const CycleComponent& k : c->comps) {
+      if (k.edges) groupsUsed |= ownGroups();
+      netClocks = netClocks || k.clockNets;
+      for (uint32_t o : k.clockInputs)
+        if (auto v = e.vars.find(o); v != e.vars.end() && v->second.input < 32) e.clockInputs |= 1u << v->second.input;
+    }
+    groupsUsed |= e.fires;
+    if (e.inputs > 32) return no("too many inputs");
+    if (!(e.fires || e.clockInputs)) return no("they drive no clock");
+    if (tell) std::fprintf(stderr, "vamsc digital: %zu threads and processes of the bench as one function: %u statements, %u left to the bodies, %u inputs, wakes %x\n", tasks.size(), done, left, e.inputs, e.fires);
+    return true;
+  }
+  uint32_t ownGroups() const {    // what the design's own clocks can wake: processes in no kernel, too
+    const size_t n = img.plan.groups.size();
+    return n >= 32 ? ~0u : (1u << n) - 1;
+  }
+  bool netClocks = false;         // some clocks of the design's own are nets
+  std::set<uint32_t> runInputs;   // what the clocked processes read themselves
+
+  // ---- the rings ----
+  LLVMValueRef entryAt(LLVMValueRef ring, LLVMValueRef n) {
+    LLVMValueRef off = LLVMBuildMul(B(), LLVMBuildZExt(B(), n, x.i64, ""), c64(sizeof(dig::vd_fuse::Item)), "");
+    return LLVMBuildInBoundsGEP2(B(), x.i8, get(x.ptr, ring), &off, 1, "");
+  }
+  void push(LLVMValueRef code) {
+    LLVMValueRef n = get(x.i32, tail);
+    set(entryAt(act, n), code);
+    set(tail, add(n, i32(1)));
+  }
+  void pushNba(uint32_t code, Val v) {
+    LLVMValueRef n = get(x.i32, nbaTail), p = entryAt(nba, n);
+    set(p, i32(code));
+    if (v.a) set(g.at(p, offsetof(dig::vd_fuse::Item, a)), v.a), set(g.at(p, offsetof(dig::vd_fuse::Item, b)), v.b);
+    set(nbaTail, add(n, i32(1)));
+  }
+  void fireGroup(uint32_t group) {
+    LLVMValueRef q = get(x.i32, groupQueued), bit = i32(1u << group);
+    when(eq(And(q, bit), i32(0)), [&] { set(groupQueued, Or(q, bit)), push(i32(kGroup + group)); });
+  }
+  void fireGroups(LLVMValueRef woken, uint32_t which) {   // in the order of their numbers
+    when(nz(woken), [&] {
+      for (uint32_t k = 0; k < 32; ++k)
+        if (which >> k & 1) when(nz(And(woken, i32(1u << k))), [&] { fireGroup(k); });
+    });
+  }
+
+  // ---- a write ----
+  // Who waits for variable `o`: the plan's targets in their order, and the tasks at an event control.
+  struct Listener {
+    LLVMValueRef when = nullptr;     // it is woken
+    LLVMValueRef there = nullptr;    // (task) it waits for something of `o`
+    LLVMValueRef serial = nullptr;
+    uint32_t target = kNone32, task = kNone32;
+  };
+  bool sensed(uint32_t o) const {
+    if (img.plan.senses.begin(o) != img.plan.senses.end(o)) return true;
+    for (const Task& t : tasks)
+      for (uint32_t pc : t.points)
+        if (const dig::Instr& in = img.codes[t.code].ins[pc - 1]; in.op == SOp::WaitEvent)
+          for (const dig::EventItem& i : img.eventControls[in.a].items)
+            if (g.rep(img.exprs[i.expr].a) == o) return true;
+    return false;
+  }
+  std::vector<Listener> listeners(uint32_t o, LLVMValueRef any, LLVMValueRef up, LLVMValueRef down) {
+    LLVMValueRef edge[] = {any, up, down};
+    std::vector<Listener> all;
+    for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s) {
+      Listener l;
+      l.target = s->target, l.when = edge[s->edge];
+      auto same = std::find_if(all.begin(), all.end(), [&](const Listener& k) { return k.target == s->target; });
+      if (same != all.end()) {
+        same->when = Or(same->when, l.when);
+        continue;
+      }
+      for (uint32_t t = 0; t < tasks.size(); ++t)
+        if (tasks[t].target == s->target) l.serial = get(x.i64, tasks[t].serial);
+      if (!l.serial) l.serial = get(x.i64, groupSerial.at(s->target));
+      all.push_back(l);
+    }
+    for (uint32_t t = 0; t < tasks.size(); ++t) {
+      Listener l;
+      LLVMValueRef at = nullptr;
+      for (uint32_t pc : tasks[t].points) {
+        const dig::Instr& in = img.codes[tasks[t].code].ins[pc - 1];
+        if (in.op != SOp::WaitEvent) continue;
+        LLVMValueRef mine = nullptr;
+        for (const dig::EventItem& i : img.eventControls[in.a].items)
+          if (g.rep(img.exprs[i.expr].a) == o) mine = mine ? Or(mine, edge[i.edge]) : edge[i.edge];
+        if (!mine) continue;
+        if (!at) at = get(x.i32, tasks[t].waits);
+        LLVMValueRef here = eq(at, i32(pc));
+        l.there = l.there ? Or(l.there, here) : here;
+        l.when = l.when ? Or(l.when, And(here, mine)) : And(here, mine);
+      }
+      if (!l.when) continue;
+      l.task = t, l.serial = get(x.i64, tasks[t].serial);
+      all.push_back(l);
+    }
+    return all;
+  }
+  void wake(const Listener& l) {
+    if (l.task != kNone32) {
+      set(tasks[l.task].waits, i32(0));
+      push(i32(l.task));
+      return;
+    }
+    for (uint32_t t = 0; t < tasks.size(); ++t)
+      if (tasks[t].target == l.target) {
+        when(eq(get(x.i32, tasks[t].queued), i32(0)), [&] { set(tasks[t].queued, i32(1)), push(i32(t)); });
+        return;
+      }
+    fireGroup(l.target);
+  }
+  // Those that wake, in the order in which they began to wait: a task by its number; a target of the
+  // plan before the first task that began after it, else last (Kernel::notify's fireBefore).
+  void wakeAll(std::vector<Listener>& all) {
+    if (all.empty()) return;
+    LLVMValueRef some = nullptr;
+    bool mixed = false;
+    size_t waiting = 0;
+    for (const Listener& l : all) some = some ? Or(some, l.when) : l.when, waiting += l.task != kNone32;
+    mixed = waiting && all.size() > 1;
+    when(some, [&] {
+      if (!mixed) {
+        for (const Listener& l : all) when(l.when, [&] { wake(l); });
+        return;
+      }
+      std::vector<LLVMValueRef> key;
+      for (uint32_t i = 0; i < all.size(); ++i) {
+        const Listener& l = all[i];
+        LLVMValueRef s = l.serial;
+        if (l.task == kNone32) {
+          s = c64((uint64_t(1) << 48) - 1);
+          for (const Listener& w : all)
+            if (w.task != kNone32) s = sel(And(And(w.there, LLVMBuildICmp(B(), LLVMIntUGT, w.serial, l.serial, "")), LLVMBuildICmp(B(), LLVMIntULT, w.serial, s, "")), w.serial, s);
+        }
+        const uint32_t low = (l.task != kNone32 ? 0x80u : 0u) | i;   // at one serial the targets come first
+        key.push_back(sel(l.when, Or(LLVMBuildShl(B(), s, c64(8), ""), c64(low)), c64(UINT64_MAX)));
+      }
+      const size_t n = key.size();
+      for (size_t round = 0; round < n; ++round)   // odd-even transposition: few of them
+        for (size_t i = round % 2; i + 1 < n; i += 2) {
+          LLVMValueRef less = LLVMBuildICmp(B(), LLVMIntULE, key[i], key[i + 1], ""), a = key[i], b = key[i + 1];
+          key[i] = sel(less, a, b), key[i + 1] = sel(less, b, a);
+        }
+      LLVMBasicBlockRef done = block("woken");
+      for (size_t i = 0; i < n; ++i) {
+        LLVMBasicBlockRef go = block("wake"), after = block("next");
+        LLVMBuildCondBr(B(), eq(key[i], c64(UINT64_MAX)), done, go);
+        to(go);
+        LLVMValueRef sw = LLVMBuildSwitch(B(), And(key[i], c64(0x7F)), after, static_cast<unsigned>(n));
+        for (uint32_t k = 0; k < n; ++k) {
+          LLVMBasicBlockRef one = block("one");
+          LLVMAddCase(sw, c64(k), one);
+          to(one);
+          wake(all[k]);
+          br(after);
+        }
+        to(after);
+      }
+      br(done);
+      to(done);
+    });
+  }
+  // `leave`: where to go when the kernel has to do it; nothing has changed then.
+  void write(uint32_t o, Val v, uint32_t vw, LLVMBasicBlockRef leave) {
+    const Gen::Express::Var& var = e.vars.at(o);
+    const uint32_t w = img.objects[o].width;
+    if (vw > w) v = Val{And(v.a, c64(Gen::maskOf(w))), And(v.b, c64(Gen::maskOf(w)))};
+    LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
+    const bool heard = sensed(o), fan = img.plan.objFan.begin(o) != img.plan.objFan.end(o);
+    if (heard) unless(eq(And(Or(v.b, ob), c64(1)), c64(0)), leave);
+    LLVMValueRef changed = nz(Or(LLVMBuildXor(B(), oa, v.a, ""), LLVMBuildXor(B(), ob, v.b, "")));
+    set(var.a, v.a), set(var.b, v.b);
+    if (!heard && var.input == kNone32) return;
+    when(changed, [&] {
+      if (var.input != kNone32) {
+        set(e.unsettled, Or(get(x.i32, e.unsettled), i32(1u << var.input)));
+        if (runInputs.count(o)) set(runDirty, i32(1));
+      }
+      if (fan) when(eq(get(x.i32, sweepQueued), i32(0)), [&] { set(sweepQueued, i32(1)), push(i32(kSweep)); });
+      if (!heard) return;
+      LLVMValueRef from = nz(And(oa, c64(1))), now = nz(And(v.a, c64(1)));
+      std::vector<Listener> all = listeners(o, LLVMConstInt(x.i1, 1, 0), And(Not(from), now), And(from, Not(now)));
+      wakeAll(all);
+    });
+  }
+
+  // ---- the kernels ----
+  LLVMValueRef comp(const CycleComponent& c, LLVMValueRef fn, std::vector<LLVMValueRef> more) {
+    std::vector<LLVMValueRef> args{g.at(get(x.ptr, e.state), c.at), get(x.ptr, e.uniforms)};
+    args.insert(args.end(), more.begin(), more.end());
+    return LLVMBuildCall2(B(), LLVMGlobalGetValueType(fn), fn, args.data(), static_cast<unsigned>(args.size()), "");
+  }
+  LLVMValueRef edges(const CycleComponent& c, uint32_t which) { return LLVMBuildTrunc(B(), comp(c, c.edges, {c64(1), c64(which), i32(0)}), x.i32, ""); }
+  void known(LLVMBasicBlockRef leave) {   // no input has an x or z bit
+    LLVMValueRef b = nullptr;
+    for (auto& [o, v] : e.vars)
+      if (v.input != kNone32) b = b ? Or(b, get(x.i64, v.b)) : get(x.i64, v.b);
+    if (b) unless(eq(b, c64(0)), leave);
+  }
+  void inputs(bool net, bool settled) {   // into the uniforms: as they are, or as the logic has seen them last
+    LLVMValueRef us = get(x.ptr, e.uniforms);
+    for (uint32_t u = 0; u < g.cycles->uniformList.size(); ++u) {
+      auto it = e.vars.find(g.cycles->uniformList[u][1]);
+      if (it != e.vars.end() && (g.cycles->uniformList[u][3] != 0) == net) set(g.at(us, 8 * size_t(u)), get(x.i64, settled ? it->second.sa : it->second.a));
+    }
+    set(e.looked, i32(1));
+  }
+  // The event of the logic: it goes by the inputs as they are now.
+  void sweep(LLVMBasicBlockRef leave) {
+    known(leave);
+    LLVMBasicBlockRef later = block("later"), now = block("settle"), done = block("settled");
+    LLVMBuildCondBr(B(), nz(get(x.i32, cycleQueued)), later, now);
+    to(later);
+    if (netClocks) unless(eq(get(x.i32, e.unsettled), i32(0)), leave);   // a clock could move between the two halves of a cycle
+    set(netLater, i32(1));
+    br(done);
+    to(now);
+    inputs(true, false);
+    for (const CycleComponent& c : g.cycles->comps)
+      if (c.clockNets) fireGroups(edges(c, 2), ownGroups());
+    br(done);
+    to(done);
+    for (auto& [o, v] : e.vars)
+      if (v.sa) set(v.sa, get(x.i64, v.a)), set(v.sb, get(x.i64, v.b));
+    set(e.unsettled, i32(0)), set(sweepQueued, i32(0));
+    g.forgetViews(e);
+  }
+  void beforeReader() {   // Kernel::execute: a thread finds the logic settled
+    if (e.inputs || netClocks) when(nz(get(x.i32, sweepQueued)), [&] { sweep(item); });
+  }
+  void group(uint32_t k) {
+    const dig::Plan::Group& gr = img.plan.groups[k];
+    if (gr.derived) beforeReader();
+    unless(eq(get(x.i32, netLater), i32(0)), item);
+    when(nz(get(x.i32, runDirty)), [&] {
+      unless(eq(get(x.i32, e.pending), i32(0)), item);   // others have run with the older values
+      known(item);
+      inputs(false, false);
+      set(runDirty, i32(0));
+    });
+    LLVMValueRef p = Or(get(x.i32, e.pending), i32(1u << k));
+    for (const CycleComponent& c : g.cycles->comps)
+      if (c.check && (c.groups >> k & 1)) unless(nz(comp(c, c.check, {c64(c.tiles), c64(1), And(p, i32(c.groups))})), item);
+    set(e.pending, p);
+    when(eq(get(x.i32, cycleQueued), i32(0)), [&] { set(cycleQueued, i32(1)), pushNba(kCycle, Val{}); });
+    for (Task& t : tasks)   // those that no component has, one after the other
+      if (t.target == kMember + k) {
+        br(t.start);
+        to(t.after = block("member"));
+      }
+    set(groupQueued, And(get(x.i32, groupQueued), i32(~(1u << k))));
+    if (auto it = groupSerial.find(k); it != groupSerial.end()) set(it->second, bump(serial, 1));
+  }
+  LLVMValueRef bump(LLVMValueRef counter, uint32_t by) {
+    LLVMValueRef n = add(get(x.i64, counter), c64(by));
+    set(counter, n);
+    return n;
+  }
+  void cycle() {
+    set(cycleQueued, i32(0));
+    LLVMValueRef idle = !g.cycles->closed ? LLVMConstNull(x.i1) : And(eq(get(x.i32, head), get(x.i32, tail)), eq(get(x.i32, nbaTail), i32(0)));
+    // The groups that the design's own clocks wake are later: they see what was written since these were woken.
+    if (e.inputs && g.cycles->closed) idle = And(idle, eq(Or(get(x.i32, runDirty), get(x.i32, netLater)), i32(0)));
+    LLVMValueRef p = get(x.i32, e.pending);
+    bool wakes = false;
+    for (const CycleComponent& c : g.cycles->comps) wakes = wakes || c.wake;
+    if (wakes)
+      when(nz(get(x.i32, e.looked)), [&] {
+        for (const CycleComponent& c : g.cycles->comps)
+          if (c.wake) comp(c, c.wake, {});
+      });
+    set(e.looked, i32(0));
+    bool own = false;
+    for (const CycleComponent& c : g.cycles->comps) {
+      own = own || c.edges;
+      if (!(c.groups & groupsUsed)) continue;
+      LLVMValueRef fired = And(p, i32(c.groups));
+      when(nz(fired), [&] {
+        if (!c.step) {
+          comp(c, c.run, {c64(c.tiles), c64(1), fired});
+        } else if (!c.edges) {
+          comp(c, c.step, {fired});
+        } else {
+          LLVMBasicBlockRef all = block("alone"), one = block("one"), done = block("done");
+          LLVMBuildCondBr(B(), idle, all, one);
+          to(all);
+          comp(c, c.step, {fired});   // ... and the groups that its own clocks wake
+          br(done);
+          to(one);
+          comp(c, c.tick, {fired});
+          br(done);
+          to(done);
+        }
+      });
+    }
+    set(e.pending, i32(0));
+    set(e.count, add(get(x.i64, e.count), c64(1)));
+    g.forgetViews(e);
+    if (e.inputs) when(nz(get(x.i32, netLater)), [&] { set(netLater, i32(0)), inputs(true, true); });
+    if (own)
+      when(Not(idle), [&] {
+        for (const CycleComponent& c : g.cycles->comps)
+          if (c.edges) fireGroups(edges(c, 1), ownGroups());
+        if (netClocks) when(eq(get(x.i32, sweepQueued), i32(0)), [&] { set(sweepQueued, i32(1)), push(i32(kSweep)); });
+      });
+  }
+
+  // ---- the function ----
+  LLVMValueRef at(size_t off) { return g.at(f, off); }
+  LLVMValueRef taskAt(uint32_t t, size_t off) { return at(offsetof(dig::vd_fuse, tasks) + t * sizeof(dig::vd_fuse::Task) + off); }
+  // Each value between vd_fuse and its variable here.
+  template <class Fn>
+  void eachPlace(Fn&& fn) {
+    using F = dig::vd_fuse;
+    using L = dig::vd_loop;
+    const size_t l = offsetof(F, loop);
+    fn(x.i64, e.now, at(l + offsetof(L, now))), fn(x.i64, e.count, at(l + offsetof(L, cycles))), fn(x.i64, e.steps, at(l + offsetof(L, steps)));
+    fn(x.i32, e.pending, at(l + offsetof(L, pending))), fn(x.i32, e.unsettled, at(l + offsetof(L, unsettled)));
+    fn(x.i32, sweepQueued, at(offsetof(F, sweepQueued))), fn(x.i32, cycleQueued, at(offsetof(F, cycleQueued))), fn(x.i32, netLater, at(offsetof(F, netLater)));
+    fn(x.i32, groupQueued, at(offsetof(F, groupQueued))), fn(x.i64, serial, at(offsetof(F, serial))), fn(x.i64, seq, at(offsetof(F, seq)));
+    fn(x.i32, running, at(offsetof(F, running)));
+    fn(x.ptr, act, at(offsetof(F, active))), fn(x.ptr, nba, at(offsetof(F, nba)));
+    fn(x.i32, head, at(offsetof(F, head))), fn(x.i32, tail, at(offsetof(F, tail))), fn(x.i32, nbaTail, at(offsetof(F, nbaTail)));
+    for (auto& [k, p] : groupSerial) fn(x.i64, p, at(offsetof(F, groupSerial) + 8 * size_t(k)));
+    for (uint32_t t = 0; t < tasks.size(); ++t) {
+      using T = F::Task;
+      Task& k = tasks[t];
+      fn(x.i32, k.pc, taskAt(t, offsetof(T, pc))), fn(x.i32, k.waits, taskAt(t, offsetof(T, waits))), fn(x.i32, k.queued, taskAt(t, offsetof(T, queued)));
+      fn(x.i64, k.time, taskAt(t, offsetof(T, time))), fn(x.i64, k.seq, taskAt(t, offsetof(T, seq))), fn(x.i64, k.serial, taskAt(t, offsetof(T, serial)));
+      for (size_t i = 0; i < k.loops.size(); ++i) fn(x.i64, k.loops[i], taskAt(t, offsetof(T, loops) + 8 * i));
+    }
+  }
+  LLVMBasicBlockRef leaveAt(Task& t, uint32_t pc) {
+    if (t.out[pc]) return t.out[pc];
+    g.comesBack[t.code].insert(pc);
+    LLVMBasicBlockRef here = LLVMGetInsertBlock(B()), b = t.out[pc] = block("leave");
+    to(b);
+    set(t.pc, i32(pc)), set(running, i32(static_cast<uint32_t>(&t - tasks.data())));
+    if (t.target == kNone32) set(t.queued, i32(static_cast<uint32_t>(std::max(t.depth[pc], 0))));   // how many loops it is in
+    br(save);
+    to(here);
+    return b;
+  }
+  LLVMBasicBlockRef target(Task& t, uint32_t pc) {
+    if (pc >= t.bb.size()) return leaveAt(t, static_cast<uint32_t>(t.bb.size() - 1));   // (not reached: a body ends with a jump or EndThread)
+    return t.bb[pc];
+  }
+
+  LLVMValueRef make() {
+    if (!plan()) {
+      g.fusing = false;
+      return nullptr;
+    }
+    LLVMTypeRef params[] = {x.ptr, x.ptr};
+    LLVMValueRef fn = LLVMAddFunction(x.mod, "vd_fused", LLVMFunctionType(x.voidTy, params, 2, 0));
+    LLVMSetLinkage(fn, LLVMInternalLinkage);
+    x.attr(fn, LLVMAttributeFunctionIndex, "nounwind"), x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+    g.fn = fn, g.h = LLVMGetParam(fn, 0), g.th = nullptr, g.rel = nullptr;
+    f = LLVMGetParam(fn, 1);
+    LLVMBasicBlockRef entry = block("entry");
+    to(entry);
+    next = block("next"), save = block("save"), item = block("item");
+    g.openExpress(e);   // (its blocks: none)
+    act = g.slotOf(x.ptr, "act"), nba = g.slotOf(x.ptr, "nba"), head = g.slotOf(x.i32, "head"), tail = g.slotOf(x.i32, "tail"), nbaTail = g.slotOf(x.i32, "nbatail");
+    sweepQueued = g.slotOf(x.i32, "sweep"), cycleQueued = g.slotOf(x.i32, "cycle"), netLater = g.slotOf(x.i32, "netlater"), runDirty = g.slotOf(x.i32, "rundirty"), groupQueued = g.slotOf(x.i32, "gqueued");
+    serial = g.slotOf(x.i64, "serial"), seq = g.slotOf(x.i64, "seq"), running = g.slotOf(x.i32, "running");
+    for (uint32_t k = 0; k < 32; ++k)
+      if (e.fires >> k & 1) groupSerial[k] = g.slotOf(x.i64, "gserial");
+    for (Task& t : tasks) {
+      t.pc = g.slotOf(x.i32, "pc"), t.waits = g.slotOf(x.i32, "waits"), t.queued = g.slotOf(x.i32, "queued");
+      t.time = g.slotOf(x.i64, "time"), t.seq = g.slotOf(x.i64, "seq"), t.serial = g.slotOf(x.i64, "serial");
+      for (int i = 0; i < t.most; ++i) t.loops.push_back(g.slotOf(x.i64, "loop"));
+      t.start = block("task");
+      const size_t n = img.codes[t.code].ins.size();
+      t.out.assign(n, nullptr);
+      for (size_t i = 0; i < n; ++i) t.bb.push_back(block("s"));
+    }
+    to(entry);
+    set(e.e, f);   // vd_fuse begins with its vd_loop
+    set(e.state, get(x.ptr, at(offsetof(dig::vd_loop, state)))), set(e.uniforms, get(x.ptr, at(offsetof(dig::vd_loop, uniforms))));
+    set(e.netFirst, i32(0)), set(e.looked, i32(1)), set(runDirty, i32(0));
+    eachPlace([&](LLVMTypeRef ty, LLVMValueRef p, LLVMValueRef from) { set(p, get(ty, from)); });
+    for (auto& [o, v] : e.vars) {
+      LLVMValueRef cell = g.cellOf(o), a = get(x.i64, cell), b = get(x.i64, g.at(cell, 8));
+      set(v.a, a), set(v.b, b);
+      if (v.sa) set(v.sa, a), set(v.sb, b);
+    }
+    g.forgetViews(e);
+    // The task that the kernel was about to run.
+    LLVMBasicBlockRef none = block("none");
+    LLVMValueRef first = LLVMBuildSwitch(B(), get(x.i32, running), none, static_cast<unsigned>(tasks.size()));
+    for (uint32_t t = 0; t < tasks.size(); ++t) LLVMAddCase(first, i32(t), tasks[t].start);
+    to(none);
+    LLVMBuildUnreachable(B());
+
+    to(next);
+    LLVMBasicBlockRef take = block("take"), dry = block("dry"), flip = block("flip"), later = block("time"), unknown = block("unknown");
+    LLVMValueRef h = get(x.i32, head);
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntULT, h, get(x.i32, tail), ""), take, dry);
+    to(take);
+    LLVMValueRef p = entryAt(act, h);
+    set(head, add(h, i32(1)));
+    LLVMValueRef sw = LLVMBuildSwitch(B(), get(x.i32, p), unknown, 16);
+    to(unknown);
+    LLVMBuildUnreachable(B());
+    auto on = [&](uint32_t code, const char* name) {
+      LLVMBasicBlockRef b = block(name);
+      LLVMAddCase(sw, i32(code), b);
+      to(b);
+    };
+    for (uint32_t t = 0; t < tasks.size(); ++t) LLVMAddCase(sw, i32(t), tasks[t].start);
+    if (e.inputs || netClocks) {
+      on(kSweep, "sweep");
+      sweep(item);
+      br(next);
+    }
+    on(kCycle, "cycle");
+    cycle();
+    br(next);
+    for (uint32_t i = 0; i < nbaVars.size(); ++i) {
+      if (!e.vars.count(nbaVars[i])) continue;
+      on(kNba + i, "nba");
+      LLVMValueRef q = entryAt(act, LLVMBuildSub(B(), get(x.i32, head), i32(1), ""));
+      write(nbaVars[i], Val{get(x.i64, g.at(q, offsetof(dig::vd_fuse::Item, a))), get(x.i64, g.at(q, offsetof(dig::vd_fuse::Item, b)))}, img.objects[nbaVars[i]].width, item);
+      br(next);
+    }
+    for (uint32_t k = 0; k < 32; ++k)
+      if (groupsUsed >> k & 1) {
+        on(kGroup + k, "group");
+        group(k);
+        br(next);
+      }
+    to(dry);
+    set(head, i32(0)), set(tail, i32(0));
+    LLVMBuildCondBr(B(), nz(get(x.i32, nbaTail)), flip, later);
+    to(flip);
+    LLVMValueRef a0 = get(x.ptr, act);
+    set(act, get(x.ptr, nba)), set(nba, a0), set(tail, get(x.i32, nbaTail)), set(nbaTail, i32(0));
+    br(next);
+    to(later);
+    advance();
+
+    to(item);   // the entry that was taken is still to do
+    set(head, LLVMBuildSub(B(), get(x.i32, head), i32(1), "")), set(running, i32(kNone32));
+    br(save);
+
+    for (Task& t : tasks) {
+      if (t.target >= kMember && t.target != kNone32 && !t.after) {   // of a group that nothing here wakes
+        to(t.after = block("never"));
+        LLVMBuildUnreachable(B());
+      }
+      body(t);
+    }
+
+    to(save);
+    eachPlace([&](LLVMTypeRef ty, LLVMValueRef p1, LLVMValueRef dest) { set(dest, get(ty, p1)); });
+    for (auto& [o, v] : e.vars) {
+      LLVMValueRef cell = g.cellOf(o);
+      set(cell, get(x.i64, v.a)), set(g.at(cell, 8), get(x.i64, v.b));
+      if (!v.sa) continue;
+      const size_t was = offsetof(dig::vd_loop, before) + 16 * size_t(v.input);
+      set(at(was), get(x.i64, v.sa)), set(at(was + 8), get(x.i64, v.sb));
+    }
+    LLVMBuildRetVoid(B());
+    g.xp = nullptr, g.xpBack = nullptr, g.fusing = false;
+    return table(fn);
+  }
+  // Nothing is left at this time: on to the next at which a task goes on.
+  void advance() {
+    std::vector<uint32_t> ds;
+    for (uint32_t t = 0; t < tasks.size(); ++t)
+      if (tasks[t].delays) ds.push_back(t);
+    LLVMValueRef first = c64(UINT64_MAX);
+    std::vector<LLVMValueRef> times;
+    for (uint32_t t : ds) {
+      times.push_back(get(x.i64, tasks[t].time));
+      first = sel(LLVMBuildICmp(B(), LLVMIntULT, times.back(), first, ""), times.back(), first);
+    }
+    LLVMBasicBlockRef over = block("over");
+    unless(LLVMBuildICmp(B(), LLVMIntULT, first, c64(UINT64_MAX), ""), over);
+    set(e.now, first), set(e.steps, c64(0));
+    if (ds.size() == 1) {
+      set(tasks[ds[0]].time, c64(UINT64_MAX));
+      push(i32(ds[0]));   // (the ring is empty: an entry to come back to)
+      set(head, i32(1));
+      br(tasks[ds[0]].start);
+    } else {
+      std::vector<LLVMValueRef> key;
+      for (size_t i = 0; i < ds.size(); ++i) key.push_back(sel(eq(times[i], first), Or(LLVMBuildShl(B(), get(x.i64, tasks[ds[i]].seq), c64(8), ""), c64(ds[i])), c64(UINT64_MAX)));
+      for (size_t i = 0; i < ds.size(); ++i) set(tasks[ds[i]].time, sel(eq(times[i], first), c64(UINT64_MAX), times[i]));
+      const size_t n = key.size();
+      for (size_t round = 0; round < n; ++round)
+        for (size_t i = round % 2; i + 1 < n; i += 2) {
+          LLVMValueRef less = LLVMBuildICmp(B(), LLVMIntULE, key[i], key[i + 1], ""), a = key[i], b = key[i + 1];
+          key[i] = sel(less, a, b), key[i + 1] = sel(less, b, a);
+        }
+      for (size_t i = 0; i < n; ++i) {
+        LLVMBasicBlockRef one = block("due");
+        LLVMBuildCondBr(B(), eq(key[i], c64(UINT64_MAX)), next, one);
+        to(one);
+        push(And(LLVMBuildTrunc(B(), key[i], x.i32, ""), i32(0xFF)));
+      }
+      br(next);
+    }
+    to(over);
+    set(running, i32(kNone32));
+    br(save);
+  }
+  void body(Task& t) {
+    const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
+    g.xp = &e;
+    to(t.start);
+    const bool member = t.target != kNone32 && t.target >= kMember;
+    if (!member) beforeReader();
+    LLVMBasicBlockRef end = nullptr;
+    if (member) {
+      end = t.after;
+      br(t.bb[1]);
+    } else if (t.target != kNone32) {
+      end = block("done");
+      LLVMBasicBlockRef here = LLVMGetInsertBlock(B());
+      to(end);
+      set(t.queued, i32(0)), set(t.serial, bump(serial, 1));
+      br(next);
+      to(here);
+      br(t.bb[1]);
+    } else {
+      LLVMBasicBlockRef lost = block("lost");
+      LLVMValueRef sw = LLVMBuildSwitch(B(), get(x.i32, t.pc), lost, static_cast<unsigned>(t.points.size()));
+      for (uint32_t pc : t.points) LLVMAddCase(sw, i32(pc), target(t, pc));
+      to(lost);
+      LLVMBuildUnreachable(B());
+    }
+    auto go = [&](uint32_t from, uint32_t pc) {   // a jump back is counted: a loop without a delay
+      LLVMBasicBlockRef b = end && pc == 0 ? end : target(t, pc);
+      if (pc <= from && b != end) {
+        LLVMValueRef s = add(get(x.i64, e.steps), c64(1));
+        set(e.steps, s);
+        unless(LLVMBuildICmp(B(), LLVMIntULT, s, c64(100000), ""), leaveAt(t, pc));
+      }
+      br(b);
+    };
+    for (uint32_t i = 0; i < ins.size(); ++i) {
+      const dig::Instr& in = ins[i];
+      to(t.bb[i]);
+      e.at = i;
+      if (t.depth[i] < 0) {
+        LLVMBuildUnreachable(B());
+        continue;
+      }
+      if (t.target != kNone32 && in.op == SOp::Jump && in.a == 0) {
+        br(end);
+        continue;
+      }
+      if (!can(t, i)) {
+        br(leaveAt(t, i));
+        continue;
+      }
+      LLVMBasicBlockRef leave = leaveAt(t, i);
+      e.leave = [&](uint32_t) { return leave; };
+      e.write = [&](uint32_t o, Val v, uint32_t vw) { write(o, v, vw, leave); };
+      auto look = [&](uint32_t expr) {   // it reads what the components compute, but they have older inputs than the logic
+        bool state = false;
+        dig::eachRead(img, expr, [&](uint32_t o, uint32_t) { state = state || g.isDerived(o); }, [](const Expr&) {});
+        if (state && e.inputs) unless(eq(get(x.i32, netLater), i32(0)), leave);
+      };
+      switch (in.op) {
+        case SOp::Delay:
+          set(t.time, add(get(x.i64, e.now), c64(const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope))));
+          set(t.seq, bump(seq, 1)), set(t.pc, i32(i + 1));
+          br(next);
+          break;
+        case SOp::WaitEvent:
+          set(t.waits, i32(i + 1)), set(t.pc, i32(i + 1));
+          set(t.serial, bump(serial, 1));
+          br(next);
+          break;
+        case SOp::Assign: {
+          const uint32_t o = g.rep(img.lvals[in.a].obj);
+          unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, tail), i32(kRing / 2), ""), leave);
+          look(in.b);
+          if (sensed(o)) unless(eq(And(get(x.i64, e.vars.at(o).b), c64(1)), c64(0)), leave);   // before a number is drawn
+          g.eachSeed(in.b, [&](uint32_t s) { unless(eq(get(x.i64, e.vars.at(s).b), c64(0)), leave); });
+          write(o, g.ex(in.b), img.exprs[in.b].width, leave);
+          br(target(t, i + 1));
+          break;
+        }
+        case SOp::AssignNB: {
+          const uint32_t o = g.rep(img.lvals[in.a].obj), w = img.objects[o].width;
+          unless(LLVMBuildICmp(B(), LLVMIntULT, get(x.i32, nbaTail), i32(kRing / 2), ""), leave);
+          look(in.b);
+          Val v = g.ex(in.b);
+          pushNba(kNba + nbaIndex(o), Val{And(v.a, c64(Gen::maskOf(w))), And(v.b, c64(Gen::maskOf(w)))});
+          br(target(t, i + 1));
+          break;
+        }
+        case SOp::Jump: go(i, in.a); break;
+        case SOp::JumpIfNot: {
+          look(in.b);
+          LLVMBasicBlockRef then = block("then"), other = block("else");
+          LLVMBuildCondBr(B(), g.cond(in.b), then, other);
+          to(then);
+          br(target(t, i + 1));
+          to(other);
+          go(i, in.a);
+          break;
+        }
+        case SOp::RepeatBegin: {
+          look(in.b);
+          Val v = g.ex(in.b);
+          LLVMValueRef n = v.a;
+          if (img.exprs[in.b].isSigned()) n = g.sext(v.a, img.exprs[in.b].width);
+          else if (img.exprs[in.b].width == 64) n = sel(LLVMBuildICmp(B(), LLVMIntSLT, n, c64(0), ""), c64(INT64_MAX), n);
+          n = sel(Or(nz(v.b), LLVMBuildICmp(B(), LLVMIntSLT, n, c64(0), "")), c64(0), n);
+          set(t.loops[static_cast<size_t>(t.depth[i])], n);
+          br(target(t, i + 1));
+          break;
+        }
+        case SOp::RepeatTest: {
+          LLVMValueRef p = t.loops[static_cast<size_t>(t.depth[i] - 1)], n = get(x.i64, p);
+          LLVMBasicBlockRef turn = block("turn"), over = block("over");
+          LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntSGT, n, c64(0), ""), turn, over);
+          to(turn);
+          set(p, LLVMBuildSub(B(), n, c64(1), ""));
+          br(target(t, i + 1));
+          to(over);
+          go(i, in.a);
+          break;
+        }
+        case SOp::Case: {
+          look(in.a);
+          for (uint32_t k = 0; k < img.extra[in.b]; k += 2) look(img.extra[in.b + 1 + k]);
+          Val sv = g.ex(in.a);
+          for (uint32_t k = 0; k < img.extra[in.b]; k += 2) {
+            Val iv = g.ex(img.extra[in.b + 1 + k]);
+            LLVMBasicBlockRef hit = block("hit"), no = block("no");
+            LLVMBuildCondBr(B(), g.caseHit(in.flags, sv, iv), hit, no);
+            to(hit);
+            go(i, img.extra[in.b + 2 + k]);
+            to(no);
+          }
+          go(i, in.c);
+          break;
+        }
+        default: br(leave);
+      }
+      e.leave = nullptr, e.write = nullptr;
+    }
+  }
+  // vd_fusion.
+  LLVMValueRef table(LLVMValueRef fn) {
+    auto u32s = [&](const std::vector<uint32_t>& v, const char* name) {
+      std::vector<LLVMValueRef> c;
+      for (uint32_t i : v) c.push_back(i32(i));
+      return v.empty() ? LLVMConstNull(x.ptr) : x.privateConstant(LLVMConstArray2(x.i32, c.data(), c.size()), name);
+    };
+    std::vector<uint32_t> ts, points, vars;
+    for (const Task& t : tasks) {
+      const uint32_t from = static_cast<uint32_t>(points.size() / 3);
+      for (uint32_t pc : t.points) points.push_back(pc), points.push_back(static_cast<uint32_t>(t.depth[pc])), points.push_back(img.codes[t.code].ins[pc - 1].op == SOp::WaitEvent ? img.codes[t.code].ins[pc - 1].a : kNone32);
+      ts.insert(ts.end(), {t.process, t.target, from, static_cast<uint32_t>(points.size() / 3)});
+    }
+    LLVMValueRef v[] = {fn, i32(static_cast<uint32_t>(tasks.size())), i32(static_cast<uint32_t>(e.objs.size())), i32(e.inputs), i32(static_cast<uint32_t>(nbaVars.size())),
+                        u32s(ts, ".tasks"), u32s(points, ".points"), u32s(e.objs, ".written"), u32s(nbaVars, ".nba")};
+    return x.privateConstant(LLVMConstStructInContext(x.c, v, 9, 0), "vd_fusion");
+  }
+};

@@ -300,7 +300,7 @@ ModuleImage imageOf(LLVMModuleRef mod, const Unit& x) {
   ModuleImage im;
   const std::unordered_set<std::string>* runtime = x.opt.services ? &x.opt.services->ltoSymbols : nullptr;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
-    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f);
+    if (isDefined(f)) im.code = true, im.cold = im.cold || coldFunction(f), im.compact = im.compact || (wholeFunction(f) && instructionCount(f) > kCompactKernel);
     else if (runtime && !im.callsRuntime && runtime->contains(std::string(nameOf(f))))
       for (LLVMUseRef u = LLVMGetFirstUse(f); u && !im.callsRuntime; u = LLVMGetNextUse(u)) im.callsRuntime = LLVMIsACallInst(LLVMGetUser(u)) != nullptr;
   }

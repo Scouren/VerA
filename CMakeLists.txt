@@ -45,6 +45,8 @@ if(VAMS_LLD AND NOT VAMS_FUZZ)
     add_link_options($<$<LINK_LANGUAGE:CXX>:-fuse-ld=lld>)
   endif()
 endif()
+# A development build looks at what vamsc's own passes over LLVM IR made (src/backend/order.cpp).
+add_compile_definitions($<$<CONFIG:Dev,Debug>:VAMS_CHECK_PASSES>)
 # Precompiled standard headers. Off by default: measured with GCC 13, the time of the large
 # files is spent optimising, not parsing headers (sema.cpp 17.4 s with, 17.5 s without;
 # lexer.cpp 2.4 s with, 2.1 s without), so a precompiled header does not pay for itself.

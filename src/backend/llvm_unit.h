@@ -191,11 +191,15 @@ struct PartitionOptions {
   size_t whole = 8000;    // a smaller unit: all its code in one module
   size_t apart = 1500;    // a smaller unit: one module, tables and code
 };
+// A kernel this long is machine code before the link, in an order of its own (order.cpp), whatever it calls: that the
+// link inlines a few calls of the run-time library into it changed BSIM3 and BSIM4 by less than 1 %.
+inline constexpr size_t kCompactKernel = 4000;
 struct ModuleImage {
   std::string bitcode;
   bool code = false;          // has functions (else: tables only)
   bool callsRuntime = false;  // calls a function of services->ltoSymbols
   bool cold = false;          // a kColdFunction
+  bool compact = false;       // has the kernel of a compact model, longer than kCompactKernel
 };
 std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
 

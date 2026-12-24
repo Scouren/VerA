@@ -34,7 +34,13 @@ echo "== build ($dir)"
 gen=""
 if [ ! -f "$dir/CMakeCache.txt" ] && command -v ninja > /dev/null 2>&1; then gen="-G Ninja"; fi
 cmake -S . -B "$dir" $gen $cmake_args > /dev/null
-cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" | grep -E "warning|error|Error" || true
+# A build that fails ends the check: the suites below would test the programs of the build before.
+if ! cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" > "$dir/check-build.log" 2>&1; then
+  grep -E "error|Error|FAILED" "$dir/check-build.log" | head -40
+  echo "== the build failed ($dir/check-build.log)"
+  exit 1
+fi
+grep -E "warning" "$dir/check-build.log" || true
 
 echo "== unit tests (unittests/)"
 "$dir/vamsc-unittests"

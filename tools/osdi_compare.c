@@ -15,7 +15,8 @@
  *     --rtol R             what counts as a difference (default 1e-9)
  *     --time               ns per iterate of both, in turns: eval and load_* apart
  *     --instances N,N,...  with --time: a circuit of N instances instead, each evaluated once per round, in the
- *                          order they were made; ns per instance and iterate, eval and loads together
+ *                          order they were made; ns per instance and iterate, eval and loads together, and
+ *                          the bytes an instance takes: the simulator's part, and what its set-up allocated
  *     --unlike P,P,...     ... whose instances differ in these (real) instance parameters; `card`: each has a model
  *                          of its own, every real parameter of which differs a little (the sixth digit)
  *     --describe           the unknowns of both, what collapsed, and their terminal currents at the first bias
@@ -43,6 +44,9 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <math.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -966,7 +970,16 @@ typedef struct {
   char **inst, **model;
   double *x, *rhs, *state;
   OsdiSimInfo info;
+  double heap;   /* bytes per instance that setup_instance allocated */
 } circuit;
+static double allocated(void) {
+#ifdef __GLIBC__
+  const struct mallinfo2 m = mallinfo2();
+  return (double)(m.uordblks + m.hblkhd);
+#else
+  return 0;
+#endif
+}
 static void differ_a_little(const device* v, char* model, int k) {
   const OsdiDescriptor* d = v->d;
   for (uint32_t i = 0; i < d->num_params; ++i) {
@@ -984,7 +997,7 @@ static circuit make_circuit(device* v, int count, const char* unlike, double* co
   const size_t w = v->n + 1, states = d->num_states;
   const int own_models = unlike && strcmp(unlike, "card") == 0;
   circuit c = {calloc((size_t)count, sizeof(char*)), calloc((size_t)count, sizeof(char*)), zeroed(8 * (v->n * (size_t)count + 1)), zeroed(8 * (v->n * (size_t)count + 1)),
-               zeroed(8 * (states * (size_t)count + 1)), v->sim.info};
+               zeroed(8 * (states * (size_t)count + 1)), v->sim.info, 0};
   init_info init;
   for (int k = 0; k < count; ++k) {
     c.model[k] = v->model;
@@ -1009,7 +1022,9 @@ static circuit make_circuit(device* v, int count, const char* unlike, double* co
       if (first && to) *to = value;
     }
     memset(&init, 0, sizeof init);
+    const double before = allocated();
     d->setup_instance(v, inst, c.model[k], 300.15, v->connected, &c.info.paras, &init.info);
+    c.heap += (allocated() - before) / count;
     if ((init.info.flags & EVAL_RET_FLAG_FATAL) || init.info.num_errors) die("%s: setup_instance refuses instance %d", v->path, k);
     double *G = zeroed(8 * w * w), *C = zeroed(8 * w * w);
     uint32_t* mapping = (uint32_t*)(inst + d->node_mapping_offset);
@@ -1032,6 +1047,7 @@ static void circuit_timing(int count, const char* unlike, double* const* a, doub
   enum { ROUNDS = 600 };
   static double t[2][ROUNDS], ratio[ROUNDS];
   circuit c[2] = {make_circuit(&dev[0], count, unlike, a, num_places), make_circuit(&dev[1], count, unlike, b, num_places)};
+  printf("circuit %5d %-9s bytes held per instance: %u + %.0f and %u + %.0f\n", count, unlike ? unlike : "alike", dev[0].d->instance_size, c[0].heap, dev[1].d->instance_size, c[1].heap);
   const int slice = count < 64 ? count : 64, repeat = count < 8 ? 8 : 1;
   for (int mode = 0; mode < 4; ++mode) {
     const int tran = mode & 1, extra = mode < 2;

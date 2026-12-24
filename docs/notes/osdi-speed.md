@@ -81,23 +81,60 @@ A large circuit is bound by the memory an evaluation touches. What an OSDI insta
   observed. A host whose accepted points commit within `eval` (CALC_OP, vamsc's own runner) is observed from the start. Not split: a
   module whose observers need an operator with a history or a function with an effect, or that keeps strings.
 * **State: only what is carried.** Not carried: a variable that the card decides to assign or not (`withoutIdleState`: the old value is
-  its initial one for good); what `@(initial_step)` sets from the card (`settledPhis`: a number of the set-up cache; BSIM4 had 280); what
-  every evaluation stores before it loads it (`storedFirst`). Cells: PSP103 239 -> 9, BSIM4 322 -> 32, HICUM 87 -> 0, BSIM-CMG 114 -> 0.
+  its initial one for good); what `@(initial_step)` sets from the card (`settledPhis`: a number of the set-up cache, computed as it is at
+  that step, when every variable has its initial value; BSIM4 had 290); what every evaluation stores before it loads it (`storedFirst`).
+  Cells: PSP103 239 -> 9, BSIM4 322 -> 19, HICUM 87 -> 0, BSIM-CMG 114 -> 0, BSIM-BULK 78 -> 0, HiSIM2 217 -> 0.
 * **Shared blocks** (vams_device.c, `VAMS_DEV_SHARE`): the set-up cache, given flags, ports, and the parameter row where a kernel reads
   it, are computed into a block, and equal blocks (compared whole, not by hash) are one, counted, under a spin lock held for a few loads.
   OSDI has no call that ends an instance. So the library keeps a record per instance address: a new instance whose place overlaps
   an old one's ends that one. What is held is bounded by what the simulator's memory had room for.
+* **Two blocks for a cache of 64 numbers and more** (`SetupPlan::card`): what follows from the model's card and the temperature, and what
+  depends on a parameter instances have of their own (`type = "instance"`; without that attribute the usual names, w, l, nf, ...: a guess
+  that decides the layout only). Transistors of different geometry share the first. Within a block, what the default card's way
+  reads comes first (`usualCells`).
 * **Parameters**: every parameter can be given per instance, and was held five times. Now a slot for those `access` was asked for, 8 inside.
 * No operator slots for `ddt`; no run-time context where no kernel uses one (2 KB); no limiting arrays without `$limit`; the
   reactive values and pointers without holes; what every evaluation touches of the fixed part first.
 
-Bytes held, heap included, openvaf-r / before / after with like instances / with a card of its own each:
-PSP103 7,192 / 59,464 / 2,834 / 8,462; BSIM4 4,376 / 56,520 / 5,631 / 12,356; HICUM 3,592 / 25,968 / 6,259 / 10,472; BSIM-CMG 5,392 /
-73,182 / 5,289 / 13,507; BSIM-BULK 5,384 / 67,806 / 5,781 / 11,921; HiSIM2 4,392 / 52,326 / 4,933 / -. Where it says 2 KB more than the
-instance, that is the context of a model that prints or asks `$simparam`; it is not touched by an evaluation that does not print.
+Bytes held per instance, heap included (512 instances; geometry: another W each; card: a model of its own each):
 
-Lines of 64 B an evaluation touches in the instance, dc, openvaf-r / before / after (+ lines of the block, which like instances
-share): PSP103 79 / 129 / 27 + 46, BSIM4 63 / 172 / 41 + 67, HICUM 45 / 92 / 44 + 18.
+| | openvaf-r | before | alike | geometry | card |
+|---|---|---|---|---|---|
+| PSP103 | 7,192 | 59,464 | 2,838 | 6,002 | 8,571 |
+| BSIM4 | 4,376 | 56,520 | 5,427 | 10,167 | 12,429 |
+| HICUM L2 | 3,592 | 25,968 | 6,259 | 6,259 | 10,472 |
+| BSIM-CMG | 5,392 | 73,182 | 5,288 | (no W) | 13,609 |
+| BSIM-BULK | 5,384 | 67,806 | 5,781 | 9,693 | 12,012 |
+| HiSIM2 | 4,392 | 52,326 | 4,928 | 9,255 | - |
+
+2,050 of it, in all but PSP103, is the context of a model that prints or asks `$simparam`; an evaluation that does not print leaves it alone.
+OSDI fixes 8 bytes per Jacobian entry and one more per reactive one (the simulator's pointers) and 4 per node.
+
+Lines of 64 B touched per dc evaluation (lackey, default card). The blocks' lines are shared by like instances:
+
+| | openvaf-r | before | instance | + geometry block | + card block |
+|---|---|---|---|---|---|
+| PSP103 | 79 | 129 | 27 | 21 | 30 |
+| BSIM4 | 65 | 172 | 38 | 39 | 23 |
+| HICUM L2 | 60 | 92 | 44 | 18 | 0 |
+| BSIM-CMG | 80 | 119 | 32 | 43 | 11 |
+| BSIM-BULK | 91 | 114 | 40 | 31 | 20 |
+| HiSIM2 | 72 | 131 | 28 | 32 | 14 |
+
+Time against openvaf-r (`--time --instances`, ours / theirs in turns, median ratio, dc / tran, load 5 to 6):
+
+| | alike 1 | 64 | 1,024 | 4,096 | w,l 1,024 | 4,096 | card 1,024 | 4,096 |
+|---|---|---|---|---|---|---|---|---|
+| PSP103 | 0.77 / 0.75 | 0.75 / 0.73 | 0.61 / 0.58 | 0.57 / 0.59 | 0.65 / 0.64 | 0.65 / 0.66 | 0.90 / 0.88 | 0.92 / 0.92 |
+| BSIM4 | 0.81 / 0.81 | 0.82 / 0.82 | 1.02 / 1.07 | 1.02 / 0.99 | 1.07 / 1.12 | 1.28 / 1.25 | 1.15 / 1.22 | 1.28 / 1.37 |
+| HICUM L2 | 0.88 / 0.85 | 0.87 / 0.87 | 0.90 / 0.99 | 0.91 / 0.98 | 0.90 / 0.97 | 0.99 / 1.14 | 0.93 / 0.99 | 0.92 / 1.00 |
+| BSIM-CMG | 0.77 / 0.76 | 0.81 / 0.78 | 0.79 / 0.82 | 0.84 / 0.85 | 0.91 / 0.88 | 0.95 / 0.96 | 0.84 / 0.85 | 0.86 / 0.86 |
+| BSIM-BULK | 0.90 / 0.86 | 0.89 / 0.85 | 0.96 / 0.95 | 0.86 / 0.80 | 1.10 / 1.07 | 1.09 / 1.06 | 0.83 / 0.82 | 0.84 / 0.82 |
+| HiSIM2 | 0.97 / 0.97 | 1.08 / 1.07 | 1.06 / 1.04 | 1.08 / 1.06 | 1.18 / 1.15 | 1.17 / 1.17 | - | - |
+
+Before (dc, alike, 1,024): PSP103 1.27, BSIM4 2.01, HICUM 1.58, BSIM-CMG 1.38, BSIM-BULK 1.20, HiSIM2 1.42. Single runs of a cell moved by up to
+0.1. What is left: BSIM4 with unlike instances reads 100 lines against 65 (its cache has 262 numbers and most of 2,148 bits only for noise or
+other cards; 19 cells of state). HiSIM2 runs 30 % more instructions than openvaf-r's.
 
 `tools/osdi_compare.c --time --instances N,.. [--unlike w,l | card]` times circuits of both compilers in turns.
 

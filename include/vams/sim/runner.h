@@ -49,5 +49,12 @@ int runUnsupported(std::string& err, const std::string& what);
 
 // The shortest decimal form that reads back as `v` (what a report names a time or a swept value with).
 std::string formatShortest(double v);
+// "t = 1e-09", what a report names in a transient (DevicePoint::reportAt), without the heap.
+struct TimeText {
+  char text[36];
+  uint8_t size = 0;
+  void set(double t);
+  std::string_view view() const { return {text, size}; }
+};
 
 }  // namespace vams

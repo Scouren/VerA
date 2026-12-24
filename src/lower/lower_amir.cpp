@@ -24,7 +24,7 @@ namespace {
 
 // Column 4 of hir_ops.def: the AMIR op a unary/binary HIR op lowers to.
 constexpr AOp kHopToAop[] = {
-#define HOP(name, mnemonic, shape, aop, dop) AOp::aop,
+#define HOP(name, mnemonic, shape, aop) AOp::aop,
 #include "vams/defs/hir_ops.def"
 };
 

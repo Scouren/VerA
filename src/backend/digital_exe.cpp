@@ -149,6 +149,60 @@ std::string imageOf(Sim& sim, const dig::ProgramInfo& info) {
   return dig::writeImage(sim, info);
 }
 
+// One object file: a program, a library's model (`model`), or the vd_program `programName`.
+bool compileInto(Sim& sim, const dig::ProgramInfo& info, const CodegenOptions& codegen, const TargetInfo& target, IrDump dump, const char* programName, const be::DigitalModelSpec* model,
+                 std::vector<std::string>& objects, std::string& ir, std::string& err) {
+  const std::string bytes = imageOf(sim, info);
+  ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, target, dump, programName, model);
+  ir += obj.ir;
+  std::string error = compileDeferred(obj, codegen, objects);
+  if (!error.empty()) err += "vamsc: " + error + "\n";
+  return error.empty();
+}
+bool targetOf(const CodegenOptions& codegen, TargetInfo& target, std::string& err) {
+  auto t = resolveTarget(codegen);
+  if (t) target = *t;
+  else err += "vamsc: " + t.error() + "\n";
+  return t.has_value();
+}
+int linkProgram(const std::vector<std::string>& objects, const Options& options, const CodegenOptions& codegen, const TargetInfo& target, std::string& err) {
+  const std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
+  auto linked = be::linkDigitalProgram(objects, output, codegen, target);
+  if (!linked) err += "vamsc: " + linked.error() + "\n";
+  return linked ? 0 : 1;
+}
+
+// The model of the design in `sim` (vams_digital, ABI 6): its first top-level module, whose
+// ports are the host's. `analog`: the module's analog part, whose continuous nets are no
+// digital ports.
+be::DigitalModelSpec modelOf(Sim& sim, const Compilation& c, const HModule* analog) {
+  const uint32_t top = sim.design.topScopes[0];
+  be::DigitalModelSpec spec;
+  spec.name = sim.symText(sim.design.scopes[top].moduleName);
+  spec.tick = std::pow(10.0, sim.design.precision);
+  spec.strings = &c.strings;
+  auto continuous = [&](std::string_view name) {
+    for (size_t i = 0; analog && i < analog->nets.size(); ++i) {
+      const HNet& n = analog->nets[i];
+      const std::string_view net = c.strings.str(n.name);   // `p`, or `p[3]` of a vector
+      if (net.starts_with(name) && (net.size() == name.size() || net[name.size()] == '[') && n.discipline.valid())
+        return c.pool.discipline(n.discipline).potential.valid() || c.pool.discipline(n.discipline).flow.valid();
+    }
+    return false;
+  };
+  auto ports = sim.design.modulePorts.find(top);
+  if (ports == sim.design.modulePorts.end()) return spec;
+  for (const elab::PortInfo& p : ports->second) {
+    if (p.obj == kNone32 || continuous(sim.symText(p.name))) continue;
+    const elab::Decl& d = sim.design.objects[p.obj];
+    spec.portNames.emplace_back(sim.symText(p.name));
+    spec.portWidth.push_back(d.width);
+    spec.portDir.push_back(d.dir == elab::PortDir::Input ? 1 : d.dir == elab::PortDir::Output ? 2 : 3);
+    spec.portDecl.push_back(p.obj);
+  }
+  return spec;
+}
+
 }  // namespace
 
 // The driver's entry for `--emit=exe` of Verilog sources (src/driver/compilation.cpp): the
@@ -183,28 +237,14 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
     return 1;
   }
   dig::ProgramInfo info = programInfo(sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, c.diags);
-  std::string bytes = imageOf(sim, info);
-
-  auto target = resolveTarget(options.codegen);
-  if (!target) {
-    err += "vamsc: " + target.error() + "\n";
-    return 2;
-  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return 2;
   CodegenOptions codegen = options.codegen;
   codegen.emit = EmitKind::Executable;
   IrDump dump = options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None;
-  ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, dump, nullptr);
   std::vector<std::string> objects;
-  out += obj.ir;
-  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
-    return 70;
-  }
-  std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
-  if (auto linked = be::linkDigitalProgram(objects, output, codegen, *target); !linked) {
-    err += "vamsc: " + linked.error() + "\n";
-    return 1;
-  }
+  if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err)) return 70;
+  if (int status = linkProgram(objects, options, codegen, target, err)) return status;
   // The compiler's own warnings are the program's to print (after its transcript, as
   // `vamsc --run` prints them); nothing more is printed here.
   return 0;
@@ -239,11 +279,8 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
     return 1;
   }
   renderCompilationDiagnostics(c, render, true, err);   // the compiler's warnings, as for any library
-  auto target = resolveTarget(options.codegen);
-  if (!target) {
-    err += "vamsc: " + target.error() + "\n";
-    return 2;
-  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return 2;
   CodegenOptions codegen = options.codegen;
   codegen.emit = options.emit;
   std::vector<std::string> objects, names;
@@ -263,46 +300,26 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
       sim = own.get();
     }
     if (sim->design.topScopes.empty()) continue;
-    uint32_t top = sim->design.topScopes[0];
     dig::ProgramInfo info = programInfo(*sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, quiet);
     info.mixed = true;   // the library reports the run's diagnostics only
-    std::string bytes = imageOf(*sim, info);
-    be::DigitalModelSpec spec;
-    spec.name = topName;
-    spec.tick = std::pow(10.0, sim->design.precision);
-    spec.strings = &c.strings;
-    auto ports = sim->design.modulePorts.find(top);
-    if (ports != sim->design.modulePorts.end())
-      for (const elab::PortInfo& p : ports->second) {
-        if (p.obj == kNone32) continue;
-        const elab::Decl& d = sim->design.objects[p.obj];
-        spec.portNames.emplace_back(sim->symText(p.name));
-        spec.portWidth.push_back(d.width);
-        spec.portDir.push_back(d.dir == elab::PortDir::Input ? 1 : d.dir == elab::PortDir::Output ? 2 : 3);
-        spec.portDecl.push_back(p.obj);
-      }
-    ObjectCode obj = be::compileDigitalProgram(*sim, bytes, codegen, *target, IrDump::None, nullptr, &spec);
-    if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
-      err += "vamsc: " + error + "\n";
-      return 70;
-    }
-      names.push_back(topName);
+    const be::DigitalModelSpec spec = modelOf(*sim, c, nullptr);
+    if (!compileInto(*sim, info, codegen, target, IrDump::None, nullptr, &spec, objects, out, err)) return 70;
+    names.push_back(topName);
   }
   if (names.empty()) {
     err += "vamsc: no top-level module to build a model from\n";
     return 1;
   }
-  ObjectCode registry = compileRegistry(names, std::string(), codegen, *target);
+  ObjectCode registry = compileRegistry(names, std::string(), codegen, target);
   if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
     err += "vamsc: " + error + "\n";
     return 1;
   }
   std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
-  if (auto linked = linkOutput(options.emit, objects, output, codegen, *target); !linked) {
+  if (auto linked = linkOutput(options.emit, objects, output, codegen, target); !linked) {
     err += "vamsc: " + linked.error() + "\n";
     return 1;
   }
-  (void)out;
   return 0;
 }
 
@@ -315,10 +332,10 @@ struct Half {
   std::string transcript;
   std::unique_ptr<Sim> sim;
 };
-std::unique_ptr<Half> elaborateHalf(Compilation& c, DiagSink& sink) {
+std::unique_ptr<Half> elaborateHalf(Compilation& c, const std::string& top, DiagSink& sink) {
   const mixed::MixedDesign& md = *c.mixed;
   auto h = std::make_unique<Half>();
-  h->ro.top = md.top;
+  h->ro.top = top;
   h->ro.plusargs = c.options.plusargs;
   h->ro.elaborateOnly = true;
   h->ro.verify = c.options.passes.verifyEach;
@@ -348,7 +365,7 @@ bool mixedWithDigital(const Compilation& c) { return c.mixed && c.mixed->analogM
 // as `vamsc --run` plans them (mixed::mixedLinkPlan, mixedLinks, keepDigitalOutputs).
 bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed, std::vector<std::string>& objects, std::string& err) {
   DiagSink elaboration(&c.options.diag);
-  std::unique_ptr<Half> half = elaborateHalf(c, elaboration);
+  std::unique_ptr<Half> half = elaborateHalf(c, c.mixed->top, elaboration);
   if (!half) {
     err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
     return false;
@@ -371,27 +388,19 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
   mixed.present = true;
   mixed.memoryCells = c.amir.modules[topModule].memoryCells();
   mixed.model = top;
-  std::string bytes = imageOf(sim, info);
-  auto target = resolveTarget(options.codegen);
-  if (!target) {
-    err += "vamsc: " + target.error() + "\n";
-    return false;
-  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return false;
   CodegenOptions codegen = options.codegen;
   codegen.emit = options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib ? options.emit : EmitKind::Executable;
-  ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, "vd_mixed_program");
-  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
-    return false;
-  }
-  return true;
+  std::string ir;
+  return compileInto(sim, info, codegen, target, IrDump::None, "vd_mixed_program", nullptr, objects, ir, err);
 }
 
 // A split design without analog modules: the digital half alone, as a program. `prefix`:
 // what `vamsc --run` prints about the compilation before the run's own diagnostics.
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err) {
   DiagSink elaboration(&c.options.diag);
-  std::unique_ptr<Half> half = elaborateHalf(c, elaboration);
+  std::unique_ptr<Half> half = elaborateHalf(c, c.mixed->top, elaboration);
   if (!half) {
     err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
     return 1;
@@ -399,86 +408,57 @@ int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::str
   Sim& sim = *half->sim;
   dig::ProgramInfo info = halfInfo(sim, c, options, elaboration);
   info.prefix = prefix;
-  std::string bytes = imageOf(sim, info);
-  auto target = resolveTarget(options.codegen);
-  if (!target) {
-    err += "vamsc: " + target.error() + "\n";
-    return 2;
-  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return 2;
   CodegenOptions codegen = options.codegen;
   codegen.emit = EmitKind::Executable;
-  ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, nullptr);
   std::vector<std::string> objects;
-  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
-    return 70;
-  }
-  std::string output = options.output.empty() ? defaultOutputName(EmitKind::Executable, options.inputs[0]) : options.output;
-  if (auto linked = be::linkDigitalProgram(objects, output, codegen, *target); !linked) {
-    err += "vamsc: " + linked.error() + "\n";
-    return 1;
-  }
-  return 0;
+  std::string ir;
+  if (!compileInto(sim, info, codegen, target, IrDump::None, nullptr, nullptr, objects, ir, err)) return 70;
+  return linkProgram(objects, options, codegen, target, err);
 }
 
-// `--emit=shared` of a split design without analog modules: the digital half as one
-// digital model (vams_digital), named as the design's (first) top module. An instance starts with
-// the half's elaboration diagnostics, as a run of `vamsc --run` reports them with its own.
-int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string& err) {
-  DiagSink elaboration(&c.options.diag);
-  std::unique_ptr<Half> half = elaborateHalf(c, elaboration);
-  if (!half) {
-    err += "vamsc: the digital half of `" + options.inputs[0] + "` does not elaborate\n";
-    return 1;
+// The digital models of a library (vams_digital): one per top-level module of the digital half
+// that has digital behaviour and no link to its analog part (mixed::ownDigitalModel); of a
+// design without analog modules, one per top-level module. A module that is an analog model too
+// has one descriptor with both parts, made with the analog one (compileModels). An instance starts
+// with its elaboration's diagnostics, as a run of `vamsc --run` reports them with its own.
+bool addDigitalModels(Compilation& c, const Options& options, std::vector<std::string>& names, std::vector<std::string>& objects, std::string& err) {
+  DiagSink whole(&c.options.diag);
+  std::unique_ptr<Half> all = elaborateHalf(c, c.mixed->top, whole);
+  if (!all || all->sim->design.topScopes.empty()) {
+    err += "vamsc: the digital half of `" + c.options.inputs[0] + "` does not elaborate\n";
+    return false;
   }
-  Sim& sim = *half->sim;
-  if (sim.design.topScopes.empty()) {
-    err += "vamsc: no top-level module to build a model from\n";
-    return 1;
-  }
-  dig::ProgramInfo info = halfInfo(sim, c, options, elaboration);
-  info.elaborationDiags = true;
-  std::string bytes = imageOf(sim, info);
-  auto target = resolveTarget(options.codegen);
-  if (!target) {
-    err += "vamsc: " + target.error() + "\n";
-    return 2;
-  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return false;
   CodegenOptions codegen = options.codegen;
   codegen.emit = options.emit;
-  uint32_t top = sim.design.topScopes[0];
-  be::DigitalModelSpec spec;
-  spec.name = sim.symText(sim.design.scopes[top].moduleName);
-  spec.tick = std::pow(10.0, sim.design.precision);
-  spec.strings = &c.strings;
-  auto ports = sim.design.modulePorts.find(top);
-  if (ports != sim.design.modulePorts.end())
-    for (const elab::PortInfo& p : ports->second) {
-      if (p.obj == kNone32) continue;
-      const elab::Decl& d = sim.design.objects[p.obj];
-      spec.portNames.emplace_back(sim.symText(p.name));
-      spec.portWidth.push_back(d.width);
-      spec.portDir.push_back(d.dir == elab::PortDir::Input ? 1 : d.dir == elab::PortDir::Output ? 2 : 3);
-      spec.portDecl.push_back(p.obj);
+  std::vector<std::string> tops;
+  if (options.codegen.testbenchDevice) tops.emplace_back(all->sim->symText(all->sim->design.scopes[all->sim->design.topScopes.at(0)].moduleName));   // the whole design, as `--run` runs it
+  else for (uint32_t t : all->sim->design.topScopes) tops.emplace_back(all->sim->symText(all->sim->design.scopes[t].moduleName));
+  for (const std::string& top : tops) {
+    const HModule* analog = nullptr;
+    for (size_t i = 0; i < c.hir.modules.size(); ++i)
+      if (c.strings.str(c.hir.modules[i].name) == top) analog = &c.hir.modules[i];
+    if (c.mixed->analogModules && !mixed::ownDigitalModel(c, top)) continue;
+    DiagSink elaboration(&c.options.diag);
+    std::unique_ptr<Half> half;   // the design under this module alone
+    if (tops.size() == 1) half = std::move(all), elaboration = std::move(whole);
+    else half = elaborateHalf(c, top, elaboration);
+    if (!half) {
+      err += "vamsc: the digital half of `" + top + "` does not elaborate on its own\n";
+      return false;
     }
-  ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, *target, IrDump::None, nullptr, &spec);
-  std::vector<std::string> objects;
-  if (std::string error = compileDeferred(obj, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
-    return 70;
+    dig::ProgramInfo info = halfInfo(*half->sim, c, options, elaboration);
+    info.elaborationDiags = true;
+    be::DigitalModelSpec spec = modelOf(*half->sim, c, analog);
+    spec.part = std::ranges::contains(names, top);
+    std::string ir;
+    if (!compileInto(*half->sim, info, codegen, target, IrDump::None, nullptr, &spec, objects, ir, err)) return false;
+    if (!spec.part) names.push_back(top);
   }
-  std::vector<std::string> names{spec.name};
-  ObjectCode registry = compileRegistry(names, std::string(), codegen, *target);
-  if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {
-    err += "vamsc: " + error + "\n";
-    return 1;
-  }
-  std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
-  if (auto linked = linkOutput(options.emit, objects, output, codegen, *target); !linked) {
-    err += "vamsc: " + linked.error() + "\n";
-    return 1;
-  }
-  return 0;
+  return true;
 }
 
 }  // namespace vams

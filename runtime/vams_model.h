@@ -87,28 +87,12 @@
  * rounded up to a multiple of vector_width, and the padding lanes must hold finite
  * values (their results are meaningless and ignored). Inputs and outputs must not overlap.
  *
- * Digital part. A module with digital processes (assign, always, initial) is compiled the
- * way Verilator compiles a design: not a netlist to interpret, but straight-line code
- * over a flat state array, with the evaluation order fixed at compile time.
- *   state[digital_state_bytes]  one byte per signal (0 or 1), signal i at state[i]; the
- *                               bytes after the signals are private (previous clock
- *                               values, pending non-blocking writes)
- *   digital_init(state)         zeroes the state and runs the `initial` processes
- *   digital_eval(state)         call after changing inputs in `state`: settles the
- *                               combinational logic, runs the processes whose clock edge
- *                               occurred since the last call, commits non-blocking
- *                               writes, and repeats until nothing else is triggered
- * digital_eval_batch() does the same for n instances at once, one instance per SIMD
- * lane, digital_vector_width instances per step: byte k of instance i is
- * state[k * stride + i], and stride must be at least n rounded up to a multiple of
- * digital_vector_width. Initialise an instance with digital_init into a scratch state and
- * copy its bytes into the columns.
- *
- * A module can have both parts (Verilog-AMS); a count of zero means the part is absent
- * and its function pointers are null. That digital part is a two-state cycle model
- * (DMIR) of the processes the analog part does not touch. A Verilog library built by `vamsc --emit=shared design.v`
- * has the event-driven four-state model instead: `digital` (ABI 6, vams_digital below),
- * the design as `vamsc --run` simulates it, one model per top-level module.
+ * Digital part: `digital` (vams_digital, below), the event-driven four-state model of what `vamsc --run`
+ * simulates. A Verilog library has one model per top-level module and no analog part. In a
+ * Verilog-AMS library a module whose digital behaviour shares nothing with its analog part has both
+ * parts in one descriptor; one whose parts share signals (a module of that kind per library) has its
+ * digital half in vams_library_mixed (below). ABI 17 took out the two-state cycle model of such modules
+ * (num_signals, digital_init, digital_eval, digital_eval_batch): it showed 0 where the design has x.
  */
 #ifndef VAMS_MODEL_H
 #define VAMS_MODEL_H
@@ -118,19 +102,16 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 16u
+#define VAMS_ABI_VERSION 17u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.16.0"   /* follows VAMS_ABI_VERSION */
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.17.0"   /* follows VAMS_ABI_VERSION */
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
 #define VAMS_FLAG_TEMPERATURE 8u   /* the model reads the temperature ($temperature, $vt, setup): change it, run instance_init again */
 #define VAMS_FLAG_BATCH_OK 16u     /* eval_nodes_batch evaluates one instance per SIMD lane, without env */
 #define VAMS_FLAG_MFACTOR 32u      /* the model reads $mfactor (and is scaled by it as well, LRM 6.3.6) */
-#define VAMS_SIGNAL_REG 1u    /* signal_flags: declared `reg` */
-#define VAMS_SIGNAL_INPUT 2u  /* an input port: the caller writes it */
-#define VAMS_SIGNAL_OUTPUT 4u /* an output port */
 
 typedef struct vams_contribution {
   int32_t flow;     /* 1: I(pos, neg) <+ ...   0: V(pos, neg) <+ ... */
@@ -537,13 +518,6 @@ typedef struct vams_model {
                double* Q, double* C, double* JR, double* JQ);
   void (*eval_batch)(uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache, const double* DDT,
                      double temperature, double abstime, double* Q, double* C, double* JR, double* JQ);
-  /* digital part */
-  uint32_t num_signals, digital_state_bytes, digital_vector_width, digital_reserved;
-  const char* const* signal_names;
-  const uint8_t* signal_flags;
-  void (*digital_init)(uint8_t* state);
-  void (*digital_eval)(uint8_t* state);
-  void (*digital_eval_batch)(uint64_t n, uint64_t stride, uint8_t* state);
   /* node form (see above) */
   uint32_t num_terminals, num_jac_entries, node_form_flags, node_reserved;
   const uint8_t* node_flags;              /* [num_nodes] VAMS_NODE_* */
@@ -754,11 +728,10 @@ int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;
 extern const vams_model* const vams_top;      /* executables only: the model `main` runs */
-/* ABI 9: a shared library built from a split Verilog-AMS design (`vamsc --emit=shared`)
- * also exports its digital half: `const vams_mixed vams_library_mixed` (look it up with
+/* ABI 9: a library built from a Verilog-AMS design whose top module shares signals between its analog
+ * and its digital half also exports that half: `const vams_mixed vams_library_mixed` (look it up with
  * dlsym; absent otherwise). Its links name memory cells of the model `model`, which a host
- * reads and writes through vams_contract.state. A split design without analog modules is
- * one digital model (vams_digital) named as the design's top module. */
+ * reads and writes through vams_contract.state. */
 extern const vams_testbench vams_top_testbench; /* executables with a testbench only (declared weak by the runtime) */
 
 #ifdef __cplusplus

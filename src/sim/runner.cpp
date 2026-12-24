@@ -2,7 +2,8 @@
 // through sim/device.h.
 #include "vams/sim/runner.h"
 #include "vams/sim/small_signal.h"
-#include "vams/sim/dense_solve.h"
+#include "vams/sim/linear_solve.h"
+#include "vams/sim/transcript.h"
 
 #include <algorithm>
 #include <charconv>
@@ -124,7 +125,9 @@ struct Runner {
     double time = 0.0, dt = 0.0;
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
-    std::string reportAt;   // "t = 1e-09" or, in a dc sweep, "drive = 1.375"
+    TimeText at;                 // of a point on a time grid
+    std::string_view reportAt;   // in a dc sweep: "drive = 1.375"
+    std::string_view where() const { return at.size ? at.view() : reportAt; }
     int iteration = 0;      // the Newton iteration, from 1 ($simparam("iteration"))
     uint8_t smallSignal = 0;   // DevicePoint::smallSignal
     double freq = 0.0;
@@ -150,7 +153,7 @@ struct Runner {
 
   void evalAt(const PointInfo& pi, DeviceResult& r, bool tangents) {
     DevicePoint p;
-    p.reportAt = pi.reportAt;
+    p.reportAt = pi.where();
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -217,7 +220,7 @@ struct Runner {
     }
     return true;
   }
-  static double residualNorm(const DeviceResult& r, const std::vector<size_t>& rows) {
+  static double residualNorm(const DeviceResult& r, const std::vector<uint32_t>& rows) {
     double m = 0.0;
     for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
     return m;
@@ -233,9 +236,13 @@ struct Runner {
   // $simparam("iteration") (LRM 9.15, table 9-27): the analog solver's iterations, counted
   // from 1 over the run (one per evaluation of a point that is not solved by Newton).
   int iterations = 0;
+  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
+  std::vector<double> b;           // the Newton step
+  std::vector<double> good;        // the last iterate with a usable residual
+  LinearSolver solver;
   bool solvePoint(PointInfo& pi, DeviceResult& r) {
-    std::vector<size_t> freeIdx;
-    for (size_t i = 0; i < x.size(); ++i)
+    freeIdx.clear();
+    for (uint32_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
     if (!tb.solve || freeIdx.empty()) {
       pi.iteration = ++iterations;
@@ -243,10 +250,12 @@ struct Runner {
       out += r.debugText;
       return checkEval(r);
     }
-    const size_t n = freeIdx.size(), nU = x.size();
+    const size_t n = freeIdx.size();
+    solver.select(freeIdx, x.size());
+    MatrixScan jacobian;
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     constexpr double kGrowth = 1e6;
-    std::vector<double> good = x;
+    good = x;
     double goodNorm = 0.0;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       pi.iteration = ++iterations;
@@ -258,7 +267,8 @@ struct Runner {
       // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
       // is halved back towards that iterate. Past the halvings a finite one is taken.
       auto acceptable = [&] {
-        if (!finite(r.residual) || !finite(r.jacobian)) return false;
+        jacobian = scanMatrix(r.jacobian);
+        if (!finite(r.residual) || !jacobian.finite) return false;
         return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
       };
       bool ok = acceptable();
@@ -268,7 +278,7 @@ struct Runner {
         if (!usable(r)) return false;
         ok = acceptable();
       }
-      if (!ok) ok = finite(r.residual) && finite(r.jacobian);
+      if (!ok) ok = finite(r.residual) && jacobian.finite;
       if (!ok) {
         if (!checkEval(r)) return false;
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
@@ -277,12 +287,9 @@ struct Runner {
       }
       good = x;
       goodNorm = residualNorm(r, freeIdx);
-      std::vector<double> a(n * n), b(n);
-      for (size_t i = 0; i < n; ++i) {
-        b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
-        for (size_t j = 0; j < n; ++j) a[i * n + j] = r.jacobian[freeIdx[i] * nU + freeIdx[j]];
-      }
-      const Contradiction left = solveDense(a, b, n);
+      b.resize(n);
+      for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
+      const Contradiction left = solver.solve(r.jacobian, jacobian, b);
       bool converged = true;
       size_t worst = 0;
       double worstRatio = 0.0;
@@ -370,11 +377,13 @@ struct Runner {
   // happens at its time and a rejected step backs up between it and the rejected time.
   // Without, the grid is the testbench's alone.
   double nextBreak = INFINITY;
+  DeviceResult result;     // of the point in work
   double lastTime = 0.0;   // of the last accepted point
   PointInfo lastPoint;
+  std::string swept;       // the text of PointInfo::reportAt
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
-    DeviceResult r;
+    DeviceResult& r = result;   // not read any more once another point is solved below
     if (!solvePoint(pi, r)) return false;
     bool atBreak = false;
     if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); tb.breakpoints && pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
@@ -402,7 +411,7 @@ struct Runner {
       early.time = at;
       early.dt = at - tPrev;
       early.initialStep = early.finalStep = false;
-      if (!pi.reportAt.empty() && pi.reportAt.starts_with("t = ")) early.reportAt = "t = " + formatShortest(at);
+      if (pi.at.size) early.at.set(at);
       if (!advance(early, tPrev, before, depth + 1)) return false;
       if (stopRun) return true;
       for (size_t i = 0; i < x.size(); ++i)
@@ -419,6 +428,7 @@ struct Runner {
     }
     printPoint(pi, r);
     ++solves;
+    sim::letOut(out);
     device.accept();
     nextBreak = r.breakpoint;
     if (options.observer) {
@@ -513,8 +523,9 @@ struct Runner {
         if (uint32_t col = tb.sweepOrder[k]; !(col & 0x80000000u)) x[sweeps[col].index] = sweeps[col].sign * tb.sweeps[col].values[digit[k]];
 
       nextBreak = INFINITY;
+      std::vector<double> before;
       for (size_t ti = 0; ti < times.size() && !stopRun; ++ti) {
-        std::vector<double> before = x;   // the held unknowns as the last accepted point had them
+        before = x;   // the held unknowns as the last accepted point had them
         for (const Held& h : waves) {
           const std::vector<double>& v = h.binding->values;
           x[h.index] = h.sign * v[std::min(ti, v.size() - 1)];   // a short list holds its last value
@@ -531,12 +542,13 @@ struct Runner {
         if (acSweepHere) pi.analysis = AnalysisKind::AcOp;
         // What a report names: the time on a grid, else the innermost swept variable.
         if (grid) {
-          pi.reportAt = "t = " + formatShortest(pi.time);
+          pi.at.set(pi.time);
         } else if (!tb.sweepOrder.empty()) {
           uint32_t col = tb.sweepOrder.back();
           size_t d = digit.back();
-          pi.reportAt = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
+          swept = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
                                             : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
+          pi.reportAt = swept;
         }
         held.assign(x.size(), 0);
         for (const auto* list : {&biases, &sweeps, &waves})
@@ -559,6 +571,17 @@ struct Runner {
 int runUnsupported(std::string& err, const std::string& what) {
   err += "vamsc: --run: " + what + " is not supported by the reference runner yet\n";
   return kRunUnsupported;
+}
+
+void TimeText::set(double t) {
+  text[0] = 't', text[1] = ' ', text[2] = '=', text[3] = ' ';
+  char* end = text + 4;
+  if (std::isfinite(t)) {
+    end = std::to_chars(end, text + sizeof text, t).ptr;   // as formatShortest: at most 24 characters
+  } else {
+    for (char c : formatShortest(t)) *end++ = c;
+  }
+  size = static_cast<uint8_t>(end - text);
 }
 
 std::string formatShortest(double v) {

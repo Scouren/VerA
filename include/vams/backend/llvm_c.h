@@ -54,6 +54,7 @@ typedef unsigned LLVMFastMathFlags;
 
 typedef enum { LLVMExternalLinkage = 0, LLVMAvailableExternallyLinkage = 1, LLVMWeakODRLinkage = 6, LLVMAppendingLinkage = 7, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
 typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
+typedef enum { LLVMInlineAsmDialectATT, LLVMInlineAsmDialectIntel } LLVMInlineAsmDialect;
 typedef enum { LLVMNoUnnamedAddr, LLVMLocalUnnamedAddr, LLVMGlobalUnnamedAddr } LLVMUnnamedAddr;
 typedef enum { LLVMIntEQ = 32, LLVMIntNE, LLVMIntUGT, LLVMIntUGE, LLVMIntULT, LLVMIntULE, LLVMIntSGT, LLVMIntSGE, LLVMIntSLT, LLVMIntSLE } LLVMIntPredicate;
 typedef enum {
@@ -359,6 +360,8 @@ LLVMVisibility LLVMGetVisibility(LLVMValueRef Global);
 LLVMUnnamedAddr LLVMGetUnnamedAddress(LLVMValueRef Global);
 unsigned LLVMGetAlignment(LLVMValueRef V);
 unsigned LLVMGetFunctionCallConv(LLVMValueRef Fn);
+LLVMValueRef LLVMGetInlineAsm(LLVMTypeRef Ty, const char* AsmString, size_t AsmStringSize, const char* Constraints, size_t ConstraintsSize, LLVMBool HasSideEffects,
+                              LLVMBool IsAlignStack, LLVMInlineAsmDialect Dialect, LLVMBool CanThrow);
 void LLVMSetFunctionCallConv(LLVMValueRef Fn, unsigned CC);
 typedef enum { LLVMModuleFlagBehaviorError } LLVMModuleFlagBehavior;
 void LLVMAddModuleFlag(LLVMModuleRef M, LLVMModuleFlagBehavior Behavior, const char* Key, size_t KeyLen, LLVMMetadataRef Val);

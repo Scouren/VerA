@@ -262,6 +262,24 @@ void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::
   links.outputs = std::move(kept);
 }
 
+bool sharesDigital(const Compilation& c, const std::string& name) {
+  for (size_t i = 0; i < c.amir.modules.size(); ++i) {
+    if (c.strings.str(c.hir.modules[i].name) != name) continue;
+    MixedLinks links;
+    std::vector<std::pair<std::string, std::string>> sigs;
+    mixedLinkPlan(c, i, links, sigs);
+    keepDigitalOutputs(*c.mixed, sigs, [](uint32_t) { return true; }, links);
+    return !(links.inputs.empty() && links.flags.empty() && links.outputs.empty() && links.probes.empty() && links.events.empty() && links.latched.empty());
+  }
+  return false;
+}
+bool connectModule(const Compilation& c, const std::string& name) {
+  for (const HModule& m : c.hir.modules)
+    if (c.strings.str(m.name) == name && m.node.valid()) return c.ast.mainToken(m.node) > 0 && c.tokens.kind(c.ast.mainToken(m.node) - 1) == TokenKind::KwConnectmodule;
+  return false;
+}
+bool ownDigitalModel(const Compilation& c, const std::string& name) { return c.mixed && c.mixed->digitalModules.contains(name) && !connectModule(c, name) && !sharesDigital(c, name); }
+
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench) {
   const MixedDesign& md = *c.mixed;
   auto tb = parseTestbench(testbench.empty() ? std::string(c.sm.text(c.root)) : testbench);   // a VPI application's banner, if it has one
@@ -292,8 +310,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     if (node.parent != kNone32) continue;
     for (size_t i = 0; i < c.hir.modules.size(); ++i)
       if (c.hir.modules[i].name == node.moduleName) {
-        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 && c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule) continue;
-        top = i;
+        if (!connectModule(c, std::string(c.strings.str(node.moduleName)))) top = i;
       }
   }
   if (!md.analogModules || top == SIZE_MAX) {

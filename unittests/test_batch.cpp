@@ -65,7 +65,11 @@ Batch make(const vams_model* m, uint64_t n, uint64_t stride, int round) {
   b.RES.resize(m->num_nodes * stride), b.CHG = b.RES, b.JR.resize(m->num_jac_entries * stride + 1), b.JQ = b.JR;
   for (double& v : b.V) v = bias(rng);
   for (size_t k = 0; k < m->num_params; ++k)
-    for (size_t i = 0; i < n; ++i) b.P[k * stride + i] = std::string(m->param_names[k]) == "how" ? 1.0 + static_cast<double>(i % 2) : m->param_defaults[k] * spread(rng);
+    for (size_t i = 0; i < n; ++i) {
+      // round 1: a card for some 20 instances; round 4: one for all; else each its own
+      if (i != 0 && (round == 4 || (round == 1 && i % 20 != 0))) b.P[k * stride + i] = b.P[k * stride + i - 1];
+      else b.P[k * stride + i] = std::string(m->param_names[k]) == "how" ? 1.0 + static_cast<double>(i % 2) : m->param_defaults[k] * spread(rng);
+    }
   static constexpr uint8_t kAnalyses[] = {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_STATIC, VAMS_ANALYSIS_NOISE, VAMS_ANALYSIS_AC, VAMS_ANALYSIS_DC};
   for (size_t i = 0; i < n; ++i) {
     Instance& x = b.inst[i];
@@ -122,20 +126,33 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
   std::vector<std::pair<std::string, std::string>> models;
   for (auto [name, text] : kEnvModels) models.emplace_back(name, text);
   for (auto [name, text] : kKernelModels)
-    if (std::string(name) == "kflow" || std::string(name) == "kloop") models.emplace_back(name, text);
+    if (std::string(name) == "kflow" || std::string(name) == "kloop" || std::string(name) == "krare") models.emplace_back(name, text);
+  {   // more conditions of the card than a word of the set-up cache has bits
+    std::string text = "module kswitches(a, c, g); inout a, c, g; electrical a, c, g; real f; integer k;\n";
+    for (int k = 0; k < 140; ++k) text += std::format("  parameter real s{} = 1.0;\n", k);
+    text += "  analog begin f = V(a, c); for (k = 0; k < 2 * s1; k = k + 1) f = f * (1.0 + V(g, c));\n";
+    for (int k = 0; k < 140; ++k) text += std::format("    if (s{} > 1.0{}) f = f {} {} * V(g, c) * s{};\n", k, k % 3 ? "" : " && V(g) > 0.0", k % 2 ? "+" : "-", 0.01 * (k + 1), (k + 70) % 140);
+    models.emplace_back("kswitches", text + "    I(a, c) <+ 1e-3 * f + ddt(1e-12 * f * V(g, c)); end endmodule\n");
+  }
   std::vector<std::string> cpus{"native"};
 #ifdef __x86_64__
   cpus.push_back("x86-64");
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) cpus.push_back("x86-64-v3");
 #endif
-  for (const std::string& cpu : cpus)
+  std::vector<std::pair<bool, std::string>> ways;   // loop: one instance after the other, the batch of what has no lanes
+  for (bool loop : {false, true})
+    for (const std::string& cpu : cpus) ways.emplace_back(loop, cpu);
+  for (const auto& [loop, cpu] : ways)
     for (const auto& [name, text] : models) {
-      const std::string src = dir / (name + ".va"), lib = dir / (name + "-" + cpu + ".so");
+      const std::string src = dir / (name + ".va"), lib = dir / (name + "-" + cpu + (loop ? "-loop.so" : ".so"));
+      if (loop) setenv("VAMSC_CFG_LANES", "0", 1);
       std::ofstream(src) << kPrelude << text;
       std::string out, err;
-      const std::vector<std::string> args{"--emit=shared", "--target-cpu=" + cpu, "-w", "-o", lib, src};
+      const std::vector<std::string> args{"--emit=shared", "--target-cpu=" + cpu, "--no-cache", "-w", "-o", lib, src};
       auto options = parseArgs(args);
-      if (!options || runCompiler(*options, out, err) != 0) {
+      const bool built = options && runCompiler(*options, out, err) == 0;
+      unsetenv("VAMSC_CFG_LANES");
+      if (!built) {
         ut::fail(__FILE__, __LINE__, name + ": " + (options ? err : options.error()));
         continue;
       }
@@ -145,7 +162,7 @@ TEST(a_batch_does_to_its_environments_what_eval_nodes_does) {
         ut::fail(__FILE__, __LINE__, name + ": no batch");
         continue;
       }
-      CHECK((m->node_form_flags & VAMS_NODES_ONE_BY_ONE) == 0);
+      CHECK(((m->node_form_flags & VAMS_NODES_ONE_BY_ONE) != 0) == loop);   // (a planned kernel would have lanes in any case)
       size_t numbers = 0, back = 0, records = 0, statuses = 0, printed = 0;
       for (int round = 0; round < 6; ++round) {
         const uint64_t n = round == 5 ? 3 : 150;   // two groups and a part of one; less than a vector

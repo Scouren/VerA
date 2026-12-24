@@ -1778,6 +1778,9 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
         st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, plain ? "lib" : kind, lib).c_str()));
         lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
       }
+      // Its halves share nothing: the digital one is a model of its own (vams_digital), which this program does not
+      // drive (unittests/test_backend.cpp does).
+      if (plain && le.find("the library has no digital half") != std::string::npos) continue;
       bool osdi = std::string(kind) == "osdi";
       judge(std::string(kind) + ":", st, osdi ? osdiOrder(lo) : lo, le, osdi ? osdiOrder(runOut) : runOut, plain ? std::string("the program through a library built without --testbench-device") : std::string("the program through --device=") + kind);
     }

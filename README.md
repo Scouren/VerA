@@ -148,7 +148,7 @@ LRM in all three languages; the digital-only constructs carry `lang::Digital` in
    │ items          src/items/        ItemTree: declarations with stable ids   ← incremental firewall
    │ sema           src/sema/         HIR: resolved, typed, constants evaluated (per module)
    │ elab           src/sema/         instance hierarchy, parameter environments (--dump=elab)
-   │ lower          src/lower/        AMIR (analog, SSA CFG) and DMIR (the old two-state digital IR)
+   │ lower          src/lower/        AMIR (analog, SSA CFG)
    │   └─ --run     src/run/run.cpp   AmirDevice over AmirMachine (src/ir/amir_eval.cpp) under vamssim's
    │                                  runner (src/sim/runner.cpp; mixed: src/sim/mixed_runner.cpp)
    │ opt            src/ir/ src/pass/ simplify (exact) → autodiff (Jacobian) → dce     (passes.def)
@@ -291,8 +291,8 @@ src/parser/           one Parser class (parser_impl.h), its productions in five 
 src/elab/             the language-neutral elaborator and expression evaluator (IEEE 1364 rules)
 src/hier/             hierarchy flattening, paramsets, SPICE (Annex E)
 src/mixed/            the mixed-signal split, connect rules and connect-module insertion, its adapters
-src/sema/ src/lower/  the analog pipeline: HIR, AMIR (and DMIR)
-src/ir/               AMIR and DMIR, the passes, code-generation preparation (codegen_prep.cpp),
+src/sema/ src/lower/  the analog pipeline: HIR, AMIR
+src/ir/               AMIR, the passes, code-generation preparation (codegen_prep.cpp),
                       the reference interpreter AmirMachine (amir_eval.cpp)
 src/rtlil/            RTLIL for Yosys, from the elaborated design
 src/run/              run.cpp (`--run` of an analog or mixed design), amir_device.cpp, and the digital
@@ -425,7 +425,7 @@ For each kind of change: the files to touch, in order, what the build or the tes
 force you to do, and which tests to add. `grep -rn EXTEND src include runtime` lists the
 extension points in the code; the tags are `EXTEND(syntax)`, `EXTEND(token)`,
 `EXTEND(directive)`, `EXTEND(builtin)`, `EXTEND(systask)`, `EXTEND(hir-op)`,
-`EXTEND(amir-op)`, `EXTEND(dmir-op)`, `EXTEND(hierarchy)`, `EXTEND(abi)`,
+`EXTEND(amir-op)`, `EXTEND(hierarchy)`, `EXTEND(abi)`,
 `EXTEND(contract)`, `EXTEND(osdi)`, `EXTEND(llvm)`, `EXTEND(target)` and `EXTEND(simd)`.
 
 Three rules run through all of it:
@@ -827,7 +827,7 @@ rendered text is pinned by the `.stderr` file next to the test.
 
 ### An HIR operation
 
-1. `defs/hir_ops.def`: one `HOP` row with its shape and the AMIR and DMIR instruction it
+1. `defs/hir_ops.def`: one `HOP` row with its shape and the AMIR instruction it
    lowers to (`None_` if there is no direct counterpart).
 2. `src/sema/const_eval.cpp` (`EXTEND(hir-op)`): its compile-time value. The switch is
    exhaustive, so the build fails until it is there.
@@ -863,19 +863,11 @@ rendered text is pinned by the `.stderr` file next to the test.
    `simplifier_is_exact_for_infinities_nan_and_signed_zeros` builds 3,000 random programs
    with and without the simplifier; add a new op to `kBinary` / `kUnary` there.
 6. A new operand kind: `ir::Operand` in `ir/ir_core.h` plus the dialect hooks
-   (`amirHooks`, `dmirHooks`) that bound-check and print it.
+   (`amirHooks`) that bound-check and print it.
 
 Tests: FileCheck in `tests/amir/`; verifier cases in `unittests/test_ir.cpp`;
 `tests/backend/point_*.va` and `cfg_operators.va` are the models of a `check: backend`
 test that drives both kernel forms next to the interpreter (`kernelVsMachine`).
-
-### A DMIR instruction
-
-DMIR is the old two-state digital IR. One thing still uses it: the digital half of a
-Verilog-AMS module whose digital processes do not touch its analog block, in contract
-libraries (`digital_init`, `digital_eval`, `digital_eval_batch`). A row in
-`defs/dmir_ops.def`; LLVM IR in `DigitalFn::process` (`src/backend/llvm_codegen.cpp`,
-`EXTEND(dmir-op)`). Tests: `tests/dmir/`. `docs/notes/rtlil.md` has the steps that retire it.
 
 ### An optimisation pass
 
@@ -940,7 +932,7 @@ The ABI and the device contract are one header, `runtime/vams_model.h` (`vams_mo
 `vams_contract`, `vams_env`, `vams_digital`, `vams_mixed`).
 
 1. The member in `vams_model.h` (`EXTEND(abi)`), and its mirror in `emitDescriptor`
-   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (13 today), and
+   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (17 today), and
    for a change of the contract's meaning `VAMS_CONTRACT_VERSION` (a host accepts a model
    only if that string matches exactly; it reads `vamsc-contract-0.12.0` today).
 2. A contract function: `runtime/vams_device.c` (written once for every model;
@@ -1164,7 +1156,7 @@ not re-checked for this README).
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
 The device contract is VerA's, as C data and function pointers: `runtime/vams_model.h`
-(`VAMS_ABI_VERSION` 13, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.12.0"`; a host accepts
+(`VAMS_ABI_VERSION` 17, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.17.0"`; a host accepts
 a model only if the version string matches exactly). A library exports one
 `vams_model_<module>` descriptor per model and the table `vams_models`; the contract's
 functions are written once in `runtime/vams_device.c` (`libvamsdev.a`).
@@ -1805,7 +1797,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | Language selection | extension, `-x`, aliases, `` `begin_keywords ``, `--std` | `base/language.h`, masks in the tables |
 | Automatic differentiation | default pass; `--eval=…` shows its Jacobian; the interpreter and the CFG kernels differentiate on their own | `src/ir/autodiff.cpp`, `AmirMachine`, `CfgDeps` |
 | IR verification | `--verify-each` (always on in tests) | `ir::verify`, `verifyAst` |
-| Dumps | `--dump=tokens\|pp\|ast\|flat\|items\|hir\|consts\|elab\|amir\|dmir\|kernel\|llvm\|llvm-opt`, `--dump-after=<pass>` | per stage (`kDumps`) |
+| Dumps | `--dump=tokens\|pp\|ast\|flat\|items\|hir\|consts\|elab\|amir\|kernel\|llvm\|llvm-opt`, `--dump-after=<pass>` | per stage (`kDumps`) |
 | Timing and table sizes | `--time`, `--stats` | `runCompiler`, `statsReport` |
 
 How incremental compilation behaves. Queries (`defs/queries.def`):
@@ -1814,7 +1806,7 @@ How incremental compilation behaves. Queries (`defs/queries.def`):
 source(file) → tokens(file) → preprocessed(unit) → ast(unit) → item_tree(unit)
                                                       │
                                       globals(unit) ──┴→ module_hir(module) → module_amir(module)
-                                                              │           └→ module_dmir(module)
+                                                              │
                                                               └→ module_sig(module) → elaborate(unit)
                                                                  const_value(module, env) ┘
 ```
@@ -2027,12 +2019,12 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 | Hand-written recursive descent + precedence table from `operators.def`; recovery on follow sets with Error nodes and "missing" tokens | **As recommended**, except a missing token is reported with a fix-it rather than inserted into the tree. |
 | Content hash per file; stable ids from (file, item path); item tree as firewall | **As recommended.** |
 | Query engine: memo of value, fingerprint, dependencies, revision; early cut-off; in memory; `serialize()` hook | **As recommended.** |
-| Queries `source, tokens, ast, item_tree, module_sig, const_value, module_hir, module_amir, elaborate` | **As recommended**, plus `preprocessed`, `globals`, `module_dmir`. `const_value` is keyed by (module, parameter environment) and returns all of the module's parameters; `elaborate` is keyed by unit. |
+| Queries `source, tokens, ast, item_tree, module_sig, const_value, module_hir, module_amir, elaborate` | **As recommended**, plus `preprocessed`, `globals`. `const_value` is keyed by (module, parameter environment) and returns all of the module's parameters; `elaborate` is keyed by unit. |
 | Batch mode as a straight line over the same functions | **As recommended.** |
 | Threading: parallel per file, sequential elaboration, parallel per module; work-stealing pool; diagnostics sorted | **As recommended** in effect. Units compile in parallel; within a unit, semantic analysis, lowering, passes and code generation run per module. Names and literals are resolved in one serial pass first, so the interners are read-only while modules are analysed and ids never depend on scheduling. The pool hands out index chunks from one atomic counter rather than stealing. |
 | Diagnostics: `diagnostics.def`, `docs/diag/<code>.md` compiled in, structured object with labels/notes/help/fix-its + applicability, automatic macro and instantiation traces; human, JSON, terse renderers; warning groups; error limit; poisoning | **As recommended**, plus colour. |
 | Feature checklist over `.def` tables with exhaustive switches | **As recommended**; see [Where to change what](#where-to-change-what). Derivative rules live in an exhaustive switch rather than in a `builtins.def` column. |
-| Test tree `lexer preproc parser sema consteval hir amir dmir autodiff incremental driver diff fuzz bench` + `unittests` | **As recommended**, plus `backend`, `run`, `rtlil`, `host`, `hier`, `mixed` and `vpi`. |
+| Test tree `lexer preproc parser sema consteval hir amir dmir autodiff incremental driver diff fuzz bench` + `unittests` | **As recommended** (`dmir` went with the old two-state path), plus `backend`, `run`, `rtlil`, `host`, `hier`, `mixed` and `vpi`. |
 | One runner with `//@` directives, revisions, path normalisation, `--bless`; precise and exhaustive `//~` annotations; FileCheck-style IR checks; verifier after every pass | **As recommended.** |
 | Differential tests against OpenVAF and Gnucap | **Partly.** In-tree: both kernel families vs the interpreter; executables, contract libraries and OSDI libraries vs `vamsc --run`, byte for byte; RTLIL vs the two-state cycle model. External: the VAMS Conformance Suite, on `--run` and through the compiled routes; an accept/reject comparison with OpenVAF, which was never run (not installed). |
 | libFuzzer targets for lexer, preprocessor, parser, full front end | **As recommended**: `vamsc-fuzz-lex`, `-pp`, `-parse`, `-full` from one source file, plus `vamsc-fuzz`, where the input picks the stage. |
@@ -2139,11 +2131,9 @@ Suggested order of work:
 
 1. Run what could not be run: a GPU; Clang and the sanitizers on the current tree.
 2. The open lists of the two audits (`docs/conformance/`).
-3. Retire DMIR: only the digital half of simple mixed modules in contract libraries still
-   uses it (`docs/notes/rtlil.md`).
-4. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
-5. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
-6. Hierarchies as templates; an on-disk query cache; a language server.
+3. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
+4. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
+5. Hierarchies as templates; an on-disk query cache; a language server.
 
 ## Further reading
 

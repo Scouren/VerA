@@ -33,6 +33,7 @@ struct MixedDesign {
   TokenValues values;
   bool digitalBehaviour = false;   // the design has digital processes, assignments or primitives
   bool analogModules = false;      // the analog program has at least one module
+  std::unordered_set<std::string> digitalModules;   // the modules with digital behaviour, their own or an instance's
   // Per module: the analog variables a digital process reads (written into the digital
   // half when a solution is final).
   std::unordered_map<std::string, std::vector<std::string>> outputs;

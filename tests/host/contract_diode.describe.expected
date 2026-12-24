@@ -1,4 +1,4 @@
-model vdiode  abi 16  version vamsc-contract-0.16.0  compatible 1
+model vdiode  abi 17  version vamsc-contract-0.17.0  compatible 1
 flags needs-env temperature
 unknowns 4 (ports 2)
   0 a potential port abstol 1e-06

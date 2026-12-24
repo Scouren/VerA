@@ -63,9 +63,11 @@ class VcdWriter {
   };
   void put(std::string_view s);
   void line(const std::string& s);
+  void stamp();
   std::string codeFor(uint32_t n) const;
   std::FILE* f_ = nullptr;
   std::vector<Var> vars_;
+  std::string text_;   // of the line at work
   uint64_t size_ = 0, limit_ = 0;
   uint64_t pendingTime_ = 0;
   bool timePending_ = false, inSection_ = false, stopped_ = false, anyTime_ = false;

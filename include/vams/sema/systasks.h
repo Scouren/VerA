@@ -1,6 +1,6 @@
 // System tasks (defs/systasks.def) and their compile-time lookup table. A task enable
 // `$name(args);` resolves to a SysTask id in sema; the id is what the HIR statement and
-// the AMIR (and DMIR) effect instruction carry.
+// the AMIR effect instruction carry.
 #pragma once
 #include "vams/base/language.h"
 #include "vams/base/static_table.h"

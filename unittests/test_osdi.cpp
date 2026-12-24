@@ -15,6 +15,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../runtime/osdi_0_4.h"
@@ -363,6 +364,68 @@ TEST(an_osdi_library_has_the_small_signal_of_the_laplace_filters) {
     };
     CHECK(near(gain(ANALYSIS_DC | ANALYSIS_STATIC, 0.0), c.dc, 0.0));
     for (double ratio : {1e-3, 0.3, 1.0, 3.0, 100.0}) CHECK(near(gain(ANALYSIS_AC, ratio * w0), c.h(j * ratio * w0), ratio * w0));
+  }
+  fs::remove_all(dir);
+}
+
+// A simulator evaluates the instances of a model on several threads: each instance is its own.
+TEST(instances_of_one_model_are_evaluated_on_several_threads) {
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-threads-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::vector<std::pair<std::string, std::string>> models;
+  for (const auto& [name, text] : kKernelModels)
+    if (std::string(name) == "krare") models.emplace_back(name, text);
+  for (const auto& [name, text] : kEnvModels) models.emplace_back(name, text);   // $limit, noise, text, $simparam
+  constexpr int kThreads = 4, kEach = 6, kSteps = 300;
+  for (const auto& [name, text] : models) {
+    std::array<std::vector<Host>, 2> all;
+    bool good = true;
+    for (auto& hosts : all) hosts.resize(kThreads * kEach);
+    if (!load(all[0][0], dir, name, text)) continue;
+    for (auto& hosts : all)
+      for (Host& h : hosts) {
+        const Host& from = all[0][0];
+        if (&h != &from) h = from;   // the same library, a blob of its own
+      }
+    for (auto& hosts : all)
+      for (Host& h : hosts) good = good && setUp(h, 1.0, 300.15);
+    logging = nullptr;   // the messages have no order between threads
+    CHECK(good);
+    auto run = [](Host& h, unsigned seed) {
+      std::mt19937 rng(seed);
+      std::uniform_real_distribution<double> bias(-1.0, 1.0);
+      std::vector<double> sums(h.rhs.size() + h.G.size() + h.C.size(), 0.0);
+      for (int step = 0; step < kSteps; ++step) {
+        for (size_t k = 1; k < h.solution.size(); ++k) h.solution[k] = bias(rng);
+        OsdiSimInfo info{};
+        info.paras = paras(), info.abstime = 1e-9 * (1 + step / 3), info.prev_solve = h.solution.data(), info.prev_state = h.prev.data(), info.next_state = h.next.data();
+        info.flags = ANALYSIS_TRAN | ENABLE_LIM | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS;
+        h.d->eval(nullptr, h.inst.data(), h.model.data(), &info);
+        std::ranges::fill(h.rhs, 0.0), std::ranges::fill(h.G, 0.0);
+        h.d->load_spice_rhs_tran(h.inst.data(), h.model.data(), h.rhs.data(), h.solution.data(), 1e9);
+        h.d->load_jacobian_tran(h.inst.data(), h.model.data(), 1e9);
+        size_t at = 0;
+        for (const std::vector<double>* v : {&h.rhs, &h.G})
+          for (double x : *v) sums[at++] += x;
+        h.prev = h.next;
+      }
+      return sums;
+    };
+    std::array<std::vector<std::vector<double>>, 2> results;
+    for (auto& r : results) r.resize(kThreads * kEach);
+    for (int k = 0; k < kThreads * kEach; ++k) results[0][k] = run(all[0][k], k);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t)
+      threads.emplace_back([&, t] {
+        for (int k = t; k < kThreads * kEach; k += kThreads) results[1][k] = run(all[1][k], k);   // neighbours on different threads
+      });
+    for (std::thread& t : threads) t.join();
+    size_t wrong = 0;
+    for (int k = 0; k < kThreads * kEach; ++k) wrong += std::memcmp(results[0][k].data(), results[1][k].data(), 8 * results[0][k].size()) != 0;
+    if (wrong) ut::fail(__FILE__, __LINE__, std::format("{}: {} instances differ from one thread's", name, wrong));
+    for (auto& hosts : all)
+      for (Host& h : hosts) release(h);
+    dlclose(all[0][0].lib);
   }
   fs::remove_all(dir);
 }

@@ -37,6 +37,7 @@ std::string amirKernelGap(const AmirModule& m) {
     switch (static_cast<AOp>(inst.op)) {
       case AOp::Cvt:
       case AOp::Bitcast: return "a 64-bit integer value (lang-analog.md, \"For the back end\", Type::Long)";
+      case AOp::Same: return "a loop that ends when it has settled";
       case AOp::Arg: return "an argument list";
       case AOp::Const:
       case AOp::Param:
@@ -630,6 +631,12 @@ struct AmirMachine::Impl {
             break;
           case AOp::Cvt: val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]); break;   // no derivative: an integer on one side
           case AOp::Bitcast: val[i] = val[inst.a]; break;
+          case AOp::Same: {
+            bool same = std::bit_cast<uint64_t>(val[inst.a]) == std::bit_cast<uint64_t>(val[inst.b]);
+            for (size_t u = 0; tangents && same && u < nT; ++u) same = std::bit_cast<uint64_t>(T(inst.a)[u]) == std::bit_cast<uint64_t>(T(inst.b)[u]);
+            val[i] = same;
+            break;
+          }
           case AOp::Count_:
           case AOp::None_:
             break;

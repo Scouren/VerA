@@ -51,6 +51,20 @@ abi-osdi.md, the math library in mathlib.md.
   HiSIM2 6.41 -> 5.64 us an evaluation, HiSIMHV 2.83 -> 2.48, HiSIM-SOTB 3.57 -> 3.30, and they
   compile faster.
 
+- **Loops that have settled** (src/lower/settle.h, AMIR `same`). A model's Newton loop has no `break`: HiSIM2 ran 41 turns twice, most of them
+  after its flag was set. The loop reads, at the start of a turn, the variables that turns read from each other; if the turn leaves them the same
+  bits, derivatives included, the counter goes to the value it ends with. Proved at compile time: the condition compares an integer counter with an
+  integer, the counter is counted by 1 on every way and read nowhere else in the body, the body only computes and assigns, and some way through a
+  turn assigns none of those variables. No such way (a sum, `x = f(x)`): the loop is as it was. In lowering, so every route has it. HiSIM2 0.42 of
+  its time, bit for bit the same. `VAMSC_SETTLED_LOOPS=0`: every turn.
+- **Text at the accepted point** (`tasksToldLater`, observers.cpp). `$strobe`, `$display` and `$write` in an OSDI library leave a note in the iterate
+  (`vams_env.untold`); the observer makes the lines when they are said (vams_osdi.c `say`), from the point the instance still holds. Not where the order
+  could change: a module with a file task, `$monitor` or a task in `analog initial` keeps them all, one with `$warning` or a `$finish` that prints
+  moves only `$strobe` (strobes come last anyway); nor where the text needs an operator with a history. BSIM3's default card warns twice:
+  0.55 of its time in a circuit. `VAMSC_TOLD_LATER=0`: in the iterate.
+- **Constant branches** (src/ir/fold_branches.cpp, before autodiff): what only the other side reaches is gone, with its phi inputs, derivatives and
+  matrix entries; blocks that follow each other become one. Alone worth 0 to 3 %.
+
 - **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
   2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
   first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up

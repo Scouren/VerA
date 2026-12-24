@@ -98,6 +98,9 @@ constexpr uint16_t kMonitorEmit = 8;
 // kDdxKept (AMIR `callop ddx`): expandDdx leaves the call: only observers see its value, or it has no rule for
 // what the call differentiates.
 constexpr uint16_t kDdxKept = 16;
+// kToldLater (AMIR `systask`): an iterate only notes that the statement was reached; the observer of the accepted
+// point makes the text (splitObservers).
+constexpr uint16_t kToldLater = 32;
 
 // The control-flow core: the first four ops of every dialect, in this order.
 constexpr uint8_t kOpPhi = 0, kOpBr = 1, kOpCondBr = 2, kOpRet = 3;

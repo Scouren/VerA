@@ -76,11 +76,39 @@ const char* const kOsdiModels[][2] = {
      "  analog begin @(initial_step) hot = heat; if (rd > 0.0) begin I(d, dm) <+ V(d, dm) / rd; I(dm, di) <+ V(dm, di) / rd; end else begin V(d, dm) <+ 0.0; V(dm, di) <+ 0.0; end\n"
      "    if (rs > 0.0) I(s, si) <+ V(s, si) / rs + white_noise(1e-20 / rs, \"rs\"); else V(s, si) <+ 0.0;\n"
      "    if (hot != 0) begin I(t) <+ V(t) - V(di, si) * V(b); end else V(t) <+ 0.0; I(di, si) <+ 1e-3 * V(di, si) * V(b) * (1 + V(t)) + ddt(1e-12 * V(di, si)); end endmodule\n"},
+    {"onewton",   // iterations that converge long before the last turn, by a flag, by themselves and not at all; counters read afterwards
+     "module onewton(a, c); inout a, c; electrical a, c; parameter integer most = 40; real x, f, df, y, e, w, z, big; integer k, n, done, sum;\n"
+     "  analog begin x = 0.3; done = 0; sum = 0;\n"
+     "    for (k = 1; k <= most + 1; k = k + 1) begin f = x + 0.5 * exp(x) - V(a, c); df = 1.0 + 0.5 * exp(x); if (done == 0) begin w = f / df; x = x - w; if (abs(w) < 1e-9) done = 1; end end\n"
+     "    y = 1.0; for (n = most; n > 0; n = n - 1) begin e = 1.0 + V(a, c) * V(a, c); if (y > 0) y = 0.5 * (y + e / y) + 0.0 * sin(y); else y = sqrt(e) + 0.0 * cos(e); end\n"
+     "    z = V(a, c); big = 1.0; for (sum = -1; sum < 30; sum = sum + 1) begin z = 1.01 * z + 1e-3 * sin(z) + ln(2.0 + cos(z)) * 1e-3; big = big + z; end\n"
+     "    I(a, c) <+ 1e-3 * (x + y + 1e-3 * (big + k + 2 * n + 3 * sum)) + ddt(1e-12 * (x + w + f + e)); end endmodule\n"},
     {"oloops",   // what a loop assigns, and a function with a loop
      "module oloops(a, c); inout a, c; electrical a, c; real x, y, t, s, last; integer i, n; parameter integer N = 5;\n"
      "  analog function real f; input x; output z; real x, z, u; integer k; begin u = 1; for (k = 0; k < 3; k = k + 1) begin u = u * x; if (u > 10) u = 10; end z = u; f = u + k; end endfunction\n"
      "  analog begin s = 0.1 * last; i = 0; t = V(a, c); while (i < N) begin s = s + t * i; t = t * 0.5; if (i == 2) n = i; y = f(t, x); s = s + x; i = i + 1; end last = s;\n"
      "    if (t > 0) begin t = 1; for (i = 0; i < 2; i = i + 1) t = t + V(a, c); end else t = t + 1; I(a, c) <+ 1e-3 * (s + t + y + n) + ddt(1e-12 * t); end endmodule\n"},
+};
+
+// Modules that print: under conditions of the card and of the bias, what is known before a run and what is not, lines that
+// come at once and at the end, next to tasks that keep them where they are.
+const char* const kTellingModels[][2] = {
+    {"twarn",
+     "module twarn(a, c); inout a, c; electrical a, c; parameter real w = 2.0; parameter integer bad = 1; real g, v; integer k; (* desc=\"v\" *) real out;\n"
+     "  analog begin g = 1e-3 * w; v = V(a, c); if (w > 1.0) $strobe(\"w = %g is large\", w); if (bad) begin $display(\"bad\"); $write(\"%m\"); $write(\" at %g\\n\", $temperature); end\n"
+     "    @(initial_step) $strobe(\"first %g\", 2 * w); for (k = 0; k < 2; k = k + 1) $strobe(\"turn %d\", k); if (v > 0.5) $strobe(\"high %g at %g\", v * g, $abstime);\n"
+     "    if (w < 0) $finish(0); out = v; I(a, c) <+ g * v + ddt(1e-12 * v) + white_noise(1e-20 * g, \"n\"); end endmodule\n"},
+    {"tmixed",
+     "module tmixed(a, c); inout a, c; electrical a, c; parameter real w = 2.0; real old;\n"
+     "  analog begin $display(\"now %g\", w); $strobe(\"card %g\", w); if (V(a, c) > 0.9) $warning(\"over %g\", V(a, c)); $strobe(\"old %g\", old); old = old + V(a, c); $debug(\"d %g\", old);\n"
+     "    I(a, c) <+ w * V(a, c) + flicker_noise(1e-20, 1.0); end endmodule\n"},
+    {"thistory",   // the text needs an operator with a history: it stays in the evaluation
+     "module thistory(a, c); inout a, c; electrical a, c; parameter real w = 2.0; analog begin $strobe(\"idt %g\", idt(V(a, c), 0.0)); if (w > 1) $strobe(\"w\"); I(a, c) <+ w * V(a, c); end endmodule\n"},
+    {"tparam",
+     "module tparam(a, c); inout a, c; electrical a, c; parameter real w = 2.0; analog begin if (w > 1) $strobe(\"gmin %g iteration %d\", $simparam(\"gmin\", 1.0), $simparam(\"iteration\", 0));\n"
+     "    I(a, c) <+ w * V(a, c) + $simparam(\"gmin\", 1.0) * V(a, c); end endmodule\n"},
+    {"tinitial",
+     "module tinitial(a, c); inout a, c; electrical a, c; parameter real w = 2.0; analog initial $strobe(\"begin\"); analog begin $strobe(\"w %g\", w); I(a, c) <+ w * V(a, c); end endmodule\n"},
 };
 
 struct Host {
@@ -172,7 +200,8 @@ struct Judge {
   }
 };
 
-void live(std::array<Host, 2>& h, Judge& j, int life) {
+// `looks`: the host asks for the noise and the op-vars at every step.
+void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true) {
   const OsdiDescriptor& d = *h[0].d;
   const size_t n = d.num_nodes, cells = (n + 1) * (n + 1);
   for (Host& x : h)
@@ -228,9 +257,9 @@ void live(std::array<Host, 2>& h, Judge& j, int life) {
     for (Host& x : h) std::ranges::fill(x.G, 0.0), std::ranges::fill(x.C, 0.0);
     both("write_jacobian_array_resist", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_resist(i, m, x.G.data()); });
     both("write_jacobian_array_react", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_react(i, m, x.C.data()); });
-    both("load_noise", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.load_noise(i, m, 1e3 * (1 + step % 4), x.noise.data()); });
-    j.same("noise", h[0].noise.data(), h[1].noise.data(), d.num_noise_src, step);
-    for (uint32_t k = 0; k < d.num_opvars; ++k)
+    if (looks) both("load_noise", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.load_noise(i, m, 1e3 * (1 + step % 4), x.noise.data()); });
+    if (looks) j.same("noise", h[0].noise.data(), h[1].noise.data(), d.num_noise_src, step);
+    for (uint32_t k = 0; looks && k < d.num_opvars; ++k)
       j.same("an op-var", static_cast<double*>(h[0].d->access(h[0].inst.data(), h[0].model.data(), d.num_params + k, 0)),
              static_cast<double*>(h[1].d->access(h[1].inst.data(), h[1].model.data(), d.num_params + k, 0)), 1, step);
     if (accept && life != 3)
@@ -238,11 +267,56 @@ void live(std::array<Host, 2>& h, Judge& j, int life) {
   }
 }
 
-}  // namespace
-
-TEST(an_osdi_library_does_what_the_general_callbacks_do) {
+// Each model compiled as it is and with the environment variable `without`, through the same lives: the same bits and
+// lines. The number of bytes logged.
+size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models, const char* without, const char* value, bool looks = true) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-direct-" + std::to_string(getpid()));
   fs::create_directories(dir);
+  size_t lines = 0;
+  for (const auto& [name, text] : models) {
+    std::array<Host, 2> h;
+    bool ok = load(h[0], dir, name + "_own", text);
+    setenv(without, value, 1);
+    ok = ok && load(h[1], dir, name + "_other", text);
+    unsetenv(without);
+    if (ok) {
+      Judge j;
+      j.name = name;
+      for (int life = 0; life < 4; ++life) live(h, j, life, looks);
+      if (j.wrong) ut::fail(__FILE__, __LINE__, std::format("{} against {}={}: {} of {} values differ; {}", name, without, value, j.wrong, j.values, j.first));
+      lines += h[0].log.size();
+    }
+    logging = nullptr;
+    for (Host& x : h) {
+      release(x);
+      if (x.lib) dlclose(x.lib);
+    }
+  }
+  fs::remove_all(dir);
+  return lines;
+}
+
+}  // namespace
+
+// What an accepted point prints is made at that point (observers.h, tasksToldLater), not at every iterate; the hosts
+// see the same lines at the same calls, whether they look at the instance in between or not.
+TEST(an_osdi_library_prints_what_its_evaluations_would) {
+  std::vector<std::pair<std::string, std::string>> models;
+  for (const auto& [name, text] : kTellingModels) models.emplace_back(name, text);
+  for (const auto& [name, text] : kEnvModels) models.emplace_back(name, text);
+  CHECK(sameLives(models, "VAMSC_TOLD_LATER", "0", true) > 10000);
+  CHECK(sameLives(models, "VAMSC_TOLD_LATER", "0", false) > 10000);
+}
+
+// A loop that is left when it has settled (src/lower/settle.h) gives the bits of all its turns.
+TEST(a_settled_loop_gives_what_all_its_turns_give) {
+  std::vector<std::pair<std::string, std::string>> models;
+  for (const auto& [name, text] : kOsdiModels)
+    if (std::string_view(name) == "onewton" || std::string_view(name) == "oloops") models.emplace_back(name, text);
+  sameLives(models, "VAMSC_SETTLED_LOOPS", "0");
+}
+
+TEST(an_osdi_library_does_what_the_general_callbacks_do) {
   std::vector<std::pair<std::string, std::string>> models;
   for (const auto& [name, text] : kKernelModels) models.emplace_back(name, text);
   for (const auto& [name, text] : kEnvModels) models.emplace_back(name, text);
@@ -253,28 +327,8 @@ TEST(an_osdi_library_does_what_the_general_callbacks_do) {
       cells += std::format("I(n[{0}], n[{1}]) <+ V(n[{0}], n[{1}]) / r + {2}e-3 * tanh(V(n[{1}]));{3}\n", k, k + 1, k % 7 + 1, k % 3 ? "" : std::format(" I(n[{0}], b) <+ ddt(1e-12 * V(n[{0}], b) * V(n[{0}]));", k));
     models.emplace_back("oladder", "module oladder(a, b); inout a, b; electrical a, b; electrical [0:100] n; parameter real r = 10.0;\n analog begin I(a, n[0]) <+ V(a, n[0]) / r;\n" + cells + "end endmodule\n");
   }
-  size_t lines = 0;
-  for (const auto& [name, text] : models) {
-    std::array<Host, 2> h;
-    bool ok = load(h[0], dir, name + "_own", text);   // 0: the module's own callbacks, 1: the general ones
-    setenv("VAMSC_OSDI_GENERAL", "1", 1);
-    ok = ok && load(h[1], dir, name + "_general", text);
-    unsetenv("VAMSC_OSDI_GENERAL");
-    if (ok) {
-      Judge j;
-      j.name = name;
-      for (int life = 0; life < 4; ++life) live(h, j, life);
-      if (j.wrong) ut::fail(__FILE__, __LINE__, std::format("{}: {} of {} values differ; {}", name, j.wrong, j.values, j.first));
-      lines += h[0].log.size();
-    }
-    logging = nullptr;
-    for (Host& x : h) {
-      release(x);
-      if (x.lib) dlclose(x.lib);
-    }
-  }
-  CHECK(lines > 1000);   // the models that print did
-  fs::remove_all(dir);
+  for (const auto& [name, text] : kTellingModels) models.emplace_back(name, text);
+  CHECK(sameLives(models, "VAMSC_OSDI_GENERAL", "1") > 1000);   // the models that print did
 }
 
 // What the published compact models and ngspice 47 need of a library, on small models of ours.

@@ -1,0 +1,11 @@
+the upper two released: 0011
+and the lowest: 0010
+all: 0000
+a hole in the middle: 10100101
+the rest follows: 11100111
+in the step of a change: 00000000
+and after it: 01100111
+none left: 00000000
+two forces: 00101000
+both end there: 00101111
+a part of a concatenation: 11101111 0110

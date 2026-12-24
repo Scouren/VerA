@@ -89,13 +89,40 @@ void Kernel::endOverride(const Instr& in, bool force) {
     auto it = objOverrides.find(obj);
     if (it == objOverrides.end()) continue;
     bool any = false;
-    for (uint32_t id : it->second) {
-      OverrideRt& o = overrides[id];
+    std::vector<uint32_t>& list = it->second;
+    for (size_t i = 0, n = list.size(); i < n; ++i) {
+      OverrideRt& o = overrides[list[i]];
       if (!o.live || o.force != force || o.elem != r.elem) continue;
-      // A release of a select ends the force on those bits.
-      if (o.net && !(o.lo < r.lo + int64_t(r.width) && r.lo < o.lo + int64_t(o.width))) continue;
-      o.live = false;
+      const int64_t from = r.lo, to = from + int64_t(r.width), oEnd = o.lo + int64_t(o.width);
+      if (o.net && !(o.lo < to && from < oEnd)) continue;
       any = true;
+      // A release of a select ends the force on those bits of a net: the bits below stay with this
+      // override, those above get one of their own.
+      const bool below = o.net && o.lo < from, above = o.net && to < oEnd;
+      if (above) {
+        OverrideRt high = o;
+        high.offset += static_cast<uint32_t>(to - o.lo), high.lo = to, high.width = static_cast<uint32_t>(oEnd - to);
+        high.value = lv::select(o.value, static_cast<uint32_t>(to - o.lo), high.width);
+        if (below) {
+          const uint32_t id = static_cast<uint32_t>(overrides.size());
+          std::vector<uint32_t> reads;
+          collectReads(high.expr, reads);
+          for (uint32_t read : reads) watch(read, Watch{Watch::Override, id, 0});
+          if (high.pending) {   // what it reads has changed in this time step: it follows too
+            Event ev;
+            ev.kind = Event::OverrideEval, ev.a = id;
+            schedule(now, std::move(ev), 0);
+          }
+          list.push_back(id);
+          overrides.push_back(std::move(high));   // `o` is gone
+        } else {
+          o = std::move(high);
+          continue;
+        }
+      }
+      OverrideRt& low = overrides[list[i]];
+      if (below) low.width = static_cast<uint32_t>(from - low.lo), low.value = lv::select(low.value, 0, low.width);
+      else low.live = false;
     }
     if (!any) continue;
     if (objects[obj].kind == ObjKind::Net) {

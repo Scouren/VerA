@@ -26,6 +26,7 @@
 #include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams/sim/testbench.h"
+#include "vams/sim/transcript.h"
 #include "vams_model.h"
 #include "vams_sim.h"
 #include "vams_tb_device.h"
@@ -376,14 +377,13 @@ class CompiledDevice final : public Device {
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
     step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
-    std::string where(p.reportAt), name(p.analysisName);
-    vams_ctx_set_report_at(ctx_, view(where));
-    vams_ctx_set_analysis_name(ctx_, view(name));
+    vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
+    vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
-    r.residual.assign(U_, 0.0);
-    r.jacobian.assign(size_t(U_) * (ss ? 2 * (U_ + 1) : U_), 0.0);
-    std::vector<double> x(p.x.begin(), p.x.end());
-    x.resize(U_, 0.0);
+    r.residual.resize(U_);   // the kernel clears both
+    r.jacobian.resize(size_t(U_) * (ss ? 2 * (U_ + 1) : U_));
+    x_.assign(p.x.begin(), p.x.end());
+    x_.resize(U_, 0.0);
     env_.index_name = nullptr;
     env_.retry_at = NAN;          // a kernel without operators leaves them as they are
     env_.breakpoint = INFINITY;
@@ -392,14 +392,14 @@ class CompiledDevice final : public Device {
       std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});
       for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
       std::vector<double> scratch(next_.size() + 1, 0.0);
-      status = m_->eval_small_signal(x.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(), r.residual.data(),
+      status = m_->eval_small_signal(x_.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(), r.residual.data(),
                                      r.jacobian.data(), &env_);
       for (size_t k = 0; k < keep.size(); ++k) {
         vams_op_state_copy(&nextOps_[k], &keep[k]);
         vams_op_state_free(&keep[k]);
       }
     } else {
-      status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+      status = m_->eval_point(x_.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
     }
     if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
     r.messages.clear();
@@ -497,7 +497,7 @@ class CompiledDevice final : public Device {
   uint32_t U_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;
-  std::vector<double> P_, prev_, next_;
+  std::vector<double> P_, prev_, next_, x_;
   std::vector<uint8_t> given_;
   std::vector<std::string> text_;      // string parameters of the card
   std::vector<const char*> textPtr_;   // vams_env.param_text
@@ -580,6 +580,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
 extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv) {
   std::string out, err;
   int status = 0;
+  sim::streamTranscript(out);
   RunOptions ro;
   ro.title = tb->title;
   if (tb->time_unit > 0.0) ro.timeUnit = tb->time_unit, ro.timePrecision = tb->time_precision;   // runTimescale, src/run/run.cpp
@@ -628,7 +629,7 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   // As vamsc prints: the transcript to stdout, then (diagnostics + messages) to stderr, with
   // stdio's buffering, so a merged stream interleaves the two as it does for `vamsc --run`.
   if (tb->diagnostics) err.insert(0, tb->diagnostics);
-  std::fputs(out.c_str(), stdout);
-  std::fputs(err.c_str(), stderr);
+  sim::flushTranscript();   // the rest of `out`
+  sim::printAll(err, stderr);
   return status;
 }

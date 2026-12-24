@@ -15,6 +15,7 @@
  */
 #include "vams_device.h"
 #include "vams_gm.h"
+#include "vams_pool.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -921,9 +922,6 @@ static double* state(void* inst, uint32_t which) {
 
 /* ---- eval_nodes_batch over a pool of threads --------------------------------------------------- */
 
-/* One pool per process, started on first use: workers wait for a job and take chunks of its
- * instances through one atomic counter; the calling thread takes part. Jobs from several host
- * threads at once are run one after the other (the pool's lock). */
 typedef struct batch_job {
   const vams_model* m;
   uint64_t n, stride, chunk;
@@ -931,68 +929,49 @@ typedef struct batch_job {
   double temperature, abstime;
   double *RES, *CHG, *JR, *JQ, *next;
   vams_env* envs;
-  atomic_uint_fast64_t at;
   atomic_uint status;
 } batch_job;
 
+/* What an instance of a model takes, in ns, from the calls so far: instances say little (a
+ * diode 0.02 us, a compact model 3). It decides who does the work, not what comes out. A
+ * place may be taken over by another model: that one is then timed anew. */
 static struct {
-  pthread_mutex_t lock, run;   /* run: one job at a time */
-  pthread_cond_t wake, done;
-  batch_job* job;
-  uint64_t generation;
-  unsigned workers, busy;
-  int stop;
-  pthread_t threads[256];
-} pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, 0, 0, 0, 0, {0}};
-
-static void batch_drain(batch_job* j) {
-  for (;;) {
-    uint64_t first = atomic_fetch_add(&j->at, j->chunk);
-    if (first >= j->n) return;
-    uint64_t count = j->n - first < j->chunk ? j->n - first : j->chunk;
-    /* element k of instance first + i is at k * stride + first + i: the arrays from `first` on */
-    uint32_t st = j->m->eval_nodes_batch(count, j->stride, j->V + first, j->P + first, j->cache ? j->cache + first : NULL, j->temperature, j->abstime, j->RES + first,
-                                         j->CHG ? j->CHG + first : NULL, j->JR + first, j->JQ ? j->JQ + first : NULL, j->prev ? j->prev + first : NULL,
-                                         j->next ? j->next + first : NULL, j->envs ? j->envs + first : NULL);
-    if (st) atomic_fetch_or(&j->status, st);
-  }
+  _Atomic(const vams_model*) model;
+  _Atomic(double) ns;
+} batch_cost[64];
+static unsigned batch_place(const vams_model* m) { return (unsigned)(((uintptr_t)m >> 4) * 0x9E3779B97F4A7C15u >> 58); }
+static double batch_clock(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec * 1e9 + (double)t.tv_nsec;
 }
-static void* batch_worker(void* unused) {
-  (void)unused;
-  uint64_t seen = 0;
-  for (;;) {
-    pthread_mutex_lock(&pool.lock);
-    while (!pool.stop && (!pool.job || pool.generation == seen)) pthread_cond_wait(&pool.wake, &pool.lock);
-    if (pool.stop) {
-      pthread_mutex_unlock(&pool.lock);
-      return NULL;
-    }
-    seen = pool.generation;
-    batch_job* j = pool.job;
-    ++pool.busy;
-    pthread_mutex_unlock(&pool.lock);
-    batch_drain(j);
-    pthread_mutex_lock(&pool.lock);
-    if (--pool.busy == 0) pthread_cond_broadcast(&pool.done);
-    pthread_mutex_unlock(&pool.lock);
-  }
-  return NULL;
+static double batch_each(const vams_model* m) {
+  const unsigned at = batch_place(m);
+  return atomic_load(&batch_cost[at].model) == m ? atomic_load(&batch_cost[at].ns) : 0.0;
+}
+/* n instances since `start`. The shortest time seen counts, forgotten slowly: longer ones are other programs'. */
+static void batch_learn(const vams_model* m, uint64_t n, double start) {
+  if (n == 0) return;
+  const unsigned at = batch_place(m);
+  const double ns = (batch_clock() - start) / (double)n, each = batch_each(m);
+  atomic_store(&batch_cost[at].ns, each > 0.0 && ns > 1.1 * each ? 1.1 * each : ns);
+  atomic_store(&batch_cost[at].model, m);
+}
+
+static void batch_chunk(void* job, uint64_t c) {
+  batch_job* j = job;
+  const uint64_t first = c * j->chunk, count = j->n - first < j->chunk ? j->n - first : j->chunk;
+  /* element k of instance first + i is at k * stride + first + i: the arrays from `first` on */
+  const double start = batch_clock();
+  uint32_t st = j->m->eval_nodes_batch(count, j->stride, j->V + first, j->P + first, j->cache ? j->cache + first : NULL, j->temperature, j->abstime, j->RES + first,
+                                       j->CHG ? j->CHG + first : NULL, j->JR + first, j->JQ ? j->JQ + first : NULL, j->prev ? j->prev + first : NULL,
+                                       j->next ? j->next + first : NULL, j->envs ? j->envs + first : NULL);
+  batch_learn(j->m, count, start);
+  if (st) atomic_fetch_or(&j->status, st);
 }
 static unsigned cores(void) {
   const char* env = getenv("VAMS_THREADS");
-  if (env && atoi(env) > 0) return (unsigned)atoi(env);
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
-  return n > 0 ? (unsigned)n : 1u;
-}
-
-/* The workers end before the library is unloaded (their code goes with it). */
-__attribute__((destructor)) static void batch_pool_end(void) {
-  pthread_mutex_lock(&pool.lock);
-  pool.stop = 1;
-  pthread_cond_broadcast(&pool.wake);
-  unsigned n = pool.workers;
-  pthread_mutex_unlock(&pool.lock);
-  for (unsigned k = 0; k < n; ++k) pthread_join(pool.threads[k], NULL);
+  return env && atoi(env) > 0 ? (unsigned)atoi(env) : vams_pool_cores();
 }
 
 static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n, uint64_t stride, const double* V, const double* P, const double* cache,
@@ -1001,32 +980,26 @@ static uint32_t batch_parallel(const vams_model* m, uint32_t threads, uint64_t n
   if (threads == 0) threads = cores();
   /* without per-instance environments a model that needs one shares the library's scratch env */
   if ((m->flags & VAMS_FLAG_NEEDS_ENV) && !envs) threads = 1;
-  /* chunks of whole vectors, at least 64 instances: smaller work is not worth a thread */
-  uint64_t W = m->vector_width ? m->vector_width : 1, chunk = (n + 4 * (uint64_t)threads - 1) / (4 * (uint64_t)threads);
-  chunk = (chunk + W - 1) / W * W;
-  if (chunk < 64) chunk = 64;
-  if (threads <= 1 || n <= chunk) return m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+  if (threads <= 1) return m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+  const double work = batch_each(m) * (double)n;
+  /* chunks of whole vectors, four for each thread; one of less than a quarter of a job worth sharing is too small */
+  const uint64_t W = m->vector_width ? m->vector_width : 1;
+  uint64_t parts = 4 * (uint64_t)threads;
+  if ((double)parts * (VAMS_POOL_SHARE_NS / 4) > work) parts = (uint64_t)(work / (VAMS_POOL_SHARE_NS / 4));
+  const uint64_t chunk = parts > 1 ? ((n + parts - 1) / parts + W - 1) / W * W : n;
+  if (!(work >= VAMS_POOL_SHARE_NS) || n <= chunk) {
+    static atomic_uint calls;   /* two looks at the clock are much for a tiny job: one call in 16 */
+    const int timed = !(work > 0.0) || work > VAMS_POOL_SHARE_NS / 2 || atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) % 16 == 0;
+    const double start = timed ? batch_clock() : 0.0;
+    const uint32_t st = m->eval_nodes_batch(n, stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, envs);
+    if (timed) batch_learn(m, n, start);
+    return st;
+  }
   batch_job j;
   j.m = m, j.n = n, j.stride = stride, j.chunk = chunk, j.V = V, j.P = P, j.cache = cache, j.prev = prev, j.temperature = temperature, j.abstime = abstime;
   j.RES = RES, j.CHG = CHG, j.JR = JR, j.JQ = JQ, j.next = next, j.envs = envs;
-  atomic_init(&j.at, 0);
   atomic_init(&j.status, 0);
-  pthread_mutex_lock(&pool.run);
-  pthread_mutex_lock(&pool.lock);
-  while (pool.workers + 1 < threads && pool.workers < 256) { /* the pool grows to what is asked, once */
-    if (pthread_create(&pool.threads[pool.workers], NULL, batch_worker, NULL) != 0) break;
-    ++pool.workers;
-  }
-  pool.job = &j;
-  ++pool.generation;
-  pthread_cond_broadcast(&pool.wake);
-  pthread_mutex_unlock(&pool.lock);
-  batch_drain(&j);
-  pthread_mutex_lock(&pool.lock);
-  while (pool.busy != 0) pthread_cond_wait(&pool.done, &pool.lock);
-  pool.job = NULL;
-  pthread_mutex_unlock(&pool.lock);
-  pthread_mutex_unlock(&pool.run);
+  vams_pool_run(threads, (n + chunk - 1) / chunk, work, batch_chunk, &j);
   return atomic_load(&j.status);
 }
 
@@ -1193,8 +1166,7 @@ static struct {
   scratch_env* live;
 } scratch = {ATOMIC_FLAG_INIT, PTHREAD_ONCE_INIT, 0, 0, NULL};
 static void scratch_lock(void) {
-  while (atomic_flag_test_and_set_explicit(&scratch.lock, memory_order_acquire)) {
-  }
+  while (atomic_flag_test_and_set_explicit(&scratch.lock, memory_order_acquire)) vams_pool_relax();
 }
 static void scratch_unlock(void) { atomic_flag_clear_explicit(&scratch.lock, memory_order_release); }
 static void scratch_release(scratch_env* s) {   /* with the lock held */

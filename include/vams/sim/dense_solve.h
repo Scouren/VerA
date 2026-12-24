@@ -1,4 +1,4 @@
-// The linear solve of the reference runners (runner.cpp, mixed_runner.cpp).
+// The dense linear solve behind LinearSolver (linear_solve.h).
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -19,7 +19,13 @@ struct Contradiction {
   size_t equation = 0;
   bool significant(double size) const { return excess > 1e-9 * (1.0 + size); }   // against the size of the unknowns: rounding
 };
-inline Contradiction solveDense(std::vector<double>& a, std::vector<double>& b, size_t n) {
+struct DenseWork {   // kept between solves: no allocation once it has its size
+  std::vector<double> a, dx;
+  std::vector<size_t> pivotRow, equation;
+};
+// `w.a` holds the matrix (n * n, row-major) and is destroyed.
+inline Contradiction solveDense(DenseWork& w, double* b, size_t n) {
+  std::vector<double>& a = w.a;
   for (size_t r = 0; r < n; ++r) {
     double big = 0.0;
     for (size_t c = 0; c < n; ++c) big = std::max(big, std::fabs(a[r * n + c]));
@@ -27,7 +33,9 @@ inline Contradiction solveDense(std::vector<double>& a, std::vector<double>& b, 
     for (size_t c = 0; c < n; ++c) a[r * n + c] /= big;
     b[r] /= big;
   }
-  std::vector<size_t> pivotRow(n, SIZE_MAX), equation(n);
+  std::vector<size_t>&pivotRow = w.pivotRow, &equation = w.equation;
+  pivotRow.assign(n, SIZE_MAX);
+  equation.resize(n);
   for (size_t r = 0; r < n; ++r) equation[r] = r;
   size_t row = 0;
   for (size_t col = 0; col < n && row < n; ++col) {
@@ -58,13 +66,14 @@ inline Contradiction solveDense(std::vector<double>& a, std::vector<double>& b, 
     }
     pivotRow[col] = row++;
   }
-  std::vector<double> dx(n, 0.0);
+  std::vector<double>& dx = w.dx;
+  dx.assign(n, 0.0);
   for (size_t col = 0; col < n; ++col)
     if (pivotRow[col] != SIZE_MAX) dx[col] = b[pivotRow[col]];
   Contradiction left;
   for (size_t r = row; r < n; ++r)
     if (std::fabs(b[r]) > left.excess) left = {std::fabs(b[r]), equation[r]};
-  b = dx;
+  std::copy(dx.begin(), dx.end(), b);
   return left;
 }
 

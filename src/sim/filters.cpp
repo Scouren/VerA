@@ -21,41 +21,75 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
-#include <cstdlib>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <vector>
 
+#include "vams/sim/op_state.h"
 #include "vams_sim.h"
 
 namespace {
 
 using cplx = std::complex<double>;
 
+// The temporaries of one call: a buffer of the thread, taken from the front and given back
+// as a whole when the call ends. What does not fit comes from the heap.
+struct Scratch {
+  static constexpr size_t kBytes = 16384;
+  alignas(std::max_align_t) std::byte bytes[kBytes];
+  size_t used = 0;
+};
+constinit thread_local Scratch scratch{};
+struct ScratchScope {
+  size_t was = scratch.used;
+  ScratchScope() = default;
+  ScratchScope(const ScratchScope&) = delete;
+  ~ScratchScope() { scratch.used = was; }
+};
+template <class T>
+struct ScratchAlloc {
+  using value_type = T;
+  ScratchAlloc() = default;
+  template <class U>
+  ScratchAlloc(const ScratchAlloc<U>&) {}
+  T* allocate(size_t n) {
+    const size_t size = (n * sizeof(T) + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
+    if (n > Scratch::kBytes / sizeof(T) || size > Scratch::kBytes - scratch.used) return std::allocator<T>().allocate(n);
+    T* p = reinterpret_cast<T*>(scratch.bytes + scratch.used);
+    scratch.used += size;
+    return p;
+  }
+  void deallocate(T* p, size_t n) {
+    const auto at = reinterpret_cast<uintptr_t>(p), first = reinterpret_cast<uintptr_t>(scratch.bytes);
+    if (at < first || at >= first + Scratch::kBytes) std::allocator<T>().deallocate(p, n);
+  }
+  friend bool operator==(const ScratchAlloc&, const ScratchAlloc&) { return true; }
+};
+template <class T>
+using Vec = std::vector<T, ScratchAlloc<T>>;   // only below a ScratchScope
+
 void clearPartials(double* partials, uint32_t nargs) {
   if (partials)
     for (uint32_t k = 0; k < nargs; ++k) partials[k] = 0.0;
 }
 
-void histSet(vams_op_state* s, const std::vector<double>& v) {
-  if (v.size() > s->hist_cap) {
-    s->hist = static_cast<double*>(std::realloc(s->hist, v.size() * sizeof(double)));
-    s->hist_cap = static_cast<uint32_t>(v.size());
-  }
-  for (size_t k = 0; k < v.size(); ++k) s->hist[k] = v[k];
-  s->hist_len = static_cast<uint32_t>(v.size());
+void histSet(vams_op_state* s, const Vec<double>& v) {
+  std::copy(v.begin(), v.end(), vams::sim::histWrite(s, static_cast<uint32_t>(v.size())));
 }
 
 // The call's arguments, the two vectors taken apart.
 struct Call {
   bool ok = false;
   double x = 0.0;
-  std::vector<double> first, second, rest;
+  Vec<double> first, second, rest;
 };
 Call parse(const double* args, uint32_t nargs) {
   Call c;
   uint32_t k = 0;
   if (nargs < 3) return c;
   c.x = args[k++];
-  for (std::vector<double>* v : {&c.first, &c.second}) {
+  for (Vec<double>* v : {&c.first, &c.second}) {
     double len = k < nargs ? args[k++] : -1.0;
     if (!(len >= 0.0) || k + static_cast<uint32_t>(len) > nargs) return c;
     v->assign(args + k, args + k + static_cast<uint32_t>(len));
@@ -69,40 +103,40 @@ Call parse(const double* args, uint32_t nargs) {
 // The polynomial (ascending powers of X) whose roots are the (re, im) pairs: a factor
 // (1 - X/r) per root of a Laplace filter (X = s; a root at the origin is the factor s),
 // (1 - r X) per root of a Z filter (X = 1/z).
-std::vector<double> fromRoots(const std::vector<double>& pairs, bool z) {
-  std::vector<cplx> p{1.0};
+Vec<double> fromRoots(const Vec<double>& pairs, bool z) {
+  Vec<cplx> p{1.0};
   for (size_t k = 0; k + 1 < pairs.size(); k += 2) {
     cplx r(pairs[k], pairs[k + 1]);
     cplx f0, f1;
     if (z) f0 = 1.0, f1 = -r;
     else if (r == cplx(0.0)) f0 = 0.0, f1 = 1.0;
     else f0 = 1.0, f1 = -1.0 / r;
-    std::vector<cplx> q(p.size() + 1, 0.0);
+    Vec<cplx> q(p.size() + 1, 0.0);
     for (size_t i = 0; i < p.size(); ++i) {
       q[i] += p[i] * f0;
       q[i + 1] += p[i] * f1;
     }
     p.swap(q);
   }
-  std::vector<double> out;
+  Vec<double> out;
   for (const cplx& c : p) out.push_back(c.real());   // conjugate pairs: the imaginary parts cancel
   return out;
 }
 
-void trim(std::vector<double>& p) {
+void trim(Vec<double>& p) {
   while (!p.empty() && p.back() == 0.0) p.pop_back();
 }
 
 // Numerator and denominator of the call (ascending powers). `zerosFirst`/`polesSecond`:
 // which vectors are roots. A null zero vector is the numerator 1.
-void transfer(const Call& c, bool rootsFirst, bool rootsSecond, bool z, std::vector<double>& num, std::vector<double>& den) {
+void transfer(const Call& c, bool rootsFirst, bool rootsSecond, bool z, Vec<double>& num, Vec<double>& den) {
   num = rootsFirst ? fromRoots(c.first, z) : c.first;
   den = rootsSecond ? fromRoots(c.second, z) : c.second;
   if (rootsFirst && c.first.empty()) num = {1.0};
 }
 
 // Solves a x = b (n x n, row-major) by Gaussian elimination with partial pivoting.
-bool solve(std::vector<double> a, std::vector<double>& b, size_t n) {
+bool solve(Vec<double> a, Vec<double>& b, size_t n) {
   for (size_t col = 0; col < n; ++col) {
     size_t piv = col;
     for (size_t r = col + 1; r < n; ++r)
@@ -134,10 +168,10 @@ bool solve(std::vector<double> a, std::vector<double>& b, size_t n) {
 struct Laplace {
   bool valid = false;   // a denominator that is not zero
   size_t q = 0, K = 0;
-  std::vector<double> a, r, c, x, w;
+  Vec<double> a, r, c, x, w;
   double u = 0.0;
 
-  static Laplace build(std::vector<double> num, std::vector<double> den) {
+  static Laplace build(Vec<double> num, Vec<double> den) {
     Laplace f;
     trim(num);
     trim(den);
@@ -154,7 +188,7 @@ struct Laplace {
     double lead = den.back();
     f.q = den.size() - 1;
     for (size_t k = 0; k < f.q; ++k) f.a.push_back(den[k] / lead);
-    std::vector<double> rem;
+    Vec<double> rem;
     for (double v : num) rem.push_back(v / lead);
     // Polynomial division by the monic denominator: rem = c * den + r.
     if (rem.size() > f.q) {
@@ -175,8 +209,8 @@ struct Laplace {
     f.w.assign(f.K, 0.0);
     return f;
   }
-  std::vector<double> save() const {
-    std::vector<double> h{valid ? 1.0 : 0.0, static_cast<double>(q), static_cast<double>(K)};
+  Vec<double> save() const {
+    Vec<double> h{valid ? 1.0 : 0.0, static_cast<double>(q), static_cast<double>(K)};
     h.insert(h.end(), a.begin(), a.end());
     h.insert(h.end(), r.begin(), r.end());
     h.insert(h.end(), c.begin(), c.end());
@@ -193,7 +227,7 @@ struct Laplace {
     f.K = static_cast<size_t>(h[2]);
     if (s->hist_len != 3 + 3 * f.q + 2 * f.K + 2) return false;
     size_t k = 3;
-    auto take = [&](std::vector<double>& v, size_t n) {
+    auto take = [&](Vec<double>& v, size_t n) {
       v.assign(h + k, h + k + n);
       k += n;
     };
@@ -224,7 +258,7 @@ struct Laplace {
     double g = 0.0, y = 0.0;
     if (q > 0) {
       // (I - hh A) x = (I + hh A) x_prev + hh B (u_prev + u); A x = shift(x) + e_q (-a.x)
-      std::vector<double> m(q * q, 0.0), rhs(q), b(q, 0.0);
+      Vec<double> m(q * q, 0.0), rhs(q), b(q, 0.0);
       auto ax = [&](size_t i) {   // (A x_prev)_i
         if (i + 1 < q) return x[i + 1];
         double s = 0.0;
@@ -269,12 +303,13 @@ struct Laplace {
 double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials, bool rootsFirst,
                bool rootsSecond) {
   clearPartials(partials, nargs);
+  const ScratchScope scope;
   Call c = parse(args, nargs);
   if (!c.ok) return 0.0;
   Laplace f;
   bool have = acc->valid && Laplace::load(acc, f);
   if (!have) {   // the start of the analysis: sample the coefficients
-    std::vector<double> num, den;
+    Vec<double> num, den;
     transfer(c, rootsFirst, rootsSecond, false, num, den);
     f = Laplace::build(num, den);
   }
@@ -291,10 +326,10 @@ double laplace(const vams_step* step, const vams_op_state* acc, vams_op_state* n
 // hist = [valid, nn, nd, n[nn], d[nd], next sample index, from, to, ts, uh[nn - 1], yh[nd - 1]]
 struct Zi {
   bool valid = false;
-  std::vector<double> n, d, uh, yh;
+  Vec<double> n, d, uh, yh;
   double next = 0.0, from = 0.0, to = 0.0, ts = -1.0;
 
-  static Zi build(std::vector<double> num, std::vector<double> den) {
+  static Zi build(Vec<double> num, Vec<double> den) {
     Zi f;
     trim(num);
     trim(den);
@@ -307,8 +342,8 @@ struct Zi {
     f.yh.assign(den.size() - 1, 0.0);
     return f;
   }
-  std::vector<double> save() const {
-    std::vector<double> h{valid ? 1.0 : 0.0, static_cast<double>(n.size()), static_cast<double>(d.size())};
+  Vec<double> save() const {
+    Vec<double> h{valid ? 1.0 : 0.0, static_cast<double>(n.size()), static_cast<double>(d.size())};
     h.insert(h.end(), n.begin(), n.end());
     h.insert(h.end(), d.begin(), d.end());
     h.push_back(next);
@@ -365,6 +400,7 @@ struct Zi {
 
 double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials, bool rootsFirst, bool rootsSecond) {
   clearPartials(partials, nargs);
+  const ScratchScope scope;
   Call c = parse(args, nargs);
   if (!c.ok || c.rest.empty()) return 0.0;
   double period = c.rest[0];
@@ -374,7 +410,7 @@ double zi(const vams_step* step, const vams_op_state* acc, vams_op_state* next, 
   Zi f;
   bool have = acc->valid && Zi::load(acc, f);
   if (!have) {
-    std::vector<double> num, den;
+    Vec<double> num, den;
     transfer(c, rootsFirst, rootsSecond, true, num, den);
     f = Zi::build(num, den);
   }
@@ -446,11 +482,12 @@ int vams_op_ac_gain(const vams_step* step, uint32_t op, const vams_op_state* acc
       break;
     }
     default: {
+      const ScratchScope scope;
       Call c = parse(args, nargs);
       if (!c.ok) return 0;
       bool z = op >= VAMS_AC_ZI_ZP;   // (VAMS_AC_IDTMOD, above them, has its case)
       uint32_t form = z ? op - VAMS_AC_ZI_ZP : op - VAMS_AC_LAPLACE_ZP;   // zp, zd, np, nd
-      std::vector<double> num, den;
+      Vec<double> num, den;
       transfer(c, form == 0 || form == 1, form == 0 || form == 2, z, num, den);
       double T = z && !c.rest.empty() ? c.rest[0] : 0.0;
       cplx x = z ? std::exp(cplx(0.0, -omega * T)) : cplx(0.0, omega);   // X = 1/z, or s

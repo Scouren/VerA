@@ -1463,7 +1463,13 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-Read these with care: the designs are ours, all but the first are many copies of one block, which suits SIMD
+**These designs are ours, and the compiler was tuned on them. On designs it was not tuned for, Verilator wins more
+often than it loses** (December 24, 32 design and size pairs, output read every cycle: Verilator faster on 19, on 11 of them by more
+than 10 times). A process leaves the compiled kernels, or keeps a whole design out of them, for a system task, a `=` to an array element,
+a tri-state driver, a latch, a block that never triggers, or a value change dump; it then runs from the event queue.
+Verilator is also up to twice as fast when its C++ is built with clang; the table used g++.
+
+About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every
 cycle vamsc is 7.6 (CPU), 4.5 (LFSRs) and 16 times (gates) faster. Verilator ran with a C++ driver,
 `-O3 -march=native` (`-O1` for the gates, whose C++ did not compile in 50 minutes at `-O3`).

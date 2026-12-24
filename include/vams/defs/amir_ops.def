@@ -80,4 +80,7 @@ AOP(LShr,             "lshr",              V, V, X, Pure)    // Long: a >> b, ze
 AOP(AShr,             "ashr",              V, V, X, Pure)    // Long: a >> b, the sign shifted in
 AOP(Cvt,              "cvt",               V, X, X, Pure)    // the operand's value in this type: Integer <-> Long (sign-extended / low 32 bits), Long <-> Real (rounded, saturating)
 AOP(Bitcast,          "bitcast",           V, X, X, Pure)    // Real <-> Long: the same 64 bits ($realtobits, $bitstoreal)
+// Has a value changed, for every purpose: 1 where A and B are the same bits and so are their derivatives (NaN is
+// itself, -0.0 is not 0.0). What a kernel without derivatives leaves out of it, nothing there reads.
+AOP(Same,             "same",              V, V, X, Pure)
 #undef AOP

@@ -24,11 +24,11 @@ void Kernel::startPlan() {
   r.serial.assign(targets, 0);
   hot.dirty = r.dirty.data();
   for (uint32_t u = 0; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && !plan.units[u].proc) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
+    if (plan.units[u].id != kNone32 && (!plan.units[u].proc || plan.units[u].id >= plan.made)) r.armed[u >> 6] |= uint64_t(1) << (u & 63);
   r.ran.assign(plan.units.size(), 1);
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
-    if (plan.units[u].id != kNone32 && plan.units[u].proc) r.ran[u] = 0, ++r.unran;
-  for (Plan::Mode m : plan.mode) r.unarmed += m != Plan::Mode::Thread;
+    if (plan.units[u].id != kNone32 && plan.units[u].proc && plan.units[u].id < plan.made) r.ran[u] = 0, ++r.unran;
+  for (uint32_t i = 0; i < plan.mode.size() && i < plan.made; ++i) r.unarmed += plan.mode[i] != Plan::Mode::Thread;
   r.last.assign(objects.size(), 0);
   for (uint32_t o = 0; o < objects.size(); ++o)
     for (const Plan::Sense* s = plan.senses.begin(o); s != plan.senses.end(o); ++s)
@@ -134,10 +134,10 @@ void Kernel::fire(uint32_t target) {
 
 // The body of `always @(...) body`, from after its event control to its end.
 // `interpret`: not its machine code, which reads vals as it is (Kernel::touch).
-void Kernel::runBody(uint32_t code, bool interpret) {
+void Kernel::runBody(uint32_t code, bool interpret, uint32_t pc) {
   Thread& th = *planRun.thread;
   th.code = code;
-  th.pc = 1;
+  th.pc = pc;
   th.tid = kNone32;
   th.state = ThreadState::Ready;
   curFrames = &th.frames;

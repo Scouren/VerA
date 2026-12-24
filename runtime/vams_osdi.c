@@ -527,9 +527,13 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
     if (strcmp(sim_params->names[k], "vamsc_calc_op_accepts") == 0 && sim_params->vals[k] != 0.0) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_OP_COMMITS | VAMS_OSDI_WATCHED;
 }
 
-/* what an accepted point printed ($strobe, $display), and its run-time warnings */
-static void say(const vams_contract* C, vams_dev_instance* dev, void* handle) {
+/* what an accepted point printed ($strobe, $display), and its run-time warnings. Where the iterates only took a note that
+ * there is something to print, the observer makes the text now, from the point of the last evaluation. */
+static void say(const vams_osdi_module* mod, void* inst, void* handle) {
+  const vams_contract* C = mod->model->contract;
+  vams_dev_instance* dev = dev_of(mod, inst);
   uint32_t len = 0;
+  if (dev->env.untold) vams_osdi_observe(mod, inst);
   const char* text = C->display(dev, &len);
   if (len) log_text(handle, LOG_LVL_DISPLAY, text, len);
   for (uint32_t k = 0; (text = C->eval_text(dev, VAMS_TEXT_MESSAGE, k, &len)) != NULL; ++k) {
@@ -545,7 +549,7 @@ static void say(const vams_contract* C, vams_dev_instance* dev, void* handle) {
 void vams_osdi_commit(const vams_osdi_module* mod, void* handle, void* inst, uint32_t aloud) {
   const vams_contract* C = mod->model->contract;
   vams_dev_instance* dev = dev_of(mod, inst);
-  if (aloud) say(C, dev, handle);
+  if (aloud) say(mod, inst, handle);
   C->state_ctl(dev, VAMS_STATE_COMMIT);
 }
 
@@ -564,7 +568,7 @@ static uint32_t conclude(const vams_osdi_module* mod, void* handle, void* inst, 
   if (op) {
     if (!C->eval_text(dev, VAMS_TEXT_FAILURE, 0, NULL)) vams_osdi_commit(mod, handle, inst, 1);   /* an accepted point */
   } else if ((f & (CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN)) && !(f & CALC_RESIST_RESIDUAL) && !(f & ANALYSIS_TRAN)) {
-    say(C, dev, handle);   /* the derivatives alone: the solver has the operating point and prepares the small-signal analysis */
+    say(mod, inst, handle);   /* the derivatives alone: the solver has the operating point and prepares the small-signal analysis */
   }
   /* the step bound the simulator reads (bound_step_offset): $bound_step, and the next
    * time an operator changes course (OSDI has no breakpoints; VerA does the same) */
@@ -623,22 +627,22 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
    * limiting history) is that evaluation: it is not repeated (a repeat would run the model's
    * effects, a $fopen, a $random, once more). */
   int again = op && (*status & VAMS_OSDI_EVALUATED) && *t_eval == info->abstime && *last_flags == (f & ~(uint32_t)CALC_OP);
-  for (uint32_t i = 0; i < nodes; ++i) {
-    double v = info->prev_solve[node_mapping[i]];
-    if (again && memcmp(&v, &x[i], sizeof v) != 0) again = 0;
-    x[i] = v;
-  }
   /* the analysis, as VerA reads the flags */
   vams_sim_state sim;
   memset(&sim, 0, sizeof sim);
   int tran = (f & ANALYSIS_TRAN) && (f & CALC_REACT_RESIDUAL);
   sim.kind = (f & ANALYSIS_AC) ? VAMS_SIM_AC : (f & ANALYSIS_NOISE) ? VAMS_SIM_NOISE : tran ? VAMS_SIM_TRAN : (f & ANALYSIS_IC) ? VAMS_SIM_IC : VAMS_SIM_DC;
   sim.t = info->abstime;
-  /* commit what the simulator has moved past */
+  /* commit what the simulator has moved past, before anything of its point changes (an observer may look at it) */
   const int accepts = (*status & VAMS_OSDI_ACCEPTS) != 0;
   if ((*status & VAMS_OSDI_EVALUATED) && !(*status & VAMS_OSDI_OP_COMMITS) && (accepts ? (*status & VAMS_OSDI_ACCEPTED) != 0 : tran && info->abstime > *t_eval))
     vams_osdi_commit(mod, handle, inst, tran || accepts);
   *status &= ~VAMS_OSDI_ACCEPTED;
+  for (uint32_t i = 0; i < nodes; ++i) {
+    double v = info->prev_solve[node_mapping[i]];
+    if (again && memcmp(&v, &x[i], sizeof v) != 0) again = 0;
+    x[i] = v;
+  }
   if (tran) sim.dt = info->abstime > dev->t_accepted ? info->abstime - dev->t_accepted : 0.0;
   sim.initial_step = !dev->has_accepted;   /* every iterate of the first point */
   sim.analog_initial = sim.initial_step;

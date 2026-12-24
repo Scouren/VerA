@@ -462,6 +462,11 @@ struct Direct {
     LLVMValueRef tran = LLVMBuildAnd(b, any(flags, ANALYSIS_TRAN), any(flags, CALC_REACT_RESIDUAL), "");
     LLVMValueRef acceptedAt = field(offsetof(vams_dev_instance, has_accepted));
 
+    auto textOf = [&] {   // the context was used, or a line is to be made
+      static_assert(offsetof(vams_env, untold) == offsetof(vams_env, ctx_used) + 4 && offsetof(vams_env, ctx_used) % 8 == 0);
+      LLVMTypeRef both = t.tells ? x.i64 : x.i32;
+      return LLVMBuildICmp(b, LLVMIntNE, load(both, envField(offsetof(vams_env, ctx_used))), LLVMConstNull(both), "");
+    };
     LLVMValueRef hasAccepted = nullptr;
     if (history) {   // the simulator has moved on: the last evaluation was of an accepted point
       LLVMValueRef open = LLVMBuildAnd(b, any(state, VAMS_OSDI_EVALUATED), LLVMBuildNot(b, any(state, VAMS_OSDI_OP_COMMITS), ""), "");
@@ -474,7 +479,7 @@ struct Direct {
       LLVMPositionBuilderAtEnd(b, commit);
       if (of.use.ctx || of.use.ops) {
         LLVMBasicBlockRef long_ = block("commit_all"), short_ = block("commit_numbers");
-        LLVMValueRef used = of.use.ops ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildICmp(b, LLVMIntNE, load(x.i32, envField(offsetof(vams_env, ctx_used))), x.ci32(0), "");
+        LLVMValueRef used = of.use.ops ? LLVMConstInt(x.i1, 1, 0) : textOf();
         LLVMBuildCondBr(b, used, long_, short_);
         LLVMPositionBuilderAtEnd(b, long_);
         callRuntime("vams_osdi_commit", 'v', "pppi", {module, handle, inst, x.ci32(1)});
@@ -489,7 +494,7 @@ struct Direct {
       LLVMPositionBuilderAtEnd(b, committed);
       hasAccepted = LLVMBuildICmp(b, LLVMIntNE, load(x.i32, acceptedAt), x.ci32(0), "");
       if (of.use.step) {
-        LLVMValueRef iteration = of.use.ctx ? callRuntime("vams_osdi_publish", 'i', "ppp", {module, inst, bytes(info, offsetof(OsdiSimInfo, paras))}) : x.ci32(1);
+        LLVMValueRef iteration = of.use.ctx && !t.quiet ? callRuntime("vams_osdi_publish", 'i', "ppp", {module, inst, bytes(info, offsetof(OsdiSimInfo, paras))}) : x.ci32(1);
         auto step = [&](size_t offset) { return field(offsetof(vams_dev_instance, step) + offset); };
         LLVMValueRef accepted = load(x.f64, field(offsetof(vams_dev_instance, t_accepted)));
         LLVMValueRef since = select(LLVMBuildFCmp(b, LLVMRealOGT, time, accepted, ""), x.fp(LLVMBuildFSub(b, time, accepted, "")), nought);
@@ -574,7 +579,14 @@ struct Direct {
     }
     if (of.use.ctx || of.use.ops) {
       LLVMBasicBlockRef more = block("finish"), quiet = block("quiet");
-      LLVMValueRef used = of.use.ops ? LLVMConstInt(x.i1, 1, 0) : LLVMBuildICmp(b, LLVMIntNE, load(x.i32, envField(offsetof(vams_env, ctx_used))), x.ci32(0), "");
+      LLVMValueRef used = of.use.ops ? LLVMConstInt(x.i1, 1, 0) : textOf();
+      if (t.tells && !of.use.ops) {   // what is only noted waits for the accepted point: an evaluation of the derivatives alone is one (vams_osdi.c, conclude)
+        LLVMBasicBlockRef noted = block("noted");
+        LLVMBuildCondBr(b, either(wrong, used), noted, quiet);
+        LLVMPositionBuilderAtEnd(b, noted);
+        LLVMValueRef alone = LLVMBuildAnd(b, any(flags, CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN), LLVMBuildNot(b, any(flags, CALC_RESIST_RESIDUAL | ANALYSIS_TRAN), ""), "");
+        used = either(alone, LLVMBuildICmp(b, LLVMIntNE, load(x.i32, envField(offsetof(vams_env, ctx_used))), x.ci32(0), ""));
+      }
       LLVMBuildCondBr(b, either(wrong, used), more, quiet);
       LLVMPositionBuilderAtEnd(b, more);
       LLVMValueRef r = callRuntime("vams_osdi_finish", 'i', "pppdi", {module, handle, inst, time, s});

@@ -1,0 +1,31 @@
+//@ dump: amir
+// A branch on a constant goes one way before the derivatives are made (src/ir/fold_branches.cpp): what only the
+// other way reaches has no block, no phi input and no Jacobian entry; blocks that follow each other are one.
+`include "disciplines.vams"
+`define HEAT 0
+module m(a, b, t);
+  inout a, b, t;
+  electrical a, b, t;
+  parameter real g = 1m;
+  real d, w;
+  analog begin
+    d = 0.0;
+    if (`HEAT != 0) d = V(t);
+    w = 1.0;
+    if (`HEAT == 0) w = 2.0; else w = exp(V(t));
+    if (w * 0.0 != 0.0) I(t) <+ V(t);
+    I(a, b) <+ g * w * V(a, b) * (1.0 + d);
+    if (V(a, b) > 0.0) I(a, b) <+ 1u;
+  end
+endmodule
+// CHECK: b0:
+// CHECK-NOT: potential t
+// CHECK-NOT: phi
+// CHECK: contrib_flow a, b
+// CHECK-NEXT: jac_resist @[[#]], a
+// CHECK-NEXT: jac_resist @[[#]], b
+// CHECK: condbr %[[#]], b1, b2
+// CHECK: b1:  ; preds: b0
+// CHECK: b2:  ; preds: b0
+// CHECK: b3:  ; preds: b1, b2
+// CHECK: ret

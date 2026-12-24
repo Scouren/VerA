@@ -1,0 +1,33 @@
+//@ args: --passes=none
+//@ dump: amir
+// A Newton iteration without a `break`: a turn that leaves x and done as it found them, bits and
+// derivatives, is what every later turn would do again, so the counter goes to its last value and the
+// loop ends (src/lower/settle.h). f and df do not carry anything from turn to turn: they are not compared.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  real x, f, df;
+  integer k, done;
+  analog begin
+    x = 0.0;
+    done = 0;
+    for (k = 1; k <= 40; k = k + 1) begin
+      f = x + exp(x) + 0.5 * sin(x) - V(a, b);
+      df = 1.0 + exp(x) + 0.5 * cos(x);
+      if (done == 0) begin
+        x = x - f / df;
+        if (abs(f) < 1e-9) done = 1;
+      end
+    end
+    I(a, b) <+ x + k;
+  end
+endmodule
+// CHECK: b2:  ; preds: b1
+// CHECK-NEXT: %[[#]] = load $x
+// CHECK-NEXT: %[[#]] = load $done
+// CHECK: same %[[#]], %[[#]]
+// CHECK: same %[[#]], %[[#]]
+// CHECK: condbr
+// CHECK: store $k
+// CHECK-NOT: same

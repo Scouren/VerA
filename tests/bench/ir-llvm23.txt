@@ -18,7 +18,7 @@ bjt/optimised/kbjt_eval_nodes_group 768
 bjt/optimised/kbjt_eval_nodes_resist 288
 bjt/optimised/kbjt_eval_noise 228
 bjt/optimised/kbjt_param_setup 23
-bjt/optimised/kbjt_setup 33
+bjt/optimised/kbjt_setup 30
 bjt/optimised/kbjt_setup_env 56
 bjt/optimised/vamsc_gm_exp_v4 43
 bjt/optimised/vamsc_gm_log_v4 53
@@ -47,7 +47,7 @@ compact/optimised/compact_eval_nodes_resist 1011
 compact/optimised/compact_eval_noise 815
 compact/optimised/compact_param_setup 188
 compact/optimised/compact_setup 2
-compact/optimised/compact_setup_env 459
+compact/optimised/compact_setup_env 472
 compact/optimised/vamsc_gm_exp_v4 43
 compact/optimised/vamsc_gm_log_v4 53
 compact/optimised/vamsc_gm_pow_full_v4 154
@@ -140,8 +140,8 @@ mos10/optimised/mosx_eval_nodes_batch 206
 mos10/optimised/mosx_eval_nodes_resist 904
 mos10/optimised/mosx_eval_nodes_simt 3365
 mos10/optimised/mosx_param_setup 89
-mos10/optimised/mosx_setup 48
-mos10/optimised/mosx_setup_env 46
+mos10/optimised/mosx_setup 51
+mos10/optimised/mosx_setup_env 49
 mos10/optimised/vamsc_gm_atan_v4 55
 mos10/optimised/vamsc_gm_cosh_v4 70
 mos10/optimised/vamsc_gm_exp_v4 43

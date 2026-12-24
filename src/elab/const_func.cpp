@@ -14,7 +14,7 @@ namespace vams::elab {
 using TK = TokenKind;
 
 namespace {
-enum Mode : int { kSelf, kCond, kRhs, kLhs, kCtx };
+enum Mode : int { kSelf, kCond, kRhs, kLhs, kCase, kCaseSigned };   // kCase: the width of all expressions of a case statement
 constexpr uint64_t kStepBudget = 50'000'000;
 constexpr size_t kMaxDepth = 1000;
 }  // namespace
@@ -138,7 +138,7 @@ uint32_t ConstEval::bound(uint32_t scope, uint32_t node, uint32_t ctxWidth, bool
     case kCond: e = el_.bindCondition(scope, node); break;
     case kRhs: e = el_.bindAssignRhs(scope, node, ctxWidth, ctxReal); break;
     case kLhs: e = el_.bindSelf(scope, node, false); break;
-    default: e = el_.bindExpr(scope, node, ctxWidth, false); break;
+    default: e = el_.fixWidth(el_.bindSelf(scope, node, false), ctxWidth, mode == kCaseSigned); break;
   }
   if (el_.sink().errorCount() != before) {
     failed = true;   // reported by the binder; not cached, so a later evaluation reports it again
@@ -322,13 +322,15 @@ ConstEval::Flow ConstEval::exec(uint32_t scope, uint32_t stmt) {
       std::span<const uint32_t> items = ast.list(id);
       if (items.empty()) return Flow::Normal;
       TK how = el_.tokKind(ast.mainToken(id));
-      // Every expression of the statement is sized to the largest of them (9.5).
+      // Every expression of the statement is sized to the largest of them, and they are signed only when
+      // all of them are (9.5).
       uint32_t w = 0;
-      bool real = false;
+      bool real = false, sgn = true;
       auto self = [&](uint32_t n) {
         uint32_t e = bound(scope, n, 0, false, kLhs);
         w = std::max(w, d_.exprs[e].width);
         real = real || d_.exprs[e].isReal();
+        sgn = sgn && d_.exprs[e].isSigned();
       };
       self(items[0]);
       for (size_t i = 1; i < items.size(); ++i)
@@ -337,7 +339,7 @@ ConstEval::Flow ConstEval::exec(uint32_t scope, uint32_t stmt) {
           for (size_t k = 0; k + 1 < parts.size(); ++k) self(parts[k]);
         }
       if (failed) return Flow::Fail;
-      auto valueOf = [&](uint32_t n) { return eval(bound(scope, n, real ? 0 : w, false, real ? kSelf : kCtx)); };
+      auto valueOf = [&](uint32_t n) { return eval(bound(scope, n, real ? 0 : w, false, real ? kSelf : sgn ? kCaseSigned : kCase)); };
       Value sel = valueOf(items[0]);
       uint32_t dflt = 0;
       for (size_t i = 1; i < items.size() && !failed; ++i) {

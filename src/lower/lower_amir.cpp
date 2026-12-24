@@ -8,6 +8,7 @@
 // the plain instruction is the same thing and is used instead.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <functional>
 #include <unordered_map>
@@ -18,6 +19,7 @@
 #include "vams/lower/lower.h"
 #include "assigned.h"
 #include "live.h"
+#include "settle.h"
 
 namespace vams {
 namespace {
@@ -1352,7 +1354,21 @@ struct Lowering {
         uint32_t bodyBlock = b.startBlock(headerEnd);
         b.inst(br).b = bodyBlock;
         ++loopDepth;
+        SettlingLoop turns(arena, h, [this](HExprId e, double& v) { return known(e, v); });
+        ArenaVec<uint32_t> same(arena), found(arena);   // the variables one turn reads from the one before; as this turn finds them
+        const char* everyTurn = std::getenv("VAMSC_SETTLED_LOOPS");   // measurement switch: 0: all of them
+        const bool settles = !(everyTurn && everyTurn[0] == '0') && carried && turns.of(HExprId(a), HStmtId(bb)) &&
+                             turns.compare([&](uint32_t v) { return carried->carried(s, v); }, [&](uint32_t v) { same.push_back(v), found.push_back(readVar(v, kNone32, origin)); });
         stmt(HStmtId(bb));
+        if (settles) {   // it left them all as they were: so will every turn after it (settle.h)
+          uint32_t all = b.constant(1.0, Type::Integer);
+          for (uint32_t k = 0; k < same.size(); ++k)
+            all = b.value(AOp::LogAnd, Type::Integer, all, b.value(AOp::Same, Type::Integer, found[k], readVar(same[k], kNone32, origin), kNone32, origin), kNone32, origin);
+          ifElse(all, origin, [&] {
+            const uint32_t bound = expr(turns.bound);
+            writeVar(turns.counter, kNone32, turns.past == 0.0 ? bound : b.value(AOp::Add, Type::Integer, bound, b.constant(turns.past, Type::Integer), kNone32, origin), origin);
+          }, [] {});
+        }
         --loopDepth;
         uint32_t latch = b.currentBlock();
         b.effect(AOp::Br, header, kNone32, kNone32, origin);

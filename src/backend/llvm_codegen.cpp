@@ -493,6 +493,7 @@ class KernelFn {
       case AOp::LShr:
       case AOp::AShr:
       case AOp::Cvt:
+      case AOp::Same:
       case AOp::Bitcast: ice("codegen: an AMIR op that is not implemented in the back end");
       case AOp::Count_:
       case AOp::None_: return;

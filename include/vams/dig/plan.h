@@ -44,6 +44,8 @@ struct Rows {
 
 struct Plan {
   bool on = false;   // false: every table is empty and the kernel runs threads and events only
+  uint32_t made = 0xFFFFFFFFu;   // processes from this one on are the plan's own (src/dig/rewrite.h): logic that is evaluated at time 0, as an assignment is
+  uint32_t madeObjects = 0xFFFFFFFFu;   // ... and variables: in a clocked process nothing of them is left when it ends
 
   // ---- the sweep ----
   // Unit = a continuous assignment, or an `always` block that computes combinational values.
@@ -106,7 +108,12 @@ struct Plan {
   std::vector<Mode> mode;            // ... by this
   std::vector<uint8_t> swept;        // per continuous assignment: a unit of the sweep
   std::vector<uint8_t> observed;     // per object: the kernel must hear of every change (Kernel::changedAt); 2: groups alone wait for it
+  std::vector<uint8_t> holds;        // per process: logic of the clocked processes' variables alone that keeps its value only while a selector has unknown bits (while compiling)
   std::vector<uint8_t> threadReads;  // per object: a thread, a task or a function may read it
+  // A variable that the plan has made (rewrite.h) and nobody waits for: written without a word to anyone.
+  bool quiet(uint32_t o) const {
+    return on && madeObjects && o >= madeObjects && !(o < observed.size() && observed[o]) && objFan.begin(o) == objFan.end(o) && senses.begin(o) == senses.end(o) && !(o < cellBase.size() && cellBase[o] != kNone32);
+  }
 };
 
 struct Kernel;
@@ -114,6 +121,11 @@ struct Code;
 // The body with its loops of constant length written out: forward jumps only. False: it has
 // a loop whose length the text does not give (or too long a one). A body without loops is
 // copied. (unroll.cpp)
-bool unrollLoops(const Kernel& k, const Code& c, Code& out);
+// `edit`: with the values of the loop variables in place of them (src/dig/rewrite.h).
+struct Rewriter;
+bool unrollLoops(const Kernel& k, const Code& c, Code& out, Rewriter* edit = nullptr);
+
+// The selector of a `case` before it was widened to its items (`case (a) 0: ...`).
+uint32_t selector(const Kernel& k, uint32_t expr);
 
 }  // namespace vams::dig

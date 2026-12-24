@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "vams/ir/runtime_calls.h"
+
 namespace vams {
 namespace {
 
@@ -16,6 +18,7 @@ bool isTerminator(const ir::Inst& in) { return (kAmirOps[in.op].flags & ir::Term
 struct Reach {
   const AmirModule& m;
   const std::vector<uint8_t>& setup;
+  const std::vector<uint8_t>* told = nullptr;   // tasks whose arguments are not computed here
   bool quiet;
   std::vector<uint8_t> live;
   std::vector<uint32_t> work;
@@ -30,7 +33,7 @@ struct Reach {
       work.pop_back();
       if (setup[i]) continue;
       const ir::Inst& in = m.body.insts[i];
-      if (quiet && isNoise(in)) continue;
+      if ((quiet && isNoise(in)) || (told && (*told)[i])) continue;
       const ir::OpInfo& oi = kAmirOps[in.op];
       if (isValue(oi.a)) root(in.a);
       if (isValue(oi.b)) root(in.b);
@@ -47,7 +50,41 @@ bool feeds(const ir::Inst& c, const ir::Inst& p) {
 
 }  // namespace
 
-std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy, const std::vector<uint8_t>& storedFirst) {
+std::vector<uint8_t> tasksToldLater(const AmirModule& m) {
+  const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+  std::vector<uint8_t> later(n, 0);
+  bool lines = false;   // something else writes a line where it stands
+  auto none = [&] { return std::vector<uint8_t>(n, 0); };
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    if ((static_cast<AOp>(in.op) == AOp::CallOp || static_cast<AOp>(in.op) == AOp::CallN) && static_cast<Builtin>(in.a) == Builtin::VpiSystf) return none();
+    if (static_cast<AOp>(in.op) != AOp::SysTask) continue;
+    const SysTask t = static_cast<SysTask>(in.a);
+    if (in.flags & (ir::kInitialTask | ir::kMonitorEmit)) return none();   // an analog initial block's end can drop the strobes
+    switch (kSysTasks[in.a].kind) {
+      case SysTaskKind::Display:
+        if (const uint32_t variant = runtimeTask(t).what & 0xff; variant == VAMS_MONITOR) return none();
+        else later[i] = variant <= VAMS_STROBE;   // $debug: every iterate's, and a stream of its own
+        break;
+      case SysTaskKind::Severity: lines = true; break;
+      case SysTaskKind::Control: {   // $finish(0) says nothing
+        const uint32_t v = in.b == kNone32 ? kNone32 : m.body.insts[in.b].a;
+        const bool silent = v != kNone32 && static_cast<AOp>(m.body.insts[v].op) == AOp::Const && m.body.insts[v].type != Type::String && m.consts[m.body.insts[v].a] == 0.0;
+        lines = lines || !silent;
+        break;
+      }
+      case SysTaskKind::Solver: break;
+      case SysTaskKind::FileDisplay:
+      case SysTaskKind::FileControl: return none();   // a file may be the transcript
+    }
+  }
+  for (uint32_t i = 0; lines && i < n; ++i)
+    if (later[i] && (runtimeTask(static_cast<SysTask>(m.body.insts[i].a)).what & 0xff) != VAMS_STROBE) later[i] = 0;
+  return later;
+}
+
+std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vector<uint8_t>& setup, const std::vector<uint8_t>& noisy, const std::vector<uint8_t>& storedFirst,
+                                            const std::vector<uint8_t>& later) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size()), vars = static_cast<uint32_t>(m.memory.size());
   if (n == 0 || static_cast<AOp>(insts[0].op) != AOp::Const || insts[0].type == Type::String || m.consts[insts[0].a] != 0.0) return std::nullopt;
@@ -69,10 +106,13 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
     if (const ir::Inst& in = insts[i]; static_cast<AOp>(in.op) == AOp::Store && output[in.a] && (i < last.first || stored[in.a] != 1)) carried[in.a] = 1;
 
   Reach lean(m, setup, true), observer(m, setup, false);
+  lean.told = &later;
   bool effects = false;
+  ObserverSplit out;
   for (uint32_t i = 0; i < n; ++i) {
     const ir::Inst& in = insts[i];
     const AOp op = static_cast<AOp>(in.op);
+    if (later[i]) observer.root(i), out.tells = true;
     if (setup[i] || op == AOp::Store || op == AOp::Load) continue;
     const bool pure = (kAmirOps[in.op].flags & ir::Pure) != 0 && op != AOp::Ddt;
     if (isTerminator(in) || (!pure && !isNoise(in) && !isDdx(in) && !(op == AOp::CallN && isPureMath(static_cast<Builtin>(in.a))))) lean.root(i);
@@ -97,7 +137,6 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
     for (uint32_t i = 0; i < n; ++i)
       if (static_cast<AOp>(insts[i].op) == AOp::Load && (lean.live[i] || observer.live[i]) && !carried[insts[i].a]) carried[insts[i].a] = 1, changed = true;
   }
-  ObserverSplit out;
   for (uint32_t i = 0; i < n; ++i) {
     if (!observer.live[i] || setup[i]) continue;
     const ir::Inst& in = insts[i];
@@ -136,6 +175,10 @@ std::optional<ObserverSplit> splitObservers(const AmirModule& m, const std::vect
     for (uint32_t i = 0; i < n; ++i) {
       ir::Inst& in = part.body.insts[i];
       const AOp op = static_cast<AOp>(in.op);
+      if (r.told && (*r.told)[i]) {
+        in.b = kNone32, in.flags |= ir::kToldLater;
+        continue;
+      }
       if ((r.live[i] && !(r.quiet && isNoise(in))) || setup[i] || isTerminator(in) || op == AOp::FlowProbe || op == AOp::FlowProbeKeyed) continue;
       if ((kAmirOps[in.op].flags & ir::Pure) != 0 && op != AOp::Ddt) continue;   // a kernel leaves it out by itself
       in = ir::Inst{static_cast<uint8_t>(AOp::Const), in.type == Type::Integer || in.type == Type::Long ? in.type : Type::Real, 0, insts[0].a, kNone32, kNone32};

@@ -935,11 +935,14 @@ class Clocks:
             if t > 5 and r.random() < 0.12:                    # a hierarchical write in mid-cycle
                 v = r.choice([v for v in self.regs if not v.words])
                 pokes = [(r.randrange(self.n), v.name, g.bits(v.w, 0.1))]
+            lone = writes == [("rst", ["x"])]                  # an edge that runs the work, not the clearing: with another write beside it that is a race (11.4.2)
+            if lone:
+                pokes = []
             o.append(f"    #{5 if t == 0 else 10};")
             o += [f"    {n} = {len(b)}'b{bits_text(b)};" for n, b in writes]
             o += [f"    u[{i}].c.{n} = {len(b)}'b{bits_text(b)};" for i, n, b in pokes]
             grip = None
-            if self.grips and t > 5 and r.random() < 0.25:     # force and release: a register keeps the value, a net does not
+            if self.grips and t > 5 and r.random() < 0.25 and not lone:     # force and release: a register keeps the value, a net does not
                 i = r.randrange(self.n)
                 if inst[i].forced:
                     grip = (i, r.choice(list(inst[i].forced)), None)

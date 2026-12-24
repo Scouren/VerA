@@ -68,8 +68,19 @@ makes the code of statements and logic, `digital_design.h` is what both kinds of
   planes of everything and never stops. `tick` changes between them, so an x no longer sends the component back
   to the event queue.
 * **Parts.** More than `kWhole` of cost, or several edge lists: a part per module instance and edge list.
-  Parts compute from `cur` into `next`; what changed is copied by whole vectors, and its readers are marked.
-  An unmarked part is passed over. Logic that several parts read is evaluated once when it costs enough.
+  Parts write their registers in place, so who reads a register runs before who writes it (`arrange`); where parts
+  go round in a circle, some new values wait beside the state (`shadows`, `commit`). What changed marks its readers, a bit
+  each in words that `step` scans; an unmarked part is passed over. A part with a branch that is seldom taken (`findGuard`)
+  is not marked by what only that branch reads. Logic that several parts read is evaluated once when it costs enough.
+* **Unknown bits by part** (`dimAt`): a part runs its slow version as long as something it reads or writes is unknown, so
+  an x that never goes away costs its readers alone. Inputs may have unknown bits too: their planes lie before the
+  uniforms (`uniforms[-1 - n]`), and the component stays in its kernel.
+* **A `case` as a table** (`lookUp`): a constant for every value of the selector, into one variable, is a load. Without a default
+  it keeps its value while the selector has unknown bits (`Plan::holds`): if it hangs on the registers alone, it has a place
+  in the state (`vd_field::Held`) and is evaluated for every value they take. Else, and for true latches, it is
+  evaluated by events, with all that leads to it.
+* **Functions and tasks** are written out in the processes and assignments that call them, and loops too (`dig/rewrite.h`), when what
+  they do depends on their arguments alone.
 * **Clocks of the design's own** (dividers, gates): `edges` compares them with what they were and says which
   groups they wake; a window follows them without the event queue. The plan has changed for `--run` too: such
   a clock moves when the logic has settled, and its groups run after the sweep that is pending
@@ -77,6 +88,12 @@ makes the code of statements and logic, `digital_design.h` is what both kinds of
 * The plan takes values of up to 4096 bits (`kWidest`); its masks then have a bit for every `grain` of bits.
 
 `VAMSC_DIG_FLOW` when compiling: 0 lanes alone, 2 to 4 for tests (see `tools/digital_fuzz.py --help`).
+
+**No machine code for what a kernel alone runs** (`idle` in `digital_cycle.cpp`): where every clocked process is in a flow,
+nobody else writes what the flows hold, and one clock wakes them, the design cannot leave its kernels after the first
+cycles. The interpreter does those; the bodies and expressions are not compiled, which is half of the compile time.
+
+`VAMSC_DIG_STATS=3` when compiling says why logic or a process runs by events.
 
 ## Observed cycles
 
@@ -93,6 +110,10 @@ through the event queue. While all components are in (`CycleRun::hide`):
   in it: its variables are values, a delay calls the kernels of the edges before it, a read of an
   output calls its view. Whatever it cannot do (an x on an input, a system task, another event
   before the end of a delay) leaves to the ordinary body at that statement (`loopLeave`).
+
+* **Fused benches** (`digital_fuse.h`, `dig/fuse.h`): a bench of several threads and `always` blocks, with the clocked processes that no
+  kernel has, becomes one function with a small event queue of its own, in the order of the kernel's. A statement it cannot do
+  leaves to the ordinary body, and the function is tried again later.
 
 What must stay as it is: the inputs that the logic goes by are those of its last settling
 (`CycleRun::before`, `vd_loop::before`), and a component whose group ran keeps the inputs it had then
@@ -127,7 +148,7 @@ No difference is known. What the checks do not cover:
 * Since the audit by clause (`docs/conformance/ieee1364-audit.md`) the fuzzer also runs the event queue
   alone, and `--kind exprs|clocks|races` judges by `tools/verilog_model.py`, which knows only the standard:
   several, gated and derived clocks, wide values, memories, reals, writes from outside in mid-cycle, force and
-  release, and races, whose results must be reachable by some order of 11.4.2. No difference was found.
+  release, and races, whose results must be reachable by some order of 11.4.2.
   Not in the generators: latches fed by two changing inputs, tri-state buses, module paths.
 * Every difference it found lay where two groups run at one time while a bench or an `always` block writes
   their inputs with `=` (`netLater`, `fresh`, the shared `uniforms` in `src/dig/cycle.cpp`). Look there first.
@@ -137,25 +158,26 @@ No difference is known. What the checks do not cover:
 
 ## Against Verilator 5.054
 
-`tools/digital_race.py` compares speed and checksums; `tools/digital_rtl.py` makes the designs that lanes do not
-suit. One thread, x86-64 with AVX-512, load average 5 to 7 (expect tens of percent of noise), Dec 22:
+`tools/digital_race.py` compares speed and checksums at the same cycle counts; `tools/digital_rtl.py` makes the
+designs that lanes do not suit. One thread, x86-64 with AVX-512, CPU time, best of 5, load average 7.6 to 13.4
+(two cores: expect tens of percent of noise), Dec 23, million cycles a second:
 
-| design | before `digital_flow.cpp` | after | Verilator |
+| design | vamsc | Verilator | |
 | --- | --- | --- | --- |
-| `rv32` (RV32I pipeline, caches, UART, timer; runs a program) | 16.0 M cycles/s | 28.8 M (3.6x) | 8.0 to 8.2 M |
-| `obs-rv32` (output read every cycle) | 2.8 M | 4.1 M (**0.5x: slower than Verilator**) | 8.0 to 8.2 M |
-| `mix:1:60` (60 different blocks, 3 clocks, 3,800 lines) | 0.069 M | 2.8 M (1.5x) | 1.8 M |
-| `mix:1:250` (14,900 lines) | 0.0047 M | about 0.32 M (about 1.07x, a tie) | 0.27 to 0.30 M |
-
-`mix:1:700` (40,400 lines) has not been run. The lanes' leads (7 to 400 times) hold for many equal copies only.
+| `crypto` (S-boxes without a default, nested functions) | 14.0 | 3.2 | 4.3x |
+| `obs-crypto` (`obs-`: the output is read every cycle) | 14.3 | 3.2 | 4.4x |
+| `rv32` (RV32I pipeline, caches, UART, timer; runs a program) | 24.8 | 7.2 | 3.4x |
+| `obs-rv32` | 23.5 | 7.1 | 3.3x |
+| `mix:1:60` (60 different blocks, 3 clocks, 3,800 lines) | 9.9 | 1.8 | 5.4x |
+| `obs-mix:1:60` | 5.6 | 1.6 | 3.6x |
+| `cpu:16` (lanes) | 75.4 | 4.8 | 15.5x |
+| `obs-cpu:16` | 40.5 | 4.6 | 8.8x |
+| `soc:16` | 10.6 | 0.45 | 23.4x |
+| `obs-soc:16` | 7.4 | 0.49 | 14.9x |
 
 ## Next
 
-1. **The observed loop** (`obs-rv32`): the bench's loop is left to the ordinary body at the read of `q`
-   (`VAMSC_DIG_STATS=1` says "left to the body"). Find why the view is not used there, then call `tick` directly:
-   `run` costs a wake-up and a cascade check a cycle. When that is faster, lower `kCompact`. Loops with a gated clock are not compiled with the
-   kernels at all (`CycleTables::closed`, `FlowKernel::outside`): the loop would have to ask `edges` when it
-   writes an input.
+1. **Slow parts and the state image** in modules of their own: less memory and time to compile `mix:1:250`.
 2. **Activity**: count how many parts run per cycle on `mix:1:250` (nothing prints it yet). Inputs that change
    every cycle mark parts whose `if (valid)` then does nothing: test that condition before the call. Commit
    and evaluation walk the marks twice.

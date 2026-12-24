@@ -258,6 +258,8 @@ struct NodeTable {
   bool readsRow = true;    // the kernels read parameters from the row P (false: all they need of the card is in the cache)
   uint32_t early = 0;      // cache cells that an evaluation reads as a rule: the first ones (0: all)
   uint32_t cardCache = 0, earlyCard = 0;   // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
+  bool tells = false;      // the observer makes the text of display tasks: an iterate leaves a note (vams_env.untold)
+  bool quiet = false;      // ... and nothing else in an iterate uses the run-time context
   uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };
 // The op-vars of the device contract: the scalar numbers among the variables the compiled

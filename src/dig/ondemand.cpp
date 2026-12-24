@@ -71,7 +71,7 @@ void Kernel::view(const CycleRun::Net& n) {
   if (std::exchange(cycle.viewed[n.viewed], cycle.epoch) == cycle.epoch) return;
   const vd_component& c = program->components[n.comp];
   const CycleRun::Component& x = cycle.comps[n.comp];
-  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms.data(), 1, 1, 0);
+  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms, 1, 1, 0);
 }
 
 // ---- which logic is behind a net ----
@@ -176,7 +176,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   uint32_t& at = cycle.touched[slot];
   if (at == cycle.epoch) return;
   at = cycle.epoch;
-  if (cycle.before.empty() && !cycle.touching && !cycle.netLater) {
+  if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
     uint32_t& r = cycle.recipeOf[slot];
     if (r == 2) {   // the third time
       const uint32_t made = makeRecipe(obj, elem);   // may write recipes of other cells
@@ -186,7 +186,8 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     }
     if (cycle.recipeOf[slot] > 3) return runRecipe(cycle.recipeOf[slot] - 4);
   }
-  const uint32_t out = cycle.netLater ? 0 : cycle.outOf[slot];   // (netLater: the kernels do not have the inputs that the logic goes by yet)
+  uint32_t out = cycle.netLater ? 0 : cycle.outOf[slot];   // (netLater: the kernels do not have the inputs that the logic goes by yet)
+  if (out && cycle.comps[cycle.outs[out - 1].comp].blind) out = 0;
   if (cycle.derived[obj] == 1 || out) {
     if (out) view(cycle.outs[out - 1]);
     const CycleRun::Cell c = out ? outPlace(cycle.outs[out - 1]) : cellPlace(obj, elem);
@@ -227,6 +228,9 @@ void Kernel::touchUnit(uint32_t unit, uint32_t obj, uint32_t elem) {
     Thread& th = *planRun.thread;
     const uint32_t code = th.code, pc = th.pc, tid = th.tid;
     const ThreadState state = th.state;
+    if (!cycle.held.empty())
+      for (const Instr& in : codes[processes[u.id].first].ins)
+        if (in.op == SOp::Assign && lvals[in.a].obj != kNone32 && cycle.held.contains(rep(lvals[in.a].obj))) loadHeld(rep(lvals[in.a].obj));
     runBody(processes[u.id].first, true);
     th.code = code, th.pc = pc, th.tid = tid, th.state = state;
     return;
@@ -375,6 +379,15 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
             good = good && objects[rep(r)].count == 1;
             if (good) cell(rep(r), 0);
           }
+        if (auto it = cycle.held.find(o); it != cycle.held.end()) {
+          const vd_field* f = program->components[it->second.first].fields + it->second.second;
+          s = Step();
+          s.slot = slot, s.cell = vals[slot].a();
+          s.kind = Step::Load;
+          s.from = cycle.state + cycle.comps[it->second.first].at + f->offset, s.plane = cycle.state + cycle.comps[it->second.first].at + f[1].offset;
+          s.pos = 0, s.mask = lowBits(f->bytes * 8);
+          steps.push_back(s);
+        }
         s = Step();
         s.kind = Step::Run;
         s.id = code;
@@ -557,6 +570,7 @@ void Kernel::beginQuiet() {
 // `#ticks` in a quiet stretch, all of it: the thread goes on. False: Kernel::delayThread.
 bool Kernel::quietWait(uint64_t ticks) {
   if (!quiet_ || finished || ticks == 0 || ticks >= quietUntil_ - now) return false;
+  if (program->fusion && ++quietWaits_ % 4096 == 0) return false;   // the bench may have come to where it can be one function (fuse)
   if (!direct_.empty() && !(direct_.size() == 1 && direct_[0] != kNone32 && quickCycle(direct_[0]))) {
     segment_ = false;
     runDirect();
@@ -592,14 +606,39 @@ bool Kernel::quickCycle(uint32_t group) {
 }
 
 // ---- loops with the kernels in them (vd_loop) ----
-vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count, uint32_t fired) {
+// The thread may have written inputs and woken groups since it last waited (Kernel::direct_): the
+// loop goes on with those.
+vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count) {
   if (loopWait_) return --loopWait_, nullptr;
   CycleRun& c = cycle;
-  bool good = !finished && direct_.empty() && c.before.empty() && !c.queued && !planRun.sweepQueued && (c.fresh & fired) == fired && objOverrides.empty();
+  vd_loop& l = loop_;
+  bool good = !finished && !c.queued && objOverrides.empty() && !c.blind;
+  l.pending = l.unsettled = l.netFirst = 0;
+  bool sweep = false;
+  for (uint32_t g : direct_) {
+    if (g == kNone32) sweep = true, l.netFirst = l.pending == 0;
+    else if (g < 32) l.pending |= 1u << g;
+    else good = false;
+  }
+  good = good && sweep == planRun.sweepQueued;
+  for (uint32_t i = 0; i < inputs && good; ++i) {
+    const LogicVec& v = vals[staticSlot_[objs[i]]];
+    l.before[2 * i] = v.a()[0], l.before[2 * i + 1] = v.b()[0];
+  }
+  for (const CycleRun::Before& b : c.before) {
+    const uint32_t* at = std::find(objs, objs + inputs, b.obj);
+    good = good && at != objs + inputs;
+    if (!good) break;
+    const size_t i = static_cast<size_t>(at - objs);
+    l.before[2 * i] = b.value.a()[0], l.before[2 * i + 1] = b.value.b()[0];
+    l.unsettled |= 1u << i;
+  }
   for (uint32_t i = 0; i < c.comps.size() && good; ++i) {
     if (c.comps[i].unknown) lookForUnknown(i);
-    good = !c.comps[i].unknown;
+    good = (!c.comps[i].unknown || program->components[i].flow) && (!c.before.empty() || loadExternal(i, true, false)) &&
+           ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
   }
+  good = good && !c.blind && !c.dim;
   for (uint32_t i = 0; i < count && good; ++i) {
     good = watchers[objs[i]].empty();
     if (i < inputs || plan.senses.begin(objs[i]) != plan.senses.end(objs[i])) good = good && !vals[staticSlot_[objs[i]]].b()[0];
@@ -609,12 +648,16 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
     loopBackoff_ = std::min(loopBackoff_ * 2, 1024u);
     return nullptr;
   }
-  vd_loop& l = loop_;
+  for (uint32_t g : direct_)
+    if (g != kNone32) planRun.queued[g] = 0;
+  direct_.clear();
+  c.before.clear();
+  planRun.sweepQueued = false;
   l.state = c.state;
-  l.uniforms = c.uniforms.data();
+  l.uniforms = c.uniforms;
   l.now = now, l.until = quietUntil_;
   l.cycles = l.steps = 0;
-  l.pending = l.unsettled = l.netFirst = 0;
+  l.seed = &hiddenSeed;
   l.objs = objs, l.inputs = inputs, l.count = count;
   return &l;
 }

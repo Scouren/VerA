@@ -199,6 +199,10 @@ class Design:
                 v = "k" + n
                 t.append(f"  integer {v};")
                 s = f"for ({v} = 0; {v} < {w}; {v} = {v} + 1) {n}[{v}] <= {self.expr(sc, 1, 2, blocks)};"
+                if (at := r.random()) < 0.3:   # left early, or a turn skipped
+                    turn = f"{n}[{v}] <= {self.expr(sc, 1, 1, blocks)}; if ({self.expr(sc, 1, 1, blocks)}) disable l{n}; {n}[{w - 1} - {v}] <= {self.expr(sc, 1, 1, blocks)};"
+                    head = f"for ({v} = 0; {v} < {w}; {v} = {v} + 1)"
+                    s = f"begin : l{n} {head} begin {turn} end end" if at < 0.15 else f"{head} begin : l{n} {turn} end"
             if r.random() < 0.4:
                 s = f"if ({self.expr(sc, 1, 1, blocks)}) {s}"
             t.append(f"  always @(posedge clk) if (rst) {n} <= {w}'h{r.getrandbits(w):x}; else {s}")

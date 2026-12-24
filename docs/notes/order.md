@@ -31,24 +31,24 @@ memory rules and the check are our own. The rules of what may move are at the to
 * A function with a block of more than 3,000 instructions is left alone: that is set-up code. In a new order LLVM's instruction selection
   took 7 s instead of 1 for BSIM-BULK's parameters (loads between stores, square in the block's length).
 
-**Results** (Dec 24, LLVM 23, `native` = Emerald Rapids with AVX-512, load 5 to 7; core cycles of an iterate in turns, best tenth, mean over 16
+**Results** (Dec 24, on main 7ca1ae0, LLVM 23, `native` = Emerald Rapids with AVX-512, load 3 to 4; core cycles of an iterate in turns, best tenth, mean over 16
 random biases, median of 3 processes; with / without the pass). The first eight models were used while building it, the others were not.
 
 | | dc | tran | | dc | tran |
 |---|---|---|---|---|---|
-| HICUM L2 | 0.99 to 1.01 | 1.01 | *JUNCAP200* | 0.97 | 0.98 |
-| EKV | 0.94 | 0.94 | *MVSG* | 0.93 | 0.94 |
-| MEXTRAM | 0.98 | 0.98 | *ASM-HEMT* | 1.00 | 0.99 |
-| CMC diode | 0.99 | 0.99 | *PSP102* | 0.94 | 0.94 |
-| PSP103 | 0.93 | 0.93 | *BSIM3* | 0.95 | 0.94 |
-| BSIM-CMG | 0.91 | 0.91 | *BSIM-SOI* | 0.94 | 0.95 |
-| BSIM-BULK | 0.96 | 0.97 | *HiSIM-SOTB* | 0.98 | 0.98 |
-| BSIM4 | 0.94 | 0.91 | *BSIM6* | 0.97 | 0.98 |
-| | | | *BSIM-IMG* | 1.00 | 1.00 |
-| | | | *HiSIM2* | 0.99 | 0.99 |
-| | | | *HiSIM-HV* | 0.97 | 0.97 |
+| HICUM L2 | 1.00 | 1.01 | *JUNCAP200* | 0.98 | 0.98 |
+| EKV | 0.95 | 0.94 | *MVSG* | 0.94 | 0.94 |
+| MEXTRAM | 0.98 | 0.98 | *ASM-HEMT* | 0.99 | 0.99 |
+| CMC diode | 1.00 | 1.00 | *PSP102* | 0.94 | 0.94 |
+| PSP103 | 0.93 | 0.94 | *BSIM3* | 0.95 | 0.95 |
+| BSIM-CMG | 0.93 | 0.93 | *BSIM-SOI* | 0.93 | 0.95 |
+| BSIM-BULK | 0.96 | 0.98 | *HiSIM-SOTB* | 0.98 | 0.98 |
+| BSIM4 | 0.95 | 0.95 | *BSIM6* | 0.98 | 0.98 |
+|  |  |  | *BSIM-IMG* | 0.99 | 0.99 |
+|  |  |  | *HiSIM2* | 0.97 | 0.97 |
+|  |  |  | *HiSIM-HV* | 0.97 | 0.97 |
 
-With 64 and 1,024 instances, alike or each with its own card, the ratios are the same within 3 %. Time of the pass: 0.1 to 1.0 % of LLVM's;
+With 64 and 1,024 instances, alike or each with its own card, twelve models: the ratios are the same within 4 %, but MVSG at 1,024 in tran 1.01. Time of the pass: 0.1 to 1.0 % of LLVM's;
 LLVM's code generation takes about as long as before. LLVM 18 (Dev build): HICUM 0.99, EKV 0.92, PSP103 0.94, BSIM4 0.95, BSIM-CMG 0.97, MVSG 0.95.
 `tools/gm/ab_osdi.c check`: every callback of all 19 libraries, no bit differs.
 

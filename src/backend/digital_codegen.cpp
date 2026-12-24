@@ -2036,7 +2036,6 @@ struct BatchGen {
       if (!hold(p)) return false;
     // Who writes what: one writer per object (initial processes aside).
     std::unordered_map<uint32_t, uint32_t> writer;   // object -> entity (assign id | proc index << 1 | 1)
-    std::vector<std::vector<uint32_t>> entReads;   // per entity key order below
     std::unordered_map<uint32_t, std::vector<uint32_t>> readsOf, blockingOf;
     auto claim = [&](uint32_t o, uint32_t who) {
       auto [it, isNew] = writer.try_emplace(o, who);

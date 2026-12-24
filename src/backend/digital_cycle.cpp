@@ -63,7 +63,7 @@ struct Emitter {
   static constexpr uint32_t kRows = 16;   // a memory of at most this many words is as many registers
 
   std::vector<Field> fields;
-  std::vector<uint32_t> regField, memField, extField[2];   // per ref: its field, or kNone32
+  std::vector<uint32_t> memField, extField[2];   // per ref: its field, or kNone32
   std::map<std::array<uint32_t, 3>, V> constants;          // (constant, low bit, width) that differ between the lanes: found by the trial run, loaded per tile
   // The nets others read (Shape::outs), computed when somebody looks: a function per `part` of
   // them, from the state as it is. Their values may be wider than the cycle's: `wide` bits.
@@ -307,38 +307,13 @@ struct Emitter {
       if (auto it = assumed.find(r); it != assumed.end()) v = lit(it->second, 0, 1);
     return bitsOf(v, lo, w);
   }
-  V bitsOf(V v, int64_t lo, uint32_t w) {   // bits outside are x
-    if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return part(v, static_cast<uint32_t>(lo), w);
-    if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return unknown(w);
-    V r;
-    bool have = false;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true; };
-    if (lo < 0) push(unknown(static_cast<uint32_t>(-lo)));
-    int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + w, v.w);
-    push(part(v, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)));
-    if (lo + int64_t(w) > int64_t(v.w)) push(unknown(static_cast<uint32_t>(lo + w - v.w)));
-    return r;
-  }
+  V zed(uint32_t w) { return lit(0, ~uint64_t(0), w); }
+  V bitsOf(V v, int64_t lo, uint32_t w) { return bitsWithin(*this, v, lo, w); }
   V netBits(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
     for (uint32_t u : d.drivers[o])
       if (c.drives(u, o, elem, lo, w)) unit(u);
-    std::vector<Seg> parts;
-    for (const Seg& s : nets[Ref{o, elem}])
-      if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) parts.push_back(s);
-    std::sort(parts.begin(), parts.end(), [](const Seg& p, const Seg& q) { return p.lo < q.lo; });
-    V r;
-    bool have = false;
-    uint32_t at = static_cast<uint32_t>(lo);
-    const uint32_t end = at + w;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true, at += piece.w; };
-    for (const Seg& s : parts) {
-      if (s.lo > at) push(lit(0, ~uint64_t(0), s.lo - at));   // undriven: z
-      const uint32_t to = std::min(end, s.lo + s.v.w);
-      if (to > at) push(part(s.v, at - s.lo, to - at));
-    }
-    if (at < end) push(lit(0, ~uint64_t(0), end - at));
-    return r;
+    return joined(*this, piecesWithin(nets[Ref{o, elem}], lo, w), lo, w);
   }
   void unit(uint32_t u) {
     if (evaluated.count(u)) return;
@@ -1555,7 +1530,7 @@ struct Emitter {
       return static_cast<uint32_t>(fields.size() - 1);
     };
     const size_t nr = c.refs.size();
-    regField.assign(nr, kNone32), memField.assign(nr, kNone32), extField[0].assign(nr, kNone32), extField[1].assign(nr, kNone32);
+    memField.assign(nr, kNone32), extField[0].assign(nr, kNone32), extField[1].assign(nr, kNone32);
     laneRegs = 0;
     for (uint32_t r = 0; r < nr; ++r) {
       const Ref& ref = c.refs[r];
@@ -1563,7 +1538,7 @@ struct Emitter {
       const Object& o = k.objects[ref.obj];
       if ((ref.elem == kNone32 && !small(ref.obj)) || packOf[r].first != kNone32) continue;
       const uint32_t rowsN = ref.elem == kNone32 ? o.count : 1;
-      regField[r] = add(vd_field::Reg, o.width, 1, r, 0);
+      add(vd_field::Reg, o.width, 1, r, 0);
       for (uint32_t i = 1; i < rowsN; ++i) add(vd_field::Reg, o.width, 1, r, i);
       laneRegs += o.width > 1 ? rowsN : 0;
     }

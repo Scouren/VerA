@@ -645,7 +645,7 @@ struct Flow : FlowBody {
   // unknown bits; in one piece: the same again, a copy of the first for the cycles that give up; shared
   // logic and its unknown bits; the memories; what waits, and copies of the parts that can give up.
   enum Header : uint32_t { kUnknown = 0 /* some register has unknown bits */, kHold = 8 /* cycles of the slow version at a time */, kLeft = 16 /* ... still to do */, kTicks = 24, kStopped = 32 /* the tick at which it began */, kFresh = 40, kInputs = vd_component::kUnknownInputs, kInputsWere = 56 };
-  uint32_t regBytes = 0, actAt = 0, inputsAt = 0, outsAt = 0;
+  uint32_t regBytes = 0, actAt = 0;
   std::vector<Field> views;
   uint32_t firstPlace() const { return (numLogic + 63) / 64 * 64; }   // of the processes' parts; the logic comes first
   uint32_t places1() const { return firstPlace() + static_cast<uint32_t>(parts.size()) - numLogic; }

@@ -141,19 +141,7 @@ struct FlowBody {
     if (v.z) r.z = piece(v.z);
     return r;
   }
-  V bitsOf(V v, int64_t lo, uint32_t w) {   // bits outside are x
-    if (lo == 0 && w == v.w) return v;
-    if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return part(v, static_cast<uint32_t>(lo), w);
-    if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return unknown(w);
-    V r;
-    bool have = false;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true; };
-    if (lo < 0) push(unknown(static_cast<uint32_t>(-lo)));
-    const int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + w, v.w);
-    push(part(v, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)));
-    if (lo + int64_t(w) > int64_t(v.w)) push(unknown(static_cast<uint32_t>(lo + w - v.w)));
-    return r;
-  }
+  V bitsOf(V v, int64_t lo, uint32_t w) { return lo == 0 && w == v.w ? v : bitsWithin(*this, v, lo, w); }
   V select(LLVMValueRef m, V t, V f) { return V{sel(m, t.a, f.a), selPlane(m, t.b, f.b, t.w), t.w, selPlane(m, t.u, f.u, 1)}; }
   void truth(V v, LLVMValueRef& one, LLVMValueRef& zeroBit) {
     if (!v.b) {
@@ -324,10 +312,7 @@ struct FlowBody {
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
     for (uint32_t u : d.drivers[o])
       if (c.drives(u, o, elem, lo, w)) unit(u);
-    std::vector<Seg> parts;
-    for (const Seg& s : nets[Ref{o, elem}])
-      if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) parts.push_back(s);
-    std::sort(parts.begin(), parts.end(), [](const Seg& p, const Seg& q) { return p.lo < q.lo; });
+    std::vector<Seg> parts = piecesWithin(nets[Ref{o, elem}], lo, w);
     if (parts.size() == 1 && parts[0].lo <= lo && parts[0].lo + parts[0].v.w >= lo + w) return part(parts[0].v, static_cast<uint32_t>(lo) - parts[0].lo, w);
     for (Seg& s : parts) s.v = plain(s.v);
     if (!slow && w > kWideV && w == k.objects[o].width && parts.size() > 1) {   // whole bytes side by side: put together in memory
@@ -346,18 +331,7 @@ struct FlowBody {
         return r;
       }
     }
-    V r;
-    bool have = false;
-    uint32_t at = static_cast<uint32_t>(lo);
-    const uint32_t end = at + w;
-    auto push = [&](V piece) { r = have ? concat(piece, r) : piece, have = true, at += piece.w; };
-    for (const Seg& s : parts) {
-      if (s.lo > at) push(zed(s.lo - at));   // undriven: z
-      const uint32_t last = std::min(end, s.lo + s.v.w);
-      if (last > at) push(part(s.v, at - s.lo, last - at));
-    }
-    if (at < end) push(zed(end - at));
-    return r;
+    return joined(*this, parts, lo, w);
   }
   void unit(uint32_t u) {
     if (evaluated.count(u)) return;

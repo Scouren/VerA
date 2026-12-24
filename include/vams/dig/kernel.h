@@ -347,7 +347,6 @@ struct Thread {
   std::vector<Value> temps;
   std::vector<std::shared_ptr<Frame>> frames;
   std::vector<uint32_t> waiters;    // registrations to drop on wake-up
-  uint32_t homeScope = 0;
   // A detached thread carries a non-blocking assignment that waits for its event control (9.2.2).
   struct NbaPart {
     uint32_t obj, elem;

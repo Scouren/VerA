@@ -599,6 +599,43 @@ struct FlowKernel {
 };
 // What a cycle of a component with one clock costs after a trial run (Kernel::seen), in instructions, roughly: as such a program, as one lane.
 std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms);
+// Of both generators, which have values V{.w, ...} and the operations part, concat, unknown and zed of their own.
+template <class G, class V>
+V bitsWithin(G& g, V v, int64_t lo, uint32_t w) {   // bits outside v are x
+  if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return g.part(v, static_cast<uint32_t>(lo), w);
+  if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return g.unknown(w);
+  V r;
+  bool have = false;
+  auto push = [&](V piece) { r = have ? g.concat(piece, r) : piece, have = true; };
+  if (lo < 0) push(g.unknown(static_cast<uint32_t>(-lo)));
+  const int64_t from = std::max<int64_t>(lo, 0), to = std::min<int64_t>(lo + w, v.w);
+  push(g.part(v, static_cast<uint32_t>(from), static_cast<uint32_t>(to - from)));
+  if (lo + int64_t(w) > int64_t(v.w)) push(g.unknown(static_cast<uint32_t>(lo + w - v.w)));
+  return r;
+}
+template <class Seg>
+std::vector<Seg> piecesWithin(const std::vector<Seg>& all, int64_t lo, uint32_t w) {   // of a net, in their order
+  std::vector<Seg> some;
+  for (const Seg& s : all)
+    if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) some.push_back(s);
+  std::sort(some.begin(), some.end(), [](const Seg& p, const Seg& q) { return p.lo < q.lo; });
+  return some;
+}
+template <class G, class Seg>
+auto joined(G& g, const std::vector<Seg>& pieces, int64_t lo, uint32_t w) {   // what nobody drives is z
+  decltype(Seg::v) r;
+  bool have = false;
+  uint32_t at = static_cast<uint32_t>(lo);
+  const uint32_t end = at + w;
+  auto push = [&](decltype(Seg::v) piece) { r = have ? g.concat(piece, r) : piece, have = true, at += piece.w; };
+  for (const Seg& s : pieces) {
+    if (s.lo > at) push(g.zed(s.lo - at));
+    const uint32_t to = std::min(end, s.lo + s.v.w);
+    if (to > at) push(g.part(s.v, at - s.lo, to - at));
+  }
+  if (at < end) push(g.zed(end - at));
+  return r;
+}
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);   // throws Refuse
 void deleteFunction(LLVMValueRef f);   // one that is not to be used after all
 

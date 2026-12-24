@@ -210,39 +210,46 @@ be::DigitalModelSpec modelOf(Sim& sim, const Compilation& c, const HModule* anal
   return spec;
 }
 
+// Verilog sources parsed and elaborated exactly as `vamsc --run` does it (src/run/digital_run.cpp); nothing runs here.
+struct Front {
+  Compilation c;
+  RenderOptions render;
+  DigitalRunOptions ro;
+  std::string transcript;
+  elab::Options eo;   // the simulator keeps references to all of these
+  std::unique_ptr<Sim> sim;
+  int status = 1;     // 0: elaborated; else the exit code, and `err` says why
+  Front(const Options& options, std::string& err, bool stderrIsTerminal, bool library) : c(digitalParseOptions(options)) { status = start(options, err, stderrIsTerminal, library); }
+  int start(const Options& options, std::string& err, bool stderrIsTerminal, bool library) {
+    runPipeline(c, nullptr);
+    render.format = options.errorFormat;
+    render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+    auto failed = [&] { return renderCompilationDiagnostics(c, render, true, err), 1; };
+    if (c.diags.hasErrors()) return failed();
+    resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+    ro = digitalRunOptions(options, c.options);
+    if (library) ro.vpi.clear();
+    if (!ro.vpi.empty()) {
+      err += "vamsc: a VPI application (--vpi) runs inside `vamsc --run`; a compiled program cannot load one\n";
+      return 2;
+    }
+    ro.elaborateOnly = true;
+    eo.top = ro.top;
+    if (!dig::loadLibraryMap(ro, eo, c.diags)) return failed();
+    sim = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
+    if (!sim->elaborate() || c.diags.hasErrors()) return failed();
+    return 0;
+  }
+};
+
 }  // namespace
 
-// The driver's entry for `--emit=exe` of Verilog sources (src/driver/compilation.cpp): the
-// design parsed and elaborated exactly as `vamsc --run` does it (src/run/digital_run.cpp).
+// The driver's entry for `--emit=exe` of Verilog sources (src/driver/compilation.cpp).
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Compilation c(digitalParseOptions(options));
-  runPipeline(c, nullptr);
-  RenderOptions render;
-  render.format = options.errorFormat;
-  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  if (c.diags.hasErrors()) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
-  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
-  DigitalRunOptions ro = digitalRunOptions(options, c.options);
-  if (!ro.vpi.empty()) {
-    err += "vamsc: a VPI application (--vpi) runs inside `vamsc --run`; a compiled program cannot load one\n";
-    return 2;
-  }
-  ro.elaborateOnly = true;   // nothing runs here
-  std::string transcript;
-  elab::Options eo;   // the simulator keeps a reference
-  eo.top = ro.top;
-  if (!dig::loadLibraryMap(ro, eo, c.diags)) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
-  Sim sim(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
-  if (!sim.elaborate() || c.diags.hasErrors()) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
+  Front f(options, err, stderrIsTerminal, false);
+  if (f.status) return f.status;
+  Compilation& c = f.c;
+  Sim& sim = *f.sim;
   dig::ProgramInfo info = programInfo(sim, c, options, Render{DiagContext{c.sm, &c.tokens}}, c.diags);
   sim.closed = true;
   TargetInfo target;
@@ -251,7 +258,7 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   codegen.emit = EmitKind::Executable;
   IrDump dump = options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None;
   std::vector<std::string> objects;
-  auto look = [&] { return dig::tryDesign(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, eo); };
+  auto look = [&] { return dig::tryDesign(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, f.ro, f.eo); };
   if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err, look)) return 70;
   if (int status = linkProgram(objects, options, codegen, target, err)) return status;
   // The compiler's own warnings are the program's to print (after its transcript, as
@@ -262,32 +269,11 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
 // ---- the device contract library (`--emit=shared|lib design.v`, vams_digital, ABI 6) ----------------
 // One model per top-level module: the design elaborated under it, its ports the host's.
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Compilation c(digitalParseOptions(options));
-  runPipeline(c, nullptr);
-  RenderOptions render;
-  render.format = options.errorFormat;
-  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
-  if (c.diags.hasErrors()) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
-  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
-  DigitalRunOptions ro = digitalRunOptions(options, c.options);
-  ro.vpi.clear();
-  ro.elaborateOnly = true;
-  std::string transcript;
-  elab::Options eo;   // the simulator keeps a reference
-  eo.top = ro.top;
-  if (!dig::loadLibraryMap(ro, eo, c.diags)) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
-  Sim first(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, transcript, eo);
-  if (!first.elaborate() || c.diags.hasErrors()) {
-    renderCompilationDiagnostics(c, render, true, err);
-    return 1;
-  }
-  renderCompilationDiagnostics(c, render, true, err);   // the compiler's warnings, as for any library
+  Front f(options, err, stderrIsTerminal, true);
+  if (f.status) return f.status;
+  Compilation& c = f.c;
+  Sim& first = *f.sim;
+  renderCompilationDiagnostics(c, f.render, true, err);   // the compiler's warnings, as for any library
   TargetInfo target;
   if (!targetOf(options.codegen, target, err)) return 2;
   CodegenOptions codegen = options.codegen;
@@ -296,15 +282,15 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
   std::vector<std::string> tops;
   for (uint32_t t : first.design.topScopes) tops.emplace_back(first.symText(first.design.scopes[t].moduleName));
   for (const std::string& topName : tops) {
-    elab::Options eoOne = eo;   // declared before `own`, which keeps a reference
+    elab::Options eoOne = f.eo;   // declared before `own`, which keeps a reference
     eoOne.top = topName;
     std::unique_ptr<Sim> own;
     Sim* sim = &first;
     DiagSink quiet(&c.options.diag);
-    DigitalRunOptions one = ro;
+    DigitalRunOptions one = f.ro;
     one.top = topName;
     if (tops.size() > 1) {   // the design under this module alone
-      own = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, one, quiet, transcript, eoOne);
+      own = std::make_unique<Sim>(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, one, quiet, f.transcript, eoOne);
       if (!own->elaborate() || quiet.hasErrors()) continue;
       sim = own.get();
     }

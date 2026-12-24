@@ -17,43 +17,20 @@
 #include <optional>
 
 #include "vams/sim/context.h"
-#include "vams/sim/linear_solve.h"
 #include "vams/sim/mixed.h"
-#include "vams/sim/small_signal.h"
+#include "vams/sim/runner_core.h"
 #include "vams/sim/transcript.h"
 
 namespace vams {
 namespace {
 
-std::string sci(double v) {
-  if (std::isnan(v)) return "nan";
-  if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
-  char buf[64];
-  std::snprintf(buf, sizeof buf, "%.6e", v);
-  std::string s(buf);
-  size_t e = s.find('e');
-  if (e == std::string::npos) return s;
-  return s.substr(0, e) + "e" + std::to_string(std::atoi(s.c_str() + e + 1));
-}
-
-struct Mixed {
-  Device& device;
+struct Mixed : RunnerCore {
   AnalogCells& cells;
   const MixedLinks& links;
-  const Testbench& tb;
-  const MixedOptions& options;
-  std::string& out;
-  std::string& err;
+  const MixedOptions& mixed;
   Mixed(Device& d, AnalogCells& c, const MixedLinks& l, const Testbench& t, const MixedOptions& o, std::string& outText, std::string& errText)
-      : device(d), cells(c), links(l), tb(t), options(o), out(outText), err(errText) {}
+      : RunnerCore(d, o, t, outText, errText), cells(c), links(l), mixed(o) {}
 
-  std::string module;
-  std::span<const DeviceUnknown> unknowns;
-  std::vector<double> x;
-  std::vector<uint8_t> fixed;
-  int status = kRunOk;
-  uint32_t solves = 0;
-  bool stopRun = false;
   std::unique_ptr<DigitalHalf> dig;
   double tick = 1.0;
 
@@ -75,76 +52,7 @@ struct Mixed {
   double target = 0.0;               // the declared time being worked towards
   std::vector<double> lastOutput;    // per output: the value last written into the digital half
   std::vector<double> delivered;     // per event: the analog counter value whose events reached the digital half
-  struct Held {
-    size_t index;
-    double sign;
-    const TbBinding* binding;
-  };
   std::vector<Held> biases, waves;
-
-  int usage(const std::string& what) {
-    err += "vamsc: --run: " + what + "\n";
-    return kRunUsage;
-  }
-
-  bool resolve(const TbUnknown& u, size_t& index, double& sign, std::string& why) const {
-    sign = 1.0;
-    auto hasNet = [&](const std::string& name) {
-      for (const DeviceUnknown& k : unknowns)
-        if (k.kind == DeviceUnknown::Potential && k.pos == name) return true;
-      return false;
-    };
-    switch (u.kind) {
-      case TbUnknown::Potential:
-        for (size_t k = 0; k < unknowns.size(); ++k)
-          if (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == u.a) return index = k, true;
-        return why = "module `" + module + "` has no net `" + u.a + "`", false;
-      case TbUnknown::Flow: {
-        std::string a = u.a == "gnd" && !hasNet(u.a) ? std::string() : u.a, b = u.b == "gnd" && !hasNet(u.b) ? std::string() : u.b;
-        if ((!a.empty() && !hasNet(a)) || (!b.empty() && !hasNet(b))) return why = "module `" + module + "` has no net `" + (!a.empty() && !hasNet(a) ? a : b) + "`", false;
-        for (size_t k = 0; k < unknowns.size(); ++k) {
-          const DeviceUnknown& f = unknowns[k];
-          if (f.kind != DeviceUnknown::Flow) continue;
-          if (f.pos == a && f.neg == b) return index = k, true;
-          if (f.pos == b && f.neg == a) return index = k, sign = -1.0, true;
-        }
-        return why = "the flow of branch " + u.text + " is not an unknown of module `" + module + "`", false;
-      }
-      case TbUnknown::PortFlow:
-        return why = "port flow " + u.text, false;
-    }
-    return false;
-  }
-
-  bool card(const std::vector<std::pair<std::string, double>>& psweep) {
-    std::vector<ParamSetting> settings;
-    auto set = [&](const std::string& name, double v) -> bool {
-      for (const DeviceParam& dp : device.params())
-        if (dp.name == name) {
-          ParamSetting ps;
-          ps.name = name;
-          ps.value = v;
-          settings.push_back(std::move(ps));
-          return true;
-        }
-      if (isSimParamOverride(name)) return true;   // a simulator option (publishSimParams)
-      err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
-      return false;
-    };
-    for (const TbParam& p : tb.params)
-      if (!set(p.name, p.values[0])) return status = kRunUsage, false;
-    for (const auto& [name, v] : psweep)
-      if (!set(name, v)) return status = kRunUsage, false;
-    for (const auto& [name, v] : options.params)
-      if (!set(name, v)) return status = kRunUsage, false;
-    std::string report;
-    if (!device.bind(settings, report)) {
-      out += report;
-      status = kRunFailed;
-      return false;
-    }
-    return true;
-  }
 
   void publishSimParams() {
     std::vector<SimParam> table = publishedSimParams(tick, tick, module);
@@ -153,155 +61,12 @@ struct Mixed {
   }
 
   // ---- one solution ---------------------------------------------------------------------------
-  struct PointInfo {
-    double time = 0.0, dt = 0.0;
-    AnalysisKind analysis = AnalysisKind::Dc;
-    bool initialStep = false, finalStep = false;
-    TimeText at;   // in a transient
-    int iteration = 0;
-  };
   PointInfo accInfo;
-
   double restart = 0.0;   // the step from the left limit to the discontinuity (leftLimit); 0: none
-  void evalAt(const PointInfo& pi, DeviceResult& r) {
-    DevicePoint p;
-    p.reportAt = pi.at.view();
-    p.x = x;
-    p.temperature = tb.temperature;
-    p.abstime = pi.time;
-    p.dt = restart > 0.0 ? restart : pi.dt;
-    p.analysis = pi.analysis;
-    p.analysisName = tb.analysisName;
-    p.initialStep = pi.initialStep;
-    p.finalStep = pi.finalStep;
-    p.tangents = true;
-    p.iteration = pi.iteration;
-    device.eval(p, r);
-  }
-  static double residualNorm(const DeviceResult& r, const std::vector<uint32_t>& rows) {
-    double m = 0.0;
-    for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
-    return m;
-  }
-  static bool finite(const std::vector<double>& v) {
-    for (double d : v)
-      if (!std::isfinite(d)) return false;
-    return true;
-  }
-  // An iterate on the way to a solution may leave a function's domain; the solution may not.
-  bool usable(const DeviceResult& r) { return r.outsideDomain || checkEval(r); }
-  bool checkEval(const DeviceResult& r) {
-    if (r.failure.empty()) return true;
-    out += "error: " + r.failure + "\n";
-    status = kRunFailed;
-    return false;
-  }
-
-  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
-  std::vector<double> b;           // the Newton step
-  std::vector<double> good;        // the last iterate with a usable residual
-  LinearSolver solver;
-  bool newton(PointInfo& pi, DeviceResult& r) {
-    freeIdx.clear();
-    for (uint32_t i = 0; i < x.size(); ++i)
-      if (!fixed[i]) freeIdx.push_back(i);
-    if (!tb.solve || freeIdx.empty()) {
-      pi.iteration = 1;
-      evalAt(pi, r);
-      out += r.debugText;
-      return checkEval(r);
-    }
-    const size_t n = freeIdx.size();
-    solver.select(freeIdx, x.size());
-    MatrixScan jacobian;
-    constexpr int kMaxIterations = 100, kMaxHalvings = 60;
-    constexpr double kGrowth = 1e6;
-    good = x;
-    double goodNorm = 0.0;
-    for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
-      pi.iteration = iteration + 1;
-      evalAt(pi, r);
-      out += r.debugText;
-      if (!usable(r)) return false;
-      // A step that makes the residual non-finite, or a million times larger than at the
-      // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
-      // is halved back towards that iterate. Past the halvings a finite one is taken.
-      auto acceptable = [&] {
-        jacobian = scanMatrix(r.jacobian);
-        if (!finite(r.residual) || !jacobian.finite) return false;
-        return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
-      };
-      bool ok = acceptable();
-      for (int h = 0; !ok && h < kMaxHalvings; ++h) {
-        for (size_t i : freeIdx) x[i] = 0.5 * (x[i] + good[i]);
-        evalAt(pi, r);
-        if (!usable(r)) return false;
-        ok = acceptable();
-      }
-      if (!ok) ok = finite(r.residual) && jacobian.finite;
-      if (!ok) {
-        if (!checkEval(r)) return false;
-        out += "error: the residual of module `" + module + "` is not finite at this point\n";
-        status = kRunFailed;
-        return false;
-      }
-      good = x;
-      goodNorm = residualNorm(r, freeIdx);
-      b.resize(n);
-      for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
-      const Contradiction left = solver.solve(r.jacobian, jacobian, b);
-      bool converged = true;
-      size_t worst = 0;
-      double worstRatio = 0.0;
-      for (size_t j = 0; j < n; ++j) {
-        size_t i = freeIdx[j];
-        double tol = unknowns[i].abstol + 1e-12 * std::fabs(x[i]);
-        double ratio = std::fabs(b[j]) / tol;
-        if (!(std::fabs(b[j]) <= tol)) converged = false;
-        if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
-      }
-      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];
-      if (converged && !r.limited && !r.vetoed) {
-        double size = 0.0;
-        for (double v : x) size = std::max(size, std::fabs(v));
-        if (left.significant(size)) {
-          out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
-                 "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
-          status = kRunFailed;
-          return false;
-        }
-        evalAt(pi, r);
-        if (!checkEval(r)) return false;
-        if (!r.vetoed) return true;
-      }
-      if (iteration + 1 == kMaxIterations) {
-        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
-        status = kRunFailed;
-        return false;
-      }
-    }
-    return false;
-  }
-
-  void printPoint(const PointInfo& pi, const DeviceResult& r) {
-    if (tb.print == TbPrint::Residual) {
-      out += "--- point " + std::to_string(solves) + " ---\n";
-      for (size_t i = 0; i < xAcc.size(); ++i) out += "  x[" + unknowns[i].name + "] = " + sci(xAcc[i]) + "\n";
-      if (pi.time != 0.0 || pi.dt != 0.0) out += "  t = " + sci(pi.time) + "  dt = " + sci(pi.dt) + "\n";
-    }
-    out += eventText;
-    eventText.clear();
-    out += r.text;
-    for (const std::string& m : r.messages) out += "warning: " + m + "\n";
-    if (tb.print == TbPrint::Residual) {
-      const size_t nU = xAcc.size();
-      for (size_t i = 0; i < nU; ++i) {
-        out += "  res[" + unknowns[i].name + "] = " + sci(r.residual[i]) + "\n";
-        if (r.jacobian.size() == nU * nU)
-          for (size_t j = 0; j < nU; ++j)
-            if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
-      }
-    }
+  // $simparam("iteration") counts within a solution here; $fatal at an iterate that is none does not end the run.
+  bool solution(PointInfo& pi, DeviceResult& r) {
+    iterations = 0;
+    return newton<false>(pi, r);
   }
 
   // The `wave` values at time t: piecewise linear between the declared points (a short
@@ -479,7 +244,8 @@ struct Mixed {
   bool solve(double t, int depth = 0) {
     PointInfo pi;
     pi.time = t;
-    pi.dt = prev ? t - *prev : 0.0;
+    pi.since(prev ? t - *prev : 0.0);
+    if (restart > 0.0) pi.step = restart;
     bool first = !prev;
     pi.initialStep = first;
     pi.finalStep = t == finalTime;
@@ -498,7 +264,7 @@ struct Mixed {
     newPoint = false;
     setInputs();
     DeviceResult& r = trial;
-    if (!newton(pi, r)) return false;
+    if (!solution(pi, r)) return false;
     // An observer may reject the solution (Verilog-AMS 12.31.3 acbConvergenceTest, 12.36):
     // it leaves no trace, and the runner backs up halfway into the step (or, for 2, solves
     // the same point again), as the reference runner does.
@@ -537,7 +303,8 @@ struct Mixed {
       status = kRunFailed;
       return false;
     }
-    printPoint(accInfo, result);
+    printPoint(accInfo, result, xAcc, eventText);
+    eventText.clear();
     ++solves;
     sim::letOut(out);
     device.accept();
@@ -585,7 +352,7 @@ struct Mixed {
     PointInfo pi;
     pi.time = t - kRestart * (t - *prev);
     if (!(pi.time > *prev) || !(pi.time < t)) return true;
-    pi.dt = pi.time - *prev;
+    pi.since(pi.time - *prev);
     pi.analysis = analysis;
     if (times.size() >= 2) pi.at.set(t);
     if (!xAcc.empty()) x = xAcc;
@@ -595,7 +362,7 @@ struct Mixed {
     for (const MixedLinks::Link& f : links.flags)
       if (f.cell < mem.size()) mem[f.cell] = 0.0;
     DeviceResult& r = trial;
-    if (!newton(pi, r)) return false;
+    if (!solution(pi, r)) return false;
     if (device.acceptWaveforms()) restart = t - pi.time;
     return true;
   }
@@ -707,10 +474,9 @@ struct Mixed {
   }
 
   double lastTime = 0.0;   // of the last accepted point
-  SmallSignal smallSignal() { return SmallSignal{device, tb, options, module, unknowns, x, fixed, out, err, status}; }
 
   bool analysisRun() {
-    dig = options.makeDigital();
+    dig = mixed.makeDigital();
     macroFailed = false;
     lastProbe.clear();
     dig->setMacroProcess([this] { return macroProcess(); });
@@ -734,15 +500,7 @@ struct Mixed {
     for (size_t k = 0; k < links.flags.size(); ++k) lastCount[k] = dig->read(links.flags[k].sig);
     device.reset();
     for (size_t i = 0; i < x.size(); ++i) x[i] = unknowns[i].hasNodeset ? unknowns[i].nodeset : 0.0;
-    // The observer (the VPI) sees the analysis from here to its end, as in the reference runner.
-    if (options.observer && !tb.frequencies.empty()) options.observer->frequencies(tb.frequencies.front(), tb.frequencies.back());
-    if (options.observer) options.observer->begin(module, unknowns, analysis, times);
-    struct EndObserver {
-      RunObserver* o;
-      ~EndObserver() {
-        if (o) o->end();
-      }
-    } endObserver{options.observer};
+    const Observed observed(*this, analysis, times);
     bool sync = !links.outputs.empty() || !links.probes.empty() || !links.events.empty();
     for (size_t i = 0; i < times.size() && !stopRun; ++i) {
       target = times[i];
@@ -817,23 +575,9 @@ struct Mixed {
   int run() {
     if (!tb.unsupported.empty()) return runUnsupported(err, "directive `//! " + tb.unsupported[0] + "`");
     if (!tb.limits.empty()) return runUnsupported(err, "directive `//! limit` of a mixed-signal design");
-    module = std::string(device.moduleName());
-    unknowns = device.unknowns();
-    x.assign(unknowns.size(), 0.0);
-    fixed.assign(unknowns.size(), 0);
-    auto hold = [&](const std::vector<TbBinding>& from, std::vector<Held>& to) -> int {
-      for (const TbBinding& b : from) {
-        size_t index;
-        double sign;
-        std::string why;
-        if (!resolve(b.unknown, index, sign, why)) return b.unknown.kind == TbUnknown::PortFlow ? runUnsupported(err, why) : usage("line " + std::to_string(b.line) + ": " + why);
-        to.push_back(Held{index, sign, &b});
-        fixed[index] = 1;
-      }
-      return kRunOk;
-    };
-    if (int s = hold(tb.biases, biases); s != kRunOk) return s;
-    if (int s = hold(tb.waves, waves); s != kRunOk) return s;
+    start();
+    if (int s = hold(tb.biases, biases, false); s != kRunOk) return s;
+    if (int s = hold(tb.waves, waves, false); s != kRunOk) return s;
     if (!tb.sweeps.empty()) return runUnsupported(err, "a `//! sweep` of a mixed-signal design");
     times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     finalTime = times.back();

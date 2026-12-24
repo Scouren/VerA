@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -130,4 +131,20 @@ TEST(the_end_of_an_analog_transcript_is_printed_once) {
     if (first.empty()) first = text;
     CHECK(text == first);
   }
+}
+
+// Beside a VPI application the transcript goes to the standard error, and both in the order of
+// the run: at each point the application's lines, then the point's.
+TEST(the_transcript_beside_an_application_keeps_the_order) {
+  Scratch d;
+  if (std::system("cc --version > /dev/null 2>&1") != 0) return;
+  const std::string app = (d.path / "app.so").string(), src = "tests/vpi/print_order_analog.va";
+  CHECK_EQ(std::system(("cc -std=c99 -w -shared -fPIC -I include/vams/vpi -I tests/vpi tests/vpi/print_order_analog.c -o '" + app + "'").c_str()), 0);
+  const fs::path both = d.path / "both";
+  const pid_t pid = start({VAMS_VAMSC, "-w", "--run", "--vpi=" + app, src}, both, both);
+  int status = -1;
+  if (pid > 0) waitpid(pid, &status, 0);
+  CHECK_EQ(status, 0);
+  const std::string say = "vpi_printf\n";
+  CHECK_EQ(slurp(both), say + "at 0\n" + say + "at 1e-09\n" + say + "at 2e-09\n");
 }

@@ -1,0 +1,336 @@
+// What the two testbench runners share (runner.cpp: an analog device; mixed_runner.cpp: a
+// device and a digital half): the unknowns a testbench names, the card, one evaluation,
+// Newton's method, and the printed point. A plain base: no virtual functions, and where the
+// runners differ at every iterate the difference is a template argument.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "vams/sim/device.h"
+#include "vams/sim/linear_solve.h"
+#include "vams/sim/runner.h"
+#include "vams/sim/small_signal.h"
+#include "vams/sim/testbench.h"
+
+namespace vams {
+
+struct RunnerCore {
+  Device& device;
+  const RunOptions& options;
+  const Testbench& tb;
+  std::string& out;
+  std::string& err;
+  RunnerCore(Device& d, const RunOptions& o, const Testbench& t, std::string& outText, std::string& errText) : device(d), options(o), tb(t), out(outText), err(errText) {}
+
+  std::string module;                   // the device's module name
+  std::span<const DeviceUnknown> unknowns;
+  std::vector<double> x;
+  std::vector<uint8_t> fixed;           // per unknown: a directive holds it
+  int status = kRunOk;
+  uint32_t solves = 0;                  // counts points, for `--- point N ---`
+  bool stopRun = false;
+
+  void start() {
+    module = std::string(device.moduleName());
+    unknowns = device.unknowns();
+    x.assign(unknowns.size(), 0.0);
+    fixed.assign(unknowns.size(), 0);
+  }
+  int usage(const std::string& what) {
+    err += "vamsc: --run: " + what + "\n";
+    return kRunUsage;
+  }
+
+  // The unknown a directive names: its index and the sign with which the directive's
+  // spelling reads it. Returns false with `why` set if the device has no such unknown.
+  bool resolve(const TbUnknown& u, size_t& index, double& sign, std::string& why) const {
+    sign = 1.0;
+    auto hasNet = [&](const std::string& name) {
+      for (const DeviceUnknown& k : unknowns)
+        if (k.kind == DeviceUnknown::Potential && k.pos == name) return true;
+      return false;
+    };
+    switch (u.kind) {
+      case TbUnknown::Potential:
+        for (size_t k = 0; k < unknowns.size(); ++k)
+          if (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == u.a) return index = k, true;
+        return why = "module `" + module + "` has no net `" + u.a + "`", false;
+      case TbUnknown::Flow: {
+        std::string a = u.a == "gnd" && !hasNet(u.a) ? std::string() : u.a, b = u.b == "gnd" && !hasNet(u.b) ? std::string() : u.b;   // `gnd`: ground
+        if ((!a.empty() && !hasNet(a)) || (!b.empty() && !hasNet(b))) return why = "module `" + module + "` has no net `" + (!a.empty() && !hasNet(a) ? a : b) + "`", false;
+        for (size_t k = 0; k < unknowns.size(); ++k) {
+          const DeviceUnknown& f = unknowns[k];
+          if (f.kind != DeviceUnknown::Flow) continue;
+          if (f.pos == a && f.neg == b) return index = k, true;
+          if (f.pos == b && f.neg == a) return index = k, sign = -1.0, true;
+        }
+        return why = "the flow of branch " + u.text + " is not an unknown of module `" + module + "`", false;
+      }
+      case TbUnknown::PortFlow:
+        for (size_t k = 0; k < unknowns.size(); ++k)
+          if (unknowns[k].kind == DeviceUnknown::Flow && unknowns[k].pos == "<" + u.a + ">") return index = k, true;
+        return why = "port flow " + u.text + " is not an unknown of module `" + module + "`", false;
+    }
+    return false;
+  }
+
+  // The unknowns that directives hold, with their bindings. A status other than kRunOk ends the run.
+  // portFlows: the runner can hold the flow of a port.
+  struct Held {
+    size_t index;
+    double sign;
+    const TbBinding* binding;
+  };
+  int hold(const std::vector<TbBinding>& from, std::vector<Held>& to, bool portFlows) {
+    for (const TbBinding& b : from) {
+      if (!portFlows && b.unknown.kind == TbUnknown::PortFlow) return runUnsupported(err, "port flow " + b.unknown.text);
+      size_t index;
+      double sign;
+      std::string why;
+      if (!resolve(b.unknown, index, sign, why)) return b.unknown.kind == TbUnknown::PortFlow ? runUnsupported(err, why) : usage("line " + std::to_string(b.line) + ": " + why);
+      to.push_back(Held{index, sign, &b});
+      fixed[index] = 1;
+    }
+    return kRunOk;
+  }
+
+  // Parameter values: defaults, then `//! param`, then the current psweep values, then --param.
+  bool card(const std::vector<std::pair<std::string, double>>& psweep) {
+    std::vector<ParamSetting> settings;
+    std::vector<std::pair<std::string, std::string>> setNames;   // (parameter, as written)
+    auto set = [&](const std::string& name, double v) -> bool {
+      for (const DeviceParam& dp : device.params())
+        if (dp.name == name) {
+          ParamSetting ps;
+          ps.name = dp.aliasOf.empty() ? name : dp.aliasOf;   // an alias sets its parameter (LRM 3.4.7)
+          ps.value = v;
+          for (const auto& [param, written] : setNames)
+            if (param == ps.name && written != name) {
+              err += "vamsc: --run: parameter `" + ps.name + "` of module `" + module + "` is given twice, as `" + written + "` and as `" + name + "`\n";
+              return false;
+            }
+          setNames.emplace_back(ps.name, name);
+          settings.push_back(std::move(ps));
+          return true;
+        }
+      if (isSimParamOverride(name)) return true;   // a simulator option (publishSimParams)
+      err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
+      return false;
+    };
+    for (const TbParam& p : tb.params)
+      if (!set(p.name, p.values[0])) return status = kRunUsage, false;
+    for (const auto& [name, v] : psweep)
+      if (!set(name, v)) return status = kRunUsage, false;
+    for (const auto& [name, v] : options.params)
+      if (!set(name, v)) return status = kRunUsage, false;
+    std::string report;
+    if (!device.bind(settings, report)) {
+      out += report;
+      status = kRunFailed;
+      return false;
+    }
+    return true;
+  }
+
+  // ---- one point ------------------------------------------------------------------------------
+  struct PointInfo {
+    double time = 0.0;
+    double dt = 0.0;     // since the last accepted point
+    double step = 0.0;   // what the operators integrate over: `dt`, or the restart from a left limit (mixed_runner.cpp)
+    AnalysisKind analysis = AnalysisKind::Dc;
+    bool initialStep = false, finalStep = false;
+    TimeText at;                 // what a report names: "t = 1e-09" on a time grid
+    std::string_view reportAt;   // ... else, in a dc sweep, "drive = 1.375" (one of the two is empty)
+    int iteration = 0;           // the Newton iteration, from 1 ($simparam("iteration"))
+    void since(double d) { dt = step = d; }
+    std::string_view where() const { return {at.size ? at.text : reportAt.data(), at.size + reportAt.size()}; }
+  };
+
+  void evalAt(const PointInfo& pi, DeviceResult& r) {
+    DevicePoint p;
+    p.reportAt = pi.where();
+    p.x = x;
+    p.temperature = tb.temperature;
+    p.abstime = pi.time;
+    p.dt = pi.step;
+    p.analysis = pi.analysis;
+    p.analysisName = tb.analysisName;
+    p.initialStep = pi.initialStep;
+    p.finalStep = pi.finalStep;
+    p.tangents = true;
+    p.iteration = pi.iteration;
+    device.eval(p, r);
+  }
+
+  static double residualNorm(const DeviceResult& r, const std::vector<uint32_t>& rows) {
+    double m = 0.0;
+    for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
+    return m;
+  }
+  static bool finite(const std::vector<double>& v) {
+    for (double d : v)
+      if (!std::isfinite(d)) return false;
+    return true;
+  }
+
+  // An iterate on the way to a solution may leave a function's domain; the solution may not.
+  bool usable(const DeviceResult& r) { return r.outsideDomain || checkEval(r); }
+  bool checkEval(const DeviceResult& r) {
+    if (r.failure.empty()) return true;
+    out += "error: " + r.failure + "\n";
+    status = kRunFailed;
+    return false;
+  }
+  // $fatal terminates the simulation wherever it is executed (LRM 9.7.3), also at a Newton
+  // iterate that is no solution: its line is printed (not the iterate's other output).
+  bool fatalAtIteration(const DeviceResult& r) {
+    if (!r.fatal) return true;
+    out += r.fatalText.empty() ? std::string("fatal: $fatal called at a Newton iteration\n") : r.fatalText;
+    status = r.fatalCode;
+    return false;
+  }
+
+  // Newton's method on the unknowns that no directive holds. Returns false (with the
+  // message printed) if it fails. `r` is the evaluation at the solution.
+  // kFatalEnds: $fatal at an iterate ends the run (the mixed runner looks at solutions only).
+  int iterations = 0;              // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
+  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
+  std::vector<double> b;           // the Newton step
+  std::vector<double> good;        // the last iterate with a usable residual
+  LinearSolver solver;
+  template <bool kFatalEnds>
+  bool newton(PointInfo& pi, DeviceResult& r) {
+    freeIdx.clear();
+    for (uint32_t i = 0; i < x.size(); ++i)
+      if (!fixed[i]) freeIdx.push_back(i);
+    if (!tb.solve || freeIdx.empty()) {
+      pi.iteration = ++iterations;
+      evalAt(pi, r);
+      out += r.debugText;
+      return checkEval(r);
+    }
+    const size_t n = freeIdx.size();
+    solver.select(freeIdx, x.size());
+    MatrixScan jacobian;
+    constexpr int kMaxIterations = 100, kMaxHalvings = 60;
+    constexpr double kGrowth = 1e6;
+    good = x;
+    double goodNorm = 0.0;
+    for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
+      pi.iteration = ++iterations;
+      evalAt(pi, r);
+      if constexpr (kFatalEnds)
+        if (!fatalAtIteration(r)) return false;   // the iterate's output goes with it, $debug's too
+      out += r.debugText;
+      if (!usable(r)) return false;
+      // A step that makes the residual non-finite, or a million times larger than at the
+      // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
+      // is halved back towards that iterate. Past the halvings a finite one is taken.
+      auto acceptable = [&] {
+        jacobian = scanMatrix(r.jacobian);
+        if (!finite(r.residual) || !jacobian.finite) return false;
+        return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
+      };
+      bool ok = acceptable();
+      for (int h = 0; !ok && h < kMaxHalvings; ++h) {
+        for (size_t i : freeIdx) x[i] = 0.5 * (x[i] + good[i]);
+        evalAt(pi, r);
+        if (!usable(r)) return false;
+        ok = acceptable();
+      }
+      if (!ok) ok = finite(r.residual) && jacobian.finite;
+      if (!ok) {
+        if (!checkEval(r)) return false;
+        out += "error: the residual of module `" + module + "` is not finite at this point\n";
+        status = kRunFailed;
+        return false;
+      }
+      good = x;
+      goodNorm = residualNorm(r, freeIdx);
+      b.resize(n);
+      for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
+      const Contradiction left = solver.solve(r.jacobian, jacobian, b);
+      bool converged = true;
+      size_t worst = 0;
+      double worstRatio = 0.0;
+      for (size_t j = 0; j < n; ++j) {
+        size_t i = freeIdx[j];
+        double tol = unknowns[i].abstol + 1e-12 * std::fabs(x[i]);
+        double ratio = std::fabs(b[j]) / tol;
+        if (!(std::fabs(b[j]) <= tol)) converged = false;
+        if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
+      }
+      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
+      if (converged && !r.limited && !r.vetoed) {
+        double size = 0.0;
+        for (double v : x) size = std::max(size, std::fabs(v));
+        if (left.significant(size)) {
+          out += "error: the equations of module `" + module + "` have no solution at this point: the one of `" + unknowns[freeIdx[left.equation]].name +
+                 "` contradicts the others (a loop of potential sources, or a flow that has nowhere to go)\n";
+          status = kRunFailed;
+          return false;
+        }
+        // The solution is the updated x: the point is evaluated there (same iteration
+        // number), and that evaluation is the one printed and accepted. If it vetoes
+        // the point ($discontinuity(-1)), the iteration goes on.
+        evalAt(pi, r);
+        if (!checkEval(r)) return false;
+        if (!r.vetoed) return true;
+      }
+      if (iteration + 1 == kMaxIterations) {
+        out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
+        status = kRunFailed;
+        return false;
+      }
+    }
+    return false;
+  }
+
+  // The point's values `at`; `before`: text that comes before the point's own.
+  void printPoint(const PointInfo& pi, const DeviceResult& r, const std::vector<double>& at, std::string_view before) {
+    if (tb.print == TbPrint::Residual) {
+      out += "--- point " + std::to_string(solves) + " ---\n";
+      for (size_t i = 0; i < at.size(); ++i) out += "  x[" + unknowns[i].name + "] = " + sci(at[i]) + "\n";
+      if (pi.time != 0.0 || pi.dt != 0.0) out += "  t = " + sci(pi.time) + "  dt = " + sci(pi.dt) + "\n";
+    }
+    out += before;
+    out += r.text;
+    for (const std::string& m : r.messages) out += "warning: " + m + "\n";
+    if (tb.print == TbPrint::Residual) {
+      const size_t nU = at.size();
+      for (size_t i = 0; i < nU; ++i) {
+        out += "  res[" + unknowns[i].name + "] = " + sci(r.residual[i]) + "\n";
+        if (r.jacobian.size() == nU * nU)
+          for (size_t j = 0; j < nU; ++j)
+            if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
+      }
+    }
+  }
+
+  SmallSignal smallSignal() { return SmallSignal{device, tb, options, module, unknowns, x, fixed, out, err, status}; }
+};
+
+// The observer (the VPI) sees one analysis, from here to the end of the scope.
+class Observed {
+ public:
+  Observed(const RunnerCore& run, AnalysisKind analysis, std::vector<double>& times) : o_(run.options.observer) {
+    if (!o_) return;
+    if (!run.tb.frequencies.empty()) o_->frequencies(run.tb.frequencies.front(), run.tb.frequencies.back());
+    o_->begin(run.module, run.unknowns, analysis, times);
+  }
+  Observed(const Observed&) = delete;
+  ~Observed() {
+    if (o_) o_->end();
+  }
+
+ private:
+  RunObserver* o_;
+};
+
+}  // namespace vams

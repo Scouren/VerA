@@ -212,6 +212,7 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 // implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
+  std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
   uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
   bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...

@@ -124,6 +124,7 @@ as it arrives.
 | no domain errors | no host field (OSDI evaluations give NaN, as SPICE devices do) |
 | `$fatal` versus a failed evaluation | both are `EVAL_RET_FLAG_FATAL`; the adapter tells them apart by the log text |
 | a `$discontinuity(-1)` veto | `EVAL_RET_FLAG_LIM` (not converged); without limiting the adapter reads it as the veto |
+| `$fatal`'s finish number; the `desc` of a net | `EVAL_RET_FLAG_FATAL` is one bit; `OsdiNode` has no description. (A tolerance named in `ddt` is published: the implicit unknown has a nature of its own, `<module>:ddt$k`, with the `abstol`) |
 | an OSDI device needs its ports as its first nets, and analog disciplines on every net | VA0902 at `--emit=osdi` (a net declared between two ports; a digital net in a mixed module) |
 | `ac_stim` and the noise sources are small-signal sources | as in the contract library (below) |
 | an ac analysis sees G + j omega C only: no stimulus, and in a testbench library absdelay, laplace, zi and idt keep their large-signal partials (for simulators: abi-osdi.md, "Small signal of the analog operators") | OSDI's small-signal interface is the reactive Jacobian (M6) |

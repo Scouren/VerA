@@ -852,6 +852,14 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   out.numOpvars = opvars.outputs;
   out.unknownNature = in.unknownNature;
   out.residualNature = in.residualNature;
+  // An implicit unknown is the output of a ddt: a tolerance the call names (LRM 4.5.3) is that of a nature of its own, which
+  // is named after the module and the call, `ddt$k`, the k-th that is no term of a contribution.
+  for (uint32_t s = 0; s < t.implicit; ++s)
+    for (uint32_t k = 0; k < in.ddtNode.size() && k < in.ddtAbstol.size(); ++k)
+      if (s < t.implicitNode.size() && in.ddtNode[k] == t.implicitNode[s] && in.ddtNode[k] != 0 && in.ddtAbstol[k] > 0.0) {
+        out.unknownNature.resize(nets + t.flows + s + 1);
+        out.unknownNature.back() = {name + ":ddt$" + std::to_string(k), "", "", in.ddtAbstol[k]};
+      }
   for (const ir::Inst& i : m.body.insts) {
     const AOp op = static_cast<AOp>(i.op);
     if (op != AOp::CallN && op != AOp::CallOp) continue;
@@ -963,7 +971,7 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
       u32(m.numReactEntries);                    // num_reactive_jacobian_entries
       callback("write_jacobian_array_resist");
       callback("write_jacobian_array_react");
-      const uint32_t inputs = static_cast<uint32_t>(m.unknownNature.size());   // the nets and branch flows
+      const uint32_t inputs = static_cast<uint32_t>(m.residualNature.size());   // the nets and branch flows
       u32(inputs);                               // num_inputs
       ptr(inputs ? external(m.name + "_osdi_inputs") : null);
       callback("load_jacobian_with_offset_resist");

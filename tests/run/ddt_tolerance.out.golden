@@ -1,0 +1,7 @@
+0 0 0
+abstol[ddt$0] got=0.001 want=0.001 ok=1
+abstol[ddt$1] got=1e-12 want=1e-12 ok=1
+abstol[ddt$2] got=4e-09 want=4e-09 ok=1
+meta count got=2 want=2 ok=1
+meta[0] got=parameter gain desc="a gain" want=parameter gain desc="a gain" ok=1
+meta[1] got=parameter load desc="its load" units="Ohm" want=parameter load desc="its load" units="Ohm" ok=1

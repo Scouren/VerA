@@ -104,7 +104,12 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     };
     for (uint32_t st = 0; st < hir_.stmts.size(); ++st)
       if (hir_.stmts.at<HModule::SKind>(st) == HStmtKind::Contribute) walk(HExprId(hir_.stmts.at<HModule::SB>(st)));
-    std::vector<std::pair<uint32_t, double>> sites;   // (first token, tolerance)
+    struct Site {
+      uint32_t first;   // token
+      double tolerance;
+      uint32_t node;
+    };
+    std::vector<Site> sites;
     std::vector<uint32_t> seenNodes;
     for (uint32_t e = 0; e < hir_.exprs.size(); ++e) {
       HExprId x(e);
@@ -119,10 +124,10 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
         if (hir_.op(t) == HOp::Const) tol = c_.pool.value(InternId(hir_.a(t))).asReal();
         else if (hir_.op(t) == HOp::ParamRef && hir_.a(t) < hir_.params.size() && hir_.params[hir_.a(t)].value.isNumeric()) tol = hir_.params[hir_.a(t)].value.asReal();
       }
-      sites.push_back({node ? c_.ast.firstToken(NodeId(node)) : 0, tol});
+      sites.push_back({node ? c_.ast.firstToken(NodeId(node)) : 0, tol, node});
     }
     std::stable_sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& s2 : sites) ddtAbstol_.push_back(s2.second);
+    for (const Site& s2 : sites) ddtAbstol_.push_back(s2.tolerance), ddtNode_.push_back(s2.node);
   }
   for (const HParam& hp : hir_.params) {
     DeviceParam p;

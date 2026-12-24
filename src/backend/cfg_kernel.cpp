@@ -1288,6 +1288,9 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (const AmirModule::FlowBranch& f : m.flows)
     t.names.push_back(f.port ? "I(<" + netName(f.pos) + ">)" : f.neg == kNone32 ? "I(" + netName(f.pos) + ")" : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
   for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
+  t.implicitNode.assign(D.implicit, 0);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i)
+    if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::Ddt && in.b < D.implicitOf.size() && D.implicitOf[in.b] != kNone32) t.implicitNode[D.implicitOf[in.b]] = m.body.origin[i];
   t.resist.assign(N, 0);
   t.react.assign(N, 0);
   // (row, col) -> entry, found by hash and sorted at the end.

@@ -510,6 +510,33 @@ class OsdiDevice final : public LibraryDevice {
     auto probe = [&](int32_t k, double* sums, double* args) { return (m->contract->noise_probe(dev, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0; };
     return compiledNoise(m, probe, out, why);
   }
+  // The tolerance of a ddt's output is an attribute of its unknown's nature (OSDI 0.4: OSDI_NATURES), where the ddt has an unknown.
+  bool abstolOf(std::string_view name, double& out) const override {
+    if (LibraryDevice::abstolOf(name, out)) return true;
+    const auto* natures = library_ ? static_cast<const char*>(dlsym(library_, "OSDI_NATURES")) : nullptr;
+    const auto* attributes = library_ ? static_cast<const OsdiAttribute*>(dlsym(library_, "OSDI_ATTRIBUTES")) : nullptr;
+    const auto* minor = library_ ? static_cast<const uint32_t*>(dlsym(library_, "OSDI_VERSION_MINOR")) : nullptr;
+    if (!natures || !attributes || !minor || *minor != 4 || !d_->unknown_nature) return false;
+    const std::string wanted = std::string(d_->name) + ":" + std::string(name);
+    for (uint32_t i = 0; i < d_->num_nodes; ++i) {
+      if (d_->unknown_nature[i].ref_type != NATREF_NATURE) continue;
+      const OsdiNature_0_4& n = reinterpret_cast<const OsdiNature_0_4*>(natures)[d_->unknown_nature[i].index];
+      if (wanted != n.name) continue;
+      for (uint32_t k = 0; k < n.num_attr; ++k)
+        if (const OsdiAttribute& a = attributes[n.attr_start + k]; std::strcmp(a.name, "abstol") == 0 && a.value_type == ATTR_TYPE_REAL) return out = a.value.real, true;
+    }
+    return false;
+  }
+  // OSDI describes parameters and operating-point variables; a net has no description there.
+  bool declMeta(std::vector<DeclMeta>& out, std::string&) const override {
+    auto row = [&](const char* kind, const OsdiParamOpvar& p) {
+      const std::string desc = p.description ? p.description : "", units = p.units ? p.units : "";
+      if (!desc.empty() || !units.empty()) out.push_back(DeclMeta{kind, p.name[0], desc, units, !desc.empty(), !units.empty()});
+    };
+    for (uint32_t i = 0; i < n_; ++i) row("parameter", d_->param_opvar[n_ + 1 + i]);
+    for (uint32_t i = 0; i < d_->num_opvars; ++i) row("variable", d_->param_opvar[d_->num_params + i]);
+    return true;
+  }
   // OSDI has no call that ends an instance: the library frees what its instances hold
   // when it is unloaded (vams_device.c), which this device does when it ends.
   void own(void* library) { library_ = library; }

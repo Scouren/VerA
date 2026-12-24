@@ -36,6 +36,7 @@ class AmirDevice final : public Device {
   static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);
 
   const std::vector<double>& ddtAbstols() const { return ddtAbstol_; }
+  const std::vector<uint32_t>& ddtNodes() const { return ddtNode_; }
   AmirMachine& machine() { return machine_; }
   const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)
 
@@ -49,6 +50,7 @@ class AmirDevice final : public Device {
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;
   std::vector<double> ddtAbstol_;   // ddt$k: the k-th ddt() off a contribution's spine, in source order (NaN: no tolerance given)
+  std::vector<uint32_t> ddtNode_;   // ... its AST node
   MachineResult scratch_;
 };
 

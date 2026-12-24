@@ -110,6 +110,8 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source);
 // "1.5", "1e-4", "2k", "100n": a C floating literal, or digits followed by one scale
 // factor of LRM 2.6.2 (T G M K k m u n p f a).
 bool parseTbNumber(std::string_view text, double& out);
+// A noise_table file (LRM 4.6.4.3): (frequency, power) pairs. False: `why` names what is wrong.
+bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);
 
 // Appends the `//! abstol` and `//! meta` verdicts of `tb` about `device` to `out`. False
 // with `why` when the device cannot publish what a directive asks.

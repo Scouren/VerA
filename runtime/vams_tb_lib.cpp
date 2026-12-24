@@ -351,25 +351,10 @@ class ContractDevice final : public LibraryDevice {
       if (e.flags & VAMS_JAC_REACT) jq_[size_t(e.row) * N_ + e.col] = JQ_[k];
     }
     unscale(mf_);
-    uint32_t len = 0;
-    const char* t = C_->display(inst_->p, &len);
-    r.text = text(t, len);
-    t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
-    r.debugText = text(t, len);
-    r.messages.clear();
-    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
-    t = C_->eval_text(inst_->p, VAMS_TEXT_FAILURE, 0, &len);
-    r.failure = text(t, len);
-    r.finish = status & VAMS_STATUS_FINISH;
-    r.stop = status & VAMS_STATUS_STOP;
-    r.initialFinish = status & VAMS_STATUS_NO_RUN;
-    r.unknownRead = status & VAMS_STATUS_UNKNOWN;
-    r.outsideDomain = status & VAMS_STATUS_DOMAIN;
-    r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
+    outcome(status, r);
     r.fatalCode = (status & VAMS_STATUS_FATAL2) ? 2 : 1;
     r.discontinuity = status & VAMS_STATUS_DISCONTINUITY;
     r.vetoed = status & VAMS_STATUS_VETO;
-    r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;
     r.boundStep = C_->bound_step(inst_->p);
     r.retryAt = C_->retry_at(inst_->p);
     r.breakpoint = C_->next_breakpoint(inst_->p, p.abstime);
@@ -385,12 +370,7 @@ class ContractDevice final : public LibraryDevice {
       std::vector<double> res(U, 0.0), jac(size_t(U) * 2 * (U + 1), 0.0);
       if (C_->small_signal(inst_->p, x.data(), sim, 0.0, 2, res.data(), jac.data()) == 0) {
         for (uint32_t i = 0; i < U; ++i) res_[i] = mf_ != 1.0 && mf_ != 0.0 ? res[i] / mf_ : res[i];
-        t = C_->display(inst_->p, &len);
-        r.text = text(t, len);
-        t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
-        r.debugText = text(t, len);
-        r.messages.clear();
-        for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
+        printed(r);
       }
     }
   }
@@ -416,6 +396,29 @@ class ContractDevice final : public LibraryDevice {
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
   }
+  // What an evaluation printed, and how it ended.
+  void printed(DeviceResult& r) {
+    uint32_t len = 0;
+    const char* t = C_->display(inst_->p, &len);
+    r.text = text(t, len);
+    t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
+    r.debugText = text(t, len);
+    r.messages.clear();
+    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
+  }
+  void outcome(uint32_t status, DeviceResult& r) {
+    printed(r);
+    uint32_t len = 0;
+    const char* t = C_->eval_text(inst_->p, VAMS_TEXT_FAILURE, 0, &len);
+    r.failure = text(t, len);
+    r.finish = status & VAMS_STATUS_FINISH;
+    r.stop = status & VAMS_STATUS_STOP;
+    r.initialFinish = status & VAMS_STATUS_NO_RUN;
+    r.unknownRead = status & VAMS_STATUS_UNKNOWN;
+    r.outsideDomain = status & VAMS_STATUS_DOMAIN;
+    r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
+    r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;
+  }
   // The contract's own small-signal evaluation (eval_small_signal: the interpreter's complex
   // tangents, the ac_stim phasors, every operator's frequency response).
   void smallSignal(const DevicePoint& p, DeviceResult& r) override {
@@ -438,22 +441,7 @@ class ContractDevice final : public LibraryDevice {
       for (double& v : r.residual) v /= mf_;
       for (double& v : r.jacobian) v /= mf_;
     }
-    uint32_t len = 0;
-    const char* t = C_->display(inst_->p, &len);
-    r.text = text(t, len);
-    t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
-    r.debugText = text(t, len);
-    r.messages.clear();
-    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
-    t = C_->eval_text(inst_->p, VAMS_TEXT_FAILURE, 0, &len);
-    r.failure = text(t, len);
-    r.finish = status & VAMS_STATUS_FINISH;
-    r.stop = status & VAMS_STATUS_STOP;
-    r.initialFinish = status & VAMS_STATUS_NO_RUN;
-    r.unknownRead = status & VAMS_STATUS_UNKNOWN;
-    r.outsideDomain = status & VAMS_STATUS_DOMAIN;
-    r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
-    r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;
+    outcome(status, r);
   }
 
  public:

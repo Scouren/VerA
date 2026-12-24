@@ -408,48 +408,6 @@ bool AmirDevice::noise(const DevicePoint& point, std::vector<NoiseGen>& out, std
   return true;
 }
 
-// A noise_table file (LRM 4.6.4.3): (frequency, power) pairs as numbers separated by white
-// space; `#` starts a comment to the end of the line.
-bool AmirDevice::readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why) {
-  FILE* f = std::fopen(file.c_str(), "r");
-  if (!f) {
-    why = "the noise_table file `" + file + "` (it cannot be opened)";
-    return false;
-  }
-  std::string text;
-  char buf[4096];
-  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
-  std::fclose(f);
-  std::vector<double> nums;
-  size_t at = 0;
-  while (at < text.size()) {
-    char ch = text[at];
-    if (ch == '#') {
-      while (at < text.size() && text[at] != '\n') ++at;
-      continue;
-    }
-    if (std::isspace(static_cast<unsigned char>(ch)) || ch == ',') {
-      ++at;
-      continue;
-    }
-    size_t end = at;
-    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' && text[end] != ',') ++end;
-    double v = 0.0;
-    if (!parseTbNumber(std::string_view(text).substr(at, end - at), v)) {
-      why = "the noise_table file `" + file + "` (`" + text.substr(at, end - at) + "` is not a number)";
-      return false;
-    }
-    nums.push_back(v);
-    at = end;
-  }
-  if (nums.size() % 2) {
-    why = "the noise_table file `" + file + "` (an odd count of numbers)";
-    return false;
-  }
-  for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
-  return true;
-}
-
 bool AmirDevice::callsLimit() const {
   return std::ranges::any_of(amir_.body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Limit; });
 }

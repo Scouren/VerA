@@ -33,7 +33,6 @@ class AmirDevice final : public Device {
   bool callsLimit() const override;
   bool abstolOf(std::string_view name, double& out) const override;
   bool declMeta(std::vector<DeclMeta>& out, std::string& why) const override;
-  static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);
 
   const std::vector<double>& ddtAbstols() const { return ddtAbstol_; }
   const std::vector<uint32_t>& ddtNodes() const { return ddtNode_; }

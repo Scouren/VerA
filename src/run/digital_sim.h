@@ -95,6 +95,8 @@ struct Sim : elab::Elaborator, Kernel {
   uint32_t compileEventControl(uint32_t scope, uint32_t node, uint32_t stmtForStar);
   void compileRoutine(uint32_t routineId);
   void wideTerminal(uint32_t node, uint32_t expr);
+  bool gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint32_t count, uint32_t k, const std::string& name, std::string_view of);
+  void addGate(Gate&& g, uint32_t scope);
   std::set<uint32_t> wideTerminals;   // warned about
   bool onlyScalars(uint32_t lval) const;
   void bindContAssign(uint32_t scope, uint32_t node, uint32_t strengthNode, uint32_t delayNode);

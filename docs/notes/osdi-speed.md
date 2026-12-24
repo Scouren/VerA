@@ -96,6 +96,23 @@ A large circuit is bound by the memory an evaluation touches. What an OSDI insta
 * No operator slots for `ddt`; no run-time context where no kernel uses one (2 KB); no limiting arrays without `$limit`; the
   reactive values and pointers without holes; what every evaluation touches of the fixed part first.
 
+How instances share a set-up cache:
+
+| | |
+|---|---|
+| key | the module and the whole contents of the block, compared byte for byte; the hash only finds the place in the table |
+| temperature | not a key of its own: set-up computes the block for the instance's temperature first, then looks for an equal one. Two temperatures share only what comes out the same |
+| threads | one spin lock for the table, held for a few loads (a comparison included). A block never changes once it is in the table, so evaluations read it without a lock |
+| lifetime | counted. An instance holds its block, a geometry block holds its card block; the last one to go frees it. An instance ends when it is set up again, when another is set up in memory that overlaps it, with vamsc's release call, or when the library is unloaded |
+| a parameter of an instance (`access` SET, `setup_instance`) | the instance's block is computed anew and it moves to that one; those it shared with keep theirs. Its state starts afresh, as after any `setup_instance` |
+| a temperature step, `.alter` of a card (`setup_model`, `setup_instance` for each) | the same for every instance; the old blocks go with the last one that leaves |
+| `access` SET without `setup_instance` | no effect on evaluations until the set-up, as OSDI has it |
+
+Tests: `a_live_device_set_up_again_is_what_the_interpreter_computes` (each of these cases, three threads, one block and two, bit for bit
+against the interpreter's device; it fails when card blocks or all blocks are taken for equal, when the temperature is ignored, and when an
+instance keeps its old block) and `instances_come_and_go_and_share_their_set_up` (lifetime; against a library that computes everything).
+`vams_op_state_copy` (src/sim/analog_ops.cpp) copies an operator inline unless it has a history: the marked histories had made every copy a call.
+
 Bytes held per instance, heap included (512 instances; geometry: another W each; card: a model of its own each):
 
 | | openvaf-r | before | alike | geometry | card |

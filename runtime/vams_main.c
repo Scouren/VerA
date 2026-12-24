@@ -118,8 +118,6 @@ static vams_env* make_envs(const vams_model* m, size_t n) {
   return envs;
 }
 
-static const char* net_name(const vams_model* m, int32_t net) { return net < 0 ? "gnd" : m->net_names[net]; }
-
 /* Shortest decimal text that reads back as the same double (what vamsc prints). */
 static void print_real(double v) {
   char buf[40];

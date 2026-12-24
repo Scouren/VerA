@@ -112,6 +112,7 @@ struct Planner {
       case EOp::RedXnor:
       case EOp::Resize: return fusable(e.a);
       case EOp::Repl: return fusable(e.b);
+      case EOp::Resolve: return true;   // (looked at when it was made: lowerTristates)
       case EOp::Concat:
         for (uint32_t i = 0; i < k.extra[e.a]; ++i)
           if (!fusable(k.extra[e.a + 1 + i])) return false;
@@ -191,6 +192,7 @@ struct Planner {
         return;
       }
       case EOp::Concat:
+      case EOp::Resolve:
         for (uint32_t i = 0; i < k.extra[e.a]; ++i) all(k.extra[e.a + 1 + i]);
         return;
       case EOp::SysCall:
@@ -575,6 +577,171 @@ struct Planner {
     }
   }
 
+  // A net that several drivers share, or a bufif gate drives: each `assign` gets a net of its own, and one more assignment puts them
+  // together (EOp::Resolve). All must be strong and without delay, and drive the same bits; and nobody may see strengths: a bufif
+  // with an unknown enable drives 0 or nothing (7.10.2), which the value x does not say.
+  std::vector<uint8_t> ranged;   // per object: such a net
+  void lowerTristates() {
+    ranged.assign(k.objects.size(), 0);
+    for (const Code& c : k.codes)
+      for (const Instr& in : c.ins)
+        if (in.op == SOp::SysTask && !(in.a & kUserSys)) {
+          if (in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit)) return;
+          for (uint32_t i = 0; i < k.extra[in.b]; ++i)
+            if (const Expr& e = k.exprs[k.extra[in.b + 1 + i]]; e.op == EOp::Const && (e.flags & elab::EF_String)) {
+              std::string t = lv::toChars(k.consts[e.a]);
+              for (size_t at = t.find('%'); at != std::string::npos; at = t.find('%', at + 1)) {
+                size_t j = at + 1;
+                while (j < t.size() && (t[j] == '-' || (t[j] >= '0' && t[j] <= '9'))) ++j;
+                if (j < t.size() && (t[j] == 'v' || t[j] == 'V')) return;
+                at = std::max(at, j - 1) + (j < t.size() && t[j] == '%');
+              }
+            }
+        }
+    findWeak();
+    std::vector<uint32_t> ownerOf(k.drivers.size(), kNone32), gateOf(k.drivers.size(), kNone32);
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      for (uint32_t d : k.assigns[i].drivers) ownerOf[d] = i;
+    for (uint32_t i = 0; i < k.gates.size(); ++i)
+      for (uint32_t d : k.gates[i].outDrivers) gateOf[d] = i;
+    std::vector<uint8_t> gone(k.gates.size(), 0);
+    known.assign(k.exprs.size(), -1);
+    // One gate has one output: a gate is replaced with its net or not at all.
+    auto good = [&](uint32_t d, uint32_t o) {
+      const Driver& dr = k.drivers[d];
+      if (dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty() || dr.lo < 0 || uint64_t(dr.lo) + dr.width > k.objects[o].width || dr.width > kWidest) return false;
+      if (gateOf[d] != kNone32) {
+        const Gate& g = k.gates[gateOf[d]];
+        return g.kind >= GateKind::Bufif0 && g.kind <= GateKind::Notif1 && g.delays == 0 && g.str0 == 6 && g.str1 == 6 && g.outDrivers.size() == 1 && g.inputs.size() == 2 && k.exprs[g.inputs[0]].width == 1 &&
+               k.exprs[g.inputs[1]].width == 1 && fusable(g.inputs[0]) && fusable(g.inputs[1]);
+      }
+      if (ownerOf[d] == kNone32) return false;
+      const ContAssign& a = k.assigns[ownerOf[d]];
+      return !a.collapsed && !a.delays && !a.sdfDelay && !a.isReal && a.str0 == 6 && a.str1 == 6 && !(a.isPort && readsWeak(a.expr)) && (a.pathOut == kNone32 || a.pathInside || k.portPaths.empty()) && fusable(a.expr);
+    };
+    const uint32_t nObj = static_cast<uint32_t>(std::min(k.objects.size(), k.objDrivers.size()));
+    Rewriter w(k);
+    // A port that passes the net on to one with other drivers: these would tell 0 or nothing from x.
+    std::vector<uint8_t> passed(k.objects.size(), 0);
+    for (bool more = true; more;) {
+      more = false;
+      for (const ContAssign& a : k.assigns) {
+        if (!a.isPort || a.collapsed) continue;
+        bool shared = false;
+        for (uint32_t d : a.drivers)
+          if (const uint32_t t = k.drivers[d].obj; t != kNone32) shared = shared || passed[k.rep(t)] || (k.rep(t) < k.objDrivers.size() && k.objDrivers[k.rep(t)].size() > a.drivers.size());
+        if (!shared) continue;
+        std::vector<uint32_t> objs;
+        k.collectReads(a.expr, objs);
+        for (uint32_t o : objs)
+          if (!std::exchange(passed[k.rep(o)], 1)) more = true;
+      }
+    }
+    for (uint32_t o = 0; o < nObj; ++o) {
+      const Object t = k.objects[o];
+      const std::vector<uint32_t> ds = k.objDrivers[o];
+      const bool plain = t.net == NetType::Wire || t.net == NetType::Tri || t.net == NetType::Uwire || t.net == NetType::None;
+      if (ds.empty() || k.rep(o) != o || t.kind != ObjKind::Net || !plain || !cell(o) || k.netDelays.count(o) || (o < k.objSwitches.size() && !k.objSwitches[o].empty())) continue;
+      std::map<std::tuple<uint32_t, int32_t, uint32_t>, std::vector<uint32_t>> places;   // (element, bits) -> drivers
+      bool all = true, some = false;
+      for (uint32_t d : ds) {
+        const Driver& dr = k.drivers[d];
+        std::vector<uint32_t>& same = places[{dr.elem, dr.lo, dr.width}];
+        same.push_back(d);
+        some = some || same.size() > 1 || gateOf[d] != kNone32;
+        all = all && dr.elem < t.count;
+      }
+      if (!some || !all) continue;
+      std::tuple<uint32_t, int64_t> end{0, 0};
+      for (auto& [at, same] : places) {   // no two that overlap in part
+        const auto [elem, lo, width] = at;
+        all = all && !(std::get<0>(end) == elem && lo < std::get<1>(end));
+        end = {elem, int64_t(lo) + width};
+        if (same.size() > 1 || gateOf[same[0]] != kNone32)
+          for (uint32_t d : same) all = all && good(d, o);
+      }
+      const bool gated = std::any_of(ds.begin(), ds.end(), [&](uint32_t d) { return gateOf[d] != kNone32; });
+      if (!all || (gated && passed[o])) continue;
+      ranged[o] = gated;
+      for (auto& [at, same] : places) {
+        const auto [elem, lo, width] = at;
+        if (same.size() == 1 && gateOf[same[0]] == kNone32) continue;
+        std::vector<uint32_t> list, reads;
+        uint32_t scope = 0, node = 0;
+        for (uint32_t d : same) {
+          if (const uint32_t g = gateOf[d]; g != kNone32) {
+            const Gate& gate = k.gates[g];
+            auto inverted = [&](uint32_t e) {
+              Expr n;
+              n.op = EOp::BitNot, n.width = 1, n.a = e, n.node = gate.node;
+              return w.add(n);
+            };
+            const bool inv = gate.kind == GateKind::Notif0 || gate.kind == GateKind::Notif1, low = gate.kind == GateKind::Bufif0 || gate.kind == GateKind::Notif0;
+            const uint32_t v = gate.inputs[0], en = gate.inputs[1];
+            list.push_back(inv ? inverted(v) : v), list.push_back(low ? inverted(en) : en);
+            scope = gate.scope, node = gate.node;
+            gone[g] = 1;
+            continue;
+          }
+          const ContAssign& a = k.assigns[ownerOf[d]];
+          scope = a.scope, node = a.node;
+          const uint32_t own = w.object(o, width);
+          k.objects[own].kind = ObjKind::Net, k.objects[own].net = NetType::Wire;
+          k.drivers[d].obj = own, k.drivers[d].elem = 0, k.drivers[d].lo = 0;
+          k.objDrivers.resize(k.objects.size());
+          k.objDrivers[own].push_back(d);
+          std::erase(k.objDrivers[o], d);
+          Expr none;
+          none.op = EOp::Empty;
+          list.push_back(w.read(own, 0, node)), list.push_back(w.add(none));
+        }
+        for (uint32_t d : same)
+          if (gateOf[d] != kNone32) std::erase(k.objDrivers[o], d);
+        Expr r;
+        r.op = EOp::Resolve, r.width = width, r.a = static_cast<uint32_t>(k.extra.size()), r.node = node;
+        k.extra.push_back(static_cast<uint32_t>(list.size()));
+        k.extra.insert(k.extra.end(), list.begin(), list.end());
+        ContAssign a;
+        a.expr = w.add(r), a.scope = scope, a.node = node;
+        LVal l;
+        l.op = LOp::Part, l.obj = o, l.width = width, l.a = static_cast<uint32_t>(lo), l.node = node;
+        k.lvals.push_back(l);
+        a.lval = static_cast<uint32_t>(k.lvals.size() - 1);
+        Driver dr;
+        dr.obj = o, dr.elem = elem, dr.lo = lo, dr.width = width, dr.value = LogicVec::filled(width, Bit::Z), dr.scope = scope;
+        a.drivers.push_back(static_cast<uint32_t>(k.drivers.size()));
+        k.objDrivers[o].push_back(a.drivers[0]);
+        k.drivers.push_back(std::move(dr));
+        ownerOf.push_back(static_cast<uint32_t>(k.assigns.size())), gateOf.push_back(kNone32);
+        const uint32_t id = static_cast<uint32_t>(k.assigns.size()), expr = a.expr;
+        k.assigns.push_back(std::move(a));
+        k.collectReads(expr, reads);
+        for (uint32_t& x : reads) x = k.rep(x);
+        std::sort(reads.begin(), reads.end());
+        reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
+        k.watchers.resize(k.objects.size());
+        for (uint32_t x : reads) k.watch(x, Watch{Watch::Assign, id});
+        known.resize(k.exprs.size(), -1);
+      }
+    }
+    dropGates(gone);
+    ranged.resize(k.objects.size(), 0);
+    weak.clear();   // (found again)
+  }
+  void dropGates(const std::vector<uint8_t>& gone) {
+    if (std::find(gone.begin(), gone.end(), 1) == gone.end()) return;
+    std::vector<uint32_t> now(k.gates.size(), kNone32);
+    std::vector<Gate> rest;
+    for (uint32_t i = 0; i < k.gates.size(); ++i)
+      if (!gone[i]) now[i] = static_cast<uint32_t>(rest.size()), rest.push_back(std::move(k.gates[i]));
+    k.gates = std::move(rest);
+    for (std::vector<Watch>& ws : k.watchers) {
+      std::erase_if(ws, [&](const Watch& w) { return w.kind == Watch::Gate && now[w.id] == kNone32; });
+      for (Watch& w : ws)
+        if (w.kind == Watch::Gate) w.id = now[w.id];
+    }
+  }
+
   // ---- the plan ----
   std::vector<Body> bodies;              // per process that has one
   std::vector<Code> flat;                // ... its code with the loops written out
@@ -585,11 +752,14 @@ struct Planner {
   // Nets that can have a value of another strength than strong: their type, a driver, a switch, or a
   // port connection to such a net makes them so.
   std::vector<uint8_t> weak;
-  bool readsWeak(uint32_t expr) {
+  uint8_t readsWeak(uint32_t expr) {   // 1: such a net; 2: but only one of lowerTristates
     if (weak.empty()) findWeak();
     std::vector<uint32_t> objs;
     k.collectReads(expr, objs);
-    return std::any_of(objs.begin(), objs.end(), [&](uint32_t o) { return weak[k.rep(o)] != 0; });
+    uint8_t is = 0;
+    for (uint32_t o : objs)
+      if (const uint8_t v = weak[k.rep(o)]; v && is != 1) is = v;
+    return is;
   }
   void findWeak() {
     weak.assign(k.objects.size(), 0);
@@ -603,19 +773,21 @@ struct Planner {
     };
     for (const Driver& d : k.drivers)
       if (d.str0 != 6 || d.str1 != 6 || !d.strength.empty()) mark(d);
+    for (uint32_t o = 0; o < ranged.size(); ++o)   // (its value is x where a bufif may drive or not: nobody but another resolution can tell)
+      if (ranged[o] && !weak[o]) weak[o] = 2;
     for (const Gate& g : k.gates)
       if ((g.kind >= GateKind::Bufif0 && g.kind <= GateKind::Rcmos) || g.kind == GateKind::Pullup || g.kind == GateKind::Pulldown)
         for (uint32_t d : g.outDrivers) mark(k.drivers[d]);
-    bool any = std::find(weak.begin(), weak.end(), 1) != weak.end();
-    for (bool more = any; more;) {
+    for (bool more = std::any_of(weak.begin(), weak.end(), [](uint8_t v) { return v != 0; }); more;) {
       more = false;
       for (const ContAssign& a : k.assigns) {
         if (!a.isPort || a.collapsed || a.isReal) continue;
-        bool to = false;
-        for (uint32_t d : a.drivers) to = to || (k.drivers[d].obj != kNone32 && !weak[k.rep(k.drivers[d].obj)]);
-        if (!to || !readsWeak(a.expr)) continue;
-        for (uint32_t d : a.drivers) mark(k.drivers[d]);
-        more = true;
+        const uint8_t from = readsWeak(a.expr);
+        for (uint32_t d : a.drivers) {
+          if (!from || k.drivers[d].obj == kNone32) continue;
+          uint8_t& to = weak[k.rep(k.drivers[d].obj)];
+          if (to == 0 || (to == 2 && from == 1)) to = from, more = true;
+        }
       }
     }
   }
@@ -624,7 +796,7 @@ struct Planner {
     const ContAssign& a = k.assigns[id];
     if (a.collapsed || a.delays || a.sdfDelay || a.isReal || (a.pathOut != kNone32 && !a.pathInside && !k.portPaths.empty())) return false;
     if (k.lvals[a.lval].width > kWidest || !fusable(a.expr)) return false;
-    if (a.isPort && readsWeak(a.expr)) return false;   // it has strengths to pass on
+    if (a.isPort && readsWeak(a.expr) == 1) return false;   // it has strengths to pass on
     for (uint32_t d : a.drivers) {
       const Driver& dr = k.drivers[d];
       if (dr.obj == kNone32 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty() || dr.lo < 0) return false;
@@ -751,9 +923,12 @@ struct Planner {
     if (!possible()) return;
     k.watchers.resize(k.objects.size());
     rewrite();
-    const uint32_t nObj = static_cast<uint32_t>(k.objects.size()), nProc = static_cast<uint32_t>(k.processes.size());
-    k.watchers.resize(nObj);
+    const uint32_t nProc = static_cast<uint32_t>(k.processes.size());
+    k.watchers.resize(k.objects.size());
     lowerGates();
+    lowerTristates();
+    const uint32_t nObj = static_cast<uint32_t>(k.objects.size());
+    k.watchers.resize(nObj);
     known.assign(k.exprs.size(), -1);
     // Assignments: every driver of a net they drive is one of them (the kernels take an array as a whole), no bit twice.
     p.swept.assign(k.assigns.size(), 0);
@@ -788,6 +963,14 @@ struct Planner {
         for (uint32_t d : ds)
           if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]]) p.swept[ownerOf[d]] = 0, again = true;
       }
+    }
+    if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3') {
+      for (uint32_t i = 0; i < k.assigns.size(); ++i)
+        if (!p.swept[i] && !k.assigns[i].collapsed && !k.assigns[i].drivers.empty())
+          std::fprintf(stderr, "vamsc digital: an assignment to `%s` is one of the event queue%s%s\n", std::string(k.symText(k.objects[k.drivers[k.assigns[i].drivers[0]].obj].name)).c_str(),
+                       k.assigns[i].isPort ? " (a port)" : "", fusable(k.assigns[i].expr) ? "" : ": an operator");
+      for (const Gate& g : k.gates)
+        if (!g.outDrivers.empty()) std::fprintf(stderr, "vamsc digital: a gate that drives `%s` is one of the event queue\n", std::string(k.symText(k.objects[k.drivers[g.outDrivers[0]].obj].name)).c_str());
     }
     for (uint32_t i = 0; i < k.assigns.size(); ++i) {
       if (!p.swept[i]) continue;

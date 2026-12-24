@@ -278,6 +278,10 @@ struct Gen {
         }
         return total == e.width;
       }
+      case EOp::Resolve:
+        for (uint32_t i = 0; i < img.extra[e.a]; ++i)
+          if (const uint32_t p = img.extra[e.a + 1 + i]; img.exprs[p].op != EOp::Empty && !compiled(p)) return false;
+        return true;
       case EOp::Repl: return compiled(e.b) && uint64_t(img.exprs[e.b].width) * e.a == e.width;
       default: return false;
     }
@@ -330,6 +334,10 @@ struct Gen {
       case EOp::ReadElem:
         for (uint32_t i = 0; i < img.extra[e.b]; ++i)
           if (!none(img.extra[e.b + 1 + i])) return false;
+        return true;
+      case EOp::Resolve:
+        for (uint32_t i = 0; i < img.extra[e.a]; ++i)
+          if (!none(img.extra[e.a + 1 + i])) return false;
         return true;
       case EOp::Concat:
         for (uint32_t i = 0; i < img.extra[e.a]; ++i) {
@@ -1322,6 +1330,26 @@ struct Gen {
           b = Or(b, v.b);
         }
         return Val{a, b};
+      }
+      case EOp::Resolve: {   // (as elab::ExprEval::evalVec)
+        const LLVMValueRef all = cv(e.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << e.width) - 1), zero = cv(0);
+        LLVMValueRef s0 = zero, s1 = zero, p0 = zero, p1 = zero;
+        auto Not1 = [&](LLVMValueRef v) { return LLVMBuildXor(B(), v, all, ""); };
+        for (uint32_t i = 0; i < img.extra[e.a]; i += 2) {
+          const uint32_t en = img.extra[e.a + 2 + i];
+          const Val v = ex(img.extra[e.a + 1 + i]);
+          LLVMValueRef one = And(v.a, Not1(v.b)), nil = Not1(Or(v.a, v.b)), x1 = And(v.a, v.b);
+          if (img.exprs[en].op == EOp::Empty) {
+            s1 = Or(s1, one), s0 = Or(s0, nil), p0 = Or(p0, x1), p1 = Or(p1, x1);
+            continue;
+          }
+          const Val g = ex(en);   // (one bit)
+          LLVMValueRef on = And(g.a, LLVMBuildXor(B(), g.b, cv(1), "")), dim = g.b;
+          s1 = Or(s1, And(on, one)), s0 = Or(s0, And(on, nil));
+          p1 = Or(p1, Or(And(on, v.b), And(dim, Not1(nil)))), p0 = Or(p0, Or(And(on, v.b), And(dim, Not1(one))));
+        }
+        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1))), x1 = Not1(Or(Or(one, nil), none));
+        return Val{Or(one, x1), Or(none, x1)};
       }
       case EOp::Repl: {
         Val v = ex(e.b);

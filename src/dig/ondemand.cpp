@@ -302,7 +302,7 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
         steps.push_back(s);
         return;
       }
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::Repl: return self(self, e.b, cell);
       case EOp::BitSel:
       case EOp::IdxPartSel: self(self, e.a, cell), self(self, e.b, cell); return;

@@ -88,7 +88,7 @@ struct Flow : FlowBody {
       case EOp::Const: return 0;
       case EOp::Read: return 1;
       case EOp::ReadElem: return 4;
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::SysCall: return list(e.b);
       case EOp::Repl: return cost(e.b) + own;
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
@@ -260,6 +260,35 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst)
       if (d.holds(u)) viewed.push_back(u);
   }
+  // Whether unit u is a driver that lets go of its net at times (`en ? d : 'bz`), itself or by a port.
+  std::map<uint32_t, uint8_t> letting;
+  bool letsGo(uint32_t u) {
+    auto [it, isNew] = letting.try_emplace(u, 0);
+    if (!isNew) return it->second;
+    const Plan::Unit& un = k.plan.units[u];
+    auto from = [&](uint32_t id, auto&& self) -> bool {
+      const Expr& e = k.exprs[id];
+      switch (e.op) {
+        case EOp::Const: {
+          const LogicVec& v = k.consts[e.a];
+          for (uint32_t i = 0; i < v.words(); ++i)
+            if (v.b()[i] & ~v.a()[i]) return true;
+          return false;
+        }
+        case EOp::Repl: case EOp::Resize: return self(e.op == EOp::Repl ? e.b : e.a, self);
+        case EOp::Cond: return self(e.b, self) || self(e.c, self);
+        case EOp::Read: {
+          const uint32_t o = k.rep(e.a);
+          if (d.cls[o] != Class::Net) return false;
+          return std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return letsGo(v); });
+        }
+        default: return false;
+      }
+    };
+    const bool is = !un.proc && from(k.assigns[un.id].expr, from);
+    letting[u] = is;
+    return is;
+  }
   // Logic that several parts read: evaluated once, if doing it for each of them costs more than once and a place in the state
   // (its value compared with what it was, stored, and those who read it marked).
   void findShared() {
@@ -302,6 +331,7 @@ struct Flow : FlowBody {
       weight[u] = n = std::min(n, 1u << 20);
       bool may = false;
       if (d.holds(u)) may = hangsOnRegisters(u);
+      else if (letsGo(u)) may = false;   // its z would count as unknown there: with what puts the drivers together
       else if (who.size() > 1) may = uint64_t(n) * (who.size() - 1) > 8 + 4 * std::min<size_t>(given(u).size(), 64) + who.size();
       else if (!un.proc && who.size() == 1 && n <= 12) may = steady(u) && border(u, parts[who[0]]);   // else a part runs whenever one of the operands changes
       if (may) kept1.insert(u), weight[u] = 1;
@@ -426,7 +456,7 @@ struct Flow : FlowBody {
           good = good && Design::constant(k, e.b, at) && at != INT64_MIN;
           return self(e.a, self);
         }
-        case EOp::Div: case EOp::Mod: good = false; return;
+        case EOp::Div: case EOp::Mod: case EOp::Resolve: good = false; return;
         case EOp::Concat: return list(e.a);
         case EOp::SysCall: return list(e.b);
         case EOp::Repl: return self(e.b, self);
@@ -1044,7 +1074,7 @@ struct Flow : FlowBody {
       const std::vector<Driver> driven = given(u);
       for (uint32_t i = 0; i < driven.size(); ++i)
         for (const Seg& s : nets[Ref{k.rep(driven[i].obj), driven[i].elem}])
-          if (s.lo == static_cast<uint32_t>(driven[i].lo) && s.v.w == driven[i].width) values[{u, i}] = slow ? s.v : decided(s.v);
+          if (s.lo == static_cast<uint32_t>(driven[i].lo) && s.v.w == driven[i].width) values[{u, i}] = slow ? s.v : decided(plain(s.v));
     }
     if (!slow && stops) {
       LLVMBasicBlockRef stop = block("stop"), go = block("go");

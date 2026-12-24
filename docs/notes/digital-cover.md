@@ -37,6 +37,17 @@ runs its registers; a check before the cycle says whether the cycle comes to a s
 part that reads it: `cost * (readers - 1) > 8 + 4 * values + readers`. Blocks of `always`, reads at a variable index and
 FIFO outputs count too. The unknown bit lies beside the value, so the fast version goes on until somebody reads it.
 
+## Nets that several drivers share
+
+`Planner::lowerTristates` gives each `assign` of such a net a net of its own and puts them together with one more assignment, whose
+expression is `EOp::Resolve`: pairs of a value and an enable (of a `bufif` or `notif`; an `assign` has none and lets go by its value z).
+Per bit: a strong 0 or 1, and, from an unknown enable or an x, "perhaps one": the result is a value if nothing contradicts it, z if
+nobody drives, else x. All drivers have to be strong, without delay, on the same bits; nobody may ask for strengths (`%v`, a dump,
+a `bufif`'s net passed on by a port to one with other drivers): those nets stay with the event queue's resolution. The
+fast version of a flow tells z apart up to the resolution (`exZ`), elsewhere a z counts as unknown.
+
+A select of all the bits of a net at a port, `.q(q[W-1:0])`, is the net: the port is collapsed as it is for `.q(q)`.
+
 ## Net arrays and knots
 
 * An array of nets is swept as a whole or not at all: the kernels class variables, not elements.
@@ -52,6 +63,6 @@ that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_
 
 ## What is still on the event queue
 
-* Tri-state nets and latches, and what reads them.
+* Tri-state nets with strengths, delays, pulls or switches; latches, and what reads them.
 * `**`, `<= #1`, logic that prints, a register that leads to a variable somebody waits for when it is assigned several times a cycle.
 * The form (lanes, one piece, parts) is chosen by size: wrong for `rv32:2`, `rv32:4`, `wallace`, `fir:64:4`.

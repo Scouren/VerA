@@ -160,7 +160,7 @@ struct Design {
         list(e.b);
         return;
       }
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::SysCall: return list(e.b);
       case EOp::Repl: return scanExpr(e.b);
       case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
@@ -473,7 +473,7 @@ struct Shape {
         return expr(e.a), expr(e.b);
       }
       case EOp::IdxPartSel: return dim(e.c), u32(k.extra[e.c + 4]), expr(e.a), expr(e.b);
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::SysCall: return u32(e.a), list(e.b);
       case EOp::Repl: return u32(e.a), expr(e.b);
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:

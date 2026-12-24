@@ -33,7 +33,7 @@ constexpr Args argsOf(EOp op) {
     case EOp::BitSel: return {Arg::Expr, Arg::Expr, Arg::Dim};
     case EOp::PartSel: return {Arg::Expr, Arg::Number};
     case EOp::IdxPartSel: return {Arg::Expr, Arg::Expr, Arg::DimDown};
-    case EOp::Concat: return {Arg::Exprs};
+    case EOp::Concat: case EOp::Resolve: return {Arg::Exprs};
     case EOp::Repl: return {Arg::Number, Arg::Expr};
     case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
     case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return {Arg::Expr};

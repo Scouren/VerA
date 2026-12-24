@@ -1124,6 +1124,13 @@ void Sim::joinBits(uint32_t scope, uint32_t node, const std::vector<Terminal>& a
   }
 }
 
+// `.q(q[W-1:0])`, all the bits of a net: the net.
+uint32_t Sim::wholeNet(uint32_t lval) {
+  LVal& l = lvals[lval];
+  if (l.op == LOp::Part && !l.isReal && l.a == 0 && l.obj != kNone32 && objects[l.obj].dims.empty() && l.width == objects[l.obj].width) l.op = LOp::Whole;
+  return lval;
+}
+
 void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
   const std::vector<PortInfo> ports = modulePorts[child];
   // The pairing of ports and connections is the elaborator's (Scope::bindings).
@@ -1254,14 +1261,15 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       assigns.back().isPort = true;
       // A whole net or vector variable of the port's width, read as it is (no extension):
       // a candidate for collapsing the port onto it (collapseInputPorts).
-      if (port.obj != kNone32 && arrayCount <= 1 && !real && e == self && exprs[e].op == EOp::Read && exprs[e].width == width) {
-        const Object& act = objects[exprs[e].a];
+      const uint32_t all = exprs[e].op == EOp::PartSel && exprs[e].b == 0 && exprs[exprs[e].a].op == EOp::Read && exprs[exprs[e].a].width == exprs[e].width ? exprs[e].a : e;   // `x[W-1:0]`
+      if (port.obj != kNone32 && arrayCount <= 1 && !real && e == self && exprs[all].op == EOp::Read && exprs[all].width == width) {
+        const Object& act = objects[exprs[all].a];
         if ((act.kind == ObjKind::Net || act.kind == ObjKind::Var) && act.dims.empty() && act.width == width && !act.isAuto)
-          inputCandidates.push_back(PortCandidate{static_cast<uint32_t>(assigns.size() - 1), port.obj, exprs[e].a});
+          inputCandidates.push_back(PortCandidate{static_cast<uint32_t>(assigns.size() - 1), port.obj, exprs[all].a});
       }
     } else if (dir == PortDir::Output) {
       // Like `assign actual = port` (12.3.9.2): the actual is a net lvalue.
-      uint32_t l = bindLval(parent, actualNode, true, false);
+      uint32_t l = wholeNet(bindLval(parent, actualNode, true, false));
       // A net port on a whole net of its width collapses into one net (12.3.10), so drivers
       // keep their strengths across the port; not when specify paths delay the port.
       if (port.obj != kNone32 && objects[port.obj].kind == ObjKind::Net && arrayCount <= 1 && lvals[l].op == LOp::Whole && lvals[l].obj != kNone32 &&
@@ -1291,7 +1299,7 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
     } else if (dir == PortDir::Inout) {
       // Both sides are one net (12.3.9.3): the port is collapsed onto the actual. A select,
       // a concatenation or a port expression joins bit to bit, both ways, like a tran.
-      uint32_t l = bindLval(parent, actualNode, true, false);
+      uint32_t l = wholeNet(bindLval(parent, actualNode, true, false));
       if (port.obj != kNone32 && lvals[l].op == LOp::Whole && lvals[l].obj != kNone32 && lvals[l].width == width && arrayCount <= 1 &&
           objects[lvals[l].obj].dims.empty() && objects[port.obj].kind == ObjKind::Net && objects[lvals[l].obj].kind == ObjKind::Net) {
         aliasNets(port.obj, lvals[l].obj);

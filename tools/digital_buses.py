@@ -65,7 +65,7 @@ class Design:
         if w > 2 and r.random() < 0.25:
             wide = r.randrange(1, w)
             lo = r.randrange(w - wide + 1)
-        to = bus if wide == w else f"{bus}[{lo + wide - 1}:{lo}]"
+        to = bus if wide == w and r.random() < 0.7 else f"{bus}[{lo + wide - 1}:{lo}]"
         d = self.value(sc, wide)
         z = r.choice([f"{wide}'bz", f"{{{wide}{{1'bz}}}}", "'bz"])
         k = r.random()

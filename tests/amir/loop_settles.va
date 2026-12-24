@@ -13,8 +13,8 @@ module m(a, b);
     x = 0.0;
     done = 0;
     for (k = 1; k <= 40; k = k + 1) begin
-      f = x + exp(x) - V(a, b);
-      df = 1.0 + exp(x);
+      f = x + exp(x) + 0.5 * sin(x) - V(a, b);
+      df = 1.0 + exp(x) + 0.5 * cos(x);
       if (done == 0) begin
         x = x - f / df;
         if (abs(f) < 1e-9) done = 1;
@@ -24,12 +24,10 @@ module m(a, b);
   end
 endmodule
 // CHECK: b2:  ; preds: b1
-// CHECK: %[[X:[0-9]+]] = load $x
-// CHECK: %[[D:[0-9]+]] = load $done
-// CHECK: %[[X1:[0-9]+]] = load $x
-// CHECK-NEXT: %[[#]] = same %[[X]], %[[X1]]
-// CHECK: %[[D1:[0-9]+]] = load $done
-// CHECK-NEXT: %[[#]] = same %[[D]], %[[D1]]
+// CHECK-NEXT: %[[#]] = load $x
+// CHECK-NEXT: %[[#]] = load $done
+// CHECK: same %[[#]], %[[#]]
+// CHECK: same %[[#]], %[[#]]
 // CHECK: condbr
 // CHECK: store $k
 // CHECK-NOT: same

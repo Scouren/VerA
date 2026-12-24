@@ -76,7 +76,7 @@ class SettlingLoop {
   }
 
  private:
-  static constexpr uint32_t kWorth = 32, kCall = 8;   // operations of the body per variable compared; of a math function
+  static constexpr uint32_t kWorth = 16, kCall = 8;   // operations of the body per variable compared; of a math function
 
   VarSet copy(VarSet from) {
     VarSet s(arena_, h_.vars.size());

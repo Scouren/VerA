@@ -40,6 +40,7 @@ typedef struct vams_dev_counts {
 #define VAMS_DEV_SHARE 1u
 #define VAMS_DEV_SHARE_ROW 2u  /* the kernels read parameters from the row */
 #define VAMS_DEV_NO_CTX 4u     /* no kernel does anything with the run-time library's context */
+#define VAMS_DEV_SIMPARAM 32u  /* ... but one reads numbers of the simulator's: vams_env.simparam alone */
 #define VAMS_DEV_DENSE_REACT 16u /* JQ has the entries with a reactive part only, in their order */
 #define VAMS_DEV_OBSERVED 8u   /* the noise arguments belong to an observer (vams_osdi_module.observe) */
 

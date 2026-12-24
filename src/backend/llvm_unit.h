@@ -358,6 +358,7 @@ std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv
 struct CfgEnvUse {
   bool ctx = false;    // the run-time library's context: tasks, $simparam, files, random numbers
   bool step = false;   // where the evaluation is: the analysis, the first step, whether a point was accepted
+  bool numbers = false;   // $simparam of a constant name with a default: vams_env.simparam, in an OSDI library never more
   bool ops = false;    // operators with a history: states to commit, breakpoints
 };
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks);

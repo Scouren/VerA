@@ -662,6 +662,18 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
   e->retry_at = NAN;
   e->breakpoint = INFINITY;
   if (d->ctx) vams_ctx_new_card(d->ctx);
+  if (l.share & VAMS_DEV_SIMPARAM) {   /* what vams_ctx would know, without one */
+    static const struct { const char* name; uint32_t field; } known[] = {{"gmin", VAMS_HOST_GMIN}, {"reltol", VAMS_HOST_RELTOL}, {"abstol", VAMS_HOST_ABSTOL}, {"vntol", VAMS_HOST_VNTOL},
+                                                                         {"tnom", VAMS_HOST_TNOM}, {"sourceScaleFactor", VAMS_HOST_SOURCE_SCALE}};
+    double* table = AT(double, inst, l.inst_simparam);
+    const uint64_t absent = VAMS_SIMPARAM_ABSENT;
+    for (uint32_t k = 0; k < m->num_simparams; ++k) {
+      memcpy(&table[k], &absent, sizeof absent);
+      for (uint32_t j = 0; j < sizeof known / sizeof *known; ++j)
+        if (strcmp(known[j].name, m->simparams[k]) == 0) table[k] = c->host[known[j].field];
+    }
+    e->simparam = table;
+  }
   if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, cache, e);
   else if (m->setup) m->setup(row, d->temperature, cache);
   if (shared) {
@@ -834,11 +846,14 @@ static void collapse(const void* inst, uint32_t* target) {
 
 static int set_simparam(void* inst, const char* name, double v) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
-  if (!d->ctx) return -1;
-  vams_str n = {name, strlen(name)};
-  double was;
-  if (vams_ctx_get_simparam(d->ctx, name, &was) && memcmp(&was, &v, sizeof v) == 0) return 0;
-  vams_ctx_set_simparam(d->ctx, n, v);
+  if (d->ctx) {
+    vams_str n = {name, strlen(name)};
+    double was;
+    if (vams_ctx_get_simparam(d->ctx, name, &was) && memcmp(&was, &v, sizeof v) == 0) return 0;
+    vams_ctx_set_simparam(d->ctx, n, v);
+  } else if (!d->env.simparam) {
+    return -1;
+  }
   for (uint32_t k = 0; k < d->m->num_simparams; ++k)
     if (strcmp(d->m->simparams[k], name) == 0) AT(double, inst, inst_layout(d).inst_simparam)[k] = v;
   return 0;

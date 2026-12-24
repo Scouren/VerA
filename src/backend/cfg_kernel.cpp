@@ -4169,6 +4169,11 @@ class CfgFn {
     const bool fallback = second && second->a != kNone32 && second->type != Type::String && !(second->c != kNone32 && (second->c & argclass::kNull));
     LLVMValueRef other = fallback ? value(i, cells[1]) : zero;
     LLVMValueRef table = loadField(env, offsetof(vams_env, simparam), x.ptr);
+    if (fallback && x.opt.emit == EmitKind::Osdi) {   // there is a table (vams_device.c)
+      LLVMValueRef v = loadAt(table, k);
+      val_[i] = select(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, v, x.i64, ""), x.ci64(VAMS_SIMPARAM_ABSENT), ""), other, v);
+      return true;
+    }
     LLVMBasicBlockRef read = block("simparam"), ask = block("simparam_ask"), join = block("simparam_known");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), ask, read);
     LLVMPositionBuilderAtEnd(b, read);
@@ -6376,7 +6381,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   }
   const AmirModule& body = split ? split->lean : m;
   out.table.tells = split && split->tells;
-  out.table.quiet = out.table.tells && !cfgEnvUse(body, x.opt.skipSysTasks).ctx;
+  if (const CfgEnvUse use = cfgEnvUse(body, x.opt.skipSysTasks); out.table.tells) out.table.quiet = !use.ctx && !use.numbers;
   std::unique_ptr<CfgDeps> leanDeps;
   if (split) leanDeps = std::make_unique<CfgDeps>(deps, *split, body, false);
   const CfgDeps& bodyDeps = split ? *leanDeps : deps;
@@ -6472,6 +6477,13 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 
 bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
 
+// $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
+static bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  if (cells.size() < 2 || constantText(m, cells[0]).value_or("iteration") == "iteration") return false;
+  const ir::Inst& second = m.body.insts[cells[1]];
+  return second.a != kNone32 && second.type != Type::Long && second.type != Type::String && !(second.c != kNone32 && (second.c & argclass::kNull));
+}
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   CfgEnvUse use;
   for (const ir::Inst& in : m.body.insts) {
@@ -6486,7 +6498,8 @@ CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
       if (b == Builtin::TableModel) use.ctx = true;
       use.step = true;
     } else {
-      if (b == Builtin::Simparam || b == Builtin::SimparamStr) use.ctx = true;
+      if (b == Builtin::Simparam && numberWithDefault(m, in)) use.numbers = true;
+      else if (b == Builtin::Simparam || b == Builtin::SimparamStr) use.ctx = true;
       if (b == Builtin::Analysis || b == Builtin::AnalogInitial || b == Builtin::AcStim || b == Builtin::KnownBits) use.step = true;
     }
   }

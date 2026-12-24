@@ -82,6 +82,14 @@ abi-osdi.md, the math library in mathlib.md.
   the time for one instance, CMG 0.83, HICUM 0.84, MEXTRAM 0.64, the diode 0.51 (dc). With self-heating on: 1.07 to 1.11 for one, 1.01 to 1.04
   for 1,024. `VAMSC_WARM=0`: none; `1`: also in small models (the unit test).
 
+- **Numbers of the simulator** (`$simparam("gmin", 1e-12)`, `VAMS_DEV_SIMPARAM`). Of the small diode's 63 ns an evaluation, 8 were for this one number:
+  the call counted as use of the run-time context, so every evaluation hashed the simulator's list (102 instructions), filled in where it is
+  and looked for text (70), and every instance held a context of 2.4 KB. A name that is constant and has a default needs the table
+  `vams_env.simparam` only; the list is compared with it (`vams_osdi_publish`). For models whose other tasks are gone or told later nothing changes
+  while they keep a context (BSIM, HiSIM2). Diode tran 0.96 -> 0.90 of openvaf-r's time for one instance, HICUM 0.96 of its own, MEXTRAM 0.98.
+  What is left of the diode: from about 1,024 instances on its 14 lines (openvaf-r: 7) no longer fit beside the other library's in the second-level cache; one and the same
+  library then differs by up to 25 % with the place of its memory.
+
 - **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
   2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
   first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up

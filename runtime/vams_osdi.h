@@ -97,7 +97,7 @@ typedef struct vams_osdi_paras {
   uint16_t iteration;  /* where "iteration" is; 0xffff: nowhere */
   uint16_t num_read;   /* 0xffff: `id` is of all of them */
   uint16_t read[VAMS_OSDI_PARAS_READ];
-  uint16_t reserved;
+  uint16_t plain;      /* there was no text, and `id` is where the names lie: vams_osdi_publish compares the numbers themselves */
 } vams_osdi_paras;
 
 /* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
@@ -118,7 +118,8 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
   VAMS_OSDI_AT(inst_bound, 8u, 8u);
   VAMS_OSDI_AT(inst_observed, sizeof(double*), 8u);
-  if (!(share & VAMS_DEV_NO_CTX)) VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
+  const int told = !(share & VAMS_DEV_NO_CTX) || (share & VAMS_DEV_SIMPARAM);
+  if (told) VAMS_OSDI_AT(inst_published, sizeof(vams_osdi_paras), 8u);
   VAMS_OSDI_AT(inst_dev, instance_size, 8u);
   VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
   VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
@@ -133,7 +134,7 @@ static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t 
   VAMS_OSDI_AT(inst_jac_q, 8u * num_react, 8u);
   VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_react, 8u); /* (num_react: with VAMS_DEV_DENSE_REACT the entries with the part, else all) */
   /* and what few do */
-  if (share & VAMS_DEV_NO_CTX) VAMS_OSDI_AT(inst_published, 0u, 8u); /* nobody tells it anything */
+  if (!told) VAMS_OSDI_AT(inst_published, 0u, 8u); /* nobody tells it anything */
   VAMS_OSDI_AT(inst_slots, sizeof(vams_osdi_slots), 8u);
   VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
 #undef VAMS_OSDI_AT

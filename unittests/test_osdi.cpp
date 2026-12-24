@@ -1085,6 +1085,42 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     next(0.5);
     CHECK_EQ(element(*h, h->G, "a", "a"), 25.0);   // a simulator does not take a name back: the value it had
   }
+  // The same of a model that asks for numbers only, which has no run-time context: from a simulator with texts and from one without.
+  for (bool texts : {true, false}) {
+    Host* h = device(texts ? "numbers" : "numbers2", "module numbers(a, c); inout a, c; electrical a, c; analog I(a, c) <+ ($simparam(\"needed\", 0) + 10 * $simparam(\"later\", 7) + 100 * $simparam(\"tnom\", 1)) * V(a, c); endmodule\n");
+    const auto names = gNames;
+    const auto values = gValues;
+    char* const text = gTexts[0];
+    if (!texts) gTexts[0] = nullptr;
+    if (h && setUp(*h, 1.0, 300.15, true)) {
+      auto conductance = [&] {
+        for (int k = 0; k < 2; ++k) ++gValues[2], evaluate(*h, k ? ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC);
+        return element(*h, h->G, "a", "a");
+      };
+      const double unnamed = conductance() - 75.0;   // tnom: the host's own, as nothing is said of it
+      CHECK_EQ(unnamed, 2700.0);
+      gValues[1] = 6.0;
+      CHECK_EQ(conductance() - unnamed, 76.0);
+      std::swap(gNames[0], gNames[1]), std::swap(gValues[0], gValues[1]);
+      CHECK_EQ(conductance() - unnamed, 76.0);
+      gNames[1] = const_cast<char*>("later"), gValues[1] = 2.0;
+      CHECK_EQ(conductance() - unnamed, 26.0);
+      gNames[2] = const_cast<char*>("tnom"), gValues[2] = 0.0;   // now every name it asks for is known
+      gValues[2] = -2.0;
+      CHECK_EQ(conductance(), 26.0);                             // (conductance counts it up to 0)
+      gValues[0] = 4.0, gValues[2] = -2.0;
+      CHECK_EQ(conductance(), 24.0);
+      std::array<char*, 4> elsewhere = gNames;
+      std::array<double, 4> others{4.0, 1.0, 3.0};
+      OsdiSimInfo info{};
+      info.paras = {elsewhere.data(), others.data(), gTexts.data(), gTextValues.data()}, info.prev_solve = h->solution.data(), info.prev_state = info.next_state = h->next.data();
+      info.flags = ANALYSIS_DC | CALC_RESIST_JACOBIAN | CALC_RESIST_RESIDUAL;
+      h->d->eval(nullptr, h->inst.data(), h->model.data(), &info);
+      std::ranges::fill(h->G, 0.0), h->d->load_jacobian_resist(h->inst.data(), h->model.data());
+      CHECK_EQ(element(*h, h->G, "a", "a"), 314.0);
+    }
+    gNames = names, gValues = values, gTexts[0] = text;
+  }
   logging = nullptr;
   for (Host& x : hosts) {
     release(x);

@@ -13,7 +13,6 @@ namespace vams {
 struct InstanceNode {
   Symbol name;             // instance name (module name for a top)
   Symbol moduleName;
-  uint64_t moduleId = 0;   // stable id of the instantiated module
   uint32_t parent = kNone32;
   uint32_t depth = 0;
   InternId paramEnv;       // interned overrides

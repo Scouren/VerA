@@ -75,7 +75,6 @@ class FileTable {
   std::vector<File> files_;
   uint32_t nextFd_ = 3;
   std::FILE* log_ = nullptr;
-  int stdinError_ = 0;
 };
 
 // A source of characters for scanning: a file or a string.

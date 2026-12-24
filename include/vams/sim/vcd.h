@@ -60,9 +60,6 @@ class VcdWriter : public DumpFile {
 
   uint64_t size() const { return size_; }
 
-  // `b<bits>` without the leading characters the reader restores (Table 18-2): a leading 0
-  // before 0 or 1, a leading x before x, a leading z before z.
-  static std::string vectorText(const LogicVec& v);
   // %.16g (18.2.1).
   static std::string realText(double r);
 

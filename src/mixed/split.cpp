@@ -102,10 +102,6 @@ struct DeclInfo {
   uint32_t netDeclTok = 0;       // the main token of its net declaration (`wire p;`), if any
 };
 
-struct DigitalEventUse {         // a digital event in an analog event control
-  std::vector<uint32_t> items;   // EventExpr nodes (posedge d, d, named event)
-};
-
 struct ModuleInfo {
   uint32_t node = 0;
   std::string name;

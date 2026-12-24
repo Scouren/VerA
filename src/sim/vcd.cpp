@@ -126,12 +126,6 @@ void appendVector(std::string& to, const LogicVec& v) {
 }
 }  // namespace
 
-std::string VcdWriter::vectorText(const LogicVec& v) {
-  std::string s;
-  appendVector(s, v);
-  return s;
-}
-
 std::string VcdWriter::realText(double r) {
   char buf[64];
   std::snprintf(buf, sizeof buf, "%.16g", r);

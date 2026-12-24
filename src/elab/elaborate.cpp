@@ -904,7 +904,6 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
       for (const auto& [a, aw] : aliases)
         if (aw == w) spellings.emplace_back(symText(a));
       const std::pair<uint32_t, uint32_t>* found = nullptr;
-      std::string foundName;
       for (const std::string& sp : spellings) {
         auto d = paramOverrides.find(path + "." + sp);
         if (d == paramOverrides.end() || d->second.second == 0) continue;
@@ -912,10 +911,8 @@ void Elaborator::systemAssigns(uint32_t scope, std::span<const uint32_t> items, 
           err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
         else if (!names[w].empty() && names[w] != sp)
           err(DiagId::DigParamRule, d->second.second).arg(sp).arg("system parameter `" + std::string(kSysNames[w]) + "` is overridden both by the instance (as `" + names[w] + "`) and by a defparam (as `" + sp + "`) (Verilog-AMS 3.4.7)");
-        else {
+        else
           found = &d->second;
-          foundName = sp;
-        }
       }
       for (const std::string& sp : spellings)
         if (auto d = paramOverrides.find(path + "." + sp); d != paramOverrides.end() && d->second.second != 0) {

@@ -169,7 +169,6 @@ std::string emitObject(LLVMModuleRef mod, LLVMTargetMachineRef tm, std::string& 
 // initialiser of @llvm.embedded.object, which is read back here.
 std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const ModuleConfig& cfg, std::string& error) {
   LLVMContextRef c = LLVMGetModuleContext(mod);
-  std::vector<LLVMValueRef> used;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
     if (!LLVMGetFirstBasicBlock(f)) continue;
     auto attribute = [&](std::string_view k, const std::string& v) {
@@ -177,19 +176,6 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
     };
     attribute("target-cpu", cfg.target.cpu);
     if (!cfg.target.features.empty()) attribute("target-features", cfg.target.features);
-    // The masked vector-math variants (cfg_kernel.cpp) are named only in a call's
-    // attribute (and they alone call the unmasked ones): the link would delete them before
-    // its loop vectoriser looks for them.
-    size_t len = 0;
-    const char* name = LLVMGetValueName2(f, &len);
-    if (std::string_view(name, len).starts_with("vamsc_masked_")) used.push_back(f);
-  }
-  if (!used.empty()) {
-    LLVMTypeRef ptr = LLVMPointerTypeInContext(c, 0);
-    LLVMValueRef g = LLVMAddGlobal(mod, LLVMArrayType2(ptr, used.size()), "llvm.used");
-    LLVMSetInitializer(g, LLVMConstArray2(ptr, used.data(), used.size()));
-    LLVMSetLinkage(g, LLVMAppendingLinkage);
-    LLVMSetSection(g, "llvm.metadata");
   }
   // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
   // link.cpp's to look at (maskedTernlog).

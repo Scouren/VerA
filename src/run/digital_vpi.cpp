@@ -1225,7 +1225,6 @@ struct Sim::VpiHost final : vpi::Host {
   bool isUdpObj(Obj* o) const {
     return o->type == vpiUdpDefn || o->type == vpiTableEntry || ((o->type == vpiIODecl || o->type == vpiInitial) && o->c == kUdp);
   }
-  uint32_t udpNode(Obj* o) const { return s.udps[o->a].node; }
   bool udpHandle(int32_t type, Obj* ref, Obj*& out) {
     if (ref->type == vpiUdp && type == vpiUdpDefn) {
       const Gate& g = s.gates[ref->a];

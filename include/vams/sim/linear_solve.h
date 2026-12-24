@@ -42,7 +42,6 @@ class LinearSolver {
     uint64_t dense = 0, sparse = 0, analyses = 0;
   };
   const Counts& counts() const { return counts_; }
-  size_t factorEntries() const { return lCol_.size() + uCol_.size() + rowId_.size(); }   // of the last analysis
 
  private:
   void findPattern(std::span<const double> matrix);

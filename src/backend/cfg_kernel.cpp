@@ -1599,9 +1599,6 @@ class CardPattern {
 
   CardPattern(const AmirModule& module, const CfgDeps& deps, const SetupPlan& set) : m(module), D(deps), p(set) {
     none_ = is(0), all_ = is(~uint64_t(0));
-    blockOf_.assign(m.body.insts.size(), 0);
-    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
-      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf_[i] = k;
   }
   // The entries of `t` that are not 0 for the default card go to the front. Whether the rest, `worth` or more, is a group.
   bool split(NodeTable& t, uint32_t worth) {
@@ -1646,7 +1643,6 @@ class CardPattern {
   const AmirModule& m;
   const CfgDeps& D;
   const SetupPlan& p;
-  std::vector<uint32_t> blockOf_;
   std::vector<Id> of_, charge_, runs_, rows_, branch_;
   std::map<std::array<uint32_t, 3>, Id> known_;
   std::unordered_map<uint64_t, Id> isKnown_;
@@ -1857,8 +1853,7 @@ class CfgFn {
  public:
   // `lanes`: the node form of one instance of a batch (cfgLanes): every array of the
   // contract is a struct of arrays, element k of this instance at k * stride + lane (two
-  // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
-  // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
+  // more parameters). wfv.cpp makes one instance per SIMD lane of it.
   // `noise`: eval_noise (the point form probing the noise calls of the plan).
   // `device`: a lane kernel without the run-time library: what vams_env has comes and goes in arrays
   // per instance, effects are status bits. Gpu: `env` is a vams_lane_env (runtime/vams_model.h),
@@ -3129,9 +3124,7 @@ class CfgFn {
     }();
     if (LLVMBool lost = 0; W_ && !lanes_ && kept && !(c && LLVMIsAConstantFP(c) && LLVMConstRealGetDouble(c, &lost) == 2.0))
       if (LLVMValueRef call = keptMath(x, name, a, c)) return call;
-    LLVMValueRef call = callMath(x, name, a, c, 1);
-    if (lanes_ && LLVMIsACallInst(call)) vectorVariant(call, name, c ? 2 : 1);   // not x^2, a multiplication
-    return call;
+    return callMath(x, name, a, c, 1);
   }
   // fmod of two 32-bit integers, the second a literal: an integer remainder, which LLVM turns into
   // shifts and multiplications. The result has the sign of `a`, also when it is 0; NaN (an
@@ -3149,46 +3142,6 @@ class CfgFn {
     std::array<LLVMValueRef, 2> args{rest, a};
     std::array<LLVMTypeRef, 2> types{x.f64, x.f64};
     return LLVMBuildSelect(b, number, LLVMBuildCall2(b, LLVMFunctionType(x.f64, types.data(), 2, 0), f, args.data(), 2, ""), a, "");
-  }
-  // A lane kernel: the loop vectoriser takes the math library's function of the target's width,
-  // and may compute it in a lane whose branch was not taken (it has no effect).
-  void vectorVariant(LLVMValueRef call, const char* name, unsigned args) {
-    LLVMValueRef scalar = LLVMGetCalledValue(call);
-    x.attr(scalar, LLVMAttributeFunctionIndex, "speculatable");
-    const unsigned w = x.target.vectorWidth;
-    if (!x.opt.vectorMath || !x.target.fma || !(w == 2 || (w == 4 && x.target.avx2) || (w == 8 && x.target.avx512))) return;
-    LLVMValueRef vfn = mathFunction(x, name, w);
-    // weak_odr, hidden: kept until the vectoriser has looked for it (an internal function
-    // nobody calls yet is deleted before), one copy per output
-    auto keep = [&](LLVMValueRef f) {
-      LLVMSetLinkage(f, LLVMWeakODRLinkage);
-      LLVMSetVisibility(f, LLVMHiddenVisibility);
-    };
-    keep(vfn);
-    size_t len = 0;
-    const char* text = LLVMGetValueName2(vfn, &len);
-    const std::string vname(text, len);
-    text = LLVMGetValueName2(scalar, &len);
-    const std::string sname(text, len), params = args == 2 ? "vv" : "v";
-    // A masked variant for a call in a branch (the vectoriser if-converts it): the function has
-    // no effect, so the unmasked one on every lane.
-    std::string mname = std::format("vamsc_masked_{}", vname);
-    if (!LLVMGetNamedFunction(x.mod, mname.c_str())) {
-      std::array<LLVMTypeRef, 3> mp{x.vec(w), x.vec(w), LLVMVectorType(x.i1, w)};
-      if (args == 1) mp[1] = mp[2];
-      LLVMValueRef mfn = LLVMAddFunction(x.mod, mname.c_str(), LLVMFunctionType(x.vec(w), mp.data(), args + 1, 0));
-      keep(mfn);
-      for (const char* a : {"alwaysinline", "nounwind", "willreturn"}) x.attr(mfn, LLVMAttributeFunctionIndex, a);
-      x.attr(mfn, LLVMAttributeFunctionIndex, "memory", 0);
-      LLVMBuilderRef mb = LLVMCreateBuilderInContext(x.c);
-      LLVMPositionBuilderAtEnd(mb, LLVMAppendBasicBlockInContext(x.c, mfn, "entry"));
-      std::array<LLVMValueRef, 2> pass{LLVMGetParam(mfn, 0), args == 2 ? LLVMGetParam(mfn, 1) : nullptr};
-      LLVMBuildRet(mb, LLVMBuildCall2(mb, LLVMGlobalGetValueType(vfn), vfn, pass.data(), args, ""));
-      LLVMDisposeBuilder(mb);
-    }
-    std::string value = std::format("_ZGV_LLVM_N{0}{1}_{2}({3}),_ZGV_LLVM_M{0}{1}_{2}({4})", w, params, sname, vname, mname);
-    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
-                             LLVMCreateStringAttribute(x.c, "vector-function-abi-variant", 27, value.data(), static_cast<unsigned>(value.size())));
   }
   LLVMValueRef intrinsic(const char* name, LLVMValueRef v) {
     LLVMTypeRef ty = x.f64;

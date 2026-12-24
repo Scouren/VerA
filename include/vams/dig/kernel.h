@@ -728,6 +728,7 @@ struct Kernel : elab::ExprEval {
       bool unknownInputs[2] = {false, false};     // a `flow`: something it reads from outside has unknown bits (variables, nets)
       bool blind = false;                         // an input that only its views read has unknown bits: they are not to be used
       bool leads = false;                         // it has registers whose every change is an event
+      bool asksLate = false;                      // clocks of the design's own wake one of its processes that has a system task
       uint64_t wait = 0, backoff = 1, runs = 0;   // wait: runs of a group before the next attempt to enter
     };
     std::vector<Component> comps;

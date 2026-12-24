@@ -595,7 +595,7 @@ bool Kernel::quickCycle(uint32_t group) {
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)
-    if ((program->components[i].groups & fired) && (cycleAllowed(i, fired) != 1 || (asks(i) && program->components[i].edges))) return false;
+    if ((program->components[i].groups & fired) && (cycleAllowed(i, fired) != 1 || c.comps[i].asksLate)) return false;
   for (uint32_t i = 0; i < n; ++i) {
     if (!(program->components[i].groups & fired)) continue;
     runCycles(i, 1, fired);

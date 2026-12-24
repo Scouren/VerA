@@ -104,6 +104,16 @@ void Kernel::startCycles() {
   }
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32) eachDriven(u, [&](uint32_t o, uint32_t) { cycle.derived[o] = 2; });
+  if (program->numSays) {
+    std::vector<uint8_t> own(plan.groups.size(), 0);
+    for (uint32_t o = 0; o < objects.size(); ++o)
+      for (const Plan::Sense *s = plan.senses.begin(o), *e = plan.senses.end(o); s != e; ++s)
+        if (s->target < own.size() && cycle.derived[o]) own[s->target] = 1;
+    for (uint32_t g = 0; g < plan.groups.size(); ++g)
+      for (const Plan::Batch& b : plan.groups[g].batches)
+        for (uint32_t m = b.first; own[g] && m < b.first + b.count; ++m)
+          if (cycle.member[m] && cycle.says[m + 1] != cycle.says[m]) cycle.comps[cycle.member[m] - 1].asksLate = true;
+  }
   cycle.recipeOf.assign(vals.size(), 0);
   cycle.knot.assign(objects.size(), kNone32);
   cycle.apart.assign(plan.groups.size(), 0);
@@ -613,7 +623,7 @@ void Kernel::cycleEvent() {
   }
   // Who runs before the next sweep would see the state of before this cycle, and the logic after it: not later than now.
   bool watched = !sched.idleNow();
-  for (uint32_t i = 0; i < c.comps.size(); ++i) watched = watched || (asks(i) && program->components[i].edges);   // what its own clocks wake may print
+  for (uint32_t i = 0; i < c.comps.size(); ++i) watched = watched || c.comps[i].asksLate;   // what its own clocks wake may print
   // The groups that the design's own clocks wake are later than that: what a bench has written since is theirs to see.
   for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)
     if (c.comps[i].pending && (program->components[i].flow & 6)) watched = c.netLater || hot.sweepDirty || !loadExternal(i, false, true);

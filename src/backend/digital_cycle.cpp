@@ -2215,6 +2215,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
               if (k.plan.threadReads[k.rep(l.obj)]) throw Refuse{"a thread reads a variable it assigns (=)"};
             });
         }
+        if (one.refs.empty()) throw Refuse{"a process that does nothing"};
         for (const Ref& r : one.refs) {
           if (d.cls[r.obj] != Class::State || d.rom[r.obj]) continue;
           auto [it, isNew] = holder.try_emplace(r.obj, i);

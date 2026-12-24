@@ -1,0 +1,21 @@
+35 top.u1 tmp 21 acc 00e2 seen 0
+35 top.u2 tmp 39 acc 00fa seen 0
+35 top.u1 after 01e5 1
+35 top.u2 after 022d 1
+0:11010011 2:01110100 1:00011100 1:10101100 325 top.u2 tmp a9 acc 76ec seen 1
+325 top.u2 after ee81 2
+365 top.u1 tmp 71 acc 852e seen 1
+365 top.u1 after 0ace 2
+375 top.u1 tmp 71 acc 0ace seen 2
+375 top.u1 after 160d 3
+385 top.u2.check value 5a
+395 top.u1 tmp 71 acc 2c8d seen 3
+395 top.u1 after 598b 4
+0:01010011 2:01110010 565 top.u1 tmp 91 acc 1a54 seen 4
+565 top.u1 after 3539 5
+655 top.u1 tmp 81 acc ac8f seen 5
+655 top.u1 after 59a0 6
+1:10111101 2:10111101 2:00110101 1:11101110 1:00101101 895 top.u2 tmp d9 acc 941b seen 2
+895 top.u2 after 2910 3
+915 last 4f08
+925 done 5efc a624

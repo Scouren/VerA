@@ -447,7 +447,7 @@ struct Fuse {
     });
     LLVMValueRef p = Or(get(x.i32, e.pending), i32(1u << k));
     for (const CycleComponent& c : g.cycles->comps)
-      if (c.check && (c.groups >> k & 1)) unless(nz(comp(c, c.check, {c64(c.tiles), c64(1), And(p, i32(c.groups))})), item);
+      if (c.check && (c.groups >> k & 1)) unless(eq(comp(c, c.check, {c64(c.tiles), c64(1), c.step ? i32(1u << k) : And(p, i32(c.groups))}), c64(1)), item);
     set(e.pending, p);
     when(eq(get(x.i32, cycleQueued), i32(0)), [&] { set(cycleQueued, i32(1)), pushNba(kCycle, Val{}); });
     for (Task& t : tasks)   // those that no component has, one after the other

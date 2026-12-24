@@ -482,6 +482,7 @@ void Kernel::runRecipe(uint32_t number) {
 
 // The running thread is about to write something the logic reads.
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
+  if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || (plan.objFan.begin(obj) == plan.objFan.end(obj) && plan.cellBase[obj] == kNone32)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
   for (const CycleRun::Before& b : cycle.before)
@@ -514,14 +515,11 @@ void Kernel::runDirect() {
       if (g == kNone32) continue;
     }
     cycleGroup(g, true);
-    if (!cycle.hide)
-      for (const Plan::Batch& b : plan.groups[g].batches)
-        for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
-          if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
+    if (!cycle.hide || !cycle.says.empty()) runMembers(g);
     planRun.queued[g] = 0;
     planRun.serial[g] = ++waiterSerial;
   }
-  if (cycle.queued) cycleEvent();
+  if (cycle.queued && !finished) cycleEvent();
 }
 
 // ---- the quiet stretch ----
@@ -590,7 +588,7 @@ bool Kernel::quickCycle(uint32_t group) {
   const uint32_t fired = 1u << group;
   const uint32_t n = static_cast<uint32_t>(c.comps.size());
   for (uint32_t i = 0; i < n; ++i)
-    if ((program->components[i].groups & fired) && !cycleAllowed(i, fired)) return false;
+    if ((program->components[i].groups & fired) && (cycleAllowed(i, fired) != 1 || (asks(i) && program->components[i].edges))) return false;
   for (uint32_t i = 0; i < n; ++i) {
     if (!(program->components[i].groups & fired)) continue;
     runCycles(i, 1, fired);
@@ -613,6 +611,8 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
   CycleRun& c = cycle;
   vd_loop& l = loop_;
   bool good = !finished && !c.queued && objOverrides.empty() && !c.blind;
+  if (planRun.unran)   // a write there does not say so (Kernel::mark)
+    for (uint32_t i = 0; i < count; ++i) good = good && !c.wakesBy[objs[i]];
   l.pending = l.unsettled = l.netFirst = 0;
   bool sweep = false;
   for (uint32_t g : direct_) {

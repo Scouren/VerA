@@ -267,7 +267,7 @@ struct Design {
     std::sort(procs.begin(), procs.end());
     noisy.assign(n, 0);
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || place[i] != kNone32) continue;
+      if (p.mode[i] == Plan::Mode::Thread || p.mode[i] == Plan::Mode::Sweep || p.mode[i] == Plan::Mode::Never || place[i] != kNone32) continue;
       for (const Instr& in : k.codes[k.processes[i].first].ins)
         if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
           leaves(in.a, [&](const LVal& l) {
@@ -501,9 +501,15 @@ struct Shape {
           u32(in.c);
           break;
         }
-        default: break;
+        default: break;   // (of a system task it matters that it is one)
       }
     }
+  }
+  bool says() const {   // it has system tasks
+    for (auto& [pi, g] : procs)
+      for (const Instr& in : d.codeOf(pi).ins)
+        if (in.op == SOp::SysTask) return true;
+    return false;
   }
 };
 
@@ -538,6 +544,12 @@ struct FlowKernel {
   uint32_t bytes = 0;                            // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
   LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
+  LLVMValueRef check = nullptr;                  // vd_component's; null: no system tasks
+  struct Say {                                   // a system task of a process (vd_say)
+    uint32_t process, on, pc;                    // pc: in its code; kNone32: any of them, the interpreter finds out
+    std::vector<std::array<uint32_t, 4>> args;   // (expression, place of its value and of its unknown bits, width)
+  };
+  std::vector<Say> says;
   LLVMValueRef wake = nullptr, step = nullptr, tick = nullptr;   // for a loop that has it inlined (CycleComponent)
   bool clockNets = false;                        // some of its own clocks are nets
   std::set<uint32_t> clockInputs;                // the inputs that such nets hang on

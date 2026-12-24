@@ -20,6 +20,8 @@ the program must take in the order of --run; components enter and leave their ke
 
 --kind functions: functions, tasks and loops, nets driven in parts (tools/digital_functions.py).
 
+--kind habits: what hand-written RTL has beside clocked logic: system tasks, unused modules, `=` to arrays, `while` (tools/digital_habits.py).
+
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
 
 VAMSC_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
@@ -332,7 +334,9 @@ def one(job):
             at = next((i for i, (p, q) in enumerate(zip(la, lb)) if p != q), min(len(la), len(lb)))
             return f"line {at + 1}: {what[0]} `{la[at] if at < len(la) else ''}` {what[1]} `{lb[at] if at < len(lb) else ''}` (status {x[0]} {y[0]})"
         plain = run([vamsc, "-w", "--run", "d.v"], VAMSC_DIG_PLAN="0")   # the event queue alone, without the static schedule
-        if plain[:2] != a[:2] and "// race" not in src and job[4:] != ("benches",):   # 11.4.2 leaves the order of a race open
+        def alike(x, y):   # the lines of a time step in any order, where several blocks print
+            return x[:2] == y[:2] or ("// prints" in src and x[0] == y[0] and sorted(x[1].splitlines()) == sorted(y[1].splitlines()))
+        if not alike(plain, a) and "// race" not in src and job[4:] != ("benches",):   # 11.4.2 leaves the order of a race open
             return seed, "DIFFERS", differs(("event queue", "schedule"), plain, a)
         if not programs:
             return seed, "same", ""
@@ -398,7 +402,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "instances", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "instances", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()

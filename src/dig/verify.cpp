@@ -388,6 +388,30 @@ struct PlanCheck {
     need(next == p.members.size(), "{} members, {} in groups", p.members.size(), next);
     for (uint32_t x = 0; x < p.exact.size(); ++x) member(p.exact[x], Plan::Mode::Exact, x, static_cast<uint32_t>(p.groups.size()) + x);
     for (uint32_t i = 0; i < seen.size(); ++i) need(seen[i] == (p.mode[i] == Plan::Mode::Group || p.mode[i] == Plan::Mode::Exact), "process {} is in no list", i);
+    // What a process that is never run waits for: nobody who runs writes it, and no logic but such as reads nothing that is written.
+    std::vector<uint8_t> moves(nObj, 0);
+    std::vector<uint8_t> never(k.codes.size(), 0);
+    for (uint32_t i = 0; i < p.mode.size(); ++i) never[k.processes[i].first] = p.mode[i] == Plan::Mode::Never;
+    for (uint32_t i = 0; i < k.codes.size(); ++i) {
+      if (never[i]) continue;
+      for (const Instr& in : k.codes[i].ins)
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
+          leaves(in.a, [&](const LVal& l) {
+            if (l.obj != kNone32) moves[k.rep(l.obj)] = 1;
+          });
+    }
+    for (bool again = true; again;) {
+      again = false;
+      for (const ContAssign& a : k.assigns) {
+        bool some = false;
+        if (!a.collapsed) eachRead(k, a.expr, [&](uint32_t o, uint32_t) { some = some || moves[k.rep(o)]; }, [](const Expr&) {});
+        for (uint32_t x : a.drivers)
+          if (const uint32_t o = k.drivers[x].obj; some && o != kNone32) again = again || !moves[k.rep(o)], moves[k.rep(o)] = 1;
+      }
+    }
+    for (uint32_t i = 0; i < p.mode.size(); ++i)
+      if (p.mode[i] == Plan::Mode::Never)
+        for (auto& [o, edge] : waitsFor(i)) need(!moves[o], "process {} never runs, and waits for `{}`, which changes", i, name(o));
     for (uint32_t g = 0; g < p.groups.size(); ++g) {
       bool derived = false;
       for (auto& [o, edge] : list[g]) derived = derived || made[o];

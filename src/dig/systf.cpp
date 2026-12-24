@@ -77,6 +77,7 @@ uint32_t Kernel::stringIdOf(uint32_t expr) {
 
 uint32_t Kernel::fdArg(uint32_t expr) {
   int64_t v = 0;
+  if (const LogicVec* x = given_.empty() ? nullptr : given(expr)) return x->b()[0] ? 0 : static_cast<uint32_t>(x->a()[0]);
   if (!evalInt(expr, v)) return 0;
   return static_cast<uint32_t>(v);
 }
@@ -206,7 +207,8 @@ std::string Kernel::formatArgs(uint32_t sysId, uint32_t argList, size_t first, u
       args.back().verbatim = true;
       continue;
     }
-    held.push_back(eval(x));
+    if (const LogicVec* v = given_.empty() ? nullptr : given(x)) held.push_back(Value{*v, 0.0, false});
+    else held.push_back(eval(x));
     if (held.back().isReal) {
       args.push_back(LogicArg::realValue(held.back().r));
       continue;

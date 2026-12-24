@@ -30,6 +30,8 @@ uint32_t Kernel::fuse(uint32_t tid) {
     return refuse();
   for (uint8_t q : planRun.queued)
     if (q) return refuse();
+  for (uint32_t i = 0; planRun.unran && i < p.count; ++i)
+    if (c.wakesBy[p.objs[i]]) return refuse();   // a write there does not say so (Kernel::mark)
   vd_fuse& f = *fuse_;
   // The threads: each at a point the function knows.
   std::vector<uint32_t> threadOf(p.numTasks, kNone32);

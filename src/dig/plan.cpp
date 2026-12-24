@@ -62,6 +62,7 @@ struct Write {
 struct Body {
   std::vector<Write> writes;
   std::vector<std::pair<uint32_t, Bits>> reads;   // (pc, what)
+  bool says = false;                              // it has a system task (`prints`)
 };
 
 struct Planner {
@@ -310,11 +311,36 @@ struct Planner {
             if (!read(items[1 + i], pc) || k.exprs[items[1 + i]].width != k.exprs[in.a].width || !forward(items[2 + i])) return false;
           break;
         }
+        case SOp::SysTask:
+          if (!prints(in) || !readsOf(in, pc, b)) return false;
+          b.says = true;
+          break;
         case SOp::ScopeEnter:
         case SOp::ScopeLeave: break;
         default: return false;
       }
     }
+    return true;
+  }
+  // The arguments of a system task: anything that changes nothing in the design (Kernel::sayOnly evaluates them).
+  bool readsOf(const Instr& in, uint32_t pc, Body& b) {
+    auto good = [&](uint32_t id, auto&& self) -> bool {
+      const Expr& e = k.exprs[id];
+      if (e.op == EOp::Call) return false;
+      if (e.op == EOp::SysCall) {
+        const Sys s = static_cast<Sys>(e.a);
+        const bool pure = s == Sys::Signed || s == Sys::Unsigned || s == Sys::Time || s == Sys::Stime || s == Sys::Realtime || s == Sys::Rtoi || s == Sys::Itor || s == Sys::Realtobits || s == Sys::Bitstoreal || s == Sys::Clog2;
+        if ((e.a & kUserSys) || (!pure && !(s == Sys::Random && !k.extra[e.b]))) return false;
+      }
+      bool all = true;
+      Rewriter(k).children(e, [&](uint32_t c) { all = all && self(c, self); });
+      return all;
+    };
+    for (uint32_t i = 0; i < k.extra[in.b]; ++i)
+      if (!good(k.extra[in.b + 1 + i], good)) return false;
+    std::vector<uint32_t> objs;
+    for (uint32_t i = 0; i < k.extra[in.b]; ++i) k.collectReads(k.extra[in.b + 1 + i], objs);
+    for (uint32_t o : objs) b.reads.emplace_back(pc, Bits{k.rep(o), kAny, ~uint64_t(0)});
     return true;
   }
   template <class Fn>
@@ -755,6 +781,7 @@ struct Planner {
         if (!fits) why[i] = "it reads what it writes later";
         for (const Write& w : bodies[i].writes)
           if (w.nba) fits = false, why[i] = "logic that writes with <=";
+        if (bodies[i].says) fits = false, why[i] = "logic that prints";   // as often as it is evaluated
         for (auto& [pc, r] : bodies[i].reads) {   // the list names everything it reads
           bool named = false;
           for (auto& [o, e] : sense[i]) named = named || o == r.obj;
@@ -764,6 +791,7 @@ struct Planner {
         if (fits) p.mode[i] = Plan::Mode::Sweep;
       }
     }
+    if (k.closed) never(sense);
     // What the remaining threads, tasks and functions wait for, write and read.
     std::vector<uint8_t> threadWrites(nObj, 0);
     std::vector<uint32_t> written;
@@ -801,6 +829,13 @@ struct Planner {
     for (uint32_t c = 0; c < k.codes.size(); ++c) markReads(k.codes[c], threadReads, isProcCode[c]);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) markReads(k.codes[k.processes[i].first], threadReads, false);
+      else if (bodies[i].says)   // $strobe reads them at the end of the time step
+        for (const Instr& in : k.codes[k.processes[i].first].ins)
+          if (in.op == SOp::SysTask && ((in.a >= static_cast<uint32_t>(Sys::Strobe) && in.a <= static_cast<uint32_t>(Sys::Strobeh)) || (in.a >= static_cast<uint32_t>(Sys::Fstrobe) && in.a <= static_cast<uint32_t>(Sys::Fstrobeh)))) {
+            std::vector<uint32_t> objs;
+            for (uint32_t j = 0; j < k.extra[in.b]; ++j) k.collectReads(k.extra[in.b + 1 + j], objs);
+            for (uint32_t o : objs) threadReads[k.rep(o)] = 1;
+          }
 
     for (bool again = true; again;) {
       again = false;
@@ -871,6 +906,7 @@ struct Planner {
             if (p.mode[who] == Plan::Mode::Exact) return false;
           return true;
         };
+        for (const Write& w : b.writes) if (p.observed[w.to.obj] == 1 && b.says) ok = false;   // it would come before the others that print
         for (const Write& w : b.writes) {
           bool shared = false, alone = true;
           for (auto& [who, bits] : writers[w.to.obj]) shared = shared || (who != i && overlap(bits, w.to));
@@ -896,6 +932,79 @@ struct Planner {
     groups(sense);
     for (uint32_t i = 0; i < nProc; ++i)
       if (p.mode[i] == Plan::Mode::Thread) clocks(k.processes[i].first);
+  }
+
+  // An `always` whose event control names only what nothing writes after time 0 has settled: the inputs of a module that
+  // nobody connects, or that are tied to constants. Processes start after that, so it never runs.
+  void never(const std::vector<std::vector<std::pair<uint32_t, uint8_t>>>& sense) {
+    std::vector<uint8_t> moves(k.objects.size(), 0);
+    auto move = [&](uint32_t o) { return o != kNone32 && !std::exchange(moves[k.rep(o)], 1); };
+    auto target = [&](uint32_t lval, auto&& self) -> bool {
+      const LVal& l = k.lvals[lval];
+      if (l.op != LOp::Concat) return move(l.obj);
+      bool some = false;
+      for (uint32_t i = 0; i < k.extra[l.a]; ++i) some = self(k.extra[l.a + 1 + i], self) || some;
+      return some;
+    };
+    std::vector<uint32_t> objs;
+    auto given = [&](uint32_t list) {   // to a system task or function: it may write them
+      objs.clear();
+      for (uint32_t i = 0; i < k.extra[list]; ++i) k.collectReads(k.extra[list + 1 + i], objs);
+      bool some = false;
+      for (uint32_t o : objs) some = move(o) || some;
+      return some;
+    };
+    auto writes = [&](const Code& c) {
+      bool some = false;
+      for (const Instr& in : c.ins) {
+        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) some = target(in.a, target) || some;
+        if (in.op == SOp::CallTask)
+          for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i) some = target(k.extra[at + 2 + 2 * i], target) || some;
+        if (in.op == SOp::SysTask) some = given(in.b) || some;
+      }
+      return some;
+    };
+    for (const Expr& e : k.exprs)
+      if (e.op == EOp::SysCall && static_cast<Sys>(e.a) != Sys::Signed && static_cast<Sys>(e.a) != Sys::Unsigned) given(e.b);
+    std::set<uint32_t> routines;
+    for (const elab::Routine& r : k.routines) routines.insert(r.scope);
+    for (uint32_t o = 0; o < moves.size() && !routines.empty(); ++o)   // what a routine declares: its calls write the arguments
+      for (uint32_t s = k.objects[o].scope; s != kNone32 && !moves[k.rep(o)]; s = k.scopes[s].parent)
+        if (routines.contains(s)) move(o);
+    std::vector<uint8_t> quiet(p.mode.size(), 0), isProcCode(k.codes.size(), 0);
+    for (uint32_t i = 0; i < p.mode.size(); ++i) {
+      isProcCode[k.processes[i].first] = 1;
+      quiet[i] = p.mode[i] != Plan::Mode::Thread && !sense[i].empty();
+      if (!quiet[i]) writes(k.codes[k.processes[i].first]);
+    }
+    for (uint32_t c = 0; c < k.codes.size(); ++c)
+      if (!isProcCode[c]) writes(k.codes[c]);
+    std::vector<uint8_t> mine(k.drivers.size(), 0), settled(k.assigns.size(), 0);
+    for (uint32_t i = 0; i < k.assigns.size(); ++i)
+      if (settled[i] = p.swept[i]; settled[i])
+        for (uint32_t d : k.assigns[i].drivers) mine[d] = 1;
+    for (uint32_t d = 0; d < k.drivers.size(); ++d)
+      if (!mine[d]) move(k.drivers[d].obj);
+    for (uint32_t o = 0; o < moves.size() && o < k.objSwitches.size(); ++o)
+      if (!k.objSwitches[o].empty()) move(o);
+    for (bool again = true; again;) {
+      again = false;
+      for (uint32_t i = 0; i < k.assigns.size(); ++i) {
+        if (!settled[i]) continue;
+        objs.clear();
+        k.collectReads(k.assigns[i].expr, objs);
+        if (std::none_of(objs.begin(), objs.end(), [&](uint32_t o) { return moves[k.rep(o)] != 0; })) continue;
+        settled[i] = 0, again = true;
+        for (uint32_t d : k.assigns[i].drivers) move(k.drivers[d].obj);
+      }
+      for (uint32_t i = 0; i < p.mode.size(); ++i) {
+        if (!quiet[i] || std::none_of(sense[i].begin(), sense[i].end(), [&](const auto& s) { return moves[s.first] != 0; })) continue;
+        quiet[i] = 0, again = true;
+        writes(k.codes[k.processes[i].first]);
+      }
+    }
+    for (uint32_t i = 0; i < p.mode.size() && i < p.made; ++i)
+      if (quiet[i]) p.mode[i] = Plan::Mode::Never, bodies[i] = Body();
   }
 
   // The loops of a thread that only drive a clock (Plan::Clock).
@@ -981,7 +1090,7 @@ struct Planner {
       scan(one);
     }
     for (uint32_t i = 0; i < k.processes.size(); ++i) {
-      if (p.mode[i] == Plan::Mode::Sweep) continue;
+      if (p.mode[i] == Plan::Mode::Sweep || p.mode[i] == Plan::Mode::Never) continue;
       for (auto& [o, e] : sense[i])
         if (p.mode[i] == Plan::Mode::Exact || (p.mode[i] == Plan::Mode::Group && !p.observed[o])) p.observed[o] = p.mode[i] == Plan::Mode::Exact ? 1 : 2;
       if (p.mode[i] == Plan::Mode::Group) continue;
@@ -1003,7 +1112,7 @@ struct Planner {
           for (const Write& w : bodies[pi].writes) clocked[w.to.obj] |= 1;
       for (uint32_t c = 0; c < k.codes.size(); ++c) {
         bool own = false;
-        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || (p.mode[pi] == Plan::Mode::Group && k.processes[pi].first == c);
+        for (uint32_t pi = 0; pi < p.mode.size(); ++pi) own = own || ((p.mode[pi] == Plan::Mode::Group || p.mode[pi] == Plan::Mode::Never) && k.processes[pi].first == c);
         if (own) continue;
         bool waits = false, thread = false;
         for (const Instr& in : k.codes[c].ins)
@@ -1239,6 +1348,7 @@ struct Planner {
     std::vector<std::unordered_map<std::string, uint32_t>> shapes;
     std::vector<const std::vector<std::pair<uint32_t, uint8_t>>*> lists;
     std::map<std::vector<std::pair<uint32_t, uint8_t>>, std::vector<uint32_t>> alone;
+    std::vector<std::vector<uint32_t>> say;                    // group -> the processes that print: after the others, as they stand in the text
     for (uint32_t i = 0; i < p.mode.size(); ++i) {
       if (p.mode[i] == Plan::Mode::Exact) p.placeOf[i] = static_cast<uint32_t>(p.exact.size()), p.exact.push_back(i);
       if (p.mode[i] != Plan::Mode::Group) continue;
@@ -1248,6 +1358,11 @@ struct Planner {
       for (const Write& w : bodies[i].writes) observed = observed || p.observed[w.to.obj] == 1;
       if (observed) {
         alone[it->first].push_back(i);
+        continue;
+      }
+      if (bodies[i].says) {
+        say.resize(members.size());
+        say[it->second].push_back(i);
         continue;
       }
       Canon c(k, false);
@@ -1268,6 +1383,8 @@ struct Planner {
       std::vector<std::vector<uint32_t>> batches;
       for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
       batches.insert(batches.end(), members[g].begin(), members[g].end());
+      if (g < say.size())
+        for (uint32_t m : say[g]) batches.push_back({m});
       size_t lone = alone[*lists[g]].size();
       for (const std::vector<uint32_t>& ms : batches) {
         gr.batches.push_back(Plan::Batch{static_cast<uint32_t>(p.members.size()), static_cast<uint32_t>(ms.size()), false, lone != 0});
@@ -1290,6 +1407,12 @@ struct Planner {
 };
 
 }  // namespace
+
+bool prints(const Instr& in) {
+  if (in.op != SOp::SysTask || (in.a & kUserSys)) return false;
+  const Sys s = static_cast<Sys>(in.a);
+  return (s >= Sys::Display && s <= Sys::Strobeh) || (s >= Sys::Fclose && s <= Sys::Fstrobeh) || s == Sys::Finish || s == Sys::Stop || s == Sys::Printtimescale || s == Sys::Timeformat;
+}
 
 void Kernel::buildPlan() {
   Planner(*this).build();

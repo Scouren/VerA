@@ -820,12 +820,12 @@ struct Gen {
         if (check && !c.check) continue;
         LLVMValueRef fired = LLVMBuildAnd(B(), p, x.ci32(c.groups), "");
         when(nonzero(fired), [&] {
-          if (c.step) {
-            comp(c, c.step, {fired});
+          if (check) {
+            unless(LLVMBuildICmp(B(), LLVMIntEQ, comp(c, c.check, {c64(c.tiles), c64(1), fired}), c64(1), ""), pc, back);
             return;
           }
-          LLVMValueRef r = comp(c, check ? c.check : c.run, {c64(c.tiles), c64(1), fired});
-          if (check) unless(ne0(r), pc, back);
+          if (c.step) comp(c, c.step, {fired});
+          else comp(c, c.run, {c64(c.tiles), c64(1), fired});
         });
       }
     };
@@ -2603,8 +2603,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   LLVMValueRef tag = LLVMAddGlobal(x.mod, x.i8, std::format("_ZN4vams3dig10ProgramAbiILm{}EE3tagE", dig::programLayout()).c_str());
   LLVMValueRef progVals[] = {x.ci64(dig::programLayout()), tag, blob, x.ci64(bytes.size()), x.ci32(static_cast<uint32_t>(codes.size())), codeTable, x.ci32(static_cast<uint32_t>(exprs.size())), exprTable,
                              x.ci32(0), x.ci32(cycles.numComponents), x.ci32(cycles.numUniforms), x.ci32(cycles.numCaptured), x.ci32(cycles.numLeads), x.ci32(cycles.numMembers),
-                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), LLVMConstNull(x.ptr), or0(fusion)};
-  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, 21, 0);
+                             or0(cycles.components), or0(cycles.uniforms), or0(cycles.captured), or0(cycles.leads), or0(cycles.members), x.ci32(cycles.numEvaluated), x.ci32(cycles.numSays), or0(cycles.evaluated), or0(cycles.says), LLVMConstNull(x.ptr), or0(fusion)};
+  LLVMValueRef progInit = LLVMConstStructInContext(x.c, progVals, static_cast<unsigned>(std::size(progVals)), 0);
   if (model) {   // a library model: vams_digital and the descriptor vams_model_<name> (ABI 6)
     LLVMValueRef prog = x.privateConstant(progInit, "vd_program");
     std::vector<LLVMValueRef> names, widths, dirs, decls;

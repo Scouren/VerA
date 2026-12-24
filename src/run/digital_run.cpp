@@ -32,6 +32,7 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
       last.reset();
     }
     sim.restartable = true;
+    sim.closed = true;
     if (options.elaborateOnly) return r;
     r.exitCode = sim.run();
     r.finalTime = sim.now;

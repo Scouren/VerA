@@ -144,6 +144,9 @@ struct Rewriter {
         case SOp::CallTask:
           if (!accept(in.a, in.node)) return false;
           break;
+        case SOp::SysTask:
+          if (!prints(in) || x.kind == elab::RoutineKind::Function) return false;
+          break;
         default: return false;
       }
     bool good = true;
@@ -323,6 +326,7 @@ struct Rewriter {
         case SOp::Jump: case SOp::RepeatTest: n.a = base + in.a; break;
         case SOp::JumpIfNot: n.a = base + in.a, n.b = expr(in.b); break;
         case SOp::RepeatBegin: n.b = expr(in.b); break;
+        case SOp::SysTask: n.b = copyList(in.b, expr); break;
         case SOp::Assign: case SOp::AssignNB: n.b = expr(in.b), n.a = copyLval(in.a, obj, expr); break;
         case SOp::Case: {
           n.a = expr(in.a), n.c = base + in.c;
@@ -411,6 +415,7 @@ struct Rewriter {
             k.extra.insert(k.extra.end(), t.begin(), t.end());
             break;
           }
+          case SOp::SysTask: in.b = copyList(in.b, [&](uint32_t e) { return written(e, out, in.scope); }); break;
           case SOp::CallTask: {
             const elab::Routine x = k.routines[in.a];
             if (!accept(in.a, in.node)) return false;

@@ -184,6 +184,7 @@ struct FlowBody {
   bool slow = false, trial = false;
   bool inView = false;                   // a view is being made
   bool checked = false;                  // fast, but the registers may have unknown bits: they are looked at
+  std::map<uint32_t, FlowKernel::Say*>* asked = nullptr;   // the function only looks which of its system tasks (by statement; 0: any) the process comes to: it writes nothing else
   LLVMValueRef bail = nullptr;           // an i1 cell: this cycle is not to be done here
   bool stops = false;                    // ... something can set it
   struct Site {   // a write of a memory word, done at the end of the cycle: cells of this function, or of the state
@@ -421,6 +422,12 @@ struct FlowBody {
       case SOp::Case:
         demand(in.a, unitOf);
         for (uint32_t i = 0; i < code.caseTables[in.b][0]; i += 2) demand(code.caseTables[in.b][1 + i], unitOf);
+        break;
+      case SOp::SysTask:   // (what `asked` evaluates of it, while its function is made)
+        if (asked)
+          for (auto& [pc, s] : *asked)
+            if (pc && &in == &code.ins[pc])
+              for (const auto& a : s->args) demand(a[0], unitOf);
         break;
       default: break;
     }
@@ -778,8 +785,11 @@ struct FlowBody {
       }
       case EOp::Eq: case EOp::Ne: case EOp::CaseEq: case EOp::CaseNe: {
         sameWidth(e);
-        V p = ex(e.a), q = ex(e.b);
         const bool caseOp = e.op == EOp::CaseEq || e.op == EOp::CaseNe, ne = e.op == EOp::Ne || e.op == EOp::CaseNe;
+        if (caseOp && !slow)   // `^data === 1'bx`: not so while all of the other side is known
+          for (uint32_t side : {e.a, e.b})
+            if (k.exprs[side].op == EOp::Const && k.consts[k.exprs[side].a].hasUnknown()) return V{num(1, ne), nullptr, 1, ex(side == e.a ? e.b : e.a).u};
+        V p = ex(e.a), q = ex(e.b);
         if (!p.b && !q.b) return V{cmp(ne ? LLVMIntNE : LLVMIntEQ, p.a, q.a), nullptr, 1, Or(p.u, q.u)};
         if (caseOp) {
           LLVMValueRef diff = differ(p, q);
@@ -1099,7 +1109,21 @@ struct FlowBody {
       const Instr& in = code.ins[pc];
       switch (in.op) {
         case SOp::Assign: write(in.a, ex(in.b), false); break;
-        case SOp::AssignNB: write(in.a, ex(in.b), true); break;
+        case SOp::AssignNB:
+          if (!asked) write(in.a, ex(in.b), true);
+          break;
+        case SOp::SysTask:   // Kernel::sayOnly has done it, if this cycle comes here
+          if (asked) {
+            auto it = asked->find(pc);
+            const FlowKernel::Say& s = *(it == asked->end() ? asked->at(0) : it->second);
+            for (const auto& [e, a, b, w] : s.args) {
+              const V v = decided(ex(e));
+              storeCell(v.a, bytePtr(st, a), w);
+              storeCell(v.b ? v.b : num(w, 0), bytePtr(st, b), w);
+            }
+            storeCell(num(1, 1), bytePtr(st, s.on), 1);
+          }
+          break;
         case SOp::Jump:
           LLVMBuildBr(B(), arrive(in.a));
           open1 = false;
@@ -1229,7 +1253,7 @@ struct FlowBody {
     running = 0;
     for (uint32_t i = 0; i < mine.vars.size(); ++i) {
       const Ref& r = mine.vars[i].ref;
-      if (d.cls[r.obj] == Class::State) writeReg(regOf[refOf(r.obj, r.elem)], readVar(i));
+      if (d.cls[r.obj] == Class::State && !asked) writeReg(regOf[refOf(r.obj, r.elem)], readVar(i));
     }
     body = nullptr;
   }

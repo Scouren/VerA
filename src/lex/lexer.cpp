@@ -153,14 +153,28 @@ double parseNumber(std::string_view text) {
 // ---- lexer ------------------------------------------------------------------------------
 namespace {
 // The characters that are a token by themselves whatever follows (`(`, `;`, `,`, ...):
-// the token; Eof for every other character. (`]` also ends an edge list: not here.)
+// the token; Eof for every other character.
 constexpr auto kSingle = [] {
   std::array<TokenKind, 256> t{};
   t.fill(TokenKind::Eof);
   for (size_t c = 1; c < 256; ++c) {
     const uint32_t i = kPunctTable.first[c];
-    if (kCharClass[c] == CC_Punct && kPunctTable.count[c] == 1 && kPunctTable.length[i] == 1 && kPunctTable.kinds[i] != TokenKind::RBracket && c != '/') t[c] = kPunctTable.kinds[i];
+    if (kCharClass[c] == CC_Punct && kPunctTable.count[c] == 1 && kPunctTable.length[i] == 1 && c != '/') t[c] = kPunctTable.kinds[i];
   }
+  return t;
+}();
+
+// Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the characters
+// 0 1 x ? b r f p n * - are level and edge symbols, written with or without white space between
+// them (`01:x`, `(01) 0`). There every letter and digit is one UdpSymbol token of its own, so `0x`
+// is not a malformed number. The same holds for the edge descriptors of a timing check,
+// `edge [01, 0x, x1]` (15.4): from an `edge` that is followed by `[` up to the `]`.
+// Such a text is lexed with this table of character classes; no other text pays for it.
+constexpr uint8_t CC_Symbols = CC_Apos + 1;
+constexpr auto kSymbolClass = [] {
+  auto t = kCharClass;
+  for (auto& c : t)
+    if (c == CC_Alpha || c == CC_Digit) c = CC_Symbols;
   return t;
 }();
 
@@ -174,22 +188,13 @@ bool allDigits(const char* p, size_t len) {
   return ((((w & kHigh) ^ kThrees) | (((w + 0x0606060606060606ull) & kHigh) ^ kThrees)) & used) == 0;
 }
 
-// Where the lexer is and what it remembers. Between two tokens, outside the two modes
-// below, it remembers nothing but the position: that is what lets a text be lexed in
-// parts.
+// Where the lexer is. Between two tokens, outside a state table and an edge list, it
+// remembers nothing but the position: that is what lets a text be lexed in parts.
 struct LexState {
   TokenKind* kinds = nullptr;
   uint32_t* offsets = nullptr;
   uint32_t count = 0;    // tokens written
   size_t tokenEnd = 0;   // offset just past the previous token (or comment)
-  // Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the
-  // characters 0 1 x ? b r f p n * - are level and edge symbols, written with or
-  // without white space between them (`01:x`, `(01) 0`). There every letter and digit
-  // is one UdpSymbol token of its own, so `0x` is not a malformed number.
-  bool inUdpTable = false;
-  // The same holds for the edge descriptors of a timing check, `edge [01, 0x, x1]` (15.4):
-  // from an `edge` that is followed by `[` up to the `]`.
-  bool inEdgeList = false;
   bool givenUp = false;   // a part met something only the whole text can be lexed with
 };
 
@@ -206,24 +211,30 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
   uint32_t* offsets = st.offsets;
   uint32_t count = st.count;
   size_t tokenEnd = st.tokenEnd;
-  bool inUdpTable = st.inUdpTable, inEdgeList = st.inEdgeList;
   auto add = [&](TokenKind k, const char* start) {
     kinds[count] = k;
     offsets[count++] = static_cast<uint32_t>(start - base);
   };
-  // The rows of a UDP table and the descriptors of `edge [...]` are lexed one character
-  // per token, so there a run of characters is more than one token. The first time such
-  // a mode starts, the bound becomes one token per remaining byte (rare: no scan of the
-  // whole text up front).
+  // The class table in use, and in an edge list the first token not yet known to be before its
+  // `]` (kNone32: in a state table).
+  const auto* classes = &kCharClass;
+  uint32_t edgeList = kNone32;
+  // Enters kSymbolClass after `at`. There a run of characters is more than one token: the
+  // first time, the bound becomes one token per remaining byte (rare: no scan of the whole
+  // text up front). False in a part, which has no table of its own to widen.
   bool perCharacterBound = false;
-  auto widen = [&](const char* at) {
-    if (perCharacterBound) return;
+  auto symbolsFrom = [&](const char* at, uint32_t list) {
+    if (!whole) return !(st.givenUp = true);
+    classes = &kSymbolClass;
+    edgeList = list;
+    if (perCharacterBound) return true;
     perCharacterBound = true;
     whole->toks.grow(count);   // keep the rows written so far across the reallocation
     whole->toks.reserve(static_cast<uint32_t>(count + static_cast<size_t>(end - at) + 2));
     whole->toks.clear();
     kinds = whole->toks.col<RawTokens::Kind>();
     offsets = whole->toks.col<RawTokens::Offset>();
+    return true;
   };
   auto range = [&](const char* b, const char* e) {
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
@@ -232,19 +243,19 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
   std::vector<uint32_t>& trivia = whole ? whole->trivia : noTrivia;
 
   const char* p = base;
-  const size_t lastWord = n / 64;
+  const size_t lastWord = to >> 6;
+  auto startsOf = [&](size_t i) { return i < lastWord ? bm.starts[i] : bm.starts[i] & ((1ull << (to & 63)) - 1); };   // of the word, those before `to`
   size_t w = from >> 6;
-  uint64_t m = bm.starts[w] & (~0ull << (from & 63));
+  uint64_t m = startsOf(w) & (~0ull << (from & 63));
   for (;;) {
-    while (m == 0 && w < lastWord) m = bm.starts[++w];
+    while (m == 0 && w < lastWord) m = startsOf(++w);
     if (m == 0) break;
     size_t off = (w << 6) + static_cast<size_t>(__builtin_ctzll(m));
-    if (off >= to) break;
     m &= m - 1;
     if (off < tokenEnd) {   // inside the previous token: `<+`, 1.5e-3, "a string", a comment
       if (tokenEnd - off >= 64) {   // a long one: jump instead of visiting every bit
         w = tokenEnd >> 6;
-        m = bm.starts[w] & (~0ull << (tokenEnd & 63));
+        m = w <= lastWord ? startsOf(w) & (~0ull << (tokenEnd & 63)) : 0;
       }
       continue;
     }
@@ -261,48 +272,37 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
       size_t& tokenEnd;
       ~AtExit() { tokenEnd = static_cast<size_t>(p - base); }
     } atExit{p, base, tokenEnd};
-    switch (kCharClass[static_cast<uint8_t>(*p)]) {
+    switch ((*classes)[static_cast<uint8_t>(*p)]) {
+      case CC_Symbols: {
+        while (edgeList < count && kinds[edgeList] != TokenKind::RBracket) ++edgeList;
+        const char* last = identEnd(p);
+        if (edgeList < count || (edgeList == kNone32 && keywordAt(start, static_cast<size_t>(last - start)) == TokenKind::KwEndtable)) {
+          classes = &kCharClass;   // the end: this is an ordinary token again
+          m |= 1ull << (off & 63);
+          continue;
+        }
+        for (; p < last; ++p) add(TokenKind::UdpSymbol, p);
+        continue;
+      }
       case CC_Space:   // never a token start; kept so the switch stays exhaustive
         ++p;
         continue;
       case CC_Alpha: {
         p = identEnd(p);
         TokenKind kw = keywordAt(start, static_cast<size_t>(p - start));
-        if ((inUdpTable && kw != TokenKind::KwEndtable) || inEdgeList) [[unlikely]] {
-          for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
-          continue;
-        }
-        const char* afterTable = p;   // `real table;` is a misused keyword: a state table does not start with `;`
-        if (kw == TokenKind::KwTable) [[unlikely]]
-          while (afterTable < end && (*afterTable == ' ' || *afterTable == '\t')) ++afterTable;
-        if (kw == TokenKind::KwTable && *afterTable != ';') {
-          inUdpTable = true;
-          if (!whole) {
-            st.givenUp = true;
-            return;
-          }
-          widen(p);
-        } else if (kw == TokenKind::KwEndtable) {
-          inUdpTable = false;
-        } else if (kw == TokenKind::KwEdge) {
+        add(kw, start);
+        if (kw == TokenKind::KwTable) [[unlikely]] {   // `real table;` is a misused keyword: a state table does not start with `;`
+          const char* q = p;
+          while (q < end && (*q == ' ' || *q == '\t')) ++q;
+          if (*q != ';' && !symbolsFrom(p, kNone32)) return;
+        } else if (kw == TokenKind::KwEdge) [[unlikely]] {
           const char* q = p;
           while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') ++q;
-          inEdgeList = *q == '[';
-          if (inEdgeList && !whole) {
-            st.givenUp = true;
-            return;
-          }
-          if (inEdgeList) widen(p);
+          if (*q == '[' && !symbolsFrom(p, count)) return;
         }
-        add(kw, start);
         continue;
       }
       case CC_Digit: {
-        if (inUdpTable || inEdgeList) [[unlikely]] {
-          p = identEnd(p);
-          for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
-          continue;
-        }
         if (count > 0 && start > base && start[-1] == '.' && offsets[count - 1] + 1 == static_cast<size_t>(start - base)) [[unlikely]] {
           // `.2e-7`: one malformed number, not a point and a number (LRM 2.6.2)
           --start;
@@ -450,7 +450,6 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
         bool matched = false;
         for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
           if ((word & kPunctTable.mask[i]) == kPunctTable.value[i]) {
-            if (kPunctTable.kinds[i] == TokenKind::RBracket) inEdgeList = false;
             add(kPunctTable.kinds[i], start);
             p += kPunctTable.length[i];
             matched = true;
@@ -477,8 +476,6 @@ void lexSpan(const SourceManager& sm, FileId file, std::string_view text, const 
   }
   st.count = count;
   st.tokenEnd = tokenEnd;
-  st.inUdpTable = inUdpTable;
-  st.inEdgeList = inEdgeList;
 }
 
 // Lexes the text in parts, one task each. The cuts are line starts before a `module`, and

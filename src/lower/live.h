@@ -18,7 +18,7 @@ class LiveInLoops {
   LiveInLoops(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), words_((h.vars.size() + 63) / 64), carried_(set()) {}
 
   VarSet set() {
-    VarSet s{arena_.array<uint64_t>(words_)};
+    VarSet s(arena_, h_.vars.size());
     std::fill_n(s.words, words_, 0);
     return s;
   }
@@ -33,7 +33,7 @@ class LiveInLoops {
 
  private:
   VarSet copy(VarSet from) {
-    VarSet s{arena_.array<uint64_t>(words_)};
+    VarSet s(arena_, h_.vars.size());
     std::copy_n(from.words, words_, s.words);
     return s;
   }

@@ -288,9 +288,17 @@ struct Lowering {
           x = storedString(x);
           y = storedString(y);
         }
+        constantArithmetic |= isNumber(x) && isNumber(y);
         return b.value(aop, type, x, y, kNone32, origin);
       }
     }
+  }
+  // Was an operation on two numbers of the source lowered? Without one, and without a constant
+  // that is not finite itself, no value is known to be infinite (refuseNonFiniteContributions).
+  bool constantArithmetic = false;
+  bool isNumber(uint32_t v) const {
+    while (v < out.body.insts.size() && (out.body.insts[v].op == idx(AOp::Neg) || out.body.insts[v].op == idx(AOp::IntToReal))) v = out.body.insts[v].a;
+    return b.isConst(v);
   }
 
   // ---- variables that keep their value from point to point ------------------------------------
@@ -425,21 +433,38 @@ struct Lowering {
     return static_cast<uint32_t>(out.strings.size() - 1);
   }
 
+  // Does a statement of the analog block itself (not one inside an `if`, a loop, an event) assign
+  // every variable before the first expression that reads it? Expressions are numbered in source
+  // order, so one pass over them tells. Most small models are like this; for any other one
+  // ReadBeforeAssigned finds out which variables are not.
+  bool assignedFirst() {
+    if (!h.functions.empty() || h.processes.size() != 1 || h.processes[0].kind != ProcessKind::Analog) return false;
+    ArenaVec<uint32_t> since(arena, h.vars.size(), kNone32);   // the expression a variable is assigned first
+    const uint32_t body = h.processes[0].body.v;
+    if (h.stmts.at<HModule::SKind>(body) != HStmtKind::Block) return false;
+    const uint32_t* list = &h.extra[h.stmts.at<HModule::SA>(body)];
+    for (uint32_t i = 1; i <= list[0]; ++i)
+      if (h.stmts.at<HModule::SKind>(list[i]) == HStmtKind::Assign) {
+        uint32_t& at = since[h.stmts.at<HModule::SA>(list[i])];
+        at = std::min(at, h.stmts.at<HModule::SB>(list[i]));
+      }
+    const HOp* op = h.exprs.col<HModule::EOp>();
+    const uint32_t* a = h.exprs.col<HModule::EA>();
+    for (uint32_t e = 0; e < h.exprs.size(); ++e)
+      if (op[e] == HOp::VarRef && since[a[e]] >= e) return false;
+    return true;
+  }
   void placeVariables() {
     internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
-    auto scanned = [&](auto conditions, bool& any) {
-      ReadBeforeAssigned<conditions()> scan(arena, h, pool);
-      const VarSet assigned = scan.empty();
+    VarSet persistent(arena, h.vars.size());
+    if (!assignedFirst()) {
+      ReadBeforeAssigned scan(arena, h, pool, persistent);
+      const VarSet assigned(arena, h.vars.size());
       for (const HProcess& p : h.processes)
         if (p.kind == ProcessKind::Analog) scan.scan(p.body, assigned);
-      any = scan.anyFound();
-      return scan.found();
-    };
-    bool any = false;
-    VarSet persistent = scanned(std::false_type(), any);
-    if (any) persistent = scanned(std::true_type(), any);
+    }
     bool loops = false;   // what a loop assigns is only looked for where there is one
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
@@ -1541,12 +1566,12 @@ void lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (kept(v)) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
-  refuseNonFiniteContributions(out, ast, arena, diags);
+  if (l.constantArithmetic || !std::ranges::all_of(out.consts, [](double c) { return std::isfinite(c); })) refuseNonFiniteContributions(out, ast, arena, diags);
 }
 }  // namespace
 
 void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags,
-                       AmirModule& out) {
+                       AmirModule& out, bool paramSetup) {
   out = AmirModule();
   out.name = h.name;
   out.stableId = h.stableId;
@@ -1560,7 +1585,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   }
   lowerBody(h, ast, pool, strings, diags, out);
   expandDdx(out);
-  lowerParamSetup(h, ast, pool, strings, diags, out);
+  if (paramSetup) lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 
 // The parameter set-up module (AmirModule::setup): every parameter from the card, its

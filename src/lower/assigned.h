@@ -23,30 +23,22 @@ namespace vams {
 // A set of small numbers (the module's variables), in the lowering's arena.
 struct VarSet {
   uint64_t* words;
+  VarSet(Arena& arena, size_t vars) : words(arena.array<uint64_t>((vars + 63) / 64)) { std::fill_n(words, (vars + 63) / 64, 0); }
   bool has(uint32_t v) const { return (words[v >> 6] >> (v & 63)) & 1; }
   void insert(uint32_t v) { words[v >> 6] |= uint64_t(1) << (v & 63); }
 };
 
-// `conditions_` false: only "assigned on every path" counts; quick, and mostly enough.
-template <bool conditions_>
 class ReadBeforeAssigned {
  public:
-  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool)
-      : arena_(arena), h_(h), pool_(pool), words_((h.vars.size() + 63) / 64), found_(empty()), path_(arena), entries_(arena), literals_(arena), version_(arena), newest_(arena) {
-    if constexpr (!conditions_) return;
+  // The variables go into `found`.
+  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool, VarSet found)
+      : arena_(arena), h_(h), pool_(pool), words_((h.vars.size() + 63) / 64), found_(found), path_(arena), entries_(arena), literals_(arena), version_(arena), newest_(arena) {
     version_.assign(h.vars.size(), 0);
     newest_.assign(h.vars.size(), kNone32);
   }
 
   // Scans the statements of one analog block; `assigned` goes from block to block.
   void scan(HStmtId s, VarSet assigned) { statement(s, assigned); }
-  VarSet empty() {
-    VarSet s{arena_.array<uint64_t>(words_)};
-    std::fill_n(s.words, words_, 0);
-    return s;
-  }
-  const VarSet& found() const { return found_; }
-  bool anyFound() const { return std::any_of(found_.words, found_.words + words_, [](uint64_t w) { return w != 0; }); }
 
  private:
   struct Literal {
@@ -62,7 +54,7 @@ class ReadBeforeAssigned {
   };
 
   VarSet copy(VarSet from) {
-    VarSet s{arena_.array<uint64_t>(words_)};
+    VarSet s(arena_, h_.vars.size());
     std::copy_n(from.words, words_, s.words);
     return s;
   }
@@ -161,7 +153,7 @@ class ReadBeforeAssigned {
     assigned.insert(var);
   }
   void touch(uint32_t var) {   // a literal on it is another one from here on
-    if constexpr (conditions_) ++version_[var];
+    ++version_[var];
   }
   void remember(uint32_t var, const Literal* first, uint32_t count) {
     if (count > kMost) return;
@@ -175,7 +167,6 @@ class ReadBeforeAssigned {
   }
   bool assignedHere(uint32_t var, VarSet assigned) const {
     if (assigned.has(var)) return true;
-    if constexpr (!conditions_) return false;
     Literal open[kPerRead];   // what a conjunction still asks for, where that is one literal
     uint32_t numOpen = 0, looked = 0;
     for (uint32_t k = newest_[var]; k != kNone32 && looked < kPerRead; k = entries_[k].older, ++looked) {
@@ -195,11 +186,6 @@ class ReadBeforeAssigned {
 
   void reads(HExprId e, VarSet assigned, bool always) {
     if (!e.valid()) return;
-    if constexpr (!conditions_)   // the leaves without a call
-      if (h_.op(e) == HOp::VarRef) {
-        if (!assigned.has(h_.a(e))) found_.insert(h_.a(e));
-        return;
-      }
     const HOp op = h_.op(e);
     if (op == HOp::Const || op == HOp::ParamRef || op == HOp::Potential || op == HOp::IntImm) return;
     switch (info(op).shape) {
@@ -251,7 +237,6 @@ class ReadBeforeAssigned {
   }
   template <class Body>
   void under(HExprId condition, bool truth, Body&& body) {
-    if constexpr (!conditions_) return body();
     const uint32_t mark = path_.size();
     if (!literals(condition, truth, path_)) path_.resize(mark);
     body();
@@ -292,12 +277,6 @@ class ReadBeforeAssigned {
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
         VarSet arms[2] = {copy(assigned), copy(assigned)};
-        if constexpr (!conditions_) {
-          statement(HStmtId(b), arms[0]);
-          if (c != kNone32) statement(HStmtId(c), arms[1]);
-          for (size_t w = 0; w < words_; ++w) assigned.words[w] = arms[0].words[w] & arms[1].words[w];
-          break;
-        }
         // The literals of both arms before either changes a variable they name.
         ArenaVec<Literal> held[2] = {ArenaVec<Literal>(arena_), ArenaVec<Literal>(arena_)};
         bool said[2];
@@ -338,7 +317,7 @@ class ReadBeforeAssigned {
   void skippable(HStmtId body, VarSet assigned) {
     const uint32_t entries = entries_.size();
     statement(body, copy(assigned));
-    if constexpr (conditions_) forget(entries);
+    forget(entries);
   }
 
   Arena& arena_;

@@ -191,10 +191,10 @@ uint32_t Parser::parseNetOrRegDecl() {
   // keyword: a Modifier, as in a port declaration (`input electrical p`).
   if (analogLang() && at(TK::Identifier)) {
     uint32_t i = pos_ + 1;
-    if (k_[i] == TK::LParen && i + 1 < n_) i = matching(i) + 1;   // a strength
+    if (k_[i] == TK::LParen) i = behind(i);   // a strength
     if (k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
     if (k_[i] == TK::KwSigned || k_[i] == TK::KwUnsigned || k_[i] == TK::KwVectored || k_[i] == TK::KwScalared) ++i;
-    while (k_[i] == TK::LBracket && i + 1 < n_) i = matching(i) + 1;
+    while (k_[i] == TK::LBracket) i = behind(i);
     if (k_[i] == TK::Identifier || k_[i] == TK::Hash) push(addNode(NodeKind::Modifier, advance()));
   }
   if (isStrengthAhead()) push(parseStrength());

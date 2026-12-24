@@ -1,0 +1,24 @@
+error[VA0809]: this attribute value is not allowed here: an attribute value is a constant expression (IEEE 1364-2005 3.8)
+ --> tests/run/ieee1364_attribute_scopes.v:9:12
+  |
+9 |   (* bad = v *) reg s;                //~ ERROR VA0809
+  |            ^
+
+error[VA0809]: this attribute value is not allowed here: an attribute value is a constant expression (IEEE 1364-2005 3.8)
+  --> tests/run/ieee1364_attribute_scopes.v:16:10
+   |
+16 |   (* p = c *) leaf u2(c);             //~ ERROR VA0809
+   |          ^
+
+error[VA0809]: this attribute value is not allowed here: an attribute value is a constant expression (IEEE 1364-2005 3.8)
+  --> tests/run/ieee1364_attribute_scopes.v:24:18
+   |
+24 |         (* bad = w *) wire y;         //~ ERROR VA0809
+   |                  ^
+
+error[VA0809]: this attribute value is not allowed here: an attribute value is a constant expression (IEEE 1364-2005 3.8)
+  --> tests/run/ieee1364_attribute_scopes.v:29:10
+   |
+29 |   (* i = i *) wire outside;           //~ ERROR VA0809
+   |          ^
+

@@ -36,7 +36,7 @@ inline double longBits(double v) {
 inline double longNumber(double slot) { return static_cast<double>(std::bit_cast<int64_t>(slot)); }
 // What a compiled model publishes (ABI 13), as AmirDevice::abstolOf / declMeta give it.
 inline bool modelDdtAbstol(const vams_model* m, std::string_view name, double& out) {
-  if (!name.starts_with("ddt$") || m->abi_version < 13u) return false;
+  if (!name.starts_with("ddt$")) return false;
   uint32_t k = 0;
   for (char ch : name.substr(4)) {
     if (ch < '0' || ch > '9' || k > 100000000u) return false;
@@ -47,7 +47,6 @@ inline bool modelDdtAbstol(const vams_model* m, std::string_view name, double& o
   return true;
 }
 inline void modelDeclMeta(const vams_model* m, std::vector<DeclMeta>& out) {
-  if (m->abi_version < 13u) return;
   for (uint32_t i = 0; i < m->num_meta; ++i) {
     const char* const* r = m->meta + 4 * i;
     DeclMeta d;

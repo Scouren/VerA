@@ -205,7 +205,7 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
   double evals = (double)rounds * (double)n;
   printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
          m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
-  if (threads != 1 && m->abi_version >= 11u && m->contract && m->contract->batch_parallel) {
+  if (threads != 1 && m->contract && m->contract->batch_parallel) {
     t0 = now_seconds();
     for (long r = 0; r < rounds; ++r) {
       m->contract->batch_parallel(m, (uint32_t)threads, n, b.stride, b.V, b.P, b.cache, temperature, abstime, b.RES, b.CHG, b.JR, b.JQ, b.prev, b.next, envs);

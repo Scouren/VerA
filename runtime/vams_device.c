@@ -30,7 +30,7 @@
 typedef const char* text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
 
 static vams_dev_layout layout_of(const vams_model* m) {
-  if (m->abi_version >= 16u && m->dev_layout) return *m->dev_layout;
+  if (m->dev_layout) return *m->dev_layout;
   vams_dev_counts c = vams_dev_counts_of(m);
   return vams_dev_layout_of(&c);
 }
@@ -674,7 +674,7 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     }
     e->simparam = table;
   }
-  if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, cache, e);
+  if (m->setup_env) m->setup_env(row, d->temperature, cache, e);
   else if (m->setup) m->setup(row, d->temperature, cache);
   if (shared) {
     if (of_card) {
@@ -1064,7 +1064,7 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
 static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_model* m = d->m;
-  if (!d->ready || m->abi_version < 11u || !m->eval_noise) return VAMS_STATUS_FATAL;
+  if (!d->ready || !m->eval_noise) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
   sim.dt = 0.0;
   set_step(d, sim);

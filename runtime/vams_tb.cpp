@@ -71,7 +71,7 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
 // generator is what its branch's contributions change by when its source is probed.
 bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why) {
   out.clear();
-  if (m->abi_version < 11u || m->num_noise_gens == 0) return true;   // no noise call reaches a branch
+  if (m->num_noise_gens == 0) return true;   // no noise call reaches a branch
   if (!m->eval_noise) {
     why = "noise generators of a compiled model without a point form";
     return false;

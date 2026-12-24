@@ -894,11 +894,11 @@ table. Tests: a FileCheck test using `--passes=…,name` or `--dump-after=name`.
 | input | the module if-converted to one block, derivatives from the autodiff pass | the module as lowered: its control-flow graph |
 | takes | arithmetic, `call`, `ddt` linear in flow contributions (`amirKernelGap` is empty) | every op of `amir_ops.def`; what one cannot compile yet, `cfgKernelGap` names (then `VA0902`) |
 | derivatives | autodiff (`jac_*` instructions) | forward mode in the emitter, one tangent per unknown a value can depend on (`CfgDeps`) |
-| kernels | `setup`, node form, on request the branch form | node form, point form (`eval_point`), set-up code (`param_setup`), small-signal (`eval_small_signal`), noise (`eval_noise`) |
-| batch | one SIMD lane per instance | one lane per instance when LLVM's vectoriser can (`cfgLanes`) or through `vectorizeLaneKernel` (`wfv.cpp`) for loops; one instance after the other when the model needs the run-time library |
+| kernels | `setup`, node form | node form, point form (`eval_point`), set-up code (`param_setup`), small-signal (`eval_small_signal`), noise (`eval_noise`) |
+| batch | one SIMD lane per instance | one lane per instance through `vectorizeLaneKernel` (`wfv.cpp`); one instance after the other when the model needs the run-time library |
 
-* What a planned kernel computes: `KernelFn` (`Kernel` says which: `Setup`, `Eval`,
-  `Batch`, `Nodes`, `NodesResist`, `NodesBatch`; `W` how many lanes). Floating-point
+* What a planned kernel computes: `KernelFn` (`Kernel` says which: `Setup`,
+  `Nodes`, `NodesResist`, `NodesBatch`; `W` how many lanes). Floating-point
   flags are set in one place, `Unit::fp` (`src/backend/llvm_unit.h`): `contract` on
   instructions flagged `ir::kTangent`, nothing on the model's own arithmetic, everything
   under `--fast-math`.
@@ -932,9 +932,9 @@ The ABI and the device contract are one header, `runtime/vams_model.h` (`vams_mo
 `vams_contract`, `vams_env`, `vams_digital`, `vams_mixed`).
 
 1. The member in `vams_model.h` (`EXTEND(abi)`), and its mirror in `emitDescriptor`
-   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (17 today), and
+   (`src/backend/llvm_codegen.cpp`): change both, bump `VAMS_ABI_VERSION` (18 today), and
    for a change of the contract's meaning `VAMS_CONTRACT_VERSION` (a host accepts a model
-   only if that string matches exactly; it reads `vamsc-contract-0.12.0` today).
+   only if that string matches exactly; it reads `vamsc-contract-0.18.0` today).
 2. A contract function: `runtime/vams_device.c` (written once for every model;
    `libvamsdev.a`), per-instance data in `vams_dev_layout_of` (`runtime/vams_device.h`,
    `EXTEND(contract)`).
@@ -1137,8 +1137,7 @@ What exists.
 * **Other arguments** evaluate the top module at one point (`runtime/vams_main.c`):
   `./model a=0.6 c=0` prints the node form and checks `eval_nodes_resist` against
   `eval_nodes`; `--batch N` checks the batch kernel instance by instance; `--bench N
-  [--instances K] [--threads T]` times them; `--nodes`, `--branch [--ddt X]` (with
-  `--branch-form`), `--raw`, `--list`.
+  [--instances K] [--threads T]` times them; `--nodes`, `--raw`, `--list`.
 * **A Verilog design** builds a program that prints what `vamsc --run` prints: the kernel
   image and machine code for every body ([the digital kernel](#the-digital-kernel-srcdig-shared-by---run-and-compiled-programs)),
   `+plusargs` as for `--run`.
@@ -1156,7 +1155,7 @@ not re-checked for this README).
 ### Contract library (`--emit=shared`, `--emit=lib`)
 
 The device contract is VerA's, as C data and function pointers: `runtime/vams_model.h`
-(`VAMS_ABI_VERSION` 17, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.17.0"`; a host accepts
+(`VAMS_ABI_VERSION` 18, `VAMS_CONTRACT_VERSION` `"vamsc-contract-0.18.0"`; a host accepts
 a model only if the version string matches exactly). A library exports one
 `vams_model_<module>` descriptor per model and the table `vams_models`; the contract's
 functions are written once in `runtime/vams_device.c` (`libvamsdev.a`).
@@ -1333,7 +1332,6 @@ What a library contains per analog module `m` (`runtime/vams_model.h`; `VAMS_ABI
 | `m_eval_point` | one evaluation as the interpreter defines it (executables, or `--point-kernel`) |
 | `m_eval_small_signal`, `m_eval_noise` | the ac and noise evaluations of the point form (when a testbench needs them, or `--small-signal`) |
 | `m_param_setup` | the module's set-up code: dependent defaults and range checks at run time |
-| `m_eval`, `m_eval_batch` | the branch form, only with `--branch-form` |
 | `vams_model_m` | descriptor: names, counts, defaults, parameter types and ranges, the node table, the Jacobian pattern, the contract's tables and function pointers |
 | `vams_models`, `vams_model_count` | every model in the library |
 
@@ -1348,8 +1346,7 @@ memory variables, branch flows, keyed and port branches, indirect assignments, s
 64-bit integers, and every call of the run-time library (`vams_env` carries the
 operator states, the context and the outputs a host needs). Nodes of a CFG module: the
 nets, then one per branch flow, then one implicit unknown per `ddt` that cannot be folded
-into a node charge. Its batch kernel is SIMD when LLVM's loop vectoriser takes the lane
-kernel (no loops) or through `vectorizeLaneKernel` (`wfv.cpp`: loops and flow probes under
+into a node charge. Its batch kernel is SIMD through `vectorizeLaneKernel` (`wfv.cpp`: branches, loops and flow probes under
 per-lane masks), also for models with `$limit`, noise, `$simparam` and tasks (a lane that
 prints or fails is replayed alone); operators with a history, `$table_model`, strings,
 files and random numbers are evaluated one instance after the other. `--dump=kernel` says which family a module got and which batch.
@@ -1384,10 +1381,6 @@ implicit unknown). An RC ladder (`tests/backend/node_form_ladder.va`) under
       (a, a)  resist:param
       ...
       (n1, n1)  resist:param  react:param
-
-The branch form (`--branch-form`: `eval`, `eval_batch`, one value per contribution, dense
-Jacobians, `DDT` in and `Q` out) is kept because the `check: backend` tests compare it with
-the interpreter's per-contribution trace; no simulator interface uses it.
 
 ## VPI
 
@@ -1651,7 +1644,7 @@ time: `-O0` is the right setting for edit-compile-run loops.
 
 What a default library contains matters too (*from the notes*, `abi-osdi`: 150 diode-like
 modules, `--emit=lib -j 1`, CPU time, load about 2.5): the node form alone 0.32 s at
-`-O0` and 1.55 s at `-O2`, the six kernels of `--branch-form` 0.42 s and 2.50 s. The
+`-O0` and 1.55 s at `-O2`. The
 small-signal kernel is about as large as the node kernels together; generating it for
 every model doubled the back end's time on `vamsc-bench` (`-O2`, 2.3 s to 4.3 s;
 `backend-lib` M6), so it is built only when a testbench asks for an ac or noise analysis,
@@ -1800,7 +1793,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | VPI | `--vpi=app.so` (repeatable), `--vpi-testbench=app.c` | `src/vpi/`, `src/run/digital_vpi.cpp` |
 | Protected envelopes | `--protect-keys=<file>`, `--protect-key=`, `--protect-iv=` | `src/pp/protect.cpp`, `protect_crypto.cpp` |
 | Executables, libraries | `--emit=exe\|lib\|shared\|osdi`, `-O0..3`, `--target-cpu`, `--codegen-units`, `--testbench-device`, `--point-kernel`, `--small-signal` | `src/backend/`, `src/driver/compilation.cpp` |
-| Node form, point form, branch form | node form by default; `eval_point` in executables or with `--point-kernel`; `--branch-form` adds `eval`, `eval_batch` | `planNodeForm`, `cfg_kernel.cpp`, `compileModels` |
+| Node form, point form | node form by default; `eval_point` in executables or with `--point-kernel` | `planNodeForm`, `cfg_kernel.cpp`, `compileModels` |
 | OSDI 0.4 library | `--emit=osdi`; `--osdi-calc=flags\|all`; `build/vamsc-osdi-host` | `src/backend/osdi.cpp`, `runtime/vams_osdi.c`, `runtime/osdi_0_4.h` |
 | Device contract | `--emit=shared`; `build/vamsc-contract-host` | `runtime/vams_model.h`, `runtime/vams_device.c` |
 | Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) | `src/rtlil/`; `tools/rtlil_check.py`, `tools/rtlil_yosys.py` |
@@ -2029,7 +2022,7 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 
 | Report recommendation | Status |
 |---|---|
-| Pipeline: source manager → lexer → preprocessor → parser → SoA AST → item tree → elaboration with a constant evaluator → sema/HIR → AMIR → autodiff → Jacobian; DMIR for digital; C back end; a printer for every layer | **As recommended**, except the back end: machine code through LLVM instead of C text, at your request. Added since: hierarchy flattening and the mixed-signal split right after parsing, and a language-neutral elaborator shared by the digital simulator, the flattener and connect-module insertion. **Differs** for digital: Verilog is simulated and compiled from the elaborated design by an event-driven kernel, not through DMIR (DMIR remains for the two-state cycle model and RTLIL). |
+| Pipeline: source manager → lexer → preprocessor → parser → SoA AST → item tree → elaboration with a constant evaluator → sema/HIR → AMIR → autodiff → Jacobian; C back end; a printer for every layer | **As recommended**, except the back end: machine code through LLVM instead of C text, at your request. Added since: hierarchy flattening and the mixed-signal split right after parsing, and a language-neutral elaborator shared by the digital simulator, the flattener and connect-module insertion. **Differs** for digital: Verilog is simulated and compiled from the elaborated design by an event-driven kernel, not through DMIR (DMIR remains for the two-state cycle model and RTLIL). |
 | Two mid-level IRs sharing ids, verifier and dataflow framework | **As recommended** (`ir/ir_core.h`, `ir/dataflow.h`). |
 | IRs share the InternPool | **Differs.** AMIR keeps its constants in a per-module table so that modules lower in parallel without a lock. |
 | `SourceLoc` = one u32 over all files, top bit = expansion entry, lazy line/column | **As recommended.** |

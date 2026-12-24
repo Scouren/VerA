@@ -369,6 +369,26 @@ void LLVMSetInstructionCallConv(LLVMValueRef Instr, unsigned CC);
 LLVMValueRef LLVMGetAggregateElement(LLVMValueRef C, unsigned Idx);
 // ThinLTO bitcode read back from @llvm.embedded.object (llvm_compile.cpp)
 const char* LLVMGetAsString(LLVMValueRef C, size_t* Length);
+// Instructions put into another order (order.cpp)
+typedef enum { LLVMAtomicOrderingNotAtomic = 0 } LLVMAtomicOrdering;
+typedef enum { LLVMTailCallKindNone = 0, LLVMTailCallKindTail = 1, LLVMTailCallKindMustTail = 2, LLVMTailCallKindNoTail = 3 } LLVMTailCallKind;
+LLVMTailCallKind LLVMGetTailCallKind(LLVMValueRef CallInst);
+LLVMAtomicOrdering LLVMGetOrdering(LLVMValueRef MemoryAccessInst);
+LLVMBool LLVMGetVolatile(LLVMValueRef MemoryAccessInst);
+int LLVMHasMetadata(LLVMValueRef Val);
+LLVMValueRef LLVMGetMetadata(LLVMValueRef Val, unsigned KindID);
+unsigned LLVMGetMDNodeNumOperands(LLVMValueRef V);
+void LLVMGetMDNodeOperands(LLVMValueRef V, LLVMValueRef* Dest);
+LLVMModuleRef LLVMGetGlobalParent(LLVMValueRef Global);
+LLVMAttributeRef LLVMGetEnumAttributeAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, unsigned KindID);
+LLVMAttributeRef LLVMGetCallSiteEnumAttribute(LLVMValueRef C, LLVMAttributeIndex Idx, unsigned KindID);
+uint64_t LLVMGetEnumAttributeValue(LLVMAttributeRef A);
+LLVMTypeRef LLVMStructGetTypeAtIndex(LLVMTypeRef StructTy, unsigned i);
+long long LLVMConstIntGetSExtValue(LLVMValueRef ConstantVal);
+LLVMTargetDataRef LLVMGetModuleDataLayout(LLVMModuleRef M);
+unsigned long long LLVMStoreSizeOfType(LLVMTargetDataRef TD, LLVMTypeRef Ty);
+LLVMMetadataRef LLVMInstructionGetDebugLoc(LLVMValueRef Inst);
+void LLVMInstructionSetDebugLoc(LLVMValueRef Inst, LLVMMetadataRef Loc);
 LLVMContextRef LLVMGetModuleContext(LLVMModuleRef M);
 void LLVMSetSection(LLVMValueRef Global, const char* Section);
 }

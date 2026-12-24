@@ -19,6 +19,7 @@
 
 #include "llvm_unit.h"
 #include "object_cache.h"
+#include "order.h"
 
 namespace vams {
 namespace {
@@ -69,15 +70,24 @@ struct ModuleConfig {
   LLVMCodeGenOptLevel level = LLVMCodeGenLevelDefault;
   std::string pipeline;   // empty: no passes
   bool bitcode = false;   // the result is ThinLTO bitcode (link.cpp), not machine code
+  OrderOptions order;     // of compact kernels, after the passes (order.cpp)
   std::string text() const {
     static const std::string llvm = [] {   // LLVM itself: its version, its build, its command line
       const char* extra = std::getenv("VAMSC_LLVM_ARGS");
       return imageIdentity(reinterpret_cast<const void*>(&LLVMGetVersion)) + "|" + (extra ? extra : "");
     }();
-    return std::format("vamsc-module-2|{}|{}|{}|{}|{}|cg{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
-                       bitcode ? "thinlto" : "object");
+    return std::format("vamsc-module-3|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvm, target.llvmVersion, target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
+                       bitcode ? "thinlto" : "object", order.text());
   }
 };
+
+// VAMSC_ORDER=<numbers alive>,<distance to load again>: measurements.
+OrderOptions orderOptions(const CodegenOptions& o) {
+  OrderOptions r;
+  r.on = o.order && o.optLevel >= 2;
+  if (const char* v = std::getenv("VAMSC_ORDER")) std::sscanf(v, "%d,%d", &r.live, &r.reload);
+  return r;
+}
 
 std::string runPasses(LLVMModuleRef mod, const char* pipeline, LLVMTargetMachineRef tm) {
   std::string error;
@@ -238,7 +248,8 @@ struct ModuleTimer {
   const bool on = std::getenv("VAMSC_TIME_MODULES") != nullptr;
   const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   std::string names;
-  double passes = 0;
+  double passes = 0, ordering = 0;
+  OrderStats order;
   double seconds() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); }
   void read(LLVMModuleRef mod) {
     if (!on) return;
@@ -249,7 +260,8 @@ struct ModuleTimer {
     }
   }
   ~ModuleTimer() {
-    if (on) std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f,%s\n", seconds(), passes, names.c_str());
+    if (on) std::fprintf(stderr, "vamsc module: %.3f s, passes %.3f, order %.4f (%zu in %zu blocks, %zu up, %zu down),%s\n", seconds(), passes, ordering, order.items, order.blocks,
+                         order.up, order.down, names.c_str());
   }
 };
 
@@ -276,6 +288,9 @@ std::string compileFresh(const std::string& image, const ModuleConfig& cfg, std:
         timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName("noimplicitfloat", 15);   // it was for the SLP vectoriser (cfg_kernel.cpp finishKernel)
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) LLVMRemoveEnumAttributeAtIndex(f, LLVMAttributeFunctionIndex, noFloat);
+        const double before = timer.seconds();
+        if (error.empty()) error = orderModule(mod, cfg.target, cfg.order, &timer.order);
+        timer.ordering = timer.seconds() - before;
         if (error.empty()) object = emitObject(mod, tm, error);
       }
       LLVMDisposeTargetMachine(tm);
@@ -400,7 +415,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) total += instructionCount(f);
     if (total >= cut.partition.apart) {
       static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
-      ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto};
+      ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto, orderOptions(x.opt)};
       std::string ltoKey;
       if (lto) {   // which modules leave as bitcode
         std::vector<std::string> names(services->ltoSymbols.begin(), services->ltoSymbols.end());
@@ -446,11 +461,12 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     record->missing = modules.size();
   }
   for (size_t i = 0; i < modules.size(); ++i) {
-    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false};
+    ModuleConfig cfg{x.target, level, modules[i].code ? pipeline : std::string("globaldce"), false, orderOptions(x.opt)};
     if (modules[i].cold && opt > 0) {
       cfg.level = LLVMCodeGenLevelNone;
       cfg.pipeline = "default<O1>";
-    } else if (modules[i].code && lto && (services->lto == LtoMode::All || modules[i].callsRuntime)) {
+      cfg.order.on = false;
+    } else if (modules[i].code && lto && (services->lto == LtoMode::All || (modules[i].callsRuntime && !modules[i].compact))) {
       cfg.bitcode = true;
       cfg.pipeline = std::format("thinlto-pre-link<O{}>,embed-bitcode<thinlto;emit-summary>", std::min(opt, 3));
     }
@@ -496,7 +512,7 @@ std::string be::compileModuleObject(LLVMModuleRef mod, const TargetInfo& target,
 // An LTO link that failed (link.cpp) falls back to machine code: the bitcode of a module
 // through the rest of the pipeline, here.
 std::string be::compileThinBitcode(const std::string& bitcode, const TargetInfo& target, int optLevel, ObjectCache* cache, std::string& error) {
-  ModuleConfig cfg{target, optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault, std::format("default<O{}>", std::min(optLevel, 3)), false};
+  ModuleConfig cfg{target, optLevel >= 3 ? LLVMCodeGenLevelAggressive : LLVMCodeGenLevelDefault, std::format("default<O{}>", std::min(optLevel, 3)), false, {.on = optLevel >= 2}};
   ObjectCache::Blob ref;
   return compileImage(bitcode, cfg, cache, ref, error);
 }

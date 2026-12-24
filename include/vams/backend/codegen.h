@@ -84,6 +84,7 @@ struct CodegenOptions {
   std::string cpu = "native";    // --target-cpu: native, x86-64, x86-64-v2/-v3/-v4, or an LLVM CPU name
   unsigned vectorWidth = 0;      // --vector-width: doubles per vector; 0 = the widest the CPU has
   bool fastMath = false;         // --fast-math
+  bool order = true;             // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
   bool vectorMath = true;        // --no-vector-math: math functions once per lane in vector code (the same results)
   PackMode pack = PackMode::Profitable;   // --pack=off|profitable|all
   bool freezeParams = false;     // --freeze-params

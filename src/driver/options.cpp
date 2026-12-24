@@ -70,6 +70,7 @@ std::string usageText() {
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
+      "  --no-order             a compact model's kernel in the order LLVM leaves it, not in vamsc's own (same results, slower)\n"
       "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
@@ -247,6 +248,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--error-limit", v)) o.diag.errorLimit = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
     else if (a == "--fast-math") o.codegen.fastMath = true;
+    else if (a == "--no-order") o.codegen.order = false;
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
     else if (a == "--branch-form") o.codegen.branchForm = true;
     else if (a == "--point-kernel") o.codegen.pointKernel = true;

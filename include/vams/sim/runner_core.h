@@ -145,16 +145,15 @@ struct RunnerCore {
     double step = 0.0;   // what the operators integrate over: `dt`, or the restart from a left limit (mixed_runner.cpp)
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
-    TimeText at;                 // what a report names: "t = 1e-09" on a time grid
-    std::string_view reportAt;   // ... else, in a dc sweep, "drive = 1.375" (one of the two is empty)
-    int iteration = 0;           // the Newton iteration, from 1 ($simparam("iteration"))
+    int iteration = 0;   // the Newton iteration, from 1 ($simparam("iteration"))
+    TimeText at;         // what a report names: "t = 1e-09" on a time grid, else empty
     void since(double d) { dt = step = d; }
-    std::string_view where() const { return {at.size ? at.text : reportAt.data(), at.size + reportAt.size()}; }
   };
+  std::string swept;     // what a report names in a dc sweep: "drive = 1.375", else empty
 
-  void evalAt(const PointInfo& pi, DeviceResult& r) {
+  [[gnu::always_inline]] void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
-    p.reportAt = pi.where();
+    p.reportAt = {pi.at.size ? pi.at.text : swept.data(), pi.at.size + swept.size()};   // one of the two is empty
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -204,11 +203,15 @@ struct RunnerCore {
   std::vector<double> b;           // the Newton step
   std::vector<double> good;        // the last iterate with a usable residual
   LinearSolver solver;
-  template <bool kFatalEnds>
-  bool newton(PointInfo& pi, DeviceResult& r) {
+  void allHeld() {   // once the directives that hold unknowns are read
     freeIdx.clear();
     for (uint32_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
+    b.resize(freeIdx.size());
+    solver.select(freeIdx, x.size());
+  }
+  template <bool kFatalEnds>
+  bool newton(PointInfo& pi, DeviceResult& r) {
     if (!tb.solve || freeIdx.empty()) {
       pi.iteration = ++iterations;
       evalAt(pi, r);
@@ -216,7 +219,6 @@ struct RunnerCore {
       return checkEval(r);
     }
     const size_t n = freeIdx.size();
-    solver.select(freeIdx, x.size());
     MatrixScan jacobian;
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     constexpr double kGrowth = 1e6;
@@ -253,7 +255,6 @@ struct RunnerCore {
       }
       good = x;
       goodNorm = residualNorm(r, freeIdx);
-      b.resize(n);
       for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
       const Contradiction left = solver.solve(r.jacobian, jacobian, b);
       bool converged = true;
@@ -292,24 +293,27 @@ struct RunnerCore {
     return false;
   }
 
-  // The point's values `at`; `before`: text that comes before the point's own.
-  void printPoint(const PointInfo& pi, const DeviceResult& r, const std::vector<double>& at, std::string_view before) {
-    if (tb.print == TbPrint::Residual) {
-      out += "--- point " + std::to_string(solves) + " ---\n";
-      for (size_t i = 0; i < at.size(); ++i) out += "  x[" + unknowns[i].name + "] = " + sci(at[i]) + "\n";
-      if (pi.time != 0.0 || pi.dt != 0.0) out += "  t = " + sci(pi.time) + "  dt = " + sci(pi.dt) + "\n";
-    }
-    out += before;
-    out += r.text;
+  // The transcript of a point: its values `at`, then what it printed and its equations.
+  [[gnu::always_inline]] void printValues(const PointInfo& pi, const std::vector<double>& at) {
+    if (tb.print == TbPrint::Residual) writeValues(pi, at);
+  }
+  [[gnu::always_inline]] void printResult(const DeviceResult& r) {
+    if (!r.text.empty()) out += r.text;
     for (const std::string& m : r.messages) out += "warning: " + m + "\n";
-    if (tb.print == TbPrint::Residual) {
-      const size_t nU = at.size();
-      for (size_t i = 0; i < nU; ++i) {
-        out += "  res[" + unknowns[i].name + "] = " + sci(r.residual[i]) + "\n";
-        if (r.jacobian.size() == nU * nU)
-          for (size_t j = 0; j < nU; ++j)
-            if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
-      }
+    if (tb.print == TbPrint::Residual) writeEquations(r);
+  }
+  void writeValues(const PointInfo& pi, const std::vector<double>& at) {
+    out += "--- point " + std::to_string(solves) + " ---\n";
+    for (size_t i = 0; i < at.size(); ++i) out += "  x[" + unknowns[i].name + "] = " + sci(at[i]) + "\n";
+    if (pi.time != 0.0 || pi.dt != 0.0) out += "  t = " + sci(pi.time) + "  dt = " + sci(pi.dt) + "\n";
+  }
+  void writeEquations(const DeviceResult& r) {
+    const size_t nU = unknowns.size();
+    for (size_t i = 0; i < nU; ++i) {
+      out += "  res[" + unknowns[i].name + "] = " + sci(r.residual[i]) + "\n";
+      if (r.jacobian.size() == nU * nU)
+        for (size_t j = 0; j < nU; ++j)
+          if (r.jacobian[i * nU + j] != 0.0) out += "    d res[" + unknowns[i].name + "]/d x[" + unknowns[j].name + "] = " + sci(r.jacobian[i * nU + j]) + "\n";
     }
   }
 

@@ -303,8 +303,9 @@ struct Mixed : RunnerCore {
       status = kRunFailed;
       return false;
     }
-    printPoint(accInfo, result, xAcc, eventText);
-    eventText.clear();
+    printValues(accInfo, xAcc);
+    if (!eventText.empty()) out += eventText, eventText.clear();
+    printResult(result);
     ++solves;
     sim::letOut(out);
     device.accept();
@@ -578,6 +579,7 @@ struct Mixed : RunnerCore {
     start();
     if (int s = hold(tb.biases, biases, false); s != kRunOk) return s;
     if (int s = hold(tb.waves, waves, false); s != kRunOk) return s;
+    allHeld();
     if (!tb.sweeps.empty()) return runUnsupported(err, "a `//! sweep` of a mixed-signal design");
     times = tb.times.empty() ? std::vector<double>{0.0} : tb.times;
     finalTime = times.back();

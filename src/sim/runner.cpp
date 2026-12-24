@@ -101,7 +101,6 @@ struct Runner : RunnerCore {
   DeviceResult result;     // of the point in work
   double lastTime = 0.0;   // of the last accepted point
   PointInfo lastPoint;
-  std::string swept;       // the text of PointInfo::reportAt
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult& r = result;   // not read any more once another point is solved below
@@ -147,7 +146,8 @@ struct Runner : RunnerCore {
       evalAt(pi, r);
       if (!checkEval(r)) return false;
     }
-    printPoint(pi, r, x, {});
+    printValues(pi, x);
+    printResult(r);
     ++solves;
     sim::letOut(out);
     device.accept();
@@ -175,6 +175,7 @@ struct Runner : RunnerCore {
     if (int s = hold(tb.biases, biases, true); s != kRunOk) return s;
     if (int s = hold(tb.sweeps, sweeps, true); s != kRunOk) return s;
     if (int s = hold(tb.waves, waves, true); s != kRunOk) return s;
+    allHeld();
 
     // Operating points: the cartesian product of the sweep columns, last one fastest.
     std::vector<size_t> radix;
@@ -242,7 +243,6 @@ struct Runner : RunnerCore {
           size_t d = digit.back();
           swept = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatShortest(tb.psweeps[col & 0x7fffffffu].values[d])
                                             : tb.sweeps[col].unknown.text + " = " + formatShortest(tb.sweeps[col].values[d]);
-          pi.reportAt = swept;
         }
         if (!advance(pi, ti == 0 ? pi.time : times[ti - 1], before, 0)) return status;
         lastTime = pi.time;

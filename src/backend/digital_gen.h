@@ -28,6 +28,7 @@ struct DigitalModelSpec {
   std::vector<uint32_t> portWidth, portDecl;
   std::vector<uint8_t> portDir;
   const StringInterner* strings = nullptr;
+  bool part = false;   // the module has an analog part, whose descriptor refers to vams_digital_<name>: no descriptor here
 };
 // `model`: a library model (vams_model_<name>); else `programName` null: a program with
 // `main`; else the vd_program is that exported global (a mixed design's digital half).

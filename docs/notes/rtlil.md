@@ -118,10 +118,6 @@ block, or port expressions; those are compared with the simulation only.
 
 ## The old digital IR (DMIR)
 
-RTLIL no longer uses it, and `--cycle-model`, which existed to check RTLIL, is gone. DMIR itself stays: a
-Verilog-AMS module whose digital processes do not touch its analog block is not split, and in a contract library
-(`--emit=shared`) its digital half is DMIR's two-state model (`digital_init`, `digital_eval`, `digital_eval_batch`,
-`signal_names` of `vams_model.h`; `unittests/test_backend.cpp` pins them). To retire it: give such a module the
-event-driven model (`vams_digital`) that split designs and Verilog have, then remove `src/lower/lower_dmir.cpp`,
-`src/ir/dmir.*`, `DigitalFn` in `src/backend/llvm_codegen.cpp`, `run_digital` in `runtime/vams_main.c`, the query
-`module_dmir`, and those fields (a new ABI).
+Gone (branch tests-lean, ABI 17): HIR -> DMIR -> `DigitalFn`, a two-state cycle model that a library had of a
+Verilog-AMS module whose digital processes do not touch its analog block. Such a module has the event-driven model
+now (`vams_digital`), as Verilog does: docs/notes/tests-lean.md.

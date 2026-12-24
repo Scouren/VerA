@@ -36,17 +36,6 @@
  *                format of `vamsc --eval`, with --raw C, JR and JQ as plain numbers.
  *                Exit status 4 if the program has no branch-form kernels
  *   --ddt X      value of every ddt() state derivative (default 0: DC)
- *
- * A top module with digital processes and no analog contributions (or any module, with
- * --digital) is run as a compiled cycle-based model instead:
- *
- *   ./model [signal=0|1]... [: signal=0|1 ...]... [--batch N]
- *
- * Each group between `:` is one step: the signals are set, the model is evaluated, and
- * every signal is printed. With --batch N the same steps drive N instances through the
- * SIMD batch kernel; each instance gets some of the assigned values inverted (a
- * different subset per instance), and every instance is checked against the
- * single-instance kernel after every step.
  */
 #include <math.h>
 #include <stdio.h>
@@ -182,66 +171,6 @@ static void print_result(const vams_model* m, const double* C, const double* JR,
         putchar('\n');
       }
   }
-}
-
-static int signal_index(const vams_model* m, const char* name, size_t len) {
-  for (uint32_t i = 0; i < m->num_signals; ++i)
-    if (strlen(m->signal_names[i]) == len && strncmp(m->signal_names[i], name, len) == 0) return (int)i;
-  return -1;
-}
-
-static int run_digital(const vams_model* m, int argc, char** argv) {
-  long batch = 0;
-  for (int a = 1; a + 1 < argc; ++a)
-    if (strcmp(argv[a], "--batch") == 0) batch = strtol(argv[a + 1], NULL, 10);
-  uint32_t signals = m->num_signals, bytes = m->digital_state_bytes, W = m->digital_vector_width;
-  size_t n = batch > 0 ? (size_t)batch : 0, stride = (n + W - 1) / W * W;
-  uint8_t* state = xcalloc(bytes, 1);
-  uint8_t* columns = xcalloc((size_t)bytes * (stride ? stride : 1), 1); /* byte k of instance i: columns[k * stride + i] */
-  uint8_t* each = xcalloc((size_t)bytes * (n ? n : 1), 1);              /* the same instances, one at a time */
-  m->digital_init(state);
-  for (size_t i = 0; i < n; ++i)
-    for (uint32_t k = 0; k < bytes; ++k) columns[k * stride + i] = each[i * bytes + k] = state[k];
-  printf("module %s\n", m->name);
-  int step = 0, assigned = 0, mismatches = 0;
-  for (int a = 1; a <= argc; ++a) {
-    const char* arg = a < argc ? argv[a] : ":"; /* the end of the arguments ends the last step */
-    const char* eq = strchr(arg, '=');
-    if (strcmp(arg, "--digital") == 0) continue;
-    if (strcmp(arg, "--batch") == 0) {
-      ++a;
-      continue;
-    }
-    if (eq) {
-      int s = signal_index(m, arg, (size_t)(eq - arg));
-      if (s < 0) {
-        fprintf(stderr, "%s: `%.*s` is not a signal of module `%s`\n", argv[0], (int)(eq - arg), arg, m->name);
-        return 2;
-      }
-      uint8_t value = (uint8_t)(strtol(eq + 1, NULL, 0) & 1);
-      state[s] = value;
-      for (size_t i = 0; i < n; ++i) /* instance i inverts a different subset of the assignments */
-        columns[(size_t)s * stride + i] = each[i * bytes + (size_t)s] = (uint8_t)(value ^ ((i >> (assigned % 5)) & 1));
-      ++assigned;
-      continue;
-    }
-    if (strcmp(arg, ":") != 0) {
-      fprintf(stderr, "usage: %s [signal=0|1]... [: signal=0|1 ...]... [--batch N]\n", argv[0]);
-      return 2;
-    }
-    m->digital_eval(state);
-    printf("step %d:", step++);
-    for (uint32_t s = 0; s < signals; ++s) printf(" %s=%u", m->signal_names[s], state[s]);
-    putchar('\n');
-    if (n == 0) continue;
-    m->digital_eval_batch(n, stride, columns);
-    for (size_t i = 0; i < n; ++i) {
-      m->digital_eval(each + i * bytes);
-      for (uint32_t k = 0; k < bytes; ++k) mismatches += columns[k * stride + i] != each[i * bytes + k];
-    }
-  }
-  if (n != 0) printf("batch of %zu instances, %u per vector: %d byte(s) differ from the single-instance kernel\n", n, W, mismatches);
-  return mismatches ? 1 : 0;
 }
 
 /* Are two results of the same computation equal? NaN equals NaN, an infinity only itself;
@@ -459,18 +388,14 @@ int main(int argc, char** argv) {
     }
     if (testbench) return vams_top_testbench.run(&vams_top_testbench, m, argc, argv);
   }
-  int digital = m->num_contribs == 0;
   for (int a = 1; a < argc; ++a) {
-    digital = digital || strcmp(argv[a], "--digital") == 0;
     if (strcmp(argv[a], "--list") == 0) {
       for (uint32_t i = 0; i < vams_model_count; ++i)
-        printf("%s: %u nets, %u parameters, %u contributions, %u cached values; %u digital signals, %u state bytes%s\n",
-               vams_models[i]->name, vams_models[i]->num_nets, vams_models[i]->num_params, vams_models[i]->num_contribs,
-               vams_models[i]->num_cache, vams_models[i]->num_signals, vams_models[i]->digital_state_bytes, vams_models[i] == m ? " (top)" : "");
+        printf("%s: %u nets, %u parameters, %u contributions, %u cached values%s\n", vams_models[i]->name, vams_models[i]->num_nets, vams_models[i]->num_params,
+               vams_models[i]->num_contribs, vams_models[i]->num_cache, vams_models[i] == m ? " (top)" : "");
       return 0;
     }
   }
-  if (digital && m->num_signals != 0 && m->digital_eval) return run_digital(m, argc, argv);
   uint32_t nets = m->num_nets, params = m->num_params, states = m->num_states, contribs = m->num_contribs, W = m->vector_width;
   uint32_t nodes = m->num_nodes > nets ? m->num_nodes : nets; /* the node form's unknowns: nets, branch flows, implicit */
   double* V = xcalloc(nodes, sizeof(double));
@@ -485,8 +410,7 @@ int main(int argc, char** argv) {
     if (strcmp(arg, "--raw") == 0) raw = 1;
     else if (strcmp(arg, "--nodes") == 0) node_form = 1;
     else if (strcmp(arg, "--branch") == 0) branch_form = 1;
-    else if (strcmp(arg, "--digital") == 0) {
-    } else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
+    else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
     else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batch = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--bench") == 0 && a + 1 < argc) bench = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--instances") == 0 && a + 1 < argc) instances = strtol(argv[++a], NULL, 10);

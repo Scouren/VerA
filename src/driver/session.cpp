@@ -106,13 +106,6 @@ struct AmirResult {
   Place at;
   uint64_t fp = 0;
 };
-struct DmirResult {
-  DmirModule module;
-  std::vector<Diagnostic> diags;
-  Place at;
-  uint64_t fp = 0;
-};
-
 template <class F>
 void forEachSpan(std::vector<Diagnostic>& diags, F&& f) {
   for (Diagnostic& d : diags) {
@@ -474,25 +467,6 @@ struct ModuleAmirQ {
   static uint64_t fingerprint(const Value& v) { return v.fp; }
 };
 
-struct ModuleDmirQ {
-  static constexpr QueryKind kind = QueryKind::ModuleDmir;
-  using Value = DmirResult;
-  static Value compute(QueryDb& db, void* ctx, const QueryKey& key) {
-    Impl& s = self(ctx);
-    const ModuleHirResult& h = hirOf(db, key.a);
-    DmirResult r;
-    if (!h.exists || h.hasErrors || s.language == Language::VerilogA) return r;
-    DiagSink sink(&s.options.diag);
-    lowerModuleToDmir(h.module, astUntracked(db, s.root.v), s.pool, sink, r.module);
-    r.diags = sink.take();
-    r.at = h.at;
-    if (!movable(r.diags, r.at)) db.get<AstQ>(s.root.v);
-    r.fp = hashCombine(vams::fingerprint(r.module), hashInModule(r.diags, r.at));
-    return r;
-  }
-  static uint64_t fingerprint(const Value& v) { return v.fp; }
-};
-
 // The IR of a module, its diagnostics moved to where the module stands now. (Its `origin`
 // column keeps the old node ids: only lowering and the passes, which run on fresh ones, and
 // the dumps, which do not print them, read a memo's IR.)
@@ -638,12 +612,9 @@ BuildResult IncrementalSession::build(const RenderOptions& render, bool stopAtHi
       if (!all.hasErrors() && wants(Stage::Lower)) {
         for (uint64_t id : modules) {
           const AmirResult& a = irOf<ModuleAmirQ>(db, id);
-          const DmirResult& d = irOf<ModuleDmirQ>(db, id);
           all.append(a.diags);
-          all.append(d.diags);
           r.output += a.passDump;
           if (dumping("amir") && !a.module.body.insts.empty()) printAmir(a.module, s.strings, r.output);
-          if (dumping("dmir") && !d.module.processes.empty()) printDmir(d.module, s.strings, r.output);
         }
       }
     }

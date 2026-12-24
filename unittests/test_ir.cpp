@@ -572,16 +572,6 @@ TEST(conditional_operators_evaluate_only_the_selected_operand) {
   }
 }
 
-TEST(digital_lowering_verifies) {
-  auto c = compileText("module t(clk, rst, q); input clk, rst; output q; reg q;\n always @(posedge clk) if (rst) q <= 0; else q <= ~q;\nendmodule\n", {"--stop-after=opt", "--verify-each"}, "t.v");
-  CHECK(!c->diags.hasErrors());
-  const DmirModule& m = c->dmir.modules[0];
-  CHECK_EQ(m.processes.size(), size_t(1));
-  CHECK(m.processes[0].events[0].edge == Edge::Pos);
-  CHECK(verifyDmir(m).has_value());
-  CHECK(c->amir.modules.empty());   // Verilog: no analog IR at all
-}
-
 TEST(ddx_of_a_flow_that_is_no_unknown_is_zero) {
   // The derivative with respect to the flow of a flow source: that flow is not an unknown of
   // the system, so nothing depends on it as a variable (LRM 4.5.6); it used to be refused.

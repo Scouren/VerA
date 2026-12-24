@@ -215,7 +215,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
   if (alone)
     for (const uint32_t *u = cycle.cellUnits.begin(slot), *e = cycle.cellUnits.end(slot); u != e; ++u) touchUnit(*u, obj, elem);
   else
-    for (const uint32_t *u = cycle.units.begin(knot), *e = cycle.units.end(knot); u != e; ++u) touchUnit(*u, kNone32, 0);
+    for (size_t i = cycle.units.start[knot], e = cycle.units.start[knot + 1]; i < e; ++i) touchUnit(cycle.units.list[i], kNone32, 0);   // (which may tie more knots: the list moves)
   curFrames = savedFrames, curScope = savedScope;
   if (!outer) return;
   for (CycleRun::Before& b : cycle.before) std::swap(vals[b.slot], b.value);
@@ -375,8 +375,8 @@ uint32_t Kernel::makeRecipe(uint32_t obj, uint32_t elem) {
     const Rows<uint32_t>& from = alone ? cycle.cellUnits : cycle.units;
     const uint32_t row = alone ? slot : knot;
     auto cell = [&](uint32_t obj2, uint32_t at2) { self(self, obj2, at2); };
-    for (const uint32_t *u = from.begin(row), *e = from.end(row); u != e && good; ++u) {
-      const Plan::Unit& un = plan.units[*u];
+    for (size_t i = from.start[row], e = from.start[row + 1]; i < e && good; ++i) {   // (what it reads may tie more knots: the list moves)
+      const Plan::Unit& un = plan.units[from.list[i]];
       if (un.proc) {
         const uint32_t code = processes[un.id].first;
         good = program && code < program->numCodes && program->codes[code];

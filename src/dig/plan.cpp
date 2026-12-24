@@ -755,7 +755,7 @@ struct Planner {
     k.watchers.resize(nObj);
     lowerGates();
     known.assign(k.exprs.size(), -1);
-    // Assignments: every driver of an element they drive is one of them, no bit twice.
+    // Assignments: every driver of a net they drive is one of them (the kernels take an array as a whole), no bit twice.
     p.swept.assign(k.assigns.size(), 0);
     assignReads.resize(k.assigns.size()), assignWrites.resize(k.assigns.size());
     std::vector<uint32_t> ownerOf(k.drivers.size(), kNone32);
@@ -784,8 +784,9 @@ struct Planner {
             b += n, left -= n;
           }
         }
+        if (std::ranges::all_of(elems, [](const auto& e) { return e.second.second; })) continue;
         for (uint32_t d : ds)
-          if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]] && !elems[k.drivers[d].elem].second) p.swept[ownerOf[d]] = 0, again = true;
+          if (ownerOf[d] != kNone32 && p.swept[ownerOf[d]]) p.swept[ownerOf[d]] = 0, again = true;
       }
     }
     for (uint32_t i = 0; i < k.assigns.size(); ++i) {
@@ -1239,7 +1240,20 @@ struct Planner {
       for (auto& [o, e] : sense[i]) {
         bool own = false;
         for (const Bits& w : n.out) own = own || w.obj == o;
-        if (!own) n.in.push_back(Bits{o, kAny, ~uint64_t(0)});
+        if (own) continue;
+        // Of an array the elements it reads, if the text tells: what is made of one may make another.
+        std::set<uint32_t> elems;
+        for (auto& [pc, r] : bodies[i].reads)
+          if (r.obj == o) elems.insert(k.objects[o].count == 1 ? kAny : r.elem);
+        for (const Instr& in : k.codes[k.processes[i].first].ins) {   // (not by the turns of a loop)
+          auto known1 = [&](uint32_t obj, uint32_t at) {
+            if (obj == o && at == kNone32) elems.insert(kAny);
+          };
+          if (in.op == SOp::Assign || in.op == SOp::JumpIfNot) eachRead(k, in.b, known1, [](const Expr&) {});
+          if (in.op == SOp::Case) eachRead(k, in.a, known1, [](const Expr&) {});
+        }
+        if (elems.empty() || elems.contains(kAny)) elems = {kAny};
+        for (uint32_t at : elems) n.in.push_back(Bits{o, at, ~uint64_t(0)});
       }
       for (auto& [pc, r] : bodies[i].reads) {   // elements that others write, of an array that it writes, too
         if (r.elem == kAny || k.objects[r.obj].count == 1) continue;

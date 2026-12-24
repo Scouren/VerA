@@ -21,6 +21,7 @@ the program must take in the order of --run; components enter and leave their ke
 --kind functions: functions, tasks and loops, nets driven in parts (tools/digital_functions.py).
 
 --kind habits: what hand-written RTL has beside clocked logic: system tasks, unused modules, `=` to arrays, `while` (tools/digital_habits.py).
+--kind buses: nets with several drivers that let go of them (`en ? d : 'bz`, bufif1), and latches (tools/digital_buses.py).
 
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
 
@@ -402,7 +403,7 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "instances", "exprs", "clocks", "races"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "exprs", "clocks", "races"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()

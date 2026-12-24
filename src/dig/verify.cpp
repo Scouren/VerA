@@ -318,7 +318,19 @@ struct PlanCheck {
       const auto list = waitsFor(x.id);
       for (auto& [o, edge] : list) {
         need(!edge, "swept process {} waits for an edge", x.id);
-        if (!mine(o)) reader(u, o, kNone32, ~uint64_t(0));
+        if (mine(o)) continue;
+        std::vector<uint32_t> elems;   // of an array those it reads, if every index is a constant
+        auto element = [&](uint32_t r, uint32_t elem) {
+          if (r == o) elems.push_back(k.objects[o].count == 1 ? kNone32 : elem);
+        };
+        for (const Instr& in : body(x.id).ins) {
+          const Args as = argsOf(in.op);
+          if (in.op == SOp::WaitEvent) continue;
+          if (as[0] == Arg::Expr) eachRead(k, in.a, element, [](const Expr&) {});
+          if (as[1] == Arg::Expr) eachRead(k, in.b, element, [](const Expr&) {});
+        }
+        if (elems.empty() || std::find(elems.begin(), elems.end(), kNone32) != elems.end()) elems.assign(1, kNone32);
+        for (uint32_t elem : elems) reader(u, o, elem, ~uint64_t(0));
       }
       auto named = [&](uint32_t o, uint32_t) { need(mine(o) || std::binary_search(list.begin(), list.end(), std::pair<uint32_t, uint8_t>{o, 0}), "swept process {} reads `{}`, and does not wait for it", x.id, name(o)); };
       for (const Instr& in : body(x.id).ins) {

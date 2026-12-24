@@ -225,8 +225,12 @@ class Tool:
             c = int(c * min(50, max(2, self.a.target / max(took, 1e-3))))
             took = self.run(c, True)[1]
         short = max(c // 10, 1)
-        best = {x: min(self.run(x, True)[1] for _ in range(self.a.rounds)) for x in (c, short)}
-        return max(best[c] - best[short], 1e-9) / (c - short) * 1e9, c
+        best = dict.fromkeys((c, short), 1e9)
+        for _ in range(4):   # (a loaded machine: the short run cannot take most of the long one)
+            best = {x: min(best[x], *(self.run(x, True)[1] for _ in range(self.a.rounds))) for x in best}
+            if best[c] > 2 * best[short]:
+                break
+        return max(best[c] - best[short], best[c] / 10) / (c - short) * 1e9, c
 
 
 def race(a, design):
@@ -276,7 +280,7 @@ def race(a, design):
             r.setdefault("differs", []).append((most, mine[0], theirs[0]))
     r["ns"], r["same"] = round(r["ns"], 2), alike
     if others:
-        r["ratio"] = round(min(r["theirs"].values()) / r["ns"], 4)
+        r["ratio"] = round(min(r["theirs"].values()) / max(r["ns"], 0.01), 4)
     return r
 
 

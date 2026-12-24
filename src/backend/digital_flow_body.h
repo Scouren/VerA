@@ -726,21 +726,29 @@ struct FlowBody {
   bool mayLetGo(uint32_t id) {
     const Expr& e = k.exprs[id];
     switch (e.op) {
-      case EOp::Const: {
-        const LogicVec& v = k.consts[e.a];
-        for (uint32_t i = 0; i < v.words(); ++i)
-          if (v.b()[i] & ~v.a()[i]) return true;
-        return false;
-      }
-      case EOp::Repl: case EOp::Resize: return mayLetGo(e.op == EOp::Repl ? e.b : e.a);
       case EOp::Cond: return mayLetGo(e.b) || mayLetGo(e.c);
       case EOp::Read: {
         const uint32_t o = k.rep(e.a);
         if (d.cls[o] != Class::Net) return false;
         return std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return letsGo(v); });
       }
-      default: return false;
+      case EOp::Resize:
+        if (mayLetGo(e.a)) return true;
+        break;
+      case EOp::ReadElem: return false;
+      default: break;
     }
+    return constantZ(id).width() != 0;
+  }
+  // 'bz, {32{1'bz}}: the value of what reads nothing, if some of its bits are z; else none.
+  LogicVec constantZ(uint32_t id) {
+    std::vector<uint32_t> objs;
+    k.collectReads(id, objs);
+    if (!objs.empty() || k.exprs[id].width > 4096 || k.exprs[id].isReal()) return {};
+    LogicVec v = const_cast<Kernel&>(k).evalVec(id);
+    for (uint32_t i = 0; i < v.words(); ++i)
+      if (v.b()[i] & ~v.a()[i]) return v;
+    return {};
   }
   std::map<uint32_t, uint8_t> letting;
   bool letsGo(uint32_t u) {
@@ -765,21 +773,15 @@ struct FlowBody {
       return r;
     }
     if (e.op == EOp::Resolve) return resolve(id);
-    if (e.op != EOp::Read && e.op != EOp::ReadElem) {
-      std::vector<uint32_t> objs;
-      k.collectReads(id, objs);
-      if (objs.empty() && e.width <= 4096) {   // 'bz, {32{1'bz}}
-        const LogicVec v = const_cast<Kernel&>(k).evalVec(id);
+    if (e.op != EOp::Read && e.op != EOp::ReadElem)
+      if (const LogicVec v = constantZ(id); v.width()) {
         std::vector<uint64_t> a(v.words()), z(v.words());
-        bool x1 = false, some = false;
-        for (uint32_t i = 0; i < v.words(); ++i) a[i] = v.a()[i] & ~v.b()[i], z[i] = v.b()[i] & ~v.a()[i], x1 = x1 || (v.a()[i] & v.b()[i]), some = some || z[i];
-        if (some) {
-          V r{literal(a.data(), e.width), nullptr, e.width, x1 ? num(1, 1) : nullptr};
-          r.z = literal(z.data(), e.width);
-          return r;
-        }
+        bool x1 = false;
+        for (uint32_t i = 0; i < v.words(); ++i) a[i] = v.a()[i] & ~v.b()[i], z[i] = v.b()[i] & ~v.a()[i], x1 = x1 || (v.a()[i] & v.b()[i]);
+        V r{literal(a.data(), e.width), nullptr, e.width, x1 ? num(1, 1) : nullptr};
+        r.z = literal(z.data(), e.width);
+        return r;
       }
-    }
     return ex(id);
   }
   // EOp::Resolve, as elab::ExprEval::evalVec has it. The fast version gives up on every bit that is not one of 0, 1 and z.

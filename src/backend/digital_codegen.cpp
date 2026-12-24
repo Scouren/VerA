@@ -374,7 +374,7 @@ struct Gen {
     s = sel(LLVMBuildICmp(B(), LLVMIntEQ, s, x.ci32(0), ""), x.ci32(259341593), s);
     s = LLVMBuildAdd(B(), LLVMBuildMul(B(), s, x.ci32(69069), ""), x.ci32(1), "");
     if (hidden) set(hidden, s);
-    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, *xpBack);
+    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, xpBack);
     auto f = [&](double v) { return LLVMConstReal(x.f64, v); };
     LLVMValueRef bits = LLVMBuildOr(B(), LLVMBuildLShr(B(), s, x.ci32(9), ""), x.ci32(0x3f800000u), "");
     LLVMValueRef c = LLVMBuildFPExt(B(), LLVMBuildBitCast(B(), bits, LLVMFloatTypeInContext(x.c), ""), x.f64, "");
@@ -742,14 +742,14 @@ struct Gen {
     LLVMBuildCondBr(B(), good, go, leave);
     LLVMPositionBuilderAtEnd(B(), go);
   }
-  void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+  void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>* back) {   // back: null where e.write does it
     Express& e = *xp;
     if (e.write) return e.write(o, v, vw);
     const Express::Var& var = e.vars.at(o);
     const uint32_t w = img.objects[o].width;
     if (vw > w) v = Val{And(v.a, c64(maskOf(w))), And(v.b, c64(maskOf(w)))};
     const dig::Plan::Sense *s = img.plan.senses.begin(o), *end = img.plan.senses.end(o);
-    if (s != end) unless(eq0(And(v.b, c64(1))), pc, back);
+    if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
     if (var.input != kNone32 && img.plan.objFan.begin(o) != img.plan.objFan.end(o)) {
@@ -1684,7 +1684,7 @@ struct Gen {
         }
         if (in.op == dig::SOp::Assign) {
           eachSeed(in.b, [&](uint32_t o) { unless(eq0(get(x.i64, xp->vars.at(o).b)), i, inner); });
-          writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, inner);
+          writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, &inner);
           LLVMBuildBr(B(), target(i + 1));
           continue;
         }

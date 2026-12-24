@@ -597,6 +597,8 @@ struct FlowKernel {
   std::vector<LLVMValueRef> views;               // a function per part of Shape::outs
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards
 };
+// What a cycle of a component with one clock costs after a trial run (Kernel::seen), in instructions, roughly: as such a program, as one lane.
+std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms);
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);   // throws Refuse
 void deleteFunction(LLVMValueRef f);   // one that is not to be used after all
 

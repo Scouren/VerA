@@ -1266,6 +1266,8 @@ struct Kernel : elab::ExprEval {
   virtual void vpiTchkViolation(uint32_t) {}      // a timing violation (cbTchkViolation)
   virtual void vpiStartOfSimulation() {}
   virtual void vpiEndOfSimulation() {}
+
+  const struct TrialRun* seen = nullptr;              // the compiler's: what a trial run has shown (trial.h)
 };
 
 using elab::kSysTable;

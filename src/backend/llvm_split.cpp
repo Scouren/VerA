@@ -224,7 +224,7 @@ static constexpr size_t kSetupLimit = 3000, kSetupChunk = 1000;
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk) {
   std::vector<LLVMValueRef> big;
   for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f))
-    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > (marked(f, kSetupFunction) ? kSetupLimit : limit)) big.push_back(f);
+    if (LLVMGetFirstBasicBlock(f) && !wholeFunction(f) && instructionCount(f) > (marked(f, kSetupFunction) ? kSetupLimit : marked(f, kCycleFunction) ? std::max(limit, kCycleLimit) : limit)) big.push_back(f);
   size_t parts = 0;
   for (LLVMValueRef f : big) {
     Splitter s(x, td);
@@ -233,7 +233,7 @@ size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t c
     const char* n = LLVMGetValueName2(f, &len);
     s.name = std::string(n ? n : "", len);
     size_t before = instructionCount(f);
-    s.run(marked(f, kSetupFunction) ? kSetupChunk : chunk);
+    s.run(marked(f, kSetupFunction) ? kSetupChunk : marked(f, kCycleFunction) ? std::max(chunk, kCycleChunk) : chunk);
     parts += s.parts;
     if (std::getenv("VAMSC_SPLIT_DEBUG"))
       std::fprintf(stderr, "vamsc split: %s: %zu instructions -> %u parts, %zu left, frame %llu bytes\n", s.name.c_str(), before, s.parts, instructionCount(f),

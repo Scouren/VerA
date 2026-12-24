@@ -68,6 +68,34 @@ design's own wake are numbered last; from the 32nd on they share the last bit, a
 
 `latch:16` 10,583 -> 300 ns, `latch:64` 34,900 -> 1,511 ns.
 
+## Which form: a trial run, and prices
+
+The forms are lanes (equal components side by side, every statement carried out), a program in parts (each runs when something it
+reads has changed) and a program in one piece. Sizes do not tell which is the cheapest: `fir:64:4` and `idle:64` are equally large; in
+the one everything moves in every cycle, in the other a seventh. So `--emit=exe` runs the design for a moment before
+it makes the code (`src/run/digital_trial.cpp`): 1,024 time steps or 1.5 million statements and changes, whatever comes first. It
+notes in which steps each object changed, how often each statement ran, and how often a predictor with a table missed
+a branch. The budget counts work, not time: the same source gives the same code. Nothing is printed, no file is opened except
+the regular one that a `$readmem` names with a constant, `$finish` ends it, and what it finds changes the form of the code alone.
+`VAMSC_DIG_TRIAL=0` leaves it out; then, and for libraries, the old size limits hold.
+
+* A part stays by itself if `share * (cost + 50) + 2 + min(share, 1 - share) * 80 < cost`, in instructions, where
+  `share` is the share of the cycles in which something it reads changes. The others of its clock become one part (`Flow::joinBusy`).
+  If all that saves less than 200, the component is one piece.
+* One lane against a program: 1.5 times the text against what the statements that ran cost, plus 80 for each missed branch.
+* Several lanes against as many programs: the instructions of the lanes' trial code (`Emitter::price`; a vector counts by its
+  registers, a gather six per element), once and a half if they have to look first whether they may stop.
+
+`VAMSC_DIG_STATS=1` prints the prices, 4 those of the parts.
+
+The second cause weighed more: a kernel of more than 8,000 instructions was cut into functions of 128 (`llvm_split.cpp`, made for the
+straight code of analog models), and every value that crossed a cut went through memory: 7,862 instructions a cycle for
+`ooo:16`, 2,875 as lanes. A kernel is many short blocks, and LLVM's time hardly grows with it: the fast versions are cut from
+150,000 on. The slow ones, cut as before, take most of the compile time: `wallace:40` 51 s whole, 10 s cut.
+
+ns per cycle, before -> after: `fir:64:4` 954 -> 157, `wallace:16` 982 -> 181, `ooo:16` 602 -> 129, `ooo:64` 2,581 -> 247,
+`xr:16` 179 -> 81, `xr:128` 2,024 -> 959, `busy:512` 1,152 -> 437, `rv32:2` 329 -> 115, `rv32:4` 420 -> 202.
+
 ## Net arrays and knots
 
 * An array of nets is swept as a whole or not at all: the kernels class variables, not elements.
@@ -79,10 +107,11 @@ design's own wake are numbered last; from the 32nd on they share the last bit, a
 ## Tests
 
 `tools/digital_fuzz.py --kind habits` (system tasks, unused modules, `=` to arrays, open loops) and `--kind buses` (nets
-that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_in_kernel,own_arrays,case_tables,net_arrays}.v`.
+that several drivers let go of, latches); `tests/run/digital_{never_runs,prints_in_kernel,own_arrays,case_tables,net_arrays}.v`;
+`unittests/test_digital_trial.cpp`.
 
 ## What is still on the event queue
 
 * Tri-state nets with strengths, delays, pulls or switches; latches that are arrays, or that a thread writes.
 * `**`, `<= #1`, logic that prints, a register that leads to a variable somebody waits for when it is assigned several times a cycle.
-* The form (lanes, one piece, parts) is chosen by size: wrong for `rv32:2`, `rv32:4`, `wallace`, `fir:64:4`.
+* A library is made without a trial run: its form is chosen by size.

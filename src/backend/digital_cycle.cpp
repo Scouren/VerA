@@ -18,6 +18,7 @@
 // does, and a cycle that would write an unknown bit stops before it writes anything.
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -1636,6 +1637,7 @@ struct Emitter {
     making = fn;
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    x.attr(fn, kCycleFunction, "");
     unknownWords = unknownPlanes;
     LLVMValueRef tiles = LLVMGetParam(fn, 0), uni = LLVMGetParam(fn, 1);
     LLVMPositionBuilderAtEnd(B(), LLVMAppendBasicBlockInContext(x.c, fn, "entry"));
@@ -1691,6 +1693,7 @@ struct Emitter {
     making = fn;
     LLVMSetLinkage(fn, LLVMInternalLinkage);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    x.attr(fn, kCycleFunction, "");
     unknownWords = unknownPlanes;
     std::swap(constants, viewConstants);
     struct Back {
@@ -1912,6 +1915,28 @@ struct Emitter {
     setLanes(n == 1 ? 1 : w, elem);
     layout();
   }
+  // What a cycle of all lanes costs, in instructions of the processor, roughly: every instruction is executed.
+  double price() {
+    const double bits = std::max(1u, x.target.vectorWidth) * 64;
+    double sum = 0;
+    auto one = [&](LLVMValueRef i) {
+      const LLVMOpcode op = LLVMGetInstructionOpcode(i);
+      LLVMTypeRef t = op == LLVMStore ? LLVMTypeOf(LLVMGetOperand(i, 0)) : LLVMTypeOf(i);
+      if (op == LLVMCall && LLVMGetNumArgOperands(i) > 1 && LLVMGetTypeKind(t) == LLVMVoidTypeKind) t = LLVMTypeOf(LLVMGetOperand(i, 0));   // a scatter
+      if (LLVMGetTypeKind(t) != LLVMVectorTypeKind) return void(sum += 1);
+      const unsigned many = LLVMGetVectorSize(t);
+      LLVMTypeRef e = LLVMGetElementType(t);
+      const unsigned size = LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 64;
+      const bool apart = op == LLVMCall && std::string_view(LLVMGetValueName(LLVMGetCalledValue(i))).find("ter.") != std::string_view::npos;   // llvm.masked.gather, .scatter: each element by itself
+      sum += apart ? 6.0 * many : std::max(1.0, many * size / bits);
+    };
+    for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(function("vd_measure", Run, false, kNone32)); b; b = LLVMGetNextBasicBlock(b))
+      for (LLVMValueRef i = LLVMGetFirstInstruction(b); i; i = LLVMGetNextInstruction(i)) one(i);
+    LLVMDeleteFunction(making);
+    sum *= (n + W - 1) / W * (mayStop ? 1.5 : 1);   // (looked at first whether it may run)
+    mayStop = false;
+    return sum;
+  }
 };
 
 // The nets that somebody other than the kernels reads (Kernel::touch), as far as one lane has all
@@ -2043,7 +2068,9 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   }
 }
 
-constexpr size_t kCompact = 900;   // expressions of a component that is not worth a program of its own (`dig-soc` has 726, `rv32` 1001)
+constexpr size_t kCompact = 900;   // expressions of a component that is not worth a program of its own, where no trial run tells (Kernel::seen)
+
+constexpr double kFlowCall = 60;   // to come to a component and to leave it
 
 LLVMValueRef u32Table(Unit& x, const std::vector<uint32_t>& v, const char* name) {
   if (v.empty()) return LLVMConstNull(x.ptr);
@@ -2291,7 +2318,14 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       if (tell && lanes.size() == 1) std::fprintf(stderr, "vamsc digital: a component of %zu expressions\n", lanes[0]->exprN.size());
       // A small one fits in the processor's registers: the lanes' code, with one lane, keeps them there.
       // (Not with system tasks: for the lanes every one is a cycle by events.)
-      const bool compact = lanes.size() == 1 && !ownClocks && !onlyFlow && lanes[0]->exprN.size() < kCompact && !lanes[0]->says();
+      bool compact = lanes.size() == 1 && !ownClocks && !onlyFlow && !lanes[0]->says();
+      if (compact && k.seen) {
+        const auto [program, chosen] = flowCosts(x, d, *lanes[0], uniforms);
+        compact = chosen < program;
+        if (tell) std::fprintf(stderr, "vamsc digital: a cycle costs about %.0f, %.0f as a lane\n", program, chosen);
+      } else {
+        compact = compact && lanes[0]->exprN.size() < kCompact;
+      }
       if (mayFlow && lanes.size() == 1 && !compact && asFlow(lanes[0], ownClocks)) continue;
       if (again && ownClocks) continue;
       kinds.push_back(lanes);
@@ -2299,6 +2333,27 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       flows.emplace_back();
       try {
         emitters.back()->measure();
+        if (k.seen && mayFlow && !ownClocks) {
+          const double together = emitters.back()->price();
+          double apart = 0;
+          try {
+            for (Shape* s : lanes) apart += kFlowCall + flowCosts(x, d, *s, uniforms).first;
+          } catch (const Refuse&) {
+            apart = HUGE_VAL;
+          }
+          if (tell) std::fprintf(stderr, "vamsc digital: %zu lanes cost about %.0f, %.0f as programs\n", lanes.size(), together, apart);
+          if (apart < together) {
+            kinds.pop_back(), emitters.pop_back(), flows.pop_back();
+            if (asFlow(lanes[0], false)) {   // (what one of them can be they all can: they are alike)
+              for (size_t i = 1; i < lanes.size() && !again; ++i) asFlow(lanes[i], true);
+              continue;
+            }
+            kinds.push_back(lanes);
+            emitters.push_back(std::make_unique<Emitter>(x, d, kinds.back(), uniforms));
+            flows.emplace_back();
+            emitters.back()->measure();
+          }
+        }
       } catch (const Refuse& r) {
         if (LLVMValueRef f = emitters.back()->making) LLVMDeleteFunction(f);
         kinds.pop_back(), emitters.pop_back(), flows.pop_back();

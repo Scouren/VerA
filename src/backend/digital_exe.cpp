@@ -8,8 +8,10 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <functional>
 
 #include "../run/digital_sim.h"
+#include "../run/digital_trial.h"
 #include "digital_gen.h"
 #include "vams/backend/codegen.h"
 #include "vams/diag/render.h"
@@ -151,10 +153,15 @@ std::string imageOf(Sim& sim, const dig::ProgramInfo& info) {
 
 // One object file: a program, a library's model (`model`), or the vd_program `programName`.
 bool compileInto(Sim& sim, const dig::ProgramInfo& info, const CodegenOptions& codegen, const TargetInfo& target, IrDump dump, const char* programName, const be::DigitalModelSpec* model,
-                 std::vector<std::string>& objects, std::string& ir, std::string& err) {
+                 std::vector<std::string>& objects, std::string& ir, std::string& err, const std::function<std::unique_ptr<dig::TrialRun>()>& look = nullptr) {
   const std::string bytes = imageOf(sim, info);
+  std::unique_ptr<dig::TrialRun> seen;
+  const char* trial = std::getenv("VAMSC_DIG_TRIAL");   // 0: none, for tests
+  if (look && !sim.plan.groups.empty() && !(trial && trial[0] == '0')) seen = look();
+  sim.seen = seen.get();
   ObjectCode obj = be::compileDigitalProgram(sim, bytes, codegen, target, dump, programName, model);
   ir += obj.ir;
+  sim.seen = nullptr;
   std::string error = compileDeferred(obj, codegen, objects);
   if (!error.empty()) err += "vamsc: " + error + "\n";
   return error.empty();
@@ -244,7 +251,8 @@ int buildDigitalExecutable(const Options& options, std::string& out, std::string
   codegen.emit = EmitKind::Executable;
   IrDump dump = options.dump == "llvm" ? IrDump::Emitted : options.dump == "llvm-opt" ? IrDump::Optimized : IrDump::None;
   std::vector<std::string> objects;
-  if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err)) return 70;
+  auto look = [&] { return dig::tryDesign(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, eo); };
+  if (!compileInto(sim, info, codegen, target, dump, nullptr, nullptr, objects, out, err, look)) return 70;
   if (int status = linkProgram(objects, options, codegen, target, err)) return status;
   // The compiler's own warnings are the program's to print (after its transcript, as
   // `vamsc --run` prints them); nothing more is printed here.

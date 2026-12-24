@@ -28,6 +28,7 @@
 #include <cmath>
 
 #include "digital_flow_body.h"
+#include "vams/dig/trial.h"
 
 namespace vams::be::cyc {
 namespace {
@@ -112,6 +113,92 @@ struct Flow : FlowBody {
     return un.proc ? cost(d.codeOf(un.id)) : cost(k.assigns[un.id].expr);
   }
 
+  // ---- what a trial run has shown (vams/dig/trial.h) ----
+  static std::array<uint32_t, 3> keyOf(const Instr& in) { return {in.scope, in.node, static_cast<uint32_t>(in.op)}; }
+  struct Weight {
+    double cost = 0, missed = 0;   // of one run: instructions, branches that go another way than expected
+    double often = 0;              // how often it comes to the most frequent statement that not every run comes to
+  };
+  // Of a process: `each` gets its statements with their share of the runs.
+  template <class Fn>
+  Weight weigh(const Code& code, Fn&& each) const {
+    std::map<std::array<uint32_t, 3>, uint32_t> copies;
+    for (const Instr& in : code.ins) ++copies[keyOf(in)];
+    auto times = [&](const Instr& in) {
+      auto it = k.seen->statements.find(keyOf(in));
+      return it == k.seen->statements.end() ? dig::TrialRun::Statement() : it->second;
+    };
+    double runs = 1;   // (what waits at its head is not run where a plan wakes the process)
+    for (uint32_t pc = 0; pc < 2 && pc < code.ins.size(); ++pc) runs = std::max(runs, double(times(code.ins[pc]).times) / copies[keyOf(code.ins[pc])]);
+    Weight w;
+    for (const Instr& in : code.ins) {
+      const dig::TrialRun::Statement t = times(in);
+      const double share = std::min(1.0, double(t.times) / copies[keyOf(in)] / runs);
+      uint32_t own = 0;
+      if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot) own = cost(in.b) + 1;
+      if (in.op == SOp::Case) own = cost(in.a) + 2;
+      w.cost += share * own, w.missed += double(t.missed) / copies[keyOf(in)] / runs;
+      if (own && share < 0.97) w.often = std::max(w.often, share);
+      if (own) each(in, share);
+    }
+    return w;
+  }
+  struct Load {
+    double cost = 0, missed = 0;   // of a run
+    double share = 1;              // of the cycles in which it has to run
+  };
+  Load loadOf(const Part& p) {
+    Load l;
+    std::vector<uint64_t> first(k.seen->words), all(k.seen->words), edges(k.seen->words);
+    std::set<uint32_t> units, objs[2];
+    std::vector<uint32_t> todo;
+    double often = 0;
+    auto from = [&](uint32_t expr, uint32_t which) {
+      eachRead(k, expr, [&](uint32_t o, uint32_t) { objs[which].insert(k.rep(o)); }, [](const Expr&) {});
+    };
+    for (uint32_t pi : p.procs) {
+      const Code& code = d.codeOf(pi);
+      const Weight w = weigh(code, [&](const Instr& in, double share) {
+        from(in.op == SOp::Case ? in.a : in.b, share < 0.97);
+      });
+      l.cost += w.cost, l.missed += w.missed, often = std::max(often, w.often);
+    }
+    std::set<uint32_t> done;
+    for (uint32_t which = 0; which < 2; ++which)
+      for (uint32_t o : objs[which]) {
+        k.seen->add(all, o);
+        if (!which) k.seen->add(first, o);
+        todo.push_back(o);
+      }
+    while (!todo.empty()) {   // the logic below
+      const uint32_t o = todo.back();
+      todo.pop_back();
+      if (!done.insert(o).second || d.cls[o] != Class::Net) continue;
+      for (uint32_t u : d.drivers[o]) {
+        if (units.insert(u).second) {
+          const Plan::Unit& un = k.plan.units[u];
+          if (un.proc) {
+            const Weight w = weigh(d.codeOf(un.id), [](const Instr&, double) {});
+            l.cost += w.cost, l.missed += w.missed;
+          } else {
+            l.cost += unitCost(u);
+          }
+        }
+        d.eachInput(u, [&](uint32_t r) { todo.push_back(k.rep(r)); });
+      }
+    }
+    for (uint32_t o = 0; o < k.objects.size(); ++o)
+      for (const Plan::Sense* s = k.plan.senses.begin(o); s != k.plan.senses.end(o); ++s)
+        if (s->target == p.group) {
+          const std::vector<uint64_t> e = k.seen->edges(o, s->edge);
+          for (uint32_t i = 0; i < edges.size(); ++i) edges[i] |= e[i];
+        }
+    const auto [n, with] = k.seen->share(edges, all);
+    const auto [n1, with1] = k.seen->share(edges, first);
+    if (n >= 8) l.share = std::min(double(with) / n, double(with1) / n + often);
+    return l;
+  }
+
   // ---- clocks of the design's own ----
   uint32_t bitOf(uint32_t group) const { return k.plan.bitOf(group); }   // in `fired`
   bool beyond(uint32_t group) const { return k.plan.wide() && group >= 31; }
@@ -194,6 +281,64 @@ struct Flow : FlowBody {
   }
 
   // ---- parts ----
+  // A part of its own is worth its price if it rests in enough of the cycles: what is marked and asked when it runs
+  // costs about as much as kPart instructions, a branch taken the wrong way kMissed. The others are one; and all are,
+  // if what they save does not pay for the turns of a component in parts (kSplit).
+  static constexpr double kPart = 50, kMissed = 80, kChosen = 1.5, kSplit = 200;
+  void joinBusy(std::vector<Part>& ps, bool must) {
+    std::map<uint32_t, uint32_t> into;   // group -> its busy part
+    std::vector<Load> loads;
+    double saved = 0;
+    for (const Part& p : ps) {
+      loads.push_back(loadOf(p));
+      const Load& l = loads.back();
+      saved += std::max(0.0, l.cost - l.share * (l.cost + kPart) - 2 - std::min(l.share, 1 - l.share) * kMissed);
+    }
+    const bool one = !must && saved < kSplit;
+    std::vector<Part> left;
+    const char* tell = std::getenv("VAMSC_DIG_STATS");
+    for (size_t i = 0; i < ps.size(); ++i) {
+      Part& p = ps[i];
+      const Load& l = loads[i];
+      const double apart = one ? HUGE_VAL : l.share * (l.cost + kPart) + 2 + std::min(l.share, 1 - l.share) * kMissed;
+      if (tell && tell[0] == '4') std::fprintf(stderr, "  part of %u (%zu processes): cost %.0f, missed %.2f, runs in %.2f%s\n", p.cost, p.procs.size(), l.cost, l.missed, l.share, l.cost <= apart ? ": busy" : "");
+      if (l.cost > apart) {
+        left.push_back(std::move(p));
+        continue;
+      }
+      auto [it, isNew] = into.try_emplace(p.group, static_cast<uint32_t>(left.size()));
+      if (isNew) {
+        left.push_back(std::move(p));
+        continue;
+      }
+      Part& q = left[it->second];
+      q.procs.insert(q.procs.end(), p.procs.begin(), p.procs.end());
+      q.cost += p.cost;
+    }
+    ps = std::move(left);
+  }
+  // What a cycle costs: this program, and the same with every statement carried out and the values chosen afterwards
+  // (the lanes' code with one lane: no branch to miss, but all of the text each time).
+  std::pair<double, double> costs() {
+    uint32_t text = 0;
+    forgetNeeds();
+    Part whole;
+    whole.group = c.procs[0].second;
+    for (auto& [pi, g] : c.procs) text += cost(d.codeOf(pi)), needProcess(pi), whole.procs.push_back(pi);
+    for (uint32_t u : inputsFirst) text += unitCost(u);
+    const Load one = loadOf(whole);
+    double best = one.cost + kMissed * one.missed, apart = 0;
+    cut();
+    if (split) {
+      for (const Part& p : parts)
+        if (!p.procs.empty()) {
+          const Load l = loadOf(p);
+          apart += 2 + l.share * (l.cost + kPart + kMissed * l.missed) + std::min(l.share, 1 - l.share) * kMissed;
+        }
+      best = std::min(best, apart);
+    }
+    return {best, kChosen * text};
+  }
   void cut() {
     uint32_t all = 0;
     forgetNeeds();
@@ -203,7 +348,8 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst) holds = holds || d.holds(u);
     findViewed();
     holds = holds || !viewed.empty();
-    split = std::popcount(c.groups) > 1 || all > kWhole || test == '4' || holds || d.settles || k.plan.wide();
+    const bool must = std::popcount(c.groups) > 1 || test == '4' || holds || d.settles || k.plan.wide();
+    split = must || (test != '5' && (k.seen || all > kWhole));   // (after a trial run: joinBusy has the last word)
     if (!split) {
       parts.resize(1);
       parts[0].group = static_cast<uint32_t>(std::countr_zero(c.groups));
@@ -246,7 +392,13 @@ struct Flow : FlowBody {
       p.procs.push_back(pi);
       p.cost += cost(d.codeOf(pi));
     }
+    if (k.seen && test != '4' && test != '5') joinBusy(ps, must);
+    if (ps.size() == 1 && !must) split = false;
     std::stable_sort(ps.begin(), ps.end(), [](const Part& p, const Part& q) { return p.group < q.group; });
+    if (!split) {
+      parts = std::move(ps);
+      return;
+    }
     for (Part& p : ps) {   // small neighbours together: a mark and a call each cost something too
       if (!parts.empty() && parts.back().group == p.group && parts.back().cost + p.cost < 30) {
         parts.back().procs.insert(parts.back().procs.end(), p.procs.begin(), p.procs.end());
@@ -1949,6 +2101,8 @@ void deleteFunction(LLVMValueRef f) {
   LLVMReplaceAllUsesWith(f, LLVMConstNull(LLVMTypeOf(f)));   // (a table of functions may name it: nobody uses that one either)
   LLVMDeleteFunction(f);
 }
+
+std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms) { return Flow(x, d, c, uniforms).costs(); }
 
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name) {
   Flow f(x, d, c, uniforms);

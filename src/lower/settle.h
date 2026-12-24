@@ -10,7 +10,8 @@
 //     in the body reads it;
 //   * the body computes and assigns, no more: no contribution, task, event, operator with a history, random number;
 //   * what the turns read from each other are numbers, no array elements;
-//   * the comparison is little beside the body (kWorth).
+//   * a turn has a way through that assigns none of those (`if (!converged)` around the update): a loop that always
+//     moves on is not made to look back; and the comparison is little beside the body (kWorth).
 #pragma once
 #include <functional>
 
@@ -38,6 +39,7 @@ class SettlingLoop {
     const bool up = op == HOp::CmpLt || op == HOp::CmpLe;
     past = op == HOp::CmpLe ? 1.0 : op == HOp::CmpGe ? -1.0 : 0.0;
     if (h_.stmts.at<HModule::SKind>(body.v) != HStmtKind::Block) return false;
+    body_ = body;
     VarSet assigned(arena_, h_.vars.size());
     reads(bound, assigned);
     if (counterReads_ != 0) return false;
@@ -60,24 +62,40 @@ class SettlingLoop {
   template <class Carried, class Each>
   bool compare(Carried&& carried, Each&& each) const {
     uint32_t count = 0;
+    VarSet kept(arena_, h_.vars.size());
     for (uint32_t v = 0; v < h_.vars.size(); ++v) {
       if (!exposed_.has(v) || !written_.has(v) || !carried(v)) continue;
       if (h_.vars[v].isArray || h_.vars[v].type == Type::String) return false;
       ++count;
+      kept.insert(v);
     }
-    if (size_ < kWorth * count) return false;
+    if (size_ < kWorth * count || !still(body_, kept)) return false;
     for (uint32_t v = 0; v < h_.vars.size(); ++v)
       if (exposed_.has(v) && written_.has(v) && carried(v)) each(v);
     return true;
   }
 
  private:
-  static constexpr uint32_t kWorth = 16, kCall = 8;   // operations of the body per variable compared; of a math function
+  static constexpr uint32_t kWorth = 32, kCall = 8;   // operations of the body per variable compared; of a math function
 
   VarSet copy(VarSet from) {
     VarSet s(arena_, h_.vars.size());
     std::copy_n(from.words, words_, s.words);
     return s;
+  }
+  // Whether some way through `s` assigns nothing of `kept`.
+  bool still(HStmtId s, VarSet kept) const {
+    const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
+    switch (h_.stmts.at<HModule::SKind>(s.v)) {
+      case HStmtKind::Block:
+        for (uint32_t i = 0; i < h_.extra[a]; ++i)
+          if (!still(HStmtId(h_.extra[a + 1 + i]), kept)) return false;
+        return true;
+      case HStmtKind::Assign:
+      case HStmtKind::AssignIndex: return a == counter || !kept.has(a);
+      case HStmtKind::If: return c == kNone32 || still(HStmtId(b), kept) || still(HStmtId(c), kept);
+      default: return true;   // a loop may have no turn
+    }
   }
   // `counter + 1` (up) or `counter - 1`
   bool steps(HExprId e, bool up) const {
@@ -160,6 +178,7 @@ class SettlingLoop {
   const HModule& h_;
   Constant constant_;
   size_t words_;
+  HStmtId body_;
   VarSet exposed_, written_;   // read before the turn assigned it; assigned by a turn
   uint32_t size_ = 0, counterReads_ = 0;
   bool plain_ = true;

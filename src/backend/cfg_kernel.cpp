@@ -4047,10 +4047,12 @@ class CfgFn {
     auto also = [&](LLVMValueRef equal) { all = LLVMBuildAnd(b, all, equal, ""); };
     const Set &da = D.dep[in.a], &db = D.dep[in.b];
     if (W_) {
-      LLVMTypeRef whole = LLVMIntTypeInContext(x.c, 64 * W_);   // one comparison of all the lanes
+      LLVMTypeRef longs = LLVMVectorType(x.i64, W_), mask = LLVMIntTypeInContext(x.c, W_);
       for (uint32_t g = 0; g < groups_; ++g) {
         LLVMValueRef s = vectorOf(in.a, g), t = vectorOf(in.b, g);
-        if (s || t) also(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, orZeros(s), whole, ""), LLVMBuildBitCast(b, orZeros(t), whole, ""), ""));
+        if (!s && !t) continue;
+        LLVMValueRef changed = LLVMBuildICmp(b, LLVMIntNE, LLVMBuildBitCast(b, orZeros(s), longs, ""), LLVMBuildBitCast(b, orZeros(t), longs, ""), "");
+        also(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, changed, mask, ""), LLVMConstNull(mask), ""));
       }
     } else {
       Set columns = da;

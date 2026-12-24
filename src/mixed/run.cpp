@@ -17,6 +17,7 @@
 #include "vams/run/amir_device.h"
 #include "vams/run/runner.h"
 #include "vams/sim/mixed.h"
+#include "vams/sim/transcript.h"
 #include "../vpi/analog_host.h"
 
 namespace vams::mixed {
@@ -377,7 +378,13 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
   // With an application the standard output is the application's: the analog transcript
   // goes to the standard error (as in an analog run).
   std::string transcript;
-  int status = runMixed(device, cells, links, *tb, mo, withVpi ? transcript : out, err);
+  int status;
+  if (withVpi) {
+    const sim::SideTranscript goesOut(transcript, out, err);
+    status = runMixed(device, cells, links, *tb, mo, transcript, err);
+  } else {
+    status = runMixed(device, cells, links, *tb, mo, out, err);
+  }
   vpiHost.reset();
   err += transcript;
   flushDiags();

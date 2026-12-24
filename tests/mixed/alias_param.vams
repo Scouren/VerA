@@ -1,0 +1,23 @@
+//@ args: --run
+// `//! param` by an alias (LRM 3.4.7) sets the parameter in a mixed design as in an analog one.
+//! analysis tran
+//! time 0, 10n, 20n
+//! param rr = 3000
+//! bias V(in) = 1
+//! solve
+//! print none
+`timescale 1ns/1ns
+`include "disciplines.vams"
+module alias_param(in);
+  inout in;
+  electrical in, m;
+  parameter real r = 1000;
+  aliasparam rr = r;
+  reg q;
+  initial begin q = 0; #15 q = 1; end
+  analog begin
+    I(in, m) <+ V(in, m) / 1k;
+    I(m) <+ V(m) / r;
+    $strobe("%g q=%0d r=%g V(m)=%g", $abstime, q, r, V(m));
+  end
+endmodule

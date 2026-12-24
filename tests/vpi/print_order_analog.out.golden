@@ -1,0 +1,7 @@
+vpi_printf
+vpi_printf
+vpi_printf
+--- stderr ---
+at 0
+at 1e-09
+at 2e-09

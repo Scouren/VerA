@@ -1,0 +1,13 @@
+//@ check: vpi
+//@ run: print_order_analog.c
+// Beside an application the transcript of an analog run goes to the standard error, the
+// application's lines to the standard output; their order: unittests/test_transcript.cpp.
+//! analysis tran
+//! time 0, 1n, 2n
+//! print none
+module print_order_analog;
+  analog begin
+    $say;
+    $strobe("at %g", $abstime);
+  end
+endmodule

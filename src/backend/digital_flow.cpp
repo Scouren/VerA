@@ -275,35 +275,6 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst)
       if (d.holds(u) || d.sticks(u) || clocking.count(u)) viewed.push_back(u);
   }
-  // Whether unit u is a driver that lets go of its net at times (`en ? d : 'bz`), itself or by a port.
-  std::map<uint32_t, uint8_t> letting;
-  bool letsGo(uint32_t u) {
-    auto [it, isNew] = letting.try_emplace(u, 0);
-    if (!isNew) return it->second;
-    const Plan::Unit& un = k.plan.units[u];
-    auto from = [&](uint32_t id, auto&& self) -> bool {
-      const Expr& e = k.exprs[id];
-      switch (e.op) {
-        case EOp::Const: {
-          const LogicVec& v = k.consts[e.a];
-          for (uint32_t i = 0; i < v.words(); ++i)
-            if (v.b()[i] & ~v.a()[i]) return true;
-          return false;
-        }
-        case EOp::Repl: case EOp::Resize: return self(e.op == EOp::Repl ? e.b : e.a, self);
-        case EOp::Cond: return self(e.b, self) || self(e.c, self);
-        case EOp::Read: {
-          const uint32_t o = k.rep(e.a);
-          if (d.cls[o] != Class::Net) return false;
-          return std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return letsGo(v); });
-        }
-        default: return false;
-      }
-    };
-    const bool is = !un.proc && from(k.assigns[un.id].expr, from);
-    letting[u] = is;
-    return is;
-  }
   // Logic that several parts read: evaluated once, if doing it for each of them costs more than once and a place in the state
   // (its value compared with what it was, stored, and those who read it marked).
   void findShared() {

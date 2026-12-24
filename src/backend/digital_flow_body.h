@@ -21,8 +21,8 @@ struct V {
   LLVMValueRef a = nullptr, b = nullptr;   // b null: every bit known
   uint32_t w = 1;
   LLVMValueRef u = nullptr;                // fast version, in place of b: whether some bit is unknown
-  LLVMValueRef z = nullptr;                // fast version: the bits that are z, known to be so (`exZ`; elsewhere they count as unknown); `a` is 0 there
   LLVMValueRef mem = nullptr;              // a wide one: where it lies in memory too, for as long as the function runs (eight bytes more can be read)
+  LLVMValueRef z = nullptr;                // fast version: the bits that are z, known to be so (`exZ`; elsewhere they count as unknown); `a` is 0 there
 };
 inline uint32_t wordsOf(uint32_t w) { return (w + 63) / 64; }
 inline uint32_t cellBytes(uint32_t w) { return w <= 8 ? 1 : w <= 16 ? 2 : w <= 32 ? 4 : 8 * wordsOf(w); }   // in memory
@@ -748,12 +748,41 @@ struct FlowBody {
     V r{piece(v.a), piece(v.b), w, v.u};
     return full(good) ? r : select(good, r, unknown(w));
   }
+  // Whether a value can be z by intention: `en ? d : 'bz`, itself or by a port; and whether a unit drives its net with one.
+  bool mayLetGo(uint32_t id) {
+    const Expr& e = k.exprs[id];
+    switch (e.op) {
+      case EOp::Const: {
+        const LogicVec& v = k.consts[e.a];
+        for (uint32_t i = 0; i < v.words(); ++i)
+          if (v.b()[i] & ~v.a()[i]) return true;
+        return false;
+      }
+      case EOp::Repl: case EOp::Resize: return mayLetGo(e.op == EOp::Repl ? e.b : e.a);
+      case EOp::Cond: return mayLetGo(e.b) || mayLetGo(e.c);
+      case EOp::Read: {
+        const uint32_t o = k.rep(e.a);
+        if (d.cls[o] != Class::Net) return false;
+        return std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return letsGo(v); });
+      }
+      default: return false;
+    }
+  }
+  std::map<uint32_t, uint8_t> letting;
+  bool letsGo(uint32_t u) {
+    auto [it, isNew] = letting.try_emplace(u, 0);
+    if (!isNew) return it->second;
+    const Plan::Unit& un = k.plan.units[u];
+    const bool is = !un.proc && mayLetGo(k.assigns[un.id].expr);
+    letting[u] = is;
+    return is;
+  }
   // As `ex`, but the fast version tells z apart: for the drivers of a bus, and what they make together.
   V exZ(uint32_t id) {
     const Expr& e = k.exprs[id];
     if (slow) return ex(id);
     if (e.op == EOp::Read && d.cls[k.rep(e.a)] == Class::Net && varOf(Ref{k.rep(e.a), 0}) < 0) return netBitsZ(k.rep(e.a), 0, 0, e.width);
-    if (e.op == EOp::Cond) {
+    if (e.op == EOp::Cond && mayLetGo(id)) {
       const V cv = ex(e.a);
       const V t = exZ(e.b), f = exZ(e.c);
       LLVMValueRef c1 = nonzero(cv.a);

@@ -831,8 +831,6 @@ ParamInfo paramInfo_(const HModule* h, uint32_t i) {
   return p;
 }
 struct AnalogPart {
-  const KernelPlan* k = nullptr;
-  const Layout* L = nullptr;
   LLVMValueRef setup = nullptr, nodes = nullptr, nodesResist = nullptr, nodesBatch = nullptr;
   const HModule* hir = nullptr;
   const AmirModule* source = nullptr;   // the module as lowered: names, counts, defaults
@@ -847,7 +845,7 @@ struct AnalogPart {
   const std::vector<double>* nodeset = nullptr;
   const ModelInput* input = nullptr;            // the published tables (ABI 13)
   LLVMValueRef paramSetup = nullptr;            // <m>_param_setup, or null
-  uint32_t cache = 0;                           // without k: what setup computes, for control-flow kernels
+  uint32_t cache = 0;                           // doubles of what setup computes
   LLVMValueRef setupEnv = nullptr;              // setup with a vams_env, or null
 };
 LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, vams_dev_layout* devOut,
@@ -1075,7 +1073,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   }
   vams_dev_counts counts{};
   counts.params = am ? static_cast<uint32_t>(am->params.size()) : 0;
-  counts.cache = a.k ? a.L->numCache : a.cache;
+  counts.cache = a.cache;
   counts.state = numState;
   counts.limits = numLimits;
   counts.nodes = numNodes;
@@ -1111,7 +1109,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(numNets),
       x.ci32(am ? am->params.size() : 0),
       x.ci32(numContribs),
-      x.ci32(a.k ? a.L->numCache : a.cache),
+      x.ci32(a.cache),
       x.ci32((x.opt.freezeParams ? 1u : 0u) | (a.needsEnv ? 2u : 0u) | contractFlags),   // VAMS_FLAG_*
       x.ci32(0),
       stringTable(am ? am->nets : kNoNames, ".nets"),
@@ -1595,7 +1593,6 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     AnalogPart analog;
     std::vector<std::string> textDefaults;
     KernelPlan k;
-    Layout L;
     NodeTable nodeTable;
     std::unique_ptr<AmirModule> whole;   // the module with its memory in the order of the kernels' state (CfgNodeKernels::whole)
     LLVMValueRef observe = nullptr;
@@ -1603,9 +1600,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     if (in.analog) {
       // Two families of kernels. The planned ones (setup, the node form) need a module that
       // if-conversion makes straight-line and whose derivatives the autodiff pass wrote out;
-      // they cache what parameters determine and evaluate a SIMD lane per instance. The CFG kernels (cfg_kernel.cpp) compile the
-      // module as lowered: branch flows, memory variables, loops, calln. A module gets
-      // the planned node form when it has one, else the CFG one.
+      // they cache what parameters determine and evaluate a SIMD lane per instance. The CFG
+      // kernels (cfg_kernel.cpp) compile the module as lowered: branch flows, memory variables,
+      // loops, calln. A module gets the planned node form when it has one, else the CFG one.
       analog.source = in.analog;
       analog.hir = in.hir;
       analog.abstol = &in.abstol;
@@ -1654,12 +1651,6 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           (in.analog->body.insts.size() >= kLeastToRoll || rerolling() == Reroll::All))
         if (auto open = planWithFlows(*in.analog, o, t)) roll(*open, cfgNodeTableOf(*in.analog, strings), true);
       if (rolled) {
-        if (plannedNodes) {
-          L = makeLayout(k);
-          L.numCache = rolled->numCache;
-          analog.k = &k;
-          analog.L = &L;
-        }
         analog.cache = rolled->numCache;
         analog.nodeTable = &nodeTable;
         analog.setup = rolled->setup;
@@ -1667,15 +1658,11 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodesResist = rolled->resist;
         if (!osdi) analog.nodesBatch = emitRolledBatch(x, target, *rolled, name);
       } else if (plannedNodes) {
-        L = makeLayout(k);
-        analog.k = &k;
-        analog.L = &L;
+        const Layout L = makeLayout(k);
+        analog.cache = L.numCache;
         KernelFn setup(x, k, L, Kernel::Setup, name + "_setup");
         setup.emit();
         analog.setup = setup.fn;
-      }
-      if (rolled) {
-      } else if (plannedNodes) {
         nodeTable = nodeTableOf(k, strings);
         analog.nodeTable = &nodeTable;
         KernelFn nodes(x, k, L, Kernel::Nodes, name + "_eval_nodes");
@@ -1694,7 +1681,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
           analog.nodesBatch = nodesBatch.fn;
         }
       } else if (cfgGap.empty()) {
-        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, !analog.k, instanceParams(*in.analog, in.hir, strings));
+        auto cfg = emitCfgNodeKernels(x, *in.analog, strings, name, !osdi, textDefaults, true, instanceParams(*in.analog, in.hir, strings));
         if (!cfg) return failed("the CFG node kernels: " + cfg.error());
         nodeTable = std::move(cfg->table);
         analog.nodeTable = &nodeTable;
@@ -1703,11 +1690,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodes = cfg->nodes;
         analog.nodesResist = cfg->resist;
         analog.nodesBatch = cfg->batch;
-        if (!analog.k) {
-          analog.setup = cfg->setup;
-          analog.setupEnv = cfg->setupEnv;
-          analog.cache = nodeTable.cache;
-        }
+        analog.setup = cfg->setup;
+        analog.setupEnv = cfg->setupEnv;
+        analog.cache = nodeTable.cache;
       }
       // The point form, for a runner that integrates in time itself (executables).
       if (pointGap.empty() && wantPoint) {

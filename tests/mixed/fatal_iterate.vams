@@ -1,0 +1,21 @@
+//@ args: --run
+//@ exit: 1
+// `$fatal` ends the run where it is called, at an iterate that is no solution too (LRM 9.7.3), in a mixed design
+// as in an analog one: from V(m) = 0 Newton's first step goes to 10; the solution at q = 1 is 2.
+//! analysis tran
+//! time 0, 10n, 20n
+//! solve
+//! print none
+`timescale 1ns/1ns
+`include "disciplines.vams"
+module fatal_iterate(m);
+  inout m;
+  electrical m;
+  reg q;
+  initial begin q = 0; #15 q = 1; end
+  analog begin
+    I(m) <+ V(m) + (q ? pow(V(m), 3) - 10 : 0);
+    $strobe("%g q=%0d V(m)=%g", $abstime, q, V(m));
+    if (V(m) > 5) $fatal(1, "V(m) above 5");
+  end
+endmodule

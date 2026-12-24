@@ -104,7 +104,7 @@ struct Runner : RunnerCore {
 
   bool advance(PointInfo pi, double tPrev, const std::vector<double>& before, int depth) {
     DeviceResult& r = result;   // not read any more once another point is solved below
-    if (!newton<true>(pi, r)) return false;
+    if (!newton(pi, r)) return false;
     bool atBreak = false;
     if (double tol = 1e-12 * std::max(1.0, std::fabs(pi.time)); tb.breakpoints && pi.dt > 0.0 && !std::isfinite(r.retryAt) && nextBreak > tPrev + tol && nextBreak < pi.time - tol)
       r.retryAt = nextBreak, atBreak = true;

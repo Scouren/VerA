@@ -66,7 +66,7 @@ struct Mixed : RunnerCore {
   // $simparam("iteration") counts within a solution here; $fatal at an iterate that is none does not end the run.
   bool solution(PointInfo& pi, DeviceResult& r) {
     iterations = 0;
-    return newton<false>(pi, r);
+    return newton(pi, r);
   }
 
   // The `wave` values at time t: piecewise linear between the declared points (a short

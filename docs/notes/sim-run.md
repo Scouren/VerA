@@ -5,8 +5,8 @@ The files here serve `vamsc --run` and generated programs alike (`libvamssim.a`)
 ## One core for both runners (`vams/sim/runner_core.h`)
 * `RunnerCore` has what the analog runner (`runner.cpp`) and the mixed one (`mixed_runner.cpp`) did twice: the unknowns a testbench
   names, the card, an evaluation, Newton's method, the printed point, the observer. A plain base without virtual functions.
-* Kept apart, as each had it: `$fatal` at an iterate that is no solution ends an analog run only (`newton<kFatalEnds>`; LRM 9.7.3 asks for it
-  in both), `$simparam("iteration")` starts again at each solution of a mixed run, a mixed run refuses port flows.
+* `$fatal` at an iterate ends the run in both, a solution or not (LRM 9.7.3; tests/mixed/fatal_iterate.vams).
+* Kept apart, as each had it: `$simparam("iteration")` starts again at each solution of a mixed run, a mixed run refuses port flows.
 * One change of output, a bug: `//! param` by an alias (`aliasparam`) had no effect in a mixed design, and the parameter given by both names
   was no error (tests/mixed/alias_param.vams).
 * The free unknowns are found once per run, not at each solve. Instructions (old runner on the same main -> now): 4,000 analog points 140.74 -> 138.79 M,

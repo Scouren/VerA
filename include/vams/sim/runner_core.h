@@ -197,7 +197,7 @@ struct RunnerCore {
 
   // Newton's method on the unknowns that no directive holds. Returns false (with the
   // message printed) if it fails. `r` is the evaluation at the solution.
-  // kFatalEnds: $fatal at an iterate ends the run (the mixed runner looks at solutions only).
+  // $fatal at an iterate ends the run, a solution or not (LRM 9.7.3).
   int iterations = 0;              // $simparam("iteration") (LRM 9.15, table 9-27), counted on from here
   std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
   std::vector<double> b;           // the Newton step
@@ -210,7 +210,6 @@ struct RunnerCore {
     b.resize(freeIdx.size());
     solver.select(freeIdx, x.size());
   }
-  template <bool kFatalEnds>
   bool newton(PointInfo& pi, DeviceResult& r) {
     if (!tb.solve || freeIdx.empty()) {
       pi.iteration = ++iterations;
@@ -227,8 +226,7 @@ struct RunnerCore {
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       pi.iteration = ++iterations;
       evalAt(pi, r);
-      if constexpr (kFatalEnds)
-        if (!fatalAtIteration(r)) return false;   // the iterate's output goes with it, $debug's too
+      if (!fatalAtIteration(r)) return false;   // the iterate's output goes with it, $debug's too
       out += r.debugText;
       if (!usable(r)) return false;
       // A step that makes the residual non-finite, or a million times larger than at the

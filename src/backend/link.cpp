@@ -66,8 +66,14 @@ int run(const std::vector<std::string>& args, const fs::path& dir, const fs::pat
 }
 
 std::string slurp(const fs::path& p) {
-  std::ifstream in(p, std::ios::binary);
-  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  std::ifstream in(p, std::ios::binary | std::ios::ate);
+  std::string text;
+  if (const std::streamoff size = in ? std::streamoff(in.tellg()) : -1; size > 0) {   // in one read: run-time libraries are megabytes
+    text.resize(static_cast<size_t>(size));
+    in.seekg(0).read(text.data(), size);
+    text.resize(static_cast<size_t>(in.gcount()));
+  }
+  return text;
 }
 
 // A program as the shell finds it; empty if there is none.

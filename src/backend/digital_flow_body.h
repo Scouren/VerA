@@ -1319,7 +1319,8 @@ struct FlowBody {
       if (k.rep(k.lvals[lval].obj) != k.rep(l.obj)) return false;
       v &= ones(l.width);
       const uint32_t to1 = code.ins[pc + 1].op == SOp::Jump ? code.ins[pc + 1].a : pc + 1;
-      return std::exchange(end, to1) == kNone32 || end == to1;
+      if (end == kNone32) end = to1;
+      return end == to1;   // (an arm that does more goes elsewhere)
     };
     std::map<uint32_t, uint64_t> value;      // per arm
     bool constants = true, holes = w > 12;   // holes: some values go to the statement after the items

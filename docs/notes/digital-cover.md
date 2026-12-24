@@ -40,8 +40,9 @@ FIFO outputs count too. The unknown bit lies beside the value, so the fast versi
 ## Net arrays and knots
 
 * An array of nets is swept as a whole or not at all: the kernels class variables, not elements.
-* A swept block depends on the elements of an array that it reads, if all indices are constants. Before, a value made for an
-  element of an array by way of a function was a loop through the array.
+* What the plan makes of an assignment with a function depends on the elements of an array that it reads, if all indices are
+  constants; before, a value for one element of an array made of another was a loop through the array. An `always` block of the
+  source depends on all of the array: its first run comes with any change.
 * `Kernel::touch` evaluates nets that hang together in the order of the sweep; reading one may add to the lists it walks.
 
 ## Tests

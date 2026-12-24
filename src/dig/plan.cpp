@@ -1241,6 +1241,10 @@ struct Planner {
         bool own = false;
         for (const Bits& w : n.out) own = own || w.obj == o;
         if (own) continue;
+        if (i < p.made) {   // (its first run comes with any change of the array)
+          n.in.push_back(Bits{o, kAny, ~uint64_t(0)});
+          continue;
+        }
         // Of an array the elements it reads, if the text tells: what is made of one may make another.
         std::set<uint32_t> elems;
         for (auto& [pc, r] : bodies[i].reads)

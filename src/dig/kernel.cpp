@@ -1575,6 +1575,7 @@ bool Kernel::skipAhead(uint64_t ticks) {
   uint64_t next;
   if (finished || !sched.idleNow() || planRun.sweepQueued || monitor.active || !fmonitors.empty() || dump.requested || dump.started || !dumpPorts.empty()) return false;
   if (sched.nextAfterNow(next) && next <= now + ticks) return false;
+  if (cycle.stale && !cycle.hide) settleForReaders();   // the thread goes on without an event: it may look (Kernel::execute)
   quiet_ = false;
   now += ticks;
   sched.advance(now);

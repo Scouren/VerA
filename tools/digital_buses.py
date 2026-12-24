@@ -6,7 +6,8 @@
 Drivers: `en ? d : 'bz` (whole or in ranges, nested), bufif1/bufif0/notif1/notif0, in the module itself, behind output and
 inout ports, one enable at a time from a decoder, or any (two that disagree give x, none gives z), unknown before the first
 reset. Readers: registers, logic, `=== 1'bz`, casez, another bus. Latches: `always @*` and `@(g or d)` without an else, open while the
-clock is high, low, or by a registered enable; chains of both phases, latched enables of gated clocks. Nothing races.
+clock is high, low, or by a registered enable; chains of both phases. Where an enable goes away in the time step in which the data
+change, 11.4.2 leaves the value open (`// race`: the event queue may then differ from the static schedule); nothing else races.
 """
 import random
 import sys
@@ -17,6 +18,7 @@ class Design:
         self.r = random.Random(seed * 6151 + 5)
         self.latches = self.r.random() < 0.6 if latches is None else latches
         self.n = 0
+        self.race = False
 
     def name(self, k):
         self.n += 1
@@ -127,9 +129,10 @@ class Design:
                 d = self.value(src, w)
                 g = phase
                 if phase == "en":
-                    g = self.bit(base)
+                    g, self.race = self.bit(base), True
                 elif r.random() < 0.4:
                     g = f"({phase} && {self.bit(base)})"
+                    self.race = self.race or phase == "clk"
                 g1 = self.name("lg")
                 body += f"  wire {g1}; assign {g1} = {g};\n  reg [{w - 1}:0] {n};\n"
                 k = r.random()
@@ -140,6 +143,7 @@ class Design:
                 elif k < 0.7:
                     body += f"  always @({g1} or {dn}) begin if ({g1}) {n} = {dn}; end\n"
                 elif k < 0.85 and w > 1:
+                    self.race = True
                     body += f"  always @* begin if ({g1}) {n}[{w - 1}:1] = {dn}[{w - 1}:1]; if ({self.bit(base)}) {n}[0] = {dn}[0]; end\n"
                 else:
                     body += f"  always @* if (rst) {n} = 0; else if ({g1}) {n} = {dn};\n"
@@ -167,7 +171,7 @@ class Design:
         for _ in range(r.randrange(1, 4)):
             look = r.choice([every, "", "sum = {sum[30:0], sum[31]} ^ q0;", f"if (i % 5 == 2) {every}"])
             s += f"    for (i = 0; i < {r.choice([7, 40, 150])}; i = i + 1) begin #5 clk = 1; {'#1 ' + every if r.random() < 0.2 else ''} #5 clk = 0; {look and '#1 ' + look} end\n    #1 {every} $display(\"%h\", sum);\n"
-        return s + "    $finish;\n  end\nendmodule\n"
+        return s + "    $finish;\n  end\n" + ("  // race: a latch closes when its data change\n" if self.race else "") + "endmodule\n"
 
 
 def source(seed):

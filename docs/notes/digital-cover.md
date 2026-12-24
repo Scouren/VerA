@@ -27,7 +27,7 @@ runs its registers; a check before the cycle says whether the cycle comes to a s
 
 * Elements and bits written with `=` count one by one (`writesFirst`): an array that a process writes before it reads is its own
   variable (`Class::Local`, up to 64 words), a larger one a memory whose reads see the writes before them.
-* A loop is written out up to 4,096 turns; longer ones, and those of open length, are kept as loops in a flow (`backJump`). A
+* A loop is written out if the body then has at most 4,096 statements; longer ones, and those of open length, are kept as loops in a flow (`backJump`). A
   body without loops has no limit: a ROM of 4,096 words is a table.
 * A `case` over constants with constant results is a load from a table, sparse ones and `casez` too (`FlowBody::tableOf`).
 

@@ -268,7 +268,13 @@ struct Flow : FlowBody {
     collecting = true;
     for (uint32_t i = 0; i < parts.size(); ++i) {
       forgetNeeds();
-      for (uint32_t pi : parts[i].procs) needProcess(pi);
+      for (uint32_t pi : parts[i].procs) {
+        needProcess(pi);
+        for (const Instr& in : d.codeOf(pi).ins)   // what it prints is read too (findTasks)
+          for (uint32_t n = 0; in.op == SOp::SysTask && n < k.extra[in.b]; ++n)
+            if (const uint32_t e = k.extra[in.b + 1 + n]; !(k.exprs[e].flags & elab::EF_StrId) && known(e))
+              demand(e, [&](uint32_t u, uint32_t o, uint32_t elem) { readOut.insert(Ref{o, elem}), needHere(u); });
+      }
       for (uint32_t u : inputsFirst) {
         user[u].push_back(i);
         if (std::ranges::any_of(readersOf[u], [&](const Reader& r) { return r.unit == kNone32 && texts[r.place.text].unit == kNone32; })) direct[i].push_back(u);

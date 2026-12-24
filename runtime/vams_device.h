@@ -261,6 +261,15 @@ double vams_dev_table(vams_table_fn* fn, vams_ctx* ctx, const vams_step* step, c
 uint32_t vams_dev_evaluated(vams_dev_instance* d, uint32_t status, double t);
 /* For vams_contract.eval, besides VAMS_EVAL_*: a resistive evaluation leaves the reactive limiting right-hand side alone. */
 #define VAMS_DEV_KEEP_LIM_Q 0x80000000u
+/* Which unknowns the rows of a model's matrix can depend on under one card (cfg_kernel.cpp, CardPattern): a program over
+ * sets of unknowns, a bit each. Operation k makes set k of earlier ones. The answer: whether the last set is empty,
+ * that is, whether every entry behind the first group is 0 for the card in `cache`. No memory: 0. */
+enum vams_dev_set_what { VAMS_SET_IS = 0 /* sets[a] */, VAMS_SET_OR, VAMS_SET_AND, VAMS_SET_UNLESS_ZERO /* a, where the number in cell b is not 0 */,
+                         VAMS_SET_IF /* a, where bit b of the cache is set */, VAMS_SET_UNLESS };
+typedef struct vams_dev_set_op {
+  uint32_t what, a, b;
+} vams_dev_set_op;
+uint32_t vams_dev_narrow(const double* cache, const vams_dev_set_op* ops, uint32_t num_ops, const uint64_t* sets);
 /* The first use of the context in an evaluation (vams_env.ctx_used): vams_ctx_begin. */
 void vams_dev_ctx_use(vams_env* env);
 

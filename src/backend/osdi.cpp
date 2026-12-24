@@ -23,6 +23,7 @@
 // the next. EXTEND(osdi): noise sources, collapsible pairs and op-vars are further tables
 // of the same kind.
 #include <cstddef>
+#include <numeric>
 
 #include "../../runtime/vams_device.h"
 #include "../../runtime/vams_osdi.h"
@@ -213,6 +214,25 @@ struct Direct {
     }
   }
 
+  // body(list) for the entries: where the card makes those behind the first group 0, for that group; else for all of them, in
+  // the order of rows and columns, so that a sum adds up as it does in a library with one group.
+  template <class Body>
+  void grouped(Body&& body) {
+    std::vector<uint32_t> all(t.entries.size());
+    std::iota(all.begin(), all.end(), 0u);
+    if (!t.split()) return body(all);
+    LLVMBasicBlockRef few = block("few"), every = block("every"), done = block("added");
+    x.weigh(LLVMBuildCondBr(b, any(load(x.i32, bytes(inst, l.inst_status)), VAMS_OSDI_NARROW), few, every), true);
+    LLVMPositionBuilderAtEnd(b, few);
+    body(std::vector<uint32_t>(all.begin(), all.begin() + t.dense));
+    LLVMBuildBr(b, done);
+    LLVMPositionBuilderAtEnd(b, every);
+    std::ranges::sort(all, {}, [&](uint32_t e) { return std::pair(t.entries[e].row, t.entries[e].col); });
+    body(all);
+    LLVMBuildBr(b, done);
+    LLVMPositionBuilderAtEnd(b, done);
+  }
+
   // dst[row of i] += sign * array[i], for the rows that can have a value
   void perNode(const char* callback, uint32_t array, const std::vector<uint8_t>* rows, bool negative) {
     begin(callback, "ppp", 'v');
@@ -243,22 +263,27 @@ struct Direct {
     for (uint32_t i = 0; i < t.size(); ++i)
       if (t.resist[i] || t.react[i]) to[i] = target(dst, i);
     auto at = [&](uint32_t col) { return known[col] ? known[col] : known[col] = number(l.inst_x, col); };
-    uint32_t e = 0;
-    for (uint32_t row = 0; row < t.size(); ++row) {   // the entries are sorted by row
-      LLVMValueRef sum = nullptr;
-      for (; e < t.entries.size() && t.entries[e].row == row; ++e) {
-        LLVMValueRef g = t.entries[e].resist ? number(l.inst_jac, e) : nullptr;
-        if (tran && t.entries[e].react) {
-          LLVMValueRef c = mul(alpha, number(l.inst_jac_q, t.reactAt(e)));
-          g = g ? add(g, c) : c;
+    auto group = [&](const std::vector<uint32_t>& list) {
+      std::ranges::fill(known, nullptr);
+      size_t k = 0;
+      for (uint32_t row = 0; row < t.size(); ++row) {   // the list is sorted by row
+        LLVMValueRef sum = nullptr;
+        for (; k < list.size() && t.entries[list[k]].row == row; ++k) {
+          const uint32_t e = list[k];
+          LLVMValueRef g = t.entries[e].resist ? number(l.inst_jac, e) : nullptr;
+          if (tran && t.entries[e].react) {
+            LLVMValueRef c = mul(alpha, number(l.inst_jac_q, t.reactAt(e)));
+            g = g ? add(g, c) : c;
+          }
+          if (!g) continue;
+          if (!to[row]) to[row] = target(dst, row);
+          if (!sum) sum = load(x.f64, to[row]);
+          sum = add(sum, mul(g, at(t.entries[e].col)));
         }
-        if (!g) continue;
-        if (!to[row]) to[row] = target(dst, row);
-        if (!sum) sum = load(x.f64, to[row]);
-        sum = add(sum, mul(g, at(t.entries[e].col)));
+        if (sum) store(sum, to[row]);
       }
-      if (sum) store(sum, to[row]);
-    }
+    };
+    grouped(group);
     for (uint32_t row = 0; row < t.size(); ++row) {
       if (!to[row]) continue;
       LLVMValueRef v = x.fp(LLVMBuildFNeg(b, number(l.inst_res, row), ""));
@@ -320,7 +345,15 @@ struct Direct {
       p = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, p, LLVMConstNull(x.ptr), ""), nowhere, p, "");
       store(add(load(x.f64, p), g), p);
     };
-    if (resist && react) {   // every entry has a part; the part it has not is a 0 no kernel writes
+    if (t.split()) {
+      grouped([&](const std::vector<uint32_t>& list) {
+        for (uint32_t k : list)
+          if ((resist && t.entries[k].resist) || (react && t.entries[k].react)) {
+            const uint32_t own = resist ? k : t.reactAt(k);   // the reactive pointers stand where the reactive values do
+            part(x.ci64(own), x.ci64(t.reactAt(k)), resist && t.entries[k].resist, react && t.entries[k].react);
+          }
+      });
+    } else if (resist && react) {   // every entry has a part; the part it has not is a 0 no kernel writes
       if (entries > kPieces && t.reactPlace.empty()) loop(0, entries, 1, [&](LLVMValueRef k) { part(k, k, true, true); });
       else
         for (uint32_t k = 0; k < entries; ++k) part(x.ci64(k), x.ci64(t.reactAt(k)), t.entries[k].resist, t.entries[k].react);
@@ -407,7 +440,12 @@ struct Direct {
     LLVMValueRef cache = load(x.ptr, bytes(inst, l.inst_dev + offsetof(vams_dev_instance, cache)));
     lines(inst, 0, l.inst_dev + offsetof(vams_dev_instance, m), false);
     if (set.state) lines(inst, l.inst_dev + dev.inst_prev, l.inst_dev + dev.inst_lim_prev, true);
-    lines(inst, l.inst_node_mapping, l.inst_q, false);
+    if (t.split()) {
+      lines(inst, l.inst_node_mapping, l.inst_jac + 8ull * t.dense, false);
+      lines(inst, l.inst_jac_ptr, l.inst_jac_ptr + 8ull * t.dense, false);
+    } else {
+      lines(inst, l.inst_node_mapping, l.inst_q, false);
+    }
     lines(cache, 0, 8 * std::min<uint64_t>(t.early ? t.early : t.cache - t.cardCache, set.cells), false);
     if (t.earlyCard) lines(load(x.ptr, cache), 0, 8 * std::min<uint64_t>(t.earlyCard, set.cells), false);
     LLVMBuildBr(b, go);
@@ -767,9 +805,10 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   std::memcpy(words.data(), &l, sizeof l);
   std::vector<LLVMValueRef> layout;
   for (uint32_t w : words) layout.push_back(x.ci32(w));
-  std::array<LLVMValueRef, 5> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32((x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u) | (x.opt.osdiVersion >= 5 ? VAMS_OSDI_V05 : 0u)),
-                                            x.ci32(t.observed), observe ? observe : null};
-  LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 5, 0), ".osdi_module");
+  const uint32_t narrowCell = !t.split() ? kNone32 : t.cardCache ? t.narrowBit / 64 - t.cardCache + 1 : t.narrowBit / 64;   // in the instance's own block
+  std::array<LLVMValueRef, 8> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32((x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u) | (x.opt.osdiVersion >= 5 ? VAMS_OSDI_V05 : 0u)),
+                                            x.ci32(t.observed), observe ? observe : null, x.ci32(t.dense), x.ci32(narrowCell), x.ci32(t.split() ? t.narrowBit % 64 : 0)};
+  LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 8, 0), ".osdi_module");
   if (!std::getenv("VAMSC_OSDI_GENERAL")) {   // measurement switch
     Direct d{x, name, t, l};
     const std::vector<uint8_t> all(nodes, 1);

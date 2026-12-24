@@ -65,6 +65,14 @@ abi-osdi.md, the math library in mathlib.md.
 - **Constant branches** (src/ir/fold_branches.cpp, before autodiff): what only the other side reaches is gone, with its phi inputs, derivatives and
   matrix entries; blocks that follow each other become one. Alone worth 0 to 3 %.
 
+- **Entries of the matrix that a card makes 0** (`CardPattern`, cfg_kernel.cpp). A model has rows for every resistor, partition and heat network it
+  knows. The sets of unknowns that values depend on are followed through the body with the card's branches, choices and factors decided: a small
+  program over bit sets, made by the compiler, run once per set-up cache (`vams_dev_narrow`), and by the compiler for the default card. Entries
+  that are not 0 for the default card come first in the descriptor; the rest is neither stored by `eval` nor added by the `load_*` where the program
+  finds it empty (one bit of the cache, one of the instance's status). First group: BSIM4 46 of 73, BULK 37 of 98, CMG 29 of 77, HiSIM2 28 of 63,
+  HICUM 71 of 112, the CMC diode 4 of 22; PSP103 and BSIM3 use all of theirs. 0.92 to 0.98 of the time. `VAMSC_CARD_PATTERN=0`: every entry;
+  `1`: also in small models (the unit test).
+
 - **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
   2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
   first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up

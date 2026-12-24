@@ -519,6 +519,11 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   *AT(double, inst, l->inst_t_eval) = 0.0;
   *AT(double, inst, l->inst_bound) = INFINITY;
   *AT(uint32_t, inst, l->inst_status) = VAMS_OSDI_READY | watched;
+  if (mod->narrow_cell != 0xffffffffu) {
+    uint64_t word;
+    memcpy(&word, &dev->cache[mod->narrow_cell], sizeof word);
+    if (word >> mod->narrow_bit & 1) *AT(uint32_t, inst, l->inst_status) |= VAMS_OSDI_NARROW;
+  }
   double* observed = *AT(double*, inst, l->inst_observed); /* an op-var's address is good for the instance's life */
   for (uint32_t k = 0; observed && k < mod->num_observed; ++k) observed[k] = m->state_init ? m->state_init[k] : 0.0;
   if (observed) (void)observed_of(mod, inst);

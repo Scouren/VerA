@@ -73,6 +73,7 @@ typedef struct vams_osdi_layout {
 #define VAMS_OSDI_ACCEPTS 8u    /* the host calls accept (0.5): commit only what it accepted */
 #define VAMS_OSDI_ACCEPTED 16u  /* ... and it accepted the last evaluation: committed when the next one begins */
 #define VAMS_OSDI_OBSERVED 32u  /* the op-vars and noise arguments are those of the last evaluation */
+#define VAMS_OSDI_NARROW 128u   /* the card makes every matrix entry behind the first vams_osdi_module.dense 0: nothing stores or adds them */
 #define VAMS_OSDI_WATCHED 64u   /* the simulator has an op-var's address, or commits within eval: every evaluation is observed */
 
 /* Every parameter can be given per instance, and few are: slots for those that access() was asked for, the first ones in
@@ -152,6 +153,9 @@ typedef struct vams_osdi_module {
    * of which the model's num_state are the first) into `next`, the noise arguments into env->noise. Null: every evaluation
    * computes them, and num_observed is 0. */
   void (*observe)(const double* x, const double* P, const double* cache, double temperature, double abstime, const double* prev, double* next, vams_env* env);
+  /* The first `dense` entries are those a usual card has. Bit narrow_bit of cell narrow_cell of an instance's set-up cache says
+   * that the others are 0. No such bit: narrow_cell is 0xffffffff. */
+  uint32_t dense, narrow_cell, narrow_bit;
 } vams_osdi_module;
 /* vamsc's extension of OSDI 0.4, which has no call that ends an instance: access(inst,
  * model, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE) frees what the instance's set-up

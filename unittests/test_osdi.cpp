@@ -111,6 +111,20 @@ const char* const kTellingModels[][2] = {
      "module tinitial(a, c); inout a, c; electrical a, c; parameter real w = 2.0; analog initial $strobe(\"begin\"); analog begin $strobe(\"w %g\", w); I(a, c) <+ w * V(a, c); end endmodule\n"},
 };
 
+// Models whose card decides which entries of the matrix are 0: by branches, choices and factors, in the current, the charge
+// and the equation of a flow; at the default card those of the resistors and of the heat are.
+const char* const kPatternModels[][2] = {
+    {"pfet",
+     "module pfet(d, g, s, t); inout d, g, s, t; electrical d, g, s, t, di, si; parameter real rd = 0.0; parameter real rs = 0.0; parameter integer heat = 0; parameter real cg = 1e-12;\n"
+     "  parameter real k = 0.0; parameter integer flip = 0; real i, q, gd, w; analog begin gd = rd > 0.0 ? 1.0 / rd : 1e3; if (rs > 0.0) I(s, si) <+ V(s, si) / rs; else I(s, si) <+ 1e3 * V(s, si);\n"
+     "    if (rd > 0.0) I(d, di) <+ gd * V(d, di) * (1 + V(g, s)); else I(d, di) <+ gd * V(d, di); w = V(di, si); if (heat != 0) w = w * (1.0 + 1e-2 * V(t));\n"
+     "    i = 1e-3 * exp(V(g, si)) * w + k * V(t) * V(g); if (V(g, si) > 0.3) i = i + k * V(d) * V(t); q = cg * V(g, si) * (flip ? V(g, di) : 1.0);\n"
+     "    I(di, si) <+ i; I(g, si) <+ ddt(q); I(g, di) <+ ddt(cg * k * V(g, di) * V(t)); if (heat != 0) I(t) <+ 1e-3 * V(t) - i * V(di, si); else I(t) <+ 1e-3 * V(t); end endmodule\n"},
+    {"pflow",
+     "module pflow(a, b, c); inout a, b, c; electrical a, b, c; parameter real l = 0.0; parameter real m = 0.0; parameter integer kind = 0; branch (a, b) x; analog begin\n"
+     "    if (kind == 1) V(x) <+ l * ddt(I(x)) + m * V(c) * I(x); else I(x) <+ 1e-3 * V(x) + m * V(b, c) * V(a); if (kind == 2) I(b, c) <+ 1e-3 * tanh(V(a, c)) + ddt(m * V(b, c)); I(b) <+ 1e-3 * V(b); end endmodule\n"},
+};
+
 struct Host {
   void* lib = nullptr;
   const OsdiDescriptor* d = nullptr;
@@ -130,12 +144,21 @@ std::array<char*, 2> gTexts{const_cast<char*>("module"), nullptr};
 std::array<char*, 1> gTextValues{const_cast<char*>("top.x1")};
 OsdiSimParas paras() { return {gNames.data(), gValues.data(), gTexts.data(), gTextValues.data()}; }
 
+std::vector<std::pair<std::string, double>> gCard;   // parameters setUp gives the model
+
 bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
   const OsdiDescriptor& d = *h.d;
   const size_t n = d.num_nodes;
   OsdiInitInfo info{};
   OsdiSimParas p = paras();
   logging = &h;
+  for (uint32_t k = 0; k < d.num_params; ++k)
+    for (const auto& [name, value] : gCard)
+      if (name == d.param_opvar[k].name[0]) {
+        void* at = d.access(nullptr, h.model.data(), k, ACCESS_FLAG_SET);
+        if ((d.param_opvar[k].flags & PARA_TY_MASK) == PARA_TY_INT) *static_cast<int32_t*>(at) = static_cast<int32_t>(value);
+        else *static_cast<double*>(at) = value;
+      }
   d.setup_model(nullptr, h.model.data(), &p, &info);
   if (info.flags) return false;
   if (mfactor == mfactor) *static_cast<double*>(d.access(h.inst.data(), h.model.data(), d.num_instance_params - 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = mfactor;
@@ -153,8 +176,8 @@ bool setUp(Host& h, double mfactor, double temperature, bool every = false) {
   for (uint32_t k = 0; k < d.num_jacobian_entries; ++k) {   // one slot in seven is not wanted
     const OsdiJacobianEntry& e = d.jacobian_entries[k];
     const size_t where = size_t(map[e.nodes.node_1]) * (n + 1) + map[e.nodes.node_2];
-    slot[k] = k % 7 == 5 && !every ? nullptr : &h.G[where];
-    if (e.react_ptr_off != OSDI_NO_OFFSET) *reinterpret_cast<double**>(at(h.inst, e.react_ptr_off)) = k % 7 == 3 && !every ? nullptr : &h.C[where];
+    slot[k] = where % 7 == 5 && !every ? nullptr : &h.G[where];
+    if (e.react_ptr_off != OSDI_NO_OFFSET) *reinterpret_cast<double**>(at(h.inst, e.react_ptr_off)) = where % 7 == 3 && !every ? nullptr : &h.C[where];
   }
   for (uint32_t k = 0; k < d.num_states; ++k) reinterpret_cast<uint32_t*>(at(h.inst, d.state_idx_off))[k] = 2 * k + 1;
   std::ranges::fill(h.prev, 0.0), std::ranges::fill(h.next, 0.0);
@@ -201,7 +224,8 @@ struct Judge {
 };
 
 // `looks`: the host asks for the noise and the op-vars at every step.
-void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true) {
+// `ordered`: their entries have the same numbers.
+void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true, bool ordered = true) {
   const OsdiDescriptor& d = *h[0].d;
   const size_t n = d.num_nodes, cells = (n + 1) * (n + 1);
   for (Host& x : h)
@@ -255,8 +279,8 @@ void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true) {
     both("load_jacobian_react", [&](const OsdiDescriptor& o, Host&, void* i, void* m) { o.load_jacobian_react(i, m, alpha); });
     both("load_jacobian_tran", [&](const OsdiDescriptor& o, Host&, void* i, void* m) { o.load_jacobian_tran(i, m, alpha); });
     for (Host& x : h) std::ranges::fill(x.G, 0.0), std::ranges::fill(x.C, 0.0);
-    both("write_jacobian_array_resist", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_resist(i, m, x.G.data()); });
-    both("write_jacobian_array_react", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_react(i, m, x.C.data()); });
+    if (ordered) both("write_jacobian_array_resist", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_resist(i, m, x.G.data()); });
+    if (ordered) both("write_jacobian_array_react", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.write_jacobian_array_react(i, m, x.C.data()); });
     if (looks) both("load_noise", [&](const OsdiDescriptor& o, Host& x, void* i, void* m) { o.load_noise(i, m, 1e3 * (1 + step % 4), x.noise.data()); });
     if (looks) j.same("noise", h[0].noise.data(), h[1].noise.data(), d.num_noise_src, step);
     for (uint32_t k = 0; looks && k < d.num_opvars; ++k)
@@ -297,6 +321,50 @@ size_t sameLives(const std::vector<std::pair<std::string, std::string>>& models,
 }
 
 }  // namespace
+
+// The entries a card makes 0 stand behind the others and are neither stored nor added (cfg_kernel.cpp, CardPattern): for every
+// card the sums are those of a library that stores all of them. One instance is set up with card after card.
+TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
+  using Card = std::vector<std::pair<std::string, double>>;
+  const std::vector<Card> cards = {{}, {{"rd", 10}}, {{"heat", 1}}, {{"k", 1e-3}}, {{"rs", 5}, {"cg", 0}}, {{"flip", 1}}, {{"cg", 0}, {"k", 1}}, {{"rd", 1}, {"rs", 1}, {"heat", 1}, {"k", 1e-4}, {"flip", 1}}, {},
+                                   {{"kind", 1}}, {{"kind", 1}, {"l", 1e-9}}, {{"kind", 1}, {"l", 1e-9}, {"m", 0.1}}, {{"kind", 2}}, {{"kind", 2}, {"m", 1e-3}}, {{"m", 1e-3}}, {}};
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-pattern-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::vector<std::pair<std::string, std::string>> models;
+  for (const auto& [name, text] : kPatternModels) models.emplace_back(name, text);
+  for (const auto& [name, text] : kOsdiModels)
+    if (std::string_view(name) == "ochain" || std::string_view(name) == "oswing" || std::string_view(name) == "oshort") models.emplace_back(name, text);
+  size_t moved = 0;
+  for (const auto& [name, text] : models) {
+    std::array<Host, 2> h;
+    setenv("VAMSC_CARD_PATTERN", "1", 1);
+    bool ok = load(h[0], dir, name + "_split", text);
+    setenv("VAMSC_CARD_PATTERN", "0", 1);
+    ok = ok && load(h[1], dir, name + "_whole", text);
+    unsetenv("VAMSC_CARD_PATTERN");
+    CHECK(ok && h[0].d->num_jacobian_entries == h[1].d->num_jacobian_entries);
+    if (ok) {
+      for (uint32_t k = 0; k < h[0].d->num_jacobian_entries; ++k)
+        moved += h[0].d->jacobian_entries[k].nodes.node_1 != h[1].d->jacobian_entries[k].nodes.node_1 || h[0].d->jacobian_entries[k].nodes.node_2 != h[1].d->jacobian_entries[k].nodes.node_2;
+      Judge j;
+      for (size_t c = 0; c < cards.size(); ++c) {
+        gCard = cards[c];
+        for (Host& x : h) release(x), std::ranges::fill(x.model, 0.0);
+        j.name = std::format("{} with card {}", name, c);
+        live(h, j, static_cast<int>(c % 4), true, false);
+        if (j.wrong) ut::fail(__FILE__, __LINE__, std::format("{}: {} of {} values differ; {}", j.name, j.wrong, j.values, j.first)), j.wrong = 0;
+      }
+      gCard.clear();
+    }
+    logging = nullptr;
+    for (Host& x : h) {
+      release(x);
+      if (x.lib) dlclose(x.lib);
+    }
+  }
+  CHECK(moved > 10);   // there are groups
+  fs::remove_all(dir);
+}
 
 // What an accepted point prints is made at that point (observers.h, tasksToldLater), not at every iterate; the hosts
 // see the same lines at the same calls, whether they look at the instance in between or not.

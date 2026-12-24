@@ -862,6 +862,31 @@ static void tell_where(vams_dev_instance* d) {
   vams_ctx_set_analysis_name(d->ctx, name);
 }
 
+uint32_t vams_dev_narrow(const double* cache, const vams_dev_set_op* ops, uint32_t num_ops, const uint64_t* sets) {
+  uint64_t* v = (uint64_t*)malloc(8u * (size_t)num_ops);
+  if (!v || !num_ops) return free(v), 0;
+  for (uint32_t k = 0; k < num_ops; ++k) {
+    const uint32_t b = ops[k].b;
+    uint64_t word = 0;
+    if (ops[k].what == VAMS_SET_IS) {
+      v[k] = sets[ops[k].a];
+      continue;
+    }
+    const uint64_t a = v[ops[k].a];
+    switch (ops[k].what) {
+      case VAMS_SET_OR: v[k] = a | v[b]; break;
+      case VAMS_SET_AND: v[k] = a & v[b]; break;
+      case VAMS_SET_UNLESS_ZERO: v[k] = cache[b] == 0.0 ? 0 : a; break;
+      default:
+        memcpy(&word, &cache[b / 64], sizeof word);
+        v[k] = ((word >> (b % 64) & 1) != 0) == (ops[k].what == VAMS_SET_IF) ? a : 0;
+    }
+  }
+  const uint32_t narrow = v[num_ops - 1] == 0;
+  free(v);
+  return narrow;
+}
+
 void vams_dev_ctx_use(vams_env* env) {
   if (env->ctx_used) return;
   env->ctx_used = 1;

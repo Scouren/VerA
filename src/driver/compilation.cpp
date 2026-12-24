@@ -862,7 +862,15 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
             if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
       }
     }
-    const TargetInfo& target = units[0]->target;
+    TargetInfo target = units[0]->target;
+    if (target.triple.empty()) {   // a design without analog modules: nothing asked for it yet
+      auto t = resolveTarget(options.codegen);
+      if (!t) {
+        err += "vamsc: " + t.error() + "\n";
+        return 2;
+      }
+      target = *t;
+    }
     if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {
       err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";
       return 1;
@@ -888,11 +896,15 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       for (size_t i = 0; library && i < n; ++i) {
         Compilation& c = *units[i];
         if (!c.mixed) continue;
-        for (const std::string& name : c.modelNames)
-          if (!options.codegen.testbenchDevice && mixed::sharesDigital(c, name) && (n > 1 || name != top)) {
-            err += "vamsc: module `" + name + "` shares signals with its digital behaviour: a library holds one such module, of one input (--top names it)\n";
-            return 1;
+        for (const std::string& name : c.modelNames) {
+          if (options.codegen.testbenchDevice || !mixed::sharesDigital(c, name) || (n == 1 && name == top)) continue;
+          if (n == 1 && !options.top.empty()) {   // without its digital half it is no model
+            std::erase(names, name);
+            continue;
           }
+          err += "vamsc: module `" + name + "` shares signals with its digital half: a library holds one such module, from one input (--top=" + name + " chooses it)\n";
+          return 1;
+        }
         if (!options.codegen.testbenchDevice || mixedDigitalOnly(c))
           if (!addDigitalModels(c, options, names, objects, err)) return 1;
       }

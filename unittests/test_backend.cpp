@@ -663,7 +663,8 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     CHECK(close(RES[outNode], 0.05));
     CHECK(m->num_jac_entries == 1 && m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));
   }
-  // The same steps through the library and through a bench under --run. A step: inputs, one time unit apart.
+  // The same steps through the library and through a bench under --run, which runs it to its end
+  // when nothing is analog: the modules without the analog line and its net. A step: inputs, one time unit apart.
   struct Case {
     const char* module;
     std::vector<const char*> inputs, outputs;
@@ -673,8 +674,10 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
                         {"counter", {"clk"}, {"q"}, {"0", "1", "0", "1", "0", "x", "0"}},
                         {"bus", {"clk", "en", "rst"}, {"q", "b"}, {"000", "110", "001", "111", "010", "110", "010", "100", "0x0", "110", "010"}},
                         {"order", {"clk", "d"}, {"a", "c"}, {"00", "10", "01", "11", "00", "11", "01", "11", "10", "11"}}};
+  std::string digital = modules;
+  for (const std::string line : {"  analog I(out) <+ V(out) / 50.0;\n", "  electrical out;"}) digital.erase(digital.find(line), line.size());
   for (const Case& t : cases) {
-    std::string bench = modules + "module bench;\n", list, ports, format, values, viaLibrary, viaRun;
+    std::string bench = digital + "module bench;\n", list, ports, format, values, viaLibrary, viaRun;
     const vams_digital* d = model(t.module) ? model(t.module)->digital : nullptr;
     CHECK(d != nullptr);
     if (!d) continue;
@@ -717,7 +720,46 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
   fs::remove_all(dir);
 }
 
-// Every tests/host/*.cva (Verilog-A) and *.cv (Verilog; extensions of their own so that
+// Which models a Verilog-AMS library has: the digital half of the one module that shares signals with
+// it is vams_library_mixed; everything else that is digital is a model, whichever input it comes from.
+TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-shared-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  auto source = [&](const char* name, const std::string& text) {
+    std::ofstream(dir / name) << text;
+    return (dir / name).string();
+  };
+  const std::string counter = source("counter.vams", "module counter(clk, q);\n  input clk;\n  output q;\n  reg q;\n  always @(posedge clk) q <= ~q;\nendmodule\n");
+  const std::string both = source("both.vams", std::string(kPrelude) +
+      "module adc(p, q);\n  inout p;\n  electrical p;\n  output q;\n  reg q;\n  always @(cross(V(p) - 0.5)) q = V(p) > 0.5;\n  analog I(p) <+ V(p) / 1k;\nendmodule\n"
+      "module dac(d, p);\n  input d;\n  wire d;\n  inout p;\n  electrical p;\n  analog V(p) <+ d ? 1.0 : 0.0;\nendmodule\n");
+  const std::string alone = source("alone.vams", std::string(kPrelude) + "module r(p, clk, q);\n  inout p;\n  electrical p;\n  input clk;\n  output q;\n  reg q;\n  always @(posedge clk) q <= 1;\n  analog I(p) <+ V(p) / 1k;\nendmodule\n");
+  int libraries = 0;   // each a file of its own: a loaded one may stay loaded
+  auto models = [&](std::vector<std::string> args) -> std::string {   // `name` (+: with a digital part), then `mixed <model>`
+    const std::string lib = (dir / ("lib" + std::to_string(++libraries) + ".so")).string();
+    args.insert(args.end(), {"--emit=shared", "-o", lib});
+    std::string out, err, found;
+    if (runCompiler(parseArgs(args).value(), out, err) != 0) return err;
+    void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return dlerror();
+    auto table = static_cast<const vams_model* const*>(dlsym(handle, "vams_models"));
+    for (uint32_t i = 0; i < *static_cast<const uint32_t*>(dlsym(handle, "vams_model_count")); ++i) found += std::string(table[i]->name) + (table[i]->digital ? "+ " : " ");
+    if (auto* half = static_cast<const vams_mixed*>(dlsym(handle, "vams_library_mixed"))) found += std::string("mixed ") + half->model;
+    dlclose(handle);
+    return found;
+  };
+  CHECK_EQ(models({counter}), "counter+ ");
+  CHECK_EQ(models({alone, counter}), "r+ counter+ ");
+  CHECK_EQ(models({counter, alone}), "r+ counter+ ");
+  CHECK_EQ(models({"--top=adc", both}), "adc mixed adc");
+  CHECK_EQ(models({"--top=dac", both}), "dac mixed dac");
+  CHECK(models({both}).find("a library holds one such module") != std::string::npos);   // it used to leave one without its digital half
+  CHECK(models({counter, both}).find("a library holds one such module") != std::string::npos);
+  fs::remove_all(dir);
+}
+
+// Every tests/host/*.cva (Verilog-A), *.cvams (Verilog-AMS) and *.cv (Verilog; extensions of their own so that
 // vamsc-test leaves them alone) is built with --emit=shared; each `//@ host[NAME]: ARGS` line runs the host with
 // ARGS and compares its stdout with <stem>.NAME.expected (`//@ host: ARGS`:
 // <stem>.expected); `//@ host-exit[NAME]: N` is the expected exit status (default 0).
@@ -740,7 +782,7 @@ TEST(the_device_contract_serves_a_c_host) {
   fs::create_directories(dir);
   std::vector<fs::path> sources;
   for (const auto& e : fs::directory_iterator(suite))
-    if (e.path().extension() == ".cva" || e.path().extension() == ".cv") sources.push_back(e.path());   // .cv: Verilog (the event-driven digital model)
+    if (e.path().extension() == ".cva" || e.path().extension() == ".cv" || e.path().extension() == ".cvams") sources.push_back(e.path());   // .cv: Verilog (the event-driven digital model)
   std::ranges::sort(sources);
   CHECK(!sources.empty());
   int runs = 0;
@@ -768,7 +810,7 @@ TEST(the_device_contract_serves_a_c_host) {
     }
     std::string lib = (dir / ("lib" + src.stem().string() + ".so")).string();
     std::string out, err;
-    int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-x", src.extension() == ".cv" ? "verilog" : "verilog-a", "-I", "stdlib", "-o", lib, src.string()}).value(), out, err);
+    int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=shared", "-x", src.extension() == ".cv" ? "verilog" : src.extension() == ".cvams" ? "verilog-ams" : "verilog-a", "-I", "stdlib", "-o", lib, src.string()}).value(), out, err);
     if (rc != 0) std::fprintf(stderr, "    %s: %s\n", src.c_str(), err.c_str());
     CHECK_EQ(rc, 0);
     for (auto& [name, args, want] : cases) {

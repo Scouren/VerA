@@ -1,0 +1,4 @@
+model mixed_counter: 3 ports, tick 1e-09 s
+  clk [1] input
+  rst [1] input
+  q [1] output

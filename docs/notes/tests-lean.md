@@ -39,7 +39,7 @@ libraries with `--testbench-device`, which always split. Now every library and e
 | analog behaviour only | its analog model |
 | digital behaviour only, not instantiated by another module | a model with `digital` (vams_digital) and no contract; one per top-level module, elaborated alone |
 | both, sharing no signal | one descriptor with both parts; its continuous ports are not among the digital ports |
-| both, sharing signals | the analog model, and the digital half as `vams_library_mixed`. One such module per library, from one input: a second one is an error (it used to be left without its digital half, silently) |
+| both, sharing signals | the analog model, and the digital half as `vams_library_mixed`. One such module per library, from one input: a second one is an error (it used to be left without its digital half, silently), unless `--top` says which is wanted: then the other is no model of the library |
 
 With `--testbench-device` nothing changed: the whole digital half beside the analog top module.
 `vamsc-contract-host LIB --model M digital ACTION...` drives the digital part of a model that has both.

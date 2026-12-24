@@ -16,6 +16,7 @@
 
 #include "vams/backend/codegen.h"
 #include "vams/backend/llvm_c.h"
+#include "vams/ir/noise.h"
 #include "vams/sema/builtins.h"
 
 struct vams_dev_layout;   // runtime/vams_device.h
@@ -187,14 +188,14 @@ inline constexpr size_t kCycleLimit = 150000, kCycleChunk = 2000;
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.
-size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
+inline constexpr size_t kSplitLimit = 8000;   // instructions of a function that is not cut
+size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td);
 // llvm_partition.cpp: the unit as modules, each as bitcode. Image 0 is what stays in the
 // unit's own module. The count and the contents depend on the unit only (never on -j).
-struct PartitionOptions {
-  size_t target = 5000;   // instructions of a module of code; 0: one module
-  size_t whole = 8000;    // a smaller unit: all its code in one module
-  size_t apart = 1500;    // a smaller unit: one module, tables and code
-};
+// The measurements behind the numbers (LLVM instructions of a unit) are in docs/notes/objcache.md.
+inline constexpr size_t kModuleTarget = 5000;   // a module of code
+inline constexpr size_t kWholeUnit = 8000;      // a smaller unit: all its code in one module
+inline constexpr size_t kDataApart = 1500;      // a smaller unit: one module, tables and code
 // A kernel this long is machine code before the link, in an order of its own (order.cpp), whatever it calls: that the
 // link inlines a few calls of the run-time library into it changed BSIM3 and BSIM4 by less than 1 %.
 inline constexpr size_t kCompactKernel = 4000;
@@ -205,7 +206,7 @@ struct ModuleImage {
   bool cold = false;          // a kColdFunction
   bool compact = false;       // has the kernel of a compact model, longer than kCompactKernel
 };
-std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o);
+std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td);
 
 // The number of leading nets that are ports: the terminals of the module, in port-list
 // order (sema declares the ports first). 0 without declarations.
@@ -223,8 +224,7 @@ struct NodeTable {
   std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
   uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
-  bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
+  bool oneByOne = false;                      // the batch kernel takes one instance at a time (a CFG kernel, unless wfv.cpp made vectors of it)
   std::vector<std::string> names;             // per node
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
   std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
@@ -391,23 +391,10 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 // defaults evaluated), refused[i] = 1 for a value outside its range.
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
-// The noise generators of a module (Device::noise, the interpreter's AmirDevice::noise):
-// their structure, fixed at compile time; eval_noise computes their values at a point.
-struct NoisePlan {
-  struct Key {
-    bool flow = false;
-    uint32_t pos = 0, neg = 0;
-    bool operator==(const Key&) const = default;
-  };
-  std::vector<Key> keys;              // the branches generators are on (sums[k] of eval_noise)
-  std::vector<uint32_t> keyOf;        // per instruction: the key a contribution adds to, or kNone32
-  std::vector<uint32_t> sources;      // the noise calls, by first appearance (the probe numbers)
+// The noise generators of a module (keys: sums[k] of eval_noise, sources: its probe numbers)
+// and the arguments of the noise calls; eval_noise computes their values at a point.
+struct NoisePlan : NoiseStructure {
   std::vector<uint32_t> sourceOf;     // per instruction: its source number, or kNone32
-  struct Gen {
-    uint32_t key = 0, source = 0;
-    std::string row, col;             // VerA's names (Z-escaped)
-  };
-  std::vector<Gen> gens;              // in the interpreter's order
   struct Site {
     uint32_t kind = 0;                // VAMS_NOISE_SITE_*
     uint32_t firstCell = 0;           // args[2 * cell]: its value (a string: pointer bits, then length)

@@ -1,7 +1,6 @@
 //@ check: run
 //@ run: a=0.6 c=0.05
-// What an executable does by default: it has the node-form kernels only (no
-// --branch-form), and evaluating it prints the current and the charge flowing into the
+// What an executable without a testbench does: evaluating it prints the current and the charge flowing into the
 // device at every node and the sparse Jacobian, with when each entry is first known.
 // The program also checks eval_nodes_resist against eval_nodes, and (run a second time
 // by the test, with --batch 37) every instance of eval_nodes_batch against eval_nodes.

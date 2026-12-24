@@ -348,7 +348,6 @@ struct Thread {
   std::vector<std::shared_ptr<Frame>> frames;
   std::vector<uint32_t> waiters;    // registrations to drop on wake-up
   uint32_t homeScope = 0;
-  bool alwaysLoop = false;
   // A detached thread carries a non-blocking assignment that waits for its event control (9.2.2).
   struct NbaPart {
     uint32_t obj, elem;
@@ -691,7 +690,6 @@ struct Kernel : elab::ExprEval {
   MonitorState monitor;
   std::vector<MonitorState> fmonitors;
   sim::FileTable fio;                                          // $fopen and friends (17.2)
-  uint64_t randomSeed = 0;
   int32_t timeFormatUnit = 127;   // $timeformat: 127 = not set
   int32_t timeFormatPrecision = 0;
   std::string timeFormatSuffix;

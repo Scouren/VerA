@@ -17,13 +17,10 @@
 namespace vams::protect {
 
 // ---- encodings (28.4.9) ---------------------------------------------------------------------
-std::string base64Encode(std::string_view bytes);
 std::optional<std::string> base64Decode(std::string_view text);   // RFC 4648; white space ignored
-std::string uuencode(std::string_view bytes);                     // historical lines, then "`\n"; no begin/end
 std::optional<std::string> uudecode(std::string_view text);
 std::optional<std::string> quotedPrintableDecode(std::string_view text);   // RFC 2045 6.7
 std::optional<std::string> hexDecode(std::string_view text);
-std::string hexEncode(std::string_view bytes);
 
 // ---- digests (Table 28-4) -------------------------------------------------------------------
 std::array<uint8_t, 16> md5(std::string_view bytes);    // RFC 1321
@@ -42,7 +39,6 @@ class Des {
 // `key` is 8 bytes (des-cbc) or 24 bytes (3des-cbc, EDE with three keys). The result of a
 // decryption has its PKCS#7 padding removed; nullopt when the padding is not valid (the
 // usual sign of a wrong key) or the data is not whole blocks.
-std::string cbcEncrypt(std::string_view key, std::string_view iv, std::string_view plain);
 std::optional<std::string> cbcDecrypt(std::string_view key, std::string_view iv, std::string_view cipher);
 
 // ---- the key provider -------------------------------------------------------------------------

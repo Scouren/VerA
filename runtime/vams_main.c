@@ -1,7 +1,7 @@
 /* libvamsrt: the runtime linked into executables produced by `vamsc --emit=exe`.
  * It provides main(), which evaluates the top model (vams_top) at an operating point:
  *
- *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--branch [--ddt X]] [--list]
+ *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--list]
  *   ./model [--param NAME=VALUE]...   a program built from a source with `//!` lines runs
  *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp)
  *   ./model --device=lib:LIB.so | --device=osdi:LIB.osdi [--param ...]   the same testbench
@@ -24,18 +24,8 @@
  *                batch_parallel; 0: one per core)
  *   --raw        `R node value`, `Q node value`, `JR row col value`, `JQ row col value`
  *                lines (for tests)
- *   --nodes      insist on the node form: exit status 4 if the model has none (without
- *                this flag such a model is evaluated in the branch form)
+ *   --nodes      the default; for scripts that say so
  *   --list       list the models linked into this program
- *
- * The branch form (eval, eval_batch: one value per contribution, dense Jacobian tables,
- * the derivative of every ddt() given) exists in a program built with --branch-form, and
- * for a module that has no node form yet:
- *
- *   --branch     evaluate, --batch and --bench in the branch form; the output has the
- *                format of `vamsc --eval`, with --raw C, JR and JQ as plain numbers.
- *                Exit status 4 if the program has no branch-form kernels
- *   --ddt X      value of every ddt() state derivative (default 0: DC)
  */
 #include <math.h>
 #include <stdio.h>
@@ -128,8 +118,6 @@ static vams_env* make_envs(const vams_model* m, size_t n) {
   return envs;
 }
 
-static const char* net_name(const vams_model* m, int32_t net) { return net < 0 ? "gnd" : m->net_names[net]; }
-
 /* Shortest decimal text that reads back as the same double (what vamsc prints). */
 static void print_real(double v) {
   char buf[40];
@@ -148,31 +136,6 @@ static void print_real(double v) {
   fputs(buf, stdout);
 }
 
-static void print_result(const vams_model* m, const double* C, const double* JR, const double* JQ, size_t stride, int raw) {
-  uint32_t nets = m->num_nets, contribs = m->num_contribs;
-  if (raw) {
-    for (uint32_t i = 0; i < contribs; ++i) printf("%.17g\n", C[i * stride]);
-    for (uint32_t i = 0; i < contribs * nets; ++i) printf("%.17g\n", JR[i * stride]);
-    for (uint32_t i = 0; i < contribs * nets; ++i) printf("%.17g\n", JQ[i * stride]);
-    return;
-  }
-  printf("module %s\n", m->name);
-  for (uint32_t i = 0; i < contribs; ++i) {
-    const vams_contribution* c = &m->contribs[i];
-    printf("  %s(%s, %s) <+ ", c->flow ? "I" : "V", net_name(m, c->pos), net_name(m, c->neg));
-    print_real(C[i * stride]);
-    putchar('\n');
-    for (int reactive = 0; reactive < 2; ++reactive)
-      for (uint32_t n = 0; n < nets; ++n) {
-        double j = (reactive ? JQ : JR)[(i * nets + n) * stride];
-        if (j == 0.0) continue;
-        printf("    %s(%s) = ", reactive ? "d(charge)/dV" : "d/dV", m->net_names[n]);
-        print_real(j);
-        putchar('\n');
-      }
-  }
-}
-
 /* Are two results of the same computation equal? NaN equals NaN, an infinity only itself;
  * otherwise the difference is judged against the larger of the two and `scale`. */
 static int same_value(double a, double b, double scale, double tolerance) {
@@ -184,57 +147,67 @@ static int same_value(double a, double b, double scale, double tolerance) {
 }
 
 /* --nodes: the node form (vams_model.h). */
-/* --bench in the node form: eval_nodes against eval_nodes_batch, as bench_branch does for the branch form. */
+/* n instances as a struct of arrays: instance i gets every potential shifted by i * 1e-3, the same parameters and cache. */
+typedef struct batch {
+  size_t n, stride; /* whole SIMD groups; the padding lanes stay zero */
+  double *V, *P, *cache, *RES, *CHG, *JR, *JQ, *prev, *next;
+} batch;
+static batch make_batch(const vams_model* m, size_t n, const double* V, const double* P, const double* cache) {
+  const size_t stride = vams_batch_stride(n, m->vector_width);
+  batch b = {n, stride, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+  b.V = xcalloc(m->num_nodes * stride, sizeof(double)), b.P = xcalloc(m->num_params * stride, sizeof(double)), b.cache = xcalloc(m->num_cache * stride, sizeof(double));
+  b.RES = xcalloc(m->num_nodes * stride, sizeof(double)), b.CHG = xcalloc(m->num_nodes * stride, sizeof(double));
+  b.JR = xcalloc(m->num_jac_entries * stride, sizeof(double)), b.JQ = xcalloc(m->num_jac_entries * stride, sizeof(double));
+  b.prev = xcalloc(m->num_state * stride, sizeof(double)), b.next = xcalloc(m->num_state * stride, sizeof(double));
+  for (size_t i = 0; i < n; ++i) {
+    for (uint32_t k = 0; k < m->num_nodes; ++k) b.V[k * stride + i] = V[k] + 1e-3 * (double)i;
+    for (uint32_t k = 0; k < m->num_params; ++k) b.P[k * stride + i] = P[k];
+    for (uint32_t k = 0; k < m->num_cache; ++k) b.cache[k * stride + i] = cache[k];
+  }
+  return b;
+}
+static uint32_t eval_batch(const vams_model* m, const batch* b, double temperature, double abstime, vams_env* envs) {
+  return m->eval_nodes_batch(b->n, b->stride, b->V, b->P, b->cache, temperature, abstime, b->RES, b->CHG, b->JR, b->JQ, b->prev, b->next, envs);
+}
+
+/* --bench: eval_nodes against eval_nodes_batch. */
 static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench, long instances,
                        long threads) {
   uint32_t nets = m->num_nodes, entries = m->num_jac_entries, W = m->vector_width, S = m->num_state;
   vams_env* env = make_env(m);
-  size_t n = instances > 0 ? (size_t)instances : 256, stride = vams_batch_stride(n, W); /* 256: small enough that every array stays in the L1/L2 cache */
+  size_t n = instances > 0 ? (size_t)instances : 256; /* 256: small enough that every array stays in the L1/L2 cache */
   vams_env* envs = make_envs(m, n);
   double* prev = xcalloc(S, sizeof(double));
   double* next = xcalloc(S, sizeof(double));
-  double* bPrev = xcalloc(S * stride, sizeof(double));
-  double* bNext = xcalloc(S * stride, sizeof(double));
-  double* bV = xcalloc(nets * stride, sizeof(double));
-  double* bP = xcalloc(m->num_params * stride, sizeof(double));
-  double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
-  double* bRES = xcalloc(nets * stride, sizeof(double));
-  double* bCHG = xcalloc(nets * stride, sizeof(double));
-  double* bJR = xcalloc(entries * stride, sizeof(double));
-  double* bJQ = xcalloc(entries * stride, sizeof(double));
+  const batch b = make_batch(m, n, V, P, cache);
   double* vi = xcalloc(nets, sizeof(double));
   double* RES = xcalloc(nets, sizeof(double));
   double* CHG = xcalloc(nets, sizeof(double));
   double* JR = xcalloc(entries, sizeof(double));
   double* JQ = xcalloc(entries, sizeof(double));
-  for (size_t i = 0; i < n; ++i) {
-    for (uint32_t k = 0; k < nets; ++k) bV[k * stride + i] = V[k] + 1e-3 * (double)i;
-    for (uint32_t k = 0; k < m->num_params; ++k) bP[k * stride + i] = P[k];
-    for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
-  }
   long rounds = bench / (long)n + 1;
   double t0 = now_seconds(), sink = 0.0;
   for (long r = 0; r < rounds; ++r)
     for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
+      for (uint32_t k = 0; k < nets; ++k) vi[k] = b.V[k * b.stride + i];
       m->eval_nodes(vi, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, env);
       sink += nets ? RES[0] : 0.0;
     }
   double scalar = now_seconds() - t0;
   t0 = now_seconds();
   for (long r = 0; r < rounds; ++r) {
-    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, envs);
-    sink += nets ? bRES[0] : 0.0;
+    eval_batch(m, &b, temperature, abstime, envs);
+    sink += nets ? b.RES[0] : 0.0;
   }
   double vector = now_seconds() - t0;
   double evals = (double)rounds * (double)n;
   printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
          m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
-  if (threads != 1 && m->abi_version >= 11u && m->contract && m->contract->batch_parallel) {
+  if (threads != 1 && m->contract && m->contract->batch_parallel) {
     t0 = now_seconds();
     for (long r = 0; r < rounds; ++r) {
-      m->contract->batch_parallel(m, (uint32_t)threads, n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, envs);
-      sink += nets ? bRES[0] : 0.0;
+      m->contract->batch_parallel(m, (uint32_t)threads, n, b.stride, b.V, b.P, b.cache, temperature, abstime, b.RES, b.CHG, b.JR, b.JQ, b.prev, b.next, envs);
+      sink += nets ? b.RES[0] : 0.0;
     }
     double parallel = now_seconds() - t0;
     printf("  batch, threads %8.2f ns per instance  (%ld threads, %.2fx the batch kernel)\n", 1e9 * parallel / evals, threads, vector / parallel);
@@ -242,7 +215,7 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
   return sink != sink ? 3 : 0; /* NaN check keeps the loops from being optimised away */
 }
 
-static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long batch) {
+static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long instances) {
   static const char* const when[] = {"const", "param", "temp", "bias"};
   uint32_t nets = m->num_nodes, entries = m->num_jac_entries, S = m->num_state;
   vams_env* env = make_env(m);
@@ -272,47 +245,35 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
   }
   /* --batch: n instances as a struct of arrays through the SIMD kernel, each against the
    * scalar kernel; then instance 0 (the unshifted point) is what gets printed. */
-  if (batch > 0) {
-    size_t n = (size_t)batch, W = m->vector_width, stride = (n + W - 1) / W * W;
-    double* bV = xcalloc(nets * stride, sizeof(double));
-    double* bP = xcalloc(m->num_params * stride, sizeof(double));
-    double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
-    double* bRES = xcalloc(nets * stride, sizeof(double));
-    double* bCHG = xcalloc(nets * stride, sizeof(double));
-    double* bJR = xcalloc(entries * stride, sizeof(double));
-    double* bJQ = xcalloc(entries * stride, sizeof(double));
-    double* bPrev = xcalloc(S * stride, sizeof(double));
-    double* bNext = xcalloc(S * stride, sizeof(double));
+  if (instances > 0) {
+    const size_t n = (size_t)instances;
+    const batch b = make_batch(m, n, V, P, cache);
+    const size_t stride = b.stride;
     for (uint32_t k = 0; k < S && m->state_init; ++k)
-      for (size_t i = 0; i < stride; ++i) bPrev[k * stride + i] = m->state_init[k];
+      for (size_t i = 0; i < stride; ++i) b.prev[k * stride + i] = m->state_init[k];
     double* vi = xcalloc(nets, sizeof(double));
     double* r1 = xcalloc(nets, sizeof(double));
     double* q1 = xcalloc(nets, sizeof(double));
     double* jr1 = xcalloc(entries, sizeof(double));
     double* jq1 = xcalloc(entries, sizeof(double));
-    for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < nets; ++k) bV[k * stride + i] = V[k] + 1e-3 * (double)i;
-      for (uint32_t k = 0; k < m->num_params; ++k) bP[k * stride + i] = P[k];
-      for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
-    }
-    for (size_t i = 0; i < entries * stride; ++i) bJR[i] = bJQ[i] = 777.0;
-    uint32_t batchStatus = m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, make_envs(m, n)), scalarStatus = 0;
+    for (size_t i = 0; i < entries * stride; ++i) b.JR[i] = b.JQ[i] = 777.0;
+    uint32_t batchStatus = eval_batch(m, &b, temperature, abstime, make_envs(m, n)), scalarStatus = 0;
     int differ = 0;
     for (size_t i = 0; i < n; ++i) {
-      for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
+      for (uint32_t k = 0; k < nets; ++k) vi[k] = b.V[k * stride + i];
       scalarStatus |= m->eval_nodes(vi, P, cache, temperature, abstime, r1, q1, jr1, jq1, prev, next, env);
-      for (uint32_t k = 0; k < S; ++k) differ += bNext[k * stride + i] != next[k] && !(next[k] != next[k] && bNext[k * stride + i] != bNext[k * stride + i]);
+      for (uint32_t k = 0; k < S; ++k) differ += b.next[k * stride + i] != next[k] && !(next[k] != next[k] && b.next[k * stride + i] != b.next[k * stride + i]);
       double rn = 0.0, qn = 0.0, jn = 0.0, cn = 0.0;
       for (uint32_t k = 0; k < nets; ++k) rn = fabs(r1[k]) > rn ? fabs(r1[k]) : rn, qn = fabs(q1[k]) > qn ? fabs(q1[k]) : qn;
       for (uint32_t k = 0; k < entries; ++k) {
         if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && fabs(jr1[k]) > jn) jn = fabs(jr1[k]);
         if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && fabs(jq1[k]) > cn) cn = fabs(jq1[k]);
       }
-      for (uint32_t k = 0; k < nets; ++k) differ += !same_value(bRES[k * stride + i], r1[k], rn, 1e-9) + !same_value(bCHG[k * stride + i], q1[k], qn, 1e-9);
+      for (uint32_t k = 0; k < nets; ++k) differ += !same_value(b.RES[k * stride + i], r1[k], rn, 1e-9) + !same_value(b.CHG[k * stride + i], q1[k], qn, 1e-9);
       for (uint32_t k = 0; k < entries; ++k) {
         uint32_t flags = m->jac_entries[k].flags;
-        differ += (flags & VAMS_JAC_RESIST) ? !same_value(bJR[k * stride + i], jr1[k], jn, 1e-9) : bJR[k * stride + i] != 777.0;
-        differ += (flags & VAMS_JAC_REACT) ? !same_value(bJQ[k * stride + i], jq1[k], cn, 1e-9) : bJQ[k * stride + i] != 777.0;
+        differ += (flags & VAMS_JAC_RESIST) ? !same_value(b.JR[k * stride + i], jr1[k], jn, 1e-9) : b.JR[k * stride + i] != 777.0;
+        differ += (flags & VAMS_JAC_REACT) ? !same_value(b.JQ[k * stride + i], jq1[k], cn, 1e-9) : b.JQ[k * stride + i] != 777.0;
       }
     }
     differ += batchStatus != scalarStatus;
@@ -320,8 +281,8 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
       fprintf(stderr, "node form: eval_nodes_batch disagrees with eval_nodes in %d value(s) over %zu instances\n", differ, n);
       return 1;
     }
-    for (uint32_t k = 0; k < nets; ++k) RES[k] = bRES[k * stride], CHG[k] = bCHG[k * stride];
-    for (uint32_t k = 0; k < entries; ++k) JR[k] = bJR[k * stride], JQ[k] = bJQ[k * stride];
+    for (uint32_t k = 0; k < nets; ++k) RES[k] = b.RES[k * stride], CHG[k] = b.CHG[k * stride];
+    for (uint32_t k = 0; k < entries; ++k) JR[k] = b.JR[k * stride], JQ[k] = b.JQ[k * stride];
   }
   if (raw) {
     if (status) printf("status %u\n", status);
@@ -396,22 +357,20 @@ int main(int argc, char** argv) {
       return 0;
     }
   }
-  uint32_t nets = m->num_nets, params = m->num_params, states = m->num_states, contribs = m->num_contribs, W = m->vector_width;
+  uint32_t nets = m->num_nets, params = m->num_params;
   uint32_t nodes = m->num_nodes > nets ? m->num_nodes : nets; /* the node form's unknowns: nets, branch flows, implicit */
   double* V = xcalloc(nodes, sizeof(double));
   double* P = xcalloc(params, sizeof(double));
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
-  double temperature = 300.15, abstime = 0.0, ddt = 0.0;
-  long batch = 0, bench = 0, instances = 0, threads = 1;
-  int raw = 0, node_form = 0, branch_form = 0;
+  double temperature = 300.15, abstime = 0.0;
+  long batched = 0, bench = 0, instances = 0, threads = 1;
+  int raw = 0;
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
     const char* eq = strchr(arg, '=');
     if (strcmp(arg, "--raw") == 0) raw = 1;
-    else if (strcmp(arg, "--nodes") == 0) node_form = 1;
-    else if (strcmp(arg, "--branch") == 0) branch_form = 1;
-    else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
-    else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batch = strtol(argv[++a], NULL, 10);
+    else if (strcmp(arg, "--nodes") == 0) continue;
+    else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batched = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--bench") == 0 && a + 1 < argc) bench = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--instances") == 0 && a + 1 < argc) instances = strtol(argv[++a], NULL, 10);
     else if (strcmp(arg, "--threads") == 0 && a + 1 < argc) threads = strtol(argv[++a], NULL, 10);
@@ -438,106 +397,17 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N [--instances K] [--threads T]] [--raw] [--nodes] [--branch [--ddt X]] [--list]\n", argv[0]);
+      fprintf(stderr, "usage: %s [name=value]... [--batch N] [--bench N [--instances K] [--threads T]] [--raw] [--nodes] [--list]\n", argv[0]);
       return 2;
     }
   }
 
-  /* One instance: setup once, then eval. The node form unless the branch form was asked
-   * for, or is all the model has. */
   double* cache = xcalloc(m->num_cache, sizeof(double));
   if (m->setup) m->setup(P, temperature, cache);
-  if (node_form && !m->eval_nodes) {
+  if (!m->eval_nodes) {
     fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
     return 4;
   }
-  if (branch_form && !m->eval) {
-    fprintf(stderr, "module %s has no branch-form kernels (build with --branch-form)\n", m->name);
-    return 4;
-  }
-  if (!branch_form && m->eval_nodes) {
-    if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench, instances, threads);
-    return run_nodes(m, V, P, cache, temperature, abstime, raw, batch);
-  }
-  if (!m->eval) {
-    fprintf(stderr, "module %s has no analog kernels\n", m->name);
-    return 4;
-  }
-  size_t jac = (size_t)contribs * nets;
-  double* DDT = xcalloc(states, sizeof(double));
-  double* Q = xcalloc(states, sizeof(double));
-  double* C = xcalloc(contribs, sizeof(double));
-  double* JR = xcalloc(jac, sizeof(double));
-  double* JQ = xcalloc(jac, sizeof(double));
-  for (uint32_t i = 0; i < states; ++i) DDT[i] = ddt;
-  m->eval(V, P, cache, DDT, temperature, abstime, Q, C, JR, JQ);
-  if (batch <= 0 && bench <= 0) {
-    print_result(m, C, JR, JQ, 1, raw);
-    return 0;
-  }
-
-  /* Many instances as a struct of arrays: element k of instance i is X[k * stride + i]. */
-  size_t n = (size_t)(batch > 0 ? batch : 256); /* --bench: small enough that every array stays in the L1/L2 cache */
-  size_t stride = (n + W - 1) / W * W; /* whole SIMD groups; the padding lanes stay zero */
-  double* bV = xcalloc(nets * stride, sizeof(double));
-  double* bP = xcalloc(params * stride, sizeof(double));
-  double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
-  double* bDDT = xcalloc(states * stride, sizeof(double));
-  double* bQ = xcalloc(states * stride, sizeof(double));
-  double* bC = xcalloc(contribs * stride, sizeof(double));
-  double* bJR = xcalloc(jac * stride, sizeof(double));
-  double* bJQ = xcalloc(jac * stride, sizeof(double));
-  double* vi = xcalloc(nets, sizeof(double));
-  for (size_t i = 0; i < n; ++i) {
-    for (uint32_t k = 0; k < nets; ++k) bV[k * stride + i] = V[k] + 1e-3 * (double)i;
-    for (uint32_t k = 0; k < params; ++k) bP[k * stride + i] = P[k];
-    for (uint32_t k = 0; k < states; ++k) bDDT[k * stride + i] = ddt;
-    for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k]; /* same parameters: same cache */
-  }
-  m->eval_batch(n, stride, bV, bP, bCache, bDDT, temperature, abstime, bQ, bC, bJR, bJQ);
-
-  if (bench > 0) {
-    long rounds = bench / (long)n + 1;
-    double t0 = now_seconds(), sink = 0.0;
-    for (long r = 0; r < rounds; ++r)
-      for (size_t i = 0; i < n; ++i) {
-        for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
-        m->eval(vi, P, cache, DDT, temperature, abstime, Q, C, JR, JQ);
-        sink += contribs ? C[0] : 0.0;
-      }
-    double scalar = now_seconds() - t0;
-    t0 = now_seconds();
-    for (long r = 0; r < rounds; ++r) {
-      m->eval_batch(n, stride, bV, bP, bCache, bDDT, temperature, abstime, bQ, bC, bJR, bJQ);
-      sink += contribs ? bC[0] : 0.0;
-    }
-    double vector = now_seconds() - t0;
-    double evals = (double)rounds * (double)n;
-    printf("module %s: %.0f evaluations\n  scalar kernel  %8.2f ns per instance\n  batch kernel   %8.2f ns per instance  (%u instances per vector, %.2fx)\n",
-           m->name, evals, 1e9 * scalar / evals, 1e9 * vector / evals, W, scalar / vector);
-    return sink != sink ? 3 : 0; /* NaN check keeps the loops from being optimised away */
-  }
-
-  /* --batch: every instance of the batch kernel against the scalar kernel. */
-  double worst = 0.0;
-  for (size_t i = 0; i < n; ++i) {
-    for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
-    m->eval(vi, P, cache, DDT, temperature, abstime, Q, C, JR, JQ);
-    for (size_t k = 0; k < contribs + 2 * jac; ++k) {
-      double want = k < contribs ? C[k] : k < contribs + jac ? JR[k - contribs] : JQ[k - contribs - jac];
-      double got = k < contribs ? bC[k * stride + i] : k < contribs + jac ? bJR[(k - contribs) * stride + i] : bJQ[(k - contribs - jac) * stride + i];
-      double scale = fabs(want) > fabs(got) ? fabs(want) : fabs(got);
-      double diff = scale > 0.0 ? fabs(want - got) / scale : 0.0;
-      if (want != want || got != got) diff = want != want && got != got ? 0.0 : 1.0;           /* NaN agrees with NaN only */
-      else if (want - want != 0.0 || got - got != 0.0) diff = want == got ? 0.0 : 1.0;          /* an infinity with itself only */
-      if (diff > worst) worst = diff;
-    }
-  }
-  print_result(m, bC, bJR, bJQ, stride, raw);
-  if (!raw) printf("batch of %zu instances, %u per vector: largest relative difference from the scalar kernel %.3g\n", n, W, worst);
-  if (worst > 1e-9) {
-    fprintf(stderr, "batch kernel disagrees with the scalar kernel (relative difference %.3g)\n", worst);
-    return 1;
-  }
-  return 0;
+  if (bench > 0) return bench_nodes(m, V, P, cache, temperature, abstime, bench, instances, threads);
+  return run_nodes(m, V, P, cache, temperature, abstime, raw, batched);
 }

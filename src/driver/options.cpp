@@ -72,8 +72,6 @@ std::string usageText() {
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
       "  --no-order             a compact model's kernel in the order LLVM leaves it, not in vamsc's own (same results, slower)\n"
       "  --no-vector-math       call math functions once per lane in vector code (same results)\n"
-      "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
-      "                         node-form ones: about twice the code to compile\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
       "                         branch flows, memory variables, loops) for modules that have the other kernels\n"
       "  --small-signal         also generate eval_small_signal (an ac analysis with every operator's frequency\n"
@@ -250,7 +248,6 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--fast-math") o.codegen.fastMath = true;
     else if (a == "--no-order") o.codegen.order = false;
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
-    else if (a == "--branch-form") o.codegen.branchForm = true;
     else if (a == "--point-kernel") o.codegen.pointKernel = true;
     else if (a == "--small-signal") o.codegen.smallSignal = true;
     else if (a == "--testbench-device") o.codegen.testbenchDevice = true;

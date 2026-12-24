@@ -131,7 +131,7 @@ What a lane cannot do is done again by `eval_nodes`: an instance whose status sa
 iterate than its group, a host with its own limiting functions (OSDI's) or with domain errors on.
 
 Of the modules in `tests/` that need the run-time library or have branch flows, 45 run in lanes now; 19 stay one by one (operators with a history, `$table_model`,
-strings, files, random numbers). Loops, flow probes and integer `**` go through `wfv.cpp`, the rest through LLVM's loop vectoriser.
+strings, files, random numbers). Loops, flow probes and integer `**` go through `wfv.cpp`, and so does the rest (since December 24 there is no other way).
 
 `a_batch_does_to_its_environments_what_eval_nodes_does` (unittests/test_batch.cpp): five models, three levels of x86-64, analyses and limiting
 modes, instances that differ from their group; every double, every environment output, every context's outcome and text equal eval_nodes'.

@@ -15,12 +15,6 @@ uint64_t ItemTree::fingerprint() const {
   return h;
 }
 
-NodeId ItemTree::nodeOf(uint64_t stableId) const {
-  for (size_t i = 0; i < items.size(); ++i)
-    if (items[i].stableId == stableId) return nodes[i];
-  return NodeId();
-}
-
 const ModuleSig* ItemTree::sigOf(uint64_t stableId) const {
   for (const ModuleSig& m : modules)
     if (m.stableId == stableId) return &m;

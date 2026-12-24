@@ -22,7 +22,6 @@ inline constexpr PassInfo kPasses[] = {
 #define PASS(name, cli, enabled) {#name, cli, enabled, &run##name},
 #include "vams/defs/passes.def"
 };
-constexpr size_t kNumPasses = static_cast<size_t>(PassId::Count_);
 
 struct PassOptions {
   bool explicitList = false;            // --passes=... given

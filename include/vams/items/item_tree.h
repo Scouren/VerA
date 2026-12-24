@@ -35,7 +35,6 @@ struct ItemTree {
   std::vector<NodeId> nodes;        // parallel to `items`; position data, NOT fingerprinted
 
   uint64_t fingerprint() const;
-  NodeId nodeOf(uint64_t stableId) const;
   const ModuleSig* sigOf(uint64_t stableId) const;
 };
 

@@ -3,25 +3,24 @@
 
 namespace vams::sim {
 
-bool VcdWriter::open(const std::string& path) {
+bool DumpFile::open(const std::string& path) {
   close();
   f_ = std::fopen(path.c_str(), "w");
-  vars_.clear();
   size_ = 0;
   stopped_ = timePending_ = inSection_ = anyTime_ = false;
   return f_ != nullptr;
 }
 
-void VcdWriter::close() {
+void DumpFile::close() {
   if (f_) std::fclose(f_);
   f_ = nullptr;
 }
 
-void VcdWriter::flush() {
+void DumpFile::flush() {
   if (f_) std::fflush(f_);
 }
 
-void VcdWriter::put(std::string_view s) {
+void DumpFile::put(std::string_view s) {
   if (!f_ || stopped_) return;
   if (limit_ && size_ + s.size() > limit_) {
     stopped_ = true;
@@ -34,7 +33,12 @@ void VcdWriter::put(std::string_view s) {
   size_ += s.size();
 }
 
-void VcdWriter::line(const std::string& s) { put(s + "\n"); }
+void DumpFile::line(const std::string& s) { put(s + "\n"); }
+
+bool VcdWriter::open(const std::string& path) {
+  vars_.clear();
+  return DumpFile::open(path);
+}
 
 std::string VcdWriter::codeFor(uint32_t n) const {
   // Printable ASCII from `!` (33) to `~` (126): base 94, least significant first.
@@ -46,14 +50,14 @@ std::string VcdWriter::codeFor(uint32_t n) const {
   return s;
 }
 
-void VcdWriter::header(std::string_view date, std::string_view version, std::string_view timescale) {
+void DumpFile::header(std::string_view date, std::string_view version, std::string_view timescale) {
   line("$date " + std::string(date) + " $end");
   line("$version " + std::string(version) + " $end");
   line("$timescale " + std::string(timescale) + " $end");
 }
 
 void VcdWriter::scope(std::string_view type, std::string_view name) { line("$scope " + std::string(type) + " " + std::string(name) + " $end"); }
-void VcdWriter::upscope() { line("$upscope $end"); }
+void DumpFile::upscope() { line("$upscope $end"); }
 
 uint32_t VcdWriter::var(std::string_view type, uint32_t width, std::string_view name, std::string_view range, Kind kind) {
   Var v;
@@ -65,28 +69,28 @@ uint32_t VcdWriter::var(std::string_view type, uint32_t width, std::string_view 
   return static_cast<uint32_t>(vars_.size() - 1);
 }
 
-void VcdWriter::endDefinitions() { line("$enddefinitions $end"); }
+void DumpFile::endDefinitions() { line("$enddefinitions $end"); }
 
-void VcdWriter::time(uint64_t t) {
+void DumpFile::time(uint64_t t) {
   if (anyTime_ && t == lastTime_) return;
   pendingTime_ = t;
   timePending_ = true;
 }
 
 // `#t` before the first line of a new time.
-void VcdWriter::stamp() {
+void DumpFile::stamp() {
   if (!timePending_) return;
   line("#" + std::to_string(pendingTime_));
   lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
 }
 
-void VcdWriter::beginSection(std::string_view keyword) {
+void DumpFile::beginSection(std::string_view keyword) {
   stamp();
   line(std::string(keyword));
   inSection_ = true;
 }
 
-void VcdWriter::endSection() {
+void DumpFile::endSection() {
   line("$end");
   inSection_ = false;
 }
@@ -121,12 +125,6 @@ void appendVector(std::string& to, const LogicVec& v) {
   to.erase(first + 1, k - first - 1);
 }
 }  // namespace
-
-std::string VcdWriter::vectorText(const LogicVec& v) {
-  std::string s;
-  appendVector(s, v);
-  return s;
-}
 
 std::string VcdWriter::realText(double r) {
   char buf[64];

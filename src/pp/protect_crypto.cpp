@@ -13,7 +13,6 @@ namespace vams::protect {
 
 // ---- base64 -----------------------------------------------------------------------------------
 namespace {
-constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 int b64Value(char c) {
   if (c >= 'A' && c <= 'Z') return c - 'A';
   if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -24,23 +23,6 @@ int b64Value(char c) {
 }
 bool isBlank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 }  // namespace
-
-std::string base64Encode(std::string_view in) {
-  std::string out;
-  size_t i = 0;
-  for (; i + 3 <= in.size(); i += 3) {
-    uint32_t v = static_cast<uint8_t>(in[i]) << 16 | static_cast<uint8_t>(in[i + 1]) << 8 | static_cast<uint8_t>(in[i + 2]);
-    for (int s = 18; s >= 0; s -= 6) out += kB64[(v >> s) & 63];
-  }
-  if (size_t rest = in.size() - i) {
-    uint32_t v = static_cast<uint8_t>(in[i]) << 16 | (rest == 2 ? static_cast<uint8_t>(in[i + 1]) << 8 : 0);
-    out += kB64[(v >> 18) & 63];
-    out += kB64[(v >> 12) & 63];
-    out += rest == 2 ? kB64[(v >> 6) & 63] : '=';
-    out += '=';
-  }
-  return out;
-}
 
 std::optional<std::string> base64Decode(std::string_view text) {
   std::string out;
@@ -69,23 +51,6 @@ std::optional<std::string> base64Decode(std::string_view text) {
 }
 
 // ---- uuencode -----------------------------------------------------------------------------------
-std::string uuencode(std::string_view in) {
-  auto ch = [](uint32_t v) { return v == 0 ? '`' : static_cast<char>(v + 32); };
-  std::string out;
-  for (size_t at = 0; at < in.size(); at += 45) {
-    size_t n = std::min<size_t>(45, in.size() - at);
-    out += ch(static_cast<uint32_t>(n));
-    for (size_t i = 0; i < n; i += 3) {
-      uint32_t v = 0;
-      for (size_t k = 0; k < 3; ++k) v = v << 8 | (i + k < n ? static_cast<uint8_t>(in[at + i + k]) : 0u);
-      for (int s = 18; s >= 0; s -= 6) out += ch((v >> s) & 63);
-    }
-    out += '\n';
-  }
-  out += "`\n";
-  return out;
-}
-
 std::optional<std::string> uudecode(std::string_view text) {
   // The utility's own frame, `begin <mode> <name>` ... `end`, may be there or not.
   if (text.starts_with("begin ") && text.size() > 9 && std::isdigit(static_cast<unsigned char>(text[6]))) {
@@ -177,16 +142,6 @@ std::optional<std::string> hexDecode(std::string_view text) {
     }
   }
   if (hi >= 0) return std::nullopt;
-  return out;
-}
-
-std::string hexEncode(std::string_view bytes) {
-  static constexpr char d[] = "0123456789abcdef";
-  std::string out;
-  for (char c : bytes) {
-    out += d[static_cast<uint8_t>(c) >> 4];
-    out += d[static_cast<uint8_t>(c) & 15];
-  }
   return out;
 }
 
@@ -365,25 +320,6 @@ struct BlockCipher {
   uint64_t dec(uint64_t b) const { return keys.size() == 1 ? keys[0].decrypt(b) : keys[0].decrypt(keys[1].encrypt(keys[2].decrypt(b))); }
 };
 }  // namespace
-
-std::string cbcEncrypt(std::string_view key, std::string_view iv, std::string_view plain) {
-  BlockCipher bc(key);
-  std::string data(plain);
-  size_t pad = 8 - data.size() % 8;
-  data.append(pad, static_cast<char>(pad));
-  std::string out;
-  uint64_t chain = iv.size() == 8 ? load64(iv.data()) : 0;
-  if (iv.size() != 8) {   // no IV given: a zero IV block goes first (the reader takes the first block as the IV)
-    out.append(8, '\0');
-  }
-  for (size_t at = 0; at < data.size(); at += 8) {
-    chain = bc.enc(load64(data.data() + at) ^ chain);
-    char b[8];
-    store64(chain, b);
-    out.append(b, 8);
-  }
-  return out;
-}
 
 std::optional<std::string> cbcDecrypt(std::string_view key, std::string_view iv, std::string_view cipher) {
   if (key.empty() || key.size() % 8 != 0 || key.size() > 24) return std::nullopt;

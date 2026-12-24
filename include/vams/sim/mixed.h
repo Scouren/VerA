@@ -118,7 +118,6 @@ void setCompiledText(std::span<double> cells, const MixedLinks::Link& l, std::st
 struct MixedOptions : RunOptions {
   // A fresh digital half for each analysis (a sweep point is an analysis of its own).
   std::function<std::unique_ptr<DigitalHalf>()> makeDigital;
-  int digitalFailed = 3;   // DigitalHalf::status() of a run-time error
 };
 
 // One table of file descriptors in a mixed design (LRM 9.5.1, 9.5.1.2): the analog half,

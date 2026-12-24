@@ -12,19 +12,9 @@
 //   <name>_eval_nodes_batch   many instances; every operation is a full-width vector, one
 //                      instance per lane (math functions: gm_ir.cpp)
 //   vams_model_<name>  the descriptor
-// and only with --branch-form (or for a module that has no node form yet) the older
-// per-contribution kernels, which the tests compare with the interpreter's trace:
-//   <name>_eval        one value per contribution, dense Jacobian tables, ddt in / Q out
-//   <name>_eval_batch  the same for many instances
 // With --emit=osdi the same kernels are published through an OSDI 0.4 descriptor
 // (src/backend/osdi.cpp, runtime/osdi_0_4.h).
-// For every module with digital processes, compiled the way Verilator does it (a
-// flat state array and a statically scheduled eval, not an event queue over a netlist):
-//   <name>_dinit        zero the state, run `initial`
-//   <name>_deval        settle combinational logic, run clocked processes, commit `<=`
-//   <name>_deval_batch  the same for many instances, one instance per SIMD lane
-// Both parts share the descriptor, the codegen units, the optimisation pipeline and the
-// link step: one library serves the analog and the digital side of a simulator.
+// A module with digital behaviour: digital_exe.cpp, digital_codegen.cpp.
 #pragma once
 #include <array>
 #include <expected>
@@ -96,7 +86,6 @@ struct CodegenOptions {
   BackendServices* services = nullptr;   // the driver's; null: no cache, one thread, no LTO
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
-  bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   // --small-signal: also generate eval_small_signal (vams_contract.small_signal: an ac
   // analysis with every operator's frequency response); the driver sets it for an executable
@@ -303,7 +292,7 @@ void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices&
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
 
-uint32_t contributionCount(const AmirModule& m);   // the direct ones to a pair of nets (the branch form's values)
+uint32_t contributionCount(const AmirModule& m);   // the direct ones to a pair of nets (vams_model.contribs)
 bool hasContributions(const AmirModule& m);        // of any kind
 
 // What the kernels compiled from the control-flow graph (src/backend/cfg_kernel.cpp)

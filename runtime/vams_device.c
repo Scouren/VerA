@@ -30,7 +30,7 @@
 typedef const char* text_ptr; /* CAT(text_ptr, ...) is `const char* const*`; a `const char*` type argument would repeat the const */
 
 static vams_dev_layout layout_of(const vams_model* m) {
-  if (m->abi_version >= 16u && m->dev_layout) return *m->dev_layout;
+  if (m->dev_layout) return *m->dev_layout;
   vams_dev_counts c = vams_dev_counts_of(m);
   return vams_dev_layout_of(&c);
 }
@@ -674,7 +674,7 @@ static uint32_t bind_instance(vams_dev_instance* d, const void* card, uint32_t c
     }
     e->simparam = table;
   }
-  if (m->abi_version >= 16u && m->setup_env) m->setup_env(row, d->temperature, cache, e);
+  if (m->setup_env) m->setup_env(row, d->temperature, cache, e);
   else if (m->setup) m->setup(row, d->temperature, cache);
   if (shared) {
     if (of_card) {
@@ -965,11 +965,7 @@ uint32_t vams_dev_evaluated(vams_dev_instance* d, uint32_t status, double t) {
   return status;
 }
 
-/* One evaluation into the given arrays, $mfactor applied, status latched. */
-static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ) {
-  const vams_model* m = d->m;
-  if (!d->ready) return VAMS_STATUS_FATAL;
-  const vams_dev_layout l = inst_layout(d);
+static void set_step(vams_dev_instance* d, vams_sim_state sim) {
   vams_step* s = &d->step;
   s->abstime = sim.t;
   s->dt = sim.dt;
@@ -980,7 +976,15 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
   s->final_step = sim.final_step;
   s->analysis = sim.kind;
   s->iteration = (int32_t)sim.iteration;
-  s->event_dt = d->restart ? sim.t - d->t_accepted : 0.0;
+}
+
+/* One evaluation into the given arrays, $mfactor applied, status latched. */
+static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, uint32_t flags, double* RES, double* CHG, double* JR, double* JQ) {
+  const vams_model* m = d->m;
+  if (!d->ready) return VAMS_STATUS_FATAL;
+  const vams_dev_layout l = inst_layout(d);
+  set_step(d, sim);
+  d->step.event_dt = d->restart ? sim.t - d->t_accepted : 0.0;
   vams_env* e = &d->env;
   if (d->where_new && d->ctx) tell_where(d);
   e->index_name = NULL;
@@ -1029,16 +1033,8 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
   const vams_model* m = d->m;
   if (!d->ready || !m->eval_small_signal) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
-  vams_step* s = &d->step;
-  s->abstime = sim.t;
-  s->dt = 0.0;
-  s->t_accepted = d->t_accepted;
-  s->temperature = d->temperature;
-  s->has_accepted = (uint8_t)d->has_accepted;
-  s->initial_step = sim.initial_step;
-  s->final_step = sim.final_step;
-  s->analysis = sim.kind;
-  s->iteration = (int32_t)sim.iteration;
+  sim.dt = 0.0;
+  set_step(d, sim);
   vams_env* e = d->ctx ? &d->env : NULL;   /* a model without the run-time library: none (domain checks: the scratch env) */
   if (d->where_new && d->ctx) tell_where(d);
   if (e) {
@@ -1068,18 +1064,10 @@ static uint32_t small_signal(void* inst, const double* x, vams_sim_state sim, do
 static uint32_t noise_probe(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args) {
   vams_dev_instance* d = (vams_dev_instance*)inst;
   const vams_model* m = d->m;
-  if (!d->ready || m->abi_version < 11u || !m->eval_noise) return VAMS_STATUS_FATAL;
+  if (!d->ready || !m->eval_noise) return VAMS_STATUS_FATAL;
   vams_dev_layout l = inst_layout(d);
-  vams_step* s = &d->step;
-  s->abstime = sim.t;
-  s->dt = 0.0;
-  s->t_accepted = d->t_accepted;
-  s->temperature = d->temperature;
-  s->has_accepted = (uint8_t)d->has_accepted;
-  s->initial_step = sim.initial_step;
-  s->final_step = sim.final_step;
-  s->analysis = sim.kind;
-  s->iteration = (int32_t)sim.iteration;
+  sim.dt = 0.0;
+  set_step(d, sim);
   vams_env* e = d->ctx ? &d->env : NULL;
   if (d->ctx) {
     e->index_name = NULL;

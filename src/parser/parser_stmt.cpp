@@ -190,9 +190,8 @@ uint32_t Parser::parseBlock(bool parallel) {
   return addList(parallel ? NodeKind::ParBlock : NodeKind::Block, t, m);
 }
 
-// case|casex|casez (selector) item... endcase;   item: e {, e} : statement | default [:] statement
-uint32_t Parser::parseCase() {
-  uint32_t kw = advance();
+// (selector) item... endcase, whose items hold what `body` reads
+uint32_t Parser::parseCaseItems(NodeKind kind, uint32_t kw, uint32_t (Parser::*body)(), const char* none) {
   size_t m = mark();
   uint32_t open = pos_;
   expect(TK::LParen);
@@ -202,20 +201,25 @@ uint32_t Parser::parseCase() {
     uint32_t t = pos_;
     if (eat(TK::KwDefault)) {
       eat(TK::Colon);
-      push(addNode(NodeKind::CaseDefault, t, parseStatement()));
+      push(addNode(NodeKind::CaseDefault, t, (this->*body)()));
       continue;
     }
     size_t im = mark();
     do push(parseExpr());
     while (eat(TK::Comma));
     expect(TK::Colon);
-    push(parseStatement());
+    push((this->*body)());
     push(addList(NodeKind::CaseItem, t, im));
   }
-  if (mark() == m + 1 && at(TK::KwEndcase))   // A.6.7: case_item { case_item }
-    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a case statement needs at least one case item (A.6.7)");
+  if (mark() == m + 1 && at(TK::KwEndcase)) error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label(none);
   expect(TK::KwEndcase, kw);
-  return addList(NodeKind::Case, kw, m);
+  return addList(kind, kw, m);
+}
+
+// case|casex|casez (selector) item... endcase;   item: e {, e} : statement | default [:] statement
+uint32_t Parser::parseCase() {
+  uint32_t kw = advance();
+  return parseCaseItems(NodeKind::Case, kw, &Parser::parseStatement, "a case statement needs at least one case item (A.6.7)");
 }
 
 // for (lvalue = e; condition; lvalue = e) statement
@@ -225,9 +229,8 @@ uint32_t Parser::parseLoopBody() {
   return parseStatement();
 }
 
-uint32_t Parser::parseFor() {
-  uint32_t kw = advance();
-  size_t m = mark();
+// (lvalue = e; condition; lvalue = e)
+bool Parser::parseForHeader() {
   uint32_t open = pos_;
   expect(TK::LParen);
   push(parseVariableAssignment());
@@ -237,6 +240,13 @@ uint32_t Parser::parseFor() {
   push(ok ? parseVariableAssignment() : addNode(NodeKind::Error, pos_));
   if (ok) expect(TK::RParen, open);
   else skipForHeader();
+  return ok;
+}
+
+uint32_t Parser::parseFor() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  const bool ok = parseForHeader();
   push(ok ? parseLoopBody() : parseStatement());
   return addList(NodeKind::For, kw, m);
 }

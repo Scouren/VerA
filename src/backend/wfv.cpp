@@ -1,6 +1,6 @@
 // Whole-function vectorisation of a lane kernel: <m>_eval_nodes_batch with one instance per
 // SIMD lane for a module compiled from its control-flow graph: branches, loops, the passes of a
-// flow probe. (LLVM's loop vectoriser, the fallback, takes no loop inside the instance loop, no call
+// flow probe. (LLVM's loop vectoriser takes no loop inside the instance loop, no call
 // and so no kernel that llvm_split.cpp has cut, and adds a scalar copy for the last instances.)
 //
 // The lane kernel (cfg_kernel.cpp, CfgFn with `lanes`) computes instance `lane` of a struct
@@ -23,7 +23,7 @@
 //     or'ed. Code the scalar kernel marks unreachable makes the group run again one
 //     instance at a time through the scalar kernel.
 // What it does not know (a call it cannot prove pure, a store to memory shared by the lanes,
-// an irreducible graph, ...) leaves the module with its previous batch: `why` says what.
+// an irreducible graph, ...) leaves the module with a batch of one instance after the other: `why` says what.
 #include <algorithm>
 #include <cstring>
 #include <functional>

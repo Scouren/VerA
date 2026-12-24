@@ -211,12 +211,7 @@ extern "C" {
 vams_ctx* vams_ctx_new(void) { return new vams_ctx(); }
 void vams_ctx_free(vams_ctx* ctx) { delete ctx; }
 
-void vams_ctx_reset(vams_ctx* ctx) {
-  // A "w" whose emptied file never reached the disk (an evaluation before the run) has not happened.
-  for (const std::string& path : ctx->filesAccepted.dirty) std::erase(ctx->truncatedInRun, path);
-  ctx->filesAccepted = vams_files{};
-  ctx->files = vams_files{};
-  ctx->scanned.clear();
+static void clearOutcome(vams_ctx* ctx) {
   ctx->text.clear();
   ctx->strobeText.clear();
   ctx->debugText.clear();
@@ -229,6 +224,15 @@ void vams_ctx_reset(vams_ctx* ctx) {
   ctx->failure.clear();
 }
 
+void vams_ctx_reset(vams_ctx* ctx) {
+  // A "w" whose emptied file never reached the disk (an evaluation before the run) has not happened.
+  for (const std::string& path : ctx->filesAccepted.dirty) std::erase(ctx->truncatedInRun, path);
+  ctx->filesAccepted = vams_files{};
+  ctx->files = vams_files{};
+  ctx->scanned.clear();
+  clearOutcome(ctx);
+}
+
 static bool untouched(const vams_files& f) { return f.open.empty() && f.content.empty() && f.dirty.empty() && f.truncated.empty() && f.foreignClosing.empty() && f.monitors.empty(); }
 
 void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
@@ -236,16 +240,7 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->initialStop = ctx->initialError = ctx->unknownRead = ctx->outsideDomain = false;
   if (!untouched(ctx->files) || !untouched(ctx->filesAccepted)) ctx->files = ctx->filesAccepted;   // (a model that prints rarely has files)
   ctx->shownCount = 0;
-  ctx->text.clear();
-  ctx->strobeText.clear();
-  ctx->debugText.clear();
-  ctx->messages.clear();
-  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
-  ctx->fatalCode = 1;
-  ctx->fatalText.clear();
-  ctx->errors = 0;
-  ctx->boundStep = INFINITY;
-  ctx->failure.clear();
+  clearOutcome(ctx);
 }
 
 void vams_ctx_quiet(vams_ctx* ctx, const vams_step* step, double bound) {

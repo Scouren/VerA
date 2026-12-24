@@ -861,8 +861,6 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
   emit(code, SOp::CallTask, scope, node, ent.id, at);
 }
 
-void Sim::collectStmtReads(uint32_t, uint32_t, std::vector<uint32_t>&) {}
-
 // ---- continuous assignments (6.1) ------------------------------------------------------------------------
 // One driver per leaf of a net lvalue, most significant part first. Indices are constant.
 uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0, uint8_t s1) {
@@ -1006,7 +1004,6 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
 // application may look at it, or $dumpports reports it.
 void Sim::collapseInputPorts() {
   if (inputCandidates.empty() || vpi || !options.vpi.empty()) return;
-  if (const char* e = std::getenv("VAMSC_PORT_COLLAPSE"); e && e[0] == '0') return;
   std::vector<uint8_t> overridden(objects.size(), 0);
   std::vector<uint32_t> stack;
   bool any = false;
@@ -1475,64 +1472,71 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
       g.str0 = s0;
       g.str1 = s1;
       bool ok = true;
-      for (size_t t = 0; t < terms.size(); ++t) {
-        if (t < nOut) {
-          uint32_t l = bindLval(scope, terms[t], true, false);
-          if (lvals[l].obj == kNone32) {
-            ok = false;
-            continue;
-          }
-          uint32_t bit = count > 1 && lvals[l].width == count ? sliceLval(l, count - 1 - k, 1) : kNone32;
-          if (bit != kNone32) {
-            l = bit;
-          } else if (lvals[l].width != 1) {
-            if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg(count > 1 ? "an output terminal of an array of gates has one bit per gate (IEEE 1364-2005 7.1.6)" : "an output terminal of a gate is a scalar net (IEEE 1364-2005 7.1.6)");
-            ok = false;
-            continue;
-          }
-          g.outputs.push_back(l);
-        } else {
-          uint32_t e = noString(bindSelf(scope, terms[t], false), "as a number");
-          if (exprs[e].isReal()) {
-            err(DiagId::DigRealOperand, terms[t]).arg(tokText(ast.mainToken(NodeId(node)))).label("a gate terminal cannot be a real");
-            ok = false;
-            continue;
-          }
-          e = finish(e);
-          if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
-            if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("a gate's input terminal is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)");
-            ok = false;
-            continue;
-          }
-          // A wider expression: its slice for an array of instances, else its least significant bit.
-          if (count == 1) wideTerminal(terms[t], e);
-          uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
-          if (exprs[e].width != 1) {
-            Expr part;
-            part.op = EOp::PartSel;
-            part.width = 1;
-            part.a = e;
-            part.b = lo;
-            part.node = terms[t];
-            e = addExpr(part);
-          }
-          g.inputs.push_back(e);
-        }
-      }
+      for (size_t t = 0; t < terms.size(); ++t) ok = gateTerminal(g, scope, terms[t], t < nOut, count, k, name, tokText(ast.mainToken(NodeId(node)))) && ok;
       if (!ok) continue;
       if (delayNode) g.delays = static_cast<uint8_t>(delayExprs(scope, delayNode, g.delay));
-      driverScope = scope;
-      for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
-      uint32_t id = static_cast<uint32_t>(gates.size());
-      std::vector<uint32_t> objs;
-      for (uint32_t e : g.inputs) collectReads(e, objs);
-      gates.push_back(std::move(g));
-      std::sort(objs.begin(), objs.end());
-      objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
-      for (uint32_t o : objs) watch(o, Watch{Watch::Gate, id});
+      addGate(std::move(g), scope);
     }
   }
   implicitNetsAllowed = saved;
+}
+
+// One terminal of gate `k` of `count` (an array of instances drives and reads bit by bit, 7.1.6) of
+// instance `name` of a gate or of the UDP `of`. False: refused.
+bool Sim::gateTerminal(Gate& g, uint32_t scope, uint32_t term, bool output, uint32_t count, uint32_t k, const std::string& name, std::string_view of) {
+  const bool udp = g.kind == GateKind::Udp;
+  if (output) {
+    uint32_t l = bindLval(scope, term, true, false);
+    if (lvals[l].obj == kNone32) return false;
+    const uint32_t bit = count > 1 && lvals[l].width == count ? sliceLval(l, count - 1 - k, 1) : kNone32;
+    if (bit == kNone32 && lvals[l].width != 1) {
+      if (udp || k == 0)
+        err(DiagId::DigInstanceRule, term).arg(name).arg(udp         ? "the output terminal of a UDP is a scalar net (IEEE 1364-2005 8.6)"
+                                                         : count > 1 ? "an output terminal of an array of gates has one bit per gate (IEEE 1364-2005 7.1.6)"
+                                                                     : "an output terminal of a gate is a scalar net (IEEE 1364-2005 7.1.6)");
+      return false;
+    }
+    g.outputs.push_back(bit == kNone32 ? l : bit);
+    return true;
+  }
+  uint32_t e = noString(bindSelf(scope, term, false), "as a number");
+  if (exprs[e].isReal()) {
+    err(DiagId::DigRealOperand, term).arg(of).label(udp ? "a UDP terminal cannot be a real" : "a gate terminal cannot be a real");
+    return false;
+  }
+  e = finish(e);
+  if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
+    if (k == 0)
+      err(DiagId::DigInstanceRule, term).arg(name).arg(udp ? "an input terminal of a UDP is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)"
+                                                           : "a gate's input terminal is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)");
+    return false;
+  }
+  // A wider expression: its slice for an array of instances, else its least significant bit.
+  if (count == 1) wideTerminal(term, e);
+  if (exprs[e].width != 1) {
+    Expr part;
+    part.op = EOp::PartSel;
+    part.width = 1;
+    part.a = e;
+    part.b = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
+    part.node = term;
+    e = addExpr(part);
+  }
+  g.inputs.push_back(e);
+  return true;
+}
+
+// Its drivers, and what it waits for.
+void Sim::addGate(Gate&& g, uint32_t scope) {
+  driverScope = scope;
+  for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
+  const uint32_t id = static_cast<uint32_t>(gates.size());
+  std::vector<uint32_t> objs;
+  for (uint32_t e : g.inputs) collectReads(e, objs);
+  gates.push_back(std::move(g));
+  std::sort(objs.begin(), objs.end());
+  objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+  for (uint32_t o : objs) watch(o, Watch{Watch::Gate, id});
 }
 
 // An instance of a user-defined primitive (8.6): like a gate whose function is the table.
@@ -1612,59 +1616,11 @@ void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint
         ok = false;
         break;
       }
-      if (t == 0) {
-        uint32_t l = bindLval(scope, terms[t], true, false);
-        if (lvals[l].obj == kNone32) {
-          ok = false;
-          continue;
-        }
-        uint32_t bit = count > 1 && lvals[l].width == count ? sliceLval(l, count - 1 - k, 1) : kNone32;
-        if (bit != kNone32) {
-          l = bit;
-        } else if (lvals[l].width != 1) {
-          err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("the output terminal of a UDP is a scalar net (IEEE 1364-2005 8.6)");
-          ok = false;
-          continue;
-        }
-        g.outputs.push_back(l);
-        continue;
-      }
-      uint32_t e = noString(bindSelf(scope, terms[t], false), "as a number");
-      if (exprs[e].isReal()) {
-        err(DiagId::DigRealOperand, terms[t]).arg(udpName).label("a UDP terminal cannot be a real");
-        ok = false;
-        continue;
-      }
-      e = finish(e);
-      if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
-        if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("an input terminal of a UDP is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)");
-        ok = false;
-        continue;
-      }
-      if (count == 1) wideTerminal(terms[t], e);
-      uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
-      if (exprs[e].width != 1) {
-        Expr part;
-        part.op = EOp::PartSel;
-        part.width = 1;
-        part.a = e;
-        part.b = lo;
-        part.node = terms[t];
-        e = addExpr(part);
-      }
-      g.inputs.push_back(e);
+      ok = gateTerminal(g, scope, terms[t], t == 0, count, k, name, udpName) && ok;
     }
     if (!ok) continue;
     g.lastInputs.assign(g.inputs.size(), Bit::X);
-    driverScope = scope;
-    for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
-    uint32_t id = static_cast<uint32_t>(gates.size());
-    std::vector<uint32_t> objs;
-    for (uint32_t e : g.inputs) collectReads(e, objs);
-    gates.push_back(std::move(g));
-    std::sort(objs.begin(), objs.end());
-    objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
-    for (uint32_t o : objs) watch(o, Watch{Watch::Gate, id});
+    addGate(std::move(g), scope);
   }
   implicitNetsAllowed = saved;
 }

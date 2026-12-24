@@ -2,7 +2,7 @@
 // runs and that needs no run-time library, with the interpreter's meaning
 // (AmirMachine::Impl::run, src/ir/amir_eval.cpp).
 //
-// The planned kernels (llvm_codegen.cpp: setup, the node form, the branch form) need a
+// The planned kernels (llvm_codegen.cpp: setup, the node form) need a
 // module that if-conversion makes straight-line and whose derivatives the autodiff pass
 // wrote out. This file compiles the module as lowered instead: branch flows as unknowns
 // (potential contributions, current probes), variables that keep their value from one
@@ -264,8 +264,6 @@ constexpr size_t kLargeBody = 16384;
 // thousands of instances with an `if` each.
 constexpr size_t kFlatBody = 4096, kFlatUnknowns = 64, kHugeBody = 65536, kLongRuns = 32, kFlatBlocks = 16384;
 bool flattened(const AmirModule& m) {
-  static const char* off = std::getenv("VAMSC_FLAT");   // measurement switch: 1: by the body's length alone
-  if (off && off[0] == '1') return m.body.insts.size() > kFlatBody;
   return m.body.blocks.size() > kFlatBlocks || (m.body.insts.size() > kHugeBody && m.body.insts.size() > kLongRuns * m.body.blocks.size()) || (m.body.insts.size() > kFlatBody && m.nets.size() + m.flows.size() > kFlatUnknowns);
 }
 bool unwieldy(const AmirModule& m) { return m.body.insts.size() > kLargeBody && flattened(m); }
@@ -1280,7 +1278,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   t.flows = D.flows;
   t.implicit = D.implicit;
   t.state = m.memoryCells() + stringCellsOf(m);   // the numbers' and strings' cells, then the strings' lengths
-  t.general = true;
+  t.oneByOne = true;
   t.flowBranches = m.flows;
   const uint32_t N = t.size();
   auto netName = [&](uint32_t n) { return n == kNone32 ? std::string() : std::string(strings.str(m.nets[n])); };
@@ -1601,9 +1599,6 @@ class CardPattern {
 
   CardPattern(const AmirModule& module, const CfgDeps& deps, const SetupPlan& set) : m(module), D(deps), p(set) {
     none_ = is(0), all_ = is(~uint64_t(0));
-    blockOf_.assign(m.body.insts.size(), 0);
-    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
-      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf_[i] = k;
   }
   // The entries of `t` that are not 0 for the default card go to the front. Whether the rest, `worth` or more, is a group.
   bool split(NodeTable& t, uint32_t worth) {
@@ -1648,7 +1643,6 @@ class CardPattern {
   const AmirModule& m;
   const CfgDeps& D;
   const SetupPlan& p;
-  std::vector<uint32_t> blockOf_;
   std::vector<Id> of_, charge_, runs_, rows_, branch_;
   std::map<std::array<uint32_t, 3>, Id> known_;
   std::unordered_map<uint64_t, Id> isKnown_;
@@ -1859,8 +1853,7 @@ class CfgFn {
  public:
   // `lanes`: the node form of one instance of a batch (cfgLanes): every array of the
   // contract is a struct of arrays, element k of this instance at k * stride + lane (two
-  // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
-  // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
+  // more parameters). wfv.cpp makes one instance per SIMD lane of it.
   // `noise`: eval_noise (the point form probing the noise calls of the plan).
   // `device`: a lane kernel without the run-time library: what vams_env has comes and goes in arrays
   // per instance, effects are status bits. Gpu: `env` is a vams_lane_env (runtime/vams_model.h),
@@ -3131,9 +3124,7 @@ class CfgFn {
     }();
     if (LLVMBool lost = 0; W_ && !lanes_ && kept && !(c && LLVMIsAConstantFP(c) && LLVMConstRealGetDouble(c, &lost) == 2.0))
       if (LLVMValueRef call = keptMath(x, name, a, c)) return call;
-    LLVMValueRef call = callMath(x, name, a, c, 1);
-    if (lanes_ && LLVMIsACallInst(call)) vectorVariant(call, name, c ? 2 : 1);   // not x^2, a multiplication
-    return call;
+    return callMath(x, name, a, c, 1);
   }
   // fmod of two 32-bit integers, the second a literal: an integer remainder, which LLVM turns into
   // shifts and multiplications. The result has the sign of `a`, also when it is 0; NaN (an
@@ -3151,46 +3142,6 @@ class CfgFn {
     std::array<LLVMValueRef, 2> args{rest, a};
     std::array<LLVMTypeRef, 2> types{x.f64, x.f64};
     return LLVMBuildSelect(b, number, LLVMBuildCall2(b, LLVMFunctionType(x.f64, types.data(), 2, 0), f, args.data(), 2, ""), a, "");
-  }
-  // A lane kernel: the loop vectoriser takes the math library's function of the target's width,
-  // and may compute it in a lane whose branch was not taken (it has no effect).
-  void vectorVariant(LLVMValueRef call, const char* name, unsigned args) {
-    LLVMValueRef scalar = LLVMGetCalledValue(call);
-    x.attr(scalar, LLVMAttributeFunctionIndex, "speculatable");
-    const unsigned w = x.target.vectorWidth;
-    if (!x.opt.vectorMath || !x.target.fma || !(w == 2 || (w == 4 && x.target.avx2) || (w == 8 && x.target.avx512))) return;
-    LLVMValueRef vfn = mathFunction(x, name, w);
-    // weak_odr, hidden: kept until the vectoriser has looked for it (an internal function
-    // nobody calls yet is deleted before), one copy per output
-    auto keep = [&](LLVMValueRef f) {
-      LLVMSetLinkage(f, LLVMWeakODRLinkage);
-      LLVMSetVisibility(f, LLVMHiddenVisibility);
-    };
-    keep(vfn);
-    size_t len = 0;
-    const char* text = LLVMGetValueName2(vfn, &len);
-    const std::string vname(text, len);
-    text = LLVMGetValueName2(scalar, &len);
-    const std::string sname(text, len), params = args == 2 ? "vv" : "v";
-    // A masked variant for a call in a branch (the vectoriser if-converts it): the function has
-    // no effect, so the unmasked one on every lane.
-    std::string mname = std::format("vamsc_masked_{}", vname);
-    if (!LLVMGetNamedFunction(x.mod, mname.c_str())) {
-      std::array<LLVMTypeRef, 3> mp{x.vec(w), x.vec(w), LLVMVectorType(x.i1, w)};
-      if (args == 1) mp[1] = mp[2];
-      LLVMValueRef mfn = LLVMAddFunction(x.mod, mname.c_str(), LLVMFunctionType(x.vec(w), mp.data(), args + 1, 0));
-      keep(mfn);
-      for (const char* a : {"alwaysinline", "nounwind", "willreturn"}) x.attr(mfn, LLVMAttributeFunctionIndex, a);
-      x.attr(mfn, LLVMAttributeFunctionIndex, "memory", 0);
-      LLVMBuilderRef mb = LLVMCreateBuilderInContext(x.c);
-      LLVMPositionBuilderAtEnd(mb, LLVMAppendBasicBlockInContext(x.c, mfn, "entry"));
-      std::array<LLVMValueRef, 2> pass{LLVMGetParam(mfn, 0), args == 2 ? LLVMGetParam(mfn, 1) : nullptr};
-      LLVMBuildRet(mb, LLVMBuildCall2(mb, LLVMGlobalGetValueType(vfn), vfn, pass.data(), args, ""));
-      LLVMDisposeBuilder(mb);
-    }
-    std::string value = std::format("_ZGV_LLVM_N{0}{1}_{2}({3}),_ZGV_LLVM_M{0}{1}_{2}({4})", w, params, sname, vname, mname);
-    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
-                             LLVMCreateStringAttribute(x.c, "vector-function-abi-variant", 27, value.data(), static_cast<unsigned>(value.size())));
   }
   LLVMValueRef intrinsic(const char* name, LLVMValueRef v) {
     LLVMTypeRef ty = x.f64;
@@ -3318,7 +3269,6 @@ class CfgFn {
                                      LLVMBuildSelect(fb, LLVMBuildICmp(fb, LLVMIntEQ, X, x.ci64(~uint64_t(0)), ""), minus, zero64, ""), ""));
     LLVMPositionBuilderAtEnd(fb, loop);
     LLVMValueRef result = LLVMBuildPhi(fb, x.i64, "result"), base = LLVMBuildPhi(fb, x.i64, "base"), e = LLVMBuildPhi(fb, x.i64, "e");
-    LLVMValueRef more = LLVMBuildICmp(fb, LLVMIntNE, e, zero64, "");
     LLVMValueRef bit = LLVMBuildICmp(fb, LLVMIntNE, LLVMBuildAnd(fb, e, one64, ""), zero64, "");
     LLVMValueRef nextResult = LLVMBuildSelect(fb, bit, LLVMBuildMul(fb, result, base, ""), result, "");
     LLVMValueRef nextBase = LLVMBuildMul(fb, base, base, ""), nextE = LLVMBuildLShr(fb, e, one64, "");
@@ -3333,7 +3283,6 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(fb, done);
     LLVMValueRef out = LLVMBuildPhi(fb, x.i64, "pow");
     LLVMAddIncoming(out, &nextResult, &loop, 1);
-    (void)more;
     LLVMBuildRet(fb, out);
     LLVMDisposeBuilder(fb);
     return f;
@@ -5640,55 +5589,6 @@ std::vector<LLVMValueRef> laneArguments(Unit& x, LLVMValueRef fn, size_t params,
   return a;
 }
 
-// <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
-// (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
-// the loop vectoriser at the target's width. The vectoriser if-converts the branches and
-// calls the math library at that width; where it cannot (it decides), the loop stays one instance
-// after the other, still without the lane loop's copies.
-LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name, bool group = false) {
-  LLVMBuilderRef b = x.b;
-  std::vector<LLVMTypeRef> params = batchParams(x, group);
-  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-  if (group) LLVMSetLinkage(fn, LLVMInternalLinkage);
-  else x.exported(fn);
-  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-  for (unsigned i = 0; i < params.size(); ++i)
-    if (params[i] == x.ptr && (group || i != 13)) x.attr(fn, i + 1, "noalias");   // the arrays of a batch do not overlap
-  LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
-  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "instance"),
-                    done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
-  LLVMPositionBuilderAtEnd(b, entry);
-  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, body);
-  LLVMPositionBuilderAtEnd(b, body);
-  LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
-  std::vector<LLVMValueRef> args = laneArguments(x, fn, params.size(), group);
-  args.insert(args.end(), {i, stride});
-  LLVMValueRef one = LLVMBuildCall2(b, LLVMGlobalGetValueType(lane), lane, args.data(), static_cast<unsigned>(args.size()), "");
-  LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(1), ""), nextStatus = LLVMBuildOr(b, status, one, "");
-  LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
-  LLVMAddIncoming(i, &zero64, &entry, 1);
-  LLVMAddIncoming(i, &nextI, &body, 1);
-  LLVMAddIncoming(status, &zero32, &entry, 1);
-  LLVMAddIncoming(status, &nextStatus, &body, 1);
-  LLVMValueRef latch = LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), body, done);
-  // !llvm.loop !{self, !{"llvm.loop.vectorize.enable", true}, !{"llvm.loop.vectorize.width", W}}
-  auto mdString = [&](const char* text) { return LLVMMDStringInContext2(x.c, text, std::strlen(text)); };
-  auto mdInt = [&](LLVMTypeRef ty, uint64_t v) { return LLVMValueAsMetadata(LLVMConstInt(ty, v, 0)); };
-  std::array<LLVMMetadataRef, 2> enable{mdString("llvm.loop.vectorize.enable"), mdInt(x.i1, 1)};
-  std::array<LLVMMetadataRef, 2> width{mdString("llvm.loop.vectorize.width"), mdInt(x.i32, std::max(1u, x.target.vectorWidth))};
-  LLVMMetadataRef tmp = LLVMTemporaryMDNode(x.c, nullptr, 0);   // the node's first operand is the node itself
-  std::array<LLVMMetadataRef, 3> loop{tmp, LLVMMDNodeInContext2(x.c, enable.data(), 2), LLVMMDNodeInContext2(x.c, width.data(), 2)};
-  LLVMMetadataRef self = LLVMMDNodeInContext2(x.c, loop.data(), 3);
-  LLVMMetadataReplaceAllUsesWith(tmp, self);
-  LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(x.c, "llvm.loop", 9), LLVMMetadataAsValue(x.c, self));
-  LLVMPositionBuilderAtEnd(b, done);
-  LLVMValueRef result = LLVMBuildPhi(b, x.i32, "result");
-  LLVMAddIncoming(result, &zero32, &entry, 1);
-  LLVMAddIncoming(result, &nextStatus, &body, 1);
-  LLVMBuildRet(b, result);
-  return fn;
-}
-
 // <m>_eval_nodes_batch through the masked vector kernel (wfv.cpp): a group of W instances
 // per call, the last group with the lanes that are instances.
 LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, bool group = false) {
@@ -5733,27 +5633,11 @@ LLVMValueRef emitSimtLoop(Unit& x, LLVMValueRef simt, const std::string& name, b
 }  // namespace
 
 // A module whose node form runs one instance per SIMD lane (eval_nodes_batch through the
-// lane kernel and the loop vectoriser): no loop in its control-flow graph (the vectoriser
-// takes only the loop over the instances), no flow probes (their passes are a loop), no
-// run-time library (env), and no outputs besides the contract's arrays (limits, noise,
-// AC stimuli, absdelay terms, branch flows go through env).
+// lane kernel and the masked vectoriser): no run-time library (env), and no outputs besides the
+// contract's arrays (limits, noise, AC stimuli, absdelay terms, branch flows go through env).
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
-  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: the old lane loop
-  // Loops (and the passes of flow probes, a loop too) stay: the instance loop is still the
-  // vectoriser's when LLVM unrolls them (a constant trip count), else it runs one instance
-  // after the other with the struct of arrays read in place (no copies). measurement switch
-  // VAMSC_CFG_LANES_LOOPS=0: the old rule (no loops, no probes).
-  const bool loops = !(std::getenv("VAMSC_CFG_LANES_LOOPS") && std::string_view(std::getenv("VAMSC_CFG_LANES_LOOPS")) == "0");
-  if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || (!loops && !D.probes.empty()) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
-      !t.ac.empty())
-    return false;
-  for (uint32_t k = 0; k < m.body.blocks.size() && !loops; ++k) {
-    const ir::Block& blk = m.body.blocks[k];
-    if (blk.count == 0) continue;
-    const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
-    if (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) return false;
-    if (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k)) return false;
-  }
+  if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: one instance after the other
+  if (flattened(m) || cfgNeedsEnv(m, skipSysTasks) || D.numLimits || D.flows || D.numDyn || !t.noise.empty() || !t.ac.empty()) return false;
   for (const ir::Inst& in : m.body.insts) {   // domain checks call the run-time library
     AOp op = static_cast<AOp>(in.op);
     if (op == AOp::SysTask || op == AOp::CallOp) return false;
@@ -5766,7 +5650,6 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // something no array says (operators with a history, strings, files, random numbers: cfgDeviceGap).
 bool cfgGroups(const AmirModule& m, const CfgDeps& D, bool skipSysTasks) {
   if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;
-  if (const char* off = std::getenv("VAMSC_BATCH_GROUPS"); off && off[0] == '0') return false;   // measurement switch: the old lane loop
   if (flattened(m) || D.numDyn || !cfgGiven(m)) return false;
   bool needsEnv = false;
   for (const ir::Inst& in : m.body.insts) {
@@ -6455,27 +6338,22 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (!lane.error.empty()) return std::unexpected(lane.error);
     // The lane kernel is vectorised as a whole (wfv.cpp), the graph under masks: loops, the passes
     // of a flow probe and calls of the run-time library too, at any size, and no scalar copy for
-    // the last instances. What it does not know is left to LLVM's loop vectoriser.
-    LLVMValueRef simt = nullptr;
-    const char* wfvOff = std::getenv("VAMSC_WFV");   // measurement switch: 0: the loop vectoriser
-    if (!(wfvOff && wfvOff[0] == '0')) {
-      std::string why;
-      simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
-      if (simt && !LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
-      if (simt) x.attr(simt, kWholeFunction, "");   // as the scalar kernel (finishKernel): in parts it moves a third more
-      if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
+    // the last instances. What it does not know runs one instance after the other.
+    std::string why;
+    LLVMValueRef simt = vectorizeLaneKernel(x, lane.fn, std::max(1u, x.target.vectorWidth), name + "_eval_nodes_simt", why);
+    if (!LLVMGetFirstUse(lane.fn)) LLVMDeleteFunction(lane.fn);
+    if (std::getenv("VAMSC_BATCH_STATS")) std::fprintf(stderr, "vamsc batch %s: %s\n", name.c_str(), simt ? "the lane kernel vectorised under masks" : ("not vectorised: " + why).c_str());
+    if (simt) {
+      x.attr(simt, kWholeFunction, "");   // as the scalar kernel (finishKernel): in parts it moves a third more
+      out.batch = emitSimtLoop(x, simt, name + (group ? "_eval_nodes_group" : "_eval_nodes_batch"), group);
+      if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
+      out.table.oneByOne = false;
     }
-    const std::string loopName = name + (group ? "_eval_nodes_group" : "_eval_nodes_batch");
-    out.batch = simt ? emitSimtLoop(x, simt, loopName, group) : emitVectorLaneLoop(x, lane.fn, loopName, group);
-    if (group) out.batch = emitGroupBatch(x, m, deps, out.table, out.batch, nodes, name + "_eval_nodes_batch");
-    out.table.lanes = true;
-  } else if (batch) {
-    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), nodes.fn, name + "_eval_nodes_batch", plan.count);
   }
+  if (batch && !out.batch) out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), cardReads(m, planned), nodes.fn, name + "_eval_nodes_batch", plan.count);
   return out;
 }
 
-bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
 
 // $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
 static bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
@@ -6577,109 +6455,19 @@ std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirM
   return point.fn;
 }
 
-// The structure of the noise generators, exactly as AmirDevice::noise (src/run/amir_device.cpp)
-// finds it: each contribution, in body order, names the noise calls its value depends on,
-// left to right (through arguments, selects, phis and memory variables); a (branch, call)
-// pair is a generator, a call is a source numbered by its first appearance.
 NoisePlan cfgNoisePlan(const AmirModule& m, const StringInterner& strings) {
   NoisePlan plan;
-  const auto& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  plan.keyOf.assign(n, kNone32);
-  plan.sourceOf.assign(n, kNone32);
-  auto isNoise = [&](uint32_t i) {
-    if (static_cast<AOp>(insts[i].op) != AOp::CallN) return false;
-    Builtin b = static_cast<Builtin>(insts[i].a);
-    return b == Builtin::WhiteNoise || b == Builtin::FlickerNoise || b == Builtin::NoiseTable || b == Builtin::NoiseTableLog;
-  };
-  auto keyOf = [&](const ir::Inst& in) -> std::optional<NoisePlan::Key> {
-    switch (static_cast<AOp>(in.op)) {
-      case AOp::ContribFlow: return NoisePlan::Key{true, in.a, in.b};
-      case AOp::ContribPotential: return NoisePlan::Key{false, in.a, in.b};
-      case AOp::ContribKeyed: return NoisePlan::Key{in.b != 0, m.keyed[in.a].pos, m.keyed[in.a].neg};
-      default: return std::nullopt;
-    }
-  };
-  struct Pair {
-    NoisePlan::Key key;
-    uint32_t site;
-  };
-  std::vector<Pair> pairs;
-  std::vector<std::vector<uint32_t>> storesOf(m.memory.size());
-  for (uint32_t i = 0; i < n; ++i)
-    if (static_cast<AOp>(insts[i].op) == AOp::Store && insts[i].a < storesOf.size()) storesOf[insts[i].a].push_back(i);
-  std::vector<uint8_t> seen(n, 0);
-  for (uint32_t i = 0; i < n; ++i) {
-    std::optional<NoisePlan::Key> key = keyOf(insts[i]);
-    if (!key) continue;
-    std::fill(seen.begin(), seen.end(), 0);
-    std::function<void(uint32_t)> walk = [&](uint32_t v) {
-      if (v == kNone32 || v >= n || seen[v]) return;
-      seen[v] = 1;
-      if (isNoise(v)) {
-        if (!std::ranges::contains(plan.sources, v)) plan.sources.push_back(v);
-        if (!std::ranges::any_of(pairs, [&](const Pair& p) { return p.key == *key && p.site == v; })) pairs.push_back(Pair{*key, v});
-        return;
-      }
-      const ir::Inst& in = insts[v];
-      const ir::OpInfo& oi = kAmirOps[in.op];
-      if (static_cast<AOp>(in.op) == AOp::Load) {
-        for (uint32_t st : storesOf[in.a]) walk(insts[st].c);
-        return;
-      }
-      if (static_cast<AOp>(in.op) == AOp::Arg) {
-        walk(in.a);
-        walk(in.b);
-        return;
-      }
-      if (oi.a == ir::Operand::V) walk(in.a);
-      if (oi.b == ir::Operand::V || oi.b == ir::Operand::O) walk(in.b);
-      if (oi.c == ir::Operand::V) walk(in.c);
-    };
-    walk(insts[i].c);
-  }
-  if (plan.sources.empty()) return plan;
-  auto escape = [](std::string_view t) {
-    std::string r;
-    for (unsigned char ch : t) {
-      if (std::isalnum(ch) || ch == '_') {
-        r += static_cast<char>(ch);
-      } else {
-        char buf[4];
-        std::snprintf(buf, sizeof buf, "Z%02x", ch);
-        r += buf;
-      }
-    }
-    return r;
-  };
-  auto netName = [&](uint32_t net) { return net == kNone32 ? std::string("gnd") : std::string(strings.str(m.nets[net])); };
-  for (const Pair& pr : pairs) {
-    auto it = std::ranges::find(plan.keys, pr.key);
-    uint32_t k = static_cast<uint32_t>(it - plan.keys.begin());
-    if (it == plan.keys.end()) plan.keys.push_back(pr.key);
-    NoisePlan::Gen g;
-    g.key = k;
-    g.source = static_cast<uint32_t>(std::ranges::find(plan.sources, pr.site) - plan.sources.begin());
-    if (pr.key.flow) {
-      g.row = escape(netName(pr.key.pos));
-      g.col = escape(netName(pr.key.neg));
-    } else {
-      g.row = g.col = escape("flow(" + netName(pr.key.pos) + (pr.key.neg == kNone32 ? std::string() : "," + netName(pr.key.neg)) + ")");
-    }
-    plan.gens.push_back(std::move(g));
-  }
-  for (uint32_t i = 0; i < n; ++i)
-    if (std::optional<NoisePlan::Key> key = keyOf(insts[i]))
-      if (auto it = std::ranges::find(plan.keys, *key); it != plan.keys.end()) plan.keyOf[i] = static_cast<uint32_t>(it - plan.keys.begin());
+  static_cast<NoiseStructure&>(plan) = noiseStructure(m, strings);
+  plan.sourceOf.assign(m.body.insts.size(), kNone32);
   for (uint32_t k = 0; k < plan.sources.size(); ++k) {
-    const ir::Inst& call = insts[plan.sources[k]];
+    const ir::Inst& call = m.body.insts[plan.sources[k]];
     plan.sourceOf[plan.sources[k]] = k;
     Builtin b = static_cast<Builtin>(call.a);
     NoisePlan::Site site;
     site.kind = b == Builtin::WhiteNoise ? VAMS_NOISE_SITE_WHITE : b == Builtin::FlickerNoise ? VAMS_NOISE_SITE_FLICKER : b == Builtin::NoiseTable ? VAMS_NOISE_SITE_TABLE
                                                                                                                                                   : VAMS_NOISE_SITE_TABLE_LOG;
     site.firstCell = plan.cells;
-    for (uint32_t cell : argCellsOf(m, call)) site.isString.push_back(insts[cell].type == Type::String ? 1 : 0);
+    for (uint32_t cell : argCellsOf(m, call)) site.isString.push_back(m.body.insts[cell].type == Type::String ? 1 : 0);
     plan.cells += static_cast<uint32_t>(site.isString.size());
     plan.sites.push_back(std::move(site));
   }

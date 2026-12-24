@@ -7,6 +7,72 @@
 using namespace vams::protect;
 
 namespace {
+// The encoders, whose decoders are under test (the compiler only reads envelopes).
+constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+std::string base64Encode(std::string_view in) {
+  std::string out;
+  size_t i = 0;
+  for (; i + 3 <= in.size(); i += 3) {
+    uint32_t v = static_cast<uint8_t>(in[i]) << 16 | static_cast<uint8_t>(in[i + 1]) << 8 | static_cast<uint8_t>(in[i + 2]);
+    for (int s = 18; s >= 0; s -= 6) out += kB64[(v >> s) & 63];
+  }
+  if (size_t rest = in.size() - i) {
+    uint32_t v = static_cast<uint8_t>(in[i]) << 16 | (rest == 2 ? static_cast<uint8_t>(in[i + 1]) << 8 : 0);
+    out += kB64[(v >> 18) & 63];
+    out += kB64[(v >> 12) & 63];
+    out += rest == 2 ? kB64[(v >> 6) & 63] : '=';
+    out += '=';
+  }
+  return out;
+}
+
+std::string uuencode(std::string_view in) {
+  auto ch = [](uint32_t v) { return v == 0 ? '`' : static_cast<char>(v + 32); };
+  std::string out;
+  for (size_t at = 0; at < in.size(); at += 45) {
+    size_t n = std::min<size_t>(45, in.size() - at);
+    out += ch(static_cast<uint32_t>(n));
+    for (size_t i = 0; i < n; i += 3) {
+      uint32_t v = 0;
+      for (size_t k = 0; k < 3; ++k) v = v << 8 | (i + k < n ? static_cast<uint8_t>(in[at + i + k]) : 0u);
+      for (int s = 18; s >= 0; s -= 6) out += ch((v >> s) & 63);
+    }
+    out += '\n';
+  }
+  out += "`\n";
+  return out;
+}
+
+std::string hexEncode(std::string_view bytes) {
+  static constexpr char d[] = "0123456789abcdef";
+  std::string out;
+  for (char c : bytes) {
+    out += d[static_cast<uint8_t>(c) >> 4];
+    out += d[static_cast<uint8_t>(c) & 15];
+  }
+  return out;
+}
+
+// CBC with the padding cbcDecrypt expects, over the library's block cipher: one key, or E(k1) D(k2) E(k3) (16 bytes: k3 = k1).
+std::string cbcEncrypt(std::string_view key, std::string_view iv, std::string_view plain) {
+  std::vector<Des> keys;
+  for (size_t at = 0; at + 8 <= key.size(); at += 8) keys.emplace_back(reinterpret_cast<const uint8_t*>(key.data() + at));
+  auto word = [](std::string_view b) {
+    uint64_t v = 0;
+    for (char c : b) v = v << 8 | static_cast<uint8_t>(c);
+    return v;
+  };
+  std::string data(plain), out(iv.size() == 8 ? 0 : 8, '\0');   // no IV given: a zero block goes first (the reader takes the first block as the IV)
+  data.append(8 - data.size() % 8, static_cast<char>(8 - data.size() % 8));
+  uint64_t chain = iv.size() == 8 ? word(iv) : 0;
+  for (size_t at = 0; at < data.size(); at += 8) {
+    chain = keys[0].encrypt(word(std::string_view(data).substr(at, 8)) ^ chain);
+    if (keys.size() > 1) chain = keys[keys.size() == 2 ? 0 : 2].encrypt(keys[1].decrypt(chain));
+    for (int s = 56; s >= 0; s -= 8) out += static_cast<char>(chain >> s);
+  }
+  return out;
+}
+
 template <size_t N>
 std::string hexOf(const std::array<uint8_t, N>& a) {
   return hexEncode(std::string_view(reinterpret_cast<const char*>(a.data()), N));

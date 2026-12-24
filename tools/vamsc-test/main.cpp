@@ -1017,10 +1017,7 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
       continue;
     }
     any = true;
-    point->ddt.assign(m.numStates, 0.25);   // a non-zero ddt exercises the reactive path
     std::string name(c.strings.str(m.name));
-    uint32_t nets = static_cast<uint32_t>(m.nets.size()), contribs = contributionCount(m);
-
     fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
     fs::create_directories(dir);
     Options build = *options;
@@ -1028,42 +1025,14 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     build.emit = EmitKind::Executable;
     build.top = name;
     build.output = (dir / "model").string();
-    build.codegen.branchForm = true;   // this test also compares the per-contribution kernels with the interpreter's trace
     std::string out, err;
     if (runCompiler(build, out, err) != 0) return fail("    cannot build the executable:\n" + err);
-    std::string pointArgs = " --branch --ddt 0.25";
-    for (const std::string& w : splitWords(t.eval)) pointArgs += " '" + w + "'";
-
-    std::vector<double> scalarOut, batchOut;
-    for (int batch = 0; batch < 2; ++batch) {
-      std::string run = std::format("{0}/model --raw{1}{2} > {0}/out.txt 2> {0}/err.txt", dir.string(), batch ? " --batch 37" : "", pointArgs);
-      if (std::system(run.c_str()) != 0) return fail(std::string("    the compiled model failed") + (batch ? " in batch mode" : "") + ":\n" + readFile(dir / "err.txt"));
-      for (const std::string& l : splitLines(readFile(dir / "out.txt"))) (batch ? batchOut : scalarOut).push_back(std::strtod(l.c_str(), nullptr));
-    }
     std::string nodesPoint;
     for (const std::string& w : splitWords(t.eval)) nodesPoint += " '" + w + "'";
     auto nodesRun = [&](bool batch) {   // scalar: eval_nodes; batch: eval_nodes_batch, instance 0
       return std::format("{0}/model --raw --nodes{1}{2} > {0}/nodes{3}.txt 2> {0}/err.txt", dir.string(), batch ? " --batch 37" : "", nodesPoint, batch ? "-batch" : "");
     };
 
-    // The same numbers from the interpreter, in the C ABI's layout.
-    EvalOutput ref;
-    evaluate(m, *point, ref);
-    std::map<uint32_t, uint32_t> ordinal;
-    for (uint32_t i = 0, n = 0; i < m.body.insts.size(); ++i) {
-      AOp op = static_cast<AOp>(m.body.insts[i].op);
-      if (op == AOp::ContribFlow || op == AOp::ContribPotential) ordinal[i] = n++;
-    }
-    std::vector<double> want(contribs + 2 * contribs * nets, 0.0);
-    for (const auto& k : ref.contributions) want[ordinal[k.inst]] += k.value;
-    for (const auto& j : ref.jacobian) want[contribs + (j.reactive ? contribs * nets : 0) + ordinal[j.contribInst] * nets + j.net] += j.value;
-    for (const std::vector<double>* got : {&scalarOut, &batchOut}) {
-      const char* which = got == &scalarOut ? "scalar kernel" : "batch kernel";
-      if (got->size() != want.size()) return fail(std::format("    the {} printed {} values, expected {}\n", which, got->size(), want.size()));
-      for (size_t i = 0; i < want.size(); ++i)
-        if (!sameValue((*got)[i], want[i], 1.0))
-          return fail(std::format("    output {} differs: {} {:.12g}, interpreter {:.12g}\n", i, which, (*got)[i], want[i]));
-    }
     // The node form of the same executable (eval_nodes, and eval_nodes_resist and the
     // batch kernel against it inside the program). When the plan has none (a potential
     // contribution, a ddt that is not linear) it comes from the CFG kernels and is

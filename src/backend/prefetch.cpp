@@ -16,18 +16,7 @@
 namespace vams::be {
 namespace {
 
-struct Settings {   // VAMSC_PREFETCH=<groups ahead>[,<locality 0..3>[,<batch size in KiB from which>[,<1: only what every evaluation touches>]]] (measurement switch; 0: none)
-  uint64_t ahead = 1, locality = 2, fromKiB = 2048, always = 1;
-  Settings() {
-    const char* v = std::getenv("VAMSC_PREFETCH");
-    if (!v) return;
-    char* end = nullptr;
-    ahead = std::strtoull(v, &end, 10);
-    if (*end == ',') locality = std::strtoull(end + 1, &end, 10);
-    if (*end == ',') fromKiB = std::strtoull(end + 1, &end, 10);
-    if (*end == ',') always = std::strtoull(end + 1, &end, 10);
-  }
-};
+constexpr uint64_t kFromKiB = 2048;   // of the arrays of a batch: a smaller one is in the second-level cache
 
 // &base[k * stride + lane] with a constant k: k, else nothing.
 bool column(LLVMValueRef index, LLVMValueRef lane, LLVMValueRef stride, uint64_t& k) {
@@ -97,28 +86,25 @@ std::unordered_map<LLVMBasicBlockRef, bool> alwaysRun(LLVMValueRef fn) {
 }  // namespace
 
 void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at) {
-  static const Settings set;
   LLVMBuilderRef b = x.b;
   LLVMBasicBlockRef back = LLVMGetInsertBlock(b);
   std::map<std::pair<unsigned, uint64_t>, bool> columns;   // (parameter of the kernel, k) -> written
-  if (set.ahead != 0) {
-    std::unordered_map<LLVMValueRef, unsigned> parameter;
-    for (unsigned i = 0; i < LLVMCountParams(kernel); ++i) parameter[LLVMGetParam(kernel, i)] = i;
-    // (a loop over the groups inside the kernel: its body is one block)
-    const std::unordered_map<LLVMBasicBlockRef, bool> always = LLVMIsAArgument(lane) && set.always ? alwaysRun(kernel) : std::unordered_map<LLVMBasicBlockRef, bool>();
-    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(kernel); bb; bb = LLVMGetNextBasicBlock(bb)) {
-      if (!always.empty() && !always.contains(bb)) continue;
-      for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in)) {
-        const LLVMOpcode op = LLVMGetInstructionOpcode(in);
-        if (op != LLVMLoad && op != LLVMStore) continue;
-        LLVMValueRef p = LLVMGetOperand(in, op == LLVMStore ? 1 : 0);
-        if (!LLVMIsAInstruction(p) || LLVMGetInstructionOpcode(p) != LLVMGetElementPtr || LLVMGetNumOperands(p) != 2) continue;
-        auto base = parameter.find(LLVMGetOperand(p, 0));
-        uint64_t k = 0;
-        if (base == parameter.end() || !column(LLVMGetOperand(p, 1), lane, laneStride, k)) continue;
-        bool& written = columns[{base->second, k}];
-        written = written || op == LLVMStore;
-      }
+  std::unordered_map<LLVMValueRef, unsigned> parameter;
+  for (unsigned i = 0; i < LLVMCountParams(kernel); ++i) parameter[LLVMGetParam(kernel, i)] = i;
+  // (a loop over the groups inside the kernel: its body is one block)
+  const std::unordered_map<LLVMBasicBlockRef, bool> always = LLVMIsAArgument(lane) ? alwaysRun(kernel) : std::unordered_map<LLVMBasicBlockRef, bool>();
+  for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(kernel); bb; bb = LLVMGetNextBasicBlock(bb)) {
+    if (!always.empty() && !always.contains(bb)) continue;
+    for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in)) {
+      const LLVMOpcode op = LLVMGetInstructionOpcode(in);
+      if (op != LLVMLoad && op != LLVMStore) continue;
+      LLVMValueRef p = LLVMGetOperand(in, op == LLVMStore ? 1 : 0);
+      if (!LLVMIsAInstruction(p) || LLVMGetInstructionOpcode(p) != LLVMGetElementPtr || LLVMGetNumOperands(p) != 2) continue;
+      auto base = parameter.find(LLVMGetOperand(p, 0));
+      uint64_t k = 0;
+      if (base == parameter.end() || !column(LLVMGetOperand(p, 1), lane, laneStride, k)) continue;
+      bool& written = columns[{base->second, k}];
+      written = written || op == LLVMStore;
     }
   }
   LLVMPositionBuilderAtEnd(b, at.check);
@@ -128,16 +114,16 @@ void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueR
     return;
   }
   LLVMBasicBlockRef fetch = LLVMInsertBasicBlockInContext(x.c, at.body, "prefetch");
-  const uint64_t from = set.fromKiB * 1024 / (8 * columns.size());
+  const uint64_t from = kFromKiB * 1024 / (8 * columns.size());
   LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, at.instances, x.ci64(from), ""), fetch, at.body);
   LLVMPositionBuilderAtEnd(b, fetch);
   LLVMValueRef f = LLVMGetIntrinsicDeclaration(x.mod, LLVMLookupIntrinsicID("llvm.prefetch", 13), &x.ptr, 1);
-  LLVMValueRef later = LLVMBuildAdd(b, at.index, x.ci64(set.ahead * std::max(8u, x.target.vectorWidth)), "");
+  LLVMValueRef later = LLVMBuildAdd(b, at.index, x.ci64(std::max(8u, x.target.vectorWidth)), "");
   for (const auto& [where, written] : columns) {
     LLVMValueRef base = at.argument(where.first);
     if (!base) continue;
     LLVMValueRef i = LLVMBuildAdd(b, LLVMBuildMul(b, x.ci64(where.second), at.stride, ""), later, "");
-    std::array<LLVMValueRef, 4> args{LLVMBuildGEP2(b, x.f64, base, &i, 1, ""), x.ci32(written ? 1 : 0), x.ci32(static_cast<uint32_t>(set.locality)), x.ci32(1)};
+    std::array<LLVMValueRef, 4> args{LLVMBuildGEP2(b, x.f64, base, &i, 1, ""), x.ci32(written ? 1 : 0), x.ci32(2), x.ci32(1)};
     LLVMBuildCall2(b, LLVMGlobalGetValueType(f), f, args.data(), 4, "");
   }
   LLVMBuildBr(b, at.body);

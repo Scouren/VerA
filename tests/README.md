@@ -131,12 +131,10 @@ finite difference, resistive and reactive parts separately.
 
 1. For every module the planned kernels take (one block after if-conversion, no
    run-time calls): the real driver builds an executable with the test's `//@ args:`
-   (so revisions can cover `-O0`, `--pack=all`, `--vector-width=8`, ...) and
-   `--branch-form`, runs it at the `//@ eval:` point through the scalar kernel and with
-   `--batch 37` (where the runtime checks every instance of the SIMD batch kernel against
-   the scalar one), and compares every contribution and Jacobian entry with the
-   interpreter; then the node form (`./model --raw --nodes`, also with `--batch 37`)
-   against a reference derived from the interpreter (`nodeReference`): the current and the
+   (so revisions can cover `-O0`, `--pack=all`, `--vector-width=8`, ...), runs
+   it at the `//@ eval:` point through the scalar kernels and with `--batch 37` (where the runtime
+   checks every instance of the SIMD batch kernel against the scalar one), and compares the node
+   form with a reference derived from the interpreter (`nodeReference`): the current and the
    charge of every node, dI/dV and dQ/dV of every entry, and that no non-zero element is
    missing from the pattern.
 2. For every module of the file, both kernel families (`kernelVsMachine`): a shared

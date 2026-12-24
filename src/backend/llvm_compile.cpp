@@ -32,37 +32,6 @@ size_t largestFunction(LLVMModuleRef mod) {
     if (!wholeFunction(f)) most = std::max(most, instructionCount(f));
   return most;
 }
-// A unit with a function this large (a module flattened from a hierarchy of hundreds of
-// instances) is optimised with the O1 pipeline and compiled to machine code at the `less`
-// level: at O2, the SLP vectoriser (superlinear in a block's size; the C API's pass-builder
-// option does not turn it off) and the machine passes took most of the time, and both grow
-// faster than the hierarchy (docs/notes/backend-lib.md, M7).
-constexpr size_t kBigFunction = 40000;
-
-// Functions of more than kSplitLimit instructions are cut into parts of about kSplitChunk
-// (llvm_split.cpp).
-constexpr size_t kSplitLimit = 8000, kSplitChunk = 128;
-
-// The partition (llvm_partition.cpp), in LLVM instructions of a unit; the measurements are in
-// docs/notes/objcache.md.
-constexpr size_t kModuleTarget = 5000;   // a module of code
-constexpr size_t kWholeUnit = 8000;      // below: all code in one module
-constexpr size_t kDataApart = 1500;      // below: one module, tables and code
-
-size_t envSize(const char* name, size_t fallback) {
-  const char* v = std::getenv(name);
-  return v ? std::strtoull(v, nullptr, 10) : fallback;
-}
-// The settings above, with their measurement switches (VAMSC_SPLIT_LIMIT=0: no cut;
-// VAMSC_SPLIT_MODULES=0: no partition).
-struct CutSettings {
-  size_t limit = envSize("VAMSC_SPLIT_LIMIT", kSplitLimit);
-  size_t chunk = std::max<size_t>(envSize("VAMSC_SPLIT_CHUNK", kSplitChunk), 64);
-  size_t big = envSize("VAMSC_BIG_FUNCTION", kBigFunction);
-  PartitionOptions partition{envSize("VAMSC_SPLIT_MODULES", kModuleTarget), envSize("VAMSC_SPLIT_WHOLE", kWholeUnit), envSize("VAMSC_SPLIT_APART", kDataApart)};
-  std::string text() const { return std::format("{} {} {} {} {} {}", limit, chunk, big, partition.target, partition.whole, partition.apart); }
-};
-
 // Everything besides the bitcode that decides what LLVM makes of a module. compileFresh is
 // not in it: a change there that changes an object needs a new number in text().
 struct ModuleConfig {
@@ -81,11 +50,9 @@ struct ModuleConfig {
   }
 };
 
-// VAMSC_ORDER=<numbers alive>,<distance to load again>: measurements.
 OrderOptions orderOptions(const CodegenOptions& o) {
   OrderOptions r;
   r.on = o.order && o.optLevel >= 2;
-  if (const char* v = std::getenv("VAMSC_ORDER")) std::sscanf(v, "%d,%d", &r.live, &r.reload);
   return r;
 }
 
@@ -202,7 +169,6 @@ std::string emitObject(LLVMModuleRef mod, LLVMTargetMachineRef tm, std::string& 
 // initialiser of @llvm.embedded.object, which is read back here.
 std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const ModuleConfig& cfg, std::string& error) {
   LLVMContextRef c = LLVMGetModuleContext(mod);
-  std::vector<LLVMValueRef> used;
   for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
     if (!LLVMGetFirstBasicBlock(f)) continue;
     auto attribute = [&](std::string_view k, const std::string& v) {
@@ -210,19 +176,6 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
     };
     attribute("target-cpu", cfg.target.cpu);
     if (!cfg.target.features.empty()) attribute("target-features", cfg.target.features);
-    // The masked vector-math variants (cfg_kernel.cpp) are named only in a call's
-    // attribute (and they alone call the unmasked ones): the link would delete them before
-    // its loop vectoriser looks for them.
-    size_t len = 0;
-    const char* name = LLVMGetValueName2(f, &len);
-    if (std::string_view(name, len).starts_with("vamsc_masked_")) used.push_back(f);
-  }
-  if (!used.empty()) {
-    LLVMTypeRef ptr = LLVMPointerTypeInContext(c, 0);
-    LLVMValueRef g = LLVMAddGlobal(mod, LLVMArrayType2(ptr, used.size()), "llvm.used");
-    LLVMSetInitializer(g, LLVMConstArray2(ptr, used.data(), used.size()));
-    LLVMSetLinkage(g, LLVMAppendingLinkage);
-    LLVMSetSection(g, "llvm.metadata");
   }
   // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
   // link.cpp's to look at (maskedTernlog).
@@ -365,13 +318,8 @@ void alignWideFrames(Unit& x) {
 
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
-  const CutSettings cut;
   const int opt = x.opt.optLevel;
-  const bool willSplit = cut.limit != 0;
-  // A unit whose large functions are cut into parts (below) is compiled as any other.
-  const bool big = !willSplit && opt > 1 && largestFunction(x.mod) > cut.big;
-  LLVMCodeGenOptLevel level = opt <= 0 || (x.largeBody && !willSplit) ? LLVMCodeGenLevelNone : opt == 1 || big ? LLVMCodeGenLevelLess
-                              : opt == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
+  LLVMCodeGenOptLevel level = opt <= 0 ? LLVMCodeGenLevelNone : opt == 1 ? LLVMCodeGenLevelLess : opt == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
   LLVMTargetMachineRef tm = targetMachine(x.target, level, out.error);
   if (!tm) return out;
   LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
@@ -399,7 +347,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     return true;
   };
   limitMathInlining(x);
-  if (!std::getenv("VAMSC_NO_REALIGN")) alignWideFrames(x);   // measurement switch
+  alignWideFrames(x);
   if (dump == IrDump::Emitted) print();
   const bool images = wantObject && dump != IrDump::Optimized;   // else: one module, in place, for the dump
 
@@ -413,7 +361,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   if (cache) {
     size_t total = 0;
     for (LLVMValueRef f = LLVMGetFirstFunction(x.mod); f; f = LLVMGetNextFunction(f)) total += instructionCount(f);
-    if (total >= cut.partition.apart) {
+    if (total >= kDataApart) {
       static const std::string self = imageIdentity(reinterpret_cast<const void*>(&be::partitionUnit));
       ModuleConfig cfg{x.target, level, std::format("O{}", opt), lto, orderOptions(x.opt)};
       std::string ltoKey;
@@ -424,7 +372,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
         for (const std::string& n : names) ltoKey += "," + n;
       }
       LLVMMemoryBufferRef bc = LLVMWriteBitcodeToMemoryBuffer(x.mod);
-      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(cut.text()).field(x.tag).field(x.largeBody ? "large" : "").field(ltoKey)
+      Hash256 key = Hasher().field("vamsc-unit-1").field(self).field(cfg.text()).field(x.tag).field(x.largeBody ? "large" : "").field(ltoKey)
                         .field({LLVMGetBufferStart(bc), LLVMGetBufferSize(bc)}).finish();
       LLVMDisposeMemoryBuffer(bc);
       record = std::make_shared<UnitRecord>();
@@ -440,11 +388,11 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
 
   if (!valid("the generated LLVM IR")) return out;
   // A function too large for LLVM to compile in linear time is cut into parts (llvm_split.cpp).
-  if (willSplit && splitLargeFunctions(x, layout, cut.limit, cut.chunk) != 0 && !valid("the LLVM IR of a function cut into parts")) return out;
+  if (splitLargeFunctions(x, layout) != 0 && !valid("the LLVM IR of a function cut into parts")) return out;
   // A function left too large by the cut (thousands of small blocks: no long run to cut) in a
   // unit with an unoptimised body: machine code at -O0 for the unit, as before the cut.
-  if (willSplit && x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > cut.limit * 4) level = LLVMCodeGenLevelNone;
-  const std::string pipeline = opt > 0 ? std::format("default<O{}>", big ? 1 : std::min(opt, 3)) : std::string();
+  if (x.largeBody && opt > 0 && level != LLVMCodeGenLevelNone && largestFunction(x.mod) > kSplitLimit * 4) level = LLVMCodeGenLevelNone;
+  const std::string pipeline = opt > 0 ? std::format("default<O{}>", std::min(opt, 3)) : std::string();
 
   if (!images) {
     if (dump != IrDump::Optimized) return out;
@@ -454,7 +402,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     return out;
   }
 
-  std::vector<ModuleImage> modules = partitionUnit(x, layout, cut.partition);
+  std::vector<ModuleImage> modules = partitionUnit(x, layout);
   out.objects.resize(modules.size());
   if (record) {
     record->blobs.resize(modules.size());

@@ -1214,8 +1214,10 @@ bool Elaborator::constInt(uint32_t scope, uint32_t node, int64_t& out, const cha
   return true;
 }
 
-bool Elaborator::isConstExpr(uint32_t expr) const {
+bool Elaborator::isConstExpr(uint32_t expr, bool (*pure)(uint32_t function)) const {
   const Expr& e = exprs[expr];
+  auto is = [&](uint32_t operand) { return isConstExpr(operand, pure); };
+  auto all = [&](uint32_t list) { return std::ranges::all_of(std::span(extra).subspan(list + 1, extra[list]), is); };
   switch (e.op) {
     case EOp::Const:
     case EOp::RealConst: return true;
@@ -1223,16 +1225,10 @@ bool Elaborator::isConstExpr(uint32_t expr) const {
     case EOp::ReadElem:
     case EOp::Scope:
     case EOp::Empty:
-    case EOp::SysCall:
     case EOp::Call: return false;
-    case EOp::Concat: {
-      for (uint32_t i = 0; i < extra[e.a]; ++i)
-        if (!isConstExpr(extra[e.a + 1 + i])) return false;
-      return true;
-    }
-    case EOp::Repl: return isConstExpr(e.b);
-    case EOp::BitSel:
-    case EOp::IdxPartSel: return isConstExpr(e.a) && isConstExpr(e.b);
+    case EOp::SysCall: return pure && pure(e.a) && all(e.b);
+    case EOp::Concat: return all(e.a);
+    case EOp::Repl: return is(e.b);
     case EOp::PartSel:
     case EOp::Neg:
     case EOp::BitNot:
@@ -1245,9 +1241,9 @@ bool Elaborator::isConstExpr(uint32_t expr) const {
     case EOp::RedXnor:
     case EOp::Resize:
     case EOp::ToReal:
-    case EOp::ToVec: return isConstExpr(e.a);
-    case EOp::Cond: return isConstExpr(e.a) && isConstExpr(e.b) && isConstExpr(e.c);
-    default: return isConstExpr(e.a) && isConstExpr(e.b);
+    case EOp::ToVec: return is(e.a);
+    case EOp::Cond: return is(e.a) && is(e.b) && is(e.c);
+    default: return is(e.a) && is(e.b);
   }
 }
 

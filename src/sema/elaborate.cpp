@@ -48,7 +48,6 @@ struct Elaborator {
     InstanceNode node;
     node.name = instName;
     node.moduleName = m.name;
-    node.moduleId = m.stableId;
     node.parent = parent;
     node.depth = depth;
     std::vector<InternPool::Binding> bindings;

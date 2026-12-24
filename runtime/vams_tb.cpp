@@ -67,53 +67,11 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
          formatShortest(r.lo) + ":" + formatShortest(r.hi) + ((r.flags & VAMS_PARAM_HI_INCLUSIVE) ? "]" : ")") + "\n";
 }
 
-// A noise_table file (LRM 4.6.4.3; AmirDevice::readNoiseTable): (frequency, power) pairs of
-// numbers separated by white space or commas; `#` starts a comment to the end of the line.
-static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why) {
-  FILE* f = std::fopen(file.c_str(), "r");
-  if (!f) {
-    why = "the noise_table file `" + file + "` (it cannot be opened)";
-    return false;
-  }
-  std::string text;
-  char buf[4096];
-  for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
-  std::fclose(f);
-  std::vector<double> nums;
-  size_t at = 0;
-  while (at < text.size()) {
-    char ch = text[at];
-    if (ch == '#') {
-      while (at < text.size() && text[at] != '\n') ++at;
-      continue;
-    }
-    if (std::isspace(static_cast<unsigned char>(ch)) || ch == ',') {
-      ++at;
-      continue;
-    }
-    size_t end = at;
-    while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) && text[end] != '#' && text[end] != ',') ++end;
-    double v = 0.0;
-    if (!parseTbNumber(std::string_view(text).substr(at, end - at), v)) {
-      why = "the noise_table file `" + file + "` (`" + text.substr(at, end - at) + "` is not a number)";
-      return false;
-    }
-    nums.push_back(v);
-    at = end;
-  }
-  if (nums.size() % 2) {
-    why = "the noise_table file `" + file + "` (an odd count of numbers)";
-    return false;
-  }
-  for (size_t k = 0; k < nums.size(); k += 2) points.emplace_back(nums[k], nums[k + 1]);
-  return true;
-}
-
 // As AmirDevice::noise (src/run/amir_device.cpp) computes the values: the coefficient of a
 // generator is what its branch's contributions change by when its source is probed.
 bool compiledNoise(const vams_model* m, const std::function<bool(int32_t, double*, double*)>& probe, std::vector<NoiseGen>& out, std::string& why) {
   out.clear();
-  if (m->abi_version < 11u || m->num_noise_gens == 0) return true;   // no noise call reaches a branch
+  if (m->num_noise_gens == 0) return true;   // no noise call reaches a branch
   if (!m->eval_noise) {
     why = "noise generators of a compiled model without a point form";
     return false;
@@ -366,7 +324,7 @@ class CompiledDevice final : public Device {
     }
   }
 
-  void eval(const DevicePoint& p, DeviceResult& r) override {
+  void setStep(const DevicePoint& p) {
     step_.abstime = p.abstime;
     step_.dt = p.dt;
     step_.t_accepted = tAccepted_;
@@ -377,6 +335,10 @@ class CompiledDevice final : public Device {
     step_.analysis = static_cast<uint8_t>(p.analysis);
     step_.iteration = p.iteration;
     step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
+  }
+
+  void eval(const DevicePoint& p, DeviceResult& r) override {
+    setStep(p);
     vams_ctx_set_report_at(ctx_, vams_str{p.reportAt.data(), p.reportAt.size()});
     vams_ctx_set_analysis_name(ctx_, vams_str{p.analysisName.data(), p.analysisName.size()});
     const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
@@ -418,16 +380,7 @@ class CompiledDevice final : public Device {
   }
 
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
-    step_.abstime = p.abstime;
-    step_.dt = p.dt;
-    step_.t_accepted = tAccepted_;
-    step_.temperature = p.temperature;
-    step_.has_accepted = hasAccepted_;
-    step_.initial_step = p.initialStep;
-    step_.final_step = p.finalStep;
-    step_.analysis = static_cast<uint8_t>(p.analysis);
-    step_.iteration = p.iteration;
-    step_.event_dt = restart_ ? p.abstime - tAccepted_ : 0.0;
+    setStep(p);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     std::vector<double> res(U_ + 1, 0.0), jac(size_t(U_) * U_ + 1, 0.0), scratch(next_.size() + 1, 0.0);

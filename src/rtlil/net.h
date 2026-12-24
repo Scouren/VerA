@@ -50,7 +50,6 @@ enum class Op : uint8_t {
   Dlatchsr, // in: EN, D, SET, CLR
   Memwr,    // in: CLK, EN, ADDR, DATA; aux: the memory
 };
-constexpr bool isComb(Op o) { return o <= Op::Memrd; }
 enum : uint8_t { F_Signed = 1, F_BSigned = 2, F_ClkLow = 4, F_AsyncLow = 8 };   // the negative edge; ARST or ALOAD active at 0
 
 struct Cell {

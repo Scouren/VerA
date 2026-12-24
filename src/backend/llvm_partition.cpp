@@ -6,12 +6,11 @@
 // those. Each module is then written as bitcode and compiled in a context of its own. What
 // a module holds therefore depends on its functions alone, and so does its cache key.
 //
-//   group    functions that call each other directly stay together (a batch kernel and its
-//            lane kernel: the inliner and the loop vectoriser see what they always saw).
+//   group    functions that call each other directly stay together (a batch kernel and the
+//            vector kernel it calls: the inliner sees what it always saw).
 //            Calls to the parts of a cut function (llvm_split.cpp: noinline) join nothing.
-//   helper   a small function several groups call (vamsc_pow_i64), or one named in a
-//            call's vector-function-abi-variant attribute (vamsc_masked_*), or a function of
-//            the math library (vamsc_gm_*, gm_ir.cpp): each module that uses it gets a copy.
+//   helper   a small function several groups call (vamsc_pow_i64), or a function of the
+//            math library (vamsc_gm_*, gm_ir.cpp): each module that uses it gets a copy.
 //   module   consecutive groups of about `target` instructions; a larger group is a module.
 //            Where one ends depends on the group there (boundaryAfter), so an edit moves
 //            no boundary but its own.
@@ -51,22 +50,6 @@ void forEachInstruction(LLVMValueRef f, Fn&& fn) {
     for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) fn(i);
 }
 
-constexpr std::string_view kVariantAttr = "vector-function-abi-variant";
-// The vector functions a call's variants name: `_ZGV_LLVM_N8v_exp(<name>),...`.
-void variantNames(LLVMValueRef call, std::vector<std::string>& out) {
-  LLVMAttributeRef a = LLVMGetCallSiteStringAttribute(call, LLVMAttributeFunctionIndex, kVariantAttr.data(), static_cast<unsigned>(kVariantAttr.size()));
-  if (!a) return;
-  unsigned len = 0;
-  const char* text = LLVMGetStringAttributeValue(a, &len);
-  std::string_view s(text, len);
-  for (size_t at = 0; (at = s.find('(', at)) != std::string_view::npos;) {
-    size_t end = s.find(')', at);
-    if (end == std::string_view::npos) return;
-    out.emplace_back(s.substr(at + 1, end - at - 1));
-    at = end;
-  }
-}
-
 // What a constant holds, for a function that is to move: nothing of the module, something
 // that can be built again in another module, or something that cannot.
 enum class Holds : uint8_t { Nothing, Globals, Fixed };
@@ -101,9 +84,9 @@ class Constants {
   std::unordered_map<LLVMValueRef, Holds> memo_;
 };
 
-// The math library's functions (gm_ir.cpp) and their variants for the loop vectoriser: every
-// module that calls one has its copy, whatever its size, with what it calls itself.
-bool isMath(LLVMValueRef f) { return nameOf(f).starts_with("vamsc_gm_") || nameOf(f).starts_with("vamsc_masked_"); }
+// The math library's functions (gm_ir.cpp): every module that calls one has its copy, whatever
+// its size, with what it calls itself.
+bool isMath(LLVMValueRef f) { return nameOf(f).starts_with("vamsc_gm_"); }
 constexpr size_t kHelperSize = 64;      // instructions of the largest function that is copied
 constexpr uint64_t kCopySize = 4096;    // bytes of the largest constant that is copied
 
@@ -143,11 +126,6 @@ class Side {
       LLVMValueRef r = constant(v);
       if (r != v) LLVMSetOperand(inst, static_cast<unsigned>(k), r);
     }
-    if (LLVMGetInstructionOpcode(inst) != LLVMCall) return;
-    std::vector<std::string> names;
-    variantNames(inst, names);
-    for (const std::string& n : names)
-      if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, n.c_str())) global(f);
   }
 
   LLVMValueRef constant(LLVMValueRef c) {
@@ -318,7 +296,7 @@ size_t instructionCount(LLVMValueRef f) {
   return n;
 }
 
-std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const PartitionOptions& o) {
+std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td) {
   std::vector<ModuleImage> out;
   std::vector<LLVMValueRef> fns;
   std::unordered_map<LLVMValueRef, size_t> index;
@@ -330,18 +308,17 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       total += instructionCount(f);
     }
   // One module: nothing to gain from more.
-  if (o.target == 0 || fns.empty() || total < o.apart) {
+  if (fns.empty() || total < kDataApart) {
     out.push_back(imageOf(x.mod, x));
     return out;
   }
 
   // The direct calls between the unit's functions.
   std::vector<std::vector<size_t>> calls(fns.size());   // caller -> callees
-  std::vector<uint8_t> named(fns.size(), 0), called(fns.size(), 0);
+  std::vector<uint8_t> called(fns.size(), 0);
   std::vector<size_t> size(fns.size(), 0);
   Constants constants;
   std::vector<uint8_t> stays(fns.size(), 0);   // names something that cannot be built again in another module
-  std::vector<std::string> variants;
   for (size_t i = 0; i < fns.size(); ++i)
     forEachInstruction(fns[i], [&](LLVMValueRef inst) {
       ++size[i];
@@ -355,11 +332,6 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
         calls[i].push_back(it->second);
         called[it->second] = 1;
       }
-      variants.clear();
-      variantNames(inst, variants);
-      for (const std::string& v : variants)
-        if (LLVMValueRef f = LLVMGetNamedFunction(x.mod, v.c_str()))
-          if (auto it = index.find(f); it != index.end()) named[it->second] = 1;
     });
   std::unordered_set<LLVMValueRef> helpers;
   for (size_t i = 0; i < fns.size(); ++i) {
@@ -367,9 +339,8 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       helpers.insert(fns[i]);
       continue;
     }
-    LLVMLinkage l = LLVMGetLinkage(fns[i]);
     if (stays[i] || size[i] > kHelperSize || x.parts.count(fns[i]) || !calls[i].empty()) continue;
-    if (named[i] ? l != LLVMExternalLinkage : called[i] && l == LLVMInternalLinkage) helpers.insert(fns[i]);
+    if (called[i] && LLVMGetLinkage(fns[i]) == LLVMInternalLinkage) helpers.insert(fns[i]);
   }
   // Groups: union-find; the root is the group's first function, so the order is the module's.
   std::vector<size_t> parent(fns.size());
@@ -395,11 +366,11 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
   {
     size_t filled = 0;
     bool open = false;
-    const bool one = total < o.whole && x.parts.empty();   // all code in one module
+    const bool one = total < kWholeUnit && x.parts.empty();   // all code in one module
     std::vector<uint32_t> of(fns.size(), 0);
     for (size_t i = 0; i < fns.size(); ++i) {
       if (find(i) != i || stays[i] || helpers.count(fns[i])) continue;
-      if ((!one && weight[i] >= o.target) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
+      if ((!one && weight[i] >= kModuleTarget) || coldFunction(fns[i])) {   // a module of its own; what is open ends here
         of[i] = ++modules;
         open = false;
         continue;
@@ -407,7 +378,7 @@ std::vector<ModuleImage> partitionUnit(Unit& x, LLVMTargetDataRef td, const Part
       if (!open) ++modules, filled = 0, open = true;
       of[i] = modules;
       filled += weight[i];
-      if (!one && (filled >= 2 * o.target || boundaryAfter(nameOf(fns[i]), weight[i], o.target))) open = false;
+      if (!one && (filled >= 2 * kModuleTarget || boundaryAfter(nameOf(fns[i]), weight[i], kModuleTarget))) open = false;
     }
     for (size_t i = 0; i < fns.size(); ++i)
       if (!helpers.count(fns[i])) home[i] = of[find(i)];

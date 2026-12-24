@@ -1571,7 +1571,6 @@ class Analyzer {
   struct CatItem {
     HExprId e;
     NodeId node;
-    bool runtimeRepeat = false;   // e is already `$str$repeat(...)`
     bool noBits = false;          // an operand of a zero replication: evaluated, no bits (1364 5.1.14)
     HExprId xz = {};              // an operand of a four-state comparison: its x and z bits, `e` its bits that are 1 or x (planes)
     uint32_t width = 0;           // ... and how wide it is; 0: as `e` says
@@ -1590,7 +1589,7 @@ class Analyzer {
         if (c.fourState && fourStateOperand(cn)) {
           Planes p = planes(cn, c);
           if (!p.ok) ok = false;
-          else out.push_back(CatItem{p.a, cn, false, false, p.b, p.width});
+          else out.push_back(CatItem{p.a, cn, false, p.b, p.width});
           continue;
         }
         Ctx plain = c;
@@ -1631,7 +1630,7 @@ class Analyzer {
         for (uint64_t at = 0, j = 0; j < static_cast<uint64_t>(k) && at < 64; ++j, at += w) copies |= uint64_t(1) << at;
         const uint32_t shape = total > 32 ? 64 : 32;
         const HExprId value = shape == 64 ? fold(add(HOp::Mul, Type::Long, toLong(once, 64).v, longConst(static_cast<int64_t>(copies), 64, n).v, n)) : add(HOp::Mul, Type::Integer, once.v, intImm(static_cast<int32_t>(copies), n).v, n);
-        out.push_back(CatItem{value, n, false, false, {}, static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff))});
+        out.push_back(CatItem{value, n, false, {}, static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff))});
         return true;
       }
       for (int64_t j = 0; j < k; ++j) out.insert(out.end(), inner.begin(), inner.end());
@@ -1646,12 +1645,12 @@ class Analyzer {
             m_.extra.push_back(2);
             m_.extra.push_back(s.v);
             m_.extra.push_back(none.v);
-            out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n, true});
+            out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n});
             return true;
           }
         out.push_back(CatItem{HExprId(), n});
         for (const CatItem& it : inner)
-          if (it.e.valid() && m_.type(it.e) != Type::String && !isConstant(it.e)) out.push_back(CatItem{it.e, it.node, false, true});
+          if (it.e.valid() && m_.type(it.e) != Type::String && !isConstant(it.e)) out.push_back(CatItem{it.e, it.node, true});
       }
       return true;
     }
@@ -1671,7 +1670,7 @@ class Analyzer {
     m_.extra.push_back(2);
     m_.extra.push_back(s.v);
     m_.extra.push_back(count.v);
-    out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n, true});
+    out.push_back(CatItem{add(HOp::Call, Type::String, static_cast<uint32_t>(Builtin::StrRepeat), x, n), n});
     return true;
   }
   // The string of string items: folded when every item is a literal, else `$sformat("%s%s..", ...)`.
@@ -2734,7 +2733,7 @@ class Analyzer {
     const std::vector<HDim> dims = m_.vars[cells[0]].dims;
     const bool pieces = !wholeWord && cells.size() == 2 && isPieces(cells[0]);   // a dimension for the pieces of 31 bits
     ScratchVec<HExprId> idx;
-    HExprId inArray, safeWord;   // the word is one of the array's; its index, or that of some word
+    HExprId inArray;   // the word is one of the array's
     if (isWord) {
       const size_t rank = dims.size() - pieces;
       for (size_t k = 0; k < rank; ++k) {

@@ -47,4 +47,6 @@ verilog-a/ch04_expressions/laplace_ac_response.va  OSDI has no small-signal sour
 verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
 verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
 verilog-a/ch04_expressions/zi_ac_response.va  OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay, laplace, zi and idt keep their large-signal partials, ac_stim is 0
-verilog-a/ch09_system_tasks/numeric_string.va  a 64-bit integer value (Type::Long: cvt, bitcast, shl/lshr/ashr, Long arithmetic) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/annex_a_syntax/output_variable_type_unsupported.va  an OSDI device has analog nets only: `output real o` is a net without a discipline, VA0902 at --emit=osdi
+verilog-a/ch03_data_types/desc_net_rows.va  OsdiNode has a name and units, no description: the desc of a net cannot be published (those of parameters and output variables are)
+verilog-a/ch09_system_tasks/fatal_finish_number_2_exit_status.va  EVAL_RET_FLAG_FATAL is one bit: $fatal's finish number does not reach the host, which exits with 1

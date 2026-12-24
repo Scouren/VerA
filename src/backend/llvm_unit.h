@@ -212,6 +212,7 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 // implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
+  std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
   uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
   bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
@@ -220,6 +221,11 @@ struct NodeTable {
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
   std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
   uint32_t resistEntries = 0, reactEntries = 0;
+  // OSDI, a compact model: the entries that are not 0 for the default card come first, `dense` of them, sorted as all
+  // are; then the others, sorted too. Bit `narrowBit` of the set-up cache says that the card makes every one of those 0
+  // (CardPattern): no evaluation stores them and no callback adds them. No bit: one group.
+  uint32_t dense = 0, narrowBit = kNone32;
+  bool split() const { return narrowBit != kNone32; }
   bool constResist = true, constReact = true;
   std::vector<AmirModule::FlowBranch> flowBranches;
   uint32_t size() const { return nets + flows + implicit; }

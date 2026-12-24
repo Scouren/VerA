@@ -221,7 +221,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
           in.unknownNature.push_back(natureOf(net, false)), in.residualNature.push_back(natureOf(net, true));
         }
       }
-      in.ddtAbstol = device.ddtAbstols();
+      in.ddtAbstol = device.ddtAbstols(), in.ddtNode = device.ddtNodes();
       std::vector<DeclMeta> rows;
       std::string why;
       if (device.declMeta(rows, why))

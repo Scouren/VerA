@@ -181,6 +181,7 @@ struct ModelInput {
   // What the device publishes (vams_model ABI 13): ddt$k's tolerances (NaN: none), and the
   // desc/units rows: kind, name, desc, units, with a flag per optional field.
   std::vector<double> ddtAbstol;
+  std::vector<uint32_t> ddtNode;         // ... and the AST node of each call (AMIR: ir::Body::origin of its `ddt`)
   struct Meta {
     std::string kind, name, desc, units;
     bool hasDesc = false, hasUnits = false;

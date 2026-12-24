@@ -73,6 +73,7 @@
 #include "../../runtime/vams_model.h"
 #include "../../runtime/vams_sim.h"
 #include "llvm_unit.h"
+#include "../../runtime/vams_device.h"
 #include "vams/ir/runtime_calls.h"
 #include "vams_gm.h"
 
@@ -1287,6 +1288,9 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   for (const AmirModule::FlowBranch& f : m.flows)
     t.names.push_back(f.port ? "I(<" + netName(f.pos) + ">)" : f.neg == kNone32 ? "I(" + netName(f.pos) + ")" : "I(" + netName(f.pos) + "," + netName(f.neg) + ")");
   for (uint32_t s = 0; s < D.implicit; ++s) t.names.push_back("ddt" + std::to_string(s));
+  t.implicitNode.assign(D.implicit, 0);
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i)
+    if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::Ddt && in.b < D.implicitOf.size() && D.implicitOf[in.b] != kNone32) t.implicitNode[D.implicitOf[in.b]] = m.body.origin[i];
   t.resist.assign(N, 0);
   t.react.assign(N, 0);
   // (row, col) -> entry, found by hash and sorted at the end.
@@ -1536,6 +1540,11 @@ struct SetupPlan {
   // instance has of its own (its geometry) decide. A kernel finds the first block through a pointer that stands before the
   // cells of the second one. 0: one array.
   uint32_t card = 0;
+  // One more bit, not a value of the body: the entries of the matrix behind the first group are 0 (CardPattern).
+  bool wantsNarrow = false;
+  uint32_t narrow = kNone32;       // its number
+  std::vector<double> usualValue;  // per value: what it is for the default card (defaultCard), where usualKnown
+  std::vector<uint8_t> usualKnown;
   std::vector<uint32_t> wordCells; // the cells that hold bits
   // The numbers of the slots. `first`: per instruction, whether its cell belongs to the ones that come first (null: all
   // do); `own`: whether it depends on a parameter of the instance (null: one array).
@@ -1543,7 +1552,8 @@ struct SetupPlan {
     std::array<std::vector<uint32_t>, 2> cells, flags;
     for (uint32_t i = 0; i < slot.size(); ++i)
       if (slot[i] != kNone32) (bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
-    auto later = [&](uint32_t i) { return (first && !(*first)[i] ? 2 : 0) + (!usual.empty() && !usual[i]); };
+    if (wantsNarrow) flags[own != nullptr].insert(flags[own != nullptr].begin(), kNone32);
+    auto later = [&](uint32_t i) { return i == kNone32 ? 0 : (first && !(*first)[i] ? 2 : 0) + (!usual.empty() && !usual[i]); };
     bits = count = 0;
     wordCells.clear();
     for (int part = 0; part < 2; ++part) {
@@ -1551,7 +1561,7 @@ struct SetupPlan {
       std::ranges::stable_sort(cells[part], {}, [&](uint32_t i) { return std::pair(later(i), depth[i]); });
       for (uint32_t k = 0; k < flags[part].size(); ++k) {
         if (k % 64 == 0) wordCells.push_back(count++);
-        slot[flags[part][k]] = 64 * wordCells.back() + k % 64;
+        (flags[part][k] == kNone32 ? narrow : slot[flags[part][k]]) = 64 * wordCells.back() + k % 64;
       }
       for (uint32_t i : cells[part]) slot[i] = count++;
       bits += static_cast<uint32_t>(flags[part].size());
@@ -1562,6 +1572,239 @@ struct SetupPlan {
   }
   bool cached(uint32_t i) const { return i < slot.size() && slot[i] != kNone32; }
   bool isBit(uint32_t i) const { return cached(i) && bit[i]; }
+};
+
+// Which entries of the matrix a card makes 0. A compact model has rows for every resistor, every charge partition and
+// every self-heating network it knows; a card uses some. What decides it are the branches, choices and factors the
+// card determines, so the sets of unknowns that the values depend on are followed through the body with those
+// decided: a program over sets (vams_dev_set_op), run once per set-up cache, and here for the default card. A
+// set holds every unknown along which a value can have a derivative that is not 0: an entry outside the
+// set of its row is 0 at every bias.
+class CardPattern {
+ public:
+  using Id = uint32_t;
+  std::vector<vams_dev_set_op> ops;
+  std::vector<uint64_t> sets;
+
+  CardPattern(const AmirModule& module, const CfgDeps& deps, const SetupPlan& set) : m(module), D(deps), p(set) {
+    none_ = is(0), all_ = is(~uint64_t(0));
+    blockOf_.assign(m.body.insts.size(), 0);
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf_[i] = k;
+  }
+  // The entries of `t` that are not 0 for the default card go to the front. Whether the rest, `worth` or more, is a group.
+  bool split(NodeTable& t, uint32_t worth) {
+    const uint32_t U = t.size();
+    if (U > 64) return false;
+    std::vector<uint8_t> whole(U, 0);   // rows with entries that no value of the body decides
+    rows_.assign(U, none_);
+    walk();
+    for (uint32_t k = 0; k < D.flows; ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      if (f.port) {
+        whole[D.nets + k] = 1;
+        if (f.pos < D.nets) whole[f.pos] = 1;
+      } else if (D.isDirect(k)) {
+        for (uint32_t node : {f.pos, f.neg})
+          if (node < D.nets) rows_[node] = either(rows_[node], branch_[k]);
+      } else {
+        const uint32_t row = D.nets + k;
+        uint64_t own = uint64_t(1) << row;
+        for (uint32_t node : {f.pos, f.neg})
+          if (node < D.nets) own |= uint64_t(1) << node, rows_[node] = either(rows_[node], is(uint64_t(1) << row));
+        rows_[row] = either(rows_[row], either(branch_[k], is(own)));
+      }
+    }
+    for (uint32_t s = 0; s < D.implicit; ++s) whole[D.nets + D.flows + s] = 1;
+    const std::vector<uint64_t> usual = evaluate();
+    auto first = [&](const NodeForm::Entry& e) { return whole[e.row] || (usual[rows_[e.row]] >> e.col & 1) != 0; };
+    const uint32_t dense = static_cast<uint32_t>(std::ranges::count_if(t.entries, first)), rest = static_cast<uint32_t>(t.entries.size()) - dense;
+    if (rest < worth) return false;
+    std::vector<uint64_t> behind(U, 0);
+    for (const NodeForm::Entry& e : t.entries)
+      if (!first(e)) behind[e.row] |= uint64_t(1) << e.col;
+    std::ranges::stable_partition(t.entries, first);
+    t.dense = dense;
+    Id any = none_;
+    for (uint32_t row = 0; row < U; ++row) any = either(any, both(rows_[row], is(behind[row])));
+    keepOnly(any);
+    return true;
+  }
+
+ private:
+  const AmirModule& m;
+  const CfgDeps& D;
+  const SetupPlan& p;
+  std::vector<uint32_t> blockOf_;
+  std::vector<Id> of_, charge_, runs_, rows_, branch_;
+  std::map<std::array<uint32_t, 3>, Id> known_;
+  std::unordered_map<uint64_t, Id> isKnown_;
+  Id none_ = 0, all_ = 0;
+
+  Id is(uint64_t set) {
+    auto [at, fresh] = isKnown_.try_emplace(set, static_cast<Id>(ops.size()));
+    if (fresh) ops.push_back({VAMS_SET_IS, static_cast<uint32_t>(sets.size()), 0}), sets.push_back(set);
+    return at->second;
+  }
+  Id op(uint32_t what, Id a, uint32_t b) {
+    auto [at, fresh] = known_.try_emplace({what, a, b}, static_cast<Id>(ops.size()));
+    if (fresh) ops.push_back({what, a, b});
+    return at->second;
+  }
+  const uint64_t* constant(Id a) const { return ops[a].what == VAMS_SET_IS ? &sets[ops[a].a] : nullptr; }
+  Id either(Id a, Id b) {
+    if (a == b || b == none_ || a == all_) return a;
+    if (a == none_ || b == all_) return b;
+    if (constant(a) && constant(b)) return is(*constant(a) | *constant(b));
+    return op(VAMS_SET_OR, std::min(a, b), std::max(a, b));
+  }
+  Id both(Id a, Id b) {
+    if (a == b || a == none_ || b == all_) return a;
+    if (b == none_ || a == all_) return b;
+    if (constant(a) && constant(b)) return is(*constant(a) & *constant(b));
+    return op(VAMS_SET_AND, std::min(a, b), std::max(a, b));
+  }
+  // `a` where the number `k` is not 0: 0 times a derivative is 0 (one that is infinite or NaN is lost with its evaluation, as in CfgFn::scaled)
+  Id unlessZero(Id a, uint32_t k) {
+    if (a == none_ || k >= p.slot.size()) return a;
+    if (const ir::Inst& in = m.body.insts[k]; static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long) return m.consts[in.a] == 0.0 ? none_ : a;
+    return p.cached(k) && !p.bit[k] ? op(VAMS_SET_UNLESS_ZERO, a, p.slot[k]) : a;
+  }
+  Id when(Id a, uint32_t condition, bool holds) {
+    if (a == none_ || condition >= p.slot.size()) return a;
+    if (const ir::Inst& in = m.body.insts[condition]; static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long) return (m.consts[in.a] != 0.0) == holds ? a : none_;
+    if (p.isBit(condition)) return op(holds ? VAMS_SET_IF : VAMS_SET_UNLESS, a, p.slot[condition]);
+    return holds && m.body.insts[condition].type != Type::Long ? unlessZero(a, condition) : a;
+  }
+  // Where control can go from the end of block `from` to block `to`.
+  Id edge(uint32_t from, uint32_t to) {
+    if (from == kNone32) return none_;
+    const ir::Block& blk = m.body.blocks[from];
+    if (blk.count == 0) return runs_[from];
+    const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
+    if (static_cast<AOp>(last.op) != AOp::CondBr || last.b == last.c) return runs_[from];
+    return when(runs_[from], last.a, last.b == to);
+  }
+  uint64_t bits(const Set& s) const {
+    uint64_t v = 0;
+    for (uint32_t u : s)
+      if (!D.isAux(u)) v |= uint64_t(1) << u;
+    return v;
+  }
+  void walk() {
+    const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
+    of_.assign(n, none_), charge_.assign(n, none_), branch_.assign(D.flows, none_), runs_.assign(m.body.blocks.size(), none_);
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+      const ir::Block& blk = m.body.blocks[k];
+      const bool loop = (blk.pred[0] != kNone32 && blk.pred[0] >= k) || (blk.pred[1] != kNone32 && blk.pred[1] >= k);
+      Id in0 = none_, in1 = none_;
+      if (!loop && k != 0) in0 = edge(blk.pred[0], k), in1 = edge(blk.pred[1], k);
+      runs_[k] = k == 0 ? all_ : loop ? edge(std::min(blk.pred[0], blk.pred[1]), k) : either(in0, in1);
+      for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
+        const ir::Inst& in = m.body.insts[i];
+        const AOp what = static_cast<AOp>(in.op);
+        if (isContribution(what)) {
+          contribution(in, both(runs_[k], either(of(i, in.c), charge(i, in.c))));
+          continue;
+        }
+        if (p.is[i]) continue;   // what the card determines has no derivative
+        const Id whole = D.dep[i].empty() ? none_ : is(bits(D.dep[i])), wholeCharge = D.lin[i] ? is(bits(D.qdep[i])) : none_;
+        if (whole == none_ && wholeCharge == none_) continue;
+        Id v = whole, q = wholeCharge;
+        switch (what) {
+          case AOp::Phi:
+            if (loop) break;
+            v = either(both(in0, of(i, in.a)), both(in1, of(i, in.b)));
+            break;
+          case AOp::Neg: case AOp::IntToReal: case AOp::Arg: v = of(i, in.a), q = charge(i, in.a); break;
+          case AOp::Add: case AOp::Sub: v = either(of(i, in.a), of(i, in.b)), q = either(charge(i, in.a), charge(i, in.b)); break;
+          case AOp::Mul:
+            v = either(unlessZero(of(i, in.a), in.b), unlessZero(of(i, in.b), in.a));
+            q = either(unlessZero(charge(i, in.a), in.b), unlessZero(charge(i, in.b), in.a));
+            break;
+          case AOp::Div: v = either(of(i, in.a), unlessZero(of(i, in.b), in.a)), q = charge(i, in.a); break;
+          case AOp::Pow: v = either(of(i, in.a), of(i, in.b)); break;
+          case AOp::Call: v = either(of(i, in.b), of(i, in.c)); break;
+          case AOp::Select:
+            v = either(when(of(i, in.b), in.a, true), when(of(i, in.c), in.a, false));
+            q = either(when(charge(i, in.b), in.a, true), when(charge(i, in.c), in.a, false));
+            break;
+          case AOp::Ddt:
+            if (in.b < D.folded.size() && D.folded[in.b]) q = of(i, in.a);
+            break;
+          default: break;   // all it can depend on
+        }
+        of_[i] = v;
+        if (D.lin[i]) charge_[i] = q;
+      }
+    }
+  }
+  Id of(uint32_t user, uint32_t v) const { return v < of_.size() ? v < user ? of_[v] : all_ : none_; }
+  Id charge(uint32_t user, uint32_t v) const { return v < charge_.size() ? v < user ? charge_[v] : all_ : none_; }
+  void contribution(const ir::Inst& in, Id v) {
+    const AOp what = static_cast<AOp>(in.op);
+    uint32_t pos = in.a, neg = in.b;
+    if (const uint32_t k = D.branchOf(in); k != kNone32) {
+      branch_[k] = either(branch_[k], v);
+      return;
+    }
+    if (what == AOp::ContribKeyed) pos = m.keyed[in.a].pos, neg = m.keyed[in.a].neg;
+    for (uint32_t node : {pos, neg})
+      if (node < D.nets) rows_[node] = either(rows_[node], v);
+  }
+  // The sets for the default card; what is not known of it can be anything.
+  std::vector<uint64_t> evaluate() const {
+    std::unordered_map<uint32_t, double> at;   // by cell, and by number of a bit
+    std::unordered_map<uint32_t, bool> set;
+    for (uint32_t i = 0; i < p.usualKnown.size(); ++i)
+      if (p.usualKnown[i] && p.cached(i)) {
+        if (p.bit[i]) set[p.slot[i]] = p.usualValue[i] != 0.0;
+        else at[p.slot[i]] = p.usualValue[i];
+      }
+    std::vector<uint64_t> v(ops.size());
+    for (uint32_t k = 0; k < ops.size(); ++k) {
+      const vams_dev_set_op& o = ops[k];
+      switch (o.what) {
+        case VAMS_SET_IS: v[k] = sets[o.a]; break;
+        case VAMS_SET_OR: v[k] = v[o.a] | v[o.b]; break;
+        case VAMS_SET_AND: v[k] = v[o.a] & v[o.b]; break;
+        case VAMS_SET_UNLESS_ZERO: {
+          auto it = at.find(o.b);
+          v[k] = it != at.end() && it->second == 0.0 ? 0 : v[o.a];
+          break;
+        }
+        default: {
+          auto it = set.find(o.b);
+          v[k] = it != set.end() && it->second != (o.what == VAMS_SET_IF) ? 0 : v[o.a];
+        }
+      }
+    }
+    return v;
+  }
+  void keepOnly(Id last) {
+    std::vector<uint32_t> to(ops.size(), kNone32);
+    std::vector<uint8_t> live(ops.size(), 0);
+    live[last] = 1;
+    for (Id k = last + 1; k-- > 0;) {
+      if (!live[k] || ops[k].what == VAMS_SET_IS) continue;
+      live[ops[k].a] = 1;
+      if (ops[k].what == VAMS_SET_OR || ops[k].what == VAMS_SET_AND) live[ops[k].b] = 1;
+    }
+    std::vector<vams_dev_set_op> kept;
+    std::vector<uint64_t> named;
+    for (Id k = 0; k <= last; ++k) {
+      if (!live[k]) continue;
+      vams_dev_set_op o = ops[k];
+      if (o.what == VAMS_SET_IS) named.push_back(sets[o.a]), o.a = static_cast<uint32_t>(named.size() - 1);
+      else {
+        o.a = to[o.a];
+        if (o.what == VAMS_SET_OR || o.what == VAMS_SET_AND) o.b = to[o.b];
+      }
+      to[k] = static_cast<uint32_t>(kept.size());
+      kept.push_back(o);
+    }
+    ops = std::move(kept), sets = std::move(named);
+  }
 };
 
 // The parameters of a vams_group_fn after lane_stride, by the field of vams_lane_env they stand for.
@@ -1786,8 +2029,21 @@ class CfgFn {
       LLVMValueRef set = LLVMBuildICmp(b, LLVMIntNE, v, LLVMConstNull(byteWord), "");
       storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, plan->wordCells[w]);
     }
+    if (pattern) {
+      std::vector<LLVMValueRef> words, sets;
+      for (const vams_dev_set_op& o : pattern->ops) words.insert(words.end(), {x.ci32(o.what), x.ci32(o.a), x.ci32(o.b)});
+      for (uint64_t v : pattern->sets) sets.push_back(x.ci64(v));
+      LLVMValueRef program = x.privateConstant(LLVMConstArray2(x.i32, words.data(), words.size()), ".pattern");
+      LLVMValueRef named = x.privateConstant(LLVMConstArray2(x.i64, sets.data(), sets.size()), ".pattern_sets");
+      LLVMSetAlignment(named, 8);
+      LLVMValueRef yes = runtime("vams_dev_narrow", x.i32, {cache, program, x.ci32(static_cast<uint32_t>(pattern->ops.size())), named});
+      LLVMValueRef cell = at(cache, plan->narrow / 64), old = LLVMBuildBitCast(b, load(cell), x.i64, "");
+      LLVMValueRef bit = LLVMBuildShl(b, LLVMBuildZExt(b, yes, x.i64, ""), x.ci64(plan->narrow % 64), "");
+      store(LLVMBuildBitCast(b, LLVMBuildOr(b, old, bit, ""), x.f64, ""), cell);
+    }
     LLVMBuildRet(b, x.ci32(0));
   }
+  const CardPattern* pattern = nullptr;   // <m>_setup_env: decides SetupPlan::narrow
   // A value of the set-up, where the body has it.
   bool readCached(uint32_t i) {
     if (!plan || !plan->cached(i)) return false;
@@ -2256,8 +2512,12 @@ class CfgFn {
     return at(JR, k);
   }
   uint32_t entryOf(uint32_t row, uint32_t col) const {
-    auto it = std::ranges::lower_bound(T_->entries, std::pair{row, col}, {}, [](const NodeForm::Entry& e) { return std::pair{e.row, e.col}; });
-    return it != T_->entries.end() && it->row == row && it->col == col ? static_cast<uint32_t>(it - T_->entries.begin()) : kNone32;
+    const auto begin = T_->entries.begin(), middle = T_->split() ? begin + T_->dense : T_->entries.end();
+    for (const auto& [from, to] : {std::pair(begin, middle), std::pair(middle, T_->entries.end())})   // each sorted
+      if (auto it = std::lower_bound(from, to, std::pair{row, col}, [](const NodeForm::Entry& e, const std::pair<uint32_t, uint32_t>& at) { return std::pair{e.row, e.col} < at; });
+          it != to && it->row == row && it->col == col)
+        return static_cast<uint32_t>(it - begin);
+    return kNone32;
   }
   void addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negative) {
     if (!point() && D.isAux(col)) return auxRow(row, kNone32, col, v, negative);
@@ -2486,8 +2746,8 @@ class CfgFn {
   void writeRows() {
     if (!W_) return;
     rowsWritten_ = true;
-    auto write = [&](std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted, auto&& place) {
-      for (uint32_t e = 0; e < T_->entries.size();) {
+    auto write = [&](uint32_t from, uint32_t end, std::vector<LLVMValueRef>& rows, LLVMValueRef to, auto&& wanted, auto&& place) {
+      for (uint32_t e = from; e < end;) {
         const NodeForm::Entry& first = T_->entries[e];
         if (!wanted(first)) {
           ++e;
@@ -2500,7 +2760,7 @@ class CfgFn {
         }
         const uint32_t g = place_[first.col] / W_;
         uint32_t n = 1;
-        while (n < W_ && e + n < T_->entries.size()) {
+        while (n < W_ && e + n < end) {
           const NodeForm::Entry& next = T_->entries[e + n];
           if (next.row != first.row || !wanted(next) || !usesPlace(next.col) || place_[next.col] / W_ != g) break;
           ++n;
@@ -2517,8 +2777,19 @@ class CfgFn {
         e += n;
       }
     };
-    write(rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; }, [](uint32_t e) { return e; });
-    if (reactive()) write(rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
+    auto group = [&](uint32_t from, uint32_t end) {
+      write(from, end, rowJ_, JR, [](const NodeForm::Entry& e) { return e.resist; }, [](uint32_t e) { return e; });
+      if (reactive()) write(from, end, rowQ_, JQ, [](const NodeForm::Entry& e) { return e.react; }, [&](uint32_t e) { return T_->reactAt(e); });
+    };
+    const uint32_t all = static_cast<uint32_t>(T_->entries.size());
+    if (!T_->split()) return group(0, all);
+    group(0, T_->dense);
+    LLVMBasicBlockRef rest = block("rest"), written = block("written");   // the entries most cards make 0: they were 0 when the instance was set up
+    x.weigh(LLVMBuildCondBr(b, cachedBit(T_->narrowBit), written, rest), true);
+    LLVMPositionBuilderAtEnd(b, rest);
+    group(T_->dense, all);
+    LLVMBuildBr(b, written);
+    LLVMPositionBuilderAtEnd(b, written);
   }
   bool usesPlace(uint32_t u) const { return u < used_.size() && used_[u]; }
   LLVMTypeRef valueType(uint32_t id) const { return body.insts[id].type == Type::String ? strTy : x.f64; }
@@ -5467,6 +5738,7 @@ static void defaultCard(const AmirModule& m, SetupPlan& p) {
       default: break;   // not known
     }
   }
+  p.usualValue = std::move(v), p.usualKnown = std::move(known);
 }
 
 // Which values of the set-up the kernels read where the default card leads (defaultCard's branches; where the bias
@@ -5771,9 +6043,12 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (!split && !plan.settled.empty()) plan = planFor({});
   }
   plan.likely.assign(m.body.insts.size(), 0);
-  if (plan.count != 0 && weights && m.body.insts.size() > kLongModel) {
+  const char* patterns = std::getenv("VAMSC_CARD_PATTERN");   // measurement switch: 0: every entry at every evaluation; 1: also in small models
+  const bool everyPattern = patterns && patterns[0] == '1';
+  if (plan.count != 0 && weights && (m.body.insts.size() > kLongModel || everyPattern)) {
     defaultCard(m, plan);
     if (osdi && !batch) usualCells(m, plan);
+    plan.wantsNarrow = osdi && !batch && split && packs != 0 && !x.target.gpu && !(patterns && patterns[0] == '0');
   }
   if (osdi && !batch && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
     const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
@@ -5785,6 +6060,21 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (std::getenv("VAMSC_OBSERVER_STATS")) std::fprintf(stderr, "vamsc set-up %s: %u numbers of the card, %u of the instance's own parameters\n", name.c_str(), cells[0], cells[1]);
   } else if (split && plan.count != 0) {
     plan.number(&split->reads);
+  }
+  std::unique_ptr<CardPattern> pattern;
+  if (osdi && !batch && plan.wantsNarrow) {
+    pattern = std::make_unique<CardPattern>(m, deps, plan);
+    if (pattern->split(out.table, everyPattern ? 1 : 8)) {   // 8: a line of the instance's values
+      out.table.narrowBit = plan.narrow;
+      if (!out.table.reactPlace.empty()) {
+        out.table.reactPlace.clear();
+        for (uint32_t place = 0; const NodeForm::Entry& e : out.table.entries) out.table.reactPlace.push_back(place), place += e.react;
+      }
+    } else {
+      pattern.reset();
+    }
+    if (std::getenv("VAMSC_OBSERVER_STATS"))
+      std::fprintf(stderr, "vamsc matrix %s: %u of %zu entries in the first group; %zu operations decide about the others\n", name.c_str(), out.table.split() ? out.table.dense : 0, out.table.entries.size(), pattern ? pattern->ops.size() : 0);
   }
   const SetupPlan* planned = plan.count ? &plan : nullptr;
   out.table.cache = plan.count;
@@ -5799,6 +6089,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
     compute.plan = planned;
+    compute.pattern = pattern.get();
     compute.emitCache();
     if (!compute.error.empty()) return std::unexpected(compute.error);
     x.attr(compute.fn, kSetupFunction, "");

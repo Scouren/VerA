@@ -1,0 +1,26 @@
+//@ args: --run
+// What a device publishes, the same through every library: the tolerance a ddt names is that of its output (LRM
+// 4.5.3), which through OSDI is an attribute of the nature of the unknown the ddt has; the descriptions and units of
+// parameters.
+//! bias V(p) = 1.0
+//! print none
+//! abstol ddt$0 = 1e-3
+//! abstol ddt$1 = 1e-12
+//! abstol ddt$2 = 4e-9
+//! meta parameter gain desc="a gain"
+//! meta parameter load desc="its load" units="Ohm"
+`include "disciplines.vams"
+module ddt_tolerance(p);
+  inout p;
+  electrical p;
+  (* desc = "a gain" *) parameter real gain = 2.0;
+  (* desc = "its load", units = "Ohm" *) parameter real load = 1k;
+  real x, y, z;
+  analog begin
+    x = ddt(V(p), 1e-3);
+    y = ddt(1p * V(p), Current);
+    z = ddt(gain * V(p), 4n);
+    I(p) <+ x * x + y * y + z * z + V(p) / load;
+    $strobe("%g %g %g", x, y, z);
+  end
+endmodule

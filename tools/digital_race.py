@@ -251,13 +251,13 @@ def race(a, design):
     r["compile"], r["size"], r["kernel"] = round(ours.build, 2), ours.size, " ".join(x for x in ours.notes.splitlines() if x.startswith("vamsc digital components"))[25:]
     m = re.search(r"entered (\d+) times, (\d+) cycles one by one \((\d+) stopped", ours.run(3000, stats=True)[0].stderr)
     r["entered"], r["stopped"] = (int(m.group(1)), int(m.group(3))) if m else (0, 0)
-    alike = 2
+    alike, unknown = 2, False
     for n in (0, 1, 7, 200, 3000):
         mine = checksum(ours.run(n)[0].stdout)
         for t in others[:1]:
             theirs = checksum(t.run(n)[0].stdout)
             level = same(mine, theirs, text)
-            alike = min(alike, level)
+            alike, unknown = min(alike, level), unknown or any(c in "xz" for c in mine[0] or "")
             if not level:
                 r.setdefault("differs", []).append((n, mine[0], theirs[0]))
     lock = open(a.lock, "w") if a.lock else None
@@ -278,6 +278,8 @@ def race(a, design):
         alike = min(alike, level)
         if not level:
             r.setdefault("differs", []).append((most, mine[0], theirs[0]))
+    if not alike and unknown and all(w[1] for w in r["differs"]):   # an x came to a branch: Verilator, with two states, went on with a value
+        alike = 1
     r["ns"], r["same"] = round(r["ns"], 2), alike
     if others:
         r["ratio"] = round(min(r["theirs"].values()) / max(r["ns"], 0.01), 4)
@@ -294,7 +296,7 @@ def show(rows, before):
         was = f"{old[r['design']].get('ratio', 0):8.3f}" if r["design"] in old else " " * 8
         theirs = " / ".join(f"{v:.0f}" for v in r.get("theirs", {}).values())
         print(f"{r['design']:22} {r.get('ratio', 0):7.3f}{was if before else ''} {r['ns']:9.1f} {theirs:>22} {r['compile']:6.1f} /{max(r.get('their_compile', {'': 0}).values()):4.0f} {r['entered']:7}  " +
-              ("DIFFERS " + str(r["differs"][:2]) if not r["same"] else "x" if r["same"] == 1 else "same"))
+              ("DIFFERS " + str(r["differs"][:2]) if not r["same"] else "x, and digits differ behind it" if r.get("differs") else "x" if r["same"] == 1 else "same"))
     n = [r["ratio"] for r in rows if "ratio" in r]
     if n:
         mean = 1.0

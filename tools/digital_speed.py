@@ -22,13 +22,15 @@ import tempfile
 DESIGNS = ["lfsr:512", "cpu:1", "cpu:16", "fifo:16", "gates:16", "small:16", "soc:1",
            "obs-lfsr:512", "obs-cpu:1", "obs-gates:16", "drv-cpu:16",
            "rv32:1", "obs-rv32:1", "mix:1:20"]   # tools/digital_rtl.py
+# Designs nobody tuned the compiler for (tools/digital_untuned.py): one of each cause that kept them out of the kernels.
+UNTUNED = ["obs-ooo:8", "obs-noc:2", "obs-xbar:4:64", "obs-func:4", "obs-fir:8", "obs-rom:64", "obs-idle:8", "obs-chk:4", "log-chk:4:1", "obs-tri:8", "obs-latch:8"]
 WRONG = []   # designs whose program printed something else than --run
 
 
 def count(build, tmp, design, cycles):
     v, exe = os.path.join(tmp, "d.v"), os.path.join(tmp, "d")
     with open(v, "w") as f:
-        if design.removeprefix("obs-").startswith(("rv32", "mix")):
+        if design in UNTUNED or design.removeprefix("obs-").startswith(("rv32", "mix")):
             source = [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)), "digital_rtl.py"), f"{design}:{cycles}"]
         else:
             source = [build + "/vamsc-bench", "--source", f"dig-{design}:{cycles}"]
@@ -67,7 +69,7 @@ def main():
         return 0
     now = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for d in DESIGNS:
+        for d in DESIGNS + UNTUNED:
             start = count(a.build, tmp, d, 10)
             now[f"start {d}"] = start
             now[f"cycles {d}"] = count(a.build, tmp, d, 2010) - start

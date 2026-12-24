@@ -1498,11 +1498,12 @@ ratios within 0.1 of 1 are not safe):
 
 | 1,024 instances in turn | PSP103 | BSIM-CMG | HICUM/L2 | BSIM-BULK | BSIM4 | HiSIM2 | BSIM3 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| all with one card and one geometry | 0.61 | 0.79 | 0.90 | 0.96 | 1.02 | 1.06 | **2.4** |
-| each its own width and length | | | | 1.10 | 1.07 to 1.25 | 1.17 | **2.8** |
+| all with one card and one geometry | 0.61 | 0.79 | 0.90 | 0.94 | 0.93 | 0.44 | 0.95 |
+| each its own width and length | | | | 1.03 | 1.00 | 0.48 | 1.06 |
 
-BSIM3 loses to warnings (`$strobe`) that its default card trips at every iterate, HiSIM2 to loops that go on after they converged,
-the others to memory traffic. openvaf-r's simplifier changes HiSIM2's equations; compare with a source rewritten to avoid that.
+The small `diode` model still loses (1.4 to 1.7 in a transient).
+HiSIM2 gained most from leaving loops once they have converged, BSIM3 from making the lines (`$strobe`) its card decides once per
+accepted point. openvaf-r's simplifier changes HiSIM2's equations; compare with a source rewritten to avoid that.
 `docs/notes/osdi-speed.md`, `tools/osdi_compare.c --time`.
 
 | Rebuilding 200 models (`--emit=shared`, 2 threads) | |
@@ -1884,8 +1885,8 @@ run and the benchmark. `tests/README.md` describes every suite, how to write eac
 test, `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (223 unit tests, 471 data-driven
-tests, `--exe-vs-run`: 374 programs and libraries print what `--run` prints, 0 differ, 6 known differences, 46 only compile; the RTLIL
+**What was run on this tree.** With LLVM 23.1.8, Release: the whole of `./check.sh` (225 unit tests, 475 data-driven
+tests, `--exe-vs-run`: 377 programs and libraries print what `--run` prints, 0 differ, 6 known differences, 47 only compile; the RTLIL
 checker, eight kinds of random digital designs, ngspice against closed forms, the speed gate) and the whole conformance suite with `--vpi-apps`. With LLVM 18, Dev:
 `./check.sh --dev`, which adds the programs of `tests/lrm` (589 cases, each with an expected
 value from the standard or a closed form) through every route, the RTLIL checker, the digital fuzzer

@@ -1927,7 +1927,9 @@ struct Emitter {
       const unsigned many = LLVMGetVectorSize(t);
       LLVMTypeRef e = LLVMGetElementType(t);
       const unsigned size = LLVMGetTypeKind(e) == LLVMIntegerTypeKind ? LLVMGetIntTypeWidth(e) : 64;
-      const bool apart = op == LLVMCall && std::string_view(LLVMGetValueName(LLVMGetCalledValue(i))).find("ter.") != std::string_view::npos;   // llvm.masked.gather, .scatter: each element by itself
+      size_t len = 0;
+      const char* callee = op == LLVMCall ? LLVMGetValueName2(LLVMGetCalledValue(i), &len) : nullptr;
+      const bool apart = callee && std::string_view(callee, len).find("ter.") != std::string_view::npos;   // llvm.masked.gather, .scatter: each element by itself
       sum += apart ? 6.0 * many : std::max(1.0, many * size / bits);
     };
     for (LLVMBasicBlockRef b = LLVMGetFirstBasicBlock(function("vd_measure", Run, false, kNone32)); b; b = LLVMGetNextBasicBlock(b))

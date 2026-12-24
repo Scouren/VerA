@@ -73,6 +73,15 @@ abi-osdi.md, the math library in mathlib.md.
   HICUM 71 of 112, the CMC diode 4 of 22; PSP103 and BSIM3 use all of theirs. 0.92 to 0.98 of the time. `VAMSC_CARD_PATTERN=0`: every entry;
   `1`: also in small models (the unit test).
 
+- **What follows from the temperature of the device** (`SetupPlan::warm`). A model with a heat node computes its temperature scaling from
+  `$temperature + V(t)` at every evaluation, also where the card has no self-heating and the node is ground: 1,860 values in BSIM-CMG, 927 in
+  BSIM-BULK, 682 in HICUM. What the card, the temperature and one potential V(p) alone determine is a cell of the set-up cache, its derivative
+  the next one. Set-up fills them for V(p) = 0 (and tells whether -0 gives the same bits); a kernel reads them there if V(p) is 0, else
+  `<m>_warm` computes them, once per evaluation, into a copy. p is the potential most work follows from, taken from 100 additions on (a call
+  counts 20) and from 5 a cell on, which leaves MVSG alone (it lost 3 to 12 %). Exact: no bit differs. Against the version before: BULK 0.80 of
+  the time for one instance, CMG 0.83, HICUM 0.84, MEXTRAM 0.64, the diode 0.51 (dc). With self-heating on: 1.07 to 1.11 for one, 1.01 to 1.04
+  for 1,024. `VAMSC_WARM=0`: none; `1`: also in small models (the unit test).
+
 - **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
   2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
   first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up
@@ -207,6 +216,10 @@ output in the first-level cache, which a batch does not):
   the models guard assignment and use by different expressions.
 * Packing equal math calls of one block into one vector call: 80 to 97 % of the calls of twelve models have no partner.
 
+* The column of a reference node as minus the sum of the others (one unknown less in every tangent). BULK went from 2,400 values in a second
+  tangent vector to 505, CMG from 1,661 to 145, but the time only to 0.95 to 0.96: that vector was not what the time went to (the values of the
+  heat node were, above). And it is not exact: the sum cancels. HiSIM2's op-vars were off by up to 1.3 of their value, an admittance of PSP103
+  by 0.02.
 * Eight tangent lanes (above).
 * The SLP vectoriser on compact kernels: no model faster, up to 40 % of the compile time.
 

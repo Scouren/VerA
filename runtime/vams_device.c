@@ -862,6 +862,14 @@ static void tell_where(vams_dev_instance* d) {
   vams_ctx_set_analysis_name(d->ctx, name);
 }
 
+void vams_dev_clear_cells(double* cache, const uint32_t* cells, uint32_t n) {
+  for (uint32_t k = 0; k < n; ++k) cache[cells[k]] = 0.0;
+}
+uint32_t vams_dev_same_cells(const double* a, const double* b, const uint32_t* cells, uint32_t n) {
+  uint32_t same = 1;
+  for (uint32_t k = 0; k < n; ++k) same &= memcmp(&a[cells[k]], &b[cells[k]], sizeof *a) == 0;
+  return same;
+}
 uint32_t vams_dev_narrow(const double* cache, const vams_dev_set_op* ops, uint32_t num_ops, const uint64_t* sets) {
   uint64_t* v = (uint64_t*)malloc(8u * (size_t)num_ops);
   if (!v || !num_ops) return free(v), 0;

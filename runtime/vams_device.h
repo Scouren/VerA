@@ -269,6 +269,9 @@ enum vams_dev_set_what { VAMS_SET_IS = 0 /* sets[a] */, VAMS_SET_OR, VAMS_SET_AN
 typedef struct vams_dev_set_op {
   uint32_t what, a, b;
 } vams_dev_set_op;
+/* These cells of a cache := 0; whether they hold the same bits in two caches. */
+void vams_dev_clear_cells(double* cache, const uint32_t* cells, uint32_t n);
+uint32_t vams_dev_same_cells(const double* a, const double* b, const uint32_t* cells, uint32_t n);
 uint32_t vams_dev_narrow(const double* cache, const vams_dev_set_op* ops, uint32_t num_ops, const uint64_t* sets);
 /* The first use of the context in an evaluation (vams_env.ctx_used): vams_ctx_begin. */
 void vams_dev_ctx_use(vams_env* env);

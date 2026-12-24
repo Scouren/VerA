@@ -1,0 +1,31 @@
+//@ check: backend
+//@ eval: a=0.4 b=0.1
+//@ eval: a=-0.9 b=0.3
+// Loops that end when they have settled (src/lower/settle.h), in both kernel forms next to the interpreter: by a
+// flag, by themselves (the value first, its derivative turns later), counting down, and never.
+`include "disciplines.vams"
+module settles(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter integer most = 60;
+  real x, y, z, f, df, e;
+  integer k, n, j, done;
+  analog begin
+    x = 0.3;
+    done = 0;
+    for (k = 1; k <= most + 1; k = k + 1) begin
+      f = x + 0.5 * exp(x) - V(a, b);
+      df = 1.0 + 0.5 * exp(x);
+      if (done == 0) begin
+        x = x - f / df;
+        if (abs(f) < 1e-9) done = 1;
+      end
+    end
+    e = 1.0 + V(a) * V(a);
+    y = 1.0;
+    for (n = most; n > 0; n = n - 1) y = 0.5 * (y + e / y) + 1e-3 * (sin(y) - sin(y)) * exp(-y) * cos(y);
+    z = V(a, b);
+    for (j = 0; j < 20; j = j + 1) z = 1.01 * z + 1e-3 * sin(z) + 1e-3 * ln(2.0 + cos(z)) + 1e-4 * exp(-z * z);
+    I(a, b) <+ 1m * (x + y + z) + 1u * (k + 2 * n + 3 * j) + 1p * ddt(x + f + df);
+  end
+endmodule

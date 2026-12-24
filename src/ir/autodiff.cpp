@@ -287,6 +287,7 @@ struct Tangents {
       case AOp::LShr:
       case AOp::AShr:
       case AOp::Cvt:       // an integer on one side
+      case AOp::Same:
       case AOp::Bitcast:   // the bits of a real are no differentiable function of it
       case AOp::Potential:   // handled by the caller (it is where tangents start)
       case AOp::Ddt:         // handled by the caller (moves a tangent between channels)

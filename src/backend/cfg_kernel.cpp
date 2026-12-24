@@ -874,6 +874,7 @@ struct CfgDeps {
       case AOp::AShr:
       case AOp::Cvt:
       case AOp::Bitcast:
+      case AOp::Same:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -3311,6 +3312,7 @@ class CfgFn {
       case AOp::Bitcast: val_[i] = value(i, in.a); return;   // Real <-> Long: the same 64 bits
       case AOp::Count_:
       case AOp::None_: return;
+      case AOp::Same: return same(i, in);
     }
   }
 
@@ -4039,6 +4041,24 @@ class CfgFn {
       LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
                                    {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sa, 1, ""), LLVMBuildExtractValue(b, sb, 0, ""), LLVMBuildExtractValue(b, sb, 1, "")});
       LLVMIntPredicate q = p == LLVMRealOLT ? LLVMIntSLT : p == LLVMRealOLE ? LLVMIntSLE : p == LLVMRealOGT ? LLVMIntSGT : LLVMIntSGE;
+  // 1 where the operands are the same bits, derivatives included.
+  void same(uint32_t i, const ir::Inst& in) {
+    LLVMValueRef all = LLVMBuildICmp(b, LLVMIntEQ, longOf(value(i, in.a)), longOf(value(i, in.b)), "");
+    auto also = [&](LLVMValueRef equal) { all = LLVMBuildAnd(b, all, equal, ""); };
+    const Set &da = D.dep[in.a], &db = D.dep[in.b];
+    if (W_) {
+      LLVMTypeRef whole = LLVMIntTypeInContext(x.c, 64 * W_);   // one comparison of all the lanes
+      for (uint32_t g = 0; g < groups_; ++g) {
+        LLVMValueRef s = vectorOf(in.a, g), t = vectorOf(in.b, g);
+        if (s || t) also(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, orZeros(s), whole, ""), LLVMBuildBitCast(b, orZeros(t), whole, ""), ""));
+      }
+    } else {
+      Set columns = da;
+      unite(columns, db);
+      for (uint32_t u : columns) also(LLVMBuildICmp(b, LLVMIntEQ, longOf(tangent(in.a, u)), longOf(tangent(in.b, u)), ""));
+    }
+    val_[i] = flagNumber(i, all);
+  }
       val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
       return;
     }

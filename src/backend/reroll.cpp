@@ -1169,7 +1169,7 @@ LLVMValueRef emitRolledParamSetup(Unit& x, const AmirModule& setup, const std::s
       case AOp::Ret:
       case AOp::ParamIn: break;
       default:
-        if (!(oi.flags & ir::Pure) || op == AOp::Potential || op == AOp::Ddt || op == AOp::FlowUnknown || op == AOp::SysQuery || (op >= AOp::Shl && op <= AOp::Bitcast)) return nullptr;
+        if (!(oi.flags & ir::Pure) || op == AOp::Potential || op == AOp::Ddt || op == AOp::FlowUnknown || op == AOp::SysQuery || (op >= AOp::Shl && op <= AOp::Same)) return nullptr;
         break;
     }
   }

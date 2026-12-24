@@ -250,7 +250,7 @@ struct NodeTable {
   uint32_t reactAt(uint32_t e) const { return reactPlace.empty() ? e : reactPlace[e]; }
   uint32_t reactRoom() const { return static_cast<uint32_t>(reactPlace.empty() ? entries.size() : reactEntries); }
   bool readsRow = true;    // the kernels read parameters from the row P (false: all they need of the card is in the cache)
-  uint32_t early = 0;      // cache cells that every evaluation may read: the first ones (0: all)
+  uint32_t early = 0;      // cache cells that an evaluation reads as a rule: the first ones (0: all)
   uint32_t cardCache = 0, earlyCard = 0;   // SetupPlan::card, and how many of those (then `early` counts the other block, its pointer included)
   uint32_t observed = 0;   // cells of the memory an observer writes (CfgNodeKernels::observe), of which `state` are the first; 0: there is none
 };

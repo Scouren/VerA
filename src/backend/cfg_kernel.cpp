@@ -1520,6 +1520,7 @@ struct SetupPlan {
   uint32_t count = 0;              // cache cells
   bool env = false;                // reads the given flags, the connected ports or $mfactor
   std::vector<uint32_t> depth;     // per value of the cache: how many decisions stand before its first use
+  std::vector<uint8_t> usual;      // per value: a kernel reads it on the way the default card takes (usualCells; empty: not known)
   std::vector<uint8_t> settled;    // the phis of settledPhis: the value the first input has (an OSDI instance that is set up again starts afresh)
   // An OSDI instance has its cache in two blocks (runtime/vams_device.h), each shared by the instances it is equal for:
   // what follows from the model's card and the temperature alone, the first `card` cells, and what the parameters an
@@ -1533,7 +1534,7 @@ struct SetupPlan {
     std::array<std::vector<uint32_t>, 2> cells, flags;
     for (uint32_t i = 0; i < slot.size(); ++i)
       if (slot[i] != kNone32) (bit[i] ? flags : cells)[own && (*own)[i]].push_back(i);
-    auto later = [&](uint32_t i) { return first && !(*first)[i]; };
+    auto later = [&](uint32_t i) { return (first && !(*first)[i] ? 2 : 0) + (!usual.empty() && !usual[i]); };
     bits = count = 0;
     wordCells.clear();
     for (int part = 0; part < 2; ++part) {
@@ -5425,6 +5426,43 @@ static void defaultCard(const AmirModule& m, SetupPlan& p) {
   }
 }
 
+// Which values of the set-up the kernels read where the default card leads (defaultCard's branches; where the bias
+// decides, both ways): they stand together in the cache, so that an evaluation touches fewer of its lines.
+static void usualCells(const AmirModule& m, SetupPlan& p) {
+  const ir::Body& body = m.body;
+  std::vector<uint8_t> reached(body.blocks.size(), 0);
+  std::vector<uint32_t> work{0};
+  std::vector<std::vector<uint32_t>> next(body.blocks.size());
+  for (uint32_t k = 0; k < body.blocks.size(); ++k)
+    for (uint32_t from : body.blocks[k].pred)
+      if (from != kNone32) next[from].push_back(k);
+  reached[0] = 1;
+  while (!work.empty()) {
+    const uint32_t k = work.back();
+    work.pop_back();
+    const uint32_t last = body.blocks[k].first + body.blocks[k].count - 1;
+    const ir::Inst& in = body.insts[last];
+    const uint8_t way = static_cast<AOp>(in.op) == AOp::CondBr ? p.likely[last] : 0;
+    for (uint32_t to : next[k])
+      if (!reached[to] && (way == 0 || to == (way == 1 ? in.b : in.c))) reached[to] = 1, work.push_back(to);
+  }
+  p.usual.assign(body.insts.size(), 0);
+  for (uint32_t k = 0; k < body.blocks.size(); ++k) {
+    if (!reached[k]) continue;
+    for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
+      if (p.is[i]) continue;
+      const ir::Inst& in = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      auto read = [&](ir::Operand kind, uint32_t v) {
+        if ((kind == ir::Operand::V || kind == ir::Operand::O) && v < p.usual.size()) p.usual[v] = 1;
+      };
+      read(oi.a, in.a), read(oi.b, in.b), read(oi.c, in.c);
+      if (static_cast<AOp>(in.op) == AOp::CallN || static_cast<AOp>(in.op) == AOp::CallOp)
+        for (uint32_t c = in.b; c != kNone32 && c < body.insts.size(); c = body.insts[c].b) read(ir::Operand::V, body.insts[c].a);
+    }
+  }
+}
+
 // Per instruction of the set-up: it depends on one of these parameters, or on what else is an instance's own.
 static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, const std::vector<uint8_t>& params) {
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
@@ -5676,6 +5714,11 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (auto s = splitObservers(m, setupTime, noisy, storedFirst(m))) split = std::make_unique<ObserverSplit>(std::move(*s));
     if (!split && !plan.settled.empty()) plan = planFor({});
   }
+  plan.likely.assign(m.body.insts.size(), 0);
+  if (plan.count != 0 && weights && m.body.insts.size() > kLongModel) {
+    defaultCard(m, plan);
+    if (osdi && !batch) usualCells(m, plan);
+  }
   if (osdi && !batch && plan.count >= kSplitCache && std::ranges::contains(ownParams, 1)) {
     const std::vector<uint8_t> own = dependsOn(m, plan, ownParams);
     uint32_t cells[2] = {0, 0};
@@ -5688,13 +5731,11 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     plan.number(&split->reads);
   }
   const SetupPlan* planned = plan.count ? &plan : nullptr;
-  plan.likely.assign(m.body.insts.size(), 0);
-  if (planned && weights && m.body.insts.size() > kLongModel) defaultCard(m, plan);
   out.table.cache = plan.count;
   out.table.readsRow = !cardReads(m, planned).empty();
   out.table.cardCache = plan.card;
   for (uint32_t i = 0; split && i < plan.slot.size(); ++i)
-    if (plan.cached(i) && split->reads[i]) {
+    if (plan.cached(i) && split->reads[i] && (plan.usual.empty() || plan.usual[i])) {
       const uint32_t cell = plan.isBit(i) ? plan.slot[i] / 64 : plan.slot[i];
       if (cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
       else out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));

@@ -84,7 +84,10 @@ def main():
     bad = 0
     for k, n in now.items():
         was = old.get(k)
-        worse = was is None or n > was * 1.04 + 2000
+        if was is None:   # written with another build's: --write-baseline there
+            print(f"  {k:24} {n}, not in the baseline")
+            continue
+        worse = n > was * 1.04 + 2000
         bad += worse
         if worse or n < was * 0.96 - 2000:
             print(f"  {k:24} {was} -> {n}{'  WORSE' if worse else ''}")

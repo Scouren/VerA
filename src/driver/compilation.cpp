@@ -891,6 +891,12 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
       if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
       TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)
+      auto refuse = [&](const Compilation& c, DiagId id, const std::string& what) {   // the diagnostics of the units are printed already
+        DiagSink sink;
+        if (auto d = sink.report(id); !what.empty()) d.arg(what);
+        renderDiagnostics(sink.all(), DiagContext{c.sm, &c.tokens}, render, err);
+        return 1;
+      };
       // ... which it needs when the top module shares anything with it (a testbench runs all of it);
       // digital behaviour that shares nothing is a model of its own.
       for (size_t i = 0; library && i < n; ++i) {
@@ -898,12 +904,11 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
         if (!c.mixed) continue;
         for (const std::string& name : c.modelNames) {
           if (options.codegen.testbenchDevice || !mixed::sharesDigital(c, name) || (n == 1 && name == top)) continue;
-          if (n == 1 && !options.top.empty()) {   // without its digital half it is no model
+          if (mixed::connectModule(c, name) || (n == 1 && !options.top.empty())) {   // without its digital half it is no model
             std::erase(names, name);
             continue;
           }
-          err += "vamsc: module `" + name + "` shares signals with its digital half: a library holds one such module, from one input (--top=" + name + " chooses it)\n";
-          return 1;
+          return refuse(c, DiagId::Unimplemented, "a library with the digital half of `" + name + "`: a library holds one module that shares signals with its digital half, from one input (--top=" + name + " chooses it)");
         }
         if (!options.codegen.testbenchDevice || mixedDigitalOnly(c))
           if (!addDigitalModels(c, options, names, objects, err)) return 1;
@@ -914,10 +919,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
         return 1;
       }
       if (wholeHalf && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
-      if (library && names.empty()) {
-        err += "vamsc: no top-level module to build a model from\n";
-        return 1;
-      }
+      if (library && names.empty()) return refuse(*units[0], DiagId::EmitNothing, "");
       registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr, &half);
     }
     if (std::string error = compileDeferred(registry, codegen, objects); !error.empty()) {

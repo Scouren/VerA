@@ -754,8 +754,8 @@ TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {
   CHECK_EQ(models({counter, alone}), "r+ counter+ ");
   CHECK_EQ(models({"--top=adc", both}), "adc mixed adc");
   CHECK_EQ(models({"--top=dac", both}), "dac mixed dac");
-  CHECK(models({both}).find("a library holds one such module") != std::string::npos);   // it used to leave one without its digital half
-  CHECK(models({counter, both}).find("a library holds one such module") != std::string::npos);
+  CHECK(models({both}).find("a library holds one module that shares") != std::string::npos);   // it used to leave one without its digital half
+  CHECK(models({counter, both}).find("a library holds one module that shares") != std::string::npos);
   fs::remove_all(dir);
 }
 

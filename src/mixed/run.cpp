@@ -273,7 +273,12 @@ bool sharesDigital(const Compilation& c, const std::string& name) {
   }
   return false;
 }
-bool ownDigitalModel(const Compilation& c, const std::string& name) { return c.mixed && c.mixed->digitalModules.contains(name) && !sharesDigital(c, name); }
+bool connectModule(const Compilation& c, const std::string& name) {
+  for (const HModule& m : c.hir.modules)
+    if (c.strings.str(m.name) == name && m.node.valid()) return c.ast.mainToken(m.node) > 0 && c.tokens.kind(c.ast.mainToken(m.node) - 1) == TokenKind::KwConnectmodule;
+  return false;
+}
+bool ownDigitalModel(const Compilation& c, const std::string& name) { return c.mixed && c.mixed->digitalModules.contains(name) && !connectModule(c, name) && !sharesDigital(c, name); }
 
 int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench) {
   const MixedDesign& md = *c.mixed;
@@ -305,8 +310,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     if (node.parent != kNone32) continue;
     for (size_t i = 0; i < c.hir.modules.size(); ++i)
       if (c.hir.modules[i].name == node.moduleName) {
-        if (NodeId mn = c.hir.modules[i].node; mn.valid() && c.ast.mainToken(mn) > 0 && c.tokens.kind(c.ast.mainToken(mn) - 1) == TokenKind::KwConnectmodule) continue;
-        top = i;
+        if (!connectModule(c, std::string(c.strings.str(node.moduleName)))) top = i;
       }
   }
   if (!md.analogModules || top == SIZE_MAX) {

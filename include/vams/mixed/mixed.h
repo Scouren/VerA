@@ -56,6 +56,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
 // vams_library_mixed. Else its digital behaviour, if it has any, is a model of its own (vams_digital).
 bool sharesDigital(const Compilation& c, const std::string& name);
 bool ownDigitalModel(const Compilation& c, const std::string& name);
+bool connectModule(const Compilation& c, const std::string& name);   // placed by insertion, never run on its own (LRM 7.6)
 
 // Whether the compiled back end must refuse `c`: its digital half was split off (the
 // compiled path has no code for it yet). `why` names it.

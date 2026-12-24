@@ -17,9 +17,10 @@
 #include <optional>
 
 #include "vams/sim/context.h"
-#include "vams/sim/dense_solve.h"
+#include "vams/sim/linear_solve.h"
 #include "vams/sim/mixed.h"
 #include "vams/sim/small_signal.h"
+#include "vams/sim/transcript.h"
 
 namespace vams {
 namespace {
@@ -62,6 +63,7 @@ struct Mixed {
   double finalTime = 0.0;
   std::optional<double> acc, prev;   // the tentative solution's time, the last final one's
   DeviceResult result;               // the tentative solution
+  DeviceResult trial;                // of the evaluations in work
   std::vector<double> xAcc;          // its unknowns
   std::vector<uint8_t> fired;        // per flag: the event is delivered to the tentative solution
   std::vector<uint8_t> pending;      // per flag: the event happened since the last solve
@@ -155,7 +157,7 @@ struct Mixed {
     double time = 0.0, dt = 0.0;
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
-    std::string reportAt;
+    TimeText at;   // in a transient
     int iteration = 0;
   };
   PointInfo accInfo;
@@ -163,7 +165,7 @@ struct Mixed {
   double restart = 0.0;   // the step from the left limit to the discontinuity (leftLimit); 0: none
   void evalAt(const PointInfo& pi, DeviceResult& r) {
     DevicePoint p;
-    p.reportAt = pi.reportAt;
+    p.reportAt = pi.at.view();
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -176,7 +178,7 @@ struct Mixed {
     p.iteration = pi.iteration;
     device.eval(p, r);
   }
-  static double residualNorm(const DeviceResult& r, const std::vector<size_t>& rows) {
+  static double residualNorm(const DeviceResult& r, const std::vector<uint32_t>& rows) {
     double m = 0.0;
     for (size_t i : rows) m = std::max(m, std::fabs(r.residual[i]));
     return m;
@@ -195,9 +197,13 @@ struct Mixed {
     return false;
   }
 
+  std::vector<uint32_t> freeIdx;   // the unknowns no directive holds
+  std::vector<double> b;           // the Newton step
+  std::vector<double> good;        // the last iterate with a usable residual
+  LinearSolver solver;
   bool newton(PointInfo& pi, DeviceResult& r) {
-    std::vector<size_t> freeIdx;
-    for (size_t i = 0; i < x.size(); ++i)
+    freeIdx.clear();
+    for (uint32_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
     if (!tb.solve || freeIdx.empty()) {
       pi.iteration = 1;
@@ -205,10 +211,12 @@ struct Mixed {
       out += r.debugText;
       return checkEval(r);
     }
-    const size_t n = freeIdx.size(), nU = x.size();
+    const size_t n = freeIdx.size();
+    solver.select(freeIdx, x.size());
+    MatrixScan jacobian;
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     constexpr double kGrowth = 1e6;
-    std::vector<double> good = x;
+    good = x;
     double goodNorm = 0.0;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       pi.iteration = iteration + 1;
@@ -219,7 +227,8 @@ struct Mixed {
       // last good iterate (an exponential overshot: `limexp` of a junction, LRM 4.5.13),
       // is halved back towards that iterate. Past the halvings a finite one is taken.
       auto acceptable = [&] {
-        if (!finite(r.residual) || !finite(r.jacobian)) return false;
+        jacobian = scanMatrix(r.jacobian);
+        if (!finite(r.residual) || !jacobian.finite) return false;
         return iteration == 0 || residualNorm(r, freeIdx) <= kGrowth * std::max(goodNorm, 1e-300);
       };
       bool ok = acceptable();
@@ -229,7 +238,7 @@ struct Mixed {
         if (!usable(r)) return false;
         ok = acceptable();
       }
-      if (!ok) ok = finite(r.residual) && finite(r.jacobian);
+      if (!ok) ok = finite(r.residual) && jacobian.finite;
       if (!ok) {
         if (!checkEval(r)) return false;
         out += "error: the residual of module `" + module + "` is not finite at this point\n";
@@ -238,12 +247,9 @@ struct Mixed {
       }
       good = x;
       goodNorm = residualNorm(r, freeIdx);
-      std::vector<double> a(n * n), b(n);
-      for (size_t i = 0; i < n; ++i) {
-        b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
-        for (size_t j = 0; j < n; ++j) a[i * n + j] = r.jacobian[freeIdx[i] * nU + freeIdx[j]];
-      }
-      const Contradiction left = solveDense(a, b, n);
+      b.resize(n);
+      for (size_t i = 0; i < n; ++i) b[i] = std::isinf(unknowns[freeIdx[i]].abstol) ? 0.0 : -r.residual[freeIdx[i]];
+      const Contradiction left = solver.solve(r.jacobian, jacobian, b);
       bool converged = true;
       size_t worst = 0;
       double worstRatio = 0.0;
@@ -299,20 +305,27 @@ struct Mixed {
   }
 
   // The `wave` values at time t: piecewise linear between the declared points (a short
-  // list holds its last value).
+  // list holds its last value). At a declared time the value is that of the segment that
+  // ends there, exactly.
+  size_t segment = 1;   // the first declared time from the second on that is not before the last t (times.size(): none)
+  void findSegment(double t) {
+    const size_t n = times.size();
+    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
+      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
+    while (segment < n && times[segment] < t) ++segment;
+  }
   void applyWaves(double t) {
+    findSegment(t);
     for (const Held& h : waves) {
       const std::vector<double>& v = h.binding->values;
-      size_t n = std::min(v.size(), times.size());
+      const size_t n = std::min(v.size(), times.size()), k = segment - 1;
       double value = v.back();
-      if (n > 0 && t <= times[0]) value = v[0];
-      else
-        for (size_t k = 0; k + 1 < n; ++k)
-          if (t >= times[k] && t <= times[k + 1]) {
-            double span = times[k + 1] - times[k];
-            value = span > 0 ? v[k] + (v[k + 1] - v[k]) * (t - times[k]) / span : v[k + 1];
-            break;
-          }
+      if (n > 0 && t <= times[0]) {
+        value = v[0];
+      } else if (segment < n) {
+        const double span = times[segment] - times[k];
+        value = span > 0 ? v[k] + (v[segment] - v[k]) * (t - times[k]) / span : v[segment];
+      }
       x[h.index] = h.sign * value;
     }
   }
@@ -400,10 +413,10 @@ struct Mixed {
   // assigned (the latched cells that differ from an evaluation without the events) is what
   // the next evaluation of this time starts from, and what they printed comes before it.
   void keepEventState() {
-    std::vector<double> with(cells.evaluated().begin(), cells.evaluated().end());
+    with.assign(cells.evaluated().begin(), cells.evaluated().end());
     std::string text = result.text;
     std::ranges::fill(fired, uint8_t(0));
-    DeviceResult r;
+    DeviceResult& r = trial;
     x = xAcc;
     setInputs();
     evalAt(accInfo, r);
@@ -414,6 +427,7 @@ struct Mixed {
     evalAt(accInfo, r);   // the same values as with the events, without their statements: the rest of `text` is theirs
     eventText += extraLines(text, r.text);
   }
+  std::vector<double> with;
   std::string eventText;   // what the statements of those events printed
   // The lines of `text` beyond those of `common`, if `common` is `text` with lines left out; else none.
   static std::string extraLines(std::string_view text, std::string_view common) {
@@ -470,7 +484,7 @@ struct Mixed {
     pi.initialStep = first;
     pi.finalStep = t == finalTime;
     pi.analysis = analysis == AnalysisKind::Tran && first ? AnalysisKind::Ic : analysis;
-    if (times.size() >= 2) pi.reportAt = "t = " + formatShortest(t);
+    if (times.size() >= 2) pi.at.set(t);
     if (!acc || *acc != t) {
       // Start Newton from the last solution, the waves at t.
       if (!xAcc.empty()) x = xAcc;
@@ -483,7 +497,7 @@ struct Mixed {
     }
     newPoint = false;
     setInputs();
-    DeviceResult r;
+    DeviceResult& r = trial;
     if (!newton(pi, r)) return false;
     // An observer may reject the solution (Verilog-AMS 12.31.3 acbConvergenceTest, 12.36):
     // it leaves no trace, and the runner backs up halfway into the step (or, for 2, solves
@@ -494,7 +508,7 @@ struct Mixed {
       if (verdict == 1) return solve(*prev + (t - *prev) / 2, depth + 1);
       if (verdict == 2) return solve(t, depth + 1);
     }
-    result = std::move(r);
+    std::swap(result, trial);
     xAcc = x;
     accInfo = pi;
     acc = t;
@@ -525,6 +539,7 @@ struct Mixed {
     }
     printPoint(accInfo, result);
     ++solves;
+    sim::letOut(out);
     device.accept();
     restart = 0.0;
     if (options.observer) {
@@ -572,14 +587,14 @@ struct Mixed {
     if (!(pi.time > *prev) || !(pi.time < t)) return true;
     pi.dt = pi.time - *prev;
     pi.analysis = analysis;
-    if (times.size() >= 2) pi.reportAt = "t = " + formatShortest(t);
+    if (times.size() >= 2) pi.at.set(t);
     if (!xAcc.empty()) x = xAcc;
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(pi.time);
     std::span<double> mem = cells.accepted();
     for (const MixedLinks::Link& f : links.flags)
       if (f.cell < mem.size()) mem[f.cell] = 0.0;
-    DeviceResult r;
+    DeviceResult& r = trial;
     if (!newton(pi, r)) return false;
     if (device.acceptWaveforms()) restart = t - pi.time;
     return true;

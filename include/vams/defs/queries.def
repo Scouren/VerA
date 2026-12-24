@@ -18,5 +18,4 @@ QUERY(ModuleHir,    "module_hir")    // typed HIR of one module                 
 QUERY(ConstValue,   "const_value")   // parameter values of a module in a ParamEnv   key: (module id, env id)
 QUERY(Elaborate,    "elaborate")     // instance hierarchy                           key: root FileId
 QUERY(ModuleAmir,   "module_amir")   // optimised analog IR of one module            key: stable module id
-QUERY(ModuleDmir,   "module_dmir")   // digital IR of one module                     key: stable module id
 #undef QUERY

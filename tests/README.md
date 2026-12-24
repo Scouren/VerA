@@ -33,7 +33,6 @@ conformance suite is not part of `check.sh` (it needs a checkout of the suite): 
 | `lrm/` | the rules of the Verilog-AMS LRM clause by clause: many small programs per file, legal ones that check themselves against the rule or a closed form, illegal ones with the code of their diagnostic (docs/conformance/vams-audit.md) | `cases` |
 | `hir/` | typed HIR, the item tree | FileCheck on `--dump=hir`, golden `--dump=items` |
 | `amir/` | analog lowering, each pass, `--dump-after` | FileCheck on `--dump=amir` |
-| `dmir/` | the two-state digital lowering | golden / FileCheck on `--dump=dmir` |
 | `autodiff/` | the Jacobian from the autodiff pass | numeric: against finite differences; `backend` |
 | `backend/` | the LLVM back end: kernel plans (binding times, packs, the node form), LLVM IR, both kernel families under every code-generation option (`point_*.va`, `cfg_operators.va`, `simt_*.va`), OSDI libraries (`osdi_*.va`), compiled Verilog programs (`digital_*.v`) | golden, FileCheck, `backend`, `osdi`, `run` |
 | `diff/` | the back end on more models | `backend`; `run_external.sh` vs other compilers (never run: OpenVAF is not installed) |

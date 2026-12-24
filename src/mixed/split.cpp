@@ -1353,6 +1353,16 @@ struct Splitter {
           }
       }
     }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const ModuleInfo& m : modules) {
+        if (md->digitalModules.contains(m.name)) continue;
+        std::vector<uint32_t> all = m.items;
+        for (const ModuleInfo::Leaf& l : m.genLeaves) all.push_back(l.node);
+        const bool below = std::any_of(all.begin(), all.end(), [&](uint32_t u) { return kind(u) == NodeKind::Instance && md->digitalModules.contains(text(mainTok(u))); });
+        if (m.digital || below) md->digitalModules.insert(m.name), changed = true;
+      }
+    }
   }
 
   // ---- the two programs ----
@@ -2685,14 +2695,10 @@ void check(Compilation& c) {
 bool wantsSplit(Compilation& c, ThreadPool*) {
   if (c.mixedWhole || !isMixed(c)) return false;
   const Options& o = c.options;
-  bool compiled = o.emit != EmitKind::None || o.dump == "hir" || o.dump == "amir" || o.dump == "dmir" || o.dump == "kernel" || o.dump == "llvm" ||
-                  o.dump == "llvm-opt" || o.dump == "consts" || o.dump == "items";
-  // An executable runs what `--run` runs: always split (backend-digital hook); so does a
-  // library built as the testbench sees the source (--testbench-device, backend-lib hook).
-  if (!compiled || o.run || o.emit == EmitKind::Executable || ((o.emit == EmitKind::SharedLib || o.emit == EmitKind::StaticLib || o.emit == EmitKind::Osdi) && o.codegen.testbenchDevice)) return true;
+  constexpr std::string_view kWhole[] = {"hir", "amir", "kernel", "llvm", "llvm-opt", "consts", "items"};   // these show a module as it is written, if they can
+  if (o.run || o.emit != EmitKind::None || !std::ranges::contains(kWhole, o.dump)) return true;
   Options po = o;
   po.dump.clear();
-  po.emit = EmitKind::None;
   po.stopAfter = Stage::Opt;
   po.stopAfterSet = true;
   Compilation probe(po);

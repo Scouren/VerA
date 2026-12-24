@@ -4,7 +4,7 @@
 // flattened, parameters and generate constructs evaluated, every expression sized by
 // IEEE 1364-2005 5.4 and 5.5), and runs it on the stratified event queue of clause 11.
 // It is an interpreter, written for exactness rather than speed: it is the oracle the
-// compiled digital model (DMIR -> LLVM) is to be checked against, and what the
+// compiled programs and libraries are checked against, and what the
 // conformance suite's Verilog fixtures are judged with.
 //
 // Source: src/run/digital_*.cpp (see docs/notes/lang-digital.md for the map).

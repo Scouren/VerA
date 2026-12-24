@@ -5,8 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 
-#include "vams/sim/dense_solve.h"
+#include "vams/sim/linear_solve.h"
 
 namespace vams {
 
@@ -95,6 +96,10 @@ bool SmallSignal::acSweep(double time) {
   for (size_t i = 0; i < N && tb.solve; ++i)
     if (!held[i]) freeIdx.push_back(i);
   const size_t n = freeIdx.size();
+  std::vector<uint32_t> all(2 * n);   // of the real system of twice the size
+  std::iota(all.begin(), all.end(), 0u);
+  LinearSolver solver;
+  solver.select(all, 2 * n);
   for (double f : tb.frequencies) {
     std::vector<double> jac;
     if (!smallSignalEval(time, f, 1, jac)) return false;
@@ -111,7 +116,7 @@ bool SmallSignal::acSweep(double time) {
       b[i] = -row[N];
       b[n + i] = -row[W + N];
     }
-    solveDense(a, b, 2 * n);
+    solver.solve(a, scanMatrix(a), b);
     std::vector<double> re(N, 0.0), im(N, 0.0);
     for (size_t j = 0; j < n; ++j) re[freeIdx[j]] = b[j], im[freeIdx[j]] = b[n + j];
     if (tb.print == TbPrint::Residual) {

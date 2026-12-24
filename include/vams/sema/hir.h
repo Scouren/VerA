@@ -18,7 +18,7 @@
 namespace vams {
 
 enum class HOp : uint8_t {
-#define HOP(name, mnemonic, shape, aop, dop) name,
+#define HOP(name, mnemonic, shape, aop) name,
 #include "vams/defs/hir_ops.def"
   Count_
 };
@@ -28,7 +28,7 @@ struct HOpInfo {
   HShape shape;
 };
 inline constexpr HOpInfo kHOpInfo[] = {
-#define HOP(name, mnemonic, shape, aop, dop) {#name, mnemonic, HShape::shape},
+#define HOP(name, mnemonic, shape, aop) {#name, mnemonic, HShape::shape},
 #include "vams/defs/hir_ops.def"
 };
 constexpr const HOpInfo& info(HOp op) { return kHOpInfo[idx(op)]; }

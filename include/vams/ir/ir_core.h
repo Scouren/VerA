@@ -1,4 +1,4 @@
-// The IR core shared by every mid-level dialect (AMIR for analog, DMIR for digital).
+// The IR core of the mid-level dialects (today one: AMIR, for analog behaviour).
 //
 // A body is a control-flow graph in SSA form:
 //   * Inst is a fixed 16 bytes {op u8, type u8, flags u16, a u32, b u32, c u32}. An
@@ -33,7 +33,7 @@ enum class Operand : uint8_t {
   L,   // block
   R,   // reference to another instruction that is not a value use (e.g. a contribution)
   // The rest are dialect-defined immediates; the core only prints and bounds-checks them.
-  K, P, N, B, S, G,
+  K, P, N, B, S,
   T,   // system task (defs/systasks.def)
   U,   // raw unsigned immediate (flags); kNone32 = absent
   M,   // memory variable slot (AMIR)

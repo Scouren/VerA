@@ -43,7 +43,6 @@ inline constexpr DumpInfo kDumps[] = {
     {"llvm-opt", Stage::Emit, "LLVM IR after LLVM's optimisation pipeline"},
     {"elab", Stage::Elab, "instance hierarchy with parameter values"},
     {"amir", Stage::Opt, "analog IR after the pass pipeline"},
-    {"dmir", Stage::Opt, "digital IR"},
 };
 
 enum class ColorMode : uint8_t { Auto, Always, Never };

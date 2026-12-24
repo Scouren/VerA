@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "vams/sim/context.h"
+#include "vams/sim/op_state.h"
 #include "vams_sim.h"
 
 namespace {
@@ -290,15 +291,10 @@ double vams_op_table_model(vams_ctx* ctx, const vams_step*, const vams_op_state*
       for (size_t r = 0; r < rows; ++r)
         for (size_t cI = 0; cI < cols; ++cI) data.push_back(columns[cI][r]);
     }
-    size_t need = 2 + data.size();
-    if (need > next->hist_cap) {
-      next->hist = static_cast<double*>(std::realloc(next->hist, need * sizeof(double)));
-      next->hist_cap = static_cast<uint32_t>(need);
-    }
+    vams::sim::histWrite(next, static_cast<uint32_t>(2 + data.size()));
     next->hist[0] = static_cast<double>(cols);
     next->hist[1] = static_cast<double>(cols ? data.size() / cols : 0);
     std::copy(data.begin(), data.end(), next->hist + 2);
-    next->hist_len = static_cast<uint32_t>(need);
   }
   next->valid = 1;
   const size_t cols = static_cast<size_t>(next->hist[0]), rows = static_cast<size_t>(next->hist[1]);

@@ -73,11 +73,15 @@ void VcdWriter::time(uint64_t t) {
   timePending_ = true;
 }
 
+// `#t` before the first line of a new time.
+void VcdWriter::stamp() {
+  if (!timePending_) return;
+  line("#" + std::to_string(pendingTime_));
+  lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
+}
+
 void VcdWriter::beginSection(std::string_view keyword) {
-  if (timePending_) {
-    line("#" + std::to_string(pendingTime_));
-    lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
-  }
+  stamp();
   line(std::string(keyword));
   inSection_ = true;
 }
@@ -87,16 +91,41 @@ void VcdWriter::endSection() {
   inSection_ = false;
 }
 
+namespace {
+// Appends the bits of `v` as characters, the most significant first: eight at a step, a
+// byte of each plane spread over the bytes of a word (0 1 z x are (a, b) = 00 10 01 11).
+void appendBits(std::string& to, const LogicVec& v) {
+  const uint64_t *a = v.a(), *b = v.b();
+  auto spread = [](uint64_t byte) { return ((((byte & 0xFF) * 0x0101010101010101u) & 0x0102040810204080u) + 0x7F7F7F7F7F7F7F7Fu) >> 7 & 0x0101010101010101u; };
+  uint32_t i = v.width();
+  for (; i & 7; --i) to += bitChar(v.bit(i - 1));
+  while (i) {
+    i -= 8;
+    const uint64_t x = spread(a[i / 64] >> (i % 64)), z = spread(b[i / 64] >> (i % 64));
+    const uint64_t eight = '0' * 0x0101010101010101u + x * ('1' - '0') + z * ('z' - '0') - (x & z) * ('z' + 1 - 'x');
+    char text[8];
+    for (int k = 0; k < 8; ++k) text[k] = static_cast<char>(eight >> (8 * k));
+    to.append(text, 8);
+  }
+}
+void appendVector(std::string& to, const LogicVec& v) {
+  const size_t first = to.size();
+  to += 'b';
+  appendBits(to, v);
+  size_t k = first + 1;
+  while (k + 1 < to.size()) {
+    const char c = to[k], n = to[k + 1];
+    if (!((c == '0' && (n == '0' || n == '1')) || (c == 'x' && n == 'x') || (c == 'z' && n == 'z'))) break;
+    ++k;
+  }
+  to.erase(first + 1, k - first - 1);
+}
+}  // namespace
+
 std::string VcdWriter::vectorText(const LogicVec& v) {
   std::string s;
-  for (uint32_t i = v.width(); i-- > 0;) s += bitChar(v.bit(i));
-  size_t k = 0;
-  while (k + 1 < s.size()) {
-    char c = s[k], n = s[k + 1];
-    if ((c == '0' && (n == '0' || n == '1')) || (c == 'x' && n == 'x') || (c == 'z' && n == 'z')) ++k;
-    else break;
-  }
-  return "b" + s.substr(k);
+  appendVector(s, v);
+  return s;
 }
 
 std::string VcdWriter::realText(double r) {
@@ -108,33 +137,28 @@ std::string VcdWriter::realText(double r) {
 void VcdWriter::value(uint32_t id, const LogicVec& v) {
   Var& var = vars_[id];
   if (!inSection_ && var.written && var.last == v) return;
-  if (timePending_) {
-    line("#" + std::to_string(pendingTime_));
-    lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
-  }
+  stamp();
   var.written = true;
   var.last = v;
-  if (var.width == 1 && var.kind == Kind::Vector) line(std::string(1, bitChar(v.bit(0))) + var.code);
-  else line(vectorText(v) + " " + var.code);
+  text_.clear();
+  if (var.width == 1 && var.kind == Kind::Vector) text_ += bitChar(v.bit(0));
+  else appendVector(text_, v), text_ += ' ';
+  text_ += var.code;
+  text_ += '\n';
+  put(text_);
 }
 
 void VcdWriter::real(uint32_t id, double r) {
   Var& var = vars_[id];
   if (!inSection_ && var.written && var.lastReal == r) return;
-  if (timePending_) {
-    line("#" + std::to_string(pendingTime_));
-    lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
-  }
+  stamp();
   var.written = true;
   var.lastReal = r;
   line("r" + realText(r) + " " + var.code);
 }
 
 void VcdWriter::event(uint32_t id) {
-  if (timePending_) {
-    line("#" + std::to_string(pendingTime_));
-    lastTime_ = pendingTime_, anyTime_ = true, timePending_ = false;
-  }
+  stamp();
   line("1" + vars_[id].code);
 }
 

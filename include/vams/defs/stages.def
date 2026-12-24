@@ -12,7 +12,7 @@ STAGE(Hier,       "hier")     // AST          -> one design: the mixed-signal sp
 STAGE(Items,      "items")    // AST          -> item tree (declaration summary, stable ids)
 STAGE(Sema,       "sema")     // AST          -> HIR (names, types, constant evaluation)
 STAGE(Elab,       "elab")     // HIR          -> instance hierarchy with parameter values
-STAGE(Lower,      "lower")    // HIR          -> AMIR (analog) and DMIR (digital)
+STAGE(Lower,      "lower")    // HIR          -> AMIR (analog behaviour)
 STAGE(Opt,        "opt")      // AMIR passes  (passes.def)
 STAGE(Emit,       "emit")     // back end
 #undef STAGE

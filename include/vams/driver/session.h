@@ -5,7 +5,6 @@
 //   source(file) -> tokens(file) -> preprocessed(unit) -> ast(unit) -> item_tree(unit)
 //                                                            |              |
 //                                             globals(unit) -+-> module_text(module) -> module_hir(module) -> module_amir(module)
-//                                                                                           |            \-> module_dmir(module)
 //                                                                                           +-> const_value(module, env) -> elaborate(unit)
 //
 // After an edit only the queries whose inputs really changed re-run; a query whose

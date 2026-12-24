@@ -26,3 +26,26 @@ With `RepeatBegin` taken out of `Canon`, or the range of an indexed target out o
 fails and names the field (58d75d7, 4602b92). With the fix of 044e61d taken out of `plan.cpp` the verifier refuses both of
 its test designs. The re-roller's key does not hold the number of a branch flow (`AOp::FlowUnknown`): no body has
 one there today (they are read as nets); `planRoll` now refuses such a body.
+
+# Verilog-AMS libraries: one digital model (ABI 17)
+
+Before: `--emit=shared|lib` of a Verilog-AMS source first compiled the whole source on trial; if that worked, its digital
+processes became a two-state cycle model (HIR -> DMIR -> `DigitalFn`; `digital_init`, `digital_eval`). `always @(posedge clk)
+q <= ~q;` gave 1, 0, 1 there; in the language, and under `--run`, q is x for ever. The tests did not see it: they build
+libraries with `--testbench-device`, which always split. Now every library and every OSDI request splits.
+
+| module of a library (without `--testbench-device`) | what it has |
+|---|---|
+| analog behaviour only | its analog model |
+| digital behaviour only, not instantiated by another module | a model with `digital` (vams_digital) and no contract; one per top-level module, elaborated alone |
+| both, sharing no signal | one descriptor with both parts; its continuous ports are not among the digital ports |
+| both, sharing signals | the analog model, and the digital half as `vams_library_mixed`. One such module per library, from one input: a second one is an error (it used to be left without its digital half, silently), unless `--top` says which is wanted: then the other is no model of the library (nor is a connect module, ever) |
+
+With `--testbench-device` nothing changed: the whole digital half beside the analog top module.
+`vamsc-contract-host LIB --model M digital ACTION...` drives the digital part of a model that has both.
+Gone with it: `--dump=dmir`, `./model signal=1 : ...` and `--digital` of a compiled program (it could no longer be reached:
+an executable always splits), the query `module_dmir`, `tests/dmir/`, the last column of `hir_ops.def`.
+A Verilog source that is only checked (`vamsc x.v`, neither `--run` nor `--emit`) no longer reports what the old lowering lacked.
+
+README.md needs: lines 583 to 584 stay; the section on DMIR operations (`EXTEND(dmir-op)`, about line 866 to 878) and its tag in line 428
+go; line 943 names ABI 17; the stage, dump and query lists (1808, 1817, 2035) lose `dmir`.

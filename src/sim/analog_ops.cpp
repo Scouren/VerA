@@ -6,14 +6,18 @@
 // its arguments, the step and its own state, so the interpreter and compiled code that
 // call these functions with the same numbers get the same answer.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
 #include <cstdio>
 
+#include "vams/sim/op_state.h"
 #include "vams_sim.h"
 #include "vams_gm.h"
+
+using vams::sim::HistMarks, vams::sim::histMark, vams::sim::histMarks, vams::sim::histReserve, vams::sim::histWrite;
 
 namespace {
 
@@ -33,11 +37,12 @@ bool stepping(const vams_step* step, const vams_op_state* acc) { return step->dt
 // The step an event function looks back over.
 double eventStep(const vams_step* step) { return step->event_dt > 0.0 ? step->event_dt : step->dt; }
 
-void histReserve(vams_op_state* s, uint32_t n) {
-  if (n <= s->hist_cap) return;
-  uint32_t cap = std::max<uint32_t>(n, s->hist_cap ? s->hist_cap * 2 : 8);
-  s->hist = static_cast<double*>(std::realloc(s->hist, cap * sizeof(double)));
-  s->hist_cap = cap;
+// A number no other content of a history has. Threads take them in blocks.
+uint64_t newContent() {
+  static std::atomic<uint64_t> blocks{0};
+  static constinit thread_local uint64_t next = 0, end = 0;
+  if (next == end) next = (blocks.fetch_add(1, std::memory_order_relaxed) << 20) + 1, end = next + (1u << 20) - 1;
+  return next++;
 }
 void histPush(vams_op_state* s, double v) {
   histReserve(s, s->hist_len + 1);
@@ -106,12 +111,19 @@ extern "C" {
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from) {
   if (to == from) return;
   copyScalars(to, from);
-  to->hist_len = 0;
-  if (from->hist_len) {
-    histReserve(to, from->hist_len);
-    std::memcpy(to->hist, from->hist, from->hist_len * sizeof(double));
-    to->hist_len = from->hist_len;
+  if (!from->hist_len) {
+    to->hist_len = 0;
+    histMark(to, {});
+    return;
   }
+  const HistMarks m = histMarks(from), was = histMarks(to);
+  uint32_t there = 0;   // how much of it `to` has
+  if (m.content && (was.content == m.content || was.begins == m.content)) there = from->hist_len;
+  else if (was.content && m.begins == was.content) there = to->hist_len;
+  histReserve(to, from->hist_len);
+  std::memcpy(to->hist + there, from->hist + there, (from->hist_len - there) * sizeof(double));
+  to->hist_len = from->hist_len;
+  histMark(to, m);
 }
 
 void vams_op_state_free(vams_op_state* state) {
@@ -225,8 +237,7 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
   if (!(ttol > 0.0)) ttol = 0.0;
   bool enabled = arg(args, nargs, 4, 1.0) != 0.0;
   const double t = step->abstime, dt = eventStep(step);
-  histReserve(next, 4);
-  next->hist_len = 4;
+  histWrite(next, 4);
   bool first = !acc->valid || acc->hist_len < 4;
   double dir = first ? 0.0 : acc->hist[0], ext = first ? x : acc->hist[1];
   bool wasEnabled = !first && acc->hist[2] != 0.0;
@@ -346,6 +357,7 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   if (given(args, nargs, 2)) td = std::min(td, maxdelay);
   else if (acc->valid) td = acc->b;
   bool moving = stepping(step, acc);
+  uint64_t accepted = histMarks(acc).content;   // what `next` begins with
   vams_op_state_copy(next, acc);
   next->valid = 1;
   next->flags = VAMS_OP_DYNAMIC;
@@ -354,6 +366,7 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   // A point takes the place of what was there at its time: a static solve is accepted iterate
   // by iterate by some hosts (OSDI), and only the last one is where the waveform starts.
   while (next->hist_len >= 2 && next->hist[next->hist_len - 2] >= step->abstime) next->hist_len -= 2;
+  if (next->hist_len < acc->hist_len) accepted = 0;   // it no longer begins with the accepted history
   // What no later point can ask for is dropped: samples older than the longest delay still
   // possible, but for the last of them (the interpolation needs it).
   {
@@ -363,10 +376,12 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
     if (drop >= 64) {   // in blocks: the copy of what stays is shared by many points
       std::memmove(next->hist, next->hist + drop, (next->hist_len - drop) * sizeof(double));
       next->hist_len -= drop;
+      accepted = 0;
     }
   }
   histPush(next, step->abstime);
   histPush(next, x);
+  histMark(next, {newContent(), accepted});
   if (!moving || td <= 0.0) {
     setPartial(partials, nargs, 0, 1.0);
     return x;
@@ -403,6 +418,7 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
     return x;
   }
   vams_op_state_copy(next, acc);
+  histMark(next, {});
   next->valid = 1;
   if (x != acc->a) {
     // A change of the input seen now starts a ramp `td` later. Ramps that would start

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <random>
 #include <vector>
 
 #include "../runtime/vams_sim.h"
@@ -65,5 +66,48 @@ TEST(a_delay_keeps_only_the_history_it_can_reach) {
     }
     if (wrong) ut::fail(__FILE__, __LINE__, std::format("{} of 5000 delayed values differ", wrong));
     CHECK(longest < 200);   // at most 0.9 s of steps of 10 to 70 ms, two numbers each
+  }
+}
+
+// A site shares the accepted history between its states (vams/sim/op_state.h). It answers as one
+// whose next state is a new one each time, so that all is copied: also after rejected
+// evaluations, steps back in time, and a state that was put aside and brought back.
+TEST(a_shared_delay_history_is_the_copied_one) {
+  std::mt19937_64 gen(4);
+  for (int run = 0; run < 40; ++run) {
+    vams_op_state acc{}, next{}, aside{}, plainAcc{};
+    double t = 0.0;
+    const double delay = 1.0 + double(gen() % 30);
+    for (int point = 0; point < 200; ++point) {
+      vams_op_state plain{};
+      double at = t;
+      for (uint64_t k = 0, evaluations = 1 + gen() % 4; k < evaluations; ++k) {
+        at = t + (point < 2 ? 0.0 : double(1 + gen() % 8) / 4.0);
+        const double x = double(gen() % 1000) / 7.0;
+        const double args[] = {x, delay};
+        double p[2], q[2];
+        vams_step step{};
+        step.abstime = at, step.dt = at - t, step.analysis = at > t ? VAMS_ANALYSIS_TRAN : VAMS_ANALYSIS_DC;
+        const uint64_t what = gen() % 6;
+        if (what == 0) vams_op_state_copy(&aside, &next);
+        if (what == 1) vams_op_state_copy(&next, &aside);
+        vams_op_state_free(&plain);
+        CHECK_EQ(vams_op_absdelay(&step, &acc, &next, args, 2, p), vams_op_absdelay(&step, &plainAcc, &plain, args, 2, q));
+        CHECK_EQ(p[0], q[0]);
+      }
+      if (gen() % 5 == 0) {   // rejected
+        vams_op_state_free(&plain);
+        continue;
+      }
+      vams_op_state_copy(&acc, &next);
+      vams_op_state_free(&plainAcc);
+      plainAcc = plain;
+      t = at;
+      CHECK_EQ(acc.hist_len, plainAcc.hist_len);
+      bool same = true;
+      for (uint32_t k = 0; k < acc.hist_len && k < plainAcc.hist_len; ++k) same = same && acc.hist[k] == plainAcc.hist[k];
+      CHECK(same);
+    }
+    for (vams_op_state* s : {&acc, &next, &aside, &plainAcc}) vams_op_state_free(s);
   }
 }

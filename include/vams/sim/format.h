@@ -2,7 +2,7 @@
 // `$sformat`, `$swrite`, `$fwrite`, ... (IEEE 1364-2005 17.1.1; LRM VAMS-2023 9.4, 9.5.3).
 //
 // One engine for every simulator in the tree. It takes arguments that are already
-// evaluated, so it knows nothing about AMIR, DMIR or how a value was computed: the
+// evaluated, so it knows nothing about AMIR or how a value was computed: the
 // analog reference interpreter and the digital simulator both build a FormatArg list
 // and call it. Four-state vectors (%b %h %o %v %t on x/z values) are the digital
 // simulator's to add: give FormatArg a new Kind and handle it in `convert`.

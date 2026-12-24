@@ -107,7 +107,10 @@ foreach(file ${VAMSSIM_SOURCES} ${VAMSSIM_HEADERS} ${CMAKE_SOURCE_DIR}/runtime/v
     endif()
   endforeach()
 endforeach()
-add_library(vamssim STATIC ${VAMSSIM_SOURCES} $<TARGET_OBJECTS:vamsgm>)
+# The thread pool (runtime/vams_pool.h), in both archives like vamsgm: vamsdev has the batches, vamsdig links vamssim.
+add_library(vamspool OBJECT runtime/vams_pool.c)
+set_target_properties(vamspool PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+add_library(vamssim STATIC ${VAMSSIM_SOURCES} $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
 vams_pch(vamssim)
 target_include_directories(vamssim PUBLIC include runtime)
 set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
@@ -298,7 +301,7 @@ set_target_properties(vamsosdi PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY
 add_dependencies(vams vamsosdi)
 
 # --- the device contract (runtime/vams_device.c), linked into every library and program -----
-add_library(vamsdev STATIC runtime/vams_device.c runtime/vams_batch.c $<TARGET_OBJECTS:vamsgm>)
+add_library(vamsdev STATIC runtime/vams_device.c runtime/vams_batch.c $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
 target_include_directories(vamsdev PRIVATE runtime)
 set_target_properties(vamsdev PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 target_compile_definitions(vamsdev PRIVATE _POSIX_C_SOURCE=200809L)

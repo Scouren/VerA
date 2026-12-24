@@ -139,14 +139,7 @@ struct AmirMachine::Impl {
   double omega = 0.0;
   uint8_t ss = 0;   // DevicePoint::smallSignal
   vams_step step{};         // where this evaluation is, as the run-time library sees it
-  // Per branch-flow unknown: what was contributed to the branch in this pass. Contributions
-  // of one kind add up; a contribution of the other kind discards them (LRM 5.6.1.3).
-  struct BranchSum {
-    uint8_t mode = 0;   // 0 nothing yet, 1 flow, 2 potential
-    double value = 0.0;
-    std::vector<double> tangent;
-  };
-  std::vector<BranchSum> branch = {};
+  std::vector<BranchSum>& branch = self.branch_;
   std::vector<Probe> probeSums = {};   // per probes_ entry: the flow contributed in this pass
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
@@ -347,7 +340,8 @@ struct AmirMachine::Impl {
     self.ctx_.reportAt = p.reportAt;
     self.ctx_.analysisName = p.analysisName;
     vams_ctx_begin(&self.ctx_, &step);
-    branch.assign(m.flows.size(), BranchSum{});
+    branch.resize(m.flows.size());
+    for (BranchSum& bs : branch) bs.mode = 0, bs.value = 0.0, bs.tangent.clear();
     probeSums = self.probes_;
     for (Probe& pr : probeSums) {
       pr.value = 0.0;
@@ -727,12 +721,14 @@ struct AmirMachine::Impl {
       self.val_[i] = 1.0;
       return;
     }
-    std::vector<uint32_t> cells;
+    std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
     auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
     if (isPureMath(b)) {
-      std::vector<double> args, partials(cells.size(), 0.0);
+      std::vector<double>&args = self.callArgs_, &partials = self.callPartials_;
+      args.clear();
+      partials.assign(cells.size(), 0.0);
       for (uint32_t c : cells) args.push_back(val[c]);
       domainCheck(b, args.empty() ? 0.0 : args[0], args.size() > 1 ? args[1] : 0.0);
       val[i] = evalBuiltinN(b, args);
@@ -821,7 +817,7 @@ struct AmirMachine::Impl {
   // left at this site and writes the state this evaluation leaves.
   void callOp(uint32_t i, const ir::Inst& inst) {
     Builtin b = static_cast<Builtin>(inst.a);
-    std::vector<uint32_t> cells;
+    std::vector<uint32_t>& cells = self.callCells_;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
     if (b == Builtin::TableModel) {   // Impure with a state slot (the captured data) and a derivative
@@ -862,7 +858,9 @@ struct AmirMachine::Impl {
       return;
     }
     // Numeric arguments in source order; an omitted one is NaN.
-    std::vector<double> args, partials(cells.size(), 0.0);
+    std::vector<double>&args = self.callArgs_, &partials = self.callPartials_;
+    args.clear();
+    partials.assign(cells.size(), 0.0);
     for (uint32_t c : cells) {
       const ir::Inst& a = m.body.insts[c];
       bool omitted = a.c != kNone32 && (a.c & argclass::kNull);
@@ -1034,15 +1032,17 @@ struct AmirMachine::Impl {
     //   flow source        I - (what was contributed) = 0
     //   probe              V(pos) - V(neg) = 0
     const size_t nets = m.nets.size();
+    std::vector<double>& unit = self.unitRow_;
+    if (tangents && !m.flows.empty()) unit.assign(nT, 0.0);
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       if (f.port) continue;   // after every other flow is in the node equations
       const BranchSum& bs = branch[k];
       size_t row = nets + k;
       double flow = row < p.x.size() ? p.x[row] : 0.0;
-      std::vector<double> unit(tangents ? nT : 0, 0.0);
       if (tangents) unit[row] = 1.0;
       stamp(f.pos, f.neg, flow, tangents ? unit.data() : nullptr, Span{static_cast<uint32_t>(row), static_cast<uint32_t>(row) + 1});
+      if (tangents) unit[row] = 0.0;
       bool potentialEquation = bs.mode == 2 || (bs.mode == 0 && f.probeOnly);
       if (bs.mode == 3) {   // indirect: f - g = 0
         r.residual[row] = bs.value;

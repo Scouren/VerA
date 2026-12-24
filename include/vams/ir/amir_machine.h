@@ -155,6 +155,18 @@ class AmirMachine {
     std::vector<double> tangent;
   };
   std::vector<Probe> probes_;
+  // Per branch-flow unknown: what was contributed to the branch in this pass. Contributions
+  // of one kind add up; a contribution of the other kind discards them (LRM 5.6.1.3).
+  struct BranchSum {
+    uint8_t mode = 0;   // 0 nothing yet, 1 flow, 2 potential, 3 indirect
+    double value = 0.0;
+    std::vector<double> tangent;   // empty while mode is 0
+  };
+  std::vector<BranchSum> branch_;
+  // Temporaries of one call or row, kept for their memory: the cells of a call's arguments, their
+  // values, the derivatives by them; the row of a flow unknown.
+  std::vector<uint32_t> callCells_;
+  std::vector<double> callArgs_, callPartials_, unitRow_;
   friend struct Impl;
 };
 

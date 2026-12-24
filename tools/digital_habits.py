@@ -219,7 +219,9 @@ class Design:
                 own.append(t)
                 s += text
             s += f"  integer {loop[0]}, {loop[1]};\n"
-            text = "".join(self.clear(t, "=", "    ") for t in own if r.random() < 0.97)
+            kept = [t for t in own if r.random() >= 0.97]   # (what it leaves as it was hangs on how often it is evaluated)
+            self.finishes = self.finishes or bool(kept)
+            text = "".join(self.clear(t, "=", "    ") for t in own if t not in kept)
             text += self.stmts(seen + own, [], own, 2, "    ")
             self.finishes = self.finishes or self.says   # (it prints as often as it is evaluated)
             body += f"  always @* begin\n{text}  end\n"
@@ -291,7 +293,7 @@ class Design:
             elif k < 0.5:
                 s += "    #1 rst = 1; #1 show; repeat (2) begin #5 clk = 1; #5 clk = 0; end #1 rst = 0; #1;\n"
         s += "    $finish;\n  end\n"
-        s += "  // race: a block ends the run while others of the same edge print, or logic prints\n" if self.finishes else "  // prints\n"
+        s += "  // race: a block ends the run while others of the same edge print, or logic prints or keeps a value\n" if self.finishes else "  // prints\n"
         return s + "endmodule\n"
 
 

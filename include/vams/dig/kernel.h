@@ -740,6 +740,7 @@ struct Kernel : elab::ExprEval {
     bool hide = false;                            // all are in: vals has what somebody has looked at since the last cycle (touch)
     std::vector<uint8_t> apart;                   // per group: some of its processes are in no component
     bool queued = false;                          // the Cycle event is in the queue
+    bool due = false;                             // ... or is about to be (Kernel::runMembers)
     bool still = false;                           // the logic is evaluated for a value it had: no edges
     bool netLater = false;                        // the logic settled after the groups ran: its inputs are loaded after their cycle
     // While `hide`: a cell of a component's variable, or of a net the sweep computes, is right if
@@ -894,6 +895,7 @@ struct Kernel : elab::ExprEval {
     return nullptr;
   }
   void runMembers(uint32_t group);
+  void queueCycle();
   void lookForUnknown(uint32_t comp);
   void cycleGroup(uint32_t group, bool direct = false);                // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {         // ... this one

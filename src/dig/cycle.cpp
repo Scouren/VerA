@@ -538,9 +538,12 @@ void Kernel::cycleGroup(uint32_t group, bool direct) {
     }
   }
   if (cycle.hide) cycle.fresh |= 1u << group;
-  if (!any || cycle.queued) return;
-  cycle.queued = true;
-  if (direct) return;
+  if (any && !cycle.queued && !direct) cycle.due = true;   // (Kernel::runMembers: the processes whose writes wake somebody come before)
+  if (any) cycle.queued = true;
+}
+
+void Kernel::queueCycle() {
+  if (!std::exchange(cycle.due, false)) return;
   Event ev;
   ev.kind = Event::Cycle;
   schedule(now, std::move(ev), 2);

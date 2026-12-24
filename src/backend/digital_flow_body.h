@@ -21,6 +21,7 @@ struct V {
   LLVMValueRef a = nullptr, b = nullptr;   // b null: every bit known
   uint32_t w = 1;
   LLVMValueRef u = nullptr;                // fast version, in place of b: whether some bit is unknown
+  LLVMValueRef mem = nullptr;              // a wide one: where it lies in memory too, for as long as the function runs (eight bytes more can be read)
 };
 inline uint32_t wordsOf(uint32_t w) { return (w + 63) / 64; }
 inline uint32_t cellBytes(uint32_t w) { return w <= 8 ? 1 : w <= 16 ? 2 : w <= 32 ? 4 : 8 * wordsOf(w); }   // in memory
@@ -130,6 +131,7 @@ struct FlowBody {
     return V{piece(v.a), piece(v.b), w, v.u};
   }
   V bitsOf(V v, int64_t lo, uint32_t w) {   // bits outside are x
+    if (lo == 0 && w == v.w) return v;
     if (lo >= 0 && lo + int64_t(w) <= int64_t(v.w)) return part(v, static_cast<uint32_t>(lo), w);
     if (lo >= int64_t(v.w) || lo + int64_t(w) <= 0) return unknown(w);
     V r;
@@ -281,8 +283,12 @@ struct FlowBody {
   V loadReg(uint32_t r) {
     reads.regs.insert(r);
     if (checked) return V{loadCell(cur[r], regs[r].w), nullptr, regs[r].w, nonzero(loadCell(curB[r], regs[r].w))};
-    return V{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
+    V v{loadCell(cur[r], regs[r].w), slow ? loadCell(curB[r], regs[r].w) : nullptr, regs[r].w};
+    if (!slow && v.w > kWideV && !mineRegs.contains(r)) v.mem = cur[r];
+    return v;
   }
+  static constexpr uint32_t kWideV = 128;
+  std::set<uint32_t> mineRegs;             // the registers that the function being made writes
   V external(uint32_t o, uint32_t elem) {
     const uint32_t w = k.objects[o].width;
     const uint32_t u = uniforms.of(k.objRt[o].slot + elem, o, w, body ? body->where : InNet);
@@ -309,6 +315,22 @@ struct FlowBody {
     for (const Seg& s : nets[Ref{o, elem}])
       if (s.lo < lo + w && lo < int64_t(s.lo) + s.v.w) parts.push_back(s);
     std::sort(parts.begin(), parts.end(), [](const Seg& p, const Seg& q) { return p.lo < q.lo; });
+    if (!slow && w > kWideV && w == k.objects[o].width && parts.size() > 1) {   // whole bytes side by side: put together in memory
+      uint32_t next1 = 0;
+      for (const Seg& s : parts) next1 = s.lo == next1 && s.v.w % 8 == 0 ? next1 + s.v.w : UINT32_MAX;
+      if (next1 == w) {
+        LLVMValueRef p = cell(LLVMArrayType2(x.i64, wordsOf(w) + 1), nullptr);
+        V r;
+        r.w = w, r.mem = p;
+        for (const Seg& s : parts) {
+          LLVMValueRef v = LLVMTypeOf(s.v.a) == intTy(s.v.w) ? s.v.a : LLVMBuildTrunc(B(), s.v.a, intTy(s.v.w), "");
+          LLVMSetAlignment(LLVMBuildStore(B(), v, bytePtr(p, s.lo / 8)), 1);
+          r.u = Or(r.u, s.v.u);
+        }
+        r.a = loadCell(p, w);
+        return r;
+      }
+    }
     V r;
     bool have = false;
     uint32_t at = static_cast<uint32_t>(lo);
@@ -326,10 +348,12 @@ struct FlowBody {
     if (evaluated.count(u)) return;
     if (auto it = wires.find(u); it != wires.end()) {   // somebody else has
       reads.wires.insert(u);
-      const std::vector<Driver> all = d.drivenBy(u);
+      const std::vector<Driver> all = given(u);
       for (size_t i = 0; i < all.size(); ++i) {
         const Driver& r = all[i];
-        nets[Ref{k.rep(r.obj), r.elem}].push_back(Seg{static_cast<uint32_t>(r.lo), V{loadCell(bytePtr(st, it->second[i]), r.width), slow ? loadCell(bytePtr(st, it->second[i] + wirePlanes), r.width) : nullptr, r.width}});
+        nets[Ref{k.rep(r.obj), r.elem}].push_back(Seg{static_cast<uint32_t>(r.lo), V{loadCell(bytePtr(st, it->second[i]), r.width), slow ? loadCell(bytePtr(st, it->second[i] + wirePlanes), r.width) : nullptr, r.width,
+                                                                            checked ? nonzero(loadCell(bytePtr(st, it->second[i] + wirePlanes), r.width)) : nullptr,
+                                                                            !slow && r.width > kWideV ? bytePtr(st, it->second[i]) : nullptr}});
       }
       evaluated.insert(u);
       return;
@@ -462,6 +486,14 @@ struct FlowBody {
     texts.assign(1, Text{}), bodyOf.clear(), processText.clear(), readersOf.clear(), placeOf.clear(), unitsAt.clear(), inputsFirst.clear();
     running = 0;
   }
+  std::set<Ref> readOut;                             // while `collecting`: what of a unit's variables somebody else reads
+  bool collecting = false, filtered = false;
+  // What of unit u has a place in the state when it is shared: not the loop variables and flags of an `always` block.
+  std::vector<Driver> given(uint32_t u) {
+    std::vector<Driver> all = d.drivenBy(u);
+    if (filtered && k.plan.units[u].proc && !d.holds(u)) std::erase_if(all, [&](const Driver& r) { return !readOut.contains(Ref{k.rep(r.obj), r.elem}); });
+    return all;
+  }
   void needUnit(uint32_t u, Reader by) {
     auto [it, isNew] = readersOf.try_emplace(u);
     it->second.push_back(by);
@@ -469,7 +501,10 @@ struct FlowBody {
     const Plan::Unit& un = k.plan.units[u];
     if (wires.count(u)) {
     } else if (!un.proc) {
-      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t, uint32_t) { needUnit(v, Reader{{}, u}); });
+      demand(k.assigns[un.id].expr, [&](uint32_t v, uint32_t o, uint32_t elem) {
+        if (collecting) readOut.insert(Ref{o, elem});
+        needUnit(v, Reader{{}, u});
+      });
     } else {
       bodyOf[u] = needText(d.codeOf(un.id), u);
     }
@@ -481,7 +516,9 @@ struct FlowBody {
     const std::set<Ref> own = assigned(code);
     for (uint32_t pc = 1; pc + 1 < code.ins.size(); ++pc)
       demandInstr(code, code.ins[pc], [&](uint32_t u, uint32_t o, uint32_t elem) {
-        if (!own.contains(Ref{o, elem})) needUnit(u, Reader{{number, pc}, kNone32});
+        if (own.contains(Ref{o, elem})) return;
+        if (collecting) readOut.insert(Ref{o, elem});
+        needUnit(u, Reader{{number, pc}, kNone32});
       });
     return number;
   }
@@ -679,6 +716,17 @@ struct FlowBody {
   }
   V selectBits(V v, LLVMValueRef off, uint32_t w, LLVMValueRef good) {   // off is 64 bits, inside v where good
     if (!full(good)) off = sel(good, off, x.ci64(0));
+    if (v.mem && w <= 64) {   // from its bytes: eight of them, and one more when the part begins inside a byte
+      auto bytes = [&](LLVMTypeRef t1, uint64_t more1) {
+        LLVMValueRef i = LLVMBuildAdd(B(), down(off, 3), x.ci64(more1), ""), p = LLVMBuildInBoundsGEP2(B(), x.i8, v.mem, &i, 1, ""), r = load(t1, p);
+        LLVMSetAlignment(r, 1);
+        return r;
+      };
+      LLVMValueRef s = And(off, x.ci64(7)), r = LLVMBuildLShr(B(), bytes(x.i64, 0), s, "");
+      if (w > 57) r = Or(r, LLVMBuildShl(B(), LLVMBuildShl(B(), LLVMBuildZExt(B(), bytes(x.i8, 8), x.i64, ""), LLVMBuildSub(B(), x.ci64(63), s, ""), ""), x.ci64(1), ""));
+      V one{fit(r, 64, w), nullptr, w, v.u};
+      return full(good) ? one : select(good, one, unknown(w));
+    }
     const uint32_t t = std::max(2u, v.w);
     LLVMValueRef n = bitsFor(t) == 64 ? off : bitsFor(t) < 64 ? LLVMBuildTrunc(B(), off, ty(t), "") : LLVMBuildZExt(B(), off, ty(t), "");
     auto piece = [&](LLVMValueRef p) -> LLVMValueRef { return p ? fit(LLVMBuildLShr(B(), fit(p, v.w, t), n, ""), t, w) : nullptr; };
@@ -1099,7 +1147,9 @@ struct FlowBody {
         store(loadCell(p, w), v.a), store(slow ? loadCell(bytePtr(st, (*keep)[me.vars.size()] + wirePlanes), w) : num(1, 0), v.b);
         me.now.push_back(slow ? Some : All);
       } else {
-        store(onesOf(w), v.a), store(onesOf(slow ? w : 1), v.b);
+        // The plan has seen to it that every bit is written before it is read (writesFirst). One bit `u` for all cannot say that, when
+        // they are written one after the other: it says from the beginning that nothing is unknown.
+        store(onesOf(w), v.a), store(slow ? onesOf(w) : num(1, 0), v.b);
         me.now.push_back(None);
       }
       me.at[r] = static_cast<uint32_t>(me.vars.size());

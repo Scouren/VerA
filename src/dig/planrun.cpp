@@ -258,10 +258,15 @@ void Kernel::runSweep() {
 
 // The processes of a group that has been woken, but for those that a component runs; of these only what they print.
 void Kernel::runMembers(uint32_t group) {
-  for (const Plan::Batch& b : plan.groups[group].batches)
+  // The components' writes wake somebody only through logic: their place is after those of the processes that wake somebody at once.
+  if (!program || !program->numLeads) queueCycle();
+  for (const Plan::Batch& b : plan.groups[group].batches) {
+    if (!b.alone) queueCycle();
     for (uint32_t m = b.first; m < b.first + b.count && !finished; ++m)
       if (!cycleTook(m)) runBody(processes[plan.members[m]].first);
       else if (!cycle.says.empty() && cycle.says[m] != cycle.says[m + 1]) say(m);
+  }
+  queueCycle();
 }
 
 // The system tasks that the next cycle of a component comes to in this process.

@@ -143,10 +143,7 @@ every cycle and `dig-drv-<kind>` also drives an input.
 
 ## Where a deviation could hide
 
-Two are known, neither in a kernel: a constant function in a `localparam` can give `0` where the standard has
-an unknown bit (`digital_fuzz.py --kind exprs --seeds 732032`), and the event queue alone (`VAMSC_DIG_PLAN=0`)
-orders a gated clock otherwise than the standard (`--kind clocks --seeds 732043`; the static schedule is
-right). What the checks do not cover:
+No difference is known. What the checks do not cover:
 
 * Since the audit by clause (`docs/conformance/ieee1364-audit.md`) the fuzzer also runs the event queue
   alone, and `--kind exprs|clocks|races` judges by `tools/verilog_model.py`, which knows only the standard:

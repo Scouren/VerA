@@ -19,6 +19,7 @@
  *                          the bytes an instance takes: the simulator's part, and what its set-up allocated
  *     --unlike P,P,...     ... whose instances differ in these (real) instance parameters; `card`: each has a model
  *                          of its own, every real parameter of which differs a little (the sixth digit)
+ *     --heat V             ... the thermal nodes at V (default 0: no self-heating) while timing
  *     --describe           the unknowns of both, what collapsed, and their terminal currents at the first bias
  *     --at V,V,...         --describe at these potentials of the common nets; with --verbose the op-vars that differ
  *     --verbose            every difference, not only the first ones
@@ -758,6 +759,7 @@ again:
   return 1;
 }
 
+static double heat; /* --heat: what a thermal node has while timing */
 static int temperature_like(int i) {
   const char* name = kept_name(i);
   return strcasestr(name, "temp") || strcasecmp(name, "dt") == 0 || strcasecmp(name, "t") == 0 || strcasecmp(name, "tnode") == 0;
@@ -916,7 +918,7 @@ static void timing(const card* model, const card* inst, uint32_t connected, doub
     double v[MAXN];
     int solved = 1;
     if (tries == 50 * PLACES) die("%s: no bias points that both libraries solve", dev[0].path);
-    for (int i = 0; i < k; ++i) v[i] = temperature_like(i) ? 0 : random_in(0, span);
+    for (int i = 0; i < k; ++i) v[i] = temperature_like(i) ? heat : random_in(0, span);
     for (int w = 0; w < 2; ++w) {
       memset(x[w][p], 0, 8 * (dev[w].n + 1));
       for (int i = 0; i < k; ++i) x[w][p][dev[w].kept[i]] = v[i];
@@ -1107,6 +1109,7 @@ int main(int argc, char** argv) {
     else if (strcmp(a, "--time") == 0) time_it = 1;
     else if (strcmp(a, "--instances") == 0) instances = VALUE;
     else if (strcmp(a, "--unlike") == 0) unlike = VALUE;
+    else if (strcmp(a, "--heat") == 0) heat = atof(VALUE);
     else if (strcmp(a, "--describe") == 0) tell = 1;
     else if (strcmp(a, "--at") == 0) at_values = VALUE, tell = 1;
     else if (strcmp(a, "--verbose") == 0) verbose = 1;

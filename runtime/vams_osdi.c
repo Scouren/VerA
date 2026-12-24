@@ -147,6 +147,8 @@ static void* card_of(const vams_osdi_module* mod, void* model) { return AT(char,
 static vams_dev_instance* dev_of(const vams_osdi_module* mod, void* inst) { return AT(vams_dev_instance, inst, mod->layout.inst_dev); }
 static vams_dev_layout dev_layout(const vams_model* m) { return *m->dev_layout; }
 
+static int told_of_simparams(const vams_osdi_module* mod, const vams_dev_instance* dev) { return dev->ctx || (mod->model->dev_layout->share & VAMS_DEV_SIMPARAM); }
+
 /* What the instance has outside its blob, by its address (vams_device.h). */
 static vams_dev_owned* owned_of(const vams_osdi_module* mod, void* inst) {
   vams_dev_instance* dev = dev_of(mod, inst);
@@ -364,11 +366,22 @@ static uint32_t name_index(const OsdiSimParas* p, const char* name) {
     if (strcmp(p->names[k], name) == 0) return k;
   return 0xffffu;
 }
-uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* p) {
+/* Where the names lie that the instance depends on; the numbers under them are compared with the instance's own
+ * (vams_env.simparam). Not where there is text. */
+static uint64_t iteration_name(const OsdiSimParas* p, const vams_osdi_paras* told) { return told->iteration != 0xffffu ? (uint64_t)(uintptr_t)p->names[told->iteration] : 1u; }
+static uint64_t names_at(const OsdiSimParas* p, const vams_osdi_paras* told) {
+  uint64_t h = iteration_name(p, told);
+  for (uint32_t k = 0; k < told->num_read; ++k) h = 3u * h + (uint64_t)(uintptr_t)p->names[told->read[k]];
+  return h;
+}
+static uint32_t iteration_of(const OsdiSimParas* p, const vams_osdi_paras* told) {
+  return told->iteration != 0xffffu && p->vals[told->iteration] >= 1.0 ? (uint32_t)p->vals[told->iteration] : 1u;
+}
+static __attribute__((noinline)) uint32_t publish_anew(const vams_osdi_module* mod, void* inst, const OsdiSimParas* p) {
   const vams_model* m = mod->model;
   vams_osdi_paras* told = AT(vams_osdi_paras, inst, mod->layout.inst_published);
-  if (!p) return 1;
-  if (told->id == 0 || paras_id(p, told) != told->id) {
+  const int silent = !p->names_str || !p->names_str[0];
+  if (told->id == 0 || told->plain || paras_id(p, told) != told->id) {
     void* dev = dev_of(mod, inst);   /* $simparam, and the names the run-time library reads ("module", "path") */
     uint32_t count = 0;
     for (; p->names && p->names[count] && count < 256; ++count) m->contract->set_simparam(dev, p->names[count], p->vals[count]);
@@ -381,9 +394,25 @@ uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSi
       told->read[k] = (uint16_t)name_index(p, m->simparams[k]);
       if (told->read[k] == 0xffffu) told->num_read = 0xffffu;   /* it may appear; a name that is not constant is "" here */
     }
-    told->id = paras_id(p, told);
+    told->plain = silent && p->names && told->num_read <= VAMS_OSDI_PARAS_READ;
+    told->id = told->plain ? names_at(p, told) : paras_id(p, told);
   }
-  return told->iteration != 0xffffu && p->vals[told->iteration] >= 1.0 ? (uint32_t)p->vals[told->iteration] : 1u;
+  return iteration_of(p, told);
+}
+uint32_t vams_osdi_publish(const vams_osdi_module* mod, void* inst, const OsdiSimParas* p) {
+  if (!p) return 1;
+  const vams_osdi_paras* told = AT(vams_osdi_paras, inst, mod->layout.inst_published);
+  if (!told->plain || (p->names_str && p->names_str[0]) || p->names != told->names || p->names[told->count]) return publish_anew(mod, inst, p);
+  const double* known = AT(vams_dev_instance, inst, mod->layout.inst_dev)->env.simparam;
+  uint64_t names = iteration_name(p, told), differ = 0;
+  for (uint32_t k = 0; k < told->num_read; ++k) {
+    const uint32_t at = told->read[k];
+    uint64_t a, b;
+    memcpy(&a, &p->vals[at], sizeof a), memcpy(&b, &known[k], sizeof b);
+    names = 3u * names + (uint64_t)(uintptr_t)p->names[at];
+    differ |= a ^ b;
+  }
+  return (differ | (names ^ told->id)) == 0 ? iteration_of(p, told) : publish_anew(mod, inst, p);
 }
 
 void vams_osdi_setup_model(const vams_osdi_module* mod, void* handle, void* model, OsdiSimParas* sim_params, OsdiInitInfo* res) {
@@ -499,7 +528,7 @@ void vams_osdi_setup_instance(const vams_osdi_module* mod, void* handle, void* i
   } else {
     collapsed[0] = false;
   }
-  if (dev->ctx) {
+  if (told_of_simparams(mod, dev)) {
     AT(vams_osdi_paras, inst, l->inst_published)->id = 0;
     (void)vams_osdi_publish(mod, inst, sim_params);
   }
@@ -656,7 +685,7 @@ uint32_t vams_osdi_eval(const vams_osdi_module* mod, void* handle, void* inst, v
     if (f & FINAL_STEP) sim.final_step = 1;
   }
   sim.iteration = 1;   /* or what the simulator publishes as $simparam("iteration") */
-  if (dev->ctx) sim.iteration = vams_osdi_publish(mod, inst, &info->paras);
+  if (told_of_simparams(mod, dev)) sim.iteration = vams_osdi_publish(mod, inst, &info->paras);
   /* The simulator's state vectors (state_idx): each $limit's value at the previous iterate.
    * The variables that keep their value: inst_prev of the contract's instance, as committed. */
   const uint32_t* state_idx = AT(uint32_t, inst, l->inst_state_idx);

@@ -505,7 +505,11 @@ struct Direct {
       LLVMTypeRef both = t.tells ? x.i64 : x.i32;
       return LLVMBuildICmp(b, LLVMIntNE, load(both, envField(offsetof(vams_env, ctx_used))), LLVMConstNull(both), "");
     };
-    LLVMValueRef hasAccepted = nullptr;
+    LLVMValueRef hasAccepted = nullptr, iteration = nullptr;
+    auto publish = [&] {
+      if ((of.use.ctx || of.use.numbers) && !t.quiet) iteration = callRuntime("vams_osdi_publish", 'i', "ppp", {module, inst, bytes(info, offsetof(OsdiSimInfo, paras))});
+    };
+    if (!history) publish();
     if (history) {   // the simulator has moved on: the last evaluation was of an accepted point
       LLVMValueRef open = LLVMBuildAnd(b, any(state, VAMS_OSDI_EVALUATED), LLVMBuildNot(b, any(state, VAMS_OSDI_OP_COMMITS), ""), "");
       LLVMValueRef last = load(x.f64, bytes(inst, l.inst_t_eval));
@@ -531,8 +535,9 @@ struct Direct {
       LLVMBuildBr(b, committed);
       LLVMPositionBuilderAtEnd(b, committed);
       hasAccepted = LLVMBuildICmp(b, LLVMIntNE, load(x.i32, acceptedAt), x.ci32(0), "");
+      publish();
       if (of.use.step) {
-        LLVMValueRef iteration = of.use.ctx && !t.quiet ? callRuntime("vams_osdi_publish", 'i', "ppp", {module, inst, bytes(info, offsetof(OsdiSimInfo, paras))}) : x.ci32(1);
+        if (!iteration) iteration = x.ci32(1);
         auto step = [&](size_t offset) { return field(offsetof(vams_dev_instance, step) + offset); };
         LLVMValueRef accepted = load(x.f64, field(offsetof(vams_dev_instance, t_accepted)));
         LLVMValueRef since = select(LLVMBuildFCmp(b, LLVMRealOGT, time, accepted, ""), x.fp(LLVMBuildFSub(b, time, accepted, "")), nought);

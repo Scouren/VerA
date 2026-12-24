@@ -1146,8 +1146,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
   counts.ac_dyn = numAcDyn;
   counts.ac_dyn_sites = numAcDynSites;
   counts.simparams = am && a.needsEnv ? static_cast<uint32_t>(cfgSimparams(*am).size()) : 0;
-  if (x.opt.emit == EmitKind::Osdi && am)   // thousands of instances in memory of a simulator that never frees one (vams_device.h)
-    counts.share = VAMS_DEV_SHARE | (!a.nodeTable || a.nodeTable->readsRow ? VAMS_DEV_SHARE_ROW : 0u) | (cfgEnvUse(*am, x.opt.skipSysTasks).ctx ? 0u : VAMS_DEV_NO_CTX) |
+  if (const CfgEnvUse use = am ? cfgEnvUse(*am, x.opt.skipSysTasks) : CfgEnvUse{}; x.opt.emit == EmitKind::Osdi && am)   // thousands of instances in memory of a simulator that never frees one (vams_device.h)
+    counts.share = VAMS_DEV_SHARE | (!a.nodeTable || a.nodeTable->readsRow ? VAMS_DEV_SHARE_ROW : 0u) | (use.ctx ? 0u : use.numbers ? VAMS_DEV_NO_CTX | VAMS_DEV_SIMPARAM : VAMS_DEV_NO_CTX) |
                    (a.nodeTable && a.nodeTable->observed ? VAMS_DEV_OBSERVED : 0u) | (a.nodeTable && !a.nodeTable->reactPlace.empty() ? VAMS_DEV_DENSE_REACT : 0u);
   counts.card_cache = a.nodeTable ? a.nodeTable->cardCache : 0;
   const vams_dev_layout devLayout = vams_dev_layout_of(&counts);

@@ -73,6 +73,23 @@ abi-osdi.md, the math library in mathlib.md.
   HICUM 71 of 112, the CMC diode 4 of 22; PSP103 and BSIM3 use all of theirs. 0.92 to 0.98 of the time. `VAMSC_CARD_PATTERN=0`: every entry;
   `1`: also in small models (the unit test).
 
+- **What follows from the temperature of the device** (`SetupPlan::warm`). A model with a heat node computes its temperature scaling from
+  `$temperature + V(t)` at every evaluation, also where the card has no self-heating and the node is ground: 1,860 values in BSIM-CMG, 927 in
+  BSIM-BULK, 682 in HICUM. What the card, the temperature and one potential V(p) alone determine is a cell of the set-up cache, its derivative
+  the next one. Set-up fills them for V(p) = 0 (and tells whether -0 gives the same bits); a kernel reads them there if V(p) is 0, else
+  `<m>_warm` computes them, once per evaluation, into a copy. p is the potential most work follows from, taken from 100 additions on (a call
+  counts 20) and from 5 a cell on, which leaves MVSG alone (it lost 3 to 12 %). Exact: no bit differs. Against the version before: BULK 0.80 of
+  the time for one instance, CMG 0.83, HICUM 0.84, MEXTRAM 0.64, the diode 0.51 (dc). With self-heating on: 1.07 to 1.11 for one, 1.01 to 1.04
+  for 1,024. `VAMSC_WARM=0`: none; `1`: also in small models (the unit test).
+
+- **Numbers of the simulator** (`$simparam("gmin", 1e-12)`, `VAMS_DEV_SIMPARAM`). Of the small diode's 63 ns an evaluation, 8 were for this one number:
+  the call counted as use of the run-time context, so every evaluation hashed the simulator's list (102 instructions), filled in where it is
+  and looked for text (70), and every instance held a context of 2.4 KB. A name that is constant and has a default needs the table
+  `vams_env.simparam` only; the list is compared with it (`vams_osdi_publish`). For models whose other tasks are gone or told later nothing changes
+  while they keep a context (BSIM, HiSIM2). Diode tran 0.96 -> 0.90 of openvaf-r's time for one instance, HICUM 0.96 of its own, MEXTRAM 0.98.
+  What is left of the diode: from about 1,024 instances on its 14 lines (openvaf-r: 7) no longer fit beside the other library's in the second-level cache; one and the same
+  library then differs by up to 25 % with the place of its memory.
+
 - **The set-up cache** (`SetupPlan`). A cached value that is only tested against 0 is one bit (BSIM4: 2,024 of
   2,405 values, PSP103: 1,036 of 1,602), at the front; then the numbers, by how many decisions stand before their
   first use; the parameters a long kernel reads are among them, so that the card's row is not touched. The set-up
@@ -207,6 +224,14 @@ output in the first-level cache, which a batch does not):
   the models guard assignment and use by different expressions.
 * Packing equal math calls of one block into one vector call: 80 to 97 % of the calls of twelve models have no partner.
 
+* The column of a reference node as minus the sum of the others (one unknown less in every tangent). BULK went from 2,400 values in a second
+  tangent vector to 505, CMG from 1,661 to 145, but the time only to 0.95 to 0.96: that vector was not what the time went to (the values of the
+  heat node were, above). And it is not exact: the sum cancels. HiSIM2's op-vars were off by up to 1.3 of their value, an admittance of PSP103
+  by 0.02.
+* Fewer numbers in the set-up cache: what one product or sum of a kept number with a constant gives again is computed by the kernel instead (81 of
+  BSIM4's 708 numbers, 57 of BSIM3's 441, 39 of PSP103's 571; bit for bit the same). At 1,024 unlike instances (w,l; dc / tran): BSIM4 1.06 / 1.03 of the time,
+  BSIM3 0.99 / 0.99, PSP103 0.99 / 1.03; with sums and products of two kept numbers too (124, 66, 57): 1.08 / 1.05, 1.01 / 0.98, 1.01 / 1.02. The threshold
+  for going on (min-cut, merging equal numbers, of which BSIM4 has 29) was 3 %. The numbers of the usual way come first already.
 * Eight tangent lanes (above).
 * The SLP vectoriser on compact kernels: no model faster, up to 40 % of the compile time.
 
@@ -228,6 +253,8 @@ output in the first-level cache, which a batch does not):
 
 * tools/gm/ab_osdi.c: two libraries of one source, bit for bit (`check`) and in turns (`time`).
   tools/osdi_compare.c: libraries of two compilers (values with tolerances).
+* `--time` at 1,024 instances: the circuit that is allocated first is slower, by up to 15 % for one and the same library. Run both orders and take
+  the geometric mean.
 * Compare CPU seconds for compile time and medians of several processes for evaluation time: on a loaded
   machine single runs were off by 20 %.
 * The speed gate counts instructions per OSDI iterate by single-stepping a child

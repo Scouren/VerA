@@ -125,6 +125,18 @@ const char* const kPatternModels[][2] = {
      "    if (kind == 1) V(x) <+ l * ddt(I(x)) + m * V(c) * I(x); else I(x) <+ 1e-3 * V(x) + m * V(b, c) * V(a); if (kind == 2) I(b, c) <+ 1e-3 * tanh(V(a, c)) + ddt(m * V(b, c)); I(b) <+ 1e-3 * V(b); end endmodule\n"},
 };
 
+// Models that heat themselves: what follows from the card, the temperature and V(t) alone, through branches the card decides,
+// or the temperature, or the bias (both sides are needed then), choices, integers, a loop, and read in every kind of place.
+const char* const kWarmModels[][2] = {
+    {"wheat",
+     "module wheat(d, g, s, t); inout d, g, s, t; electrical d, g, s, t; parameter integer sh = 1; parameter integer mode = 0; parameter real tnom = 300.0; parameter real ute = 1.5; parameter real cth = 1e-9;\n"
+     "  real dt, tk, r, vt, mu, vth, isat, x, i, q, lim, u, w, a[0:3]; integer k, hot; analog begin if (sh != 0) dt = V(t); else dt = 0.0; tk = $temperature + dt; r = tk / tnom; vt = 8.617e-5 * tk; hot = tk > 301.0;\n"
+     "    mu = pow(r, -ute); vth = 0.4 - 1e-3 * (tk - tnom); if (mode == 1) isat = exp(1.1 * (r - 1.0) / vt) * pow(r, 3.0); else if (mode == 2) begin if (r > 1.001) isat = ln(1.0 + r); else isat = r * r + dt; end else isat = 1.0;\n"
+     "    lim = hot ? sqrt(r) : 1.0 / r; for (k = 0; k < 4; k = k + 1) a[k] = 1e-3 * k * r; x = V(g, s) - vth; if (V(d, s) > 0.2) begin u = exp(-dt / 50.0) + (mode == 1 ? tanh(r) : r); w = u * lim; end else begin u = sin(r); w = u + vth * mu; end\n"
+     "    i = 1e-3 * mu * x * V(d, s) * w + 1e-9 * isat * (limexp(V(d, s) / vt) - 1.0) + a[2] * V(d, s) + (hot ? 1e-6 * V(g, s) : 0.0) + V(t) * 1e-7; q = 1e-12 * V(g, s) * (1.0 + 1e-3 * dt) * vt;\n"
+     "    I(d, s) <+ i + white_noise(4.0 * 1.38e-23 * tk * 1e-3 * mu, \"th\"); I(g, s) <+ ddt(q); if (sh != 0) I(t) <+ 1e-3 * V(t) - i * V(d, s) + ddt(cth * V(t)); else V(t) <+ 0.0; end endmodule\n"},
+};
+
 struct Host {
   void* lib = nullptr;
   const OsdiDescriptor* d = nullptr;
@@ -244,6 +256,10 @@ void live(std::array<Host, 2>& h, Judge& j, int life, bool looks = true, bool or
     if (step % 60 == 0) time = 0.0;
     if ((flags & ANALYSIS_TRAN) && step % 3 == 0) time += 0.7e-9;
     for (size_t k = 1; k <= n; ++k) h[0].solution[k] = h[1].solution[k] = step % 5 ? h[0].solution[k] + 0.05 * unit(rng) : 1.2 * unit(rng);
+    if (step % 4 == 1) {   // a node at ground, as a collapsed one is
+      const size_t k = 1 + rng() % n;
+      h[0].solution[k] = h[1].solution[k] = rng() % 3 ? 0.0 : -0.0;
+    }
     gValues[2] = 1 + step % 3, gValues[0] = step % 400 < 200 ? 1e-9 : 1e-12, gTextValues[0] = const_cast<char*>(step % 500 < 250 ? "top.x1" : "top.x2");
     const double alpha = step % 11 ? 1e9 * (1.0 + unit(rng)) : 0.0;
     std::array<uint32_t, 2> answer{};
@@ -363,6 +379,43 @@ TEST(an_osdi_library_leaves_out_only_entries_that_are_zero) {
     }
   }
   CHECK(moved > 10);   // there are groups
+  fs::remove_all(dir);
+}
+
+// The values of one potential against ground (the heat node's) are read from the set-up where it is 0, and computed by a function
+// of their own where it is not (cfg_kernel.cpp, SetupPlan::warm): the bits are those of a library that does neither.
+TEST(an_osdi_library_keeps_the_values_of_a_cold_node) {
+  using Card = std::vector<std::pair<std::string, double>>;
+  const std::vector<Card> cards = {{}, {{"sh", 0}}, {{"mode", 1}}, {{"mode", 2}}, {{"mode", 2}, {"tnom", 310}}, {{"sh", 0}, {"mode", 1}, {"ute", 0}}, {{"heat", 1}, {"k", 1e-3}}, {{"hot", 1}}};
+  const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-warm-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::vector<std::pair<std::string, std::string>> models;
+  for (const auto& [name, text] : kWarmModels) models.emplace_back(name, text);
+  for (const auto& [name, text] : kPatternModels) models.emplace_back(name, text);
+  for (const auto& [name, text] : kOsdiModels) models.emplace_back(name, text);
+  for (const auto& [name, text] : models) {
+    std::array<Host, 2> h;
+    setenv("VAMSC_WARM", "1", 1);
+    bool ok = load(h[0], dir, name + "_warm", text);
+    setenv("VAMSC_WARM", "0", 1);
+    ok = ok && load(h[1], dir, name + "_plain", text);
+    unsetenv("VAMSC_WARM");
+    CHECK(ok);
+    for (size_t c = 0; ok && c < cards.size(); ++c) {
+      gCard = cards[c];
+      Judge j;
+      j.name = std::format("{} with card {}", name, c);
+      for (Host& x : h) release(x), std::ranges::fill(x.model, 0.0);
+      live(h, j, static_cast<int>(c % 4), c % 2 == 0);
+      if (j.wrong) ut::fail(__FILE__, __LINE__, std::format("{}: {} of {} values differ; {}", j.name, j.wrong, j.values, j.first));
+    }
+    gCard.clear();
+    logging = nullptr;
+    for (Host& x : h) {
+      release(x);
+      if (x.lib) dlclose(x.lib);
+    }
+  }
   fs::remove_all(dir);
 }
 
@@ -702,24 +755,29 @@ TEST(instances_come_and_go_and_share_their_set_up) {
 // a changed instance parameter, by a temperature step and by ngspice's `.alter` (a parameter of the card, then the card and
 // all its instances): it takes another block and starts afresh, and the devices that shared the old one do not notice.
 // Three threads do so at once, each with a card and devices of its own, in blocks they share. Against the interpreter
-// (`--run`'s device), which holds everything itself: the current, the matrix and an op-var.
+// (`--run`'s device), which holds everything itself: the currents, the matrix and an op-var. Models that heat themselves,
+// too: the temperature of each device moves at every iterate, through 0 (either sign), where its values are in the shared block.
 TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
   const fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-again-" + std::to_string(getpid()));
   fs::create_directories(dir);
   // Few numbers from the set-up, one block; and many, where those of the card alone are a block of their own.
-  for (int many : {0, 48}) {
+  for (const auto [many, heats] : {std::pair(0, false), {48, false}, {0, true}, {48, true}}) {
     std::string terms;
-    for (int k = 1; k <= many; ++k) terms += std::format("    ia = ia + 1e-9 * ((pow($temperature / tnom, 0.0{0}) + 1e10 * {0} * is) * V(a, c) + sqrt(w + {0}) * V(a, c) * V(a, c));\n", k);
-    const std::string name = many ? "oagainmany" : "oagain", text =
-        "module " + name + "(a, c); inout a, c; electrical a, c; (* type=\"instance\" *) parameter real w = 1.0 from (0:inf); (* type=\"instance\" *) parameter real wide = 2 * w;\n"
+    for (int k = 1; k <= many; ++k) terms += std::format("    ia = ia + 1e-9 * ((pow(tk / tnom, 0.0{0}) + 1e10 * {0} * is) * V(a, c) + sqrt(w + {0}) * V(a, c) * V(a, c));\n", k);
+    const std::string name = std::string("oagain") + (many ? "many" : "") + (heats ? "hot" : ""), pins = heats ? "a, c, t" : "a, c", text =
+        "module " + name + "(" + pins + "); inout " + pins + "; electrical " + pins + "; (* type=\"instance\" *) parameter real w = 1.0 from (0:inf); (* type=\"instance\" *) parameter real wide = 2 * w;\n"
         "  parameter real is = 1e-12 from (0:inf); parameter real tnom = 300.15; parameter integer n = 2; parameter string kind = \"plain\";\n"
-        "  (* desc=\"the current\" *) real ia; real peak, first, vte, isat, s; integer k;\n"
-        "  analog begin @(initial_step) first = w * $temperature; vte = $vt; isat = is * w * pow($temperature / tnom, 3.0) * exp(($temperature / tnom - 1.0) * 1.1 / vte);\n"
+        "  (* desc=\"the current\" *) real ia; real peak, first, vte, isat, s, tk; integer k;\n"
+        "  analog begin @(initial_step) first = w * $temperature; tk = $temperature" + (heats ? " + V(t); vte = 8.617e-5 * tk" : "; vte = $vt") + "; isat = is * w * pow(tk / tnom, 3.0) * exp((tk / tnom - 1.0) * 1.1 / vte);\n"
         "    s = 0.0; for (k = 0; k < n; k = k + 1) s = s + wide * exp(-k); if (kind == \"steep\") vte = 0.5 * vte;\n"
         "    if (V(a, c) > peak) peak = V(a, c); ia = isat * (exp(V(a, c) / vte) - 1.0) + 1e-6 * s * V(a, c) + 1e-7 * peak + 1e-9 * first;\n" + terms +
-        "    I(a, c) <+ ia; I(a, c) <+ ddt(1e-12 * wide * V(a, c) * sqrt(1.0 + V(a, c) * V(a, c))); end endmodule\n";
+        "    I(a, c) <+ ia; I(a, c) <+ ddt(1e-12 * wide * V(a, c) * sqrt(1.0 + V(a, c) * V(a, c)));" + (heats ? " I(t) <+ 1e-3 * V(t) - ia * V(a, c); I(t) <+ ddt(1e-12 * V(t));" : "") + " end endmodule\n";
+    const size_t nets = heats ? 3 : 2;
     Host h;
-    if (!load(h, dir, name, text)) return;
+    if (heats) setenv("VAMSC_WARM", "1", 1);
+    const bool loaded = load(h, dir, name, text);
+    unsetenv("VAMSC_WARM");
+    if (!loaded) return;
     auto compiled = compileText(std::string(kPrelude) + text, {"--run"});
     CHECK(!compiled->diags.hasErrors());
     const OsdiDescriptor& d = *h.d;
@@ -775,25 +833,33 @@ TEST(a_live_device_set_up_again_is_what_the_interpreter_computes) {
         if (std::memcmp(&a, &b, 8) != 0 && a != b) fail(std::format("{}, device {}: {} is {}, the interpreter's {}", when, device, what, a, b));
       };
       double time = 0.0;
+      static constexpr double kHeat[] = {0.0, 3.5, -0.0, 12.25, 0.0, 0.0, -2.0, 40.0, 1e-9, -0.0, 0.5};
+      size_t turn = thread;   // where the devices are in this list: each iterate of each device has the next one
       auto point = [&](const char* when, Device& v, double bias, bool tran, double now, double dt, bool begins) {
         const size_t k = static_cast<size_t>(&v - devices.data());
-        const std::vector<double> x = {bias, 0.125}, solution = {0.0, bias, 0.125};
-        OsdiSimInfo info{};
-        info.paras = paras(), info.abstime = now, info.prev_solve = const_cast<double*>(solution.data());
-        info.flags = (tran ? ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC) | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN;
-        if (d.eval(nullptr, v.inst.data(), model.data(), &info)) fail("an evaluation reports something");
-        std::vector<double> rhs(3, 0.0);
-        std::ranges::fill(v.G, 0.0), std::ranges::fill(v.C, 0.0);
-        d.load_residual_resist(v.inst.data(), model.data(), rhs.data());
-        d.load_jacobian_resist(v.inst.data(), model.data()), d.load_jacobian_react(v.inst.data(), model.data(), tran ? 1.0 / dt : 0.0);
-        DevicePoint p;
-        p.x = x, p.temperature = temperature, p.abstime = now, p.dt = tran ? dt : 0.0, p.analysis = tran ? AnalysisKind::Tran : AnalysisKind::Static, p.initialStep = begins;
-        DeviceResult r;
-        v.judge->eval(p, r);
-        if (!tran) same(when, k, "the current", rhs[1], r.residual[0]), same(when, k, "the current back", rhs[2], r.residual[1]);
-        for (uint32_t e = 0; e < d.num_jacobian_entries; ++e) {
-          const OsdiNodePair at = d.jacobian_entries[e].nodes;
-          same(when, k, tran ? "the transient matrix" : "the matrix", v.G[e] + v.C[e], r.jacobian[at.node_1 * 2 + at.node_2]);
+        std::vector<double> rhs;
+        for (int iterate = heats ? 3 : 1; iterate-- > 0;) {
+          std::vector<double> x = {bias + 0.01 * iterate, 0.125};
+          if (heats) x.push_back(kHeat[turn++ % std::size(kHeat)]);
+          std::vector<double> solution = {0.0};
+          solution.insert(solution.end(), x.begin(), x.end());
+          OsdiSimInfo info{};
+          info.paras = paras(), info.abstime = now, info.prev_solve = solution.data();
+          info.flags = (tran ? ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC) | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN;
+          if (d.eval(nullptr, v.inst.data(), model.data(), &info)) fail("an evaluation reports something");
+          rhs.assign(nets + 1, 0.0);
+          std::ranges::fill(v.G, 0.0), std::ranges::fill(v.C, 0.0);
+          d.load_residual_resist(v.inst.data(), model.data(), rhs.data());
+          d.load_jacobian_resist(v.inst.data(), model.data()), d.load_jacobian_react(v.inst.data(), model.data(), tran ? 1.0 / dt : 0.0);
+          DevicePoint p;
+          p.x = x, p.temperature = temperature, p.abstime = now, p.dt = tran ? dt : 0.0, p.analysis = tran ? AnalysisKind::Tran : AnalysisKind::Static, p.initialStep = begins;
+          DeviceResult r;
+          v.judge->eval(p, r);
+          for (size_t i = 0; !tran && i < nets; ++i) same(when, k, "a current", rhs[i + 1], r.residual[i]);
+          for (uint32_t e = 0; e < d.num_jacobian_entries; ++e) {
+            const OsdiNodePair at = d.jacobian_entries[e].nodes;
+            same(when, k, tran ? "the transient matrix" : "the matrix", v.G[e] + v.C[e], r.jacobian[at.node_1 * nets + at.node_2]);
+          }
         }
         same(when, k, "the op-var", *static_cast<double*>(d.access(v.inst.data(), model.data(), d.num_params, 0)), rhs[1]);
         v.judge->accept();
@@ -1018,6 +1084,42 @@ TEST(an_osdi_library_has_what_the_published_models_need) {
     gNames = names, gValues = values;
     next(0.5);
     CHECK_EQ(element(*h, h->G, "a", "a"), 25.0);   // a simulator does not take a name back: the value it had
+  }
+  // The same of a model that asks for numbers only, which has no run-time context: from a simulator with texts and from one without.
+  for (bool texts : {true, false}) {
+    Host* h = device(texts ? "numbers" : "numbers2", "module numbers(a, c); inout a, c; electrical a, c; analog I(a, c) <+ ($simparam(\"needed\", 0) + 10 * $simparam(\"later\", 7) + 100 * $simparam(\"tnom\", 1)) * V(a, c); endmodule\n");
+    const auto names = gNames;
+    const auto values = gValues;
+    char* const text = gTexts[0];
+    if (!texts) gTexts[0] = nullptr;
+    if (h && setUp(*h, 1.0, 300.15, true)) {
+      auto conductance = [&] {
+        for (int k = 0; k < 2; ++k) ++gValues[2], evaluate(*h, k ? ANALYSIS_TRAN : ANALYSIS_DC | ANALYSIS_STATIC);
+        return element(*h, h->G, "a", "a");
+      };
+      const double unnamed = conductance() - 75.0;   // tnom: the host's own, as nothing is said of it
+      CHECK_EQ(unnamed, 2700.0);
+      gValues[1] = 6.0;
+      CHECK_EQ(conductance() - unnamed, 76.0);
+      std::swap(gNames[0], gNames[1]), std::swap(gValues[0], gValues[1]);
+      CHECK_EQ(conductance() - unnamed, 76.0);
+      gNames[1] = const_cast<char*>("later"), gValues[1] = 2.0;
+      CHECK_EQ(conductance() - unnamed, 26.0);
+      gNames[2] = const_cast<char*>("tnom"), gValues[2] = 0.0;   // now every name it asks for is known
+      gValues[2] = -2.0;
+      CHECK_EQ(conductance(), 26.0);                             // (conductance counts it up to 0)
+      gValues[0] = 4.0, gValues[2] = -2.0;
+      CHECK_EQ(conductance(), 24.0);
+      std::array<char*, 4> elsewhere = gNames;
+      std::array<double, 4> others{4.0, 1.0, 3.0};
+      OsdiSimInfo info{};
+      info.paras = {elsewhere.data(), others.data(), gTexts.data(), gTextValues.data()}, info.prev_solve = h->solution.data(), info.prev_state = info.next_state = h->next.data();
+      info.flags = ANALYSIS_DC | CALC_RESIST_JACOBIAN | CALC_RESIST_RESIDUAL;
+      h->d->eval(nullptr, h->inst.data(), h->model.data(), &info);
+      std::ranges::fill(h->G, 0.0), h->d->load_jacobian_resist(h->inst.data(), h->model.data());
+      CHECK_EQ(element(*h, h->G, "a", "a"), 314.0);
+    }
+    gNames = names, gValues = values, gTexts[0] = text;
   }
   logging = nullptr;
   for (Host& x : hosts) {

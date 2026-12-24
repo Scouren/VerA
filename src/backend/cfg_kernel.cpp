@@ -1509,7 +1509,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
 // SmallSignal: the point form's evaluation as a small-signal one (eval_small_signal): the
 // Jacobian has 2 (U + 1) columns (CfgDeps::ss), the `dt` parameter is omega (2 pi f) and the
 // `flags` parameter the mode (1: the admittance at omega; 2: its static part only).
-enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup, SmallSignal, Cache };
+enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup, SmallSignal, Cache, Warm };
 
 // What the card and the temperature determine of a module's body: `<m>_setup` computes it once per
 // instance and the node kernels read it from `cache`, as the planned kernels do (KernelFn). An
@@ -1546,6 +1546,15 @@ struct SetupPlan {
   std::vector<double> usualValue;  // per value: what it is for the default card (defaultCard), where usualKnown
   std::vector<uint8_t> usualKnown;
   std::vector<uint32_t> wordCells; // the cells that hold bits
+  // What follows from the card, the temperature and one potential V(pivot) alone: the temperature scaling of a model with
+  // self-heating, a fifth of its evaluation. With V(pivot) = +0, as where the card has no self-heating and the node is
+  // ground, these values and their derivatives by it are numbers of the set-up; else <m>_warm computes them all, once per
+  // evaluation, into a copy of the cache. Either way the kernels read them as cells.
+  uint32_t pivot = kNone32;
+  std::vector<uint8_t> warm, warmed;   // per instruction: it is one; ... and <m>_warm computes it
+  std::vector<uint32_t> slope;         // per value with a cell: the cell of its derivative, or kNone32
+  uint32_t zeros = kNone32;            // the cell with the bits V(pivot) must not have for the numbers in the cache to be its: all, or all but the sign
+  bool isWarm(uint32_t i) const { return i < warm.size() && warm[i]; }
   // The numbers of the slots. `first`: per instruction, whether its cell belongs to the ones that come first (null: all
   // do); `own`: whether it depends on a parameter of the instance (null: one array).
   void number(const std::vector<uint8_t>* first, const std::vector<uint8_t>* own = nullptr) {
@@ -1563,8 +1572,12 @@ struct SetupPlan {
         if (k % 64 == 0) wordCells.push_back(count++);
         (flags[part][k] == kNone32 ? narrow : slot[flags[part][k]]) = 64 * wordCells.back() + k % 64;
       }
-      for (uint32_t i : cells[part]) slot[i] = count++;
+      for (uint32_t i : cells[part]) {
+        slot[i] = count++;
+        if (i < slope.size() && slope[i] != kNone32) slope[i] = count++;
+      }
       bits += static_cast<uint32_t>(flags[part].size());
+      if (pivot != kNone32 && part == (own ? 1 : 0)) zeros = count++;
       if (part == 0) card = own ? count : 0;
     }
     words = static_cast<uint32_t>(wordCells.size());
@@ -1666,12 +1679,12 @@ class CardPattern {
   }
   // `a` where the number `k` is not 0: 0 times a derivative is 0 (one that is infinite or NaN is lost with its evaluation, as in CfgFn::scaled)
   Id unlessZero(Id a, uint32_t k) {
-    if (a == none_ || k >= p.slot.size()) return a;
+    if (a == none_ || k >= p.slot.size() || p.isWarm(k)) return a;
     if (const ir::Inst& in = m.body.insts[k]; static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long) return m.consts[in.a] == 0.0 ? none_ : a;
     return p.cached(k) && !p.bit[k] ? op(VAMS_SET_UNLESS_ZERO, a, p.slot[k]) : a;
   }
   Id when(Id a, uint32_t condition, bool holds) {
-    if (a == none_ || condition >= p.slot.size()) return a;
+    if (a == none_ || condition >= p.slot.size() || p.isWarm(condition)) return a;
     if (const ir::Inst& in = m.body.insts[condition]; static_cast<AOp>(in.op) == AOp::Const && in.type != Type::String && in.type != Type::Long) return (m.consts[in.a] != 0.0) == holds ? a : none_;
     if (p.isBit(condition)) return op(holds ? VAMS_SET_IF : VAMS_SET_UNLESS, a, p.slot[condition]);
     return holds && m.body.insts[condition].type != Type::Long ? unlessZero(a, condition) : a;
@@ -1757,7 +1770,7 @@ class CardPattern {
     std::unordered_map<uint32_t, double> at;   // by cell, and by number of a bit
     std::unordered_map<uint32_t, bool> set;
     for (uint32_t i = 0; i < p.usualKnown.size(); ++i)
-      if (p.usualKnown[i] && p.cached(i)) {
+      if (p.usualKnown[i] && p.cached(i) && !p.isWarm(i)) {
         if (p.bit[i]) set[p.slot[i]] = p.usualValue[i] != 0.0;
         else at[p.slot[i]] = p.usualValue[i];
       }
@@ -1862,6 +1875,7 @@ class CfgFn {
     std::vector<LLVMTypeRef> params;
     if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (v_ == Variant::Cache) params = {x.ptr, x.f64, x.ptr, x.ptr};
+    else if (v_ == Variant::Warm) params = {x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
     else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
@@ -1888,7 +1902,7 @@ class CfgFn {
     }
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
-      if (params[i] == x.ptr && !lanes_) x.attr(fn, i + 1, "noalias");
+      if (params[i] == x.ptr && !lanes_ && v_ != Variant::Warm) x.attr(fn, i + 1, "noalias");
     unsigned p = 0;
     if (setup()) {   // (in, in_text, given, P, text, refused)
       paramIn_ = LLVMGetParam(fn, p++);
@@ -1897,6 +1911,13 @@ class CfgFn {
       P = LLVMGetParam(fn, p++);
       paramText_ = LLVMGetParam(fn, p++);
       refused_ = LLVMGetParam(fn, p++);
+    } else if (v_ == Variant::Warm) {   // (the card's block, the instance's, temperature, V(pivot), P, the cells to write)
+      cardCache_ = LLVMGetParam(fn, p++);
+      cache = LLVMGetParam(fn, p++);
+      temperature = LLVMGetParam(fn, p++);
+      warmAt_ = LLVMGetParam(fn, p++);
+      P = LLVMGetParam(fn, p++);
+      warmTo_ = LLVMGetParam(fn, p++);
     } else if (v_ == Variant::Cache) {
       P = LLVMGetParam(fn, p++);
       temperature = LLVMGetParam(fn, p++);
@@ -1941,7 +1962,7 @@ class CfgFn {
     // device-contract host sets VAMS_HOST_DOMAIN_ERRORS; an OSDI library has no such host, so
     // its kernels are without the tests and the branches they are), or that is compiled with
     // --domain-errors (AmirModule::domainErrors).
-    const bool domainForm = !device_ && v_ != Variant::Cache && (point() || (!setup() && x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks)));
+    const bool domainForm = !device_ && v_ != Variant::Cache && v_ != Variant::Warm && (point() || (!setup() && x.opt.emit != EmitKind::Osdi && cfgNeedsEnv(m, x.opt.skipSysTasks)));
     for (const ir::Inst& in : body.insts) {
       AOp op = static_cast<AOp>(in.op);
       // ($limit has its state from the caller: vams_env.lim_prev, lim_next)
@@ -2029,6 +2050,21 @@ class CfgFn {
       LLVMValueRef set = LLVMBuildICmp(b, LLVMIntNE, v, LLVMConstNull(byteWord), "");
       storeAt(LLVMBuildBitCast(b, LLVMBuildBitCast(b, set, x.i64, ""), x.f64, ""), cache, plan->wordCells[w]);
     }
+    if (warmth) {   // at +0; and the same numbers serve for -0 if they are its, too
+      LLVMValueRef own = at(cache, plan->card ? plan->card - 1 : 0), other = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, plan->count), "minus");
+      std::vector<LLVMValueRef> cells;
+      for (uint32_t i = 0; i < plan->slot.size(); ++i)
+        if (plan->isWarm(i) && plan->cached(i))
+          for (uint32_t cell : {plan->slot[i], plan->slope[i]})
+            if (cell != kNone32) cells.push_back(x.ci32(cell));
+      LLVMValueRef list = x.privateConstant(LLVMConstArray2(x.i32, cells.data(), cells.size()), ".warm_cells"), count = x.ci32(static_cast<uint32_t>(cells.size()));
+      for (LLVMValueRef to : {cache, other}) runtime("vams_dev_clear_cells", x.voidTy, {to, list, count});   // what the card does not reach is 0
+      callWarm(cache, own, zero, cache);
+      callWarm(cache, own, c(-0.0), other);
+      LLVMValueRef same = runtime("vams_dev_same_cells", x.i32, {cache, other, list, count});
+      LLVMValueRef mask = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntNE, same, x.ci32(0), ""), x.ci64(~uint64_t(0) >> 1), x.ci64(~uint64_t(0)), "");
+      storeAt(LLVMBuildBitCast(b, mask, x.f64, ""), cache, plan->zeros);
+    }
     if (pattern) {
       std::vector<LLVMValueRef> words, sets;
       for (const vams_dev_set_op& o : pattern->ops) words.insert(words.end(), {x.ci32(o.what), x.ci32(o.a), x.ci32(o.b)});
@@ -2043,11 +2079,165 @@ class CfgFn {
     }
     LLVMBuildRet(b, x.ci32(0));
   }
+  // <m>_warm(card, own, temperature, V(pivot), P, to): SetupPlan::warm, straight through, into the cells `to` as the whole cache is numbered.
+  void emitWarm() {
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    val_.assign(n, nullptr);
+    tan_.assign(n, {});
+    flag_.assign(n, nullptr);
+    spilled_.assign(n, 0);
+    valSlot_.assign(n, nullptr);
+    tanSlot_.assign(n, {});
+    tanNeeded_.assign(n, 0);
+    live_.assign(n, 0);
+    std::vector<uint8_t> wanted(n, 0);
+    auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+    for (uint32_t i = 0; i < n; ++i) {
+      if (!plan->warmed[i]) continue;
+      const ir::Inst& in = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[in.op];
+      live_[i] = 1, tanNeeded_[i] = !D.dep[i].empty();
+      if (isValue(oi.a) && in.a < n) wanted[in.a] = 1;
+      if (isValue(oi.b) && in.b < n) wanted[in.b] = 1;
+      if (isValue(oi.c) && in.c < n) wanted[in.c] = 1;
+      if (plan->decides[i] != kNone32) wanted[plan->decides[i]] = 1;
+    }
+    // The body's blocks in their order. A branch that the card or V(pivot) decides is one here; of any other both sides run, one
+    // after the other (what they compute is needed on one of them), and a loop once: the next block in either case.
+    const uint32_t nb = static_cast<uint32_t>(body.blocks.size());
+    const DomTree dom(body, false);
+    entry_ = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
+    std::vector<LLVMBasicBlockRef> first;
+    for (uint32_t k = 0; k < nb; ++k) first.push_back(block("b"));
+    LLVMBasicBlockRef done = block("done");
+    last_.assign(nb, nullptr);
+    auto decided = [&](uint32_t k) {   // block k ends with such a branch
+      const ir::Block& blk = body.blocks[k];
+      if (blk.count == 0) return false;
+      const ir::Inst& in = body.insts[blk.first + blk.count - 1];
+      return static_cast<AOp>(in.op) == AOp::CondBr && in.b != in.c && in.b > k && in.c > k && (plan->warmed[in.a] || (plan->is[in.a] && !plan->isWarm(in.a) && body.insts[in.a].type != Type::String));
+    };
+    for (uint32_t k = 0; k < nb; ++k)
+      if (decided(k)) wanted[body.insts[body.blocks[k].first + body.blocks[k].count - 1].a] = 1;
+    LLVMPositionBuilderAtEnd(b, entry_);
+    LLVMBuildBr(b, first[0]);
+    for (uint32_t k = 0; k < nb; ++k) {
+      const ir::Block& blk = body.blocks[k];
+      LLVMPositionBuilderAtEnd(b, first[k]);
+      LLVMBasicBlockRef next = k + 1 < nb ? first[k + 1] : done;
+      const uint32_t end = blk.first + blk.count;
+      uint32_t afterPhis = blk.first;
+      while (afterPhis < end && body.insts[afterPhis].op == ir::kOpPhi) ++afterPhis;
+      auto keep = [&](uint32_t i) {
+        if (!plan->cached(i)) return;
+        storeAt(value(i, i), warmTo_, plan->slot[i]);
+        if (plan->slope[i] != kNone32) storeAt(D.dep[i].empty() ? zero : tangent(i, plan->pivot), warmTo_, plan->slope[i]);
+      };
+      for (uint32_t i = blk.first; i < afterPhis; ++i) {
+        if (!plan->warmed[i] || plan->decides[i] == kNone32) continue;
+        val_[i] = LLVMBuildPhi(b, x.f64, "");
+        for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
+      }
+      for (uint32_t i = blk.first; i < afterPhis; ++i)   // one way in
+        if (const ir::Inst& in = body.insts[i]; plan->warmed[i] && plan->decides[i] == kNone32) {
+          const uint32_t from = in.a != kNone32 ? in.a : in.b;
+          val_[i] = value(i, from);
+          tangents(i, [&](uint32_t u) { return tangent(from, u); });
+        }
+      for (uint32_t i = blk.first; i < end; ++i) {
+        const ir::Inst& in = body.insts[i];
+        const AOp op = static_cast<AOp>(in.op);
+        if (op == AOp::Br) {
+          const uint32_t d = in.a < nb ? dom.idom[in.a] : k;
+          LLVMBuildBr(b, in.a > k && (d == k || (d < nb && decided(d))) ? first[in.a] : next);
+          break;
+        }
+        if (op == AOp::CondBr) {
+          if (decided(k)) LLVMBuildCondBr(b, truth(i, in.a), first[in.b], first[in.c]);
+          else LLVMBuildBr(b, next);
+          break;
+        }
+        if (op == AOp::Ret) {
+          LLVMBuildBr(b, done);
+          break;
+        }
+        if (!plan->warmed[i]) {
+          if (!wanted[i]) continue;
+          live_[i] = 1;
+          if (op == AOp::Phi && !plan->cached(i)) fail("a set-up value without a cell");
+          if (!readCached(i)) inst(i, in);   // a constant, a parameter, the temperature
+          continue;
+        }
+        if (op == AOp::Potential) {
+          const bool up = in.a == plan->pivot;
+          val_[i] = up ? fsub(warmAt_, zero) : fsub(zero, warmAt_);
+          tan_[i] = {c(up ? 1.0 : -1.0)};
+        } else if (op != AOp::Phi) {
+          inst(i, in);
+        }
+        keep(i);
+      }
+      last_[k] = LLVMGetInsertBlock(b);
+      if (!LLVMGetBasicBlockTerminator(last_[k])) LLVMBuildBr(b, done);
+    }
+    for (uint32_t k = 0; k < nb; ++k)
+      for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count && body.insts[i].op == ir::kOpPhi; ++i) {
+        if (!plan->warmed[i] || plan->decides[i] == kNone32) continue;
+        for (int side = 0; side < 2; ++side) {
+          const uint32_t source = side == 0 ? body.insts[i].a : body.insts[i].b;
+          LLVMBasicBlockRef from = last_[body.blocks[k].pred[side]];
+          LLVMPositionBuilderBefore(b, LLVMGetBasicBlockTerminator(from));
+          LLVMValueRef v = value(i, source);
+          LLVMAddIncoming(val_[i], &v, &from, 1);
+          for (size_t u = 0; u < tan_[i].size(); ++u) {
+            LLVMValueRef t = tangent(source, D.dep[i][u]);
+            LLVMAddIncoming(tan_[i][u], &t, &from, 1);
+          }
+        }
+      }
+    LLVMPositionBuilderAtEnd(b, done);
+    LLVMBuildRet(b, x.ci32(0));
+  }
+  LLVMValueRef warmth = nullptr;   // <m>_warm
+  void callWarm(LLVMValueRef card, LLVMValueRef own, LLVMValueRef potential, LLVMValueRef to) {
+    std::array<LLVMValueRef, 6> args{card, own, temperature, potential, P, to};
+    LLVMBuildCall2(b, LLVMGlobalGetValueType(warmth), warmth, args.data(), 6, "");
+  }
+  // At the start of an evaluation: where the warm cells are.
+  void chooseWarm() {
+    if (!warmth) return;
+    LLVMValueRef own = at(cache, 0), potential = loadAt(X, plan->pivot), card = plan->card ? cardCache_ : cache;
+    LLVMValueRef made = entryAlloca(LLVMArrayType2(x.f64, plan->count), "warm");
+    const auto [maskBase, maskCell] = cellOf(plan->zeros);
+    LLVMValueRef mask = LLVMBuildBitCast(b, loadAt(maskBase, maskCell), x.i64, "");
+    LLVMValueRef cold = LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildAnd(b, LLVMBuildBitCast(b, potential, x.i64, ""), mask, ""), x.ci64(0), "");
+    LLVMBasicBlockRef compute = block("warm"), go = block("body");
+    x.weigh(LLVMBuildCondBr(b, cold, go, compute), true);
+    LLVMPositionBuilderAtEnd(b, compute);
+    callWarm(card, own, potential, made);
+    LLVMBuildBr(b, go);
+    LLVMPositionBuilderAtEnd(b, go);
+    // Addresses LLVM does not look through (it would choose between two at every cell), and cells that nothing writes any
+    // more: a load can go to where it is used, however far, instead of holding a register from the top.
+    warmCard_ = x.opaque(b, LLVMBuildSelect(b, cold, card, made, ""));
+    warmOwn_ = x.opaque(b, LLVMBuildSelect(b, cold, own, at(made, plan->card ? plan->card - 1 : 0), ""));
+  }
+  LLVMValueRef warmCell(uint32_t cell) {
+    LLVMValueRef v = !plan->card ? loadAt(warmOwn_, cell) : cell < plan->card ? loadAt(warmCard_, cell) : loadAt(warmOwn_, cell - plan->card + 1);
+    LLVMSetMetadata(v, LLVMGetMDKindIDInContext(x.c, "invariant.load", 14), LLVMMetadataAsValue(x.c, LLVMMDNodeInContext2(x.c, nullptr, 0)));
+    return v;
+  }
   const CardPattern* pattern = nullptr;   // <m>_setup_env: decides SetupPlan::narrow
   // A value of the set-up, where the body has it.
   bool readCached(uint32_t i) {
     if (!plan || !plan->cached(i)) return false;
-    if (live_[i] && !plan->bit[i]) {
+    if (live_[i] && plan->isWarm(i)) {
+      val_[i] = warmCell(plan->slot[i]);
+      if (!tanNeeded_[i] || D.dep[i].empty() || plan->slope[i] == kNone32) return true;
+      LLVMValueRef t = warmCell(plan->slope[i]);
+      if (W_) vectors(i, [&](uint32_t) { return LLVMBuildInsertElement(b, zeros(), t, x.ci32(place_[plan->pivot] % W_), ""); });
+      else tan_[i] = {t};
+    } else if (live_[i] && !plan->bit[i]) {
       const auto [base, cell] = cellOf(plan->slot[i]);
       val_[i] = loadAt(base, cell);
     }
@@ -2103,6 +2293,7 @@ class CfgFn {
       ports = loadField(env, offsetof(vams_env, port_connected), x.ptr);
     }
     if (plan && plan->card) cardCache_ = loadField(cache, 0, x.ptr);
+    if (plan) chooseWarm();
     if (device_) enterDevice();
     // What every evaluation starts from, once.
     store(LLVMConstInt(x.i32, 0, 0), status);
@@ -2654,7 +2845,7 @@ class CfgFn {
     std::vector<uint32_t> uses(cols, 0);
     uint64_t scalars = 0;
     for (uint32_t i = 0; i < body.insts.size(); ++i) {
-      if (!live_[i] || !tanNeeded_[i] || (plan && plan->cached(i))) continue;
+      if (!live_[i] || !tanNeeded_[i] || (plan && plan->cached(i) && !plan->isWarm(i))) continue;
       for (uint32_t u : D.dep[i]) ++uses[u];
       scalars += D.dep[i].size();
     }
@@ -3978,6 +4169,11 @@ class CfgFn {
     const bool fallback = second && second->a != kNone32 && second->type != Type::String && !(second->c != kNone32 && (second->c & argclass::kNull));
     LLVMValueRef other = fallback ? value(i, cells[1]) : zero;
     LLVMValueRef table = loadField(env, offsetof(vams_env, simparam), x.ptr);
+    if (fallback && x.opt.emit == EmitKind::Osdi) {   // there is a table (vams_device.c)
+      LLVMValueRef v = loadAt(table, k);
+      val_[i] = select(LLVMBuildICmp(b, LLVMIntEQ, LLVMBuildBitCast(b, v, x.i64, ""), x.ci64(VAMS_SIMPARAM_ABSENT), ""), other, v);
+      return true;
+    }
     LLVMBasicBlockRef read = block("simparam"), ask = block("simparam_ask"), join = block("simparam_known");
     LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), ask, read);
     LLVMPositionBuilderAtEnd(b, read);
@@ -4027,7 +4223,7 @@ class CfgFn {
     LLVMBasicBlockRef done = nullptr;
     if (in.flags == 0 && std::string_view(task.symbol) == "vams_sys_display" && (what & 0xff) <= VAMS_STROBE && std::ranges::all_of(cells, [&](uint32_t cell) {
           const uint32_t from = body.insts[cell].a;
-          return from == kNone32 || static_cast<AOp>(body.insts[from].op) == AOp::Const || (plan && plan->cached(from));
+          return from == kNone32 || static_cast<AOp>(body.insts[from].op) == AOp::Const || (plan && plan->cached(from) && !plan->isWarm(from));
         })) {
       useCtx();
       LLVMBasicBlockRef make = block("text_made");
@@ -5114,7 +5310,7 @@ class CfgFn {
         if (op == AOp::JacResist || op == AOp::JacReact) continue;   // inst() ignores them
         // An effect, a terminator, a value read from elsewhere; a pinned value; an operation the
         // kernel checks the domain of (the check is an effect).
-        if (plan && plan->is[i] && !(domainChecks_ && domainChecked(in))) continue;   // only what reads it wants it
+        if (plan && (plan->is[i] || plan->isWarm(i)) && !(domainChecks_ && domainChecked(in))) continue;   // only what reads it wants it
         if (noise_ && isContribution(op) && noise_->keyOf[i] == kNone32 && D.probes.empty()) continue;   // eval_noise answers with its sums alone
         if (!skippable(op) || (domainChecks_ && ((in.flags & ir::kPinned) || domainChecked(in)))) mark(i);   // (pinned: its failure is what counts)
       }
@@ -5224,6 +5420,8 @@ class CfgFn {
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
   LLVMValueRef cardCache_ = nullptr;   // the block of SetupPlan::card
+  LLVMValueRef warmAt_ = nullptr, warmTo_ = nullptr;     // Variant::Warm: V(pivot), the cells it writes
+  LLVMValueRef warmCard_ = nullptr, warmOwn_ = nullptr;  // where this evaluation reads the warm cells
   LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
   LLVMValueRef noiseProbe_ = nullptr, noiseSums_ = nullptr, noiseArgs_ = nullptr;
   LLVMBasicBlockRef entry_ = nullptr;
@@ -5703,9 +5901,12 @@ static void defaultCard(const AmirModule& m, SetupPlan& p) {
         if (static_cast<Builtin>(in.a) == Builtin::Temperature) set(300.15);
         else if (static_cast<Builtin>(in.a) == Builtin::Vt) set(kBoltzmann * 300.15 / kCharge);
         break;
+      case AOp::Potential:
+        if (p.isWarm(i)) set(0.0);
+        break;
       case AOp::Phi:
-        if (p.is[i] && p.decides[i] == kNone32 && has(in.a != kNone32 ? in.a : in.b)) set(v[in.a != kNone32 ? in.a : in.b]);
-        else if (p.is[i] && p.decides[i] != kNone32 && has(p.decides[i]))
+        if ((p.is[i] || p.isWarm(i)) && p.decides[i] == kNone32 && has(in.a != kNone32 ? in.a : in.b)) set(v[in.a != kNone32 ? in.a : in.b]);
+        else if ((p.is[i] || p.isWarm(i)) && p.decides[i] != kNone32 && has(p.decides[i]))
           if (const uint32_t from = (v[p.decides[i]] != 0.0) == (p.whenTrue[i] != 0) ? in.b : in.a; has(from)) set(v[from]);
         break;
       case AOp::Select:
@@ -5765,7 +5966,7 @@ static void usualCells(const AmirModule& m, SetupPlan& p) {
   for (uint32_t k = 0; k < body.blocks.size(); ++k) {
     if (!reached[k]) continue;
     for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) {
-      if (p.is[i]) continue;
+      if (p.is[i] || p.isWarm(i)) continue;
       const ir::Inst& in = body.insts[i];
       const ir::OpInfo& oi = kAmirOps[in.op];
       auto read = [&](ir::Operand kind, uint32_t v) {
@@ -5783,7 +5984,7 @@ static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, c
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
   std::vector<uint8_t> is(n, 0);
   for (uint32_t i = 0; i < n; ++i) {   // operands come first
-    if (!p.is[i] && !p.atStart[i]) continue;
+    if (!p.is[i] && !p.atStart[i] && !p.isWarm(i)) continue;
     if (static_cast<AOp>(m.body.insts[i].op) == AOp::Load) continue;
     const ir::Inst& in = m.body.insts[i];
     const AOp op = static_cast<AOp>(in.op);
@@ -5804,7 +6005,7 @@ static std::vector<uint8_t> dependsOn(const AmirModule& m, const SetupPlan& p, c
   return is;
 }
 
-static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}) {
+static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysTasks, bool packed, bool cardCells, const std::vector<uint8_t>& settled = {}, uint32_t warmth = 0) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size()), nb = static_cast<uint32_t>(body.blocks.size());
   SetupPlan p;
@@ -5846,13 +6047,14 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     }
     return -1;
   };
-  for (uint32_t i = 0; i < n; ++i) {   // operands come first, but for what goes round a loop: that is not set-up time
+  std::vector<uint8_t>* warming = nullptr;   // the values that follow from a potential besides
+  auto computableAt = [&](uint32_t i, bool atStart) {
     const ir::Inst& in = body.insts[i];
     const uint32_t B = blockOf[i];
-    if (loose[i] || in.type == Type::String || !dom.reached(B)) continue;
+    if (loose[i] || in.type == Type::String || !dom.reached(B)) return false;
     // Set-up time, or (atStart) at the initial step, where the event is true and a variable has its initial value.
     auto computable = [&](bool start) {
-      auto known = [&](uint32_t v) { return v < i && (p.is[v] || (start && p.atStart[v])); };
+      auto known = [&](uint32_t v) { return v < i && (p.is[v] || (start && p.atStart[v]) || (warming && (*warming)[v])); };
       bool ok = false;
       switch (static_cast<AOp>(in.op)) {
         case AOp::Phi: {
@@ -5899,8 +6101,33 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
       }
       return ok;
     };
-    p.is[i] = computable(false);
-    p.atStart[i] = !p.is[i] && !settled.empty() && computable(true);
+    return computable(atStart);
+  };
+  for (uint32_t i = 0; i < n; ++i) {   // operands come first, but for what goes round a loop: that is not set-up time
+    p.is[i] = computableAt(i, false);
+    p.atStart[i] = !p.is[i] && !settled.empty() && computableAt(i, true);
+  }
+  auto workOf = [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Call || static_cast<AOp>(body.insts[i].op) == AOp::Pow ? 20u : 1u; };   // in additions
+  if (warmth) {   // the potential against ground from which most follows (SetupPlan::warm)
+    std::vector<uint32_t> nets;
+    for (const ir::Inst& in : body.insts)
+      if (static_cast<AOp>(in.op) == AOp::Potential && (in.a == kNone32) != (in.b == kNone32))
+        if (const uint32_t net = in.a == kNone32 ? in.b : in.a; !std::ranges::contains(nets, net)) nets.push_back(net);
+    uint32_t most = warmth - 1;
+    for (uint32_t net : nets) {
+      std::vector<uint8_t> of(n, 0);
+      warming = &of;
+      uint32_t count = 0;
+      for (uint32_t i = 0; i < n; ++i) {
+        const ir::Inst& in = body.insts[i];
+        if (p.is[i] || p.atStart[i]) continue;
+        if (static_cast<AOp>(in.op) == AOp::Potential) of[i] = !loose[i] && ((in.a == net && in.b == kNone32) || (in.b == net && in.a == kNone32));
+        else if (computableAt(i, false)) of[i] = 1, count += workOf(i);
+      }
+      if (count > most) most = count, p.pivot = net, p.warm = std::move(of);
+      warming = nullptr;
+    }
+    if (p.pivot != kNone32) p.warmed.assign(n, 0), p.slope.assign(n, kNone32);
   }
   // What the kernels read of it: everything an instruction that is not set-up time reads, from the effects back.
   auto leaf = [&](uint32_t v) {
@@ -5916,14 +6143,17 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
   for (uint32_t k = 1; k < nb; ++k)   // a block comes after its immediate dominator
     if (const uint32_t d = dom.reached(k) ? dom.idom[k] : k; d < k) depth[k] = depth[d] + !after.dominates(k, d);
   std::vector<uint8_t> seen(n, 0);
-  std::vector<uint32_t> work;
+  std::vector<uint32_t> work, warmed;   // warmed: the warm values with a cell, then all that <m>_warm computes for them
   auto readAt = [&](uint32_t v, uint32_t block, bool tested) {
     if (v >= n) return;
-    if (!tested) p.bit[v] = 0;
+    if (!tested || p.isWarm(v)) p.bit[v] = 0;
     blockDepth[v] = std::min(blockDepth[v], depth[block]);
     if (seen[v]) return;
     seen[v] = 1;
-    if (!p.is[v] || static_cast<AOp>(body.insts[v].op) == AOp::Arg) work.push_back(v);
+    if (p.isWarm(v) && static_cast<AOp>(body.insts[v].op) != AOp::Potential && static_cast<AOp>(body.insts[v].op) != AOp::Arg) {
+      p.slot[v] = 0, warmed.push_back(v);
+      if (body.insts[v].type == Type::Real) p.slope[v] = 0;
+    } else if (!p.is[v] || static_cast<AOp>(body.insts[v].op) == AOp::Arg) work.push_back(v);
     else if (!leaf(v) || cardCell(v)) p.slot[v] = 0;
   };
   auto read = [&](uint32_t v) { readAt(v, v < n ? blockOf[v] : 0, false); };
@@ -5932,7 +6162,7 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     const AOp op = static_cast<AOp>(in.op);
     if (op == AOp::JacResist || op == AOp::JacReact || (op == AOp::SysTask && skipSysTasks)) continue;
     const bool checked = domainChecks && domainChecked(in);
-    if (p.is[i]) {
+    if (p.is[i] || p.isWarm(i)) {
       if (checked) work.push_back(i);   // the check reads its operands
     } else if (!CfgFn::skippable(op) || (domainChecks && (in.flags & ir::kPinned)) || checked) {
       read(i);
@@ -5946,12 +6176,38 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
     const bool both = op == AOp::LogAnd || op == AOp::LogOr, first = op == AOp::CondBr || op == AOp::Select;
     operands(in, [&](uint32_t v) { readAt(v, blockOf[i], both || (first && v == in.a && v != in.b && v != in.c)); });
   }
+  while (!warmed.empty()) {   // what <m>_warm reads of the set-up has a cell as well
+    const uint32_t i = warmed.back();
+    warmed.pop_back();
+    if (p.warmed[i]) continue;
+    p.warmed[i] = 1;
+    const ir::Inst& in = body.insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    auto from = [&](uint32_t v, bool tested) {
+      if (p.isWarm(v)) return warmed.push_back(v);
+      if (!tested) p.bit[v] = 0;
+      if (seen[v]) return;
+      seen[v] = 1, blockDepth[v] = std::min(blockDepth[v], nb);
+      if (!leaf(v) || cardCell(v)) p.slot[v] = 0;
+    };
+    operands(in, [&](uint32_t v) { from(v, op == AOp::LogAnd || op == AOp::LogOr || (op == AOp::Select && v == in.a && v != in.b && v != in.c)); });
+    if (op == AOp::Phi && p.decides[i] != kNone32) from(p.decides[i], true);
+  }
+  if (warmth > 1 && p.pivot != kNone32) {   // a cell is a load, and two and a store where the node is not at 0: what it saves is to be more
+    constexpr uint64_t kWarmPerCell = 5;
+    uint64_t saved = 0, cells = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (p.warmed[i]) saved += workOf(i);
+      if (p.isWarm(i) && p.slot[i] != kNone32) ++cells;
+    }
+    if (saved < kWarmPerCell * cells) return planSetup(m, domainChecks, skipSysTasks, packed, cardCells, settled, 0);
+  }
   p.read = seen;
   constexpr long kFewBits = 16;   // they are two lines at most as numbers, and nothing to pack
   if (std::ranges::count_if(std::views::iota(0u, n), [&](uint32_t i) { return p.slot[i] != kNone32 && p.bit[i]; }) <= kFewBits) p.bit.assign(n, 0);
   for (uint32_t i = 0; i < n; ++i) {
     if (p.slot[i] == kNone32) p.bit[i] = 0;
-    else work.push_back(i);
+    else if (!p.isWarm(i)) work.push_back(i);
   }
   if (!work.empty() && std::ranges::all_of(work, [&](uint32_t i) { return static_cast<AOp>(body.insts[i].op) == AOp::Param; })) {
     for (uint32_t i : work) p.slot[i] = kNone32, p.bit[i] = 0;   // nothing but the card: no set-up for that
@@ -6016,8 +6272,10 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     const char* off = std::getenv("VAMSC_PACKED_CACHE");
     return off && off[0] == '0' ? 0 : 1;
   }();
+  const char* warms = std::getenv("VAMSC_WARM");   // measurement switch: 0: no values of a potential in the cache; 1: also in small models, however few
+  const uint32_t warmth = !osdi || batch || x.target.gpu || packs == 0 || (warms && warms[0] == '0') ? 0 : warms && warms[0] == '1' ? 1 : 100;
   auto planFor = [&](const std::vector<uint8_t>& settled) {
-    return planSetup(m, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel, settled);
+    return planSetup(m, !osdi && cfgNeedsEnv(m, x.opt.skipSysTasks), x.opt.skipSysTasks, packs != 0 && !x.target.gpu, packs != 0 && !x.target.gpu && !x.opt.freezeParams && m.body.insts.size() > kLongModel, settled, warmth);
   };
   // An OSDI library evaluates what only observers read when they do (runtime/vams_osdi.c): op-vars, noise.
   const bool lazy = osdi && !batch && !eager && !flattened(m) && !deps.settles();
@@ -6086,8 +6344,24 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
       if (cell < plan.card) out.table.earlyCard = std::max(out.table.earlyCard, cell + 1);
       else out.table.early = std::max(out.table.early, cell - plan.card + (plan.card ? 2 : 1));
     }
+  LLVMValueRef warm = nullptr;
+  if (planned && std::ranges::contains(plan.warmed, 1)) {
+    CfgFn compute(x, m, deps, &out.table, Variant::Warm, name + "_warm");
+    compute.plan = planned;
+    compute.emitWarm();
+    if (!compute.error.empty()) return std::unexpected(compute.error);
+    x.attr(compute.fn, kWholeFunction, "");
+    x.attr(compute.fn, LLVMAttributeFunctionIndex, "noinline");
+    x.attr(compute.fn, LLVMAttributeFunctionIndex, "noimplicitfloat");   // no SLP vectoriser (finishKernel)
+    warm = compute.fn;
+    x.parts.insert(warm);   // a call of it ties no module to another (the observer's is not optimised)
+    if (std::getenv("VAMSC_OBSERVER_STATS"))
+      std::fprintf(stderr, "vamsc warm %s: %td values of V(%s), %td of them in the cache\n", name.c_str(), std::ranges::count(plan.warmed, 1), std::string(strings.str(m.nets[plan.pivot])).c_str(),
+                   std::ranges::count_if(std::views::iota(0u, static_cast<uint32_t>(plan.slot.size())), [&](uint32_t i) { return plan.isWarm(i) && plan.cached(i); }));
+  }
   if (planned) {
     CfgFn compute(x, m, deps, &out.table, Variant::Cache, name + "_setup_env");
+    compute.warmth = warm;
     compute.plan = planned;
     compute.pattern = pattern.get();
     compute.emitCache();
@@ -6107,7 +6381,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   }
   const AmirModule& body = split ? split->lean : m;
   out.table.tells = split && split->tells;
-  out.table.quiet = out.table.tells && !cfgEnvUse(body, x.opt.skipSysTasks).ctx;
+  if (const CfgEnvUse use = cfgEnvUse(body, x.opt.skipSysTasks); out.table.tells) out.table.quiet = !use.ctx && !use.numbers;
   std::unique_ptr<CfgDeps> leanDeps;
   if (split) leanDeps = std::make_unique<CfgDeps>(deps, *split, body, false);
   const CfgDeps& bodyDeps = split ? *leanDeps : deps;
@@ -6116,7 +6390,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   };
   CfgFn nodes(x, body, bodyDeps, &out.table, Variant::Nodes, name + "_eval_nodes");
   lean(nodes);
-  nodes.plan = planned;
+  nodes.plan = planned, nodes.warmth = warm;
   nodes.textDefaults = textDefaults;
   nodes.strings_ = &strings;
   nodes.emit();
@@ -6128,7 +6402,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   } else {
     CfgFn resist(x, body, bodyDeps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
     lean(resist);
-    resist.plan = planned;
+    resist.plan = planned, resist.warmth = warm;
     resist.textDefaults = textDefaults;
     resist.strings_ = &strings;
     resist.emit();
@@ -6141,7 +6415,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     const CfgDeps seen(deps, *split, split->observer, !split->derivatives);
     CfgFn observer(x, split->observer, seen, &out.table, Variant::NodesResist, name + "_observer");
     observer.part = CfgFn::Part::Observer, observer.carried = split->carried;
-    observer.plan = planned;
+    observer.plan = planned, observer.warmth = warm;
     observer.textDefaults = textDefaults;
     observer.strings_ = &strings;
     observer.emit();
@@ -6203,6 +6477,13 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
 
 bool cfgCallNeedsEnv(Builtin b) { return callNNeedsEnv(b); }
 
+// $simparam("name", number): the simulator's table answers it, with the default where that has no such name.
+static bool numberWithDefault(const AmirModule& m, const ir::Inst& in) {
+  const std::vector<uint32_t> cells = argCellsOf(m, in);
+  if (cells.size() < 2 || constantText(m, cells[0]).value_or("iteration") == "iteration") return false;
+  const ir::Inst& second = m.body.insts[cells[1]];
+  return second.a != kNone32 && second.type != Type::Long && second.type != Type::String && !(second.c != kNone32 && (second.c & argclass::kNull));
+}
 CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   CfgEnvUse use;
   for (const ir::Inst& in : m.body.insts) {
@@ -6217,7 +6498,8 @@ CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
       if (b == Builtin::TableModel) use.ctx = true;
       use.step = true;
     } else {
-      if (b == Builtin::Simparam || b == Builtin::SimparamStr) use.ctx = true;
+      if (b == Builtin::Simparam && numberWithDefault(m, in)) use.numbers = true;
+      else if (b == Builtin::Simparam || b == Builtin::SimparamStr) use.ctx = true;
       if (b == Builtin::Analysis || b == Builtin::AnalogInitial || b == Builtin::AcStim || b == Builtin::KnownBits) use.step = true;
     }
   }

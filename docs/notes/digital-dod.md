@@ -143,12 +143,15 @@ every cycle and `dig-drv-<kind>` also drives an input.
 
 ## Where a deviation could hide
 
-No difference is known. What the checks do not cover:
+Two are known, neither in a kernel: a constant function in a `localparam` can give `0` where the standard has
+an unknown bit (`digital_fuzz.py --kind exprs --seeds 732032`), and the event queue alone (`VAMSC_DIG_PLAN=0`)
+orders a gated clock otherwise than the standard (`--kind clocks --seeds 732043`; the static schedule is
+right). What the checks do not cover:
 
 * Since the audit by clause (`docs/conformance/ieee1364-audit.md`) the fuzzer also runs the event queue
   alone, and `--kind exprs|clocks|races` judges by `tools/verilog_model.py`, which knows only the standard:
   several, gated and derived clocks, wide values, memories, reals, writes from outside in mid-cycle, force and
-  release, and races, whose results must be reachable by some order of 11.4.2. No difference was found.
+  release, and races, whose results must be reachable by some order of 11.4.2.
   Not in the generators: latches fed by two changing inputs, tri-state buses, module paths.
 * Every difference it found lay where two groups run at one time while a bench or an `always` block writes
   their inputs with `=` (`netLater`, `fresh`, the shared `uniforms` in `src/dig/cycle.cpp`). Look there first.
@@ -158,25 +161,26 @@ No difference is known. What the checks do not cover:
 
 ## Against Verilator 5.054
 
-`tools/digital_race.py` compares speed and checksums; `tools/digital_rtl.py` makes the designs that lanes do not
-suit. One thread, x86-64 with AVX-512, load average 5 to 7 (expect tens of percent of noise), Dec 22:
+`tools/digital_race.py` compares speed and checksums at the same cycle counts; `tools/digital_rtl.py` makes the
+designs that lanes do not suit. One thread, x86-64 with AVX-512, CPU time, best of 5, load average 7.6 to 13.4
+(two cores: expect tens of percent of noise), Dec 23, million cycles a second:
 
-| design | before `digital_flow.cpp` | after | Verilator |
+| design | vamsc | Verilator | |
 | --- | --- | --- | --- |
-| `rv32` (RV32I pipeline, caches, UART, timer; runs a program) | 16.0 M cycles/s | 28.8 M (3.6x) | 8.0 to 8.2 M |
-| `obs-rv32` (output read every cycle) | 2.8 M | 4.1 M (**0.5x: slower than Verilator**) | 8.0 to 8.2 M |
-| `mix:1:60` (60 different blocks, 3 clocks, 3,800 lines) | 0.069 M | 2.8 M (1.5x) | 1.8 M |
-| `mix:1:250` (14,900 lines) | 0.0047 M | about 0.32 M (about 1.07x, a tie) | 0.27 to 0.30 M |
-
-`mix:1:700` (40,400 lines) has not been run. The lanes' leads (7 to 400 times) hold for many equal copies only.
+| `crypto` (S-boxes without a default, nested functions) | 14.0 | 3.2 | 4.3x |
+| `obs-crypto` (`obs-`: the output is read every cycle) | 14.3 | 3.2 | 4.4x |
+| `rv32` (RV32I pipeline, caches, UART, timer; runs a program) | 24.8 | 7.2 | 3.4x |
+| `obs-rv32` | 23.5 | 7.1 | 3.3x |
+| `mix:1:60` (60 different blocks, 3 clocks, 3,800 lines) | 9.9 | 1.8 | 5.4x |
+| `obs-mix:1:60` | 5.6 | 1.6 | 3.6x |
+| `cpu:16` (lanes) | 75.4 | 4.8 | 15.5x |
+| `obs-cpu:16` | 40.5 | 4.6 | 8.8x |
+| `soc:16` | 10.6 | 0.45 | 23.4x |
+| `obs-soc:16` | 7.4 | 0.49 | 14.9x |
 
 ## Next
 
-1. **The observed loop** (`obs-rv32`): the bench's loop is left to the ordinary body at the read of `q`
-   (`VAMSC_DIG_STATS=1` says "left to the body"). Find why the view is not used there, then call `tick` directly:
-   `run` costs a wake-up and a cascade check a cycle. When that is faster, lower `kCompact`. Loops with a gated clock are not compiled with the
-   kernels at all (`CycleTables::closed`, `FlowKernel::outside`): the loop would have to ask `edges` when it
-   writes an input.
+1. **Slow parts and the state image** in modules of their own: less memory and time to compile `mix:1:250`.
 2. **Activity**: count how many parts run per cycle on `mix:1:250` (nothing prints it yet). Inputs that change
    every cycle mark parts whose `if (valid)` then does nothing: test that condition before the call. Commit
    and evaluation walk the marks twice.

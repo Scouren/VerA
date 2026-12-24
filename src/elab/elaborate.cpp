@@ -13,6 +13,7 @@
 #include "vams/elab/elaborator.h"
 
 #include <filesystem>
+#include <tuple>
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
@@ -391,8 +392,8 @@ bool Elaborator::reportInstanceCycle() {
     if (kind(i) == NodeKind::Instance) byToken.emplace_back(ast.mainToken(NodeId(i)), i);
   std::sort(byToken.begin(), byToken.end());
   for (uint32_t m : modules)
-    for (; at < byToken.size() && byToken[at].first <= ast.lastToken(NodeId(m)); ++at)
-      if (byToken[at].first >= ast.firstToken(NodeId(m))) instances[tokSym(ast.mainToken(NodeId(m))).v].push_back(byToken[at].second);
+    for (const uint32_t first = ast.firstToken(NodeId(m)), last = ast.lastToken(NodeId(m)); at < byToken.size() && byToken[at].first <= last; ++at)
+      if (byToken[at].first >= first) instances[tokSym(ast.mainToken(NodeId(m))).v].push_back(byToken[at].second);
   std::unordered_map<uint32_t, int> state;             // 1: on the path, 2: done
   auto visit = [&](auto&& self, uint32_t name) -> uint32_t {
     state[name] = 1;
@@ -589,20 +590,32 @@ bool Elaborator::elaborate() {
   }
   // 3.8: an attribute value is a constant expression, in the scope that holds it (a
   // generate block's genvar is a constant there).
-  for (uint32_t i = 1; i < ast.size(); ++i) {
-    if (kind(i) != NodeKind::AttrSpec || ast.lhs(NodeId(i)) == 0) continue;
-    uint32_t tok = ast.mainToken(NodeId(i));
-    uint32_t inner = kNone32, span = UINT32_MAX;   // the innermost module or generate scope around it
-    for (uint32_t s = 0; s < scopes.size(); ++s) {
-      if ((scopes[s].kind != ScopeKind::Module && scopes[s].kind != ScopeKind::GenBlock) || !scopes[s].defNode) continue;
-      uint32_t first = ast.firstToken(NodeId(scopes[s].defNode)), last = ast.lastToken(NodeId(scopes[s].defNode));
-      if (tok < first || tok > last) continue;
-      if (last - first < span) inner = s, span = last - first;
+  if (ast.mayHave(NodeKind::AttrSpec)) {
+    // The definitions of the module and generate scopes, each once (with its first scope), by their
+    // first token, an outer one before those in it. They nest: the innermost one around a token
+    // is the last that starts at or before it, or one of those around that one.
+    struct Extent {
+      uint32_t first, last, scope, around;
+    };
+    std::vector<Extent> extents;
+    std::unordered_set<uint32_t> seen;
+    for (uint32_t s = 0; s < scopes.size(); ++s)
+      if (const uint32_t def = scopes[s].defNode; def && (scopes[s].kind == ScopeKind::Module || scopes[s].kind == ScopeKind::GenBlock) && seen.insert(def).second)
+        extents.push_back({ast.firstToken(NodeId(def)), ast.lastToken(NodeId(def)), s, kNone32});
+    std::ranges::sort(extents, {}, [](const Extent& e) { return std::tuple(e.first, ~e.last, ~e.scope); });
+    auto innermost = [&](uint32_t tok, uint32_t k) {
+      while (k != kNone32 && extents[k].last < tok) k = extents[k].around;
+      return k;
+    };
+    for (uint32_t k = 1; k < extents.size(); ++k) extents[k].around = innermost(extents[k].last, k - 1);
+    for (uint32_t i = 1; i < ast.size(); ++i) {
+      if (kind(i) != NodeKind::AttrSpec || ast.lhs(NodeId(i)) == 0) continue;
+      const uint32_t tok = ast.mainToken(NodeId(i));
+      const uint32_t k = innermost(tok, static_cast<uint32_t>(std::ranges::upper_bound(extents, tok, {}, &Extent::first) - extents.begin()) - 1);
+      Value v;
+      if (k != kNone32 && !constValue(extents[k].scope, ast.lhs(NodeId(i)), v, true))
+        err(DiagId::DigNotAllowed, ast.lhs(NodeId(i))).arg("this attribute value").arg("here: an attribute value is a constant expression (IEEE 1364-2005 3.8)");
     }
-    if (inner == kNone32) continue;
-    Value v;
-    if (!constValue(inner, ast.lhs(NodeId(i)), v, true))
-      err(DiagId::DigNotAllowed, ast.lhs(NodeId(i))).arg("this attribute value").arg("here: an attribute value is a constant expression (IEEE 1364-2005 3.8)");
   }
   if (diags.hasErrors()) return false;
   built = true;

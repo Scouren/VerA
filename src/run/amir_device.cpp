@@ -180,7 +180,8 @@ bool AmirDevice::bind(std::span<const ParamSetting> settings, std::string& repor
   for (size_t i = 0; i < n; ++i)
     if (hir_.params[i].value.type == Type::String) machine_.paramText[i] = str(hir_.params[i].value.s);
   machine_.paramGiven = given;
-  if (!amir_.setup.empty()) {
+  check(n == 0 || !amir_.setup.empty(), "AmirDevice: the module was lowered without its parameter set-up");
+  if (n != 0) {
     if (!setup_) setup_ = std::make_unique<AmirMachine>(amir_.setup[0], c_.strings);
     AmirMachine& sm = *setup_;
     sm.params = machine_.params;

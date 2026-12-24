@@ -523,7 +523,7 @@ uint32_t Parser::parsePathDecl() {
   expect(TK::Assign);
   // path_delay_value: 1, 2, 3, 6 or 12 expressions, with or without parentheses around the list.
   size_t dm = mark();
-  bool parens = at(TK::LParen) && (k_[std::min(matching(pos_) + 1, n_ - 1)] == TK::Semi);
+  bool parens = at(TK::LParen) && k_[behind(pos_)] == TK::Semi;
   uint32_t dopen = pos_;
   if (parens) advance();
   do push(parseMinTypMax());

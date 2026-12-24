@@ -41,7 +41,9 @@ class Parser {
  private:
   void runItems(uint32_t begin, uint32_t end);
   // ---- token cursor -------------------------------------------------------------------
-  TK peek(uint32_t ahead = 0) const { return pos_ + ahead < n_ ? k_[pos_ + ahead] : TK::Eof; }
+  // The last token is an Eof (checked by parse()), and no function below moves the cursor past one.
+  TK peek() const { return k_[pos_]; }
+  TK peek(uint32_t ahead) const { return pos_ + ahead < n_ ? k_[pos_ + ahead] : TK::Eof; }
   bool at(TK k) const { return k_[pos_] == k; }
   uint32_t advance() {
     uint32_t t = pos_;
@@ -50,7 +52,7 @@ class Parser {
   }
   bool eat(TK k) {
     if (!at(k)) return false;
-    advance();
+    if (k != TK::Eof) ++pos_;
     return true;
   }
   void skipUntil(const TokenSet& stop) {
@@ -61,12 +63,13 @@ class Parser {
   void syncStatement();
   // After a syntax error inside `for ( ... )`: resume behind the `)` that closes the header.
   void skipForHeader();
-  // Index of the token that closes the bracket opened at `open` ((), [], {} or (* *)), or n_ - 1.
-  uint32_t matching(uint32_t open) const;
+  // Index of the token after the bracket ((), [], {} or (* *)) opened at `open` and closed before
+  // the next `;`; else that of the final Eof.
+  uint32_t behind(uint32_t open) const;
   // The first token after the attribute instances at the cursor, if there are any.
   TK peekPastAttributes() const {
     uint32_t i = pos_;
-    while (k_[i] == TK::AttrOpen && i + 1 < n_) i = std::min(matching(i) + 1, n_ - 1);
+    while (k_[i] == TK::AttrOpen) i = behind(i);
     return k_[i];
   }
 
@@ -108,7 +111,8 @@ class Parser {
   void expected(const char* what) { error(DiagId::ParseExpectedToken, pos_).arg(what).arg(describe(pos_)); }
   // Consumes `k` or reports. A missing `;` is reported just after the previous token
   // (where it belongs), with a fix-it; `opener` adds a "to match this" label.
-  bool expect(TK k, uint32_t opener = kNone32);
+  bool expect(TK k, uint32_t opener = kNone32) { return eat(k) || missing(k, opener); }
+  bool missing(TK k, uint32_t opener);   // the report; false
   // `;` at the end of a declaration or statement. If it is missing and the next token
   // starts a new line, the `;` was simply forgotten: carry on from that token so the next
   // line is still checked. Otherwise skip the rest of the broken statement.

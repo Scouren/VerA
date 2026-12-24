@@ -350,6 +350,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   const Options& o = c.options;
   auto wants = [&](Stage s) { return static_cast<int>(s) <= static_cast<int>(o.stopAfter); };
   auto dumping = [&](std::string_view what) { return o.dump == what; };
+  const bool machineCode = wants(Stage::Emit) && (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping("kernel") || dumping("llvm") || dumping("llvm-opt"));
   if (o.inputs.empty()) return;
   const std::string& path = o.inputs[0];
   c.language = languageFor(o, path);
@@ -492,7 +493,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   };
   {
     StageTimer t(c, Stage::Lower);
-    forEachModule([&](size_t i) { lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]); });
+    forEachModule([&](size_t i) { lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i], o.run || machineCode); });
     if (o.emit == EmitKind::Osdi && !o.codegen.testbenchDevice)   // in order: the names are interned; a testbench knows the source's unknowns only
       for (size_t i = 0; i < n; ++i) {
         AmirModule& m = c.amir.modules[i];
@@ -535,7 +536,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   }
 
   // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
-  if (o.emit != EmitKind::None || !o.codegen.gpu.empty() || dumping("kernel") || dumping("llvm") || dumping("llvm-opt")) emitMachineCode(c, threads, queue);
+  if (machineCode) emitMachineCode(c, threads, queue);
 }
 
 void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err) {

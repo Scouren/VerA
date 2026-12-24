@@ -103,6 +103,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Compilation c(o);
   runPipeline(c, nullptr);
 
+  if (c.lastStage >= static_cast<int>(Stage::Preprocess)) check(c.tokens.size() != 0 && c.tokens.kind(c.tokens.size() - 1) == TokenKind::Eof, "fuzz: the token stream does not end with Eof");
   if (c.lastStage >= static_cast<int>(Stage::Parse)) check(verifyAst(c.ast, c.tokens.size()).has_value(), "fuzz: the parser produced an invalid tree");
   for (const Diagnostic& d : c.diags.all()) check(d.id != DiagId::IrVerifyFailed && d.id != DiagId::BackendFailed, "fuzz: IR verification or code generation failed");
   {   // the SIMD kernels must not change what the lexer produces

@@ -5,18 +5,22 @@
     tools/digital_rtl.py crypto[:N]:CYCLES      tests/bench/rtl/crypto_soc.v: AES-128 and SHA-256 behind a DMA engine
     tools/digital_rtl.py mix:SEED:BLOCKS:CYCLES BLOCKS different blocks, generated: random logic, state
                                                 machines, memories, wide buses, several clocks
+    tools/digital_rtl.py KIND[:SIZE...]:CYCLES  the designs of tools/digital_untuned.py (ooo, noc, xbar, fir, tri, latch, ...)
 
 Each has `module bench(clk, rst, sel, q)` and a bench `module top` that prints a checksum after CYCLES
-cycles, as the designs of `vamsc-bench --source` (which tools/digital_race.py compares with Verilator) do. A
-prefix says how the bench uses the design:
+cycles, as the designs of `vamsc-bench --source` (which tools/digital_race.py compares with Verilator) do; with
+CYCLES = n the program takes their number as `+n=1000`. A prefix says how the bench uses the design:
 
     obs-   reads the output every cycle
     drv-   ... and writes an input every cycle
     rnd-   ... with $random(seed)
     dsp-   ... reads it, and prints the sum every 1000 cycles
+    log-   ... prints it in every cycle
+    vcd-   ... with a value change dump of everything
     gate-  ... writes an input, and gates the clock with a bit of it
     tb-    ... with processes of its own for the clock, the input, and the sum
 """
+import importlib.util
 import os
 import random
 import re
@@ -30,13 +34,13 @@ module top;
   reg [31:0] sel;
   wire [31:0] q;
   reg [31:0] sum;
-  integer k, seed;
+  integer k, seed%(count)s;
   %(wires)s
   bench dut(.clk(%(clock)s), .rst(rst), .sel(sel), .q(q));
   initial begin
     clk = 0; rst = 1; sel = 0; sum = 0; seed = 1; %(first)s
     repeat (4) begin #5 clk = 1; #5 clk = 0; end
-    rst = 0;
+    %(settle)srst = 0;%(settled)s
     %(loop)s
     for (k = 0; k < %(words)d; k = k + 1) begin
       sel = k; #1;
@@ -76,18 +80,24 @@ STYLES = {   # the loop of the bench
     "drv": "repeat (%d) begin " + NEXT + " " + CLOCK + " " + SUM + " end",
     "rnd": "repeat (%d) begin sel = $random(seed) & ~32'd2; " + CLOCK + " " + SUM + " end",
     "dsp": "for (k = 0; k < %d; k = k + 1) begin " + CLOCK + " " + SUM + ' if (k %% 1000 == 999) $display("sum %%h", sum); end',
+    "log": "for (k = 0; k < %d; k = k + 1) begin " + CLOCK + " " + SUM + ' $display("%%d %%h %%b", k, sum, q[7:0]); end',
+    "vcd": "repeat (%d) begin " + CLOCK + " " + SUM + " end",
     "gate": "repeat (%d) begin " + NEXT + " en = sel[3] | sel[7]; " + CLOCK + " " + SUM + " end",
 }
 STYLES["tb"] = None
 
 
-def bench(style, cycles, words):
-    """The text of module top."""
+def bench(style, cycles, words, settle=False):
+    """The text of module top. `cycles` "n": from the command line; `settle`: rst moves between the edges of clk."""
     if style == "tb":
         return TB % {"cycles": cycles}
     gate = style == "gate"
-    return TOP % {"wires": "reg en; wire gclk = clk & en;" if gate else "", "clock": "gclk" if gate else "clk", "first": "en = 1;" if gate else "",
-                  "loop": STYLES[style] % cycles, "words": words}
+    first = "en = 1;" if gate else '$dumpfile("dump.vcd"); $dumpvars(0, top);' if style == "vcd" else ""
+    if cycles == "n":
+        first += ' if (!$value$plusargs("n=%d", n)) n = 1000;'
+    return TOP % {"count": ", n" if cycles == "n" else "", "settle": "#1 " if settle else "", "settled": " #1;" if settle else "",
+                  "wires": "reg en; wire gclk = clk & en;" if gate else "", "clock": "gclk" if gate else "clk", "first": first,
+                  "loop": STYLES[style].replace("%d", "%s", 1) % cycles, "words": words}
 
 
 def split_style(kind):
@@ -426,10 +436,19 @@ module bench(input clk, input rst, input [31:0] sel, output [31:0] q);
     return text + top(blocks)
 
 
+def library(name):
+    """A module beside this one (python3 -I does not look there)."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
 def source(spec):
     """The text of a design, and how many words its checksum reads."""
     part = spec.split(":")
-    kind, cycles, words = part[0], int(part[-1]), []
+    kind, cycles, words = part[0], part[-1] if part[-1] == "n" else int(part[-1]), []
     style, kind = split_style(kind)
 
     def top(n):
@@ -442,6 +461,10 @@ def source(spec):
         return crypto(int(part[1]) if len(part) == 3 else 1, top), words[0]
     if kind == "mix" and len(part) == 4:
         return mix(int(part[1]), int(part[2]), top), words[0]
+    u = library("digital_untuned")
+    if kind in u.KINDS:
+        text, n = u.source([kind] + part[1:-1], sys.modules[__name__])
+        return text + bench(style, cycles, n, True), n
     raise SystemExit(__doc__)
 
 

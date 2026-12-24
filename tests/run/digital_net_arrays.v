@@ -1,3 +1,4 @@
+//@ args: --run
 // Net arrays of which some elements are constants, some go through a function that others write or that reads nothing, and
 // some are never driven: read in a kernel, by $display between edges, and by an index (found by the fuzzer, functions 3112, 4022, 4037).
 module cells(input clk, input rst, input [31:0] x, input [1:0] i, input e, output [31:0] q, output [7:0] now);

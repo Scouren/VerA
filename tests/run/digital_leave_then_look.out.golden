@@ -5,3 +5,5 @@
 922 f1e54b8e 0000ae27 0000587e
 1102 16651d02 0000b83d 0000615b
 1103 bf305597 0000b89b 000061fc
+--- diagnostics ---
+$finish in top at time 1103 (time unit 1s)

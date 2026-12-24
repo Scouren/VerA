@@ -7,3 +7,5 @@
 3871 beb4fa2b 393a6a17 9ad3 0001 98 11 00000000
 4421 f54aef2e f804f3fb 569c 0001 100 11 00000000
 0001 12
+--- diagnostics ---
+$finish in top at time 4428 (time unit 1s)

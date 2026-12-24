@@ -6,3 +6,5 @@ zzzz00001zz0x011: 77 xX 01 04 10
 4400 e088cda2 66 37 03 00 40
 5500 d586f607 77 ce 02 00 ff
 6600 5defe6f1 77 ae 03 00 20
+--- diagnostics ---
+$finish in top at time 6600 (time unit 1s)

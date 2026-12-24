@@ -1,3 +1,4 @@
+//@ args: --run
 // A clocked process that never does anything, and one whose own clock wakes it and prints, beside others.
 module cell_t(input c1, c2, output reg [3:0] q, output reg [2:0] n);
   reg [2:0] r; reg half;

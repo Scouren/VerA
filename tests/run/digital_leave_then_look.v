@@ -1,3 +1,4 @@
+//@ args: --run
 // A thread writes a register that one kernel holds, in the step of a clock edge for another, and goes on without an event:
 // what it reads after the delay has settled. (Found by the fuzzer: designs 5087.)
 module cell_t(input clk, input rst, input [15:0] seed, output [31:0] q);

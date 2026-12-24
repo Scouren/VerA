@@ -1,3 +1,4 @@
+//@ args: --run
 // A process prints an element, at a variable index, of an array that shared logic makes and nobody else reads (habits 5119, 5274),
 // and one of an array of which the processes use some elements alone (7276).
 module cell_t(input clk, input rst, input [15:0] s, output reg [31:0] q);

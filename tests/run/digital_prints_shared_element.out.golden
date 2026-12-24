@@ -58,3 +58,5 @@
 1156 top.u[3].c dc 3a33
 1206 top.u[3].c some xx
 12a2caa8 71ad591e cc8a58ca 3e072808 f656a598
+--- diagnostics ---
+$finish in top at time 1231 (time unit 1s)

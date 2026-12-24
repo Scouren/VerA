@@ -61,6 +61,7 @@ struct Ast {
   bool mayHave(NodeKind k) const { return !kindsKnown_ || kinds_[idx(k)] != 0; }
   void noteKinds() {
     kinds_.fill(0);
+#pragma GCC unroll 8
     for (NodeKind k : nodes.column<Kind>()) kinds_[idx(k)] = 1;
     kindsKnown_ = true;
   }

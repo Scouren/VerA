@@ -62,6 +62,14 @@ struct Design {
     const Plan::Unit& un = p.units[u];
     return un.proc && un.id < p.holds.size() && p.holds[un.id];
   }
+  // What wakes a unit of the logic.
+  template <class Fn>
+  void eachInput(uint32_t u, Fn&& fn) const {
+    const Plan::Unit& un = p.units[u];
+    if (!un.proc) return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
+    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+      for (uint32_t o : ds) fn(k.rep(o));
+  }
   // What a unit of the logic drives, piece by piece.
   std::vector<Driver> drivenBy(uint32_t u) {
     const Plan::Unit& un = p.units[u];
@@ -526,6 +534,7 @@ struct Field {   // a vd_field, by what the first lane's Shape calls it
 struct FlowKernel {
   std::vector<Field> fields;
   std::set<uint32_t> reads;                      // the uniforms it uses
+  std::set<uint32_t> kept;                       // the units that may keep their value (Plan::holds) and that it evaluates
   uint32_t bytes = 0;                            // of its state
   LLVMValueRef run = nullptr, single = nullptr;  // never stop early; single: without what the design's own clocks wake
   LLVMValueRef window = nullptr, edges = nullptr;   // vd_component's
@@ -537,5 +546,6 @@ struct FlowKernel {
   std::vector<LLVMValueRef> made;                // every function, in the order to delete them backwards
 };
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name);   // throws Refuse
+void deleteFunction(LLVMValueRef f);   // one that is not to be used after all
 
 }  // namespace vams::be::cyc

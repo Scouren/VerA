@@ -191,6 +191,8 @@ struct Flow : FlowBody {
     for (uint32_t u : inputsFirst) all += unitCost(u);
     bool holds = false;
     for (uint32_t u : inputsFirst) holds = holds || d.holds(u);
+    findViewed();
+    holds = holds || !viewed.empty();
     split = std::popcount(c.groups) > 1 || all > kWhole || test == '4' || holds;
     if (!split) {
       parts.resize(1);
@@ -245,6 +247,16 @@ struct Flow : FlowBody {
     }
     findShared();
   }
+  // Units that may keep their value and that a view reads: somebody has to evaluate them in every cycle.
+  std::vector<uint32_t> viewed;
+  void findViewed() {
+    forgetNeeds();
+    for (uint32_t i : c.outs)
+      for (uint32_t u : d.drivers[c.refs[i].obj])
+        if (c.drives(u, c.refs[i].obj, c.refs[i].elem, 0, k.objects[c.refs[i].obj].width)) needHere(u);
+    for (uint32_t u : inputsFirst)
+      if (d.holds(u)) viewed.push_back(u);
+  }
   // Logic that several parts read: evaluated once, if it is worth a place in the state.
   void findShared() {
     std::map<uint32_t, uint32_t> user;   // unit -> the part that reads it, or kNone32: several
@@ -256,6 +268,7 @@ struct Flow : FlowBody {
         if (!isNew && it->second != i) it->second = kNone32;
       }
     }
+    for (uint32_t u : viewed) user.try_emplace(u, kNone32);
     std::map<uint32_t, uint32_t> weight;   // of what is evaluated in place
     std::vector<uint32_t> chosen;
     for (auto& [u, who] : user) {   // in the order of evaluation
@@ -329,14 +342,9 @@ struct Flow : FlowBody {
         if (d.cls[o] == Class::Net && seen.insert(v).second) todo.push_back(v);
     };
     while (!todo.empty()) {
-      const Plan::Unit& un = k.plan.units[todo.back()];
+      const uint32_t v = todo.back();
       todo.pop_back();
-      if (un.proc) {
-        for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
-          for (uint32_t o : ds) read(k.rep(o));
-      } else {
-        eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { read(k.rep(o)); }, [](const Expr&) {});
-      }
+      d.eachInput(v, read);
     }
     return true;
   }
@@ -476,7 +484,7 @@ struct Flow : FlowBody {
     room(2 * uint64_t(wirePlanes));
     for (auto& [u, at1] : wires) {
       if (!d.holds(u)) continue;
-      kept[u] = at1;
+      kept[u] = at1, out.kept.insert(u);
       const std::vector<Driver> all = d.drivenBy(u);
       for (size_t i = 0; i < all.size(); ++i) {
         const uint32_t ref = c.refN.at(Ref{all[i].obj, 0});
@@ -1525,13 +1533,18 @@ struct Flow : FlowBody {
 
 }  // namespace
 
+void deleteFunction(LLVMValueRef f) {
+  LLVMReplaceAllUsesWith(f, LLVMConstNull(LLVMTypeOf(f)));   // (a table of functions may name it: nobody uses that one either)
+  LLVMDeleteFunction(f);
+}
+
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name) {
   Flow f(x, d, c, uniforms);
   try {
     return f.make(name);
   } catch (const Refuse&) {
-    if (f.fn) LLVMDeleteFunction(f.fn);
-    for (size_t i = f.out.made.size(); i-- > 0;) LLVMDeleteFunction(f.out.made[i]);
+    if (f.fn) deleteFunction(f.fn);
+    for (size_t i = f.out.made.size(); i-- > 0;) deleteFunction(f.out.made[i]);
     throw;
   }
 }

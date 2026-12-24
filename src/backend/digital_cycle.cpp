@@ -1912,6 +1912,33 @@ struct Emitter {
 // The nets that somebody other than the kernels reads (Kernel::touch), as far as one lane has all
 // they come from: Shape::outs. Of the others, what their logic reads. The lanes of a kind get
 // the same ones, or none.
+// Logic that may keep its value is no function of the state: with registers that may be unknown (a flow's)
+// one of the flows has to evaluate it in every cycle, if a thread can come to read it.
+bool keptNowhere(Design& d, const std::vector<std::unique_ptr<FlowKernel>>& flows) {
+  const Kernel& k = d.k;
+  std::set<uint32_t> kept, seen;
+  bool some = false;
+  for (const auto& f : flows) {
+    some = some || f;
+    if (f) kept.insert(f->kept.begin(), f->kept.end());
+  }
+  std::vector<uint32_t> todo;
+  auto read = [&](uint32_t o) {
+    if (seen.insert(k.rep(o)).second) todo.push_back(k.rep(o));
+  };
+  for (uint32_t o = 0; some && o < k.objects.size(); ++o)
+    if (k.plan.threadReads[o]) read(o);
+  while (!todo.empty()) {
+    const uint32_t o = todo.back();
+    todo.pop_back();
+    for (uint32_t u : d.drivers[o]) {
+      if (d.holds(u) && !kept.count(u)) return true;
+      d.eachInput(u, read);
+    }
+  }
+  return false;
+}
+
 void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   const Kernel& k = d.k;
   std::map<uint32_t, Shape*> holder;   // variable -> its lane
@@ -2139,7 +2166,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
   auto forgetFlows = [&] {
     for (auto& f : flows) {
       if (!f) continue;
-      for (size_t i = f->made.size(); i-- > 0;) LLVMDeleteFunction(f->made[i]);
+      for (size_t i = f->made.size(); i-- > 0;) deleteFunction(f->made[i]);
     }
     flows.clear();
   };
@@ -2263,6 +2290,7 @@ CycleTables emitCycles(Unit& x, const dig::Kernel& k) {
       }
     }
   }
+  if (none.empty() && keptNowhere(*design, flows)) none = "a value that logic keeps, and only others read";
   if (x.opt.verify && none.empty()) {
     std::vector<const std::vector<Shape*>*> all;
     for (const std::vector<Shape*>& lanes : kinds) all.push_back(&lanes);

@@ -3,7 +3,7 @@
 module dut(input clk, input rst, input [7:0] d, output [7:0] q);
   reg [7:0] r, c0; reg [2:0] at;
   always @* begin c0 = 8'd1; c0[at +: 3] = r[2:0] | d; end
-  always @(negedge clk) if (rst) begin r <= 1; at <= 3; end else begin r <= r + 9; at <= at + 1; end
+  always @(negedge clk) if (rst) begin r <= 1; at <= 3; end else begin r <= r + 9 + c0; at <= at + 1; end
   assign q = c0 ^ r;
 endmodule
 module top; reg clk, rst; reg [7:0] d; wire [7:0] q; integer i; dut u(clk, rst, d, q);

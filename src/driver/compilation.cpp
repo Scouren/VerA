@@ -474,6 +474,9 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   if (c.shapedByParams)
     for (HModule& m : c.hir.modules)
       for (HParam& p : m.params) p.compileTime = true;
+  if (!c.shapeNames.empty())
+    for (HModule& m : c.hir.modules)
+      for (HParam& p : m.params) p.shape = c.shapeNames.contains(std::string(c.strings.str(p.name)));
   size_t n = c.hir.modules.size();
   if (c.language == Language::Verilog) {   // no analog IR: `--run`, programs and libraries come from the digital simulator's elaboration
     if (!wants(Stage::Emit)) return;

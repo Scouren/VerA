@@ -940,8 +940,10 @@ struct Lowering {
         if (uses[u].branch == br) return uses[u];
       Use added{h.a(x), h.b(x), br};
       if (br != kNone32) {
-        added.pos = h.branches[br].pos.v;
-        added.neg = h.branches[br].neg.v;
+        // A declared ground net is the reference node (LRM 3.6.4), as in the accesses (sema).
+        auto node = [&](NetId n) { return n.valid() && h.nets[n.v].ground ? kNone32 : n.v; };
+        added.pos = node(h.branches[br].pos);
+        added.neg = node(h.branches[br].neg);
         p = pairOf(added.pos, added.neg);
       }
       added.next = pairs[p].firstUse;

@@ -88,6 +88,9 @@ void vams_pool_run(unsigned threads, uint64_t chunks, double work_ns, vams_pool_
     ++pool.helpers;
   }
   const uint64_t round = atomic_load(&pool.round) + 1;
+  /* No chunk to give out while the job changes: a helper late from the last round would take one of the new job's
+   * with the old round's number, and it would run twice. */
+  atomic_store(&pool.next, (round << CHUNK_BITS) | ((1u << CHUNK_BITS) - 1));
   atomic_store(&pool.fn, fn);
   atomic_store(&pool.job, job);
   atomic_store(&pool.chunks, chunks);

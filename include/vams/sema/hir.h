@@ -124,6 +124,7 @@ struct HParam {
   // parameter; else a model parameter).
   Symbol desc, units;
   bool instance = false;
+  bool shape = false;         // the structure of the design depends on it, read by the code or not (Compilation::shapeNames)
   bool compileTime = false;   // its value shaped the module (an array bound, a loop count, a generate construct): a card cannot change it
   bool isArray() const { return !dims.empty(); }
   bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }

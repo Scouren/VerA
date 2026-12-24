@@ -40,11 +40,6 @@ namespace {
 
 std::string text(const char* p, uint32_t n) { return p ? std::string(p, n) : std::string(); }
 
-// A parameter the compiled code does not read (VAMS_PARAM_SHAPE): the libraries refuse a
-// card that changes it; the program's own model ignores the value. The host gives it as
-// its default (given, for $param_given; the value is not read).
-bool unread(const vams_model* m, uint32_t i) { return m->param_info && (m->param_info[i].flags & VAMS_PARAM_SHAPE); }
-
 // Bytes a library asks the host for: zero-filled, 16-byte aligned.
 struct Blob {
   void* p = nullptr;
@@ -291,7 +286,7 @@ class ContractDevice final : public LibraryDevice {
     for (uint32_t i = 0; i < m_->num_params; ++i) {
       if (!card.given[i]) continue;
       if (params_[i].type == DeviceParam::String) C_->card_set_text(next->blob.p, i, next->texts[i].c_str());
-      else C_->card_set(next->blob.p, i, unread(m_, i) ? m_->param_defaults[i] : card.values[i]);
+      else C_->card_set(next->blob.p, i, card.values[i]);
     }
     char buf[8192] = "";
     if (C_->card_prepare(next->blob.p, buf, sizeof buf) != VAMS_CARD_OK) {
@@ -563,8 +558,8 @@ class OsdiDevice final : public LibraryDevice {
       if (!slot) continue;
       uint32_t type = d_->param_opvar[n_ + 1 + i].flags & PARA_TY_MASK;
       if (type == PARA_TY_STR) *static_cast<char**>(slot) = texts_[i].data();
-      else if (type == PARA_TY_INT) *static_cast<int32_t*>(slot) = static_cast<int32_t>(unread(pm_, i) ? pm_->param_defaults[i] : card.values[i]);
-      else *static_cast<double*>(slot) = unread(pm_, i) ? pm_->param_defaults[i] : card.values[i];
+      else if (type == PARA_TY_INT) *static_cast<int32_t*>(slot) = static_cast<int32_t>(card.values[i]);
+      else *static_cast<double*>(slot) = card.values[i];
     }
     if (void* mf = d_->access(inst_.p, model_.p, n_, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) *static_cast<double*>(mf) = card.mfactor;
     mf_ = card.mfactor;

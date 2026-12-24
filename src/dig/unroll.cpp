@@ -174,6 +174,7 @@ struct Unroller {
       if (n == kNone32 || n < begin || back[pc]) continue;
       const Instr& in = c.ins[pc];
       if (in.op == SOp::Jump || in.op == SOp::JumpIfNot) out.ins[n].a = at[in.a - from];
+      if (in.op == SOp::ScopeEnter && in.b >= from && in.b <= to) out.ins[n].b = at[in.b - from];
     }
     for (auto& [n, pc] : cases) {
       const Instr& in = c.ins[pc];

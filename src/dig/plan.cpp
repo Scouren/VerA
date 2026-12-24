@@ -600,7 +600,7 @@ struct Planner {
       if (routines && !w.inlineCalls(c, some)) c = k.codes[at], some = false;
       bool jumps = false;
       for (uint32_t pc = 1; pc < c.ins.size(); ++pc) jumps = jumps || c.ins[pc].op == SOp::WaitEvent || c.ins[pc].op == SOp::Delay || c.ins[pc].op == SOp::WaitCond;
-      if (jumps) continue;   // a thread, whatever is written out
+      if (jumps || !runsThrough(c)) continue;   // a thread, whatever is written out (and a `disable` or `fork` keeps its targets)
       if (Rewriter::loops(c))
         if (Code e = c; w.expand(e)) c = std::move(e), some = true;
       if (some) k.codes[at] = std::move(c);

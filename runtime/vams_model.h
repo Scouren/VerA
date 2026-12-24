@@ -214,7 +214,8 @@ typedef struct vams_env {
                                           * (vams_ctx_begin) only when it does something with it, and clears what an earlier evaluation
                                           * left. 0 after an evaluation: nothing to look at in ctx. A host that gives an env a context
                                           * other evaluations have used sets it to 1 */
-  uint32_t reserved;
+  uint32_t untold;                       /* out: the evaluation reached a $strobe or $display whose text an observer makes (OSDI libraries:
+                                          * vams_osdi_module.observe); 0 before it. Beside ctx_used: both are asked in one read */
 } vams_env;
 #define VAMS_SIMPARAM_ABSENT 0x7ff8000056414d53ull /* a NaN no arithmetic makes */
 

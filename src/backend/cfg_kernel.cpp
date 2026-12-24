@@ -1704,7 +1704,8 @@ class CfgFn {
       // ($limit has its state from the caller: vams_env.lim_prev, lim_next)
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && (point() || static_cast<Builtin>(in.a) != Builtin::Limit) && !std::ranges::contains(opSites_, in.c))
         opSites_.push_back(in.c);
-      usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
+      tells_ = tells_ || (in.flags & ir::kToldLater) != 0;
+      usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks && !(in.flags & ir::kToldLater)) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
       if (domainForm && !noise_ && domainChecked(in)) domainChecks_ = usesCtx_ = true;
     }
@@ -1893,11 +1894,12 @@ class CfgFn {
       }
       // The context is begun by the first thing that uses it (useCtx): most evaluations have none.
       // What an earlier one left in it is cleared here.
-      if (usesCtx_ && part != Part::Observer)
+      if ((usesCtx_ || tells_) && part != Part::Observer)
         whenCtxUsed([&] {
           runtime("vams_ctx_begin", x.voidTy, {ctx, step});
           LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, ctx_used))), 4);
         });
+      if (tells_) LLVMSetAlignment(LLVMBuildStore(b, x.ci32(0), bytes(env, offsetof(vams_env, untold))), 4);
     }
     if (device_) {   // what the context forgets at vams_ctx_begin; that a $limit moved stays (vams_env.limited)
       store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(VAMS_STATUS_LIMITED), ""), effects_);
@@ -3310,9 +3312,9 @@ class CfgFn {
         return;
       }
       case AOp::Bitcast: val_[i] = value(i, in.a); return;   // Real <-> Long: the same 64 bits
+      case AOp::Same: return same(i, in);
       case AOp::Count_:
       case AOp::None_: return;
-      case AOp::Same: return same(i, in);
     }
   }
 
@@ -3734,6 +3736,10 @@ class CfgFn {
   // $monitor's end-of-body check names its site in what's bits 16..31; a task of an analog
   // initial block goes through vams_sys_initial_task.
   void sysTask(const ir::Inst& in) {
+    if (in.flags & ir::kToldLater) {   // the observer of the accepted point says it (vams_osdi.c, say)
+      LLVMSetAlignment(LLVMBuildStore(b, x.ci32(1), bytes(env, offsetof(vams_env, untold))), 4);
+      return;
+    }
     std::vector<uint32_t> cells = cellsOf(in);
     if (device_) return deviceTask(static_cast<SysTask>(in.a), cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
@@ -4035,12 +4041,6 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(b, go);
   }
 
-  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
-    if (body.insts[in.a].type == Type::String) {   // by their characters (std::string_view::compare)
-      LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
-      LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
-                                   {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sa, 1, ""), LLVMBuildExtractValue(b, sb, 0, ""), LLVMBuildExtractValue(b, sb, 1, "")});
-      LLVMIntPredicate q = p == LLVMRealOLT ? LLVMIntSLT : p == LLVMRealOLE ? LLVMIntSLE : p == LLVMRealOGT ? LLVMIntSGT : LLVMIntSGE;
   // 1 where the operands are the same bits, derivatives included.
   void same(uint32_t i, const ir::Inst& in) {
     LLVMValueRef all = LLVMBuildICmp(b, LLVMIntEQ, longOf(value(i, in.a)), longOf(value(i, in.b)), "");
@@ -4059,6 +4059,12 @@ class CfgFn {
     }
     val_[i] = flagNumber(i, all);
   }
+  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
+    if (body.insts[in.a].type == Type::String) {   // by their characters (std::string_view::compare)
+      LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
+      LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
+                                   {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sa, 1, ""), LLVMBuildExtractValue(b, sb, 0, ""), LLVMBuildExtractValue(b, sb, 1, "")});
+      LLVMIntPredicate q = p == LLVMRealOLT ? LLVMIntSLT : p == LLVMRealOLE ? LLVMIntSLE : p == LLVMRealOGT ? LLVMIntSGT : LLVMIntSGE;
       val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
       return;
     }
@@ -4674,7 +4680,8 @@ class CfgFn {
       }
     if (const uint32_t cells = part == Part::Lean ? carriedCells() : noise_ && carried != kNone32 ? 0 : M; cells != 0) copy(next, 0, memory, 0, cells);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
-    if (usesCtx_ && part != Part::Observer) whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
+    if (usesCtx_ && (part != Part::Observer || std::ranges::any_of(body.insts, [](const ir::Inst& in) { return static_cast<AOp>(in.op) == AOp::SysTask; })))
+      whenCtxUsed([&] { runtime("vams_ctx_end", x.voidTy, {ctx}); });
     if (D.settles()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
       // relative, the derivatives exactly, as the interpreter decides it.
@@ -4929,6 +4936,7 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tanSlot_;
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
+  bool tells_ = false;   // display tasks that only leave a note (ir::kToldLater)
   bool lanes_ = false, device_ = false, dense_ = false, usesBound_ = false;
   LLVMValueRef envStride_ = nullptr;                          // of the arrays that stand for vams_env
   std::unordered_map<size_t, LLVMValueRef> groupField_;       // dense: the parameter for a field of vams_lane_env
@@ -5753,7 +5761,11 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     for (uint32_t i = 0; i < noisy.size(); ++i)
       if (const ir::Inst& in = m.body.insts[i]; isContribution(static_cast<AOp>(in.op)))
         noisy[i] = std::ranges::any_of(deps.dep[in.c], [&](uint32_t u) { return deps.isAux(u) && deps.auxCol(u).kind == CfgDeps::Aux::Noise; });
-    if (auto s = splitObservers(m, setupTime, noisy, storedFirst(m))) split = std::make_unique<ObserverSplit>(std::move(*s));
+    const char* tellsOff = std::getenv("VAMSC_TOLD_LATER");   // measurement switch: 0: every iterate makes its text
+    const std::vector<uint8_t> none(m.body.insts.size(), 0), first = storedFirst(m), later = x.opt.skipSysTasks || (tellsOff && tellsOff[0] == '0') ? none : tasksToldLater(m);
+    auto s = splitObservers(m, setupTime, noisy, first, later);
+    if (!s && std::ranges::contains(later, 1)) s = splitObservers(m, setupTime, noisy, first, none);   // a text needs what an evaluation does once only
+    if (s) split = std::make_unique<ObserverSplit>(std::move(*s));
     if (!split && !plan.settled.empty()) plan = planFor({});
   }
   plan.likely.assign(m.body.insts.size(), 0);
@@ -5801,6 +5813,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (plan.env) out.setupEnv = compute.fn;
   }
   const AmirModule& body = split ? split->lean : m;
+  out.table.tells = split && split->tells;
+  out.table.quiet = out.table.tells && !cfgEnvUse(body, x.opt.skipSysTasks).ctx;
   std::unique_ptr<CfgDeps> leanDeps;
   if (split) leanDeps = std::make_unique<CfgDeps>(deps, *split, body, false);
   const CfgDeps& bodyDeps = split ? *leanDeps : deps;
@@ -5900,7 +5914,7 @@ CfgEnvUse cfgEnvUse(const AmirModule& m, bool skipSysTasks) {
   CfgEnvUse use;
   for (const ir::Inst& in : m.body.insts) {
     const AOp op = static_cast<AOp>(in.op);
-    if (op == AOp::SysTask && !skipSysTasks) use.ctx = true;
+    if (op == AOp::SysTask && !skipSysTasks && !(in.flags & ir::kToldLater)) use.ctx = true;
     if (op != AOp::CallOp && op != AOp::CallN) continue;
     const Builtin b = static_cast<Builtin>(in.a);
     if (b == Builtin::Ddx || b == Builtin::Limit) continue;

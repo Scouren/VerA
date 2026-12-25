@@ -299,6 +299,8 @@ struct Elaborator {
   bool strictTop = false;        // no top-level module is an error (a simulation needs one), not a warning
   bool hideUnnamedGen = false;   // resolvePath does not enter an unnamed generate block from outside (12.4.2); a client that reports this itself leaves it off
   std::unordered_set<uint32_t> pendingTops;                 // the names of the top-level modules (12.2.1 defparam paths)                           // instantiateModule of an element of an array of instances                           // elabGenerate of an `else if` / directly nested case
+  std::unordered_map<uint32_t, std::vector<uint32_t>> genblkNames;                  // module or block node -> the names it declares that look like `genblk<n>`
+  const std::vector<uint32_t>& declaredGenblks(uint32_t defNode);
   std::unordered_map<uint32_t, uint32_t> genblkCounter;                            // scope -> generate constructs seen (12.4.3 numbering)
   std::unordered_map<uint64_t, uint32_t> blockScopes;                              // (parent scope, node) -> scope
 

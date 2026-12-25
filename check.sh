@@ -3,6 +3,8 @@
 #
 #   ./check.sh              release build, all suites
 #   ./check.sh --sanitize   the same under AddressSanitizer + UndefinedBehaviorSanitizer
+#   ./check.sh --sanitize-quick   two minutes of it (and the build): for a change to src/dig, src/run,
+#                           src/pp, src/elab, src/vpi or runtime
 #   ./check.sh --dev        a faster-to-build -O1 compiler in build-dev/ (for iterating)
 #   ./check.sh --bless      also rewrite the expectation files from the current output
 #                           (then review `git diff tests/` like any other change)
@@ -13,12 +15,17 @@ cd "$(dirname "$0")"
 dir=${VAMS_BUILD_DIR:-build}
 cmake_args="-DCMAKE_BUILD_TYPE=Release"
 bless=""
+quick=""
+sanitized=""
 for arg in "$@"; do
   case "$arg" in
     --dev) dir=${VAMS_BUILD_DIR:-build-dev}; cmake_args="-DCMAKE_BUILD_TYPE=Dev" ;;
-    --sanitize) dir=${VAMS_BUILD_DIR:-build-sanitize}; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
+    --sanitize | --sanitize-quick)
+      dir=${VAMS_BUILD_DIR:-build-sanitize}; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON"
+      sanitized="--sanitized"
+      [ "$arg" = --sanitize ] || quick=yes ;;
     --bless) bless="--bless" ;;
-    *) echo "usage: ./check.sh [--dev] [--sanitize] [--bless]"; exit 2 ;;
+    *) echo "usage: ./check.sh [--dev] [--sanitize] [--sanitize-quick] [--bless]"; exit 2 ;;
   esac
 done
 # The object cache of the compilers the checks run (docs/notes/objcache.md): in the build
@@ -26,6 +33,7 @@ done
 export VAMSC_CACHE_DIR="${VAMSC_CACHE_DIR:-$PWD/$dir/vamsc-cache}"
 # With --sanitize: undefined behaviour ends the program, so that a check fails on it.
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}"
+export ASAN_OPTIONS="${ASAN_OPTIONS:-quarantine_size_mb=32:detect_stack_use_after_return=1:strict_string_checks=1:check_initialization_order=1}"
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 echo "== build ($dir)"
@@ -41,6 +49,25 @@ if ! cmake --build "$dir" -j "${VAMS_JOBS:-$jobs}" > "$dir/check-build.log" 2>&1
   exit 1
 fi
 grep -E "warning" "$dir/check-build.log" || true
+
+if [ -n "$quick" ]; then
+  # The parts that come to the simulator's kernel, the preprocessor and the VPI, and inputs that
+  # nobody writes. The seeds change with every commit.
+  seed=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+  echo "== quick sanitizer run"
+  for part in pool_ arena_ grow_only; do VAMS_POOL_JOBS=1000000 "$dir/vamsc-unittests" "$part"; done
+  for part in preproc parser hier incremental vpi/ lexer consteval driver mixed run/digital_ run/ieee1364_ run/force run/stdin; do
+    "$dir/vamsc-test" --root . --filter "tests/$part"
+  done
+  # (a minute each under the sanitizers: ./check.sh --sanitize has them)
+  python3 tools/hostile.py --vamsc "$dir/vamsc" --sanitized --skip "macro_doubles|generate_endless"
+  for kind in exprs clocks races benches functions instances designs blocks buses habits; do
+    python3 tools/digital_fuzz.py --vamsc "$dir/vamsc" --kind "$kind" --seeds "$seed..$seed" --no-programs
+  done
+  python3 tools/mutate.py --vamsc "$dir/vamsc" --seeds "$((seed * 40))..$((seed * 40 + 39))" -j "$jobs"
+  echo "== all checks passed"
+  exit 0
+fi
 
 echo "== unit tests (unittests/)"
 "$dir/vamsc-unittests"
@@ -62,9 +89,15 @@ if command -v python3 > /dev/null 2>&1; then
   python3 -I tests/lrm/inputs/grammar_forms.py "$dir/vamsc"
 fi
 
-if command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}" > /dev/null 2>&1; then
+# (ngspice does not load a sanitized library.)
+if [ -z "$sanitized" ] && command -v python3 > /dev/null 2>&1 && command -v "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}" > /dev/null 2>&1; then
   echo "== OSDI filters and delays in ngspice against closed forms (tools/osdi_ac.py; NGSPICE=... names it)"
   python3 -I tools/osdi_ac.py --vamsc "$dir/vamsc" --ngspice "${NGSPICE:-/home/claude/ext/ngspice/bin/ngspice}"
+fi
+
+if command -v python3 > /dev/null 2>&1; then
+  echo "== sources made to break the compiler (tools/hostile.py)"
+  python3 tools/hostile.py --vamsc "$dir/vamsc" --programs $sanitized
 fi
 
 echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"

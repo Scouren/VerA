@@ -1,0 +1,26 @@
+//@ args: --run
+// Step control judges the input of a delay: a sine of 100 MHz delayed by 3.3 ns, to 1e-3 at every point; and an edge of
+// the input comes out after the delay, at a point of its own.
+//! solve
+//! print none
+//! tolerance reltol=3e-4
+//! time 0, 50n
+`include "disciplines.vams"
+module tol_absdelay();
+  electrical a, b, c, d;
+  ground g;
+  electrical g;
+  parameter real w = 6.283185307179586e8;
+  real worst, edge0, edge1;
+  analog begin
+    V(a, g) <+ sin(w * $abstime);
+    V(b, g) <+ absdelay(V(a, g), 3.3n);
+    if ($abstime > 3.3n) worst = max(worst, abs(V(b) - sin(w * ($abstime - 3.3n))));
+    @(timer(10n)) ;   // a point at the edge
+    V(c, g) <+ $abstime > 10n ? 1.0 : 0.0;
+    V(d, g) <+ absdelay(V(c, g), 7n);
+    if (V(d) < 0.001) edge0 = $abstime;
+    if (V(d) > 0.999 && edge1 == 0.0) edge1 = $abstime;
+    if ($abstime == 50n) $strobe("sine ok=%0d edge ok=%0d", worst < 1e-3, abs(edge0 - 17n) < 1e-9 * 17n && edge1 - edge0 < 0.5n);
+  end
+endmodule

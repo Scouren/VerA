@@ -1,0 +1,20 @@
+//@ args: --run
+// Step control judges a filter's output: a low-pass of 1 us with a step at its input against 1 - exp(-t), at every point.
+//! solve
+//! print none
+//! tolerance
+//! time 0, 1u, 5u
+`include "disciplines.vams"
+module tol_laplace();
+  electrical a;
+  ground g;
+  electrical g;
+  real worst;
+  integer points;
+  analog begin
+    V(a, g) <+ laplace_nd($abstime > 0 ? 1.0 : 0.0, '{1.0}, '{1.0, 1e-6});
+    worst = max(worst, abs(V(a) - (1.0 - exp(-$abstime / 1e-6))));
+    points = points + 1;
+    if ($abstime == 5u) $strobe("error ok=%0d points ok=%0d", worst < 1e-3, points < 100);
+  end
+endmodule

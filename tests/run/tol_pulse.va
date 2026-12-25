@@ -1,0 +1,35 @@
+//@ args: --run
+// Step control: a pulse of 1 us every 100 us with edges of 1 ns, on a time constant of 10 ns. The grid alone sees none of
+// them. Against the closed form, at every point.
+//! solve
+//! print none
+//! tolerance 
+//! time 0.0, 0.0001, 0.0002, 0.0003
+`include "disciplines.vams"
+module tol_pulse();
+  electrical a;
+  ground g;
+  electrical g;
+  integer on;
+  real u;
+  analog function real ramp;
+    input t;
+    real t;
+    ramp = t > 0.0 ? t - 1e-8 * (1.0 - exp(-t / 1e-8)) : 0.0;
+  endfunction
+  real worst, exact;
+  integer k, points;
+  analog begin
+    @(timer(1e-7, 1e-4)) on = 1;
+    @(timer(1.1e-6, 1e-4)) on = 0;
+    I(a, g) <+ 1e-11 * ddt(V(a, g)) + (V(a, g) - transition(on ? 1.0 : 0.0, 0, 1n, 1n)) / 1e3;
+    exact = 0.0;
+    for (k = 0; k < 3; k = k + 1) begin
+      u = $abstime - 1e-7 - k * 1e-4;
+      exact = exact + (ramp(u) - ramp(u - 1e-9) - ramp(u - 1e-6) + ramp(u - 1.001e-6)) / 1e-9;
+    end
+    worst = max(worst, abs(V(a) - exact));
+    points = points + 1;
+    if ($abstime == 0.0003) $strobe("error ok=%0d points ok=%0d", worst < 2.6e-3, points < 540);
+  end
+endmodule

@@ -337,6 +337,9 @@ struct AmirMachine::Impl {
     step.analysis = static_cast<uint8_t>(p.analysis);
     step.iteration = p.iteration;
     step.event_dt = self.restart_ ? p.abstime - self.tAccepted_ : 0.0;
+    step.int_dt = p.dtInt;
+    step.event_tol = p.eventTol;
+    step.afresh = p.afresh;
     self.ctx_.hierName = self.hierName;
     self.ctx_.reportAt = p.reportAt;
     self.ctx_.analysisName = p.analysisName;
@@ -469,8 +472,9 @@ struct AmirMachine::Impl {
               break;
             }
             if (p.dt > 0.0 && self.qValid_[inst.b]) {
-              val[i] = (val[inst.a] - self.qAccepted_[inst.b]) / p.dt;
-              lin(i, inst.a, 1.0 / p.dt);
+              const double h = p.dtInt > 0.0 ? p.dtInt : p.dt;
+              val[i] = (val[inst.a] - self.qAccepted_[inst.b]) / h;
+              lin(i, inst.a, 1.0 / h);
             }
             break;
           case AOp::Select: {

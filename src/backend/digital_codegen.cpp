@@ -278,6 +278,10 @@ struct Gen {
         }
         return total == e.width;
       }
+      case EOp::Resolve:
+        for (uint32_t i = 0; i < img.extra[e.a]; ++i)
+          if (const uint32_t p = img.extra[e.a + 1 + i]; img.exprs[p].op != EOp::Empty && !compiled(p)) return false;
+        return true;
       case EOp::Repl: return compiled(e.b) && uint64_t(img.exprs[e.b].width) * e.a == e.width;
       default: return false;
     }
@@ -331,6 +335,10 @@ struct Gen {
         for (uint32_t i = 0; i < img.extra[e.b]; ++i)
           if (!none(img.extra[e.b + 1 + i])) return false;
         return true;
+      case EOp::Resolve:
+        for (uint32_t i = 0; i < img.extra[e.a]; ++i)
+          if (!none(img.extra[e.a + 1 + i])) return false;
+        return true;
       case EOp::Concat:
         for (uint32_t i = 0; i < img.extra[e.a]; ++i) {
           std::map<uint32_t, uint32_t> m;
@@ -366,7 +374,7 @@ struct Gen {
     s = sel(LLVMBuildICmp(B(), LLVMIntEQ, s, x.ci32(0), ""), x.ci32(259341593), s);
     s = LLVMBuildAdd(B(), LLVMBuildMul(B(), s, x.ci32(69069), ""), x.ci32(1), "");
     if (hidden) set(hidden, s);
-    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, xpBack ? *xpBack : std::vector<LLVMBasicBlockRef>{});
+    else writeExpress(seedObj, Val{LLVMBuildZExt(B(), s, x.i64, ""), c64(0)}, 32, xp->at, xpBack);
     auto f = [&](double v) { return LLVMConstReal(x.f64, v); };
     LLVMValueRef bits = LLVMBuildOr(B(), LLVMBuildLShr(B(), s, x.ci32(9), ""), x.ci32(0x3f800000u), "");
     LLVMValueRef c = LLVMBuildFPExt(B(), LLVMBuildBitCast(B(), bits, LLVMFloatTypeInContext(x.c), ""), x.f64, "");
@@ -549,7 +557,7 @@ struct Gen {
     const elab::Decl& d = img.objects[o];
     if (d.isAuto || d.kind != elab::ObjKind::Var || d.width > 64 || d.count != 1 || img.objRt[o].slot == kNone32 || isDerived(o) || cycles->perLane[o] || img.accessVarWatch.contains(o)) return false;
     for (const dig::Plan::Sense* s = img.plan.senses.begin(o); s != img.plan.senses.end(o); ++s)
-      if (s->target >= img.plan.groups.size() ? !fusing : s->target >= 32) return false;
+      if (s->target >= img.plan.groups.size() ? !fusing : s->target >= (img.plan.wide() ? 31u : 32u)) return false;
     for (const dig::Plan::Fan* f = img.plan.objFan.begin(o); f != img.plan.objFan.end(o); ++f)
       if (f->unit < img.plan.queuedUnits) return false;
     return img.plan.cellBase[o] == kNone32;
@@ -734,14 +742,14 @@ struct Gen {
     LLVMBuildCondBr(B(), good, go, leave);
     LLVMPositionBuilderAtEnd(B(), go);
   }
-  void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
+  void writeExpress(uint32_t o, Val v, uint32_t vw, uint32_t pc, const std::vector<LLVMBasicBlockRef>* back) {   // back: null where e.write does it
     Express& e = *xp;
     if (e.write) return e.write(o, v, vw);
     const Express::Var& var = e.vars.at(o);
     const uint32_t w = img.objects[o].width;
     if (vw > w) v = Val{And(v.a, c64(maskOf(w))), And(v.b, c64(maskOf(w)))};
     const dig::Plan::Sense *s = img.plan.senses.begin(o), *end = img.plan.senses.end(o);
-    if (s != end) unless(eq0(And(v.b, c64(1))), pc, back);
+    if (s != end) unless(eq0(And(v.b, c64(1))), pc, *back);
     LLVMValueRef oa = get(x.i64, var.a), ob = get(x.i64, var.b);
     LLVMValueRef changed = ne0(Or(Xor(oa, v.a), Xor(ob, v.b)));
     if (var.input != kNone32 && img.plan.objFan.begin(o) != img.plan.objFan.end(o)) {
@@ -1323,6 +1331,26 @@ struct Gen {
         }
         return Val{a, b};
       }
+      case EOp::Resolve: {   // (as elab::ExprEval::evalVec)
+        const LLVMValueRef all = cv(e.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << e.width) - 1), zero = cv(0);
+        LLVMValueRef s0 = zero, s1 = zero, p0 = zero, p1 = zero;
+        auto Not1 = [&](LLVMValueRef v) { return LLVMBuildXor(B(), v, all, ""); };
+        for (uint32_t i = 0; i < img.extra[e.a]; i += 2) {
+          const uint32_t en = img.extra[e.a + 2 + i];
+          const Val v = ex(img.extra[e.a + 1 + i]);
+          LLVMValueRef one = And(v.a, Not1(v.b)), nil = Not1(Or(v.a, v.b)), x1 = And(v.a, v.b);
+          if (img.exprs[en].op == EOp::Empty) {
+            s1 = Or(s1, one), s0 = Or(s0, nil), p0 = Or(p0, x1), p1 = Or(p1, x1);
+            continue;
+          }
+          const Val g = ex(en);   // (one bit)
+          LLVMValueRef on = And(g.a, LLVMBuildXor(B(), g.b, cv(1), "")), dim = g.b;
+          s1 = Or(s1, And(on, one)), s0 = Or(s0, And(on, nil));
+          p1 = Or(p1, Or(And(on, v.b), And(dim, Not1(nil)))), p0 = Or(p0, Or(And(on, v.b), And(dim, Not1(one))));
+        }
+        LLVMValueRef one = And(s1, Not1(Or(s0, p0))), nil = And(s0, Not1(Or(s1, p1))), none = Not1(Or(Or(s0, s1), Or(p0, p1))), x1 = Not1(Or(Or(one, nil), none));
+        return Val{Or(one, x1), Or(none, x1)};
+      }
       case EOp::Repl: {
         Val v = ex(e.b);
         uint32_t wi = img.exprs[e.b].width;
@@ -1656,7 +1684,7 @@ struct Gen {
         }
         if (in.op == dig::SOp::Assign) {
           eachSeed(in.b, [&](uint32_t o) { unless(eq0(get(x.i64, xp->vars.at(o).b)), i, inner); });
-          writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, inner);
+          writeExpress(rep(img.lvals[in.a].obj), ex(in.b), img.exprs[in.b].width, i, &inner);
           LLVMBuildBr(B(), target(i + 1));
           continue;
         }
@@ -2008,7 +2036,6 @@ struct BatchGen {
       if (!hold(p)) return false;
     // Who writes what: one writer per object (initial processes aside).
     std::unordered_map<uint32_t, uint32_t> writer;   // object -> entity (assign id | proc index << 1 | 1)
-    std::vector<std::vector<uint32_t>> entReads;   // per entity key order below
     std::unordered_map<uint32_t, std::vector<uint32_t>> readsOf, blockingOf;
     auto claim = [&](uint32_t o, uint32_t who) {
       auto [it, isNew] = writer.try_emplace(o, who);

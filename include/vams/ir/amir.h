@@ -44,6 +44,7 @@ struct AmirModule {
   std::vector<Symbol> params;                // P operands
   std::vector<double> paramDefaults;
   uint32_t numStates = 0;                    // S operands: one slot per ddt site
+  std::vector<std::pair<uint32_t, double>> ddtAbstol;   // (state, tolerance) of each ddt() that names one (LRM 4.5.3; of a parameter, its default)
   // Branch flows that are unknowns of the system, after the net potentials in the
   // unknown vector: unknown number nets.size() + k is the flow of flows[k]. A branch gets
   // one when the module contributes a potential to it (`V(a,b) <+ ...`: the flow is what

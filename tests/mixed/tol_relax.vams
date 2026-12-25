@@ -1,0 +1,42 @@
+//@ args: --run
+// Step control in a mixed run: a relaxation oscillator whose digital half switches the source at two thresholds. The
+// crossings are at 10 ns + tau ln(1/0.3), then every tau ln(7/3), to 1e-3, on a grid of one time constant.
+//! solve
+//! print none
+//! tolerance reltol=1e-4
+//! time 0, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+module tol_relax();
+  electrical a;
+  ground g;
+  electrical g;
+  reg s;
+  integer n, wrong;
+  real want;
+  initial begin
+    s = 0;
+    n = 0;
+    wrong = 0;
+    #10 s = 1;
+  end
+  always @(cross(V(a) - 0.7, +1)) begin
+    s = 0;
+    check;
+  end
+  always @(cross(V(a) - 0.3, -1)) begin
+    s = 1;
+    check;
+  end
+  task check;
+    begin
+      want = 10.0 + 1000.0 * ($ln(1.0 / 0.3) + n * $ln(7.0 / 3.0));
+      if ($realtime < 0.999 * want || $realtime > 1.001 * want) wrong = wrong + 1;
+      n = n + 1;
+    end
+  endtask
+  analog begin
+    I(a, g) <+ 1e-9 * ddt(V(a)) + (V(a) - (s ? 1.0 : 0.0)) / 1e3;
+    @(final_step) $strobe("crossings=%0d wrong=%0d", n, wrong);
+  end
+endmodule

@@ -7,7 +7,8 @@ Drivers: `en ? d : 'bz` (whole or in ranges, nested), bufif1/bufif0/notif1/notif
 inout ports, one enable at a time from a decoder, or any (two that disagree give x, none gives z), unknown before the first
 reset. Readers: registers, logic, `=== 1'bz`, casez, another bus. Latches: `always @*` and `@(g or d)` without an else, open while the
 clock is high, low, or by a registered enable; chains of both phases. Where an enable goes away in the time step in which the data
-change, 11.4.2 leaves the value open (`// race`: the event queue may then differ from the static schedule); nothing else races.
+change, or a latch opens at the edge at which a register reads it,
+11.4.2 leaves the value open (`// race`: the event queue may then differ from the static schedule); nothing else races.
 In a fifth of the designs the bench forces registers, latches, buses and parts of buses, to constants or to what follows `s`, and
 releases them, all or a part, for good or many times over: 1 time unit after an edge, so that this does not race either.
 """
@@ -91,7 +92,7 @@ class Design:
         if w > 2 and r.random() < 0.25:
             wide = r.randrange(1, w)
             lo = r.randrange(w - wide + 1)
-        to = bus if wide == w else f"{bus}[{lo + wide - 1}:{lo}]"
+        to = bus if wide == w and r.random() < 0.7 else f"{bus}[{lo + wide - 1}:{lo}]"
         d = self.value(sc, wide)
         z = r.choice([f"{wide}'bz", f"{{{wide}{{1'bz}}}}", "'bz"])
         k = r.random()
@@ -159,6 +160,7 @@ class Design:
                 elif r.random() < 0.4:
                     g = f"({phase} && {self.bit(base)})"
                     self.race = self.race or phase == "clk"
+                self.race = self.race or phase == "clk"   # a register may read it at the edge that opens it
                 g1 = self.name("lg")
                 body += f"  wire {g1}; assign {g1} = {g};\n  reg [{w - 1}:0] {n};\n"
                 k = r.random()

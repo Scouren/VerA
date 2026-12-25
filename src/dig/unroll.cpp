@@ -44,7 +44,7 @@ struct Known final : elab::ExprEval {   // evaluates over the known variables
       case EOp::Concat: return list(x.a + 1, k.extra[x.a]);
       case EOp::Cond: return can(x.a) && can(x.b) && can(x.c);
       case EOp::SysCall: return (static_cast<Sys>(x.a) == Sys::Signed || static_cast<Sys>(x.a) == Sys::Unsigned) && list(x.b + 1, k.extra[x.b]);
-      case EOp::ReadElem: case EOp::Call: case EOp::RealConst: case EOp::ToReal: case EOp::ToVec: case EOp::Scope: case EOp::Empty: return false;
+      case EOp::ReadElem: case EOp::Call: case EOp::RealConst: case EOp::ToReal: case EOp::ToVec: case EOp::Scope: case EOp::Empty: case EOp::Resolve: return false;
       default: return x.c != 2 && can(x.a) && can(x.b);
     }
   }

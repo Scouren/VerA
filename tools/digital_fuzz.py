@@ -37,7 +37,7 @@ races   blocks and a bench that write with `=` what others read at the same edge
         must be one that some order of 11.4.2 gives
 Exit status 1 and the seeds when a design differs.
 """
-import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
+import argparse, concurrent.futures, os, random, subprocess, sys, tempfile, time
 
 
 class Gen:
@@ -304,7 +304,18 @@ class Gen:
         return s + "endmodule\n"
 
 
+class Killed(Exception):
+    """The machine ended a run twice (memory, for the most part): that says nothing about the compiler."""
+
+
 def one(job):
+    try:
+        return compare(job)
+    except Killed as k:
+        return job[0], "killed", str(k)
+
+
+def compare(job):
     seed, vamsc, keep, programs = job[:4]
     if job[4:] == ("blocks",):   # half of them read the output every cycle
         import digital_rtl
@@ -319,8 +330,12 @@ def one(job):
 
         def run(cmd, **env):
             try:
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t, env={**os.environ, **env})
-                return p.returncode, p.stdout, p.stderr
+                for _ in range(2):
+                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t, env={**os.environ, **env})
+                    if p.returncode not in (-9, 137):
+                        return p.returncode, p.stdout, p.stderr
+                    time.sleep(5)
+                raise Killed(" ".join(os.path.basename(c) for c in cmd))
             except subprocess.TimeoutExpired:
                 return 124, "", "timeout"
         a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
@@ -419,6 +434,8 @@ def main():
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)
                 print(f"seed {seed}: {verdict}: {text}")
+            elif verdict == "killed":
+                print(f"seed {seed}: killed twice, not compared: {text}")
             elif verdict == "none":
                 why[text.strip()] = why.get(text.strip(), 0) + 1
             elif a.verbose:

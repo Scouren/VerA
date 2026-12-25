@@ -34,6 +34,8 @@ void setPartial(double* partials, uint32_t nargs, uint32_t k, double value) {
 
 // A transient step from an accepted point at which this site was evaluated.
 bool stepping(const vams_step* step, const vams_op_state* acc) { return step->dt > 0.0 && acc->valid; }
+// The step an integral is over (vams_step.int_dt).
+double integrationStep(const vams_step* step) { return step->int_dt > 0.0 ? step->int_dt : step->dt; }
 // The step an event function looks back over.
 double eventStep(const vams_step* step) { return step->event_dt > 0.0 ? step->event_dt : step->dt; }
 
@@ -156,7 +158,8 @@ int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nna
 // 5.10.3.2).
 static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, uint32_t at) {
   double x = arg(args, nargs, 0, 0.0), ttol = arg(args, nargs, at, 0.0), etol = arg(args, nargs, at + 1, 0.0);
-  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || (!given(args, nargs, at) && !given(args, nargs, at + 1)) || x == acc->a) return;
+  if (!given(args, nargs, at) && !given(args, nargs, at + 1)) ttol = step->event_tol;
+  if (step->analysis != VAMS_ANALYSIS_TRAN || !stepping(step, acc) || !(ttol > 0.0 || etol > 0.0) || x == acc->a) return;
   double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
   bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
@@ -309,15 +312,17 @@ double vams_op_idt(const vams_step* step, const vams_op_state* acc, vams_op_stat
   bool reset = arg(args, nargs, 2, 0.0) != 0.0;
   double y;
   if (stepping(step, acc) && !reset) {
-    y = acc->a + step->dt * x;
-    setPartial(partials, nargs, 0, step->dt);
+    const double h = integrationStep(step);
+    y = acc->a + h * x;
+    setPartial(partials, nargs, 0, h);
   } else {
     y = ic;
     if (given(args, nargs, 1)) setPartial(partials, nargs, 1, 1.0);
   }
   next->valid = 1;
-  next->flags |= VAMS_OP_DYNAMIC;
+  next->flags |= VAMS_OP_DYNAMIC | (reset ? VAMS_OP_RESET : 0);
   next->a = y;
+  next->b = x;
   return y;
 }
 
@@ -328,8 +333,9 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
   double x = arg(args, nargs, 0, 0.0), ic = arg(args, nargs, 1, 0.0);
   double y;
   if (stepping(step, acc)) {
-    y = acc->a + step->dt * x;
-    setPartial(partials, nargs, 0, step->dt);
+    const double h = integrationStep(step);
+    y = acc->a + h * x;
+    setPartial(partials, nargs, 0, h);
   } else {
     y = ic;
     if (given(args, nargs, 1)) setPartial(partials, nargs, 1, 1.0);
@@ -347,6 +353,7 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
   next->valid = 1;
   next->flags |= VAMS_OP_DYNAMIC;
   next->a = y;
+  next->b = x;
   return y;
 }
 
@@ -384,6 +391,10 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
       accepted = 0;
     }
   }
+  if (step->afresh && moving && next->hist_len >= 2) {   // under step control: the waveform has a corner or a jump at the accepted point
+    histPush(next, next->hist[next->hist_len - 2]);
+    histPush(next, acc->retry_at);
+  }
   histPush(next, step->abstime);
   histPush(next, x);
   histMark(next, {newContent(), accepted});
@@ -394,16 +405,22 @@ double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op
   double tq = step->abstime - td;
   const double* hs = next->hist;   // (time, value) pairs, ascending
   size_t n = next->hist_len / 2;
+  size_t k = 0;   // the first sample not before tq, or the current point
+  for (size_t many = n - 1; many > 0;)
+    if (const size_t half = many / 2; hs[2 * (k + half)] < tq) k += half + 1, many -= half + 1;
+    else many = half;
+  if (step->int_dt > 0.0)   // the corners of the input still ahead (two samples of one time) are breakpoints
+    for (size_t j = std::max<size_t>(k, 1); j < n; ++j)
+      if (hs[2 * j] == hs[2 * (j - 1)] && hs[2 * j] + td > step->abstime * (1 + 1e-12)) {
+        requestBreakpoint(next, hs[2 * j] + td);
+        break;
+      }
   if (tq <= hs[0]) return hs[1];
-  for (size_t k = 1; k < n; ++k) {
-    double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
-    if (tq > t1 && k + 1 < n) continue;
-    double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
-    if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
-    if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
-    return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
-  }
-  return x;
+  const double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
+  const double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
+  if (k + 1 == n) setPartial(partials, nargs, 0, f);   // interpolating towards the current point
+  if (given(args, nargs, 2) && args[1] > 0.0 && args[1] < maxdelay && t1 > t0) setPartial(partials, nargs, 1, -(hs[2 * k + 1] - hs[2 * (k - 1) + 1]) / (t1 - t0));   // a delay that varies
+  return hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
 }
 
 // transition(x, td, rise, fall, ttol): a piecewise-constant input becomes a

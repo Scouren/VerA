@@ -28,6 +28,9 @@ class AmirDevice final : public Device {
   void accept() override { machine_.accept(); }
   bool acceptWaveforms() override { return machine_.acceptWaveforms(); }
   bool holdsWaveforms() const override { return machine_.holdsWaveforms(); }
+  bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
+  bool charges(std::span<double> q, std::span<double> slope) const override { return machine_.charges(sites_, q, slope); }
+  void chargeHistory(std::span<const double> from) override { machine_.chargeHistory(sites_, from); }
   void reset() override { machine_.reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
   bool callsLimit() const override;
@@ -40,6 +43,7 @@ class AmirDevice final : public Device {
   const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)
 
  private:
+  void findChargeSites();
   const Compilation& c_;
   const HModule& hir_;
   const AmirModule& amir_;
@@ -50,6 +54,7 @@ class AmirDevice final : public Device {
   std::vector<DeviceParam> params_;
   std::vector<double> ddtAbstol_;   // ddt$k: the k-th ddt() off a contribution's spine, in source order (NaN: no tolerance given)
   std::vector<uint32_t> ddtNode_;   // ... its AST node
+  std::vector<ChargeSite> sites_;
   MachineResult scratch_;
 };
 

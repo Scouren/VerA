@@ -27,10 +27,13 @@ struct SmallSignal {
   bool acSweep(double time);
   bool acChecks(double time);
   bool noiseChecks(double time);
+  bool noiseSweep(double time);   // `//! noisesol`
 
  private:
   int usage(const std::string& what);
-  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac);
+  bool smallSignalEval(double time, double f, uint8_t mode, std::vector<double>& jac, AnalysisKind analysis = AnalysisKind::Ac);
+  std::vector<size_t> freeUnknowns() const;
+  bool index(const std::string& name, size_t& k) const;   // the unknown a directive names
 };
 
 }  // namespace vams

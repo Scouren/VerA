@@ -181,6 +181,13 @@ bool wholeFunction(LLVMValueRef function);
 inline constexpr std::string_view kSetupFunction = "vamsc-setup";
 inline constexpr std::string_view kColdFunction = "vamsc-cold";
 bool coldFunction(LLVMValueRef function);
+// A kernel of a digital design: cut from kCycleLimit instructions on, into parts of about kCycleChunk. The values it holds in registers are what makes it
+// fast, and it is many short blocks: up to there the cut saves no time (docs/notes/digital-cover.md).
+inline constexpr std::string_view kCycleFunction = "vamsc-cycle";
+inline constexpr size_t kCycleLimit = 150000, kCycleChunk = 2000;
+// Its version for values that may be unknown is two to six times as long: some designs stay in it (a register never given a value).
+inline constexpr std::string_view kSlowCycleFunction = "vamsc-cycle-slow";
+inline constexpr size_t kSlowCycleLimit = 40000;
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own: x.parts). Returns the
 // parts made.

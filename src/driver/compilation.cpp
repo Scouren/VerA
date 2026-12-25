@@ -620,6 +620,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
     tb.unknownNames.push_back({u.name, u.pos, u.neg});   // as the runner finds them (`I(<p>)` by "<p>")
     tb.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
   }
+  if (std::string why; !device.chargeSites(tb.charges, why)) tb.charges.clear();
   for (const DeviceParam& p : device.params())
     if (!p.aliasOf.empty()) tb.aliases.emplace_back(p.name, p.aliasOf);
   // The cards the runner will ask for without --param (`//! param`, then each combination
@@ -798,6 +799,7 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
     }
     RunOptions ro;
     ro.params = options.runParams;
+    ro.tolerance = options.runTolerance;
     return runTestbench(*units[0], ro, out, err);
   }
 

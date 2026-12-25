@@ -1,0 +1,24 @@
+//@ args: --run
+// Step control: a series RLC of Q = 100 rings for 20 periods; against its closed form, at every point.
+//! solve
+//! print none
+//! tolerance reltol=1e-4
+//! time 0.0, 2e-06, 4e-06, 6e-06, 8e-06, 1e-05, 1.2e-05, 1.4e-05, 1.6e-05, 1.8e-05, 2e-05
+`include "disciplines.vams"
+module tol_rlc();
+  electrical a, b;
+  ground g;
+  electrical g;
+  parameter real w = 6.283185307179586e6;
+  real worst, exact;
+  integer points;
+  analog begin
+    V(a, g) <+ $abstime > 0 ? 1.0 : 0.0;
+    V(a, b) <+ I(a, b) * 0.01 + ddt(I(a, b)) / w;
+    I(b, g) <+ ddt(V(b, g)) / w;
+    exact = 1.0 - exp(-w * $abstime / 200.0) * (cos(w * sqrt(1.0 - 2.5e-5) * $abstime) + sin(w * sqrt(1.0 - 2.5e-5) * $abstime) / 200.0 / sqrt(1.0 - 2.5e-5));
+    worst = max(worst, abs(V(b) - exact));
+    points = points + 1;
+    if ($abstime == 2e-05) $strobe("error ok=%0d points ok=%0d", worst < 0.11, points < 2300);
+  end
+endmodule

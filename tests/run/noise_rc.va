@@ -1,0 +1,23 @@
+//@ args: --run
+// The noise a resistor leaves on a capacitor: 4 k T R |H|^2 at each frequency, k T / C over all of them; and the noise
+// of the same resistor referred to its input, 4 k T R everywhere (LRM 4.6.4.1).
+//! solve
+//! print none
+//! analysis noise
+//! bias V(in) = 0
+//! acsweep dec 40 1 10G
+//! noisesol V(out) input=V(in) f=1 psd=1.6576071894e-17 inpsd=1.6576071894e-17 rtol=1e-9
+//! noisesol V(out) input=V(in) f=159154.94309189534 psd=8.288035947e-18 inpsd=1.6576071894e-17 rtol=1e-9
+//! noisesol V(out) total=2.0356861186e-6 rtol=3e-4
+`include "disciplines.vams"
+module noise_rc(in, out);
+  inout in, out;
+  electrical in, out;
+  ground g;
+  electrical g;
+  parameter real R = 1e3, C = 1e-9;
+  analog begin
+    I(in, out) <+ V(in, out) / R + white_noise(4.0 * 1.380649e-23 * $temperature / R, "thermal");
+    I(out, g) <+ C * ddt(V(out, g));
+  end
+endmodule

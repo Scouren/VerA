@@ -221,7 +221,7 @@ struct Rewriter {
     switch (e.op) {
       case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return;
       case EOp::ReadElem: case EOp::Call: case EOp::SysCall: return list(e.b);
-      case EOp::Concat: return list(e.a);
+      case EOp::Concat: case EOp::Resolve: return list(e.a);
       case EOp::Repl: return fn(e.b);
       case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
       case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: return fn(e.a);
@@ -285,7 +285,7 @@ struct Rewriter {
     switch (e.op) {
       case EOp::Const: case EOp::RealConst: case EOp::Read: case EOp::Scope: case EOp::Empty: return id;
       case EOp::ReadElem: case EOp::Call: case EOp::SysCall: n.b = copyList(e.b, in); break;
-      case EOp::Concat: n.a = copyList(e.a, in); break;
+      case EOp::Concat: case EOp::Resolve: n.a = copyList(e.a, in); break;
       case EOp::Repl: n.b = in(e.b); break;
       case EOp::PartSel: case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor:
       case EOp::RedXor: case EOp::RedXnor: case EOp::Resize: case EOp::ToReal: case EOp::ToVec: n.a = in(e.a); break;

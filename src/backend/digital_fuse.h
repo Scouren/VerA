@@ -146,7 +146,7 @@ struct Fuse {
   }
   bool plan() {
     const CycleTables* c = g.cycles;
-    if (!c || !c->nearly) return false;
+    if (!c || !c->nearly || img.plan.wide()) return false;
     const bool tell = std::getenv("VAMSC_DIG_STATS");
     auto no = [&](const char* why) {
       if (tell) std::fprintf(stderr, "vamsc digital: the bench's threads are not one function: %s\n", why);

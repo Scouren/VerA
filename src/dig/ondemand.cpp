@@ -554,7 +554,7 @@ void Kernel::runDirect() {
       if (g == kNone32) continue;
     }
     cycleGroup(g, true);
-    if (!cycle.hide || !cycle.says.empty()) runMembers(g);
+    if (!cycle.hide || !cycle.says.empty() || cycle.apart[g]) runMembers(g);   // (a clock that the logic makes may wake processes beside the kernels)
     planRun.queued[g] = 0;
     planRun.serial[g] = ++waiterSerial;
   }

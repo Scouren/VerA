@@ -125,6 +125,9 @@ Logic that a process reads for a print is evaluated on the state before that pro
 (`Kernel::touch` under `CycleRun::dry`; before, both were undone and a later reader got the old value: habits 12108). A view of a
 design with latches takes from the state only what hangs on its past: of other logic the parts have kept only what they read (habits 12043).
 
+A clock that the logic makes may wake processes that are in no kernel: `Kernel::runDirect` runs these too (clocks 14018; they were
+passed over whenever the bench's write ran without the event queue).
+
 ## The batch of a library
 
 `BatchGen` (`batch_init`, `batch_eval` of `vams_digital`) stays: component kernels are the lanes of one design, four-state, in a state

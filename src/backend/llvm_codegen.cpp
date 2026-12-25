@@ -453,6 +453,8 @@ class KernelFn {
       case AOp::Shl:       // Type::Long (analog3): refused by amirKernelGap
       case AOp::LShr:
       case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
       case AOp::Cvt:
       case AOp::Same:
       case AOp::Bitcast: ice("codegen: an AMIR op that is not implemented in the back end");

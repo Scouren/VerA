@@ -106,7 +106,9 @@ struct Evaluator {
       case HOp::BitXor:
       case HOp::Shl:
       case HOp::Shr:
-      case HOp::AShr: {
+      case HOp::AShr:
+      case HOp::UDiv:
+      case HOp::UMod: {
         Result x = eval(HExprId(m.a(e)));
         if (!x) return x;
         Result y = eval(HExprId(m.b(e)));
@@ -123,6 +125,10 @@ struct Evaluator {
             case HOp::Mod:
               if (b == 0) return fail(ConstEvalError::DivByZero, e);
               return ConstValue::wide(modInt64(a, b));
+            case HOp::UDiv:
+            case HOp::UMod:
+              if (b == 0) return fail(ConstEvalError::DivByZero, e);
+              return ConstValue::wide(op == HOp::UDiv ? udivInt64(a, b) : umodInt64(a, b));
             case HOp::Pow: return ConstValue::wide(powInt64(a, b));
             case HOp::CmpLt: return ConstValue::wide(a < b);
             case HOp::CmpLe: return ConstValue::wide(a <= b);

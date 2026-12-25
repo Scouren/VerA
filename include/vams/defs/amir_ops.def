@@ -78,6 +78,8 @@ AOP(ParamCheck,       "param_check",       P, V, X, Effect)  // V == 0: the card
 AOP(Shl,              "shl",               V, V, X, Pure)    // Long: a << b (b unsigned; 64 or more: 0)
 AOP(LShr,             "lshr",              V, V, X, Pure)    // Long: a >> b, zeros shifted in
 AOP(AShr,             "ashr",              V, V, X, Pure)    // Long: a >> b, the sign shifted in
+AOP(UDiv,             "udiv",              V, V, X, Pure)    // Long: a / b, both unsigned (b 0: 0)
+AOP(UMod,             "umod",              V, V, X, Pure)    // Long: a % b, both unsigned (b 0: 0)
 AOP(Cvt,              "cvt",               V, X, X, Pure)    // the operand's value in this type: Integer <-> Long (sign-extended / low 32 bits), Long <-> Real (rounded, saturating)
 AOP(Bitcast,          "bitcast",           V, X, X, Pure)    // Real <-> Long: the same 64 bits ($realtobits, $bitstoreal)
 // Has a value changed, for every purpose: 1 where A and B are the same bits and so are their derivatives (NaN is

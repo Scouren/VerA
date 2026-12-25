@@ -156,7 +156,7 @@ bool cfgLongOp(AOp op) {
     case AOp::Const: case AOp::Param: case AOp::ParamIn: case AOp::Select: case AOp::Phi: case AOp::Arg: case AOp::Load:
     case AOp::Neg: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
     case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
-    case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt: case AOp::Bitcast: return true;
+    case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::UDiv: case AOp::UMod: case AOp::Cvt: case AOp::Bitcast: return true;
     default: return false;
   }
 }
@@ -178,6 +178,8 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::Shl:       // Type::Long (analog3; lang-analog.md "For the back end"): CfgFn::longArith
       case AOp::LShr:
       case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
       case AOp::Cvt:
       case AOp::Bitcast: break;
       default:
@@ -871,6 +873,8 @@ struct CfgDeps {
       case AOp::Shl:       // Type::Long: integers, no derivative
       case AOp::LShr:
       case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod:
       case AOp::Cvt:
       case AOp::Bitcast:
       case AOp::Same:
@@ -3212,6 +3216,13 @@ class CfgFn {
         r = LLVMBuildSelect(b, special, alt, q, "");
         break;
       }
+      case AOp::UDiv:
+      case AOp::UMod: {   // by 0: 0; no trap
+        LLVMValueRef a = A(), y = Y(), none = LLVMBuildICmp(b, LLVMIntEQ, y, zero64, "");
+        LLVMValueRef safe = LLVMBuildSelect(b, none, one64, y, "");
+        r = LLVMBuildSelect(b, none, zero64, op == AOp::UDiv ? LLVMBuildUDiv(b, a, safe, "") : LLVMBuildURem(b, a, safe, ""), "");
+        break;
+      }
       case AOp::Pow: r = LLVMBuildCall2(b, powInt64Type(), powInt64(), std::array<LLVMValueRef, 2>{A(), Y()}.data(), 2, ""); break;
       case AOp::CmpLt: return val_[i] = cmp(LLVMIntSLT), true;
       case AOp::CmpLe: return val_[i] = cmp(LLVMIntSLE), true;
@@ -3710,7 +3721,9 @@ class CfgFn {
       case AOp::ContribIndirect: return contributeIndirect(in);
       case AOp::Shl:   // of Type::Long only: longArith
       case AOp::LShr:
-      case AOp::AShr: return fail("a shift of a value that is no 64-bit integer");
+      case AOp::AShr:
+      case AOp::UDiv:
+      case AOp::UMod: return fail("a shift or an unsigned division of a value that is no 64-bit integer");
       case AOp::Cvt: {   // evalConvert
         const Type from = body.insts[in.a].type;
         LLVMValueRef v = value(i, in.a);
@@ -5234,7 +5247,7 @@ class CfgFn {
       case AOp::IntToReal: case AOp::RealToInt: case AOp::Add: case AOp::Sub: case AOp::Mul: case AOp::Div: case AOp::Mod: case AOp::Pow:
       case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
       case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Select: case AOp::Call: case AOp::Arg: case AOp::Shl: case AOp::LShr:
-      case AOp::AShr: case AOp::Cvt: case AOp::Bitcast: return true;
+      case AOp::AShr: case AOp::UDiv: case AOp::UMod: case AOp::Cvt: case AOp::Bitcast: return true;
       default: return false;
     }
   }
@@ -5289,7 +5302,7 @@ class CfgFn {
           // no derivative, or no reader in this emitter
           case AOp::Const: case AOp::Param: case AOp::Potential: case AOp::SysQuery: case AOp::LogNot: case AOp::BitNot: case AOp::RealToInt:
           case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe: case AOp::LogAnd: case AOp::LogOr:
-          case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt: case AOp::Bitcast:
+          case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::UDiv: case AOp::UMod: case AOp::Cvt: case AOp::Bitcast:
           case AOp::CondBr: case AOp::Br: case AOp::Ret: case AOp::JacResist: case AOp::JacReact: case AOp::SysTask: case AOp::ParamSet:
           case AOp::ParamCheck: case AOp::ParamIn: return;
           case AOp::Store:
@@ -5967,7 +5980,7 @@ static SetupPlan planSetup(const AmirModule& m, bool domainChecks, bool skipSysT
         case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
         case AOp::Neg: case AOp::IntToReal: case AOp::RealToInt: case AOp::LogNot: case AOp::BitNot: case AOp::Add: case AOp::Sub: case AOp::Mul:
         case AOp::Div: case AOp::Mod: case AOp::Pow: case AOp::CmpLt: case AOp::CmpLe: case AOp::CmpGt: case AOp::CmpGe: case AOp::CmpEq: case AOp::CmpNe:
-        case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::Cvt:
+        case AOp::LogAnd: case AOp::LogOr: case AOp::BitAnd: case AOp::BitOr: case AOp::BitXor: case AOp::Shl: case AOp::LShr: case AOp::AShr: case AOp::UDiv: case AOp::UMod: case AOp::Cvt:
         case AOp::Bitcast: case AOp::Select: case AOp::Call: case AOp::Arg:
           ok = true;
           operands(in, [&](uint32_t v) { ok = ok && known(v); });

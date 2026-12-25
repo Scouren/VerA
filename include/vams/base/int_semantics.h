@@ -62,6 +62,8 @@ inline int64_t subInt64(int64_t x, int64_t y) { return static_cast<int64_t>(stat
 inline int64_t mulInt64(int64_t x, int64_t y) { return static_cast<int64_t>(static_cast<uint64_t>(x) * static_cast<uint64_t>(y)); }
 inline int64_t divInt64(int64_t x, int64_t y) { return y == 0 ? 0 : y == -1 ? subInt64(0, x) : x / y; }
 inline int64_t modInt64(int64_t x, int64_t y) { return y == 0 || y == -1 ? 0 : x % y; }
+inline int64_t udivInt64(int64_t x, int64_t y) { return y == 0 ? 0 : static_cast<int64_t>(static_cast<uint64_t>(x) / static_cast<uint64_t>(y)); }
+inline int64_t umodInt64(int64_t x, int64_t y) { return y == 0 ? 0 : static_cast<int64_t>(static_cast<uint64_t>(x) % static_cast<uint64_t>(y)); }
 inline int64_t powInt64(int64_t x, int64_t y) {
   if (y < 0) {
     if (x == 1) return 1;

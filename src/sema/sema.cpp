@@ -972,7 +972,7 @@ class Analyzer {
     e = literalAsInt(e);
     if (isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
-    if (m_.type(e) == Type::Long) return longToReal(e);
+    if (m_.type(e) == Type::Long || (!(shapeOf(e) & kSignedShape) && mayBeNegative(e))) return longToReal(toLong(e, shapeOf(e)));
     return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
   }
   HExprId toInt(HExprId e) {
@@ -1083,14 +1083,47 @@ class Analyzer {
   }
   HExprId longConst(int64_t v, uint32_t shape, NodeId n) { return add(HOp::Const, Type::Long, c_.pool.getLong(v).v, shape, n); }
   HExprId norm(HExprId e, uint32_t shape) { return fold(add(HOp::LongNorm, Type::Long, e.v, shape, m_.nodeOf(e))); }
+  // Whether the 32 bits of an Integer, read as unsigned, may not be the number it holds.
+  bool mayBeNegative(HExprId e) const {
+    if (auto it = m_.exprShape.find(e.v); it != m_.exprShape.end()) return (it->second & 0xffff) >= 32;   // (narrower: zero-extended)
+    switch (m_.op(e)) {
+      case HOp::IntImm: return static_cast<int32_t>(m_.a(e)) < 0;
+      case HOp::BitAnd: return mayBeNegative(HExprId(m_.a(e))) && mayBeNegative(HExprId(m_.b(e)));
+      default: return shapeOf(e) != 1;
+    }
+  }
   // An integer expression (Integer or Long) as a Long of the shape `to`: extended from its
-  // own width by the target's signedness.
+  // own width by the target's signedness. Up to 32 bits the operands of an operation are
+  // converted, not its result (1364 5.4.1, 5.5.2: they take the context's width and signedness).
   HExprId toLong(HExprId e, uint32_t to) {
     if (isError(e)) return e;
+    if (m_.type(e) == Type::Integer && (to & 0xffff) <= 32 && !m_.exprShape.contains(e.v)) switch (const HOp op = m_.op(e)) {
+      case HOp::Neg:
+      case HOp::BitNot: return norm(add(op, Type::Long, toLong(HExprId(m_.a(e)), to).v, 0, m_.nodeOf(e)), to);
+      case HOp::Add:
+      case HOp::Sub:
+      case HOp::Mul:
+      case HOp::Div:
+      case HOp::Mod:
+      case HOp::BitAnd:
+      case HOp::BitOr:
+      case HOp::BitXor: return norm(add(longOp(op, to), Type::Long, toLong(HExprId(m_.a(e)), to).v, toLong(HExprId(m_.b(e)), to).v, m_.nodeOf(e)), to);
+      case HOp::Select: {
+        const uint32_t arms = m_.b(e);
+        const HExprId x = toLong(HExprId(m_.extra[arms]), to), y = toLong(HExprId(m_.extra[arms + 1]), to);
+        return select(HExprId(m_.a(e)), x, y, Type::Long, m_.nodeOf(e));
+      }
+      default: break;
+    }
     uint32_t from = shapeOf(e), w = from & 0xffff;
     HExprId x = m_.type(e) == Type::Long ? e : fold(add(HOp::Cvt, Type::Long, e.v, 0, m_.nodeOf(e)));
-    if (!(to & kSignedShape) && (from & kSignedShape) && !(from & kUnsizedShape) && w < 64) return norm(x, w);   // zero-extended
+    const bool number = m_.op(e) == HOp::IntImm || m_.exprShape.contains(e.v);
+    if (!(to & kSignedShape) && ((from & kSignedShape) || number) && !(from & kUnsizedShape) && w < 64) return norm(x, w);   // zero-extended
     return x;
+  }
+  static HOp longOp(HOp op, uint32_t shape) {   // unsigned: zero-extended below 64 bits, where the signed one is right
+    if ((shape & kSignedShape) || (shape & 0xffff) < 64) return op;
+    return op == HOp::Div ? HOp::UDiv : op == HOp::Mod ? HOp::UMod : op;
   }
   // Long -> real: signed, or (an unsigned value of 64 bits or more) with 2^64 added to a negative one.
   HExprId longToReal(HExprId e) {
@@ -1136,7 +1169,7 @@ class Analyzer {
       }
       return fold(add(HOp::Cvt, Type::Integer, add(op, Type::Long, x.v, y.v, n).v, 0, n));
     }
-    return norm(add(op, Type::Long, x.v, y.v, n), shape);
+    return norm(add(longOp(op, shape), Type::Long, x.v, y.v, n), shape);
   }
   // A shift whose shifted operand is Long (the result has its shape) or whose count is.
   HExprId longShift(TK tok, HExprId l, HExprId r, NodeId n) {
@@ -2317,6 +2350,14 @@ class Analyzer {
       uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
       l = unsignedReal(l, w);
       r = unsignedReal(r, w);
+    }
+    if (!real && (op == HOp::Div || op == HOp::Mod) && !(shapeOf(l) & shapeOf(r) & kSignedShape) && (mayBeNegative(l) || mayBeNegative(r))) {   // of unsigned numbers (1364 5.1.5)
+      const uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
+      HExprId q = fold(add(op, Type::Long, toLong(l, 32).v, toLong(r, 32).v, n));
+      q = fold(add(HOp::Cvt, Type::Integer, q.v, 0, n));
+      if (m_.op(q) == HOp::IntImm) return add(HOp::IntImm, Type::Integer, m_.a(q), w, n);
+      m_.exprShape[q.v] = w;
+      return q;
     }
     return add(op, arithmetic ? (real ? Type::Real : Type::Integer) : Type::Integer, l.v, r.v, n);
   }
@@ -3671,7 +3712,7 @@ class Analyzer {
         HOp op = HOp::Add;
         for (const auto& [k, o] : kOps)
           if (k == t) op = o;
-        return nm(fold(add(op, Type::Long, sized(ast_.lhsNode(an), shape, c, depth + 1).v, sized(ast_.rhsNode(an), shape, c, depth + 1).v, an)));
+        return nm(fold(add(longOp(op, shape), Type::Long, sized(ast_.lhsNode(an), shape, c, depth + 1).v, sized(ast_.rhsNode(an), shape, c, depth + 1).v, an)));
       }
       case SizedOp::Unary: {
         HExprId v = sized(ast_.lhsNode(an), shape, c, depth + 1);

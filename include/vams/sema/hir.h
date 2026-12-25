@@ -234,7 +234,7 @@ struct HModule {
   // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
   // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
   std::vector<std::pair<uint32_t, uint32_t>> accessBranch;
-  std::unordered_map<uint32_t, uint32_t> exprShape;   // integer expressions of fewer than 32 bits (a select, a concatenation): expression id -> width, unsigned
+  std::unordered_map<uint32_t, uint32_t> exprShape;   // integer expressions of fewer than 32 bits (a select, a concatenation) and unsigned quotients: expression id -> width, unsigned
   uint32_t branchOf(HExprId e) const {
     for (const auto& [x, br] : accessBranch)
       if (x == e.v) return br;

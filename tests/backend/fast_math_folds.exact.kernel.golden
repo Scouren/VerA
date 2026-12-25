@@ -20,10 +20,8 @@ module folds  nets(a, b)  params(g=0.001)  states(0)
     jac_resist @16, a, %14
     jac_resist @16, b, %15
     ret
-  binding times: 2 const, 2 param, 0 temp, 12 bias
-  computed in setup: %12:param
-  packs: 0 of 11 candidate instructions in 0 packs
-  node form: 4 Jacobian entries (4 resistive, 0 reactive)
+  batch: one instance per SIMD lane
+  node form: 2 nodes (2 nets, 0 branch flows, 0 implicit), 4 Jacobian entries (4 resistive, 0 reactive)
     current into: a b
     charge into: -
     (a, a)  resist:bias

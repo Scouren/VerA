@@ -51,6 +51,8 @@ struct Unit;
 // Names as in vams_gm.h without the prefix ("exp", "log", "fmod", ...).
 std::string_view mathName(Builtin b);   // empty: not a library function (a single instruction, or no function of reals)
 LLVMValueRef mathFunction(Unit& x, std::string_view name, unsigned lanes);
+// log of a number known to be positive and not subnormal, for lanes: without what the others need. Targets with fma only.
+inline constexpr std::string_view kLogPositive = "log_positive";
 LLVMValueRef keptMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c);   // one lane, a call that keeps the vector registers, or null
 std::string_view mathCallee(std::string_view symbol);   // the function a one-lane callee is ("exp"), or empty
 LLVMValueRef callMath(Unit& x, std::string_view name, LLVMValueRef a, LLVMValueRef c, unsigned lanes);   // c: null for one argument
@@ -221,16 +223,16 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 
 // ---- the node form as the descriptor and OSDI publish it ---------------------------------------
 // Nodes: the nets (ports first), then one per branch flow that is an unknown, then one
-// implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
+// implicit unknown per ddt state (cfg_kernel.cpp).
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
   std::vector<uint32_t> implicitNode;         // per implicit unknown: the AST node of its ddt
-  uint32_t cache = 0;                         // the CFG kernels': numbers their set-up computes (vams_model.num_cache)
+  uint32_t cache = 0;                         // numbers the set-up computes (vams_model.num_cache)
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool oneByOne = false;                      // the batch kernel takes one instance at a time (a CFG kernel, unless wfv.cpp made vectors of it)
+  bool oneByOne = false;                      // the batch kernel takes one instance at a time (unless wfv.cpp made vectors of it)
   std::vector<std::string> names;             // per node
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
-  std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
+  std::vector<NodeEntry> entries;       // sorted by (row, col)
   uint32_t resistEntries = 0, reactEntries = 0;
   // OSDI, a compact model: the entries that are not 0 for the default card come first, `dense` of them, sorted as all
   // are; then the others, sorted too. Bit `narrowBit` of the set-up cache says that the card makes every one of those 0
@@ -240,7 +242,7 @@ struct NodeTable {
   bool constResist = true, constReact = true;
   std::vector<AmirModule::FlowBranch> flowBranches;
   uint32_t size() const { return nets + flows + implicit; }
-  // The device contract's tables (runtime/vams_model.h, ABI 5); CFG kernels only.
+  // The device contract's tables (runtime/vams_model.h, ABI 5).
   struct Limit {
     std::string function;
     uint32_t kind = 255, nargs = 0;   // vams_lim_kind
@@ -302,8 +304,6 @@ inline Opvars opvarsOf(const AmirModule& m, const NodeTable& t) {
   for (uint32_t k = 0; k < m.memory.size(); ++k) add(k, Symbol(), Symbol());
   return out;
 }
-// The planned node form of `k` as a table.
-NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings);
 // --dump=kernel: the node table, entries and binding times.
 std::string describeNodeTable(const NodeTable& t);
 
@@ -344,26 +344,27 @@ struct CfgNodeKernels {
   LLVMValueRef observe = nullptr;
   std::unique_ptr<AmirModule> whole;
 };
-// The node form for the instance `lane` of a struct of arrays (internal functions), of either
-// family, for a GPU's thread (llvm_codegen.cpp). nodes and resist end with (env, lane, stride);
-// setup is (P, temperature, cache, lane, stride), or null for a kernel of the control-flow graph.
+// The node form for the instance `lane` of a struct of arrays, for a GPU's thread (internal functions): nodes and resist
+// end with (env, lane, stride, the distance to the card's lane), env a vams_lane_env; setup is (P, temperature, cache, env,
+// lane, stride), or null: they read no cache.
 struct GpuLaneKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, setup = nullptr;
-  bool cfg = false;   // of the control-flow graph: env is a vams_lane_env, and a last parameter is the distance to the card's lane
 };
 std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name);
-bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
+bool gpuHasSetup(const AmirModule& m, const CodegenOptions& options);
+// The instructions of a body without the derivatives of the autodiff pass, which no kernel reads.
+size_t bodySize(const AmirModule& m);
+// The module as the kernels compile it: with its parameters as constants (--freeze-params) or the simplifier's inexact
+// folds (--fast-math). Null: as it is.
+std::unique_ptr<AmirModule> kernelModule(const AmirModule& m, const CodegenOptions& options);
 std::string gpuImageSymbol(std::string_view module, size_t index);   // gpu_kernel.cpp
-// The control-flow graph's half of it (cfg_kernel.cpp).
-std::expected<LLVMValueRef, std::string> emitCfgLaneKernel(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool resist);
-// prefetch.cpp: the end of `check` (an open block before `body` in a loop over groups of lanes) asks for
-// a later group's lines of the arrays `kernel` reads and writes at [constant * laneStride + lane].
+// prefetch.cpp: the end of `check` (an open block before `body` in `kernel`'s loop over groups of lanes) asks for
+// a later group's lines of the arrays the kernel reads and writes at [constant * stride + index].
 struct PrefetchLoop {
   LLVMBasicBlockRef check, body;
-  LLVMValueRef instances, index, stride;                   // of the whole batch; of this group; of the arrays
-  std::function<LLVMValueRef(unsigned)> argument;          // what the kernel's parameter is in the loop's function (null: skip it)
+  LLVMValueRef instances, index, stride;                   // of the whole batch; the first of this group; of the arrays
 };
-void prefetchColumns(Unit& x, LLVMValueRef kernel, LLVMValueRef lane, LLVMValueRef laneStride, const PrefetchLoop& at);
+void prefetchColumns(Unit& x, LLVMValueRef kernel, const PrefetchLoop& at);
 std::string cfgDeviceGap(const AmirModule& m, const ir::Inst& in, bool& needsEnv);   // a systask, callop or calln
 // What the node kernels of a module use of vams_env besides the flags and arrays of numbers.
 struct CfgEnvUse {
@@ -416,8 +417,6 @@ std::expected<LLVMValueRef, std::string> emitCfgNoiseKernel(Unit& x, const AmirM
 // A body so large (a flattened hierarchy) that it gets one copy of its computation: its
 // eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
 // instance after the other through eval_nodes (emitLaneLoop, cfg_kernel.cpp).
-bool hugeBody(const AmirModule& m);
-LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name);
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // The table emitCfgNodeKernels gives the kernels of `m`, without the kernels (reroll.h).
 NodeTable cfgNodeTableOf(const AmirModule& m, const StringInterner& strings);
@@ -430,6 +429,11 @@ void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef p
 // wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
 // its control-flow graph under masks: the lane kernel's parameters, then the number of
 // valid lanes; returns the statuses or'ed. Null (and why) when it cannot.
-LLVMValueRef vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const std::string& name, std::string& why);
+struct LaneBatch {
+  LLVMValueRef fn;                          // the batch function, still without a body
+  std::vector<LLVMValueRef> arguments;      // what the lane kernel's parameters are in it (the lane's: null)
+  LLVMValueRef instances, total;            // to compute; in the whole batch, if this is a part of it
+};
+bool vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const LaneBatch& to, std::string& why);   // false: `fn` is of no use
 
 }  // namespace vams::be

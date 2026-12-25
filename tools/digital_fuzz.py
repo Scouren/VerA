@@ -304,15 +304,29 @@ class Gen:
         return s + "endmodule\n"
 
 
-class Killed(Exception):
-    """The machine ended a run twice (memory, for the most part): that says nothing about the compiler."""
+class NoResult(Exception):
+    """A run that the machine ended twice (memory, for the most part), or that ran out of time: nothing to compare."""
+
+
+def run_in(cwd, seconds, cmd, env):
+    """(status, stdout, stderr); a linker or program that the compiler started and the machine killed counts as the compiler killed."""
+    name = " ".join(os.path.basename(c) for c in cmd)
+    for _ in range(2):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds, cwd=cwd, env={**os.environ, **env})
+        except subprocess.TimeoutExpired:
+            raise NoResult("timeout", f"`{name}` ran for {seconds} s")
+        if p.returncode not in (-9, 137) and not (p.returncode and ("signal 9" in p.stderr or "failed with status 137" in p.stderr)):
+            return p.returncode, p.stdout, p.stderr
+        time.sleep(5)
+    raise NoResult("killed", f"`{name}` was killed twice")
 
 
 def one(job):
     try:
-        return compare(job)
-    except Killed as k:
-        return job[0], "killed", str(k)
+        return (modelled if job[4:] and job[4] in MODELLED else compare)(job)
+    except NoResult as r:
+        return job[0], *r.args
 
 
 def compare(job):
@@ -329,15 +343,7 @@ def compare(job):
         open(v, "w").write(src)
 
         def run(cmd, **env):
-            try:
-                for _ in range(2):
-                    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=t, env={**os.environ, **env})
-                    if p.returncode not in (-9, 137):
-                        return p.returncode, p.stdout, p.stderr
-                    time.sleep(5)
-                raise Killed(" ".join(os.path.basename(c) for c in cmd))
-            except subprocess.TimeoutExpired:
-                return 124, "", "timeout"
+            return run_in(t, 120, cmd, env)
         a = run([vamsc, "-w", "--verify-each", "--run", "d.v"])
         if a[0] == 1:
             return seed, "refused", a[2]
@@ -373,6 +379,9 @@ def compare(job):
         return seed, "none" if " none:" in note else "same", note
 
 
+MODELLED = ("exprs", "clocks", "races")
+
+
 def modelled(job):
     """One design of verilog_model.py through every route: `--run`, the event queue, the program."""
     import verilog_model as vm
@@ -396,14 +405,12 @@ def modelled(job):
     with tempfile.TemporaryDirectory() as t:
         open(os.path.join(t, "d.v"), "w").write(src)
 
-        def run(cmd, **env):
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=t, env={**os.environ, **env})
         sides = [("--run", [vamsc, "-w", "--verify-each", "--run", "d.v"], {}), ("event queue", [vamsc, "-w", "--run", "d.v"], {"VAMSC_DIG_PLAN": "0"})]
         if programs:
             sides += [("build", [vamsc, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VAMSC_DIG_THREADS": "2"})]
         for name, cmd, env in sides:
-            p = run(cmd, **(env or {}))
-            why = p.stderr[:400] if p.returncode else "" if env is None else judge(p.stdout)
+            status, out, err = run_in(t, 300, cmd, env or {})
+            why = err[:400] if status else "" if env is None else judge(out)
             if why:
                 if keep:
                     os.makedirs(keep, exist_ok=True)
@@ -429,13 +436,13 @@ def main():
         jobs = [(s, os.path.abspath(a.vamsc), a.keep, not a.no_programs) for s in range(int(lo), int(hi) + 1)]
         if a.kind != "designs":
             jobs = [j + (a.kind,) for j in jobs]
-        for seed, verdict, text in ex.map(modelled if a.kind in ("exprs", "clocks", "races") else one, jobs):
+        for seed, verdict, text in ex.map(one, jobs):
             count[verdict] = count.get(verdict, 0) + 1
             if verdict in ("DIFFERS", "build"):
                 bad.append(seed)
                 print(f"seed {seed}: {verdict}: {text}")
-            elif verdict == "killed":
-                print(f"seed {seed}: killed twice, not compared: {text}")
+            elif verdict in ("killed", "timeout"):
+                print(f"seed {seed}: {verdict}, not compared: {text}")
             elif verdict == "none":
                 why[text.strip()] = why.get(text.strip(), 0) + 1
             elif a.verbose:
@@ -444,7 +451,7 @@ def main():
     print("digital fuzz: " + ", ".join(f"{n} {v}" for v, n in sorted(count.items())) + (" (none: no kernels)" if "none" in count else ""))
     for t, n in sorted(why.items(), key=lambda x: -x[1]):
         print(f"  {n:4} {t}")
-    return 1 if bad else 0
+    return 1 if bad or "timeout" in count else 0   # one that hangs is a fault, one that the machine killed is none
 
 
 if __name__ == "__main__":

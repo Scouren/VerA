@@ -1,11 +1,9 @@
 //@ check: backend
 //@ eval: a=0.62 b=0.11 c=0.2
-//@ revisions: o0 o1 o3 packall packoff w2 w4 w8 fast novec units
+//@ revisions: o0 o1 o3 w2 w4 w8 fast novec units
 //@[o0] args: -O0
 //@[o1] args: -O1
 //@[o3] args: -O3
-//@[packall] args: --pack=all
-//@[packoff] args: --pack=off
 //@[w2] args: --vector-width=2
 //@[w4] args: --vector-width=4
 //@[w8] args: --vector-width=8

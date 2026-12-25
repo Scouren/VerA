@@ -659,6 +659,7 @@ void insertConnectModules(Compilation& c) {
     while (scope != kNone32 && d.scopes[scope].kind != elab::ScopeKind::Module) scope = d.scopes[scope].parent;
     return scope == kNone32 ? std::string() : std::string(el.symText(d.scopes[scope].moduleName));
   };
+  std::map<uint32_t, uint32_t> outOfContext;   // the net -> where it was given its discipline from another module (LRM 3.10)
   // Segments: every net (and every variable a discipline is declared for).
   for (uint32_t obj = 0; obj < d.objects.size(); ++obj) {
     const elab::Decl& o = d.objects[obj];
@@ -710,6 +711,7 @@ void insertConnectModules(Compilation& c) {
             Inserter::Seg& sg = ins.segs[e.id];
             sg.disc = disc;
             sg.declared = true;
+            outOfContext[e.id] = toks.back();
           }
         }
       }
@@ -917,6 +919,16 @@ void insertConnectModules(Compilation& c) {
     }
     merged[key] = inserts.size();
     inserts.push_back(Insert{r, sig + "__" + r->module + "__" + (low.disc == "$discrete" ? std::string("discrete") : low.disc), low.disc, parent, e.upper, {ei}});
+  }
+  // A connect module is placed in the module's text, for all of its instances.
+  for (const auto& [obj, tok] : outOfContext) {
+    if (std::ranges::none_of(inserts, [&](const Insert& in) { return in.upper == obj; })) continue;
+    const elab::Decl& o = d.objects[obj];
+    for (uint32_t other = 0; other < d.objects.size(); ++other)
+      if (other != obj && d.objects[other].name == o.name && d.objects[other].declTok == o.declTok && ins.dom(ins.segs[other].disc) != ins.dom(ins.segs[obj].disc)) {
+        c.diags.report(DiagId::MixedUnsupported, DiagSpan::token(origin[tok])).arg("a connect module in one instance of `" + moduleOf(o.scope) + "` and not in another (its net `" + std::string(el.symText(o.name)) + "` has a continuous discipline in this one only)");
+        break;
+      }
   }
   if (c.diags.hasErrors()) return;
 

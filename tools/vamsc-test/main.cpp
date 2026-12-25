@@ -475,6 +475,10 @@ NodeReference nodeReference(const AmirModule& m, EvalInput point) {
 // of `model --nodes` and of the OSDI host) with the reference, scaled by `mfactor`.
 // Every node must be reported, every reported Jacobian element must agree, and no
 // element that is non-zero in the reference may be missing from the pattern.
+// Do the node form's lines (`R node value`, ...) have rows for the nets alone: no ddt() is an unknown?
+bool netsOnly(const std::string& text, const AmirModule& m) {
+  return static_cast<size_t>(std::ranges::count_if(splitLines(text), [](const std::string& l) { return l.starts_with("R "); })) == m.nets.size();
+}
 std::string compareNodeForm(const NodeReference& ref, const std::string& text, double mfactor, const std::string& which) {
   std::vector<double> current(ref.current.size(), 0.0), charge(ref.charge.size(), 0.0);
   std::vector<uint8_t> seenCurrent(ref.current.size(), 0), seenCharge(ref.charge.size(), 0);
@@ -507,6 +511,7 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
     for (const auto& [at, value] : got) {
       auto it = want.find(at);
       double expected = it == want.end() ? 0.0 : it->second.value * mfactor, scale = it == want.end() ? 0.0 : it->second.scale * std::fabs(mfactor);
+      if (std::isinf(value)) continue;   // the autodiff pass has 0 for an infinite slope (powSlope, sema/builtins.h); the machine below has it
       if (!sameValue(value, expected, scale)) return std::format("    {}: {} at ({}, {}) is {:.12g}, interpreter {:.12g}\n", which, what, at.first, at.second, value, expected);
     }
     for (const auto& [at, sum] : want)
@@ -547,7 +552,7 @@ std::string compareNodeForm(const NodeReference& ref, const std::string& text, d
 struct MachineComparison {
   uint32_t modules = 0, points = 0, nodeModules = 0;
   uint64_t values = 0, nanOnlyInInterpreter = 0;
-  std::vector<std::string> gaps;       // "<module>: <what the CFG kernels cannot compile>"
+  std::vector<std::string> gaps;       // "<module>: <what the kernels cannot compile>"
   std::string failure;                 // the first difference
 };
 
@@ -886,8 +891,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
         for (size_t i = 0; i < size_t(U) * U && out.failure.empty(); ++i) {
           if (sameValue(nj[i], r.jacobian[i], jScale[i])) continue;
           // Not finite in the interpreter, a number in the kernel: inf * 0 there and a
-          // structural zero here, or a slope the autodiff pass guards (sqrt at 0: the
-          // planned kernels count a slope that is not finite as 0, autodiff.cpp).
+          // structural zero here.
           if (!std::isfinite(r.jacobian[i]) && std::isfinite(nj[i])) continue;
           out.failure = where("eval_nodes") + std::format("d row {} ({}) / d {} ({}) is {:.15g}, the interpreter has {:.15g}\n", i / U, model->node_names[i / U], i % U,
                                                           model->node_names[i % U], nj[i], r.jacobian[i]);
@@ -910,7 +914,7 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
 
 // The node form of `module` from a shared library of the same file (eval_nodes, a reset
 // instance), at the nodes and parameters the words name, printed as the OSDI host's
-// --raw prints it. For an OSDI device whose node form comes from the CFG kernels, which
+// --raw prints it. For an OSDI device whose node form has unknowns besides the nets, which
 // `check: backend` compares with the interpreter: the OSDI library must say the same.
 std::expected<std::vector<std::pair<std::string, double>>, std::string> nodeFormFromLibrary(Options options, const std::string& module,
                                                                                             const std::vector<std::string>& words, const fs::path& dir) {
@@ -1002,22 +1006,12 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
   Compilation c(*options);
   runPipeline(c, nullptr);
   if (c.diags.hasErrors()) return fail("    does not compile\n");
-  bool any = false, pointOnly = false;
+  bool any = false;
   for (const AmirModule& m : c.amir.modules) {
     if (contributionCount(m) == 0) continue;
     auto point = parseEvalPoint(m, c.strings, evalPoint(t));
     if (!point) continue;
-    if (!amirKernelGap(m).empty()) {   // branch flows, memory variables, ...: only the CFG kernels compile this module (compared below)
-      pointOnly = true;
-      continue;
-    }
-    auto target = resolveTarget(options->codegen);
-    if (!target) return fail("    " + target.error() + "\n");
-    KernelPlan plan = prepareKernel(m, options->codegen, *target);
-    if (plan.m.body.blocks.size() != 1) {   // a loop: the CFG kernels too
-      pointOnly = true;
-      continue;
-    }
+    if (!m.flows.empty() || !amirKernelGap(m).empty()) continue;   // compared below only
     any = true;
     std::string name(c.strings.str(m.name));
     fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
@@ -1036,14 +1030,14 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     };
 
     // The node form of the same executable (eval_nodes, and eval_nodes_resist and the
-    // batch kernel against it inside the program). When the plan has none (a potential
-    // contribution, a ddt that is not linear) it comes from the CFG kernels and is
-    // compared with the interpreter below.
+    // batch kernel against it inside the program). With a ddt() that is an unknown it is
+    // compared with the interpreter below only.
     for (bool batch : {false, true}) {
       int status = exitStatus(std::system(nodesRun(batch).c_str()));
-      if (status == 0 && (!plan.nodes.ok || !m.flows.empty())) continue;
       if (status != 0) return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status, readFile(dir / "err.txt")));
-      std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / (batch ? "nodes-batch.txt" : "nodes.txt")), 1.0, batch ? "node form, batch kernel" : "node form");
+      const std::string nodes = readFile(dir / (batch ? "nodes-batch.txt" : "nodes.txt"));
+      if (!netsOnly(nodes, m)) continue;
+      std::string bad = compareNodeForm(nodeReference(m, *point), nodes, 1.0, batch ? "node form, batch kernel" : "node form");
       if (!bad.empty()) return fail(bad);
     }
     fs::remove_all(dir);
@@ -1055,9 +1049,9 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
     MachineComparison cmp = kernelVsMachine(*options, t.eval, dir);
     fs::remove_all(dir);
     if (!cmp.failure.empty()) return fail("    compiled kernels against the interpreter:\n" + cmp.failure);
-    for (const std::string& gap : cmp.gaps) return fail("    the CFG kernels cannot compile " + gap + "\n");
+    for (const std::string& gap : cmp.gaps) return fail("    the kernels cannot compile " + gap + "\n");
     if (cmp.modules == 0) return fail("    no module was compared with the interpreter\n");
-    any = any || pointOnly;
+    any = true;
   }
   // A source with a testbench (`//!` lines): the executable runs it and prints what
   // `vamsc --run` prints, byte for byte, with the same exit status.
@@ -1092,15 +1086,6 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
 //       host also checks the rest of the interface against itself (its exit status).
 //   //@ run: --describe          with //@ exit: N
 //       the host's arguments for a golden run: stdout must equal <stem>.osdi.golden.
-// Does the planned kernel give the module its node form (else the CFG kernels do)?
-bool planHasNodeForm(const AmirModule& m, const Options& options) {
-  if (!amirKernelGap(m).empty()) return false;
-  auto target = resolveTarget(options.codegen);
-  if (!target) return false;
-  KernelPlan plan = prepareKernel(m, options.codegen, *target);
-  return plan.m.body.blocks.size() == 1 && plan.nodes.ok;
-}
-
 // An OSDI device has no unknown for the flow of a branch that the card alone makes a source of flow or a
 // short: eliminates from the node form `want` the flows (rows from `nets` on) without an entry in `lines`.
 // A source: flow - f(x) = 0 is solved for the flow; a short (no derivative by its own flow) adds nothing
@@ -1184,7 +1169,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
     for (const std::string& w : splitWords(t.eval)) {
       hostArgs += " '" + w + "'";
       size_t eq = w.find('=');
-      if (w.find('(') < eq || w.starts_with("ddt")) continue;   // a branch flow or an implicit unknown: a node of the CFG node form only
+      if (w.find('(') < eq || w.starts_with("ddt")) continue;   // a branch flow or an implicit unknown: a node of the node form only
       if (!w.starts_with("inst.") || eq == std::string::npos) {
         modelPoint += (modelPoint.empty() ? "" : ",") + w;
         continue;
@@ -1208,11 +1193,11 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
       std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), c.strings.str(m.name), hostArgs);
       if (int status = exitStatus(std::system(run.c_str())); status != 0)
         return fail(std::format("    the OSDI host failed with status {}:\n{}", status, readFile(dir / "err.txt")));
-      if (m.flows.empty() && planHasNodeForm(m, *options)) {
-        if (std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / "out.txt"), mfactor, "OSDI library"); !bad.empty()) return fail(bad);
+      if (const std::string nodes = readFile(dir / "out.txt"); m.flows.empty() && amirKernelGap(m).empty() && netsOnly(nodes, m)) {
+        if (std::string bad = compareNodeForm(nodeReference(m, *point), nodes, mfactor, "OSDI library"); !bad.empty()) return fail(bad);
         continue;
       }
-      // Branch flows or implicit unknowns: the node form of the CFG kernels.
+      // Branch flows or implicit unknowns: the contract library's node form.
       auto want = nodeFormFromLibrary(*options, std::string(c.strings.str(m.name)), splitWords(t.eval), dir);
       if (!want) return fail("    " + want.error() + "\n");
       std::vector<std::string> lines = splitLines(readFile(dir / "out.txt"));

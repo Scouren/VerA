@@ -111,8 +111,8 @@ A digital object read by a hierarchical name (`u1.q`, `g[2].n`, `top.q`) has cel
 `mx$h<k>`; `MixedDesign::hierReads` holds the path and `mixedLinks` resolves it from the
 reading scope outward. Analog variables stay unreachable from outside (LRM 6.7.1).
 
-Analog arrays that digital processes read are written element by element (`Link::elem`). A
-string variable assigned in one context and read in the other is refused (VA1402).
+Analog arrays that digital processes read are written element by element (`Link::elem`). A string
+variable assigned in one context is read in the other like any variable.
 
 `//! acdyn`, `//! acstim`, `//! noise` and `//! frequencies` work in a mixed design: the
 checks are `SmallSignal` (sim/small_signal.h), shared with the analog runner, at the accepted

@@ -2,7 +2,7 @@
 // CPU's kernels on them, test_gpu.cpp a GPU's.
 #pragma once
 
-// Planned kernels (a diode; a MOSFET with charges; `%`, conditionals and packs) and CFG kernels
+// A diode; a MOSFET with charges; `%` and conditionals; and with control flow or unknowns of their own
 // (a Newton loop, a loop of pow; a branch
 // whose current is an unknown, integer `**` and `%`).
 inline const char* const kKernelModels[][2] = {

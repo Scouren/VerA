@@ -1,0 +1,22 @@
+//@ args: --run
+// A ddt() whose result a condition on the bias switches in and out: the current is c dV/dt while the
+// condition holds, 0 before and after. Its charge is not switched with it (then the whole charge would
+// flow at once, 0.6006 A at 2 ns and -0.6996 A at 4 ns), so in the node form it is an unknown of its own.
+// Through every route (check.sh: exe, lib and osdi against --run): 0.2006 A at 2 ns, 0.0004 A at 4 ns.
+//! bias V(n) = 0
+//! wave V(a) = 0.3, 0.4, 0.6, 0.7, 0.4
+//! time 0, 1n, 2n, 3n, 4n
+//! analysis tran
+`include "disciplines.vams"
+module ddt_bias_switch(a, n);
+  inout a, n;
+  electrical a, n;
+  parameter real c = 1n;
+  parameter real g = 1m;
+  real i;
+  analog begin
+    i = ddt(c * V(a, n));
+    if (V(a, n) > 0.5) I(a, n) <+ i + g * V(a, n);
+    else I(a, n) <+ g * V(a, n);
+  end
+endmodule

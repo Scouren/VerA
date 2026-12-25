@@ -523,16 +523,14 @@ TEST(sharing_key_of_rerolled_components) {
           default: args[a] = i;
         }
       const uint32_t r = b.value(op, Type::Real, args[0], args[1], args[2]);
-      const uint32_t sum = b.value(AOp::Add, Type::Real, r, z);
-      const uint32_t f = b.effect(AOp::ContribFlow, 3 * i, 3 * i + 1, sum);
-      b.effect(AOp::JacResist, f, 3 * i, x);
+      const uint32_t sum = b.value(AOp::Add, Type::Real, b.value(AOp::Add, Type::Real, r, z), x);   // all of them are read
+      b.effect(AOp::ContribFlow, 3 * i, 3 * i + 1, sum);
       if (i)
         for (uint32_t id = from; id < m.body.insts.size(); ++id) own.push_back(id);
     }
     b.effect(AOp::Ret);
     auto look = [&]() -> std::optional<std::string> {
-      const std::vector<NodeForm::Ddt> ddt(m.body.insts.size(), NodeForm::Ddt::None);
-      auto plan = be::planRoll(be::RollInput{m, ddt, {}, static_cast<uint32_t>(m.nets.size())}, true);
+      auto plan = be::planRoll(be::RollInput{m, {}, static_cast<uint32_t>(m.nets.size())}, true);
       if (!plan) return std::nullopt;
       return component(*plan, plan->component[own.back()]);
     };
@@ -567,7 +565,7 @@ TEST(sharing_key_of_rerolled_components) {
       operand("a", mine.a, a), operand("b", mine.b, bb), operand("c", mine.c, c);
     }
   }
-  std::map<std::string, std::string> unread = {{"ContribFlow a", "the rows of the big body name the nets (emitRolled)"}, {"ContribFlow b", "as above"}, {"ContribFlow type", "an effect has none"}, {"JacResist type", "as above"}};
+  std::map<std::string, std::string> unread = {{"ContribFlow a", "the rows of the big body name the nets (emitRolled)"}, {"ContribFlow b", "as above"}, {"ContribFlow type", "an effect has none"}};
   for (auto& [field, what] : seen)
     if (field.ends_with(" flags") && !what.empty()) unread[field] = "kTangent: no code depends on it (ir_core.h)";
   judge(seen, unread);

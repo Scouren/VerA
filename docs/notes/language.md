@@ -19,6 +19,10 @@ works now. Tests: `tests/lrm/{04,05,06}*.vams`, `07_shared.vams`, `1364_names.v`
   simulator derives from it too. The digital program keeps of a paramset its parameters, aliases and `.name = value;`.
 * **Names**: the first of several names looks for a scope that holds the next one (1364 12.6), an object of that name does
   not end the search; an unnamed block avoids a name declared after it, too (12.4.3, `declaredGenblks`).
+* **An out-of-context declaration** (`electrical u.a;`, LRM 3.10) means what the same declaration in the module of `u` means:
+  a port above gets its connect module, the net's own digital children get theirs at their ports, and the module's own
+  processes, assignments and primitives may not use it (`VA1400`, `usesDigitally`), only through an access function. A connect
+  module is written into the text of a module, for all its instances; if only some of them need it: `VA1402`.
 
 ## One file table in a mixed design (LRM 9.5.1, 9.5.1.2)
 

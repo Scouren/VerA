@@ -218,10 +218,6 @@ void runDefaultPasses(AmirModule& m, PassContext& ctx);
 // computed from parameters is folded by the compiler instead of at run time.
 void freezeParams(AmirModule& m);
 
-// Division by a set-up-time value becomes multiplication by its cached reciprocal
-// (--fast-math only: the last bit of the result may differ).
-void reciprocalDivisors(AmirModule& m);
-
 // When a value is first known. The back end computes Const values itself, evaluates
 // Param and Temp values once in the generated `setup` function and caches them, and
 // leaves only Bias values in `eval`, the function a simulator calls every iteration.
@@ -231,38 +227,9 @@ enum class BindingTime : uint8_t {
   Temp,    // also depends on temperature: known once per temperature
   Bias     // depends on potentials, ddt or time: only known inside the iteration
 };
-std::vector<BindingTime> bindingTimes(const AmirModule& m);
 
-// Packing: groups of independent instructions of the same kind that the back end emits
-// as one vector instruction ("superword" vectorisation, planned on AMIR where the
-// structure of the model is still visible). Lane k of a pack is one scalar instruction.
-struct PackPlan {
-  struct Pack {
-    uint32_t first = 0, lanes = 0;   // members[first .. first + lanes)
-  };
-  std::vector<Pack> packs;
-  std::vector<uint32_t> members;   // instruction ids, pack after pack
-  std::vector<uint32_t> packOf;    // per instruction: its pack, or kNone32
-  std::vector<uint8_t> laneOf;     // per instruction: its lane in that pack
-  std::vector<uint32_t> depth;     // per instruction: longest operand chain below it
-  uint32_t packedInsts = 0, candidateInsts = 0;
-};
-enum class PackMode : uint8_t { Off, Profitable, All };
-struct PackOptions {
-  PackMode mode = PackMode::Profitable;
-  unsigned maxLanes = 4;   // vector width of the target, in doubles
-  // Does the target have a vector version of this math built-in at this width?
-  std::function<bool(Builtin, unsigned)> vectorMath;
-};
-// `m` must be a single block (if-converted). Only Bias-time arithmetic is packed.
-PackPlan planPacks(const AmirModule& m, std::span<const BindingTime> bt, const PackOptions& options);
-std::expected<void, std::string> verifyPackPlan(const AmirModule& m, const PackPlan& plan);
-// --dump=kernel: the prepared AMIR, each value's binding time and the packs.
-void printKernelPlan(const AmirModule& m, std::span<const BindingTime> bt, const PackPlan& plan, const StringInterner& strings, std::string& out);
-
-// What the kernels of the back end cannot compile in `m`: a description of the first
-// interpreter-only construct found ("system task `$strobe`"), or empty. The back end asks
-// before it prepares a kernel; --dump=kernel does too.
+// What keeps `m` from being plain computation (runIfConvert's condition): the first construct
+// found that is more ("system task `$strobe`", a branch flow, a variable that keeps its value), or empty.
 std::string amirKernelGap(const AmirModule& m);
 
 // ---- reference interpreter -----------------------------------------------------------------

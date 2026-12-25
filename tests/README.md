@@ -35,7 +35,7 @@ conformance suite is not part of `check.sh` (it needs a checkout of the suite): 
 | `hir/` | typed HIR, the item tree | FileCheck on `--dump=hir`, golden `--dump=items` |
 | `amir/` | analog lowering, each pass, `--dump-after` | FileCheck on `--dump=amir` |
 | `autodiff/` | the Jacobian from the autodiff pass | numeric: against finite differences; `backend` |
-| `backend/` | the LLVM back end: kernel plans (binding times, packs, the node form), LLVM IR, both kernel families under every code-generation option (`point_*.va`, `cfg_operators.va`, `simt_*.va`), OSDI libraries (`osdi_*.va`), compiled Verilog programs (`digital_*.v`) | golden, FileCheck, `backend`, `osdi`, `run` |
+| `backend/` | the LLVM back end: the kernel dump (blocks, the node form with binding times), LLVM IR, the kernels under every code-generation option (`point_*.va`, `cfg_operators.va`, `simt_*.va`), OSDI libraries (`osdi_*.va`), compiled Verilog programs (`digital_*.v`) | golden, FileCheck, `backend`, `osdi`, `run` |
 | `diff/` | the back end on more models | `backend`; `run_external.sh` vs other compilers (never run: OpenVAF is not installed) |
 | `run/` | the references: analog `//!` testbenches (display tasks, events, analog operators, filters, functions, branch flows, retained variables, strings and files, random numbers, ac, noise claims, `$table_model`, ...), Verilog designs on the digital simulator (`*.v`) | golden: the transcript of `vamsc --run`, `<name>.out.golden`; UI for refusals |
 | `vpi/` | VPI applications against digital, analog and mixed designs | `vpi`: the application built with `cc`, run in `vamsc --run --vpi=`, its output golden |
@@ -60,7 +60,7 @@ every test.
     build-dev/vamsc-test --cases exe --root .           # tests/lrm/ through run, exe, lib or osdi (steps of check.sh);
                                                         # --case NAME: one program; known differences: tests/lrm/routes.known
     build-dev/vamsc-test --exe-vs-run --root .          # compiled routes against --run (a step of check.sh)
-    build-dev/vamsc-test --kernel-vs-machine [vamsc options] file   # both kernel families vs the interpreter
+    build-dev/vamsc-test --kernel-vs-machine [vamsc options] file   # point and node form vs the interpreter
 
 ## Writing a test
 
@@ -130,20 +130,19 @@ finite difference, resistive and reactive parts separately.
 
 **Backend** (`check: backend`). Three comparisons, each against the reference:
 
-1. For every module the planned kernels take (one block after if-conversion, no
-   run-time calls): the real driver builds an executable with the test's `//@ args:`
-   (so revisions can cover `-O0`, `--pack=all`, `--vector-width=8`, ...), runs
+1. For every module without branch flows and run-time calls: the real driver builds an executable with the test's `//@ args:`
+   (so revisions can cover `-O0`, `--vector-width=8`, ...), runs
    it at the `//@ eval:` point through the scalar kernels and with `--batch 37` (where the runtime
    checks every instance of the SIMD batch kernel against the scalar one), and compares the node
    form with a reference derived from the interpreter (`nodeReference`): the current and the
    charge of every node, dI/dV and dQ/dV of every entry, and that no non-zero element is
    missing from the pattern.
-2. For every module of the file, both kernel families (`kernelVsMachine`): a shared
+2. For every module of the file, the point form and the node form (`kernelVsMachine`): a shared
    library with `eval_point` is loaded and driven next to `AmirMachine` through a static
    point, two transient iterates, a second step and a static point again, with accepts in
    between. `eval_point` must give the same doubles, what it printed, its retry and
    breakpoint times; `eval_nodes` the same values (implicit unknowns solved and
-   eliminated). A CFG kernel that cannot compile the module fails the test.
+   eliminated). A kernel that cannot compile the module fails the test.
 3. A source with `//!` lines: its testbench executable against `vamsc --run`, byte for
    byte, with the same exit status.
 
@@ -158,10 +157,10 @@ either or both:
 
     //@ eval: a=0.6 k=0 is=2e-14 inst.rs=25 inst.$mfactor=2 $temperature=348.15
 
-Node voltages (and, for a CFG module, branch flows and implicit unknowns), model
+Node voltages (and branch flows and implicit unknowns), model
 parameters, `inst.name=value` instance parameters; plain numbers (`2000`, not `2k`). The
-residuals, charges and Jacobian the host loads are compared with the interpreter (planned
-modules) or with the node form of a shared library of the same source (CFG modules),
+residuals, charges and Jacobian the host loads are compared with the interpreter or, for
+a module with unknowns besides its nets, with the node form of a shared library of the same source,
 scaled by `$mfactor`; the host also checks the rest of the interface against itself, and
 its exit status must be 0.
 
@@ -279,7 +278,7 @@ checkout of it:
     python3 tools/conformance/run.py ... --compare-via --via=exe        # compiled programs against --run
     python3 tools/conformance/run.py ... --vpi-apps --filter verilog/pli    # the suite's VPI applications (opt-in)
     python3 tools/conformance/selftest.py                               # after changing the runner
-    python3 tools/conformance/kernels.py ...                            # both kernel families vs the interpreter
+    python3 tools/conformance/kernels.py ...                            # point and node form vs the interpreter
 
 A legal fixture is compiled and, when it has a testbench, run with `vamsc --run`; its
 transcript is judged against what the fixture states. An illegal one passes only if vamsc

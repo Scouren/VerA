@@ -38,7 +38,7 @@ inline constexpr DumpInfo kDumps[] = {
     {"items", Stage::Items, "item tree: declarations with stable ids and signature hashes"},
     {"hir", Stage::Sema, "typed HIR"},
     {"consts", Stage::Sema, "evaluated parameter values"},
-    {"kernel", Stage::Emit, "AMIR as the back end sees it: one block, binding times, vector packs"},
+    {"kernel", Stage::Emit, "what the kernels are made of: AMIR, the batch, the node form with binding times"},
     {"llvm", Stage::Emit, "LLVM IR as emitted, before LLVM's passes"},
     {"llvm-opt", Stage::Emit, "LLVM IR after LLVM's optimisation pipeline"},
     {"elab", Stage::Elab, "instance hierarchy with parameter values"},
@@ -83,7 +83,7 @@ struct Options {
   std::string vpiTestbench;     // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
   CacheOptions cache;           // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats
-  CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
+  CodegenOptions codegen;       // -O, --target-cpu, --vector-width, ...
   std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)
   std::string output;           // -o
   std::string top;              // --top

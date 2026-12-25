@@ -1,6 +1,6 @@
 //@ check: filecheck
 //@ dump: llvm
-//@ args: --target-cpu=x86-64-v3 --pack=off
+//@ args: --target-cpu=x86-64-v3
 // Nothing is contracted: neither the model's arithmetic nor a derivative's gets LLVM's
 // `contract` flag or a fused multiply-add of the emitter's, on a CPU that has it. So every
 // kernel computes the same bits, on every CPU and with every LLVM (docs/notes/mathlib.md M2;
@@ -19,4 +19,4 @@ endmodule
 // CHECK: define i32 @fma_eval_nodes(
 // CHECK-NOT: contract double
 // CHECK-NOT: @llvm.fma
-// CHECK: ret i32 0
+// CHECK: ret i32

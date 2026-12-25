@@ -69,7 +69,6 @@ std::string usageText() {
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
       "  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)\n"
-      "  --pack=<mode>          vector packing inside one instance: profitable (default) | all | off\n"
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
@@ -300,11 +299,6 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     } else if (value(nullptr, "--osdi-version", v)) {
       if (v != "0.3" && v != "0.4" && v != "0.5") return std::unexpected("unknown --osdi-version `" + v + "` (expected 0.3, 0.4 or 0.5)");
       o.codegen.osdiVersion = v[2] - '0';
-    } else if (value(nullptr, "--pack", v)) {
-      if (v == "off") o.codegen.pack = PackMode::Off;
-      else if (v == "profitable") o.codegen.pack = PackMode::Profitable;
-      else if (v == "all") o.codegen.pack = PackMode::All;
-      else return std::unexpected("unknown --pack mode `" + v + "` (expected profitable, all or off)");
     } else if (value(nullptr, "--emit", v)) {
       if (v == "exe") o.emit = EmitKind::Executable;
       else if (v == "lib") o.emit = EmitKind::StaticLib;

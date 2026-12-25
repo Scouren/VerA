@@ -154,8 +154,8 @@ LRM in all three languages; the digital-only constructs carry `lang::Digital` in
    │                                  runner (src/sim/runner.cpp; mixed: src/sim/mixed_runner.cpp)
    │ opt            src/ir/ src/pass/ simplify (exact) → autodiff (Jacobian) → dce     (passes.def)
    │ emit           src/backend/      per codegen unit, in parallel:
-   │                                    planned kernels (llvm_codegen.cpp): one block, SIMD batch, autodiff
-   │                                    CFG kernels (cfg_kernel.cpp): every AMIR op, loops, run-time calls
+   │                                    device-model kernels (cfg_kernel.cpp): every AMIR op, loops,
+   │                                    run-time calls, one SIMD lane per instance (wfv.cpp)
    │                                    OSDI tables (osdi.cpp); compiled digital bodies (digital_codegen.cpp)
    │                                    --emit=rtlil: src/elab → Yosys text (src/rtlil/), no LLVM
    ▼ link           src/backend/      executable, static or shared library, OSDI library, with the
@@ -301,8 +301,8 @@ src/run/              run.cpp (`--run` of an analog or mixed design), amir_devic
 src/dig/              the digital kernel (library vamsdig): one for --run and compiled programs
 src/sim/              vamssim: the analog run time, the runners, the digital simulator's AST-free pieces
 src/vpi/              the VPI core (vpi.cpp), the analog and mixed object models, analog system functions
-src/backend/          llvm_codegen.cpp (planned kernels, descriptor), cfg_kernel.cpp (CFG kernels),
-                      wfv.cpp (SIMD over lanes for CFG kernels), llvm_split.cpp (huge functions),
+src/backend/          cfg_kernel.cpp (every device-model kernel), llvm_codegen.cpp (descriptor,
+                      drivers), wfv.cpp (one instance per SIMD lane), llvm_split.cpp (huge functions),
                       osdi.cpp, digital_codegen.cpp + digital_exe.cpp (compiled Verilog), rtlil.cpp, link.cpp
 src/driver/           batch pipeline (compilation.cpp), incremental session (session.cpp), options
 runtime/              vams_model.h (the ABI and the device contract), vams_device.c (the contract's
@@ -434,11 +434,9 @@ Three rules run through all of it:
 * **The reference defines the meaning, compiled code follows.** A new analog construct gets
   its meaning in `AmirMachine` (or in vamssim, if it is not arithmetic) and a `tests/run/`
   transcript; a new digital construct in the kernel (`src/dig`) and a `tests/run/*.v`
-  transcript. The compiled paths then follow: the CFG kernels compile every AMIR op, and
+  transcript. The compiled paths then follow: the kernels compile every AMIR op, and
   until one does, `cfgKernelGap` (`src/backend/cfg_kernel.cpp`) names it and the back end
-  refuses the module (`VA0902`) instead of compiling something else. The planned kernels
-  have their own gate, `amirKernelGap` (`src/ir/amir_eval.cpp`): a module they cannot
-  take goes to the CFG kernels, not to an error.
+  refuses the module (`VA0902`) instead of compiling something else.
 * **Run-time meanings live in one place** ([design rule 7](#design-rules)): vamssim for
   the analog side (`runtime/vams_sim.h`, tables in `include/vams/ir/runtime_calls.h`),
   `src/dig` for the digital side.
@@ -628,23 +626,22 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
 1. `defs/builtins.def`: one row (name, arity, class, language mask). The class decides
    what follows:
 
-   | Class | What it is | AMIR | Planned kernels | CFG kernels |
-   |---|---|---|---|---|
-   | `Math` | pure function of one or two reals; allowed in constants | `call` | yes | yes |
-   | `MathN` | pure function of any arity; allowed in constants | `calln` | no | yes |
-   | `AnalogOp` | keeps state across time steps (`idt`, `transition`, `laplace_*`, ...) | `ddt`; `callop` with a state slot for the rest | `ddt` only | yes, through vamssim |
-   | `Event` | event function (`cross`, `timer`, ...): only in `@(...)` | `callop` with a state slot | no | yes, through vamssim |
-   | `SysFunc` | simulator query (`$simparam`, `analysis`, `$mfactor`, ...) | `sys` or `calln` | `$temperature`, `$vt`, `$abstime` | yes |
-   | `Noise` | small-signal source: zero in every large-signal analysis | `calln` | no | yes (an auxiliary column) |
-   | `Impure` | has an effect or fills variables (`$fopen`, `$random`, `$sformat`, `$table_model`, ...) | `callop` | no | yes, through vamssim |
+   | Class | What it is | AMIR | Kernels |
+   |---|---|---|---|
+   | `Math` | pure function of one or two reals; allowed in constants | `call` | yes |
+   | `MathN` | pure function of any arity; allowed in constants | `calln` | yes |
+   | `AnalogOp` | keeps state across time steps (`idt`, `transition`, `laplace_*`, ...) | `ddt`; `callop` with a state slot for the rest | yes, through vamssim |
+   | `Event` | event function (`cross`, `timer`, ...): only in `@(...)` | `callop` with a state slot | yes, through vamssim |
+   | `SysFunc` | simulator query (`$simparam`, `analysis`, `$mfactor`, ...) | `sys` or `calln` | yes |
+   | `Noise` | small-signal source: zero in every large-signal analysis | `calln` | yes (an auxiliary column) |
+   | `Impure` | has an effect or fills variables (`$fopen`, `$random`, `$sformat`, `$table_model`, ...) | `callop` | yes, through vamssim |
 
 2. A `Math` row makes the build fail in three exhaustive switches until you supply: its
    value in `evalBuiltin` (`src/sema/builtins.cpp`; the constant evaluator, the
    simplifier and the interpreter all use it), its derivative in `builtinDerivative`
    (`src/ir/autodiff.cpp`), and how it is computed: a template in `src/gm/gm_kernels.h`, which
    gives the scalar, the vector and the LLVM IR form (`docs/notes/mathlib.md`; check its
-   error with `tools/gm/gm_ulp.c`), or an LLVM intrinsic. A rough cost for the packer goes in `scalarCost`
-   (`src/ir/codegen_prep.cpp`). The build does **not** force the fourth place:
+   error with `tools/gm/gm_ulp.c`), or an LLVM intrinsic. The build does **not** force the fourth place:
    `builtinPartials` (`src/sema/builtins.cpp`), the derivative the interpreter uses,
    written independently of `builtinDerivative` on purpose so the two can be compared.
    * `builtinDerivative` returns the slope the argument's tangent is multiplied by. A
@@ -656,12 +653,12 @@ module is a `hier::TokenPatch`, never a new source location. Tests: `tests/hier/
      `vams_sys_domain_error` in runner evaluations, and `runDce` pins it
      (`src/ir/amir_passes.cpp`).
 3. A `MathN` row: its value in `evalBuiltinN`, its derivative in `builtinPartials`. The
-   CFG kernels compile it once `cfgCallN` (`src/backend/cfg_kernel.cpp`) lists it.
+   kernels compile it once `cfgCallN` (`src/backend/cfg_kernel.cpp`) lists it.
 4. Anything with state, an effect or a run-time query is written once, in vamssim: the C
    function in `runtime/vams_sim.h` and `src/sim/` (`analog_ops.cpp`, `filters.cpp`,
    `sys_tasks.cpp`, `table_model.cpp`, ...), a `case` in `runtimeOp` or `runtimeFn`
    (`include/vams/ir/runtime_calls.h`, `EXTEND(builtin, systask)`). The interpreter
-   (`AmirMachine::Impl::callOp` / `callN`, `EXTEND(builtin)`) and the CFG kernels
+   (`AmirMachine::Impl::callOp` / `callN`, `EXTEND(builtin)`) and the kernels
    (`CfgFn::inst`; a context query also `callNNeedsEnv` and its case in `CfgFn::callN`)
    then both call it. What the device contract or OSDI must see of it (a noise source, an
    AC stimulus, a limiting function) is an auxiliary column of the node form
@@ -694,7 +691,7 @@ function (`$simparam(...)`) is a row of `builtins.def` (above).
    `Display` and `Severity` kinds get theirs from `checkDisplayArgs` (`VA0602`-`VA0604`).
 3. What it does: a function of vamssim (`vams_sys_display`, `vams_sys_file`, ...,
    `src/sim/sys_tasks.cpp`) and its row in `runtimeTask` (`runtime_calls.h`). The
-   interpreter (`AmirMachine::Impl::sysTask`) and the CFG kernels (`CfgFn::sysTask`) call
+   interpreter (`AmirMachine::Impl::sysTask`) and the kernels (`CfgFn::sysTask`) call
    it with the arguments as tagged cells (`vams_arg`). Text belongs to the evaluation and
    is committed when the point is accepted (`vams_ctx_begin` / `vams_ctx_accept`).
 4. The text it prints: `formatDisplay` / `formatString` (`src/sim/format.cpp`). A new
@@ -846,24 +843,17 @@ rendered text is pinned by the `.stderr` file next to the test.
    (`src/ir/amir.cpp`), which the simplifier shares. State that lives from one accepted
    point to the next belongs in the machine with its accepted copy (committed in
    `accept()`, cleared in `reset()`), or, better, in vamssim.
-3. The CFG kernels (they compile every op): its dependence in `CfgDeps::rule` and its value
+3. The kernels: its dependence in `CfgDeps::rule` and its value
    and tangent in `CfgFn::inst` (`src/backend/cfg_kernel.cpp`), mirroring the interpreter
    operation for operation (the point form must give the same doubles); `cfgKernelGap`
    names it until then.
-4. The planned kernels (optional: speed and SIMD batch): a derivative rule in
-   `Tangents::of` (`src/ir/autodiff.cpp`), its binding time and masking rule in
-   `src/ir/codegen_prep.cpp` (`bindingTimes`, `runIfConvert`; `packable` / `scalarCost`
-   with `KernelFn::pack` if it may share a vector; `planNodeForm` with `KernelFn::charge`
-   if a `ddt` stays linear through it), its LLVM IR in `KernelFn::inst`
-   (`src/backend/llvm_codegen.cpp`). Until then `amirKernelGap` names it, and the module
-   goes to the CFG kernels.
-5. Folding rules, if any, in `AmirBuilder::simplified` (`src/ir/amir.cpp`). A rule must be
+4. Folding rules, if any, in `AmirBuilder::simplified` (`src/ir/amir.cpp`). A rule must be
    exact for every input ([design rule 6](#design-rules)), or ask `facts()` or `fp_`. A
    rule that fires without a constant operand also needs its op in
    `kRuleWithoutConstant`. Then run the unit tests:
    `simplifier_is_exact_for_infinities_nan_and_signed_zeros` builds 3,000 random programs
    with and without the simplifier; add a new op to `kBinary` / `kUnary` there.
-6. A new operand kind: `ir::Operand` in `ir/ir_core.h` plus the dialect hooks
+5. A new operand kind: `ir::Operand` in `ir/ir_core.h` plus the dialect hooks
    (`amirHooks`) that bound-check and print it.
 
 Tests: FileCheck in `tests/amir/`; verifier cases in `unittests/test_ir.cpp`;
@@ -888,26 +878,29 @@ test that drives both kernel forms next to the interpreter (`kernelVsMachine`).
 `--passes=`, `--dump-after=<name>`, `--help` and `--verify-each` pick it up from the
 table. Tests: a FileCheck test using `--passes=…,name` or `--dump-after=name`.
 
-### The back end: two families of kernels
+### The back end: one generator of device-model kernels
 
-| | planned kernels (`llvm_codegen.cpp`, `KernelFn`) | CFG kernels (`cfg_kernel.cpp`, `CfgFn`) |
-|---|---|---|
-| input | the module if-converted to one block, derivatives from the autodiff pass | the module as lowered: its control-flow graph |
-| takes | arithmetic, `call`, `ddt` linear in flow contributions (`amirKernelGap` is empty) | every op of `amir_ops.def`; what one cannot compile yet, `cfgKernelGap` names (then `VA0902`) |
-| derivatives | autodiff (`jac_*` instructions) | forward mode in the emitter, one tangent per unknown a value can depend on (`CfgDeps`) |
-| kernels | `setup`, node form | node form, point form (`eval_point`), set-up code (`param_setup`), small-signal (`eval_small_signal`), noise (`eval_noise`) |
-| batch | one SIMD lane per instance | one lane per instance through `vectorizeLaneKernel` (`wfv.cpp`); one instance after the other when the model needs the run-time library |
+`src/backend/cfg_kernel.cpp` (`CfgFn`) compiles the module as lowered, its control-flow
+graph, into every kernel: node form (scalar, resistive, batch), point form, set-up,
+small-signal and noise, for the contract library, OSDI and the GPU. Why there is one and
+what it cost: `docs/notes/one-kernel.md`.
 
-* What a planned kernel computes: `KernelFn` (`Kernel` says which: `Setup`,
-  `Nodes`, `NodesResist`, `NodesBatch`; `W` how many lanes). Floating-point
-  flags are set in one place, `Unit::fp` (`src/backend/llvm_unit.h`): `contract` on
-  instructions flagged `ir::kTangent`, nothing on the model's own arithmetic, everything
-  under `--fast-math`.
-* What a CFG kernel computes: `CfgFn` with a `Variant` (`Nodes`, `NodesResist`, `Point`,
-  `Setup`, `SmallSignal`); dependences in `CfgDeps`; which `ddt` folds into a node charge
-  in `CfgDeps::classifyDdt` and the charge in `CfgFn::charge`; a new kernel output for the
-  host is a `vams_env` field (null allowed), a buffer in `CfgFn::allocate` and
-  `CfgFn::copyOut`.
+* It takes every op of `amir_ops.def`; what it cannot compile yet, `cfgKernelGap` names
+  (then `VA0902`).
+* Derivatives: forward mode in the emitter, one tangent per unknown a value can depend on
+  (`CfgDeps`). A batch computes one of two derivatives that differ in sign only
+  (`findTurned`). The autodiff pass serves `--dump=amir`, `--eval` and `ddx`; no kernel
+  reads it.
+* `CfgFn` with a `Variant` (`Nodes`, `NodesResist`, `Point`, `Setup`, `SmallSignal`);
+  which `ddt` folds into a node charge is decided in `CfgDeps::classifyDdt`, the charge is
+  made in `CfgFn::charge`; what the card decides is computed once (`SetupPlan`); a new
+  kernel output for the host is a `vams_env` field (null allowed), a buffer in
+  `CfgFn::allocate` and `CfgFn::copyOut`.
+* Batch: one lane per instance through `vectorizeLaneKernel` (`wfv.cpp`); one instance
+  after the other when the model needs the run-time library.
+* Floating-point flags are set in one place, `Unit::fp` (`src/backend/llvm_unit.h`):
+  `contract` on derivatives, nothing on the model's own arithmetic, everything under
+  `--fast-math`.
 * Huge functions (a flattened hierarchy): `src/backend/llvm_split.cpp` cuts long blocks
   into part functions compiled in parallel; `kBigFunction` picks a cheaper pipeline.
 * Another LLVM function: the back end uses LLVM's C API. Add the call; if the build has
@@ -922,7 +915,7 @@ table. Tests: a FileCheck test using `--passes=…,name` or `--dump-after=name`.
   the two-state batch of a library model).
 
 Tests: `tests/backend/` (kernel plans as goldens, LLVM IR with FileCheck, `check: backend`:
-planned and CFG kernels against the interpreter, `check: osdi`, `check: run`),
+the kernels against the interpreter, `check: osdi`, `check: run`),
 `unittests/test_backend.cpp` (libraries loaded with `dlopen`, the contract through its C
 host). `vamsc-test --kernel-vs-machine [options] file` compares both kernel forms of any
 file with the interpreter; `tools/conformance/kernels.py` does it over the suite.
@@ -955,15 +948,10 @@ The node form is the model as a circuit simulator stamps it: a residual and a ch
 node (nets, then branch flows, then implicit unknowns), a sparse Jacobian with a binding
 time per entry ([Machine code](#machine-code-llvm) has the ABI).
 
-* Planned kernels: `planNodeForm` in `src/ir/codegen_prep.cpp` (`NodeForm` in
-  `backend/codegen.h`) decides which uses of `ddt` are linear, the pattern and binding
-  times; `KernelFn::contributeToNodes`, `stampJacobian`, `charge`, `emitNodeForm` emit it.
-  A new rule in `planNodeForm` needs its counterpart in `KernelFn::charge` (the emitter
-  stops with an internal error if they disagree).
-* CFG kernels: the node table (`cfgNodeTable`), flow rows, port-flow rows, implicit
+* The node table (`cfgNodeTable`), flow rows, port-flow rows, implicit
   unknowns for a `ddt` that cannot be a charge, keyed branches, indirect assignments, all
   in `cfg_kernel.cpp`.
-* `--dump=kernel` prints the plan, or the CFG node table ("batch: one instance per SIMD
+* `--dump=kernel` prints the node table and when each entry is known ("batch: one instance per SIMD
   lane" or "one instance after the other"). The reference for tests is derived from the
   interpreter: `nodeReference` in `tools/vamsc-test/main.cpp`.
 
@@ -1082,7 +1070,7 @@ Four outputs come out of the back end, and one transcript out of the reference:
 |---|---|---|---|---|
 | Transcript | `--run` | AMIR interpreted under vamssim's runner; a Verilog design on the digital simulator | hand-checked goldens in `tests/run/`; the VAMS Conformance Suite | another simulator |
 | Executable | `--emit=exe` | analog: CFG point form + `libvamstb.a` (the runner); Verilog: compiled bodies + the kernel image + `libvamsdig.a`; mixed: both | `vamsc --run`, byte for byte (`--exe-vs-run`, `run.py --compare-via`) | a simulator |
-| Contract library | `--emit=shared`, `--emit=lib` | node form (planned or CFG kernels) + `vams_model` descriptors + `libvamsdev.a` | the interpreter (`check: backend`), a C host (`vamsc-contract-host`), `--run` through `./model --device=lib:` | any program outside this tree |
+| Contract library | `--emit=shared`, `--emit=lib` | node form + `vams_model` descriptors + `libvamsdev.a` | the interpreter (`check: backend`), a C host (`vamsc-contract-host`), `--run` through `./model --device=lib:` | any program outside this tree |
 | OSDI 0.4 library | `--emit=osdi` | node form + `runtime/vams_osdi.c` over the contract | a C host (`vamsc-osdi-host`, `check: osdi`), `--run` through `./model --device=osdi:` | ngspice or any other simulator; a real `osdi_0_4.h` |
 | RTLIL text | `--emit=rtlil` | the elaborated design (`src/elab`), no LLVM | `--run` (co-simulation, `tools/rtlil_check.py`) and Yosys 0.72 (synthesis, equivalence) | Yosys |
 
@@ -1328,7 +1316,7 @@ What a library contains per analog module `m` (`runtime/vams_model.h`; `VAMS_ABI
 
 | Symbol | |
 |---|---|
-| `m_setup(P, temperature, cache)` | parameter- and temperature-only values (planned kernels; null for a CFG module) |
+| `m_setup(P, temperature, cache)` | parameter- and temperature-only values and matrix entries |
 | `m_eval_nodes`, `m_eval_nodes_resist` | the node form: a residual and a charge per node, a sparse Jacobian; the resistive slice |
 | `m_eval_nodes_batch(n, stride, ...)` | the node form for n instances as a struct of arrays |
 | `m_eval_point` | one evaluation as the interpreter defines it (executables, or `--point-kernel`) |
@@ -1337,21 +1325,19 @@ What a library contains per analog module `m` (`runtime/vams_model.h`; `VAMS_ABI
 | `vams_model_m` | descriptor: names, counts, defaults, parameter types and ranges, the node table, the Jacobian pattern, the contract's tables and function pointers |
 | `vams_models`, `vams_model_count` | every model in the library |
 
-### Two families of kernels
+### The kernels
 
-A module gets **planned kernels** when it if-converts to one block, its `ddt`s are linear
-in flow contributions and it uses no run-time call (`amirKernelGap` is empty): then
-`setup` caches parameter-only values, the autodiff pass gives the Jacobian, the packer may
-vectorise inside one instance, and the batch kernel puts one instance in each SIMD lane.
-Every other module gets **CFG kernels**, compiled from its control-flow graph: loops,
-memory variables, branch flows, keyed and port branches, indirect assignments, strings,
-64-bit integers, and every call of the run-time library (`vams_env` carries the
-operator states, the context and the outputs a host needs). Nodes of a CFG module: the
-nets, then one per branch flow, then one implicit unknown per `ddt` that cannot be folded
-into a node charge. Its batch kernel is SIMD through `vectorizeLaneKernel` (`wfv.cpp`: branches, loops and flow probes under
-per-lane masks), also for models with `$limit`, noise, `$simparam` and tasks (a lane that
-prints or fails is replayed alone); operators with a history, `$table_model`, strings,
-files and random numbers are evaluated one instance after the other. `--dump=kernel` says which family a module got and which batch.
+Every module is compiled from its control-flow graph: loops, memory variables, branch
+flows, keyed and port branches, indirect assignments, strings, 64-bit integers, and every
+call of the run-time library (`vams_env` carries the operator states, the context and the
+outputs a host needs). `m_setup` computes once what the card and the temperature decide.
+Nodes: the nets, then one per branch flow, then one implicit unknown per `ddt` that cannot
+be folded into a node charge. The batch kernel is SIMD through `vectorizeLaneKernel`
+(`wfv.cpp`: branches, loops and flow probes under per-lane masks), also for models with
+`$limit`, noise, `$simparam` and tasks (a lane that prints or fails is replayed alone);
+operators with a history, `$table_model`, strings, files and random numbers are evaluated
+one instance after the other. `--dump=kernel` says which batch a module got. Where a slope
+is infinite (`sqrt(V)` at 0 V) the matrix entry is infinite, as in `--run`.
 
 ### The node form, as a simulator sees it
 
@@ -1371,10 +1357,9 @@ files and random numbers are evaluated one instance after the other. `--dump=ker
 
 The charge of a contribution is found by walking its value, `value = R + d/dt(Q)`:
 `ddt(x)` gives `x`; sums, differences and negations combine charges; a factor that does not
-depend on the bias moves under the derivative; `c ? u : v` with `c` free of `ddt` gives the
-charge of the branch taken; anything else that reads a `ddt`-dependent value is not linear
-(in the planned kernels the module then goes to the CFG kernels, which give that `ddt` an
-implicit unknown). An RC ladder (`tests/backend/node_form_ladder.va`) under
+depend on the bias moves under the derivative; `c ? u : v` with `c` free of `ddt` and of the
+bias gives the charge of the branch taken; anything else that reads a `ddt`-dependent value is not linear,
+and that `ddt` gets an implicit unknown. An RC ladder (`tests/backend/node_form_ladder.va`) under
 `--dump=kernel`:
 
     node form: 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
@@ -1677,26 +1662,15 @@ of 512 LFSR instances went from 6.0 s to 0.35 s (Release, wall).
 
 ### Vector code in generated analog code
 
-Planned kernels:
-
 * **Batch kernels: every operation is a vector.** One device instance per SIMD lane, 2, 4
-  or 8 instances per step (`--vector-width`, default the widest the CPU has). The body is
-  the scalar kernel with a wider lane type; `if` has become `select` (if-conversion), and
-  `exp`, `log`, `tanh`, `pow`, ... are the vector forms of vamsc's own math library.
-* **Packing inside one instance, sparingly.** `planPacks` groups independent instructions
-  of the same kind into vector instructions; `--pack=profitable` (default) keeps a pack
-  only when `scalarCost * (lanes - 1) > kMoveCost * (inserts or shuffles) + kMoveCost * lanes`.
-  In effect it packs calls into the vector math library and never adds, multiplies or
-  divides: inside one instance the kernel is a chain of dependent steps, and two scalar
-  divides in different chains overlap in the CPU where a packed one waits for both. The old
-  rule, which packed divides, made scalar `eval` up to twice as slow (*from the notes*,
-  `abi-osdi`: `osdi_diode.va` 26.0 → 13.2 ns per instance, `kernel_plan.va` 21.9 → 17.3).
-  `--pack=all` packs everything, `--pack=off` nothing; `--dump=kernel` lists the packs.
-* **Derivatives may be fused, values may not.** Instructions created by the autodiff pass
-  carry `ir::kTangent` and get LLVM's `contract` flag, so the Jacobian uses `vfmadd` on a
+  or 8 instances per step (`--vector-width`, default the widest the CPU has); `exp`, `log`,
+  `tanh`, `pow`, ... are the vector forms of vamsc's own math library. Inside one instance
+  nothing is packed.
+* **Derivatives may be fused, values may not.** The arithmetic of the tangents
+  gets LLVM's `contract` flag, so the Jacobian uses `vfmadd` on a
   CPU with FMA; nothing the model itself defines does (`tests/backend/llvm_tangent_fma.va`
   pins the flags).
-* **`setup`: what need not run per iteration.** Binding-time analysis tags every value as
+* **`setup`: what need not run per iteration.** `SetupPlan` tells every value
   known at compile time, at set-up time (parameters, temperature) or per iteration.
   Compile-time values are folded by vamsc, set-up-time values computed once into a cache.
   `--freeze-params` makes parameters constants. `--fast-math` adds every LLVM fast-math
@@ -1719,7 +1693,7 @@ blocks). The node kernels measured about 10 % slower than the branch ones on thi
 (*from the notes*, `abi-osdi`, load 2.5: scalar 8.77 against 7.90 ns, batch 1.73 against
 1.60), at the edge of what that measurement resolves.
 
-CFG kernels (*from the notes*, `backend-lib` M7 and `backend-perf` M3, M8). A CFG module
+History (*from the notes*, `backend-lib` M7 and `backend-perf` M3, M8). A module
 without loops, flow probes or run-time calls gets its batch kernel as a loop over the
 instances that LLVM's loop vectoriser turns into one instance per lane (`cfgLanes`;
 as measured then, with glibc's vector math): a diode with an `if`, `exp`,
@@ -1799,8 +1773,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | OSDI 0.4 library | `--emit=osdi`; `--osdi-calc=flags\|all`; `build/vamsc-osdi-host` | `src/backend/osdi.cpp`, `runtime/vams_osdi.c`, `runtime/osdi_0_4.h` |
 | Device contract | `--emit=shared`; `build/vamsc-contract-host` | `runtime/vams_model.h`, `runtime/vams_device.c` |
 | Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) | `src/rtlil/`; `tools/rtlil_check.py`, `tools/rtlil_yosys.py` |
-| SIMD batch kernels | `<module>_eval_nodes_batch`; `--vector-width=2\|4\|8`, `--no-vector-math` | `KernelFn`, `cfgLanes`, `wfv.cpp` |
-| Vector packing inside one instance | `--pack=profitable\|all\|off`; `--dump=kernel` shows the packs | `planPacks` in `src/ir/codegen_prep.cpp` |
+| SIMD batch kernels | `<module>_eval_nodes_batch`; `--vector-width=2\|4\|8`, `--no-vector-math` | `cfg_kernel.cpp`, `wfv.cpp` |
 | Compile-time / setup-time / run-time split | automatic; `--freeze-params`; `--fast-math` adds reciprocals | `bindingTimes`, `freezeParams`, `reciprocalDivisors` |
 | Exact simplification; fused derivative arithmetic | automatic; `--fast-math` gives up both for the kernels | `AmirBuilder::simplified`, `AmirBuilder::facts`, `ir::kTangent`, `Unit::fp` |
 | Incremental compilation | the object cache (always on); `--watch`, also with `--emit`; `IncrementalSession` as a library | `src/backend/object_cache.cpp`; `query/query_engine.h`, `src/driver/session.cpp` |
@@ -1815,7 +1788,7 @@ event-driven model on 300 copies x 200 cycles and on 233 random designs (0 diffe
 | Error recovery | automatic: one run reports all errors | lexer, `parser_impl.h` (`syncStatement`, `parser_sets`), poisoning in sema |
 | Macros | `` `define `` (object- and function-like, the 1800 text forms), `-D` | `src/pp/preprocessor.cpp` |
 | Language selection | extension, `-x`, aliases, `` `begin_keywords ``, `--std` | `base/language.h`, masks in the tables |
-| Automatic differentiation | default pass; `--eval=…` shows its Jacobian; the interpreter and the CFG kernels differentiate on their own | `src/ir/autodiff.cpp`, `AmirMachine`, `CfgDeps` |
+| Automatic differentiation | default pass; `--eval=…` shows its Jacobian; the interpreter and the kernels differentiate on their own | `src/ir/autodiff.cpp`, `AmirMachine`, `CfgDeps` |
 | IR verification | `--verify-each` (always on in tests) | `ir::verify`, `verifyAst` |
 | Dumps | `--dump=tokens\|pp\|ast\|flat\|items\|hir\|consts\|elab\|amir\|kernel\|llvm\|llvm-opt`, `--dump-after=<pass>` | per stage (`kDumps`) |
 | Timing and table sizes | `--time`, `--stats` | `runCompiler`, `statsReport` |
@@ -1907,9 +1880,9 @@ How the parts are tested:
   transcripts (analog, digital, mixed) whose values are checked by hand before blessing; the conformance suite
   judges both references on thousands of fixtures.
 * **Compiled code is compared with the references, not with goldens.** `check: backend`
-  drives both kernel families of a model next to `AmirMachine` through a static point,
+  drives the point and node kernels of a model next to `AmirMachine` through a static point,
   transient iterates and a second step (`kernelVsMachine`: the point form must give the
-  same doubles, the node form the same values within 1e-9 of the terms), runs the planned
+  same doubles, the node form the same values within 1e-9 of the terms), runs the
   scalar and batch kernels against the interpreter's trace, and runs the testbench
   executable against `vamsc --run` byte for byte. `--exe-vs-run` does that last part for
   every testbench through all three compiled routes.
@@ -2045,7 +2018,7 @@ UI tests, OpenVAF-shaped analog pipeline). Checked item by item:
 | Feature checklist over `.def` tables with exhaustive switches | **As recommended**; see [Where to change what](#where-to-change-what). Derivative rules live in an exhaustive switch rather than in a `builtins.def` column. |
 | Test tree `lexer preproc parser sema consteval hir amir dmir autodiff incremental driver diff fuzz bench` + `unittests` | **As recommended** (`dmir` went with the old two-state path), plus `backend`, `run`, `rtlil`, `host`, `hier`, `mixed` and `vpi`. |
 | One runner with `//@` directives, revisions, path normalisation, `--bless`; precise and exhaustive `//~` annotations; FileCheck-style IR checks; verifier after every pass | **As recommended.** |
-| Differential tests against OpenVAF and Gnucap | **Partly.** In-tree: both kernel families vs the interpreter; executables, contract libraries and OSDI libraries vs `vamsc --run`, byte for byte; RTLIL vs the two-state cycle model. External: the VAMS Conformance Suite, on `--run` and through the compiled routes; an accept/reject comparison with OpenVAF, which was never run (not installed). |
+| Differential tests against OpenVAF and Gnucap | **Partly.** In-tree: every kernel vs the interpreter; executables, contract libraries and OSDI libraries vs `vamsc --run`, byte for byte; RTLIL vs the two-state cycle model. External: the VAMS Conformance Suite, on `--run` and through the compiled routes; an accept/reject comparison with OpenVAF, which was never run (not installed). |
 | libFuzzer targets for lexer, preprocessor, parser, full front end | **As recommended**: `vamsc-fuzz-lex`, `-pp`, `-parse`, `-full` from one source file, plus `vamsc-fuzz`, where the input picks the stage. |
 | Benchmarks on generated sources, per stage, lines/s and memory, CI gate | **As recommended.** Memory is reported as peak RSS for the run plus the size of each stage's tables, not as RSS per stage. |
 | Unit tests with GoogleTest/doctest | **Differs.** A one-header harness (`unittests/ut.h`), so nothing has to be fetched. |
@@ -2092,16 +2065,18 @@ Stated first, because everything else is read in their light:
   small-signal source where `--run` evaluates a value.
 * **A compiled program cannot load a VPI application.**
 
-Language (each is refused with a diagnostic; `docs/conformance/README.md` names the fixture
-behind each):
+Language (each is refused with a diagnostic):
 
 * A parameter that the structure depends on is fixed when a library is built: a card that
   changes it is refused, with the `--param` that builds the other one. A sweep of one in a
   mixed-signal design is refused (run it once per value with `--param`).
 * Analog integers of more than 64 bits, except as the operand of a comparison, of `&&` and
   `||` or of an operation with a real, and where an integer variable takes them (`VA0902`).
-* A net that an out-of-context declaration makes continuous (`electrical u.l.a;`) and that the
-  instance's own digital behaviour uses.
+* An out-of-context declaration (`electrical u.a;`) that asks for a connect module inside one
+  instance of a module and not inside another (`VA1402`).
+* In an analog block of a mixed-signal design: a hierarchical name for a word or for run-time bits of a digital
+  variable whose range depends on a parameter, and a select of a variable whose range changes its direction with
+  a parameter (`VA1400`, `VA1402`). `wreal` and other nets in one port declaration (`VA1402`).
 * Protected envelopes: no asymmetric methods and no optional ciphers (`VA1503`); vamsc
   does not encrypt.
 
@@ -2119,8 +2094,6 @@ Run time:
 
 Compiler:
 
-* The planned packer's cost model is a per-op constant with every lane assumed extracted,
-  and it does not pack comparisons or `select`.
 * What is still not exact: `--fast-math` gives up exactness by design.
 * Every instance is still flattened by copying its tokens and parsing them again
   (`docs/notes/hir-flatten.md` has the design of templates).

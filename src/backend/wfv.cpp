@@ -273,7 +273,7 @@ struct Wfv {
   bool isBack(uint32_t from, uint32_t to) const { return headerOf[to] >= 0 && loops[static_cast<size_t>(headerOf[to])].in[from]; }
 
   // ---- emission ----
-  LLVMValueRef countArg = nullptr, firstArg = nullptr;
+  LLVMValueRef first = nullptr, count = nullptr;   // the group's first instance, and how many it has
   LLVMBasicBlockRef bail = nullptr;
   LLVMValueRef result = nullptr;   // the lanes' statuses (an alloca)
   std::vector<LLVMValueRef> fargs;
@@ -594,7 +594,7 @@ struct Wfv {
   // A compact model runs a tenth of its blocks: its card switches the rest off, for every lane alike. So the units
   // (blocks, and loops as wholes) are laid out with what a unit dominates right after it, and the units i .. guard[i],
   // where one side of a branch leads to them and they cost enough, are run only if some lane goes there.
-  static constexpr uint64_t kNoGuard = ~uint64_t(0), kSkipCost = 100;
+  static constexpr uint64_t kNoGuard = ~uint64_t(0), kSkipCost = 50;
   using Unit1 = std::pair<bool, uint32_t>;   // a loop, or a block
   std::vector<uint8_t> unitBlocks(const Unit1& u) const {
     if (u.first) return loops[u.second].in;
@@ -672,8 +672,10 @@ struct Wfv {
     }
     return true;
   }
+  bool skips = false;   // some region is skipped if no lane enters it
   struct Skip { uint64_t last; LLVMBasicBlockRef pre, join; std::vector<uint8_t> in; };
   void enterSkip(std::vector<Skip>& open, uint64_t from, uint64_t last, const std::vector<Unit1>& units) {
+    skips = true;
     const uint32_t h = units[from].first ? loops[units[from].second].header : units[from].second;
     Skip s{last, LLVMGetInsertBlock(b), nullptr, std::vector<uint8_t>(blocks.size(), 0)};
     LLVMValueRef any = anyLane(entryMask(h));
@@ -860,24 +862,17 @@ struct Wfv {
     return true;
   }
 
-  // V(args of F but the lane: the first lane of the group; then the number of lanes to compute).
-  LLVMValueRef run(const std::string& name) {
-    if (!graph()) return nullptr;
-    unsigned np = LLVMCountParams(F);
-    if (np < 2) return refuse("a lane kernel without lane and stride"), nullptr;
-    std::vector<LLVMTypeRef> params;
-    for (unsigned i = 0; i < np; ++i) params.push_back(LLVMTypeOf(LLVMGetParam(F, i)));
-    params.push_back(x.i64);   // lanes to compute
-    V = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-    LLVMSetLinkage(V, LLVMInternalLinkage);
-    x.attr(V, LLVMAttributeFunctionIndex, "nounwind");
-    for (unsigned i = 0; i < np; ++i)
-      if (params[i] == x.ptr) x.attr(V, i + 1, "noalias");   // the arrays of a batch do not overlap
+  // The body of `into`: a loop over the groups. Its last block goes round again, so LLVM does not take it for the end of
+  // the function, where it would move everything that is used there alone (InstCombine's sinking: the derivatives of a
+  // straight-line model, all of them alive at once).
+  bool run(const LaneBatch& to) {
+    if (!graph()) return false;
+    const unsigned np = LLVMCountParams(F);
+    if (np < 2) return refuse("a lane kernel without lane and stride");
+    V = to.fn;
     laneArg = LLVMGetParam(F, np - 2);
     strideArg = LLVMGetParam(F, np - 1);
-    for (unsigned i = 0; i < np; ++i) vmap[LLVMGetParam(F, i)] = LLVMGetParam(V, i);
-    firstArg = LLVMGetParam(V, np - 2);
-    countArg = LLVMGetParam(V, np);
+    for (unsigned i = 0; i < np; ++i) vmap[LLVMGetParam(F, i)] = to.arguments[i];
     LLVMBasicBlockRef entry = newBlock("entry");
     bail = newBlock("bail");
     LLVMPositionBuilderAtEnd(b, entry);
@@ -888,7 +883,7 @@ struct Wfv {
       Priv pv{t, 1, nullptr};
       if (LLVMGetTypeKind(t) == LLVMArrayTypeKind) pv.elem = LLVMGetElementType(t), pv.count = LLVMGetArrayLength2(t);
       LLVMTypeKind ek = LLVMGetTypeKind(pv.elem);
-      if (ek != LLVMDoubleTypeKind && ek != LLVMIntegerTypeKind) return fail("a local variable of another type");
+      if (ek != LLVMDoubleTypeKind && ek != LLVMIntegerTypeKind) return refuse("a local variable of another type");
       pv.mem = LLVMBuildAlloca(b, LLVMArrayType2(pv.elem, pv.count * W), "");
       LLVMSetAlignment(pv.mem, 64);
       privs[pv.mem] = pv;
@@ -901,73 +896,95 @@ struct Wfv {
     }
     for (LLVMBasicBlockRef bb : blocks)
       for (LLVMValueRef in = LLVMGetFirstInstruction(bb); in; in = LLVMGetNextInstruction(in))
-        if (LLVMGetInstructionOpcode(in) == LLVMAlloca && bb != blocks[0]) return fail("a local variable outside the entry block");
+        if (LLVMGetInstructionOpcode(in) == LLVMAlloca && bb != blocks[0]) return refuse("a local variable outside the entry block");
     // The statuses of the lanes, set where each returns.
     LLVMTypeRef stTy = vecTy(x.i32);
     result = LLVMBuildAlloca(b, stTy, "statuses");
+    LLVMBasicBlockRef group = newBlock("group"), kernel = newBlock("kernel"), next = newBlock("next"), done = newBlock("done");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, to.instances, x.ci64(0), ""), done, group);
+    LLVMPositionBuilderAtEnd(b, group);
+    first = LLVMBuildPhi(b, x.i64, "i");
+    LLVMValueRef before = LLVMBuildPhi(b, x.i32, "status");
+    vmap[laneArg] = first;
+    LLVMPositionBuilderAtEnd(b, kernel);
+    LLVMValueRef left = LLVMBuildSub(b, to.instances, first, "");
+    count = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntULT, left, x.ci64(W), ""), left, x.ci64(W), "");
     LLVMBuildStore(b, LLVMConstNull(stTy), result);
     mask.assign(blocks.size(), nullptr);
     // The lanes of instances. Without a loop every lane runs, the padding too (the batch's contract:
     // it holds finite numbers, and its results are ignored), so that no store has to keep what a lane
     // had; a loop could keep the padding busy for long.
-    LLVMValueRef valid = LLVMBuildICmp(b, LLVMIntULT, laneIds(x.i64), splat(countArg), "");
+    LLVMValueRef valid = LLVMBuildICmp(b, LLVMIntULT, laneIds(x.i64), splat(count), "");
     LLVMValueRef start = loops.empty() ? LLVMConstAllOnes(LLVMTypeOf(valid)) : valid;
     // The entry block runs under the valid lanes; the order puts it first (no edge into it).
-    if (headerOf[0] >= 0) return fail("a loop at the entry");
+    if (headerOf[0] >= 0) return refuse("a loop at the entry");
     mask[0] = start;
-    if (!block(0)) return fail("");
-    if (!region(-1)) return fail("");
-    LLVMBuildRet(b, intrinsic("llvm.vector.reduce.or", {stTy}, {LLVMBuildSelect(b, valid, LLVMBuildLoad2(b, stTy, result, ""), LLVMConstNull(stTy), "")}, x.i32));
+    if (!block(0)) return false;
+    if (!region(-1)) return false;
+    LLVMValueRef own = intrinsic("llvm.vector.reduce.or", {stTy}, {LLVMBuildSelect(b, valid, LLVMBuildLoad2(b, stTy, result, ""), LLVMConstNull(stTy), "")}, x.i32);
+    std::vector<LLVMValueRef> ends{own};
+    std::vector<LLVMBasicBlockRef> from{LLVMGetInsertBlock(b)};
+    LLVMBuildBr(b, next);
     // bail: every lane through the scalar kernel, if anything goes there.
     LLVMPositionBuilderAtEnd(b, bail);
     if (!LLVMGetFirstUse(LLVMBasicBlockAsValue(bail))) {
       LLVMDeleteBasicBlock(bail);
     } else {
-      LLVMBasicBlockRef loopBB = newBlock("one"), done = newBlock("done");
-      LLVMBasicBlockRef from = bail;
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, countArg, x.ci64(0), ""), done, loopBB);
+      LLVMBasicBlockRef loopBB = newBlock("one");
+      LLVMBuildBr(b, loopBB);   // (a group has an instance)
       LLVMPositionBuilderAtEnd(b, loopBB);
       LLVMValueRef j = LLVMBuildPhi(b, x.i64, "j"), st = LLVMBuildPhi(b, x.i32, "st");
       std::vector<LLVMValueRef> a;
       std::vector<LLVMTypeRef> at;
       for (unsigned i = 0; i < np; ++i) {
-        LLVMValueRef p = LLVMGetParam(V, i);
-        if (i == np - 2) p = LLVMBuildAdd(b, firstArg, j, "");
+        LLVMValueRef p = i == np - 2 ? LLVMBuildAdd(b, first, j, "") : vmap.at(LLVMGetParam(F, i));
         a.push_back(p);
         at.push_back(LLVMTypeOf(p));
       }
       LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, at.data(), np, 0), F, a.data(), np, "");
       LLVMValueRef j1 = LLVMBuildAdd(b, j, x.ci64(1), ""), st1 = LLVMBuildOr(b, st, one, "");
       LLVMValueRef z64 = x.ci64(0), z32 = x.ci32(0);
-      LLVMAddIncoming(j, &z64, &from, 1);
+      LLVMAddIncoming(j, &z64, &bail, 1);
       LLVMAddIncoming(j, &j1, &loopBB, 1);
-      LLVMAddIncoming(st, &z32, &from, 1);
+      LLVMAddIncoming(st, &z32, &bail, 1);
       LLVMAddIncoming(st, &st1, &loopBB, 1);
-      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, j1, countArg, ""), loopBB, done);
-      LLVMPositionBuilderAtEnd(b, done);
-      LLVMValueRef r = LLVMBuildPhi(b, x.i32, "r");
-      LLVMAddIncoming(r, &z32, &from, 1);
-      LLVMAddIncoming(r, &st1, &loopBB, 1);
-      LLVMBuildRet(b, r);
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, j1, count, ""), loopBB, next);
+      ends.push_back(st1), from.push_back(loopBB);
     }
-    if (!why.empty()) return fail("");
-    return V;
-  }
-  LLVMValueRef fail(const std::string& w) {
-    if (!w.empty()) refuse(w);
-    if (V) LLVMDeleteFunction(V);
-    V = nullptr;
-    return nullptr;
+    if (!why.empty()) return false;
+    LLVMPositionBuilderAtEnd(b, next);
+    LLVMValueRef mine = LLVMBuildPhi(b, x.i32, "");
+    LLVMAddIncoming(mine, ends.data(), from.data(), static_cast<unsigned>(ends.size()));
+    LLVMValueRef status = LLVMBuildOr(b, before, mine, ""), later = LLVMBuildAdd(b, first, x.ci64(W), ""), zero64 = x.ci64(0), zero32 = x.ci32(0);
+    LLVMAddIncoming(first, &zero64, &entry, 1);
+    LLVMAddIncoming(first, &later, &next, 1);
+    LLVMAddIncoming(before, &zero32, &entry, 1);
+    LLVMAddIncoming(before, &status, &next, 1);
+    LLVMValueRef latch = LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, later, to.instances, ""), group, done);
+    if (skips) {   // LLVM moves nothing out of the loop: the addresses of columns that only skipped regions read would be made for every call
+      std::array<LLVMMetadataRef, 1> off{LLVMMDStringInContext2(x.c, "llvm.licm.disable", 17)};
+      std::array<LLVMMetadataRef, 2> loop{off[0], LLVMMDNodeInContext2(x.c, off.data(), 1)};   // a loop's node names itself first
+      LLVMValueRef id = LLVMMetadataAsValue(x.c, LLVMMDNodeInContext2(x.c, loop.data(), 2));
+      LLVMReplaceMDNodeOperandWith(id, 0, LLVMValueAsMetadata(id));
+      LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(x.c, "llvm.loop", 9), id);
+    }
+    prefetchColumns(x, V, {group, kernel, to.total, first, vmap.at(strideArg)});
+    LLVMPositionBuilderAtEnd(b, done);
+    LLVMValueRef r = LLVMBuildPhi(b, x.i32, "result");
+    LLVMAddIncoming(r, &zero32, &entry, 1);
+    LLVMAddIncoming(r, &status, &next, 1);
+    LLVMBuildRet(b, r);
+    return true;
   }
 };
 
 }  // namespace
 
-LLVMValueRef vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const std::string& name, std::string& why) {
+bool vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const LaneBatch& to, std::string& why) {
   Wfv w(x, lane, lanes);
-  LLVMValueRef v = w.run(name);
-  if (!v) why = w.why.empty() ? "?" : w.why;
-  return v;
+  if (w.run(to)) return true;
+  why = w.why.empty() ? "?" : w.why;
+  return false;
 }
 
 }  // namespace vams::be

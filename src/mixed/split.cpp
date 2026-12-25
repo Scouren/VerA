@@ -811,6 +811,18 @@ struct Splitter {
   }
 
   // ---- legality (VA14xx) ----
+  // Whether the module's own digital behaviour names `net`, other than in an access function.
+  bool usesDigitally(const ModuleInfo& m, const std::string& net) {
+    std::function<bool(uint32_t)> names = [&](uint32_t n) {
+      if (!n || (kind(n) == NodeKind::Call && isAccess(n))) return false;
+      if (kind(n) == NodeKind::Ident && text(mainTok(n)) == net) return true;
+      bool any = false;
+      ast.forEachChild(NodeId(n), [&](NodeId ch) { any = any || names(ch.v); });
+      return any;
+    };
+    auto behaviour = [&](uint32_t u) { return (isDigitalBehaviour(kind(u)) || (kind(u) == NodeKind::Instance && udps.count(text(mainTok(u))))) && names(u); };
+    return std::ranges::any_of(m.items, [&](uint32_t it) { return behaviour(unwrap(it)); }) || std::ranges::any_of(m.genLeaves, [&](const ModuleInfo::Leaf& l) { return behaviour(l.node); });
+  }
   void rule(uint32_t node, const std::string& msg, const std::string& label = "") {
     if (label.empty()) report(DiagId::MixedRule, node).arg(msg);
     else report(DiagId::MixedRule, node).arg(msg).label(label);
@@ -1331,7 +1343,11 @@ struct Splitter {
           ModuleInfo* of = nullptr;
           std::string path;
           bool element = false;
-          if (kind(name) == NodeKind::Member && hierDecl(m, name, d, of, path, element)) of->relevantA = true;
+          if (kind(name) != NodeKind::Member || !hierDecl(m, name, d, of, path, element)) continue;
+          of->relevantA = true;
+          const std::string net = text(d->tok);   // as if it were declared so there: its value is no digital one, and no connect module stands inside a module's own behaviour (7.8)
+          if (d->kind == DeclInfo::Net && !d->discipline.starts_with("wreal") && usesDigitally(*of, net))
+            rule(name, "digital behaviour of module `" + of->name + "` uses `" + net + "`, which this declaration gives the continuous discipline `" + text(mainTok(u)) + "` as if it stood in the module (LRM 3.10, 7.3)");
         }
       }
     }

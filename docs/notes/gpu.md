@@ -5,14 +5,15 @@ Design: `/home/claude/research/gpu_kernels.md` sections 3 and 6 (steps 3 to 6). 
 | File | What |
 |---|---|
 | `src/backend/gpu_kernel.cpp` | targets, the entries, refusals (`gpuGaps`), compile, `ld.lld`, cache, the object that carries an image (`compileGpuBlob`) |
-| `src/backend/llvm_codegen.cpp` | `emitGpuLaneKernels`: the planned kernels for one lane of a struct of arrays (`KernelFn` with `lane`); the descriptor's ABI 14 fields |
-| `src/backend/cfg_kernel.cpp` | `emitCfgLaneKernel`: the control-flow graph's lane kernels, also for a branch whose current is an unknown; integer `**` as IR |
+| `src/backend/llvm_codegen.cpp` | the descriptor's ABI 14 fields |
+| `src/backend/cfg_kernel.cpp` | `emitGpuLaneKernels`: the lane kernels, also for a branch whose current is an unknown; integer `**` as IR |
 | `src/driver/compilation.cpp` | one task per module and target on the units' queue; VA0905, VA0906 |
 | `runtime/vams_model.h` | `vams_gpu_image`, `gpu_images`, `gpu_missing` (ABI 14); `vams_lane_env`, `simparams` (ABI 15, contract 0.15.0) |
 | `unittests/test_gpu.cpp`, `tests/backend/gpu_*.va` | the checks below |
 | `docs/gpu/launch_*.c` | launchers that compare a card with the CPU |
 
-Three entries per module: `eval_nodes`, `eval_nodes_resist`, and `setup` for a planned module. A GPU thread is the lane
+Three entries per module: `eval_nodes`, `eval_nodes_resist`, and `setup` where the card decides something, the kernel is not a long one
+(`kLongModel`) and the set-up reads no flags. A GPU thread is the lane
 kernel at instance i; the math is the library's one-lane IR (mathlib.md), a call where a kernel has more than 16.
 `--gpu=host` is the same device code as an object for this machine, with (first, count) in place of the thread number.
 

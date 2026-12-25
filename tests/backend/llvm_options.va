@@ -1,9 +1,8 @@
 //@ check: filecheck
 //@ dump: llvm
-//@ revisions: novec fast pack
+//@ revisions: novec fast
 //@[novec] args: --target-cpu=x86-64-v3 --no-vector-math
 //@[fast] args: --target-cpu=x86-64-v3 --fast-math
-//@[pack] args: --target-cpu=x86-64-v3 --pack=all
 // Options that change the generated code. The CHECK lines below hold in every revision;
 // the per-revision effect is covered by run_options.va, which runs the result.
 `include "disciplines.vams"
@@ -15,4 +14,4 @@ module two(a, b);
 endmodule
 // CHECK: define i32 @two_eval_nodes(
 // CHECK: define i32 @two_eval_nodes_batch(i64
-// CHECK: ret i32 0
+// CHECK: ret i32

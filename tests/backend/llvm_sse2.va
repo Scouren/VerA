@@ -12,7 +12,7 @@ module diode(a, c);
   analog I(a, c) <+ is * (exp(V(a, c) / $vt) - 1.0);
 endmodule
 // CHECK: @vams_model_diode = constant
-// CHECK: define void @diode_setup(ptr noalias
+// CHECK: define i32 @diode_setup_env(ptr noalias
 // CHECK: define i32 @diode_eval_nodes(ptr noalias
 // CHECK: call double @vams_gm_exp(double
 // CHECK: define i32 @diode_eval_nodes_batch(i64

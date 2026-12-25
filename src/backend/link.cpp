@@ -45,7 +45,7 @@ using be::Hasher;
 using be::ObjectCache;
 
 // Runs a program in `dir` and waits for it; its output goes to `log`. Returns the exit
-// status, or -1 if it could not be started.
+// status, 128 + the signal that ended it, or -1 if it could not be started.
 int run(const std::vector<std::string>& args, const fs::path& dir, const fs::path& log) {
   std::vector<char*> argv;
   for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
@@ -62,7 +62,7 @@ int run(const std::vector<std::string>& args, const fs::path& dir, const fs::pat
   int status = 0;
   while (waitpid(pid, &status, 0) < 0)
     if (errno != EINTR) return -1;
-  return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
 std::string slurp(const fs::path& p) {

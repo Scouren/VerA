@@ -17,22 +17,6 @@
 * 898, 1351, 1729: every batch of a CFG module that can have lanes goes through `vectorizeLaneKernel`; LLVM's loop vectoriser has no part in it. 1737: the switch `VAMSC_WFV` is gone, the measurement stays.
 * 2032, 2051: no DMIR.
 
-## The planned kernels stay (measured again, December 24)
+## One generator of device-model kernels
 
-Each model compiled both ways by one compiler (Release, LLVM 23, `native` = AVX-512, load 5), time of the CFG kernel over the planned one.
-OSDI: `ab_osdi time`, in turns, median of 3 processes; contract library: `./model --bench`, best of 7.
-
-| | OSDI dc / tran, 1 instance | 64 | 1,024 | `eval_nodes` | `eval_nodes_batch` |
-|---|---|---|---|---|---|
-| EKV long channel | 0.94 / 0.93 | 1.09 / 1.09 | 1.11 / 1.11 | 0.98 | **1.37** |
-| VCCS | 1.05 / 1.07 | 1.03 / 1.09 | 0.94 / 0.97 | 0.36 | 0.45 |
-| current source | 1.00 / 1.00 | 1.15 / 1.08 | 1.11 / 1.04 | 2.36 | 1.62 |
-| resistor | 1.00 / 1.00 | 1.05 / 1.03 | 1.04 / 1.04 | 2.70 | 1.80 |
-| tests/backend/node_form_charge.va | 1.13 / 1.03 | 1.49 / 1.26 | 1.32 / 1.11 | 0.87 | 1.42 |
-| tests/backend/run_options.va | 0.78 / 0.78 | 0.80 / 0.81 | 0.78 / 0.79 | 0.58 | 1.52 |
-| tests/bench/ir/mos1.va | 0.92 / 0.86 | 0.87 / 0.84 | 0.87 / 0.85 | 0.75 | 1.36 |
-| tests/bench/ir/coupled.va | 0.81 / 0.77 | 0.85 / 0.78 | 0.84 / 0.78 | 0.76 | 0.99 |
-| tests/bench/ir/mosp60.va | 1.08 / 0.65 | 1.14 / 0.79 | 1.15 / 0.79 | 0.80 | 1.36 |
-
-The first four are the published models that still take them. What the CFG family lacks is a batch as good as theirs; for one instance at a
-time it is already the faster one on everything but the smallest models.
+The planned kernels, kept here until December 24 for their batches, are gone: docs/notes/one-kernel.md.

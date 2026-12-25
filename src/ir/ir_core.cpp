@@ -17,12 +17,58 @@ Builder::Builder(Body& body, const Dialect& dialect, bool cse, size_t expected)
   body_.blocks.push_back(Block{});
 }
 
+// The dominators' table goes from builder to builder: thousands of small modules make one allocation.
+static thread_local std::vector<uint32_t> spareAbove, spareBlockAt;
+Builder::~Builder() {
+  if (above_.capacity() > spareAbove.capacity() && above_.capacity() <= 1u << 16) spareAbove = std::move(above_), spareBlockAt = std::move(blockAt_);
+}
+
 uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
-  uint32_t first = static_cast<uint32_t>(body_.insts.size());
-  if (body_.blocks.size() == 1) entryEnd_ = first;
-  blockFirst_ = first;   // values of the previous block do not dominate the new one
+  const uint32_t first = static_cast<uint32_t>(body_.insts.size()), last = currentBlock(), block = last + 1;
+  blockFirst_ = first;
   body_.blocks.push_back(Block{.first = first, .count = 0, .pred = {pred0, pred1}});
-  return currentBlock();
+  if (!numbered_) return block;
+  if (above_.empty()) {
+    entryEnd_ = first;
+    above_ = std::move(spareAbove), blockAt_ = std::move(spareBlockAt);
+    above_.reserve(4096), blockAt_.reserve(1024);
+    above_.assign(1, kDominates), blockAt_.clear();
+  }
+  while (blockAt_.size() * kStride < first) blockAt_.push_back(last);
+  // The immediate dominator: where the ways through the predecessors meet. A block nothing before it leads to has none.
+  uint32_t up = pred0 < block ? pred0 : pred1 < block ? pred1 : block;
+  if (up != block && pred1 < block)
+    for (uint32_t p = pred1; up != p;) {
+      uint32_t& later = up > p ? up : p;
+      const uint32_t above = above_[later] & ~kDominates;
+      if (above == later) {   // not reached from the entry
+        up = block;
+        break;
+      }
+      later = above;
+    }
+  above_.push_back(up | kDominates);
+  // The marks go from the dominators of the last block to those of this one: up to where the two chains meet. They do
+  // not if one of the blocks is not reached from the entry: afresh.
+  uint32_t from = last, to = up == block ? kNone32 : up;
+  while (from != to && to != kNone32) {
+    uint32_t& k = from > to ? from : to;
+    const uint32_t above = above_[k] & ~kDominates;
+    above_[k] = above | (from < to ? kDominates : 0);
+    k = above == k ? kNone32 : above;
+    if (from == kNone32) break;
+  }
+  if (from != to || to == kNone32) {
+    for (uint32_t k = 0; k < block; ++k) above_[k] &= ~kDominates;
+    for (uint32_t k = block, next; (next = above_[k] & ~kDominates) != k; k = next) above_[next] |= kDominates;
+  }
+  return block;
+}
+
+bool Builder::dominated(uint32_t id) const {
+  size_t at = blockAt_[id / kStride];   // an instruction's block in constant time: at most kStride blocks on from here
+  while (body_.blocks[at + 1].first <= id) ++at;
+  return (above_[at] & kDominates) != 0;
 }
 
 // ---- CFG ----------------------------------------------------------------------------------

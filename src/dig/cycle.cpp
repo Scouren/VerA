@@ -263,6 +263,7 @@ static void copyBits(uint8_t* dst, uint32_t to, const uint8_t* src, uint32_t fro
 // only if none has an x or z bit.
 bool Kernel::enterCycles(uint32_t i) {
   if (planRun.unarmed || hot.sweepDirty || planRun.sweepQueued || !mayEnter()) return false;
+  if ((dump.requested && (!dump.off || plan.shows)) || !objOverrides.empty() || !afterForce_.empty()) return false;
   // A write of one of their variables that is still to come would make it leave at once, and what its
   // groups write too late: after that write, not beside it.
   if (sched.anyNba([&](const Event& ev) { return ev.kind == Event::Nba && cycle.captured[rep(ev.a)]; })) return false;
@@ -443,6 +444,14 @@ void Kernel::leaveCycles(uint32_t i) {
     x.wait = x.backoff;
     x.backoff = std::min<uint64_t>(x.backoff * 2, 1024);
   }
+}
+
+void Kernel::leaveAll() {
+  for (uint32_t i = 0; i < cycle.comps.size(); ++i)
+    if (cycle.comps[i].in) leaveCycles(i);
+}
+void Kernel::mayReturn() {
+  for (CycleRun::Component& x : cycle.comps) x.wait = 0, x.backoff = 1;
 }
 
 // The groups that ran, but whose cycle is still to come, on vals after all: with what component i

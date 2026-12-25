@@ -567,6 +567,7 @@ struct Gen {
     switch (in.op) {
       case dig::SOp::Delay: return img.exprs[in.b].op == EOp::Const && const_cast<dig::Kernel&>(img).delayOf(in.b, in.scope) > 0;
       case dig::SOp::Assign: return canWrite(img.lvals[in.a]) && canExpress(in.b);
+      case dig::SOp::Show: return true;   // (nobody dumps while the threads are one function, or a loop has the kernels in it)
       case dig::SOp::Jump: return !(in.flags & 1);
       case dig::SOp::JumpIfNot: return canExpress(in.b);
       case dig::SOp::RepeatBegin: return canExpress(in.b);
@@ -1815,6 +1816,7 @@ struct Gen {
           ++compiledInstrs;
           continue;
         }
+        case dig::SOp::Show:
         case dig::SOp::Assign: {
           count();
           setScope(in.scope);

@@ -59,9 +59,16 @@ constexpr std::array<Arg, 2> argsOf(LOp op) {   // a, b (obj and index: of all b
   }
   return {};
 }
+// The statement gives the variable or net `a` another value, now or later.
+constexpr bool writesTo(SOp op) {
+  switch (op) {
+    case SOp::Assign: case SOp::AssignNB: case SOp::AssignTemp: case SOp::Trigger: case SOp::Force: case SOp::Release: case SOp::ProcAssign: case SOp::Deassign: return true;
+    default: return false;
+  }
+}
 constexpr Args argsOf(SOp op) {
   switch (op) {
-    case SOp::Assign: case SOp::ProcAssign: case SOp::Force: return {Arg::LVal, Arg::Expr};
+    case SOp::Assign: case SOp::Show: case SOp::ProcAssign: case SOp::Force: return {Arg::LVal, Arg::Expr};
     case SOp::AssignNB: return {Arg::LVal, Arg::Expr, Arg::Timing};
     case SOp::Eval: case SOp::RepeatBegin: case SOp::Delay: case SOp::WaitCond: return {Arg::None, Arg::Expr};
     case SOp::AssignTemp: case SOp::Trigger: case SOp::Deassign: case SOp::Release: return {Arg::LVal};

@@ -258,10 +258,6 @@ struct Design {
         for (uint32_t e = 0; e < k.objects[o].count; ++e)
           for (const Plan::Fan* f = p.cellFan.begin(p.cellBase[o] + e); f != p.cellFan.end(p.cellBase[o] + e); ++f) leads[o] = leads[o] || f->unit < p.queuedUnits;
     }
-    for (const Code& c : k.codes)
-      for (const Instr& in : c.ins)
-        if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit))
-          throw Refuse{"a value change dump"};
     place.assign(k.processes.size(), kNone32);
     cls.assign(n, Class::Ext), memory.assign(n, 0), rom.assign(n, 0), drivers.resize(n);
     for (uint32_t u = 0; u < p.units.size(); ++u) {

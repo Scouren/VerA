@@ -16,8 +16,8 @@
 //                             run (r <= 0; r <= 1 is two changes to `@(r)`)
 //   exact                     any other `always @(...)` on whole variables that cannot suspend
 //
-// Designs with force/assign, SDF annotation, $dumpports, driver access functions or a VPI
-// application (they look at drivers and threads) have no plan.
+// Designs with SDF annotation, $dumpports, driver access functions or a VPI application (they look
+// at drivers and threads) have no plan.
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -27,6 +27,7 @@
 #include "vams/dig/canon.h"
 #include "vams/dig/rewrite.h"
 #include "vams/dig/kernel.h"
+#include "vams/dig/operands.h"
 
 namespace vams::dig {
 namespace {
@@ -496,7 +497,7 @@ struct Planner {
     for (size_t pc = 1; pc + 1 < c.ins.size(); ++pc) {
       const Instr& in = c.ins[pc];
       switch (in.op) {
-        case SOp::Assign: case SOp::Eval: case SOp::AssignTemp: case SOp::Jump: case SOp::JumpIfNot: case SOp::Case:
+        case SOp::Assign: case SOp::Show: case SOp::Eval: case SOp::AssignTemp: case SOp::Jump: case SOp::JumpIfNot: case SOp::Case:
         case SOp::RepeatBegin: case SOp::RepeatTest: case SOp::ScopeEnter: case SOp::ScopeLeave: case SOp::Trigger: break;
         case SOp::AssignNB:
           if (in.c != kNone32 && k.extra[in.c + 1] != 1) return false;
@@ -523,7 +524,6 @@ struct Planner {
       if (c) return false;
     for (const Code& c : k.codes)
       for (const Instr& in : c.ins) {
-        if (in.op == SOp::Force || in.op == SOp::Release || in.op == SOp::ProcAssign || in.op == SOp::Deassign) return false;
         if (in.op == SOp::SysTask && !(in.a & kUserSys) && (static_cast<Sys>(in.a) == Sys::SdfAnnotate || static_cast<Sys>(in.a) == Sys::Dumpports)) return false;
       }
     for (const Expr& x : k.exprs)
@@ -591,7 +591,6 @@ struct Planner {
     for (const Code& c : k.codes)
       for (const Instr& in : c.ins)
         if (in.op == SOp::SysTask && !(in.a & kUserSys)) {
-          if (in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit)) return;
           for (uint32_t i = 0; i < k.extra[in.b]; ++i)
             if (const Expr& e = k.exprs[k.extra[in.b + 1 + i]]; e.op == EOp::Const && (e.flags & elab::EF_String)) {
               std::string t = lv::toChars(k.consts[e.a]);
@@ -825,6 +824,7 @@ struct Planner {
           for (uint32_t i = 0; i < k.extra[in.b]; i += 2) k.collectReads(k.extra[in.b + 1 + i], objs);
           break;
         case SOp::Assign: case SOp::AssignNB: case SOp::Eval: case SOp::JumpIfNot: case SOp::RepeatBegin: case SOp::Delay: case SOp::WaitCond:
+        case SOp::Force: case SOp::ProcAssign:
           k.collectReads(in.b, objs);
           break;
         case SOp::SysTask:
@@ -839,13 +839,31 @@ struct Planner {
     for (uint32_t o : objs) read[k.rep(o)] = 1;
   }
 
+  // Whether something dumps the variables, those of functions and tasks too (18.1.2): 1 from before the first call on, that is with
+  // a $dumpvars that an `initial` comes to before it waits; 2 perhaps later: what the last call left has to be there.
+  uint8_t dumped() const {
+    std::vector<uint8_t> starts(k.codes.size(), 0);
+    for (uint32_t i = 0; i < k.processes.size(); ++i) starts[k.processes[i].first] = !(i < k.processIsAlways.size() && k.processIsAlways[i]);
+    uint8_t is = 0;
+    for (uint32_t c = 0; c < k.codes.size(); ++c) {
+      bool waits = !starts[c];
+      for (uint32_t pc = 0; pc < k.codes[c].ins.size(); ++pc) {
+        const Instr& in = k.codes[c].ins[pc];
+        waits = waits || in.op == SOp::Delay || in.op == SOp::WaitEvent || in.op == SOp::WaitCond || in.op == SOp::Fork || in.op == SOp::CallTask;
+        if (!dumps(in) || static_cast<Sys>(in.a) != Sys::Dumpvars) continue;
+        const bool again = std::any_of(k.codes[c].ins.begin() + pc, k.codes[c].ins.end(), [&](const Instr& j) { return j.op == SOp::Jump && j.a <= pc; });
+        is = std::max(is, waits || again ? uint8_t(2) : uint8_t(1));
+      }
+    }
+    return is;
+  }
+
   // Calls and loops written out (rewrite.h).
   void rewrite() {
     p.made = static_cast<uint32_t>(k.processes.size()), p.madeObjects = static_cast<uint32_t>(k.objects.size());
-    for (const Code& c : k.codes)
-      for (const Instr& in : c.ins)
-        if (in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit)) return;   // a dump shows the variables of functions
     Rewriter w(k);
+    if (const uint8_t d = dumped(); d == 2) return;
+    else w.shows = d == 1;
     w.closed = [&](const Code& c, uint32_t result) {
       Code f;
       Body b;
@@ -915,6 +933,7 @@ struct Planner {
       k.watch(made, Watch{Watch::Assign, i});
     }
     if (routines) w.dropUnused();
+    p.shows = std::ranges::any_of(k.codes, [](const Code& c) { return std::ranges::any_of(c.ins, [](const Instr& in) { return in.op == SOp::Show; }); });
     if (const char* tell = std::getenv("VAMSC_DIG_STATS"); tell && tell[0] == '3')   // what became of the processes
       for (uint32_t i = 0; i < k.processes.size(); ++i) {
         std::fprintf(stderr, "vamsc digital: process %u%s:", i, i >= p.made ? " (made)" : "");
@@ -1060,7 +1079,7 @@ struct Planner {
     };
     auto scanWrites = [&](const Code& c) {
       for (const Instr& in : c.ins) {
-        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) writesOf(in.a, writesOf);
+        if (writesTo(in.op)) writesOf(in.a, writesOf);
         if (in.op == SOp::CallTask) {
           uint32_t nIn = k.extra[in.b], at = in.b + 1 + 2 * nIn;
           for (uint32_t i = 0; i < k.extra[at]; ++i) writesOf(k.extra[at + 2 + 2 * i], writesOf);
@@ -1215,7 +1234,7 @@ struct Planner {
     auto writes = [&](const Code& c) {
       bool some = false;
       for (const Instr& in : c.ins) {
-        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger) some = target(in.a, target) || some;
+        if (writesTo(in.op)) some = target(in.a, target) || some;
         if (in.op == SOp::CallTask)
           for (uint32_t at = in.b + 1 + 2 * k.extra[in.b], i = 0; i < k.extra[at]; ++i) some = target(k.extra[at + 2 + 2 * i], target) || some;
         if (in.op == SOp::SysTask) some = given(in.b) || some;
@@ -1771,6 +1790,8 @@ bool prints(const Instr& in) {
   const Sys s = static_cast<Sys>(in.a);
   return (s >= Sys::Display && s <= Sys::Strobeh) || (s >= Sys::Fclose && s <= Sys::Fstrobeh) || s == Sys::Finish || s == Sys::Stop || s == Sys::Printtimescale || s == Sys::Timeformat;
 }
+
+bool dumps(const Instr& in) { return in.op == SOp::SysTask && !(in.a & kUserSys) && in.a >= static_cast<uint32_t>(Sys::Dumpfile) && in.a <= static_cast<uint32_t>(Sys::Dumpportslimit); }
 
 void Kernel::buildPlan() {
   Planner(*this).build();

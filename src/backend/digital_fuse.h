@@ -808,6 +808,7 @@ struct Fuse {
           br(target(t, i + 1));
           break;
         }
+        case SOp::Show: go(i, i + 1); break;
         case SOp::Jump: go(i, in.a); break;
         case SOp::JumpIfNot: {
           look(in.b);

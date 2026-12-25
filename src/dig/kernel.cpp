@@ -480,6 +480,9 @@ bool Kernel::step(Thread& th, uint32_t tid) {
     return false;
   };
   switch (in.op) {
+    case SOp::Show:
+      if (cycle.hide || cycle.dry) return ++th.pc, true;   // nobody dumps
+      [[fallthrough]];
     case SOp::Assign: {
       Value v = eval(in.b);
       assign(in.a, v);

@@ -108,6 +108,7 @@ struct LVal {
 // ---- statements as instructions --------------------------------------------------------------------
 enum class SOp : uint8_t {
   Assign,       // a = lval; b = expr
+  Show,         // a = lval; b = expr: gives a variable of a routine whose call is written out what a value change dump shows (rewrite.h)
   AssignNB,     // a = lval; b = expr; c = extra -> timing [kind, expr/event, count expr] or kNone32
   Eval,         // b = expr: push its value on the thread's temporaries (intra-assignment delay)
   AssignTemp,   // a = lval: pop a temporary and assign it
@@ -845,6 +846,8 @@ struct Kernel : elab::ExprEval {
   void firstRun(uint32_t unit);
   std::function<void()> onStuck;                  // a program: prints what it has, and exits (vd_stuck)
   void leaveCycles(uint32_t comp);
+  void leaveAll();   // ... every component, because something begins that needs `vals` after every change (a dump, a force): they come back when it ends (mayReturn)
+  void mayReturn();
   void unhide();
   void loadHeld(uint32_t obj);                    // such a net into vals: what its logic, evaluated next, may leave
   void touch(uint32_t obj, uint32_t elem);        // brings a cell up to date (while `hide`)
@@ -1193,6 +1196,11 @@ struct Kernel : elab::ExprEval {
   void scheduleOverride(uint32_t id, uint32_t serial);
   void applyOverride(uint32_t id, uint32_t serial);
   void applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value);
+  // The sweep (dig/plan.h) writes its nets, not their drivers. While a net is held the drivers are kept, as resolveNet wants them.
+  std::vector<uint8_t> driverSwept_;   // per driver; empty: not asked yet
+  void keepDrivers(uint32_t obj);
+  bool driveHeld(uint32_t driver, const LogicVec& value, uint32_t pos);
+  std::vector<uint32_t> afterForce_;   // units of the sweep whose variable has the value of a force that has ended, until they are evaluated (9.3.2)
 
   // ---- pla.cpp ----
   std::vector<PlaRt> plas;

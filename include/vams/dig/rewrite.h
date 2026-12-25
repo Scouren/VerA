@@ -33,6 +33,11 @@ struct Rewriter {
   std::vector<std::vector<uint32_t>> usersOf;   // per object of a routine: the codes that name it (kNone32: something else)
   std::map<uint32_t, uint32_t> localOf;         // object -> its routine
 
+  // A value change dump shows the variables of a routine: a call that is written out gives them what the call would have left there
+  // (SOp::Show; the kernels pass over it). `when`: the call is one of an operand that is evaluated only while this is 1.
+  bool shows = false;
+  uint32_t when = kNone32;
+
   explicit Rewriter(Kernel& kernel) : k(kernel) {}
 
   // ---- which routines ----
@@ -368,11 +373,43 @@ struct Rewriter {
       if (args[i] != kNone32) out.ins.push_back(assign(map[x.ports[i]], args[i], scope, node));
     const Code c = k.codes[k.rrt(rid).code];
     splice(out, c, map);
+    if (!shows || x.automatic) return;
+    for (uint32_t o : routines[rid].locals) {
+      uint32_t value = read(map[o], 0, node);
+      if (when != kNone32) {
+        Expr e;
+        e.op = EOp::Cond, e.width = k.objects[o].width, e.a = when, e.b = value, e.c = read(o, 0, node), e.node = node;
+        value = add(e);
+      }
+      out.ins.push_back(assign(o, value, scope, node));
+      out.ins.back().op = SOp::Show;
+    }
+  }
+  // `when` for an operand beside `cond`, evaluated unless that is known to be `not1`.
+  uint32_t unless(uint32_t cond, Bit not1, uint32_t node) {
+    Expr e;
+    e.op = EOp::LogNot, e.width = 1, e.a = cond, e.node = node;
+    const uint32_t inverted = add(e);
+    e.op = EOp::CaseNe, e.a = inverted, e.b = constant(LogicVec(1, not1 == Bit::Zero));
+    const uint32_t mine = add(e);
+    if (when == kNone32) return mine;
+    e.op = EOp::BitAnd, e.a = when, e.b = mine;
+    return add(e);
   }
   uint32_t written(uint32_t id, Code& out, uint32_t scope) {   // expression `id` without calls: their statements go to `out` before it
     if (!hasCall(id)) return id;
     return copy(id, [&](uint32_t in) -> uint32_t {
       const Expr e = k.exprs[in];
+      if (shows && (e.op == EOp::Cond || e.op == EOp::LogAnd || e.op == EOp::LogOr) && hasCall(in)) {
+        Expr n = e;
+        const uint32_t outer = when;
+        n.a = written(e.a, out, scope);
+        const uint32_t first = unless(n.a, e.op == EOp::LogOr ? Bit::One : Bit::Zero, e.node), second = e.op == EOp::Cond ? unless(n.a, Bit::One, e.node) : kNone32;
+        when = first, n.b = written(e.b, out, scope);
+        if (e.op == EOp::Cond) when = second, n.c = written(e.c, out, scope);
+        when = outer;
+        return add(n);
+      }
       if (e.op != EOp::Call) return kNone32;
       std::vector<uint32_t> args;
       for (uint32_t i = 0; i < k.extra[e.b]; ++i) args.push_back(written(k.extra[e.b + 1 + i], out, scope));
@@ -381,6 +418,16 @@ struct Rewriter {
       enter(out, e.a, args, map, scope, e.node);
       return read(map.at(result), e.flags, e.node);   // (a variable of this call alone)
     });
+  }
+  // A place that is not always evaluated has a call of a routine that calls others, or a `case` item has a call: `when` does not reach there.
+  bool deep(uint32_t id, bool lazy) const {
+    const Expr& e = k.exprs[id];
+    bool some = false;
+    if (e.op == EOp::Call && lazy)
+      eachExpr(k.codes[k.rrt(e.a).code], [&](uint32_t c) { some = some || hasCall(c); }, [](uint32_t) {});
+    const bool selects = e.op == EOp::Cond || e.op == EOp::LogAnd || e.op == EOp::LogOr;
+    children(e, [&](uint32_t c) { some = some || deep(c, lazy || (selects && c != e.a)); });
+    return some;
   }
   bool lvalCalls(uint32_t id) const {
     const LVal& l = k.lvals[id];
@@ -401,6 +448,12 @@ struct Rewriter {
       eachExpr(c, [&](uint32_t e) { if (hasCall(e)) calls = true, good = good && callsGood(e); }, [&](uint32_t l) { good = good && !lvalCalls(l); });
       if (!calls) return good;
       if (!good) return false;
+      if (shows) {
+        eachExpr(c, [&](uint32_t e) { good = good && !deep(e, false); }, [](uint32_t) {});
+        for (const Instr& in : c.ins)
+          for (uint32_t i = 0; in.op == SOp::Case && i < k.extra[in.b]; i += 2) good = good && !hasCall(k.extra[in.b + 1 + i]);
+        if (!good) return false;
+      }
       some = true;
       Code out;
       std::vector<uint32_t> at(c.ins.size() + 1);

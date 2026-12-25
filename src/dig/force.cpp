@@ -30,7 +30,12 @@ uint32_t Kernel::addOverride(OverrideRt ov, size_t at) {
   if (ov.expr != kNone32) {
     std::vector<uint32_t> reads;
     collectReads(ov.expr, reads);
-    for (uint32_t o : reads) watch(o, Watch{Watch::Override, id, ov.serial});
+    for (uint32_t o : reads) {   // (not by watch(): the plan need not know, for every change is told while something is held)
+      o = rep(o);
+      if (watchers.size() <= o) watchers.resize(objects.size());
+      if (!notifyDepth_) dropStale(o);
+      watchers[o].push_back(Watch{Watch::Override, id, ov.serial});
+    }
   }
   std::vector<uint32_t>& list = objOverrides[ov.obj];
   list.insert(list.begin() + static_cast<std::ptrdiff_t>(std::min(at, list.size())), id);
@@ -84,6 +89,7 @@ bool Kernel::cutOverrides(uint32_t obj, uint32_t elem, int64_t lo, uint32_t widt
 }
 
 void Kernel::startOverride(const Instr& in, bool force) {
+  leaveAll();
   std::vector<ResolvedLval> parts;
   resolveLval(in.a, parts);
   uint32_t total = 0;
@@ -101,6 +107,7 @@ void Kernel::startOverride(const Instr& in, bool force) {
 
 // A new assign replaces the variable's assign; a new force the force on the same bits.
 void Kernel::startOverride(OverrideRt ov) {
+  if (plan.on && objects[ov.obj].kind == ObjKind::Net && !objOverrides.contains(ov.obj)) keepDrivers(ov.obj);
   cutOverrides(ov.obj, ov.elem, ov.lo, ov.width, ov.force);
   const uint32_t id = addOverride(std::move(ov), SIZE_MAX);
   applyOverride(id, overrides[id].serial);
@@ -146,6 +153,11 @@ void Kernel::endOverride(const Instr& in, bool force) {
 
 void Kernel::endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, bool force) {
   if (!cutOverrides(obj, elem, lo, width, force)) return;
+  if (plan.on && objects[obj].kind != ObjKind::Net) {
+    if (cycle.comps.size() && cycle.driven.start.empty()) findDrivers();
+    afterForce_.insert(afterForce_.end(), cycle.driven.begin(obj), cycle.driven.end(obj));
+  }
+  if (objOverrides.empty()) mayReturn();
   if (objects[obj].kind == ObjKind::Net) {
     resolveNet(obj, elem);   // the drivers' value returns at once (9.3.2)
   } else if (force) {
@@ -154,6 +166,26 @@ void Kernel::endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width
       for (uint32_t id : it->second)
         if (overrides[id].elem == elem) return applyOverride(id, overrides[id].serial);
   }
+}
+
+// The drivers of a net that the sweep evaluates, before the first force on it: they have what the net shows.
+void Kernel::keepDrivers(uint32_t obj) {
+  if (driverSwept_.empty()) {
+    driverSwept_.assign(drivers.size() + 1, 0);
+    for (uint32_t i = 0; i < assigns.size(); ++i)
+      for (uint32_t d : assigns[i].drivers) driverSwept_[d] = i < plan.swept.size() && plan.swept[i];
+  }
+  if (obj < objDrivers.size())
+    for (uint32_t d : objDrivers[obj])
+      if (driverSwept_[d]) drivers[d].value = lv::select(objVal(obj, drivers[d].elem), drivers[d].lo, drivers[d].width);
+}
+// The sweep gives a driver its bits of `value`, from `pos` on. False: its net is not held (and the drivers are not kept).
+bool Kernel::driveHeld(uint32_t driver, const LogicVec& value, uint32_t pos) {
+  Driver& dr = drivers[driver];
+  if (!objOverrides.contains(rep(dr.obj))) return false;
+  dr.value = lv::select(value, pos, dr.width);
+  resolveNet(rep(dr.obj), dr.elem);
+  return true;
 }
 
 // The forced bits of a net, over what its drivers give.

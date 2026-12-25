@@ -1,0 +1,23 @@
+1 a=5a w=a5 y=a hi=0 folded=4d row=ab q=0
+202 a=5a w=a5 y=a hi=0 folded=4d row=ab q=4
+203 a=5a w=bd y=2 hi=0 folded=4d row=ab q=4
+204 a=c3 w=3c y=3 hi=0 folded=4d row=34 q=4
+205 a=c3 w=f0 y=f hi=1 folded=4d row=34 q=4
+206 a=c3 w=30 y=f hi=0 folded=4d row=34 q=4
+206 a=c3 w=3c y=f hi=0 folded=4d row=34 q=4
+207 a=c3 w=3c y=3 hi=0 folded=4d row=34 q=4
+208 a=c3 w=3c y=3 hi=0 folded=0e row=34 q=4
+209 a=11 w=11 y=e hi=0 folded=0c row=12 q=4
+209 a=11 w=11 y=e hi=0 folded=0c row=12 q=4
+210 a=11 w=11 y=e hi=0 folded=4d row=12 q=4
+211 a=22 w=22 y=d hi=0 folded=4d row=29 q=4
+211 a=22 w=22 y=d hi=0 folded=4d row=23 q=4
+212 a=22 w=22 y=9 hi=0 folded=4d row=23 q=4
+213 a=22 w=22 y=d hi=0 folded=4d row=23 q=4
+214 a=22 w=22 y=d hi=0 folded=4d row=23 q=0
+223 a=22 w=22 y=d hi=0 folded=4d row=23 q=0
+224 a=22 w=22 y=d hi=0 folded=4d row=23 q=0
+234 a=22 w=22 y=d hi=0 folded=4d row=23 q=1
+435 a=22 w=22 y=d hi=0 folded=4d row=23 q=5
+--- diagnostics ---
+$finish in top at time 435 (time unit 1s)

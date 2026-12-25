@@ -168,6 +168,7 @@ void Kernel::runBody(uint32_t code, bool interpret, uint32_t pc) {
 void Kernel::evalUnit(uint32_t unit) {
   const Plan::Unit& u = plan.units[unit];
   if (u.proc) {
+    if (!afterForce_.empty()) std::erase(afterForce_, unit);
     if (!planRun.ran[unit]) firstRun(unit);
     runBody(processes[u.id].first);
     return;
@@ -182,6 +183,7 @@ void Kernel::evalUnit(uint32_t unit) {
   for (uint32_t d : a.drivers) {   // most significant first; each its own bits of its net
     const Driver& dr = drivers[d];
     pos -= dr.width;
+    if (!objOverrides.empty() && driveHeld(d, v, pos)) continue;
     const uint64_t m = dr.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << dr.width) - 1;
     const uint32_t obj = rep(dr.obj);
     LogicVec& cur = objVal(obj, dr.elem);
@@ -210,6 +212,7 @@ void Kernel::driveWide(const ContAssign& a, const LogicVec& value, uint32_t obj,
     const Driver& dr = drivers[d];
     pos -= dr.width;
     const uint32_t o = rep(dr.obj);
+    if (tell && !objOverrides.empty() && driveHeld(d, v, pos)) continue;
     if (obj != kNone32 && (o != obj || dr.elem != elem)) continue;
     LogicVec& cur = tell ? objVal(o, dr.elem) : vals[staticSlot_[o] + dr.elem];
     LogicVec next = cur;
@@ -233,7 +236,7 @@ void Kernel::runSweep() {
   for (bool first = true; hot.sweepDirty && !finished; first = false) {
     hot.sweepDirty = 0;
     if (!first) statements += 1000;   // a loop without delay that never settles is a runaway
-    if (r.generated && !r.unarmed) {
+    if (r.generated && !r.unarmed && objOverrides.empty() && afterForce_.empty()) {
       for (uint32_t i = 0; i < program->numSweeps && !finished; ++i) program->sweeps[i](&hot);
     } else {
       for (size_t w = from; w < r.dirty.size() && !finished; ++w)

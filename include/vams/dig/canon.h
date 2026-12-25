@@ -177,7 +177,7 @@ struct Canon {
       u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
       scope(in.scope);
       switch (in.op) {
-        case SOp::Assign: lval(in.a), expr(in.b); break;
+        case SOp::Assign: case SOp::Show: lval(in.a), expr(in.b); break;
         case SOp::AssignNB:
           if (in.c != kNone32) u32(1);   // a timing control: the kernel's
           else u32(0), lval(in.a), expr(in.b);

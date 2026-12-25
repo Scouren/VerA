@@ -325,7 +325,7 @@ struct PlanCheck {
         };
         for (const Instr& in : body(x.id).ins) {
           const Args as = argsOf(in.op);
-          if (in.op == SOp::WaitEvent) continue;
+          if (in.op == SOp::WaitEvent || in.op == SOp::Show) continue;
           if (as[0] == Arg::Expr) eachRead(k, in.a, element, [](const Expr&) {});
           if (as[1] == Arg::Expr) eachRead(k, in.b, element, [](const Expr&) {});
         }
@@ -336,7 +336,7 @@ struct PlanCheck {
       for (const Instr& in : body(x.id).ins) {
         const Args as = argsOf(in.op);
         need(in.op != SOp::AssignNB && as[2] != Arg::Timing, "swept process {} assigns with `<=`", x.id);
-        if (in.op == SOp::WaitEvent) continue;
+        if (in.op == SOp::WaitEvent || in.op == SOp::Show) continue;
         if (as[0] == Arg::Expr) eachRead(k, in.a, named, [](const Expr&) {});
         if (as[1] == Arg::Expr) eachRead(k, in.b, named, [](const Expr&) {});
       }
@@ -407,7 +407,7 @@ struct PlanCheck {
     for (uint32_t i = 0; i < k.codes.size(); ++i) {
       if (never[i]) continue;
       for (const Instr& in : k.codes[i].ins)
-        if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::AssignTemp || in.op == SOp::Trigger)
+        if (writesTo(in.op))
           leaves(in.a, [&](const LVal& l) {
             if (l.obj != kNone32) moves[k.rep(l.obj)] = 1;
           });

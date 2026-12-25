@@ -45,6 +45,7 @@ struct Rows {
 struct Plan {
   bool on = false;   // false: every table is empty and the kernel runs threads and events only
   uint32_t made = 0xFFFFFFFFu;   // processes from this one on are the plan's own (src/dig/rewrite.h): logic that is evaluated at time 0, as an assignment is
+  bool shows = false;            // some process has an SOp::Show: what a dump shows of routines is right only if no kernel runs from its $dumpvars on
   uint32_t madeObjects = 0xFFFFFFFFu;   // ... and variables: in a clocked process nothing of them is left when it ends
 
   // ---- the sweep ----
@@ -128,6 +129,7 @@ struct Instr;
 // A system task that only prints, or ends the run ($display, $strobe, $fwrite, $finish, ...): it may stand in a clocked process
 // of a group. A kernel (src/backend) tells when a process comes to one; Kernel::sayOnly then runs the statements on the way there.
 bool prints(const Instr& in);
+bool dumps(const Instr& in);   // $dumpvars and its kin (18)
 // The body with its loops of constant length written out: its jumps go forward, but for the end of a loop whose length the text
 // does not give, or which would be too long (`backJump`): that one goes to the loop's test. False: a loop of another form
 // (`repeat` with a count that varies). A body without loops is copied. (unroll.cpp)

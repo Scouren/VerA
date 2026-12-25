@@ -72,7 +72,7 @@ struct Unroller {
       return c1;
     };
     auto expr = [&](uint32_t e) { return edit->copy(e, each); };
-    if (in.op == SOp::Assign || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot) in.b = expr(in.b);
+    if (in.op == SOp::Assign || in.op == SOp::Show || in.op == SOp::AssignNB || in.op == SOp::JumpIfNot) in.b = expr(in.b);
     if (in.op == SOp::Assign || in.op == SOp::AssignNB) in.a = edit->copyLval(in.a, [](uint32_t o) { return o; }, expr);
     if (in.op == SOp::Case) in.a = expr(in.a);
     return in;
@@ -153,6 +153,9 @@ struct Unroller {
       switch (in.op) {
         case SOp::RepeatBegin: break;   // its count is read at the test
         case SOp::RepeatTest: return false;
+        case SOp::Show:                // (to its place in a body, not in the copy that the plan and the kernels go by)
+          if (edit) out.ins.push_back(now(in));
+          break;
         case SOp::Jump:
         case SOp::JumpIfNot:
           if (in.a <= pc || in.a > to) return false;

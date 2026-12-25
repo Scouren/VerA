@@ -58,6 +58,7 @@ void Kernel::dumpTask(const Instr& in) {
         finished = true;
         return;
       }
+      leaveAll();
       dump.requested = true;
       dump.time = now;
       int64_t levels = 0;
@@ -79,8 +80,10 @@ void Kernel::dumpTask(const Instr& in) {
     case Sys::Dumpoff:
       if (dump.started && !dump.off) dumpSection("$dumpoff");
       dump.off = dump.requested;
+      mayReturn();
       return;
     case Sys::Dumpon:
+      leaveAll();
       if (dump.started && dump.off) dumpSection("$dumpon");
       dump.off = false;
       return;
@@ -160,7 +163,7 @@ void Kernel::dumpStart() {
   for (uint32_t o : dump.objs) wanted[o] = 1;
   std::vector<uint8_t> show(scopes.size(), 0);   // a scope with something selected in it or below
   std::vector<std::vector<uint32_t>> vars(scopes.size());
-  for (uint32_t i = 0; i < objects.size(); ++i) {
+  for (uint32_t i = 0; i < objects.size() && i < plan.madeObjects; ++i) {   // (what the plan has made is not of the source)
     const Object& o = objects[i];
     if (!wanted[i] || !o.dims.empty() || o.isAuto) continue;
     if (o.kind == ObjKind::Var && o.var == VarType::String) continue;   // a VCD file has no variables that hold characters (IEEE 1364-2005 18.2.3.8)

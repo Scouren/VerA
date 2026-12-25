@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -59,6 +60,7 @@ struct Ctx {
   uint32_t function = kNone32;   // inside the body of this analog function
   uint32_t initialTok = 0;  // the `initial` of the enclosing analog initial block (LRM 5.2.1; 0 = none)
   bool lowBits = false;     // the value of an assignment to an integer variable: a concatenation of more than 64 bits may be cut
+  bool wide = false;        // an operand of an operator that takes a concatenation or a literal of more than 64 bits (Analyzer::wide_)
   bool fourState = false;   // an operand of `===`, `!==` or `case` with x or z in it (Analyzer::planes)
   uint32_t analysisTok = 0; // the innermost `if` whose condition calls analysis() (LRM 5.6.7: no indirect assignment under it)
 };
@@ -1220,6 +1222,12 @@ class Analyzer {
   // EXTEND(syntax): typing rules for a new expression node go here.
   HExprId expr(NodeId n, Ctx& c) {
     n = unwrap(n);
+    if (c.wide)   // for this node, not for those below it
+      if (const NodeKind k = ast_.kind(n); k != NodeKind::Concat && k != NodeKind::Replicate && k != NodeKind::SizedLit) {
+        Ctx plain = c;
+        plain.wide = false;
+        return expr(n, plain);
+      }
     switch (ast_.kind(n)) {
       // Literal values were interned by resolveTokens; here they are a table read.
       case NodeKind::IntLit: {   // beyond 32 bits: a 64-bit signed integer (1364 3.5.1: an unsized number has at least 32)
@@ -1336,19 +1344,23 @@ class Analyzer {
         }
         if (bits < 128) value &= (static_cast<U128>(1) << bits) - 1;
         if (ok && bits > 32 && bits <= 0xffff && c.mode != Ctx::Digital) {
-          // Wider than 32 bits: a Long of this width. A value wider than 64 bits is held
-          // as 64 bits sign-extended, so its bits above 63 must all equal bit 63 (with the
-          // literal's own sign bit at bits - 1): EXTEND: integers of more than 64 bits.
+          // Wider than 32 bits: a Long of this width. A value wider than 64 bits is held as 64
+          // bits, sign- or zero-extended, if it is that; else in pieces, where the operator
+          // takes them (wide_). EXTEND: integers of more than 64 bits.
           int64_t low = static_cast<int64_t>(static_cast<uint64_t>(value));
           if (bits < 64 && isSigned && (static_cast<uint64_t>(low) >> (bits - 1)) & 1) low |= static_cast<int64_t>(~((uint64_t(1) << bits) - 1));
           bool fits = bits <= 64;
           if (!fits && !wide && bits <= 128) {
             U128 extended = static_cast<U128>(low);
             if (bits < 128) extended &= (static_cast<U128>(1) << bits) - 1;
-            bool topSet = bits <= 128 && ((value >> (bits - 1)) & 1) != 0;
-            fits = extended == value && (isSigned || !topSet) && (low >= 0 || isSigned);
+            fits = isSigned ? extended == value : value >> 64 == 0;
           }
           if (fits) return longConst(low, bits | (isSigned ? kSignedShape : 0), n);
+          if (c.wide && !wide && !isSigned) {
+            ScratchVec<HExprId> pieces;
+            for (uint32_t at = 0; at < std::min<uint32_t>(bits, 128); at += 32) pieces.push_back(longConst(static_cast<int64_t>(static_cast<uint32_t>(value >> at)), 64 | kSignedShape, n));
+            return wideValue(std::move(pieces), n);
+          }
           ok = false;
         }
         if (!ok || bits == 0 || bits > 32 || c.mode == Ctx::Digital) {
@@ -1626,7 +1638,7 @@ class Analyzer {
           continue;
         }
         Ctx plain = c;
-        plain.fourState = plain.lowBits = false;
+        plain.fourState = plain.lowBits = plain.wide = false;
         HExprId e = expr(cn, plain);
         if (isError(e)) ok = false;
         else out.push_back(CatItem{e, cn});
@@ -1635,7 +1647,7 @@ class Analyzer {
     }
     // Replicate: lhs = count, rhs = Concat
     Ctx plain = c;
-    plain.fourState = plain.lowBits = false;
+    plain.fourState = plain.lowBits = plain.wide = false;
     HExprId count = expr(ast_.lhsNode(n), plain);
     ScratchVec<CatItem> inner;
     bool ok = catItems(ast_.rhsNode(n), c, inner);
@@ -1776,9 +1788,9 @@ class Analyzer {
   HExprId concatExpr(NodeId n, Ctx& c, Planes* four = nullptr) {
     ScratchVec<CatItem> items;
     if (!catItems(n, c, items)) return errorExpr(n);
-    return joinItems(items, n, c.lowBits, four);
+    return joinItems(items, n, c.lowBits, four, nullptr, c.wide);
   }
-  HExprId joinItems(const ScratchVec<CatItem>& items, NodeId n, bool lowBits, Planes* four = nullptr, uint32_t* width = nullptr) {
+  HExprId joinItems(const ScratchVec<CatItem>& items, NodeId n, bool lowBits, Planes* four = nullptr, uint32_t* width = nullptr, bool wide = false) {
     bool anyString = false, anyInteger = false, anyBits = false;
     for (const CatItem& it : items) {
       if (!it.e.valid() || it.noBits) continue;
@@ -1861,6 +1873,7 @@ class Analyzer {
     }
     uint64_t total = 0;
     for (const Bits& b : bits) total += b.width;
+    if (total > 64 && wide && !four && std::ranges::all_of(bits, [](const Bits& b) { return b.width != 0; })) return wideJoin(bits, total, n);
     if (constant) {
       uint64_t acc = 0;
       bool lost = false;   // a 1 beyond bit 63
@@ -1889,6 +1902,74 @@ class Analyzer {
     if (width) *width = static_cast<uint32_t>(std::min<uint64_t>(total, 0xffff));
     if (total > 64 && !lowBits) return tooManyBits(n, total);
     return joinBits(bits, total, n);
+  }
+  // An unsigned value of more than 64 bits, where an operator takes one: its bits in pieces of 32, the
+  // lowest first, each a Long. The expression that stands for it is its real value.
+  std::unordered_map<uint32_t, ScratchVec<HExprId>> wide_;
+  HExprId wideValue(ScratchVec<HExprId> pieces, NodeId n) {
+    HExprId sum;
+    for (HExprId piece : pieces | std::views::reverse) {
+      const HExprId x = fold(add(HOp::Cvt, Type::Real, piece.v, 0, n));
+      sum = sum.valid() ? fold(add(HOp::Add, Type::Real, add(HOp::Mul, Type::Real, sum.v, realImm(4294967296.0, n).v, n).v, x.v, n)) : x;
+    }
+    wide_.emplace(sum.v, std::move(pieces));
+    return sum;
+  }
+  HExprId wideJoin(const ScratchVec<Bits>& parts, uint64_t total, NodeId n) {
+    ScratchVec<HExprId> pieces;
+    auto bin = [&](HOp op, HExprId x, HExprId y) { return fold(add(op, Type::Long, x.v, y.v, n)); };
+    auto number = [&](int64_t v) { return longConst(v, 64 | kSignedShape, n); };
+    for (uint64_t low = 0; low < total; low += 32) {
+      HExprId piece;
+      uint64_t at = 0;   // of the part, from the right
+      for (const Bits& part : parts | std::views::reverse) {
+        const uint64_t from = std::exchange(at, at + part.width);
+        if (from >= low + 32 || at <= low) continue;
+        HExprId x = m_.type(part.e) == Type::Long ? part.e : fold(add(HOp::Cvt, Type::Long, toInt(part.e).v, 0, n));
+        if (part.width < 64) x = norm(x, part.width);
+        x = from >= low ? bin(HOp::Shl, x, number(static_cast<int64_t>(from - low))) : bin(HOp::Shr, x, number(static_cast<int64_t>(low - from)));
+        x = bin(HOp::BitAnd, x, number(0xffffffff));
+        piece = piece.valid() ? bin(HOp::BitOr, piece, x) : x;
+      }
+      pieces.push_back(piece);
+    }
+    return wideValue(std::move(pieces), n);
+  }
+  // A binary operation with an operand of that kind: a comparison and a logical operation, exact; with a real,
+  // the real operation (the operand's value). Invalid: go on with the operands as they are.
+  HExprId wideBinary(HOp op, HExprId l, HExprId r, NodeId n) {
+    auto wl = wide_.find(l.v), wr = wide_.find(r.v);
+    if (wl == wide_.end() && wr == wide_.end()) return HExprId();
+    auto unsupported = [&] { return tooManyBits(n, 32 * (wl != wide_.end() ? wl->second.size() : wr->second.size())); };
+    auto bin = [&](HOp o, HExprId x, HExprId y) { return fold(add(o, Type::Long, x.v, y.v, n)); };
+    auto truth = [&](HExprId e) {
+      auto w = wide_.find(e.v);
+      if (w == wide_.end()) return m_.type(e) == Type::Long ? longTruth(e) : e;
+      HExprId any = w->second[0];
+      for (HExprId piece : w->second) any = bin(HOp::BitOr, any, piece);
+      return longTruth(any);
+    };
+    if (op == HOp::LogAnd || op == HOp::LogOr) return add(op, Type::Integer, truth(l).v, truth(r).v, n);
+    const HExprId other = wl == wide_.end() ? l : wr == wide_.end() ? r : HExprId();
+    if (other.valid() && m_.type(other) == Type::Real) return HExprId();
+    if (!isComparison(op) || (other.valid() && !integral(other))) return unsupported();
+    auto pieces = [&](HExprId e, auto w) {
+      if (w != wide_.end()) return w->second;
+      const HExprId x = toLong(e, 64);
+      return ScratchVec<HExprId>{bin(HOp::BitAnd, x, longConst(0xffffffff, 64 | kSignedShape, n)), bin(HOp::Shr, x, longConst(32, 64 | kSignedShape, n))};
+    };
+    ScratchVec<HExprId> x = pieces(l, wl), y = pieces(r, wr);
+    while (x.size() < y.size()) x.push_back(longConst(0, 64 | kSignedShape, n));
+    while (y.size() < x.size()) y.push_back(longConst(0, 64 | kSignedShape, n));
+    const bool equality = op == HOp::CmpEq || op == HOp::CmpNe;
+    HExprId so = bin(equality ? HOp::CmpEq : op, x[0], y[0]);   // of the pieces up to here
+    for (size_t k = 1; k < x.size(); ++k) {
+      const HExprId same = bin(HOp::CmpEq, x[k], y[k]);
+      so = bin(HOp::BitAnd, same, so);
+      if (!equality) so = bin(HOp::BitOr, bin(op == HOp::CmpLt || op == HOp::CmpLe ? HOp::CmpLt : HOp::CmpGt, x[k], y[k]), so);
+    }
+    if (op == HOp::CmpNe) so = bin(HOp::BitXor, so, longConst(1, 64 | kSignedShape, n));
+    return ofWidth(fold(add(HOp::Cvt, Type::Integer, so.v, 0, n)), 1);
   }
   HExprId tooManyBits(NodeId n, uint64_t bits) {   // never cut silently
     c_.diags.report(DiagId::Unimplemented, span(n)).arg("a concatenation of " + std::to_string(bits) + " bits in an analog expression").label("at most 64 are held here (all of them where it is assigned to an integer variable, which takes the low 32)");
@@ -2286,11 +2367,15 @@ class Analyzer {
       unimplemented(n);
       return errorExpr(n);
     }
-    HExprId l = expr(ast_.lhsNode(n), c);
-    Ctx rc = c;   // `0 && x`, `1 || x`: x is never evaluated
+    Ctx lc = c;
+    lc.wide = c.mode != Ctx::Digital;
+    HExprId l = expr(ast_.lhsNode(n), lc);
+    Ctx rc = lc;   // `0 && x`, `1 || x`: x is never evaluated
     if (op == HOp::LogAnd || op == HOp::LogOr)
       if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
     HExprId r = expr(ast_.rhsNode(n), rc);
+    if (!wide_.empty() && !isError(l) && !isError(r))
+      if (const HExprId e = wideBinary(op, l, r, n); e.valid()) return e;
     if (op <= HOp::Div && m_.type(l) == Type::Real && m_.type(r) == Type::Real) return add(op, Type::Real, l.v, r.v, n);   // + - * / of two reals: most operations
     if (isError(l) || isError(r)) return errorExpr(n);
     // A string literal next to a number, or two literals, are integers; a literal next to

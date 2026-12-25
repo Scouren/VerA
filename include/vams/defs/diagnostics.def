@@ -34,6 +34,7 @@ DIAG(PpUnknownKeywordVersion,   "VA0111", Error,   "pp",    "", "unknown keyword
 DIAG(PpKeywordRegionOpen,       "VA0112", Warning, "pp",    "keyword-region", "`begin_keywords` without a matching `end_keywords`: it holds to the end of the compilation")
 DIAG(PpUndefUnknown,            "VA0113", Warning, "pp",    "undef", "`undef` of `{0}`, which is not defined")
 DIAG(PpPredefinedMacro,         "VA0114", Warning, "pp",    "predefined-macro", "{0} of `{1}`, a predefined Verilog-AMS macro, has no effect")
+DIAG(PpMacroTooLarge,           "VA0115", Error,   "pp",    "", "macros make more than {0} tokens of this source")
 
 DIAG(ParseExpectedToken,        "VA0201", Error,   "parse", "", "expected {0}, found {1}")
 DIAG(ParseExpectedExpr,         "VA0202", Error,   "parse", "", "expected an expression, found {0}")

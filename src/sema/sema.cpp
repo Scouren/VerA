@@ -5201,6 +5201,10 @@ class Analyzer {
           ok = false;
           continue;
         }
+        if (spec.width > kMaxFieldWidth || spec.precision > kMaxFieldWidth) {
+          c_.diags.report(DiagId::SemaFormatSpec, where).arg(written).arg("a field is at most " + std::to_string(kMaxFieldWidth) + " characters wide").label("in this format string");
+          ok = false;
+        }
         if (!spec.consumes()) continue;
         if (i >= args.size()) {   // LRM 9.4.3: "a corresponding expression argument shall be supplied after the string"
           c_.diags.report(DiagId::SemaFormatMissingArg, where).arg(written).label("this format string has more conversions than arguments after it")

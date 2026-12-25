@@ -231,8 +231,8 @@ bool readFile(const std::string& path, std::vector<double>& data, size_t& cols, 
     while (ls >> word) {
       char* end = nullptr;
       double v = std::strtod(word.c_str(), &end);
-      if (end == word.c_str() || *end != '\0') {
-        error = "`" + path + "` line " + std::to_string(lineNo) + ": `" + word + "` is not a number";
+      if (end == word.c_str() || *end != '\0' || !std::isfinite(v)) {
+        error = "`" + path + "` line " + std::to_string(lineNo) + ": `" + word + "` is not a " + (std::isfinite(v) ? "number" : "finite number");
         return false;
       }
       row.push_back(v);

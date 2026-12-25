@@ -213,6 +213,7 @@ extern "C" {
 // Recursive automatic functions and tasks recurse on the C stack (one kernel frame per
 // call), so the run gets a stack of its own, as `vamsc --run` does (src/run/digital_run.cpp).
 int vams_dig_main(const vd_program* program, int argc, char** argv) {
+  std::set_new_handler(vams::outOfMemory);
   MainJob job{program, argc, argv};
   pthread_attr_t attr;
   pthread_t thread;

@@ -205,7 +205,7 @@ Value Kernel::fileFunction(const Expr& e) {
         const Object& o = objects[mem];
         const Dim d = o.dims[0];
         int64_t lo = std::min(d.left, d.right), hi = std::max(d.left, d.right);
-        int64_t start = present(2) ? intArg(2) : lo, count = present(3) ? intArg(3) : hi - start + 1;
+        int64_t start = std::max(present(2) ? intArg(2) : lo, lo), count = present(3) ? intArg(3) : hi - start + 1;
         for (int64_t a = start; a <= hi && count > 0; ++a, --count) {
           int64_t off = d.offset(a);
           if (off < 0) continue;

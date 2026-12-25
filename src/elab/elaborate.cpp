@@ -9,6 +9,7 @@
 // lets a hierarchical name reach any object wherever it is declared.
 #include <bit>
 #include <algorithm>
+#include <unordered_set>
 
 #include "vams/elab/elaborator.h"
 
@@ -2133,7 +2134,7 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
       int64_t value = 0;
       if (!constInt(scope, ast.rhs(NodeId(init)), value, "the genvar initialization")) break;
       genvarLive[gv.id] = 1;
-      std::vector<int64_t> seen;
+      std::unordered_set<int64_t> seen;
       for (uint32_t iterations = 0;; ++iterations) {
         genvarVals[gv.id] = value;
         Value c;
@@ -2143,11 +2144,10 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
           err(DiagId::DigGenerateRule, node).arg("the loop does not end after 1000000 iterations");
           break;
         }
-        if (std::find(seen.begin(), seen.end(), value) != seen.end()) {
+        if (!seen.insert(value).second) {
           err(DiagId::DigGenerateRule, node).arg("the genvar takes the value " + std::to_string(value) + " twice (IEEE 1364-2005 12.4.1)");
           break;
         }
-        seen.push_back(value);
         Symbol name = strings.intern(std::string(symText(base)) + "[" + std::to_string(value) + "]");
         uint32_t inner = newScope(ScopeKind::GenBlock, name, scope, unwrap(body));
         {

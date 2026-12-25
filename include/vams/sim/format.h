@@ -7,6 +7,7 @@
 // and call it. Four-state vectors (%b %h %o %v %t on x/z values) are the digital
 // simulator's to add: give FormatArg a new Kind and handle it in `convert`.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -77,6 +78,15 @@ void formatDisplay(std::span<const FormatArg> args, const FormatOptions& options
 // "No other arguments are interpreted as format strings").
 void formatString(std::string_view format, std::span<const FormatArg> args, const FormatOptions& options, std::string& out,
                   std::vector<FormatIssue>* issues = nullptr);
+
+// A width or precision of a format, from f[i] on (i is left behind it). More than kMaxFieldWidth
+// is an error in a format literal; at run time it counts as one more than that.
+inline constexpr uint32_t kMaxFieldWidth = 1u << 20;
+inline uint32_t fieldWidth(std::string_view f, size_t& i) {
+  uint32_t w = 0;
+  for (; i < f.size() && f[i] >= '0' && f[i] <= '9'; ++i) w = std::min(w * 10 + static_cast<uint32_t>(f[i] - '0'), kMaxFieldWidth + 1);
+  return w;
+}
 
 // One conversion of a format string, for checks made at compile time (argument pairing,
 // LRM 9.4.3; operand types; flags).

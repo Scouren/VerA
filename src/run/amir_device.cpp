@@ -5,7 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <functional>
+#include <unordered_map>
 
 #include "vams/base/int_semantics.h"
 #include "vams/ir/noise.h"
@@ -66,14 +66,16 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     InternId a = c_.pool.nature(nat).abstol;
     return a.valid() ? c_.pool.value(a).asReal() : std::nan("");
   };
-  auto segmentMin = [&](const std::string& net, bool potential, double& tol) {
-    for (const hier::NetSegments& ns : c_.netSegments) {
-      if (ns.module != name_ || !(ns.net == net || (net.starts_with(ns.net) && net[ns.net.size()] == '['))) continue;
-      for (Symbol d : ns.disciplines)
-        if (double t = discAbstol(d, potential); std::isfinite(t)) tol = std::min(tol, t);
-    }
+  std::unordered_multimap<std::string_view, const hier::NetSegments*> segments;
+  for (const hier::NetSegments& ns : c_.netSegments)
+    if (ns.module == name_) segments.emplace(ns.net, &ns);
+  auto segmentMin = [&](std::string_view net, bool potential, double& tol) {
+    for (size_t end = net.size(); end != std::string_view::npos && end != 0; end = net.rfind('[', end - 1))   // the net, and the vector it is a bit of
+      for (auto [at, last] = segments.equal_range(net.substr(0, end)); at != last; ++at)
+        for (Symbol d : at->second->disciplines)
+          if (double t = discAbstol(d, potential); std::isfinite(t)) tol = std::min(tol, t);
   };
-  if (!c_.netSegments.empty())
+  if (!segments.empty())
     for (DeviceUnknown& u : unknowns_) {
       if (u.kind == DeviceUnknown::Potential) {
         segmentMin(u.pos, true, u.abstol);
@@ -84,50 +86,13 @@ AmirDevice::AmirDevice(const Compilation& c, size_t module)
     }
   // ddt$k (LRM 4.5.3: "The absolute tolerance ... applies to the output of the ddt
   // operator"): a ddt() whose value is not a term of a contribution is an unknown of the
-  // device's equations as a host sees them; numbered in source order.
-  {
-    std::vector<uint8_t> spine(hir_.exprs.size(), 0);
-    std::function<void(HExprId)> walk = [&](HExprId e) {
-      switch (hir_.op(e)) {
-        case HOp::Add:
-        case HOp::Sub:
-          walk(HExprId(hir_.a(e)));
-          walk(HExprId(hir_.b(e)));
-          break;
-        case HOp::Neg: walk(HExprId(hir_.a(e))); break;
-        case HOp::Call:
-          if (static_cast<Builtin>(hir_.a(e)) == Builtin::Ddt) spine[e.v] = 1;
-          break;
-        default: break;
-      }
-    };
-    for (uint32_t st = 0; st < hir_.stmts.size(); ++st)
-      if (hir_.stmts.at<HModule::SKind>(st) == HStmtKind::Contribute) walk(HExprId(hir_.stmts.at<HModule::SB>(st)));
-    struct Site {
-      uint32_t first;   // token
-      double tolerance;
-      uint32_t node;
-    };
-    std::vector<Site> sites;
-    std::vector<uint32_t> seenNodes;
-    for (uint32_t e = 0; e < hir_.exprs.size(); ++e) {
-      HExprId x(e);
-      if (hir_.op(x) != HOp::Call || static_cast<Builtin>(hir_.a(x)) != Builtin::Ddt || spine[e]) continue;
-      uint32_t node = hir_.nodeOf(x).v;
-      if (std::find(seenNodes.begin(), seenNodes.end(), node) != seenNodes.end()) continue;   // an inlined function's site once
-      seenNodes.push_back(node);
-      double tol = std::nan("");
-      uint32_t ex = hir_.b(x);
-      if (hir_.extra[ex] >= 2) {
-        HExprId t(hir_.extra[ex + 2]);
-        if (hir_.op(t) == HOp::Const) tol = c_.pool.value(InternId(hir_.a(t))).asReal();
-        else if (hir_.op(t) == HOp::ParamRef && hir_.a(t) < hir_.params.size() && hir_.params[hir_.a(t)].value.isNumeric()) tol = hir_.params[hir_.a(t)].value.asReal();
-      }
-      sites.push_back({node ? c_.ast.firstToken(NodeId(node)) : 0, tol, node});
-    }
-    std::stable_sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const Site& s2 : sites) ddtAbstol_.push_back(s2.tolerance), ddtNode_.push_back(s2.node);
-  }
+  // device's equations as a host sees them; numbered in source order, an inlined function's site once.
+  std::vector<std::pair<uint32_t, const AmirModule::DdtSite*>> sites;   // by the call's first token
+  for (const AmirModule::DdtSite& s : amir_.ddts)
+    if (s.unknown) sites.emplace_back(s.node ? c_.ast.firstToken(NodeId(s.node)) : 0, &s);
+  std::ranges::stable_sort(sites, {}, [](const auto& s) { return std::pair(s.first, s.second->node); });
+  sites.erase(std::ranges::unique(sites, {}, [](const auto& s) { return s.second->node; }).begin(), sites.end());
+  for (const auto& [token, s] : sites) ddtAbstol_.push_back(s->abstol), ddtNode_.push_back(s->node);
   for (const HParam& hp : hir_.params) {
     DeviceParam p;
     p.name = str(hp.name);
@@ -200,8 +165,7 @@ void AmirDevice::findChargeSites() {
     const ir::Inst& in = insts[i];
     if (static_cast<AOp>(in.op) == AOp::Ddt) {
       ChargeSite s{ChargeSite::Charge, in.b, tolerance[i]};
-      for (const auto& [state, abstol] : amir_.ddtAbstol)
-        if (state == in.b) s.abstol = abstol;
+      if (const auto at = std::ranges::lower_bound(amir_.ddts, in.b, {}, &AmirModule::DdtSite::state); at != amir_.ddts.end() && at->state == in.b && !std::isnan(at->abstol)) s.abstol = at->abstol;
       sites_.push_back(s);
     } else if (static_cast<AOp>(in.op) == AOp::CallOp && (static_cast<Builtin>(in.a) == Builtin::Idt || static_cast<Builtin>(in.a) == Builtin::Idtmod)) {
       ChargeSite s{ChargeSite::Integral, in.c, tolerance[i]};

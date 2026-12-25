@@ -138,6 +138,21 @@ struct Lowering {
     return b.zero();
   }
 
+  struct Ddt {
+    AmirModule::DdtSite site;
+    HExprId call;
+  };
+  ArenaVec<Ddt> ddts{arena};
+  bool callsDdx = false;
+  // Of the ddt() calls from `first` on: those that are terms of the contributed value `e` are no unknowns.
+  void contributedDdts(HExprId e, uint32_t first) {
+    const HOp op = h.op(e);
+    if (op == HOp::Call)
+      for (uint32_t k = first; k < ddts.size(); ++k) ddts[k].site.unknown &= ddts[k].call != e;
+    if (op == HOp::Add || op == HOp::Sub || op == HOp::Neg) contributedDdts(HExprId(h.a(e)), first);
+    if (op == HOp::Add || op == HOp::Sub) contributedDdts(HExprId(h.b(e)), first);
+  }
+
   uint32_t expr(HExprId e) {
     HOp op = h.op(e);
     Type type = h.type(e);
@@ -232,12 +247,12 @@ struct Lowering {
           }
           case BuiltinClass::AnalogOp:
             // ddt(x [, abstol]): the tolerance is advice to the simulator, not part of the value.
-            // (what a runner that controls its steps reads: AmirModule::ddtAbstol)
+            // (what a runner that controls its steps reads: AmirModule::ddts)
             if (bi == Builtin::Ddt) {
-              if (const HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId(); t.valid()) {
-                const ConstValue v = h.op(t) == HOp::Const ? pool.value(InternId(h.a(t))) : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value : ConstValue();
-                if (v.isNumeric()) out.ddtAbstol.emplace_back(out.numStates, v.asReal());
-              }
+              ConstValue abstol;
+              if (const HExprId t = n > 1 ? HExprId(h.extra[x + 2]) : HExprId(); t.valid())
+                abstol = h.op(t) == HOp::Const ? pool.value(InternId(h.a(t))) : h.op(t) == HOp::ParamRef && h.a(t) < h.params.size() ? h.params[h.a(t)].value : ConstValue();
+              ddts.push_back(Ddt{{out.numStates, origin, abstol.isNumeric() ? abstol.asReal() : NAN, true}, e});
               return b.value(AOp::Ddt, Type::Real, expr(HExprId(h.extra[x + 1])), out.numStates++, kNone32, origin);
             }
             if (bi == Builtin::Ddx) return ddx(e);
@@ -324,38 +339,39 @@ struct Lowering {
   unsigned loopDepth = 0;
   unsigned inlineDepth = 0;
 
-  void markLoopAssignments(HStmtId s, bool inLoop) {
+  // What the loops of statement `s` assign (`inLoop`: the statement is in one).
+  void loopAssignments(HStmtId s, bool inLoop, VarSet& into) {
     uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
     switch (h.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block:
-        for (uint32_t i = 0; i < h.extra[a]; ++i) markLoopAssignments(HStmtId(h.extra[a + 1 + i]), inLoop);
+        for (uint32_t i = 0; i < h.extra[a]; ++i) loopAssignments(HStmtId(h.extra[a + 1 + i]), inLoop, into);
         break;
       case HStmtKind::Assign:
-        if (inLoop) inMemory[a] = 1;
-        outputsOf(HExprId(bb), inLoop);
+        if (inLoop) into.insert(a);
+        outputsOf(HExprId(bb), inLoop, into);
         break;
       case HStmtKind::AssignIndex:
-        if (inLoop) inMemory[a] = 1;
-        outputsOf(HExprId(bb), inLoop);
-        outputsOf(HExprId(c), inLoop);
+        if (inLoop) into.insert(a);
+        outputsOf(HExprId(bb), inLoop, into);
+        outputsOf(HExprId(c), inLoop, into);
         break;
       case HStmtKind::If:
-        outputsOf(HExprId(a), inLoop);
-        markLoopAssignments(HStmtId(bb), inLoop);
-        if (c != kNone32) markLoopAssignments(HStmtId(c), inLoop);
+        outputsOf(HExprId(a), inLoop, into);
+        loopAssignments(HStmtId(bb), inLoop, into);
+        if (c != kNone32) loopAssignments(HStmtId(c), inLoop, into);
         break;
       case HStmtKind::Event:
-        markLoopAssignments(HStmtId(bb), inLoop);
+        loopAssignments(HStmtId(bb), inLoop, into);
         break;
       case HStmtKind::While:
-        outputsOf(HExprId(a), true);
-        markLoopAssignments(HStmtId(bb), true);
+        outputsOf(HExprId(a), true, into);
+        loopAssignments(HStmtId(bb), true, into);
         break;
       case HStmtKind::Contribute:
-        outputsOf(HExprId(bb), inLoop);
+        outputsOf(HExprId(bb), inLoop, into);
         break;
       case HStmtKind::SysTask:
-        for (uint32_t i = 0; i < h.extra[bb]; ++i) outputsOf(HExprId(h.extra[bb + 1 + i]), inLoop);
+        for (uint32_t i = 0; i < h.extra[bb]; ++i) outputsOf(HExprId(h.extra[bb + 1 + i]), inLoop, into);
         break;
       default:
         break;
@@ -364,7 +380,7 @@ struct Lowering {
   // A call inside a loop assigns its `output` arguments there: those of an analog
   // function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
   // of a random function. Calls anywhere in the expression count.
-  void outputsOf(HExprId e, bool inLoop) {
+  void outputsOf(HExprId e, bool inLoop, VarSet& into) {
     if (!inLoop || !e.valid()) return;
     HOp op = h.op(e);
     if (op == HOp::UserCall) {
@@ -373,7 +389,7 @@ struct Lowering {
       for (uint32_t i = 0; i < f.args.size(); ++i)
         for (uint32_t k = 0; k < h.vars[f.args[i].var].count; ++k) {
           HExprId actual(h.extra[h.b(e) + 1 + cell++]);
-          if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+          if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) into.insert(h.a(actual));
         }
     }
     if (op == HOp::Call) {
@@ -381,25 +397,25 @@ struct Lowering {
       for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) {
         HExprId actual(h.extra[h.b(e) + 1 + i]);
         ArgKind kind = builtinArgKind(bi, i);
-        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) into.insert(h.a(actual));
       }
     }
     switch (op) {
       case HOp::Call:
       case HOp::UserCall:
-        for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) outputsOf(HExprId(h.extra[h.b(e) + 1 + i]), inLoop);
+        for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) outputsOf(HExprId(h.extra[h.b(e) + 1 + i]), inLoop, into);
         break;
       case HOp::Select:
-        outputsOf(HExprId(h.a(e)), inLoop);
-        outputsOf(HExprId(h.extra[h.b(e)]), inLoop);
-        outputsOf(HExprId(h.extra[h.b(e) + 1]), inLoop);
+        outputsOf(HExprId(h.a(e)), inLoop, into);
+        outputsOf(HExprId(h.extra[h.b(e)]), inLoop, into);
+        outputsOf(HExprId(h.extra[h.b(e) + 1]), inLoop, into);
         break;
-      case HOp::VarIndex: outputsOf(HExprId(h.b(e)), inLoop); break;
+      case HOp::VarIndex: outputsOf(HExprId(h.b(e)), inLoop, into); break;
       default:
-        if (info(op).shape == HShape::Unary) outputsOf(HExprId(h.a(e)), inLoop);
+        if (info(op).shape == HShape::Unary) outputsOf(HExprId(h.a(e)), inLoop, into);
         if (info(op).shape == HShape::Binary) {
-          outputsOf(HExprId(h.a(e)), inLoop);
-          outputsOf(HExprId(h.b(e)), inLoop);
+          outputsOf(HExprId(h.a(e)), inLoop, into);
+          outputsOf(HExprId(h.b(e)), inLoop, into);
         }
         break;
     }
@@ -408,13 +424,11 @@ struct Lowering {
   // The scalar variables the loop `s` assigns that are SSA values where it stands: `found`
   // carry a value from turn to turn or out of the loop, `local` do not.
   void loopVariables(HStmtId s, ArenaVec<uint32_t>& found, ArenaVec<uint32_t>& local) {
-    ArenaVec<uint8_t> outer(arena, inMemory.size(), 0);
-    for (size_t v = 0; v < outer.size(); ++v) outer[v] = std::exchange(inMemory[v], uint8_t(0));
-    markLoopAssignments(s, true);
-    for (uint32_t v = 0; v < outer.size(); ++v) {
-      if (inMemory[v] && !outer[v]) (memoryOf[v] != kNone32 && (!carried || carried->carried(s, v)) ? found : local).push_back(v);
-      inMemory[v] = outer[v];
-    }
+    VarSet assigned(arena);
+    loopAssignments(s, true, assigned);
+    assigned.each([&](uint32_t v) {
+      if (!inMemory[v]) (memoryOf[v] != kNone32 && (!carried || carried->carried(s, v)) ? found : local).push_back(v);
+    });
   }
 
   uint32_t addMemory(uint32_t v) {
@@ -467,33 +481,32 @@ struct Lowering {
     internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     if (h.vars.empty()) return;
     inMemory.assign(h.vars.size(), 0);
-    VarSet persistent(arena, h.vars.size());
+    VarSet persistent(arena), looped(arena);
     if (!assignedFirst()) {
       ReadBeforeAssigned scan(arena, h, pool, persistent);
-      const VarSet assigned(arena, h.vars.size());
       for (const HProcess& p : h.processes)
-        if (p.kind == ProcessKind::Analog) scan.scan(p.body, assigned);
+        if (p.kind == ProcessKind::Analog) scan.scan(p.body);
     }
     bool loops = false;   // what a loop assigns is only looked for where there is one
     for (HStmtKind k : h.stmts.column<HModule::SKind>()) loops |= k == HStmtKind::While;
     for (const HProcess& p : h.processes)
-      if (p.kind == ProcessKind::Analog && loops) markLoopAssignments(p.body, false);
+      if (p.kind == ProcessKind::Analog && loops) loopAssignments(p.body, false, looped);
     if (loops) {
       carried.emplace(arena, h, [this](HExprId e, double& v) { return known(e, v); });
-      VarSet live = carried->set();   // read after the evaluation
+      VarSet live(arena);   // read after the evaluation
       for (uint32_t v = 0; v < h.vars.size(); ++v)
         if (persistent.has(v) || h.vars[v].output || h.vars[v].isArray) live.insert(v);
       for (size_t k = h.processes.size(); k-- > 0;)
         if (h.processes[k].kind == ProcessKind::Analog) carried->scan(h.processes[k].body, live);
       for (const HFunction& f : h.functions) {
         if (!f.body.valid()) continue;
-        VarSet after = carried->set();
+        VarSet after(arena);
         after.insert(f.result);
         for (const auto& arg : f.args)
           if (arg.dir != PortDir::Input) after.insert(arg.var);
         carried->scan(f.body, after);
       }
-      for (uint32_t v = 0; v < h.vars.size(); ++v) inMemory[v] &= h.vars[v].isArray || carried->carriedByAny(v);
+      looped.each([&](uint32_t v) { inMemory[v] = h.vars[v].isArray || carried->carriedByAny(v); });
     }
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
@@ -571,11 +584,11 @@ struct Lowering {
     if (!place.known) {
       place.known = true;
       place.slots = arena.array<uint32_t>(f.numVars);
-      if (f.body.valid()) markLoopAssignments(f.body, false);
+      VarSet looped(arena);
+      if (f.body.valid()) loopAssignments(f.body, false, looped);
       for (uint32_t k = 0; k < f.numVars; ++k) {
         const uint32_t v = f.firstVar + k;
-        if (carried && !carried->carriedByAny(v)) inMemory[v] = 0;
-        place.slots[k] = inMemory[v] || h.vars[v].isArray ? addMemory(v) : kNone32;
+        place.slots[k] = (looped.has(v) && (!carried || carried->carriedByAny(v))) || h.vars[v].isArray ? addMemory(v) : kNone32;
         if (place.slots[k] != kNone32) out.memory.back().retained = false;
       }
     }
@@ -698,6 +711,7 @@ struct Lowering {
     uint32_t index = b.constant(static_cast<double>(unknown), Type::Integer);
     uint32_t list = b.value(AOp::Arg, Type::Integer, index, kNone32, argclass::kInteger, origin);
     list = b.value(AOp::Arg, Type::Real, value, list, 0, origin);
+    callsDdx = true;
     uint32_t d = b.value(AOp::CallOp, Type::Real, static_cast<uint32_t>(Builtin::Ddx), list, out.numStates++, origin);
     return sign > 0 ? d : b.value(AOp::Neg, Type::Real, d, kNone32, kNone32, origin);
   }
@@ -1246,10 +1260,10 @@ struct Lowering {
       if (h.stmts.at<HModule::SKind>(s.v) == HStmtKind::Assign && h.stmts.at<HModule::SA>(s.v) == var) next = HExprId(h.stmts.at<HModule::SB>(s.v));
     }
     if (!next.valid()) return false;
-    ArenaVec<uint8_t> outer(arena, inMemory.size(), 0);   // what the body assigns is no constant of the loop
-    for (size_t v = 0; v < outer.size(); ++v) outer[v] = std::exchange(inMemory[v], uint8_t(0));
-    markLoopAssignments(body, true);
-    for (size_t v = 0; v < outer.size(); ++v) inMemory[v] |= outer[v];
+    VarSet assigned(arena);   // what the body assigns is no constant of the loop
+    ArenaVec<uint32_t> hidden(arena);
+    loopAssignments(body, true, assigned);
+    assigned.each([&](uint32_t v) { if (!inMemory[v]) inMemory[v] = 1, hidden.push_back(v); });
     double after[kMostTurns];   // the counter after each turn
     uint32_t turns = 0;
     bool counted = true;
@@ -1258,7 +1272,7 @@ struct Lowering {
       after[turns++] = value;
     }
     counted = counted && holds == 0.0;
-    for (size_t v = 0; v < outer.size(); ++v) inMemory[v] = outer[v];
+    for (uint32_t v : hidden) inMemory[v] = 0;
     if (!counted) return false;
     for (uint32_t k = 0; k < turns; ++k) {
       stmt(body);
@@ -1393,7 +1407,9 @@ struct Lowering {
       }
       case HStmtKind::Contribute: {
         HExprId target(a);
+        const uint32_t before = ddts.size();
         uint32_t value = expr(HExprId(bb));
+        if (ddts.size() != before) contributedDdts(HExprId(bb), before);
         double sign = 1.0;
         if (c == 1) {   // indirect (LRM 5.6.7): the equation of the branch's flow unknown
           b.effect(AOp::ContribIndirect, h.a(target), h.b(target), value, origin);
@@ -1573,7 +1589,8 @@ struct BodyInScratch {
   }
 };
 
-void lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out) {
+// Returns whether the body calls ddx().
+bool lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out) {
   static thread_local Arena arena;
   arena.reset();
   BodyInScratch scratch(out);
@@ -1591,7 +1608,10 @@ void lowerBody(const HModule& h, const Ast& ast, const InternPool& pool, const S
   for (uint32_t v = 0; v < h.vars.size(); ++v)
     if (kept(v)) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
+  for (const Lowering::Ddt& d : l.ddts)
+    if (d.site.unknown || !std::isnan(d.site.abstol)) out.ddts.push_back(d.site);
   if (l.constantArithmetic || !std::ranges::all_of(out.consts, [](double c) { return std::isfinite(c); })) refuseNonFiniteContributions(out, ast, arena, diags);
+  return l.callsDdx;
 }
 }  // namespace
 
@@ -1608,8 +1628,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
     out.params.push_back(p.name);
     out.paramDefaults.push_back(p.value.type == Type::Long ? longSlot(p.value.i) : p.value.isNumeric() ? p.value.asReal() : 0.0);
   }
-  lowerBody(h, ast, pool, strings, diags, out);
-  expandDdx(out);
+  if (lowerBody(h, ast, pool, strings, diags, out)) expandDdx(out);
   if (paramSetup) lowerParamSetup(h, ast, pool, strings, diags, out);
 }
 

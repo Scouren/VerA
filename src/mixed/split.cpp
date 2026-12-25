@@ -1283,7 +1283,7 @@ struct Splitter {
           if (kind(ch) == NodeKind::Delay) checkDelay(ch);
           if (kind(ch) != NodeKind::InstanceBody) continue;
           for (uint32_t conn : list(ch))
-            if (continuousNet(m, conn) && defaultDisciplineAt(c, mainTok(m.node)).empty())
+            if (continuousNet(m, conn) && defaultDisciplineAt(c.tokens, mainTok(m.node), {}).empty())
               rule(conn, "a terminal of the primitive `" + text(mainTok(u)) + "` is connected to `" + text(lvalueName(conn)) + "`, a net of a continuous discipline: a primitive's terminals are discrete, and without a `default_discipline no connect module can be placed (LRM 3.9, 7.8)");
         }
       } else if (k == NodeKind::SpecifyBlock) {

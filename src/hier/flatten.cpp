@@ -46,7 +46,7 @@ class Flattener {
 
   bool run(TokenStream& out, std::vector<TokenPatch>& patches);
 
-  bool inFlat(uint32_t scope) const { return mine(d.scopes[scope].path); }
+  bool inFlat(uint32_t scope) const { return mine(scope); }
   // Which scope each analog block of the flat module is of, by its first token (for the VPI).
   std::vector<std::pair<uint32_t, uint32_t>> origins;
   // The nets of module instance or generate block `scope`, for the VPI.
@@ -92,14 +92,21 @@ class Flattener {
   std::string topPath_;
   std::vector<uint32_t> joined_;                     // the other top-level modules that belong to its flat module (joinTops)
   std::unordered_map<uint32_t, std::vector<uint32_t>> joins_;   // top -> the tops its hierarchy names
-  // Whether what has this hierarchical path is in the flat module being written.
-  bool mine(const std::string& path) const {
-    auto in = [&](const std::string& top) { return path == top || (path.size() > top.size() && path.starts_with(top) && path[top.size()] == '.'); };
-    if (in(topPath_)) return true;
-    for (uint32_t t : joined_)
-      if (in(d.scopes[t].path)) return true;
-    return false;
+  std::vector<uint32_t> topOf_;    // per scope: the top-level module it is below
+  std::vector<uint32_t> writer_;   // per top-level module: the top whose flat module holds it, last of all
+  // Whether the scope is in the flat module being written.
+  bool mine(uint32_t scope) const { return writer_[topOf_[scope]] == top_; }
+  // What each top-level module has of something (ascending numbers), and what the flat module being written has of it.
+  using ByTop = std::unordered_map<uint32_t, std::vector<uint32_t>>;
+  std::vector<uint32_t> ofFlat(const ByTop& by) const {
+    std::vector<uint32_t> all;
+    auto take = [&](uint32_t top) { if (auto at = by.find(top); at != by.end()) all.insert(all.end(), at->second.begin(), at->second.end()); };
+    take(top_);
+    for (uint32_t t : joined_) take(t);
+    if (!joined_.empty()) std::ranges::sort(all);
+    return all;
   }
+  ByTop scopesOf_;
   elab::ObjectsByScope objectsOf_;
 
   // Port binding: a child's port net is the net its parent connects to it.
@@ -183,7 +190,6 @@ class Flattener {
     groundNets_.clear();
     groundObjs_.clear();
     groundsBelow_.clear();
-    if (!std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::KwGround)) return;
     auto read = [&](uint32_t s) {
       auto item = [&](auto&& self, uint32_t written) -> void {
         const uint32_t node = el.unwrap(written);
@@ -218,8 +224,8 @@ class Flattener {
       else item(item, def.v);
     };
     read(top_);
-    for (uint32_t s = 0; s < d.scopes.size(); ++s)
-      if (const elab::ScopeKind k = d.scopes[s].kind; s != top_ && d.scopes[s].defNode && (k == elab::ScopeKind::Module || k == elab::ScopeKind::GenBlock) && mine(d.scopes[s].path)) read(s);
+    for (uint32_t s : ofFlat(scopesOf_))
+      if (const elab::ScopeKind k = d.scopes[s].kind; s != top_ && d.scopes[s].defNode && (k == elab::ScopeKind::Module || k == elab::ScopeKind::GenBlock)) read(s);
   }
   void isolateBranches();
   std::unordered_map<uint32_t, uint32_t> accessOf_;   // nature Symbol -> access function Symbol
@@ -630,6 +636,21 @@ class Flattener {
     }
     return r;
   }
+  // The bits a port of instance `sc` gets from its connection, most significant first. The instances of an array
+  // (LRM 6.2.2, IEEE 1364-2005 7.1.6) share a connection as wide as all their ports together, its left-most bits
+  // for the left-most instance: the lists are made once and kept until the next array.
+  bool connectedBits(const elab::Scope& sc, uint32_t actual, size_t width, std::vector<Alias>& out, std::string& why) {
+    if (sc.arrayCount <= 1) return actualBits(sc.parent, actual, out, why);
+    if (sharedBy_ != std::pair(sc.parent, sc.instNode)) sharedBy_ = {sc.parent, sc.instNode}, shared_.clear();
+    std::vector<Alias>& all = shared_[actual];
+    if (all.empty() && !actualBits(sc.parent, actual, all, why)) return shared_.erase(actual), false;
+    if (all.size() == width || all.size() != width * sc.arrayCount) return out = all, true;
+    const auto from = all.begin() + static_cast<std::ptrdiff_t>(width * sc.arrayPos);
+    out.assign(from, from + static_cast<std::ptrdiff_t>(width));
+    return true;
+  }
+  std::pair<uint32_t, uint32_t> sharedBy_{kNone32, kNone32};   // the array: its parent, its syntax node
+  std::unordered_map<uint32_t, std::vector<Alias>> shared_;    // connection -> its bits
   // The bits a port connection names, most significant first: a net (all its bits), a bit,
   // a part-select (`[a:b]`, `[b +: w]`, `[b -: w]`) or a concatenation of these (LRM 6.5.7).
   bool actualBits(uint32_t scope, uint32_t node, std::vector<Alias>& out, std::string& why) {
@@ -694,13 +715,6 @@ class Flattener {
     }
     return true;
   }
-  // An array of instances (LRM 6.2.2, IEEE 1364-2005 7.1.6): a connection as wide as all the
-  // instances' ports together is shared out, its left-most bits to the left-most instance.
-  static void elementOfArray(const elab::Scope& sc, size_t width, std::vector<Alias>& bits) {
-    if (sc.arrayCount <= 1 || bits.size() == width || bits.size() != width * sc.arrayCount) return;
-    const auto from = bits.begin() + static_cast<std::ptrdiff_t>(width * sc.arrayPos);
-    bits = std::vector<Alias>(from, from + static_cast<std::ptrdiff_t>(width));
-  }
   // A bit a port expression names (LRM 6.5.1) is the net bit outside; the vector's other bits
   // stay nets of the instance.
   void joinBit(const Alias& in, const Alias& out) {
@@ -723,13 +737,14 @@ class Flattener {
   std::unordered_map<uint32_t, Alias> portFlowIso_;
   void findPortFlowReads();
   uint32_t branchPortOf(uint32_t hierCall, uint32_t scope);
-  std::set<uint32_t> usedBuses_;   // vector ports named as such in the flat module although their bits are different nets
+  std::set<uint32_t> usedBuses_;   // vector ports named as such in this flat module although their bits are different nets
   std::unordered_map<uint32_t, std::vector<Alias>> elems_;   // vector port -> per bit (offset from the LSB) the net bit it is
   mutable std::vector<Symbol> netSyms_;   // per object: its flat name under topPath_, once asked for
+  mutable std::vector<uint32_t> named_;   // the objects that have one
   Symbol netSym(uint32_t obj) const {
     if (netSyms_.empty()) netSyms_.resize(d.objects.size());
     Symbol& s = netSyms_[obj];
-    if (!s.valid()) s = flatSym(d.objects[obj].scope, d.objects[obj].name);
+    if (!s.valid()) s = flatSym(d.objects[obj].scope, d.objects[obj].name), named_.push_back(obj);
     return s;
   }
   std::string netName(uint32_t obj) const { return std::string(c.strings.str(netSym(obj))); }
@@ -2002,17 +2017,13 @@ class Flattener {
   // Several top-level modules (LRM 6.2.1) are one system where one names what is in another
   // (`$root.supply.vdd`, 7.8.6): the flat module of the one that names it holds the others
   // too, under their own names. Of tops that name each other the last one is kept.
-  std::vector<uint32_t> absorbed_;
+  std::unordered_set<uint32_t> absorbed_;
   void joinTops() {
     if (d.topScopes.size() < 2) return;
-    auto topOf = [&](uint32_t scope) {
-      while (scope != kNone32 && d.scopes[scope].parent != kNone32 && !std::ranges::contains(d.topScopes, scope)) scope = d.scopes[scope].parent;
-      return scope;
-    };
     std::unordered_map<uint32_t, std::vector<uint32_t>> names;   // top -> the tops named directly
     auto join = [&](uint32_t from, uint32_t to) {
-      from = topOf(from), to = topOf(to);
-      if (from != to && std::ranges::contains(d.topScopes, from) && std::ranges::contains(d.topScopes, to) && !std::ranges::contains(names[from], to)) names[from].push_back(to);
+      from = topOf_[from], to = topOf_[to];
+      if (from != to && d.scopes[from].parent == 0 && d.scopes[to].parent == 0 && !std::ranges::contains(names[from], to)) names[from].push_back(to);
     };
     for (uint32_t o = 0; o < d.objects.size(); ++o)
       if (d.objects[o].kind == elab::ObjKind::Net && alias_[o].obj != kNone32) join(d.objects[o].scope, d.objects[alias_[o].obj].scope);
@@ -2049,12 +2060,11 @@ class Flattener {
       reach(t);
       if (!all.empty()) joins_[t] = std::move(all);
     }
-    for (uint32_t t : d.topScopes)
-      for (uint32_t by : d.topScopes) {
-        auto j = joins_.find(by), back = joins_.find(t);
-        if (by == t || j == joins_.end() || !std::ranges::contains(j->second, t)) continue;
+    for (const auto& [by, held] : joins_)
+      for (uint32_t t : held) {
+        const auto back = joins_.find(t);
         const bool both = back != joins_.end() && std::ranges::contains(back->second, by);
-        if (!both || by > t) absorbed_.push_back(t);
+        if (!both || by > t) absorbed_.insert(t);
       }
     joinDesign();
   }
@@ -2073,12 +2083,13 @@ class Flattener {
     }
     if (holder == kNone32 || tops.size() < 2) return;
     std::vector<uint32_t>& held = joins_[holder];
+    const std::unordered_set<uint32_t> named(held.begin(), held.end());
     for (uint32_t t : tops) {
       if (t == holder) continue;
-      if (!std::ranges::contains(held, t)) held.push_back(t);
-      if (!std::ranges::contains(absorbed_, t)) absorbed_.push_back(t);
+      if (!named.contains(t)) held.push_back(t);
+      absorbed_.insert(t);
     }
-    std::erase(absorbed_, holder);
+    absorbed_.erase(holder);
     if (c.mixed)
       for (uint32_t t : held) c.mixed->joinedTops.insert(d.scopes[t].path);
   }
@@ -2419,9 +2430,10 @@ void Flattener::crossInstanceRules() {
   std::unordered_map<std::string, std::vector<const Source*>> byBranch;
   for (const Source& src : sources_) byBranch[src.branch].push_back(&src);
   for (auto& [branch, list] : byBranch) {
-    for (const Source* x : list)
+    for (const Source* x : list) {
+      if (!x->potential) continue;
       for (const Source* y : list)
-        if (x->potential && !y->potential && x->owner != y->owner && (x->hier || y->hier)) {
+        if (!y->potential && x->owner != y->owner && (x->hier || y->hier)) {
           const Source* h = y->hier ? y : x;
           const Source* o = h == y ? x : y;
           rule(h->node, "this " + std::string(h->potential ? "potential" : "flow") + " contribution and the " + (o->potential ? "potential" : "flow") + " contribution of `" +
@@ -2429,6 +2441,7 @@ void Flattener::crossInstanceRules() {
                             "` would make the branch a switch branch across the hierarchy (LRM 5.6.8.1)");
           return;
         }
+    }
   }
   // A potential source the writer creates between nets of another instance must not close
   // a loop of potential sources.
@@ -2704,8 +2717,7 @@ bool Flattener::bindPorts() {
         std::vector<Alias> inner, outer;
         std::string why;
         bool good = actualBits(s, pi.exprNode, inner, why);
-        if (good) good = actualBits(parent, actual, outer, why);
-        if (good) elementOfArray(sc, inner.size(), outer);
+        if (good) good = connectedBits(sc, actual, inner.size(), outer, why);
         if (good && inner.size() != outer.size()) good = false, why = "the port is " + std::to_string(inner.size()) + " bit(s) wide, the connection " + std::to_string(outer.size());
         for (size_t b = 0; good && b < inner.size(); ++b) {
           if (!compatible(declDisc(inner[b].obj), declDisc(outer[b].obj))) {
@@ -2725,15 +2737,14 @@ bool Flattener::bindPorts() {
       }
       NodeKind k = ast.kind(NodeId(actual));
       if (k == NodeKind::RangeSelect || k == NodeKind::Concat) {   // bit by bit (LRM 6.5.7)
+        const elab::Decl& port = d.objects[pi.obj];
         std::vector<Alias> bits;
         std::string why;
-        if (!actualBits(parent, actual, bits, why)) {
+        if (!connectedBits(sc, actual, port.width, bits, why)) {
           if (!why.empty()) sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg(why);
           ok = false;
           continue;
         }
-        const elab::Decl& port = d.objects[pi.obj];
-        elementOfArray(sc, port.width, bits);
         if (bits.size() != port.width) {
           sink().report(DiagId::HierPortActual, el.span(actual)).arg(portName).arg(inst).arg("the port is " + std::to_string(port.width) + " bit(s) wide, the connection " + std::to_string(bits.size()));
           ok = false;
@@ -2823,8 +2834,7 @@ bool Flattener::bindPorts() {
       if (otherRange) {   // bit by bit, the most significant bits together (LRM 6.5.7)
         std::vector<Alias> bits;
         std::string why;
-        actualBits(parent, actual, bits, why);
-        elementOfArray(sc, port.width, bits);
+        connectedBits(sc, actual, port.width, bits, why);
         if (!port.hasRange) alias_[pi.obj] = bits[0];
         else elems_[pi.obj].assign(bits.rbegin(), bits.rend());
         continue;
@@ -3456,17 +3466,40 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     if (ast.kind(n) == NodeKind::NatureDecl) emitRange(backward(ast.mainToken(n), TK::KwNature), forward(ast.mainToken(n), TK::KwEndnature));
     else if (ast.kind(n) == NodeKind::DisciplineDecl) emitRange(backward(ast.mainToken(n), TK::KwDiscipline), forward(ast.mainToken(n), TK::KwEnddiscipline));
   }
+  topOf_.resize(d.scopes.size());
+  for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+    const uint32_t parent = d.scopes[s].parent;
+    topOf_[s] = parent == kNone32 || parent == 0 ? s : topOf_[parent];
+    scopesOf_[topOf_[s]].push_back(s);
+  }
   joinTops();
+  // The rows of the design's tables by the top-level module of the object they are about.
+  auto byTop = [&]<class Table>(const Table& table, auto&& objectOf) {
+    std::pair<std::vector<const typename Table::value_type*>, ByTop> out;
+    for (const auto& row : table)
+      if (const uint32_t obj = objectOf(row); obj != kNone32) out.second[topOf_[d.objects[obj].scope]].push_back(static_cast<uint32_t>(out.first.size())), out.first.push_back(&row);
+    return out;
+  };
+  const auto [segments, segmentsOf] = byTop(segDisc_, [](const auto& row) { return row.second.size() < 2 ? kNone32 : row.first; });
+  const auto [bitSegments, bitSegmentsOf] = byTop(bitDisc_, [](const auto& row) { return row.second.size() < 2 ? kNone32 : row.first.first; });
+  const auto [portFlows, portFlowsOf] = byTop(portFlowIso_, [](const auto& row) { return row.second.obj == kNone32 ? kNone32 : row.first; });
+  const auto [ties, tiesOf] = byTop(condTies_, [](const CondTie& t) { return t.local; });
+  writer_.assign(d.scopes.size(), kNone32);
+  const bool grounds = std::ranges::contains(ts.toks.column<TokenStream::Kind>(), TK::KwGround);
   for (uint32_t top : d.topScopes) {
-    if (std::ranges::contains(absorbed_, top)) continue;
+    if (absorbed_.contains(top)) continue;
     if (el.spiceNames.count(std::string(c.strings.str(d.scopes[top].moduleName)))) continue;   // a SPICE definition nobody uses
     if (uint32_t mt = ast.mainToken(NodeId(d.scopes[top].defNode)); mt > 0 && ts.kind(mt - 1) == TK::KwConnectmodule) continue;   // a connect module no rule inserted (7.8): no part of the design
     top_ = top;
     topPath_ = d.scopes[top].path;
     joined_.clear();
     if (auto j = joins_.find(top); j != joins_.end()) joined_ = j->second;
-    netSyms_.clear();
+    writer_[top] = top;
+    for (uint32_t t : joined_) writer_[t] = top;
+    for (uint32_t obj : named_) netSyms_[obj] = Symbol();
+    named_.clear();
     bits_.clear();
+    usedBuses_.clear();
     uint32_t moduleNode = d.scopes[top].defNode;
     // A first walk of the behaviour collects the contributions for the rules across
     // instances; its tokens are thrown away, and the second walk reports nothing again.
@@ -3480,7 +3513,7 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       iso_.clear();
       tied_.clear();
       writerContributes_.clear();
-      readGroundNets();   // flat names: top_ is the top being flattened
+      if (grounds) readGroundNets();   // flat names: top_ is the top being flattened
       recordSources_ = true;
       walkModule(top, Pass::Behaviour);
       for (uint32_t t : joined_) walkModule(t, Pass::Behaviour);
@@ -3532,9 +3565,9 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
     quietDiags_ = false;
     // `unconnected_drive (1364 19.9): an input port of an instance left unconnected, of a
     // module declared under pull0 / pull1, is held at 0 / 1 (a potential source to ground).
-    for (uint32_t s = 0; s < d.scopes.size(); ++s) {
+    for (uint32_t s : ofFlat(scopesOf_)) {
       const elab::Scope& sc = d.scopes[s];
-      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0 || !mine(sc.path)) continue;
+      if (sc.kind != elab::ScopeKind::Module || sc.instNode == 0 || sc.unconnectedDrive == 0) continue;
       const std::vector<elab::PortInfo>& ports = d.modulePorts[s];
       std::vector<uint8_t> bound(ports.size(), 0);
       for (const elab::PortBinding& pb : sc.bindings)
@@ -3557,20 +3590,17 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
         push(TK::Semi, loc);
       }
     }
-    for (const auto& [rep, discs] : segDisc_) {   // the segments of each net of this top (LRM 7.2.4)
-      const std::string& path = d.scopes[d.objects[rep].scope].path;
-      if (discs.size() < 2 || !mine(path)) continue;
+    for (uint32_t k : ofFlat(segmentsOf)) {   // the segments of each net of this top (LRM 7.2.4)
+      const auto& [rep, discs] = *segments[k];
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(rep), discs});
     }
-    for (const auto& [bit, discs] : bitDisc_) {
-      const std::string& path = d.scopes[d.objects[bit.first].scope].path;
-      if (discs.size() < 2 || !mine(path)) continue;
+    for (uint32_t k : ofFlat(bitSegmentsOf)) {
+      const auto& [bit, discs] = *bitSegments[k];
       c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(bit.first) + "[" + std::to_string(bit.second) + "]", discs});
     }
     for (uint32_t obj : usedBuses_) {
-      const std::string& path = d.scopes[d.objects[obj].scope].path;
-      if (!mine(path)) continue;
       const elab::Decl& o = d.objects[obj];
+      if (!mine(o.scope)) continue;
       FlatBus bus{d.scopes[top].moduleName, netSym(obj), o.range.left, o.range.right, {}};
       for (int64_t k = o.range.left;; k += o.range.left >= o.range.right ? -1 : 1) {
         const Alias t = elemTarget(obj, k);
@@ -3579,8 +3609,8 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       }
       c.flatBuses.push_back(std::move(bus));
     }
-    for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
-      if (outside.obj == kNone32 || !mine(d.scopes[d.objects[obj].scope].path)) continue;
+    for (uint32_t k : ofFlat(portFlowsOf)) {   // an instance's own copy of a port whose flow it reads
+      const auto& [obj, outside] = *portFlows[k];
       Symbol disc = declDisc(obj);
       if (Symbol cd = netClassDisc(obj); cd.valid()) disc = cd;
       auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();
@@ -3614,9 +3644,8 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
       realLit(0.0, iso.loc);
       push(TK::Semi, iso.loc);
     }
-    for (const CondTie& t : condTies_) {   // `$analog_node_alias` under a parameter's condition (LRM 9.20:10)
-      const std::string& path = d.scopes[d.objects[t.local].scope].path;
-      if (!mine(path)) continue;
+    for (uint32_t k : ofFlat(tiesOf)) {   // `$analog_node_alias` under a parameter's condition (LRM 9.20:10)
+      const CondTie& t = *ties[k];
       Symbol disc = declDisc(t.local);
       if (Symbol cd = netClassDisc(t.local); cd.valid()) disc = cd;
       auto di = disc.valid() ? discs_.find(disc.v) : discs_.end();

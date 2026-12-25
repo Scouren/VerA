@@ -15,16 +15,15 @@ class LiveInLoops {
  public:
   // `constant`: the number of an expression that has one whatever the inputs are.
   using Constant = std::function<bool(HExprId, double&)>;
-  LiveInLoops(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), words_((h.vars.size() + 63) / 64), carried_(set()) {}
+  LiveInLoops(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), carried_(arena) {}
 
-  VarSet set() {
-    VarSet s(arena_, h_.vars.size());
-    std::fill_n(s.words, words_, 0);
-    return s;
-  }
   // `live`: what is read after the statement; on return, what is read from its start on.
-  void scan(HStmtId s, VarSet live) { statement(s, live); }
-  // The live variables where the loop `s` tests its condition.
+  void scan(HStmtId s, VarSet& live) {
+    VarSet here(arena_, &live);
+    statement(s, here);
+    live.take(here);
+  }
+  // Of the variables an analog block mentions, the live ones where its loop tests its condition.
   bool carried(HStmtId loop, uint32_t var) const {
     auto at = loops_.find(loop.v);
     return at == loops_.end() || at->second.has(var);
@@ -32,16 +31,9 @@ class LiveInLoops {
   bool carriedByAny(uint32_t var) const { return carried_.has(var); }
 
  private:
-  VarSet copy(VarSet from) {
-    VarSet s(arena_, h_.vars.size());
-    std::copy_n(from.words, words_, s.words);
-    return s;
-  }
-  void join(VarSet into, VarSet from) const {
-    for (size_t w = 0; w < words_; ++w) into.words[w] |= from.words[w];
-  }
+  static void join(VarSet& into, const VarSet& from) { into.meet(from, std::bit_or<uint64_t>()); }
 
-  void reads(HExprId e, VarSet live) const {
+  void reads(HExprId e, VarSet& live) const {
     if (!e.valid()) return;
     const HOp op = h_.op(e);
     switch (info(op).shape) {
@@ -78,7 +70,7 @@ class LiveInLoops {
     }
   }
 
-  void statement(HStmtId s, VarSet live) {
+  void statement(HStmtId s, VarSet& live) {
     const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Error:
@@ -88,7 +80,7 @@ class LiveInLoops {
         for (uint32_t i = h_.extra[a]; i-- > 0;) statement(HStmtId(h_.extra[a + 1 + i]), live);
         break;
       case HStmtKind::Assign:
-        if (!h_.vars[a].isArray) live.words[a >> 6] &= ~(uint64_t(1) << (a & 63));
+        if (!h_.vars[a].isArray) live.erase(a);
         reads(HExprId(b), live);
         break;
       case HStmtKind::AssignIndex:
@@ -104,7 +96,7 @@ class LiveInLoops {
         for (uint32_t i = 0; i < h_.extra[b]; ++i) reads(HExprId(h_.extra[b + 1 + i]), live);
         break;
       case HStmtKind::Event: {
-        VarSet inside = copy(live);
+        VarSet inside = live.copy();
         statement(HStmtId(b), inside);
         join(live, inside);
         reads(HExprId(a), live);
@@ -117,7 +109,7 @@ class LiveInLoops {
           else if (c != kNone32) statement(HStmtId(c), live);
           break;
         }
-        VarSet other = copy(live);
+        VarSet other = live.copy();
         statement(HStmtId(b), live);
         if (c != kNone32) statement(HStmtId(c), other);
         join(live, other);
@@ -129,14 +121,12 @@ class LiveInLoops {
         // reads, so one round reaches the fixed point; the second one shows it to the loops inside.
         reads(HExprId(a), live);
         for (int round = 0; round < 2; ++round) {
-          VarSet body = copy(live);
+          VarSet body = live.copy();
           statement(HStmtId(b), body);
           join(live, body);
         }
-        auto [at, fresh] = loops_.try_emplace(s.v, live);
-        if (fresh) at->second = copy(live);
-        else join(at->second, live);
-        join(carried_, live);
+        loops_.try_emplace(s.v, arena_).first->second.add(live);
+        carried_.add(live);
         break;
       }
     }
@@ -145,7 +135,6 @@ class LiveInLoops {
   Arena& arena_;
   const HModule& h_;
   Constant constant_;
-  size_t words_;
   VarSet carried_;                              // by some loop
   std::unordered_map<uint32_t, VarSet> loops_;  // by loop statement
 };

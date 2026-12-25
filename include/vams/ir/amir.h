@@ -44,7 +44,12 @@ struct AmirModule {
   std::vector<Symbol> params;                // P operands
   std::vector<double> paramDefaults;
   uint32_t numStates = 0;                    // S operands: one slot per ddt site
-  std::vector<std::pair<uint32_t, double>> ddtAbstol;   // (state, tolerance) of each ddt() that names one (LRM 4.5.3; of a parameter, its default)
+  struct DdtSite {
+    uint32_t state, node;   // its slot; the AST node of the call: one for every inlined or unrolled copy
+    double abstol;          // the tolerance it names (LRM 4.5.3; of a parameter, its default), or NaN
+    bool unknown;           // its value is no term of a contribution, + and - apart: a host sees an unknown of the equations
+  };
+  std::vector<DdtSite> ddts;                 // by state; of those that are neither an unknown nor name a tolerance nothing is said
   // Branch flows that are unknowns of the system, after the net potentials in the
   // unknown vector: unknown number nets.size() + k is the flow of flows[k]. A branch gets
   // one when the module contributes a potential to it (`V(a,b) <+ ...`: the flow is what

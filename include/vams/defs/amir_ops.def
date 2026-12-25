@@ -13,7 +13,7 @@
 //
 // The first four rows are the control-flow core and must be identical, in this order,
 // in every dialect (a static_assert checks it): the generic verifier, printer, DCE and
-// dataflow solver rely on it.
+// dominator tree rely on it.
 #ifndef AOP
 #define AOP(name, mnemonic, a, b, c, flags)
 #endif

@@ -3,7 +3,6 @@
 #include <algorithm>
 
 #include "vams/base/hash.h"
-#include "vams/ir/dataflow.h"
 
 namespace vams {
 namespace ir {
@@ -88,23 +87,66 @@ int successors(const Body& body, uint32_t block, uint32_t out[2]) {
   return 0;
 }
 
-namespace {
-struct DominatorAnalysis {
-  using Fact = std::vector<uint64_t>;
-  size_t words;
-  Fact boundary() { return Fact(words, 0); }
-  Fact top() { return Fact(words, ~uint64_t(0)); }
-  void meet(Fact& into, const Fact& from) {
-    for (size_t i = 0; i < words; ++i) into[i] &= from[i];
+Dominators::Dominators(const Body& body, bool reverse) {
+  const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = nb + reverse, root = reverse ? nb : 0;
+  // The blocks an edge of the walk leads to from v (`forward`), or comes from.
+  auto each = [&](uint32_t v, bool forward, auto&& f) {
+    if (v == nb) {   // the virtual exit
+      for (uint32_t k = 0, s[2]; forward && k < nb; ++k)
+        if (successors(body, k, s) == 0) f(k);
+      return;
+    }
+    if (forward != reverse) {
+      uint32_t s[2];
+      const int count = successors(body, v, s);
+      for (int k = 0; k < count; ++k)
+        if (s[k] < nb) f(s[k]);
+      if (count == 0 && reverse) f(nb);
+    } else {
+      for (uint32_t p : body.blocks[v].pred)
+        if (p < nb) f(p);
+    }
+  };
+  idom.assign(n, kNone32), in.assign(n, kNone32), out.assign(n, 1);
+  // The blocks in postorder of a walk from the root. One stays on the stack until all that is behind it is done.
+  std::vector<uint32_t> order, stack{root}, number(n, kNone32);
+  order.reserve(n);
+  while (!stack.empty()) {
+    const uint32_t v = stack.back();
+    if (in[v] == kNone32) {
+      in[v] = 0;
+      each(v, true, [&](uint32_t w) { if (in[w] == kNone32) stack.push_back(w); });
+      continue;
+    }
+    stack.pop_back();
+    if (number[v] == kNone32) number[v] = static_cast<uint32_t>(order.size()), order.push_back(v);
   }
-  void transfer(uint32_t block, Fact& f) { f[block >> 6] |= uint64_t(1) << (block & 63); }
-};
-bool testBit(const std::vector<uint64_t>& s, uint32_t i) { return (s[i >> 6] >> (i & 63)) & 1; }
-}  // namespace
-
-std::vector<std::vector<uint64_t>> dominators(const Body& body) {
-  DominatorAnalysis a{(body.blocks.size() + 63) / 64};
-  return solveForward(body, a);
+  idom[root] = root;
+  const size_t last = order.size() - 1;   // the root
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (size_t k = last; k-- > 0;) {
+      const uint32_t v = order[k];
+      uint32_t d = kNone32;
+      each(v, false, [&](uint32_t p) {
+        if (idom[p] == kNone32) return;
+        if (d == kNone32) d = p;
+        while (d != p) {
+          uint32_t& later = number[d] < number[p] ? d : p;
+          later = idom[later];
+        }
+      });
+      if (idom[v] != d) idom[v] = d, changed = true;
+    }
+  }
+  for (size_t k = 0; k < last; ++k) out[idom[order[k]]] += out[order[k]];   // the size of the subtree
+  std::vector<uint32_t>& next = number;                                      // the first number of the next child
+  next[root] = 1;
+  for (size_t k = last; k-- > 0;) {
+    const uint32_t v = order[k];
+    in[v] = next[idom[v]], next[idom[v]] += out[v], next[v] = in[v] + 1;
+    out[v] += in[v];
+  }
 }
 
 // ---- verifier -----------------------------------------------------------------------------
@@ -137,7 +179,7 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
       if (p != kNone32 && p >= body.blocks.size()) return failBody("block b" + std::to_string(b) + " has an out-of-range predecessor");
   }
   if (expectFirst != body.insts.size()) return failBody("instructions outside any block");
-  std::vector<std::vector<uint64_t>> dom = dominators(body);
+  const Dominators dom(body);
   for (uint32_t i = 0; i < body.insts.size(); ++i) {
     const Inst& inst = body.insts[i];
     const OpInfo& oi = d.info(inst.op);
@@ -157,7 +199,7 @@ std::expected<void, std::string> verify(const Body& body, const Dialect& d, cons
           // SSA dominance. A phi's operand must be available at the end of the matching predecessor.
           uint32_t useBlock = inst.op == kOpPhi ? body.blocks[b].pred[slot] : b;
           uint32_t defBlock = blockOf[v];
-          bool ok = defBlock == useBlock ? (inst.op == kOpPhi || v < i) : testBit(dom[useBlock], defBlock);
+          bool ok = defBlock == useBlock ? (inst.op == kOpPhi || v < i) : dom.dominates(defBlock, useBlock);
           if (!ok) return fail(i, "use of %" + std::to_string(v) + " is not dominated by its definition");
           break;
         }

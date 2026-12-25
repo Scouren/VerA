@@ -442,8 +442,8 @@ struct CfgDeps {
   std::vector<Set> dep;                // per instruction
   std::vector<Set> memDep;             // per memory variable: what its stores can depend on
   std::vector<std::pair<uint32_t, uint32_t>> flowList, probes;   // (pos, neg) of each flow unknown / probed flow source
-  std::vector<uint8_t> flowIsPort;     // per flow unknown: I(<p>), no branch between nets (LRM 5.4.3)
-  std::vector<uint32_t> probeKey;      // per probe: the keyed branch it reads (AmirModule::keyed), or kNone32
+  std::map<std::pair<uint32_t, uint32_t>, uint32_t> flowAt, probeAt;   // the first of flowList / probes on two nets, in either order
+  std::vector<uint32_t> keyedProbe;    // per keyed branch (AmirModule::keyed): the probe that reads it, or kNone32
   std::vector<uint32_t> keyedFlow;     // per keyed branch: its flow unknown, or kNone32
   std::vector<Set> probeDep;           // per probe: what the contributions to the branch depend on
   // Per probe: every read of it comes after every contribution to its branch, so what this pass has added up
@@ -629,16 +629,16 @@ struct CfgDeps {
     nets = static_cast<uint32_t>(m.nets.size());
     flows = static_cast<uint32_t>(m.flows.size());
     for (const AmirModule::FlowBranch& f : m.flows) {
+      if (!f.port) flowAt.try_emplace(std::minmax(f.pos, f.neg), static_cast<uint32_t>(flowList.size()));
       flowList.emplace_back(f.pos, f.neg);
-      flowIsPort.push_back(f.port);
     }
+    keyedProbe.assign(m.keyed.size(), kNone32);
     for (const AmirModule::KeyedBranch& kb : m.keyed) keyedFlow.push_back(kb.flow);
     for (const ir::Inst& in : insts)   // the probed branches, in the interpreter's order (AmirMachine's constructor)
       if (static_cast<AOp>(in.op) == AOp::FlowProbe) {
-        bool reversed = false;
-        if (probeOf(in.a, in.b, &reversed) == kNone32) probes.emplace_back(in.a, in.b), probeKey.push_back(kNone32);
+        if (probeAt.try_emplace(std::minmax(in.a, in.b), static_cast<uint32_t>(probes.size())).second) probes.emplace_back(in.a, in.b);
       } else if (static_cast<AOp>(in.op) == AOp::FlowProbeKeyed) {
-        if (probeOfKey(in.a) == kNone32) probes.emplace_back(m.keyed[in.a].pos, m.keyed[in.a].neg), probeKey.push_back(in.a);
+        if (keyedProbe[in.a] == kNone32) keyedProbe[in.a] = static_cast<uint32_t>(probes.size()), probes.emplace_back(m.keyed[in.a].pos, m.keyed[in.a].neg);
       }
     implicitOf.assign(m.numStates, kNone32);
     classifyDdt(m);
@@ -692,26 +692,14 @@ struct CfgDeps {
 
   // The interpreter's lookups (amir_eval.cpp): a port flow is no branch between nets, a keyed
   // probe is found by its key only.
-  uint32_t flowOf(uint32_t pos, uint32_t neg, bool* reversed) const {
-    for (uint32_t k = 0; k < flowList.size(); ++k) {
-      if (flowIsPort[k]) continue;
-      if (flowList[k].first == pos && flowList[k].second == neg) return *reversed = false, k;
-      if (flowList[k].first == neg && flowList[k].second == pos) return *reversed = true, k;
-    }
-    return kNone32;
-  }
-  uint32_t probeOf(uint32_t pos, uint32_t neg, bool* reversed) const {
-    for (uint32_t k = 0; k < probes.size(); ++k) {
-      if (probeKey[k] != kNone32) continue;
-      if (probes[k].first == pos && probes[k].second == neg) return *reversed = false, k;
-      if (probes[k].first == neg && probes[k].second == pos) return *reversed = true, k;
-    }
-    return kNone32;
-  }
-  uint32_t probeOfKey(uint32_t key) const {
-    for (uint32_t k = 0; k < probes.size(); ++k)
-      if (probeKey[k] == key) return k;
-    return kNone32;
+  uint32_t flowOf(uint32_t pos, uint32_t neg, bool* reversed) const { return numberAt(flowAt, flowList, pos, neg, reversed); }
+  uint32_t probeOf(uint32_t pos, uint32_t neg, bool* reversed) const { return numberAt(probeAt, probes, pos, neg, reversed); }
+  uint32_t probeOfKey(uint32_t key) const { return keyedProbe[key]; }
+  static uint32_t numberAt(const std::map<std::pair<uint32_t, uint32_t>, uint32_t>& at, const std::vector<std::pair<uint32_t, uint32_t>>& list, uint32_t pos, uint32_t neg, bool* reversed) {
+    const auto found = at.find(std::minmax(pos, neg));
+    if (found == at.end()) return kNone32;
+    *reversed = list[found->second] != std::pair(pos, neg);
+    return found->second;
   }
 
   // The flow unknown whose equation a contribution goes into, or kNone32.
@@ -951,97 +939,12 @@ uint32_t findSource(const std::vector<NodeTable::Source>& list, uint32_t site, u
   return kNone32;
 }
 
-// A dominator tree (Cooper, Harvey, Kennedy: "A simple, fast dominance algorithm"), over
-// the blocks of a body or, with `reverse`, the postdominator tree (a virtual exit after
-// every block without successors). dominates(a, b) is O(1) through DFS numbers of the
-// tree; a block the walk does not reach is dominated by nothing but itself. Linear in
-// practice: a module flattened from a large hierarchy has tens of thousands of blocks.
-struct DomTree {
-  std::vector<uint32_t> idom, pre, post;   // per node (blocks, then the virtual exit)
-  uint32_t root = 0;
-  DomTree(const ir::Body& body, bool reverse) {
-    const uint32_t nb = static_cast<uint32_t>(body.blocks.size()), n = nb + (reverse ? 1 : 0);
-    std::vector<std::vector<uint32_t>> succ(n), pred(n);
-    for (uint32_t k = 0; k < nb; ++k)
-      for (uint32_t p : body.blocks[k].pred)
-        if (p != kNone32 && p < nb && !std::ranges::contains(succ[p], k)) succ[p].push_back(k), pred[k].push_back(p);
-    if (reverse) {   // walk the reversed graph from a virtual exit
-      root = nb;
-      for (uint32_t k = 0; k < nb; ++k)
-        if (succ[k].empty()) succ[k].push_back(nb), pred[nb].push_back(k);
-      std::swap(succ, pred);
-    }
-    // reverse postorder from the root (iterative DFS)
-    std::vector<uint32_t> order, rpo(n, kNone32);
-    std::vector<uint8_t> seen(n, 0);
-    std::vector<std::pair<uint32_t, size_t>> stack{{root, 0}};
-    seen[root] = 1;
-    while (!stack.empty()) {
-      auto& [v, next] = stack.back();
-      if (next < succ[v].size()) {
-        uint32_t w = succ[v][next++];
-        if (!seen[w]) seen[w] = 1, stack.push_back({w, 0});
-      } else {
-        order.push_back(v);
-        stack.pop_back();
-      }
-    }
-    std::ranges::reverse(order);
-    for (uint32_t i = 0; i < order.size(); ++i) rpo[order[i]] = i;
-    idom.assign(n, kNone32);
-    idom[root] = root;
-    auto intersect = [&](uint32_t a, uint32_t b) {
-      while (a != b) {
-        while (rpo[a] > rpo[b]) a = idom[a];
-        while (rpo[b] > rpo[a]) b = idom[b];
-      }
-      return a;
-    };
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (uint32_t v : order) {
-        if (v == root) continue;
-        uint32_t d = kNone32;
-        for (uint32_t p : pred[v])
-          if (idom[p] != kNone32) d = d == kNone32 ? p : intersect(p, d);
-        if (d != kNone32 && idom[v] != d) idom[v] = d, changed = true;
-      }
-    }
-    // DFS numbers of the tree
-    std::vector<std::vector<uint32_t>> kids(n);
-    for (uint32_t v = 0; v < n; ++v)
-      if (v != root && idom[v] != kNone32) kids[idom[v]].push_back(v);
-    pre.assign(n, kNone32);
-    post.assign(n, kNone32);
-    uint32_t clock = 0;
-    std::vector<std::pair<uint32_t, size_t>> walk{{root, 0}};
-    pre[root] = clock++;
-    while (!walk.empty()) {
-      auto& [v, next] = walk.back();
-      if (next < kids[v].size()) {
-        uint32_t w = kids[v][next++];
-        pre[w] = clock++;
-        walk.push_back({w, 0});
-      } else {
-        post[v] = clock++;
-        walk.pop_back();
-      }
-    }
-  }
-  bool reached(uint32_t v) const { return pre[v] != kNone32; }
-  bool dominates(uint32_t a, uint32_t b) const {
-    if (a == b) return true;
-    if (!reached(a) || !reached(b)) return false;
-    return pre[a] < pre[b] && post[b] < post[a];
-  }
-};
-
 // The conditional branches a block is (transitively) control dependent on: B depends on
 // branch A when B postdominates a successor of A but does not strictly postdominate A.
 // Computed for one block at a time, by walking the postdominator tree.
 struct ControlDeps {
   const ir::Body& body;
-  DomTree pdom;
+  ir::Dominators pdom;
   std::vector<std::vector<uint32_t>> direct;   // per block: the branches it depends on directly
   std::vector<std::vector<uint32_t>> memo;
   std::vector<uint8_t> done;
@@ -1227,7 +1130,7 @@ std::vector<uint8_t> storedFirst(const AmirModule& m) {
   each([&](const ir::Inst& in, uint32_t, uint32_t k) {
     if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32 && m.memory[in.a].count == 1 && !std::ranges::contains(stores[in.a], k)) stores[in.a].push_back(k), is[in.a] = 1;
   });
-  const DomTree dom(m.body, false);
+  const ir::Dominators dom(m.body, false);
   std::vector<uint32_t> block(m.memory.size(), kNone32);   // the block at hand has stored it already
   each([&](const ir::Inst& in, uint32_t, uint32_t k) {
     if (static_cast<AOp>(in.op) == AOp::Store && in.b == kNone32) block[in.a] = k;
@@ -1271,7 +1174,7 @@ std::vector<uint8_t> directBranches(const AmirModule& m, const CfgDeps& D, uint3
   std::vector<uint32_t> group(size_t(D.nets) + 1);   // what the shorts can join; the last: ground
   std::iota(group.begin(), group.end(), 0u);
   auto root = [&](uint32_t n) {
-    for (n = std::min(n, D.nets); group[n] != n;) n = group[n];
+    for (n = std::min(n, D.nets); group[n] != n;) n = group[n] = group[group[n]];
     return n;
   };
   for (uint32_t k = 0; k < D.flows; ++k)
@@ -1398,17 +1301,16 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   }
   // Port branches (LRM 5.4.3): row nets + k is flow - (what the module sends out of p),
   // resistive and reactive: the flow's own column, and minus every entry of p's row.
+  std::vector<NodeEntry> nodeRows;
   for (uint32_t k = 0; k < D.flows; ++k) {
     const AmirModule::FlowBranch& f = m.flows[k];
     if (!f.port || f.pos >= D.nets) continue;
+    if (nodeRows.empty()) nodeRows = entries, std::ranges::sort(nodeRows, {}, &NodeEntry::row);   // (this loop adds to the rows of port flows only)
     const uint32_t row = D.nets + k;
     t.resist[row] = 1;
     t.react[row] = t.react[f.pos];
-    std::vector<NodeEntry> of;
-    for (const NodeEntry& e : entries)
-      if (e.row == f.pos) of.push_back(e);
     resist(row, row, BindingTime::Const);
-    for (const NodeEntry& e : of) {
+    for (const NodeEntry& e : std::ranges::equal_range(nodeRows, f.pos, {}, &NodeEntry::row)) {
       if (e.resist) resist(row, e.col, e.resistTime);
       if (e.react) {
         NodeEntry& r = entry(row, e.col);
@@ -1420,22 +1322,25 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   std::ranges::sort(entries, [](const NodeEntry& a, const NodeEntry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
   t.entries = std::move(entries);
   t.dynSites = D.numDyn;
+  std::vector<std::vector<uint32_t>> dynRows(D.numDyn);   // per absdelay: the rows its value reaches
+  if (D.numDyn != 0)
+    for (const ir::Inst& in : m.body.insts) {
+      if (!isContribution(static_cast<AOp>(in.op))) continue;
+      auto [pos, neg] = sourceRows(m, D, in);
+      for (uint32_t u : D.dep[in.c])
+        if (D.isAux(u) && D.auxCol(u).kind == CfgDeps::Aux::Dyn)
+          for (uint32_t row : {pos, neg})
+            if (row != kNone32) dynRows[D.auxCol(u).index].push_back(row);
+    }
   // The contract's tables: $limit sites, noise and AC sources, collapsible branches,
   // the frequency-dependent terms of absdelay.
   for (const CfgDeps::AuxCol& a : D.aux) {
     const ir::Inst& call = m.body.insts[a.inst];
     std::vector<uint32_t> cells = argCellsOf(m, call);
     if (a.kind == CfgDeps::Aux::Dyn) {   // rows the delayed value reaches x columns its operand depends on
-      std::vector<uint32_t> rows;
-      for (uint32_t j = 0; j < m.body.insts.size(); ++j) {
-        const ir::Inst& in = m.body.insts[j];
-        AOp op = static_cast<AOp>(in.op);
-        if (!isContribution(op) || !std::ranges::contains(D.dep[in.c], D.auxOf[a.inst])) continue;
-        auto [pos, neg] = sourceRows(m, D, in);
-        for (uint32_t r : {pos, neg})
-          if (r != kNone32 && !std::ranges::contains(rows, r)) rows.push_back(r);
-      }
+      std::vector<uint32_t>& rows = dynRows[a.index];
       std::ranges::sort(rows);
+      rows.erase(std::ranges::unique(rows).begin(), rows.end());
       uint32_t operand = cells.empty() ? kNone32 : cells[0];
       for (uint32_t r : rows)
         for (uint32_t u : operand == kNone32 ? Set{} : D.dep[operand])
@@ -1485,20 +1390,21 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
       for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf[i] = k;
     auto cardControlled = [&](uint32_t inst) { return cardOnly.runs(blockOf[inst]); };
+    // One can be a short under some card: the card alone decides what is contributed, and one
+    // of the contributions is the constant 0 V. Which ones ran the kernel says (flow_mode 4).
+    std::vector<uint8_t> fixed(D.flows), zeroVolts(D.flows, 0);
+    for (uint32_t k = 0; k < D.flows; ++k) fixed[k] = !m.flows[k].probeOnly && m.flows[k].pos != m.flows[k].neg;
+    for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+      const ir::Inst& in = m.body.insts[i];
+      const AOp op = static_cast<AOp>(in.op);
+      const uint32_t k = D.branchOf(in);
+      if (k == kNone32 || !fixed[k]) continue;
+      if (op == AOp::ContribIndirect || !cardControlled(i)) fixed[k] = 0;   // (an indirect assignment is no plain short)
+      if (op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0)) zeroVolts[k] |= isZeroConstant(m, in.c);
+    }
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
-      if (f.probeOnly) continue;
-      // It can be a short under some card: the card alone decides what is contributed, and one
-      // of the contributions is the constant 0 V. Which ones ran the kernel says (flow_mode 4).
-      bool fixed = f.pos != f.neg, zeroVolts = false;
-      for (uint32_t i = 0; i < m.body.insts.size() && fixed; ++i) {
-        const ir::Inst& in = m.body.insts[i];
-        AOp op = static_cast<AOp>(in.op);
-        if (D.branchOf(in) != k) continue;
-        if (op == AOp::ContribIndirect || !cardControlled(i)) fixed = false;   // (an indirect assignment is no plain short)
-        if (op == AOp::ContribPotential || (op == AOp::ContribKeyed && in.b == 0)) zeroVolts |= isZeroConstant(m, in.c);
-      }
-      if (!fixed || !zeroVolts) continue;
+      if (!fixed[k] || !zeroVolts[k]) continue;
       NodeTable::Collapsible c;
       c.flow = D.nets + k;
       c.direct = D.isDirect(k);
@@ -2077,8 +1983,15 @@ class CfgFn {
       }
       if (const uint32_t cell = plan->reciprocalOf(i); cell != kNone32) storeAt(fdiv(one, value(i, i)), cache, cell);
     }
+    std::vector<std::vector<uint32_t>> into(plan->entries.empty() ? 0 : D.nets);   // per net the flows contributed there
+    bool reversed = false;
+    for (uint32_t i = 0; i < body.insts.size() && !into.empty(); ++i)
+      if (const ir::Inst& in = body.insts[i]; static_cast<AOp>(in.op) == AOp::ContribFlow && D.flowOf(in.a, in.b, &reversed) == kNone32) {
+        if (in.a < D.nets) into[in.a].push_back(i);
+        if (in.b < D.nets && in.b != in.a) into[in.b].push_back(i);
+      }
     for (uint32_t k = 0; k < plan->entries.size(); ++k)
-      if (plan->entries[k].same == k) storeAt(cardEntry(plan->entries[k]), cache, plan->entries[k].cell);
+      if (plan->entries[k].same == k) storeAt(cardEntry(plan->entries[k], into[plan->entries[k].row]), cache, plan->entries[k].cell);
     for (uint32_t w = 0; w < plan->words; ++w) {
       LLVMValueRef k = x.ci64(w), v = LLVMBuildLoad2(b, byteWord, LLVMBuildGEP2(b, byteWord, bytes, &k, 1, ""), "");
       LLVMSetAlignment(v, 1);
@@ -2149,11 +2062,10 @@ class CfgFn {
       default: return fdiv(linearCharge(in.a, u), val_[in.b]);
     }
   }
-  LLVMValueRef cardEntry(const SetupPlan::Entry& e) {   // as stamp() adds it up
+  LLVMValueRef cardEntry(const SetupPlan::Entry& e, std::span<const uint32_t> contributions) {   // as stamp() adds up the row's contributions
     LLVMValueRef total = zero;
-    bool reversed = false;
-    for (const ir::Inst& in : body.insts) {
-      if (static_cast<AOp>(in.op) != AOp::ContribFlow || (in.a != e.row && in.b != e.row) || D.flowOf(in.a, in.b, &reversed) != kNone32) continue;
+    for (uint32_t i : contributions) {
+      const ir::Inst& in = body.insts[i];
       const Set& own = e.react ? D.qdep[in.c] : D.dep[in.c];
       if ((e.react && !D.lin[in.c]) || !std::ranges::binary_search(own, e.col)) continue;
       LLVMValueRef t = e.react ? linearCharge(in.c, e.col) : tangent(in.c, e.col);
@@ -2188,7 +2100,7 @@ class CfgFn {
     // The body's blocks in their order. A branch that the card or V(pivot) decides is one here; of any other both sides run, one
     // after the other (what they compute is needed on one of them), and a loop once: the next block in either case.
     const uint32_t nb = static_cast<uint32_t>(body.blocks.size());
-    const DomTree dom(body, false);
+    const ir::Dominators dom(body, false);
     entry_ = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
     std::vector<LLVMBasicBlockRef> first;
     for (uint32_t k = 0; k < nb; ++k) first.push_back(block("b"));
@@ -3136,7 +3048,7 @@ class CfgFn {
     std::vector<uint32_t> blockOf(n, 0);
     for (uint32_t k = 0; k < nb; ++k)
       for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
-    DomTree dom(body, false);   // entry = block 0
+    ir::Dominators dom(body, false);   // entry = block 0
     spilled_.assign(n, 0);
     auto use = [&](uint32_t def, uint32_t useBlock, uint32_t user) {
       if (def >= n || static_cast<AOp>(body.insts[def].op) == AOp::Const) return;
@@ -6129,7 +6041,7 @@ static std::vector<uint32_t> blocksOf(const ir::Body& body) {
   return of;
 }
 // Per value: it is read where its definition may not have run, and reads as 0 there (CfgFn::computeSpills).
-static std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t>& blockOf, const DomTree& dom) {
+static std::vector<uint8_t> looseValues(const AmirModule& m, const std::vector<uint32_t>& blockOf, const ir::Dominators& dom) {
   const ir::Body& body = m.body;
   const uint32_t n = static_cast<uint32_t>(body.insts.size());
   std::vector<uint8_t> loose(n, 0);
@@ -6208,7 +6120,7 @@ struct EntryTimes {
     for (uint32_t k = 0; k < body.blocks.size(); ++k)
       for (uint32_t before : body.blocks[k].pred)
         if (before != kNone32 && before >= k) std::fill(again.begin() + k, again.begin() + before + 1, uint8_t(1));
-    const DomTree after(body, true);
+    const ir::Dominators after(body, true);
     bool reversed = false;
     for (uint32_t k = 0; k < body.blocks.size(); ++k) {
       const bool always = after.dominates(k, 0) && !again[k];
@@ -6348,7 +6260,7 @@ static SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domain
   std::vector<uint32_t> blockOf(n, 0);
   for (uint32_t k = 0; k < nb; ++k)
     for (uint32_t i = body.blocks[k].first; i < body.blocks[k].first + body.blocks[k].count; ++i) blockOf[i] = k;
-  const DomTree dom(body, false);
+  const ir::Dominators dom(body, false);
   auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
   auto operands = [&](const ir::Inst& in, auto&& each) {
     const ir::OpInfo& oi = kAmirOps[in.op];
@@ -6458,7 +6370,7 @@ static SetupPlan planSetup(const AmirModule& m, const CfgDeps& deps, bool domain
   // The kernel's reads of the card go to the cache as well: they are few of its row's lines.
   auto cardCell = [&](uint32_t v) { return cardCells && static_cast<AOp>(body.insts[v].op) == AOp::Param && body.insts[v].type != Type::String; };
   // How many decisions stand between an evaluation's start and a block.
-  const DomTree after(body, true);
+  const ir::Dominators after(body, true);
   std::vector<uint32_t> depth(nb, 0), blockDepth(n, kNone32);
   for (uint32_t k = 1; k < nb; ++k)   // a block comes after its immediate dominator
     if (const uint32_t d = dom.reached(k) ? dom.idom[k] : k; d < k) depth[k] = depth[d] + !after.dominates(k, d);
@@ -6579,7 +6491,7 @@ static std::vector<uint32_t> cardReads(const AmirModule& m, const SetupPlan* pla
 // Which entries of the table the card decides.
 static void tellTimes(const AmirModule& m, const CfgDeps& D, NodeTable& t) {
   CardOnly cardOnly(m);
-  EntryTimes(m, D, looseValues(m, blocksOf(m.body), DomTree(m.body, false)), [&](uint32_t v) { return cardOnly(v); }).tell(t);
+  EntryTimes(m, D, looseValues(m, blocksOf(m.body), ir::Dominators(m.body, false)), [&](uint32_t v) { return cardOnly(v); }).tell(t);
 }
 
 // The vector kernel of `lane` as the body of `fn`, whose parameters are those of a

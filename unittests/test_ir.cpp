@@ -1,13 +1,14 @@
-// ir/: the shared core (builder, verifier, dataflow, DCE) and the AMIR passes.
+// ir/: the shared core (builder, verifier, dominators, DCE) and the AMIR passes.
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <random>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "helpers.h"
-#include "vams/ir/dataflow.h"
 
 using namespace vams;
 
@@ -73,34 +74,87 @@ TEST(verifier_rejects_broken_ir) {
   }
 }
 
-TEST(dominators_via_the_dataflow_solver) {
-  ir::Body b = diamond();
-  auto dom = ir::dominators(b);
-  auto has = [&](uint32_t block, uint32_t d) { return (dom[block][0] >> d) & 1; };
-  CHECK(has(3, 0) && has(3, 3));      // entry dominates the merge
-  CHECK(!has(3, 1) && !has(3, 2));    // neither arm does
-  CHECK(has(1, 0) && has(2, 0));
+// The definition: a dominates b if b cannot be reached from the root without it.
+static std::vector<std::vector<uint8_t>> dominatesByDefinition(const ir::Body& b, bool reverse) {
+  const uint32_t nb = static_cast<uint32_t>(b.blocks.size()), n = nb + reverse, root = reverse ? nb : 0;
+  std::vector<std::vector<uint32_t>> next(n);
+  for (uint32_t k = 0; k < nb; ++k) {
+    uint32_t s[2];
+    const int count = ir::successors(b, k, s);
+    for (int i = 0; i < count; ++i) reverse ? next[s[i]].push_back(k) : next[k].push_back(s[i]);
+    if (count == 0 && reverse) next[nb].push_back(k);
+  }
+  auto reached = [&](uint32_t without) {
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<uint32_t> work;
+    if (root != without) work.push_back(root), seen[root] = 1;
+    while (!work.empty()) {
+      const uint32_t v = work.back();
+      work.pop_back();
+      for (uint32_t w : next[v])
+        if (w != without && !seen[w]) seen[w] = 1, work.push_back(w);
+    }
+    return seen;
+  };
+  const std::vector<uint8_t> all = reached(kNone32);
+  std::vector<std::vector<uint8_t>> dom(n, std::vector<uint8_t>(n, 0));
+  for (uint32_t a = 0; a < n; ++a) {
+    const std::vector<uint8_t> left = reached(a);
+    for (uint32_t v = 0; v < n; ++v) dom[a][v] = a == v || (all[a] && all[v] && !left[v]);
+  }
+  return dom;
 }
 
-// A second client of the framework, backward this time: "can an effect be reached?"
-struct ReachesEffect {
-  using Fact = bool;
-  const ir::Body& body;
-  Fact boundary() { return false; }
-  Fact top() { return false; }
-  void meet(Fact& into, const Fact& from) { into = into || from; }
-  void transfer(uint32_t block, Fact& f) {
-    const ir::Block& blk = body.blocks[block];
-    for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) f = f || static_cast<AOp>(body.insts[i].op) == AOp::ContribFlow;
+// Bodies as lowering lays them out: `if`s, short circuits (an arm that leaves for a shared block) and loops, nested.
+TEST(dominators_are_what_the_definition_says) {
+  std::mt19937 random(7);
+  for (int round = 0; round < 200; ++round) {
+    ir::Body b;
+    ir::Builder make(b, kAmirDialect, false);
+    const uint32_t cond = make.emit(op(AOp::Param), Type::Real, 0);
+    auto to = [&](uint32_t target) { return make.emit(op(AOp::Br), Type::Void, target); };
+    auto branch = [&] { return make.emit(op(AOp::CondBr), Type::Void, cond, 0, 0); };
+    std::function<void(int)> statement = [&](int depth) {
+      if (depth == 0) return;
+      const uint32_t from = make.currentBlock(), kind = random() % 3;
+      if (kind == 2) {   // a loop
+        const uint32_t enter = to(0), header = make.startBlock(from);
+        b.insts[enter].a = header;
+        const uint32_t br = branch(), body = make.startBlock(header);
+        statement(depth - 1);
+        b.blocks[header].pred[1] = make.currentBlock();
+        to(header);
+        const uint32_t exit = make.startBlock(header);
+        b.insts[br].b = body, b.insts[br].c = exit;
+      } else {
+        const uint32_t br = branch(), yes = make.startBlock(from);
+        if (random() % 2) statement(depth - 1);
+        const uint32_t end = make.currentBlock(), leave = to(0);
+        uint32_t other = from, otherBr = kNone32;
+        if (kind == 1) {
+          b.insts[br].c = make.startBlock(from);
+          if (random() % 2) statement(depth - 1);
+          other = make.currentBlock(), otherBr = to(0);
+        }
+        const uint32_t merge = make.startBlock(end, other);
+        b.insts[br].b = yes, b.insts[leave].a = merge;
+        if (kind == 1) b.insts[otherBr].a = merge;
+        else b.insts[br].c = merge;
+      }
+      if (random() % 2) statement(depth - 1);
+    };
+    statement(1 + round % 5);
+    make.emit(op(AOp::Ret), Type::Void);
+    if (round % 7 == 0) make.startBlock(), make.emit(op(AOp::Ret), Type::Void);   // nothing leads to it
+    for (bool reverse : {false, true}) {
+      const ir::Dominators dom(b, reverse);
+      const auto want = dominatesByDefinition(b, reverse);
+      bool same = true;
+      for (uint32_t x = 0; x < want.size(); ++x)
+        for (uint32_t y = 0; y < want.size(); ++y) same = same && dom.dominates(x, y) == (want[x][y] != 0);
+      CHECK(same);
+    }
   }
-};
-static_assert(ir::DataflowAnalysis<ReachesEffect>);
-
-TEST(backward_dataflow) {
-  ir::Body b = diamond();
-  ReachesEffect a{b};
-  std::vector<bool> in = ir::solveBackward(b, a);
-  CHECK(in[0] && in[1] && in[2] && in[3]);   // every block leads to the contribution
 }
 
 TEST(dead_code_elimination_compacts_and_renumbers) {

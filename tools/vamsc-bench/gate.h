@@ -3,6 +3,7 @@
 //   instructions   executed per pipeline stage, on generated sources (sources.h) of every kind of
 //                  design: valgrind's callgrind counts them in `vamsc-bench --count`. Skipped, with
 //                  a message, without valgrind.
+//   scale.*        the same of designs of n and of 4 n parts, from the source to the kernels: at most five times as many.
 //   allocations    calls of malloc, calloc and realloc per stage of the same run.
 //   osdi           instructions per dc and per transient iterate of each model in <dir>/ir through its OSDI
 //                  library: eval and the load_* calls, as a simulator makes them (a child, single-stepped).

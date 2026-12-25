@@ -119,6 +119,43 @@ bool countStages(const std::string& workload, const std::string& file, std::stri
   return failed(workload, err);
 }
 
+// scale.<shape>: the front end of a design of n and of 4 n parts, or all up to LLVM. Held to each other (linear), not to a baseline.
+constexpr std::string_view kScale = "scale.";
+bool countScale(const std::string& shape, size_t n, bool kernels) {
+  bool ok = true;
+  for (size_t parts : {n, 4 * n}) {
+    const std::string name = std::string(kScale) + shape + "/" + (parts == n ? "1" : "4");
+    Options o = optionsFor(shape + ".vams", scaleSource(shape, parts));
+    if (kernels) o.dump = "llvm";
+    else o.stopAfter = Stage::Opt;
+    Compilation c(o);
+    Section s(name);
+    s.begin();
+    runPipeline(c, nullptr);
+    s.end();
+    std::string err;
+    if (c.diags.hasErrors()) renderCompilationDiagnostics(c, RenderOptions{}, true, err), ok = failed(name, err);
+  }
+  return ok;
+}
+// Takes the counts of countScale out of `counts`. False if one is not linear in the parts.
+bool linear(std::map<std::string, double>& counts) {
+  std::string worse;
+  for (auto at = counts.begin(); at != counts.end();) {
+    if (at->first.find(' ') == std::string::npos || !at->first.substr(at->first.find(' ') + 1).starts_with(kScale)) {
+      ++at;
+      continue;
+    }
+    const auto four = std::next(at);   // ".../1", ".../4"
+    const double ratio = four->second / at->second;
+    std::cout << std::format("{}: {:.0f} for four times {:.0f}, {:.1f} times\n", at->first.substr(0, at->first.size() - 2), four->second, at->second, ratio);
+    if (ratio > 5.0) worse += "  " + at->first + "\n";
+    at = counts.erase(at, std::next(four));
+  }
+  if (!worse.empty()) std::cout << "NOT LINEAR (four times the design, more than five times the work):\n" << worse;
+  return worse.empty();
+}
+
 // The whole of `vamsc --run`.
 bool countRun(const std::string& workload, const std::string& file, std::string source) {
   Options o = optionsFor(file, std::move(source));
@@ -350,6 +387,8 @@ int countWorkloads() {
   ok &= countStages("spice", "spice.va", spiceSource(300));
   ok &= countStages("mixed", "mixed.vams", mixedSource(200));
   ok &= countStages("mixed800", "mixed800.vams", mixedSource(800));   // four times as many: about four times the counts, or something is quadratic
+  ok &= countScale("conditions", 250, true) && countScale("sources", 250, true);
+  ok &= countScale("array", 1000, false) && countScale("tops", 500, false);
   ok &= countRun("mixed", "mixed.vams", mixedSource(20));
   ok &= countRun("analog", "analog.va", runSource(200));
   ok &= countRun("stages", "stages.v", stagesSource(1000));
@@ -366,6 +405,7 @@ int runGate(const GateOptions& o, const std::string& self) {
   ok = ok && osdiCounts(o.dir + "/ir", osdi, untraced) && irCounts(o.dir, ir);
   if (!untraced.empty()) std::cout << "skipped: " << untraced << "\n";
   if (!skipped.empty()) std::cout << "skipped: " << skipped << "\n";
+  ok &= linear(process);
   ok &= judge(o, o.dir + "/counts-" + VAMS_BUILD_TYPE + "-" + kCompiler + ".txt", "instructions and allocations per stage", process);
   ok &= judge(o, o.dir + "/osdi-" + VAMS_BUILD_TYPE + "-llvm" + std::to_string(llvm) + ".txt", "instructions per OSDI iterate", osdi);
   ok &= judge(o, o.dir + "/ir-llvm" + std::to_string(llvm) + ".txt", "LLVM instructions per kernel", ir);

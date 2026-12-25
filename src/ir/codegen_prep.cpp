@@ -10,28 +10,8 @@
 #include "vams/sema/builtins.h"
 
 namespace vams {
-namespace {
 
 using ir::Operand;
-
-// Can control reach the end of the body from `from` without passing through `avoid`?
-bool reachesExitAvoiding(const ir::Body& body, uint32_t from, uint32_t avoid) {
-  std::vector<uint32_t> work{from};
-  std::vector<uint8_t> seen(body.blocks.size(), 0);
-  while (!work.empty()) {
-    uint32_t b = work.back();
-    work.pop_back();
-    if (b == avoid || seen[b]) continue;
-    seen[b] = 1;
-    uint32_t succ[2];
-    int n = ir::successors(body, b, succ);
-    if (n == 0) return true;
-    for (int i = 0; i < n; ++i) work.push_back(succ[i]);
-  }
-  return false;
-}
-
-}  // namespace
 
 // ---- if-conversion -------------------------------------------------------------------------
 // Every block gets a mask: the condition under which it runs. Pure instructions are
@@ -49,7 +29,7 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
   // alone (load, store, a system task, ...) keeps its blocks, as `--passes=if-convert` on
   // any module must not lose them.
   if (!amirKernelGap(m).empty()) return;
-  std::vector<std::vector<uint64_t>> dom = ir::dominators(m.body);
+  const ir::Dominators dom(m.body), after(m.body, true);
 
   AmirModule old = std::move(m);
   m = AmirModule();
@@ -90,11 +70,8 @@ void runIfConvert(AmirModule& m, PassContext& ctx) {
         // A merge runs exactly when its immediate dominator ran, provided every path
         // from that dominator comes through here (true for if/else). Otherwise the
         // mask is the union of the two incoming edges.
-        uint32_t idom = kNone32;
-        for (uint32_t d = 0; d < b; ++d)
-          if (dom[b][d / 64] >> (d % 64) & 1) idom = d;
-        if (idom != kNone32 && !reachesExitAvoiding(body, idom, b)) {
-          mask[b] = mask[idom];
+        if (dom.reached(b) && after.dominates(b, dom.idom[b])) {
+          mask[b] = mask[dom.idom[b]];
         } else {
           uint32_t second = edge(blk.pred[1], b);
           mask[b] = (firstEdge == kNone32 || second == kNone32) ? kNone32 : nb.value(AOp::LogOr, Type::Integer, firstEdge, second);

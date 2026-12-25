@@ -49,8 +49,9 @@ int printSource(const std::string& spec) {
   else if (kind == "run") std::cout << runSource(n);
   else if (kind == "lfsr") std::cout << lfsrSource(n, m ? m : 2000);
   else if (kind == "stages") std::cout << stagesSource(n);
+  else if (kind.starts_with("scale-")) std::cout << scaleSource(kind.substr(6), n);
   else {
-    std::cerr << "vamsc-bench: --source models:LINES | ladder:N | generate:N | tree:FAN:DEPTH | spice:N | wide:N | mixed:N | run:POINTS | lfsr:N:CYCLES | stages:N\n";
+    std::cerr << "vamsc-bench: --source models:LINES | ladder:N | generate:N | tree:FAN:DEPTH | spice:N | wide:N | mixed:N | run:POINTS | lfsr:N:CYCLES | stages:N | scale-SHAPE:N (sources.h)\n";
     return 2;
   }
   return 0;

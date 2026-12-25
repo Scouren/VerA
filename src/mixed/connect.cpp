@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 
 #include "../hier/hier_elab.h"
 #include "mixed_impl.h"
@@ -507,28 +508,6 @@ std::vector<std::pair<std::string, int>> gateRoles(TK k, size_t n) {
 
 }  // namespace
 
-std::string defaultDisciplineAt(const Compilation& c, uint32_t tok) {
-  if (tok == kNone32 || tok >= c.tokens.size()) return std::string();
-  SourceLoc loc = c.sm.spelling(c.tokens.loc(tok));
-  if (c.sm.fileOf(loc).v != c.root.v) return std::string();
-  std::string_view src = c.sm.text(c.root).substr(0, c.sm.offsetOf(loc));
-  // the last directive at the start of a line (not one quoted in a comment)
-  size_t at = src.size();
-  for (;;) {
-    at = at == 0 ? std::string_view::npos : src.rfind("`default_discipline", at - 1);
-    if (at == std::string_view::npos) return std::string();
-    size_t ls = src.rfind('\n', at);
-    ls = ls == std::string_view::npos ? 0 : ls + 1;
-    if (src.substr(ls, at - ls).find_first_not_of(" \t") == std::string_view::npos) break;
-  }
-  size_t i = at + 19, e = src.find('\n', i);
-  std::string_view rest = src.substr(i, e == std::string_view::npos ? std::string_view::npos : e - i);
-  size_t b = rest.find_first_not_of(" \t");
-  if (b == std::string_view::npos || rest.substr(b, 2) == "//") return std::string();
-  size_t f = rest.find_first_of(" \t\r/", b);
-  return std::string(rest.substr(b, f == std::string_view::npos ? std::string_view::npos : f - b));
-}
-
 void insertConnectModules(Compilation& c) {
   if (c.language != Language::VerilogAMS) return;
   Inserter ins(c);
@@ -789,9 +768,7 @@ void insertConnectModules(Compilation& c) {
   for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
     const elab::Scope& s = d.scopes[sc];
     if ((s.kind != elab::ScopeKind::Module && s.kind != elab::ScopeKind::GenBlock) || !s.defNode) continue;
-    std::string def = defaultDisciplineAt(c, origin[std::min<uint32_t>(a1.mainToken(NodeId(s.defNode)), static_cast<uint32_t>(origin.size() - 1))]);
-    if (def.size() > 1 && def[0] == '\\') def.erase(0, 1);
-    if (def.empty() || !ins.discs.count(def)) continue;
+    std::optional<std::string> def;   // where there is a gate
     int unnamed = 0;
     std::vector<uint32_t> items{s.defNode};   // a generate block's body may be one item
     if (const NodeKind k = a1.kind(NodeId(s.defNode)); k == NodeKind::Module || k == NodeKind::GenBlock) items.assign(a1.list(NodeId(s.defNode)).begin(), a1.list(NodeId(s.defNode)).end());
@@ -799,6 +776,8 @@ void insertConnectModules(Compilation& c) {
       uint32_t g = it;
       while (g && a1.kind(NodeId(g)) == NodeKind::Attributed) g = a1.rhs(NodeId(g));
       if (a1.kind(NodeId(g)) != NodeKind::GateInst) continue;
+      if (!def) def = defaultDisciplineAt(c.tokens, origin[std::min<uint32_t>(a1.mainToken(NodeId(s.defNode)), static_cast<uint32_t>(origin.size() - 1))], {});
+      if (!ins.discs.count(*def)) break;
       TK gk = t1.kind(a1.mainToken(NodeId(g)));
       for (uint32_t body : a1.list(NodeId(g))) {
         if (a1.kind(NodeId(body)) != NodeKind::InstanceBody) continue;
@@ -816,11 +795,11 @@ void insertConnectModules(Compilation& c) {
           if (!base) continue;
           elab::Entity e = d.lookupLexical(sc, el.tokSym(a1.mainToken(NodeId(base))));
           if (e.kind != elab::Entity::Object || !ins.segs.count(e.id)) continue;
-          ins.gateLower[e.id].push_back(def);
+          ins.gateLower[e.id].push_back(*def);
           for (uint32_t pos = 0; pos < std::max(count, 1u); ++pos) {
             std::string name = count ? gname + "[" + std::to_string(left <= right ? left + pos : left - pos) + "]" : gname;
             ins.lowerOf[e.id].push_back(ins.edges.size());
-            ins.edges.push_back(Inserter::Edge{kNone32, e.id, sc, terms[k], roles[k].first, roles[k].second, name, def, pos, count, base != terms[k], g});
+            ins.edges.push_back(Inserter::Edge{kNone32, e.id, sc, terms[k], roles[k].first, roles[k].second, name, *def, pos, count, base != terms[k], g});
           }
         }
       }

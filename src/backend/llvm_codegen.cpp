@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "../../runtime/vams_device.h"
+#include "vams/base/pair_table.h"
 #include "llvm_unit.h"
 #include "reroll.h"
 
@@ -605,22 +606,13 @@ std::optional<AmirModule> bodyToRoll(const AmirModule& m) {
     if (static_cast<AOp>(in.op) == AOp::FlowUnknown) in = ir::Inst{static_cast<uint8_t>(AOp::Potential), in.type, in.flags, static_cast<uint32_t>(m.nets.size()) + in.a, kNone32, kNone32};
   if (!amirKernelGap(open).empty()) return std::nullopt;
   if (open.body.blocks.size() > 1) {   // what goes to a branch equation must do so at every evaluation
-    const std::vector<std::vector<uint64_t>> dominators = ir::dominators(open.body);
-    std::vector<uint8_t> always(open.body.blocks.size(), 0);   // on every path: dominates every block the body ends in
-    for (size_t k = 0; k < always.size(); ++k) {
-      always[k] = 1;
-      for (size_t e = 0; e < always.size(); ++e) {
-        const ir::Block& blk = open.body.blocks[e];
-        if (blk.count && static_cast<AOp>(open.body.insts[blk.first + blk.count - 1].op) == AOp::Ret) always[k] &= dominators[e][k / 64] >> (k % 64) & 1;
-      }
-    }
-    auto isFlow = [&](const ir::Inst& in) {
-      return std::ranges::any_of(m.flows, [&](const AmirModule::FlowBranch& f) { return (f.pos == in.a && f.neg == in.b) || (f.pos == in.b && f.neg == in.a); });
-    };
-    for (size_t k = 0; k < always.size(); ++k)
-      for (uint32_t i = 0; i < open.body.blocks[k].count && !always[k]; ++i) {
+    const ir::Dominators after(open.body, true);
+    PairTable flows;
+    for (const AmirModule::FlowBranch& f : m.flows) flows.add(f.pos, f.neg);
+    for (uint32_t k = 0; k < open.body.blocks.size(); ++k)
+      for (uint32_t i = 0; i < open.body.blocks[k].count && !after.dominates(k, 0); ++i) {
         const ir::Inst& in = open.body.insts[open.body.blocks[k].first + i];
-        if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && isFlow(in))) return std::nullopt;
+        if (static_cast<AOp>(in.op) == AOp::ContribPotential || (static_cast<AOp>(in.op) == AOp::ContribFlow && flows.find(in.a, in.b) != PairTable::kNone)) return std::nullopt;
       }
   }
   DiagSink scratch(nullptr);

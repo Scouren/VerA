@@ -1,0 +1,32 @@
+//@ args: --run
+//! bias V(p) = 1.0
+//! solve
+//! print none
+// Arrays of instances (LRM 6.2.2, IEEE 1364-2005 7.1.6): a connection as wide as all the ports together is shared out,
+// its left-most bits to the left-most instance; one as wide as a port goes to every instance.
+`include "disciplines.vams"
+module cond(a, b);   // 1 S
+  inout a, b; electrical a, b;
+  parameter real g = 1;
+  analog I(a, b) <+ g * V(a, b);
+endmodule
+module source(a);    // a[1] takes 1 A, a[0] 2 A
+  inout [1:0] a; electrical [1:0] a;
+  analog begin I(a[1]) <+ -1; I(a[0]) <+ -2; end
+endmodule
+module top(p, s0, s1, s2, s3, c0, c1, one);
+  inout p, s0, s1, s2, s3, c0, c1, one; electrical p, s0, s1, s2, s3, c0, c1, one, g;
+  ground g;
+  electrical [0:3] up;
+  // ascending range, concatenations of both kinds: up[0] - s3, up[1] - s2, up[2] - s1, up[3] - s0
+  cond a[3:0]({up[0:1], up[2], up[3]}, {s3, s2, s1, s0});
+  cond load[0:3]({s0, s1, s2, s3}, g);           // g is shared by all
+  source src[0:1]({up[0], up[1], up[3], up[2]}); // up[0] 1 A, up[1] 2 A, up[3] 1 A, up[2] 2 A
+  source both[0:2]({c1, c0});                    // as wide as one port: 3 A and 6 A
+  cond c[1:0]({c1, c0}, g);
+  cond par[0:4](one, g);                         // five in parallel
+  analog begin
+    I(one) <+ -V(p);
+    $strobe("s %g %g %g %g c %g %g one %g", V(s0), V(s1), V(s2), V(s3), V(c0), V(c1), V(one));   // s 1 2 2 1 c 6 3 one 0.2
+  end
+endmodule

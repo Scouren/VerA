@@ -69,6 +69,22 @@ std::string lfsrSource(size_t n, size_t cycles) {
          "    for (k = 0; k < N; k = k + 1) acc = acc ^ q[k];\n    $display(\"%h\", acc);\n    $finish;\n  end\nendmodule\n";
 }
 
+std::string scaleSource(const std::string& shape, size_t n) {
+  std::string s = kDisciplines + "module r(a, b);\n  inout a, b; electrical a, b;\n  parameter real g = 1m;\n";
+  if (shape == "conditions")
+    s += "  real x, y, q;\n  analog begin\n    x = V(a, b);\n    if (x > 1) x = 1;\n    if (x < 0) y = x; else y = g * x;\n    q = ddt(1p * y);\n    I(a, b) <+ y + q * q;\n  end\nendmodule\n";
+  else if (shape == "sources") s += "  electrical m;\n  analog begin V(a, m) <+ 0; I(m, b) <+ g * V(m, b); end\nendmodule\n";
+  else s += "  analog I(a, b) <+ g * V(a, b);\nendmodule\n";
+  const std::string last = num(n), end = num(n - 1);
+  if (shape == "tops") {
+    for (size_t i = 0; i < n; ++i) s += "module t" + num(i) + "(p);\n  inout p; electrical p, q;\n  r u(p, q);\n  r w(q, p);\nendmodule\n";
+    return s;
+  }
+  s += "module top(p);\n  inout p; electrical p;\n  electrical [0:" + last + "] n;\n";
+  if (shape == "array") return s + "  r u[0:" + end + "](n[0:" + end + "], n[1:" + last + "]);\nendmodule\n";
+  for (size_t i = 0; i < n; ++i) s += "  r u" + num(i) + "(n[" + num(i) + "], n[" + num(i + 1) + "]);\n";
+  return s + "endmodule\n";
+}
 std::string generateSource(size_t steps) {
   return kDisciplines + kCell + "module top(a, z);\n  inout a, z; electrical a, z;\n  parameter integer N = " + num(steps) +
          ";\n  electrical [0:N] n;\n  genvar i;\n  generate for (i = 0; i < N; i = i + 1) begin : g\n    electrical m;\n"

@@ -9,7 +9,7 @@
 //
 // A dialect is nothing more than an op table (name, mnemonic, operand schema, flags)
 // generated from a .def file. The verifier, printer, dead-code elimination and the
-// dataflow solver below work from that table, so they serve every dialect unchanged.
+// dominator tree below work from that table, so they serve every dialect unchanged.
 #pragma once
 #include <array>
 #include <bit>
@@ -212,8 +212,16 @@ class Builder {
 
 // Successors of a block, read from its terminator. Returns how many (0..2).
 int successors(const Body& body, uint32_t block, uint32_t out[2]);
-// dom[b] = bit set of the blocks that dominate b (b included). Solved with dataflow.h.
-std::vector<std::vector<uint64_t>> dominators(const Body& body);
+// The dominator tree of a body's blocks (Cooper, Harvey, Kennedy: "A simple, fast dominance algorithm") or, with
+// `reverse`, of the postdominators: its root is block blocks.size(), a virtual exit after every block without successors.
+// Linear in practice: a module flattened from a large hierarchy has a hundred thousand blocks.
+struct Dominators {
+  std::vector<uint32_t> idom;      // per block its immediate dominator; the root: itself; not reached from the root: kNone32
+  std::vector<uint32_t> in, out;   // a block's subtree is what has its `in` in [in, out)
+  explicit Dominators(const Body& body, bool reverse = false);
+  bool reached(uint32_t v) const { return idom[v] != kNone32; }
+  bool dominates(uint32_t a, uint32_t b) const { return a == b || (reached(a) && reached(b) && in[a] <= in[b] && in[b] < out[a]); }
+};
 
 // Dialect hooks for the generic algorithms.
 struct DialectHooks {

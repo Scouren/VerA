@@ -55,7 +55,7 @@ allocations spice/opt 11
 allocations spice/parse 9
 allocations spice/pp 49
 allocations spice/sema 22688
-allocations stages/run 120197
+allocations stages/run 115210
 allocations tree/elab 23
 allocations tree/hier 32150
 allocations tree/items 12
@@ -102,7 +102,7 @@ instructions mixed/opt 3202742
 instructions mixed/parse 453566
 instructions mixed/pp 237949
 instructions mixed/run 16175544
-instructions mixed/sema 11676625
+instructions mixed/sema 6568335
 instructions mixed800/elab 40632
 instructions mixed800/hier 289609778
 instructions mixed800/items 22928
@@ -111,7 +111,7 @@ instructions mixed800/lower 12692576
 instructions mixed800/opt 12920520
 instructions mixed800/parse 1650229
 instructions mixed800/pp 475386
-instructions mixed800/sema 106079591
+instructions mixed800/sema 24691095
 instructions models/elab 1052932
 instructions models/hier 332119
 instructions models/items 450229
@@ -130,7 +130,7 @@ instructions spice/opt 44114096
 instructions spice/parse 36070
 instructions spice/pp 162739
 instructions spice/sema 121815027
-instructions stages/run 106852557
+instructions stages/run 102124506
 instructions tree/elab 541813
 instructions tree/hier 58764214
 instructions tree/items 22614
@@ -144,7 +144,7 @@ instructions wide/elab 250877
 instructions wide/hier 18676
 instructions wide/items 26984
 instructions wide/lex 3468262
-instructions wide/lower 5421204
+instructions wide/lower 5181729
 instructions wide/opt 13914321
 instructions wide/parse 5134983
 instructions wide/pp 780936

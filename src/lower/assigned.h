@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <functional>
 
 #include "vams/base/arena.h"
 #include "vams/base/hash.h"
@@ -20,25 +21,73 @@
 
 namespace vams {
 
-// A set of small numbers (the module's variables), in the lowering's arena.
-struct VarSet {
-  uint64_t* words;
-  VarSet(Arena& arena, size_t vars) : words(arena.array<uint64_t>((vars + 63) / 64)) { std::fill_n(words, (vars + 63) / 64, 0); }
-  bool has(uint32_t v) const { return (words[v >> 6] >> (v & 63)) & 1; }
-  void insert(uint32_t v) { words[v >> 6] |= uint64_t(1) << (v & 63); }
+// A set of small numbers (the module's variables), in the lowering's arena: the words of a window, and outside it
+// what the set `under` holds (nothing, without one). A process writes to the variables it mentions, and in a
+// flattened design those are neighbours: its sets are as large as the instance, not as the design.
+class VarSet {
+ public:
+  explicit VarSet(Arena& arena, const VarSet* under = nullptr) : arena_(&arena), under_(under) {}
+  VarSet(VarSet&&) = default;
+  VarSet& operator=(VarSet&&) = default;
+  VarSet copy() const {
+    VarSet s(*arena_, under_);
+    if (lo_ != hi_) s.words_ = arena_->array<uint64_t>(hi_ - lo_), s.lo_ = lo_, s.hi_ = hi_, std::copy_n(words_, hi_ - lo_, s.words_);
+    return s;
+  }
+  bool has(uint32_t v) const { return (word(v >> 6) >> (v & 63)) & 1; }
+  void insert(uint32_t v) { own(v >> 6) |= uint64_t(1) << (v & 63); }
+  void erase(uint32_t v) { own(v >> 6) &= ~(uint64_t(1) << (v & 63)); }
+  uint64_t word(uint32_t w) const { return w - lo_ < hi_ - lo_ ? words_[w - lo_] : under_ ? under_->word(w) : 0; }
+  void take(const VarSet& s) {   // the words of its window
+    for (uint32_t w = s.lo_; w < s.hi_; ++w) own(w) = s.word(w);
+  }
+  void add(const VarSet& s) {
+    for (uint32_t w = s.lo_; w < s.hi_; ++w) own(w) |= s.word(w);
+  }
+  template <class Op>
+  void meet(const VarSet& s, Op op) {   // a set over the same one: of the other arm
+    if (s.lo_ != s.hi_) own(s.lo_), own(s.hi_ - 1);
+    for (uint32_t w = lo_; w < hi_; ++w) words_[w - lo_] = op(words_[w - lo_], s.word(w));
+  }
+  template <class Each>
+  void each(Each&& body) const {   // what the window holds, in order
+    for (uint32_t w = lo_; w < hi_; ++w)
+      for (uint64_t m = words_[w - lo_]; m; m &= m - 1) body(w * 64 + static_cast<uint32_t>(std::countr_zero(m)));
+  }
+
+ private:
+  uint64_t& own(uint32_t w) {
+    if (w - lo_ >= hi_ - lo_) reach(w);
+    return words_[w - lo_];
+  }
+  void reach(uint32_t w) {
+    const uint32_t size = hi_ - lo_;
+    const uint32_t lo = size == 0 ? w : w < lo_ ? std::min(w, lo_ - std::min(lo_, size)) : lo_, hi = size == 0 ? w + 1 : w >= hi_ ? std::max(w + 1, hi_ + size) : hi_;
+    uint64_t* words = arena_->array<uint64_t>(hi - lo);
+    for (uint32_t k = lo; k < hi; ++k) words[k - lo] = word(k);
+    words_ = words, lo_ = lo, hi_ = hi;
+  }
+  Arena* arena_;
+  const VarSet* under_;
+  uint64_t* words_ = nullptr;
+  uint32_t lo_ = 0, hi_ = 0;
 };
 
 class ReadBeforeAssigned {
  public:
   // The variables go into `found`.
-  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool, VarSet found)
-      : arena_(arena), h_(h), pool_(pool), words_((h.vars.size() + 63) / 64), found_(found), path_(arena), entries_(arena), literals_(arena), version_(arena), newest_(arena) {
+  ReadBeforeAssigned(Arena& arena, const HModule& h, const InternPool& pool, VarSet& found)
+      : arena_(arena), h_(h), pool_(pool), found_(found), before_(arena), path_(arena), entries_(arena), literals_(arena), version_(arena), newest_(arena) {
     version_.assign(h.vars.size(), 0);
     newest_.assign(h.vars.size(), kNone32);
   }
 
-  // Scans the statements of one analog block; `assigned` goes from block to block.
-  void scan(HStmtId s, VarSet assigned) { statement(s, assigned); }
+  // Scans the statements of one analog block; what it assigns is assigned for the next.
+  void scan(HStmtId s) {
+    VarSet assigned(arena_, &before_);
+    statement(s, assigned);
+    before_.take(assigned);
+  }
 
  private:
   struct Literal {
@@ -52,12 +101,6 @@ class ReadBeforeAssigned {
   struct Entry {   // `var` was assigned where these held
     uint32_t var, first, count, older;   // literals_[first, first + count); older: the variable's entry before
   };
-
-  VarSet copy(VarSet from) {
-    VarSet s(arena_, h_.vars.size());
-    std::copy_n(from.words, words_, s.words);
-    return s;
-  }
 
   // ---- conditions -----------------------------------------------------------------------------
   // The hash of an expression whose value two evaluations of it share as long as no variable
@@ -148,7 +191,7 @@ class ReadBeforeAssigned {
   }
 
   // ---- assignments ----------------------------------------------------------------------------
-  void assign(uint32_t var, VarSet assigned) {
+  void assign(uint32_t var, VarSet& assigned) {
     touch(var);
     assigned.insert(var);
   }
@@ -165,7 +208,7 @@ class ReadBeforeAssigned {
   void forget(uint32_t mark) {   // the entries from `mark` on
     while (entries_.size() > mark) newest_[entries_.back().var] = entries_.back().older, entries_.pop_back();
   }
-  bool assignedHere(uint32_t var, VarSet assigned) const {
+  bool assignedHere(uint32_t var, const VarSet& assigned) const {
     if (assigned.has(var)) return true;
     Literal open[kPerRead];   // what a conjunction still asks for, where that is one literal
     uint32_t numOpen = 0, looked = 0;
@@ -184,7 +227,7 @@ class ReadBeforeAssigned {
     return false;
   }
 
-  void reads(HExprId e, VarSet assigned, bool always) {
+  void reads(HExprId e, VarSet& assigned, bool always) {
     if (!e.valid()) return;
     const HOp op = h_.op(e);
     if (op == HOp::Const || op == HOp::ParamRef || op == HOp::Potential || op == HOp::IntImm) return;
@@ -243,7 +286,7 @@ class ReadBeforeAssigned {
     path_.resize(mark);
   }
 
-  void statement(HStmtId s, VarSet assigned) {
+  void statement(HStmtId s, VarSet& assigned) {
     const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Error:
@@ -276,7 +319,7 @@ class ReadBeforeAssigned {
         break;
       case HStmtKind::If: {
         reads(HExprId(a), assigned, true);
-        VarSet arms[2] = {copy(assigned), copy(assigned)};
+        VarSet arms[2] = {assigned.copy(), assigned.copy()};
         // The literals of both arms before either changes a variable they name.
         ArenaVec<Literal> held[2] = {ArenaVec<Literal>(arena_), ArenaVec<Literal>(arena_)};
         bool said[2];
@@ -300,31 +343,32 @@ class ReadBeforeAssigned {
               for (const Literal& l : held[k]) keptLiterals.push_back(l);
               for (uint32_t i = 0; e && i < e->count; ++i) keptLiterals.push_back(literals_[e->first + i]);
             };
-            for (size_t w = 0; w < words_; ++w)
-              for (uint64_t m = arms[k].words[w] & ~assigned.words[w]; m; m &= m - 1) keep(static_cast<uint32_t>(w * 64) + static_cast<uint32_t>(std::countr_zero(m)), nullptr);
+            arms[k].each([&](uint32_t v) { if (!assigned.has(v)) keep(v, nullptr); });
             for (uint32_t i = entries; i < entries_.size(); ++i)
               if (!arms[k].has(entries_[i].var)) keep(entries_[i].var, &entries_[i]);
           }
           forget(entries);
         }
-        for (size_t w = 0; w < words_; ++w) assigned.words[w] = arms[0].words[w] & arms[1].words[w];
+        arms[0].meet(arms[1], std::bit_and<uint64_t>());
+        assigned = std::move(arms[0]);
         for (const Kept& e : kept)
           if (!assigned.has(e.var)) remember(e.var, keptLiterals.data() + e.first, e.count);
         break;
       }
     }
   }
-  void skippable(HStmtId body, VarSet assigned) {
+  void skippable(HStmtId body, VarSet& assigned) {
     const uint32_t entries = entries_.size();
-    statement(body, copy(assigned));
+    VarSet inside = assigned.copy();
+    statement(body, inside);
     forget(entries);
   }
 
   Arena& arena_;
   const HModule& h_;
   const InternPool& pool_;
-  size_t words_;
-  VarSet found_;
+  VarSet& found_;
+  VarSet before_;                // assigned by the analog blocks before
   uint32_t loop_ = 0;            // loops begun or ended so far
   ArenaVec<Literal> path_;       // the conditions around the statement being scanned
   ArenaVec<Entry> entries_;

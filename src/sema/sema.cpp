@@ -2524,24 +2524,28 @@ class Analyzer {
     return natures(x.potential, y.potential) && natures(x.flow, y.flow);
   }
 
+  std::optional<std::unordered_map<uint32_t, uint32_t>> netTypes_;   // name -> the net type keyword (`tri q;`) of its last declaration in this module
   // `default_discipline (Verilog-AMS 10.2): a net declared without a discipline (not
   // declared at all, or declared `wire`) takes the default in force where it is declared:
   // the one qualified by its net type, else the unqualified one. The bare directive and
   // `resetall clear every default. True if it gave the net a discipline.
   bool defaultDiscipline(HNet& net) {
     if (net.discipline.valid() || (net.kind != NetKind::Unknown && net.kind != NetKind::Wire) || !net.node.valid()) return false;
+    if (std::ranges::find(c_.ts.marks, TokenStream::Mark::DefaultDiscipline, &TokenStream::Mark::kind) == c_.ts.marks.end()) return false;
     uint32_t tok = ast_.mainToken(net.node);
     std::string_view netType;   // the net type keyword of its declaration (`tri q;`), if any
-    if (net.kind == NetKind::Wire && m_.node.valid())
-      for (uint32_t item : ast_.list(m_.node)) {
-        NodeId w = unwrap(NodeId(item));
-        if (ast_.kind(w) != NodeKind::WireDecl || !isKeyword(c_.ts.kind(ast_.mainToken(w)))) continue;
-        for (uint32_t x : ast_.list(w))
-          if ((ast_.kind(NodeId(x)) == NodeKind::Ident || ast_.kind(NodeId(x)) == NodeKind::Declarator) && sym(ast_.mainToken(NodeId(x))) == net.name) {
-            netType = kTokenInfo[idx(c_.ts.kind(ast_.mainToken(w)))].spelling;
-            tok = ast_.mainToken(w);
-          }
+    if (net.kind == NetKind::Wire && m_.node.valid()) {
+      if (!netTypes_) {
+        netTypes_.emplace();
+        for (uint32_t item : ast_.list(m_.node)) {
+          const NodeId w = unwrap(NodeId(item));
+          if (ast_.kind(w) != NodeKind::WireDecl || !isKeyword(c_.ts.kind(ast_.mainToken(w)))) continue;
+          for (uint32_t x : ast_.list(w))
+            if (ast_.kind(NodeId(x)) == NodeKind::Ident || ast_.kind(NodeId(x)) == NodeKind::Declarator) (*netTypes_)[sym(ast_.mainToken(NodeId(x))).v] = ast_.mainToken(w);
+        }
       }
+      if (const auto at = netTypes_->find(net.name.v); at != netTypes_->end()) tok = at->second, netType = kTokenInfo[idx(c_.ts.kind(tok))].spelling;
+    }
     std::string name = defaultDisciplineAt(c_.ts, tok, net.kind == NetKind::Wire ? (netType.empty() ? std::string_view("wire") : netType) : std::string_view());
     if (name.empty()) return false;
     const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(name));

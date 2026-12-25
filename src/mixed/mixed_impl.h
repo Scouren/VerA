@@ -110,9 +110,6 @@ class Rewriter {
 // connect modules and the resolved disciplines as declarations.
 void insertConnectModules(Compilation& c);
 
-// The `default_discipline in force at token `tok` of the root file ("": none; LRM 3.9).
-std::string defaultDisciplineAt(const Compilation& c, uint32_t tok);
-
 // Diagnostics reported against `ts` (the digital program), with their spans turned into
 // source ranges, so they render against any token stream.
 void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const SourceManager& sm, const TokenStream& ts);

@@ -23,7 +23,7 @@ class SettlingLoop {
  public:
   // `constant`: the number of an expression that has one whatever the inputs are.
   using Constant = std::function<bool(HExprId, double&)>;
-  SettlingLoop(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), words_((h.vars.size() + 63) / 64), exposed_(arena, h.vars.size()), written_(arena, h.vars.size()) {}
+  SettlingLoop(Arena& arena, const HModule& h, Constant constant) : arena_(arena), h_(h), constant_(std::move(constant)), exposed_(arena), written_(arena) {}
 
   uint32_t counter = kNone32;
   HExprId bound;          // the counter ends at `bound` + `past`
@@ -40,7 +40,7 @@ class SettlingLoop {
     past = op == HOp::CmpLe ? 1.0 : op == HOp::CmpGe ? -1.0 : 0.0;
     if (h_.stmts.at<HModule::SKind>(body.v) != HStmtKind::Block) return false;
     body_ = body;
-    VarSet assigned(arena_, h_.vars.size());
+    VarSet assigned(arena_);
     reads(bound, assigned);
     if (counterReads_ != 0) return false;
     bool counted = false;
@@ -62,29 +62,24 @@ class SettlingLoop {
   template <class Carried, class Each>
   bool compare(Carried&& carried, Each&& each) const {
     uint32_t count = 0;
-    VarSet kept(arena_, h_.vars.size());
-    for (uint32_t v = 0; v < h_.vars.size(); ++v) {
-      if (!exposed_.has(v) || !written_.has(v) || !carried(v)) continue;
-      if (h_.vars[v].isArray || h_.vars[v].type == Type::String) return false;
+    bool numbers = true;
+    VarSet kept(arena_);
+    written_.each([&](uint32_t v) {
+      if (!exposed_.has(v) || !carried(v)) return;
+      numbers = numbers && !h_.vars[v].isArray && h_.vars[v].type != Type::String;
       ++count;
       kept.insert(v);
-    }
-    if (size_ < kWorth * count || !still(body_, kept)) return false;
-    for (uint32_t v = 0; v < h_.vars.size(); ++v)
-      if (exposed_.has(v) && written_.has(v) && carried(v)) each(v);
+    });
+    if (!numbers || size_ < kWorth * count || !still(body_, kept)) return false;
+    kept.each(each);
     return true;
   }
 
  private:
   static constexpr uint32_t kWorth = 16, kCall = 8;   // operations of the body per variable compared; of a math function
 
-  VarSet copy(VarSet from) {
-    VarSet s(arena_, h_.vars.size());
-    std::copy_n(from.words, words_, s.words);
-    return s;
-  }
   // Whether some way through `s` assigns nothing of `kept`.
-  bool still(HStmtId s, VarSet kept) const {
+  bool still(HStmtId s, const VarSet& kept) const {
     const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block:
@@ -108,11 +103,11 @@ class SettlingLoop {
     return constant_(y, by) && (op == HOp::Sub ? -by : by) == (up ? 1.0 : -1.0);
   }
 
-  void read(uint32_t v, VarSet assigned) {
+  void read(uint32_t v, const VarSet& assigned) {
     counterReads_ += v == counter;
     if (!assigned.has(v)) exposed_.insert(v);
   }
-  void reads(HExprId e, VarSet assigned) {
+  void reads(HExprId e, const VarSet& assigned) {
     if (!e.valid()) return;
     ++size_;
     const HOp op = h_.op(e);
@@ -142,7 +137,7 @@ class SettlingLoop {
       plain_ = false;   // a function of the source could be looked into: none of the models has one in such a loop
     }
   }
-  void statement(HStmtId s, VarSet assigned) {
+  void statement(HStmtId s, VarSet& assigned) {
     const uint32_t a = h_.stmts.at<HModule::SA>(s.v), b = h_.stmts.at<HModule::SB>(s.v), c = h_.stmts.at<HModule::SC>(s.v);
     switch (h_.stmts.at<HModule::SKind>(s.v)) {
       case HStmtKind::Block:
@@ -160,16 +155,18 @@ class SettlingLoop {
         break;
       case HStmtKind::If: {
         reads(HExprId(a), assigned);
-        const VarSet yes = copy(assigned), no = copy(assigned);
-        statement(HStmtId(b), yes);
+        VarSet no = assigned.copy();
+        statement(HStmtId(b), assigned);
         if (c != kNone32) statement(HStmtId(c), no);
-        for (size_t w = 0; w < words_; ++w) assigned.words[w] = yes.words[w] & no.words[w];
+        assigned.meet(no, std::bit_and<uint64_t>());
         break;
       }
-      case HStmtKind::While:   // its body may not run; what its later turns read of the first one is assigned by then
+      case HStmtKind::While: {   // its body may not run; what its later turns read of the first one is assigned by then
         reads(HExprId(a), assigned);
-        statement(HStmtId(b), copy(assigned));
+        VarSet turn = assigned.copy();
+        statement(HStmtId(b), turn);
         break;
+      }
       default: plain_ = false; break;
     }
   }
@@ -177,7 +174,6 @@ class SettlingLoop {
   Arena& arena_;
   const HModule& h_;
   Constant constant_;
-  size_t words_;
   HStmtId body_;
   VarSet exposed_, written_;   // read before the turn assigned it; assigned by a turn
   uint32_t size_ = 0, counterReads_ = 0;

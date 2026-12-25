@@ -335,6 +335,29 @@ def one(job):
         return job[0], *r.args
 
 
+DUMP = False   # --dump
+
+
+def watched(dump, shared):
+    """A dump without the variables of its functions, nor `i` if several loops use it: who was the last in a time step is not laid down."""
+    inside, codes, lines = [], set(), []
+    for line in dump.splitlines(True):
+        w = line.split()
+        if w[:1] == ["$scope"]:
+            inside.append(w[1] == "function" or (inside and inside[-1]))
+        elif w[:1] == ["$upscope"]:
+            if inside.pop():
+                continue
+        if inside and (inside[-1] or (shared and w[0] == "$var" and w[4] == "i")):
+            if w[0] == "$var":
+                codes.add(w[3])
+            continue
+        if w and not w[0].startswith(("$", "#")) and (w[1] if w[0][0] in "br" and len(w) > 1 else w[0][1:]) in codes:
+            continue
+        lines.append(line)
+    return "".join(x for x, y in zip(lines, lines[1:] + [""]) if not (x[0] == "#" and y[:1] in ("#", "")))
+
+
 def compare(job):
     seed, vamsc, keep, programs = job[:4]
     if job[4:] == ("blocks",):   # half of them read the output every cycle
@@ -347,6 +370,9 @@ def compare(job):
         src = __import__(f"digital_{job[4]}").source(seed)
     else:
         src = Gen(seed).source()
+    if DUMP and "$dumpvars" not in src and "module top;" in src:
+        how = ["$dumpvars;", "$dumpvars(0, top);", f"$dumpvars({seed // 8 % 3 + 1}, top);", f"$dumpvars; #{seed % 40 * 5 + 3} $dumpoff; #{seed % 7 * 5 + 5} $dumpon;", "$dumpvars;", "#23 $dumpvars;", "$dumpvars; #53 $dumpall;", "$dumpvars;" if "function" in src else "$dumplimit(20000); $dumpvars;"][seed % 8]
+        src = src.replace("module top;", f'module top; initial begin $dumpfile("d.vcd"); {how} end', 1)
     with tempfile.TemporaryDirectory() as t:
         v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
         open(v, "w").write(src)
@@ -355,7 +381,8 @@ def compare(job):
             status, out, err = run_in(t, 120, cmd, env)
             dump = os.path.join(t, "d.vcd")
             if os.path.exists(dump):   # (all but its date)
-                out += open(dump).read().split("$end", 1)[1]
+                text = watched(open(dump).read().split("$end", 1)[1], src.count("(i = ") > 1)
+                out += text[:text.rindex("\n#")] if "// race: a block ends the run" in src and "\n#" in text else text
                 os.remove(dump)
             return status, out, err
 
@@ -459,7 +486,10 @@ def main():
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--vpi", action="store_true", help="with a VPI application that looks at everything (needs cc): the program against --run")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--dump", action="store_true", help="every bench writes a value change dump, which is compared too")
     a = ap.parse_args()
+    global DUMP
+    DUMP = a.dump
     if a.vpi:
         global APPLICATION
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

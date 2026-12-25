@@ -87,7 +87,8 @@ the regular one that a `$readmem` names with a constant, `$finish` ends it, and 
 * A part stays by itself if `share * (cost + 50) + 2 + min(share, 1 - share) * 80 < cost`, in instructions, where
   `share` is the share of the cycles in which something it reads changes. The others of its clock become one part (`Flow::joinBusy`).
   If all that saves less than 200, the component is one piece.
-* One lane against a program: 1.5 times the text against what the statements that ran cost, plus 80 for each missed branch.
+* One lane against a program: 1.5 times the text against what the statements that ran cost, plus 80 for each missed branch and 160
+  because its registers go from one cycle to the next through memory (`cpu:1`: 8.7 ns as a program, 4.5 as a lane).
 * Several lanes against as many programs: the instructions of the lanes' trial code (`Emitter::price`; a vector counts by its
   registers, a gather six per element), once and a half if they have to look first whether they may stop.
 

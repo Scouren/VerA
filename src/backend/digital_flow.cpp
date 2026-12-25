@@ -284,7 +284,7 @@ struct Flow : FlowBody {
   // A part of its own is worth its price if it rests in enough of the cycles: what is marked and asked when it runs
   // costs about as much as kPart instructions, a branch taken the wrong way kMissed. The others are one; and all are,
   // if what they save does not pay for the turns of a component in parts (kSplit).
-  static constexpr double kPart = 50, kMissed = 80, kChosen = 1.5, kSplit = 200;
+  static constexpr double kPart = 50, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
   void joinBusy(std::vector<Part>& ps, bool must) {
     std::map<uint32_t, uint32_t> into;   // group -> its busy part
     std::vector<Load> loads;
@@ -337,7 +337,7 @@ struct Flow : FlowBody {
         }
       best = std::min(best, apart);
     }
-    return {best, kChosen * text};
+    return {best + kMemory, kChosen * text};   // (its registers go from one cycle to the next through memory, a lane's stay in the processor)
   }
   void cut() {
     uint32_t all = 0;

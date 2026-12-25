@@ -1111,10 +1111,10 @@ checks with `--negative-timing`, SDF, VCD and extended VCD, configurations with
 applications. Status 77 means "this testbench asks for something the runner cannot
 express" (the directive or construct is named).
 
-What does not. It is an oracle, not a production simulator: dense linear algebra, no
-truncation-error step control (the grid is the testbench's, refined only at events and
-breakpoints), no noise analysis that solves for output noise (`//! noise` checks the
-generators), one analysis per testbench line. `--run` cannot be combined with `--emit`.
+A solution has to satisfy the equations, not only make a small step; DC falls back on gmin stepping and a pseudo-transient.
+The time grid is the testbench's, refined at events and breakpoints; `//! tolerance` (or `--tolerance=`) adds step control by the
+truncation error (trapezoid, Gear 2 or Euler). `//! acsweep` and `//! noisesol` solve for small signals and output noise. One
+analysis per testbench line (`docs/notes/sim-run.md`). `--run` cannot be combined with `--emit`.
 
 ### Executable (`--emit=exe`)
 
@@ -1458,12 +1458,12 @@ timings move by 10 to 20 % there, so each figure is the best of several interlea
 | 128 chains of 96 tiny modules | 48.5 | 0.43 |
 | 64 16-bit adders out of gates | 116 | 0.29 |
 
-**These designs are ours, and the compiler was tuned on them. On designs it was not tuned for, Verilator still wins about as
-often as it loses:** 80 designs and sizes (`tools/`, and Verilator's own small tests read in place), output read every cycle, one thread,
-the faster of Verilator's g++ and clang++ builds: Verilator faster on 36, on 14 of them by more than 10 times; geometric mean of
-the ratios 0.77 (December 24; the day before 59, 42 and 0.13). What is slowest: tri-state buses and latches, which still run
-from the event queue (up to 500 times slower), value change dumps, wide multiplier arrays, an out-of-order core
-(`docs/notes/digital-cover.md`).
+**These designs are ours, and the compiler was tuned on them.** On 80 designs and sizes, most of them not tuned for (`tools/`, and
+Verilator's own small tests read in place), output read every cycle, one thread, the faster of Verilator's g++ and clang++ builds: vamsc
+is faster on 59 and slower on 21, on 5 of them by more than 10 times; the geometric mean of the ratios is 1.62 (December 24; on
+December 22 it was 0.13, with 59 lost). What is slowest: small arithmetic tests, a design full of x, value change dumps (about 0.11).
+Forms that are common in real code and still slow: `q <= #1 d`, a `$dumpvars` in the text even if it never runs, tasks that read
+what they assign, `disable` of the enclosing block, cell-library netlists.
 
 About the table: all but the first are many copies of one block, which suits SIMD
 lanes, and the bench reads its result at the end. With a bench that reads an output every
@@ -2107,9 +2107,8 @@ behind each):
 
 Run time:
 
-* The analog runner is an oracle, not a production simulator: dense LU, no truncation-error
-  step control (the testbench's grid, refined at events and breakpoints), no noise
-  analysis that solves for output noise (`//! noise` checks the generators), and
+* The analog runner: step control is off without `//! tolerance`, and libraries loaded with `--device=` refuse it for models with
+  `idt`, `laplace_*` or `absdelay`; an improper `laplace_*` spikes when its input jumps.
   `//! limit`, `//! seed` (VerA's device contract) and `qsite` end with status 77.
 * Digital kernels do not cover designs under VPI, force or dumps, and x that stays in the state; those
   run on the event queue.

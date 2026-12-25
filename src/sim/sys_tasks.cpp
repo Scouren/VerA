@@ -187,8 +187,13 @@ const ScanItem* scanned(const vams_ctx* ctx, uint32_t index) { return index < ct
 }  // namespace
 
 void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
-  r.text = ctx.text;
-  r.debugText = ctx.debugText;
+  // (most evaluations print nothing)
+  auto take = [](std::string& to, const std::string& from) {
+    if (!from.empty()) to = from;
+    else to.clear();
+  };
+  take(r.text, ctx.text);
+  take(r.debugText, ctx.debugText);
   r.messages.insert(r.messages.end(), ctx.messages.begin(), ctx.messages.end());
   r.finish = ctx.finish;
   r.initialFinish = ctx.initialStop;
@@ -197,7 +202,7 @@ void vams::takeOutcome(const vams_ctx& ctx, DeviceResult& r) {
   r.stop = ctx.stop;
   r.fatal = ctx.fatal;
   r.fatalCode = ctx.fatalCode;
-  r.fatalText = ctx.fatalText;
+  take(r.fatalText, ctx.fatalText);
   r.discontinuity = ctx.discontinuity;
   r.vetoed = ctx.veto;
   r.errors = ctx.errors;
@@ -300,7 +305,9 @@ void vams_ctx_set_names(vams_ctx* ctx, vams_str hier_name, vams_str library_cell
   ctx->libraryCell = view(library_cell);
 }
 void vams_ctx_set_report_at(vams_ctx* ctx, vams_str at) { ctx->reportAt = view(at); }
-void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) { ctx->analysisName = view(name); }
+void vams_ctx_set_analysis_name(vams_ctx* ctx, vams_str name) {
+  if (name.len || !ctx->analysisName.empty()) ctx->analysisName = view(name);   // (called at every evaluation, mostly without a name)
+}
 int vams_ctx_get_simparam(const vams_ctx* ctx, const char* name, double* value) {
   for (const auto& [key, v] : ctx->simparams)
     if (key == name) return *value = v, 1;

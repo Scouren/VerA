@@ -1164,7 +1164,7 @@ class Analyzer {
   HExprId unsignedReal(HExprId e, uint32_t context) {
     NodeId n = m_.nodeOf(e);
     uint32_t shape = shapeOf(e), w = m_.op(e) == HOp::IntImm || m_.op(e) == HOp::Const || m_.op(e) == HOp::VarRef ? shape & 0xffff : context;
-    HExprId r = toReal(e);
+    HExprId r = fold(add(HOp::IntToReal, Type::Real, e.v, 0, n));
     if (w == 1 && !(shape & kSignedShape)) return r;   // a comparison result: 0 or 1
     HExprId negative = add(HOp::CmpLt, Type::Integer, e.v, intImm(0, n).v, n);
     return fold(select(negative, add(HOp::Add, Type::Real, r.v, realImm(std::ldexp(1.0, static_cast<int>(std::min<uint32_t>(w, 32))), n).v, n), r, Type::Real, n));

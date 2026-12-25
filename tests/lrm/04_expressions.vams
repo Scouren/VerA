@@ -449,3 +449,8 @@ module m(); electrical x; integer a,b,c; analog begin V(x)<+0; if ({a,b,c}+1 > 0
 //! solve
 //! time 0,1,2
 module m(); electrical x; integer a,i,n; analog function integer rev; input v; integer v,k; begin rev=0; for(k=0;k<8;k=k+1) rev[7-k]=(v>>k)&1; end endfunction analog begin V(x)<+0; @(initial_step) begin a=0; n=0; end i=2; a[i+1]=1; @(timer(1)) n[4]=1; `C("a",a,8,0) `C("rev",rev(8'h13),200,0) if($abstime>1.5) `C("n",n,16,0) end endmodule
+
+//= unsigned_context ok -x verilog-a
+// 1364 5.4.1, 5.5.2: the operands take the width and the signedness of the whole expression; 4.2.1: into a real, the expression's own
+//! solve
+module m(); electrical x; integer i,j,q; real r; analog begin V(x)<+0; i=-1; j=-7; q=(j/i)+32'd0; `C("div",q,0,0) q=(j/2)+32'd0; `C("half",q,2147483644.0,0) q=32'd0+-(j%4); `C("mod",q,-1,0) `C("cmp",(j/2)<32'd9,0,0) `C("eq",~4'b0101==-6,1,0) r=~4'b0101; `C("own",r,10,0) r=1.0*64'haf970edea81bbb51; `C("once",r-12652598027586616145.0,0,0) end endmodule

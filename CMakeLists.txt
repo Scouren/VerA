@@ -88,7 +88,7 @@ add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 # the analog operators and system tasks (runtime/vams_sim.h, include/vams/sim/). Both the
 # compiler (its interpreter) and an emitted executable link it, so it may use the C and
 # C++ standard libraries, its own headers and the two header-only, standard-library-only
-# base headers vams/base/logic.h (four-state vectors) and vams/base/config.h. That rule is checked here.
+# base headers vams/base/logic.h (four-state vectors, src/base/logic.cpp) and vams/base/config.h. That rule is checked here.
 # The math functions (src/gm, runtime/vams_gm.h): one object, a member of every run-time
 # library that calls them. No contraction and no errno: its bits are the same on every CPU,
 # and the same as those of the LLVM IR the back end makes of the same template.
@@ -112,7 +112,8 @@ endforeach()
 # The thread pool (runtime/vams_pool.h), in both archives like vamsgm: vamsdev has the batches, vamsdig links vamssim.
 add_library(vamspool OBJECT runtime/vams_pool.c)
 set_target_properties(vamspool PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-add_library(vamssim STATIC ${VAMSSIM_SOURCES} $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
+# The four-state operators are here too (files are read into four-state values): vamsdig finds them in vamssim.
+add_library(vamssim STATIC ${VAMSSIM_SOURCES} ${CMAKE_SOURCE_DIR}/src/base/logic.cpp $<TARGET_OBJECTS:vamsgm> $<TARGET_OBJECTS:vamspool>)
 vams_pch(vamssim)
 target_include_directories(vamssim PUBLIC include runtime)
 set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
@@ -132,10 +133,10 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 # programs (runtime/vams_dig_*.cpp read the image the compiler writes into it): threads,
 # nets, primitives, system tasks, dumps, SDF (src/dig/*.cpp, include/vams/dig/kernel.h),
 # over the elaborated design and its expression evaluator (src/elab/{design,eval,systf}.cpp)
-# and the four-state operators (src/base/logic.cpp). No front-end header: checked here.
+# and the four-state operators (src/base/logic.cpp, in vamssim). No front-end header: checked here.
 file(GLOB VAMSDIG_KERNEL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/dig/*.cpp)
 set(VAMSDIG_SOURCES ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/src/elab/design.cpp ${CMAKE_SOURCE_DIR}/src/elab/eval.cpp
-    ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/base/logic.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
+    ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
     ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
 foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp
         ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)

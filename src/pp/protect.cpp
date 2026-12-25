@@ -275,11 +275,10 @@ struct Json {
   enum Kind : uint8_t { Null, Bool, Number, String, Array, Object } kind = Null;
   std::string str;
   std::vector<Json> items;
-  std::vector<std::pair<std::string, Json>> members;
+  std::vector<std::string> names;   // of an object's members; their values are in `items`
   const Json* get(std::string_view k) const {
-    for (const auto& [name, v] : members)
-      if (name == k) return &v;
-    return nullptr;
+    const auto at = std::ranges::find(names, k);
+    return at == names.end() ? nullptr : &items[static_cast<size_t>(at - names.begin())];
   }
 };
 class JsonReader {
@@ -350,7 +349,7 @@ class JsonReader {
         ++p_;
         Json item;
         if (!value(item, depth + 1)) return false;
-        v.members.emplace_back(std::move(name), std::move(item));
+        v.names.push_back(std::move(name)), v.items.push_back(std::move(item));
         ws();
         if (p_ < t_.size() && t_[p_] == ',') {
           ++p_;

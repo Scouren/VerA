@@ -1071,12 +1071,12 @@ Four outputs come out of the back end, and one transcript out of the reference:
 | Transcript | `--run` | AMIR interpreted under vamssim's runner; a Verilog design on the digital simulator | hand-checked goldens in `tests/run/`; the VAMS Conformance Suite | another simulator |
 | Executable | `--emit=exe` | analog: CFG point form + `libvamstb.a` (the runner); Verilog: compiled bodies + the kernel image + `libvamsdig.a`; mixed: both | `vamsc --run`, byte for byte (`--exe-vs-run`, `run.py --compare-via`) | a simulator |
 | Contract library | `--emit=shared`, `--emit=lib` | node form + `vams_model` descriptors + `libvamsdev.a` | the interpreter (`check: backend`), a C host (`vamsc-contract-host`), `--run` through `./model --device=lib:` | any program outside this tree |
-| OSDI 0.4 library | `--emit=osdi` | node form + `runtime/vams_osdi.c` over the contract | a C host (`vamsc-osdi-host`, `check: osdi`), `--run` through `./model --device=osdi:` | ngspice or any other simulator; a real `osdi_0_4.h` |
+| OSDI 0.4 library | `--emit=osdi` | node form + `runtime/vams_osdi.c` over the contract | a C host (`vamsc-osdi-host`, `check: osdi`), `--run` through `./model --device=osdi:`, ngspice 47 | other simulators |
 | RTLIL text | `--emit=rtlil` | the elaborated design (`src/elab`), no LLVM | `--run` (co-simulation, `tools/rtlil_check.py`) and Yosys 0.72 (synthesis, equivalence) | Yosys |
 
-**No simulator or synthesis tool has run any of them.** ngspice, Yosys, Verilator, Icarus
-Verilog and OpenVAF are not installed where vamsc is developed (none is on `PATH`). What
-stands in for each is named below, and it is this project's own reading of each interface.
+Outside checks so far: ngspice 47 runs the OSDI libraries of about 45 published models beside openvaf-r's
+(`tools/real_models.py`), Yosys 0.72 reads and proves the RTLIL, Verilator 5.054 prints the same checksums as compiled
+Verilog. The other rows are held to `--run` and to C hosts of this project, which are its own reading of each interface.
 
 ### The transcript of `--run`
 
@@ -2066,7 +2066,7 @@ Stated first, because everything else is read in their light:
   analysis names, domain errors, small-signal sources, digital nets): 47 suite fixtures
   differ through `--device=osdi` for these reasons, and the libraries' `ac_stim` is a
   small-signal source where `--run` evaluates a value.
-* **A compiled program cannot load a VPI application.**
+* **A program with a VPI application** runs without the digital kernels, and its analog half is interpreted.
 
 Language (each is refused with a diagnostic):
 
@@ -2088,7 +2088,7 @@ Run time:
 * The analog runner: step control is off without `//! tolerance`, and libraries loaded with `--device=` refuse it for models with
   `idt`, `laplace_*` or `absdelay`; an improper `laplace_*` spikes when its input jumps.
   `//! limit`, `//! seed` (VerA's device contract) and `qsite` end with status 77.
-* Digital kernels do not cover designs under VPI, force or dumps, and x that stays in the state; those
+* Digital kernels do not cover designs under VPI, forces while they hold, `assign #d` and x that stays in the state; those
   run on the event queue.
 * Analog batch kernels evaluate models with operator histories, `$table_model`, strings,
   files or random numbers one instance after the other.
@@ -2105,11 +2105,10 @@ Compiler:
 
 Suggested order of work:
 
-1. Run what could not be run: a GPU; Clang and the sanitizers on the current tree.
-2. The open lists of the two audits (`docs/conformance/`).
-3. Speed: scalar kernels in vectors, large designs without equal instances against Verilator.
-4. VPI in compiled programs (an image of the object model; `docs/notes/backend-lib.md` M3).
-5. Hierarchies as templates; an on-disk query cache; a language server.
+1. Run what could not be run: a GPU, a machine with more than two cores.
+2. Digital kernels beside VPI applications, and `assign #d` in them.
+3. Speed of the few designs and models that still lose (`docs/notes/digital2.md`, `docs/notes/one-kernel.md`).
+4. An on-disk query cache; a language server; `$save` and `$restart`.
 
 ## Further reading
 

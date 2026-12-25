@@ -480,8 +480,7 @@ void runPipeline(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
   size_t n = c.hir.modules.size();
   if (c.language == Language::Verilog) {   // no analog IR: `--run`, programs and libraries come from the digital simulator's elaboration
     if (!wants(Stage::Emit)) return;
-    if (o.emit == EmitKind::Osdi) c.diags.report(DiagId::Unimplemented).arg("an OSDI device from a Verilog design");
-    else if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
+    if (o.emit != EmitKind::None || !o.codegen.gpu.empty()) c.diags.report(DiagId::EmitNothing);
     return;
   }
   c.amir.modules.resize(n);
@@ -838,6 +837,10 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
   if ((options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib) && !options.run &&
       languageFor(options, options.inputs[0]) == Language::Verilog)
     return buildDigitalLibrary(options, out, err, stderrIsTerminal);
+  if (options.emit == EmitKind::Osdi && !options.run && languageFor(options, options.inputs[0]) == Language::Verilog) {
+    err += "error[VA0902]: an OSDI device from a Verilog design is not implemented yet: OSDI has no digital half\n";
+    return 1;
+  }
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
   // VPI hook: an analog run's applications are loaded before semantic analysis, so the
   // analog system tasks and functions they register are known (Verilog-AMS 12.32).

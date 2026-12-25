@@ -1577,7 +1577,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
                          IrDump dump, bool wantObject) {
   initLlvm();
   Unit x(o, t);
-  if (!models.empty()) x.tag = std::string(strings.str(models[0].name()));
+  if (!models.empty()) x.tag = std::string(strings.str(models[0].name())) + o.symbolSuffix;
   std::vector<OsdiModel> osdiModels;
   for (const ModelInput& given : models) {
     ModelInput in = given;

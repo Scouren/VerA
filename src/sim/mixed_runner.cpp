@@ -35,7 +35,6 @@ struct Mixed : RunnerCore {
   double tick = 1.0;
 
   // ---- the analysis in flight ----
-  std::vector<double> times;
   AnalysisKind analysis = AnalysisKind::Tran;
   double finalTime = 0.0;
   std::optional<double> acc, prev;   // the tentative solution's time, the last final one's
@@ -52,7 +51,6 @@ struct Mixed : RunnerCore {
   double target = 0.0;               // the declared time being worked towards
   std::vector<double> lastOutput;    // per output: the value last written into the digital half
   std::vector<double> delivered;     // per event: the analog counter value whose events reached the digital half
-  std::vector<Held> biases, waves;
 
   void publishSimParams() {
     std::vector<SimParam> table = publishedSimParams(tick, tick, module);
@@ -67,32 +65,6 @@ struct Mixed : RunnerCore {
   bool solution(PointInfo& pi, DeviceResult& r) {
     iterations = 0;
     return newton(pi, r);
-  }
-
-  // The `wave` values at time t: piecewise linear between the declared points (a short
-  // list holds its last value). At a declared time the value is that of the segment that
-  // ends there, exactly.
-  size_t segment = 1;   // the first declared time from the second on that is not before the last t (times.size(): none)
-  void findSegment(double t) {
-    const size_t n = times.size();
-    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
-      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
-    while (segment < n && times[segment] < t) ++segment;
-  }
-  void applyWaves(double t) {
-    findSegment(t);
-    for (const Held& h : waves) {
-      const std::vector<double>& v = h.binding->values;
-      const size_t n = std::min(v.size(), times.size()), k = segment - 1;
-      double value = v.back();
-      if (n > 0 && t <= times[0]) {
-        value = v[0];
-      } else if (segment < n) {
-        const double span = times[segment] - times[k];
-        value = span > 0 ? v[k] + (v[segment] - v[k]) * (t - times[k]) / span : v[segment];
-      }
-      x[h.index] = h.sign * value;
-    }
   }
 
   // ---- the coupling ---------------------------------------------------------------------------
@@ -112,6 +84,11 @@ struct Mixed : RunnerCore {
     }
     for (size_t k = 0; k < links.flags.size(); ++k)
       if (links.flags[k].cell < mem.size()) mem[links.flags[k].cell] = fired[k] ? 1.0 : 0.0;
+  }
+  void clearFlags() {
+    std::span<double> mem = cells.accepted();
+    for (const MixedLinks::Link& f : links.flags)
+      if (f.cell < mem.size()) mem[f.cell] = 0.0;
   }
   // After digital activity: did a value or an event the analog block reads change?
   bool digitalChanged() {
@@ -270,12 +247,17 @@ struct Mixed : RunnerCore {
     }
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(t);
-    for (size_t k = 0; k < fired.size(); ++k) {
-      fired[k] = newPoint ? pending[k] : (fired[k] | pending[k]);
-      pending[k] = 0;
+    if (early) {
+      std::ranges::fill(fired, uint8_t(0));
+      clearFlags();
+    } else {
+      for (size_t k = 0; k < fired.size(); ++k) {
+        fired[k] = newPoint ? pending[k] : (fired[k] | pending[k]);
+        pending[k] = 0;
+      }
+      newPoint = false;
+      setInputs();
     }
-    newPoint = false;
-    setInputs();
     DeviceResult& r = trial;
     if (!solution(pi, r)) return false;
     // An observer may reject the solution (Verilog-AMS 12.31.3 acbConvergenceTest, 12.36):
@@ -298,7 +280,7 @@ struct Mixed : RunnerCore {
   bool finish() {
     if (!acc) return true;
     // LRM 5.10.2: final_step happens at the end $finish makes, in either half, too.
-    if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0))) {
+    if (!accInfo.finalStep && !result.initialFinish && (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
       finalTime = *acc;
       if (!solve(*acc)) return false;
     }
@@ -341,10 +323,37 @@ struct Mixed : RunnerCore {
   }
   std::vector<double> lastProbe;
 
+  // The step to t, or to the event the device locates inside it.
   bool accept(double t) {
-    if (acc && *acc != t && !finish()) return false;
+    if (*acc != t && !finish()) return false;
     if (stopRun) return true;
-    return solve(t);
+    const double base = prev ? *prev : t;
+    if (!attempt(t)) return false;
+    for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
+      double at = result.retryAt;
+      if (!std::isfinite(at)) break;
+      if (!(at > base && at < *acc)) {
+        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) + ", " + sci(*acc) + ")\n";
+        status = kRunFailed;
+        return false;
+      }
+      if (!attempt(at)) return false;
+    }
+    publishProbes(*acc);
+    return true;
+  }
+  // Nothing digital reads the analog half: it goes on alone up to `t`, where the digital half may
+  // be already (`early`: with the values it had before, which the cells still hold). The
+  // solution at t itself is the caller's.
+  bool early = false;
+  bool walk(double t, bool digitalAhead) {
+    early = digitalAhead;
+    bool ok = true;
+    while (ok && !stopRun)
+      if (double end = stepEnd(*acc, t, result.breakpoint, result.boundStep); end < t) ok = accept(end);
+      else break;
+    early = false;
+    return ok;
   }
   // LRM 8.4.5: a digital value the analog block reads changes at t. What the analog half does up to
   // t it does with the old value (its cells still hold it): a solution just before t is the left limit.
@@ -363,9 +372,7 @@ struct Mixed : RunnerCore {
     if (!xAcc.empty()) x = xAcc;
     for (const Held& h : biases) x[h.index] = h.sign * h.binding->values[0];
     applyWaves(pi.time);
-    std::span<double> mem = cells.accepted();
-    for (const MixedLinks::Link& f : links.flags)
-      if (f.cell < mem.size()) mem[f.cell] = 0.0;
+    clearFlags();
     DeviceResult& r = trial;
     if (!solution(pi, r)) return false;
     if (device.acceptWaveforms()) restart = t - pi.time;
@@ -375,7 +382,7 @@ struct Mixed : RunnerCore {
   bool solveAgain() { return leftLimit(*acc) && solve(*acc); }
   // accept(t) where the digital half has already gone to t and changed values there.
   bool acceptChanged(double t) {
-    if (acc && *acc != t && !finish()) return false;
+    if (acc && *acc != t && (!walk(t, true) || !finish())) return false;
     return stopRun || (leftLimit(t) && solve(t));
   }
   // A2D events of the tentative solution: an analog counter above what the last final
@@ -445,21 +452,8 @@ struct Mixed : RunnerCore {
 
   // One analog step to t_end (before the next digital event).
   bool step(double tEnd) {
-    double base = *acc;
-    if (*acc != tEnd && !finish()) return false;
+    if (!accept(tEnd)) return false;
     if (stopRun) return true;
-    if (!attempt(tEnd)) return false;
-    for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
-      double at = result.retryAt;
-      if (!std::isfinite(at)) break;
-      if (!(at > base && at < *acc)) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) + ", " + sci(*acc) + ")\n";
-        status = kRunFailed;
-        return false;
-      }
-      if (!attempt(at)) return false;
-    }
-    publishProbes(*acc);
     deliverEvents();
     return runDigital(tickAtOrBefore(*acc));
   }
@@ -537,7 +531,6 @@ struct Mixed : RunnerCore {
           double tEnd = target;
           uint64_t k;
           if (dig->nextTime(k) && k <= horizon) tEnd = std::min(tEnd, std::max(timeOf(k, target), *acc));
-          if (std::isfinite(result.breakpoint) && result.breakpoint > *acc) tEnd = std::min(tEnd, result.breakpoint);
           if (tEnd <= *acc) {   // a digital event at the analog time: run it, then go on
             if (!runDigital(tickAtOrBefore(*acc))) return false;
             uint64_t k2;
@@ -545,7 +538,7 @@ struct Mixed : RunnerCore {
             tEnd = target;
             if (dig->nextTime(k2) && k2 <= horizon) tEnd = std::min(tEnd, timeOf(k2, target));
           }
-          if (!step(tEnd)) return false;
+          if (!step(stepEnd(*acc, tEnd, result.breakpoint, result.boundStep))) return false;
         }
         continue;
       }
@@ -555,8 +548,8 @@ struct Mixed : RunnerCore {
       while (!stopRun && dig->nextTime(k) && k <= horizon) {
         dig->runUntil(k);
         if (macroFailed) return false;
-        if (dig->finished()) stopRun = true;
-        if (digitalChanged()) {
+        const bool over = dig->finished();
+        if (digitalChanged() || over) {   // (LRM 5.10.2: the last point is at the time of $finish)
           double t = timeOf(k, target);
           if (t <= *acc) {
             if (!solveAgain()) return false;
@@ -564,9 +557,11 @@ struct Mixed : RunnerCore {
             return false;
           }
         }
+        if (over) stopRun = true;
       }
       if (stopRun) break;
-      if (*acc != target && !accept(target)) return false;
+      while (!stopRun && *acc != target)
+        if (!walk(target, false) || (!stopRun && !accept(target))) return false;
     }
     if (acc && !finish()) return false;
     if (acc) {   // a small-signal analysis around the operating point, with the digital values it has

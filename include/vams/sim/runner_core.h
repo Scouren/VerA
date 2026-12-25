@@ -100,6 +100,48 @@ struct RunnerCore {
     return kRunOk;
   }
 
+  // The held unknowns at time t: `bias` one value, `wave` piecewise linear between the declared
+  // points (a short list holds its last value). At a declared time the value is that of the
+  // segment that ends there, exactly.
+  std::vector<Held> biases, waves;
+  std::vector<double> times;   // the declared points
+  size_t segment = 1;          // the first of them, from the second on, that is not before the last t (times.size(): none)
+  void findSegment(double t) {
+    const size_t n = times.size();
+    if (segment > 1 && t <= times[segment - 1])   // back: a rejected step, a new analysis
+      segment = static_cast<size_t>(std::lower_bound(times.begin() + 1, times.begin() + static_cast<std::ptrdiff_t>(segment), t) - times.begin());
+    while (segment < n && times[segment] < t) ++segment;
+  }
+  void applyWaves(double t) {
+    findSegment(t);
+    for (const Held& h : waves) {
+      const std::vector<double>& v = h.binding->values;
+      const size_t n = std::min(v.size(), times.size()), k = segment - 1;
+      double value = v.back();
+      if (n > 0 && t <= times[0]) {
+        value = v[0];
+      } else if (segment < n && t == times[segment]) {
+        value = v[segment];
+      } else if (segment < n) {
+        const double span = times[segment] - times[k];
+        value = v[k] + (v[segment] - v[k]) * (t - times[k]) / span;
+      }
+      x[h.index] = h.sign * value;
+    }
+  }
+  // Where the step from the accepted point (at `from`) towards `to` ends: at the breakpoint the
+  // point asked for (a timer's time, a corner of `transition`: LRM 5.10.3.3, 4.5.8), and no longer than
+  // its $bound_step, or than the shortest step there is where that is longer (LRM 9.17.2).
+  double stepEnd(double from, double to, double breakpoint, double bound) const {
+    const double tol = 1e-12 * std::fabs(to);
+    if (breakpoint > from + tol && breakpoint < to - tol) to = breakpoint;
+    if (bound < to - from) {
+      const double h = std::max(bound, 1e-9 * (times.back() - times.front()));
+      if (h < (to - from) * (1 - 1e-9)) to = from + h;
+    }
+    return to;
+  }
+
   // Parameter values: defaults, then `//! param`, then the current psweep values, then --param.
   bool card(const std::vector<std::pair<std::string, double>>& psweep) {
     std::vector<ParamSetting> settings;

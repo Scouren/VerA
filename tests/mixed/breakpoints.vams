@@ -1,0 +1,42 @@
+//@ args: --run
+// The analog half stops at the events of its timers and at the corners of its transitions (LRM 5.10.3.3, 4.5.8), and at
+// its $bound_step (9.17.2), also where nothing digital reads it. The last point is at the time of the digital $finish
+// (5.10.2), once, and the points before it have the digital values of their own time.
+//! solve
+//! print none
+//! time 0, 1u, 2u, 3u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+`define C(n, g, w, t) $strobe("%s ok=%0d got=%.9g want=%.9g", n, abs((g) - (w)) <= (t), g, w);
+module breakpoints();
+  electrical a;
+  ground g;
+  electrical g;
+  reg s;
+  integer on, finals;
+  real area, was, before, longest;
+  initial begin
+    s = 0;
+    #1000 s = 1;
+    #1600 s = 0;
+    $finish;
+  end
+  analog begin
+    @(timer(0.3u)) on = 1;
+    @(timer(0.35u)) on = 0;
+    if ($abstime > 1.5u) $bound_step(0.1u);
+    V(a, g) <+ transition(on, 0, 10n);
+    area = area + 0.5 * (V(a) + was) * ($abstime - before);
+    if (before > 1.5u) longest = max(longest, $abstime - before);
+    was = V(a);
+    before = $abstime;
+    if ($abstime > 1.1u && $abstime < 2.55u && !s) $strobe("s is 0 at %g", $abstime);
+    @(final_step) begin
+      finals = finals + 1;
+      `C("area of the pulse", 1e9 * area, 50.0, 1e-6)
+      `C("longest step", 1e9 * longest, 100.0, 1e-6)
+      `C("end", 1e9 * $abstime, 2600.0, 1e-6)
+      $strobe("s=%0d finals=%0d", s, finals);
+    end
+  end
+endmodule

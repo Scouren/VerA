@@ -1,0 +1,41 @@
+//@ args: --run
+// The simulator places a point at every event of a timer (LRM 5.10.3.3) and at the corners of a transition (4.5.8), and
+// no step is longer than the smallest $bound_step in force (9.17.2; under the shortest step there is: that step).
+// The grid of 1 us alone would see neither the pulse of 50 ns nor the short steps.
+//! solve
+//! print none
+//! time 0, 1u, 2u, 3u
+//! wave V(ramp) = 0, 1, 2, 3
+`include "disciplines.vams"
+`define C(n, g, w, t) $strobe("%s ok=%0d got=%.9g want=%.9g", n, abs((g) - (w)) <= (t), g, w);
+module breakpoints(ramp);
+  inout ramp;
+  electrical ramp;
+  electrical a;
+  ground g;
+  electrical g;
+  integer on;
+  real x, area, before, was, longest, first;
+  analog begin
+    @(timer(0.3u)) on = 1;
+    @(timer(0.35u)) on = 0;
+    if ($abstime == 0.0) $bound_step(0.0);
+    if ($abstime > 1.9u && $abstime < 2.5u) $bound_step(0.1u);
+    V(a, g) <+ transition(on, 0, 10n);
+    @(cross(V(a) - 0.5, +1)) x = $abstime;
+    area = area + 0.5 * (V(a) + was) * ($abstime - before);
+    if ($abstime > 2.05u && $abstime < 2.55u) longest = max(longest, $abstime - before);
+    if (before == 0.0) first = $abstime;
+    was = V(a);
+    before = $abstime;
+    // the held unknown is on the line between the declared points
+    if (abs(V(ramp) - 1e6 * $abstime) > 1e-9) $strobe("ramp %g at %g", V(ramp), $abstime);
+    if ($abstime == 3.0u) begin   // (the last point: OSDI has no final_step)
+      `C("area of the pulse", 1e9 * area, 50.0, 1e-6)
+      `C("crossing", 1e9 * x, 310.0, 1e-6)
+      `C("longest step in 0.1u", 1e9 * longest, 100.0, 1e-6)
+      `C("first step after a bound of 0", first < 1e-3 * 0.3u || first == 0.3u, 1, 0)   // (a library's host is told nothing)
+      `C("end", 1e9 * $abstime, 3000.0, 1e-6)
+    end
+  end
+endmodule

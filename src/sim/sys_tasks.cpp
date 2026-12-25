@@ -356,7 +356,7 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.outside_domain = ctx->outsideDomain;
   o.no_run = ctx->initialStop;
   o.errors = ctx->errors;
-  o.bound_step = ctx->boundStep;
+  o.bound_step = ctx->boundStep > 0.0 ? ctx->boundStep : INFINITY;   // to a simulator with its own steps, 0 is no advice
   return o;
 }
 vams_str vams_ctx_text(const vams_ctx* ctx) { return vams::str(ctx->text); }
@@ -571,8 +571,8 @@ void vams_sys_file(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t 
   std::erase_if(ctx->files.open, [&](const auto& o) { return o.first == fd; });
 }
 
-// $discontinuity, $bound_step (LRM 9.17.1, 9.17.2): advice to a solver that chooses its
-// own step. It is recorded for the caller; the reference runner has a fixed grid.
+// $discontinuity, $bound_step (LRM 9.17.1, 9.17.2): advice to the solver, recorded for the caller. A bound of 0 is the
+// solver's shortest step.
 void vams_sys_solver(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if (what == VAMS_DISCONTINUITY) {
     ctx->discontinuity = true;
@@ -581,7 +581,7 @@ void vams_sys_solver(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_
     if (nargs > 0 && std::round(number(args, nargs, 0, 0.0)) < 0.0) ctx->veto = true;
   } else if (what == VAMS_BOUND_STEP) {
     double bound = number(args, nargs, 0, INFINITY);
-    if (bound > 0.0 && bound < ctx->boundStep) ctx->boundStep = bound;
+    if (bound >= 0.0 && bound < ctx->boundStep) ctx->boundStep = bound;
   }
 }
 

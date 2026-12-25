@@ -98,7 +98,12 @@ pub const Constants = struct {
     fn writeUniform(c: *const Constants, writer: *Writer, row: Row) Error!void {
         const operands = row.operands();
         switch (row.op) {
-            .card => return writer.print("{f}", .{@as(graph_file.Leaf, @fromBackingInt(row.a))}),
+            .card => {
+                const leaf: graph_file.Leaf = @fromBackingInt(row.a);
+                const k = leaf.parameterOf() orelse return writer.print("{f}", .{leaf});
+                const parameter = c.graph.parameters.items[k];
+                return writer.print("{s}model.{s}{s}", .{ if (parameter.is_integer) "@as(f64, @floatFromInt(" else "", parameter.name, if (parameter.is_integer) "))" else "" });
+            },
             .neg => try writer.writeAll("-"),
             .reciprocal => try writer.writeAll("1.0 / "),
             .invert => try writer.writeAll("!"),

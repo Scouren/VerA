@@ -5229,6 +5229,75 @@ test "--kernel: a switch on the solution becomes a select, and the reference's r
     try std.testing.expect(std.mem.find(u8, out.text, "if (") == null);
 }
 
+test "--kernel: what the cards decide is gone, a node at ground, a shorted one and a stop on the card among it" {
+    // Oracle: the source by hand on a card of heat = 0 and k = 2: `t` is
+    // ground, nothing stops the run, and the one current, k tanh(V(d, s)),
+    // leaves `d`. With r = 0 `di` is `d`; with r = 1 it is a node of its own.
+    const source =
+        \\`include "disciplines.vams"
+        \\module fin(d, s, t);
+        \\  inout d, s, t;
+        \\  electrical d, s, t, di;
+        \\  parameter real heat = 0.0;
+        \\  parameter real r = 0.0;
+        \\  parameter real k = 2.0;
+        \\  analog begin
+        \\    if (k < 0.0) $error("k");
+        \\    if (r > 0.0) I(d, di) <+ V(d, di) / r; else V(d, di) <+ 0.0;
+        \\    if (heat > 0.0) I(t) <+ V(t) - heat * V(di, s); else V(t) <+ 0.0;
+        \\    I(di, s) <+ k * tanh(V(di, s)) * (1.0 + V(t));
+        \\  end
+        \\endmodule
+    ;
+    // What `setup` keeps of a card, in its order: heat, r and k, then per
+    // switch whether its flow is retained, 0, and whether its 0 V is; no stop.
+    const Case = struct { r: u1, di: u8, unknowns: []const u8, currents: []const u8 };
+    for ([_]Case{
+        .{ .r = 0, .di = 0, .unknowns = "pub const unknowns = [_]u8{ 0, 1, };", .currents = "pub const currents = [_]u8{ 0, };" },
+        .{ .r = 1, .di = 3, .unknowns = "pub const unknowns = [_]u8{ 0, 1, 3, };", .currents = "pub const currents = [_]u8{ 0, 2, };" },
+    }) |case| {
+        var h: Harness = undefined;
+        try Harness.run(std.testing.allocator, source, &h);
+        defer h.deinit();
+        const shape = try std.fmt.allocPrint(h.arena_state.allocator(),
+            \\flags
+            \\reference 1
+            \\root 0 0
+            \\root 1 1
+            \\root 2 2
+            \\root 3 {d}
+            \\root 4 0
+            \\root 5 2
+            \\ground 2
+            \\ground 5
+            \\card
+            \\gmin 0
+            \\temperature 300
+            \\r 0 0
+            \\r 1 {d}
+            \\r 2 2
+            \\r 3 {d}
+            \\r 4 0
+            \\r 5 {d}
+            \\r 6 0
+            \\r 7 0
+            \\r 8 1
+            \\r 9 0
+            \\b 0 {d}
+            \\b 1 0
+            \\
+        , .{ case.di, case.r, case.r, ~case.r, case.r });
+        const out = try h.genWith(.{ .kernel = shape });
+        try expectAstGen(out.text);
+        for ([_][]const u8{ case.unknowns, case.currents, "pub const reference: u8 = 1;", " 255," }) |expected| {
+            std.testing.expect(std.mem.find(u8, out.text, expected) != null) catch |failure| {
+                std.debug.print("missing `{s}` in\n{s}\n", .{ expected, out.text });
+                return failure;
+            };
+        }
+    }
+}
+
 test "--kernel: what has no straight line is refused by name, never approximated" {
     // Oracle: E0541's own list: a potential source, a function with no
     // table-free form, a loop the solution steers, an operator with state,
@@ -5236,7 +5305,7 @@ test "--kernel: what has no straight line is refused by name, never approximated
     const Case = struct { body: []const u8, unknowns: u32 = 2 };
     for ([_]Case{
         .{ .body = "V(p, n) <+ 1.0;" },
-        .{ .body = "I(p, n) <+ tanh(V(p, n));" },
+        .{ .body = "I(p, n) <+ atan(V(p, n));" },
         .{ .body = "begin i = 0; while (i * 1.0 < V(p, n)) i = i + 1; I(p, n) <+ i; end" },
         .{ .body = "I(p, n) <+ transition(V(p, n) > 0.5 ? 1.0 : 0.0, 0, 1n);" },
         .{ .body = "I(p, n) <+ V(p, n);", .unknowns = 3 },

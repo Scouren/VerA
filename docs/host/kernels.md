@@ -27,7 +27,7 @@ serves; without, it serves every card with these flags.
 | Declaration | What it is |
 |---|---|
 | `unknowns` | the device unknown each kernel unknown is, ports first |
-| `roots` | per device unknown, the one the shape's cards merge it into |
+| `roots` | per device unknown, the one the shape's cards merge it into; 255 for one they hold at ground (`collapse_ground`), a terminal without self-heating among them: the kernel does not have it |
 | `reference`, `floating` | the unknown whose row and column are not computed: minus the sum of the others' over `floating`, one bit per unknown |
 | `currents`, `charges` | the unknowns whose current and charge are computed |
 | `conductances`, `capacitances` | the partials computed, row and column |
@@ -58,5 +58,8 @@ Noise, the cold start and operating-point variables stay with the device.
 - `setup` returns false for a card any folded value or decision does not
   hold for. Such a card goes to another kernel, or to the device.
 - A voltage that is not finite makes every current NaN.
+- A `$fatal` or `$error` that the card alone decides is not in the bodies: a
+  host asks the device once, when it finishes the card. One that a voltage
+  decides is a refusal.
 - A device or a shape with no straight line is refused with E0541, which
   names the construct. Nothing is approximated.

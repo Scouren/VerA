@@ -20,6 +20,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Mir = @import("ir").Mir;
+const Analysis = @import("prove").Analysis;
 const Gen = @import("../Gen.zig");
 const call = @import("../codegen/call.zig");
 const graph_file = @import("graph.zig");
@@ -37,6 +38,10 @@ pub const Card = struct {
     flags: []const f64,
     gmin: f64,
     temperature: f64,
+    /// Every parameter by its field of `Model`, as the card gives it.
+    parameters: []const Parameter = &.{},
+
+    pub const Parameter = struct { name: []const u8, value: f64 };
 };
 
 /// The kernel's unknowns: the device's, merged as the shape's cards
@@ -45,6 +50,8 @@ pub const Card = struct {
 /// only as a difference from the one at `reference`.
 pub const Net = struct {
     position: []const u32,
+    /// Per device unknown, whether the cards hold it at ground: it has no position and reads 0.
+    grounded: []const bool,
     reference: u32,
     floating: u64,
 
@@ -158,10 +165,11 @@ pub const Trace = struct {
             .int_const => |x| return .{ .node = try graph.constant(@floatFromInt(x)) },
             .block_param => |unknown| {
                 const position = trace.net.position[unknown];
+                if (trace.net.grounded[unknown]) return .{ .node = try graph.constant(0) };
                 if (position == none_u32) return trace.refuse("a branch current");
                 return .{ .node = try graph.leaf(if (trace.net.floats(position)) .potential else .branch, position) };
             },
-            .param_ref => return trace.refuse("a parameter `setup` left on the card"),
+            .param_ref => |parameter| return .{ .node = try trace.given(parameter) },
             .str_const => return trace.refuse("a string"),
             .inst_result => |inst| inst,
         };
@@ -201,6 +209,26 @@ pub const Trace = struct {
         return trace.graph.card(leaf, values[0..trace.cards.len]);
     }
 
+    /// The leaf of parameter `index` of the device, which `eval` reads as the card gives it.
+    fn given(trace: *Trace, index: u32) Error!Node {
+        const g = trace.g;
+        const graph = trace.graph;
+        const name = g.names.p_names[index];
+        const kind = Analysis.tyOfParam(g.lowered.params.items[index].ty);
+        if (kind != .real and kind != .int) return trace.refuse("a parameter that is no number");
+        var values: [graph_file.cards_max]f64 = undefined;
+        for (values[0..trace.cards.len], trace.cards) |*into, card| {
+            into.* = for (card.parameters) |parameter| {
+                if (std.mem.eql(u8, parameter.name, name)) break parameter.value;
+            } else return trace.refuse(try std.fmt.allocPrint(graph.arena, "the shape file has no parameter `{s}`", .{name}));
+        }
+        const k = for (graph.parameters.items, 0..) |known, at| {
+            if (std.mem.eql(u8, known.name, name)) break at;
+        } else graph.parameters.items.len;
+        if (k == graph.parameters.items.len) try graph.parameters.append(graph.arena, .{ .name = name, .is_integer = kind == .int });
+        return graph.card(.parameter(@intCast(k)), values[0..trace.cards.len]);
+    }
+
     /// A number as whether it is nonzero.
     fn truthOf(trace: *Trace, traced: Node) Error!Node {
         const graph = trace.graph;
@@ -238,6 +266,7 @@ pub const Trace = struct {
             .exp => graph.function(.exp, a),
             .ln => graph.function(.log, a),
             .log10 => graph.mul(try graph.function(.log, a), try graph.constant(1.0 / @log(10.0))),
+            .tanh => graph.tanh(a),
             .fabs, .iabs => graph.pick(try graph.less(zero, a), a, try graph.neg(a)),
             .if_cast, .opt_barrier => a,
             .dstop => graph.freeze(a),
@@ -417,6 +446,7 @@ pub const Trace = struct {
     /// the device's lane would hold only `unknown`'s share.
     fn derivative(trace: *Trace, traced: Node, operand: Mir.Value, unknown: u32) Error!Node {
         const g = trace.g;
+        if (trace.net.grounded[unknown]) return trace.refuse("ddx of a node at ground");
         const merged = trace.net.position[unknown];
         const reads = g.deps[@as(usize, @backingInt(operand)) * g.mw ..][0..g.mw];
         for (trace.net.position, 0..) |position, other| {

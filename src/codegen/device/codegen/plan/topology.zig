@@ -12,6 +12,7 @@
 //! - `pub const CollapsePair = struct`
 //! - `pub const GroundPair = struct`
 //! - `pub fn plan(in: Input, branch_u: []const u32) Error!Topology`
+//! - `pub fn fixedValues(self: Input, env: bool) Error![]const bool`
 //! - `pub fn retention(self: Input, c: Lower.Contribution) Retention`
 //! - `pub fn switchFlowOf(self: Input, pi: usize) ?usize`
 //! - `pub fn flowIsMerged(self: Input, j: usize) bool`
@@ -291,7 +292,7 @@ fn freeFlows(self: Input, branch_u: []const u32) Error![]const FreeFlow {
 /// a diamond's phi, and any NESTED x-dependent steering surfaces as an inner
 /// phi in the incoming values, which is not fixed. A phi in a loop never is, so
 /// no value holds itself up.
-fn fixedValues(self: Input, env: bool) Error![]const bool {
+pub fn fixedValues(self: Input, env: bool) Error![]const bool {
     assert(self.an.vty.len == self.an.nv);
     const fixed = try self.arena.alloc(bool, self.an.nv);
     @memset(fixed, true);

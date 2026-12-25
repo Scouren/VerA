@@ -13,12 +13,12 @@
 //! Contents:
 //! - `pub const Node = enum(u32)`: `index`; `pub const Op = enum(u8)`: `isCondition`, `operandCount`;
 //!   `pub const Row = struct`: `operands`
-//! - `pub const Leaf = enum(u32)`: which value of a prepared card a leaf reads: `real`, `integer`, `flag`, `format`
+//! - `pub const Leaf = enum(u32)`: which value of a prepared card a leaf reads: `real`, `integer`, `flag`, `parameter`, `parameterOf`, `format`
 //! - `pub const Check = struct`: a card value or decision the kernel holds for.
 //! - `pub const cards_max: u32`, `pub const Error`
 //! - `pub const Graph = struct`: `init`, `len`, `row`, `isUniform`, `value`, `constantOf`, `isZero`
 //!   - leaves: `constant`, `truth`, `card`, `leaf`
-//!   - arithmetic: `neg`, `add`, `sub`, `mul`, `div`, `reciprocal`, `function`, `power`, `freeze`
+//!   - arithmetic: `neg`, `add`, `sub`, `mul`, `div`, `reciprocal`, `function`, `tanh`, `power`, `freeze`
 //!   - decisions: `less`, `lessEqual`, `equal`, `both`, `either`, `invert`, `pick`, `decided`, `check`
 
 const std = @import("std");
@@ -130,7 +130,8 @@ pub const Row = struct {
 };
 
 /// A value of a prepared card: `Model.su.r[k]`, `su.i[k]` or `su.b` bit `k`
-/// from `real`, `integer` and `flag`, or one of the card's own fields.
+/// from `real`, `integer` and `flag`, entry `k` of `Graph.parameters` from
+/// `parameter`, or one of the card's own fields.
 pub const Leaf = enum(u32) {
     gmin,
     temperature,
@@ -157,7 +158,19 @@ pub const Leaf = enum(u32) {
         return @fromBackingInt(first_real + 2 * span + k);
     }
 
-    /// The text reading this value of `model` as an `f64`.
+    /// The parameter at `k` of `Graph.parameters`.
+    pub fn parameter(k: u32) Leaf {
+        assert(k < span);
+        return @fromBackingInt(first_real + 3 * span + k);
+    }
+
+    /// Its position in `Graph.parameters`, null for a leaf that is none.
+    pub fn parameterOf(self: Leaf) ?u32 {
+        const position = @backingInt(self);
+        return if (position >= first_real + 3 * span) position - (first_real + 3 * span) else null;
+    }
+
+    /// The text reading this value of `model` as an `f64`. Asserts that it is no parameter, whose name the graph has.
     pub fn format(self: Leaf, writer: *std.Io.Writer) std.Io.Writer.Error!void {
         switch (self) {
             .gmin => return writer.writeAll("model.gmin__"),
@@ -170,7 +183,7 @@ pub const Leaf = enum(u32) {
             0 => writer.print("model.su.r[{d}]", .{index}),
             1 => writer.print("@as(f64, @floatFromInt(model.su.i[{d}]))", .{index}),
             2 => writer.print("@as(f64, @floatFromInt(@intFromBool(model.su.b.isSet({d}))))", .{index}),
-            else => unreachable, // else: `span` bounds every constructor
+            else => unreachable, // else: a parameter, or past what `span` allows
         };
     }
 };
@@ -191,6 +204,10 @@ pub const Graph = struct {
     values: std.ArrayList(f64) = .empty,
     seen: std.AutoHashMapUnmanaged(Row, Node) = .empty,
     checks: std.ArrayList(Check) = .empty,
+    /// The parameters read as the card gives them, by their field of `Model`.
+    parameters: std.ArrayList(Parameter) = .empty,
+
+    pub const Parameter = struct { name: []const u8, is_integer: bool };
 
     /// An empty graph for a shape of `card_count` cards. Asserts 1 to `cards_max` cards.
     pub fn init(arena: Allocator, card_count: u32, fold_units: bool) Graph {
@@ -353,6 +370,18 @@ pub const Graph = struct {
         const r = g.row(a);
         if (op == .exp and r.op == .log) return Node.at(r.a);
         return g.intern(.{ .op = op, .a = a.index() });
+    }
+
+    /// `tanh a` as `1 - 2 / (exp(2 a) + 1)`, whose error is one of 1, not of
+    /// a small `a`. Past 20 it is 1 to the last bit, and there `a` is held, so
+    /// that neither the exponential nor its square in the partial overflows.
+    pub fn tanh(g: *Graph, a: Node) Error!Node {
+        const most = try g.constant(20);
+        const least = try g.constant(-20);
+        const low = try g.pick(try g.less(a, most), a, most);
+        const held = try g.pick(try g.less(least, low), low, least);
+        const grown = try g.add(try g.function(.exp, try g.mul(try g.constant(2), held)), try g.constant(1));
+        return g.sub(try g.constant(1), try g.div(try g.constant(2), grown));
     }
 
     /// `a ** b` (§4.3.1). A uniform exponent that is a small integer or a

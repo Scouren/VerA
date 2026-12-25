@@ -19,7 +19,6 @@ const Lowered = @import("ir").Lowered;
 const codegen = @import("../codegen.zig");
 const Gen = codegen.Gen;
 const plan_topo = @import("../codegen/plan/topology.zig");
-const switch_row = @import("../codegen/switch_row.zig");
 const vera_version = @import("kernels").vera_version;
 const graph_file = @import("graph.zig");
 const guards = @import("guards.zig");
@@ -68,6 +67,8 @@ const Kernel = struct {
         var trace: Trace = try .init(g, k.graph, shape.cards, k.net, &k.refused);
         for (g.jobs.list) |job| switch (job.kind) {
             .resist, .react, .held, .limit_arg, .retained, .noise, .op_var => {},
+            // §9.7.3 whether the model stops the run: the card says so, and a host asks it once, before any kernel.
+            .status => if (!(try plan_topo.fixedValues(g.input(), false))[@backingInt(g.an.rv(g.lowered.status))]) return k.unsupported("a voltage may make it stop the run"),
             else => return k.unsupported("it keeps state the kernel does not advance"), // else: operators, events, tasks and tables
         };
         const currents = try k.sumCurrents(&trace);
@@ -141,6 +142,7 @@ const Kernel = struct {
         var unknowns: std.ArrayList(u32) = .empty;
         for (shape.roots, position, 0..) |root, *into, unknown| {
             into.* = none_u32;
+            if (shape.grounded[unknown]) continue;
             if (!isNet(lowered, root)) {
                 if (root == unknown) return k.unsupported("a branch current stays an unknown");
                 continue;
@@ -161,7 +163,7 @@ const Kernel = struct {
         for (lowered.contributions.items) |c| {
             const ends = [2]u32{ @backingInt(c.hi), @backingInt(c.lo) };
             var joined: [2]u32 = undefined;
-            for (&joined, ends) |*into, end| into.* = group[if (end == ground) unknowns.items.len else position[end]];
+            for (&joined, ends) |*into, end| into.* = group[if (end == ground or shape.grounded[end]) unknowns.items.len else position[end]];
             for (group) |*of| if (of.* == joined[0]) {
                 of.* = joined[1];
             };
@@ -173,7 +175,7 @@ const Kernel = struct {
         for (group[0..unknowns.items.len], 0..) |of, unknown| {
             if (of == group[reference]) floating |= @as(u64, 1) << @intCast(unknown);
         }
-        k.net = .{ .position = position, .reference = reference, .floating = floating };
+        k.net = .{ .position = position, .grounded = shape.grounded, .reference = reference, .floating = floating };
         assert(k.net.floats(reference));
     }
 
@@ -199,9 +201,11 @@ const Kernel = struct {
                 .off => continue,
                 .on => return k.unsupported("a potential source"),
             };
-            if (!switch_row.collapsible(g, i)) return k.unsupported("a switch branch the card does not decide");
             const shorted = try k.graph.decided(try trace.condition(flag)) orelse return k.unsupported("a switch branch the card does not decide");
-            if (shorted) continue;
+            if (shorted) {
+                if (k.rowOf(@backingInt(c.hi)) != k.rowOf(@backingInt(c.lo))) return k.unsupported("a potential source");
+                continue;
+            }
             const partner = plan_topo.switchFlowOf(g.input(), i) orelse continue;
             const flow = g.lowered.contributions.items[partner];
             const value = try trace.node(flow.resist_val);
@@ -216,11 +220,16 @@ const Kernel = struct {
 
     /// Adds `value` into the row of `c.hi` and takes it from `c.lo`'s (§1.3.1.2).
     fn stamp(k: *Kernel, sums: []Node, c: Lowered.Contribution, value: Node) Failure!void {
-        const hi = @backingInt(c.hi);
-        const lo = @backingInt(c.lo);
-        if (hi != ground and lo != ground and k.net.position[hi] == k.net.position[lo]) return; // merged ends
-        if (hi != ground) sums[k.net.position[hi]] = try k.graph.add(sums[k.net.position[hi]], value);
-        if (lo != ground) sums[k.net.position[lo]] = try k.graph.sub(sums[k.net.position[lo]], value);
+        const hi = k.rowOf(@backingInt(c.hi));
+        const lo = k.rowOf(@backingInt(c.lo));
+        if (hi == lo) return; // merged ends
+        if (hi != none_u32) sums[hi] = try k.graph.add(sums[hi], value);
+        if (lo != none_u32) sums[lo] = try k.graph.sub(sums[lo], value);
+    }
+
+    /// The kernel unknown net `end` of the device is, `none_u32` for ground.
+    fn rowOf(k: *const Kernel, end: u32) u32 {
+        return if (end == ground or k.net.grounded[end]) none_u32 else k.net.position[end];
     }
 
     /// §5.6.1.2 the charge of each kernel unknown but the reference: its
@@ -230,6 +239,7 @@ const Kernel = struct {
         const sums = try g.arena.alloc(Node, k.unknowns.len);
         @memset(sums, try k.graph.constant(0));
         for (g.qs.stamps) |given| {
+            if (k.net.grounded[given.row]) continue;
             const row = k.net.position[given.row];
             if (row == none_u32) return k.unsupported("a flux");
             assert(@abs(given.sign) == 1); // a site enters a row once
@@ -394,8 +404,10 @@ const Kernel = struct {
             \\pub const unknowns = [_]u8{{
         , .{ g.mir.name, vera_version });
         for (k.unknowns) |unknown| try w.print(" {d},", .{unknown});
-        try w.writeAll(" };\n/// Per device unknown, the one the shape's cards merge it into.\npub const roots = [_]u8{");
-        for (shape.roots) |root| try w.print(" {d},", .{root});
+        try w.writeAll(" };\n/// Per device unknown, the one the shape's cards merge it into.\n");
+        if (std.mem.findScalar(bool, shape.grounded, true) != null) try w.writeAll("/// 255 for one they hold at ground, which is no unknown here.\n");
+        try w.writeAll("pub const roots = [_]u8{");
+        for (shape.roots, shape.grounded) |root, held| try w.print(" {d},", .{if (held) std.math.maxInt(u8) else root});
         try w.print(
             \\ }};
             \\/// The unknown whose row and column are not computed: minus the sum of

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`--kernel` takes what a FinFET's card leaves open** (§5.6.5, §9.7.3): a
+  node the cards hold at ground is no unknown (`roots` says 255), a branch of
+  0 V is any the cards decide, `tanh` has a form without a table, a `$fatal`
+  or `$error` the card alone decides leaves no code, and a parameter `eval`
+  reads itself is an entry of the table. BSIM-CMG on ASAP7's cards is a kernel
+  of four terminals. The shape file has two kinds of line more, `ground U` and
+  `p NAME X`. No other kernel changes.
 - **`collapse` finds every 0 V branch the card fixes** (§5.6.5): the proof that
   a switch does not move with x walked at most 64 levels and 65536 operands
   and gave up on a switch behind a long chain of card arithmetic (BSIM-CMG's

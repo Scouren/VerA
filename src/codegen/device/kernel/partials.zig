@@ -353,6 +353,22 @@ test "a dead arm's NaN reaches neither the value nor a partial" {
     try std.testing.expectApproxEqRel(@as(f64, 2 + 2 * 3), valueAt(g, &.{3}, by_leaf[0]), 1e-14);
 }
 
+test "tanh and its partial, from rest to far past where it is flat" {
+    // Oracle: the standard library's tanh, and the calculus: its partial is 1 - tanh^2.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var graph: Graph = .init(arena_state.allocator(), 1, false);
+    const g = &graph;
+    const x = try g.leaf(.branch, 0);
+    const f = try g.tanh(x);
+    const by_leaf = try eliminate(g, &.{f}, &.{x});
+    for ([_]f64{ 0, 1e-6, -0.3, 0.7, 3, -9, 19, 25, -400, 1e6 }) |at| {
+        const want = std.math.tanh(at);
+        try std.testing.expectApproxEqAbs(want, valueAt(g, &.{at}, f), 3e-16);
+        try std.testing.expectApproxEqAbs(1 - want * want, valueAt(g, &.{at}, by_leaf[0]), 5e-16);
+    }
+}
+
 test "a power above one is zero and flat at zero, and its own partial elsewhere" {
     // Oracle: the calculus: d(x ** 1.7) = 1.7 x ** 0.7, 0 at 0.
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
